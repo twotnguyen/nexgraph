@@ -118,5 +118,7 @@
 .indexing-wu .bar { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--color-text) 9%, transparent); }
 .indexing-wu .bar-fill { border-radius: 2px; }
 .indexing-wu .phase-note, .indexing-wu .task-panel > p { margin: 0 6px 8px; font-size: 12px; }
+/* Ô ghi chú tiến độ: cao cố định 2 dòng, cắt phần dài (đủ câu ở title) để thẻ không đổi chiều cao. */
+.indexing-wu .phase-note { min-height: calc(2 * 1.45em); line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 @keyframes welcome-spin { to { rotate: 360deg; } }
 @media (prefers-reduced-motion: reduce) { .indexing-wu .welcome-icon svg { animation: none; } }

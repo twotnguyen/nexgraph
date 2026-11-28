@@ -3,6 +3,7 @@ export const uiEnScreens: Record<string, string> = {
   'Tiến độ': 'Progress',
   'Không có tệp phù hợp': 'No matching files',
   'Đang phân tích những tệp đầu tiên…': 'Analyzing the first files…',
+  'Đồ thị có {nodes} nút và {edges} quan hệ.': 'The graph has {nodes} {nodeCount, plural, one {node} other {nodes}} and {edges} {edgeCount, plural, one {relationship} other {relationships}}.',
   'Đang chờ': 'Waiting',
   'Bạn có thể thử lại hoặc quay về dự án.': 'You can try again or go back to the project.',
   'Thử lại': 'Try again',

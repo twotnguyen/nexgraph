@@ -105,6 +105,36 @@ describe('IndexingScreen', () => {
     expect(screen.getByRole('button', { name: 'Bắt đầu khám phá' })).toBeEnabled()
   })
 
+  it('chạy liên tục ở bước đầu thay vì đứng "0 / N", ô ghi chú giữ chỗ khi đang chạy', async () => {
+    const h = setup()
+    await waitFor(() => expect(h.api.index.start).toHaveBeenCalled())
+    emit(h, progress('structure', 0, 4))
+    const bar = await screen.findByRole('progressbar', { name: 'Đọc cấu trúc' })
+    expect(bar).toHaveClass('indeterminate')
+    expect(screen.queryByText('0 / 4')).toBeNull()
+    expect(screen.getByText('Đang phân tích những tệp đầu tiên…')).toBeInTheDocument()
+    expect(document.querySelector('.phase-note')).toBeInTheDocument()
+    emit(h, progress('structure', 1, 4))
+    expect(await screen.findByText('1 / 4')).toBeInTheDocument()
+    expect(document.querySelector('.phase-note')).toBeInTheDocument()
+    emit(h, progress('resolve', 4, 4, { message: 'Đang nạp đồ thị vào chỉ mục' }))
+    expect(document.querySelector('.phase-note')).toBeInTheDocument()
+    expect(screen.queryByText('Đang nạp đồ thị vào chỉ mục')).toBeNull()
+  })
+
+  it('tóm tắt số nút/quan hệ từ kết quả job theo ngôn ngữ đang chọn', async () => {
+    const h = installNexgraph()
+    function Harness() { useLocale(); return <IndexingScreen project={project()} onExplore={() => {}} /> }
+    render(<Harness />)
+    await waitFor(() => expect(h.api.index.start).toHaveBeenCalled())
+    emit(h, progress('done', 4, 4, { result: { nodes: 66245, edges: 214073 } }))
+    expect(await screen.findByText('Đồ thị có 66.245 nút và 214.073 quan hệ.')).toBeInTheDocument()
+    expect(document.querySelector('.phase-note')).toBeNull()
+    act(() => setLocale('en'))
+    expect(await screen.findByText('The graph has 66,245 nodes and 214,073 relationships.')).toBeInTheDocument()
+    act(() => setLocale('vi'))
+  })
+
   it('cancel button calls index.cancel with the job id', async () => {
     const h = setup()
     await waitFor(() => expect(h.api.index.start).toHaveBeenCalled())
