@@ -127,6 +127,28 @@ def test_enrich_reads_real_spans_and_signatures(tmp_path):
         hashlib.sha256((root / "app.py").read_bytes()).hexdigest()
 
 
+def test_enrich_skips_span_that_ends_before_node_start(tmp_path):
+    """Vendor ghi dòng bắt đầu nằm sau khai báo duy nhất cùng tên (gặp ở `open-design`): không được ghi
+    `dong_ket_thuc < dong_bat_dau` (CHECK của `nut`) làm hỏng cả lần lập chỉ mục; giữ dòng của vendor, đánh dấu ước lượng."""
+    root = make_project(tmp_path)
+    graph = root / ".nexgraph" / "graph.json"
+    data = json.loads(graph.read_text(encoding="utf-8"))
+    for node in data["nodes"]:
+        if node["id"] == "util_add":
+            node["source_location"] = "L40"
+    graph.write_text(json.dumps(data), encoding="utf-8")
+    store, conn = open_store(tmp_path)
+
+    report = import_graph_json(store, root, graph)
+
+    rows = _nut_rows(conn)
+    node = next(row for key, row in rows.items() if key.startswith("util_add#"))
+    assert node["dong_bat_dau"] == 40
+    assert node["dong_ket_thuc"] is None or node["dong_ket_thuc"] >= 40
+    assert report.enriched_nodes > 0  # các nút khác vẫn được bổ sung
+    assert (rows["util_twice#function"]["dong_bat_dau"], rows["util_twice#function"]["dong_ket_thuc"]) == (5, 7)
+
+
 def test_enrich_marks_estimated_fields_when_source_missing(tmp_path):
     root = tmp_path / "du-an"
     root.mkdir()
