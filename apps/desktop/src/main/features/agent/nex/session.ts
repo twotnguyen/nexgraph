@@ -298,18 +298,9 @@ export class NexSession {
     const resources = Array.isArray(data.resources) ? data.resources.map(asString) : []
     const metadata = isObject(data.metadata) ? data.metadata : {}
     let request: ApprovalRequest | null = null
+    let fileRequests: FileApprovalRequest[] = []
     if (action === 'edit' && this.o.isEdit?.() !== false) {
-      const target = asString(metadata.filepath) || resources[0] || ''
-      const path = this.projectRelative(target)
-      if (path) {
-        const before = this.readProjectFile(path)
-        // Không đọc được an toàn (symlink ra ngoài, lỗi quyền, đường dẫn lạ) → từ chối thao tác,
-        // không coi là tệp rỗng để dựng diff giả.
-        if (before !== null) {
-          const after = applyUnifiedPatch(before, asString(metadata.diff))
-          if (after !== null) request = { id: requestId, tool: 'write', path, before, after } satisfies FileApprovalRequest
-        }
-      }
+      fileRequests = this.editRequests(requestId, metadata, resources) ?? []
     } else if (action === 'shell' && this.o.isEdit?.() !== false) {
       const command = asString(metadata.command) || resources[0] || ''
       if (command) request = { id: requestId, tool: 'command', executable: '/bin/sh', args: ['-c', command], cwd: this.o.root, timeoutMs: 120_000 } satisfies CommandApprovalRequest
@@ -319,15 +310,44 @@ export class NexSession {
       const target = asString(action === 'webfetch' ? metadata.url : metadata.query) || resources[0] || ''
       if (target) request = { id: requestId, tool: action, target } satisfies WebApprovalRequest
     }
+    const requests: ApprovalRequest[] = request ? [request] : fileRequests
     let decision: ApprovalDecision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt' }
-    if (request && this.o.gate) {
-      try { decision = await this.o.gate.request(request) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
+    if (requests.length > 0 && this.o.gate) {
+      // Một lần sửa có thể đụng nhiều tệp: duyệt từng tệp, tệp nào bị từ chối thì từ chối cả thao tác.
+      for (const item of requests) {
+        try { decision = await this.o.gate.request(item) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
+        if (!decision.allow) break
+      }
       if (!decision.allow && decision.reason === 'Người dùng từ chối thao tác này') {
         this.rejected = true
         this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
       }
     }
     try { await this.o.client.replyPermission(sessionId, requestId, decision.allow ? 'once' : 'reject') } catch { /* phiên đã đóng */ }
+  }
+
+  /**
+   * Hộp duyệt cho quyền `edit`. OpenCode 2.4.1 gửi `metadata.files` = `[{ file, patch }]` (một patch cho mỗi
+   * tệp, cả khi chỉ sửa một tệp); bản trước gửi `filepath` + `diff`. Trả null khi có tệp không dựng được
+   * bản xem trước: đường dẫn ra ngoài dự án, không đọc được an toàn (symlink ra ngoài, lỗi quyền), hay patch
+   * không áp được — khi đó từ chối cả thao tác, không coi là tệp rỗng để dựng diff giả.
+   */
+  private editRequests(id: string, metadata: Record<string, unknown>, resources: string[]): FileApprovalRequest[] | null {
+    const entries = Array.isArray(metadata.files)
+      ? metadata.files.map((item) => isObject(item) ? { target: asString(item.file), diff: asString(item.patch) } : { target: '', diff: '' })
+      : [{ target: asString(metadata.filepath) || resources[0] || '', diff: asString(metadata.diff) }]
+    if (entries.length === 0) return null
+    const requests: FileApprovalRequest[] = []
+    for (const [index, entry] of entries.entries()) {
+      const path = this.projectRelative(entry.target)
+      if (!path) return null
+      const before = this.readProjectFile(path)
+      if (before === null) return null
+      const after = applyUnifiedPatch(before, entry.diff)
+      if (after === null) return null
+      requests.push({ id: entries.length === 1 ? id : `${id}#${index + 1}`, tool: 'write', path, before, after })
+    }
+    return requests
   }
 
   private projectRelative(path: string): string | null {
