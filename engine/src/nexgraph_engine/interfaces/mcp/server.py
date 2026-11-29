@@ -847,6 +847,9 @@ def community_json(store: GraphStore, community_id: str, limit: int) -> dict:
             "nodes": nodes, "truncated": len(pks) > limit}
 
 
+_UNAUTHORIZED_BODY_LIMIT = 1 << 20  # byte thân tối đa đọc bỏ của request chưa xác thực
+
+
 class ApiKeyMiddleware:
     """Chặn mọi request HTTP thiếu/sai header X-API-Key (so sánh hằng thời gian)."""
 
@@ -857,6 +860,16 @@ class ApiKeyMiddleware:
         if scope["type"] == "http":
             given = dict(scope.get("headers") or []).get(b"x-api-key", b"")
             if not hmac.compare_digest(given, self.key):
+                # Đọc hết thân (có trần) trước khi trả lời: đóng kết nối khi client còn đang gửi làm Windows
+                # reset TCP và client nhận WinError 10053 thay vì 401.
+                drained = 0
+                while drained <= _UNAUTHORIZED_BODY_LIMIT:
+                    message = await receive()
+                    if message["type"] != "http.request":
+                        break
+                    drained += len(message.get("body", b""))
+                    if not message.get("more_body", False):
+                        break
                 await send({"type": "http.response.start", "status": 401,
                             "headers": [(b"content-type", b"application/json")]})
                 await send({"type": "http.response.body",

@@ -449,6 +449,45 @@ def test_http_requires_key(indexed):
         p.kill()
 
 
+def _drive_middleware(chunks, headers=()):
+    """Chạy ApiKeyMiddleware với request có thân `chunks`; trả (số phần thân đã đọc, các sự kiện gửi đi)."""
+    from nexgraph_engine.interfaces.mcp.server import ApiKeyMiddleware
+
+    events, received = [], []
+
+    async def receive():
+        index = len(received)
+        received.append(index)
+        if index < len(chunks):
+            return {"type": "http.request", "body": chunks[index], "more_body": index < len(chunks) - 1}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        events.append((len(received), message))
+
+    async def inner(scope, receive, send):  # không được gọi khi thiếu key
+        raise AssertionError("app bên trong không được chạy")
+
+    scope = {"type": "http", "headers": list(headers)}
+    anyio.run(ApiKeyMiddleware(inner, KEY), scope, receive, send)
+    return received, events
+
+
+def test_api_key_middleware_drains_body_before_401():
+    """Trả 401 khi thân request còn chưa đọc làm Windows reset kết nối (WinError 10053 ở client,
+    `test_http_requires_key` chập chờn trên CI): phải đọc hết thân trước khi trả lời."""
+    received, events = _drive_middleware([b'{"a":', b'1}'])
+    assert events[0][1]["status"] == 401
+    assert events[0][0] >= 2  # cả hai phần thân đã được đọc trước khi gửi phản hồi
+
+
+def test_api_key_middleware_stops_draining_oversized_body():
+    """Client chưa xác thực không được bắt server đọc thân vô hạn."""
+    received, events = _drive_middleware([b"x" * 65536] * 64)
+    assert events[0][1]["status"] == 401
+    assert len(received) < 64
+
+
 def test_http_without_key_exits_2(indexed):
     p = _start_http(indexed, None)
     assert p.wait(timeout=20) == 2
