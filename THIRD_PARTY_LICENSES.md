@@ -452,6 +452,13 @@ SOFTWARE.
 - Giấy phép: MIT, Copyright (c) 2012-2015 Christopher Jeffrey, Copyright (c) 2016 Daniel Imms, Copyright (c) Microsoft Corporation.
 - Dùng ở: `apps/desktop/src/main/features/terminal/manager.ts` — chạy shell cho terminal tích hợp.
 
+## graspologic-native
+
+- Nguồn: https://github.com/graspologic-org/graspologic-native (PyPI `graspologic-native`)
+- Phiên bản: `1.3.1` (ghim trong `engine/uv.lock`; dùng qua API công khai, không chép mã; wheel `abi3` có phần mở rộng Rust biên dịch sẵn, đóng gói vào engine)
+- Giấy phép: MIT, Copyright (c) Microsoft Corporation.
+- Dùng ở: `engine/src/graphify/cluster.py` (`_native_leiden`) — phân cụm Leiden cho community, như graphify CLI khi cài kèm graspologic; thiếu gói thì lùi về Louvain của networkx.
+
 ## js-debug và debugpy (tải khi người dùng bấm "Tải về" trong bảng Gỡ lỗi, không đóng gói sẵn)
 
 - js-debug: https://github.com/microsoft/vscode-js-debug, bản `js-debug-dap-v1.140.1` (MIT, Copyright (c) Microsoft Corporation). Chạy `dapDebugServer.js` bằng Node của Electron làm debug adapter cho Node.js.

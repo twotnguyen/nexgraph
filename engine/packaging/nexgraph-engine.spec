@@ -12,7 +12,8 @@ ENGINE_DIR = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas, binaries, hiddenimports = [], [], []
 
 # Mã bên thứ ba được chép nguyên vào src/ (xem NOTICE); nexgraph_engine là code của nhóm.
-for pkg in ("graphify", "nexgraph_engine", "robot"):  # robot: trích xuất .robot/.resource (W2)
+# graspologic_native: Leiden cho graphify.cluster, import trong thân hàm nên khai báo rõ để có phần mở rộng native.
+for pkg in ("graphify", "nexgraph_engine", "robot", "graspologic_native"):  # robot: trích xuất .robot/.resource (W2)
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
