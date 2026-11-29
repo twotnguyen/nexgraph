@@ -126,17 +126,18 @@ describe('NexSidecar', () => {
     const configDir = join(dir, 'nex', 'projects', 'p1', 'config')
     const sidecar = new NexSidecar({
       bin, dataDir: join(dir, 'nex'), projectKey: 'p1', configDir, cwd: root, spawnImpl,
-      config: () => config(root), files: () => ({ 'nexgraph-instructions.md': '# Nex\n' })
+      config: () => config(root), files: () => ({ 'nexgraph-instructions.md': '# Nex\n', 'plugins/nexgraph-read-alias.js': 'export default {}\n' })
     })
     await sidecar.start()
     expect(readFileSync(join(configDir, 'nexgraph-instructions.md'), 'utf8')).toBe('# Nex\n')
+    expect(readFileSync(join(configDir, 'plugins', 'nexgraph-read-alias.js'), 'utf8')).toBe('export default {}\n')
     await sidecar.stop()
   }, 30_000)
 
   it('từ chối tên tệp phụ có dấu phân cách thư mục (không ghi ra ngoài thư mục cấu hình)', async () => {
     const { bin, dir, spawnImpl } = fixture()
     const root = mkdtempSync(join(tmpdir(), 'n1a1-project-'))
-    for (const name of ['../escape.md', 'a/b.md', 'a\\b.md', '..', '']) {
+    for (const name of ['../escape.md', 'a/b.md', 'a\\b.md', '..', '', 'plugins/../escape.js', 'plugins/a/b.js', 'plugins/', 'plugins/.x.js', '/plugins/x.js']) {
       const sidecar = new NexSidecar({
         bin, dataDir: join(dir, 'nex'), projectKey: 'p3', cwd: root, spawnImpl,
         config: () => config(root), files: () => ({ [name]: 'x' })
