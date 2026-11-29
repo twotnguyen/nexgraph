@@ -152,6 +152,13 @@ def enrich_missing_fields(store: GraphStore, root: Path, rel_paths: list[str] | 
                 estimated += 1
                 continue
             end = max(span.end, evidence.get(row["ma_nut"], 0))
+            if row["dong_bat_dau"] is not None and end < row["dong_bat_dau"]:
+                # Khai báo cùng tên khớp theo tên nằm trước dòng vendor ghi: không thể là khoảng của nút này
+                # (và vi phạm CHECK `dong_ket_thuc >= dong_bat_dau`), giữ dòng vendor như nút không có span.
+                if kind in _SPAN_KINDS:
+                    store.mark_node_estimated(row["id_nut"])
+                estimated += 1
+                continue
             new_kind = NodeKind(span.kind)
             store.update_node_span(row["id_nut"], kind=new_kind, line_end=end, signature=span.signature)
             enriched += 1
