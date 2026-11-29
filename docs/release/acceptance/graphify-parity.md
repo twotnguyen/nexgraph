@@ -26,15 +26,15 @@ Sinh bởi `scripts/parity/compare_graphify.py` của workspace (không nằm tr
 | dự án NestJS mẫu | Số node có tệp (khoá tệp + tên) | 1614 (+392 không tệp) | 1614 | khớp |  |
 | dự án NestJS mẫu | Node không tệp và cạnh tới chúng | 392 node, 597 cạnh | 392 node, 597 cạnh | khớp |  |
 | dự án NestJS mẫu | Số cặp node có cạnh | 4619 | 4619 (chung 4619) | khớp |  |
-| dự án NestJS mẫu | Tập community (theo tệp) | 96 nhóm | 103 nhóm, trùng hẳn 41, Rand 0.98 trên 286 tệp | lệch | NexGraph giữ nguyên cụm của bước `cluster-only` của vendor (so theo id, không cụm nào bị tách). Engine không cài extra `leiden` của graphify (`graspologic`) nên vendor dùng Louvain của networkx như graphify cài mặc định; graphify dùng để so cài `[all]` nên chạy Leiden. Gọi `graphify.cluster.cluster` trên cùng đồ thị NestJS: có `graspologic` 135 cụm, chặn `graspologic` 145 cụm, đúng bằng NexGraph |
+| dự án NestJS mẫu | Tập community (theo tệp) | 96 nhóm | 96 nhóm, trùng hẳn 96, Rand 1.00 trên 286 tệp | khớp |  |
 | dự án NestJS mẫu | Seed của 10 câu `query` |  | 9/10 khớp | lệch | Do đồ thị, không do thuật toán (dòng dưới khớp 10/10). Hạt giống lệch theo nhóm: score (2): id node khác: graphify đặt id node tệp theo tên (`build`), NexGraph đặt id riêng (`build.py#file`); `query` của graphify cộng điểm khi từ hỏi trùng id và xếp các node bằng điểm theo thứ tự trong đồ thị. Đổi id NexGraph sang id graphify thì kết quả trùng. |
 | dự án NestJS mẫu | Seed `query` — thuật toán (graphify chạy trên `graph.json` NexGraph) |  | 10/10 khớp | khớp |  |
 | dự án NestJS mẫu | `path` có đường (10 cặp: cạnh và chiều ngược) |  | 10/10 khớp | khớp |  |
-| dự án NestJS mẫu | `graph.json` NexGraph nạp bằng `graphify-mcp` (`graph_stats`) |  | Nodes: 2032, Edges: 5226, Communities: 145 | khớp |  |
+| dự án NestJS mẫu | `graph.json` NexGraph nạp bằng `graphify-mcp` (`graph_stats`) |  | Nodes: 2032, Edges: 5226, Communities: 135 | khớp |  |
 
 *Bảng 1. Kết quả đối chiếu NexGraph với graphify theo corpus*
 
-**Tổng:** 22 khớp · 5 lệch có lý do · 0 lệch chưa rõ.
+**Tổng:** 23 khớp · 4 lệch có lý do · 0 lệch chưa rõ.
 
 ## mixed_corpus
 
@@ -111,7 +111,7 @@ Node chỉ NexGraph có (0): không.
 Node không tệp của graphify (392): `Body (code)`, `Catch (code)`, `Controller (code)`, `Cron (code)`, `Delete (code)`, `Get (code)`, `Global (code)`, `HealthCheck (code)` ….
 Cặp chỉ graphify có (0): không.
 Cặp chỉ NexGraph có (0): không.
-Nhóm tệp lệch (dấu `1dcfdc0e30`; tệp NexGraph không vào cụm nào tính là nhóm một tệp): chỉ graphify `['src/apps/app.module.ts', 'src/common/helpers/swagger.helper.ts', 'src/common/middleware/common.middleware.ts', 'src/init.ts', 'src/main.ts']`, `['src/apps/auth/auth.controller.ts']`, `['src/apps/auth/auth.decorator.ts', 'src/apps/order-items/order-items.controller.ts', 'src/apps/orders/dto/update-order.dto.ts', 'src/apps/orders/orders.controller.ts', 'src/apps/product-images/dto/create-product-images.dto.ts', 'src/apps/product-variants/consts/vendor-product-variant.const.ts', 'src/apps/products/consts/product.const.ts', 'src/apps/user-vendor-roles/const/vendor-member.const.ts', 'src/apps/user-vendor-roles/dto/add-members.dto.ts', 'src/apps/users/user-profile.controller.ts', 'src/common/decorators/user.decorator.ts', 'src/common/interceptors/excel-response/excel-response.interceptor.spec.ts', 'src/common/interceptors/excel-response/excel-response.interceptor.ts', 'src/common/pipes/parse-params-pagination.pipe.spec.ts', 'src/common/pipes/parse-params-pagination.pipe.ts', 'src/common/query/options.interface.ts', 'src/common/utils/excel-util/dto/excel-util.interface.ts']` …; chỉ NexGraph `['src/apps/app.module.ts', 'src/apps/carts/carts.module.ts', 'src/common/interceptors/excel-response/excel-response.interceptor.ts', 'src/common/prisma/prisma.module.ts', 'src/common/utils/date-util/date-util.module.ts', 'src/common/utils/date-util/date-util.service.spec.ts', 'src/common/utils/date-util/date-util.service.ts', 'src/common/utils/string-util/string-util.module.ts']`, `['src/apps/auth/auth.controller.ts', 'src/apps/auth/dto/password.dto.ts']`, `['src/apps/auth/auth.decorator.ts', 'src/apps/orders/dto/update-order.dto.ts', 'src/apps/orders/orders.controller.ts', 'src/common/decorators/user.decorator.ts']` ….
+Nhóm tệp lệch (dấu `57284d2451`; tệp NexGraph không vào cụm nào tính là nhóm một tệp): chỉ graphify không; chỉ NexGraph không.
 - query `sign in`: graphify [SignInDto, SignUpDto, sign.dto.ts] · NexGraph [SignInDto, SignUpDto, sign.dto.ts] · graphify trên graph NexGraph [SignInDto, SignUpDto, sign.dto.ts]
 - query `auth service`: graphify [Auth, auth.service.ts, services] · NexGraph [Auth, auth.service.ts, services] · graphify trên graph NexGraph [Auth, auth.service.ts, services]
 - query `create product`: graphify [CREATE, Product, create-product-images.dto.ts, create-product-variant.dto.ts, create-product.dto.ts] · NexGraph [CREATE, Product, create-product-images.dto.ts, create-product-variant.dto.ts, create-product.dto.ts] · graphify trên graph NexGraph [CREATE, Product, create-product-images.dto.ts, create-product-variant.dto.ts, create-product.dto.ts]
@@ -133,4 +133,4 @@ Nhóm tệp lệch (dấu `1dcfdc0e30`; tệp NexGraph không vào cụm nào t�
 - path `resetPassword` (src/apps/auth/auth.service.ts) → `resetPassword` (src/apps/auth/auth.controller.ts): graphify không · NexGraph không
 - path `signIn` (src/apps/auth/auth.service.ts) → `signIn` (src/apps/auth/auth.controller.ts): graphify không · NexGraph không
 
-Chạy ngày 2026-11-28 trên NexGraph `e048463`.
+Chạy ngày 2026-11-29 trên NexGraph `3fead19`.
