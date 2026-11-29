@@ -118,6 +118,55 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     await running
   })
 
+  it('edit kiểu OpenCode 2.4.1 (metadata.files = [{ file, patch }]) đi qua hộp duyệt', async () => {
+    const { client, calls, emit } = fakeClient()
+    const request = vi.fn(async (_req: ApprovalRequest): Promise<ApprovalDecision> => ({ allow: true }))
+    const root = mkdtempSync(join(tmpdir(), 'n1a1-session-'))
+    mkdirSync(join(root, 'src'))
+    writeFileSync(join(root, 'src', 'util.ts'), 'export class U {\n  async compare(a: string) {\n    return a\n  }\n}\n')
+    const session = sessionOf(client, { root, gate: { request } })
+    session.subscribe(() => {})
+    const running = session.prompt('thêm comment')
+    await flush()
+    // Payload ghi lại từ binary OpenCode 2.4.1 đóng gói (29/11/2026): không có filepath/diff, chỉ có files.
+    const patch = 'Index: src/util.ts\n===================================================================\n--- src/util.ts\n+++ src/util.ts\n@@ -1,4 +1,5 @@\n export class U {\n+  // So sánh chuỗi\n   async compare(a: string) {\n     return a\n   }\n'
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_files', action: 'edit', resources: ['src/util.ts'], metadata: { files: [{ file: 'src/util.ts', patch, status: 'modified', additions: 1, deletions: 0 }] } } })
+    await flush()
+    expect(request).toHaveBeenCalledWith({
+      id: 'per_files', tool: 'write', path: 'src/util.ts',
+      before: 'export class U {\n  async compare(a: string) {\n    return a\n  }\n}\n',
+      after: 'export class U {\n  // So sánh chuỗi\n  async compare(a: string) {\n    return a\n  }\n}\n'
+    })
+    expect(calls.replies.at(-1)).toEqual({ id: 'per_files', decision: 'once' })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await running
+  })
+
+  it('edit nhiều tệp: duyệt từng tệp, một tệp bị từ chối thì từ chối cả thao tác; tệp ngoài dự án thì không hỏi', async () => {
+    const { client, calls, emit } = fakeClient()
+    const decisions: ApprovalDecision[] = [{ allow: true }, { allow: false, reason: 'x' }]
+    const request = vi.fn(async (_req: ApprovalRequest): Promise<ApprovalDecision> => decisions.shift() ?? { allow: true })
+    const root = mkdtempSync(join(tmpdir(), 'n1a1-session-'))
+    writeFileSync(join(root, 'a.txt'), 'a\n')
+    writeFileSync(join(root, 'b.txt'), 'b\n')
+    const session = sessionOf(client, { root, gate: { request } })
+    session.subscribe(() => {})
+    const running = session.prompt('sửa hai tệp')
+    await flush()
+    const add = (name: string, line: string) => `--- ${name}\n+++ ${name}\n@@ -1,1 +1,2 @@\n ${line}\n+thêm\n`
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_multi', action: 'edit', resources: ['a.txt', 'b.txt'], metadata: { files: [{ file: 'a.txt', patch: add('a.txt', 'a') }, { file: 'b.txt', patch: add('b.txt', 'b') }] } } })
+    await flush()
+    expect(request.mock.calls.map(([item]) => [item.id, (item as { path: string }).path])).toEqual([['per_multi#1', 'a.txt'], ['per_multi#2', 'b.txt']])
+    expect(calls.replies.at(-1)).toEqual({ id: 'per_multi', decision: 'reject' })
+    request.mockClear()
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_out', action: 'edit', resources: ['a.txt'], metadata: { files: [{ file: 'a.txt', patch: add('a.txt', 'a') }, { file: '../ngoai.txt', patch: add('../ngoai.txt', 'x') }] } } })
+    await flush()
+    expect(request).not.toHaveBeenCalled()
+    expect(calls.replies.at(-1)).toEqual({ id: 'per_out', decision: 'reject' })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await running
+  })
+
   it('chế độ Hỏi không hỏi duyệt ghi/lệnh, trả reject ngay', async () => {
     const { client, calls, emit } = fakeClient()
     const request = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
