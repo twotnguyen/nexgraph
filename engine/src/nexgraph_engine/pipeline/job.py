@@ -118,8 +118,10 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     started = time.perf_counter()
     total = len(FULL_STEPS)
 
-    def progress(done: int, steps_total: int, message: str) -> None:
-        on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total, message))
+    def progress(done: int, steps_total: int, _message: str) -> None:
+        # Chỉ báo số bước. Dòng thô của vendor (cảnh báo phiên bản skill, danh sách tệp không có
+        # ký hiệu…) không phải câu cho người dùng: giữ ở `vendor_warnings`, không thành `message`.
+        on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total))
 
     # extract sắp ghi đè manifest.json: tới khi công bố xong, graph.db không khớp manifest nào đã biết.
     forget_applied(root)
@@ -143,7 +145,8 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     errors = _record_vendor_errors(store, vendor_lines)
     warnings = [*result.warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:]]
     seconds = round(time.perf_counter() - started, 3)
-    on_event(ProgressEvent("done", total, total, f"Đã lập chỉ mục {report.nodes} nút, {report.edges} cạnh"))
+    # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
+    on_event(ProgressEvent("done", total, total))
     return {
         "pipeline": GRAPHIFY, "fallback_reason": None,
         "files": report.files, "nodes": report.nodes, "edges": report.edges,

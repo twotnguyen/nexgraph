@@ -4,6 +4,7 @@ import { useIndexJob } from '../../shared/lib/useIndexJob'
 import { Icon } from '../../shared/ui/icons'
 import { vi, tr } from '../../i18n/strings'
 import { msgText } from '../../shared/lib/messages'
+import { formatNumber } from '../../shared/lib/locale'
 import './welcome.css'
 
 interface Props {
@@ -63,6 +64,13 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
   // Engine gửi câu Việt thô kèm ví dụ mục không đọc được; đã có cảnh báo `unreadable_count` dịch tại chỗ
   // nên bỏ câu thô để UI English không lộ tiếng Việt/trùng thông tin (M1 review #57).
   const engineNote = job?.message && !(unreadable > 0 && /mục không đọc được khi quét/.test(job.message)) ? job.message : null
+  // Engine chưa xong bước/tệp đầu tiên: thanh chạy liên tục thay vì đứng ở "0 / N" hàng chục giây.
+  const firstStep = state === 'structure' && !job?.files_done && (job?.files_total ?? 0) > 0
+  const structureNote = state === 'structure' ? job?.message || null : null
+  const nodes = Number(job?.result?.nodes ?? NaN)
+  const edges = Number(job?.result?.edges ?? NaN)
+  const summary = completed && Number.isFinite(nodes) && Number.isFinite(edges)
+    ? tr('Đồ thị có {nodes} nút và {edges} quan hệ.', { nodes: formatNumber(nodes), edges: formatNumber(edges), nodeCount: nodes, edgeCount: edges }) : null
   if (hidden) return null
 
   return (
@@ -77,10 +85,12 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
         {!job && !error && <p role="status" className="muted">{vi.indexing.preparing}</p>}
         {(preparing || job && (running || completed)) && <>
           <Bar label={vi.indexing.phase1} value={phase1Done ? job?.files_total : job?.files_done}
-            max={job?.files_total} pending={preparing}
-            hint={preparing ? vi.indexing.preparingFiles : job?.files_total === 0 ? tr('Không có tệp phù hợp') : undefined} />
-          {job && state === 'structure' && (job.message || (!job.files_done && job.files_total > 0)) && (
-            <p role="status" className="phase-note">{job.message || tr('Đang phân tích những tệp đầu tiên…')}</p>
+            max={job?.files_total} pending={preparing || firstStep}
+            hint={preparing ? vi.indexing.preparingFiles : firstStep ? tr('Đang phân tích những tệp đầu tiên…')
+              : job?.files_total === 0 ? tr('Không có tệp phù hợp') : undefined} />
+          {/* Ô ghi chú luôn chiếm chỗ khi đang chạy: câu dài/ngắn hay có/không không làm thẻ nhảy. */}
+          {(running || preparing) && (
+            <p role="status" className="phase-note" title={structureNote ?? undefined}>{structureNote}</p>
           )}
           {phase1Done ? (
             <Bar label={vi.indexing.phase2} value={completed ? 1 : undefined} max={1}
@@ -88,6 +98,7 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
           ) : <div className="phase-head phase-next"><span>{vi.indexing.phase2}</span><span>{tr('Đang chờ')}</span></div>}
         </>}
         {message && <p role="alert" className="inline-message error">{vi.indexing.error(message)}</p>}
+        {summary && <p role="status" className="inline-message">{summary}</p>}
         {completed && engineNote && <p role="status" className="inline-message">{engineNote}</p>}
         {unreadable > 0 && (
           <p role="status" className="inline-message">{tr('{n} mục không đọc được khi quét — kiểm tra quyền đọc của các mục đó.', { n: unreadable })}</p>

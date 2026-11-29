@@ -46,8 +46,8 @@ def test_index_job_uses_pipeline(api, pipeline_root, monkeypatch):
         conn.close()
 
 
-def test_job_publishes_vendor_progress(api, pipeline_root, monkeypatch):
-    """Stdout của vendor thành sự kiện tiến độ của job (không nuốt log của pipeline)."""
+def test_job_publishes_step_progress_without_vendor_lines(api, pipeline_root, monkeypatch):
+    """Job báo tiến độ theo bước; dòng thô của vendor ở lại `vendor_warnings`, không thành `message`."""
     monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
     p = api.open(pipeline_root)
     sub = api.app.state.services.bus.subscribe()
@@ -59,8 +59,11 @@ def test_job_publishes_vendor_progress(api, pipeline_root, monkeypatch):
     finally:
         sub.close()
     assert job["state"] == "done"
-    messages = [event.get("message") or "" for event in events if event["type"] == "job_progress"]
-    assert any("AST extraction" in message for message in messages)
+    progress = [event for event in events if event["type"] == "job_progress"]
+    # Chỉ còn câu NexGraph tự đặt; không dòng nào của vendor (vd. "AST extraction") lọt vào.
+    assert {event.get("message") for event in progress if event.get("message")} <= {"Đang nạp đồ thị vào chỉ mục"}
+    assert sorted({event["files_done"] for event in progress if event["state"] == "structure"}) == [0, 1]
+    assert job["result"]["vendor_warnings"], "log vendor vẫn được giữ trong kết quả job"
     states = {event["state"] for event in events if event["type"] == "job_progress"}
     assert {"structure", "resolve", "done"} <= states
 
