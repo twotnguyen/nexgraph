@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import type { EngineCommand } from '../../../platform/engine/launcher'
 import { PYTHON_ENV_GUARD } from '../../../platform/engine/python-env'
 import { NEX_INSTRUCTIONS_FILE, nexInstructions } from './instructions'
+import { NEX_READ_ALIAS_PLUGIN, NEX_READ_ALIAS_PLUGIN_FILE } from './read-alias-plugin'
 
 /** Mã provider bên trong tiến trình Nex; không dùng id nhà cung cấp của app để không lộ cấu hình nội bộ. */
 export const NEX_PROVIDER_ID = 'nexgraph'
@@ -86,7 +87,9 @@ export function nexConfig(input: NexConfigInput): Record<string, unknown> {
  *
  * Không có `read`/`glob`/`grep` của OpenCode: chúng đọc thẳng đĩa, bỏ qua chính sách nguồn của NexGraph
  * (`.env`, khoá, `.gitignore`, mẫu loại trừ AI, che secret). Nex đọc và tìm tệp bằng `nexgraph_read_file`,
- * `nexgraph_grep`, `nexgraph_glob` của engine (`analysis/query/project_files.py`).
+ * `nexgraph_grep`, `nexgraph_glob` của engine (`analysis/query/project_files.py`). Tên `read` vẫn có trong
+ * danh sách tool nhưng là bí danh của `nexgraph_read_file` do plugin `read-alias-plugin.ts` thêm (cổng model
+ * miễn phí của OpenCode từ chối yêu cầu thiếu tool `read`).
  */
 export const NEX_ENABLED_TOOLS = [
   'edit', 'write', 'shell', 'webfetch', 'websearch',
@@ -105,17 +108,19 @@ export const NEX_WEBSEARCH_PROVIDER = 'exa'
  * hộp duyệt cho sửa tệp, lệnh và web, từ chối mọi quyền khác; giao diện không hiện câu hỏi, phiên con
  * hay lịch chạy. Luật `deny` trên `*` làm OpenCode bỏ tool khỏi danh sách gửi model
  * (`tool.ts` whollyDisabled). Đây là lớp dự phòng cho `NEX_REMOVED_PLUGINS` (bản OpenCode sau đổi
- * id plugin thì tool vẫn bị ẩn). `execute` là Code Mode.
+ * id plugin thì tool vẫn bị ẩn). `execute` là Code Mode. Không có `read`: luật deny sẽ ẩn luôn bí danh
+ * `read` của plugin (`read-alias-plugin.ts`); tool `read` gốc vẫn bị gỡ qua `NEX_REMOVED_PLUGINS`.
  */
 export const NEX_DISABLED_TOOLS = [
-  'generate_image', 'generate_video', 'question', 'subagent', 'execute', 'skill', 'read', 'glob', 'grep'
+  'generate_image', 'generate_video', 'question', 'subagent', 'execute', 'skill', 'glob', 'grep'
 ] as const
 
 /**
  * Plugin tool có sẵn của OpenCode 2.4.1 bị gỡ hẳn (`plugins: ["-<id>"]`). Chỉ `deny` thì chưa đủ:
  * tắt `execute` làm các tool Code Mode (`automation_*`, `opencode_*`) thành tool gọi thẳng, và
  * `opencode_worktree_remove` xin quyền `edit` nên luật quyền không ẩn được. Đo trên binary thật:
- * còn đúng `NEX_ENABLED_TOOLS` + tool `nexgraph_*` (script `scripts/nex/probe_system_prompt.ts`).
+ * còn đúng `NEX_ENABLED_TOOLS` + tool `nexgraph_*` (script `scripts/nex/probe_system_prompt.ts`), cộng bí danh
+ * `read` của `read-alias-plugin.ts`.
  * Giữ `opencode.tools.mcp-resources` (đọc resource `nexgraph://…`).
  */
 export const NEX_REMOVED_PLUGINS = [
@@ -128,9 +133,9 @@ export const NEX_REMOVED_PLUGINS = [
 /** Chế độ chốt "tra đồ thị trước" của tool tệp MCP cho Nex (`nexgraph-engine mcp --file-guard`). */
 export const NEX_FILE_GUARD = 'strict'
 
-/** Các tệp sidecar ghi vào thư mục cấu hình cạnh `opencode.json`. */
+/** Các tệp sidecar ghi vào thư mục cấu hình cạnh `opencode.json` (đường dẫn tương đối với thư mục đó). */
 export function nexConfigFiles(): Record<string, string> {
-  return { [NEX_INSTRUCTIONS_FILE]: nexInstructions() }
+  return { [NEX_INSTRUCTIONS_FILE]: nexInstructions(), [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN }
 }
 
 /** Phần chung của cấu hình Nex: MCP engine, chỉ dẫn hệ thống, quyền. */

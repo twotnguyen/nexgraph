@@ -13,8 +13,11 @@ const STARTUP_TIMEOUT_MS = 30_000
 const READY_POLL_MS = 100
 const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 3000
-/** Tên tệp phụ trong thư mục cấu hình: không dấu phân cách, không bắt đầu bằng dấu chấm (chặn `..`). */
-const SAFE_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+/**
+ * Tên tệp phụ trong thư mục cấu hình: không bắt đầu bằng dấu chấm (chặn `..`), không dấu phân cách, trừ
+ * đúng một tiền tố `plugins/` (OpenCode chỉ nạp plugin cục bộ từ thư mục này).
+ */
+const SAFE_FILE_NAME = /^(?:plugins\/)?[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 
 export type NexSidecarOptions = {
   bin: string
@@ -123,6 +126,7 @@ export class NexSidecar {
     mkdirSync(configDir, { recursive: true })
     for (const [name, content] of Object.entries(this.o.files?.() ?? {})) {
       if (!SAFE_FILE_NAME.test(name)) throw new NexStartError(`Tên tệp cấu hình Nex không hợp lệ: ${name}`, '')
+      if (name.includes('/')) mkdirSync(join(configDir, name.slice(0, name.indexOf('/'))), { recursive: true })
       writeFileSync(join(configDir, name), content, { mode: 0o600 })
     }
     writeFileSync(join(configDir, 'opencode.json'), `${JSON.stringify(this.o.config(), null, 2)}\n`, { mode: 0o600 })

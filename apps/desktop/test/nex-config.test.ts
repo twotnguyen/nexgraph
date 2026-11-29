@@ -7,6 +7,7 @@ import {
   NEX_ENABLED_TOOLS, NEX_REMOVED_PLUGINS, NEX_WEBSEARCH_PROVIDER
 } from '../src/main/features/agent/nex/config'
 import { NEX_INSTRUCTIONS_FILE, nexInstructions } from '../src/main/features/agent/nex/instructions'
+import { NEX_READ_ALIAS_PLUGIN, NEX_READ_ALIAS_PLUGIN_FILE } from '../src/main/features/agent/nex/read-alias-plugin'
 
 const engine = { command: '/opt/nexgraph/engine/nexgraph-engine', args: [] as string[] }
 const provider = { id: 'custom-1', label: 'NexGraph QA', baseUrl: 'https://ai.example.test/v1', apiKey: 'sk-sentinel-key', model: 'gpt-6-luna' }
@@ -83,7 +84,9 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     expect(viaAccount.instructions).toEqual(expected)
     // OpenCode tìm tệp bằng glob basename trong thư mục cha: tên tệp không được chứa ký tự glob.
     expect(NEX_INSTRUCTIONS_FILE).toMatch(/^[a-z0-9-]+\.md$/)
-    expect(nexConfigFiles()).toEqual({ [NEX_INSTRUCTIONS_FILE]: nexInstructions() })
+    expect(nexConfigFiles()).toEqual({ [NEX_INSTRUCTIONS_FILE]: nexInstructions(), [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN })
+    // OpenCode 2.4.1 chỉ nạp plugin cục bộ trong <configDir>/plugins/.
+    expect(NEX_READ_ALIAS_PLUGIN_FILE).toMatch(/^plugins\/[a-z0-9-]+\.js$/)
   })
 
   it('tắt hẳn tool OpenCode mà app không phục vụ được (luật cuối cùng khớp là deny trên mọi tài nguyên)', () => {
@@ -92,8 +95,12 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     // Cách OpenCode 2.4.1 ẩn tool (`tool.ts` whollyDisabled): luật khớp cuối cùng, resource "*", effect "deny".
     const lastMatch = (action: string) => rules.findLast((rule) => rule.action === action || (rule.action.endsWith('*') && action.startsWith(rule.action.slice(0, -1))))
     for (const tool of NEX_DISABLED_TOOLS) expect(lastMatch(tool), tool).toMatchObject({ resource: '*', effect: 'deny' })
-    // read/glob/grep của OpenCode đọc thẳng đĩa, bỏ qua chính sách nguồn: tắt, Nex dùng nexgraph_read_file/grep/glob.
-    for (const tool of ['read', 'glob', 'grep']) expect(lastMatch(tool), tool).toMatchObject({ resource: '*', effect: 'deny' })
+    // glob/grep của OpenCode đọc thẳng đĩa, bỏ qua chính sách nguồn: tắt, Nex dùng nexgraph_grep/glob.
+    for (const tool of ['glob', 'grep']) expect(lastMatch(tool), tool).toMatchObject({ resource: '*', effect: 'deny' })
+    // `read` không bị deny: tên này là bí danh nexgraph_read_file do plugin thêm (cổng model miễn phí của
+    // OpenCode đòi có tool read); deny trên `*` sẽ ẩn luôn bí danh. Tool read gốc bị gỡ bằng plugin.
+    expect(lastMatch('read'), 'read').toBeUndefined()
+    expect(NEX_DISABLED_TOOLS as readonly string[]).not.toContain('read')
     expect(rules.some((rule) => ['read', 'glob', 'grep', 'list'].includes(rule.action) && rule.effect === 'allow')).toBe(false)
     for (const tool of ['edit', 'shell']) expect(lastMatch(tool)?.effect, tool).toBe('ask')
     expect(lastMatch('nexgraph_search')?.effect).toBe('allow')
