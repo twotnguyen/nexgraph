@@ -56,7 +56,7 @@ const errorText = (value: unknown): string => {
 export function applyUnifiedPatch(before: string, diff: string): string | null {
   const normalized = diff.replace(/\r\n/g, '\n')
   const lines = normalized.split('\n')
-  const hunks: { oldStart: number; body: { sign: string; text: string }[] }[] = []
+  const hunks: Hunk[] = []
   for (let index = 0; index < lines.length; index++) {
     const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[index])
     if (!match) continue
@@ -73,6 +73,14 @@ export function applyUnifiedPatch(before: string, diff: string): string | null {
     hunks.push({ oldStart: Number(match[1]), body })
   }
   if (hunks.length === 0) return null
+  // Công cụ `patch` (apply_patch) của OpenCode 2.4.1 gửi patch đã bỏ thụt lề chung của các dòng (chỉ để hiển thị),
+  // nên áp nguyên văn thất bại với mã thụt lề, ví dụ phương thức trong lớp. Khi đó thử khôi phục thụt lề.
+  return applyHunks(before, hunks, false) ?? applyHunks(before, hunks, true)
+}
+
+type Hunk = { oldStart: number; body: { sign: string; text: string }[] }
+
+function applyHunks(before: string, hunks: Hunk[], restoreIndent: boolean): string | null {
   const endsWithNewline = before.endsWith('\n')
   const beforeLines = (endsWithNewline ? before.slice(0, -1) : before).split('\n')
   if (before === '') beforeLines.length = 0
@@ -83,15 +91,34 @@ export function applyUnifiedPatch(before: string, diff: string): string | null {
     if (start < at) return null
     while (at < start && at < beforeLines.length) out.push(beforeLines[at++])
     if (at !== start) return null
+    let prefix = ''
+    if (restoreIndent) {
+      // Tiền tố khoảng trắng chung: lấy từ dòng ngữ cảnh/dòng xoá không rỗng đầu tiên của hunk.
+      let offset = 0
+      const anchor = hunk.body.find((entry) => {
+        if (entry.sign === '+') return false
+        if (entry.text.trim() !== '') return true
+        offset++
+        return false
+      })
+      if (!anchor) return null
+      const line = beforeLines[start + offset]
+      if (line === undefined || !line.endsWith(anchor.text)) return null
+      prefix = line.slice(0, line.length - anchor.text.length)
+      if (!prefix || prefix.trim() !== '') return null
+    }
+    const expect = (text: string): string => restoreIndent && text.trim() !== '' ? prefix + text : text
+    const same = (actual: string | undefined, text: string): boolean =>
+      actual === expect(text) || (restoreIndent && text.trim() === '' && actual !== undefined && actual.trim() === '')
     for (const entry of hunk.body) {
       if (entry.sign === ' ') {
-        if (beforeLines[at] !== entry.text) return null
+        if (!same(beforeLines[at], entry.text)) return null
         out.push(beforeLines[at++])
       } else if (entry.sign === '-') {
-        if (beforeLines[at] !== entry.text) return null
+        if (!same(beforeLines[at], entry.text)) return null
         at++
       } else if (entry.sign === '+') {
-        out.push(entry.text)
+        out.push(expect(entry.text))
       }
     }
   }
