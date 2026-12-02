@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE
 
 KINDS = ("symbol", "call", "import", "inherit", "test")
 # Nút symbol để chấm: bỏ file/thư mục/route (route là khái niệm suy ra, người đọc mã không "thấy" nó).
@@ -26,10 +27,6 @@ SYMBOL_NODE_KINDS = ("class", "mixin", "enum", "extension", "function", "method"
 EDGE_KIND = {"CALLS": "call", "IMPORTS": "import", "INHERITS": "inherit", "IMPLEMENTS": "inherit", "TESTED_BY": "test"}
 
 Fact = tuple  # symbol: (key,)  call/import/inherit: (src, dst, line)  test: (src, dst)
-
-
-def key_of(id_nut: str) -> str:
-    return id_nut.rsplit("#", 1)[0]
 
 
 def read_labels(path: Path) -> dict[str, set[Fact]]:
@@ -56,29 +53,54 @@ def label_files(path: Path) -> set[str]:
         return {row["file"].strip() for row in csv.DictReader(fh)}
 
 
+def node_keys(conn) -> dict[int, str]:
+    """Khoá `tệp::Tên` (phương thức: `tệp::Lớp.phương_thức`) cho mọi nút có tệp.
+
+    Đồ thị nhập từ công cụ trích xuất gốc (ADR 0023) có id dạng `src_..._lop#class` và tên đầy đủ `tệp::.phuong_thuc()`
+    không kèm lớp, nên không lấy khoá từ id được: lấy từ `ten_day_du`, bỏ `.` đầu và `()` cuối, rồi ghép tên lớp chủ
+    theo cạnh CONTAINS/DEFINES từ lớp. Tên đã có dấu chấm (đồ thị cũ ghi sẵn `Lớp.phương_thức`) thì giữ nguyên.
+    """
+    owner: dict[int, str] = {}
+    for child, label in conn.execute(
+            "SELECT c.ma_nut_dich, a.nhan FROM canh c JOIN nut a ON a.ma_nut = c.ma_nut_nguon"
+            " WHERE c.loai_canh IN ('CONTAINS','DEFINES') AND a.loai_nut IN ('class','mixin','enum','extension')"):
+        owner.setdefault(child, re.sub(r"\(\)$", "", label).lstrip("."))
+    keys: dict[int, str] = {}
+    for ma_nut, loai, ten, duong_dan in conn.execute(
+            "SELECT n.ma_nut, n.loai_nut, n.ten_day_du, t.duong_dan_tuong_doi FROM nut n JOIN tep t USING (ma_tep)"):
+        name = ten.split("::", 1)[1] if "::" in ten else ten
+        name = re.sub(r"\(\)$", "", name).lstrip(".")
+        if loai == "method" and "." not in name and ma_nut in owner:
+            name = f"{owner[ma_nut]}.{name}"
+        keys[ma_nut] = f"{duong_dan}::{name}"
+    return keys
+
+
 def db_facts(db: Path, files: set[str]) -> dict[str, set[Fact]]:
     conn = open_graph_db(db, read_only=True)
+    keys = node_keys(conn)
     out: dict[str, set[Fact]] = {k: set() for k in KINDS}
     marks = ",".join("?" * len(files))
-    for (id_nut,) in conn.execute(
-            f"SELECT n.id_nut FROM nut n JOIN tep t USING (ma_tep) WHERE t.duong_dan_tuong_doi IN ({marks})"
+    for (ma_nut,) in conn.execute(
+            f"SELECT n.ma_nut FROM nut n JOIN tep t USING (ma_tep) WHERE t.duong_dan_tuong_doi IN ({marks})"
             f" AND n.loai_nut IN ({','.join('?' * len(SYMBOL_NODE_KINDS))})", (*files, *SYMBOL_NODE_KINDS)):
-        out["symbol"].add((key_of(id_nut),))
-    for kind, a_id, a_file, b_id, b_file, line in conn.execute(
-            f"SELECT c.loai_canh, a.id_nut, ta.duong_dan_tuong_doi, b.id_nut, tb.duong_dan_tuong_doi, c.dong_bang_chung FROM canh c"
+        out["symbol"].add((keys[ma_nut],))
+    for kind, a_id, a_file, b_id, b_file, b_kind, line in conn.execute(
+            f"SELECT c.loai_canh, a.ma_nut, ta.duong_dan_tuong_doi, b.ma_nut, tb.duong_dan_tuong_doi, b.loai_nut, c.dong_bang_chung FROM canh c"
             f" JOIN nut a ON a.ma_nut = c.ma_nut_nguon JOIN tep ta ON ta.ma_tep = a.ma_tep"
             f" JOIN nut b ON b.ma_nut = c.ma_nut_dich LEFT JOIN tep tb ON tb.ma_tep = b.ma_tep"
             f" WHERE c.loai_canh IN ('CALLS','IMPORTS','INHERITS','IMPLEMENTS','TESTED_BY') AND ta.duong_dan_tuong_doi IN ({marks})",
             tuple(files)):
         k = EDGE_KIND[kind]
-        if b_file is None:
+        # Đích ngoài dự án (gói npm/pip thành nút `concept`, nút không tệp gom vào tệp tổng hợp) không có nhãn.
+        if b_file is None or b_kind == "concept" or b_file == EXTERNAL_FILE:
             continue
         if k == "import":
             out[k].add((a_file, b_file, line))      # IMPORTS có thể trỏ tới symbol: quy về tệp
         elif k == "test":
-            out[k].add((key_of(a_id), b_file))
+            out[k].add((keys[a_id], b_file))
         else:
-            out[k].add((key_of(a_id), key_of(b_id), line))
+            out[k].add((keys[a_id], keys[b_id], line))
     conn.close()
     return out
 

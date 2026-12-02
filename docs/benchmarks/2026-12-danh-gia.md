@@ -76,6 +76,21 @@ Lỗi 2 lộ ra từ mẫu (`inherit` recall 0/3 trên NestJS); lỗi 1 và 3 l�
 
 Sau sửa, toàn bộ bộ test engine xanh. Số ở §2.2 đã gồm tác động của lỗi 2; lỗi 1 và 3 không đổi con số nào trên mẫu. Con số này **không** nói NexGraph hết lỗi: mẫu chỉ có 24 tệp.
 
+### 2.5 Đo lại trên đường nhập đồ thị từ công cụ gốc (02/12/2026)
+
+Sau ADR 0023, đồ thị dựng bằng công cụ trích xuất gốc rồi nạp vào SQLite; id nút đổi sang dạng `src_..._lop#class` và tên đầy đủ của phương thức không kèm lớp, nên `eval_score.py` dựng khoá từ `ten_day_du` cộng lớp chủ (cạnh CONTAINS/DEFINES) và bỏ đích ngoài dự án (nút `concept` của gói, tệp tổng hợp nút ngoài) như quy tắc nhãn. Nhãn giữ nguyên bản sau sửa (không sửa thêm sau khi xem kết quả). NestJS lập chỉ mục bằng engine `662a83b` (v0.2.0-alpha.3), Albion bằng `3473af1`; máy như §1. Số liệu: `data/accuracy/score-*-2026-12-02.json`, `details-*-2026-12-02.json`.
+
+| Loại | NestJS 23/11 → 02/12 (precision ; recall) | Albion 23/11 → 02/12 |
+|---|---|---|
+| symbol | 1,000 ; 1,000 → 1,000 ; 1,000 (80/0/0) | 1,000 ; 1,000 → 1,000 ; 1,000 (117/0/0) |
+| call | 1,000 ; 0,978 → 1,000 ; 0,956 (43/0/2) | 1,000 ; 0,929 → 0,936 ; 0,912 (103/7/10) |
+| import | 1,000 ; 1,000 → 1,000 ; 1,000 (69/0/0) | 1,000 ; 0,900 → 1,000 ; 1,000 (20/0/0) |
+| inherit | 1,000 ; 1,000 → 1,000 ; 1,000 (3/0/0) | không có nhãn |
+| test (symbol → tệp test) | 0,667 ; 0,267 → **không có cạnh** (0/0/15) | 1,000 ; 0,300 → 1,000 ; 0,600 (6/0/4) |
+| test_file (tệp → tệp test) | 0,667 ; 1,000 → **không có cạnh** (0/0/4) | 1,000 ; 1,000 → 1,000 ; 1,000 (3/0/0) |
+
+Nhận xét: symbol, import, inherit giữ hoặc tăng; call giảm nhẹ (NestJS bỏ sót 2 lời gọi qua thuộc tính được tiêm: `paginationUtilService.format`, `stringUtilService.toSlug`; Albion thêm 7 fp). **Đường nhập mới không tạo cạnh TESTED_BY cho tệp `*.spec.ts` của TypeScript** (Python vẫn có), nên quan hệ test của NestJS mất hẳn; ghi vào backlog, không sửa trong đóng băng tính năng.
+
 ## 3. So với công cụ trích xuất gốc (spec §7.1)
 
 Công cụ gốc: bản vendor v0.9.92, `python -m graphify update <bản sao> --no-cluster` chạy trên bản sao của cả dự án (không phải từng tệp). Khớp cạnh theo cặp nút (`(tệp, nhãn)` cho nút, **không có dòng**: bản gốc không có dòng cho mọi cạnh và chỉ giữ một cạnh mỗi cặp). Để cùng điều kiện, NexGraph cũng được chấm theo cặp (`--ignore-line`). Bản gốc không có loại `test`; đích ngoài dự án bị loại cho cả hai.
