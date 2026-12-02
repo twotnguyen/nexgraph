@@ -582,6 +582,27 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
+## React Flow (@xyflow/react)
+
+- Nguồn: https://github.com/xyflow/xyflow
+- Phiên bản: `12.12.0` (gói npm `@xyflow/react`, kéo theo `@xyflow/system`).
+- Giấy phép: MIT, Copyright (c) 2019-2025 webkid GmbH. Bản đầy đủ trong gói npm (`LICENSE`).
+- Dùng ở: thẻ Graph (`features/graph/GraphCanvas.tsx`) và thẻ Kiến trúc (`features/architecture/ArchitectureCanvas.tsx`) của renderer.
+
+## Sigma.js, Graphology, graphology-layout-forceatlas2
+
+- Nguồn: https://github.com/jacomyal/sigma.js, https://github.com/graphology/graphology
+- Phiên bản: `sigma` `3.0.3`; `graphology` `0.26.0`; `graphology-layout-forceatlas2` `0.10.1`; `graphology-types` `0.24.8` (chỉ kiểu, lúc build).
+- Giấy phép: MIT. `sigma`: Copyright (C) 2013-2025, Alexis Jacomy, Guillaume Plique, Benoît Simard. `graphology`, `graphology-layout-forceatlas2`: Copyright (c) 2016-2021 Guillaume Plique (Yomguithereal); `graphology-types`: Copyright (c) 2020-2021 Guillaume Plique. Bản đầy đủ trong từng gói npm.
+- Dùng ở: thẻ Bản đồ (`features/map/SigmaView.tsx`) — vẽ đồ thị WebGL và bố cục ForceAtlas2.
+
+## ELK (elkjs)
+
+- Nguồn: https://github.com/kieler/elkjs
+- Phiên bản: `0.12.0`.
+- Giấy phép: kép EPL-2.0 hoặc GPL-3.0-or-later (`"license": "EPL-2.0 OR GPL-3.0-or-later"`); **NexGraph dùng theo EPL-2.0**. Gói được đóng nguyên vẹn, không sửa; mã nguồn lấy ở địa chỉ trên. Văn bản EPL-2.0 đầy đủ nằm trong gói npm (`LICENSE.md`) và tại https://www.eclipse.org/legal/epl-2.0/.
+- Dùng ở: bố cục sơ đồ dạng lớp của thẻ Kiến trúc và chuỗi bước của thẻ Luồng (`features/architecture/layout/elk.worker.ts`, chạy trong Web Worker). Mermaid cũng kéo elkjs theo, xem mục Mermaid.
+
 ## vis-network
 
 - Nguồn: https://github.com/visjs/vis-network
