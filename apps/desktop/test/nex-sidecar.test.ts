@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { NexSidecar, resolveNexBinary } from '../src/main/features/agent/nex/sidecar'
+import { NexSidecar, reapOrphanNexSidecars, resolveNexBinary } from '../src/main/features/agent/nex/sidecar'
 import { nexConfig } from '../src/main/features/agent/nex/config'
 
 const FAKE = `#!/usr/bin/env node
@@ -57,6 +57,38 @@ const waitFor = async (predicate: () => boolean, ms = 8000): Promise<void> => {
   throw new Error('timeout')
 }
 
+describe('reapOrphanNexSidecars [N1-A1-orphan]', () => {
+  const record = (dir: string, pid: number, bin: string) => {
+    mkdirSync(join(dir, 'pids'), { recursive: true })
+    writeFileSync(join(dir, 'pids', `${pid}.json`), JSON.stringify({ pid, bin }))
+  }
+
+  it('chỉ giết pid còn chạy đúng `<bin> serve`, bỏ pid tái dùng cho tiến trình khác, xoá mọi bản ghi', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nex-reap-'))
+    const bin = '/Apps/NexGraph.app/Contents/Resources/opencode/opencode'
+    record(dir, 101, bin)   // mồ côi thật
+    record(dir, 102, bin)   // pid đã bị tiến trình khác dùng lại
+    record(dir, 103, bin)   // đã thoát
+    writeFileSync(join(dir, 'pids', '104.json'), '{hỏng')
+    const commands: Record<number, string> = { 101: `${bin} serve --hostname 127.0.0.1 --port 0`, 102: '/usr/bin/vim notes.txt' }
+    const killed: number[] = []
+    const result = reapOrphanNexSidecars(dir, { commandOf: (pid) => commands[pid] ?? '', kill: (pid) => killed.push(pid) })
+    expect(result).toEqual([101])
+    expect(killed).toEqual([101])
+    expect(readdirSync(join(dir, 'pids'))).toEqual([])
+  })
+
+  it('không đụng bản ghi của lần chạy hiện tại (ghi sau mốc khởi động) và chịu được thư mục chưa có', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nex-reap-'))
+    expect(reapOrphanNexSidecars(join(dir, 'chua-co'))).toEqual([])
+    record(dir, 201, '/bin/opencode')
+    const killed: number[] = []
+    reapOrphanNexSidecars(dir, { before: Date.now() - 60_000, commandOf: () => '/bin/opencode serve', kill: (pid) => killed.push(pid) })
+    expect(killed).toEqual([])
+    expect(readdirSync(join(dir, 'pids'))).toEqual(['201.json'])
+  })
+})
+
 describe('NexSidecar', () => {
   it('khởi động server giả qua NEXGRAPH_NEX_OPENCODE_BIN, cô lập HOME, không chuyển key lạ sang tiến trình con', async () => {
     const { bin, dir, spawnImpl } = fixture()
@@ -81,9 +113,14 @@ describe('NexSidecar', () => {
     const written = JSON.parse(readFileSync(join(dir, 'nex', 'p1', 'home', '.config', 'opencode', 'opencode.json'), 'utf8')) as Record<string, unknown>
     expect(written).toHaveProperty('mcp.servers.nexgraph')
     expect(JSON.stringify(written)).not.toContain('sk-provider-sentinel')
+    // [N1-A1-orphan] pid của sidecar đang chạy được ghi để lần mở sau dọn nếu main chết đột ngột.
+    const pids = readdirSync(join(dir, 'nex', 'pids'))
+    expect(pids).toHaveLength(1)
+    expect(JSON.parse(readFileSync(join(dir, 'nex', 'pids', pids[0]), 'utf8'))).toMatchObject({ bin })
     await sidecar.stop()
     expect(existsSync(dump)).toBe(true)
     expect(sidecar.status).toBe('stopped')
+    await waitFor(() => readdirSync(join(dir, 'nex', 'pids')).length === 0)
   }, 30_000)
 
   it('khởi động lại có giới hạn khi tiến trình chết liên tục', async () => {

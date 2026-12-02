@@ -22,6 +22,9 @@ import { WindowSet } from './app/windows'
 import { PAGES_PARTITION, attachGraphPageWebview, bindGraphPageGuest, installGraphPagesProtocol, registerGraphPageScheme, wireGraphPageContents } from './features/graph-pages/protocol'
 import { pageRoots } from './features/graph-pages/roots'
 import { pathToFileURL } from 'node:url'
+import { reapOrphanNexSidecars } from './features/agent/nex/sidecar'
+
+const APP_STARTED_AT = Date.now()
 
 // Scheme `nxpage://` phải đăng ký trước khi app sẵn sàng (SRI/CORS của trang Graphify cần secure).
 registerGraphPageScheme()
@@ -214,6 +217,8 @@ async function smoke(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  // Dọn sidecar Nex mồ côi của lần chạy trước bị kill cứng/crash; chạy nền, không chặn mở cửa sổ.
+  setTimeout(() => { try { reapOrphanNexSidecars(join(app.getPath('userData'), 'nex'), { before: APP_STARTED_AT }) } catch { /* bỏ qua */ } }, 0)
   // Partition riêng cho trang nhúng: chỉ scheme nxpage + 3 URL thư viện, chặn mọi mạng khác.
   // `electron.session?.` vì test main giả lập 'electron' không có session; tiến trình thật luôn có.
   const pagesSession = electron.session?.fromPartition?.(PAGES_PARTITION)
@@ -238,6 +243,10 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => app.quit())
+
+// [N1-A1-orphan] SIGTERM/SIGINT/SIGHUP (kill, đăng xuất, Ctrl+C khi chạy dev) đi qua đường thoát chuẩn để
+// before-quit dừng engine và sidecar Nex; mặc định Node thoát ngay, để lại `opencode serve` mồ côi.
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => app.quit())
 
 // Đợi engine dừng hẳn (kể cả cây tiến trình) rồi mới thoát, để không để lại tiến trình mồ côi.
 let quitting = false
