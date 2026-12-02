@@ -110,7 +110,7 @@ Không kế thừa key của provider từ môi trường NexGraph vào tiến t
 
 Khung trợ lý hiển thị tác vụ đang chạy/chờ duyệt/hoàn tất/thất bại/đã dừng, số lượt mô hình và các công cụ với args, kết quả cùng thời lượng. **Mở ở vùng làm việc** đưa kết quả dài sang giữa. Thông tin công cụ được giới hạn kích thước và che các khóa đã nhận diện.
 
-Với Pi, mặc định một tác vụ có 30 lượt gọi mô hình, 10 phút và 120.000 token. Có thể đổi trong **Quyền & giới hạn** khi không có tác vụ đang chạy. Đạt giới hạn thời gian/lượt gọi sẽ dừng công việc; **Dừng** hủy suy luận, từ chối yêu cầu duyệt còn chờ và dừng cây tiến trình của tác vụ.
+Với Pi và Nex, mặc định một tác vụ có 30 lượt gọi mô hình, 10 phút và 400.000 token (cộng dồn đầu vào của mọi lượt gọi tool). Có thể đổi trong **Quyền & giới hạn** khi không có tác vụ đang chạy; giá trị đã đổi được lưu theo dự án và giữ qua lần mở lại app. Đạt giới hạn thời gian/lượt gọi sẽ dừng công việc; **Dừng** hủy suy luận, từ chối yêu cầu duyệt còn chờ và dừng cây tiến trình của tác vụ.
 
 Token được cộng từ usage nhà cung cấp báo sau mỗi phản hồi. Khi API hỗ trợ, NexGraph đặt giới hạn output còn lại; một request đang chạy vẫn có thể vượt tổng ngân sách do input và quy tắc API. Sign in with ChatGPT không nhận trường `max_output_tokens`, nên SDK bỏ trường này; ngân sách token không phải trần thanh toán cứng của nhà cung cấp. Các lượt gọi đã hoàn tất vẫn được ghi usage nếu phần còn lại của tác vụ bị hủy.
 
