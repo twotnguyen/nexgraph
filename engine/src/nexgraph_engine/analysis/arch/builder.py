@@ -9,6 +9,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE, EXTERNAL_LABEL
+
 MAX_BLOCKS = 12
 KEEP = MAX_BLOCKS - 1          # số mục giữ lại khi phải gộp phần còn lại vào một khối `group`
 MANY_LOOSE_FILES = 8           # từ ngần này tệp rời trở lên (và quá nhiều mục) thì chia theo cộng đồng
@@ -70,6 +72,11 @@ class _Ctx:
             self.comm_of[path] = k
 
 
+def file_label(path: str) -> str:
+    """Nhãn của một khối tệp; tệp tổng hợp của nút ngoài dự án mang tên dễ đọc."""
+    return EXTERNAL_LABEL if path == EXTERNAL_FILE else posixpath.basename(path)
+
+
 def _partition(ctx: _Ctx, files: list[str], base: str) -> list[_Item]:
     """Quy tắc 1–4 của kế hoạch: nhóm theo thư mục con, thu gọn chuỗi một thư mục, chia tệp rời theo cộng đồng."""
     while True:
@@ -85,7 +92,7 @@ def _partition(ctx: _Ctx, files: list[str], base: str) -> list[_Item]:
             continue
         break
     items = [_Item(f"dir:{base}/{s}" if base else f"dir:{s}", s, "directory", fs) for s, fs in dirs.items()]
-    loose_items = [_Item(f"file:{f}", posixpath.basename(f), "file", [f]) for f in loose]
+    loose_items = [_Item(f"file:{f}", file_label(f), "file", [f]) for f in loose]
     if len(items) + len(loose_items) > MAX_BLOCKS and len(loose) >= MANY_LOOSE_FILES and ctx.comm_files:
         loose_set = set(loose)
         pure = sorted(k for k in {ctx.comm_of[f] for f in loose if f in ctx.comm_of}
