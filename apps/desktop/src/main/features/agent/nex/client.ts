@@ -111,9 +111,9 @@ export class NexClient {
     await this.request(`/api/session/${encodeURIComponent(sessionId)}/model`, { method: 'POST', body: JSON.stringify({ model }) })
   }
 
-  async replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject'): Promise<void> {
+  async replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject', message?: string): Promise<void> {
     await this.request(`/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}/reply`, {
-      method: 'POST', body: JSON.stringify({ decision })
+      method: 'POST', body: JSON.stringify(decision === 'reject' && message ? { decision, message } : { decision })
     })
   }
 

@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { AgentContextUsage, AgentExecutionSettings, AgentRunLimits, AgentSessionInfo, AgentSessionSnapshot, AgentTask, AgentToolRun, AgentUsage } from '@nexgraph/contracts/agent-types'
 
 export type AgentInspection = { id: string; title: string; text?: string; before?: string; after?: string; file?: string }
-const defaults: AgentRunLimits = { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 120_000 }
+const defaults: AgentRunLimits = { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 400_000 }
 const emptyUsage: AgentUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }
 /** Lỗi từ main: `errorMsg` giữ khoá (knownErrors) để `msgText` dịch lúc render, câu lạ giữ nguyên. */
 const pinKeyPrefix = 'nexgraph.agent.pinned.'

@@ -13,6 +13,7 @@ const knownErrors: Record<string, true> = {
   'Không kết nối được tới nhà cung cấp AI': true,
   'Không kết nối được tới nhà cung cấp AI.': true,
   'Trợ lý AI gặp lỗi': true,
+  'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.': true,
   'Đã dừng': true,
   'Nhà cung cấp AI đã thay đổi. Hãy kiểm tra đích nhận và gửi lại câu hỏi.': true,
   'Chưa chọn model hoặc model không còn': true,

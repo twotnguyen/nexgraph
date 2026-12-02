@@ -146,6 +146,7 @@ export const uiEnScreens: Record<string, string> = {
   'NexGraph Tối': 'NexGraph Dark',
   'API key bị từ chối': 'API key rejected',
   'API key bị từ chối. Kiểm tra lại trong Cài đặt.': 'The API key was rejected. Check it in Settings.',
+  'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.': "The free model rejected the request: the free quota is used up or you are not signed in. Open Connect AI → Nex to sign in, or choose another model.",
   'Đã chạm hạn mức hoặc giới hạn tốc độ của nhà cung cấp. Kiểm tra hạn mức rồi thử lại.': "The provider's quota or rate limit has been reached. Check your limits and try again.",
   'Không kết nối được tới nhà cung cấp AI': 'Could not connect to the AI provider',
   'Không kết nối được tới nhà cung cấp AI.': 'Could not connect to the AI provider.',

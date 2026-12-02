@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { AgentService, rememberSecret, scrub, type AgentAccounts, type PiSession, type SessionSpec } from '../src/main/features/agent/session'
+import { AgentService, DEFAULT_RUN_LIMITS, rememberSecret, scrub, type AgentAccounts, type PiSession, type SessionSpec } from '../src/main/features/agent/session'
 import { ASK_TOOLS, EDIT_TOOLS } from '../src/main/features/agent/extension'
 import { TOOL_DEFS } from '../src/main/features/agent/tools'
 import { modeInstruction } from '../src/main/features/agent/skill'
@@ -239,6 +239,9 @@ describe('AgentService (phiên giả)', () => {
   it.each([
     ['401 Unauthorized', 'ai_unauthorized', 'API key bị từ chối. Kiểm tra lại trong Cài đặt.'],
     ['429 Too Many Requests', 'ai_rate_limited', 'Đã chạm hạn mức hoặc giới hạn tốc độ của nhà cung cấp. Kiểm tra hạn mức rồi thử lại.'],
+    // [NEX-free-limit-msg]: cổng miễn phí của OpenCode (Nex) trả FreeUsageLimitError, kể cả kèm mã 429.
+    ['FreeUsageLimitError: Free usage limit reached', 'ai_rate_limited', 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'],
+    ['429 {"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}', 'ai_rate_limited', 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'],
     ['fetch failed: ECONNREFUSED', 'ai_unreachable', 'Không kết nối được tới nhà cung cấp AI.'],
     // AI-05: stream đứt giữa câu trả lời cũng là mất kết nối, không phải "Trợ lý AI gặp lỗi" chung.
     ['stream ended without a finish reason', 'ai_unreachable', 'Không kết nối được tới nhà cung cấp AI.'],
@@ -509,6 +512,18 @@ describe('AgentService durable conversations and task limits', () => {
     expect(rotated.messages).toEqual([])
     await expect(svc.switchSession('p1', first)).rejects.toMatchObject({ code: 'session_not_found' })
     svc.closeAll()
+  })
+
+  it('[NEX-budget] default token budget fits a tool-heavy question and edited limits survive a restart', async () => {
+    const { svc } = setup()
+    expect(svc.getLimits('p1').maxTokens).toBe(400_000)
+    expect(DEFAULT_RUN_LIMITS.maxTokens).toBe(400_000)
+    svc.setLimits('p1', { maxTurns: 12, maxDurationMs: 90_000, maxTokens: 777_000 })
+    const deps = (svc as unknown as { deps: ConstructorParameters<typeof AgentService>[0] }).deps
+    const reopened = new AgentService(deps)
+    expect(reopened.getLimits('p1')).toEqual({ maxTurns: 12, maxDurationMs: 90_000, maxTokens: 777_000 })
+    expect(reopened.getLimits('p2')).toEqual(DEFAULT_RUN_LIMITS)
+    svc.closeAll(); reopened.closeAll()
   })
 
   it('bounded model turns end the task and a new prompt starts with a fresh budget', async () => {
