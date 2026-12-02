@@ -53,6 +53,30 @@ describe('GraphCanvas', () => {
     await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(5))
   })
 
+  it('đồ thị không có nút gốc .#repository (nhập Graphify): lấy nút trung tâm không phải concept làm tâm', async () => {
+    const neighbors = vi.fn(async (_p: string, q: { node: string }) => {
+      if (q.node === '.#repository') throw Object.assign(new Error('Không có nút .#repository'), { name: 'EngineError', code: 'unknown_node' })
+      return hood([q.node, 'x'])
+    })
+    const report = vi.fn(async () => ({ god_nodes: [
+      { node: gnode('ref_nestjs_common#concept', { kind: 'concept' }), degree: 137 },
+      { node: gnode('src/auth/auth.service.ts#AuthService'), degree: 40 }
+    ] }))
+    installNexgraph({ graph: { neighbors, report } as unknown as NexGraphApi['graph'] })
+    render(<div style={{ width: 800, height: 600 }}><GraphCanvas projectId="p1" startNodeId=".#repository" /></div>)
+    await screen.findByText('src/auth/auth.service.ts#AuthService')
+    expect(screen.queryByText(/Không có nút/)).toBeNull()
+    expect(neighbors).toHaveBeenLastCalledWith('p1', expect.objectContaining({ node: 'src/auth/auth.service.ts#AuthService' }))
+  })
+
+  it('lỗi khác unknown_node ở nút gốc vẫn hiện lỗi, không đoán tâm', async () => {
+    const report = vi.fn()
+    installNexgraph({ graph: { neighbors: vi.fn(async () => { throw Object.assign(new Error('engine chết'), { code: 'engine_down' }) }), report } as unknown as NexGraphApi['graph'] })
+    render(<div style={{ width: 800, height: 600 }}><GraphCanvas projectId="p1" startNodeId=".#repository" /></div>)
+    await waitFor(() => expect(document.body.textContent).toMatch(/engine chết|lỗi/i))
+    expect(report).not.toHaveBeenCalled()
+  })
+
   it('re-centres on the clicked node and reports the selection', async () => {
     const neighbors = vi.fn(async (_p: string, q: { node: string }) => hood([q.node, 'x', 'y']))
     const onSelect = renderCanvas(neighbors)
