@@ -308,8 +308,12 @@ export function classifyProviderStatus(status: number, body?: string): ProviderF
   return withDetail({ code: 'ai_bad_request', message: 'Nhà cung cấp AI từ chối yêu cầu.' })
 }
 
+const FREE_LIMIT_MESSAGE = 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'
+
 /** Phân loại chuỗi lỗi thô của provider (dùng khi không có mã HTTP riêng, ví dụ "Kiểm tra kết nối"). */
 export function classifyProviderError(raw: string): ProviderFailure {
+  // Cổng model miễn phí của OpenCode (Nex): hết hạn mức thật hoặc chưa đăng nhập; nói rõ cách xử lý ([NEX-free-limit-msg]).
+  if (/FreeUsageLimit|free usage limit/i.test(raw)) return { code: 'ai_rate_limited', message: FREE_LIMIT_MESSAGE }
   const status = statusOf(raw)
   if (status) return classifyProviderStatus(status, raw)
   if (NETWORK.test(raw)) return { code: 'ai_unreachable', message: 'Không kết nối được tới nhà cung cấp AI.' }
