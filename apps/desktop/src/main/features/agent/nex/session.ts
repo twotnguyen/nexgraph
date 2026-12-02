@@ -11,7 +11,8 @@ export type NexSessionClient = {
   prompt(sessionId: string, text: string): Promise<void>
   interrupt(sessionId: string): Promise<void>
   setModel(sessionId: string, model: { providerID: string; id: string }): Promise<void>
-  replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject'): Promise<void>
+  /** `message` kèm `reject` được OpenCode chuyển cho model thành phản hồi (Permission.CorrectedError). */
+  replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject', message?: string): Promise<void>
   subscribe(listener: (event: { type: string; data?: Record<string, unknown> }) => void): () => void
 }
 
@@ -38,6 +39,8 @@ export type NexSessionOptions = {
   onProviderFailure?: (failure: ProviderFailure) => void
 }
 
+/** Lý do ApprovalGate trả khi người dùng bấm Từ chối: giữ DeclinedError của OpenCode, không gửi phản hồi. */
+const USER_DECLINED = 'Người dùng từ chối thao tác này'
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const asString = (value: unknown): string => typeof value === 'string' ? value : ''
 const errorText = (value: unknown): string => {
@@ -299,9 +302,15 @@ export class NexSession {
     const metadata = isObject(data.metadata) ? data.metadata : {}
     let request: ApprovalRequest | null = null
     let fileRequests: FileApprovalRequest[] = []
-    if (action === 'edit' && this.o.isEdit?.() !== false) {
-      fileRequests = this.editRequests(requestId, metadata, resources) ?? []
-    } else if (action === 'shell' && this.o.isEdit?.() !== false) {
+    // Lý do từ chối khi app không hỏi được người dùng: gửi cho model để nó biết sửa lại thay vì chỉ thấy
+    // "The user declined" ([NEX-edit-silent-reject]); cũng hiện trong dòng công cụ lỗi trên UI.
+    let unshown = 'Không hiển thị được yêu cầu duyệt cho thao tác này.'
+    const writable = this.o.isEdit?.() !== false
+    if (action === 'edit' && writable) {
+      const built = this.editRequests(requestId, metadata, resources)
+      if (typeof built === 'string') unshown = built
+      else fileRequests = built
+    } else if (action === 'shell' && writable) {
       const command = asString(metadata.command) || resources[0] || ''
       if (command) request = { id: requestId, tool: 'command', executable: '/bin/sh', args: ['-c', command], cwd: this.o.root, timeoutMs: 120_000 } satisfies CommandApprovalRequest
     } else if (action === 'webfetch' || action === 'websearch') {
@@ -309,42 +318,50 @@ export class NexSession {
       // dự án ra ngoài (chỉ dẫn độc trong tệp bảo Nex mở `https://…?q=<secret>`).
       const target = asString(action === 'webfetch' ? metadata.url : metadata.query) || resources[0] || ''
       if (target) request = { id: requestId, tool: action, target } satisfies WebApprovalRequest
+    } else if ((action === 'edit' || action === 'shell') && !writable) {
+      unshown = 'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không sửa tệp, không chạy lệnh. Hãy đề xuất thay đổi bằng lời.'
     }
     const requests: ApprovalRequest[] = request ? [request] : fileRequests
-    let decision: ApprovalDecision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt' }
+    let decision: ApprovalDecision = { allow: false, reason: unshown }
     if (requests.length > 0 && this.o.gate) {
       // Một lần sửa có thể đụng nhiều tệp: duyệt từng tệp, tệp nào bị từ chối thì từ chối cả thao tác.
       for (const item of requests) {
         try { decision = await this.o.gate.request(item) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
         if (!decision.allow) break
       }
-      if (!decision.allow && decision.reason === 'Người dùng từ chối thao tác này') {
+      if (!decision.allow && decision.reason === USER_DECLINED) {
         this.rejected = true
         this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
       }
+    } else if (requests.length > 0) {
+      decision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt cho thao tác này.' }
     }
-    try { await this.o.client.replyPermission(sessionId, requestId, decision.allow ? 'once' : 'reject') } catch { /* phiên đã đóng */ }
+    const message = !decision.allow && decision.reason && decision.reason !== USER_DECLINED ? decision.reason : undefined
+    try { await this.o.client.replyPermission(sessionId, requestId, decision.allow ? 'once' : 'reject', message) } catch { /* phiên đã đóng */ }
   }
 
   /**
    * Hộp duyệt cho quyền `edit`. OpenCode 2.4.1 gửi `metadata.files` = `[{ file, patch }]` (một patch cho mỗi
    * tệp, cả khi chỉ sửa một tệp); bản trước gửi `filepath` + `diff`. Trả null khi có tệp không dựng được
    * bản xem trước: đường dẫn ra ngoài dự án, không đọc được an toàn (symlink ra ngoài, lỗi quyền), hay patch
-   * không áp được — khi đó từ chối cả thao tác, không coi là tệp rỗng để dựng diff giả.
+   * không áp được — khi đó từ chối cả thao tác, không coi là tệp rỗng để dựng diff giả. Trả câu lý do thay null.
    */
-  private editRequests(id: string, metadata: Record<string, unknown>, resources: string[]): FileApprovalRequest[] | null {
+  private editRequests(id: string, metadata: Record<string, unknown>, resources: string[]): FileApprovalRequest[] | string {
     const entries = Array.isArray(metadata.files)
       ? metadata.files.map((item) => isObject(item) ? { target: asString(item.file), diff: asString(item.patch) } : { target: '', diff: '' })
       : [{ target: asString(metadata.filepath) || resources[0] || '', diff: asString(metadata.diff) }]
-    if (entries.length === 0) return null
+    if (entries.length === 0) return 'Yêu cầu sửa không kèm tệp nào.'
     const requests: FileApprovalRequest[] = []
     for (const [index, entry] of entries.entries()) {
       const path = this.projectRelative(entry.target)
-      if (!path) return null
+      if (!path) return `Không sửa được ${entry.target || '(không rõ tệp)'}: đường dẫn nằm ngoài dự án.`
       const before = this.readProjectFile(path)
-      if (before === null) return null
+      if (before === null) return `Không đọc được ${path} an toàn (symlink ra ngoài dự án hoặc lỗi quyền), nên không sửa.`
       const after = applyUnifiedPatch(before, entry.diff)
-      if (after === null) return null
+      if (after === null) {
+        return `Không dựng được bản xem trước cho ${path}: đoạn cần thay không khớp nội dung hiện tại của tệp. ` +
+          'Đọc lại tệp rồi gửi oldString khớp nguyên văn (xuống dòng thật, không viết \\n dạng chữ).'
+      }
       requests.push({ id: entries.length === 1 ? id : `${id}#${index + 1}`, tool: 'write', path, before, after })
     }
     return requests
