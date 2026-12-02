@@ -18,6 +18,16 @@ const REVOKE_FAILED = 'Đã đăng xuất trên máy. Chưa xác nhận được
 
 afterEach(() => setLocale('vi'))
 
+
+/**
+ * [FLAKY-SettingsScreen-win] `userEvent.type` gõ từng ký tự và mỗi ký tự dựng lại cả màn Cài đặt; trên máy Windows của
+ * CI bốn ô nhập đã vượt 5 s. Các ca ở đây chỉ cần giá trị cuối của ô, nên bấm vào ô rồi dán một lần.
+ */
+async function fill(el: HTMLElement, text: string): Promise<void> {
+  await userEvent.click(el)
+  await userEvent.paste(text)
+}
+
 describe('SettingsScreen', () => {
   it('switch bật lại các mục thanh trạng thái đã ẩn bằng chuột phải', async () => {
     installNexgraph()
@@ -60,11 +70,11 @@ describe('SettingsScreen', () => {
     await userEvent.selectOptions(await screen.findByLabelText('Vị trí'), 'right')
     expect(localStorage.getItem('nexgraph.chat.dock')).toBe('right')
     localStorage.removeItem('nexgraph.chat.dock')
-    await userEvent.type(screen.getByRole('searchbox', { name: 'Tìm cài đặt' }), 'ollama')
+    await fill(screen.getByRole('searchbox', { name: 'Tìm cài đặt' }), 'ollama')
     expect(screen.getByRole('button', { name: 'Kết nối Ollama local' })).toBeInTheDocument()
     expect(screen.queryByLabelText('API key')).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /Tài khoản AI|Giao diện|Mô hình|Quyền riêng tư/ }).map((b) => b.textContent)).toEqual(['Tài khoản AI'])
-    await userEvent.type(screen.getByRole('searchbox', { name: 'Tìm cài đặt' }), 'zzz')
+    await fill(screen.getByRole('searchbox', { name: 'Tìm cài đặt' }), 'zzz')
     expect(screen.getByText('Không có kết quả')).toBeInTheDocument()
   })
 
@@ -119,7 +129,7 @@ describe('SettingsScreen', () => {
     await screen.findByLabelText('API key')
     const select = screen.getByRole('combobox', { name: 'Nhà cung cấp' })
     await userEvent.selectOptions(select, 'openai')
-    await userEvent.type(screen.getByLabelText('API key'), 'sk-1')
+    await fill(screen.getByLabelText('API key'), 'sk-1')
     await userEvent.click(screen.getByRole('button', { name: 'Lưu key' }))
     expect(api.auth.setKey).toHaveBeenCalledWith('openai', 'sk-1')
   })
@@ -127,10 +137,10 @@ describe('SettingsScreen', () => {
   it('lưu nhà cung cấp tuỳ chỉnh gọi saveCustom và tự chọn model', async () => {
     const { api } = installNexgraph()
     render(<SettingsScreen onBack={() => {}} />)
-    await userEvent.type(await screen.findByLabelText('ID'), 'smoke')
-    await userEvent.type(screen.getByLabelText('Tên hiển thị'), 'Smoke local')
-    await userEvent.type(screen.getByLabelText('Base URL'), 'http://127.0.0.1:9/v1')
-    await userEvent.type(screen.getByLabelText('Tên model'), 'fake')
+    await fill(await screen.findByLabelText('ID'), 'smoke')
+    await fill(screen.getByLabelText('Tên hiển thị'), 'Smoke local')
+    await fill(screen.getByLabelText('Base URL'), 'http://127.0.0.1:9/v1')
+    await fill(screen.getByLabelText('Tên model'), 'fake')
     await userEvent.click(screen.getByRole('button', { name: 'Lưu nhà cung cấp' }))
     expect(api.auth.saveCustom).toHaveBeenCalledWith({ id: 'smoke', label: 'Smoke local', baseUrl: 'http://127.0.0.1:9/v1', model: 'fake' }, undefined)
     expect(api.auth.selectModel).toHaveBeenCalledWith('smoke', 'fake')
@@ -139,11 +149,11 @@ describe('SettingsScreen', () => {
   it('ô Context window tuỳ chọn: nhập số thì gửi kèm, để trống thì không gửi', async () => {
     const { api } = installNexgraph()
     render(<SettingsScreen onBack={() => {}} />)
-    await userEvent.type(await screen.findByLabelText('ID'), 'ctx')
-    await userEvent.type(screen.getByLabelText('Tên hiển thị'), 'Ctx local')
-    await userEvent.type(screen.getByLabelText('Base URL'), 'http://127.0.0.1:9/v1')
-    await userEvent.type(screen.getByLabelText('Tên model'), 'fake')
-    await userEvent.type(screen.getByLabelText('Context window (token)'), '20000')
+    await fill(await screen.findByLabelText('ID'), 'ctx')
+    await fill(screen.getByLabelText('Tên hiển thị'), 'Ctx local')
+    await fill(screen.getByLabelText('Base URL'), 'http://127.0.0.1:9/v1')
+    await fill(screen.getByLabelText('Tên model'), 'fake')
+    await fill(screen.getByLabelText('Context window (token)'), '20000')
     await userEvent.click(screen.getByRole('button', { name: 'Lưu nhà cung cấp' }))
     expect(api.auth.saveCustom).toHaveBeenCalledWith({ id: 'ctx', label: 'Ctx local', baseUrl: 'http://127.0.0.1:9/v1', model: 'fake', contextWindow: 20000 }, undefined)
   })
@@ -151,16 +161,16 @@ describe('SettingsScreen', () => {
   it('Context window không hợp lệ: báo lỗi, khoá nút Lưu, không gọi IPC', async () => {
     const { api } = installNexgraph()
     render(<SettingsScreen onBack={() => {}} />)
-    await userEvent.type(await screen.findByLabelText('ID'), 'bad')
-    await userEvent.type(screen.getByLabelText('Tên hiển thị'), 'Bad')
-    await userEvent.type(screen.getByLabelText('Base URL'), 'http://127.0.0.1:9/v1')
-    await userEvent.type(screen.getByLabelText('Tên model'), 'fake')
+    await fill(await screen.findByLabelText('ID'), 'bad')
+    await fill(screen.getByLabelText('Tên hiển thị'), 'Bad')
+    await fill(screen.getByLabelText('Base URL'), 'http://127.0.0.1:9/v1')
+    await fill(screen.getByLabelText('Tên model'), 'fake')
     const field = screen.getByLabelText('Context window (token)')
-    await userEvent.type(field, '4096.5')
+    await fill(field, '4096.5')
     expect(await screen.findByRole('alert')).toHaveTextContent('Context window phải là số nguyên dương')
     expect(screen.getByRole('button', { name: 'Lưu nhà cung cấp' })).toBeDisabled()
     await userEvent.clear(field)
-    await userEvent.type(field, '2000')
+    await fill(field, '2000')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Lưu nhà cung cấp' })).toBeEnabled()
     expect(api.auth.saveCustom).not.toHaveBeenCalled()
@@ -171,7 +181,7 @@ describe('SettingsScreen', () => {
     render(<SettingsScreen onBack={() => {}} />)
     await screen.findByRole('option', { name: 'openai' })
     const key = screen.getByLabelText('API key')
-    await userEvent.type(key, 'sk-nhap')
+    await fill(key, 'sk-nhap')
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Nhà cung cấp' }), 'openai')
     expect(key).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Lưu key' })).toBeDisabled()
@@ -245,7 +255,7 @@ describe('SettingsScreen', () => {
     render(<SettingsScreen onBack={() => {}} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Đăng nhập' }))
     act(() => emitPrompt({ id: 'openai-codex#1', kind: 'text', message: 'Dán mã' }))
-    await userEvent.type(await screen.findByLabelText('Dán mã'), 'abc')
+    await fill(await screen.findByLabelText('Dán mã'), 'abc')
     await userEvent.click(screen.getByRole('button', { name: 'Gửi' }))
     expect(api.auth.promptReply).toHaveBeenCalledWith('openai-codex#1', 'abc')
   })
