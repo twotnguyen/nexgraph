@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, posix } from 'node:path'
+import { readJson, writeJson } from '../../platform/settings'
 // Chỉ import kiểu: pi là ESM, main là CJS nên giá trị phải nạp bằng loadPi() (docs/spikes/2026-11-pi-monaco-electron.md mục a).
 import type { AgentSession, AgentSessionEvent, ContextUsage, ExtensionAPI, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
 import {
@@ -308,8 +309,12 @@ export function classifyProviderStatus(status: number, body?: string): ProviderF
   return withDetail({ code: 'ai_bad_request', message: 'Nhà cung cấp AI từ chối yêu cầu.' })
 }
 
+const FREE_LIMIT_MESSAGE = 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'
+
 /** Phân loại chuỗi lỗi thô của provider (dùng khi không có mã HTTP riêng, ví dụ "Kiểm tra kết nối"). */
 export function classifyProviderError(raw: string): ProviderFailure {
+  // Cổng model miễn phí của OpenCode (Nex): hết hạn mức thật hoặc chưa đăng nhập; nói rõ cách xử lý ([NEX-free-limit-msg]).
+  if (/FreeUsageLimit|free usage limit/i.test(raw)) return { code: 'ai_rate_limited', message: FREE_LIMIT_MESSAGE }
   const status = statusOf(raw)
   if (status) return classifyProviderStatus(status, raw)
   if (NETWORK.test(raw)) return { code: 'ai_unreachable', message: 'Không kết nối được tới nhà cung cấp AI.' }
@@ -325,7 +330,13 @@ const CANCELLED: AgentEvent = { type: 'error', code: 'ai_cancelled', message: '�
 const PROVIDER_CHANGED = { type: 'error', code: 'ai_provider_changed', message: 'Nhà cung cấp AI đã thay đổi. Hãy kiểm tra đích nhận và gửi lại câu hỏi.' } as const
 const providerChanged = () => new AgentError(PROVIDER_CHANGED.code, PROVIDER_CHANGED.message)
 
-export const DEFAULT_RUN_LIMITS: AgentRunLimits = { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 120_000 }
+/** Ngân sách token cộng dồn đầu vào của mọi lượt gọi model trong tác vụ; một câu Hỏi dùng ~18 tool đã vượt 120k ([NEX-budget]). */
+export const DEFAULT_RUN_LIMITS: AgentRunLimits = { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 400_000 }
+const LIMITS_FILE = 'agent-limits.json'
+const validLimits = (limits: AgentRunLimits | undefined): limits is AgentRunLimits => !!limits &&
+  Number.isSafeInteger(limits.maxTurns) && limits.maxTurns >= 1 &&
+  Number.isSafeInteger(limits.maxTokens) && limits.maxTokens >= 1 &&
+  Number.isSafeInteger(limits.maxDurationMs) && limits.maxDurationMs >= 1 && limits.maxDurationMs <= 2_147_483_647
 
 /** Số context của phiên theo Pi; null khi chưa đáng tin: chưa có số nào (phiên trống, vừa tóm tắt) hoặc cửa sổ model chỉ là giá trị mặc định. `model` (đang chọn) thắng model của phiên Pi, vì phiên chỉ đổi model ở lượt gửi kế tiếp. */
 function contextOf(entry: Pick<Entry, 'windowKnown' | 'live'>, model?: Pick<Model, 'contextWindow'>): AgentContextUsage | null {
@@ -379,15 +390,25 @@ export class AgentService {
     this.executionSettings.set(projectId, { ...settings })
   }
 
-  getLimits(projectId: string): AgentRunLimits { return { ...(this.runLimits.get(projectId) ?? DEFAULT_RUN_LIMITS) } }
+  getLimits(projectId: string): AgentRunLimits {
+    const own = this.runLimits.get(projectId)
+    if (own) return { ...own }
+    const saved = readJson(join(this.deps.dataDir, LIMITS_FILE))[projectId] as AgentRunLimits | undefined
+    if (!validLimits(saved)) return { ...DEFAULT_RUN_LIMITS }
+    const limits = { maxTurns: saved.maxTurns, maxDurationMs: saved.maxDurationMs, maxTokens: saved.maxTokens }
+    this.runLimits.set(projectId, limits)
+    return { ...limits }
+  }
   setLimits(projectId: string, limits: AgentRunLimits): void {
-    if (!limits || !Number.isSafeInteger(limits.maxTurns) || limits.maxTurns < 1 ||
-      !Number.isSafeInteger(limits.maxTokens) || limits.maxTokens < 1 ||
-      !Number.isSafeInteger(limits.maxDurationMs) || limits.maxDurationMs < 1 || limits.maxDurationMs > 2_147_483_647) {
+    if (!validLimits(limits)) {
       throw new AgentError('bad_param', 'Ngân sách phải là số nguyên dương và thời gian phải nằm trong giới hạn bộ đếm của hệ thống')
     }
     this.assertIdle(projectId)
-    this.runLimits.set(projectId, { ...limits })
+    const value = { maxTurns: limits.maxTurns, maxDurationMs: limits.maxDurationMs, maxTokens: limits.maxTokens }
+    this.runLimits.set(projectId, value)
+    // Giới hạn chỉnh trong app giữ qua lần khởi động lại; ghi lỗi thì vẫn dùng trong phiên này.
+    const file = join(this.deps.dataDir, LIMITS_FILE)
+    try { writeJson(file, { ...readJson(file), [projectId]: value }) } catch { /* đĩa chỉ đọc: giữ trong bộ nhớ */ }
   }
 
   setMode(projectId: string, mode: AgentMode): void {

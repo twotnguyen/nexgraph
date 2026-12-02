@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { signalProcessTree } from '../../../platform/engine/launcher'
@@ -73,6 +73,62 @@ export function resolveNexBinary(o: {
   if (o.isPackaged && o.resourcesPath) candidates.push(join(o.resourcesPath, 'opencode', exe))
   candidates.push(join(o.home ?? homedir(), '.opencode', 'bin', exe))
   return candidates.find((path) => exists(path)) ?? null
+}
+
+/** Thư mục ghi pid các sidecar đang chạy (`<dataDir>/pids/<pid>.json`), để lần mở sau dọn tiến trình mồ côi. */
+const PID_DIR = 'pids'
+
+type PidRecord = { pid: number; bin: string }
+
+/** Dòng lệnh của tiến trình `pid`; '' khi không còn hoặc không đọc được. */
+export function processCommand(pid: number, platform: NodeJS.Platform = process.platform): string {
+  try {
+    if (platform === 'win32') {
+      return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }).trim()
+    }
+    return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 }).trim()
+  } catch { return '' }
+}
+
+/**
+ * [N1-A1-orphan] Main chết đột ngột (SIGKILL, crash) thì sidecar Nex nhóm riêng vẫn sống. Lần mở app sau dọn
+ * các pid đã ghi nếu tiến trình đó vẫn là `<bin> serve` của NexGraph (so dòng lệnh để không giết nhầm pid tái dùng).
+ */
+export function reapOrphanNexSidecars(dataDir: string, o: {
+  commandOf?: (pid: number) => string
+  kill?: (pid: number) => void
+  platform?: NodeJS.Platform
+  /** Chỉ dọn bản ghi ghi trước mốc này (lúc app khởi động), không đụng sidecar của lần chạy hiện tại. */
+  before?: number
+} = {}): number[] {
+  const dir = join(dataDir, PID_DIR)
+  let names: string[] = []
+  try { names = readdirSync(dir).filter((name) => /^\d+\.json$/.test(name)) } catch { return [] }
+  const platform = o.platform ?? process.platform
+  const commandOf = o.commandOf ?? ((pid: number) => processCommand(pid, platform))
+  const kill = o.kill ?? ((pid: number) => {
+    if (platform === 'win32') {
+      try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10_000, stdio: 'ignore' }) } catch { /* đã thoát */ }
+      return
+    }
+    try { process.kill(-pid, 'SIGKILL') } catch { try { process.kill(pid, 'SIGKILL') } catch { /* đã thoát */ } }
+  })
+  const killed: number[] = []
+  for (const name of names) {
+    const file = join(dir, name)
+    try { if (o.before !== undefined && statSync(file).mtimeMs >= o.before) continue } catch { continue }
+    try {
+      const record = JSON.parse(readFileSync(file, 'utf8')) as Partial<PidRecord>
+      const pid = Number(record.pid)
+      if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid && typeof record.bin === 'string' && record.bin) {
+        const command = commandOf(pid)
+        if (command.includes(record.bin) && /\bserve\b/.test(command)) { kill(pid); killed.push(pid) }
+      }
+    } catch { /* bản ghi hỏng: bỏ */ }
+    try { unlinkSync(file) } catch { /* đã xoá */ }
+  }
+  return killed
 }
 
 const basicAuth = (password: string): string => `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`
@@ -152,6 +208,15 @@ export class NexSidecar {
     this.child = child
     this.password = password
     this.stderrTail = ''
+    const childPid = child.pid
+    const pidFile = childPid ? join(this.o.dataDir, PID_DIR, `${childPid}.json`) : null
+    if (childPid && pidFile) {
+      try {
+        mkdirSync(join(this.o.dataDir, PID_DIR), { recursive: true })
+        writeFileSync(pidFile, JSON.stringify({ pid: childPid, bin: this.o.bin } satisfies PidRecord), { mode: 0o600 })
+      } catch { /* không ghi được thì chỉ mất khả năng dọn mồ côi */ }
+      child.once('exit', () => { try { unlinkSync(pidFile) } catch { /* đã xoá */ } })
+    }
     let buffered = ''
     let stderr = ''
     let port = 0

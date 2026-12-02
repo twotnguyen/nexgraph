@@ -76,3 +76,43 @@ def test_root_with_more_files_than_detail_keeps_most_symbols(tmp_path, index_pro
     refresh_project(store, tmp_path)
     m = build_map(store.conn, None, detail=2)
     assert len(m["nodes"]) == 2 and m["truncated"] is True and "file:f3.py" in {n["id"] for n in m["nodes"]}
+
+
+def test_external_file_has_readable_label(tmp_path):
+    """[UI-external-name]: tệp tổng hợp của nút ngoài dự án không lộ tên nội bộ trên Kiến trúc/Bản đồ (ADR 0025)."""
+    import json as _json
+
+    from nexgraph_engine.analysis.arch.builder import build_view
+    from nexgraph_engine.analysis.arch.map import build_map
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.indexing.graphify_import import EXTERNAL_FILE, import_graph_json
+    from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_LABEL
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "app.py").write_text("import requests\n\ndef go():\n    requests.get('x')\n", encoding="utf-8")
+    out = root / ".nexgraph"
+    out.mkdir()
+    (out / "graph.json").write_text(_json.dumps({
+        "nodes": [
+            {"id": "app_go", "label": "go()", "_callable": True, "_origin": "ast",
+             "source_file": "app.py", "source_location": "L3"},
+            {"id": "requests_get", "label": "get()", "_callable": True, "_origin": "ast"},
+        ],
+        "links": [{"source": "app_go", "target": "requests_get", "relation": "calls",
+                   "source_location": "L4", "confidence": "EXTRACTED"}],
+    }), encoding="utf-8")
+    store = GraphStore(open_graph_db(tmp_path / "graph.db"))
+    import_graph_json(store, root, out / "graph.json")
+    assert store.get_node("requests_get#variable").file == EXTERNAL_FILE
+
+    view = build_view(store.conn)
+    ext = next(b for b in view.blocks if b.id == f"file:{EXTERNAL_FILE}")
+    assert ext.label == EXTERNAL_LABEL
+    assert all("graphify" not in b.label for b in view.blocks)
+    assert any(l.target == ext.id for l in view.links)
+
+    m = build_map(store.conn)
+    node = next(n for n in m["nodes"] if n["id"] == f"file:{EXTERNAL_FILE}")
+    assert node["label"] == EXTERNAL_LABEL

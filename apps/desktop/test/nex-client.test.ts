@@ -55,13 +55,18 @@ describe('NexClient', () => {
 
   it('trả lời permission đúng đường dẫn và decision', async () => {
     const seen: string[] = []
+    const bodies: unknown[] = []
     const { url } = await start((req, res) => {
       seen.push(`${req.method} ${req.url}`)
-      res.statusCode = 204; res.end()
+      let raw = ''
+      req.on('data', (chunk) => { raw += chunk })
+      req.on('end', () => { if (req.url?.includes('/permission/')) bodies.push(JSON.parse(raw)); res.statusCode = 204; res.end() })
     })
     const client = new NexClient({ baseUrl: url, secret: 'pw' })
     await client.replyPermission('ses_1', 'per_1', 'once')
+    await client.replyPermission('ses_1', 'per_2', 'reject', 'đoạn cần thay không khớp')
     await client.interrupt('ses_1')
-    expect(seen).toEqual(['POST /api/session/ses_1/permission/per_1/reply', 'POST /api/session/ses_1/interrupt'])
+    expect(seen).toEqual(['POST /api/session/ses_1/permission/per_1/reply', 'POST /api/session/ses_1/permission/per_2/reply', 'POST /api/session/ses_1/interrupt'])
+    expect(bodies).toEqual([{ decision: 'once' }, { decision: 'reject', message: 'đoạn cần thay không khớp' }])
   })
 })

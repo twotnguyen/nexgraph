@@ -11,13 +11,13 @@ const flush = async (): Promise<void> => { for (let i = 0; i < 8; i++) await new
 /** Client giả phát lại chuỗi sự kiện ghi từ spike A2 (drive2.py/events2.jsonl). */
 function fakeClient() {
   let listener: ((event: { type: string; data?: Record<string, unknown> }) => void) | null = null
-  const calls = { prompt: [] as string[], interrupt: 0, replies: [] as { id: string; decision: string }[], created: [] as unknown[] }
+  const calls = { prompt: [] as string[], interrupt: 0, replies: [] as { id: string; decision: string; message?: string }[], created: [] as unknown[] }
   const client: NexSessionClient = {
     async createSession(input) { calls.created.push(input); return { id: 'ses_1' } },
     async prompt(_sid, text) { calls.prompt.push(text) },
     async interrupt() { calls.interrupt++ },
     async setModel() {},
-    async replyPermission(_sid, id, decision) { calls.replies.push({ id, decision }) },
+    async replyPermission(_sid, id, decision, message) { calls.replies.push({ id, decision, ...(message ? { message } : {}) }) },
     subscribe(fn) { listener = fn; return () => { listener = null } }
   }
   return { client, calls, emit: (event: { type: string; data?: Record<string, unknown> }) => listener?.(event) }
@@ -122,7 +122,7 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     expect(calls.replies.at(-1)).toEqual({ id: 'per_1', decision: 'once' })
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_2', action: 'edit', resources: ['note.txt'], metadata: { filepath: 'note.txt', diff } } })
     await flush()
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_2', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_2', decision: 'reject', message: expect.any(String) })
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
   })
@@ -166,14 +166,41 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_multi', action: 'edit', resources: ['a.txt', 'b.txt'], metadata: { files: [{ file: 'a.txt', patch: add('a.txt', 'a') }, { file: 'b.txt', patch: add('b.txt', 'b') }] } } })
     await flush()
     expect(request.mock.calls.map(([item]) => [item.id, (item as { path: string }).path])).toEqual([['per_multi#1', 'a.txt'], ['per_multi#2', 'b.txt']])
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_multi', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_multi', decision: 'reject', message: expect.any(String) })
     request.mockClear()
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_out', action: 'edit', resources: ['a.txt'], metadata: { files: [{ file: 'a.txt', patch: add('a.txt', 'a') }, { file: '../ngoai.txt', patch: add('../ngoai.txt', 'x') }] } } })
     await flush()
     expect(request).not.toHaveBeenCalled()
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_out', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_out', decision: 'reject', message: expect.any(String) })
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
+  })
+
+  it('[NEX-edit-silent-reject] patch không khớp: không hỏi người dùng, gửi lý do cho model; người dùng từ chối thì không kèm lý do', async () => {
+    const { client, calls, emit } = fakeClient()
+    const request = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: false, reason: 'Người dùng từ chối thao tác này' }))
+    const root = mkdtempSync(join(tmpdir(), 'n1a1-session-'))
+    writeFileSync(join(root, 'a.ts'), 'const a = 1\nconst b = 2\n')
+    const failures: ProviderFailure[] = []
+    const session = sessionOf(client, { root, gate: { request }, onProviderFailure: (f) => failures.push(f) })
+    session.subscribe(() => {})
+    const running = session.prompt('sửa')
+    await flush()
+    // oldString có "\\n" dạng chữ: OpenCode dựng patch với dòng không có trong tệp.
+    const bad = '--- a.ts\n+++ a.ts\n@@ -1,1 +1,1 @@\n-const a = 1\\nconst b = 2\n+const a = 3\n'
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_bad', action: 'edit', resources: ['a.ts'], metadata: { files: [{ file: 'a.ts', patch: bad }] } } })
+    await flush()
+    expect(request).not.toHaveBeenCalled()
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_bad', decision: 'reject', message: expect.stringContaining('a.ts') })
+    expect(calls.replies.at(-1)?.message).toContain('oldString')
+    expect(failures).toEqual([])
+    const good = '--- a.ts\n+++ a.ts\n@@ -1,1 +1,1 @@\n-const a = 1\n+const a = 3\n'
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_no', action: 'edit', resources: ['a.ts'], metadata: { files: [{ file: 'a.ts', patch: good }] } } })
+    await flush()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(calls.replies.at(-1)).toEqual({ id: 'per_no', decision: 'reject' })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await running.catch(() => {})
   })
 
   it('chế độ Hỏi không hỏi duyệt ghi/lệnh, trả reject ngay', async () => {
@@ -186,7 +213,7 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_3', action: 'shell', resources: ['rm -rf .'] } })
     await flush()
     expect(request).not.toHaveBeenCalled()
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_3', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_3', decision: 'reject', message: expect.stringContaining('chỉ đọc') })
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
   })
@@ -221,7 +248,7 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_empty', action: 'webfetch', resources: [], metadata: {} } })
     await flush()
     expect(request).not.toHaveBeenCalled()
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_empty', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_empty', decision: 'reject', message: expect.any(String) })
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
   })
@@ -241,7 +268,7 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_link', action: 'edit', resources: ['link/secret.txt'], metadata: { filepath: 'link/secret.txt', diff } } })
     await flush()
     expect(request).not.toHaveBeenCalled()
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_link', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_link', decision: 'reject', message: expect.any(String) })
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
   })
@@ -259,11 +286,11 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_dotdot', action: 'edit', resources: ['../outside.txt'], metadata: { filepath: '../outside.txt', diff } } })
     await flush()
     expect(request).not.toHaveBeenCalled()
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_dotdot', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_dotdot', decision: 'reject', message: expect.any(String) })
     emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_dir', action: 'edit', resources: ['dir'], metadata: { filepath: 'dir', diff } } })
     await flush()
     expect(request).not.toHaveBeenCalled()
-    expect(calls.replies.at(-1)).toEqual({ id: 'per_dir', decision: 'reject' })
+    expect(calls.replies.at(-1)).toMatchObject({ id: 'per_dir', decision: 'reject', message: expect.any(String) })
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
   })
