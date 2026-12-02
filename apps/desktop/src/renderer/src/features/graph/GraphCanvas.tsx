@@ -52,6 +52,16 @@ function sizes(nodes: GraphNode[], edges: GraphEdge[]): Record<string, number> {
 
 interface View { boxes: boolean; pos: Record<string, { x: number; y: number }>; size: Record<string, number>; edges: Edge[]; raw: Map<string, GraphNode>; truncated: boolean; total?: number | null }
 
+/** Tâm thay thế khi không có nút gốc: nút có bậc cao nhất trong báo cáo, bỏ qua nút khái niệm (thư viện ngoài) nếu có nút mã. */
+export async function fallbackRoot(projectId: string): Promise<string | null> {
+  try {
+    const gods = (await window.nexgraph.graph.report(projectId)).god_nodes ?? []
+    return (gods.find((g) => g.node.kind !== 'concept') ?? gods[0])?.node.id ?? null
+  } catch {
+    return null // không có báo cáo: giữ lỗi gốc cho người dùng thấy
+  }
+}
+
 export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId, onSelect, highlights, onNodeContextMenu, overlay, onClearOverlay, onBackToRoot }: Props) {
   const theme = useTheme()
   const locale = useLocale()
@@ -77,7 +87,17 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
     setError(null)
     setHover(null)
     ;(async () => {
-      const hood = overlay ?? (await window.nexgraph.graph.neighbors(projectId, { node: hoodCenter!, depth: 1, limit: LIMIT }))
+      let hood
+      try {
+        hood = overlay ?? (await window.nexgraph.graph.neighbors(projectId, { node: hoodCenter!, depth: 1, limit: LIMIT }))
+      } catch (err) {
+        // Đồ thị nhập từ Graphify không có nút gốc `.#repository`: lấy nút trung tâm nhất (ưu tiên nút mã) làm tâm.
+        if (overlay || hoodCenter !== startNodeId || (err as { code?: string } | null)?.code !== 'unknown_node') throw err
+        const hub = await fallbackRoot(projectId)
+        if (!hub) throw err
+        if (alive) setCenter(hub)
+        return
+      }
       const size = sizes(hood.nodes, hood.edges)
       const boxes = overlay != null
       let pos: Record<string, { x: number; y: number }>
