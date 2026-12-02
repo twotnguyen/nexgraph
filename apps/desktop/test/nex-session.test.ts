@@ -37,6 +37,15 @@ describe('applyUnifiedPatch', () => {
     expect(applyUnifiedPatch('one\ntwo\nthree\n', diff)).toBe('one\nTWO\nthree\n')
   })
 
+  it('công cụ patch (apply_patch) của OpenCode 2.4.1: patch đã bỏ thụt lề chung vẫn áp đúng lên mã thụt lề', () => {
+    // Bộ cài alpha.3, model gpt-6-luna: metadata.files[].patch qua TG() bỏ 2 dấu cách chung của mọi dòng.
+    const before = 'export class StringUtilService {\n  async hash(value: string) {\n    return value\n  }\n\n  async compare(value: string, valueHashed: string) {\n    return await bcrypt.compare(value, valueHashed);\n  }\n}\n'
+    const dedented = '--- a.ts\n+++ a.ts\n@@ -4,4 +4,5 @@\n }\n \n+// So khớp mật khẩu với bản đã băm\n async compare(value: string, valueHashed: string) {\n   return await bcrypt.compare(value, valueHashed);\n'
+    expect(applyUnifiedPatch(before, dedented)).toBe(before.replace('  async compare(', '  // So khớp mật khẩu với bản đã băm\n  async compare('))
+    // Không đoán bừa: ngữ cảnh khác nội dung thì vẫn null.
+    expect(applyUnifiedPatch(before, '@@ -6,1 +6,1 @@\n-async khac() {\n+async x() {\n')).toBeNull()
+  })
+
   it('trả null khi bối cảnh không khớp (không đoán bừa cho hộp duyệt)', () => {
     expect(applyUnifiedPatch('a\nb\n', '@@ -1,2 +1,2 @@\n a\n-c\n+d\n')).toBeNull()
     expect(applyUnifiedPatch('', 'not a diff')).toBeNull()
