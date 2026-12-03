@@ -11,15 +11,17 @@ import json
 import time
 from pathlib import Path
 
-from nexgraph_engine.pipeline.applied import applied_manifest, mark_applied
+from nexgraph_engine.pipeline.applied import applied_manifest, built_with_legacy, mark_applied
 from nexgraph_engine.pipeline.mode import LEGACY, pipeline_mode
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import INCREMENTAL_STEPS, run_step
 
 
 def use_pipeline_refresh(root: Path) -> bool:
-    """Dự án có đồ thị pipeline (`.nexgraph/graph.json`) và không bị ép legacy (R-N3)."""
-    return pipeline_mode() != LEGACY and (Path(root) / ".nexgraph" / "graph.json").is_file()
+    """Dự án có đồ thị pipeline (`.nexgraph/graph.json`), không bị ép legacy (R-N3), và lần đầy đủ
+    gần nhất cũng chạy pipeline (N2-E2-legacy-mix: graph.json cũ còn lại sau một job legacy)."""
+    return (pipeline_mode() != LEGACY and (Path(root) / ".nexgraph" / "graph.json").is_file()
+            and not built_with_legacy(root))
 
 
 def _read_manifest(path: Path) -> dict | None:

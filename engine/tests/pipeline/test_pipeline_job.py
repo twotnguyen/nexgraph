@@ -131,3 +131,34 @@ def test_subdir_index_falls_back_to_legacy(api, copy_fixture, monkeypatch):
             break
     assert job["state"] == "done", job
     assert job["result"]["pipeline"] == "legacy" and job["result"]["fallback_reason"] == "subdir"
+
+
+def _index_with(api, pid, body):
+    r = api.post(f"/v1/projects/{pid}/index", json=body)
+    assert r.status_code == 202, r.text
+    for _ in range(1800):
+        job = api.get(f"/v1/jobs/{r.json()['job_id']}").json()
+        if job["state"] in ("done", "error", "cancelled"):
+            return job
+        time.sleep(0.1)
+    raise AssertionError("job không kết thúc")
+
+
+def test_refresh_follows_path_of_last_full_index(api, pipeline_root, monkeypatch):
+    """[N2-E2-legacy-mix] Lần đầy đủ gần nhất chạy legacy (fallback) thì refresh cũng legacy, dù graph.json
+    của lần pipeline trước vẫn còn; trộn hai đường làm nhãn lẫn `greet`/`greet()`."""
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
+    pid = api.open(pipeline_root)["project_id"]
+    assert api.index(pid, timeout=180)["result"]["pipeline"] == "graphify"
+
+    job = _index_with(api, pid, {"include_docs": True})
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+    assert (pipeline_root / ".nexgraph" / "graph.json").is_file()
+    (pipeline_root / "app.py").write_text((pipeline_root / "app.py").read_text() + "\n\ndef added():\n    return 1\n")
+    body = api.post(f"/v1/projects/{pid}/refresh").json()
+    assert body["status"] == "ok" and body["pipeline"] != "graphify", body
+
+    job = _index_with(api, pid, {"include_docs": False})
+    assert job["result"]["pipeline"] == "graphify", job
+    (pipeline_root / "app.py").write_text((pipeline_root / "app.py").read_text() + "\n\ndef added_again():\n    return 2\n")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["pipeline"] == "graphify"
