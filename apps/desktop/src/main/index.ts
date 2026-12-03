@@ -17,6 +17,7 @@ import { externalWebUrl, isSameDocument } from './platform/external-links'
 import { accountDevHooks } from './app/dev-hooks'
 import { installPermissionHandlers } from './app/permissions'
 import { getMenuLocale, installAppMenu, setCheckUpdatesHandler } from './app/appMenu'
+import { titlebarWindowOptions } from './app/titlebar'
 import { Updater, electronUpdateEnv } from './app/update/updater'
 import { WindowSet } from './app/windows'
 import { PAGES_PARTITION, attachGraphPageWebview, bindGraphPageGuest, installGraphPagesProtocol, registerGraphPageScheme, wireGraphPageContents } from './features/graph-pages/protocol'
@@ -85,6 +86,7 @@ async function createWindow(show = true): Promise<void> {
     height: 800,
     show: false,
     title: 'NexGraph',
+    ...titlebarWindowOptions(process.platform),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

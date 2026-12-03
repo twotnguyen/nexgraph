@@ -218,6 +218,7 @@ export const uiEnEditor: Record<string, string> = {
   'Nhánh {name}': 'Branch {name}',
   'Giao diện: {name}': 'Theme: {name}',
   'Chọn chủ đề màu · ⌘K ⌘T': 'Select theme · ⌘K ⌘T',
+  'Menu ứng dụng': 'Application menu',
   'Đã cài {name} {version}': 'Installed {name} {version}',
   'Cài từ thư mục…': 'Install from folder…',
   'Chưa cài extension nào.': 'No extensions installed.',

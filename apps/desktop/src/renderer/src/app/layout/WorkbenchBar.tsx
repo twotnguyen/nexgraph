@@ -4,7 +4,7 @@ import { Icon, type IconName, Logo } from '../../shared/ui/icons'
 import { PopoverMenu, type MenuItem } from '../../shared/ui/PopoverMenu'
 import { NotificationCenter } from '../../shared/ui/NotificationCenter'
 import { runCommand } from '../../shared/lib/commands'
-import { THEMES, useTheme, useThemeId } from '../../shared/lib/useTheme'
+import { THEMES, observeTheme, useTheme, useThemeId } from '../../shared/lib/useTheme'
 import { ThemePickerHost, openThemePicker } from './ThemePicker'
 
 const action = (label: string, id: string, icon: IconName = 'check'): MenuItem => ({ label, icon, onSelect: () => { runCommand(id) } })
@@ -45,6 +45,19 @@ export function QuickActionBar() {
     </div>
   )
 }
+/**
+ * Windows/Linux: thanh này thay thanh tiêu đề native (main/app/titlebar.ts) — kéo được cửa sổ,
+ * nút ☰ mở menu ứng dụng, nút thu nhỏ/phóng to/đóng của hệ điều hành đổi màu theo theme.
+ */
+const customTitlebar = (): boolean => window.nexgraph?.window?.customTitlebar === true
+
+function syncTitlebarColors(): void {
+  const style = getComputedStyle(document.documentElement)
+  const color = style.getPropertyValue('--color-surface').trim()
+  const symbolColor = style.getPropertyValue('--color-muted').trim()
+  if (color && symbolColor) void window.nexgraph.window?.setTitlebarColors?.({ color, symbolColor }).catch(() => {})
+}
+
 export function WorkbenchBar({ project }: { project?: { project_id: string; name: string } | null }) {
   const dark = useTheme() === 'dark'
   const themeId = useThemeId()
@@ -66,9 +79,21 @@ export function WorkbenchBar({ project }: { project?: { project_id: string; name
     }
   }, [projectId])
 
+  const titlebar = customTitlebar()
+  useEffect(() => {
+    if (!titlebar) return
+    syncTitlebarColors()
+    return observeTheme(syncTitlebarColors)
+  }, [titlebar])
+
   return (
-    <header className="workbench-bar">
+    <header className={titlebar ? 'workbench-bar workbench-bar--titlebar' : 'workbench-bar'}>
       <div className="workbench-brand">
+        {titlebar && <button type="button" className="workbench-menu" aria-label={tr('Menu ứng dụng')} title={tr('Menu ứng dụng')} aria-haspopup="menu"
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect()
+            void window.nexgraph.menu?.popup?.({ x: rect.left, y: rect.bottom }).catch(() => {})
+          }}><Icon name="menu" size={14} /></button>}
         <Logo size={16} />
         {project ? <span className="workbench-project" title={project.name}>{project.name}</span> : <span>NexGraph</span>}
         {branch && <span className="workbench-branch" title={tr('Nhánh {name}', { name: branch })}><Icon name="branch" size={13} />{branch}</span>}

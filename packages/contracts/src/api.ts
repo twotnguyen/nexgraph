@@ -168,12 +168,18 @@ export interface NexGraphApi {
   /** Tạo cửa sổ NexGraph mới (menu File → New Window). */
   window?: {
     openNew(): Promise<void>
+    /** Windows/Linux: thanh trên cùng của app thay thanh tiêu đề native (nút ☰ + vùng kéo + chừa chỗ nút cửa sổ). macOS: false. */
+    customTitlebar?: boolean
+    /** Đổi màu nút thu nhỏ/phóng to/đóng theo theme (chỉ có tác dụng khi `customTitlebar`). Màu hex hoặc rgb(). */
+    setTitlebarColors?(colors: { color: string; symbolColor: string }): Promise<void>
   }
   /** Menu hệ thống File/Edit/View do main dựng; renderer đăng ký để chạy lệnh. */
   menu?: {
     onAction(cb: (action: AppMenuAction) => void): () => void
     /** Đổi nhãn menu native theo ngôn ngữ UI (main dựng lại thanh menu). */
     setLocale(locale: 'vi' | 'en'): Promise<void>
+    /** Mở menu ứng dụng dạng popup tại toạ độ trong cửa sổ (nút ☰ khi `window.customTitlebar`). */
+    popup?(at: { x: number; y: number }): Promise<void>
   }
   /** Màn Giấy phép mã nguồn mở: đọc `THIRD_PARTY_LICENSES.md` đã đóng gói (Resources) hoặc ở gốc repo khi dev. */
   licenses?: {

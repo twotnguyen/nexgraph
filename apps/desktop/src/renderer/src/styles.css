@@ -2618,6 +2618,19 @@ body { font-size: 13px; }
 }
 
 .workbench-brand { min-width: 0; gap: 8px; font-size: 12px; font-weight: 600; }
+/* Windows/Linux: thanh của app là thanh tiêu đề (main/app/titlebar.ts, cao TITLEBAR_HEIGHT). Kéo được cửa sổ;
+   nút vẫn bấm được; chừa chỗ bên phải cho nút cửa sổ của hệ điều hành (Window Controls Overlay). */
+.workbench-bar--titlebar {
+  height: 34px;
+  padding-inline: 4px calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+/* Chỉ cụm logo/tên dự án kéo được. Nút và popup render trong thanh (bảng thông báo, lớp hộp chọn theme phủ cả
+   cửa sổ) phải no-drag, không thì trên Windows bấm vào chúng thành kéo cửa sổ. */
+.workbench-bar--titlebar > :not(.workbench-brand), .workbench-bar--titlebar button { -webkit-app-region: no-drag; }
+.workbench-menu { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 24px; padding: 0; color: var(--color-muted); border: 0; border-radius: 6px; background: transparent; }
+.workbench-menu:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 7%, transparent); }
 .workbench-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workbench-branch { display: inline-flex; align-items: center; gap: 4px; color: var(--color-muted); font-weight: 400; white-space: nowrap; }
 .workbench-branch::before { content: '/'; margin-inline-end: 4px; color: var(--color-border); }
