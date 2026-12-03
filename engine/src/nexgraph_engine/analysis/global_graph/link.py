@@ -158,9 +158,70 @@ def _read_source(root: Path, rel: str) -> str:
         return ""  # tệp ngoài dự án (nguồn từ URL) hoặc đã mất
 
 
+def _vendor_member_graph(m: Member) -> nx.Graph | None:
+    """Graph thành viên lấy thẳng từ `.nexgraph/graph.json` khi dự án được lập chỉ mục bằng pipeline vendor.
+
+    Đường pipeline không ghi `tham_chieu_chua_phan_giai`/`kieu_bien` và nối lớp→method bằng `CONTAINS`, nên
+    graph dựng từ CSDL không có gì cho hai lượt vendor. graph.json thì có sẵn `metadata.unresolved_calls`,
+    `_callable_class` và cạnh `method`. Chỉ giữ nút symbol còn trong CSDL (id CSDL = `<id vendor>#<loại>`),
+    khoá nút theo id CSDL để cạnh ghi ra khớp `nut.id_nut`. `None` khi không có graph.json hoặc không khớp.
+    """
+    path = m.info.path / ".nexgraph" / "graph.json"
+    if not path.is_file():
+        return None
+    marks = ",".join("?" * len(SYMBOL_KINDS))
+    db_ids = {r[0].rpartition("#")[0]: r[0] for r in m.conn.execute(
+        f"SELECT id_nut FROM nut WHERE loai_nut IN ({marks})", SYMBOL_KINDS) if "#" in r[0]}
+    if not db_ids:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    pid, G, keys = m.project_id, nx.Graph(), {}
+    for n in data.get("nodes") or ():
+        if not isinstance(n, dict) or n.get("id") not in db_ids:
+            continue
+        local = db_ids[n["id"]]
+        keys[n["id"]] = gid(pid, local)
+        metadata = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
+        calls = [{**c, "line": _line(c.get("line"))} for c in metadata.get("unresolved_calls") or () if isinstance(c, dict)]
+        G.add_node(keys[n["id"]], label=n.get("label"), source_file=n.get("source_file"), repo=pid, local_id=local,
+                   _callable_class=bool(n.get("_callable_class")), source_location=n.get("source_location"),
+                   metadata={**metadata, "unresolved_calls": calls} if calls else metadata)
+    if not keys:
+        return None
+    for e in data.get("links") or data.get("edges") or ():
+        if isinstance(e, dict) and e.get("source") in keys and e.get("target") in keys:
+            G.add_edge(keys[e["source"]], keys[e["target"]], relation=e.get("relation"))
+    return G
+
+
+def _line(value) -> int | None:
+    """`L7` hoặc `7` -> 7 (vendor ghi dòng dạng chuỗi `L<số>`)."""
+    text = str(value or "").removeprefix("L")
+    return int(text) if text.isdigit() else None
+
+
+def _top_level(c: sqlite3.Connection) -> dict[str, list[str]]:
+    """Tên trần -> nút hàm/lớp cấp cao nhất (không lồng): đích của lượt import tên trần."""
+    marks = ",".join("?" * len(("function", *CLASS_KINDS)))
+    top: dict[str, list[str]] = defaultdict(list)
+    for r in c.execute(f"SELECT id_nut, nhan, ten_day_du FROM nut WHERE loai_nut IN ({marks})", ("function", *CLASS_KINDS)):
+        if r[2] == r[1]:
+            top[r[1]].append(r[0])
+    return top
+
+
 def member_graph(m: Member) -> tuple[nx.Graph, dict]:
     """Graph gọn của một thành viên cho lượt vendor, kèm dữ kiện cho lượt import (`imports`, `bare`, `top`)."""
     c, pid = m.conn, m.project_id
+    if not c.execute("SELECT 1 FROM tham_chieu_chua_phan_giai LIMIT 1").fetchone():
+        vendor = _vendor_member_graph(m)
+        if vendor is not None:  # lập chỉ mục bằng pipeline: chưa có lời gọi tên trần cho lượt import
+            return vendor, {"imported": {}, "bare": [], "top": _top_level(c)}
     G = nx.Graph()
     marks = ",".join("?" * len(SYMBOL_KINDS))
     rows = c.execute(

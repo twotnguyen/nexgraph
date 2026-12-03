@@ -203,3 +203,23 @@ def test_global_store_reads_empty_before_schema(tmp_path):
     sqlite3.connect(tmp_path / "global.db").close()  # tệp mới tạo, chưa có schema (đang tạo dở)
     g = GlobalStore(tmp_path)
     assert g.members(read_only=True) == [] and g.edges(read_only=True) == []
+
+
+def test_pipeline_index_still_links_member_calls(api, copy_fixture, monkeypatch):
+    """[ENG-global-pipeline] Lập chỉ mục bằng pipeline vendor (mặc định của app) không ghi `tham_chieu_chua_phan_giai`
+    hay `kieu_bien`: lượt nối đọc `metadata.unresolved_calls` trong graph.json, id cạnh vẫn là id nút trong CSDL."""
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
+    pids = []
+    for name in ("global_ts_lib", "global_ts_app"):
+        p = api.open(copy_fixture(name))
+        assert api.index(p["project_id"], timeout=120)["state"] == "done"
+        pids.append(p["project_id"])
+    services = api.app.state.services
+    lib, app = pids
+    g = GlobalStore(services.data_dir)
+    g.add(lib), g.add(app)
+    assert relink(services.data_dir, services.registry)["edges"] >= 1
+    rows = g.edges()
+    assert ("src_cart_checkout#function", "src_calculator_calculator_add#method", "member_call") in _calls(rows)
+    assert all(r["du_an_nguon"] == app and r["du_an_dich"] == lib for r in rows)
+    assert cross_repo_impact(services.data_dir, lib, ["src_calculator_calculator_add#method"])[0]["node_id"] == "src_cart_checkout#function"
