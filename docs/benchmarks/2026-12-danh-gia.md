@@ -239,6 +239,7 @@ Tổng thời gian engine: 1.27, 1.27, 1.31 s (trung vị 1.27 s). Phần còn l
 - **Chưa chạy trên Windows**; CI của `main` mới nhất chưa xác nhận xanh (chưa push; lần chạy gần nhất `43363591920` có 3 test đỏ trên `windows-latest`, đã sửa cục bộ ở H0 nhưng chưa có bằng chứng CI).
 - **Chưa chạy với nhà cung cấp AI thật**: chat mới được kiểm với máy chủ giả (`fake-llm.mjs`) và test đơn vị.
 - **Độ đúng** chấm trên 24 tệp của 2 dự án bằng nhãn nháp của một agent, đã sửa sau khi xem kết quả (§2.1). Python: `self.x.method()` với `x` gán trong `__init__`, `import` theo gốc `sys.path` khác gốc dự án và bí danh import chưa được nối; cùng cặp gọi nhiều lần trong một tệp chỉ giữ lần đầu (thừa hưởng). TypeScript: lớp cha là biểu thức bị bỏ; `TESTED_BY` mức lớp.
+- **TypeScript không có quan hệ kiểm thử trên pipeline mặc định:** đường nhập mới không tạo cạnh `TESTED_BY` cho tệp `*.spec.ts` (NestJS 0/15; Python vẫn có), nên vùng ảnh hưởng và "test nên chạy" của dự án TS không gợi ý test (§2.5). Ghi là hạn chế đã biết, không sửa trong đóng băng tính năng (03/12/2026).
 - **Hook git** không hỗ trợ `core.hooksPath` (husky…) và worktree.
 - **Cấu hình tích hợp agent** (Claude Code, Cursor, VS Code, OpenCode) lấy theo mã của công cụ tham khảo, chưa đối chiếu tài liệu chính thức và chưa thử với chính các công cụ đó.
 - **Task bị cắt hoặc chưa làm trọn:** Task 3 bước 4 (đồng hồ bấm tay trên app), Task 4 (chạy agent), Task 5 (khảo sát), Task 6 bước 1 (ảnh trên app thật), bước 3 (3 lần liên tiếp trên app) và bước 4 (video), Task 7 bước 3–4 (Windows, gắn thẻ). Xem từng mục.
