@@ -172,9 +172,13 @@ export class NexSidecar {
     this.stopped = false
     this.restarts = 0
     this._status = 'starting'
-    const run = this.spawnOnce().catch((error: unknown) => {
-      this._status = 'failed'
-      this.startup = null
+    // Lần chạy cũ (đã bị stop() hoặc lần mới thay chỗ) lỗi muộn thì không được xoá `startup`/ghi đè
+    // trạng thái của lần chạy hiện tại, nếu không start() kế tiếp sinh thêm tiến trình.
+    const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+      if (this.startup === run) {
+        this.startup = null
+        if (!this.stopped) this._status = 'failed'
+      }
       throw error
     })
     this.startup = run
@@ -347,9 +351,11 @@ export class NexSidecar {
       this.restartTimer = null
       if (this.stopped) return
       // Ghi vào `startup` để start() gọi trong lúc đang khởi động lại chờ chung, không spawn thêm.
-      const run = this.spawnOnce().catch((error: unknown) => {
-        this._status = 'failed'
-        if (this.startup === run) this.startup = null
+      const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+        if (this.startup === run) {
+          this.startup = null
+          if (!this.stopped) this._status = 'failed'
+        }
         throw error
       })
       this.startup = run

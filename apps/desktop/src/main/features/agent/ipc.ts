@@ -92,7 +92,13 @@ const nexKind = (value: unknown): 'oauth' | 'command' => {
 const nexAnswers = (value: unknown): Record<string, unknown> | undefined => {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AgentError('bad_param', 'Tham số không hợp lệ')
-  return value as Record<string, unknown>
+  // Ô của biểu mẫu đăng nhập: chuỗi/boolean, có giới hạn — renderer không được tin cậy.
+  const entries = Object.entries(value)
+  if (entries.length > 32 || entries.some(([key, item]) => key.length > 128 ||
+      !(typeof item === 'boolean' || (typeof item === 'string' && item.length <= 4096)))) {
+    throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  }
+  return Object.fromEntries(entries)
 }
 
 let nexAccounts: NexAccountManager | null = null
@@ -346,7 +352,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
     return manager.startAuth(...args)
   })
-  on('nex:auth-status', async (kind: unknown, integrationId: unknown, attemptId: unknown) => {
+  onTrusted('nex:auth-status', async (kind: unknown, integrationId: unknown, attemptId: unknown) => {
     const args = [nexKind(kind), nexId(integrationId), nexId(attemptId)] as const
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')

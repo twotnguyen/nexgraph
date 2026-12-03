@@ -158,6 +158,26 @@ describe('NexSidecar', () => {
     await sidecar.stop()
   }, 30_000)
 
+  it('[NEX-auth-nonblock] lần start bị stop() lỗi muộn không xoá lần start mới (không sinh tiến trình thứ hai)', async () => {
+    const { bin, dir, spawnImpl } = fixture()
+    const root = mkdtempSync(join(tmpdir(), 'n1a1-project-'))
+    let spawned = 0
+    const counting = ((...args: Parameters<typeof spawn>) => { spawned++; return (spawnImpl ?? spawn)(...args) }) as typeof spawn
+    const sidecar = new NexSidecar({
+      bin, dataDir: join(dir, 'nex'), projectKey: 'p-stop-race', cwd: root, config: () => config(root),
+      spawnImpl: counting
+    })
+    const first = sidecar.start()
+    await sidecar.stop()
+    const second = sidecar.start()
+    await first.catch(() => {})
+    expect(sidecar.status).not.toBe('failed')
+    const [a, b] = await Promise.all([second, sidecar.start()])
+    expect(a.baseUrl).toBe(b.baseUrl)
+    expect(spawned).toBe(2)
+    await sidecar.stop()
+  }, 30_000)
+
   it('dùng HOME dùng chung + thư mục cấu hình riêng khi được chỉ định (tài khoản dùng cho mọi dự án)', async () => {
     const { bin, dir, spawnImpl } = fixture()
     const root = mkdtempSync(join(tmpdir(), 'n1a1-project-'))
