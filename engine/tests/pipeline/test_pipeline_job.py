@@ -154,11 +154,11 @@ def test_refresh_follows_path_of_last_full_index(api, pipeline_root, monkeypatch
     job = _index_with(api, pid, {"include_docs": True})
     assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
     assert (pipeline_root / ".nexgraph" / "graph.json").is_file()
-    (pipeline_root / "app.py").write_text((pipeline_root / "app.py").read_text() + "\n\ndef added():\n    return 1\n")
+    (pipeline_root / "app.py").write_text((pipeline_root / "app.py").read_text(encoding="utf-8") + "\n\ndef added():\n    return 1\n", encoding="utf-8")
     body = api.post(f"/v1/projects/{pid}/refresh").json()
     assert body["status"] == "ok" and body["pipeline"] != "graphify", body
 
     job = _index_with(api, pid, {"include_docs": False})
     assert job["result"]["pipeline"] == "graphify", job
-    (pipeline_root / "app.py").write_text((pipeline_root / "app.py").read_text() + "\n\ndef added_again():\n    return 2\n")
+    (pipeline_root / "app.py").write_text((pipeline_root / "app.py").read_text(encoding="utf-8") + "\n\ndef added_again():\n    return 2\n", encoding="utf-8")
     assert api.post(f"/v1/projects/{pid}/refresh").json()["pipeline"] == "graphify"
