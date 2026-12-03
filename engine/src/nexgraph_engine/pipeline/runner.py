@@ -27,6 +27,13 @@ PIPELINE_COMMAND = "pipeline-run"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 MAX_LINE = 500
 TAIL_LINES = 40
+#: Vendor thoát 1 khi không trích được nút nào (thư mục chỉ có tài liệu, CSS, tệp không đuôi…). Dòng log
+#: cuối thường là "N file(s) not classified … skipped: <tệp>", đọc như lỗi kỹ thuật — báo rõ lý do thay vào.
+EMPTY_GRAPH_MARKER = "graph is empty"
+NO_CODE_MESSAGE = (
+    "Không tìm thấy tệp mã nguồn được hỗ trợ trong thư mục này (chỉ có tài liệu hoặc tệp khác), "
+    "nên chưa dựng được đồ thị. Hãy mở thư mục có mã nguồn (vd. .py, .ts, .js, .java, .go)."
+)
 
 
 @dataclass(frozen=True)
@@ -92,6 +99,8 @@ class PipelineResult:
         step = self.failure
         if step is None:
             return None
+        if step.name == "extract" and any(EMPTY_GRAPH_MARKER in line for line in step.tail):
+            return NO_CODE_MESSAGE
         tail = step.tail[-1] if step.tail else ""
         return f"Bước {step.name} lỗi (mã {step.returncode})" + (f": {tail}" if tail else "")
 

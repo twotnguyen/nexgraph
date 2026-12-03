@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { setLocale } from '../shared/lib/locale'
 import { tr, vi as t } from './strings'
@@ -15,6 +16,15 @@ describe('vi.path.found', () => {
 })
 
 describe('i18n', () => {
+  it('EN: câu lỗi "không có mã nguồn" của engine có bản Anh, khớp nguyên văn runner.py', () => {
+    const runner = readFileSync(new URL('../../../../../../engine/src/nexgraph_engine/pipeline/runner.py', import.meta.url), 'utf8')
+    const block = /NO_CODE_MESSAGE = \(\n((?:\s*"[^"]*"\n)+)\)/.exec(runner)?.[1]
+    expect(block).toBeTruthy()
+    const vietnamese = [...block!.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join('')
+    setLocale('en')
+    expect(tr(vietnamese)).toMatch(/^No supported source files were found/)
+  })
+
   it('EN: cùng lỗi ai_unreachable ra cùng một câu ở dòng lỗi và dòng thử lại', () => {
     setLocale('en')
     expect(t.chat.errors.ai_unreachable).toBe('Could not connect to the AI provider.')

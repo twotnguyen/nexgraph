@@ -1601,6 +1601,9 @@ export const uiEn: Record<string, string> = {
   'Đã tắt tự lưu': 'Auto Save disabled',
   'Yêu cầu không đến từ cửa sổ NexGraph.': 'The request did not come from a NexGraph window.',
   'Ngôn ngữ không hợp lệ.': 'Invalid language.',
+  // Câu lỗi engine khi thư mục không có mã nguồn (pipeline/runner.py NO_CODE_MESSAGE).
+  'Không tìm thấy tệp mã nguồn được hỗ trợ trong thư mục này (chỉ có tài liệu hoặc tệp khác), nên chưa dựng được đồ thị. Hãy mở thư mục có mã nguồn (vd. .py, .ts, .js, .java, .go).':
+    'No supported source files were found in this folder (only documents or other files), so no graph could be built. Open a folder that contains source code (e.g. .py, .ts, .js, .java, .go).',
   'Màu thanh tiêu đề không hợp lệ.': 'Invalid title bar color.',
   'Đã chia {n} cụm': 'Split into {n} {n, plural, one {cluster} other {clusters}}',
   // Câu lấy từ dictionary (không phải literal) nên trước đây thiếu bản Anh: SettingsScreen, IntegrationsDialog.

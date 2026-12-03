@@ -128,3 +128,26 @@ def test_frozen_engine_runs_extract_step(fixture_root, tmp_path, monkeypatch):
 
     assert step.returncode == 0, "\n".join(step.tail)
     assert (out / "graph.json").is_file()
+
+
+def test_message_repo_khong_co_ma_nguon_bao_ro_ly_do(tmp_path: Path) -> None:
+    """Repo chỉ có tài liệu/CSS (vd. octocat/Spoon-Knife): vendor thoát 1 với "graph is empty"; dòng log cuối
+    lại là "1 file(s) not classified … styles.css" nên câu lỗi cũ gây hiểu nhầm (kiểm tay 03/12)."""
+    from nexgraph_engine.pipeline.runner import PipelineResult, StepResult
+
+    tail = (
+        "[graphify extract] graph is empty — extraction produced no nodes. Possible causes: all files skipped, binary-only corpus, or LLM returned no edges.",
+        "[graphify extract] --code-only: skipping 2 non-code file(s) (2 docs, 0 papers, 0 images) — no LLM extraction",
+        "[graphify extract] found 0 code, 0 docs, 0 papers, 0 images",
+        "[graphify extract] 1 file(s) not classified (no supported extension or shebang), skipped: styles.css",
+    )
+    result = PipelineResult(ok=False, cancelled=False, out_dir=tmp_path,
+                            steps=[StepResult("extract", 1, False, False, 0.1, tail)])
+    message = result.message()
+    assert message is not None
+    assert "Không tìm thấy tệp mã nguồn" in message
+    assert "styles.css" not in message
+    # Lỗi khác vẫn giữ dạng cũ (tên bước + dòng cuối).
+    other = PipelineResult(ok=False, cancelled=False, out_dir=tmp_path,
+                           steps=[StepResult("extract", 1, False, False, 0.1, ("Traceback …", "ValueError: x"))])
+    assert other.message() == "Bước extract lỗi (mã 1): ValueError: x"

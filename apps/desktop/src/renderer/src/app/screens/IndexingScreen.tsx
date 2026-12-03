@@ -44,7 +44,8 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
   const phase1Done = state === 'resolve' || completed
   const running = state === 'queued' || state === 'structure' || state === 'resolve'
   const preparing = !job && !error || state === 'queued'
-  const message = state === 'error' ? job?.message || vi.indexing.failed : msgText(error)
+  // Câu lỗi của engine là tiếng Việt cố định; câu đã có bản Anh trong uiEn thì dịch, câu khác giữ nguyên.
+  const message = state === 'error' ? (job?.message ? tr(job.message) : vi.indexing.failed) : msgText(error)
   // A1 F6: thư mục/tệp không đọc được khi quét đi cùng kết quả job; nói rõ thay vì im lặng.
   const unreadable = completed ? Number(job?.result?.unreadable_count ?? 0) : 0
   const title = completed ? vi.indexing.titleDone(project.name)
