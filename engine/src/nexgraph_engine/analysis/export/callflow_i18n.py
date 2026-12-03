@@ -196,7 +196,7 @@ def localize_callflow_html(html: str, lang: str) -> str:
                   lambda m: f'<span class="tag {m["cls"]}">{_TAGS.get(m["label"], m["label"])}</span>', html)
     for en, vi in _DESCRIPTIONS.items():
         html = html.replace(f"<td>{en}</td>", f"<td>{vi}</td>")
-    # Nhãn cạnh trong sơ đồ Mermaid: `-->|calls|` → `-->|gọi|`.
-    html = re.sub(r"\|(?P<rel>" + "|".join(_RELATIONS) + r")\|",
-                  lambda m: f"|{_RELATIONS[m['rel']]}|", html)
+    # Nhãn cạnh trong sơ đồ Mermaid: `-->|calls|` → `-->|gọi|`, kể cả có số đếm `-->|calls x4|`.
+    html = re.sub(r"\|(?P<rel>" + "|".join(_RELATIONS) + r")(?P<count> x\d+)?\|",
+                  lambda m: f"|{_RELATIONS[m['rel']]}{m['count'] or ''}|", html)
     return html

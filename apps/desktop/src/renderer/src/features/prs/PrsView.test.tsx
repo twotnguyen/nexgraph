@@ -70,6 +70,19 @@ describe('PrsView', () => {
     expect(await screen.findByText('Đã sao chép')).toBeInTheDocument()
   })
 
+  it('[MIN-P2c] tác động sang repo khác: danh sách rỗng ghi một câu, có phần tử thì liệt kê — không in JSON thô', async () => {
+    const hit = { project_id: 'p2', node_id: 'app.ts::useHelper#function', via: 'util.py::helper#function', direction: 'in', type: 'CALLS', subtype: null, file: 'app.ts', line: 7 }
+    const detailFn = vi.fn().mockResolvedValueOnce({ ...detail, cross_repo: [] }).mockResolvedValueOnce({ ...detail, cross_repo: [hit] })
+    installNexgraph({ prs: { list: vi.fn(async () => list), detail: detailFn } })
+    render(<PrsView projectId="p1" onOpenNode={vi.fn()} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Xem review của PR #8' }))
+    expect(await screen.findByText('Không có nút nào ở dự án khác trong graph chung phụ thuộc thay đổi này.')).toBeInTheDocument()
+    expect(screen.queryByText('[]')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Xem review của PR #6' }))
+    expect(await screen.findByText('app.ts::useHelper#function')).toBeInTheDocument()
+    expect(screen.getByText('dự án p2 · phụ thuộc util.py::helper#function · app.ts:7')).toBeInTheDocument()
+  })
+
   it('hiện lỗi gh có nút thử lại', async () => {
     const listFn = vi.fn().mockRejectedValueOnce({ code: 'gh_auth', message: 'GitHub CLI chưa đăng nhập' }).mockResolvedValueOnce(list)
     installNexgraph({ prs: { list: listFn } })

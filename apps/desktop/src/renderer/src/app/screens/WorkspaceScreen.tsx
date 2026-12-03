@@ -646,6 +646,9 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
     if (tab === `preview:${file}`) setTab(`file:${file}`)
   }
   const selectView = (view: (typeof MAIN_TABS)[number]) => {
+    // Người dùng tự chọn thẻ (kể cả bấm lại Kiến trúc đang mở): trạng thái trang đồ thị về muộn không
+    // được tự chuyển sang Sơ đồ nữa (SMOKE-dev-arch).
+    pagesAutoOpened.current = project.project_id
     if (view === 'tree') {
       setPanel('explorer')
       if (activeFile ?? previewFile) {
