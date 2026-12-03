@@ -36,7 +36,7 @@ beforeEach(() => {
 })
 afterEach(() => rm(repo))
 
-it('status chỉ trong thư mục dự án; stage, unstage, commit từng tệp; diff hai phía', async () => {
+it('status chỉ trong thư mục dự án; stage, unstage, commit từng tệp; diff hai phía', WINDOWS_SLOW_GIT, async () => {
   writeFileSync(join(root, 'src/a.ts'), 'one\nTWO\n')
   writeFileSync(join(root, 'new.md'), '# mới\n')
   writeFileSync(join(repo, 'outside.txt'), 'changed\n')
@@ -93,7 +93,7 @@ it('diff với base lấy nội dung tại ref, phía sau vẫn theo index/workt
   }
 })
 
-it('commit thêm trailer Co-authored-by từ giá trị người dùng và chặn giá trị có dòng mới', async () => {
+it('commit thêm trailer Co-authored-by từ giá trị người dùng và chặn giá trị có dòng mới', WINDOWS_SLOW_GIT, async () => {
   writeFileSync(join(root, 'src/a.ts'), 'one\nthree\n')
   await gitStage(root, ['src/a.ts'])
   await gitCommit(root, 'có đồng tác giả', false, ['Bình <b@example.com>', ' An <a@example.com> '])
@@ -104,7 +104,7 @@ it('commit thêm trailer Co-authored-by từ giá trị người dùng và chặ
   await expect(gitCommit(root, 'x', false, 'nope')).rejects.toMatchObject({ code: 'bad_param' })
 })
 
-it('blame theo nội dung trên đĩa: dòng đã commit có tác giả, dòng mới là chưa commit', async () => {
+it('blame theo nội dung trên đĩa: dòng đã commit có tác giả, dòng mới là chưa commit', WINDOWS_SLOW_GIT, async () => {
   writeFileSync(join(root, 'src/a.ts'), 'zero\none\ntwo\n')
   const lines = await gitBlame(root, 'src/a.ts')
   expect(lines.map((l) => [l.line, l.uncommitted, l.author, l.summary])).toEqual([
