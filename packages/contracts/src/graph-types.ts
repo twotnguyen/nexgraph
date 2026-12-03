@@ -474,6 +474,19 @@ export interface PrListItem extends PrInfo { files: string[]; nodes_affected: nu
 /** Xung đột = cùng tệp hoặc cùng nút đổi; `related` = số nút chung trong vùng ảnh hưởng (chỉ để xếp hạng). */
 export interface PrConflict { a: number; b: number; files: string[]; nodes: number; related: number }
 export interface PrList { repo: string | null; default_branch: string; base: string; prs: PrListItem[]; conflicts: PrConflict[]; conflicts_truncated: boolean; truncated: boolean }
+/** Một nút ở dự án khác (graph chung, W8) phụ thuộc symbol mà PR đổi (`analysis/global_graph/link.py`). */
+export type PrCrossRepoHit = {
+  project_id: string
+  node_id: string
+  /** Symbol của dự án hiện tại mà nút kia gọi tới / cùng kiểu. */
+  via: string
+  direction?: string
+  type?: string
+  subtype?: string | null
+  file?: string | null
+  line?: number | null
+}
+
 export interface PrDetail {
   pr: PrInfo
   changed_files: { path: string; status: 'M' | 'A' | 'D' | 'R'; old_path: string | null }[]
@@ -484,8 +497,8 @@ export interface PrDetail {
   stale_docs: { node: GraphNode; symbols: string[] }[]
   unreferenced: { node: GraphNode; heuristic: true }[]
   test_selection: { files: string[]; commands: string[]; run_all: boolean; reasons: string[] }
-  /** Tác động sang repo khác khi dự án nằm trong graph chung; `null` khi chưa có. */
-  cross_repo: unknown | null
+  /** Tác động sang repo khác khi dự án nằm trong graph chung; `null` khi chưa có graph chung. */
+  cross_repo: PrCrossRepoHit[] | null
   comment: string
   truncated: boolean
 }
