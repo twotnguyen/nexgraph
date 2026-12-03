@@ -1,8 +1,9 @@
-import { app, dialog } from 'electron'
+import { app, dialog, Menu } from 'electron'
 import { isAbsolute, relative, sep } from 'node:path'
 import { isMenuLocale, pickFileTitle } from './app-menu-labels'
 import { getMenuLocale, setMenuLocale } from './app-menu-locale'
 import { readCurrentLicenses } from './licenses'
+import { applyTitlebarColors, parseTitlebarColors, popupAppMenu } from './titlebar'
 import type { IpcContext } from '../platform/ipc-context'
 import { UserError } from '../platform/user-error'
 
@@ -21,6 +22,13 @@ export function registerAppIpc(ctx: IpcContext): void {
     if (!isMenuLocale(value)) throw new UserError('bad_locale', 'Ngôn ngữ không hợp lệ.')
     setMenuLocale(value)
     rebuildMenu?.(value)
+  })
+  // Windows/Linux: thanh tiêu đề của app thay thanh native — menu mở từ nút ☰, nút cửa sổ đổi màu theo theme.
+  onTrusted('app-menu:popup', async (at?: unknown) => { popupAppMenu(getWindow(), Menu.getApplicationMenu(), at) })
+  onTrusted('window:titlebar-colors', async (value?: unknown) => {
+    const colors = parseTitlebarColors(value)
+    if (!colors) throw new UserError('bad_color', 'Màu thanh tiêu đề không hợp lệ.')
+    applyTitlebarColors(getWindow(), colors, process.platform)
   })
   // Màn Giấy phép mã nguồn mở + mục Giới thiệu: chỉ đọc tệp đi kèm, không nhận đường dẫn từ renderer.
   onTrusted('licenses:read', () => readCurrentLicenses())

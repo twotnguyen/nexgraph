@@ -1597,6 +1597,7 @@ export const uiEn: Record<string, string> = {
   'Đã tắt tự lưu': 'Auto Save disabled',
   'Yêu cầu không đến từ cửa sổ NexGraph.': 'The request did not come from a NexGraph window.',
   'Ngôn ngữ không hợp lệ.': 'Invalid language.',
+  'Màu thanh tiêu đề không hợp lệ.': 'Invalid title bar color.',
   'Đã chia {n} cụm': 'Split into {n} {n, plural, one {cluster} other {clusters}}',
   // Câu lấy từ dictionary (không phải literal) nên trước đây thiếu bản Anh: SettingsScreen, IntegrationsDialog.
   'Kết nối được': 'Connection successful',

@@ -29,6 +29,7 @@ vi.mock('electron', () => ({
   ipcRenderer: { invoke: (channel: string, ...args: unknown[]) => h.handlers.get(channel)!({}, ...args) },
   dialog: { showOpenDialog: h.showOpenDialog, showSaveDialog: h.showSaveDialog },
   BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
+  Menu: { getApplicationMenu: () => null },
   shell: { showItemInFolder: h.showItemInFolder },
   safeStorage: { isEncryptionAvailable: () => false, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() }
 }))
@@ -332,6 +333,12 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(h.rebuildMenu).toHaveBeenCalledWith('en')
   })
 
+  it('window:titlebar-colors chỉ nhận mã màu đơn giản', async () => {
+    expect(await invokeAs(appEvent, 'window:titlebar-colors', { color: 'url(x)', symbolColor: '#fff' })).toMatchObject({ ok: false, error: { code: 'bad_color' } })
+    expect(await invokeAs(appEvent, 'window:titlebar-colors', null)).toMatchObject({ ok: false, error: { code: 'bad_color' } })
+    expect(await invokeAs(appEvent, 'window:titlebar-colors', { color: '#181a21', symbolColor: 'rgb(170, 168, 183)' })).toMatchObject({ ok: true })
+  })
+
   it('file:pick-open chỉ trả đường dẫn từ hộp thoại; relative chỉ khi nằm trong dự án', async () => {
     h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [join(root, 'a.ts')] })
     expect(await invokeAs(appEvent, 'file:pick-open', 'p1')).toMatchObject({ ok: true, data: { path: join(root, 'a.ts'), relative: 'a.ts' } })
@@ -348,7 +355,7 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
   })
 
   it('kênh mới từ chối event không phải khung chính của cửa sổ app', async () => {
-    for (const channel of ['app-menu:set-locale', 'file:pick-open', 'window:open-new']) {
+    for (const channel of ['app-menu:set-locale', 'file:pick-open', 'window:open-new', 'app-menu:popup', 'window:titlebar-colors']) {
       expect(await invokeAs({}, channel, 'en')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
       expect(await invokeAs({ sender: { mainFrame }, senderFrame: {} }, channel, 'en'))
         .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })

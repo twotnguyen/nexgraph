@@ -47,8 +47,17 @@ const api: NexGraphApi = {
     remove: (pid) => call('project:remove', pid)
   },
   file: { pickOpen: (projectId) => call('file:pick-open', projectId) },
-  window: { openNew: () => call('window:open-new') },
-  menu: { onAction: (cb) => subscribe<AppMenuAction>('app-menu:action', cb), setLocale: (locale) => call('app-menu:set-locale', locale) },
+  window: {
+    openNew: () => call('window:open-new'),
+    // Khớp `usesCustomTitlebar` ở main/app/titlebar.ts.
+    customTitlebar: process.platform !== 'darwin',
+    setTitlebarColors: (colors) => call('window:titlebar-colors', colors)
+  },
+  menu: {
+    onAction: (cb) => subscribe<AppMenuAction>('app-menu:action', cb),
+    setLocale: (locale) => call('app-menu:set-locale', locale),
+    popup: (at) => call('app-menu:popup', at)
+  },
   licenses: { read: () => call('licenses:read') },
   app: { version: () => call('app:version') },
   index: {
