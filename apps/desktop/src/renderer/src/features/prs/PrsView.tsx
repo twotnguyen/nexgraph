@@ -77,7 +77,19 @@ function Review({ d, onOpenNode }: { d: PrDetail; onOpenNode: (id: string) => vo
       {sel.run_all && <p className="warn">{vi.prs.runAll} {sel.reasons.join('; ')}</p>}
       {sel.commands.map((c) => <pre key={c} className="mono small">{c}</pre>)}
       {!sel.run_all && sel.commands.length === 0 && <p className="muted">{vi.prs.noTests}</p>}
-      {d.cross_repo != null && <><h4>{vi.prs.crossRepo}</h4><pre className="mono small">{JSON.stringify(d.cross_repo, null, 2)}</pre></>}
+      {d.cross_repo != null && <>
+        <h4>{vi.prs.crossRepo}</h4>
+        {d.cross_repo.length === 0 ? <p className="muted">{vi.prs.noCrossRepo}</p> : (
+          <ul className="report-list">
+            {d.cross_repo.map((hit) => (
+              <li key={`${hit.project_id}|${hit.node_id}|${hit.via}`}>
+                <span className="mono small">{hit.node_id}</span>
+                <span className="muted small">{vi.prs.crossRepoHit(hit.project_id, hit.via, hit.file ? `${hit.file}${hit.line ? `:${hit.line}` : ''}` : '')}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </>}
     </section>
   )
 }
