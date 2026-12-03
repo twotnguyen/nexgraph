@@ -138,6 +138,32 @@ def test_remove_still_busy_when_refresh_outlasts_wait(api, copy_fixture, monkeyp
     assert api.get("/v1/projects").json()[0]["project_id"] == pid
 
 
+def test_remove_stops_waiting_when_user_job_starts_during_wait(api, copy_fixture):
+    """N2-E2-remove-wait: Gỡ đang chờ refresh nền nhả khoá thì người dùng chạy lập chỉ mục.
+
+    Job người dùng xếp hàng sau cùng khoá: Gỡ phải trả `project_busy` ngay khi thấy job đó, không ngồi chờ hết hạn.
+    """
+    p = api.open(copy_fixture("bookstore_app"))
+    pid = p["project_id"]
+    lock = api.app.state.services.jobs._locks.get(pid)
+    assert lock.acquire(blocking=False)  # refresh nền giữ khoá suốt phép thử
+    Blocking.gate = threading.Event()
+    api.app.state.services.jobs._indexer_cls = Blocking
+    job: dict = {}
+    threading.Timer(0.3, lambda: job.update(api.post(f"/v1/projects/{pid}/index").json())).start()
+    try:
+        started = time.monotonic()
+        removal = api.delete(f"/v1/projects/{pid}")
+        elapsed = time.monotonic() - started
+        assert removal.status_code == 409 and removal.json()["error"]["code"] == "project_busy"
+        assert elapsed < 2, elapsed
+    finally:
+        lock.release()
+        Blocking.gate.set()
+    if job.get("job_id"):
+        api.delete(f"/v1/jobs/{job['job_id']}")
+
+
 def test_remove_refuses_running_index_job_without_waiting(api, copy_fixture):
     """Job lập chỉ mục do người dùng chạy: từ chối ngay, không ngồi chờ hết hạn khoá."""
     p = api.open(copy_fixture("bookstore_app"))
