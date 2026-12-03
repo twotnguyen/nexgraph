@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -160,6 +160,63 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     expect(calls.replies.at(-1)).toEqual({ id: 'per_files', decision: 'once' })
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
+  })
+
+  it('[MIN-crlf-mixed] tệp CRLF: sau khi duyệt, OpenCode ghi dòng mới bằng LF → app trả tệp về CRLF', async () => {
+    const { client, emit } = fakeClient()
+    const request = vi.fn(async (_req: ApprovalRequest): Promise<ApprovalDecision> => ({ allow: true }))
+    const root = mkdtempSync(join(tmpdir(), 'nex-crlf-'))
+    const lf = 'export class U {\n  async compare(a: string) {\n    return a\n  }\n}\n'
+    const crlf = lf.replace(/\n/g, '\r\n')
+    writeFileSync(join(root, 'util.ts'), crlf)
+    writeFileSync(join(root, 'other.ts'), crlf)
+    const session = sessionOf(client, { root, gate: { request } })
+    session.subscribe(() => {})
+    const running = session.prompt('thêm comment')
+    await flush()
+    const patch = '--- util.ts\n+++ util.ts\n@@ -1,4 +1,5 @@\n export class U {\n+  // So sánh chuỗi\n   async compare(a: string) {\n     return a\n   }\n'
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_crlf', action: 'edit', resources: ['util.ts'], metadata: { files: [{ file: 'util.ts', patch }] } } })
+    await flush()
+    const expected = crlf.replace('export class U {\r\n', 'export class U {\r\n  // So sánh chuỗi\r\n')
+    // Giả công cụ `patch` của OpenCode 2.4.1: dòng thêm vào ghi bằng LF (biên bản alpha.5, 37 CR / 39 LF).
+    writeFileSync(join(root, 'util.ts'), crlf.replace('export class U {\r\n', 'export class U {\r\n  // So sánh chuỗi\n'))
+    emit({ type: 'session.tool.success', data: { sessionID: 'ses_1', id: 'call_1', content: [] } })
+    await flush()
+    expect(readFileSync(join(root, 'util.ts'), 'utf8')).toBe(expected)
+    expect(readFileSync(join(root, 'other.ts'), 'utf8')).toBe(crlf)
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await running
+  })
+
+  it('[MIN-crlf-mixed] không đụng tệp khi nội dung đã khác bản đã duyệt hoặc người dùng từ chối', async () => {
+    const { client, emit } = fakeClient()
+    const decisions: ApprovalDecision[] = [{ allow: true }, { allow: false, reason: 'Người dùng từ chối thao tác này' }]
+    const request = vi.fn(async (_req: ApprovalRequest): Promise<ApprovalDecision> => decisions.shift() ?? { allow: true })
+    const root = mkdtempSync(join(tmpdir(), 'nex-crlf-'))
+    const crlf = 'a\r\nb\r\n'
+    writeFileSync(join(root, 'a.txt'), crlf)
+    writeFileSync(join(root, 'b.txt'), crlf)
+    const session = sessionOf(client, { root, gate: { request } })
+    session.subscribe(() => {})
+    const running = session.prompt('sửa')
+    running.catch(() => {})
+    await flush()
+    const add = (f: string) => `--- ${f}\n+++ ${f}\n@@ -1,2 +1,3 @@\n a\n+x\n b\n`
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_a', action: 'edit', resources: ['a.txt'], metadata: { files: [{ file: 'a.txt', patch: add('a.txt') }] } } })
+    await flush()
+    // Sau khi duyệt, tệp bị đổi thêm (người dùng gõ tiếp/ công cụ khác): nội dung không khớp bản đã duyệt → giữ nguyên.
+    const edited = 'a\r\nx\nb\r\nmới\n'
+    writeFileSync(join(root, 'a.txt'), edited)
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_b', action: 'edit', resources: ['b.txt'], metadata: { files: [{ file: 'b.txt', patch: add('b.txt') }] } } })
+    await flush()
+    const mixedB = 'a\r\nx\nb\r\n'
+    writeFileSync(join(root, 'b.txt'), mixedB)
+    emit({ type: 'session.tool.success', data: { sessionID: 'ses_1', id: 'call_1', content: [] } })
+    await flush()
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe(edited)
+    expect(readFileSync(join(root, 'b.txt'), 'utf8')).toBe(mixedB)
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await flush()
   })
 
   it('edit nhiều tệp: duyệt từng tệp, một tệp bị từ chối thì từ chối cả thao tác; tệp ngoài dự án thì không hỏi', async () => {
