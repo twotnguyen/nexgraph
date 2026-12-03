@@ -55,6 +55,14 @@ def fallback_reason(*, subdir: str | None, sources, include_docs: bool, include_
     return None
 
 
+def _relative_paths(line: str, root: Path) -> str:
+    """Log vendor đi qua API/MCP (N2-E2-vendor-warn): gốc dự án thành `.`, thư mục nhà thành `~`."""
+    for prefix, short in ((str(root), "."), (str(Path(root).resolve()), "."), (str(Path.home()), "~")):
+        if prefix and prefix not in (".", "/"):
+            line = line.replace(f"file://{prefix}", short).replace(prefix, short)
+    return line
+
+
 def step_timeout() -> float | None:
     """`NEXGRAPH_PIPELINE_TIMEOUT` (giây) cho mỗi bước; 0/không đặt = không giới hạn."""
     raw = os.environ.get("NEXGRAPH_PIPELINE_TIMEOUT")
@@ -143,7 +151,8 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
 
     vendor_lines = [line for step in result.steps for line in step.tail]
     errors = _record_vendor_errors(store, vendor_lines)
-    warnings = [*result.warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:]]
+    warnings = [_relative_paths(line, root) for line in
+                (*result.warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
     seconds = round(time.perf_counter() - started, 3)
     # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
     on_event(ProgressEvent("done", total, total))
