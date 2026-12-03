@@ -29,6 +29,10 @@ const knownErrors: Record<string, true> = {
   'Đăng nhập ChatGPT quá thời gian chờ. Hãy bắt đầu lại.': true,
   'Không mở được callback ChatGPT': true,
   'Đường dẫn không hợp lệ': true,
+  'Không tìm thấy kho mã: sai địa chỉ, hoặc kho riêng tư (NexGraph chỉ mở kho công khai).': true,
+  'Kho mã yêu cầu đăng nhập. NexGraph chỉ mở kho công khai.': true,
+  'Không kết nối được tới máy chủ kho mã. Kiểm tra kết nối mạng rồi thử lại.': true,
+  'Cần cài git để mở dự án từ URL.': true,
   'Điểm dừng không hợp lệ': true,
   'Đường dẫn language server không hợp lệ': true,
   'Tệp cấu hình hiện có không phải JSON hợp lệ': true,
@@ -126,7 +130,8 @@ const dynamicErrors: { re: RegExp; key: string }[] = [
   {
     re: /^Mô hình chỉ có (\d+) token ngữ cảnh, không đủ cho system prompt \+ công cụ — chọn mô hình lớn hơn\.$/,
     key: 'Mô hình chỉ có {n} token ngữ cảnh, không đủ cho system prompt + công cụ — chọn mô hình lớn hơn.'
-  }
+  },
+  { re: /^Repo vượt giới hạn (\d+) MB\.$/, key: 'Repo vượt giới hạn {n} MB.' }
 ]
 
 /**
