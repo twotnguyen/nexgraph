@@ -17,7 +17,7 @@ describe('vi.path.found', () => {
 
 describe('i18n', () => {
   it('EN: câu lỗi "không có mã nguồn" của engine có bản Anh, khớp nguyên văn runner.py', () => {
-    const runner = readFileSync(new URL('../../../../../../engine/src/nexgraph_engine/pipeline/runner.py', import.meta.url), 'utf8')
+    const runner = readFileSync(new URL('../../../../../../engine/src/nexgraph_engine/pipeline/runner.py', import.meta.url), 'utf8').replace(/\r\n/g, '\n') // checkout Windows có thể ra CRLF
     const block = /NO_CODE_MESSAGE = \(\n((?:\s*"[^"]*"\n)+)\)/.exec(runner)?.[1]
     expect(block).toBeTruthy()
     const vietnamese = [...block!.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join('')
