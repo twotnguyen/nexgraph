@@ -46,6 +46,17 @@ describe('applyUnifiedPatch', () => {
     expect(applyUnifiedPatch(before, '@@ -6,1 +6,1 @@\n-async khac() {\n+async x() {\n')).toBeNull()
   })
 
+  it('tệp CRLF (Windows, core.autocrlf=true): áp được patch LF của OpenCode, bản xem trước giữ CRLF', () => {
+    // Bộ cài alpha.4 trên Windows 11: tệp checkout có CRLF, OpenCode bỏ \r khi dựng patch → mọi dòng lệch,
+    // chế độ Sửa tự từ chối "đoạn cần thay không khớp" với cả `patch` lẫn `edit`.
+    const lf = 'export class StringUtilService {\n  async compare(value: string, valueHashed: string) {\n    return await bcrypt.compare(value, valueHashed);\n  }\n}\n'
+    const crlf = lf.replace(/\n/g, '\r\n')
+    const dedented = '@@ -2,3 +2,4 @@\n+// So sánh mật khẩu thô với bản băm bcrypt\n async compare(value: string, valueHashed: string) {\n   return await bcrypt.compare(value, valueHashed);\n }\n'
+    const expected = lf.replace('  async compare(', '  // So sánh mật khẩu thô với bản băm bcrypt\n  async compare(').replace(/\n/g, '\r\n')
+    expect(applyUnifiedPatch(crlf, dedented)).toBe(expected)
+    expect(applyUnifiedPatch(crlf, '@@ -1,2 +1,2 @@\n export class StringUtilService {\n-  async compare(value: string, valueHashed: string) {\n+  async compare(a: string, b: string) {\n')).toBe(crlf.replace('compare(value: string, valueHashed: string)', 'compare(a: string, b: string)'))
+  })
+
   it('trả null khi bối cảnh không khớp (không đoán bừa cho hộp duyệt)', () => {
     expect(applyUnifiedPatch('a\nb\n', '@@ -1,2 +1,2 @@\n a\n-c\n+d\n')).toBeNull()
     expect(applyUnifiedPatch('', 'not a diff')).toBeNull()
