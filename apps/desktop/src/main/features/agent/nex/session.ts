@@ -73,9 +73,14 @@ export function applyUnifiedPatch(before: string, diff: string): string | null {
     hunks.push({ oldStart: Number(match[1]), body })
   }
   if (hunks.length === 0) return null
+  // Tệp CRLF (Windows, `core.autocrlf=true`): OpenCode bỏ `\r` khi dựng patch, nên áp trên bản LF rồi trả lại CRLF
+  // cho bản xem trước; nếu không, mọi dòng lệch đúng một ký tự `\r` và chế độ Sửa tự từ chối.
+  const crlf = before.includes('\r\n')
+  const base = crlf ? before.replace(/\r\n/g, '\n') : before
   // Công cụ `patch` (apply_patch) của OpenCode 2.4.1 gửi patch đã bỏ thụt lề chung của các dòng (chỉ để hiển thị),
   // nên áp nguyên văn thất bại với mã thụt lề, ví dụ phương thức trong lớp. Khi đó thử khôi phục thụt lề.
-  return applyHunks(before, hunks, false) ?? applyHunks(before, hunks, true)
+  const after = applyHunks(base, hunks, false) ?? applyHunks(base, hunks, true)
+  return after !== null && crlf ? after.replace(/\n/g, '\r\n') : after
 }
 
 type Hunk = { oldStart: number; body: { sign: string; text: string }[] }
