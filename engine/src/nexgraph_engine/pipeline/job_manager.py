@@ -22,6 +22,7 @@ ACTIVE = ("queued", "structure", "resolve", "running", "waiting_llm")  # waiting
 # Gỡ dự án chờ refresh nền nhả khoá tối đa chừng này (refresh qua pipeline mất cỡ giây);
 # DELETE của desktop hết hạn sau 15 s (apps/desktop/src/main/platform/engine/api.ts `removeProject`).
 REMOVE_WAIT_SECONDS = 10.0
+REMOVE_POLL_SECONDS = 0.2  # trong lúc chờ, kiểm lại job người dùng sau mỗi khoảng này
 MAX_FINISHED_JOBS = 50
 FINISHED_JOB_TTL_SECONDS = 60 * 60
 logger = logging.getLogger(__name__)
@@ -185,8 +186,8 @@ class JobManager:
         if self.is_active(project_id):  # job do người dùng chạy: từ chối ngay, họ huỷ được
             raise IndexAlreadyRunning(project_id)
         lock = self._locks.get(project_id) if self._locks else None
-        if lock is not None and not lock.acquire(timeout=REMOVE_WAIT_SECONDS):  # refresh nền: chờ xong
-            raise IndexAlreadyRunning(project_id)
+        if lock is not None:
+            self._wait_for_refresh(project_id, lock)
         try:
             with self._lock:
                 if self._running_job(project_id) is not None:
@@ -196,6 +197,17 @@ class JobManager:
         finally:
             if lock is not None:
                 lock.release()
+
+    def _wait_for_refresh(self, project_id: str, lock) -> None:
+        """Chờ refresh nền nhả khoá dự án, tối đa `REMOVE_WAIT_SECONDS` (N2-E2-remove-wait).
+
+        Chờ theo vòng ngắn: nếu trong lúc chờ người dùng chạy job lập chỉ mục (xếp hàng sau cùng khoá) thì
+        từ chối ngay để họ huỷ được, không ngồi chờ hết hạn rồi mới báo bận.
+        """
+        deadline = time.monotonic() + REMOVE_WAIT_SECONDS
+        while not lock.acquire(timeout=min(REMOVE_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
+            if self.is_active(project_id) or time.monotonic() >= deadline:
+                raise IndexAlreadyRunning(project_id)
 
     def _running_job(self, project_id: str) -> dict | None:
         """Caller giữ `_lock`."""
