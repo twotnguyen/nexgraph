@@ -1,6 +1,6 @@
 # Kịch bản demo NexGraph
 
-Dùng **NexGraph 0.2.0 Electron/Monaco** (bản ứng viên; 0.1.2 là bản đang phát hành) từ [bộ cài đúng commit bàn giao](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và provider trước mỗi lượt. [Biên bản nghiệm thu 18/11](release/acceptance/2026-11-18.md) · [biên bản RC 23/11](release/acceptance/2026-11-23-macos.md).
+Dùng **bộ cài NexGraph mới nhất** (hiện là [v0.2.0-alpha.5](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.5), 03/12/2026) tải từ [GitHub Release, đối chiếu `.build.json`](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và provider trước mỗi lượt. [Biên bản nghiệm thu 18/11](release/acceptance/2026-11-18.md) · [biên bản RC 23/11](release/acceptance/2026-11-23-macos.md).
 
 Nhãn nút trong tài liệu chép đúng chuỗi giao diện tiếng Việt ở `apps/desktop/src/renderer/src/i18n/strings.ts`; bản English ghi trong ngoặc khi khác (ví dụ **Tìm trong đồ thị** / *Search Graph*, **Tô luồng trên graph** / *Highlight flow on graph*). Đổi ngôn ngữ trong **Cài đặt** có hiệu lực ngay, không cần khởi động lại.
 
@@ -56,23 +56,45 @@ NEXGRAPH_USER_DATA_DIR="$demo/user-data" NEXGRAPH_DATA_DIR="$demo/engine-data" \
 
 [Phiên kiểm Electron đóng gói trên macOS ngày 15/11](benchmarks/2026-11-15-editor-agent.md) ghi lại lượt thử fixture trước khi bỏ công cụ chạy lệnh. Ghi riêng kết quả của bản đang dùng và loại nhà cung cấp đã thử.
 
-## Demo NestJS trong 5 phút
+## Demo cho giảng viên
 
-Chuẩn bị bản sao **`ecommerce-backend-nestjs`** — repo demo riêng của nhóm — tại baseline `d11f4ef7d906ba514cf9e3c2234116ad49789ee7` (280 tệp được lập chỉ mục; 268 là số trước khi W2 thêm 11 tệp `.sql` + 1 `.ps1` — [số đo 23/11](benchmarks/2026-11-23-nfr-va-do-lai.md)). Đây **không phải** fixture `flow_app` ở mục trên: `flow_app` chỉ có 4 tệp Python, không có `src/auth`, nên không dùng cho các bước NestJS. Giữ lịch sử Git hoặc tạo một commit mốc trong bản sao để **Vùng ảnh hưởng** so với HEAD. Lập chỉ mục trước, mở app và thử kết nối model hỗ trợ tool calling nếu trình bày phần AI thật. Chuẩn bị bản sao sạch cho từng lượt. Nếu mất kết nối, dùng thẻ **Luồng** và thao tác chỉnh sửa tay.
+Dùng bản sao **`ecommerce-backend-nestjs`**, repo demo riêng của nhóm, baseline `d11f4ef7d906ba514cf9e3c2234116ad49789ee7`. Bản sao này có 287 tệp được lập chỉ mục, cho ra 2.032 nút và 5.226 quan hệ, như nhau trên macOS và Windows (nghiệm thu 02–03/12). Không dùng fixture `flow_app` ở mục trên cho phần này: `flow_app` chỉ có 4 tệp Python.
 
-| Bước | Thao tác | Thời lượng |
-| --- | --- | --- |
-| 1. Mở dự án | Từ màn **Dự án**, mở bản sao NestJS đã lập chỉ mục để vào không gian làm việc. Chỉ ra cây tệp bên trái, các thẻ mã và sơ đồ ở giữa, trợ lý AI bên phải. Nếu cần trình bày số tệp, nút và cạnh, bấm **← Tổng quan** rồi trở lại **Kiến trúc**. | 0:30 |
-| 2. Khám phá kiến trúc | Mở **Kiến trúc**, mở rộng thư mục nguồn tới tệp (bản sao chuẩn dùng `src/auth`, `src/books`…; kiểm tên thư mục trên bản sao trước buổi demo — repo demo không có `src/apps`), bấm mũi tên xem bằng chứng. Mở **Bản đồ** để xem toàn cục. Nếu máy thiếu WebGL, dùng **Kiến trúc**. | 1:00 |
-| 3. Theo luồng đăng nhập | Chọn `signIn` ở **Luồng** và phát qua các cạnh. Nếu model sẵn sàng, hỏi “Luồng đăng nhập chạy thế nào?”, mở chip trích dẫn đúng dòng và thử **Tô luồng trên graph**. | 1:30 |
-| 4. Sửa và xem ảnh hưởng | Chọn tệp `src/common/utils/string-util/string-util.service.ts` ở cây bên trái để mở Monaco ở giữa, thêm một comment rồi lưu bằng `Ctrl+S` hoặc `⌘S`. Mở **Vùng ảnh hưởng** để xem ảnh hưởng và kiểm thử liên quan. Nếu dùng AI thật, yêu cầu một thay đổi nhỏ trên bản sao, xem diff trước khi duyệt, rồi kiểm **Từ chối** ở một đề xuất khác. | 1:00 |
-| 5. Trình bày đánh giá | Trình bày độ đúng và hiệu năng đã đo trong [báo cáo H6](benchmarks/2026-12-danh-gia.md) và [số đo lại 23/11](benchmarks/2026-11-23-nfr-va-do-lai.md) (số hiện hành cho tầng S/L/XL). Ghi rõ các phép đo có/không MCP và khảo sát nếu vẫn đang chờ dữ liệu. | 0:30 |
+### Chuẩn bị (không tính giờ)
 
-Tổng mục tiêu là 4:30, còn 0:30 dự phòng. Các số của H6 cho demo là thời gian engine; ghi riêng tổng thời gian có thao tác giao diện.
+1. Cài bộ cài mới nhất. Trên macOS, mở app một lần và bấm **Always Allow** ở hộp thoại Keychain (xem BUG-A ở trên).
+2. Tạo bản sao sạch, **giữ lịch sử Git** để **Vùng ảnh hưởng** so được với HEAD. Mở trong app và lập chỉ mục sẵn (khoảng 18 giây trên Windows 11).
+3. Cấu hình tài khoản AI. Model phải hỗ trợ tool calling. Bấm **Kiểm tra kết nối** và gửi thử một câu ở chế độ **Hỏi**.
+4. Mở sẵn không gian làm việc của dự án, đóng thẻ thừa, tắt thông báo của hệ điều hành.
+5. Để sẵn video dự phòng (quay ở lượt diễn tập 1) và slide số liệu.
+
+### Bảy bước
+
+| # | Thao tác | Nói gì | Thời lượng |
+| --- | --- | --- | --- |
+| 1 | Chỉ không gian làm việc: cây tệp bên trái, mã và sơ đồ ở giữa, trợ lý AI bên phải. Bấm **← Tổng quan** để chỉ số tệp, nút, quan hệ, rồi trở lại | Vào một dự án lạ, cần hiểu nhanh cấu trúc và biết sửa chỗ này ảnh hưởng chỗ nào. NexGraph biến mã nguồn thành đồ thị tri thức | 0:45 |
+| 2 | **Kiến trúc**: mở `src` → `apps` → `auth`, bấm mũi tên xem bằng chứng. Mở **Graph** hoặc **Bản đồ** (máy thiếu WebGL thì chỉ dùng Kiến trúc) | Module phụ thuộc nhau ra sao; mỗi quan hệ có bằng chứng là dòng mã cụ thể | 1:00 |
+| 3 | **Luồng**: chọn `signIn`, phát qua các bước | Theo luồng đăng nhập từ controller xuống service và cơ sở dữ liệu mà không phải mở từng tệp | 1:00 |
+| 4 | Trợ lý AI, chế độ **Hỏi**: "Luồng đăng nhập chạy thế nào?" (khoảng 30 giây). Bấm một chip trích dẫn, rồi **Tô luồng trên graph** | AI trả lời dựa trên đồ thị và có trích dẫn; app kiểm tra từng trích dẫn trỏ vào tệp và dòng có thật | 1:30 |
+| 5 | Chế độ **Sửa**: "Thêm comment phía trên `compare()` trong `src/common/utils/string-util/string-util.service.ts`". Hộp duyệt hiện → **Xem diff ở giữa** → **Từ chối** (tệp giữ nguyên) → gửi lại → **Duyệt thay đổi** | AI không tự ghi tệp. Mỗi thao tác ghi đều phải được người dùng xem diff và duyệt | 1:30 |
+| 6 | **Vùng ảnh hưởng**: tệp vừa sửa, lớp `StringUtilService` và các nơi phụ thuộc | Trước khi commit, biết thay đổi lan tới đâu và cần chạy test nào | 0:45 |
+| 7 | Slide số liệu: độ đúng, trợ lý AI có và không có MCP, hiệu năng, hạn chế | Số đo ở [báo cáo đánh giá](benchmarks/2026-12-danh-gia.md) và báo cáo tuần 7–8 | 0:30 |
+
+Tổng khoảng 7 phút. Nếu chỉ có 5 phút: ở bước 2 chỉ mở Kiến trúc, gộp bước 6 vào cuối bước 5.
+
+### Khi có sự cố
+
+- **Mất kết nối AI:** bỏ bước 4–5. Dùng **Luồng** để trình bày, sửa tay một comment trong Monaco, lưu bằng `⌘S` hoặc `Ctrl+S`, rồi mở **Vùng ảnh hưởng**.
+- **Engine chết:** app tự khởi động lại (xem "Sự cố engine giữa buổi" ở trên). Có thể trình bày như một tính năng chịu lỗi.
+- **Lượt Sửa đầu báo "Trợ lý AI gặp lỗi" không kèm chi tiết:** bấm **Phiên mới** rồi gửi lại. Lỗi này gặp một lần khi nghiệm thu alpha.5 trên Windows (03/12); phiên mới chạy đúng.
+- **Ngay sau Từ chối, model trả lời "hãy duyệt" mà không đề xuất lại:** gửi lại yêu cầu trong **Phiên mới**.
+- **Hỏng hẳn:** chiếu video dự phòng.
 
 ## Nghiệm thu
 
-- [ ] **Lượt 1**. Chạy đủ năm bước trên bản đã cài, ghi thời gian, commit và ảnh. Ghi thời gian index mới bên cạnh thời gian trình bày sau khi graph đã sẵn sàng.
-- [ ] **Lượt 2**. Dùng bản sao sạch, kiểm **Duyệt** đổi nội dung và **Từ chối** giữ nguyên tệp. Ghi provider, model và diff đã quan sát.
-- [ ] **Lượt 3**. Gián đoạn kết nối AI trong **Hỏi**, dùng thẻ **Luồng** để trình bày tiếp và kiểm nháp chưa lưu khi đổi thẻ. Ghi cách gián đoạn và nội dung lỗi.
-- [ ] Điền [checklist cho Windows và macOS](windows-checklist.md) và cập nhật [biên bản nghiệm thu 18/11](release/acceptance/2026-11-18.md) hoặc [biên bản RC 23/11](release/acceptance/2026-11-23-macos.md). Gắn ảnh hoặc video, log, artifact, hệ điều hành và cấu hình máy theo từng lượt.
+Diễn tập ba lượt: chạy bảy bước ở mục trên ba lần, trên bộ cài, không dùng bản dev. Mỗi lượt kiểm một rủi ro khác nhau.
+
+- [ ] **Lượt 1: trọn vẹn.** Chạy đủ bảy bước, bấm giờ, quay màn hình làm video dự phòng. Ghi thời gian từng bước, commit của bộ cài, hệ điều hành, model. Ghi thời gian lập chỉ mục mới bên cạnh thời gian trình bày.
+- [ ] **Lượt 2: Duyệt / Từ chối.** Dùng bản sao sạch. Kiểm **Từ chối** giữ nguyên tệp và **Duyệt** ghi đúng thay đổi (`git diff`). Ghi provider, model và diff thấy được.
+- [ ] **Lượt 3: mất kết nối AI.** Đang **Hỏi** thì tắt mạng hoặc tắt provider. Chuyển sang **Luồng** để trình bày tiếp. Sửa tay một tệp chưa lưu rồi đổi thẻ, kiểm bản nháp không mất. Ghi cách gây gián đoạn và nội dung lỗi.
+- [ ] Điền [checklist cho Windows và macOS](windows-checklist.md), cập nhật biên bản nghiệm thu. Gắn ảnh hoặc video, log, artifact, hệ điều hành và cấu hình máy theo từng lượt.
