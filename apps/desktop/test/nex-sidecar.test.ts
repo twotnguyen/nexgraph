@@ -7,7 +7,7 @@ import { NexSidecar, reapOrphanNexSidecars, resolveNexBinary } from '../src/main
 import { nexConfig } from '../src/main/features/agent/nex/config'
 
 const FAKE = `#!/usr/bin/env node
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 const log = process.env.FAKE_NEX_LOG
 if (log) appendFileSync(log, 'launch\\n')
@@ -24,6 +24,8 @@ const server = createServer((req, res) => {
 server.listen(0, '127.0.0.1', () => {
   console.log('server listening on http://127.0.0.1:' + server.address().port)
   if (mode === 'exit') setTimeout(() => process.exit(1), 80)
+  const once = process.env.FAKE_NEX_ONCE
+  if (mode === 'exit-once' && once && !existsSync(once)) { writeFileSync(once, ''); setTimeout(() => process.exit(1), 80) }
 })
 `
 
@@ -135,6 +137,24 @@ describe('NexSidecar', () => {
     await waitFor(() => sidecar.status === 'failed')
     const launches = readFileSync(log, 'utf8').trim().split('\n').length
     expect(launches).toBe(3) // lần đầu + 2 lần khởi động lại, không lặp vô hạn
+    await sidecar.stop()
+  }, 30_000)
+
+  it('[NEX-auth-nonblock] start() trong lúc đang chờ tự khởi động lại không sinh tiến trình thứ hai', async () => {
+    const { bin, dir, spawnImpl } = fixture()
+    const root = mkdtempSync(join(tmpdir(), 'n1a1-project-'))
+    const log = join(dir, 'launches.txt')
+    const sidecar = new NexSidecar({
+      bin, dataDir: join(dir, 'nex'), projectKey: 'p-race', cwd: root, config: () => config(root),
+      spawnImpl, env: { FAKE_NEX_MODE: 'exit-once', FAKE_NEX_ONCE: join(dir, 'once'), FAKE_NEX_LOG: log }
+    })
+    await sidecar.start()
+    await waitFor(() => sidecar.status === 'starting') // tiến trình đầu vừa chết, đang chờ 250 ms
+    const results = await Promise.all([sidecar.start(), sidecar.start(), sidecar.start()])
+    expect(new Set(results.map((r) => r.baseUrl)).size).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 600)) // quá hạn hẹn giờ khởi động lại
+    expect(sidecar.status).toBe('running')
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(2)
     await sidecar.stop()
   }, 30_000)
 
