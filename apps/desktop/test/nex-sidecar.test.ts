@@ -167,10 +167,12 @@ describe('NexSidecar', () => {
       bin, dataDir: join(dir, 'nex'), projectKey: 'p-stop-race', cwd: root, config: () => config(root),
       spawnImpl: counting
     })
-    const first = sidecar.start()
+    // Gắn handler ngay: trên Windows taskkill chậm hơn nhịp poll của waitReady nên `first` có thể
+    // bị từ chối trước khi stop() xong, gắn muộn thì Vitest báo Unhandled Rejection.
+    const firstSettled = sidecar.start().catch(() => {})
     await sidecar.stop()
     const second = sidecar.start()
-    await first.catch(() => {})
+    await firstSettled
     expect(sidecar.status).not.toBe('failed')
     const [a, b] = await Promise.all([second, sidecar.start()])
     expect(a.baseUrl).toBe(b.baseUrl)
