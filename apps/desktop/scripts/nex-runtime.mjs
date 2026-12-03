@@ -2,7 +2,8 @@
 // Phần thuần (không mạng) ở đây để test được; việc tải/giải nén nằm ở fetch-nex-runtime.mjs.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, copyFileSync, createReadStream, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resourcesDir } from './license-files.mjs'
@@ -72,6 +73,50 @@ export async function isRuntimeCurrent(path, expectedSha256) {
   }
 }
 
+const MH_MAGIC_64 = 0xfeedfacf
+const LC_SEGMENT_64 = 0x19
+const LC_CODE_SIGNATURE = 0x1d
+
+/**
+ * sha256 phần mã của Mach-O 64-bit đã bỏ chữ ký (N3-P1-sha-mac): xoá `vmsize` của `__LINKEDIT` — trường
+ * duy nhất còn khác sau `codesign --remove-signature`, vì nó làm tròn theo độ dài chữ ký cũ. Bản upstream
+ * (Developer ID) và mọi bản ký lại ad-hoc cho cùng một giá trị; sửa bất kỳ byte mã nào thì khác.
+ */
+export function machoContentSha256(buffer) {
+  const bytes = Buffer.from(buffer)
+  if (bytes.length < 32 || bytes.readUInt32LE(0) !== MH_MAGIC_64) throw new Error('Không phải Mach-O 64-bit (little-endian).')
+  const ncmds = bytes.readUInt32LE(16)
+  let offset = 32
+  let linkedit = false
+  for (let i = 0; i < ncmds; i++) {
+    if (offset + 8 > bytes.length) throw new Error('Mach-O hỏng: load command vượt cuối tệp.')
+    const cmd = bytes.readUInt32LE(offset)
+    const size = bytes.readUInt32LE(offset + 4)
+    if (size < 8) throw new Error('Mach-O hỏng: load command rỗng.')
+    if (cmd === LC_CODE_SIGNATURE) throw new Error('Mach-O còn chữ ký: bỏ chữ ký trước khi tính.')
+    if (cmd === LC_SEGMENT_64 && bytes.subarray(offset + 8, offset + 24).toString('latin1').replace(/\0+$/, '') === '__LINKEDIT') {
+      bytes.writeBigUInt64LE(0n, offset + 32)
+      linkedit = true
+    }
+    offset += size
+  }
+  if (!linkedit) throw new Error('Mach-O thiếu segment __LINKEDIT.')
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+/** Chép binary ra thư mục tạm, `codesign --remove-signature`, rồi tính `machoContentSha256`. */
+export function unsignedMachoSha256(bin) {
+  const dir = mkdtempSync(join(tmpdir(), 'ng-nex-sha-'))
+  try {
+    const copy = join(dir, 'bin')
+    copyFileSync(bin, copy)
+    execFileSync('codesign', ['--remove-signature', copy], { stdio: 'pipe', timeout: 120_000 })
+    return machoContentSha256(readFileSync(copy))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 export function packagedBinaryPath(appDir, platform = process.platform) {
   // Dùng join của nền tảng đích để test trên macOS vẫn so được đường dẫn Windows (bài học QA #63).
   const path = platform === 'win32' ? win32 : posix
@@ -99,18 +144,29 @@ export async function assertPackagedNexRuntime({
   if (platform !== 'win32' && (stat.mode & 0o111) === 0) {
     throw new Error(`Runtime Nex ${bin} không có quyền thực thi (mode ${(stat.mode & 0o777).toString(8)}).`)
   }
-  // Windows chép nguyên .exe nên sha phải khớp tệp ghim. macOS bị @electron/osx-sign ký ad-hoc
-  // cùng app nên byte đổi; khi đó chấp nhận nếu chữ ký codesign hợp lệ.
+  // Windows chép nguyên .exe nên sha phải khớp tệp ghim. macOS bị @electron/osx-sign ký lại ad-hoc cùng app
+  // (không tất định: mỗi lần ký một sha) nên byte đổi. Khi đó phải đủ cả hai: chữ ký hợp lệ VÀ phần mã đúng
+  // bản ghim (`machoSha256`) — chỉ chữ ký hợp lệ thì binary lạ ký ad-hoc cũng qua (N3-P1-sha-mac).
   const actual = await sha256File(bin)
   if (platform !== 'win32' && actual !== asset.binarySha256) {
+    const label = `${bin} (binary OpenCode ${config.version})`
     try {
       execFileSync('codesign', ['--verify', '--strict', bin], { stdio: 'pipe', timeout: 60_000 })
     } catch {
       throw new Error(
-        `Sai sha256 của ${bin} (binary OpenCode ${config.version}): mong đợi ${asset.binarySha256}, nhận ${actual}; ` +
+        `Sai sha256 của ${label}: mong đợi ${asset.binarySha256}, nhận ${actual}; ` +
         'binary cũng không có chữ ký codesign hợp lệ.'
       )
     }
+    if (!asset.machoSha256) throw new Error(`Tệp ghim thiếu machoSha256 cho ${label}: không kiểm được binary đã ký lại.`)
+    const content = unsignedMachoSha256(bin)
+    if (content !== asset.machoSha256) {
+      throw new Error(
+        `Sai phần mã của ${label}: binary đã ký lại nhưng sha phần mã (bỏ chữ ký) ${content} ` +
+        `khác bản ghim ${asset.machoSha256}. Binary có thể đã bị thay.`
+      )
+    }
+    log(`Runtime Nex đã ký lại: chữ ký hợp lệ, phần mã khớp bản ghim (${asset.machoSha256.slice(0, 12)}…)`)
   } else {
     assertSha256(actual, asset.binarySha256, `${bin} (binary OpenCode ${config.version})`)
   }
