@@ -223,3 +223,43 @@ def test_pipeline_index_still_links_member_calls(api, copy_fixture, monkeypatch)
     assert ("src_cart_checkout#function", "src_calculator_calculator_add#method", "member_call") in _calls(rows)
     assert all(r["du_an_nguon"] == app and r["du_an_dich"] == lib for r in rows)
     assert cross_repo_impact(services.data_dir, lib, ["src_calculator_calculator_add#method"])[0]["node_id"] == "src_cart_checkout#function"
+
+
+def test_pipeline_index_keeps_same_type_as_for_namespaced_languages(api, tmp_path, monkeypatch):
+    """[ENG-global-pipeline] Nhánh graph.json đặt `namespace` theo thư mục như nhánh CSDL: Java vẫn nối `same_type_as`."""
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
+    java = {"src/main/java/com/acme/Event.java": "package com.acme;\npublic class Event {\n  public int id;\n}\n"}
+    a = _project(api, tmp_path / "svc-a", java)
+    b = _project(api, tmp_path / "svc-b", java)
+    same = [r for r in _relinked(api, a, b) if r["loai_con"] == "same_type_as"]
+    assert len(same) == 1 and same[0]["id_nut_nguon"] == same[0]["id_nut_dich"]
+    assert same[0]["id_nut_nguon"].endswith("#class")
+
+
+def test_pipeline_index_no_same_type_as_for_typescript(api, tmp_path, monkeypatch):
+    """TS không có namespace theo thư mục: hai dự án cùng template không được nối `same_type_as` giả."""
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
+    ts = {"src/event.ts": "export class Event {\n  id = 1\n}\n"}
+    a = _project(api, tmp_path / "web-a", ts)
+    b = _project(api, tmp_path / "web-b", ts)
+    assert not [r for r in _relinked(api, a, b) if r["loai_con"] == "same_type_as"]
+
+
+def test_pipeline_evidence_file_is_posix_even_if_graph_json_uses_backslashes(api, copy_fixture, monkeypatch):
+    """Vendor ghi `unresolved_calls[].file` bằng `str(path)` (Windows: `src\\cart.ts`): bằng chứng lấy đường dẫn CSDL."""
+    import json
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
+    roots, pids = [], []
+    for name in ("global_ts_lib", "global_ts_app"):
+        root = copy_fixture(name)
+        p = api.open(root)
+        assert api.index(p["project_id"], timeout=120)["state"] == "done"
+        roots.append(root), pids.append(p["project_id"])
+    graph_json = roots[1] / ".nexgraph" / "graph.json"
+    data = json.loads(graph_json.read_text(encoding="utf-8"))
+    for n in data["nodes"]:
+        for c in (n.get("metadata") or {}).get("unresolved_calls") or ():
+            c["file"] = str(c.get("file", "")).replace("/", "\\")
+    graph_json.write_text(json.dumps(data), encoding="utf-8")
+    rows = [r for r in _relinked(api, *pids) if r["loai_con"] == "member_call"]
+    assert rows and {r["tep_bang_chung"] for r in rows} == {"src/cart.ts"}

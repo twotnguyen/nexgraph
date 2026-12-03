@@ -44,6 +44,7 @@ _JS_IMPORT = re.compile(r"""\bimport\s+(?:type\s+)?([^'";]*?)\s*\bfrom\s*['"]([^
 _JS_REQUIRE = re.compile(r"""\b(?:const|let|var)\s+(\{[^}]*\})\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)""")
 _PY_FROM = re.compile(r"^[ \t]*from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
 _MAX_SOURCE = 1024 * 1024
+_MAX_GRAPH_JSON = 256 * 1024 * 1024  # graph.json lớn hơn: bỏ nhánh vendor, không giữ khoá relink lâu
 _LOCK = threading.Lock()  # một lần relink tại một thời điểm trong tiến trình
 
 
@@ -164,15 +165,21 @@ def _vendor_member_graph(m: Member) -> nx.Graph | None:
     Đường pipeline không ghi `tham_chieu_chua_phan_giai`/`kieu_bien` và nối lớp→method bằng `CONTAINS`, nên
     graph dựng từ CSDL không có gì cho hai lượt vendor. graph.json thì có sẵn `metadata.unresolved_calls`,
     `_callable_class` và cạnh `method`. Chỉ giữ nút symbol còn trong CSDL (id CSDL = `<id vendor>#<loại>`),
-    khoá nút theo id CSDL để cạnh ghi ra khớp `nut.id_nut`. `None` khi không có graph.json hoặc không khớp.
+    khoá nút theo id CSDL để cạnh ghi ra khớp `nut.id_nut`. Tệp, ngôn ngữ và `namespace` lấy từ CSDL như nhánh
+    cũ (đường dẫn POSIX cả trên Windows; `same_type_as` chỉ cho ngôn ngữ có namespace theo thư mục).
+    `None` khi không có graph.json, tệp quá lớn hoặc không khớp.
     """
     path = m.info.path / ".nexgraph" / "graph.json"
-    if not path.is_file():
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_GRAPH_JSON:
+            return None
+    except OSError:
         return None
     marks = ",".join("?" * len(SYMBOL_KINDS))
-    db_ids = {r[0].rpartition("#")[0]: r[0] for r in m.conn.execute(
-        f"SELECT id_nut FROM nut WHERE loai_nut IN ({marks})", SYMBOL_KINDS) if "#" in r[0]}
-    if not db_ids:
+    db_rows = {r["id_nut"].rpartition("#")[0]: r for r in m.conn.execute(
+        "SELECT n.id_nut, n.loai_nut, t.duong_dan_tuong_doi AS tep, t.ngon_ngu FROM nut n"
+        f" JOIN tep t ON t.ma_tep = n.ma_tep WHERE n.loai_nut IN ({marks})", SYMBOL_KINDS) if "#" in r["id_nut"]}
+    if not db_rows:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -182,15 +189,23 @@ def _vendor_member_graph(m: Member) -> nx.Graph | None:
         return None
     pid, G, keys = m.project_id, nx.Graph(), {}
     for n in data.get("nodes") or ():
-        if not isinstance(n, dict) or n.get("id") not in db_ids:
+        if not isinstance(n, dict) or n.get("id") not in db_rows:
             continue
-        local = db_ids[n["id"]]
-        keys[n["id"]] = gid(pid, local)
-        metadata = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
-        calls = [{**c, "line": _line(c.get("line"))} for c in metadata.get("unresolved_calls") or () if isinstance(c, dict)]
-        G.add_node(keys[n["id"]], label=n.get("label"), source_file=n.get("source_file"), repo=pid, local_id=local,
+        row = db_rows[n["id"]]
+        keys[n["id"]] = gid(pid, row["id_nut"])
+        metadata = dict(n["metadata"]) if isinstance(n.get("metadata"), dict) else {}
+        metadata.pop("namespace", None)
+        if row["loai_nut"] in CLASS_KINDS and row["ngon_ngu"] in _NAMESPACE_BY_DIR:
+            metadata["namespace"] = str(PurePosixPath(row["tep"]).parent)
+        # C#: lượt vendor cần namespace/using mà CSDL không lưu (xem `_VENDOR_LANG`), nên bỏ như nhánh cũ.
+        calls = [{**c, "file": row["tep"], "line": _line(c.get("line"))}
+                 for c in metadata.pop("unresolved_calls", None) or ()
+                 if isinstance(c, dict) and row["ngon_ngu"] in _VENDOR_LANG and c.get("lang") != "csharp"]
+        if calls:
+            metadata["unresolved_calls"] = calls
+        G.add_node(keys[n["id"]], label=n.get("label"), source_file=row["tep"], repo=pid, local_id=row["id_nut"],
                    _callable_class=bool(n.get("_callable_class")), source_location=n.get("source_location"),
-                   metadata={**metadata, "unresolved_calls": calls} if calls else metadata)
+                   metadata=metadata)
     if not keys:
         return None
     for e in data.get("links") or data.get("edges") or ():
@@ -209,9 +224,13 @@ def _top_level(c: sqlite3.Connection) -> dict[str, list[str]]:
     """Tên trần -> nút hàm/lớp cấp cao nhất (không lồng): đích của lượt import tên trần."""
     marks = ",".join("?" * len(("function", *CLASS_KINDS)))
     top: dict[str, list[str]] = defaultdict(list)
-    for r in c.execute(f"SELECT id_nut, nhan, ten_day_du FROM nut WHERE loai_nut IN ({marks})", ("function", *CLASS_KINDS)):
-        if r[2] == r[1]:
-            top[r[1]].append(r[0])
+    for r in c.execute("SELECT n.id_nut, n.nhan, n.ten_day_du, t.duong_dan_tuong_doi FROM nut n"
+                       f" JOIN tep t ON t.ma_tep = n.ma_tep WHERE n.loai_nut IN ({marks})", ("function", *CLASS_KINDS)):
+        # Đường cũ: `ten_day_du == nhan`. Pipeline: `ten_day_du == "<tệp>::<nhãn vendor>"`, nhãn kiểu `formatSum()`.
+        if r[2] == r[1] or r[2] == f"{r[3]}::{r[1]}":
+            name = r[1].removesuffix("()").lstrip(".")
+            if _IDENT.fullmatch(name):
+                top[name].append(r[0])
     return top
 
 
