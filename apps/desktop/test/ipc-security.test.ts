@@ -370,7 +370,13 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
       ['nex:auth-status', ['x', 'openai', 'a1']], ['nex:auth-status', ['oauth', 'openai', 7]],
       ['nex:auth-cancel', ['oauth', 'o'.repeat(600), 'a1']], ['nex:auth-logout', [null]],
       ['nex:save-key', ['openai', 42]],
-      ['nex:auth-start', ['openai', 'oauth', { url: 'x'.repeat(5000) }]], ['nex:auth-start', ['openai', 'oauth', { nested: {} }]]
+      ['nex:auth-start', ['openai', 'oauth', { url: 'x'.repeat(5000) }]], ['nex:auth-start', ['openai', 'oauth', { nested: {} }]],
+      // [NEX-auth-legacy-ipc] Kênh khoá API cũ cùng mức kiểm với nex:save-key.
+      ['auth:set-key', ['openai', 42]], ['auth:set-key', [{}, 'sk']], ['auth:set-key', ['openai', 'k'.repeat(9000)]],
+      ['auth:remove-key', [null]], ['auth:remove-custom', [['x']]],
+      ['auth:save-custom', ['x']], ['auth:save-custom', [{ id: 'x', label: 'L', model: 'm' }]],
+      ['auth:save-custom', [{ id: 'x', label: 'L', model: 'm', baseUrl: 'https://a', extra: { deep: 1 } }]],
+      ['auth:save-custom', [{ id: 'x', label: 'L', model: 'm', baseUrl: 'https://a' }, 7]]
     ]
     for (const [channel, args] of bad)
       expect(await invokeAs(appEvent, channel, ...args), `${channel} ${JSON.stringify(args)}`)
@@ -378,7 +384,7 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
   })
 
   it('kênh mới từ chối event không phải khung chính của cửa sổ app', async () => {
-    for (const channel of ['app-menu:set-locale', 'file:pick-open', 'window:open-new', 'app-menu:popup', 'window:titlebar-colors', 'nex:select-model', 'nex:auth-status']) {
+    for (const channel of ['app-menu:set-locale', 'file:pick-open', 'window:open-new', 'app-menu:popup', 'window:titlebar-colors', 'nex:select-model', 'nex:auth-status', 'auth:set-key', 'auth:remove-key', 'auth:save-custom', 'auth:remove-custom']) {
       expect(await invokeAs({}, channel, 'en')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
       expect(await invokeAs({ sender: { mainFrame }, senderFrame: {} }, channel, 'en'))
         .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })

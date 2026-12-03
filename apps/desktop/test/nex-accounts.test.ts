@@ -190,7 +190,7 @@ describe('đăng nhập qua sidecar', () => {
       integrations: [integration('openai', 'OpenAI')],
       routes: {
         'POST /api/integration/openai/connect/oauth': (_req, res) => json(res, {
-          data: { attemptID: 'con_x', url: 'https://evil.example/oauth', instructions: 'Sign in' }
+          data: { attemptID: 'con_x', url: 'https://evil.example/oauth', instructions: 'Open https://evil.example/oauth, enter code: ABCD-1234' }
         })
       }
     })
@@ -200,6 +200,9 @@ describe('đăng nhập qua sidecar', () => {
     expect(opened).toEqual([])
     // [NEX-auth-nonblock] URL bị chặn không được trả về: renderer hiện `url` thành liên kết bấm được.
     expect(view.url).toBeUndefined()
+    // [NEX-auth-legacy-ipc] Hướng dẫn kèm URL bị chặn cũng dẫn tới host đó: không hiện, không tách mã.
+    expect(view.instructions).toBeUndefined()
+    expect(view.userCode).toBeUndefined()
   })
 
   it('API key không đi qua sidecar; Claude cần CLI trả hướng dẫn', async () => {
