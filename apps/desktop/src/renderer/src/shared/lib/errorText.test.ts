@@ -32,7 +32,22 @@ const vietnameseLiterals = [...new Set([...sessionSource.matchAll(/'((?:[^'\\\n]
   .filter((text) => /[À-Ỹà-ỹ]/.test(text))
   .filter((text) => !NON_ERROR_LITERALS.some((rule) => typeof rule === 'string' ? rule === text : rule.test(text)))
 
+/** [W6-clone-msg] Câu lỗi clone cố định của engine (`indexing/sources/clone.py`, `CLONE_*`): đọc thẳng mã nguồn để khớp nguyên văn. */
+const cloneSource = readFileSync(fileURLToPath(new URL('../../../../../../../engine/src/nexgraph_engine/indexing/sources/clone.py', import.meta.url)), 'utf8')
+const cloneErrors = [...cloneSource.matchAll(/^CLONE_[A-Z_]+ = "([^"]+)"$/gm)].map((m) => m[1])
+
 describe('errorText', () => {
+  it('[W6-clone-msg] câu lỗi clone của engine có bản Anh', () => {
+    expect(cloneErrors).toHaveLength(3)
+    for (const message of cloneErrors) expect(errorText({ code: 'error', message })).toBe(message)
+    setLocale('en')
+    for (const message of cloneErrors) {
+      const english = errorText({ code: 'error', message })
+      expect(english).not.toBe(message)
+      expect(english).not.toMatch(/[À-Ỹà-ỹ]/)
+    }
+  })
+
   it('giữ nguyên câu tiếng Việt khi giao diện tiếng Việt', () => {
     for (const message of sessionErrors) expect(errorText({ message })).toBe(message)
   })

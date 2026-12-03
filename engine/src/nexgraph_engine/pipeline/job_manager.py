@@ -28,6 +28,12 @@ FINISHED_JOB_TTL_SECONDS = 60 * 60
 logger = logging.getLogger(__name__)
 
 
+def job_error_message(exc: BaseException) -> str:
+    """Câu lỗi của job: `UserMessageError` giữ nguyên câu, lỗi khác kèm tên lớp để dễ tra log."""
+    from nexgraph_engine.core.errors import UserMessageError
+    return str(exc) if isinstance(exc, UserMessageError) else f"{type(exc).__name__}: {exc}"
+
+
 class IndexAlreadyRunning(RuntimeError):
     """Project đã có một lần lập chỉ mục đang chạy (RB19)."""
 
@@ -174,7 +180,7 @@ class JobManager:
             if not (cancel.is_set() or isinstance(exc, TaskCancelled)):
                 logger.exception("Job %s (%s, dự án %s) thất bại", job_id, self._jobs[job_id]["kind"], project_id)
             final = {"state": "cancelled" if cancel.is_set() or isinstance(exc, TaskCancelled) else "error",
-                     "message": None if isinstance(exc, TaskCancelled) else f"{type(exc).__name__}: {exc}"}
+                     "message": None if isinstance(exc, TaskCancelled) else job_error_message(exc)}
         finally:
             if lock is not None:
                 lock.release()

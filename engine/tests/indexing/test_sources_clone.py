@@ -79,6 +79,32 @@ def test_failed_clone_leaves_nothing(api, tmp_path, monkeypatch):
     assert not clones.exists() or not any(clones.iterdir())
 
 
+@pytest.mark.parametrize("stderr, expected", [
+    ("Cloning into '/data/clones/x-1'...\nremote: Repository not found.\nfatal: repository 'https://github.com/o/x/' not found",
+     clone_module.CLONE_NOT_FOUND),
+    ("Cloning into '/data/clones/x-1'...\nfatal: could not read Username for 'https://github.com': terminal prompts disabled",
+     clone_module.CLONE_NEEDS_AUTH),
+    ("fatal: unable to access 'https://gitlab.com/g/x/': Could not resolve host: gitlab.com", clone_module.CLONE_NETWORK),
+])
+def test_clone_failure_is_plain_sentence(stderr, expected):
+    """[W6-clone-msg] Lỗi git hay gặp thành câu cố định (có bản dịch ở renderer), không còn stderr thô."""
+    assert clone_module.clone_failure_message(stderr, "/data/clones/x-1") == expected
+
+
+def test_clone_failure_other_keeps_fatal_line_without_local_path():
+    message = clone_module.clone_failure_message(
+        "Cloning into '/data/clones/x-1'...\nwarning: lạ\nfatal: early EOF in /data/clones/x-1/.git", "/data/clones/x-1")
+    assert message.startswith("git clone thất bại: fatal: early EOF")
+    assert "/data/clones" not in message and "Cloning into" not in message
+
+
+def test_failed_clone_job_message_has_no_class_name_or_clone_path(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(clone_module, "git_remote", lambda url: (tmp_path / "missing").as_uri())
+    job = wait_job(api, api.post("/v1/projects/clone", json={"url": "https://gitlab.com/group/missing"}).json()["job_id"])
+    assert job["state"] == "error"
+    assert not job["message"].startswith("RuntimeError") and "clones" not in job["message"]
+
+
 def test_depth_capped(api):
     r = api.post("/v1/projects/clone", json={"url": "https://github.com/owner/repo", "depth": 51})
     assert r.status_code == 400
