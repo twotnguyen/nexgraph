@@ -173,6 +173,8 @@ export const uiEnScreens: Record<string, string> = {
   'Không tìm thấy kho mã: sai địa chỉ, hoặc kho riêng tư (NexGraph chỉ mở kho công khai).': 'Repository not found: wrong address, or a private repository (NexGraph only opens public repositories).',
   'Kho mã yêu cầu đăng nhập. NexGraph chỉ mở kho công khai.': 'The repository requires sign-in. NexGraph only opens public repositories.',
   'Không kết nối được tới máy chủ kho mã. Kiểm tra kết nối mạng rồi thử lại.': 'Could not connect to the repository server. Check your network connection and try again.',
+  'Cần cài git để mở dự án từ URL.': 'Install git to open a project from a URL.',
+  'Repo vượt giới hạn {n} MB.': 'The repository exceeds the {n} MB limit.',
   'Điểm dừng không hợp lệ': 'Invalid checkpoint',
   'Đường dẫn language server không hợp lệ': 'Invalid language server path',
   'Tệp cấu hình hiện có không phải JSON hợp lệ': 'The existing configuration file is not valid JSON',

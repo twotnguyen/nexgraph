@@ -37,8 +37,14 @@ const cloneSource = readFileSync(fileURLToPath(new URL('../../../../../../../eng
 const cloneErrors = [...cloneSource.matchAll(/^CLONE_[A-Z_]+ = "([^"]+)"$/gm)].map((m) => m[1])
 
 describe('errorText', () => {
+  it('[W6-clone-msg] câu vượt dung lượng clone có bản Anh kèm số MB', () => {
+    expect(errorText({ code: 'error', message: 'Repo vượt giới hạn 2048 MB.' })).toBe('Repo vượt giới hạn 2048 MB.')
+    setLocale('en')
+    expect(errorText({ code: 'error', message: 'Repo vượt giới hạn 2048 MB.' })).toBe('The repository exceeds the 2048 MB limit.')
+  })
+
   it('[W6-clone-msg] câu lỗi clone của engine có bản Anh', () => {
-    expect(cloneErrors).toHaveLength(3)
+    expect(cloneErrors).toHaveLength(4)
     for (const message of cloneErrors) expect(errorText({ code: 'error', message })).toBe(message)
     setLocale('en')
     for (const message of cloneErrors) {
