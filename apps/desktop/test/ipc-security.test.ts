@@ -336,7 +336,16 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
   it('window:titlebar-colors chỉ nhận mã màu đơn giản', async () => {
     expect(await invokeAs(appEvent, 'window:titlebar-colors', { color: 'url(x)', symbolColor: '#fff' })).toMatchObject({ ok: false, error: { code: 'bad_color' } })
     expect(await invokeAs(appEvent, 'window:titlebar-colors', null)).toMatchObject({ ok: false, error: { code: 'bad_color' } })
-    expect(await invokeAs(appEvent, 'window:titlebar-colors', { color: '#181a21', symbolColor: 'rgb(170, 168, 183)' })).toMatchObject({ ok: true })
+    // Cửa sổ giả đủ hàm: trên Windows/Linux kênh này gọi thật vào cửa sổ, macOS bỏ qua (không có overlay).
+    const previous = h.window
+    const win = { isDestroyed: () => false, setTitleBarOverlay: vi.fn(), setBackgroundColor: vi.fn() }
+    h.window = win
+    try {
+      expect(await invokeAs(appEvent, 'window:titlebar-colors', { color: '#181a21', symbolColor: 'rgb(170, 168, 183)' })).toMatchObject({ ok: true })
+      expect(win.setTitleBarOverlay).toHaveBeenCalledTimes(process.platform === 'darwin' ? 0 : 1)
+    } finally {
+      h.window = previous
+    }
   })
 
   it('file:pick-open chỉ trả đường dẫn từ hộp thoại; relative chỉ khi nằm trong dự án', async () => {
