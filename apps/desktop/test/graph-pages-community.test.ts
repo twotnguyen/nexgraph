@@ -1,11 +1,12 @@
 // NG-ACT-2: trang cộng đồng sinh từ `<root>/.nexgraph/graph.json` — đọc/lọc an toàn, giới hạn,
 // phục vụ qua `nxpage://` để dùng lại cầu nối chọn nút của #68.
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  COMMUNITY_NODE_LIMIT, COMMUNITY_PAGE_FILE, handlePageRequest, readGraphJsonCommunity, renderCommunityPage
+  cachedGraphJsonFiles, COMMUNITY_NODE_LIMIT, COMMUNITY_PAGE_FILE, GRAPH_JSON_CACHE_LIMIT, handlePageRequest,
+  readGraphJsonCommunity, renderCommunityPage
 } from '../src/main/features/graph-pages/pages'
 import { communityPageUrl } from '@nexgraph/contracts/graph-pages'
 
@@ -148,5 +149,19 @@ describe('phục vụ trang cộng đồng qua nxpage://', () => {
     expect(html).toContain('2 nodes')
     expect(html).toContain('1 edge')
     expect(html).toContain('Thanh toán')
+  })
+})
+
+describe('cache graph.json', () => {
+  it('chỉ giữ các dự án dùng gần nhất, dự án cũ bị loại khi đổi sang dự án khác (N2-D2-json-size)', async () => {
+    const roots = Array.from({ length: GRAPH_JSON_CACHE_LIMIT + 2 }, () => realpathSync(project(graphFile([member('a', 1)], [])).root))
+    for (const root of roots) expect(await readGraphJsonCommunity(root, 1)).not.toBeNull()
+    const kept = () => cachedGraphJsonFiles().filter((f) => roots.some((r) => f.startsWith(r)))
+    expect(kept()).toHaveLength(GRAPH_JSON_CACHE_LIMIT)
+    expect(kept()[0]).toContain(roots.at(-2)!)
+    // Dùng lại dự án đang giữ thì nó thành mới nhất, dự án kia bị loại trước.
+    await readGraphJsonCommunity(roots.at(-2)!, 1)
+    await readGraphJsonCommunity(roots[0]!, 1)
+    expect(kept().map((f) => roots.findIndex((r) => f.startsWith(r)))).toEqual([roots.length - 2, 0])
   })
 })

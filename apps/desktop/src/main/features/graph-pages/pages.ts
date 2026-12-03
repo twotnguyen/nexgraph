@@ -292,7 +292,19 @@ export interface CommunityGraph {
 interface GraphJsonNode extends CommunityGraphNode { community: number | null; communityName: string | null }
 interface GraphJsonGraph { mtimeMs: number; nodes: Map<string, GraphJsonNode>; links: [string, string, string | null][] }
 
+/**
+ * Cache graph.json đã parse, theo thứ tự dùng gần nhất. Giữ tối đa `GRAPH_JSON_CACHE_LIMIT` dự án:
+ * dự án lớn tốn hàng trăm MB trong main, đổi dự án nhiều lần trong một phiên không được giữ hết (N2-D2-json-size).
+ */
+export const GRAPH_JSON_CACHE_LIMIT = 2
 const graphJsonCache = new Map<string, GraphJsonGraph>()
+const remember = (file: string, graph: GraphJsonGraph): void => {
+  graphJsonCache.delete(file)
+  graphJsonCache.set(file, graph)
+  while (graphJsonCache.size > GRAPH_JSON_CACHE_LIMIT) graphJsonCache.delete(graphJsonCache.keys().next().value as string)
+}
+/** Chỉ cho test: các tệp graph.json đang giữ trong cache, cũ nhất trước. */
+export const cachedGraphJsonFiles = (): string[] => [...graphJsonCache.keys()]
 
 const tidy = (value: unknown, max = 512): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
@@ -313,7 +325,7 @@ async function loadGraphJson(root: string): Promise<GraphJsonGraph | null> {
   try {
     const info = await stat(file)
     const cached = graphJsonCache.get(file)
-    if (cached && cached.mtimeMs === info.mtimeMs) return cached
+    if (cached && cached.mtimeMs === info.mtimeMs) { remember(file, cached); return cached }
     if (info.size > MAX_GRAPH_JSON_BYTES) return null
     const data = JSON.parse(await readFile(file, 'utf8')) as { nodes?: unknown; links?: unknown; edges?: unknown }
     if (!data || typeof data !== 'object') return null
@@ -351,7 +363,7 @@ async function loadGraphJson(root: string): Promise<GraphJsonGraph | null> {
       links.push([from, to, tidy(link.relation, 64)])
     }
     const graph: GraphJsonGraph = { mtimeMs: info.mtimeMs, nodes, links }
-    graphJsonCache.set(file, graph)
+    remember(file, graph)
     return graph
   } catch {
     return null
