@@ -158,7 +158,8 @@ export function registerAgentIpc(ctx: IpcContext): void {
    * theo cửa sổ đang focus) và reload/đóng cửa sổ chỉ dọn phiên do nó mở.
    *
    * - `claim` (mặc định): cửa sổ đầu tiên dùng phiên thành chủ; cửa sổ khác không giành mất.
-   * - `owner`: chỉ chủ hiện tại được trả lời yêu cầu duyệt của lượt đang chạy.
+   * - `owner`: chỉ chủ hiện tại được tác động lên lượt đang chạy của cửa sổ đó: trả lời yêu cầu duyệt,
+   *   dừng, đổi quyền chạy lệnh/giới hạn, khôi phục checkpoint (MIN-49). Chưa có chủ thì cửa sổ gọi thành chủ.
    *
    * KHÔNG kênh nào ở đây đổi chủ phiên đang sống — chỉ `agent:prompt` làm việc đó, và chỉ khi
    * lượt được nhận (`agentPrompt`).
@@ -170,7 +171,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       if (typeof pid === 'string' && sender) {
         const owner = agentOwners.ownerOf(pid)
         if (mode === 'owner' && owner && owner !== sender) {
-          throw new UserError('forbidden_owner', 'Chỉ cửa sổ đang chạy tác vụ được trả lời yêu cầu duyệt.')
+          throw new UserError('forbidden_owner', 'Chỉ cửa sổ đang chạy tác vụ được duyệt, dừng hoặc đổi cài đặt của tác vụ.')
         }
         if (!owner) agentOwners.claim(pid, sender)
       }
@@ -507,7 +508,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     await editorStates.wait(pid)
     return agent.prompt(pid, text, target, options, accepted)
   })
-  agentOn('agent:abort', (pid: string) => agent.abort(pid))
+  agentOn('agent:abort', (pid: string) => agent.abort(pid), 'owner')
   agentOn('agent:set-mode', async (pid: string, mode: AgentMode) => {
     if (!['ask', 'plan', 'edit'].includes(mode)) throw new AgentError('bad_param', 'Chế độ trợ lý không hợp lệ')
     await rootOf(pid)
@@ -557,19 +558,19 @@ export function registerAgentIpc(ctx: IpcContext): void {
   agentOn('agent:set-execution', async (pid: string, settings: AgentExecutionSettings) => {
     await rootOf(pid)
     return agent.setExecution(pid, settings)
-  })
+  }, 'owner')
   agentOn('agent:get-execution', async (pid: string) => agent.getExecution(pid))
   agentOn('agent:set-limits', async (pid: string, limits: AgentRunLimits) => {
     await rootOf(pid)
     return agent.setLimits(pid, limits)
-  })
+  }, 'owner')
   agentOn('agent:get-limits', async (pid: string) => agent.getLimits(pid))
   agentOn('agent:project-commands', async (pid: string) => detectProjectCommands(await rootOf(pid)))
   agentOn('agent:checkpoints', (pid: string, taskId: string) => agent.checkpoints(pid, taskId))
   agentOn('agent:rollback', async (pid: string, taskId: string) => {
     await editorStates.wait(pid)
     return agent.rollback(pid, taskId)
-  })
+  }, 'owner')
   agentOn('agent:editor-state', (pid: string, states: AgentEditorState[]) => editorStates.update(pid, states))
   on('agent:notify', async (title: string, body: string) => notifyAgent(getWindow(), title, body))
 }

@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   focused: null as unknown,
   closed: [] as string[],
   approvals: [] as string[],
+  calls: [] as string[],
   agentDeps: null as { emit: (projectId: string, event: unknown) => void } | null,
   prompt: null as null | (() => Promise<void>)
 }))
@@ -28,7 +29,7 @@ vi.mock('electron', () => ({
 vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/main/platform/engine/api')>()
   class FakeEngineApi {
-    listProjects() { return [{ project_id: 'p1', path: h.root }] }
+    listProjects() { return [{ project_id: 'p1', path: h.root }, { project_id: 'p5', path: h.root }] }
   }
   return { ...actual, EngineApi: FakeEngineApi }
 })
@@ -45,6 +46,10 @@ vi.mock('../src/main/features/agent/session', async (importOriginal) => {
     close(projectId: string) { h.closed.push(`${this.tag}${projectId}`) }
     prompt() { return h.prompt ? h.prompt() : Promise.resolve() }
     approve(projectId: string, id: string) { h.approvals.push(`${projectId}:${id}`) }
+    abort(projectId: string) { h.calls.push(`${this.tag}abort:${projectId}`) }
+    setExecution(projectId: string) { h.calls.push(`${this.tag}exec:${projectId}`) }
+    setLimits(projectId: string) { h.calls.push(`${this.tag}limits:${projectId}`) }
+    rollback(projectId: string) { h.calls.push(`${this.tag}rollback:${projectId}`) }
   }
   return { ...actual, AgentService: FakeAgentService }
 })
@@ -147,5 +152,27 @@ describe('phiên agent thuộc cửa sổ đã mở', () => {
 
     expect(await invokeAs({ sender: a }, 'agent:approve', 'p4', 'r1', true)).toMatchObject({ ok: true })
     expect(h.approvals).toEqual(['p4:r1'])
+  })
+
+  it('cửa sổ không phải chủ không dừng, đổi quyền chạy lệnh/giới hạn hay khôi phục tác vụ của cửa sổ chủ (MIN-49)', async () => {
+    const a = contents('A')
+    const b = contents('B')
+    expect(await invokeAs({ sender: a }, 'agent:get-mode', 'p5')).toMatchObject({ ok: true })
+    const channels: [string, ...unknown[]][] = [
+      ['agent:abort'],
+      ['agent:set-execution', { autoApproveCommands: false }],
+      ['agent:set-limits', { maxTokens: 1000 }],
+      ['agent:rollback', 't1']
+    ]
+    h.calls.length = 0
+    for (const [channel, ...rest] of channels) {
+      expect(await invokeAs({ sender: b }, channel, 'p5', ...rest))
+        .toMatchObject({ ok: false, error: { code: 'forbidden_owner' } })
+    }
+    expect(h.calls).toEqual([])
+    for (const [channel, ...rest] of channels) {
+      expect([channel, await invokeAs({ sender: a }, channel, 'p5', ...rest)]).toEqual([channel, expect.objectContaining({ ok: true })])
+    }
+    expect(h.calls.length).toBeGreaterThanOrEqual(4)
   })
 })
