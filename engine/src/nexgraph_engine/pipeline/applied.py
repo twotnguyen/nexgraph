@@ -58,3 +58,29 @@ def applied_manifest(root: Path, indexed_paths: set[str]) -> dict:
     if data is not None:
         return data
     return {path: {} for path in indexed_paths}
+
+
+LEGACY_BUILD = "legacy-build"
+
+
+def mark_build(root: Path, pipeline: str) -> None:
+    """Ghi đường dựng của lần đầy đủ vừa công bố (N2-E2-legacy-mix).
+
+    Job legacy (ép bằng biến môi trường hoặc fallback vì thư mục con/tài liệu/nguồn bổ sung) để lại
+    graph.json của lần pipeline trước; không có mốc này thì refresh sẽ chạy pipeline trên graph.db
+    legacy và trộn hai kiểu nhãn. Legacy: đặt mốc và xoá manifest đã nạp. Pipeline: xoá mốc.
+    """
+    marker = _out(root) / LEGACY_BUILD
+    if pipeline == "legacy":
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("graph.db dựng bằng bộ trích xuất cũ; refresh dùng đường cũ.\n", encoding="utf-8")
+        forget_applied(root)
+    else:
+        try:
+            marker.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def built_with_legacy(root: Path) -> bool:
+    return (_out(root) / LEGACY_BUILD).is_file()

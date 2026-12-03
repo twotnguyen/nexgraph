@@ -360,9 +360,13 @@ class JobManager:
                 # Qua `publish_stage` (không backup tay) để WAL của bản thật được cắt ngay sau khi xong (F7).
                 publish_stage(stage, live_path)
                 published = True
-                if index_result.get("pipeline") == GRAPHIFY:
-                    from nexgraph_engine.pipeline.applied import mark_applied
+                from nexgraph_engine.pipeline.applied import mark_applied, mark_build
 
+                try:  # refresh sau phải đi đúng đường đã dựng graph.db (N2-E2-legacy-mix)
+                    mark_build(info.path, index_result.get("pipeline") or LEGACY)
+                except OSError:
+                    logger.warning("Không ghi được mốc đường dựng (dự án %s)", info.project_id, exc_info=True)
+                if index_result.get("pipeline") == GRAPHIFY:
                     try:  # mốc refresh tăng dần; lỗi ở đây chỉ làm refresh sau nạp lại toàn bộ
                         mark_applied(info.path)
                     except OSError:
