@@ -39,6 +39,17 @@ describe('IntegrationsDialog', () => {
     expect(screen.getByRole('button', { name: 'Ghi các tệp này' })).toBeDisabled()
   })
 
+  it('[MIN-F15-preview] cửa sổ được focus lại thì lấy lại bản xem trước (tệp có thể vừa sửa ở ngoài)', async () => {
+    const planFn = vi.fn().mockResolvedValueOnce([plan({ status: 'up_to_date', exists: true })])
+      .mockResolvedValue([plan({ status: 'update', exists: true })])
+    open({ plan: planFn })
+    expect(await screen.findByText('Đã cài, không cần ghi lại')).toBeInTheDocument()
+    window.dispatchEvent(new Event('focus'))
+    expect(await screen.findByText('Tệp đã có, chỉ thêm mục nexgraph')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cập nhật' })).toBeEnabled()
+    expect(planFn).toHaveBeenCalledTimes(2)
+  })
+
   it('mọi phần up_to_date: nút ghi bị vô hiệu', async () => {
     open({ plan: vi.fn(async () => [plan({ status: 'up_to_date', exists: true })]) })
     expect(await screen.findByText('Đã cài, không cần ghi lại')).toBeInTheDocument()

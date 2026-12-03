@@ -1,4 +1,4 @@
-import { readFileSync, existsSync, realpathSync } from 'node:fs'
+import { readFileSync, existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { ApprovalDecision, ApprovalRequest, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest } from '@nexgraph/contracts/agent-types'
 import type { ApprovalGate } from '../approval'
@@ -31,6 +31,7 @@ export type NexSessionOptions = {
   /** Chế độ Hỏi/Lập kế hoạch: chỉ đọc, không hỏi duyệt ghi/lệnh. */
   isEdit?: () => boolean
   readFile?: (path: string) => string
+  writeFile?: (path: string, content: string) => void
   /** Dừng tiến trình Nex khi phiên bị bỏ (chuyển phiên, đóng dự án, thoát app). */
   stopSidecar?: () => Promise<void> | void
   /** Sidecar chết/khởi động lại: phiên bỏ id cũ, lượt đang chạy kết thúc bằng lỗi rõ ràng. */
@@ -145,6 +146,12 @@ export class NexSession {
   private synthetic: { role: 'user' | 'assistant'; stopReason?: StopReason; errorMessage?: string }[] = []
   private disposed = false
   private currentModel: { provider: string; id: string }
+  /**
+   * [MIN-crlf-mixed] Tệp CRLF đã duyệt sửa: đường dẫn tuyệt đối → nội dung CRLF đúng như bản xem trước.
+   * Công cụ `patch` của OpenCode ghi dòng mới bằng LF nên tệp thật bị lẫn kết thúc dòng; khi công cụ chạy
+   * xong, app ghi lại bản CRLF — chỉ khi nội dung (bỏ qua kết thúc dòng) trùng đúng bản người dùng đã duyệt.
+   */
+  private crlfFixups = new Map<string, string>()
 
   constructor(private readonly o: NexSessionOptions) {
     this.currentModel = { ...o.model }
@@ -269,6 +276,7 @@ export class NexSession {
         break
       }
       case 'session.tool.success': {
+        this.restoreCrlf()
         const id = asString(data.id)
         this.emit({
           type: 'tool_execution_end', toolCallId: id, toolName: this.toolNames.get(id) ?? 'tool', isError: false,
@@ -314,7 +322,22 @@ export class NexSession {
     }
   }
 
+  private restoreCrlf(): void {
+    if (this.crlfFixups.size === 0) return
+    const fixups = [...this.crlfFixups]
+    this.crlfFixups.clear()
+    const read = this.o.readFile ?? ((file: string) => readFileSync(file, 'utf8'))
+    const write = this.o.writeFile ?? ((file: string, content: string) => writeFileSync(file, content, 'utf8'))
+    for (const [absolute, approved] of fixups) {
+      try {
+        const current = read(absolute)
+        if (current !== approved && current.replace(/\r\n/g, '\n') === approved.replace(/\r\n/g, '\n')) write(absolute, approved)
+      } catch { /* tệp đã bị xoá/đổi quyền: để nguyên, không phải lỗi của lượt */ }
+    }
+  }
+
   private finish(stopReason: StopReason, error?: string): void {
+    this.crlfFixups.clear()
     if (!this.pending || this.pending.settled) return
     const pending = this.pending
     pending.settled = true
@@ -360,6 +383,12 @@ export class NexSession {
       for (const item of requests) {
         try { decision = await this.o.gate.request(item) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
         if (!decision.allow) break
+      }
+      if (decision.allow) {
+        for (const item of fileRequests) {
+          const absolute = item.before.includes('\r\n') ? this.resolveProjectFile(item.path) : null
+          if (absolute) this.crlfFixups.set(absolute, item.after)
+        }
       }
       if (!decision.allow && decision.reason === USER_DECLINED) {
         this.rejected = true
