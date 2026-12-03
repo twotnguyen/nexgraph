@@ -198,6 +198,8 @@ describe('đăng nhập qua sidecar', () => {
     expect(view.blockedReason).toBe('host_not_allowed')
     expect(view.opened).toBe(false)
     expect(opened).toEqual([])
+    // [NEX-auth-nonblock] URL bị chặn không được trả về: renderer hiện `url` thành liên kết bấm được.
+    expect(view.url).toBeUndefined()
   })
 
   it('API key không đi qua sidecar; Claude cần CLI trả hướng dẫn', async () => {

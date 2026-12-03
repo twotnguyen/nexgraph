@@ -264,7 +264,8 @@ export class NexAccountManager {
     }
     return {
       kind: 'oauth', integrationId, attemptId: attempt.attemptID,
-      ...(typeof attempt.url === 'string' ? { url: attempt.url } : {}),
+      // Chỉ trả URL đã qua kiểm tra: renderer hiện nó thành liên kết (NEX-auth-nonblock).
+      ...(check.ok ? { url: check.url } : {}),
       ...(attempt.instructions ? { instructions: attempt.instructions } : {}),
       ...(deviceCodeFromInstructions(attempt.instructions)
         ? { userCode: deviceCodeFromInstructions(attempt.instructions) } : {}),

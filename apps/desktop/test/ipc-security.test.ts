@@ -363,8 +363,21 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(await invokeAs(appEvent, 'file:pick-open')).toMatchObject({ ok: true, data: null })
   })
 
+  it('[NEX-auth-nonblock] kênh nex:* từ chối tham số sai kiểu trước khi chạm sidecar', async () => {
+    const bad: [string, unknown[]][] = [
+      ['nex:select-model', [1, 'm']], ['nex:select-model', ['p', '']],
+      ['nex:auth-start', ['openai', 'oauth', ['mảng']]], ['nex:auth-start', [{}, 'oauth']],
+      ['nex:auth-status', ['x', 'openai', 'a1']], ['nex:auth-status', ['oauth', 'openai', 7]],
+      ['nex:auth-cancel', ['oauth', 'o'.repeat(600), 'a1']], ['nex:auth-logout', [null]],
+      ['nex:save-key', ['openai', 42]]
+    ]
+    for (const [channel, args] of bad)
+      expect(await invokeAs(appEvent, channel, ...args), `${channel} ${JSON.stringify(args)}`)
+        .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+  })
+
   it('kênh mới từ chối event không phải khung chính của cửa sổ app', async () => {
-    for (const channel of ['app-menu:set-locale', 'file:pick-open', 'window:open-new', 'app-menu:popup', 'window:titlebar-colors']) {
+    for (const channel of ['app-menu:set-locale', 'file:pick-open', 'window:open-new', 'app-menu:popup', 'window:titlebar-colors', 'nex:select-model']) {
       expect(await invokeAs({}, channel, 'en')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
       expect(await invokeAs({ sender: { mainFrame }, senderFrame: {} }, channel, 'en'))
         .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
