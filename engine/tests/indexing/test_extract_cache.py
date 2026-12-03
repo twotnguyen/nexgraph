@@ -124,11 +124,28 @@ def test_legacy_cache_still_written_inside_is_kept(watched_tmp, monkeypatch):
     """review-81 T1: engine bản cũ chỉ ghi vào thư mục con, mtime của thư mục gốc đứng yên."""
     from nexgraph_engine.indexing.index.extract_cache import sweep_orphan_caches
     legacy = watched_tmp / "nexgraph-extract-dangchay"
-    (legacy / "ast").mkdir(parents=True)
+    # [ENG-81-legacy-depth] Cấu trúc thật: tệp mới chỉ đổi mtime của `v…/` (cấp 4), cấp 0–3 đứng yên từ lúc tạo.
+    live = legacy / "graphify-out" / "cache" / "ast" / "v7"
+    live.mkdir(parents=True)
+    (live / "abc.json").write_text("{}", encoding="utf-8")
     old = time.time() - 3 * 24 * 3600
-    os.utime(legacy, (old, old))
+    for d in (legacy, legacy / "graphify-out", legacy / "graphify-out" / "cache", legacy / "graphify-out" / "cache" / "ast"):
+        os.utime(d, (old, old))
     assert sweep_orphan_caches() == 0
     assert legacy.is_dir()
+
+
+def test_legacy_cache_untouched_everywhere_is_removed(watched_tmp):
+    """Cây kiểu cũ không thư mục nào đổi > 1 ngày thì vẫn được dọn."""
+    from nexgraph_engine.indexing.index.extract_cache import sweep_orphan_caches
+    legacy = watched_tmp / "nexgraph-extract-bocu"
+    deep = legacy / "graphify-out" / "cache" / "ast" / "v7"
+    deep.mkdir(parents=True)
+    old = time.time() - 3 * 24 * 3600
+    for d in (deep, deep.parent, deep.parent.parent, deep.parent.parent.parent, legacy):
+        os.utime(d, (old, old))
+    assert sweep_orphan_caches() == 1
+    assert not legacy.exists()
 
 
 def test_windows_open_failure_is_dead_only_for_missing_process():
