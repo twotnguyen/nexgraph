@@ -57,15 +57,20 @@ describe('TableViewer', () => {
     expect(texts(screen.getAllByRole('rowheader'))).toEqual(['2', '3'])
   })
 
+  // [FLAKY-2]: `getAllByRole('rowheader')` tính cây accessibility trên 5.000 dòng, hai lần, từng quá 30 s trên
+  // windows-latest (PR #82, run 47025448478). Đếm bằng selector đúng phần tử rowheader (`th[scope=row]`) thay vì
+  // nới thời gian chờ; ca nhỏ phía trên vẫn kiểm vai trò bằng `getAllByRole`.
   it(`chỉ dựng ${MAX_ROWS} dòng dữ liệu và báo bị cắt khi còn nữa`, () => {
+    const rowHeaders = (container: HTMLElement) => container.querySelectorAll('tbody th[scope="row"]')
     buffer.text = `h\n${dataRows(MAX_ROWS)}`
-    const { unmount } = open()
-    expect(screen.getAllByRole('rowheader')).toHaveLength(MAX_ROWS)
+    const first = open()
+    expect(rowHeaders(first.container)).toHaveLength(MAX_ROWS)
     expect(screen.queryByRole('status')).toBeNull()
-    unmount()
+    first.unmount()
     buffer.text = `h\n${dataRows(MAX_ROWS + 1)}\n`
-    open()
-    expect(screen.getAllByRole('rowheader')).toHaveLength(MAX_ROWS)
+    const second = open()
+    expect(rowHeaders(second.container)).toHaveLength(MAX_ROWS)
+    expect(rowHeaders(second.container)[MAX_ROWS - 1]).toHaveTextContent(String(MAX_ROWS + 1))
     expect(screen.getByRole('status')).toHaveTextContent(`Chỉ hiển thị ${MAX_ROWS} dòng dữ liệu đầu tiên`)
   }, 30_000)
 
