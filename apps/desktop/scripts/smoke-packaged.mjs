@@ -23,7 +23,7 @@ function findBinary() {
   return null
 }
 
-async function smoke(bin, temp, disableWebgl, launchArgs = []) {
+async function smoke(bin, temp, disableWebgl, launchArgs = [], requireNex = launchArgs.length === 0) {
   const sourceParent = join(temp, 'Nguồn dự án NexGraph với thư mục dài và có dấu')
   mkdirSync(sourceParent)
   let droppedRequests = 0
@@ -61,6 +61,8 @@ async function smoke(bin, temp, disableWebgl, launchArgs = []) {
       s.includes('fs=OK agent=OK index=OK edit_policy=OK acceptance=OK') && s.includes('workspace_controls=OK') &&
       s.includes('sessions=OK plan=OK process=OK rollback=OK draft_context=OK') &&
       s.includes('gemini_status=OK') && s.includes('gemini_ui=OK') &&
+      // Bộ cài đóng kèm binary Nex nên phải chạy được lượt Nex; bản dev có thể thiếu binary (nex=SKIP).
+      (requireNex ? s.includes('nex=OK') : /nex=(OK|SKIP)/.test(s)) &&
       (!disableWebgl || s.includes('webgl_fallback=OK')))
     const stopped = /^SMOKE ENGINE STOPPED pid=([1-9]\d*)\r?$/m.exec(result.stdout)
     if (result.code !== 0 || !line || !stopped || droppedRequests === 0) {

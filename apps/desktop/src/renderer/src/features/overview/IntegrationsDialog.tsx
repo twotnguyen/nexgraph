@@ -48,6 +48,19 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
     return () => { alive = false }
   }, [agent, project.project_id, removing, strict, hasStrict])
 
+  // MIN-F15-preview: người dùng có thể sửa tệp ở editor khác rồi quay lại. Focus lại cửa sổ thì lấy lại
+  // bản xem trước, lặng lẽ (giữ bản đang hiện tới khi có bản mới, lỗi thì bỏ qua).
+  useEffect(() => {
+    let alive = true
+    const reload = () => {
+      const pending = removing ? window.nexgraph.mcp.planRemove(agent, project.project_id)
+        : window.nexgraph.mcp.plan(agent, project.project_id, hasStrict ? { strict } : undefined)
+      pending.then((p) => alive && setPlans(p)).catch(() => {})
+    }
+    window.addEventListener('focus', reload)
+    return () => { alive = false; window.removeEventListener('focus', reload) }
+  }, [agent, project.project_id, removing, strict, hasStrict])
+
   const pick = (next: AgentId) => { setAgent(next); setRemoving(false); setDone(null) }
   const run = async () => {
     setError(null)

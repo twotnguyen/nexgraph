@@ -7,6 +7,8 @@ import { writeJson } from '../../platform/settings'
 import { FsError, isWithin } from '../../platform/project-fs'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
+import { graphPagesLibsDir } from '../graph-pages/libs-dir'
+import { bundleOfflineLibs } from './offline-libs'
 
 /** Thư mục xuất đã chọn theo projectId: chỉ main được ghi, renderer không gửi lại path tuỳ ý. */
 const exportDirKey = (pid: string): string => `exportDir:${pid}`
@@ -37,7 +39,18 @@ export function registerExportIpc(ctx: IpcContext): void {
     const dir = savedExportDir(pid)
     if (!dir) throw new AgentError('bad_param', 'Chưa chọn thư mục lưu kết quả xuất')
     // Chỉ nhận đúng hai giá trị; tham số lạ của renderer không được chuyển xuống engine.
-    return lang === 'vi' || lang === 'en' ? api().exportGraph(pid, format, scope, dir, lang) : api().exportGraph(pid, format, scope, dir)
+    const result = await (lang === 'vi' || lang === 'en' ? api().exportGraph(pid, format, scope, dir, lang) : api().exportGraph(pid, format, scope, dir))
+    // HTML mở được khi không có mạng (MIN-P1a): thư viện chép kèm thay cho CDN. Phần phụ: lỗi ở đây
+    // không làm hỏng lần xuất, tệp giữ URL CDN như trước.
+    if (format === 'html' || format === 'callflow_html') {
+      try {
+        // Chỉ sửa tệp nằm trong thư mục xuất đã chọn, không tin danh sách engine trả về.
+        await bundleOfflineLibs(result.files.filter((file) => isWithin(dir, file)), graphPagesLibsDir())
+      } catch (error) {
+        console.warn('[export] không chép được thư viện offline', error)
+      }
+    }
+    return result
   })
   on('export:push', (pid: string, req: PushRequest) => api().pushGraph(pid, req))
   on('export:png', async (pid: string, rect?: { x: number; y: number; width: number; height: number }) => {

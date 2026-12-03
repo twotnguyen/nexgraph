@@ -134,6 +134,7 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
 
   // Kịch bản dưới đây kiểm chính sách IPC của runtime Pi (LLM giả gọi tool theo giao thức Pi). Bản cài
   // đóng kèm binary Nex (#73) nên runtime mặc định là Nex: ghim Pi, nếu không smoke đi nhầm đường.
+  let nex = 'nex=SKIP'
   await api.ai.setRuntime('pi')
   if ((await api.ai.getRuntime()).runtime !== 'pi') throw new Error('agent IPC smoke could not select the Pi runtime')
   const target = await selectProvider('smoke', baseUrl)
@@ -296,10 +297,20 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
     if (!afterOutage.some(({ node }) => node.id === external.id) || updatedCode.text !== '  return false' || updatedCode.stale) {
       throw new Error('graph IPC could not read the published project after the provider outage')
     }
+
+    // [NEX-smoke-packaged] Bộ cài mặc định chạy runtime Nex (OpenCode sidecar): một lượt Hỏi qua Nex với
+    // cùng LLM giả. Bản dev không có binary thì ghi SKIP; smoke-packaged bắt buộc `nex=OK` với bộ cài.
+    if ((await api.ai.getRuntime()).nexAvailable) {
+      await api.ai.setRuntime('nex')
+      if ((await api.ai.getRuntime()).runtime !== 'nex') throw new Error('agent IPC smoke could not select the Nex runtime')
+      const nexTarget = await selectProvider('smoke', baseUrl)
+      await prompt('NEXGRAPH_SMOKE', { destination: nexTarget })
+      nex = 'nex=OK'
+    }
   } finally {
     await api.agent.close(pid)
   }
-  return 'fs=OK agent=OK index=OK edit_policy=OK acceptance=OK sessions=OK plan=OK process=OK rollback=OK draft_context=OK gemini_status=OK'
+  return `fs=OK agent=OK index=OK edit_policy=OK acceptance=OK sessions=OK plan=OK process=OK rollback=OK draft_context=OK gemini_status=OK ${nex}`
 }
 
 /** Chạy trong UI đã nạp lại sau khi fixture được công bố bằng IPC thật. */

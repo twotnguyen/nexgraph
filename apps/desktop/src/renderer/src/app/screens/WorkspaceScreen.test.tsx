@@ -150,6 +150,15 @@ describe('WorkspaceScreen', () => {
       expect(screen.getByRole('tab', { name: 'Kiến trúc' })).toHaveAttribute('aria-selected', 'true')
       expect(screen.queryByText('Trang đồ thị nhúng')).toBeNull()
     })
+
+    it('[SMOKE-dev-arch] bấm Kiến trúc khi đang ở Kiến trúc cũng là đã chọn: trạng thái trang về muộn không chuyển sang Sơ đồ', async () => {
+      const { publish } = installPages()
+      render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+      await userEvent.click(screen.getByRole('tab', { name: 'Kiến trúc' }))
+      await publish()
+      await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+      expect(screen.getByRole('tab', { name: 'Kiến trúc' })).toHaveAttribute('aria-selected', 'true')
+    })
   })
 
   it('mục Tham quan của thanh hoạt động mở panel và nạp chuyến tham quan', async () => {
