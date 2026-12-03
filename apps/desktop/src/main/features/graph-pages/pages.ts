@@ -15,7 +15,7 @@ export const TREE_FILE = 'GRAPH_TREE.html'
 const CALLFLOW_SUFFIX = '-callflow.html'
 
 /** Trang chỉ tải đúng 3 URL này; mọi thứ khác bị chặn (spike A3 §2). */
-const LIB_URLS: Record<string, Record<string, string>> = {
+export const LIB_URLS: Record<string, Record<string, string>> = {
   'unpkg.com': { '/vis-network@9.1.6/standalone/umd/vis-network.min.js': 'vis-network-9.1.6.min.js' },
   'cdn.jsdelivr.net': { '/npm/mermaid@11/dist/mermaid.min.js': 'mermaid-11.min.js' },
   'd3js.org': { '/d3.v7.min.js': 'd3.v7.min.js' }

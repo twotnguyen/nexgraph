@@ -21,6 +21,7 @@ import { titlebarWindowOptions } from './app/titlebar'
 import { Updater, electronUpdateEnv } from './app/update/updater'
 import { WindowSet } from './app/windows'
 import { PAGES_PARTITION, attachGraphPageWebview, bindGraphPageGuest, installGraphPagesProtocol, registerGraphPageScheme, wireGraphPageContents } from './features/graph-pages/protocol'
+import { graphPagesLibsDir } from './features/graph-pages/libs-dir'
 import { pageRoots } from './features/graph-pages/roots'
 import { pathToFileURL } from 'node:url'
 import { reapOrphanNexSidecars } from './features/agent/nex/sidecar'
@@ -66,10 +67,6 @@ function followEvents(handle: EngineHandle | null): void {
 }
 
 const engineCommand = () => resolveEngineCommand({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot })
-/** Thư viện 3 trang Graphify đóng gói kèm app (electron-builder extraResources). */
-const graphPagesLibsDir = (): string => app.isPackaged
-  ? join(process.resourcesPath, 'graph-pages')
-  : join(app.getAppPath(), 'resources', 'graph-pages')
 const graphPagePreloadUrl = (): string => pathToFileURL(join(__dirname, '../preload/graphPage.js')).toString()
 const supervisor = new EngineSupervisor(
   engineCommand,
