@@ -80,6 +80,42 @@ const nexReadyFor = (a: AccountService | null): boolean => nexReady(a)
 
 // ----- Tài khoản AI cho Nex (integration của sidecar) -----
 
+/** Kiểm tham số kênh `nex:*` trước khi đi vào sidecar (NEX-auth-nonblock): renderer không được tin. */
+const nexId = (value: unknown, max = 512): string => {
+  if (typeof value !== 'string' || !value || value.length > max) throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  return value
+}
+/** Nhà cung cấp tuỳ chỉnh từ renderer: đối tượng thường, các trường chuỗi có giới hạn; `saveCustomProvider` kiểm tiếp nghĩa. */
+const customProviderArg = (value: unknown): Parameters<AccountService['saveCustomProvider']>[0] => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  const entries = Object.entries(value)
+  const isCost = (item: unknown): boolean => !!item && typeof item === 'object' && !Array.isArray(item) &&
+    Object.entries(item).every(([k, v]) => (k === 'input' || k === 'output') && typeof v === 'number' && Number.isFinite(v))
+  if (entries.length > 32 || entries.some(([key, item]) => key.length > 64 || !(item === undefined || typeof item === 'boolean' ||
+      (key === 'cost' && isCost(item)) ||
+      (typeof item === 'number' && Number.isFinite(item)) || (typeof item === 'string' && item.length <= 2048)))) {
+    throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  }
+  const p = Object.fromEntries(entries) as Record<string, unknown>
+  for (const field of ['id', 'label', 'model', 'baseUrl']) if (typeof p[field] !== 'string') throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  return p as Parameters<AccountService['saveCustomProvider']>[0]
+}
+const nexKind = (value: unknown): 'oauth' | 'command' => {
+  if (value !== 'oauth' && value !== 'command') throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  return value
+}
+const nexAnswers = (value: unknown): Record<string, unknown> | undefined => {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  // Ô của biểu mẫu đăng nhập: chuỗi/boolean, có giới hạn — renderer không được tin cậy.
+  const entries = Object.entries(value)
+  if (entries.length > 32 || entries.some(([key, item]) => key.length > 128 ||
+      !(typeof item === 'boolean' || (typeof item === 'string' && item.length <= 4096)))) {
+    throw new AgentError('bad_param', 'Tham số không hợp lệ')
+  }
+  return Object.fromEntries(entries)
+}
+
 let nexAccounts: NexAccountManager | null = null
 let nexAccountsSidecar: NexSidecar | null = null
 
@@ -311,7 +347,9 @@ export function registerAgentIpc(ctx: IpcContext): void {
       })))
     } catch { return view }
   })
-  on('nex:select-model', async (provider: string, id: string) => {
+  onTrusted('nex:select-model', async (rawProvider: unknown, rawId: unknown) => {
+    const provider = nexId(rawProvider)
+    const id = nexId(rawId, 1024)
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
     const a = await acc()
@@ -323,43 +361,54 @@ export function registerAgentIpc(ctx: IpcContext): void {
     } else await manager.selectModel(provider, id)
     agent.selectionChanged()
   })
-  onTrusted('nex:auth-start', async (integrationId: string, methodId: string, answers?: Record<string, unknown>) => {
+  onTrusted('nex:auth-start', async (integrationId: unknown, methodId: unknown, answers?: unknown) => {
+    const args = [nexId(integrationId), nexId(methodId), nexAnswers(answers)] as const
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
-    return manager.startAuth(integrationId, methodId, answers)
+    return manager.startAuth(...args)
   })
-  on('nex:auth-status', async (kind: 'oauth' | 'command', integrationId: string, attemptId: string) => {
+  onTrusted('nex:auth-status', async (kind: unknown, integrationId: unknown, attemptId: unknown) => {
+    const args = [nexKind(kind), nexId(integrationId), nexId(attemptId)] as const
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
-    return manager.authStatus(kind, integrationId, attemptId)
+    return manager.authStatus(...args)
   })
-  onTrusted('nex:auth-cancel', async (kind: 'oauth' | 'command', integrationId: string, attemptId: string) => {
+  onTrusted('nex:auth-cancel', async (kind: unknown, integrationId: unknown, attemptId: unknown) => {
+    const args = [nexKind(kind), nexId(integrationId), nexId(attemptId)] as const
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
-    await manager.cancelAuth(kind, integrationId, attemptId)
+    await manager.cancelAuth(...args)
   })
-  onTrusted('nex:auth-logout', async (integrationId: string) => {
+  onTrusted('nex:auth-logout', async (rawIntegrationId: unknown) => {
+    const integrationId = nexId(rawIntegrationId)
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
     try { await manager.logout(integrationId) } finally { agent.selectionChanged() }
   })
-  onTrusted('nex:save-key', async (integrationId: string, key: string) => {
+  onTrusted('nex:save-key', async (rawIntegrationId: unknown, rawKey: unknown) => {
+    const integrationId = nexId(rawIntegrationId)
+    const key = nexId(rawKey, 16_384)
     const a = await acc()
     if (!(await a.listProviders()).some((p) => p.id === integrationId))
       throw new AgentError('bad_param', 'Nhà cung cấp này chưa hỗ trợ nhập API key trong NexGraph')
     try { await a.setApiKey(integrationId, key) } finally { agent.selectionChanged() }
   })
-  on('auth:set-key', async (providerId: string, key: string) => {
-    try { await (await acc()).setApiKey(providerId, key) } finally { agent.selectionChanged() }
+  // Cùng mức với `nex:save-key` (NEX-auth-legacy-ipc): chỉ khung chính, kiểu tham số kiểm trước khi chạm kho bí mật.
+  onTrusted('auth:set-key', async (providerId: unknown, key: unknown) => {
+    const args = [nexId(providerId, 128), nexId(key, 8192)] as const
+    try { await (await acc()).setApiKey(...args) } finally { agent.selectionChanged() }
   })
-  on('auth:remove-key', async (providerId: string) => {
-    try { await (await acc()).removeApiKey(providerId) } finally { agent.selectionChanged() }
+  onTrusted('auth:remove-key', async (providerId: unknown) => {
+    const id = nexId(providerId, 128)
+    try { await (await acc()).removeApiKey(id) } finally { agent.selectionChanged() }
   })
-  on('auth:save-custom', async (p: Parameters<AccountService['saveCustomProvider']>[0], apiKey?: string) => {
-    try { await (await acc()).saveCustomProvider(p, apiKey) } finally { agent.selectionChanged() }
+  onTrusted('auth:save-custom', async (p: unknown, apiKey?: unknown) => {
+    const provider = customProviderArg(p)
+    const key = apiKey === undefined || apiKey === null || apiKey === '' ? undefined : nexId(apiKey, 8192)
+    try { await (await acc()).saveCustomProvider(provider, key) } finally { agent.selectionChanged() }
   })
-  on('auth:remove-custom', async (id: string) => {
-    await (await acc()).removeCustomProvider(id)
+  onTrusted('auth:remove-custom', async (customId: unknown) => {
+    await (await acc()).removeCustomProvider(nexId(customId, 128))
     agent.selectionChanged()
   })
   on('auth:login', async (providerId: string) => {

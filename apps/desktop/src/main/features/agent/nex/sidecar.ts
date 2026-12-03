@@ -163,12 +163,22 @@ export class NexSidecar {
   async start(): Promise<{ baseUrl: string; password: string }> {
     if (this._status === 'running') return { baseUrl: this.baseUrl, password: this.password }
     if (this.startup) return this.startup
+    // Đang chờ tự khởi động lại sau khi tiến trình chết: khởi động ngay thay cho hẹn giờ, không sinh
+    // thêm tiến trình thứ hai (NEX-auth-nonblock).
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
     this.stopped = false
     this.restarts = 0
     this._status = 'starting'
-    const run = this.spawnOnce().catch((error: unknown) => {
-      this._status = 'failed'
-      this.startup = null
+    // Lần chạy cũ (đã bị stop() hoặc lần mới thay chỗ) lỗi muộn thì không được xoá `startup`/ghi đè
+    // trạng thái của lần chạy hiện tại, nếu không start() kế tiếp sinh thêm tiến trình.
+    const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+      if (this.startup === run) {
+        this.startup = null
+        if (!this.stopped) this._status = 'failed'
+      }
       throw error
     })
     this.startup = run
@@ -340,7 +350,16 @@ export class NexSidecar {
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       if (this.stopped) return
-      void this.spawnOnce().catch(() => { this._status = 'failed' })
+      // Ghi vào `startup` để start() gọi trong lúc đang khởi động lại chờ chung, không spawn thêm.
+      const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+        if (this.startup === run) {
+          this.startup = null
+          if (!this.stopped) this._status = 'failed'
+        }
+        throw error
+      })
+      this.startup = run
+      run.catch(() => {})
     }, 250)
   }
 

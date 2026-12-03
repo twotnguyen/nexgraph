@@ -258,15 +258,18 @@ export class NexAccountManager {
 
     const attempt = await client.connectOAuth(integrationId, methodId, answers)
     const check = checkNexAuthUrl(attempt.url)
+    const blockedUrl = !check.ok && typeof attempt.url === 'string' && !!attempt.url.trim()
     let opened = false
     if (check.ok) {
       try { await this.o.openExternal(check.url); opened = true } catch { opened = false }
     }
     return {
       kind: 'oauth', integrationId, attemptId: attempt.attemptID,
-      ...(typeof attempt.url === 'string' ? { url: attempt.url } : {}),
-      ...(attempt.instructions ? { instructions: attempt.instructions } : {}),
-      ...(deviceCodeFromInstructions(attempt.instructions)
+      // Chỉ trả URL đã qua kiểm tra: renderer hiện nó thành liên kết (NEX-auth-nonblock).
+      ...(check.ok ? { url: check.url } : {}),
+      // URL bị chặn thì hướng dẫn đi kèm cũng dẫn tới host đó: không hiện (NEX-auth-legacy-ipc).
+      ...(attempt.instructions && !blockedUrl ? { instructions: attempt.instructions } : {}),
+      ...(!blockedUrl && deviceCodeFromInstructions(attempt.instructions)
         ? { userCode: deviceCodeFromInstructions(attempt.instructions) } : {}),
       ...(attempt.mode ? { mode: attempt.mode } : {}),
       opened,
