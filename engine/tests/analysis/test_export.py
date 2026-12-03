@@ -648,3 +648,11 @@ def test_export_route_accepts_lang(api, copy_fixture, tmp_path):
                    json={"format": "callflow_html", "scope": {"kind": "all"}, "out_dir": str(tmp_path), "lang": "fr"})
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_param"
 
+
+
+def test_callflow_mermaid_edge_label_with_count_is_translated():
+    """Nhãn cạnh có số đếm (`-->|calls x4|`, sơ đồ tổng quan cộng đồng) cũng dịch, không lẫn Anh/Việt."""
+    from nexgraph_engine.analysis.export.callflow_i18n import localize_callflow_html
+    html = localize_callflow_html("A -->|calls x4| B\nB -->|contains x2| C\nC -->|contains| A\nD -->|recalls x2| E", "vi")
+    assert "A -->|gọi x4| B" in html and "B -->|chứa x2| C" in html and "C -->|chứa| A" in html
+    assert "|recalls x2|" in html  # chỉ đổi đúng tên quan hệ

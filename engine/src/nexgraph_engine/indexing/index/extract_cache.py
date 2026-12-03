@@ -32,11 +32,18 @@ def owned_prefix() -> str:
 
 
 def _last_change(entry: os.DirEntry) -> float:
-    """mtime mới nhất của thư mục và các mục con cấp 1 (bộ trích xuất ghi vào thư mục con, gốc đứng yên)."""
+    """mtime mới nhất trong mọi thư mục của cây (chỉ thư mục, không theo symlink).
+
+    Bộ trích xuất ghi vào `graphify-out/cache/ast/v…/` (cấp 4): tệp mới chỉ đổi mtime của thư mục chứa
+    nó, các cấp trên đứng yên từ lúc tạo (ENG-81-legacy-depth). Thêm/xoá tệp luôn đổi mtime thư mục cha
+    nên không cần stat từng tệp.
+    """
     newest = entry.stat(follow_symlinks=False).st_mtime
-    with os.scandir(entry.path) as children:
-        for child in children:
-            newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+    for dirpath, _dirs, _files in os.walk(entry.path, followlinks=False):
+        try:
+            newest = max(newest, os.stat(dirpath, follow_symlinks=False).st_mtime)
+        except OSError:
+            continue
     return newest
 
 
