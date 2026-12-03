@@ -15,11 +15,12 @@ export const TREE_FILE = 'GRAPH_TREE.html'
 const CALLFLOW_SUFFIX = '-callflow.html'
 
 /** Trang chỉ tải đúng 3 URL này; mọi thứ khác bị chặn (spike A3 §2). */
-export const LIB_URLS: Record<string, Record<string, string>> = {
-  'unpkg.com': { '/vis-network@9.1.6/standalone/umd/vis-network.min.js': 'vis-network-9.1.6.min.js' },
-  'cdn.jsdelivr.net': { '/npm/mermaid@11/dist/mermaid.min.js': 'mermaid-11.min.js' },
-  'd3js.org': { '/d3.v7.min.js': 'd3.v7.min.js' }
-}
+// Đóng băng: bảng này cũng là danh sách cho phép mạng của phân vùng trang; mô-đun xuất chỉ được đọc.
+export const LIB_URLS: Readonly<Record<string, Readonly<Record<string, string>>>> = Object.freeze({
+  'unpkg.com': Object.freeze({ '/vis-network@9.1.6/standalone/umd/vis-network.min.js': 'vis-network-9.1.6.min.js' }),
+  'cdn.jsdelivr.net': Object.freeze({ '/npm/mermaid@11/dist/mermaid.min.js': 'mermaid-11.min.js' }),
+  'd3js.org': Object.freeze({ '/d3.v7.min.js': 'd3.v7.min.js' })
+})
 
 /** sha384 của vis-network 9.1.6 trên unpkg — trùng chuỗi `integrity` trong graph.html; lệch là trang trắng. */
 export const VIS_INTEGRITY = 'Ux6phic9PEHJ38YtrijhkzyJ8yQlH8i/+buBR8s3mAZOJrP1gwyvAcIYl3GWtpX1'

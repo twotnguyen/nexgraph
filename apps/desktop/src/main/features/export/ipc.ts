@@ -44,7 +44,8 @@ export function registerExportIpc(ctx: IpcContext): void {
     // không làm hỏng lần xuất, tệp giữ URL CDN như trước.
     if (format === 'html' || format === 'callflow_html') {
       try {
-        await bundleOfflineLibs(result.files, graphPagesLibsDir())
+        // Chỉ sửa tệp nằm trong thư mục xuất đã chọn, không tin danh sách engine trả về.
+        await bundleOfflineLibs(result.files.filter((file) => isWithin(dir, file)), graphPagesLibsDir())
       } catch (error) {
         console.warn('[export] không chép được thư viện offline', error)
       }
