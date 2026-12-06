@@ -124,7 +124,8 @@ def propagate(conn: sqlite3.Connection, seeds: list[str]) -> tuple[list[Impacted
 
 
 def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
-    """Test là đích TESTED_BY của nút hoặc của một người gọi nó cách tối đa 2 hop."""
+    """Test là đích TESTED_BY của nút, của người gọi nó cách tối đa 2 hop, hoặc (với TESTED_BY
+    suy từ import mức tệp/lớp) của lớp/tệp chứa trực tiếp các nút đó."""
     row = conn.execute("SELECT ma_nut FROM nut WHERE id_nut = ?", (node_id,)).fetchone()
     if row is None:
         return []
@@ -145,6 +146,20 @@ def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
         for r in conn.execute(
                 f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY' AND ma_nut_nguon IN"
                 f" ({','.join('?' * len(chunk))})", chunk):
+            test_pks.add(r[0])
+    owners: set[int] = set()
+    for chunk in _chunks(list(covered)):
+        marks = ",".join("?" * len(chunk))
+        for r in conn.execute(
+                f"SELECT DISTINCT c.ma_nut_nguon FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
+                f" WHERE c.loai_canh IN ('CONTAINS', 'DEFINES') AND c.ma_nut_dich IN ({marks})"
+                " AND p.loai_nut IN ('class', 'mixin', 'enum', 'extension', 'file')", chunk):
+            owners.add(r[0])
+    for chunk in _chunks(list(owners)):
+        marks = ",".join("?" * len(chunk))
+        for r in conn.execute(
+                f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY' AND loai_con = 'import'"
+                f" AND ma_nut_nguon IN ({marks})", chunk):
             test_pks.add(r[0])
     nodes = _nodes(conn, sorted(test_pks))
     return sorted(nodes, key=lambda n: (n.file or "", n.line_start or 0, n.id))
