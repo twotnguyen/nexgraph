@@ -162,3 +162,49 @@ def test_refresh_follows_path_of_last_full_index(api, pipeline_root, monkeypatch
     assert job["result"]["pipeline"] == "graphify", job
     (pipeline_root / "app.py").write_text((pipeline_root / "app.py").read_text(encoding="utf-8") + "\n\ndef added_again():\n    return 2\n", encoding="utf-8")
     assert api.post(f"/v1/projects/{pid}/refresh").json()["pipeline"] == "graphify"
+
+
+def test_flutter_project_defaults_to_treesitter_dart_and_skips_native_runners(api, copy_fixture, monkeypatch):
+    """Dự án Flutter ở chế độ mặc định (`NEXGRAPH_PIPELINE=graphify`) tự dùng Tree-sitter Dart:
+    có đủ `widget`, `CALLS`, `Flows`, `TESTED_BY`, bỏ boilerplate native (`windows/`, `android/`), và
+    refresh tăng dần sau khi sửa `.dart` đi tiếp đúng đường đó.
+    """
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
+    root = copy_fixture("bookstore_app")
+    # Thêm tệp runner native giống cấu trúc thật do `flutter create` sinh ra.
+    win_dir = root / "windows" / "runner"
+    win_dir.mkdir(parents=True)
+    (win_dir / "flutter_window.cpp").write_text("int wWinMain() { return 0; }\n", encoding="utf-8")
+    and_dir = root / "android" / "app"
+    and_dir.mkdir(parents=True)
+    (and_dir / "MainActivity.kt").write_text("class MainActivity {}\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    job = api.index(pid, timeout=180)
+
+    assert job["state"] == "done", job
+    assert job["result"]["pipeline"] == "legacy"
+    assert job["result"]["fallback_reason"] == "dart"
+
+    stats = api.get(f"/v1/projects/{pid}/stats").json()
+    assert stats["nodes_by_kind"].get("widget", 0) == 3
+    assert stats["edges_by_type"].get("CALLS", 0) > 0
+    assert stats["edges_by_type"].get("TESTED_BY", 0) > 0
+
+    flows = api.get(f"/v1/projects/{pid}/flows").json()
+    assert flows["total"] > 0
+    assert not any("wWinMain" in (f.get("name") or "") for f in flows["flows"])
+
+    conn = open_graph_db(root / ".nexgraph" / "graph.db")
+    try:
+        files = {row[0] for row in conn.execute("SELECT duong_dan_tuong_doi FROM tep")}
+    finally:
+        conn.close()
+    assert any(path.startswith("lib/") for path in files)
+    assert not any(path.startswith(("windows/", "android/")) for path in files)
+
+    # Sửa 1 tệp Dart và gọi refresh: phải tiếp tục đường Tree-sitter (không trộn pipeline vendor).
+    main_dart = root / "lib" / "main.dart"
+    main_dart.write_text(main_dart.read_text(encoding="utf-8") + "\nvoid addedFlutterHelper() {}\n", encoding="utf-8")
+    ref = api.post(f"/v1/projects/{pid}/refresh").json()
+    assert ref["status"] == "ok" and ref["changed"] >= 1 and ref["pipeline"] != "graphify", ref
