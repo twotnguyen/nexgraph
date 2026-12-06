@@ -22,6 +22,11 @@ from nexgraph_engine.indexing.docs import media as _media
 ALWAYS_SKIP_DIRS = frozenset({".git", ".nexgraph"})
 SKIP_DIRS = frozenset({"build", ".dart_tool", "node_modules", "dist", "__pycache__", ".venv", "venv",
                        "vendor", "third_party"})
+# Thư mục runner nền tảng sinh mặc định bởi `flutter create`: chỉ bỏ ở gốc dự án Flutter
+# (khi `is_flutter_project(root)` đúng), không bỏ nếu người dùng chọn `subdir` bên trong hoặc dự án không phải Flutter.
+FLUTTER_NATIVE_DIRS = frozenset({"android", "ios", "macos", "linux", "windows", "web"})
+_FLUTTER_PUBSPEC_RE = re.compile(r"(?m)^\s*(?:sdk:\s*flutter\b|flutter\s*:)")
+_PUBSPEC_HEAD_BYTES = 64 * 1024
 GENERATED_SUFFIXES = (".g.dart", ".freezed.dart", ".gr.dart", ".config.dart", ".mocks.dart",
                       "_generated.dart", ".pb.dart")
 # Tệp đã rút gọn/nhúng: không có cấu trúc đọc được, chỉ làm phình đồ thị (spec §5.5).
@@ -112,6 +117,28 @@ def is_test_path(rel_path: str) -> bool:
     name = parts[-1]
     return (bool(_TEST_DIRS & set(parts[:-1])) or name.endswith(_TEST_SUFFIXES)
             or (name.startswith("test_") and name.endswith((".py", ".sh"))))
+
+
+def is_dart_project(root: Path) -> bool:
+    """True nếu thư mục gốc có tệp `pubspec.yaml` thật (dự án Dart/Flutter chuẩn)."""
+    pubspec = Path(root) / "pubspec.yaml"
+    try:
+        return not pubspec.is_symlink() and pubspec.is_file()
+    except OSError:
+        return False
+
+
+def is_flutter_project(root: Path) -> bool:
+    """True nếu gốc dự án là dự án Flutter (`pubspec.yaml` có tham chiếu SDK/mục `flutter`)."""
+    if not is_dart_project(root):
+        return False
+    pubspec = Path(root) / "pubspec.yaml"
+    try:
+        with pubspec.open("rb") as fh:
+            head = fh.read(_PUBSPEC_HEAD_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(_FLUTTER_PUBSPEC_RE.search(head))
 
 
 def is_next_static(rel_path: str) -> bool:
@@ -238,6 +265,7 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
     rc_map = {ext: language_of("x" + target) for ext, target in activate_language_overrides(root).items()}
     language_map = {**{k: v for k, v in rc_map.items() if v}, **(language_map or {})}
     # Mẫu người dùng chọn (kiểu .gitignore, tính từ gốc project) áp như một .gitignore ở gốc.
+    flutter_root = is_flutter_project(root)
     base_rules: list[Rule] = []
     if exclude:
         user_spec = pathspec.PathSpec.from_lines("gitignore", exclude)
@@ -276,6 +304,8 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
                     continue
                 if not selected and (entry.name in SKIP_DIRS or entry.name.startswith(".")):
                     continue  # mặc định bỏ dist/__pycache__/.venv và thư mục ẩn, trừ nhánh người dùng đã chọn
+                if not selected and flutter_root and rel_dir == "" and entry.name in FLUTTER_NATIVE_DIRS:
+                    continue  # bỏ boilerplate runner native ở gốc dự án Flutter, trừ khi chọn rõ subdir bên trong
                 if _ignored(rel + "/", rules):
                     continue
                 if subdir is None or selected:  # chỉ đi xuống nhánh dẫn tới thư mục con

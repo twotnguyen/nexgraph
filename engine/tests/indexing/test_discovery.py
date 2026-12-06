@@ -267,3 +267,49 @@ def test_vendor_and_third_party_dirs_are_skipped_unless_chosen(tmp_path):
         write(tmp_path, rel)
     assert rels(tmp_path) == ["src/a.ts"]
     assert rels(tmp_path, subdir="vendor/lib") == ["vendor/lib/x.php"]
+
+
+def test_is_dart_and_flutter_project_detection(tmp_path):
+    from nexgraph_engine.indexing.index.discovery import is_dart_project, is_flutter_project
+
+    assert is_dart_project(tmp_path) is False
+    assert is_flutter_project(tmp_path) is False
+
+    # Dart thuần (không phụ thuộc flutter; comment `# flutter:` không được nhận nhầm).
+    write(tmp_path, "pubspec.yaml", "name: cli_tool\n# flutter:\ndependencies:\n  path: ^1.9.0\n")
+    assert is_dart_project(tmp_path) is True
+    assert is_flutter_project(tmp_path) is False
+
+    # Dự án Flutter chuẩn (`sdk: flutter` hoặc mục `flutter:`).
+    write(tmp_path, "pubspec.yaml", "name: my_app\ndependencies:\n  flutter:\n    sdk: flutter\n")
+    assert is_dart_project(tmp_path) is True
+    assert is_flutter_project(tmp_path) is True
+
+
+def test_flutter_project_skips_root_native_runner_dirs_only(tmp_path):
+    """Dự án Flutter bỏ 6 thư mục runner native ở gốc, nhưng giữ `lib/web/`, `test/`, `supabase/` và cho chọn `subdir`."""
+    write(tmp_path, "pubspec.yaml", "name: my_app\ndependencies:\n  flutter:\n    sdk: flutter\n")
+    for rel in (
+        "lib/main.dart",
+        "lib/web/adapter.dart",
+        "test/app_test.dart",
+        "supabase/schema.sql",
+        "android/app/src/MainActivity.kt",
+        "ios/Runner/AppDelegate.swift",
+        "macos/Runner/MainFlutterWindow.swift",
+        "linux/runner/main.cc",
+        "windows/runner/flutter_window.cpp",
+        "web/sqflite_sw.js",
+    ):
+        write(tmp_path, rel)
+
+    assert rels(tmp_path) == ["lib/main.dart", "lib/web/adapter.dart", "supabase/schema.sql", "test/app_test.dart"]
+    # Chọn rõ thư mục native làm subdir thì vẫn lập chỉ mục bình thường.
+    assert rels(tmp_path, subdir="android") == ["android/app/src/MainActivity.kt"]
+
+
+def test_non_flutter_project_keeps_android_and_web_dirs(tmp_path):
+    """Dự án không phải Flutter (không có pubspec flutter) vẫn giữ nguyên thư mục `android/` và `web/`."""
+    for rel in ("android/Main.kt", "web/index.ts", "src/app.py"):
+        write(tmp_path, rel)
+    assert rels(tmp_path) == ["android/Main.kt", "src/app.py", "web/index.ts"]
