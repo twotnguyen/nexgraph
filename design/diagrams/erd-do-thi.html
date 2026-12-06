@@ -1,41 +1,202 @@
-<!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><title>ERD đồ thị NexGraph</title>
-<style>
-@import url("https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600&display=swap");
-body{margin:0;background:#fff;font-family:"Be Vietnam Pro",sans-serif}
-.eb{fill:#fff;stroke:#1b2a3a;stroke-width:1.4}
-.eh{fill:#e8ecf1;stroke:#1b2a3a;stroke-width:1.4}
-.et{font-size:14px;font-weight:600;fill:#1b2a3a}
-.ea{font-size:12.5px;fill:#1b2a3a}
-.pk{text-decoration:underline;font-weight:600}
-.ab{fill:#fff;stroke:#1b2a3a;stroke-width:1.2}
-.an{font-size:12.5px;font-style:italic;fill:#1b2a3a}
-.l{stroke:#1b2a3a;stroke-width:1.1;fill:none}
-.c{font-size:12.5px;font-weight:600;fill:#1b2a3a}
-</style></head><body>
-<svg id="s" width="1100" height="1020" viewBox="0 0 1100 1020" xmlns="http://www.w3.org/2000/svg"></svg>
-<script>
-const E=[
- {id:'DU_AN',x:30,y:40,w:200,a:['*ma_du_an','ten','co_git','phien_ban_schema','tao_luc']},
- {id:'LAN_LAP_CHI_MUC',x:380,y:40,w:270,a:['*ma_lan','loai','trang_thai','bat_dau_luc','ket_thuc_luc','commit_sha']},
- {id:'TEP',x:810,y:40,w:270,a:['*ma_tep','duong_dan_tuong_doi','ngon_ngu','ma_bam','la_kiem_thu','la_tep_sinh_tu_dong']},
- {id:'LOI_PHAN_TICH',x:810,y:330,w:270,a:['*ma_loi','loai','chi_tiet']},
- {id:'KHOI_KIEN_TRUC',x:10,y:420,w:170,a:['*ma_khoi','ten','do_gan_ket','nguon_mo_ta']},
- {id:'NUT',x:370,y:420,w:290,a:['*ma_nut','id_nut','loai_nut','nhan','ten_day_du','dong_bat_dau','dong_ket_thuc','nguon_goc','chu_ky']},
- {id:'THAM_CHIEU_CHUA_PHAN_GIAI',x:840,y:560,w:250,a:['*ma_tc','ten_tham_chieu','loai_tham_chieu','dong','cot','trang_thai']},
- {id:'CANH',x:370,y:770,w:290,a:['*ma_canh','loai_canh','loai_con','muc_tin_cay','diem_tin_cay','nguon_goc','dong_bang_chung','cot_bang_chung']},
-];
-const A=[
- {n:'có',x:305,y:110,l:[{e:'DU_AN',c:'(0,n)'},{e:'LAN_LAP_CHI_MUC',c:'(1,1)'}]},
- {n:'xử lý',x:730,y:110,l:[{e:'LAN_LAP_CHI_MUC',c:'(0,n)'},{e:'TEP',c:'(1,1)'}]},
- {n:'gặp',x:945,y:267,l:[{e:'TEP',c:'(0,n)'},{e:'LOI_PHAN_TICH',c:'(1,1)'}]},
- {n:'chứa',x:720,y:320,l:[{e:'TEP',c:'(0,n)'},{e:'NUT',c:'(0,1)'}]},
- {n:'gồm',x:275,y:480,l:[{e:'KHOI_KIEN_TRUC',c:'(0,n)'},{e:'NUT',c:'(0,1)'}]},
- {n:'có cha',x:95,y:345,l:[{e:'KHOI_KIEN_TRUC',c:'con (0,1)',p:[40,420],d:[0,-1]},{e:'KHOI_KIEN_TRUC',c:'cha (0,n)',p:[140,420],d:[0,-1]}]},
- {n:'xuất phát',x:750,y:585,l:[{e:'NUT',c:'(0,n)'},{e:'THAM_CHIEU_CHUA_PHAN_GIAI',c:'(1,1)'}]},
- {n:'là nguồn của',x:430,y:710,l:[{e:'NUT',c:'(0,n)'},{e:'CANH',c:'(1,1)'}]},
- {n:'là đích của',x:610,y:710,l:[{e:'NUT',c:'(0,n)'},{e:'CANH',c:'(1,1)'}]},
-];
-</script>
-<script src="erd-render.js"></script>
-</body></html>
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Sơ đồ ERD CSDL đồ thị NexGraph (schema v8)</title>
+  <link rel="stylesheet" href="uml.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="860" viewBox="0 0 1100 860" role="img" aria-labelledby="erd-title erd-desc">
+  <title id="erd-title">Sơ đồ thực thể liên kết CSDL đồ thị graph.db lược đồ v8</title>
+  <desc id="erd-desc">Sơ đồ ERD của cơ sở dữ liệu SQLite graph.db phiên bản 8 gồm các bảng lõi DU_AN, LAN_LAP_CHI_MUC, TEP, LOI_PHAN_TICH, KHOI_KIEN_TRUC, NUT, CANH, THAM_CHIEU_CHUA_PHAN_GIAI, LUONG, BUOC_LUONG, NHAN_CUM, KY_UC và các bảng phụ trợ FTS5.</desc>
+  <defs>
+    <marker id="erd-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
+    </marker>
+    <marker id="erd-arr-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+      <polygon points="8 0, 0 3, 8 6" fill="#475569"/>
+    </marker>
+    <marker id="erd-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
+    </marker>
+    <marker id="erd-arr-acc-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+      <polygon points="8 0, 0 3, 8 6" fill="#2546d8"/>
+    </marker>
+    <marker id="erd-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
+    </marker>
+    <marker id="erd-arr-open" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#475569" stroke-width="1.3"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1100" height="860" fill="#ffffff"/>
+  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ thực thể – liên kết (ERD) CSDL đồ thị graph.db (lược đồ v8)</text>
+  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Đối chiếu trực tiếp graph.sql (user_version = 8): nhóm cấu trúc cốt lõi, luồng thực thi và ngữ nghĩa – bộ nhớ</text>
+  <line x1="32" y1="68" x2="1068" y2="68" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="32" y="84" width="712" height="544" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="46" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">1. LÕI ĐỒ THỊ TRI THỨC &amp; BẰNG CHỨNG MÃ NGUỒN (V1–V6)</text>
+  <rect x="764" y="84" width="304" height="544" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="778" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">2. LUỒNG THỰC THI &amp; THAM CHIẾU (V5–V6)</text>
+  <rect x="32" y="644" width="1036" height="140" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="46" y="666" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">3. NGỮ NGHĨA AI, BỘ NHỚ NEO NÚT &amp; BẢNG PHỤ TRỢ (V7–V8)</text>
+  <path d="M 236,188 L 276,188" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#erd-arr)"/>
+  <path d="M 484,188 L 524,188" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#erd-arr)"/>
+  <path d="M 626,260 L 626,300" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#erd-arr)"/>
+  <path d="M 560,260 L 560,272 Q 560,280 552,280 L 428,280 Q 420,280 420,288 L 420,300" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#erd-arr-acc)"/>
+  <path d="M 236,376 L 276,376" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#erd-arr)"/>
+  <path d="M 348,476 L 348,504" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#erd-arr-acc)"/>
+  <path d="M 412,476 L 412,504" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#erd-arr-teal)"/>
+  <path d="M 916,268 L 916,308" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#erd-arr-teal)"/>
+  <path d="M 788,420 L 484,420" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#erd-arr-teal)"/>
+  <path d="M 484,456 L 746,456 Q 754,456 754,464 L 754,536 Q 754,544 762,544 L 788,544" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#erd-arr)"/>
+  <rect x="241" y="166" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="256" y="175" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">1:N</text>
+  <rect x="489" y="166" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="504" y="175" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">1:N</text>
+  <rect x="639" y="274" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="654" y="283" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">1:N</text>
+  <rect x="241" y="354" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="256" y="363" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">1:N</text>
+  <rect x="287" y="484" width="42" height="12" rx="2" fill="#ffffff"/>
+  <text x="308" y="493" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">NGUỒN</text>
+  <rect x="434" y="484" width="36" height="12" rx="2" fill="#ffffff"/>
+  <text x="452" y="493" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">ĐÍCH</text>
+  <rect x="933" y="282" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="948" y="291" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">1:N</text>
+  <rect x="594" y="398" width="84" height="12" rx="2" fill="#ffffff"/>
+  <text x="636" y="407" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">MA_NUT (N:1)</text>
+  <rect x="570" y="438" width="132" height="12" rx="2" fill="#ffffff"/>
+  <text x="636" y="447" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">CHƯA PHÂN GIẢI (1:N)</text>
+  <rect x="48" y="120" width="188" height="140" rx="5" fill="#ffffff"/>
+  <rect x="48" y="120" width="188" height="140" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="49" y="121" width="186" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="48" y1="146" x2="236" y2="146" stroke="#64748b" stroke-width="1"/>
+  <text x="58" y="138" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">DU_AN</text>
+  <text x="58" y="162" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_du_an (UUID)</text>
+  <text x="58" y="177" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   ten, co_git</text>
+  <text x="58" y="192" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   phien_ban_schema</text>
+  <text x="58" y="207" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   tao_luc (RB23: 1 dòng)</text>
+  <rect x="276" y="120" width="208" height="140" rx="5" fill="#ffffff"/>
+  <rect x="276" y="120" width="208" height="140" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="277" y="121" width="206" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="276" y1="146" x2="484" y2="146" stroke="#64748b" stroke-width="1"/>
+  <text x="286" y="138" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">LAN_LAP_CHI_MUC</text>
+  <text x="286" y="162" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_lan · FK ma_du_an</text>
+  <text x="286" y="177" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   loai, trang_thai</text>
+  <text x="286" y="192" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   commit_sha, thu_muc_con</text>
+  <text x="286" y="207" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   gom_tai_lieu / media</text>
+  <text x="286" y="222" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   gom_cau_hinh / anh</text>
+  <rect x="524" y="120" width="204" height="140" rx="5" fill="#ffffff"/>
+  <rect x="524" y="120" width="204" height="140" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="525" y="121" width="202" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="524" y1="146" x2="728" y2="146" stroke="#64748b" stroke-width="1"/>
+  <text x="534" y="138" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">TEP</text>
+  <text x="534" y="162" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_tep · FK ma_lan</text>
+  <text x="534" y="177" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   duong_dan_tuong_doi</text>
+  <text x="534" y="192" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   ngon_ngu, kich_thuoc</text>
+  <text x="534" y="207" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   ma_bam (SHA-256)</text>
+  <text x="534" y="222" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   la_kiem_thu, mtime</text>
+  <rect x="48" y="316" width="188" height="124" rx="5" fill="#ffffff"/>
+  <rect x="48" y="316" width="188" height="124" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="49" y="317" width="186" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="48" y1="342" x2="236" y2="342" stroke="#64748b" stroke-width="1"/>
+  <text x="58" y="334" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">KHOI_KIEN_TRUC</text>
+  <text x="58" y="358" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_khoi</text>
+  <text x="58" y="373" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">FK ma_khoi_cha (cây)</text>
+  <text x="58" y="388" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   ten, do_gan_ket</text>
+  <text x="58" y="403" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   mo_ta, nguon_mo_ta</text>
+  <rect x="276" y="300" width="208" height="176" rx="5" fill="#ffffff"/>
+  <rect x="276" y="300" width="208" height="176" rx="5" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
+  <rect x="277" y="301" width="206" height="24" rx="4" fill="#eef2ff"/>
+  <line x1="276" y1="326" x2="484" y2="326" stroke="#2546d8" stroke-width="1"/>
+  <text x="286" y="318" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">NUT (22 loại nút)</text>
+  <text x="286" y="342" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_nut · UQ id_nut</text>
+  <text x="286" y="357" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">FK ma_tep, ma_khoi</text>
+  <text x="286" y="372" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   loai_nut (class..concept,</text>
+  <text x="286" y="387" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   type, variable, table,</text>
+  <text x="286" y="402" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   resource, config_key)</text>
+  <text x="286" y="417" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   nhan, ten_day_du</text>
+  <text x="286" y="432" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   dong_bat_dau..ket_thuc</text>
+  <text x="286" y="447" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   nguon_goc, chu_ky</text>
+  <rect x="524" y="300" width="204" height="92" rx="5" fill="#ffffff"/>
+  <rect x="524" y="300" width="204" height="92" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="525" y="301" width="202" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="524" y1="326" x2="728" y2="326" stroke="#64748b" stroke-width="1"/>
+  <text x="534" y="318" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">LOI_PHAN_TICH</text>
+  <text x="534" y="342" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_loi · FK ma_tep</text>
+  <text x="534" y="357" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   loai (parse_partial..)</text>
+  <text x="534" y="372" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   chi_tiet</text>
+  <rect x="208" y="504" width="352" height="112" rx="5" fill="#ffffff"/>
+  <rect x="208" y="504" width="352" height="112" rx="5" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
+  <rect x="209" y="505" width="350" height="24" rx="4" fill="#eef2ff"/>
+  <line x1="208" y1="530" x2="560" y2="530" stroke="#2546d8" stroke-width="1"/>
+  <text x="218" y="522" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">CANH (14 loại · RB12 bằng chứng)</text>
+  <text x="218" y="546" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_canh · FK ma_nut_nguon, ma_nut_dich</text>
+  <text x="218" y="561" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   loai_canh (CALLS, IMPORTS, TESTED_BY…)</text>
+  <text x="218" y="576" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   loai_con, muc_tin_cay, diem_tin_cay</text>
+  <text x="218" y="591" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   nguon_goc, dong_bang_chung, cot_bang_chung</text>
+  <rect x="788" y="120" width="256" height="148" rx="5" fill="#ffffff"/>
+  <rect x="788" y="120" width="256" height="148" rx="5" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+  <rect x="789" y="121" width="254" height="24" rx="4" fill="#f0fdfa"/>
+  <line x1="788" y1="146" x2="1044" y2="146" stroke="#0f766e" stroke-width="1"/>
+  <text x="798" y="138" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">LUONG (v5)</text>
+  <text x="798" y="162" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_luong · FK ma_nut_vao</text>
+  <text x="798" y="177" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   ten, loai_vao (route/cli…)</text>
+  <text x="798" y="192" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   so_buoc, so_tep, do_sau</text>
+  <text x="798" y="207" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   diem (criticality 0..1)</text>
+  <text x="798" y="222" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   bi_cat (0/1)</text>
+  <rect x="788" y="308" width="256" height="128" rx="5" fill="#ffffff"/>
+  <rect x="788" y="308" width="256" height="128" rx="5" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+  <rect x="789" y="309" width="254" height="24" rx="4" fill="#f0fdfa"/>
+  <line x1="788" y1="334" x2="1044" y2="334" stroke="#0f766e" stroke-width="1"/>
+  <text x="798" y="326" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">BUOC_LUONG (v5)</text>
+  <text x="798" y="350" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK (ma_luong, thu_tu)</text>
+  <text x="798" y="365" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">FK ma_nut, ma_nut_goi</text>
+  <text x="798" y="380" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   do_sau</text>
+  <text x="798" y="395" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   dong_bang_chung</text>
+  <rect x="788" y="480" width="256" height="132" rx="5" fill="#ffffff"/>
+  <rect x="788" y="480" width="256" height="132" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="789" y="481" width="254" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="788" y1="506" x2="1044" y2="506" stroke="#64748b" stroke-width="1"/>
+  <text x="798" y="498" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">THAM_CHIEU_CHUA_PHAN_GIAI</text>
+  <text x="798" y="522" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK ma_tc · FK ma_nut_nguon</text>
+  <text x="798" y="537" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   ten_tham_chieu (idx đuôi)</text>
+  <text x="798" y="552" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   loai_tham_chieu</text>
+  <text x="798" y="567" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   dong, cot, trang_thai</text>
+  <rect x="52" y="672" width="288" height="100" rx="5" fill="#ffffff"/>
+  <rect x="52" y="672" width="288" height="100" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="53" y="673" width="286" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="52" y1="698" x2="340" y2="698" stroke="#64748b" stroke-width="1"/>
+  <text x="62" y="690" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">NHAN_CUM (v7)</text>
+  <text x="62" y="714" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK cum_id</text>
+  <text x="62" y="729" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   ten, chu_ky_thanh_vien</text>
+  <text x="62" y="744" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   nguon (llm/nguoi_dung), tao_luc</text>
+  <rect x="368" y="672" width="324" height="100" rx="5" fill="#ffffff"/>
+  <rect x="368" y="672" width="324" height="100" rx="5" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+  <rect x="369" y="673" width="322" height="24" rx="4" fill="#f0fdfa"/>
+  <line x1="368" y1="698" x2="692" y2="698" stroke="#0f766e" stroke-width="1"/>
+  <text x="378" y="690" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">KY_UC (v7)</text>
+  <text x="378" y="714" fill="#1a2142" font-size="9.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace">PK id · loai (danh_gia/lesson/decision…)</text>
+  <text x="378" y="729" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   noi_dung, node_ids_json, ket_qua</text>
+  <text x="378" y="744" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">   nguon (nguoi_dung/tro_ly/mcp), tao_luc</text>
+  <rect x="720" y="672" width="324" height="100" rx="5" fill="#ffffff"/>
+  <rect x="720" y="672" width="324" height="100" rx="5" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="721" y="673" width="322" height="24" rx="4" fill="#f1f5f9"/>
+  <line x1="720" y1="698" x2="1044" y2="698" stroke="#64748b" stroke-width="1"/>
+  <text x="730" y="690" fill="#1a2142" font-size="10.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace">BẢNG PHỤ TRỢ &amp; CHỈ MỤC</text>
+  <text x="730" y="714" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">NUT_FTS (FTS5 contentless_delete)</text>
+  <text x="730" y="729" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">BO_NHO_DEM_NGU_NGHIA (khoa SHA-256)</text>
+  <text x="730" y="744" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">KIEU_BIEN · MOC_TEP · VIEW v_canh_bang_chung</text>
+  <line x1="32" y1="810" x2="1068" y2="810" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="32" y="828" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
+  <rect x="124" y="818" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
+  <text x="148" y="828" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Thực thể trung tâm (NUT, CANH)</text>
+  <rect x="367" y="818" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="391" y="828" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Luồng thực thi &amp; Bộ nhớ (v5–v7)</text>
+  <line x1="616" y1="824" x2="634" y2="824" stroke="#475569" stroke-width="1.5"/>
+  <text x="640" y="828" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Khóa ngoại bắt buộc (CASCADE)</text>
+  <line x1="852" y1="824" x2="870" y2="824" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <text x="876" y="828" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Liên kết tra cứu / hậu xử lý</text>
+</svg>
+</body>
+</html>

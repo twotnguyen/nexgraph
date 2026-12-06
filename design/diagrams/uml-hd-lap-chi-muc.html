@@ -1,38 +1,120 @@
-<!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><title>Hoạt động lập chỉ mục</title><link rel="stylesheet" href="uml.css"></head><body>
-<svg id="s"></svg>
-<script src="uml.js"></script>
-<script>
-document.fonts.ready.then(() => UML.activity({
-  w: 1100, h: 1000,
-  lanes: [{ id: 'u', label: 'Giao diện' }, { id: 'j', label: 'Tác vụ nền' }, { id: 'x', label: 'Bộ lập chỉ mục' }],
-  nodes: [
-    { id: 's', lane: 'u', y: 80, type: 'start' },
-    { id: 'a1', lane: 'u', y: 140, text: 'Gửi yêu cầu lập chỉ mục cho dự án' },
-    { id: 'a2', lane: 'j', y: 140, text: 'Kiểm tra dự án chưa có lần chạy khác, tạo tác vụ, phát sự kiện' },
-    { id: 'd1', lane: 'j', y: 270, type: 'dec', text: 'Đang chạy?' },
-    { id: 'a3', lane: 'u', y: 270, text: 'Báo dự án đang được lập chỉ mục' },
-    { id: 'x1', lane: 'u', y: 360, type: 'end' },
-    { id: 'a4', lane: 'x', y: 380, text: 'Quét tệp: bỏ thư mục build, tệp sinh tự động, liên kết tượng trưng; theo .gitignore' },
-    { id: 'a5', lane: 'x', y: 500, text: 'Giai đoạn 1: mỗi tệp tạo nút, cạnh cấu trúc và tham chiếu chưa phân giải; ghi CSDL mỗi 100 tệp' },
-    { id: 'd2', lane: 'x', y: 630, type: 'dec', text: 'Có yêu cầu hủy?' },
-    { id: 'a6', lane: 'j', y: 630, text: 'Ghi trạng thái đã hủy, phát sự kiện' },
-    { id: 'x2', lane: 'j', y: 688, type: 'end' },
-    { id: 'a7', lane: 'x', y: 750, text: 'Giai đoạn 2: nối tham chiếu thành cạnh có điểm tin cậy; nhiều ứng viên thì không đoán' },
-    { id: 'a8', lane: 'j', y: 750, text: 'Phát tiến độ và sự kiện đồ thị đã cập nhật qua SSE' },
-    { id: 'a9', lane: 'u', y: 750, text: 'Cập nhật thanh tiến độ, nạp lại đồ thị' },
-    { id: 'a10', lane: 'x', y: 880, text: 'Ghi trạng thái hoàn tất' },
-    { id: 'x3', lane: 'x', y: 960, type: 'end' },
-  ],
-  edges: [
-    { from: 's', to: 'a1' }, { from: 'a1', to: 'a2', mode: 'hh' }, { from: 'a2', to: 'd1' },
-    { from: 'd1', to: 'a3', mode: 'hh', label: 'có' }, { from: 'a3', to: 'x1' },
-    { from: 'd1', to: 'a4', label: 'không' }, { from: 'a4', to: 'a5' }, { from: 'a5', to: 'd2' },
-    { from: 'd2', to: 'a6', mode: 'hh', label: 'có' }, { from: 'a6', to: 'x2' },
-    { from: 'd2', to: 'a7', label: 'không' },
-    { from: 'a7', to: 'a8', mode: 'hh' }, { from: 'a8', to: 'a9', mode: 'hh' },
-    { from: 'a7', to: 'a10' }, { from: 'a10', to: 'x3' },
-  ],
-}
-));
-</script></body></html>
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Sơ đồ hoạt động lập chỉ mục đồ thị NexGraph</title>
+  <link rel="stylesheet" href="uml.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780" viewBox="0 0 1100 780" role="img" aria-labelledby="act-title act-desc">
+  <title id="act-title">Sơ đồ hoạt động quy trình lập chỉ mục đồ thị tri thức NexGraph</title>
+  <desc id="act-desc">Sơ đồ hoạt động gồm ba làn: Giao diện, Điều phối tác vụ nền và Bộ phân tích SQLite, mô tả các bước quét tệp, trích xuất AST ra graph.json, nạp vào graph.db, kiểm nhánh hủy, hậu xử lý Leiden, luồng, TESTED_BY và FTS5.</desc>
+  <defs>
+    <marker id="act-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
+    </marker>
+    <marker id="act-arr-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+      <polygon points="8 0, 0 3, 8 6" fill="#475569"/>
+    </marker>
+    <marker id="act-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
+    </marker>
+    <marker id="act-arr-acc-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+      <polygon points="8 0, 0 3, 8 6" fill="#2546d8"/>
+    </marker>
+    <marker id="act-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
+    </marker>
+    <marker id="act-arr-open" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#475569" stroke-width="1.3"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1100" height="780" fill="#ffffff"/>
+  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ hoạt động: Quy trình lập chỉ mục đồ thị tri thức</text>
+  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ba làn phối hợp (Giao diện | Điều phối tác vụ | Bộ phân tích &amp; SQLite) theo đường trích xuất mặc định (ADR 0023)</text>
+  <line x1="32" y1="68" x2="1068" y2="68" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="32" y="84" width="288" height="616" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="46" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">1. GIAO DIỆN (RENDERER)</text>
+  <rect x="336" y="84" width="348" height="616" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="350" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">2. ĐIỀU PHỐI TÁC VỤ (PIPELINE / JOB)</text>
+  <rect x="700" y="84" width="368" height="616" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="714" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">3. BỘ PHÂN TÍCH &amp; SQLITE (GRAPH.DB)</text>
+  <path d="M 176,142 L 176,164" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 296,196 L 364,196" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 510,228 L 510,276" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 656,310 L 728,310" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 884,352 L 884,396" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 728,432 L 656,432" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#act-arr)"/>
+  <path d="M 884,472 L 884,516" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 728,552 L 656,552" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 364,550 L 296,550" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <path d="M 176,584 L 176,636" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <rect x="306" y="172" width="48" height="12" rx="2" fill="#ffffff"/>
+  <text x="330" y="181" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">/INDEX</text>
+  <rect x="665" y="286" width="54" height="12" rx="2" fill="#ffffff"/>
+  <text x="692" y="295" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">TỆP LỌC</text>
+  <rect x="900" y="368" width="72" height="12" rx="2" fill="#ffffff"/>
+  <text x="936" y="377" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">GRAPH.JSON</text>
+  <rect x="674" y="408" width="36" height="12" rx="2" fill="#ffffff"/>
+  <text x="692" y="417" fill="#b45309" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">HỦY?</text>
+  <rect x="900" y="488" width="60" height="12" rx="2" fill="#ffffff"/>
+  <text x="930" y="497" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">TIẾP TỤC</text>
+  <rect x="662" y="528" width="60" height="12" rx="2" fill="#ffffff"/>
+  <text x="692" y="537" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">HOÀN TẤT</text>
+  <rect x="306" y="526" width="48" height="12" rx="2" fill="#ffffff"/>
+  <text x="330" y="535" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">SSE OK</text>
+  <circle cx="176" cy="132" r="10" fill="#2546d8"/>
+  <circle cx="176" cy="648" r="12" fill="#ffffff" stroke="#2546d8" stroke-width="2"/>
+  <circle cx="176" cy="648" r="7" fill="#2546d8"/>
+  <rect x="56" y="164" width="240" height="64" rx="6" fill="#ffffff"/>
+  <rect x="56" y="164" width="240" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="70" y="190" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">1. Yêu cầu lập chỉ mục</text>
+  <text x="70" y="208" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chọn dự án &amp; tùy chọn index</text>
+  <rect x="364" y="164" width="292" height="64" rx="6" fill="#ffffff"/>
+  <rect x="364" y="164" width="292" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="378" y="190" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">2. Khởi tạo tác vụ nền</text>
+  <text x="378" y="208" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Khóa ghi theo dự án (RB19), phát SSE</text>
+  <rect x="364" y="276" width="292" height="68" rx="6" fill="#ffffff"/>
+  <rect x="364" y="276" width="292" height="68" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="378" y="302" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">3. Khám phá &amp; lọc tệp nguồn</text>
+  <text x="378" y="320" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Áp .gitignore, bỏ thư mục build/symlink</text>
+  <rect x="728" y="276" width="312" height="76" rx="6" fill="#ffffff"/>
+  <rect x="728" y="276" width="312" height="76" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="742" y="302" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">4. Trích xuất AST đa ngôn ngữ</text>
+  <text x="742" y="320" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phân tích ~40 ngôn ngữ (cùng bộ đọc Dart)</text>
+  <text x="742" y="336" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ghi đồ thị trung gian .nexgraph/graph.json</text>
+  <rect x="728" y="396" width="312" height="76" rx="6" fill="#ffffff"/>
+  <rect x="728" y="396" width="312" height="76" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="742" y="422" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">5. Nạp vào SQLite (graph.db)</text>
+  <text x="742" y="440" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ánh xạ nút/cạnh, dòng bằng chứng, khóa ngoại</text>
+  <text x="742" y="456" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Kiểm tín hiệu hủy theo lô trước khi commit</text>
+  <rect x="364" y="400" width="292" height="64" rx="6" fill="#ffffff"/>
+  <rect x="364" y="400" width="292" height="64" rx="6" fill="#fffbeb" stroke="#b45309" stroke-width="1.5" stroke-dasharray="5,4"/>
+  <text x="378" y="426" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nhánh dừng an toàn (Hủy)</text>
+  <text x="378" y="444" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Rollback giao dịch, giữ nguyên đồ thị cũ</text>
+  <rect x="728" y="516" width="312" height="76" rx="6" fill="#ffffff"/>
+  <rect x="728" y="516" width="312" height="76" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="742" y="542" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">6. Hậu xử lý &amp; lập chỉ mục tìm</text>
+  <text x="742" y="560" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Gom cụm Leiden, dò luồng, sinh TESTED_BY</text>
+  <text x="742" y="576" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nạp chỉ mục toàn văn nut_fts (FTS5)</text>
+  <rect x="364" y="516" width="292" height="68" rx="6" fill="#ffffff"/>
+  <rect x="364" y="516" width="292" height="68" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="378" y="542" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">7. Công bố phiên bản đồ thị</text>
+  <text x="378" y="560" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ghi commit_sha, phát sự kiện SSE</text>
+  <rect x="56" y="516" width="240" height="68" rx="6" fill="#ffffff"/>
+  <rect x="56" y="516" width="240" height="68" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="70" y="542" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">8. Mở không gian làm việc</text>
+  <text x="70" y="560" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tổng quan, Kiến trúc &amp; Đồ thị</text>
+  <line x1="32" y1="726" x2="1068" y2="726" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="32" y="744" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
+  <rect x="124" y="734" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
+  <text x="148" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Bước trích xuất &amp; nạp SQLite</text>
+  <rect x="354" y="734" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="378" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Hậu xử lý đồ thị &amp; FTS5</text>
+  <rect x="551" y="734" width="16" height="12" rx="2" fill="#fffbeb" stroke="#b45309" stroke-width="1.3"/>
+  <text x="575" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nhánh hủy an toàn (rollback)</text>
+  <line x1="781" y1="740" x2="799" y2="740" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="805" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Luồng xử lý chính</text>
+</svg>
+</body>
+</html>

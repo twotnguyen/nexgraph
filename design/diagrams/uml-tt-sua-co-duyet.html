@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Sơ đồ tuần tự chế độ Sửa có duyệt NexGraph</title>
+  <link rel="stylesheet" href="uml.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780" viewBox="0 0 1100 780" role="img" aria-labelledby="seq-title seq-desc">
+  <title id="seq-title">Sơ đồ tuần tự chế độ Sửa có duyệt và bảo toàn CRLF của NexGraph</title>
+  <desc id="seq-desc">Sơ đồ tuần tự mô tả tương tác giữa lập trình viên, giao diện, tiến trình chính với ApprovalGate và Checkpoint, trợ lý AI tích hợp và bộ phân tích khi duyệt hoặc từ chối thao tác sửa tệp và giữ nguyên kết thúc dòng LF/CRLF.</desc>
+  <defs>
+    <marker id="seq-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
+    </marker>
+    <marker id="seq-arr-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+      <polygon points="8 0, 0 3, 8 6" fill="#475569"/>
+    </marker>
+    <marker id="seq-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
+    </marker>
+    <marker id="seq-arr-acc-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
+      <polygon points="8 0, 0 3, 8 6" fill="#2546d8"/>
+    </marker>
+    <marker id="seq-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
+    </marker>
+    <marker id="seq-arr-open" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#475569" stroke-width="1.3"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1100" height="780" fill="#ffffff"/>
+  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ tuần tự: Trợ lý AI chế độ Sửa có duyệt (bảo toàn LF/CRLF)</text>
+  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Cơ chế kiểm soát ghi tệp qua cổng duyệt (ApprovalGate), lưu Checkpoint hoàn tác và cập nhật vùng ảnh hưởng tức thì</text>
+  <line x1="32" y1="68" x2="1068" y2="68" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="52" y="344" width="996" height="280" rx="8" fill="#f8fafc" stroke="#2546d8" stroke-width="1.2"/>
+  <text x="66" y="366" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">ALT [NGƯỜI DÙNG PHÊ DUYỆT DIFF]</text>
+  <line x1="52" y1="538" x2="1048" y2="538" stroke="#b45309" stroke-width="1.2" stroke-dasharray="6,4"/>
+  <text x="66" y="558" fill="#b45309" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.05em">[NGƯỜI DÙNG TỪ CHỐI]</text>
+  <line x1="116" y1="156" x2="116" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="328" y1="156" x2="328" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="552" y1="156" x2="552" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="772" y1="156" x2="772" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="980" y1="156" x2="980" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <path d="M 116,188 L 328,188" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
+  <path d="M 328,220 L 772,220" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#seq-arr-teal)"/>
+  <path d="M 772,256 L 980,256" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#seq-arr-teal)"/>
+  <path d="M 772,292 L 552,292" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
+  <path d="M 552,324 L 328,324" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
+  <path d="M 116,402 L 328,402" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
+  <path d="M 328,430 L 552,430" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
+  <path d="M 552,460 L 980,460" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
+  <path d="M 980,492 L 552,492" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
+  <path d="M 552,520 L 328,520" fill="none" stroke="#2546d8" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arr-acc)"/>
+  <path d="M 116,586 L 552,586" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
+  <path d="M 552,610 L 772,610" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
+  <path d="M 772,664 L 116,664" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
+  <rect x="159" y="168" width="126" height="12" rx="2" fill="#ffffff"/>
+  <text x="222" y="177" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">1. NHẬP YÊU CẦU SỬA</text>
+  <rect x="451" y="200" width="198" height="12" rx="2" fill="#ffffff"/>
+  <text x="550" y="209" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">2. GỬI TÁC VỤ SỬA (IPC → SIDECAR)</text>
+  <rect x="798" y="236" width="156" height="12" rx="2" fill="#ffffff"/>
+  <text x="876" y="245" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">3. TRA CỨU MCP &amp; ĐỌC TỆP</text>
+  <rect x="566" y="272" width="192" height="12" rx="2" fill="#ffffff"/>
+  <text x="662" y="281" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">4. ĐỀ XUẤT BẢN VÁ (EDIT/WRITE)</text>
+  <rect x="341" y="304" width="198" height="12" rx="2" fill="#ffffff"/>
+  <text x="440" y="313" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">5. MỞ THẺ DUYỆT + DIFF TRƯỚC/SAU</text>
+  <rect x="174" y="382" width="96" height="12" rx="2" fill="#ffffff"/>
+  <text x="222" y="391" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">6A. CHỌN DUYỆT</text>
+  <rect x="368" y="410" width="144" height="12" rx="2" fill="#ffffff"/>
+  <text x="440" y="419" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">7A. XÁC NHẬN PHÊ DUYỆT</text>
+  <rect x="685" y="440" width="162" height="12" rx="2" fill="#ffffff"/>
+  <text x="766" y="449" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">8A. CHECKPOINT &amp; GHI CRLF</text>
+  <rect x="679" y="472" width="174" height="12" rx="2" fill="#ffffff"/>
+  <text x="766" y="481" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">9A. REFRESH + IMPACT &amp; TEST</text>
+  <rect x="353" y="500" width="174" height="12" rx="2" fill="#ffffff"/>
+  <text x="440" y="509" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">10A. CẬP NHẬT DIFF &amp; IMPACT</text>
+  <rect x="256" y="566" width="156" height="12" rx="2" fill="#ffffff"/>
+  <text x="334" y="575" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">6B. TỪ CHỐI → GIỮ NGUYÊN</text>
+  <rect x="578" y="590" width="168" height="12" rx="2" fill="#ffffff"/>
+  <text x="662" y="599" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">7B. BÁO TỪ CHỐI (DỪNG GHI)</text>
+  <rect x="357" y="644" width="174" height="12" rx="2" fill="#ffffff"/>
+  <text x="444" y="653" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">8. TRẢ LỜI &amp; TRÍCH DẪN THẬT</text>
+  <rect x="44" y="92" width="144" height="64" rx="6" fill="#ffffff"/>
+  <rect x="44" y="92" width="144" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="58" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lập trình viên</text>
+  <text x="58" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Người dùng</text>
+  <rect x="244" y="92" width="168" height="64" rx="6" fill="#ffffff"/>
+  <rect x="244" y="92" width="168" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="258" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Giao diện &amp; Editor</text>
+  <text x="258" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Diff / Vùng ảnh hưởng</text>
+  <rect x="464" y="92" width="176" height="64" rx="6" fill="#ffffff"/>
+  <rect x="464" y="92" width="176" height="64" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="478" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tiến trình chính</text>
+  <text x="478" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">ApprovalGate · Checkpoint</text>
+  <rect x="688" y="92" width="168" height="64" rx="6" fill="#ffffff"/>
+  <rect x="688" y="92" width="168" height="64" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="702" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý AI (Nex)</text>
+  <text x="702" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chế độ Sửa (Sidecar)</text>
+  <rect x="904" y="92" width="152" height="64" rx="6" fill="#ffffff"/>
+  <rect x="904" y="92" width="152" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="918" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Engine &amp; Đĩa</text>
+  <text x="918" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">MCP · SQLite · Tệp</text>
+  <line x1="32" y1="726" x2="1068" y2="726" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="32" y="744" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
+  <rect x="124" y="734" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
+  <text x="148" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Cổng duyệt &amp; ghi tệp an toàn</text>
+  <rect x="354" y="734" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="378" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý AI &amp; truy vấn đồ thị</text>
+  <line x1="577" y1="740" x2="595" y2="740" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="601" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Yêu cầu / hành động đồng bộ</text>
+  <line x1="800" y1="740" x2="818" y2="740" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <text x="824" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phản hồi / sự kiện cập nhật</text>
+</svg>
+</body>
+</html>
