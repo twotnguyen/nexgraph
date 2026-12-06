@@ -25,13 +25,13 @@ Mở thư mục mã nguồn trong cửa sổ NexGraph. Dự án nhỏ được q
 - [Danh sách kiểm trên Windows](docs/windows-checklist.md)
 - [Trợ lý AI: tài khoản, ngữ cảnh, quyền thực thi, lịch sử và hoàn tác](docs/ai-workbench.md)
 
-**NexGraph Electron/Monaco** là bản dùng để bàn giao và bảo vệ (bản đang phát hành 0.1.2, ứng viên 0.2.0-alpha.1). Bộ cài có engine đi kèm. Lệnh `pnpm dev` khởi động cùng giao diện và chạy engine từ mã nguồn. Tích hợp **Code-OSS** là bản thử nghiệm, dùng chung engine và có quy trình build riêng. [Quy trình build Code-OSS](labs/shell/README.md)
+**NexGraph Electron/Monaco** là bản dùng để bàn giao và bảo vệ (bản ổn định 0.1.2, bản thử nghiệm mới nhất **0.2.0-alpha.5**). Bộ cài có engine và runtime trợ lý Nex đi kèm. Lệnh `pnpm dev` khởi động cùng giao diện và chạy engine từ mã nguồn. Tích hợp **Code-OSS** là bản thử nghiệm, dùng chung engine và có quy trình build riêng. [Quy trình build Code-OSS](labs/shell/README.md)
 
 ## Đặc tả và trạng thái
 
 - [Đặc tả hiện hành](docs/srs/SRS.md) ghi phạm vi và tiêu chí nghiệm thu.
 - [Ma trận truy vết F1–F15](docs/srs/traceability.md) liên kết yêu cầu với use case, thao tác, kiểm thử và bằng chứng.
-- [Kiến trúc và luồng xử lý](docs/srs/architecture.md), [ERD và lưu trữ hiện hành](docs/srs/data-model.md).
+- [Kiến trúc và luồng xử lý](docs/srs/architecture.md), [ERD và lưu trữ hiện hành](docs/srs/data-model.md), [ranh giới module và luật phụ thuộc](docs/module-boundaries.md).
 - [Thiết kế CSDL lúc lập kế hoạch](docs/srs/csdl/) (phân tích chức năng, tân từ, chuẩn hoá); SQL thiết kế hiện hành ở [`design/database/`](design/database/).
 
 CI chạy setup từ checkout sạch rồi kiểm trên Windows và macOS. Job đóng gói mở ứng dụng từ chính bộ cài sẽ tải lên, lập chỉ mục dự án mẫu bằng engine đi kèm và kiểm đọc, ghi tệp cùng trợ lý giả lập. Biên bản nghiệm thu ghi riêng lần cài và chạy trên máy đích. [Workflow](.github/workflows/ci.yml) · [Biên bản thử editor và agent](docs/benchmarks/2026-11-15-editor-agent.md)
@@ -40,8 +40,10 @@ CI chạy setup từ checkout sạch rồi kiểm trên Windows và macOS. Job �
 
 | Đường dẫn | Vai trò |
 |---|---|
-| [`engine/`](engine/) | Python 3.12, FastAPI, SQLite, lập chỉ mục, truy vấn đồ thị và MCP |
-| [`apps/desktop/`](apps/desktop/) | Electron, React, Monaco, editor và trợ lý AI |
+| [`engine/`](engine/) | Python 3.12, FastAPI, SQLite, lập chỉ mục (pipeline Graphify 0.9.120 đóng băng + Dart), truy vấn đồ thị và MCP (28 công cụ, 6 tài nguyên) |
+| [`apps/desktop/`](apps/desktop/) | Electron, React, Monaco, editor, công cụ phát triển và trợ lý AI Nex |
+| [`packages/contracts/`](packages/contracts/) | Hợp đồng kiểu TypeScript dùng chung giữa main, preload và renderer |
+| [`tools/`](tools/) | Script kiểm tra luật module, CI chọn lọc, đo hiệu năng và đánh giá độ đúng |
 | [`labs/extension/`](labs/extension/) | Adapter Code-OSS, webview đồ thị và tích hợp editor của workbench |
 | [`labs/shell/`](labs/shell/) | Cấu hình, patch và quy trình build Code-OSS theo commit ghim |
 | [`docs/`](docs/) | Đặc tả, use case, sơ đồ, tài liệu chạy và biên bản kiểm thử |
