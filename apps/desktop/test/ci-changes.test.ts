@@ -21,9 +21,27 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
   })
 
   it('ảnh trong docs/ và design/ là đầu vào test desktop (agent-images): chỉ chạy desktop', () => {
-    for (const file of ['design/logo/nexgraph-dag-logo.webp', 'docs/release/acceptance/windows-nestjs-index.jpg']) {
+    for (const file of [
+      'design/logo/nexgraph-dag-logo.webp',
+      'docs/release/acceptance/windows-nestjs-index.jpg',
+      'docs/release/acceptance/DEMO.PNG',
+    ]) {
       expect(classify([file]), file).toEqual({ engine: 'skip', desktop: true, package: false, labs: false })
     }
+  })
+
+  it('tệp dữ liệu/sơ đồ không phải ảnh trong docs/ và design/: không chạy engine hay desktop', () => {
+    for (const file of [
+      'docs/benchmarks/data/2026-12-nestjs-alpha6.json',
+      'design/diagrams/kien-truc.html',
+      'design/diagrams/uml.css',
+      'design/diagrams/uml.js',
+      'docs/benchmarks/data/summary.csv',
+    ]) {
+      expect(classify([file]), file).toEqual({ engine: 'skip', desktop: false, package: false, labs: false })
+    }
+    expect(classify(['docs/benchmarks/2026-12-danh-gia.md', 'docs/benchmarks/data/2026-12-nestjs-alpha6.json']))
+      .toEqual({ engine: 'docs', desktop: false, package: false, labs: false })
   })
 
   it('chỉ renderer: không chạy test engine, không đóng gói; vẫn test desktop và labs', () => {
