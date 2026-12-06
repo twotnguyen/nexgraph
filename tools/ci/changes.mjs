@@ -15,7 +15,7 @@
 //   - engine/tests/core/test_schema.py đọc design/database/*.sql              → engine 'full'
 //   - engine/tests/repo/test_version_consistency.py đọc package.json gốc và của desktop
 //   - test desktop đọc .github/workflows/ci.yml, tools/ci/*, engine/tests/fixtures/** (E2E),
-//     ảnh trong docs/ và design/ (agent-images.test.ts)                         → tệp không phải .md ở đó bật desktop
+//     ảnh trong docs/ và design/ (agent-images.test.ts)                         → chỉ tệp ảnh ở đó bật desktop
 //
 // Dùng: node tools/ci/changes.mjs --files <tệp danh sách> | --all
 //   Ghi engine=full|docs|skip, desktop|package|labs=true|false vào $GITHUB_OUTPUT (nếu có) và in JSON.
@@ -36,6 +36,7 @@ const PACKAGING = [
   /^apps\/desktop\/scripts\//,
   /^apps\/desktop\/src\/main\/app\/smoke[^/]*\.ts$/,
 ]
+const DOC_DESIGN_IMAGE = /\.(png|jpe?g|webp|gif|svg|ico|icns)$/i
 const need = (engine, desktop, pkg, labs) => ({ engine, desktop, package: pkg, labs })
 
 /** Phần CI một tệp cần. Thứ tự luật quan trọng: luật cụ thể trước, tệp lạ rơi về ALL. */
@@ -65,8 +66,11 @@ function needOf(file) {
     if (f.startsWith('apps/desktop/') || f.startsWith('packages/')) return need('skip', true, false, true)
     if (md) return need('docs', false, false, false)
     if (f.startsWith('engine/')) return need('full', true, false, false)
-    // Ảnh trong docs/ và design/ là đầu vào test desktop (agent-images.test.ts đọc ảnh nghiệm thu và logo).
-    if (f.startsWith('docs/') || f.startsWith('design/')) return need('skip', true, false, false)
+    // Chỉ ảnh trong docs/ và design/ là đầu vào test desktop (agent-images.test.ts đọc ảnh nghiệm thu và logo).
+    // Tệp dữ liệu/sơ đồ không phải ảnh (.json, .html, .css, .js, .csv…) không ảnh hưởng engine hay desktop.
+    if (f.startsWith('docs/') || f.startsWith('design/')) {
+      return need('skip', DOC_DESIGN_IMAGE.test(f), false, false)
+    }
     return ALL
   })()
   // Mọi .md đều là đầu vào của test_docs_secrets.
