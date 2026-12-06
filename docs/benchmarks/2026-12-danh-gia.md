@@ -4,16 +4,15 @@ Tư liệu nội bộ của nhóm: được phép nêu tên các công cụ và 
 
 **Quy tắc ghi số:** mỗi phép đo ghi commit NexGraph, commit dự án, máy, ngày, số lần lặp; trung vị và khoảng min–max khi lặp ≥ 3. Kết quả không đạt mục tiêu vẫn ghi nguyên. Không số nào là ước lượng.
 
-**Phạm vi đã chạy (đọc trước):**
+**Phạm vi đã chạy (cập nhật 06/12/2026; các bảng gốc §2–§4, §7 ghi rõ mốc lịch sử tháng 11):**
 
 | Mục | Trạng thái |
 |---|---|
-| Độ đúng (§2), so với công cụ gốc (§3), hiệu năng engine (§4) | **Đã chạy** bằng script, số liệu thật, trên macOS |
-| Kịch bản demo và năm kịch bản lỗi | **Đã chạy ở mức engine** (HTTP thật, script `demo_check.py`) và bằng test tự động; **chưa bấm thử trên cửa sổ Electron**, chưa chụp ảnh |
-| AI agent có/không MCP (§5) | Bộ 10 câu và đáp án **đã sẵn**; **chưa chạy** (cần người dùng chọn agent, model, cấp quyền) |
+| Độ đúng (§2), đo lại trên đường nhập Graphify (§2.5), so với công cụ gốc (§3), hiệu năng engine (§4) | **Đã chạy** bằng script, số liệu thật, trên macOS; bổ sung đo lại đường nhập mới (29/11 tầng L hạn chế; 02/12 độ đúng) |
+| Nghiệm thu trên bộ cài Electron thật (macOS và Windows 11) với AI thật | **Đã chạy** trên `v0.2.0-alpha.3` đến `v0.2.0-alpha.5` (02–03/12): lập chỉ mục, Kiến trúc, Luồng, Graph, Hỏi AI có trích dẫn, Sửa có duyệt (gồm tệp CRLF), Vùng ảnh hưởng, thoát sạch tiến trình. **Còn:** cập nhật trong app và bấm nút X thật trên Windows, diễn tập 3 lượt + video dự phòng |
+| AI agent có/không MCP (§5) | **Đã chạy** 10 câu × 3 lần × 2 điều kiện trên `ecommerce-backend-nestjs` (02/12, báo cáo tuần 8: cả hai 10/10, MCP +11% thời gian / +24% token). Bộ 10 câu trên `hermes-agent` (`data/agent-questions.md`) **chưa chạy** |
 | Khảo sát người dùng (§6) | Phiếu và đáp án **đã sẵn**; **chưa khảo sát** (cần 5–10 bạn) |
-| Windows | Danh sách kiểm **đã sẵn**; **chưa chạy**; CI trên `main` mới nhất chưa xác nhận xanh (chưa push) |
-| Đo end-to-end trên app thật bằng đồng hồ | **Chưa làm** (cần cửa sổ Electron) |
+| CI trên `main` (macOS + Windows) | **Xanh 8/8 job** trên `main` `d26ea62` (run `47087637910`, gồm smoke bộ cài với runtime Nex) |
 
 ## 1. Bộ dự án và máy đo
 
@@ -184,7 +183,9 @@ Mỗi tiến trình con lớn nhất đạt 1.008 MB trên `hermes-agent` (232 M
 
 ## 5. AI agent có và không có MCP của NexGraph (kết quả B, spec §7 mục 5)
 
-**Trạng thái: chưa chạy, chờ người dùng.** Kế hoạch cấm agent tự chạy bước này vì tốn token của người dùng và cần người dùng chọn agent, model và cấp quyền.
+**Cập nhật 02/12/2026:** Đã hoàn tất phép đo A2 **10 câu × 3 lần × 2 điều kiện** (60 lượt) trên dự án nhỏ `ecommerce-backend-nestjs` (287 tệp) bằng Claude Code CLI (`--model sonnet`, báo cáo tuần 8 mục 3.3): cả hai điều kiện đạt **10/10** ở cả 3 lần; điều kiện có MCP gọi trung bình 20 công cụ đồ thị/lần nhưng chậm hơn ~11% (103,8 s so với 93,5 s) và tốn hơn ~24% token đầu vào (1,18M so với 951k; chi phí 0,57 so với 0,44 USD) do overhead mô tả công cụ và dự án nhỏ đủ để `grep` trả ít nhiễu.
+
+**Phần chưa chạy (dự án lớn `hermes-agent`):** bộ 10 câu bên dưới vẫn chờ người dùng nếu muốn đo bổ sung trên dự án tầng XL.
 
 Đã sẵn sàng:
 - `data/agent-questions.md`: 10 câu hỏi về `hermes-agent` (commit `cc8cc35e6074173d6a4afaeaa351d6cba250c0cc`) đúng phân bổ của kế hoạch (3 "ai gọi X", 2 luồng xử lý, 2 vùng ảnh hưởng và test, 2 định nghĩa trùng tên, 1 phụ thuộc thư mục), mỗi câu có đáp án là tập `tệp:dòng` hoặc tên symbol, lệnh xác minh và thang chấm 1 / 0,5 / 0. Đáp án do một agent AI lập bằng `grep`/đọc mã, không dùng NexGraph; tôi đã chạy lại 3 lệnh xác minh (Q1, Q8, Q9) và kết quả khớp. Chưa có ai khác kiểm lại 7 câu còn lại.
@@ -232,29 +233,26 @@ Tổng thời gian engine: 1.27, 1.27, 1.31 s (trung vị 1.27 s). Phần còn l
 | 5 | Không có Git: vẫn mở, vùng ảnh hưởng so với lần lập chỉ mục trước | engine: bản sao NestJS không `.git`, sửa `compare`, `/changes` trả `base = last_index`, note "Không có Git: so với lần lập chỉ mục trước", 1 tệp đổi, 44 mục ảnh hưởng, 3 test; test `test_changes_without_git_uses_last_index` | đạt (engine + test) | thẻ Thay đổi trên Electron thật |
 
 
-## 8. Hạn chế đã biết
+## 8. Hạn chế đã biết (cập nhật 06/12/2026)
 
-- **Chỉ adapter API key**; không đăng nhập theo gói thuê bao; **không streaming**; **lịch sử chat không lưu**; giao diện **chỉ tiếng Việt**.
-- **Chưa kiểm trên Electron thật** (cửa sổ, WebGL trong `file://`, bấm chuột): mọi kiểm giao diện là test jsdom và engine thật qua HTTP. Chưa chụp ảnh `docs/screenshots/h6/`.
-- **Chưa chạy trên Windows**; CI của `main` mới nhất chưa xác nhận xanh (chưa push; lần chạy gần nhất `43363591920` có 3 test đỏ trên `windows-latest`, đã sửa cục bộ ở H0 nhưng chưa có bằng chứng CI).
-- **Chưa chạy với nhà cung cấp AI thật**: chat mới được kiểm với máy chủ giả (`fake-llm.mjs`) và test đơn vị.
-- **Độ đúng** chấm trên 24 tệp của 2 dự án bằng nhãn nháp của một agent, đã sửa sau khi xem kết quả (§2.1). Python: `self.x.method()` với `x` gán trong `__init__`, `import` theo gốc `sys.path` khác gốc dự án và bí danh import chưa được nối; cùng cặp gọi nhiều lần trong một tệp chỉ giữ lần đầu (thừa hưởng). TypeScript: lớp cha là biểu thức bị bỏ; `TESTED_BY` mức lớp.
+- **Chưa hoàn tất phần làm tay của cổng nghiệm thu:** cập nhật trong app và bấm nút X thật trên Windows, diễn tập trọn 3 lượt `docs/demo-script.md` trên bộ cài kèm video dự phòng, và thử đăng nhập OpenCode/ClinePass. (Phần tự động trên bộ cài `alpha.3`–`alpha.5` macOS + Windows 11 với AI thật đã đạt ngày 02–03/12; các tính năng lưu lịch sử chat JSONL, OAuth/custom provider, song ngữ VI/EN đã được hoàn thiện sau mốc H6 ban đầu.)
+- **Hiệu năng tầng L trên đường lập chỉ mục mặc định (pipeline Graphify đóng băng 0.9.120):** đo 29/11 trên `open-design` (6.660 tệp) không đạt 2/4 ngưỡng NFR — cập nhật 1 tệp ~29,2 s (ngưỡng < 2 s) và RAM đỉnh cả cây ~2,42 GB (ngưỡng < 2 GB), do pipeline vendor đọc và ghi lại toàn bộ `graph.json` (~100 MB). Tầng S đạt mọi ngưỡng. Ghi thành hạn chế đã biết (02/12/2026).
+- **Độ đúng** chấm trên 24 tệp của 2 dự án bằng nhãn nháp của một agent, đã sửa sau khi xem kết quả (§2.1), **chưa có người thứ hai duyệt lại** ≥ 3 tệp mỗi dự án. Python: `self.x.method()` với `x` gán trong `__init__`, `import` theo gốc `sys.path` khác gốc dự án và bí danh import chưa được nối; cùng cặp gọi nhiều lần trong một tệp chỉ giữ lần đầu (thừa hưởng). TypeScript: lớp cha là biểu thức bị bỏ.
 - **TypeScript không có quan hệ kiểm thử trên pipeline mặc định:** đường nhập mới không tạo cạnh `TESTED_BY` cho tệp `*.spec.ts` (NestJS 0/15; Python vẫn có), nên vùng ảnh hưởng và "test nên chạy" của dự án TS không gợi ý test (§2.5). Ghi là hạn chế đã biết, không sửa trong đóng băng tính năng (03/12/2026).
+- **Phép đo A2 (có/không MCP)** mới chạy trên dự án nhỏ `ecommerce-backend-nestjs` (10 câu × 3 lần, hòa 10/10 nhưng có MCP tốn thêm 11% thời gian và 24% token); chưa đo trên dự án lớn `hermes-agent`.
+- **Khảo sát người dùng** (5–10 sinh viên) chưa thực hiện; phiếu và đáp án đã sẵn ở `data/khao-sat-phieu.md`.
 - **Hook git** không hỗ trợ `core.hooksPath` (husky…) và worktree.
 - **Graph chung (W8) trên dự án lập chỉ mục bằng pipeline mặc định** chỉ nối lời gọi phương thức giữa các repo (`calc.add()` qua kiểu của biến nhận). Lời gọi tên trần lấy qua câu import (`formatSum()`, `new Calculator()`) chưa nối được, vì pipeline không lưu lời gọi chưa phân giải. Fixture `global_ts_app` + `global_ts_lib`: đường trích xuất cũ ra 3 cạnh liên repo, pipeline ra 1 (03/12/2026).
-- **Cấu hình tích hợp agent** (Claude Code, Cursor, VS Code, OpenCode) lấy theo mã của công cụ tham khảo, chưa đối chiếu tài liệu chính thức và chưa thử với chính các công cụ đó.
-- **Task bị cắt hoặc chưa làm trọn:** Task 3 bước 4 (đồng hồ bấm tay trên app), Task 4 (chạy agent), Task 5 (khảo sát), Task 6 bước 1 (ảnh trên app thật), bước 3 (3 lần liên tiếp trên app) và bước 4 (video), Task 7 bước 3–4 (Windows, gắn thẻ). Xem từng mục.
+- **Tích hợp trợ lý ngoài (W5/F15):** mới thử thật với Codex CLI; chưa kiểm thực tế với Claude Code và Cursor (cấu hình đã kiểm qua test tự động).
 
-## 9. Việc chưa kiểm (cần người dùng)
+## 9. Việc chưa kiểm (cần người dùng, cập nhật 06/12/2026)
 
 | Việc | Cần gì |
 |---|---|
 | Duyệt nhãn tay ≥ 3 tệp mỗi dự án, ghi tỉ lệ sửa | người dùng, ~1 giờ |
-| Chạy 10 câu hỏi với agent có/không MCP | chọn agent, model, cấp quyền/token |
 | Khảo sát 5–10 bạn | 30 phút mỗi người |
-| Bấm thử `docs/demo-script.md` 3 lần trên app Electron, chụp ảnh | người dùng, cửa sổ thật |
-| Chạy `docs/windows-checklist.md` | P3, máy Windows |
-| Thử một nhà cung cấp AI thật | API key |
-| Push nhánh và xác nhận CI xanh cả 6 job | người dùng đồng ý push |
-| Gắn thẻ `v0.2.0-alpha` cục bộ | người dùng đồng ý (không push thẻ) |
+| Diễn tập `docs/demo-script.md` 3 lượt trên bộ cài `alpha.5` và quay video dự phòng | người dùng, bộ cài thật |
+| Làm tay trên Windows: cập nhật trong app (`alpha.4 → alpha.5`), bấm nút X thật | người dùng, máy Windows |
+| Kiểm đăng nhập OpenCode / ClinePass trong Nex và thử MCP với Claude Code / Cursor | người dùng |
+| (Tùy chọn nếu còn thời gian) Chạy 3–5 câu A2 trên dự án lớn `open-design` / `hermes-agent` | người dùng, chi phí token |
 

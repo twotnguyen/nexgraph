@@ -1,6 +1,6 @@
 # Đặc tả yêu cầu phần mềm NexGraph
 
-Đặc tả này mô tả phạm vi bàn giao NexGraph 0.1.2 và bản ứng viên 0.2.0 dựa trên các yêu cầu đã điều chỉnh ở tuần 5. Dùng tài liệu này cùng [ma trận truy vết](traceability.md) để phát triển và nghiệm thu. Mỗi yêu cầu tách tiêu chí cần đạt khỏi bằng chứng đã có. Thiết kế CSDL lúc lập kế hoạch nằm ở [csdl/](csdl/).
+Đặc tả này mô tả phạm vi bàn giao NexGraph 0.1.2 và bản ứng viên 0.2.0 (thử nghiệm mới nhất **0.2.0-alpha.5**, cập nhật 06/12/2026) dựa trên các yêu cầu đã điều chỉnh từ tuần 5 đến tuần 8. Dùng tài liệu này cùng [ma trận truy vết](traceability.md) để phát triển và nghiệm thu. Mỗi yêu cầu tách tiêu chí cần đạt khỏi bằng chứng đã có. Thiết kế CSDL lúc lập kế hoạch nằm ở [csdl/](csdl/).
 
 ## Mục tiêu và đối tượng
 
@@ -12,12 +12,12 @@
 
 | Hạng mục | Phạm vi |
 |---|---|
-| Nền tảng | Bản phát hành hiện hành 0.1.2 và bản ứng viên 0.2.0 là Electron độc lập với Monaco tích hợp, cho **macOS Apple silicon (arm64) và Windows x64**; Mac Intel và Windows ARM ngoài phạm vi. Repo và bộ cài công khai ở [GitHub Releases](https://github.com/twotnguyen/nexgraph/releases). Người dùng chọn đúng kiến trúc theo [bộ cài](../release/README.md). [Code-OSS](../../labs/shell/README.md) được giữ ở mức bản xem trước tích hợp, dùng editor của workbench và có phép nghiệm thu riêng. |
+| Nền tảng | Bản ổn định 0.1.2 và bản thử nghiệm mới nhất **0.2.0-alpha.5** là Electron độc lập với Monaco tích hợp, cho **macOS Apple silicon (arm64) và Windows x64**; Mac Intel và Windows ARM ngoài phạm vi. Repo và bộ cài công khai ở [GitHub Releases](https://github.com/twotnguyen/nexgraph/releases). Người dùng chọn đúng kiến trúc theo [bộ cài](../release/README.md). [Code-OSS](../../labs/shell/README.md) được giữ ở mức bản xem trước tích hợp, dùng editor của workbench và có phép nghiệm thu riêng. |
 | Ngôn ngữ MVP | TypeScript, JavaScript và Python. Đánh giá trên ca sử dụng thực tế và báo giới hạn phân tích tĩnh. |
-| Ngôn ngữ bổ sung | C# và Dart có bộ trích xuất trong engine. Go và Java ở mức đồ thị chung. Cây widget, route và phân tích Flutter chuyên sâu thuộc hướng phát triển. Bảng [phần mở rộng thực tế](../../engine/src/nexgraph_engine/indexing/index/discovery.py) là tham chiếu khi cập nhật mức hỗ trợ. |
-| Phạm vi đồ thị | Một thư mục dự án mỗi lần phân tích, có thể giới hạn ở thư mục con và loại trừ đường dẫn. Dùng Git khi có commit phù hợp, nếu thiếu thì dùng mốc lập chỉ mục. |
-| Dịch vụ AI | Luồng kiểm chính sử dụng API key hoặc nhà cung cấp tùy chỉnh tương thích. OAuth khả dụng theo cấu hình nhưng cần nghiệm thu riêng. Phiên chat lưu dạng JSONL trong thư mục dữ liệu của app, tách theo dự án và tài khoản (ADR 0021). |
-| Hướng mở rộng | Ứng dụng web, máy chủ hoặc tài khoản NexGraph, clone repo qua URL và phân tích liên kho hoặc liên dịch vụ. |
+| Ngôn ngữ bổ sung | C# và Dart có bộ trích xuất riêng/tích hợp; pipeline mặc định hỗ trợ khoảng 40 ngôn ngữ ở mức đồ thị chung. Cây widget, route và phân tích Flutter chuyên sâu thuộc hướng phát triển. Bảng [phần mở rộng thực tế](../../engine/src/nexgraph_engine/indexing/index/discovery.py) là tham chiếu khi cập nhật mức hỗ trợ. |
+| Phạm vi đồ thị | Một thư mục dự án cục bộ hoặc nhân bản từ URL Git (W6), có thể giới hạn ở thư mục con, loại trừ đường dẫn và bật lập chỉ mục tài liệu/media tùy chọn. Hỗ trợ đồ thị chung nhiều dự án cục bộ (W8) và xem PR cục bộ qua `gh` (W7). Dùng Git khi có commit phù hợp, nếu thiếu thì dùng mốc lập chỉ mục. |
+| Dịch vụ AI | Trợ lý tích hợp **Nex** (sidecar OpenCode 2.4.1, mặc định; giữ Pi làm dự phòng) dùng API key, nhà cung cấp tùy chỉnh tương thích OpenAI, tài khoản đăng nhập OAuth hoặc Antigravity CLI (ACP cho Google). Phiên chat lưu dạng JSONL trong thư mục dữ liệu của app, tách theo dự án và tài khoản (ADR 0021). |
+| Hướng mở rộng | Ứng dụng web, máy chủ hoặc tài khoản NexGraph, phân tích liên dịch vụ qua HTTP/API, cập nhật tăng dần từng phần cho tầng L trên pipeline mặc định và phân tích Flutter chuyên sâu. |
 
 ## Yêu cầu chức năng
 
@@ -94,14 +94,14 @@ flowchart LR
 | Dự án nhỏ đến 1.000 tệp | Mục tiêu đã đặt là lập chỉ mục dưới 60 giây, mở lại dưới 3 giây. Đo đầu cuối trên bản cài từ lúc mở đến khi có thể dùng đồ thị. |
 | Dự án lớn (5.000–15.000 tệp) | Mục tiêu đo là lập chỉ mục lần đầu trong 10 phút, mở lại dưới 5 giây, cập nhật sau khi lưu dưới 2 giây với lần sửa không đổi quan hệ giữa các tệp (sửa làm đổi quan hệ thì đo và báo cáo), bộ nhớ dưới 2 GB tính cả cây tiến trình (engine và tiến trình con lập chỉ mục). Báo cáo số thực đo và cấu hình máy. Đây là mục tiêu đánh giá, không phải cam kết đã đạt. |
 | Dự án rất lớn (trên 15.000 tệp) | Không đặt mục tiêu. Đo và báo cáo thời gian lập chỉ mục, cập nhật và bộ nhớ cả cây tiến trình. |
-| Giao diện và đường dẫn | Tiếng Việt là giao diện hiện hành. Thử bàn phím, kích thước cửa sổ, đường dẫn có dấu/khoảng trắng và phương án thay thế khi WebGL không khả dụng. |
+| Giao diện và đường dẫn | Hỗ trợ song ngữ Tiếng Việt (mặc định) và Tiếng Anh (đổi trực tiếp trong Cài đặt). Thử bàn phím, kích thước cửa sổ, đường dẫn có dấu/khoảng trắng và phương án thay thế khi WebGL không khả dụng. |
 | Đóng gói | Bộ cài Electron theo phiên bản và kiến trúc cần mở được, khởi động engine đi kèm trên máy Windows/macOS. Mỗi tệp cài (`.dmg`, `.exe`) dưới 500 MB, CI báo lỗi khi vượt. Ghi tên artifact, commit, kiến trúc, dung lượng bộ cài và dung lượng sau khi cài, cùng kết quả. Bộ cài chưa ký số, [hướng dẫn phát hành](../release/README.md) chỉ cách mở qua cảnh báo hệ điều hành. Smoke CI và kiểm cài trên máy đích có biên bản riêng. |
 
-Kết quả đo hiện hành cho ba tầng nằm ở [số đo 23/11/2026](../benchmarks/2026-11-23-nfr-va-do-lai.md) (một bộ số duy nhất, kèm commit và điều kiện đo). Các báo cáo [thực nghiệm H6](../benchmarks/2026-12-danh-gia.md) và [đợt tối ưu sau review](../benchmarks/2026-11-13-sua-sau-review.md) là số lịch sử, dùng phiên bản và điều kiện khác nhau. Ghi phiên bản, host, phiên bản hệ điều hành và dữ liệu thử cho từng phép đo nghiệm thu mới.
+Kết quả đo trên đường trích xuất cũ (3 tầng S/L/XL) nằm ở [số đo 23/11/2026](../benchmarks/2026-11-23-nfr-va-do-lai.md). Sau khi chuyển đường lập chỉ mục mặc định sang pipeline Graphify đóng băng 0.9.120 (ADR 0023, 0026), phép đo lại ngày 29/11/2026 ghi nhận tầng S đạt mọi ngưỡng nhưng **tầng L không đạt 2/4 ngưỡng NFR** (cập nhật 1 tệp ~29,2 giây, RAM cả cây ~2,42 GB) và đường nhập mới chưa sinh cạnh `TESTED_BY` cho TypeScript (`*.spec.ts`) — hai điểm này được ghi thành hạn chế đã biết trong [báo cáo đánh giá](../benchmarks/2026-12-danh-gia.md) §8. Các báo cáo [thực nghiệm H6](../benchmarks/2026-12-danh-gia.md) và [đợt tối ưu sau review](../benchmarks/2026-11-13-sua-sau-review.md) lưu lịch sử từng mốc kèm commit và điều kiện đo.
 
 ## Điều kiện nghiệm thu
 
-1. Với [bản cài Electron 0.1.2](../release/README.md), chạy mạch mở dự án → kiến trúc/tìm kiếm → luồng → mở mã trong Monaco → sửa → xem ảnh hưởng và test liên quan.
+1. Với [bản cài Electron mới nhất (hiện 0.2.0-alpha.5)](../release/README.md), chạy mạch mở dự án → kiến trúc/tìm kiếm → luồng → mở mã trong Monaco → sửa → xem vùng ảnh hưởng.
 2. Kiểm luồng lỗi trên bản cài gồm chưa cấu hình AI, mất mạng, không có Git, dự án lớn chọn thư mục con và ngôn ngữ ở mức đồ thị chung.
 3. Kiểm AI Hỏi/Kế hoạch/Sửa bằng provider sẽ trình diễn, gồm mở trích dẫn, Duyệt, Từ chối và Dừng. Trên Windows và macOS, dùng provider giả để kiểm Hỏi và Kế hoạch không có công cụ chạy lệnh, còn Sửa chỉ chạy lệnh khi bật công tắc và mỗi lệnh hiện thẻ duyệt riêng. Kiểm MCP bằng client thật.
 4. Chạy ba lượt [kịch bản bảo vệ](../demo-script.md), ghi thời gian và tình huống dự phòng. Duyệt lại nhãn đồ thị, đánh giá có/không MCP và khảo sát người dùng theo [kế hoạch thực nghiệm](../benchmarks/2026-12-danh-gia.md).
