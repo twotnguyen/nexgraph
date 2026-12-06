@@ -3,6 +3,8 @@ export type NexRuntimeAsset = {
   filename: string
   sha256: string
   binarySha256: string
+  /** macOS: sha256 phần mã (bỏ chữ ký, `__LINKEDIT.vmsize` = 0), xem `machoContentSha256`. */
+  machoSha256?: string
   bytes: number
   binary: string
 }
@@ -22,6 +24,8 @@ export function assetFor(config: NexRuntimeConfig, platform?: NodeJS.Platform, a
 export function sha256File(path: string): Promise<string>
 export function assertSha256(actual: string, expected: string, label?: string): void
 export function isRuntimeCurrent(path: string, expectedSha256: string): Promise<boolean>
+export function machoContentSha256(buffer: Uint8Array): string
+export function unsignedMachoSha256(bin: string): string
 export function packagedBinaryPath(appDir: string, platform?: NodeJS.Platform): string
 export function assertPackagedNexRuntime(o: {
   appDir: string
