@@ -1,12 +1,15 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix, win32 } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   assertNoNexBinaryInAsar,
   assertPackagedNexRuntime,
+  machoContentSha256,
   packagedBinaryPath,
-  sha256File
+  sha256File,
+  unsignedMachoSha256
 } from '../scripts/nex-runtime.mjs'
 import { resourcesDir } from '../scripts/license-files.mjs'
 
@@ -131,6 +134,65 @@ describe.runIf(process.platform !== 'win32')('nex-packaging: kiểm runtime Nex 
     await expect(assertPackagedNexRuntime({ appDir, platform: 'darwin', file, log: () => {} }))
       .rejects.toThrow(/Sai sha256/)
   })
+})
+
+// [N3-P1-sha-mac] Mach-O thật (cc + codesign của macOS): binary đã ký lại ad-hoc chỉ qua khi phần mã đúng bản ghim.
+describe.runIf(process.platform === 'darwin')('nex-packaging: binary macOS đã ký lại (N3-P1-sha-mac)', () => {
+  function compile(dir: string, version: string): string {
+    const source = join(dir, `${version}.c`)
+    // Mảng khởi tạo 1,1 MB nằm trong __DATA để qua bước chặn tệp rỗng.
+    writeFileSync(source, `#include <stdio.h>\nchar pad[1100000] = {1};\nint main(void) { puts("opencode v${version}"); return pad[0] - 1; }\n`)
+    const out = join(dir, `bin-${version}`)
+    execFileSync('cc', ['-O0', '-o', out, source])
+    return out
+  }
+
+  async function config(file: string, original: string) {
+    writeFileSync(file, JSON.stringify({ version: '2.4.1', source: 'x', assets: { 'darwin-arm64': {
+      url: 'https://example.test/a.zip', filename: 'a.zip', sha256: '0'.repeat(64),
+      binarySha256: await sha256File(original), machoSha256: unsignedMachoSha256(original), bytes: 1, binary: 'opencode'
+    } } }))
+  }
+
+  function install(appDir: string, from: string): string {
+    const bin = packagedBinaryPath(appDir, 'darwin')
+    mkdirSync(dirname(bin), { recursive: true })
+    copyFileSync(from, bin)
+    execFileSync('codesign', ['--force', '--sign', '-', bin]) // như @electron/osx-sign
+    return bin
+  }
+
+  it('bản gốc ký lại ad-hoc: sha đổi nhưng phần mã khớp → qua', async () => {
+    const original = compile(root, '2.4.1')
+    const file = join(root, 'nex-runtime.json')
+    await config(file, original)
+    const appDir = join(root, 'NexGraph.app')
+    const bin = install(appDir, original)
+    expect(await sha256File(bin)).not.toBe(await sha256File(original))
+    const lines: string[] = []
+    await expect(assertPackagedNexRuntime({ appDir, platform: 'darwin', file, log: (l) => lines.push(l) }))
+      .resolves.toBe('opencode v2.4.1')
+    expect(lines.join('\n')).toMatch(/phần mã khớp bản ghim/)
+  }, 60_000)
+
+  it('binary khác ký ad-hoc hợp lệ (cùng in đúng version) → bị chặn dù codesign --verify đạt', async () => {
+    const original = compile(root, '2.4.1')
+    const file = join(root, 'nex-runtime.json')
+    await config(file, original)
+    // Kẻ thay binary: vẫn in "opencode v2.4.1" nhưng mã khác.
+    const fake = compile(root, '2.4.1-x')
+    const appDir = join(root, 'NexGraph.app')
+    const bin = install(appDir, fake)
+    execFileSync('codesign', ['--verify', '--strict', bin])
+    await expect(assertPackagedNexRuntime({ appDir, platform: 'darwin', file, log: () => {} }))
+      .rejects.toThrow(/Sai phần mã/)
+  }, 60_000)
+
+  it('machoContentSha256 từ chối tệp không phải Mach-O và tệp còn chữ ký', () => {
+    expect(() => machoContentSha256(Buffer.from('#!/bin/sh\n'))).toThrow(/Mach-O/)
+    const signed = compile(root, '2.4.1') // linker arm64 tự ký ad-hoc
+    expect(() => machoContentSha256(readFileSync(signed))).toThrow(/còn chữ ký/)
+  }, 60_000)
 })
 
 describe('nex-packaging: CI job package (PKG-NEX-3)', () => {

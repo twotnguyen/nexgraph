@@ -50,6 +50,10 @@ describe('nex-runtime: tệp ghim runtime Nex (PKG-NEX-1)', () => {
     }
   })
 
+  it('[N3-P1-sha-mac] macOS ghim thêm sha phần mã để kiểm binary đã bị osx-sign ký lại', () => {
+    expect(config.assets['darwin-arm64'].machoSha256).toMatch(/^[0-9a-f]{64}$/)
+  })
+
   it('ánh xạ platform/arch sang khoá asset, nền tảng lạ thì báo rõ', () => {
     expect(platformKey('darwin', 'arm64')).toBe('darwin-arm64')
     expect(platformKey('win32', 'x64')).toBe('windows-x64')

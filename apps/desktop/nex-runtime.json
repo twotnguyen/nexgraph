@@ -1,5 +1,5 @@
 {
-  "$comment": "Runtime agent Nex (OpenCode) đóng kèm bộ cài. sha256 là của tệp nén tải từ release chính thức; binarySha256 là của binary sau khi giải nén. Đổi version thì tải lại, tính cả hai sha rồi cập nhật.",
+  "$comment": "Runtime agent Nex (OpenCode) đóng kèm bộ cài. sha256 là của tệp nén tải từ release chính thức; binarySha256 là của binary sau khi giải nén. machoSha256 (chỉ macOS) là sha phần mã sau khi bỏ chữ ký, để kiểm binary đã bị osx-sign ký lại: `node -e \"import('./scripts/nex-runtime.mjs').then(m => console.log(m.unsignedMachoSha256('build-resources/opencode/opencode')))\"`. Đổi version thì tải lại, tính lại các sha rồi cập nhật.",
   "version": "2.4.1",
   "source": "https://github.com/anomalyco/opencode/releases/tag/v2.4.1",
   "assets": {
@@ -8,6 +8,7 @@
       "filename": "opencode-darwin-arm64.zip",
       "sha256": "95a101eda95108478f1db43cff8fcbd4811f6c0e79af1e167301843c6a48d731",
       "binarySha256": "e465e8ad79c632149699878465225aecec183b8a1fb23727f60731f5c11c9cc9",
+      "machoSha256": "403419412ee223cb7a80902035fe4dc761c0c8d3272346aaf52e034f3b55f816",
       "bytes": 115188658,
       "binary": "opencode"
     },
