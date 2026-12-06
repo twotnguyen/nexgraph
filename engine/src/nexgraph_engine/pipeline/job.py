@@ -23,6 +23,7 @@ from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import FULL_STEPS, run_pipeline
 from nexgraph_engine.indexing.graphify_import import import_graph_json
+from nexgraph_engine.indexing.index.discovery import is_dart_project
 
 _ERROR_HINT = re.compile(r"AST extraction (?:incomplete|failed)|failed to extract|extract(?:ion)? error", re.I)
 _FILE_IN_LINE = re.compile(r"([\w][\w./\\-]*\.[A-Za-z0-9]{1,8})\b")
@@ -40,8 +41,13 @@ def exclude_args(exclude: list[str] | None = None) -> tuple[str, ...]:
 
 
 def fallback_reason(*, subdir: str | None, sources, include_docs: bool, include_media: bool,
-                    include_images: bool, include_config: bool) -> str | None:
-    """Lý do đường pipeline không dùng được cho job này (`None` = dùng được)."""
+                    include_images: bool, include_config: bool, root: Path | None = None) -> str | None:
+    """Lý do đường pipeline không dùng được cho job này (`None` = dùng được).
+
+    Dự án Dart/Flutter (`pubspec.yaml` ở gốc) dùng bộ trích xuất Tree-sitter Dart có sẵn của NexGraph
+    vì bộ đọc regex của vendor không trích lời gọi hàm Dart thông thường, không phân loại `widget`/
+    `class`/`method` và không đọc `pubspec.yaml` để nối `package:<tên_app>/...`.
+    """
     if subdir:
         return "subdir"
     if sources is not None and sources.any():
@@ -52,6 +58,8 @@ def fallback_reason(*, subdir: str | None, sources, include_docs: bool, include_
         return "include_media"
     if include_config:
         return "include_config"
+    if root is not None and is_dart_project(root):
+        return "dart"
     return None
 
 

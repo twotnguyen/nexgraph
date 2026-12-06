@@ -321,7 +321,7 @@ class JobManager:
                 mode = pipeline_mode()
                 reason = "env_legacy" if mode == LEGACY else fallback_reason(
                     subdir=subdir, sources=sources, include_docs=docs, include_media=media,
-                    include_images=images, include_config=config)
+                    include_images=images, include_config=config, root=info.path)
                 if mode == GRAPHIFY and reason is None:
                     index_result = run_index_pipeline(store, info.path, exclude=exclude,
                                                       on_event=on_event, cancel=cancel)
@@ -329,8 +329,9 @@ class JobManager:
                         return  # đã phát sự kiện kết thúc (huỷ/lỗi), không công bố staging
                 else:
                     if mode == GRAPHIFY:
-                        on_event(ProgressEvent("structure", 0, 0,
-                                               f"Dùng bộ trích xuất cũ cho lần này ({reason})"))
+                        msg = ("Dùng bộ trích xuất Tree-sitter Dart cho dự án Dart/Flutter"
+                               if reason == "dart" else f"Dùng bộ trích xuất cũ cho lần này ({reason})")
+                        on_event(ProgressEvent("structure", 0, 0, msg))
                     indexer = self._indexer_cls(
                         store, info.path, on_progress=on_event, cancel=cancel, subdir=subdir, exclude=exclude,
                         include_docs=docs, include_media=media, include_config=config, include_images=images,
