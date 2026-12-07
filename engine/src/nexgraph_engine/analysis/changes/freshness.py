@@ -19,8 +19,9 @@ def _disk_changes(store: GraphStore, root: Path, sources_dir: Path | None = None
                           include_docs=docs, include_media=media, include_config=store.last_config_flag(),
                           include_images=store.last_image_flag(), sources_dir=sources_dir)
     }
-    changed = len(disk.keys() ^ known.keys())
     now = time.time()
+    # Tệp mới xuất hiện trong phạm vi quét nhưng chưa có trong đồ thị.
+    changed = len(disk.keys() - known.keys())
     for rel_path, f in disk.items():
         record = known.get(rel_path)
         if record is None:
@@ -30,6 +31,27 @@ def _disk_changes(store: GraphStore, root: Path, sources_dir: Path | None = None
         if f.size == record.size and f.mtime == record.mtime and abs(now - f.mtime) >= RACY_SECONDS:
             continue
         if sha256_file(f.location(root)) != record.sha256:
+            changed += 1
+    # Tệp đã nhập vào `tep` nhưng không nằm trong `discover` (ví dụ `.json`/`.yml` do pipeline Graphify
+    # tự trích khi `include_config=False`): đối chiếu trực tiếp với đĩa để không báo "Graph cũ" giả ngay
+    # sau lần lập chỉ mục đầu, đồng thời vẫn bắt được khi tệp bị sửa hoặc xóa thật.
+    for rel_path in known.keys() - disk.keys():
+        record = known[rel_path]
+        target = root / rel_path
+        try:
+            st = target.stat()
+        except OSError:
+            changed += 1
+            continue
+        if not target.is_file():
+            changed += 1
+            continue
+        if st.st_size == record.size and st.st_mtime == record.mtime and abs(now - st.st_mtime) >= RACY_SECONDS:
+            continue
+        try:
+            if sha256_file(target) != record.sha256:
+                changed += 1
+        except OSError:
             changed += 1
     return changed
 

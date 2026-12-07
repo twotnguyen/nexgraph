@@ -95,3 +95,35 @@ def test_external_file_does_not_trigger_false_stale_or_leak_into_stats(tmp_path)
         assert s["stale"] is False
     finally:
         conn.close()
+
+
+def test_imported_config_files_not_falsely_stale_until_modified_or_deleted(tmp_path):
+    """Tệp cấu hình (.json/.yml) do pipeline nhập khi `include_config=False` không báo cũ giả,
+    nhưng vẫn báo cũ khi tệp thực sự bị sửa hoặc xóa trên đĩa."""
+    graph_json, analysis_json = _write_sample_project(tmp_path)
+    pkg = tmp_path / "package.json"
+    pkg.write_text('{"name": "demo"}\n', encoding="utf-8")
+    data = json.loads(graph_json.read_text(encoding="utf-8"))
+    data["nodes"].append({"id": "f_pkg", "label": "package.json", "source_file": "package.json", "file_type": "config"})
+    graph_json.write_text(json.dumps(data), encoding="utf-8")
+
+    conn = open_graph_db(tmp_path / ".nexgraph" / "graph.db")
+    try:
+        store = GraphStore(conn)
+        import_graph_json(store, tmp_path, graph_json, analysis_path=analysis_json)
+        assert store.last_config_flag() is False
+
+        f0 = freshness(store, tmp_path)
+        assert f0["changed_files"] == 0 and f0["stale"] is False
+
+        # Sửa thật tệp cấu hình → phải phát hiện stale.
+        pkg.write_text('{"name": "demo", "version": "1.0.0"}\n', encoding="utf-8")
+        f1 = freshness(store, tmp_path)
+        assert f1["changed_files"] == 1 and f1["stale"] is True
+
+        # Xóa tệp cấu hình → vẫn phát hiện stale.
+        pkg.unlink()
+        f2 = freshness(store, tmp_path)
+        assert f2["changed_files"] == 1 and f2["stale"] is True
+    finally:
+        conn.close()
