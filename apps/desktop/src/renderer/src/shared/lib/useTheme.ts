@@ -8,11 +8,11 @@ const storageKey = 'nexgraph.theme'
 /** Bảng màu từng theme nằm trong styles.css (`:root[data-theme='…']`); các theme ngoài light/dark lấy từ theme MIT của Wu. Extension thêm theme bằng `addThemes`. */
 export const THEMES: { id: string; name: string; appearance: Theme }[] = [
   { id: 'light', get name() { return tr('NexGraph Sáng') }, appearance: 'light' },
-  { id: 'wu-light', name: 'Wu Light', appearance: 'light' },
+  { id: 'wu-light', name: 'Studio Light', appearance: 'light' },
   { id: 'one-light', name: 'One Light', appearance: 'light' },
   { id: 'catppuccin-latte', name: 'Catppuccin Latte', appearance: 'light' },
   { id: 'dark', get name() { return tr('NexGraph Tối') }, appearance: 'dark' },
-  { id: 'wu-dark', name: 'Wu Dark', appearance: 'dark' },
+  { id: 'wu-dark', name: 'Studio Dark', appearance: 'dark' },
   { id: 'one-dark', name: 'One Dark', appearance: 'dark' },
   { id: 'catppuccin-frappe', name: 'Catppuccin Frappé', appearance: 'dark' },
   { id: 'catppuccin-macchiato', name: 'Catppuccin Macchiato', appearance: 'dark' },

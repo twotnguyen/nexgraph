@@ -13,6 +13,14 @@
   border-radius: 12px;
   background: var(--panel-raised, var(--color-surface));
   box-shadow: var(--shadow);
+  animation: popover-enter .13s cubic-bezier(.22, .9, .25, 1) backwards;
+}
+@keyframes popover-enter {
+  from { opacity: 0; transform: translateY(-3px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover-menu { animation: none; }
 }
 /* Mở lên trên, canh trái nút: dùng cho nút ở đáy thanh icon. */
 .popover-menu-wrap.popover-up-right .popover-menu { top: auto; right: auto; bottom: 0; left: calc(100% + 6px); }

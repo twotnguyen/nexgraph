@@ -35,7 +35,7 @@ it('previews while moving through the list and Escape restores the saved theme',
   localStorage.setItem('nexgraph.theme', 'wu-dark')
   initializeTheme()
   render(<WorkbenchBar />)
-  await userEvent.click(screen.getByRole('button', { name: 'Giao diện: Wu Dark' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Giao diện: Studio Dark' }))
   const search = screen.getByRole('combobox', { name: 'Chọn chủ đề màu' })
   await userEvent.type(search, 'one')
   expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['One DarkTối', 'One LightSáng'])

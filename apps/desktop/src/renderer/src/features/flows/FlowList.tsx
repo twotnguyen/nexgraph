@@ -91,10 +91,10 @@ export function FlowList({
                 aria-pressed={isSelected}
               >
                 <span className="flow-card-title">
-                  <span>{f.name}</span>
+                  <span className="flow-card-name" title={f.name}>{f.name}</span>
                   <span className="flow-card-kind">{f.kind}</span>
                 </span>
-                {f.detail && <span className="flow-card-detail">{f.detail}</span>}
+                {f.detail && <span className="flow-card-detail" title={f.detail}>{f.detail}</span>}
                 {/* hai controller có thể cùng tên phương thức: tệp của điểm vào là thứ phân biệt chúng */}
                 {f.entry.file && <span className="flow-card-detail" title={f.entry.file}>{f.entry.file.split('/').pop()}</span>}
                 <span className="flow-card-meta">

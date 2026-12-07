@@ -23,6 +23,7 @@ import { ContextRing } from './ContextRing'
 import { SavedPrompts } from './SavedPrompts'
 import { announceAgent } from './agentNotify'
 import { msg, msgError, msgText, type Message } from '../../shared/lib/messages'
+import { confirmAction } from '../../shared/ui/ConfirmDialog'
 
 interface Props {
   id?: string
@@ -430,7 +431,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
     if (m === modeRef.current || modePending.current || operation.current !== null || consent || !visible.current || work.pending || work.loading) return
     if (m === 'edit' && turn.current) return
     if (m === 'edit' && !editWarned.current) {
-      if (!window.confirm(vi.agent.editWarn)) return
+      if (!(await confirmAction({ message: vi.agent.editWarn, confirmLabel: tr('Chuyển sang Sửa') }))) return
       editWarned.current = true
     }
     modePending.current = true

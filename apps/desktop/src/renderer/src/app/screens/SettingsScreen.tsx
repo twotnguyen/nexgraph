@@ -420,9 +420,9 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses }: { onBack
       {shows('chat') && <section className="settings-section" aria-labelledby="settings-chat-title">
         <h2 id="settings-chat-title">{tr('Khung chat AI')}</h2>
         <div className="settings-row">
-          <div><label htmlFor="settings-chat-dock">{tr('Vị trí')}</label><p>{tr('Bên trái dùng chung chỗ với cây tệp như Wu; bên phải đứng cạnh cây tệp. Ẩn/hiện bằng ⌘L.')}</p></div>
+          <div><label htmlFor="settings-chat-dock">{tr('Vị trí')}</label><p>{tr('Bên trái dùng chung chỗ với cây tệp; bên phải đứng cạnh cây tệp. Ẩn/hiện bằng ⌘L.')}</p></div>
           <select id="settings-chat-dock" value={chatDock} onChange={(e) => setChatDock(e.target.value === 'right' ? 'right' : 'left')}>
-            <option value="left">{tr('Bên trái (kiểu Wu)')}</option>
+            <option value="left">{tr('Bên trái (gọn)')}</option>
             <option value="right">{tr('Bên phải')}</option>
           </select>
         </div>

@@ -22,10 +22,12 @@ export function ChangesPanel({ changes, loading, error, onReload, onOpenNode, on
       </button>
     ) : null
   const nodeRow = (node: GraphNode, extra?: React.ReactNode) => (
-    <li key={node.id}>
-      <button type="button" className="entry" onClick={() => onOpenNode(node.id)} title={node.file ?? undefined}>{((node.kind === 'method' || node.kind === 'function') && !node.is_test && node.qualified_name) || node.label}</button>
-      {extra}
-      {codeButton(node)}
+    <li key={node.id} className="changes-row">
+      <div className="changes-row-main">
+        <button type="button" className="entry" onClick={() => onOpenNode(node.id)} title={node.file ?? undefined}>{((node.kind === 'method' || node.kind === 'function') && !node.is_test && node.qualified_name) || node.label}</button>
+        {codeButton(node)}
+      </div>
+      {extra && <div className="changes-row-meta">{extra}</div>}
     </li>
   )
 
@@ -80,7 +82,12 @@ export function ChangesPanel({ changes, loading, error, onReload, onOpenNode, on
             {changes.impacted.length === 0 && <p className="muted">{vi.changes.noneImpacted}</p>}
             <ul>
               {changes.impacted.map((i) =>
-                nodeRow(i.node, <span className="muted"> <b>{score(i.score)}</b> · <span>{vi.changes.hops(i.hops)}</span></span>)
+                nodeRow(i.node, (
+                  <>
+                    <span className="changes-score tabular-num">{score(i.score)}</span>
+                    <span className="changes-hop">{vi.changes.hops(i.hops)}</span>
+                  </>
+                ))
               )}
             </ul>
           </section>

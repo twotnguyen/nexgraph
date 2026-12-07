@@ -103,6 +103,15 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
   const drill = (n: MapNode) => setCrumbs((c) => [...c, { id: n.id, label: n.label }])
   const nodeLabel = (id: string): string => data?.nodes.find((n) => n.id === id)?.label ?? id
 
+  const communityCount = useMemo(() => {
+    if (!data) return 0
+    const seen = new Set<number>()
+    for (const n of data.nodes) {
+      if (n.community != null) seen.add(n.community)
+    }
+    return seen.size
+  }, [data])
+
   return (
     <div className="map-view" aria-busy={!data && !error}>
       <div className="map-toolbar">
@@ -146,6 +155,11 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
       <p role="status" className="map-status muted">
         {vi.map.status(data.totals.nodes, data.totals.files)}{data.truncated ? ` · ${vi.map.truncated}` : ''}
       </p>
+      {data.nodes.length > 0 && !unsupported && (
+        <span className="map-hint muted" aria-hidden="true">
+          {communityCount > 0 ? `${communityCount} ${tr('Cộng đồng').toLowerCase()} · ` : ''}{tr('Cuộn để phóng to · Bấm nút để xem chi tiết')}
+        </span>
+      )}
       {selected && (
         <aside className="inspector" aria-label={selected.label}>
           <h3>{selected.label}</h3>

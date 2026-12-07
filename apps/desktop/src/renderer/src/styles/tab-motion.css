@@ -18,12 +18,12 @@
   width: var(--tab-w, 0px);
   height: 2px;
   border-radius: 2px 2px 0 0;
-  background: linear-gradient(90deg, var(--blue), var(--teal));
-  box-shadow: 0 0 10px color-mix(in srgb, var(--blue) 55%, transparent);
+  background: var(--tab-tone, var(--blue));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--tab-tone, var(--blue)) 55%, transparent);
   opacity: 0;
   pointer-events: none;
   transform: translateX(var(--tab-x, 0px));
-  transition: transform .4s var(--tab-ease), width .4s var(--tab-ease), opacity .2s ease;
+  transition: transform .36s var(--tab-ease), width .36s var(--tab-ease), background-color .28s ease, box-shadow .28s ease, opacity .2s ease;
 }
 .workspace-shell .ws-tabs[style*='--tab-w']::after {
   opacity: 1;
@@ -43,7 +43,7 @@
 }
 .workspace-shell .ws-tabs .tab.active,
 .workspace-shell .ws-tabs .file-tab.active {
-  background: color-mix(in srgb, var(--blue) 12%, var(--color-surface));
+  background: color-mix(in srgb, var(--tone, var(--blue)) 12%, var(--color-surface));
 }
 
 /* Nội dung đổi view: KHÔNG animate `.canvas-wrap > *` — đó là tổ tiên của `.code-viewer.editor-tab`

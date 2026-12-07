@@ -58,7 +58,7 @@ export function FlowStepPanel({
               aria-pressed={isCurrent}
             >
               <span className="step-num">{idx + 1}</span>
-              <span className="step-name">{s.node.label}</span>
+              <span className="step-name" title={s.node.label}>{s.node.label}</span>
             </div>
           )
         })}
@@ -66,9 +66,9 @@ export function FlowStepPanel({
 
       {node && (
         <div className="step-detail-card">
-          <div className="detail-node-name">{node.label}</div>
+          <div className="detail-node-name" title={node.label}>{node.label}</div>
           {node.file && (
-            <div className="detail-location">
+            <div className="detail-location" title={`${node.file}:${node.line_start ?? 1}`}>
               {node.file}:{node.line_start ?? 1}
               {node.line_end && node.line_end !== node.line_start ? `–${node.line_end}` : ''}
             </div>

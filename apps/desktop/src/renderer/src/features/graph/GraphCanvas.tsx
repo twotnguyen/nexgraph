@@ -188,6 +188,17 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
     () => (view && hover ? view.edges.map((e) => (e.source === hover || e.target === hover ? { ...e, className: 'lit' } : { ...e, className: 'dim' })) : view?.edges ?? []),
     [view, hover]
   )
+  // Fix #9: khi nút trung tâm (god node) có hàng chục/hàng trăm cạnh, ẩn nhãn cạnh đồng loạt khi rê chuột
+  // để tránh đám mây chữ đè nhau; cạnh vẫn nổi đậm và hiện nhãn khi rê trực tiếp lên cạnh đó.
+  const denseHover = useMemo(() => {
+    if (!view || !hover) return false
+    let lit = 0
+    for (const e of view.edges) {
+      if (e.source === hover || e.target === hover) lit++
+      if (lit > 12) return true
+    }
+    return false
+  }, [view, hover])
   const toolbar = useMemo(
     () => (
       <div className="graph-toolbar">
@@ -210,7 +221,7 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
         </p>
       )}
       {view && view.raw.size > 0 && (
-        <ReactFlow className="dot-graph" colorMode={theme} key={overlay ? 'overlay' : center} nodes={nodes} edges={edges} nodeTypes={dotNodeTypes} edgeTypes={dotEdgeTypes}
+        <ReactFlow className="dot-graph" data-dense={denseHover || undefined} colorMode={theme} key={overlay ? 'overlay' : center} nodes={nodes} edges={edges} nodeTypes={dotNodeTypes} edgeTypes={dotEdgeTypes}
           onNodeMouseEnter={(_, n) => setHover(n.id)} onNodeMouseLeave={() => setHover(null)} onNodeClick={onNodeClick} onNodeContextMenu={onContextMenu}
           nodesDraggable={false} minZoom={0.2}>
           <Background />

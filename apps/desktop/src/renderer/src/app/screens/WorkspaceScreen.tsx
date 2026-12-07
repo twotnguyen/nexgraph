@@ -59,18 +59,21 @@ import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { vi, tr } from '../../i18n/strings'
 import { msg, msgId, msgText, type Message, type Msg } from '../../shared/lib/messages'
 import { askNotice, pathFound, pathNoLink } from '../../shared/lib/pathNotice'
+import { shortPath } from '../../shared/lib/formatPath'
+import { confirmAction } from '../../shared/ui/ConfirmDialog'
 import './workspace.css'
 
-type Tab = 'arch' | 'pages' | 'map' | 'flows' | 'graph' | 'tree' | 'report' | 'prs' | 'collab' | `file:${string}` | `preview:${string}` | `task:${string}` | `diff:${string}` | `multi:${string}`
+type Tab = 'arch' | 'pages' | 'map' | 'flows' | 'graph' | 'report' | 'prs' | 'collab' | `file:${string}` | `preview:${string}` | `task:${string}` | `diff:${string}` | `multi:${string}`
+type InitialTab = Tab | 'tree'
 type SplitSide = 'right' | 'left' | 'up' | 'down'
 /** Thẻ diff có thể xem working tree, stage hoặc một commit lịch sử. */
 type DiffTab = { file: string; staged: boolean; rev?: string; from?: string }
 const diffKey = (d: DiffTab): Tab => `diff:${d.rev ?? (d.staged ? 's' : 'u')}:${d.from ?? ''}:${d.file}`
-const MAIN_TABS = ['arch', 'pages', 'map', 'flows', 'graph', 'tree', 'report'] as const
+const MAIN_TABS = ['arch', 'pages', 'map', 'flows', 'graph', 'report'] as const
 /** Nhãn thẻ đọc tại chỗ render: đổi ngôn ngữ phải áp dụng ngay, không giữ bản dịch lúc nạp module. */
 const tabLabels = (): Record<(typeof MAIN_TABS)[number], string> => ({
   arch: vi.workspace.archTab, pages: vi.workspace.pagesTab, map: vi.workspace.mapTab, flows: vi.workspace.flowsTab,
-  graph: vi.workspace.graphTab, tree: vi.workspace.treeTab, report: vi.workspace.reportTab
+  graph: vi.workspace.graphTab, report: vi.workspace.reportTab
 })
 /** `seq`: mỗi lần mở một số mới, để mở lại đúng dòng cũ (đã cuộn đi chỗ khác) vẫn cuộn về. */
 interface OpenFile { file: string; line: number; lineEnd?: number; column?: number; seq: number }
@@ -95,16 +98,9 @@ const impactAsChanges = (i: NodeImpact): Changes => ({
 })
 
 
-const FileIcon = (
-  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M6 3h8l4 4v14H6zM13 3v5h5M9.5 12l-1.5 1.5 1.5 1.5M14.5 12l1.5 1.5-1.5 1.5" />
-  </svg>
-)
-
-
 interface Props {
   project: ProjectSummary
-  initialTab?: Tab
+  initialTab?: InitialTab
   initialFlowId?: number
   onBack?: () => void
   onOpenSettings?: (page?: string) => void
@@ -238,7 +234,8 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
     for (const n of changes.test_gaps) h[n.id] = 'gap'
     return h
   }, [changes])
-  const [tab, setTab] = useState<Tab>(initialTab ?? 'arch')
+  const resolvedInitialTab: Tab = initialTab && initialTab !== 'tree' ? initialTab : 'arch'
+  const [tab, setTab] = useState<Tab>(resolvedInitialTab)
   // Tab Pull request chỉ hiện khi có remote GitHub và `gh` đã đăng nhập.
   const [prsAvailable, setPrsAvailable] = useState(false)
   useEffect(() => {
@@ -283,7 +280,7 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
   }, [tab, pagesStatus, hasPages])
   const activeFile = tab.startsWith('file:') ? tab.slice('file:'.length) : undefined
   const previewFile = tab.startsWith('preview:') ? tab.slice('preview:'.length) : undefined
-  const [lastMain, setLastMain] = useState<Tab>(initialTab ?? 'arch')
+  const [lastMain, setLastMain] = useState<Tab>(resolvedInitialTab)
   useEffect(() => {
     if (!tab.startsWith('file:') && !tab.startsWith('preview:') && !tab.startsWith('task:') && !tab.startsWith('multi:')) setLastMain(tab)
   }, [tab])
@@ -320,8 +317,10 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
       if (!active || !active.getBoundingClientRect || !list.getBoundingClientRect) return
       const base = list.getBoundingClientRect()
       const item = active.getBoundingClientRect()
+      const tone = active.dataset.tone
       list.style.setProperty('--tab-x', `${item.left - base.left + list.scrollLeft}px`)
       list.style.setProperty('--tab-w', `${item.width}px`)
+      list.style.setProperty('--tab-tone', tone ? `var(--${tone})` : 'var(--teal)')
     }
     position()
     if (typeof ResizeObserver === 'undefined') return
@@ -559,7 +558,10 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
   }, [dirtyFiles.size])
   // Rời màn hình dự án làm mất mọi thẻ đang sửa nên hỏi trước, giống khi đóng một thẻ.
   const guardLeave = (go?: () => void): (() => void) | undefined =>
-    go && (() => { if (dirtyFiles.size === 0 || window.confirm(vi.editor.confirmLeave(dirtyFiles.size))) go() })
+    go && (() => {
+      if (dirtyFiles.size === 0) { go(); return }
+      void confirmAction({ message: vi.editor.confirmLeave(dirtyFiles.size), confirmLabel: tr('Rời đi'), danger: true }).then((ok) => { if (ok) go() })
+    })
   const openWorkspaceSettings = onOpenSettings && ((page?: string) => {
     if (hosted) guardLeave(() => onOpenSettings(page))?.()
     else onOpenSettings(page)
@@ -569,12 +571,7 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
   const openWorktree = onOpenProject && !hosted && ((path: string) => guardLeave(() => {
     void window.nexgraph.project.open(path).then(onOpenProject, (e: unknown) => setFeedback(errorMsg(e)))
   })?.())
-  const closeFiles = (paths: string[], force = false) => {
-    const selected = orderedFiles.filter((item) => paths.includes(item.file))
-    if (!selected.length) return
-    for (const item of selected) {
-      if (!force && dirtyFiles.has(item.file) && !window.confirm(vi.editor.confirmClose(baseName(item.file)))) return
-    }
+  const applyCloseFiles = (selected: OpenFile[]) => {
     const closing = new Set(selected.map((item) => item.file))
     closedFiles.current = [...closedFiles.current, ...selected].slice(-100)
     fileMru.current = fileMru.current.filter((file) => !closing.has(file))
@@ -586,7 +583,6 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
     if (current && closing.has(current)) {
       focusTabAfterClose.current = true
       const next = nextFile ? `file:${nextFile.file}` as Tab : lastMain
-      if (next === 'tree') setPanel('explorer')
       setTab(next)
     }
     setFiles((cur) => cur.filter((item) => !closing.has(item.file)))
@@ -597,6 +593,21 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
     setLockedFiles((cur) => new Set([...cur].filter((item) => !closing.has(item))))
     setSide((cur) => cur && closing.has(cur) ? null : cur)
     setPreviewSide((cur) => cur && closing.has(cur) ? null : cur)
+  }
+  const closeFiles = (paths: string[], force = false) => {
+    const selected = orderedFiles.filter((item) => paths.includes(item.file))
+    if (!selected.length) return
+    const dirty = force ? [] : selected.filter((item) => dirtyFiles.has(item.file))
+    if (dirty.length === 0) {
+      applyCloseFiles(selected)
+      return
+    }
+    void (async () => {
+      for (const item of dirty) {
+        if (!(await confirmAction({ message: vi.editor.confirmClose(baseName(item.file)), confirmLabel: tr('Đóng'), danger: true }))) return
+      }
+      applyCloseFiles(selected)
+    })()
   }
   const closeFile = (file: string) => closeFiles([file])
   const togglePinned = (file: string) => setPinned((current) => {
@@ -645,16 +656,13 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
     setPreviews((cur) => cur.filter((item) => item !== file))
     if (tab === `preview:${file}`) setTab(`file:${file}`)
   }
-  const selectView = (view: (typeof MAIN_TABS)[number]) => {
+  const selectView = (view: (typeof MAIN_TABS)[number] | 'tree') => {
     // Người dùng tự chọn thẻ (kể cả bấm lại Kiến trúc đang mở): trạng thái trang đồ thị về muộn không
     // được tự chuyển sang Sơ đồ nữa (SMOKE-dev-arch).
     pagesAutoOpened.current = project.project_id
     if (view === 'tree') {
       setPanel('explorer')
-      if (activeFile ?? previewFile) {
-        setLastMain('tree')
-        return
-      }
+      return
     }
     if (view === 'arch') setArchParent(undefined)
     setTab(view)
@@ -663,8 +671,8 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
   useEffect(() => {
     const applyCommand = (c: string, arg?: unknown) => {
       if (c.startsWith('view:')) {
-        const view = c.slice(5) as (typeof MAIN_TABS)[number]
-        if (!MAIN_TABS.includes(view)) return
+        const view = c.slice(5) as (typeof MAIN_TABS)[number] | 'tree'
+        if (view !== 'tree' && !MAIN_TABS.includes(view)) return
         selectView(view)
       } else if (c.startsWith('panel:')) {
         const tool = c.slice(6)
@@ -760,12 +768,19 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
   useCommand('editor.close_f4', () => runCommand('tab.close'))
   useCommand('file.revert', () => {
     const file = activeFile
-    if (!file || !window.confirm(tr('Khôi phục “{path}” về nội dung trên đĩa? Các thay đổi chưa lưu sẽ mất.', { path: file }))) return
-    // Hoàn tác = đọc lại đúng nội dung đang có trên đĩa; không gọi git.restore (xoá cả thay đổi đã commit).
-    void revertFile(project.project_id, file).then((result) => {
-      if (result === 'reverted') notify(tr('Đã khôi phục tệp {file}', { file }))
-      else if (result === 'unsupported') notify(tr('NexGraph chưa hỗ trợ tính năng này.'))
-    }).catch((e) => notify(errorText(e)))
+    if (!file) return
+    void confirmAction({
+      message: tr('Khôi phục “{path}” về nội dung trên đĩa? Các thay đổi chưa lưu sẽ mất.', { path: file }),
+      confirmLabel: tr('Khôi phục'),
+      danger: true
+    }).then((ok) => {
+      if (!ok) return
+      // Hoàn tác = đọc lại đúng nội dung đang có trên đĩa; không gọi git.restore (xoá cả thay đổi đã commit).
+      void revertFile(project.project_id, file).then((result) => {
+        if (result === 'reverted') notify(tr('Đã khôi phục tệp {file}', { file }))
+        else if (result === 'unsupported') notify(tr('NexGraph chưa hỗ trợ tính năng này.'))
+      }).catch((e) => notify(errorText(e)))
+    })
   }, !!activeFile)
   useCommand('folder.close', () => guardLeave(onOpenProjects)?.(), !!onOpenProjects)
   useCommand('file.save_all', () => {
@@ -1118,7 +1133,8 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
         <WorkbenchCenter centered={centered}>
         <header className="ws-head">
           {onBack && <button type="button" className="ws-icon-button ws-back" title={backLabel} aria-label={backLabel} onClick={guardLeave(onBack)}>←</button>}
-          <span className="ws-path muted mono" title={project.path}>{project.path}</span>
+          <span className="ws-path muted mono" title={project.path}>{shortPath(project.path, 52)}</span>
+          <QuickActionBar />
           <span className="ws-actions">
             {!hosted && <button type="button" aria-label={vi.chat.toggle} title={`${vi.chat.toggle} · Ctrl+L`} aria-pressed={chatOpen}
               aria-controls={chatId} onClick={() => setChatOpen((v) => !v)}>
@@ -1141,7 +1157,6 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
             <button type="button" onClick={() => setPathFrom(null)}>{vi.path.cancel}</button>
           </div>
         )}
-        <QuickActionBar />
         <div className="tabs ws-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={tabList} onKeyDown={onTabKeys}>
           {MAIN_TABS.filter((t) => t !== 'pages' || hasPages).map((t) => (
             <button key={t} id={tabId(t)} type="button" role="tab" aria-selected={tab === t} aria-controls={viewId} tabIndex={tab === t ? 0 : -1}
@@ -1263,18 +1278,6 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
                   onExport={(n) => openExport({ kind: 'node', value: n.id })} />
               )}
             </>
-          )}
-          {tab === 'tree' && (
-            <div className="ws-editor-empty">
-              <span className="ws-editor-empty-icon">{FileIcon}</span>
-              <h2>{hosted ? tr('Xem mã nguồn') : tr('Chưa mở tệp')}</h2>
-              <p className="muted">{hosted
-                ? tr('Chọn một tệp trong cây để mở bằng trình soạn thảo của nền.')
-                : tr('Chọn một tệp trong cây bên trái để xem và chỉnh sửa mã.')}</p>
-              {panel !== 'explorer' && (
-                <button type="button" onClick={() => setPanel('explorer')}>{tr('Mở cây tệp')}</button>
-              )}
-            </div>
           )}
           {tab === 'prs' && <PrsView projectId={project.project_id} onOpenNode={openNodeId} />}
           {tab === 'report' && (
