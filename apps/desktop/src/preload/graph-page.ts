@@ -193,13 +193,21 @@ function applyLocale(raw: unknown): void {
   }
 }
 
+let pendingLocale: unknown = null
 ipcRenderer.on(PAGE_THEME_CHANNEL, (_event, pref: unknown) => applyTheme(pref))
-ipcRenderer.on(PAGE_LOCALE_CHANNEL, (_event, locale: unknown) => applyLocale(locale))
+ipcRenderer.on(PAGE_LOCALE_CHANNEL, (_event, locale: unknown) => {
+  pendingLocale = locale
+  applyLocale(locale)
+})
 
 window.addEventListener('DOMContentLoaded', () => {
+  if (pendingLocale !== null) applyLocale(pendingLocale)
   if (KIND === 'graph') {
     void installBridge().then((ok) => ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__bridge__', bridge: ok, tab: KIND, via: 'boot' }))
   } else {
     ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__boot__', tab: KIND, via: 'boot' })
   }
+})
+window.addEventListener('load', () => {
+  if (pendingLocale !== null) applyLocale(pendingLocale)
 })

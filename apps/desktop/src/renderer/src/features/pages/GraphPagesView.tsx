@@ -74,7 +74,11 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
     if (!frame) return
     const onReady = () => sendAppearance()
     frame.addEventListener('dom-ready', onReady)
-    return () => frame.removeEventListener('dom-ready', onReady)
+    frame.addEventListener('did-finish-load', onReady)
+    return () => {
+      frame.removeEventListener('dom-ready', onReady)
+      frame.removeEventListener('did-finish-load', onReady)
+    }
   }, [sendAppearance, page, revision, community?.id])
 
   // Panel nhỏ của app (NG-UI-3): nút vừa chọn trong trang + tệp:dòng từ engine.
