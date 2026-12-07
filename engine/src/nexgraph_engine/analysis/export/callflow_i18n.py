@@ -73,12 +73,12 @@ def _section_intro(match: re.Match[str]) -> str:
 
 
 def _section_note(match: re.Match[str]) -> str:
-    return ("Phần này do graphify gom cụm cộng đồng sinh ra. Tóm tắt quan hệ: "
+    return ("Phần này do NexGraph gom cụm cộng đồng sinh ra. Tóm tắt quan hệ: "
             f"{_translate_relations(match['rel'])}. Sơ đồ ưu tiên các quan hệ gọi/dùng có độ tin cậy cao; "
             "bảng giữ danh sách nút rộng hơn.")
 
 
-_NOTE = re.compile(r"This section comes from graphify community clustering\. Relationship summary: "
+_NOTE = re.compile(r"This section comes from (?:graphify|NexGraph) community clustering\. Relationship summary: "
                    r"(?P<rel>[^<]+)\. The diagram prioritizes high-confidence calls or usage relationships; "
                    r"the table keeps the broader node inventory\.")
 
@@ -88,9 +88,9 @@ _RULES: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
     # ── Đầu trang ───────────────────────────────────────────────────────────────────────────────
     (re.compile(r" — Complete Call Flow &amp; Architecture Documentation"),
      " — Tài liệu luồng gọi &amp; kiến trúc đầy đủ"),
-    (re.compile(r"Generated from graphify knowledge graph: (?P<n>[^<]+) nodes, (?P<e>[^<]+) edges, "
+    (re.compile(r"Generated from (?:graphify|NexGraph) knowledge graph: (?P<n>[^<]+) nodes, (?P<e>[^<]+) edges, "
                 r"(?P<c>[^<]+) communities\. Commit: (?P<commit>[^<]+)"),
-     "Sinh từ đồ thị tri thức graphify: \\g<n> nút, \\g<e> cạnh, \\g<c> cộng đồng. Commit: \\g<commit>"),
+     "Sinh từ đồ thị tri thức NexGraph: \\g<n> nút, \\g<e> cạnh, \\g<c> cộng đồng. Commit: \\g<commit>"),
     (re.compile(r"<h2 id=\"overview\">(?P<n>\d+)\. Architecture Overview</h2>"),
      "<h2 id=\"overview\">\\g<n>. Tổng quan kiến trúc</h2>"),
     (re.compile(r"<a href=\"#overview\">Architecture Overview</a>"),
@@ -144,7 +144,8 @@ _RULES: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
     (re.compile(r'title="Fit width">Fit</button>'), 'title="Vừa chiều rộng">Vừa</button>'),
     (re.compile(r'title="Reset view">Reset</button>'), 'title="Đặt lại khung nhìn">Đặt lại</button>'),
     (re.compile(r" — Architecture Documentation</p>"), " — Tài liệu kiến trúc</p>"),
-    (re.compile(r"Generated: (?P<ts>[^<]+) · graphify callflow-html"), "Tạo lúc: \\g<ts> · graphify callflow-html"),
+    (re.compile(r"Generated: (?P<ts>[^<]+) · (?:graphify callflow-html|NexGraph callflow)"),
+     "Tạo lúc: \\g<ts> · NexGraph callflow"),
     # ── Siêu cạnh (chỉ có khi đồ thị có hyperedge) ─────────────────────────────────────────────
     (re.compile(r"<h2 id=\"hyperedges\">Group Relationships \(Hyperedges\)</h2>"),
      "<h2 id=\"hyperedges\">Quan hệ nhóm (Siêu cạnh)</h2>"),

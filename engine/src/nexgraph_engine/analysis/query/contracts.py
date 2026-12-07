@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from nexgraph_engine.analysis.arch.builder import UnknownBlock, build_view
-from nexgraph_engine.analysis.arch.evidence import evidence_between
+from nexgraph_engine.analysis.arch.evidence import evidence_items
 from nexgraph_engine.analysis.changes.model import read_changes
 from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 from nexgraph_engine.indexing.docs.text import doc_text
@@ -156,10 +156,17 @@ def architecture_json(conn, parent: str | None) -> dict:
 
 def evidence_json(conn, from_: str, to: str, limit: int) -> list[dict]:
     try:
-        edges = evidence_between(conn, from_, to, limit=limit)
+        items = evidence_items(conn, from_, to, limit=limit)
     except UnknownBlock as exc:
         raise ApiError(404, "unknown_block", f"Không có khối {exc.args[0]}") from exc
-    return [{"edge": edge_json(e), "file": e.file, "line": e.edge.line} for e in edges]
+    return [{
+        "edge": edge_json(it.edge),
+        "file": it.edge.file,
+        "line": it.edge.edge.line,
+        "source_label": it.source_label,
+        "target_label": it.target_label,
+        "target_file": it.target_file,
+    } for it in items]
 
 
 def changes_json(store, root) -> dict:

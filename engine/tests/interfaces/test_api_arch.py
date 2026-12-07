@@ -50,7 +50,12 @@ def test_link_count_equals_evidence_total(indexed):
         for l in view["links"]:
             ev = api.get(f"/v1/projects/{pid}/architecture/evidence?from={q(l['from'])}&to={q(l['to'])}&limit=200").json()
             assert len(ev) == l["count"], (parent, l)
-            assert all(set(e) == {"edge", "file", "line"} and e["line"] == e["edge"]["evidence"]["line"] for e in ev)
+            assert all(
+                set(e) == {"edge", "file", "line", "source_label", "target_label", "target_file"}
+                and e["line"] == e["edge"]["evidence"]["line"]
+                and e["source_label"] and e["target_label"]
+                for e in ev
+            )
 
 
 def test_evidence_params(indexed):

@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Literal, get_args
 from urllib.parse import urlsplit
 
-from nexgraph_engine.analysis.bridge.to_nx import OTHER_COMMUNITY, BridgeGraph, Scope, build_nx, write_graph_json
+from nexgraph_engine.analysis.bridge.to_nx import (EXPORT_NODE_LIMIT, OTHER_COMMUNITY, BridgeGraph, Scope, build_nx,
+                                                   write_graph_json)
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 os.environ.setdefault("GRAPHIFY_BACKEND", "none")  # không bao giờ để Graphify tự dò claude-cli (spec F10 §5)
@@ -207,31 +208,12 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
         target.write_text(render_report_markdown(bg, project_name, files, lang=lang), encoding="utf-8")
     elif fmt == "html":
         from nexgraph_engine.adapters.graphify.export import to_html
-        to_html(bg.G, bg.communities, str(target), community_labels=bg.labels, node_limit=scope.limit)
+        from nexgraph_engine.analysis.report.i18n import community_label
+        labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
+        to_html(bg.G, bg.communities, str(target), community_labels=labels, node_limit=scope.limit)
         _retitle_html(target, f"{project_name} — NexGraph")
     elif fmt == "callflow_html":
-        from nexgraph_engine.adapters.graphify.analysis import write_callflow_html
-        from nexgraph_engine.analysis.export.callflow_i18n import localize_callflow_html
-        sections = _callflow_sections(bg, lang)
-        with tempfile.TemporaryDirectory(prefix="nexgraph-callflow-") as d:
-            graph = Path(d) / "graph.json"
-            write_graph_json(bg, graph, project_name=project_name, built_at_commit=_graph_commit(store))
-            labels = Path(d) / "labels.json"
-            labels.write_text(json.dumps({str(cid): name for cid, name in bg.labels.items()}, ensure_ascii=False),
-                              encoding="utf-8")
-            options: dict = {"labels": labels, "output": target, "lang": lang}
-            if sections:  # graphify tự thêm mục "Tổng quan"; không có cộng đồng nào thì để nó tự suy
-                sections_path = Path(d) / "sections.json"
-                sections_path.write_text(json.dumps(sections, ensure_ascii=False), encoding="utf-8")
-                options["sections"] = sections_path
-            write_callflow_html(None, graph=graph, **options)
-        from nexgraph_engine.analysis.export.callflow_flow import apply_callflow_flow
-        html = target.read_text(encoding="utf-8")
-        if lang == "vi":  # graphify chỉ có zh/en: dịch ở lớp NexGraph, không sửa mã vendored
-            html = localize_callflow_html(html, lang)
-        # Mục lục theo cộng đồng thật: bỏ luồng/mũi tên mà fallback của vendor suy từ thứ tự mục (E9b-1).
-        html = apply_callflow_flow(html, bg, sections, lang)
-        target.write_text(html, encoding="utf-8")
+        _write_callflow_from_bridge(bg, store, target, project_name, lang=lang)
     elif fmt == "obsidian":
         gx.to_obsidian(bg.G, bg.communities, str(target), community_labels=bg.labels, cohesion=bg.cohesion)
         gx.to_canvas(bg.G, bg.communities, str(target / "graph.canvas"), community_labels=bg.labels)
@@ -249,6 +231,69 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
     elif fmt == "json":
         write_graph_json(bg, target)
     return bg.truncated
+
+
+def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path, project_name: str, *,
+                                 lang: str = "en") -> None:
+    from nexgraph_engine.adapters.graphify.analysis import write_callflow_html
+    from nexgraph_engine.analysis.export.callflow_flow import apply_callflow_flow
+    from nexgraph_engine.analysis.export.callflow_i18n import localize_callflow_html
+    from nexgraph_engine.analysis.report.i18n import community_label
+
+    sections = _callflow_sections(bg, lang)
+    localized_labels = {str(cid): community_label(name, lang) for cid, name in bg.labels.items()}
+    with tempfile.TemporaryDirectory(prefix="nexgraph-callflow-") as d:
+        graph = Path(d) / "graph.json"
+        write_graph_json(bg, graph, project_name=project_name, built_at_commit=_graph_commit(store))
+        labels = Path(d) / "labels.json"
+        labels.write_text(json.dumps(localized_labels, ensure_ascii=False), encoding="utf-8")
+        options: dict = {"labels": labels, "output": target, "lang": lang}
+        if sections:  # graphify tự thêm mục "Tổng quan"; không có cộng đồng nào thì để nó tự suy
+            sections_path = Path(d) / "sections.json"
+            sections_path.write_text(json.dumps(sections, ensure_ascii=False), encoding="utf-8")
+            options["sections"] = sections_path
+        write_callflow_html(None, graph=graph, **options)
+    html = target.read_text(encoding="utf-8")
+    if lang == "vi":  # graphify chỉ có zh/en: dịch ở lớp NexGraph, không sửa mã vendored
+        html = localize_callflow_html(html, lang)
+    # Mục lục theo cộng đồng thật: bỏ luồng/mũi tên mà fallback của vendor suy từ thứ tự mục (E9b-1).
+    html = apply_callflow_flow(html, bg, sections, lang)
+    target.write_text(html, encoding="utf-8")
+
+
+def write_pipeline_graph_html(store: GraphStore, out_dir: Path, project_name: str, *, lang: str = "vi") -> bool:
+    """Dựng lại `.nexgraph/graph.html` từ SQLite (đủ toàn bộ cộng đồng & legend, tránh bản thiếu nhãn của vendor)."""
+    from nexgraph_engine.adapters.graphify.export import to_html
+    from nexgraph_engine.analysis.report.i18n import community_label
+
+    bg = build_nx(store, Scope(limit=EXPORT_NODE_LIMIT))
+    if bg.G.number_of_nodes() == 0:
+        return False
+    labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
+    target = Path(out_dir) / "graph.html"
+    written = to_html(bg.G, bg.communities, str(target), community_labels=labels, node_limit=EXPORT_NODE_LIMIT)
+    if written:
+        _retitle_html(target, f"{project_name} — NexGraph")
+    return bool(written)
+
+
+def write_pipeline_callflow_html(store: GraphStore, out_dir: Path, project_name: str, *, lang: str = "vi") -> Path | None:
+    """Dựng lại `.nexgraph/<tên>-callflow.html` theo cộng đồng thật + tiếng Việt (không dùng archetype vendor)."""
+    bg = build_nx(store, Scope(limit=EXPORT_NODE_LIMIT))
+    if bg.G.number_of_nodes() == 0:
+        return None
+    out = Path(out_dir)
+    target = out / f"{safe_name(project_name)}-callflow.html"
+    tmp = out / f".{target.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        _write_callflow_from_bridge(bg, store, tmp, project_name, lang=lang)
+        for stale in out.glob("*-callflow.html"):
+            if stale != target:
+                stale.unlink(missing_ok=True)
+        os.replace(tmp, target)
+        return target
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def push_graph(store: GraphStore, target: Literal["neo4j", "falkordb"], uri: str, user: str | None,

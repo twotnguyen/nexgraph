@@ -16,6 +16,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, write_pipeline_graph_html
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.pipeline.legacy_indexer import ProgressEvent
@@ -165,12 +166,22 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     report = import_graph_json(store, root, graph_json)
     # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
     flow_warning = rebuild_flows_safely(store, root)
+    # Dựng lại graph.html (đủ toàn bộ cộng đồng + legend) và *-callflow.html (cộng đồng thật, tiếng Việt) từ SQLite.
+    page_warnings: list[str] = []
+    try:
+        write_pipeline_graph_html(store, out, root.name, lang="vi")
+    except Exception as exc:
+        page_warnings.append(f"Không dựng lại được graph.html đủ cộng đồng: {exc}")
+    try:
+        write_pipeline_callflow_html(store, out, root.name, lang="vi")
+    except Exception as exc:
+        page_warnings.append(f"Không dựng lại được trang luồng gọi: {exc}")
     rebrand_exported(out)  # ADR 0025: tên hiển thị trong báo cáo/trang HTML, không đổi id/đường dẫn
 
     vendor_lines = [line for step in result.steps for line in step.tail]
     errors = _record_vendor_errors(store, vendor_lines)
     warnings = [_relative_paths(line, root) for line in
-                (*result.warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
+                (*result.warnings, *page_warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
     seconds = round(time.perf_counter() - started, 3)
     # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
     on_event(ProgressEvent("done", total, total))
