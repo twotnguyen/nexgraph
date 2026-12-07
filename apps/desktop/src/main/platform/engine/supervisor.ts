@@ -27,6 +27,7 @@ export const DEFAULT_RETRY: RetryPolicy = {
  */
 export class EngineSupervisor {
   private handle: EngineHandle | null = null
+  private stopping: Promise<void> | null = null
   private status: EngineStatus = { state: 'starting' }
   private generation = 0
   private retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -103,7 +104,15 @@ export class EngineSupervisor {
     this.cancelRetry()
     const h = this.handle
     this.handle = null
-    if (h) await h.stop()
+    if (h) {
+      const p = Promise.resolve(h.stop()).finally(() => {
+        if (this.stopping === p) this.stopping = null
+      })
+      this.stopping = p
+      await p
+      return
+    }
+    if (this.stopping) await this.stopping
   }
 
   /**

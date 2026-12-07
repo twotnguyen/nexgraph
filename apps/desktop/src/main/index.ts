@@ -243,7 +243,10 @@ app.whenReady().then(() => {
   })
 })
 
-app.on('window-all-closed', () => app.quit())
+app.on('window-all-closed', () => {
+  if (process.env.NEXGRAPH_SMOKE === '1') return
+  app.quit()
+})
 
 // [N1-A1-orphan] SIGTERM/SIGINT/SIGHUP (kill, đăng xuất, Ctrl+C khi chạy dev) đi qua đường thoát chuẩn để
 // before-quit dừng engine và sidecar Nex; mặc định Node thoát ngay, để lại `opencode serve` mồ côi.
