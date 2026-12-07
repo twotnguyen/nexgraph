@@ -4,6 +4,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
 import { PopoverMenu } from '../../shared/ui/PopoverMenu'
+import { runConfirmed } from '../../shared/ui/ConfirmDialog'
 import { tr } from '../../i18n/strings'
 
 type StashList = { projectId: string; items: GitStash[] | null; error: Message | null }
@@ -97,9 +98,10 @@ export function StashSection({ projectId, onChanged }: { projectId: string; onCh
               { label: tr('Áp dụng'), icon: 'download', onSelect: () => { if (api) void mutate(() => api.stashAction(projectId, stash.ref, 'apply')) } },
               { label: tr('Áp dụng và xóa'), icon: 'save', onSelect: () => { if (api) void mutate(() => api.stashAction(projectId, stash.ref, 'pop')) } },
               { label: tr('Xóa stash'), icon: 'trash', onSelect: () => {
-                if (api && !busyRef.current && currentProject.current === projectId && window.confirm(tr('Xóa {ref} “{message}”? Không thể hoàn tác.', { ref: stash.ref, message: stash.message }))) {
-                  void mutate(() => api.stashAction(projectId, stash.ref, 'drop'))
-                }
+                if (!api || busyRef.current || currentProject.current !== projectId) return
+                runConfirmed({ message: tr('Xóa {ref} “{message}”? Không thể hoàn tác.', { ref: stash.ref, message: stash.message }), confirmLabel: tr('Xóa'), danger: true }, () => {
+                  if (!busyRef.current && currentProject.current === projectId) void mutate(() => api.stashAction(projectId, stash.ref, 'drop'))
+                })
               } }
             ]} />
           </fieldset>

@@ -71,7 +71,13 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
         position: laid.pos[b.id] ?? { x: 0, y: 0 },
         initialWidth: BOX_W,
         initialHeight: BOX_H,
-        data: { label: b.label, sub: vi.arch.files(b.size), color: blockColor(b.kind), size: BOX_W, dashed: b.kind === 'group' }
+        data: {
+          label: b.label,
+          sub: b.id === 'file:__(graphify-external)' ? tr('Ngoài dự án') : vi.arch.files(b.size),
+          color: blockColor(b.kind),
+          size: BOX_W,
+          dashed: b.kind === 'group'
+        }
       })),
       edges: laid.view.links.map((l) => dotEdge({
         id: `${l.from}->${l.to}`, source: l.from, target: l.to, label: String(l.count), width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),

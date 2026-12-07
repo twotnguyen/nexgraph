@@ -46,7 +46,7 @@ function Bar({ label, value, max, pending, hint }: { label: string; value?: numb
   )
 }
 
-export function IndexingStepper({ activeIndex, completed }: { activeIndex: number; completed: boolean }) {
+export function IndexingStepper({ activeIndex, completed, halted = false }: { activeIndex: number; completed: boolean; halted?: boolean }) {
   const steps = [
     tr('Quét thư mục'),
     tr('Trích xuất'),
@@ -56,7 +56,11 @@ export function IndexingStepper({ activeIndex, completed }: { activeIndex: numbe
   return (
     <ol className="idx-stepper" aria-label={tr('Các bước lập chỉ mục')}>
       {steps.map((label, idx) => {
-        const status = completed || idx < activeIndex ? 'done' : idx === activeIndex ? 'active' : 'pending'
+        const status = completed ? 'done'
+          : halted ? 'pending'
+          : idx < activeIndex ? 'done'
+          : idx === activeIndex ? 'active'
+          : 'pending'
         return (
           <li key={idx} className="idx-step" data-status={status}>
             <span className="idx-step-badge" aria-hidden="true">
@@ -194,17 +198,17 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
       </header>
 
       <IndexingGraphStage state={visualState} progress={stageProgress} caption={stageCaption} />
-      <IndexingStepper activeIndex={activeStep} completed={completed} />
+      <IndexingStepper activeIndex={activeStep} completed={completed} halted={state === 'cancelled' || state === 'error' || (!running && !!error)} />
 
       <section className="task-panel welcome-section" aria-label={tr('Tiến độ lập chỉ mục')} aria-busy={running || preparing}>
         <h2 className="welcome-section-title" aria-hidden="true">{tr('Tiến độ')}</h2>
         {!job && !error && <p role="status" className="muted">{vi.indexing.preparing}</p>}
         {(preparing || job && (running || completed)) && <>
           <Bar label={vi.indexing.phase1} value={phase1Done ? job?.files_total : job?.files_done}
-            max={job?.files_total} pending={preparing || firstStep}
-            hint={preparing ? vi.indexing.preparingFiles : firstStep ? tr('Đang phân tích những tệp đầu tiên…')
+            max={job?.files_total} pending={preparing || firstStep || (state === 'structure' && (job?.files_total ?? 0) === 0 && !!structureNote)}
+            hint={preparing ? vi.indexing.preparingFiles : firstStep || (state === 'structure' && (job?.files_total ?? 0) === 0 && !!structureNote) ? tr('Đang phân tích những tệp đầu tiên…')
               : job?.files_total === 0 ? tr('Không có tệp phù hợp') : undefined} />
-          {/* Ô ghi chú luôn chiếm chỗ khi đang chạy: câu dài/ngắn hay có/không không làm thẻ nhảy. */}
+          {/* Ô ghi chú giữ 1 dòng cố định khi đang chạy để tránh nhảy bố cục nhưng gọn khoảng trống. */}
           {(running || preparing) && (
             <p role="status" className="phase-note" title={structureNote ?? undefined}>{structureNote}</p>
           )}

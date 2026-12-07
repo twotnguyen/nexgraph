@@ -127,10 +127,19 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
     let alive = true
     const start = Math.max(1, node.line_start - 2)
     const end = Math.min(start + 40, node.line_end ?? start + 20)
+    const leadLines = node.line_start - start
     ;(async () => {
       try {
         const slice = await window.nexgraph.graph.code(projectId, node.file!, start, end)
-        if (alive) { setCodeSlice(slice.text); setCodeTruncated(slice.truncated === true) }
+        if (!alive) return
+        // Loại các dòng trống / dấu ngoặc đóng thừa (`}`, `);`) từ hàm liền trước ở vùng đệm trên `line_start`.
+        const lines = slice.text.split('\n')
+        let trim = 0
+        while (trim < leadLines && trim < lines.length - 1 && /^\s*(?:[}\])]+;?\s*)?$/.test(lines[trim])) {
+          trim++
+        }
+        setCodeSlice(lines.slice(trim).join('\n'))
+        setCodeTruncated(slice.truncated === true)
       } catch {
         if (alive) setCodeSlice(null)
       }
@@ -143,7 +152,10 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
   // Tạo overlay và highlights cho GraphCanvas
   const overlay = useMemo(() => {
     if (!detail || detail.steps.length === 0) return null
-    const nodesById = new Map(detail.steps.map((s) => [s.node.id, s.node]))
+    const nodesById = new Map(detail.steps.map((s) => [
+      s.node.id,
+      s.display_label ? { ...s.node, label: s.display_label } : s.node
+    ]))
     const edges: GraphEdge[] = []
     detail.steps.forEach((s, idx) => {
       const caller = s.caller && nodesById.get(s.caller)
@@ -230,6 +242,7 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
                 }}
                 overlay={overlay}
                 highlights={highlights}
+                hideBackToRoot
               />
             </div>
             <FlowPlayer

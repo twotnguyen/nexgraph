@@ -18,24 +18,25 @@ export function EngineStatusBar({ status, onRestart }: Props) {
   const shown = useStatusBar()
   const gitAvailable = useCommandAvailable('git_panel.toggle')
   const notificationsAvailable = useCommandAvailable('notifications.toggle')
+  const engineStatusText = status.state === 'starting'
+    ? (status.attempt
+      ? status.message || status.messageKey
+        // Đang thử lại mà không nói vì sao thì người dùng chỉ thấy lặp "đang khởi động lại" (M5).
+        ? tr('Engine: đang khởi động lại (lần {n}) — {reason}…', { n: status.attempt,
+          reason: status.messageKey ? tr(status.messageKey, status.messageVars) : status.message ?? '' })
+        : tr('Engine: đang khởi động lại (lần {n})…', { n: status.attempt })
+      : tr('Engine: đang khởi động…'))
+    : status.state === 'ready'
+      ? tr('Engine: sẵn sàng (v{version})', { version: status.engineVersion })
+      : tr('Engine: lỗi — {message}', {
+        message: status.messageKey ? tr(status.messageKey, status.messageVars) : status.message
+      })
   // Ẩn bằng thuộc tính hidden (vẫn dựng sẵn để StatusBarItems tìm được chỗ gắn); engine lỗi thì luôn hiện để còn nút Khởi động lại.
   return (
     <footer className="status-bar" aria-label={tr('Thanh trạng thái')} data-state={status.state} hidden={!shown && status.state !== 'error'}>
-      <button type="button" className="status-item status-engine" title={tr(getStatusBarItem('engine')!.labelKey)}
+      <button type="button" className="status-item status-engine" title={engineStatusText}
         aria-label={status.state === 'error' ? tr('Khởi động lại') : undefined} onClick={onRestart}>
-        <span role="status">
-          {status.state === 'starting' && (status.attempt
-            ? status.message || status.messageKey
-              // Đang thử lại mà không nói vì sao thì người dùng chỉ thấy lặp "đang khởi động lại" (M5).
-              ? tr('Engine: đang khởi động lại (lần {n}) — {reason}…', { n: status.attempt,
-                reason: status.messageKey ? tr(status.messageKey, status.messageVars) : status.message ?? '' })
-              : tr('Engine: đang khởi động lại (lần {n})…', { n: status.attempt })
-            : tr('Engine: đang khởi động…'))}
-          {status.state === 'ready' && tr('Engine: sẵn sàng (v{version})', { version: status.engineVersion })}
-          {status.state === 'error' && tr('Engine: lỗi — {message}', {
-            message: status.messageKey ? tr(status.messageKey, status.messageVars) : status.message
-          })}
-        </span>
+        <span role="status">{engineStatusText}</span>
       </button>
       {/* Hết lượt tự thử: nút riêng để người dùng thấy rõ đường khởi động lại, không chỉ bấm vào chữ trạng thái. */}
       {status.state === 'error' && status.restartable && (

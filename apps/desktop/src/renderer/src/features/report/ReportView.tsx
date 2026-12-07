@@ -23,11 +23,29 @@ interface Props {
 const breakablePath = (file: string) =>
   file.split('/').flatMap((part, index, parts) => index < parts.length - 1 ? [`${part}/`, <wbr key={index} />] : [part])
 
+const COMMUNITIES_PREVIEW_LIMIT = 10
+
+const formatCommunityLabel = (label: string, locale: string): string => {
+  if (locale === 'en') return label
+  const m = /^Community\s+(\d+)$/.exec(label.trim())
+  if (m) return `Cộng đồng ${m[1]}`
+  if (label.startsWith('Cluster around ')) return `Cụm quanh ${label.slice('Cluster around '.length)}`
+  return label
+}
+
+const formatReportFile = (file: string): string =>
+  file === '__(graphify-external)' ? tr('Thư viện ngoài') : file
+
 export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExportMarkdown, onExportCommunity }: Props) {
   const [report, setReport] = useState<GraphReport | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
+  const [showAllCommunities, setShowAllCommunities] = useState(false)
   const locale = useLocale()
+
+  useEffect(() => {
+    setShowAllCommunities(false)
+  }, [projectId, revision])
 
   useEffect(() => {
     let alive = true
@@ -106,22 +124,34 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
           <thead><tr><th>{vi.report.colName}</th><th>{vi.report.colSize}</th><th>{vi.report.colCohesion}</th><th>{vi.report.colExport}</th></tr></thead>
           <tbody>
             {report.communities.length === 0 && <tr><td colSpan={4} className="muted">{tr('Chưa có dữ liệu nhóm.')}</td></tr>}
-            {report.communities.map((c) => (
-              <tr key={c.id}>
-                <td>{c.label}</td>
-                <td className="tabular-num">{formatNumber(c.size)}</td>
-                <td>
-                  <span className="report-bar-cell">
-                    <span className="tabular-num">{c.cohesion.toFixed(2)}</span>
-                    <span className="report-mini-bar report-mini-bar-teal" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.round(c.cohesion * 100))}%` }} /></span>
-                  </span>
-                </td>
-                <td><button type="button" className="link" aria-label={vi.report.exportCommunityNamed(c.label)}
-                  onClick={() => onExportCommunity(c.id, c.label)}>{vi.report.exportCommunity}</button></td>
-              </tr>
-            ))}
+            {(showAllCommunities ? report.communities : report.communities.slice(0, COMMUNITIES_PREVIEW_LIMIT)).map((c) => {
+              const displayLabel = formatCommunityLabel(c.label, locale)
+              return (
+                <tr key={c.id}>
+                  <td>{displayLabel}</td>
+                  <td className="tabular-num">{formatNumber(c.size)}</td>
+                  <td>
+                    <span className="report-bar-cell">
+                      <span className="tabular-num">{c.cohesion.toFixed(2)}</span>
+                      <span className="report-mini-bar report-mini-bar-teal" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.round(c.cohesion * 100))}%` }} /></span>
+                    </span>
+                  </td>
+                  <td><button type="button" className="link" aria-label={vi.report.exportCommunityNamed(displayLabel)}
+                    onClick={() => onExportCommunity(c.id, displayLabel)}>{vi.report.exportCommunity}</button></td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
+        {report.communities.length > COMMUNITIES_PREVIEW_LIMIT && (
+          <p className="report-toggle-row">
+            <button type="button" className="link" onClick={() => setShowAllCommunities((v) => !v)}>
+              {showAllCommunities
+                ? tr('Thu gọn')
+                : tr('Xem tất cả {count} cộng đồng', { count: report.communities.length })}
+            </button>
+          </p>
+        )}
       </section>
 
       {report.surprising.length > 0 && (
@@ -190,7 +220,7 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
               {report.gaps.isolated.nodes.map((n) => (
                 <li key={n.id}>
                   <button type="button" className="link" onClick={() => onOpenNode(n.id)}>{n.label}</button>
-                  {n.file && <span className="mono muted small">{n.line_start ? `${n.file}:${n.line_start}` : n.file}</span>}
+                  {n.file && <span className="mono muted small">{n.file === '__(graphify-external)' ? formatReportFile(n.file) : (n.line_start ? `${n.file}:${n.line_start}` : n.file)}</span>}
                 </li>
               ))}
             </ul>

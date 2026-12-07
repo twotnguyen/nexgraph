@@ -178,7 +178,7 @@
 }
 .idx-step[data-status='active'] .idx-step-badge {
   background: var(--blue);
-  color: #fff;
+  color: var(--on-accent);
 }
 .idx-step[data-status='done'] {
   border-color: color-mix(in srgb, var(--green) 42%, var(--color-border));
@@ -187,7 +187,7 @@
 }
 .idx-step[data-status='done'] .idx-step-badge {
   background: var(--green);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 /* 3 thẻ thống kê kết quả khi lập chỉ mục xong */

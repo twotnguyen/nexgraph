@@ -88,7 +88,7 @@ function NumberSetting({ id, value, min, max, onChange }: { id: string; value: n
 }
 
 /** Màn Tài khoản AI: key theo nhà cung cấp → nhà cung cấp tuỳ chỉnh → OAuth gói đăng ký → chọn model → kiểm tra kết nối. */
-export function SettingsScreen({ onBack, initialPage, onOpenLicenses }: { onBack: () => void; initialPage?: string; onOpenLicenses?: () => void }) {
+export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel = vi.settings.back }: { onBack: () => void; initialPage?: string; onOpenLicenses?: () => void; backLabel?: string }) {
   const [providers, setProviders] = useState<ProviderInfo[]>([])
   const [models, setModels] = useState<ModelInfo[]>([])
   const [settings, setSettings] = useState<AiSettings | null>(null)
@@ -289,7 +289,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses }: { onBack
   return (
     <main className="screen settings settings-wu">
       <nav className="settings-nav" aria-label={tr('Mục cài đặt')}>
-        <button type="button" className="settings-back" onClick={onBack}>{vi.settings.back}</button>
+        <button type="button" className="settings-back" onClick={onBack}>{backLabel}</button>
         <label className="settings-search"><Icon name="search" size={14} />
           <input type="search" aria-label={tr('Tìm cài đặt')} placeholder={tr('Tìm cài đặt…')} value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
@@ -648,7 +648,9 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses }: { onBack
           </select>
         </label>
         {selectedModel && <p className="muted small">
-          {tr('Context {context} token · Đầu ra {output} token', { context: selectedModel.contextWindow != null ? formatNumber(selectedModel.contextWindow) : tr('chưa xác định'), output: selectedModel.maxTokens != null ? formatNumber(selectedModel.maxTokens) : tr('chưa xác định') })}
+          {selectedModel.contextWindow != null ? tr('Context {context} token', { context: formatNumber(selectedModel.contextWindow) }) : tr('Context: chưa xác định')}
+          {' · '}
+          {selectedModel.maxTokens != null ? tr('Đầu ra {output} token', { output: formatNumber(selectedModel.maxTokens) }) : tr('Đầu ra: chưa xác định')}
           {' · '}{selectedModel.pricing === 'local' ? tr('Chạy trên máy') : selectedModel.pricing === 'subscription' ? tr('Theo hạn mức tài khoản')
             : selectedModel.pricing === 'free' ? tr('Miễn phí, có quota') : selectedModel.cost?.input != null && selectedModel.cost?.output != null
               ? tr('USD / 1M token vào {input}, ra {output}', { input: selectedModel.cost.input, output: selectedModel.cost.output }) : tr('Chi phí chưa xác định')}

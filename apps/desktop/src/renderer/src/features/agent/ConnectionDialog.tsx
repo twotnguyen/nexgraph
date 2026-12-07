@@ -265,7 +265,9 @@ function PiConnectionForm({ projectId, onConnected, onClose, initialMethod = 'oa
           </select>
         </div>}
         {selectedModel && <p className="connection-model-info muted small">
-          {tr('Context {context} token · Đầu ra {output} token', { context: selectedModel.contextWindow?.toLocaleString() ?? tr('chưa xác định'), output: selectedModel.maxTokens?.toLocaleString() ?? tr('chưa xác định') })}
+          {selectedModel.contextWindow != null ? tr('Context {context} token', { context: selectedModel.contextWindow.toLocaleString() }) : tr('Context: chưa xác định')}
+          {' · '}
+          {selectedModel.maxTokens != null ? tr('Đầu ra {output} token', { output: selectedModel.maxTokens.toLocaleString() }) : tr('Đầu ra: chưa xác định')}
           {' · '}{selectedModel.pricing === 'subscription' ? tr('Theo hạn mức tài khoản') : selectedModel.pricing === 'local' ? tr('Chạy trên máy') : selectedModel.pricing === 'free' ? tr('Miễn phí, có quota') : selectedModel.cost?.input != null && selectedModel.cost?.output != null ? tr('USD / 1M token vào {input}, ra {output}', { input: selectedModel.cost.input, output: selectedModel.cost.output }) : tr('Chi phí chưa xác định')}
         </p>}
         <div className="row"><button type="button" disabled={busy || !modelAvailable} onClick={test}>{tr('Kiểm tra kết nối và công cụ')}</button></div>

@@ -105,12 +105,91 @@ html.nx-dark { background: #0d1117 !important; }
 html.nx-dark body { background: #0d1117 !important; color: #d7dde5 !important; }
 html.nx-dark h1, html.nx-dark h2, html.nx-dark h3 { color: #e6edf3 !important; background: none !important; -webkit-text-fill-color: currentColor !important; }
 html.nx-dark .controls button, html.nx-dark .mermaid-toolbar button { background:#1e293b !important; color:#e6edf3 !important; border-color:#334155 !important; }
-html.nx-dark #tree-container, html.nx-dark .container, html.nx-dark .card, html.nx-dark #tree-svg { background:#0d1117 !important; color:#d7dde5 !important; }
-html.nx-dark .link { stroke:#3b4a63 !important; }
+html.nx-dark #tree-container, html.nx-dark .container, html.nx-dark .card, html.nx-dark #tree-svg { background:#0d1117 !important; color:#d7dde5 !important; border-color:#253042 !important; }
+html.nx-dark .link { stroke:#475569 !important; }
 html.nx-dark .node circle { fill:#111a2e !important; stroke:#4da3ff !important; }
-html.nx-dark .node text, html.nx-dark text { fill:#d7dde5 !important; }
+html.nx-dark .node text, html.nx-dark text { fill:#d7dde5 !important; stroke:#0d1117 !important; stroke-width:3px !important; stroke-opacity:0.95 !important; }
+html.nx-dark .node text tspan { fill:#d7dde5 !important; stroke:#0d1117 !important; }
+html.nx-dark .node text tspan[data-nx-count] { fill:#7dd3fc !important; }
+html.nx-light { --bg:#f7f8fa; --surface:#ffffff; --border:#d8dee6; --text:#111827; --muted:#4b5563; --accent:#2563eb; }
 html.nx-light body { background:#f7f8fa !important; color:#111827 !important; }
+html.nx-light .mermaid-toolbar { background:rgba(255,255,255,0.92) !important; border-color:#d8dee6 !important; }
+html.nx-light .mermaid-toolbar button { background:#f1f5f9 !important; color:#111827 !important; border-color:#cbd5e1 !important; }
+.mermaid .nodeLabel, .mermaid foreignObject { overflow: visible !important; }
 `
+
+let pendingLocale: unknown = null
+let applyingLocale = false
+let observerInstalled = false
+let treeFitRaf = 0
+
+function fitTreeSvgWidth(): void {
+  if (KIND !== 'tree') return
+  const svg = document.getElementById('tree-svg') as SVGSVGElement | null
+  const g = svg?.querySelector('g') as SVGGElement | null
+  if (!svg || !g) return
+  try {
+    const bb = g.getBBox()
+    const tf = g.getAttribute('transform') ?? ''
+    const m = /translate\(\s*([-\d.]+)/.exec(tf)
+    const tx = m ? Number(m[1]) : 0
+    const needed = Math.ceil(tx + bb.x + bb.width + 120)
+    const current = Number(svg.getAttribute('width') ?? 0)
+    if (Number.isFinite(needed) && needed > current) {
+      svg.setAttribute('width', String(needed))
+    }
+  } catch {
+    // getBBox có thể ném lỗi khi SVG chưa hiện trong layout.
+  }
+}
+
+function scheduleTreeFit(): void {
+  if (KIND !== 'tree' || treeFitRaf) return
+  treeFitRaf = window.setTimeout(() => {
+    treeFitRaf = 0
+    fitTreeSvgWidth()
+  }, 120)
+}
+
+function localizeCommunityText(orig: string, vi: boolean): string {
+  if (!vi) return orig
+  const m = /^Community\s+(\d+)$/.exec(orig.trim())
+  if (m) return `Cộng đồng ${m[1]}`
+  if (orig.startsWith('Cluster around ')) return `Cụm quanh ${orig.slice('Cluster around '.length)}`
+  return orig
+}
+
+function localizeTreeDom(vi: boolean): void {
+  const h1 = document.querySelector('h1')
+  if (h1?.textContent) {
+    const orig = (h1 as HTMLElement).dataset.nxOrig ?? h1.textContent
+    ;(h1 as HTMLElement).dataset.nxOrig = orig
+    h1.textContent = vi ? orig.replace(/—\s*Knowledge Graph\b/i, '— Đồ thị tri thức') : orig
+  }
+  const btnMap: Record<string, string> = {
+    'Expand All': 'Mở rộng tất cả',
+    'Collapse All': 'Thu gọn tất cả',
+    'Reset View': 'Đặt lại khung nhìn'
+  }
+  document.querySelectorAll<HTMLButtonElement>('.controls button').forEach((btn) => {
+    const orig = btn.dataset.nxOrig ?? btn.textContent?.trim() ?? ''
+    if (!orig) return
+    btn.dataset.nxOrig = orig
+    btn.textContent = vi ? (btnMap[orig] ?? orig) : orig
+  })
+  document.querySelectorAll<SVGTSpanElement>('#tree-svg text tspan').forEach((span) => {
+    const text = span.textContent ?? ''
+    if (!text) return
+    const orig = span.dataset.nxOrig ?? text
+    if (/\(Total Count:\s*\d+\)/.test(orig)) {
+      span.dataset.nxOrig = orig
+      span.setAttribute('data-nx-count', '1')
+      const next = vi ? orig.replace(/\(Total Count:\s*(\d+)\)/g, '(Tổng số: $1)') : orig
+      if (span.textContent !== next) span.textContent = next
+    }
+  })
+  scheduleTreeFit()
+}
 
 function applyTheme(pref: unknown): void {
   const value = pref === 'light' ? 'light' : 'dark'
@@ -136,78 +215,123 @@ function applyTheme(pref: unknown): void {
 }
 
 function applyLocale(raw: unknown): void {
-  const vi = raw !== 'en'
-  const themeLabels: Record<string, string> = vi
-    ? { light: 'Sáng', dark: 'Tối', system: 'Hệ thống' }
-    : { light: 'Light', dark: 'Dark', system: 'System' }
-  document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]').forEach((btn) => {
-    const key = btn.dataset.themeChoice ?? ''
-    if (themeLabels[key]) btn.textContent = themeLabels[key]
-  })
-  const search = document.getElementById('search') as HTMLInputElement | null
-  if (search) search.placeholder = vi ? 'Tìm nút…' : 'Search nodes...'
-  const infoTitle = document.querySelector('#info-panel h3')
-  if (infoTitle) infoTitle.textContent = vi ? 'Thông tin nút' : 'Node Info'
-  const emptyInfo = document.querySelector('#info-content .empty')
-  if (emptyInfo) emptyInfo.textContent = vi ? 'Chọn một nút để xem chi tiết' : 'Click a node to inspect it'
-  const legendTitle = document.querySelector('#legend-wrap h3')
-  if (legendTitle) {
-    const isCommunity = PAGE === COMMUNITY_PAGE_FILE
-    legendTitle.textContent = vi ? (isCommunity ? 'Loại nút' : 'Cộng đồng') : (isCommunity ? 'Types' : 'Communities')
-  }
-  const selectAllLabel = document.querySelector('#legend-wrap label, #select-all-wrap label')
-  if (selectAllLabel) {
-    for (const node of [...selectAllLabel.childNodes]) {
-      if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
-        node.textContent = vi ? ' Chọn tất cả' : ' Select All'
+  if (applyingLocale) return
+  applyingLocale = true
+  try {
+    const vi = raw !== 'en'
+    if (KIND === 'tree') {
+      localizeTreeDom(vi)
+      return
+    }
+    const themeLabels: Record<string, string> = vi
+      ? { light: 'Sáng', dark: 'Tối', system: 'Hệ thống' }
+      : { light: 'Light', dark: 'Dark', system: 'System' }
+    document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]').forEach((btn) => {
+      const key = btn.dataset.themeChoice ?? ''
+      if (themeLabels[key]) btn.textContent = themeLabels[key]
+    })
+    const search = document.getElementById('search') as HTMLInputElement | null
+    if (search) search.placeholder = vi ? 'Tìm nút…' : 'Search nodes...'
+    const infoTitle = document.querySelector('#info-panel h3')
+    if (infoTitle) infoTitle.textContent = vi ? 'Thông tin nút' : 'Node Info'
+    const emptyInfo = document.querySelector('#info-content .empty')
+    if (emptyInfo) {
+      const next = vi ? 'Chọn một nút để xem chi tiết' : 'Click a node to inspect it'
+      if (emptyInfo.textContent !== next) emptyInfo.textContent = next
+    }
+    const legendTitle = document.querySelector('#legend-wrap h3')
+    if (legendTitle) {
+      const isCommunity = PAGE === COMMUNITY_PAGE_FILE
+      legendTitle.textContent = vi ? (isCommunity ? 'Loại nút' : 'Cộng đồng') : (isCommunity ? 'Types' : 'Communities')
+    }
+    const selectAllLabel = document.querySelector('#legend-wrap label, #select-all-wrap label')
+    if (selectAllLabel) {
+      for (const node of [...selectAllLabel.childNodes]) {
+        if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+          node.textContent = vi ? ' Chọn tất cả' : ' Select All'
+        }
       }
     }
-  }
-  const stats = document.getElementById('stats')
-  if (stats?.textContent) {
-    const orig = stats.dataset.nxOrig ?? stats.textContent
-    stats.dataset.nxOrig = orig
-    stats.textContent = vi
-      ? orig
-        .replace(/\bnodes?\b/g, 'nút')
-        .replace(/\bedges?\b/g, 'cạnh')
-        .replace(/\bcommunit(?:y|ies)\b/g, 'cộng đồng')
-        .replace(/\btop (\d+) of (\d+)\b/g, 'top $1 / $2')
-      : orig
-  }
-  const commHead = document.getElementById('community-name')
-  if (commHead) {
-    for (const node of [...commHead.childNodes]) {
-      if (node.nodeType === Node.TEXT_NODE && /Community:|Cộng đồng:/.test(node.textContent ?? '')) {
-        node.textContent = vi ? 'Cộng đồng: ' : 'Community: '
+    document.querySelectorAll<HTMLElement>('.legend-label').forEach((el) => {
+      const text = el.textContent ?? ''
+      if (!text) return
+      const orig = el.dataset.nxOrig ?? text
+      el.dataset.nxOrig = orig
+      const next = localizeCommunityText(orig, vi)
+      if (el.textContent !== next) el.textContent = next
+    })
+    const stats = document.getElementById('stats')
+    if (stats?.textContent) {
+      const orig = stats.dataset.nxOrig ?? stats.textContent
+      stats.dataset.nxOrig = orig
+      const next = vi
+        ? orig
+          .replace(/\bnodes?\b/g, 'nút')
+          .replace(/\bedges?\b/g, 'cạnh')
+          .replace(/\bcommunit(?:y|ies)\b/g, 'cộng đồng')
+          .replace(/\btop (\d+) of (\d+)\b/g, 'top $1 / $2')
+        : orig
+      if (stats.textContent !== next) stats.textContent = next
+    }
+    const commHead = document.getElementById('community-name')
+    if (commHead) {
+      for (const node of [...commHead.childNodes]) {
+        if (node.nodeType === Node.TEXT_NODE && /Community:|Cộng đồng:/.test(node.textContent ?? '')) {
+          node.textContent = vi ? 'Cộng đồng: ' : 'Community: '
+        }
       }
     }
-  }
-  const commMeta = document.getElementById('community-meta')
-  if (commMeta?.textContent) {
-    const orig = commMeta.dataset.nxOrig ?? commMeta.textContent
-    commMeta.dataset.nxOrig = orig
-    commMeta.textContent = vi
-      ? orig.replace(/\bmembers?\b/g, 'thành viên').replace(/showing (\d+) by degree/g, 'hiển thị $1 nút liên kết cao')
-      : orig
+    const commMeta = document.getElementById('community-meta')
+    if (commMeta?.textContent) {
+      const orig = commMeta.dataset.nxOrig ?? commMeta.textContent
+      commMeta.dataset.nxOrig = orig
+      const next = vi
+        ? orig.replace(/\bmembers?\b/g, 'thành viên').replace(/showing (\d+) by degree/g, 'hiển thị $1 nút liên kết cao')
+        : orig
+      if (commMeta.textContent !== next) commMeta.textContent = next
+    }
+  } finally {
+    applyingLocale = false
   }
 }
 
-let pendingLocale: unknown = null
+function installLocaleObserver(): void {
+  if (observerInstalled || typeof MutationObserver === 'undefined') return
+  const targets = KIND === 'tree'
+    ? [document.getElementById('tree-svg')].filter(Boolean)
+    : [document.getElementById('info-content'), document.getElementById('legend'), document.getElementById('stats')].filter(Boolean)
+  if (!targets.length) return
+  observerInstalled = true
+  const observer = new MutationObserver(() => {
+    if (applyingLocale) return
+    if (pendingLocale !== null) applyLocale(pendingLocale)
+  })
+  for (const target of targets) {
+    observer.observe(target as Node, { childList: true, subtree: true, characterData: false })
+  }
+}
+
 ipcRenderer.on(PAGE_THEME_CHANNEL, (_event, pref: unknown) => applyTheme(pref))
 ipcRenderer.on(PAGE_LOCALE_CHANNEL, (_event, locale: unknown) => {
   pendingLocale = locale
+  installLocaleObserver()
   applyLocale(locale)
 })
 
 window.addEventListener('DOMContentLoaded', () => {
+  installLocaleObserver()
   if (pendingLocale !== null) applyLocale(pendingLocale)
   if (KIND === 'graph') {
-    void installBridge().then((ok) => ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__bridge__', bridge: ok, tab: KIND, via: 'boot' }))
+    void installBridge().then((ok) => {
+      if (pendingLocale !== null) applyLocale(pendingLocale)
+      ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__bridge__', bridge: ok, tab: KIND, via: 'boot' })
+    })
   } else {
     ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__boot__', tab: KIND, via: 'boot' })
   }
 })
 window.addEventListener('load', () => {
+  installLocaleObserver()
   if (pendingLocale !== null) applyLocale(pendingLocale)
+  scheduleTreeFit()
 })

@@ -19,7 +19,7 @@
   justify-content: safe center;
   gap: 22px;
   width: 100%;
-  max-width: 560px;
+  max-width: 640px;
   min-height: 100%;
   padding: 32px;
 }
@@ -42,6 +42,7 @@
   font-style: italic;
   line-height: 1.45;
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .welcome-head p.mono { font-style: normal; font-size: 11.5px; }
 .welcome-icon {
@@ -166,9 +167,10 @@
   background: linear-gradient(90deg, var(--blue), var(--teal));
   transition: width .35s cubic-bezier(.22, .9, .25, 1);
 }
-.indexing-wu .phase-note, .indexing-wu .task-panel > p { margin: 0 4px 8px; font-size: 12px; }
-/* Ô ghi chú tiến độ: cao cố định 2 dòng, cắt phần dài (đủ câu ở title) để thẻ không đổi chiều cao. */
-.indexing-wu .phase-note { min-height: calc(2 * 1.45em); line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.indexing-wu .phase-note, .indexing-wu .task-panel > p { margin: 0 4px 6px; font-size: 12px; }
+.indexing-wu .task-panel > .inline-message { margin: 6px 0 0; }
+/* Ô ghi chú tiến độ: gọn 1–2 dòng, cắt phần dài (đủ câu ở title) để thẻ không đổi chiều cao đột ngột. */
+.indexing-wu .phase-note { min-height: 1.45em; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 @keyframes welcome-spin { to { rotate: 360deg; } }
 @media (prefers-reduced-motion: reduce) {
   .indexing-wu .welcome-icon svg { animation: none; }

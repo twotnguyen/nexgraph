@@ -6,6 +6,7 @@ import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { Icon } from '../../shared/ui/icons'
 import { PopoverMenu } from '../../shared/ui/PopoverMenu'
+import { confirmAction, runConfirmed } from '../../shared/ui/ConfirmDialog'
 import { BranchPicker } from './BranchPicker'
 import { GitHistory } from './GitHistory'
 import { StashSection } from './StashSection'
@@ -136,14 +137,18 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
   const canCommit = !!draft.trim() && !busy && !!status && !status.conflicts.length && (amend ? !!status.lastCommit && !status.lastCommit.pushed : !!status.staged.length)
   const commit = () => {
     if (!api || !canCommit) return
-    if (amend && !window.confirm(tr('Amend sẽ thay commit cuối trên máy này và không tự push. Nhánh remote đã biết sẽ được kiểm tra trước khi thực hiện. Tiếp tục?'))) return
-    void act(async () => {
+    const runCommit = () => void act(async () => {
       const authors = coAuthor.enabled ? coAuthor.value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean) : []
       const sha = await api.commit(projectId, draft.trim(), amend, authors)
       setDraft('')
       setAmend(false)
       setNotice({ parts: [msg('Đã {action} {sha}', { action: amend ? 'amend' : 'commit', sha })] })
     })
+    if (amend) {
+      runConfirmed({ message: tr('Amend sẽ thay commit cuối trên máy này và không tự push. Nhánh remote đã biết sẽ được kiểm tra trước khi thực hiện. Tiếp tục?'), confirmLabel: tr('Tiếp tục') }, runCommit)
+      return
+    }
+    runCommit()
   }
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); commit() }
@@ -151,14 +156,13 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
   const suggest = () => {
     if (!api || !status?.staged.length) return
     const initialDraft = draft
-    if (initialDraft.trim() && !window.confirm(tr('Viết lại thông điệp commit hiện tại bằng AI?'))) return
-    void act(async () => {
+    const runSuggest = () => void act(async () => {
       const settings = await window.nexgraph.ai.getSettings()
       const target = consentTargetForSettings(settings)
       if (!target || settings.runtime === 'antigravity-cli') throw new Error(tr('Hãy chọn model AI trong Cài đặt để viết thông điệp commit.'))
       if (!await window.nexgraph.ai.hasConsent(projectId, target)) {
         const destination = target.baseUrl ? `\n${target.baseUrl}` : ''
-        if (!window.confirm(tr('Gửi diff đã stage của dự án tới {provider} / {model}{destination} để viết thông điệp commit?', { provider: target.provider, model: settings.model, destination }))) return
+        if (!(await confirmAction({ message: tr('Gửi diff đã stage của dự án tới {provider} / {model}{destination} để viết thông điệp commit?', { provider: target.provider, model: settings.model, destination }), confirmLabel: tr('Đồng ý và gửi') }))) return
         const current = await window.nexgraph.ai.getSettings()
         if (!sameConsentTarget(target, consentTargetForSettings(current)) || current.model !== settings.model) throw new Error(tr('Nhà cung cấp AI đã thay đổi. Hãy thử lại.'))
         await window.nexgraph.ai.grantConsent(projectId, target)
@@ -166,6 +170,11 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
       const result = await api.suggestMessage(projectId)
       setDraft((current) => current === initialDraft ? result : current)
     })
+    if (initialDraft.trim()) {
+      runConfirmed({ message: tr('Viết lại thông điệp commit hiện tại bằng AI?'), confirmLabel: tr('Viết lại') }, runSuggest)
+      return
+    }
+    runSuggest()
   }
   const remote = (op: 'fetch' | 'pull' | 'push') => {
     if (api) void act(() => api.remote(projectId, op), msg('Git {op} thành công', { op }))
@@ -187,7 +196,9 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
     const cut = change.path.lastIndexOf('/') + 1
     const restore = () => {
       const question = change.status === '?' ? tr('Chuyển “{path}” vào Thùng rác?', { path: change.path }) : tr('Bỏ thay đổi chưa stage của “{path}”?', { path: change.path })
-      if (window.confirm(question)) void act(() => api.restore(projectId, change.path))
+      runConfirmed({ message: question, confirmLabel: change.status === '?' ? tr('Chuyển vào Thùng rác') : tr('Bỏ thay đổi'), danger: true }, () => {
+        void act(() => api.restore(projectId, change.path))
+      })
     }
     return <li key={`${conflict ? 'c' : staged ? 's' : 'u'}:${change.path}`} className="git-row">
       <button type="button" className="git-file" title={change.from ? `${change.from} → ${change.path}` : change.path}
@@ -202,7 +213,14 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
       {!conflict && !staged && <button type="button" className="git-icon" disabled={busy} aria-label={tr('Bỏ thay đổi {path}', { path: change.path })} title={change.status === '?' ? tr('Chuyển vào Thùng rác') : tr('Bỏ thay đổi')} onClick={restore}><Icon name="trash" size={13} /></button>}
       <span className="git-status" data-status={conflict ? 'U' : change.status} title={conflict ? tr('Xung đột') : labels[change.status] ?? change.status}>{conflict ? 'U' : change.status === '?' ? 'U' : change.status}</span>
       <input type="checkbox" checked={staged} disabled={busy} aria-label={conflict ? tr('Đánh dấu {path} đã giải quyết', { path: change.path }) : staged ? tr('Bỏ stage {path}', { path: change.path }) : tr('Stage {path}', { path: change.path })}
-        onChange={() => { if (conflict && !window.confirm(tr('Đánh dấu “{path}” đã giải quyết? Hãy lưu và xoá mọi dấu xung đột trước.', { path: change.path }))) return; void (staged ? unstage([change.path]) : stage([change.path])) }} />
+        onChange={() => {
+          const runToggle = () => { void (staged ? unstage([change.path]) : stage([change.path])) }
+          if (conflict) {
+            runConfirmed({ message: tr('Đánh dấu “{path}” đã giải quyết? Hãy lưu và xoá mọi dấu xung đột trước.', { path: change.path }), confirmLabel: tr('Đánh dấu đã giải quyết') }, runToggle)
+            return
+          }
+          runToggle()
+        }} />
     </li>
   }
   const section = (title: string, rows: GitRow[], bulk?: 'stage' | 'unstage') => {

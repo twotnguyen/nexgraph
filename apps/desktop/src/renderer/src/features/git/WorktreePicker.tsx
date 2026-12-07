@@ -4,6 +4,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { fuzzyFilter } from '../../shared/lib/fuzzy'
 import { Icon } from '../../shared/ui/icons'
 import { Highlight, Picker } from '../../shared/ui/Picker'
+import { runConfirmed } from '../../shared/ui/ConfirmDialog'
 import { tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import './git-panel.css'
@@ -81,11 +82,14 @@ export function WorktreePicker({ projectId, onClose, onOpen }: {
   }
 
   const remove = (worktree: GitWorktree) => {
-    if (!api || busyRef.current || !window.confirm(tr('Xóa worktree “{name}”?\nThư mục {path} sẽ bị xóa khỏi đĩa; nhánh vẫn được giữ.', { name: label(worktree).name, path: worktree.path }))) return
-    void run(tr('Đang xóa worktree…'), async () => {
-      await api.worktreeRemove(projectId, worktree.path)
-      changed()
-      await load()
+    if (!api || busyRef.current) return
+    runConfirmed({ message: tr('Xóa worktree “{name}”?\nThư mục {path} sẽ bị xóa khỏi đĩa; nhánh vẫn được giữ.', { name: label(worktree).name, path: worktree.path }), confirmLabel: tr('Xóa'), danger: true }, () => {
+      if (busyRef.current) return
+      void run(tr('Đang xóa worktree…'), async () => {
+        await api.worktreeRemove(projectId, worktree.path)
+        changed()
+        await load()
+      })
     })
   }
 

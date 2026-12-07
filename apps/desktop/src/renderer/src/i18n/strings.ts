@@ -170,7 +170,7 @@ const viStrings = {
     pagesDesc: 'Trang đồ thị tương tác, cây cộng đồng và luồng gọi.',
     flowsDesc: 'Các luồng thực thi từ điểm vào, phát từng bước.',
     aiSettings: 'Cài đặt AI',
-    aiSettingsDesc: 'API key, model và kiểm tra kết nối cho trợ lý chỉ đọc.',
+    aiSettingsDesc: 'API key, model và kiểm tra kết nối cho trợ lý AI.',
     mapDesc: 'Toàn cảnh cả dự án, phóng to tới từng tệp.',
     graphDesc: 'Node và cạnh quanh một điểm, tìm đường, vùng ảnh hưởng.',
     treeDesc: 'Thư mục → tệp → lớp → hàm.',
@@ -305,7 +305,7 @@ const viStrings = {
     consentTitle: 'Gửi dữ liệu tới nhà cung cấp AI',
     consentBody: (project: string, provider: string, endpoint: string, model: string) =>
       `Câu hỏi, ngữ cảnh đồ thị và nội dung tệp mà trợ lý đọc trong dự án ${project} có thể được gửi đến ${provider} tại ${endpoint} (model ${model}).`,
-    consentOk: 'Đồng ý và gửi', consentCancel: 'Huỷ',
+    consentOk: 'Đồng ý và gửi', consentCancel: 'Hủy',
     errors: {
       ai_not_configured: 'Chưa cấu hình trợ lý AI.', ai_unauthorized: 'API key bị từ chối. Kiểm tra lại trong Cài đặt.',
       ai_unreachable: 'Không kết nối được tới nhà cung cấp AI.', ai_bad_response: 'Nhà cung cấp AI trả về dữ liệu không hợp lệ.',
@@ -319,9 +319,9 @@ const viStrings = {
     } as Record<string, string>
   },
   flows: {
-    search: 'Tìm luồng theo tên hàm, route, bước…',
+    search: 'Tìm luồng…',
     kindAll: 'Tất cả',
-    kinds: { main: 'main', route: 'route', cli: 'CLI', event: 'sự kiện', root: 'gốc' },
+    kinds: { main: 'Main', route: 'Route', cli: 'CLI', event: 'Sự kiện', root: 'Gốc' },
     meta: (steps: number, files: number) => `${steps} bước · ${files} tệp`,
     criticality: (pct: number) => `Mức quan trọng ${pct}%`,
     shown: (n: number, total: number) => `Hiện ${n}/${total} luồng`,
@@ -534,7 +534,19 @@ const viStrings = {
     none: 'Không có liên kết',
     out: (type: string, n: number) => `${type} → (${n})`,
     in: (type: string, n: number) => `← ${type} (${n})`,
-    summary: (degree: number, community: string | null) => (community ? `${degree} liên kết · cụm ${community}` : `${degree} liên kết`),
+    summary: (degree: number, community: string | null) => {
+      if (!community) return `${degree} liên kết`
+      const trimmed = community.trim()
+      const m = /^Community\s+(\d+)$/.exec(trimmed)
+      const label = m
+        ? `Cộng đồng ${m[1]}`
+        : trimmed.startsWith('Cluster around ')
+          ? `Cụm quanh ${trimmed.slice('Cluster around '.length)}`
+          : /^(?:Cụm|Cộng đồng)\b/i.test(trimmed)
+            ? trimmed
+            : `cụm ${trimmed}`
+      return `${degree} liên kết · ${label}`
+    },
     more: (files: { file: string | null; count: number }[]) =>
       `+${files.reduce((n, f) => n + f.count, 0)} trong ${files.length} tệp: ${files.map((f) => `${f.file ?? '(ngoài tệp)'} (${f.count})`).join(', ')}`,
     readSection: 'Đọc mục',
@@ -896,7 +908,7 @@ const enStrings: typeof viStrings = {
     pagesDesc: 'Interactive graph, community tree and call flow pages.',
     flowsDesc: 'Execution flows from entry points, step by step.',
     aiSettings: 'AI settings',
-    aiSettingsDesc: 'API key, model and connection test for the read-only assistant.',
+    aiSettingsDesc: 'API key, model and connection test for the AI assistant.',
     mapDesc: 'Whole-project overview, zoom in down to individual files.',
     graphDesc: 'Nodes and edges around a point, path finding and impact area.',
     treeDesc: 'Folders → files → classes → functions.',
@@ -1047,9 +1059,9 @@ const enStrings: typeof viStrings = {
     } as Record<string, string>
   },
   flows: {
-    search: 'Search flows by function name, route, step…',
+    search: 'Search flows…',
     kindAll: 'All',
-    kinds: { main: 'main', route: 'route', cli: 'CLI', event: 'event', root: 'root' },
+    kinds: { main: 'Main', route: 'Route', cli: 'CLI', event: 'Event', root: 'Root' },
     meta: (steps: number, files: number) => `${steps} ${plural(steps, 'step', 'steps')} · ${files} ${plural(files, 'file', 'files')}`,
     criticality: (pct: number) => `Importance ${pct}%`,
     shown: (n: number, total: number) => `Showing ${n}/${total} ${plural(total, 'flow', 'flows')}`,
@@ -1264,9 +1276,12 @@ const enStrings: typeof viStrings = {
     none: 'No connections',
     out: (type: string, n: number) => `${type} → (${n})`,
     in: (type: string, n: number) => `← ${type} (${n})`,
-    summary: (degree: number, community: string | null) => (community
-      ? `${degree} ${plural(degree, 'connection', 'connections')} · cluster ${community}`
-      : `${degree} ${plural(degree, 'connection', 'connections')}`),
+    summary: (degree: number, community: string | null) => {
+      if (!community) return `${degree} ${plural(degree, 'connection', 'connections')}`
+      const trimmed = community.trim()
+      const label = /^(?:Cluster|Community)\b/i.test(trimmed) ? trimmed : `cluster ${trimmed}`
+      return `${degree} ${plural(degree, 'connection', 'connections')} · ${label}`
+    },
     more: (files: { file: string | null; count: number }[]) =>
       `+${files.reduce((n, f) => n + f.count, 0)} in ${files.length} ${plural(files.length, 'file', 'files')}: ${files.map((f) => `${f.file ?? '(outside file)'} (${f.count})`).join(', ')}`,
     readSection: 'Read section',

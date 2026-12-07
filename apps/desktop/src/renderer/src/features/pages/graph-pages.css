@@ -21,7 +21,7 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: none;
-  color: var(--color-text-muted);
+  color: var(--color-muted);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
@@ -73,7 +73,7 @@
 .graph-pages-selection-head button {
   border: 0;
   background: none;
-  color: var(--color-text-muted);
+  color: var(--color-muted);
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
@@ -86,7 +86,7 @@
   margin: 8px 0 0;
 }
 
-.graph-pages-selection dt { color: var(--color-text-muted); }
+.graph-pages-selection dt { color: var(--color-muted); }
 .graph-pages-selection dd { margin: 0; overflow-wrap: anywhere; }
 .graph-pages-selection p { margin: 6px 0 0; }
 
@@ -109,7 +109,7 @@
   cursor: pointer;
 }
 
-.graph-pages-action:hover:not(:disabled) { border-color: var(--color-accent, #4e79a7); }
+.graph-pages-action:hover:not(:disabled) { border-color: var(--blue); }
 .graph-pages-action:disabled { opacity: 0.45; cursor: default; }
 
 /* NG-ACT-3: thanh quay lại khi đang xem đồ thị thành viên một cộng đồng */
@@ -134,4 +134,4 @@
   cursor: pointer;
 }
 
-.graph-pages-community-name { color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-pages-community-name { color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import type { DocSection, GraphNode, NodeExplain } from '@nexgraph/contracts/graph-types'
-import { vi } from '../../i18n/strings'
+import { tr, vi } from '../../i18n/strings'
 import { kindLabel, kindStyle } from './kindStyle'
 import { NodeMemory } from './NodeMemory'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -77,26 +77,32 @@ function ReadSection({ projectId, node }: { projectId: string; node: GraphNode }
   )
 }
 
-export function NodeInspector({ node, onOpenCode, projectId, onOpenNode }: {
+export function NodeInspector({ node, onOpenCode, projectId, onOpenNode, onClose }: {
   node: GraphNode | null
   onOpenCode?: (file: string, line: number, lineEnd?: number) => void
   /** Khi có: hiện mục "Giải thích" (láng giềng theo loại cạnh). */
   projectId?: string
   onOpenNode?: (node: GraphNode) => void
+  onClose?: () => void
 }) {
-  if (!node) return <aside className="inspector muted">{vi.graph.nothingSelected}</aside>
+  if (!node) return <aside className="inspector muted is-empty">{vi.graph.nothingSelected}</aside>
   const where = node.file ? (node.line_start ? `${node.file}:${node.line_start}–${node.line_end ?? node.line_start}` : node.file) : null
   const color = kindStyle(node.kind).color
   return (
     <aside className="inspector">
-      <h3>{node.label}</h3>
+      <div className="inspector-head">
+        <h3>{node.label}</h3>
+        {onClose && (
+          <button type="button" className="inspector-close" aria-label={tr('Đóng chi tiết nút')} title={tr('Đóng')} onClick={onClose}>×</button>
+        )}
+      </div>
       <p><span className="kind inspector-kind-pill" style={{ '--kind-c': color, color } as CSSProperties}>{kindLabel(node.kind)}</span></p>
       {where && node.file && (
         <p className="mono inspector-path" title={where}>
           {breakablePath(node.file)}{node.line_start ? `:${node.line_start}–${node.line_end ?? node.line_start}` : ''}
         </p>
       )}
-      {node.signature && <p className="mono">{node.signature}</p>}
+      {node.signature && <p className="mono inspector-sig">{node.signature}</p>}
       {node.is_test && <p>{vi.graph.isTest}</p>}
       {node.origin === 'llm' && <p className="ai-inferred" role="note">{vi.graph.aiInferred}</p>}
       {node.file && !isVirtualSource(node.file) && onOpenCode && (

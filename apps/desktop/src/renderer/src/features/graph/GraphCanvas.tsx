@@ -29,6 +29,8 @@ interface Props {
   overlay?: { nodes: GraphNode[]; edges: GraphEdge[] } | null
   onClearOverlay?: () => void
   onBackToRoot?: () => void
+  onPaneClick?: () => void
+  hideBackToRoot?: boolean
 }
 
 const toFlowEdges = (edges: GraphEdge[], strong: boolean, routes: Record<string, { x: number; y: number }[]> = {}): Edge[] =>
@@ -62,7 +64,7 @@ export async function fallbackRoot(projectId: string): Promise<string | null> {
   }
 }
 
-export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId, onSelect, highlights, onNodeContextMenu, overlay, onClearOverlay, onBackToRoot }: Props) {
+export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId, onSelect, highlights, onNodeContextMenu, overlay, onClearOverlay, onBackToRoot, onPaneClick, hideBackToRoot }: Props) {
   const theme = useTheme()
   const locale = useLocale()
   const [center, setCenter] = useState(focusNodeId ?? startNodeId)
@@ -159,29 +161,30 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
     return ids
   }, [hover, view])
   const nodes = useMemo<Node<DotData>[]>(
-    () =>
-      view
-        ? [...view.raw.values()].map((n) => {
-            // Vùng overlay (đường đi, "Tô luồng trên graph"): mọi nút được trích dẫn phải nổi bật,
-            // kể cả khi không tìm được cạnh nào — trước đây nút vẽ màu thường nên như "không tô".
-            const h = highlights?.[n.id] ?? (overlay ? 'current' : undefined)
-            const size = view.boxes ? BOX_W : view.size[n.id]
-            return {
-              id: n.id,
-              type: view.boxes ? 'box' : 'dot',
-              className: near && !near.has(n.id) ? 'dim' : undefined,
-              position: view.pos[n.id] ?? { x: 0, y: 0 },
-              initialWidth: size,
-              initialHeight: view.boxes ? BOX_H : size,
-              data: {
-                label: n.label, sub: n.kind, size,
-                color: h ? HIGHLIGHT_COLORS[h] : kindStyle(n.kind).color,
-                tag: h && h !== 'current' && h !== 'visited' ? vi.changes.tag[h] : undefined,
-                strong: n.id === center || overlay != null || h === 'changed' || h === 'gap' || h === 'current'
-              }
-            }
-          })
-        : [],
+    () => {
+      if (!view) return []
+      const stepping = !!highlights && Object.values(highlights).some((v) => v === 'current' || v === 'visited')
+      return [...view.raw.values()].map((n) => {
+        // Ở thẻ Luồng (`current`/`visited`), chỉ tô đúng bước hiện tại và bước đã qua; bước sắp tới giữ trung tính.
+        // Ở overlay đường đi / AI tô sáng, tô nổi mọi nút trong overlay nhưng vẫn ưu tiên highlight riêng (vd. `changed`).
+        const h = highlights?.[n.id] ?? (overlay && !stepping ? 'current' : undefined)
+        const size = view.boxes ? BOX_W : view.size[n.id]
+        return {
+          id: n.id,
+          type: view.boxes ? 'box' : 'dot',
+          className: near && !near.has(n.id) ? 'dim' : undefined,
+          position: view.pos[n.id] ?? { x: 0, y: 0 },
+          initialWidth: size,
+          initialHeight: view.boxes ? BOX_H : size,
+          data: {
+            label: n.label, sub: n.kind, size,
+            color: h ? HIGHLIGHT_COLORS[h] : kindStyle(n.kind).color,
+            tag: h && h !== 'current' && h !== 'visited' ? vi.changes.tag[h] : undefined,
+            strong: (!overlay && n.id === center) || (overlay != null && !stepping) || h === 'changed' || h === 'gap' || h === 'current'
+          }
+        }
+      })
+    },
     [view, highlights, center, near, overlay, locale]
   )
   const edges = useMemo<Edge[]>(
@@ -200,13 +203,18 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
     return false
   }, [view, hover])
   const toolbar = useMemo(
-    () => (
-      <div className="graph-toolbar">
-        <button type="button" onClick={() => { onClearOverlay?.(); setCenter(startNodeId); onBackToRoot?.() }}>{vi.graph.backToRoot}</button>
-        {overlay && onClearOverlay && <button type="button" onClick={onClearOverlay}>{vi.path.clear}</button>}
-      </div>
-    ),
-    [startNodeId, overlay, onClearOverlay, onBackToRoot, locale]
+    () => {
+      const showBack = !hideBackToRoot && !(overlay && !onClearOverlay && !onBackToRoot)
+      const showClear = Boolean(overlay && onClearOverlay)
+      if (!showBack && !showClear) return null
+      return (
+        <div className="graph-toolbar">
+          {showBack && <button type="button" onClick={() => { onClearOverlay?.(); setCenter(startNodeId); onBackToRoot?.() }}>{vi.graph.backToRoot}</button>}
+          {showClear && <button type="button" onClick={onClearOverlay}>{vi.path.clear}</button>}
+        </div>
+      )
+    },
+    [startNodeId, overlay, onClearOverlay, onBackToRoot, hideBackToRoot, locale]
   )
 
   return (
@@ -222,7 +230,7 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
       )}
       {view && view.raw.size > 0 && (
         <ReactFlow className="dot-graph" data-dense={denseHover || undefined} colorMode={theme} key={overlay ? 'overlay' : center} nodes={nodes} edges={edges} nodeTypes={dotNodeTypes} edgeTypes={dotEdgeTypes}
-          onNodeMouseEnter={(_, n) => setHover(n.id)} onNodeMouseLeave={() => setHover(null)} onNodeClick={onNodeClick} onNodeContextMenu={onContextMenu}
+          onNodeMouseEnter={(_, n) => setHover(n.id)} onNodeMouseLeave={() => setHover(null)} onNodeClick={onNodeClick} onNodeContextMenu={onContextMenu} onPaneClick={onPaneClick}
           nodesDraggable={false} minZoom={0.2}>
           <Background />
           <Controls showInteractive={false} />

@@ -35,6 +35,7 @@ interface Props {
   graphContext?: AgentContextItem
   beforePrompt?: () => Promise<void>
   onInspect?: (inspection: AgentInspection) => void
+  onCloseInspect?: (id: string) => void
   onClose?: () => void
   onConnectOpenCode?: () => void
   onOpenCode: (file: string, line: number, lineEnd?: number) => void
@@ -136,7 +137,7 @@ export function AgentPanel(props: Props) {
   return <ProjectAgentPanel key={props.projectId} {...props} />
 }
 
-function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, activeFile, getEditorContext, graphContext, beforePrompt, onInspect, onClose, onConnectOpenCode, onOpenCode, onHighlight, onOpenSettings, dock, onToggleDock, ask }: Props) {
+function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, activeFile, getEditorContext, graphContext, beforePrompt, onInspect, onCloseInspect, onClose, onConnectOpenCode, onOpenCode, onHighlight, onOpenSettings, dock, onToggleDock, ask }: Props) {
   const [view, setView] = useState<'chat' | 'history' | 'settings'>('chat')
   const [cfg, setCfg] = useState<AiSettings | null>(null)
   const [msgs, setMsgs] = useState<Msg[]>([])
@@ -567,7 +568,8 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
     }
     const selectedModel = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)
     if (value.images.length && selectedModel?.supportsImages === false) { setError(msg('Model hiện tại không nhận ảnh. Hãy đổi sang model hỗ trợ hình ảnh.')); return }
-    if (value.images.some((image) => cfg?.runtime === 'antigravity-cli') && !window.confirm(tr('Gemini có thể không nhận ảnh trong phiên bản CLI này. Nếu không hỗ trợ, lượt gửi sẽ báo lỗi rõ ràng. Tiếp tục?'))) return
+    if (value.images.some((image) => cfg?.runtime === 'antigravity-cli')
+      && !(await confirmAction({ message: tr('Gemini có thể không nhận ảnh trong phiên bản CLI này. Nếu không hỗ trợ, lượt gửi sẽ báo lỗi rõ ràng. Tiếp tục?'), confirmLabel: tr('Tiếp tục') }))) return
     if (busy || activeRun.current || queueRef.current.some((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, scope.current))) {
       const target = scope.current
       if (!target || !cfg?.model) { setError(msg('Chưa cấu hình trợ lý AI. Mọi tính năng khác vẫn dùng được.')); return }
@@ -644,6 +646,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
       if (allow && !web) await beforePrompt?.()
       if (!mounted.current || !visible.current || modePending.current || !modeOk() || turn.current !== current || current?.cancelled) return
       await window.nexgraph.agent.approve(projectId, id, allow)
+      if (!allow) onCloseInspect?.(id)
     })().catch((e) => {
       if (mounted.current) setError(errorMessage(e))
     })

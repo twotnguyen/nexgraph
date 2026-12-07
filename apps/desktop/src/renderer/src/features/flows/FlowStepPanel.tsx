@@ -23,6 +23,14 @@ export function FlowStepPanel({
 }: Props) {
   const currentStep = steps[currentIndex]
   const node = currentStep?.node
+  const stepLabel = (s: FlowStep): string => s.display_label ?? s.node.label
+  const callerText = (s: FlowStep): string => {
+    if (s.caller_label) return s.caller_label
+    if (!s.caller) return ''
+    const matched = steps.find((item) => item.node.id === s.caller)
+    if (matched) return stepLabel(matched)
+    return s.caller.split('::').pop()?.split('#')[0] ?? s.caller
+  }
 
   const handleOpenCode = () => {
     if (node?.file && node.line_start != null) {
@@ -58,7 +66,7 @@ export function FlowStepPanel({
               aria-pressed={isCurrent}
             >
               <span className="step-num">{idx + 1}</span>
-              <span className="step-name" title={s.node.label}>{s.node.label}</span>
+              <span className="step-name" title={stepLabel(s)}>{stepLabel(s)}</span>
             </div>
           )
         })}
@@ -66,7 +74,7 @@ export function FlowStepPanel({
 
       {node && (
         <div className="step-detail-card">
-          <div className="detail-node-name" title={node.label}>{node.label}</div>
+          <div className="detail-node-name" title={stepLabel(currentStep)}>{stepLabel(currentStep)}</div>
           {node.file && (
             <div className="detail-location" title={`${node.file}:${node.line_start ?? 1}`}>
               {node.file}:{node.line_start ?? 1}
@@ -75,7 +83,7 @@ export function FlowStepPanel({
           )}
           {currentStep.caller && currentStep.line != null && (
             <div className="muted small">
-              {vi.flows.calledFrom(currentStep.caller.split('::').pop()?.split('#')[0] ?? currentStep.caller, currentStep.line)}
+              {vi.flows.calledFrom(callerText(currentStep), currentStep.line)}
             </div>
           )}
           {codeSlice && (

@@ -546,7 +546,10 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
               >
                 {compact && indent > 0 && <span aria-hidden="true" className="tree-indent" style={{ width: indent }} />}
                 {canOpen ? (
-                  <button type="button" tabIndex={-1} className="twisty" aria-label={`${isOpen ? vi.tree.collapse : vi.tree.expand} ${n.label}`}
+                  <button type="button" tabIndex={-1} className="twisty"
+                    aria-label={file
+                      ? (isOpen ? tr('Thu gọn ký hiệu trong {name}', { name: n.label }) : tr('Mở rộng ký hiệu trong {name}', { name: n.label }))
+                      : `${isOpen ? vi.tree.collapse : vi.tree.expand} ${n.label}`}
                     onClick={(e) => { e.stopPropagation(); hideTooltip(); e.currentTarget.parentElement?.focus(); toggle(n.id) }}>
                     <Icon name="chevron" size={compact ? 12 : 14} />
                   </button>

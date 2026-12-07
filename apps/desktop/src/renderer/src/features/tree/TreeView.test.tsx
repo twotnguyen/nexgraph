@@ -61,7 +61,7 @@ describe('TreeView', () => {
     const onOpenNode = vi.fn()
     render(<TreeView projectId="p1" onOpenNode={onOpenNode} onOpenCode={onOpenCode} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Mở src' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'Mở app.py' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Mở rộng ký hiệu trong app.py' }))
     await screen.findByRole('treeitem', { name: 'a' })
     const labels = screen.getAllByRole('treeitem').map((i) => i.getAttribute('aria-label'))
     expect(labels.indexOf('a')).toBeLessThan(labels.indexOf('b'))
@@ -109,7 +109,7 @@ describe('TreeView', () => {
     expect(await screen.findByRole('treeitem', { name: 'app.py' })).toBeVisible()
     expect(index).not.toHaveBeenCalled()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Mở app.py' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Mở rộng ký hiệu trong app.py' }))
     expect(await screen.findByRole('treeitem', { name: 'a' })).toBeVisible()
     entries = [{ path: 'src/nest-cli.json', name: 'nest-cli.json', kind: 'file' }, ...entries]
     tree.rerender(explorer(1))

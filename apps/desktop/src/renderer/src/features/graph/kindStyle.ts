@@ -39,5 +39,5 @@ export type HighlightKind = 'changed' | 'impacted' | 'test' | 'gap' | 'current' 
 // Màu ngữ nghĩa của vùng ảnh hưởng và luồng (spec §5.9): ảnh hưởng, test, chưa có test, bước luồng.
 export const HIGHLIGHT_COLORS: Record<HighlightKind, string> = {
   changed: 'var(--orange)', impacted: 'var(--orange)', test: 'var(--green)', gap: 'var(--color-error-red)',
-  current: 'var(--magenta)', visited: 'var(--magenta)'
+  current: 'var(--magenta)', visited: 'var(--teal)'
 }
