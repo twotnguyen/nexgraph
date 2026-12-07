@@ -213,4 +213,22 @@ describe('EngineSupervisor', () => {
     await sup.stop()
     expect(handle.stop).toHaveBeenCalled()
   })
+
+  it('concurrent stop() calls both await the in-flight handle.stop()', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const { handle } = fakeHandle()
+    handle.stop = vi.fn(() => gate)
+    const { sup } = setup(vi.fn(async () => handle))
+    await sup.startEngine()
+    let secondDone = false
+    const first = sup.stop()
+    const second = sup.stop().then(() => { secondDone = true })
+    await Promise.resolve()
+    expect(secondDone).toBe(false)
+    release()
+    await Promise.all([first, second])
+    expect(secondDone).toBe(true)
+    expect(handle.stop).toHaveBeenCalledTimes(1)
+  })
 })

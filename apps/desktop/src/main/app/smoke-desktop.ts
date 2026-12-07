@@ -405,8 +405,11 @@ export async function runWorkspaceAcceptanceSmoke(projectName: string, expectWeb
   architecture.click()
   await waitFor(() => document.querySelector('.arch-canvas .react-flow__node'), 'nút Kiến trúc')
 
-  const projectPath = document.querySelector('.ws-head .mono')?.textContent?.normalize('NFC') ?? ''
+  const pathEl = document.querySelector<HTMLElement>('.ws-head .mono')
+  const projectPath = pathEl?.getAttribute('title')?.normalize('NFC') ?? ''
+  const shownPath = pathEl?.textContent?.normalize('NFC') ?? ''
   if (projectPath.length < 80 || !projectPath.includes('Đồ án')) throw new Error('workspace fixture path is not long enough')
+  if (!shownPath.includes(projectName.normalize('NFC'))) throw new Error('workspace header shortPath hid the project name')
   const changes = document.querySelector<HTMLButtonElement>('.activity-bar button[aria-label="Vùng ảnh hưởng"]')
   if (!changes) throw new Error('workspace smoke did not find the Changes toggle')
   hit(changes, 'Vùng ảnh hưởng').click()

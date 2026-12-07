@@ -139,6 +139,7 @@ const basicAuth = (password: string): string => `Basic ${Buffer.from(`opencode:$
  */
 export class NexSidecar {
   private child: ChildProcess | null = null
+  private stopping: Promise<void> | null = null
   private password = ''
   private baseUrl = ''
   private restarts = 0
@@ -380,6 +381,12 @@ export class NexSidecar {
     const child = this.child
     this.child = null
     this.baseUrl = ''
-    if (child) await this.terminate(child)
+    if (child) {
+      const pending = this.terminate(child).finally(() => {
+        if (this.stopping === pending) this.stopping = null
+      })
+      this.stopping = pending
+    }
+    if (this.stopping) await this.stopping
   }
 }

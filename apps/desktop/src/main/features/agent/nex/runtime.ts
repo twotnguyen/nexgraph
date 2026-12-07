@@ -68,8 +68,12 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
     startupTimeoutMs: o.startupTimeoutMs,
     log: o.log
   })
+  const onAbort = () => { void sidecar.stop().catch(() => {}) }
+  spec.signal?.addEventListener('abort', onAbort, { once: true })
   try {
+    if (spec.signal?.aborted) throw coded('ai_cancelled', 'Phiên Nex đã đóng')
     await sidecar.start()
+    if (spec.signal?.aborted) throw coded('ai_cancelled', 'Phiên Nex đã đóng')
     // Getter, không chép URL/mật khẩu: sidecar khởi động lại thì client + SSE dùng cổng/mật khẩu mới.
     const client = new NexClient({ baseUrl: () => sidecar.url, secret: () => sidecar.secret })
     return new NexSession({
@@ -77,6 +81,9 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       model: account ? { provider: account.provider, id: account.id } : { provider: spec.model.provider, id: spec.model.id },
       ...(account ? { providerId: account.provider } : {}),
       gate: spec.gate, isEdit: () => (spec.getMode?.() ?? 'edit') === 'edit',
+      getCheckpoints: () => spec.getTask?.()?.checkpoints ?? null,
+      assertEditable: spec.assertEditable,
+      onCheckpoint: spec.onCheckpoint,
       stopSidecar: () => sidecar.stop(),
       watchSidecar: (listener) => sidecar.onUnexpectedExit(listener),
       onProviderFailure: spec.onProviderFailure,
@@ -86,5 +93,7 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
     // Không để tiến trình mồ côi khi dựng client/phiên hỏng sau khi sidecar đã lên.
     await sidecar.stop().catch(() => {})
     throw error
+  } finally {
+    spec.signal?.removeEventListener('abort', onAbort)
   }
 }

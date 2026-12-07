@@ -61,11 +61,18 @@ it('chọn Ở lại khi Quit không dừng engine/watcher; chỉ cleanup sau kh
   expect(h.quit).not.toHaveBeenCalled()
   h.closed!()
   h.closeAgents.mockClear()
+  let finishAgents!: () => void
+  h.closeAgents.mockReturnValueOnce(new Promise<void>((resolve) => { finishAgents = resolve }))
   request({ preventDefault: vi.fn() })
-  await vi.waitFor(() => expect(h.quit).toHaveBeenCalledOnce())
+  await Promise.resolve()
+  await Promise.resolve()
   expect(h.stopEngine).toHaveBeenCalledOnce()
   expect(h.stopWatchers).toHaveBeenCalledOnce()
   expect(h.closeAgents).toHaveBeenCalledOnce()
+  // before-quit phải đợi closeAllAgents() dừng xong sidecar Nex trước khi thoát/cài bản cập nhật.
+  expect(h.quit).not.toHaveBeenCalled()
+  finishAgents()
+  await vi.waitFor(() => expect(h.quit).toHaveBeenCalledOnce())
 })
 
 it('opens web links externally while keeping executable links and external pages out of the renderer', async () => {

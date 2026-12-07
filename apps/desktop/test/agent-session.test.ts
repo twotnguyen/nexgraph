@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentService, DEFAULT_RUN_LIMITS, rememberSecret, scrub, type AgentAccounts, type PiSession, type SessionSpec } from '../src/main/features/agent/session'
+import { NexSession, type NexSessionClient } from '../src/main/features/agent/nex/session'
 import { ASK_TOOLS, EDIT_TOOLS } from '../src/main/features/agent/extension'
 import { TOOL_DEFS } from '../src/main/features/agent/tools'
 import { modeInstruction } from '../src/main/features/agent/skill'
@@ -817,5 +818,126 @@ describe('AgentService (huỷ lượt đang khởi động)', () => {
     expect(of('p1', 'done')).toHaveLength(2) // chỉ hai lượt mới, lượt cũ bị huỷ không phát gì
     expect(of('p1', 'error')).toHaveLength(0)
     rmSync(base, { recursive: true, force: true })
+  })
+})
+
+describe('AgentService + NexSession (checkpoint, rollback, retry)', () => {
+  function setupNex() {
+    const base = mkdtempSync(join(tmpdir(), 'ng-nex-svc-'))
+    const root = join(base, 'p1')
+    mkdirSync(root)
+    writeFileSync(join(root, 'a.py'), 'x = 1\n')
+    const events: { pid: string; e: AgentEvent }[] = []
+    let listener: ((event: { type: string; data?: Record<string, unknown> }) => void) | null = null
+    let interrupts = 0
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_nex' } },
+      async prompt() {},
+      async interrupt() { interrupts++ },
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { listener = fn; return () => { listener = null } }
+    }
+    const refresh = vi.fn(async () => ({}))
+    const code = vi.fn(async (_pid: string, file: string, start: number, end: number) => ({ file, start, end, text: 'x = 1' }))
+    const fakeModel = { ...TARGET, id: 'm1' }
+    const svc = new AgentService({
+      api: { code, refresh } as unknown as EngineApi,
+      dataDir: join(base, 'data'),
+      accounts: async () => ({
+        modelRuntime: { getModel: () => fakeModel } as never,
+        getSelectedModel: () => fakeModel,
+        hasConsent: async () => true,
+      }),
+      rootOf: async () => root,
+      emit: (pid, e) => events.push({ pid, e }),
+      createSession: async (spec) => new NexSession({
+        root: spec.cwd,
+        client,
+        model: spec.model,
+        gate: spec.gate,
+        isEdit: () => (spec.getMode?.() ?? 'edit') === 'edit',
+        getCheckpoints: () => spec.getTask?.()?.checkpoints ?? null,
+        assertEditable: spec.assertEditable,
+        onCheckpoint: spec.onCheckpoint,
+        onProviderFailure: spec.onProviderFailure,
+        onTurn: spec.beforeModelTurn,
+      }) as unknown as PiSession
+    })
+    const emit = (event: { type: string; data?: Record<string, unknown> }) => listener?.(event)
+    const of = (type: AgentEvent['type']) => events.filter((x) => x.pid === 'p1' && x.e.type === type).map((x) => x.e)
+    return { svc, root, base, refresh, emit, of, interrupts: () => interrupts }
+  }
+
+  it('[P1-R2-1] Nex duyệt sửa → lưu checkpoint, tự refreshGraph và rollback khôi phục nguyên văn không xung đột', async () => {
+    const { svc, root, base, refresh, emit, of } = setupNex()
+    try {
+      svc.setMode('p1', 'edit')
+      const run = svc.prompt('p1', 'sửa a.py', TARGET)
+      await vi.waitFor(() => expect(of('session')).toHaveLength(1))
+      await tick()
+      emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_nex', id: 'c_edit', name: 'edit' } })
+      const diff = '--- a.py\n+++ a.py\n@@ -1,1 +1,2 @@\n x = 1\n+y = 2\n'
+      emit({ type: 'permission.asked', data: { sessionID: 'ses_nex', id: 'per_1', action: 'edit', resources: ['a.py'], metadata: { filepath: 'a.py', diff } } })
+      await vi.waitFor(() => expect(of('approval')).toHaveLength(1))
+      const req = (of('approval')[0] as Extract<AgentEvent, { type: 'approval' }>).request
+      svc.approve('p1', req.id, true)
+      await tick()
+      // OpenCode ghi tệp sau khi nhận replyPermission('once').
+      writeFileSync(join(root, 'a.py'), 'x = 1\ny = 2\n')
+      emit({ type: 'session.tool.success', data: { sessionID: 'ses_nex', id: 'c_edit', content: [] } })
+      emit({ type: 'session.text.delta', data: { sessionID: 'ses_nex', delta: 'Đã sửa a.py.' } })
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_nex' } })
+      await run
+
+      const lastTask = (of('task').at(-1) as Extract<AgentEvent, { type: 'task' }>).task
+      expect(lastTask.status).toBe('completed')
+      expect(lastTask.checkpointIds).toHaveLength(1)
+      expect(refresh).toHaveBeenCalledTimes(1)
+
+      const cps = await svc.checkpoints('p1', lastTask.id)
+      expect(cps).toHaveLength(1)
+      expect(cps[0]).toMatchObject({ path: 'a.py', before: 'x = 1\n', after: 'x = 1\ny = 2\n', state: 'applied', restored: false })
+
+      const rolled = await svc.rollback('p1', lastTask.id)
+      expect(rolled).toEqual({ restored: ['a.py'], conflicts: [] })
+      expect(readFileSync(join(root, 'a.py'), 'utf8')).toBe('x = 1\n')
+      const afterRollbackTask = (of('task').at(-1) as Extract<AgentEvent, { type: 'task' }>).task
+      expect(afterRollbackTask.checkpointIds).toEqual([])
+      expect(refresh).toHaveBeenCalledTimes(2)
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('[P1-R2-2] Nex gặp session.retry.scheduled (ECONNREFUSED) → hiện retry rồi kết thúc bằng ai_unreachable', async () => {
+    const { svc, base, emit, of, interrupts } = setupNex()
+    try {
+      const run = svc.prompt('p1', 'hỏi khi provider sập', TARGET)
+      await vi.waitFor(() => expect(of('session')).toHaveLength(1))
+      await tick()
+      const sendRetry = (attempt: number) => emit({
+        type: 'session.retry.scheduled',
+        data: { sessionID: 'ses_nex', attempt, at: Date.now() + 2000, error: { type: 'provider.transport', message: 'ECONNREFUSED 127.0.0.1:41234' } }
+      })
+      sendRetry(2)
+      sendRetry(3)
+      sendRetry(4)
+      await run
+
+      expect(interrupts()).toBe(1)
+      expect(of('retry')).toHaveLength(2)
+      expect(of('retry')[0]).toMatchObject({ type: 'retry', attempt: 1, maxAttempts: 2 })
+      expect(of('retry')[1]).toMatchObject({ type: 'retry', attempt: 2, maxAttempts: 2 })
+      expect(of('error').at(-1)).toEqual({
+        type: 'error',
+        code: 'ai_unreachable',
+        message: 'Không kết nối được tới nhà cung cấp AI.'
+      })
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 })
