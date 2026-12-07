@@ -12,7 +12,7 @@ import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { runRendererSmoke, runWorkspaceAcceptanceSmoke } from './app/smoke-desktop'
 import { EngineSupervisor } from './platform/engine/supervisor'
-import { runSmoke } from './app/smoke'
+import { runSmoke, runWithSmokeCleanup } from './app/smoke'
 import { externalWebUrl, isSameDocument } from './platform/external-links'
 import { accountDevHooks } from './app/dev-hooks'
 import { installPermissionHandlers } from './app/permissions'
@@ -129,7 +129,7 @@ async function createWindow(show = true): Promise<void> {
     // Đóng một trong nhiều cửa sổ không được giết phiên đang chạy ở cửa sổ khác; chỉ cửa sổ
     // cuối đóng mới dọn toàn bộ (và before-quit vẫn dọn toàn bộ khi thoát app).
     closeWindowResources(contents)
-    if (appWindows.remove(win).empty) closeAllAgents()
+    if (appWindows.remove(win).empty) void closeAllAgents()
   })
 
   if (process.env['ELECTRON_RENDERER_URL']) await win.loadURL(process.env['ELECTRON_RENDERER_URL'])
@@ -160,32 +160,34 @@ async function smoke(): Promise<void> {
     let root: string | undefined
     let engineExited = false
     handle.onExit(() => { engineExited = true })
-    let result: string
-    try {
-      root = mkdtempSync(join(process.env.NEXGRAPH_SMOKE_SOURCE_PARENT ?? tmpdir(), 'nexgraph-smoke-Đồ án-'))
-      await getHealth(handle)
-      const engine = await runSmoke(handle)
-      const url = process.env.NEXGRAPH_SMOKE_LLM_URL
-      let desktop = ''
-      if (url) {
-        await createWindow(false)
-        const win = mainWindowRef()!
-        const script = `(${runRendererSmoke.toString()})(window.nexgraph, ${JSON.stringify(root)}, ${JSON.stringify(url)})`
-        desktop = await win.webContents.executeJavaScript(script) as string
-        await win.loadURL(win.webContents.getURL())
-        const check = `(${runWorkspaceAcceptanceSmoke.toString()})(${JSON.stringify(basename(root))}, ${app.commandLine.hasSwitch('disable-webgl')}, window.nexgraph)`
-        desktop += ` ${await win.webContents.executeJavaScript(check) as string}`
+    const result = await runWithSmokeCleanup(
+      async () => {
+        root = mkdtempSync(join(process.env.NEXGRAPH_SMOKE_SOURCE_PARENT ?? tmpdir(), 'nexgraph-smoke-Đồ án-'))
+        await getHealth(handle)
+        const engine = await runSmoke(handle)
+        const url = process.env.NEXGRAPH_SMOKE_LLM_URL
+        let desktop = ''
+        if (url) {
+          await createWindow(false)
+          const win = mainWindowRef()!
+          const script = `(${runRendererSmoke.toString()})(window.nexgraph, ${JSON.stringify(root)}, ${JSON.stringify(url)})`
+          desktop = await win.webContents.executeJavaScript(script) as string
+          await win.loadURL(win.webContents.getURL())
+          const check = `(${runWorkspaceAcceptanceSmoke.toString()})(${JSON.stringify(basename(root))}, ${app.commandLine.hasSwitch('disable-webgl')}, window.nexgraph)`
+          desktop += ` ${await win.webContents.executeJavaScript(check) as string}`
+        }
+        return `${engine}${desktop ? ` ${desktop}` : ''}`
+      },
+      async () => {
+        for (const win of appWindows.all()) if (!win.isDestroyed()) win.destroy()
+        stopAllWatchers()
+        stopEditorProcesses()
+        await Promise.allSettled([closeAllAgents(), supervisor.stop(), stopAllMcpHttp(), stopNexAccounts()])
+      },
+      () => {
+        if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
       }
-      result = `${engine}${desktop ? ` ${desktop}` : ''}`
-    } finally {
-      stopAllWatchers()
-      closeAllAgents()
-      try {
-        await supervisor.stop()
-      } finally {
-        if (root) rmSync(root, { recursive: true, force: true, maxRetries: 3 })
-      }
-    }
+    )
     if (!engineExited) throw new Error(`engine did not exit (PID ${handle.pid})`)
     await new Promise<void>((resolve, reject) => {
       const address = new URL(handle.baseUrl)
@@ -261,8 +263,7 @@ app.on('before-quit', (e) => {
   }
   quitting = true
   stopAllWatchers()
-  closeAllAgents()
   stopEditorProcesses()
-  // Có bản cập nhật chờ cài (Windows): chạy bộ cài sau khi engine/agent đã dừng, rồi thoát.
-  void Promise.all([supervisor.stop(), stopAllMcpHttp(), stopNexAccounts()]).finally(() => updater.quitOrInstall())
+  // Có bản cập nhật chờ cài (Windows): chạy bộ cài sau khi engine/agent/sidecar Nex đã dừng, rồi thoát.
+  void Promise.allSettled([closeAllAgents(), supervisor.stop(), stopAllMcpHttp(), stopNexAccounts()]).finally(() => updater.quitOrInstall())
 })

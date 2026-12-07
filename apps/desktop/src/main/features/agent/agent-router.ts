@@ -4,7 +4,7 @@ export type AgentRuntimeId = 'nex' | 'pi' | 'antigravity-cli'
 type Methods = 'prompt' | 'abort' | 'setMode' | 'getMode' | 'approve' | 'close' | 'snapshot' | 'listSessions' | 'newSession' | 'forkSession' | 'switchSession' | 'renameSession' | 'deleteSession' | 'setExecution' | 'getExecution' | 'setLimits' | 'getLimits' | 'checkpoints' | 'rollback'
 export type AgentRuntime = {
   [K in Methods]: (...args: Parameters<AgentService[K]>) => ReturnType<AgentService[K]> | Promise<Awaited<ReturnType<AgentService[K]>>>
-} & { closeAll(): void; selectionChanged(): void; hasActiveTurn?(): boolean; pending?(projectId: string): number }
+} & { closeAll(): void | Promise<void>; selectionChanged(): void; hasActiveTurn?(): boolean; pending?(projectId: string): number }
 
 /** The UI API is stable; credentials and native transcripts stay with their runtime. */
 export class AgentRouter {
@@ -46,7 +46,7 @@ export class AgentRouter {
   getLimits(...args: Parameters<AgentService['getLimits']>) { return this.active.getLimits(...args) }
   checkpoints(...args: Parameters<AgentService['checkpoints']>) { return this.active.checkpoints(...args) }
   rollback(...args: Parameters<AgentService['rollback']>) { return this.active.rollback(...args) }
-  closeAll(): void { this.pi.closeAll(); this.gemini.closeAll(); this.nex?.closeAll() }
+  async closeAll(): Promise<void> { await Promise.allSettled([this.pi.closeAll(), this.gemini.closeAll(), this.nex?.closeAll()]) }
   selectionChanged(): void { this.pi.selectionChanged(); this.gemini.selectionChanged(); this.nex?.selectionChanged() }
   /** Bất kỳ runtime nào còn lượt chạy/chờ duyệt: chặn đổi runtime giữa lượt. */
   hasActiveTurn(): boolean {

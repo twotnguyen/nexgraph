@@ -91,6 +91,8 @@ export type SessionSpec = {
   remainingTokens?(): number
   /** Lỗi do app phát hiện trước khi gửi (cửa sổ ngữ cảnh, HTTP 4xx): main biết mã chính xác. */
   onProviderFailure?(failure: ProviderFailure): void
+  /** Tín hiệu đóng phiên: cho runtime (Nex) dừng tiến trình ngay cả khi đang khởi động. */
+  signal?: AbortSignal
   assertDispatch(model: Model, resolvedEndpoint?: boolean): void
   assertRequest(url: URL): void
 }
@@ -210,6 +212,7 @@ type Entry = {
   task?: AgentTask
   execution?: TaskExecution
   controller?: AbortController
+  closeController: AbortController
   taskUsage: AgentUsage
   tools: Map<string, AgentToolRun>
   limitError?: string
@@ -359,6 +362,7 @@ export class AgentService {
   private readonly generations = new Map<string, number>()
   private readonly rollbacks = new Set<string>()
   private readonly forking = new Set<string>()
+  private readonly disposing = new Set<Promise<void>>()
   private readonly store: SessionStore
 
   constructor(private readonly deps: AgentDeps) {
@@ -803,11 +807,11 @@ export class AgentService {
     entry.gate.denyAll('Đã dừng')
   }
 
-  close(projectId: string): void {
+  close(projectId: string): Promise<void> {
     this.invalidate(projectId)
     this.executionSettings.delete(projectId)
     const entry = this.entries.get(projectId)
-    if (entry) this.discard(projectId, entry, 'Đã đóng dự án')
+    return entry ? this.discard(projectId, entry, 'Đã đóng dự án') : Promise.resolve()
   }
   selectionChanged(): void {
     for (const [projectId, entry] of this.entries) this.discardIfStale(projectId, entry)
@@ -818,14 +822,15 @@ export class AgentService {
     if (entry.isCurrent()) return false
     const hadTurn = entry.busy || this.starting.has(projectId)
     this.invalidate(projectId)
-    this.discard(projectId, entry, PROVIDER_CHANGED.message)
+    void this.discard(projectId, entry, PROVIDER_CHANGED.message)
     if (hadTurn) this.deps.emit(projectId, PROVIDER_CHANGED)
     return true
   }
 
-  private discard(projectId: string, entry: Entry, reason: string): void {
+  private discard(projectId: string, entry: Entry, reason: string): Promise<void> {
     this.entries.delete(projectId)
     entry.stopped = true
+    entry.closeController.abort()
     entry.controller?.abort()
     entry.gate.denyAll(reason)
     if (entry.task && ['running', 'waiting_approval'].includes(entry.task.status)) {
@@ -834,22 +839,34 @@ export class AgentService {
       entry.task.error = reason
       this.persistTask(projectId, entry)
     }
-    void entry.session.then(async (session) => {
+    const cleanup: Promise<void> = entry.session.then(async (session) => {
       try { await session.abort() } catch { /* Failed sessions still need disposal. */ }
-      session.dispose()
-    }).catch(() => {})
+      try { await session.dispose() } catch { /* Sidecar có thể đã thoát. */ }
+    }).catch(() => {}).finally(() => {
+      this.disposing.delete(cleanup)
+    })
+    this.disposing.add(cleanup)
+    return cleanup
   }
 
   private async release(projectId: string): Promise<void> {
     this.invalidate(projectId)
     const entry = this.entries.get(projectId)
     if (!entry) return
-    this.discard(projectId, entry, 'Đã đổi hội thoại')
-    try { (await entry.session).dispose() } catch { /* Creation failure has already been reported. */ }
+    await this.discard(projectId, entry, 'Đã đổi hội thoại')
   }
 
-  closeAll(): void {
-    for (const projectId of new Set([...this.entries.keys(), ...this.starting.keys(), ...this.forking])) this.close(projectId)
+  async closeAll(): Promise<void> {
+    const pendingOpens = [...this.opening.values()]
+    const closings: Promise<void>[] = []
+    for (const projectId of new Set([...this.entries.keys(), ...this.opening.keys(), ...this.starting.keys(), ...this.forking])) {
+      closings.push(this.close(projectId))
+    }
+    if (pendingOpens.length > 0) {
+      await Promise.allSettled(pendingOpens)
+      for (const projectId of [...this.entries.keys()]) closings.push(this.close(projectId))
+    }
+    await Promise.allSettled([...closings, ...this.disposing])
   }
 
   private ensureEntry(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true): Promise<Entry | undefined> {
@@ -872,9 +889,10 @@ export class AgentService {
     if (!active()) return
     if (!recipient.isCurrent()) throw providerChanged()
     const emit = (event: AgentEvent) => this.deps.emit(projectId, event)
+    const closeController = new AbortController()
     const entry = {
       target: recipient.target, isCurrent: recipient.isCurrent, busy: false, text: '', stopped: false,
-      dispatchBlocked: false, stored, taskUsage: emptyUsage(), tools: new Map(), pricing: recipient.pricing, windowKnown: recipient.windowKnown, context: null
+      dispatchBlocked: false, stored, closeController, taskUsage: emptyUsage(), tools: new Map(), pricing: recipient.pricing, windowKnown: recipient.windowKnown, context: null
     } as Entry
     const consentBase = new URL(entry.target.baseUrl)
     entry.gate = createApprovalGate({
@@ -926,6 +944,7 @@ export class AgentService {
         return Math.max(0, (entry.task?.limits.maxTokens ?? DEFAULT_RUN_LIMITS.maxTokens) - used)
       },
       onProviderFailure: (failure) => { entry.providerFailure = failure },
+      signal: closeController.signal,
       assertDispatch: (requestModel, resolvedEndpoint) => {
         this.assertTaskCurrent(projectId, entry)
         if (!entry.isCurrent() || requestModel.provider !== entry.target.provider ||

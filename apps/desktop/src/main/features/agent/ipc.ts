@@ -153,14 +153,16 @@ export const closeAgentsOwnedBy = (owner: WebContents): void => {
   }
 }
 
-/** Rời mọi dự án: từ chối yêu cầu duyệt đang treo, huỷ phiên agent, huỷ đăng nhập OAuth đang chạy. */
-export const closeAllAgents = (): void => {
+/** Rời mọi dự án: từ chối yêu cầu duyệt đang treo, huỷ phiên agent (chờ dừng sidecar), huỷ đăng nhập OAuth đang chạy. */
+export const closeAllAgents = async (): Promise<void> => {
   editors?.clearAll()
-  agents?.closeAll()
   cancelPendingAuthPrompts()
-  void accountsPromise?.then((a) => a.cancelLogin()).catch(() => {})
   geminiConnection?.cancelLogin()
-  void geminiConnection?.shutdown().catch(() => {})
+  await Promise.allSettled([
+    agents?.closeAll(),
+    accountsPromise?.then((a) => a.cancelLogin()),
+    geminiConnection?.shutdown()
+  ])
 }
 
 /** Trợ lý AI: tài khoản (Pi, Nex, Google/Antigravity), chọn runtime, đồng ý gửi mã nguồn, phiên agent. */

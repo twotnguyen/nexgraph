@@ -419,20 +419,27 @@ export class GeminiAgentService {
     entry.closing = (async () => { await Promise.allSettled([client?.close(), broker?.close()]) })().finally(() => { entry.closing = undefined })
     return entry.closing
   }
-  close(pid: string): void {
+  close(pid: string): Promise<void> {
     const entry = this.entries.get(pid)
     this.generations.set(pid, (this.generations.get(pid) ?? 0) + 1); this.starts.delete(pid); this.settings.delete(pid)
-    if (!entry) return
+    if (!entry) return Promise.resolve()
     if (entry.stored.forkMessageCount !== undefined) entry.stored.nativeId = null
     entry.stopped = true; entry.controller?.abort(); entry.gate.denyAll('Đã đóng dự án')
     if (entry.task && ['running', 'waiting_approval'].includes(entry.task.status)) { entry.task.status = 'cancelled'; entry.task.finishedAt = Date.now(); this.store.save(entry.scope, { ...entry.stored, task: entry.task }) }
-    this.entries.delete(pid); void this.stopClient(entry)
+    this.entries.delete(pid)
+    return this.stopClient(entry)
   }
-  closeAll(): void {
-    for (const pid of new Set([...this.entries.keys(), ...this.starts.keys(), ...this.forking])) this.close(pid)
-    if (this.probe) { this.probe.controller.abort(); void this.probe.client?.close(); void this.probe.broker.close() }
+  async closeAll(): Promise<void> {
+    const tasks: Promise<unknown>[] = []
+    for (const pid of new Set([...this.entries.keys(), ...this.starts.keys(), ...this.forking])) tasks.push(this.close(pid))
+    if (this.probe) {
+      this.probe.controller.abort()
+      if (this.probe.client) tasks.push(this.probe.client.close())
+      tasks.push(this.probe.broker.close())
+    }
+    await Promise.allSettled(tasks)
   }
-  selectionChanged(): void { this.closeAll() }
+  selectionChanged(): void { void this.closeAll() }
   private async release(pid: string): Promise<number> {
     const entry = this.entries.get(pid); this.close(pid)
     const generation = this.generations.get(pid) ?? 0
