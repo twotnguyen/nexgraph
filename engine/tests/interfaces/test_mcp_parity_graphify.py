@@ -687,22 +687,29 @@ PR_VIEW = {
 
 @pytest.fixture
 def fake_gh(monkeypatch):
-    """Gh giả: chỉ vá các hàm `graphify.prs` mà 3 tool PR gọi (không ra mạng)."""
-    import graphify.prs as prs
+    """Gh giả trên `analysis/prs/gh.run_gh` (H-03: 3 tool PR luôn chạy qua `analysis/prs/`, không gọi `graphify.prs`)."""
+    from nexgraph_engine.analysis.prs import gh
 
-    def _gh(*args: str):
-        if args[:2] == ("repo", "view"):
-            return {"defaultBranchRef": {"name": "main"}}
-        if args[:2] == ("pr", "list"):
-            return PR_LIST
-        if args[:2] == ("pr", "view") and len(args) >= 3:
-            return PR_VIEW.get(int(args[2]))
-        return None
+    def fake_run_gh(root: Path, args: list[str], timeout: float = gh.TIMEOUT) -> str:
+        if args[:2] == ["repo", "view"]:
+            return json.dumps({"nameWithOwner": "acme/demo", "defaultBranchRef": {"name": "main"}})
+        if args[:2] == ["pr", "list"]:
+            return json.dumps([{**item, "files": [{"path": f} for f in PR_FILES.get(item["number"], [])]}
+                               for item in PR_LIST])
+        if args[:2] == ["pr", "view"] and "--" in args:
+            num = int(args[args.index("--") + 1])
+            return json.dumps(PR_VIEW[num])
+        if args[:2] == ["pr", "diff"] and "--" in args:
+            num = int(args[args.index("--") + 1])
+            files = PR_FILES.get(num, [])
+            return "\n".join(
+                f"diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-old\n+new"
+                for f in files
+            )
+        raise gh.GhError("gh_failed", " ".join(args))
 
-    monkeypatch.setattr(prs, "_gh", _gh)
-    monkeypatch.setattr(prs, "fetch_worktrees", lambda: {"nhanh-2": "/tmp/wt-nhanh-2"})
-    monkeypatch.setattr(prs, "fetch_pr_files", lambda number, repo=None: PR_FILES.get(number, []))
-    return prs
+    monkeypatch.setattr(gh, "run_gh", fake_run_gh)
+    return gh
 
 
 def _call_low_level(server, tool: str, arguments: dict) -> tuple[bool, str]:
@@ -716,14 +723,11 @@ def _call_low_level(server, tool: str, arguments: dict) -> tuple[bool, str]:
 
 @pytest.fixture
 def pr_servers(parity, fake_gh, monkeypatch):
-    from graphify import serve as vendor_serve
-
-    root, graph_json = parity
+    root, _graph_json = parity
     monkeypatch.chdir(root)
     graphify_view.clear_views()
-    vendor_server = vendor_serve._build_server(str(graph_json))
     ours = build_server(root, None)
-    return vendor_server, ours._mcp_server
+    return ours._mcp_server
 
 
 @pytest.mark.parametrize("tool,arguments", [
@@ -734,24 +738,29 @@ def pr_servers(parity, fake_gh, monkeypatch):
     ("triage_prs", {}),
     ("triage_prs", {"base": "main"}),
 ])
-def test_pr_tools_match_original(pr_servers, tool, arguments):
-    vendor_server, our_server = pr_servers
-    vendor_error, vendor_text = _call_low_level(vendor_server, tool, arguments)
-    our_error, our_text = _call_low_level(our_server, tool, arguments)
-    assert vendor_error is False, (tool, vendor_text)
+def test_pr_tools_use_hardened_analysis_prs(pr_servers, tool, arguments):
+    """H-03: 3 tool PR chuyển sang `analysis/prs/` cho cả đường Graphify (trả JSON, khoá repo, chèn `--`)."""
+    our_error, our_text = _call_low_level(pr_servers, tool, arguments)
     assert our_error is False, (tool, our_text)
-    assert our_text == graphify_view.rebrand_text(vendor_text), (tool, arguments)
+    data = json.loads(our_text)
+    if tool == "list_prs":
+        assert data["repo"] == "acme/demo" and len(data["prs"]) == 4
+        if "base" in arguments:
+            assert data["base"] == arguments["base"]
+    elif tool == "get_pr_impact":
+        assert data["pr"]["number"] == arguments["pr_number"]
+    elif tool == "triage_prs":
+        assert "ranked" in data
 
 
 def test_pr_tool_reports_gh_failure(pr_servers, monkeypatch):
-    """`gh` hỏng → lỗi tool đọc được, không phải văn bản rỗng (như bản gốc ném ToolError)."""
-    import graphify.prs as prs
+    """`gh` hỏng → lỗi tool đọc được, không phải văn bản rỗng."""
+    from nexgraph_engine.analysis.prs import gh
 
     def boom(*args, **kwargs):
-        raise RuntimeError("gh CLI not found or not authenticated. Run: gh auth login")
+        raise gh.GhError("gh_auth")
 
-    monkeypatch.setattr(prs, "fetch_prs", boom)
-    _, our_server = pr_servers
-    error, text = _call_low_level(our_server, "list_prs", {})
+    monkeypatch.setattr(gh, "run_gh", boom)
+    error, text = _call_low_level(pr_servers, "list_prs", {})
     assert error is True
-    assert "gh CLI not found" in text
+    assert "gh auth login" in text

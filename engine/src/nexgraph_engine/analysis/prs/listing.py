@@ -79,17 +79,24 @@ def footprint(store: GraphStore, files: list[str]) -> set[str]:
     return changed_and_footprint(store, files)[1]
 
 
-def list_prs_json(store: GraphStore, root: Path, limit: int = 50, *, model: ModelGraph | None = None) -> dict:
-    """`model` (đường MCP / header model): bỏ tệp và nút bị loại khỏi AI trước khi đếm và so xung đột."""
+def list_prs_json(store: GraphStore, root: Path, limit: int = 50, *, base: str | None = None,
+                  repo: str | None = None, model: ModelGraph | None = None) -> dict:
+    """`model` (đường MCP / header model): bỏ tệp và nút bị loại khỏi AI trước khi đếm và so xung đột.
+
+    H-03: kiểm cú pháp `repo`/`base` trước khi gọi `gh`, khoá `repo` khớp remote dự án (`cwd=root`).
+    """
     limit = max(1, min(limit, MAX_LIST))
+    gh.check_repo_syntax(repo)
+    base_filter = gh.branch_name(base)
     info = repo_info(root)
-    base = info["default_branch"]
+    gh.verify_repo(repo, info.get("repo"))
+    target_base = base_filter or info["default_branch"]
     raw = _json(root, ["pr", "list", "--state", "open", "--limit", str(limit), "--json", FIELDS + ",files"])
     prs, marks = [], {}
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
-        pr = parse_pr(item, base)
+        pr = parse_pr(item, target_base)
         files = sorted({f.get("path") for f in item.get("files") or [] if isinstance(f, dict) and f.get("path")})
         if model is not None:
             files = [f for f in files if model.source.allows(f)]
@@ -109,7 +116,7 @@ def list_prs_json(store: GraphStore, root: Path, limit: int = 50, *, model: Mode
             conflicts.append({"a": a["number"], "b": b["number"], "files": sorted(files)[:20], "nodes": len(changed),
                               "related": len(ia & ib)})
     conflicts.sort(key=lambda c: (-len(c["files"]), -c["nodes"], -c["related"], c["a"], c["b"]))
-    return {**info, "base": base, "prs": prs, "conflicts": conflicts[:MAX_CONFLICTS],
+    return {**info, "base": target_base, "prs": prs, "conflicts": conflicts[:MAX_CONFLICTS],
             "conflicts_truncated": len(conflicts) > MAX_CONFLICTS, "truncated": len(prs) >= limit}
 
 

@@ -228,21 +228,29 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
                 dropped.add(node_id)
         return dropped
 
+    def check_project_path(project_path: str | None) -> None:
+        if not project_path:
+            return
+        try:
+            requested = Path(project_path).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            requested = None
+        if requested != root_resolved:
+            raise ToolError("project_path chỉ nhận thư mục của dự án đang mở")
+
     def vendor_view(project_path: str | None) -> graphify_view.LoadedGraph | None:
-        """Đồ thị `.nexgraph/graph.json` của dự án hiện tại; None khi chưa có.
+        """Đồ thị `.nexgraph/graph.json` của dự án hiện tại; None khi chưa có hoặc dự án dựng bằng đường nhóm (P4).
 
         `project_path` (tham số của bản gốc) chỉ được trỏ vào chính dự án đang mở: người dùng đồng ý
         gửi ngữ cảnh cho AI theo từng dự án, nên không đọc đồ thị/tệp của dự án khác. graph.json là
         symlink có đích ngoài dự án thì coi như chưa có đồ thị (review #69 vòng 2, F4).
         """
+        from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
+
         project_root = root_resolved
-        if project_path:
-            try:
-                requested = Path(project_path).expanduser().resolve()
-            except (OSError, RuntimeError, ValueError):
-                requested = None
-            if requested != root_resolved:
-                raise ToolError("project_path chỉ nhận thư mục của dự án đang mở")
+        check_project_path(project_path)
+        if built_with_legacy(project_root):
+            return None
         try:
             graph_real = graphify_view.graph_json_path(project_root).resolve()
             graph_real.relative_to(project_root)
@@ -255,10 +263,12 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
         return view.policy_view(key, lambda graph: blocked_nodes(graph, policy))
 
     def vendor_text(tool_name: str, arguments: dict, project_path: str | None) -> str | None:
-        """Văn bản của tool vendor đã đổi tên hiển thị; None để rơi về hành vi NexGraph (R-N3)."""
+        """Văn bản của tool vendor đã đổi tên hiển thị; None để rơi về hành vi SQLite của NexGraph (P4)."""
+        from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
+
         loaded = vendor_view(project_path)
         if loaded is None:
-            if project_path:
+            if project_path and not built_with_legacy(root_resolved):
                 raise ToolError(
                     f"Không tìm thấy {graphify_view.OUT_DIR_NAME}/{graphify_view.GRAPH_JSON_NAME} "
                     f"trong {project_path}")
@@ -680,57 +690,47 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
 
     @mcp.tool(annotations=READ_ONLY)
     async def list_prs(base: str | None = None, repo: str | None = None, limit: int = 50,
-                       project_path: str | None = None) -> str | dict:
-        """List open GitHub PRs with CI status, review state, and graph impact (which communities
-        each PR touches, blast radius). Use this before starting work to check if a PR already
-        covers the area you're about to change.
+                       project_path: str | None = None) -> dict:
+        """List open GitHub PRs with CI status, review state, conflicts, and graph impact.
 
-        `base`: nhánh gốc để lọc (tự dò nếu bỏ trống). `repo`: chủ/tên repo trên GitHub (mặc định
-        repo hiện tại). Cần `gh` đã đăng nhập. Chưa có `.nexgraph/graph.json` → JSON của NexGraph
-        (kèm cặp PR xung đột; `limit` là số PR tối đa).
+        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,
+        chỉ chấp nhận `repo` khớp remote của dự án đang mở.
         """
-        def work() -> str | dict:
-            text = vendor_text("list_prs", {"base": base, "repo": repo}, project_path)
-            if text is not None:
-                return text
+        def work() -> dict:
+            check_project_path(project_path)
             return run_sync("list_prs", lambda s: pr_call(lambda: list_prs_json(
-                s, root, max(1, min(limit, 100)), model=ModelGraph(s, root))))
+                s, root_resolved, max(1, min(limit, 100)), base=base, repo=repo,
+                model=ModelGraph(s, root_resolved))))
 
         return await _offload("list_prs", work)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_pr_impact(pr_number: int, repo: str | None = None,
-                            project_path: str | None = None) -> str | dict:
-        """Get detailed graph impact for a specific PR: which files it changes, which knowledge-graph
-        communities are affected, and how many nodes are touched.
+                            project_path: str | None = None) -> dict:
+        """Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.
 
-        `pr_number`: số PR. `repo`: chủ/tên repo trên GitHub (mặc định repo hiện tại). Chưa có
-        `.nexgraph/graph.json` → JSON của NexGraph (vùng ảnh hưởng có điểm, test liên quan…).
+        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,
+        khoá `repo` khớp remote dự án và chèn `--` trước số PR.
         """
-        def work() -> str | dict:
-            text = vendor_text("get_pr_impact", {"pr_number": pr_number, "repo": repo}, project_path)
-            if text is not None:
-                return text
+        def work() -> dict:
+            check_project_path(project_path)
             return run_sync("get_pr_impact", lambda s: pr_call(lambda: pr_detail_json(
-                s, root, pr_number, model=ModelGraph(s, root), data_dir=data_dir)))
+                s, root_resolved, pr_number, repo=repo, model=ModelGraph(s, root_resolved), data_dir=data_dir)))
 
         return await _offload("get_pr_impact", work)
 
     @mcp.tool(annotations=READ_ONLY)
     async def triage_prs(base: str | None = None, repo: str | None = None,
-                         project_path: str | None = None) -> str | dict:
-        """Return all actionable open PRs (correct base, not stale) with full graph impact data so
-        you can reason about review priority, merge order, and conflict risk.
+                         project_path: str | None = None) -> dict:
+        """Return actionable open PRs ranked by review priority and graph impact.
 
-        `base`: nhánh gốc (tự dò nếu bỏ trống). `repo`: chủ/tên repo trên GitHub (mặc định repo
-        hiện tại). Chưa có `.nexgraph/graph.json` → JSON của NexGraph (hàng đợi review theo luật).
+        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,
+        chỉ chấp nhận `repo` khớp remote của dự án đang mở.
         """
-        def work() -> str | dict:
-            text = vendor_text("triage_prs", {"base": base, "repo": repo}, project_path)
-            if text is not None:
-                return text
+        def work() -> dict:
+            check_project_path(project_path)
             return run_sync("triage_prs", lambda s: pr_call(lambda: triage_json(
-                list_prs_json(s, root, model=ModelGraph(s, root)))))
+                list_prs_json(s, root_resolved, base=base, repo=repo, model=ModelGraph(s, root_resolved)))))
 
         return await _offload("triage_prs", work)
 
