@@ -4,9 +4,41 @@
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 
-const toolCall = (name, args) => ({ role: 'assistant', content: null,
-  tool_calls: [{ id: `call_${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+const toolCall = (name, args, suffix = '') => ({ role: 'assistant', content: null,
+  tool_calls: [{ id: `call_${name}${suffix}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
 const text = (m) => (typeof m.content === 'string' ? m.content : (m.content ?? []).map((p) => p.text ?? '').join(''))
+
+/** Tìm tool được runtime quảng bá theo tên gốc (Pi: `list_flows`; Nex/OpenCode MCP: `nexgraph_list_flows`). */
+function findTool(advertised, baseName) {
+  if (!Array.isArray(advertised) || !advertised.length) return null
+  return advertised.find((item) => item?.function?.name === baseName)
+    ?? advertised.find((item) => item?.function?.name === `nexgraph_${baseName}`)
+    ?? advertised.find((item) => typeof item?.function?.name === 'string' && item.function.name.endsWith(`_${baseName}`))
+    ?? null
+}
+
+function resolveToolName(advertised, baseName) {
+  return findTool(advertised, baseName)?.function?.name ?? baseName
+}
+
+/** Dựng lời gọi `edit` khớp đúng schema quảng bá (Pi dùng `{ path, edits }`; Nex/OpenCode dùng `{ path|filePath, oldString, newString }`). */
+function buildEditCall(advertised, filePath, oldText, newText, suffix = '') {
+  const def = findTool(advertised, 'edit')
+  const name = def?.function?.name ?? 'edit'
+  const props = def?.function?.parameters?.properties ?? {}
+  if ('oldString' in props || 'newString' in props) {
+    const pathKey = 'filePath' in props ? 'filePath' : 'path'
+    return toolCall(name, { [pathKey]: filePath, oldString: oldText, newString: newText }, suffix)
+  }
+  if ('old_string' in props || 'new_string' in props) {
+    const pathKey = 'file_path' in props ? 'file_path' : 'path'
+    return toolCall(name, { [pathKey]: filePath, old_string: oldText, new_string: newText }, suffix)
+  }
+  return toolCall(name, { path: filePath, edits: [{ oldText, newText }] }, suffix)
+}
+
+const isNexToolSet = (advertised) => Array.isArray(advertised) && advertised.some((item) =>
+  typeof item?.function?.name === 'string' && item.function.name.startsWith('nexgraph_'))
 
 // Các tình huống ép tool call chỉ dùng trong hồ sơ tạm của smoke Electron.
 const readOnlyTools = [
@@ -37,6 +69,10 @@ const smokeCalls = {
 
 function smokePolicy(scenario, advertised, results, turn) {
   if (results.length) return { role: 'assistant', content: 'NEXGRAPH_SMOKE_POLICY_OK' }
+  // Trên Nex (OpenCode quảng bá `nexgraph_*`), chính sách chặn ghi ở Hỏi/Kế hoạch nằm ở cổng duyệt onPermission.
+  if (isNexToolSet(advertised)) {
+    return { ...scenario.call, tool_calls: scenario.call.tool_calls.map((call) => ({ ...call, id: `${call.id}_${turn}` })) }
+  }
   const expected = scenario.editing ? [...readOnlyTools, 'edit', 'write', 'run_process'] : readOnlyTools
   const names = (advertised ?? []).map((item) => item.function?.name)
   if (names.length !== expected.length || expected.some((name) => !names.includes(name))) {
@@ -59,21 +95,23 @@ function reply(res, stream, msg) {
   res.end('data: [DONE]\n\n')
 }
 
-function readToolResult(message, name) {
+function readToolResult(message) {
   const content = text(message).trim()
-  // runTool bọc dữ liệu trong delimiter; fixture cũ có thể gửi JSON trực tiếp.
-  const opening = `<nexgraph_tool_result> tool="${name}"\n`
-  const closing = '\n</nexgraph_tool_result>'
-  const payload = content.startsWith(opening) && content.endsWith(closing)
-    ? content.slice(opening.length, -closing.length)
-    : content
-  return JSON.parse(payload)
+  // runTool bọc dữ liệu trong `<nexgraph_tool_result> tool="..."` (Pi); OpenCode/MCP gửi JSON trực tiếp.
+  const wrapped = /^<nexgraph_tool_result>\s+tool="[^"]+"\n([\s\S]*)\n<\/nexgraph_tool_result>$/.exec(content)
+  const payload = wrapped ? wrapped[1] : content
+  const parsed = JSON.parse(payload)
+  // Dự phòng gói MCP `{ content: [{ type: 'text', text: '{...}' }] }`.
+  if (parsed && Array.isArray(parsed.content) && typeof parsed.content[0]?.text === 'string') {
+    try { return JSON.parse(parsed.content[0].text) } catch { /* giữ parsed gốc */ }
+  }
+  return parsed
 }
 
 function complete(messages, maxTokens, advertised) {
   const lastUser = messages.findLastIndex((m) => m.role === 'user')
   const rawQuestion = text(messages[lastUser] ?? {})
-  const question = rawQuestion.split('\n\n', 1)[0]
+  const question = rawQuestion.split('\n\n', 1)[0].trim()
   if (question === 'NEXGRAPH_SMOKE') return { role: 'assistant', content: 'NEXGRAPH_SMOKE_OK' }
   if (question === 'NEXGRAPH_SMOKE_CONTEXT') {
     if (!rawQuestion.includes('SMOKE_UNSAVED_SELECTION') || !rawQuestion.includes('unsaved_editor_snapshot')) {
@@ -83,7 +121,7 @@ function complete(messages, maxTokens, advertised) {
   }
   if (maxTokens === 1) return { role: 'assistant', content: 'pong' }
   // Kịch bản kiểm UI M1: trích dẫn nằm trong gạch đầu dòng, danh sách số, inline code, code fence.
-  if (question.includes('NEXGRAPH_CITE_MIX')) {
+  if (rawQuestion.includes('NEXGRAPH_CITE_MIX')) {
     return { role: 'assistant', content: [
       '## Luồng đăng nhập',
       '',
@@ -101,22 +139,22 @@ function complete(messages, maxTokens, advertised) {
   }
   const tools = messages.slice(lastUser).filter((m) => m.role === 'tool')
   if (Object.hasOwn(smokeCalls, question)) return smokePolicy(smokeCalls[question], advertised, tools, lastUser)
-  if (tools.length === 0) return toolCall('list_flows', { query: 'login' })
+  const suffix = `_${lastUser}_${tools.length}`
+  if (tools.length === 0) return toolCall(resolveToolName(advertised, 'list_flows'), { query: 'login' }, suffix)
   if (tools.length === 1) {
-    const flows = readToolResult(tools[0], 'list_flows').flows ?? []
-    return toolCall('trace_flow', { flow_id: flows[0]?.id ?? 0 })
+    const flows = readToolResult(tools[0]).flows ?? []
+    return toolCall(resolveToolName(advertised, 'trace_flow'), { flow_id: flows[0]?.id ?? 0 }, suffix)
   }
-  const steps = readToolResult(tools[1], 'trace_flow').steps ?? []
+  const steps = readToolResult(tools[1]).steps ?? []
   // Kịch bản chỉ dành cho bản sao fixture flow_app khi kiểm duyệt trong app.
-  if (question.includes('NEXGRAPH_DEMO_EDIT')) {
+  if (rawQuestion.includes('NEXGRAPH_DEMO_EDIT')) {
     if (tools.length === 2) {
       const changed = steps.find((s) => s.node.file === 'service.py' && s.node.label.includes('login_user'))
-      return toolCall('get_impact', { node_id: (changed ?? steps[0])?.node.id ?? '' })
+      return toolCall(resolveToolName(advertised, 'get_impact'), { node_id: (changed ?? steps[0])?.node.id ?? '' }, suffix)
     }
-    if (tools.length === 3) return toolCall('edit', {
-      path: 'service.py',
-      edits: [{ oldText: 'return save_session(user)', newText: 'return save_session(user)  # NexGraph demo' }]
-    })
+    if (tools.length === 3) {
+      return buildEditCall(advertised, 'service.py', 'return save_session(user)', 'return save_session(user)  # NexGraph demo', suffix)
+    }
   }
   const lines = steps.slice(0, 3).map((s, i) => `${i + 1}. ${s.node.label} [[${s.node.file}:${s.node.line_start}-${s.node.line_end}]]`)
   return { role: 'assistant', content: `${lines.join('\n')}\n${steps.length + 1}. Bước không có thật [[khong-co.ts:1-2]]` }
