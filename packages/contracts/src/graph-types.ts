@@ -111,6 +111,7 @@ export interface GraphStats {
   head_commit?: string | null
   changed_files?: number | null
   stale?: boolean
+  pipeline_mismatch?: boolean
   generic_languages?: string[]
 }
 
@@ -189,7 +190,7 @@ export interface Changes {
 
 export interface RefreshResult {
   status: 'ok' | 'skipped'
-  reason: 'index_running' | 'refresh_running' | 'not_indexed' | null
+  reason: 'index_running' | 'refresh_running' | 'not_indexed' | 'pipeline_mismatch' | null
   added: number
   changed: number
   removed: number
@@ -244,6 +245,7 @@ export interface GraphFreshness {
   head_commit: string | null
   changed_files: number | null
   stale: boolean
+  pipeline_mismatch?: boolean
 }
 
 export interface GraphReport {
@@ -381,6 +383,8 @@ export interface IndexOptions {
   includeDocs?: boolean
   includeMedia?: boolean
   includeConfig?: boolean
+  /** Chế độ tương thích Graphify (P1): dùng pipeline Graphify ngay cả với dự án TS/JS/Python/C#. */
+  graphifyCompat?: boolean
   workers?: number
   force?: boolean
   /** Nguồn bổ sung (W11). DSN PostgreSQL không đi qua đây: main giữ trong kho khoá và tự gắn vào request. */

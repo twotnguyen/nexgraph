@@ -42,6 +42,14 @@ describe('IndexOptionsStore', () => {
       .toEqual({ includeDocs: true, includeConfig: true, workers: 4, force: false })
   })
 
+  it('nhớ cờ graphifyCompat theo dự án và tắt tường minh được (P1)', () => {
+    const store = new IndexOptionsStore(file)
+    expect(store.resolve('p1', { graphifyCompat: true })).toEqual({ graphifyCompat: true })
+    expect(store.resolve('p1', {})).toEqual({ graphifyCompat: true })
+    expect(store.resolve('p1', { graphifyCompat: false })).toEqual({ graphifyCompat: false })
+    expect(new IndexOptionsStore(file).remembered('p1')).toEqual({ graphifyCompat: false })
+  })
+
   it('trường sai kiểu bị bỏ riêng, trường đúng vẫn giữ và không ném (review-50 M2)', () => {
     writeFileSync(file, JSON.stringify({ p1: { includeDocs: true, exclude: 'notarray', workers: 'abc',
       includeConfig: false, includeMedia: 1, evil: 'x' } }))

@@ -97,9 +97,12 @@ class RefreshService:
                     return self._skipped("not_indexed")
                 # Lần refresh trước bị kill để lại dòng 'cho' (dữ liệu đã rollback khi mở CSDL).
                 store.abort_stale_runs()
-                from nexgraph_engine.pipeline.refresh import refresh_pipeline, use_pipeline_refresh
+                from nexgraph_engine.pipeline.refresh import refresh_action, refresh_pipeline
 
-                if use_pipeline_refresh(info.path):
+                action = refresh_action(store, info.path)
+                if action == "pipeline_mismatch":
+                    return self._skipped("pipeline_mismatch")
+                if action == "graphify":
                     # Đồ thị dựng bằng pipeline vendor: `update` tăng dần + replace_files theo manifest.
                     result = refresh_pipeline(store, info.path)
                 else:

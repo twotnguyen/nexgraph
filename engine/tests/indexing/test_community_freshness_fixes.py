@@ -76,7 +76,8 @@ def test_import_recovers_communities_from_analysis_json_and_colors_map(tmp_path)
         conn.close()
 
 
-def test_external_file_does_not_trigger_false_stale_or_leak_into_stats(tmp_path):
+def test_external_file_does_not_trigger_false_stale_or_leak_into_stats(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
     graph_json, analysis_json = _write_sample_project(tmp_path)
     conn = open_graph_db(tmp_path / ".nexgraph" / "graph.db")
     try:
@@ -97,9 +98,10 @@ def test_external_file_does_not_trigger_false_stale_or_leak_into_stats(tmp_path)
         conn.close()
 
 
-def test_imported_config_files_not_falsely_stale_until_modified_or_deleted(tmp_path):
+def test_imported_config_files_not_falsely_stale_until_modified_or_deleted(tmp_path, monkeypatch):
     """Tệp cấu hình (.json/.yml) do pipeline nhập khi `include_config=False` không báo cũ giả,
     nhưng vẫn báo cũ khi tệp thực sự bị sửa hoặc xóa trên đĩa."""
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
     graph_json, analysis_json = _write_sample_project(tmp_path)
     pkg = tmp_path / "package.json"
     pkg.write_text('{"name": "demo"}\n', encoding="utf-8")

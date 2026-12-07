@@ -60,27 +60,21 @@ def applied_manifest(root: Path, indexed_paths: set[str]) -> dict:
     return {path: {} for path in indexed_paths}
 
 
-LEGACY_BUILD = "legacy-build"
+from nexgraph_engine.indexing.index.pipeline_state import (
+    GRAPHIFY_COMPAT,
+    LEGACY_BUILD,
+    built_with_legacy,
+    is_compat_build,
+    write_build_markers,
+)
 
 
-def mark_build(root: Path, pipeline: str) -> None:
-    """Ghi đường dựng của lần đầy đủ vừa công bố (N2-E2-legacy-mix).
+def mark_build(root: Path, pipeline: str, *, compat: bool = False) -> None:
+    """Ghi đường dựng của lần đầy đủ vừa công bố (N2-E2-legacy-mix & P1).
 
-    Job legacy (ép bằng biến môi trường hoặc fallback vì thư mục con/tài liệu/nguồn bổ sung) để lại
-    graph.json của lần pipeline trước; không có mốc này thì refresh sẽ chạy pipeline trên graph.db
-    legacy và trộn hai kiểu nhãn. Legacy: đặt mốc và xoá manifest đã nạp. Pipeline: xoá mốc.
+    - Đường nhóm (`legacy`): đặt mốc `legacy-build`, xoá `graphify-compat` và xoá `manifest.applied.json`.
+    - Đường Graphify: xoá `legacy-build`; đặt `graphify-compat` nếu người dùng chủ động bật "Tương thích Graphify".
     """
-    marker = _out(root) / LEGACY_BUILD
+    write_build_markers(root, pipeline, compat=compat)
     if pipeline == "legacy":
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("graph.db dựng bằng bộ trích xuất cũ; refresh dùng đường cũ.\n", encoding="utf-8")
         forget_applied(root)
-    else:
-        try:
-            marker.unlink()
-        except FileNotFoundError:
-            pass
-
-
-def built_with_legacy(root: Path) -> bool:
-    return (_out(root) / LEGACY_BUILD).is_file()

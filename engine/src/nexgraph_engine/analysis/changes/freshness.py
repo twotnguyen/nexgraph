@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from nexgraph_engine.indexing.index.discovery import discover, sha256_file
+from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline
 from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, real_file_records
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -58,14 +59,18 @@ def _disk_changes(store: GraphStore, root: Path, sources_dir: Path | None = None
 
 def freshness(store: GraphStore, root: Path, sources_dir: Path | None = None) -> dict:
     run = store.last_completed_run()
+    built = built_pipeline(store, root)
+    expected = expected_pipeline(store, root) if built is not None else None
+    mismatch = built is not None and built != expected
     out: dict = {"indexed_at": run[0] if run else None, "index_commit": run[1] if run else None,
-                 "head_commit": _git_head(root), "changed_files": None, "stale": False}
+                 "head_commit": _git_head(root), "changed_files": None, "stale": mismatch,
+                 "pipeline_mismatch": mismatch}
     # Theo dõi HEAD bằng một lệnh. Phạm vi mã nguồn đối chiếu trực tiếp với bản công bố.
     moved = bool(out["head_commit"] and out["index_commit"] and out["head_commit"] != out["index_commit"])
     try:
         out["changed_files"] = _disk_changes(store, root, sources_dir)
     except OSError:
-        out["stale"] = moved
+        out["stale"] = moved or mismatch
         return out
-    out["stale"] = moved or out["changed_files"] > 0
+    out["stale"] = moved or out["changed_files"] > 0 or mismatch
     return out

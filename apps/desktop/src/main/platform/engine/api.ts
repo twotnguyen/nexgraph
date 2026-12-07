@@ -86,6 +86,7 @@ export class EngineApi {
       ...(o?.includeDocs !== undefined ? { include_docs: o.includeDocs } : {}),
       ...(o?.includeMedia !== undefined ? { include_media: o.includeMedia } : {}),
       ...(o?.includeConfig !== undefined ? { include_config: o.includeConfig } : {}),
+      ...(o?.graphifyCompat !== undefined ? { graphify_compat: o.graphifyCompat } : {}),
       ...(o?.workers ? { workers: o.workers } : {}), ...(o?.force ? { force: true } : {}),
       ...(s ? { sources: { cargo: !!s.cargo, manifests: !!s.manifests, scip_files: s.scipFiles ?? [], mcp_files: s.mcpFiles ?? [],
         ...(s.postgres && postgresDsn ? { postgres_dsn: postgresDsn } : {}) } } : {})

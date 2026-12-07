@@ -65,7 +65,8 @@ class JobManager:
     def start_index(self, project_id: str, *, subdir: str | None = None, exclude: list[str] | None = None,
                     include_docs: bool | None = None, include_media: bool | None = None,
                     include_config: bool | None = None, workers: int | None = None, force: bool = False,
-                    sources: ExtraSources | None = None, include_images: bool | None = None) -> str:
+                    sources: ExtraSources | None = None, include_images: bool | None = None,
+                    graphify_compat: bool | None = None) -> str:
         with self._lock:
             self._prune_finished_locked()
             info = self._registry.get(project_id)
@@ -81,7 +82,8 @@ class JobManager:
                                   "files_done": 0, "files_total": 0, "message": None, "result": None}
             cancel = self._cancels[job_id] = threading.Event()
             thread = threading.Thread(target=self._run, args=(job_id, info, cancel, subdir, exclude, include_docs, include_media,
-                                                                 include_config, workers, force, sources, include_images), daemon=True,
+                                                                 include_config, workers, force, sources, include_images,
+                                                                 graphify_compat), daemon=True,
                                       name=f"index-{job_id[:8]}")
             self._threads.append(thread)
         self._bus.publish({"type": "job_progress", **self._jobs[job_id]})
@@ -280,7 +282,7 @@ class JobManager:
              exclude: list[str] | None = None, include_docs: bool | None = None,
              include_media: bool | None = None, include_config: bool | None = None,
              workers: int | None = None, force: bool = False, sources: ExtraSources | None = None,
-             include_images: bool | None = None) -> None:
+             include_images: bool | None = None, graphify_compat: bool | None = None) -> None:
         lock = self._locks.get(info.project_id) if self._locks else None
         if lock is not None:
             lock.acquire()  # đợi lần refresh hiện tại của project xong
@@ -313,24 +315,26 @@ class JobManager:
                 media = last_media if include_media is None else include_media
                 config = store.last_config_flag() if include_config is None else include_config
                 images = store.last_image_flag() if include_images is None else include_images
-                # Đường mặc định là pipeline vendor (N2-E2); bộ trích xuất cũ chạy khi
-                # NEXGRAPH_PIPELINE=legacy hoặc job cần thứ pipeline code-only chưa làm.
-                from nexgraph_engine.pipeline.job import fallback_reason, legacy_result, run_index_pipeline
-                from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
+                # Đường kết hợp (P1): đường nhóm mặc định cho dự án có tệp FULL_SUPPORT (TS/JS/Py/C#/Dart),
+                # Graphify cho dự án chỉ có ngôn ngữ ngoài (Go/Rust…) hoặc khi bật "Tương thích Graphify".
+                from nexgraph_engine.pipeline.job import choose_index_pipeline, legacy_result, run_index_pipeline
+                from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY
 
-                mode = pipeline_mode()
-                reason = "env_legacy" if mode == LEGACY else fallback_reason(
+                chosen, reason, compat_marker = choose_index_pipeline(
+                    info.path,
                     subdir=subdir, sources=sources, include_docs=docs, include_media=media,
-                    include_images=images, include_config=config, root=info.path)
-                if mode == GRAPHIFY and reason is None:
+                    include_images=images, include_config=config, exclude=exclude,
+                    graphify_compat=graphify_compat,
+                )
+                if chosen == GRAPHIFY:
                     index_result = run_index_pipeline(store, info.path, exclude=exclude,
                                                       on_event=on_event, cancel=cancel)
                     if index_result is None:
                         return  # đã phát sự kiện kết thúc (huỷ/lỗi), không công bố staging
                 else:
-                    if mode == GRAPHIFY:
+                    if reason is not None and reason != "env_legacy":
                         msg = ("Dùng bộ trích xuất Tree-sitter Dart cho dự án Dart/Flutter"
-                               if reason == "dart" else f"Dùng bộ trích xuất cũ cho lần này ({reason})")
+                               if reason == "dart" else f"Dùng đường nhóm cho lần này ({reason})")
                         on_event(ProgressEvent("structure", 0, 0, msg))
                     indexer = self._indexer_cls(
                         store, info.path, on_progress=on_event, cancel=cancel, subdir=subdir, exclude=exclude,
@@ -363,8 +367,8 @@ class JobManager:
                 published = True
                 from nexgraph_engine.pipeline.applied import mark_applied, mark_build
 
-                try:  # refresh sau phải đi đúng đường đã dựng graph.db (N2-E2-legacy-mix)
-                    mark_build(info.path, index_result.get("pipeline") or LEGACY)
+                try:  # refresh sau phải đi đúng đường đã dựng graph.db (N2-E2-legacy-mix & P1)
+                    mark_build(info.path, index_result.get("pipeline") or LEGACY, compat=compat_marker)
                 except OSError:
                     logger.warning("Không ghi được mốc đường dựng (dự án %s)", info.project_id, exc_info=True)
                 if index_result.get("pipeline") == GRAPHIFY:

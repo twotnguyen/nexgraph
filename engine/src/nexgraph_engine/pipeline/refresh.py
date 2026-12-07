@@ -11,8 +11,9 @@ import json
 import time
 from pathlib import Path
 
+from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline
 from nexgraph_engine.pipeline.applied import applied_manifest, built_with_legacy, mark_applied
-from nexgraph_engine.pipeline.mode import LEGACY, pipeline_mode
+from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import INCREMENTAL_STEPS, run_step
 
@@ -22,6 +23,23 @@ def use_pipeline_refresh(root: Path) -> bool:
     gần nhất cũng chạy pipeline (N2-E2-legacy-mix: graph.json cũ còn lại sau một job legacy)."""
     return (pipeline_mode() != LEGACY and (Path(root) / ".nexgraph" / "graph.json").is_file()
             and not built_with_legacy(root))
+
+
+def refresh_action(store, root: Path) -> str:
+    """Chọn đường cho refresh tăng dần mà tuyệt đối không trộn ID hai đường (P1).
+
+    Trả về `"graphify"`, `"legacy"`, hoặc `"pipeline_mismatch"` khi đồ thị hiện tại được dựng
+    bằng đường khác với chế độ kỳ vọng (ví dụ đồ thị Graphify cũ mở ở chế độ kết hợp mặc định).
+    """
+    built = built_pipeline(store, root)
+    if built is None:
+        return LEGACY
+    expected = expected_pipeline(store, root)
+    if built != expected:
+        return "pipeline_mismatch"
+    if built == GRAPHIFY and (Path(root) / ".nexgraph" / "graph.json").is_file():
+        return GRAPHIFY
+    return LEGACY
 
 
 def _read_manifest(path: Path) -> dict | None:

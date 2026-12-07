@@ -260,9 +260,12 @@ def _refresh(project: Path, data_dir: Path | None) -> tuple[int, dict]:
             # Lần refresh trước bị kill để lại dòng 'cho' (dữ liệu đã rollback khi mở CSDL).
             store.abort_stale_runs()
             pid = store.project_id()
-            from nexgraph_engine.pipeline.refresh import refresh_pipeline, use_pipeline_refresh
+            from nexgraph_engine.pipeline.refresh import refresh_action, refresh_pipeline
 
-            if use_pipeline_refresh(project):
+            action = refresh_action(store, project.resolve())
+            if action == "pipeline_mismatch":
+                return 0, {**_SKIPPED, "reason": "pipeline_mismatch"}
+            if action == "graphify":
                 # Đồ thị dựng bằng pipeline vendor: `update` tăng dần + replace_files theo manifest.
                 r = refresh_pipeline(store, project.resolve())
             else:

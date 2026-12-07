@@ -1,0 +1,214 @@
+"""Trạng thái đường lập chỉ mục kết hợp: chọn đường mặc định (đường nhóm cho FULL_SUPPORT, Graphify cho ngôn ngữ ngoài),
+mốc đường dựng trên đĩa và phát hiện lệch đường giữa đồ thị đã công bố với cấu hình hiện tại (P1)."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pathspec
+
+from nexgraph_engine.adapters.graphify.extract import activate_language_overrides
+from nexgraph_engine.indexing.index.discovery import (
+    ALWAYS_SKIP_DIRS,
+    CONFIG_LANGUAGES,
+    FLUTTER_NATIVE_DIRS,
+    FULL_SUPPORT,
+    GENERATED_SUFFIXES,
+    MINIFIED_SUFFIXES,
+    SKIP_DIRS,
+    Rule,
+    _any_pattern,
+    _ignored,
+    _load_ignore,
+    is_dart_project,
+    is_flutter_project,
+    is_next_static,
+    language_of,
+)
+from nexgraph_engine.indexing.index.extra_sources import PREFIX as EXTRA_SOURCE_PREFIX
+from nexgraph_engine.storage.store.graph_store import GraphStore
+
+PIPELINE_ENV = "NEXGRAPH_PIPELINE"
+AUTO = "auto"
+GRAPHIFY = "graphify"
+LEGACY = "legacy"
+
+LEGACY_BUILD = "legacy-build"
+GRAPHIFY_COMPAT = "graphify-compat"
+
+
+def _out(root: Path) -> Path:
+    return Path(root) / ".nexgraph"
+
+
+def pipeline_mode() -> str:
+    """Chế độ lập chỉ mục từ biến môi trường `NEXGRAPH_PIPELINE`.
+
+    - `legacy`: ép chạy đường nhóm cho mọi dự án;
+    - `graphify`: ép chạy đường Graphify (trừ khi job rơi về đường nhóm vì tuỳ chọn/Dart);
+    - không đặt / giá trị khác: `auto` — đường kết hợp (đường nhóm cho `FULL_SUPPORT`, Graphify cho ngôn ngữ ngoài).
+    """
+    raw = (os.environ.get(PIPELINE_ENV) or "").strip().lower()
+    if raw == LEGACY:
+        return LEGACY
+    if raw == GRAPHIFY:
+        return GRAPHIFY
+    return AUTO
+
+
+def built_with_legacy(root: Path) -> bool:
+    return (_out(root) / LEGACY_BUILD).is_file()
+
+
+def is_compat_build(root: Path) -> bool:
+    return (_out(root) / GRAPHIFY_COMPAT).is_file()
+
+
+def write_build_markers(root: Path, pipeline: str, *, compat: bool = False) -> None:
+    """Ghi/xoá mốc đường dựng trên `.nexgraph/`."""
+    out = _out(root)
+    legacy_marker = out / LEGACY_BUILD
+    compat_marker = out / GRAPHIFY_COMPAT
+    if pipeline == LEGACY:
+        out.mkdir(parents=True, exist_ok=True)
+        legacy_marker.write_text("graph.db dựng bằng đường nhóm; refresh dùng đường nhóm.\n", encoding="utf-8")
+        try:
+            compat_marker.unlink()
+        except FileNotFoundError:
+            pass
+    else:
+        try:
+            legacy_marker.unlink()
+        except FileNotFoundError:
+            pass
+        if compat:
+            out.mkdir(parents=True, exist_ok=True)
+            compat_marker.write_text("graph.db dựng bằng chế độ Tương thích Graphify.\n", encoding="utf-8")
+        else:
+            try:
+                compat_marker.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tuple[bool, bool]:
+    """Quét nhanh cây dự án để xác định `(has_full_support, has_other_code)`.
+
+    Dừng ngay khi gặp tệp `FULL_SUPPORT` đầu tiên (TS/JS/Python/C#/Dart) nên dự án thuộc 5 ngôn ngữ
+    chính chỉ tốn < 1 ms. Bỏ qua các thư mục mặc định, `.gitignore`, `exclude` và symlink giống `discover`.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return False, False
+    if is_dart_project(root):
+        return True, False
+
+    rc_map = {ext: language_of("x" + target) for ext, target in activate_language_overrides(root).items()}
+    language_map = {k: v for k, v in rc_map.items() if v} or None
+    flutter_root = is_flutter_project(root)
+    base_rules: list[Rule] = []
+    if exclude:
+        user_spec = pathspec.PathSpec.from_lines("gitignore", exclude)
+        base_rules = [("", user_spec, _any_pattern(user_spec))]
+
+    has_other = False
+
+    def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> bool:
+        nonlocal has_other
+        spec = _load_ignore(directory)
+        if spec is not None:
+            rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
+        try:
+            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        except OSError:
+            return False
+        for entry in entries:
+            if entry.is_symlink() or "\\" in entry.name:
+                continue
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                is_file = not is_dir and entry.is_file(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if entry.name in ALWAYS_SKIP_DIRS or entry.name in SKIP_DIRS or entry.name.startswith("."):
+                    continue
+                if flutter_root and rel_dir == "" and entry.name in FLUTTER_NATIVE_DIRS:
+                    continue
+                if _ignored(rel + "/", rules):
+                    continue
+                if walk(Path(entry.path), rel, rules):
+                    return True
+            elif is_file:
+                if entry.name.endswith(GENERATED_SUFFIXES):
+                    continue
+                if entry.name.lower().endswith(MINIFIED_SUFFIXES) or is_next_static(rel):
+                    continue
+                language = language_of(rel, root, language_map)
+                if language is None or language in CONFIG_LANGUAGES:
+                    continue
+                if _ignored(rel, rules):
+                    continue
+                if language in FULL_SUPPORT:
+                    return True
+                has_other = True
+        return False
+
+    has_full = walk(root, "", base_rules)
+    return has_full, has_other
+
+
+def has_full_support_files(root: Path, *, exclude: list[str] | None = None) -> bool:
+    return project_code_support(root, exclude=exclude)[0]
+
+
+def _has_extra_sources(store: GraphStore) -> bool:
+    return store.conn.execute(
+        "SELECT 1 FROM tep WHERE duong_dan_tuong_doi LIKE ? LIMIT 1",
+        (f"{EXTRA_SOURCE_PREFIX}%",),
+    ).fetchone() is not None
+
+
+def store_requires_legacy(store: GraphStore, root: Path) -> bool:
+    """True nếu lần lập chỉ mục đã lưu dùng tuỳ chọn chỉ có ở đường nhóm (subdir, docs, media, config, sources, Dart)."""
+    docs, media = store.last_doc_flags()
+    return bool(
+        store.last_scope()
+        or docs
+        or media
+        or store.last_image_flag()
+        or store.last_config_flag()
+        or is_dart_project(root)
+        or _has_extra_sources(store)
+    )
+
+
+def built_pipeline(store: GraphStore, root: Path) -> str | None:
+    """Xác định đường đã dựng `graph.db` hiện tại (`legacy` / `graphify`), hoặc `None` nếu chưa lập chỉ mục."""
+    if not store.has_published_graph():
+        return None
+    if built_with_legacy(root):
+        return LEGACY
+    has_repo = store.conn.execute(
+        "SELECT 1 FROM nut WHERE loai_nut = 'repository' LIMIT 1"
+    ).fetchone() is not None
+    if has_repo:
+        return LEGACY
+    if (_out(root) / "graph.json").is_file() or is_compat_build(root):
+        return GRAPHIFY
+    has_nodes = store.conn.execute("SELECT 1 FROM nut LIMIT 1").fetchone() is not None
+    return GRAPHIFY if has_nodes else LEGACY
+
+
+def expected_pipeline(store: GraphStore, root: Path) -> str:
+    """Đường lập chỉ mục kỳ vọng cho dự án ở chế độ hiện tại (tôn trọng `NEXGRAPH_PIPELINE` và `graphify-compat`)."""
+    mode = pipeline_mode()
+    if mode == LEGACY:
+        return LEGACY
+    if store_requires_legacy(store, root):
+        return LEGACY
+    if mode == GRAPHIFY or is_compat_build(root):
+        return GRAPHIFY
+    has_full, has_other = project_code_support(root, exclude=store.last_exclude())
+    return GRAPHIFY if (not has_full and has_other) else LEGACY
