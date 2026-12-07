@@ -2983,6 +2983,7 @@ dialog.modal > footer { margin: 12px -12px -12px; }
   background: color-mix(in srgb, var(--kind-c, var(--blue)) 11%, transparent);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
 .inspector .inspector-path {
   word-break: normal;
@@ -2994,11 +2995,13 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 /* 3. Flows: chống tràn/cắt chữ ở danh sách luồng, danh sách bước và khung mã xem trước + thanh tiến độ phát luồng. */
 .flow-list-col,
 .step-panel-col { min-width: 0; }
-.flow-card { width: 100%; min-width: 0; overflow: hidden; }
+.step-panel-col { overflow-y: auto; }
+.flow-card, .flow-item { flex: none; width: 100%; min-width: 0; overflow: hidden; }
 .flow-card-title { gap: 6px; min-width: 0; }
 .flow-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow-card-kind { flex: none; }
-.step-row, .flow-step { min-width: 0; }
+.step-list { min-height: 92px; }
+.step-row, .flow-step { flex: none; min-width: 0; }
 .step-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-detail-card { min-width: 0; }
 .detail-node-name, .detail-location { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

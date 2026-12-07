@@ -121,6 +121,24 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
     onExplore()
   }
 
+  const rawFiles = Number(job?.result?.files ?? NaN)
+  const rawNodes = Number(job?.result?.nodes ?? NaN)
+  const rawEdges = Number(job?.result?.edges ?? NaN)
+  const [fallbackStats, setFallbackStats] = useState<{ files: number; nodes: number; edges: number } | null>(null)
+  useEffect(() => {
+    if (!completed || (Number.isFinite(rawNodes) && Number.isFinite(rawEdges))) return
+    const statsFn = window.nexgraph?.graph?.stats
+    if (!statsFn) return
+    let alive = true
+    void Promise.resolve(statsFn(project.project_id)).then((s) => {
+      if (!alive || !s || !s.nodes_by_kind || !s.edges_by_type) return
+      const nCount = Object.values(s.nodes_by_kind).reduce((a, b) => a + b, 0)
+      const eCount = Object.values(s.edges_by_type).reduce((a, b) => a + b, 0)
+      if (nCount > 0 || eCount > 0) setFallbackStats({ files: s.files ?? 0, nodes: nCount, edges: eCount })
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [completed, rawNodes, rawEdges, project.project_id])
+
   if (rebuild && renderExisting) {
     const notice = completed ? vi.indexing.newGraphReady
       : state === 'cancelled' ? `${vi.indexing.cancelled}. ${vi.indexing.existingGraph}`
@@ -133,9 +151,9 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
   // Engine chưa xong bước/tệp đầu tiên: thanh chạy liên tục thay vì đứng ở "0 / N" hàng chục giây.
   const firstStep = state === 'structure' && !job?.files_done && (job?.files_total ?? 0) > 0
   const structureNote = state === 'structure' ? job?.message || null : null
-  const filesCount = Number(job?.result?.files ?? NaN)
-  const nodes = Number(job?.result?.nodes ?? NaN)
-  const edges = Number(job?.result?.edges ?? NaN)
+  const filesCount = Number.isFinite(rawFiles) ? rawFiles : (fallbackStats?.files ?? NaN)
+  const nodes = Number.isFinite(rawNodes) ? rawNodes : (fallbackStats?.nodes ?? NaN)
+  const edges = Number.isFinite(rawEdges) ? rawEdges : (fallbackStats?.edges ?? NaN)
   const hasStats = completed && Number.isFinite(nodes) && Number.isFinite(edges)
   const summary = hasStats
     ? tr('Đồ thị có {nodes} nút và {edges} quan hệ.', { nodes: formatNumber(nodes), edges: formatNumber(edges), nodeCount: nodes, edgeCount: edges }) : null
