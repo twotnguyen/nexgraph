@@ -18,6 +18,7 @@ from pathlib import Path
 from nexgraph_engine.adapters.graphify.serve import aggregate_lessons
 
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.publication import GraphWriteBusy, graph_writer
@@ -65,13 +66,38 @@ def _clean(text: str) -> str:
     return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) != "Cc")
 
 
-def source_filter(source: SourcePolicy) -> Callable[[str], bool]:
-    """Node có được đưa cho AI không, xét từ chính id (cả khi node đã mất khỏi graph)."""
+def _allows_node(source: SourcePolicy, conn: sqlite3.Connection | None, node_id: str) -> bool:
+    if conn is not None:
+        row = conn.execute(
+            "SELECT n.loai_nut, n.ten_day_du, t.duong_dan_tuong_doi FROM nut n"
+            " LEFT JOIN tep t ON t.ma_tep = n.ma_tep WHERE n.id_nut = ?",
+            (node_id,),
+        ).fetchone()
+        if row is not None:
+            kind, qname, rel_path = row[0], row[1], row[2]
+            if kind == "directory":
+                return source.allows(qname or node_id.removesuffix("#directory"), directory=True)
+            if rel_path:
+                return True if rel_path == EXTERNAL_FILE else source.allows(rel_path)
+            return True
+    if node_id.endswith("#directory"):
+        return source.allows(node_id.removesuffix("#directory"), directory=True)
+    path, sep, _ = node_id.partition("::")  # đường dẫn có thể chứa '#' (docs/C#.md::Intro#document)
+    return source.allows(path if sep else node_id.rsplit("#", 1)[0])
+
+
+def source_filter(source: SourcePolicy, conn: sqlite3.Connection | None = None) -> Callable[[str], bool]:
+    """Node có được đưa cho AI không: tra bảng `nut`/`tep` cho cả id Graphify và legacy (rơi về tách id khi nút đã mất)."""
+    cache: dict[str, bool] = {}
+
     def allows(node_id: str) -> bool:
-        if node_id.endswith("#directory"):
-            return source.allows(node_id.removesuffix("#directory"), directory=True)
-        path, sep, _ = node_id.partition("::")  # đường dẫn có thể chứa '#' (docs/C#.md::Intro#document)
-        return source.allows(path if sep else node_id.rsplit("#", 1)[0])
+        hit = cache.get(node_id)
+        if hit is not None:
+            return hit
+        ok = _allows_node(source, conn, node_id)
+        cache[node_id] = ok
+        return ok
+
     return allows
 
 

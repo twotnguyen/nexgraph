@@ -163,7 +163,7 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         return None
 
     on_event(ProgressEvent("resolve", total, total, "Đang nạp đồ thị vào chỉ mục"))
-    report = import_graph_json(store, root, graph_json)
+    report = import_graph_json(store, root, graph_json, exclude=exclude)
     # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
     flow_warning = rebuild_flows_safely(store, root)
     # Dựng lại graph.html (đủ toàn bộ cộng đồng + legend) và *-callflow.html (cộng đồng thật, tiếng Việt) từ SQLite.

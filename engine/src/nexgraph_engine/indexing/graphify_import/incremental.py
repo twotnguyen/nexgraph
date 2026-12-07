@@ -74,7 +74,8 @@ def _node_pks_of(store: GraphStore, paths: list[str]) -> list[int]:
 
 
 def replace_files(store: GraphStore, changed_paths: list[str], graph_json_path: Path, *,
-                  analysis_path: Path | None = None, root: Path | None = None) -> ReplaceReport:
+                  analysis_path: Path | None = None, root: Path | None = None,
+                  exclude: list[str] | None = None) -> ReplaceReport:
     """Nạp lại các tệp đã đổi từ `graph.json` mới; một giao dịch, lỗi thì đồ thị cũ còn nguyên.
 
     `root` mặc định là thư mục cha của thư mục chứa graph.json (production: `<root>/.nexgraph/`).
@@ -86,12 +87,17 @@ def replace_files(store: GraphStore, changed_paths: list[str], graph_json_path: 
     parsed = parse_graph(graph_json_path, root=root, analysis_path=analysis_path)
     in_graph = set(parsed.files)
 
+    import pathspec
+
+    exclude_spec = pathspec.PathSpec.from_lines("gitignore", exclude) if exclude else None
     requested: list[str] = []
     rejected: list[str] = []
     invalid: list[str] = []  # NUL: không phải đường dẫn, không thể có trong chỉ mục; chỉ ghi báo cáo
     for path in sorted(set(changed_paths)):
         if has_nul(path):
             invalid.append(report_path(path))
+            continue
+        if exclude_spec is not None and exclude_spec.match_file(path):
             continue
         (requested if resolve_inside_root(root_real, path) is not None else rejected).append(path)
 
@@ -101,7 +107,10 @@ def replace_files(store: GraphStore, changed_paths: list[str], graph_json_path: 
         existing = {row[0] for row in conn.execute("SELECT duong_dan_tuong_doi FROM tep")}
         removed = [path for path in requested if path not in in_graph and path in existing]
         reload = {path for path in requested if path in in_graph}
-        expanded = {path for path in store.files_with_edges_into(_node_pks_of(store, sorted(reload))) if path in in_graph}
+        expanded = {
+            path for path in store.files_with_edges_into(_node_pks_of(store, sorted(reload)))
+            if path in in_graph and (exclude_spec is None or not exclude_spec.match_file(path))
+        }
         expanded -= reload
         reload |= expanded
 
@@ -124,12 +133,32 @@ def replace_files(store: GraphStore, changed_paths: list[str], graph_json_path: 
             if path in existing:
                 store.remove_file(path)
 
-        edge_rows = {path: _edges_of(parsed, path) for path in reload}
+        # Nạp lại cả cạnh đi ra TỪ tệp đổi lẫn cạnh đi VÀO tệp đổi từ tệp khác, ánh xạ qua `by_gid`
+        # để không làm rơi cạnh tới/từ nút đã được `enrich_missing_fields` đổi `#function` → `#method`.
+        file_of = {row.node_id: row.file for row in parsed.nodes}
         known = {row[0] for row in conn.execute("SELECT id_nut FROM nut")}
-        inserted = 0
-        for path in sorted(reload):
-            edges = [edge for edge in edge_rows[path] if edge.source in known and edge.target in known]
-            inserted += store.add_edges(edges)
+        by_gid: dict[str, list[str]] = {}
+        for node_id in known:
+            by_gid.setdefault(node_id.rpartition("#")[0], []).append(node_id)
+
+        def _resolve_id(node_id: str) -> str | None:
+            if node_id in known:
+                return node_id
+            candidates = by_gid.get(node_id.rpartition("#")[0]) or []
+            return candidates[0] if len(candidates) == 1 else None
+
+        edges_to_add: list[Edge] = []
+        for edge in parsed.edges:
+            if file_of.get(edge.source) not in reload and file_of.get(edge.target) not in reload:
+                continue
+            src, dst = _resolve_id(edge.source), _resolve_id(edge.target)
+            if src is None or dst is None or src == dst:
+                continue
+            edges_to_add.append(Edge(
+                source=src, target=dst, type=edge.type, subtype=edge.subtype,
+                confidence=edge.confidence, confidence_score=edge.score, origin=edge.origin, line=edge.line,
+            ))
+        inserted = store.add_edges(edges_to_add)
 
         sync_communities(store, parsed, prior)
         enrich_missing_fields(store, root, sorted(reload))

@@ -130,13 +130,16 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                 store.replace_file(run_id, x.rec, x.nodes, x.edges, x.refs, x.bindings, x.errors)
             for p in added:
                 x = extracted[p]
-                store.add_file(run_id, x.rec)
-                store.add_nodes(x.nodes)
-                store.add_edges(x.edges)
-                store.add_unresolved(x.refs)
-                store.add_bindings(x.bindings)
-                for kind, detail in x.errors:
-                    store.add_file_error(p, kind, detail)
+                if store.file_record(p) is not None:
+                    store.replace_file(run_id, x.rec, x.nodes, x.edges, x.refs, x.bindings, x.errors)
+                else:
+                    store.add_file(run_id, x.rec)
+                    store.add_nodes(x.nodes)
+                    store.add_edges(x.edges)
+                    store.add_unresolved(x.refs)
+                    store.add_bindings(x.bindings)
+                    for kind, detail in x.errors:
+                        store.add_file_error(p, kind, detail)
                 _link_directories(store, p)
             _prune_directories(store, removed)
 

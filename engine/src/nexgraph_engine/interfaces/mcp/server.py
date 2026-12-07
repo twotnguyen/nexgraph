@@ -666,7 +666,7 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
         def body(s: GraphStore) -> dict:
             try:
                 return memory.recall(s.conn, query=query, node_id=node_id, limit=max(1, min(limit, 200)),
-                                     allows=memory.source_filter(SourcePolicy(root, s.last_exclude())))
+                                     allows=memory.source_filter(SourcePolicy(root, s.last_exclude()), s.conn))
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
         return await run("recall", body)

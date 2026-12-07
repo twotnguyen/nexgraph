@@ -552,7 +552,7 @@ def edge_insert_rows(parsed: ParsedGraph, pk_of_id: dict[str, int]) -> list[tupl
 
 
 def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
-                      analysis_path: Path | None = None) -> ImportReport:
+                      analysis_path: Path | None = None, *, exclude: list[str] | None = None) -> ImportReport:
     """Nạp đầy đủ một `graph.json` vào CSDL hiện có; một giao dịch, đồ thị cũ bị thay trọn vẹn.
 
     `root` là gốc dự án (khoá tương đối của `source_file`). `analysis_path` mặc định là
@@ -571,7 +571,8 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
         if store.project_id() is None:
             store.init_project(root.name, has_git=(root / ".git").exists())
         store.clear_graph()
-        run_id = store.begin_run(files_total=len(records), commit_sha=parsed.built_at_commit, kind="day_du")
+        run_id = store.begin_run(files_total=len(records), commit_sha=parsed.built_at_commit, kind="day_du",
+                                 exclude=exclude or None)
 
         file_pk: dict[str, int] = {}
         for rel in parsed.files:

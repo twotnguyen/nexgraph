@@ -49,13 +49,20 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
     # So với manifest ĐÃ NẠP, không với manifest.json: job/refresh dở có thể đã cho nó đi trước graph.db.
     old = applied_manifest(root, _paths(store))
 
+    from nexgraph_engine.pipeline.job import DEFAULT_EXCLUDES
+    import pathspec
+
     update = run_step(root, out, INCREMENTAL_STEPS[0], timeout=timeout)
     if update.returncode != 0:
         tail = update.tail[-1] if update.tail else ""
         raise RuntimeError(f"Bước update lỗi (mã {update.returncode})" + (f": {tail}" if tail else ""))
 
     new = _read_manifest(manifest_path) or {}
+    excludes = [*DEFAULT_EXCLUDES, *store.last_exclude()]
+    exclude_spec = pathspec.PathSpec.from_lines("gitignore", excludes) if excludes else None
     changed = changed_files_from_manifest(old, new)
+    if exclude_spec is not None:
+        changed = [path for path in changed if not exclude_spec.match_file(path)]
     if not changed:
         mark_applied(root, new)
         with store.atomic():  # giống refresh cũ: HEAD dịch mà nội dung không đổi vẫn ghi mốc commit
@@ -68,7 +75,7 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
         warnings.append(f"Không vẽ lại được graph.html (mã {html.returncode}); trang cũ được giữ")
 
     before = _paths(store)
-    report = replace_files(store, changed, out / "graph.json", root=root)
+    report = replace_files(store, changed, out / "graph.json", root=root, exclude=excludes)
     from nexgraph_engine.pipeline.job import rebuild_flows_safely
 
     if (flow_warning := rebuild_flows_safely(store, root)) is not None:  # tệp đổi làm đổi luồng đi qua nó
