@@ -51,3 +51,4 @@ export function canOpenPageSource(file: string | null | undefined): boolean {
 export const GRAPH_PAGE_NODE_CHANNEL = 'graph-pages:node'
 export const GRAPH_PAGE_NODE_SELECTED = 'graph-pages:node-selected'
 export const GRAPH_PAGE_THEME_CHANNEL = 'nxpage:theme'
+export const GRAPH_PAGE_LOCALE_CHANNEL = 'nxpage:locale'

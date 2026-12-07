@@ -16,11 +16,13 @@ export const stopLanguageServers = (): void => {
 /** Language server cho editor: tệp phải nằm trong dự án (resolveInside), dòng/cột từ Monaco (tính từ 1) đổi sang LSP (từ 0). */
 export function registerLspIpc(ctx: IpcContext): void {
   const { on, rootOf, getWindow } = ctx
-  ctx.onProjectRemove((pid) => {
+  const stopProject = (pid: string): void => {
     const root = lspProjects.get(pid)
     if (root) lsp.stop(root)
     lspProjects.delete(pid)
-  })
+  }
+  ctx.onProjectRemove(stopProject)
+  ctx.onProjectLeave(stopProject)
   lsp.onDiagnostics = (root, file, diagnostics) => {
     for (const [pid, projectRootPath] of lspProjects) {
       if (projectRootPath === root) getWindow()?.webContents.send('lsp:diagnostics', { projectId: pid, file, diagnostics })

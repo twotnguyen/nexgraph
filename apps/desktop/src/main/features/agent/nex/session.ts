@@ -38,6 +38,10 @@ export type NexSessionOptions = {
   watchSidecar?: (listener: () => void) => () => void
   /** Lỗi app phát hiện trước khi gửi (AgentService dùng để hiện mã/câu chính xác). */
   onProviderFailure?: (failure: ProviderFailure) => void
+  /** Gọi khi Nex bước sang một lượt mô hình mới (đếm `task.turns` và kiểm giới hạn maxTurns/maxTokens). */
+  onTurn?: () => void
+  /** Thời gian im lặng tối đa (ms) giữa các sự kiện SSE trước khi coi luồng bị treo (mặc định 90 s; tạm dừng khi chờ người dùng duyệt). */
+  idleTimeoutMs?: number
 }
 
 /** Lý do ApprovalGate trả khi người dùng bấm Từ chối: giữ DeclinedError của OpenCode, không gửi phản hồi. */
@@ -146,6 +150,9 @@ export class NexSession {
   private synthetic: { role: 'user' | 'assistant'; stopReason?: StopReason; errorMessage?: string }[] = []
   private disposed = false
   private currentModel: { provider: string; id: string }
+  private stepTurnCounted = false
+  private waitingPermission = 0
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
   /**
    * [MIN-crlf-mixed] Tệp CRLF đã duyệt sửa: đường dẫn tuyệt đối → nội dung CRLF đúng như bản xem trước.
    * Công cụ `patch` của OpenCode ghi dòng mới bằng LF nên tệp thật bị lẫn kết thúc dòng; khi công cụ chạy
@@ -181,6 +188,8 @@ export class NexSession {
     this.busy = true
     this.aborted = false
     this.rejected = false
+    this.stepTurnCounted = false
+    this.waitingPermission = 0
     this.synthetic.push({ role: 'user' })
     const done = new Promise<void>((resolve, reject) => { this.pending = { resolve, reject, stopReason: 'stop' } })
     // Sidecar chết có thể reject lượt trước khi prompt kịp `await done`: nuốt bản sao để không
@@ -193,6 +202,7 @@ export class NexSession {
         })
         this.ocId = created.id
       }
+      this.armIdleTimer()
       try {
         await this.o.client.prompt(this.ocId, text)
       } catch (error) {
@@ -208,6 +218,7 @@ export class NexSession {
       await done
       if (this.pending?.stopReason === 'error') throw new Error(this.pending.error ?? 'Nex trả lỗi')
     } finally {
+      this.clearIdleTimer()
       this.busy = false
       this.pending = null
     }
@@ -229,6 +240,7 @@ export class NexSession {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.clearIdleTimer()
     this.unwatch?.()
     this.unwatch = null
     this.unsubscribe?.()
@@ -253,6 +265,42 @@ export class NexSession {
     this.finish('error', message)
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private armIdleTimer(): void {
+    this.clearIdleTimer()
+    if (this.disposed || !this.pending || this.pending.settled || this.waitingPermission > 0) return
+    const ms = this.o.idleTimeoutMs ?? 90_000
+    if (ms <= 0) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.disposed || !this.pending || this.pending.settled || this.waitingPermission > 0) return
+      const message = 'Không nhận được phản hồi tiếp từ nhà cung cấp AI (luồng bị gián đoạn hoặc quá thời gian chờ). Hãy thử gửi lại.'
+      if (this.ocId) void this.o.client.interrupt(this.ocId).catch(() => {})
+      this.o.onProviderFailure?.({ code: 'ai_connection_error', message })
+      this.finish('error', message)
+    }, ms)
+  }
+
+  private countTurnIfNeeded(): boolean {
+    if (this.stepTurnCounted) return true
+    this.stepTurnCounted = true
+    try {
+      this.o.onTurn?.()
+      return true
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (this.ocId) void this.o.client.interrupt(this.ocId).catch(() => {})
+      this.finish('error', message)
+      return false
+    }
+  }
+
   /** Sự kiện SSE của OpenCode → sự kiện phiên mà AgentService/renderer đang dùng. */
   private onEvent(event: { type: string; data?: Record<string, unknown> }): void {
     if (this.disposed) return
@@ -260,8 +308,13 @@ export class NexSession {
     if (event.type === 'permission.asked') { void this.onPermission(data); return }
     const sessionId = asString(data.sessionID)
     if (!this.ocId || sessionId !== this.ocId) return
+    this.armIdleTimer()
     switch (event.type) {
+      case 'session.step.started':
+        this.countTurnIfNeeded()
+        break
       case 'session.text.delta':
+        if (!this.countTurnIfNeeded()) return
         this.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: asString(data.delta) } })
         break
       case 'session.reasoning.ended':
@@ -271,6 +324,7 @@ export class NexSession {
         this.toolNames.set(asString(data.id), asString(data.name))
         break
       case 'session.tool.called': {
+        if (!this.countTurnIfNeeded()) return
         const id = asString(data.id)
         this.emit({ type: 'tool_execution_start', toolCallId: id, toolName: this.toolNames.get(id) ?? 'tool', args: data.input ?? {} })
         break
@@ -293,6 +347,8 @@ export class NexSession {
         break
       }
       case 'session.step.ended': {
+        if (!this.countTurnIfNeeded()) return
+        this.stepTurnCounted = false
         const tokens = isObject(data.tokens) ? data.tokens : {}
         const cache = isObject(tokens.cache) ? tokens.cache : {}
         this.emit({
@@ -309,6 +365,31 @@ export class NexSession {
         this.emit({ type: 'turn_end' })
         break
       }
+      case 'session.retry':
+      case 'session.retrying': {
+        const attempt = Number(data.attempt ?? 1)
+        const maxAttempts = Number(data.maxAttempts ?? data.max_attempts ?? 3)
+        const delayMs = Number(data.delayMs ?? data.delay_ms ?? 2_000)
+        this.emit({ type: 'auto_retry_start', attempt, maxAttempts, delayMs, errorMessage: errorText(data.error ?? data.message) })
+        break
+      }
+      case 'session.status': {
+        const st = isObject(data.status) ? data.status : null
+        if (st && st.type === 'retry') {
+          const nextMs = typeof st.next === 'number' ? Math.max(0, st.next - Date.now()) : 2_000
+          this.emit({
+            type: 'auto_retry_start',
+            attempt: Number(st.attempt ?? 1),
+            maxAttempts: Number(st.maxAttempts ?? 3),
+            delayMs: nextMs,
+            errorMessage: asString(st.message)
+          })
+        }
+        break
+      }
+      case 'session.error':
+        this.finish('error', errorText(data.error ?? data.message) || 'Mất kết nối tới nhà cung cấp AI.')
+        break
       case 'session.execution.succeeded':
         this.finish('stop')
         break
@@ -337,6 +418,7 @@ export class NexSession {
   }
 
   private finish(stopReason: StopReason, error?: string): void {
+    this.clearIdleTimer()
     this.crlfFixups.clear()
     if (!this.pending || this.pending.settled) return
     const pending = this.pending
@@ -379,10 +461,17 @@ export class NexSession {
     const requests: ApprovalRequest[] = request ? [request] : fileRequests
     let decision: ApprovalDecision = { allow: false, reason: unshown }
     if (requests.length > 0 && this.o.gate) {
-      // Một lần sửa có thể đụng nhiều tệp: duyệt từng tệp, tệp nào bị từ chối thì từ chối cả thao tác.
-      for (const item of requests) {
-        try { decision = await this.o.gate.request(item) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
-        if (!decision.allow) break
+      this.waitingPermission++
+      this.clearIdleTimer()
+      try {
+        // Một lần sửa có thể đụng nhiều tệp: duyệt từng tệp, tệp nào bị từ chối thì từ chối cả thao tác.
+        for (const item of requests) {
+          try { decision = await this.o.gate.request(item) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
+          if (!decision.allow) break
+        }
+      } finally {
+        this.waitingPermission = Math.max(0, this.waitingPermission - 1)
+        this.armIdleTimer()
       }
       if (decision.allow) {
         for (const item of fileRequests) {

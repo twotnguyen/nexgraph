@@ -382,4 +382,83 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     expect(failures.at(-1)).toMatchObject({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
     expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'error', errorMessage: 'Đã từ chối thao tác.' })
   })
+
+  it('gọi onTurn đúng một lần cho mỗi bước mô hình và dừng ngay khi onTurn báo chạm giới hạn', async () => {
+    const { client, calls, emit } = fakeClient()
+    let turns = 0
+    const session = sessionOf(client, { onTurn: () => { turns++ } })
+    session.subscribe(() => {})
+    const running = session.prompt('phân tích')
+    await flush()
+    emit({ type: 'session.step.started', data: { sessionID: 'ses_1' } })
+    emit({ type: 'session.text.delta', data: { sessionID: 'ses_1', delta: 'Bước 1' } })
+    emit({ type: 'session.tool.called', data: { sessionID: 'ses_1', id: 'c1', input: {} } })
+    emit({ type: 'session.step.ended', data: { sessionID: 'ses_1', tokens: { input: 10, output: 5 } } })
+    expect(turns).toBe(1)
+    // Bước 2 không phát step.started trước text.delta vẫn được đếm đúng 1 lần.
+    emit({ type: 'session.text.delta', data: { sessionID: 'ses_1', delta: 'Bước 2' } })
+    emit({ type: 'session.step.ended', data: { sessionID: 'ses_1', tokens: { input: 12, output: 6 } } })
+    expect(turns).toBe(2)
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await running
+
+    // Chạm giới hạn maxTurns → onTurn ném lỗi, ngắt sidecar và kết thúc lượt bằng lỗi.
+    const { client: c2, calls: calls2, emit: emit2 } = fakeClient()
+    const limited = sessionOf(c2, { onTurn: () => { throw new Error('Đã chạm giới hạn lượt') } })
+    limited.subscribe(() => {})
+    const run2 = limited.prompt('quá lượt')
+    await flush()
+    emit2({ type: 'session.step.started', data: { sessionID: 'ses_1' } })
+    await expect(run2).rejects.toThrow('Đã chạm giới hạn lượt')
+    expect(calls2.interrupt).toBe(1)
+    expect(calls.interrupt).toBe(0)
+  })
+
+  it('session.retry / session.status(retry) phát auto_retry_start và session.error kết thúc lượt ngay', async () => {
+    const { client, emit } = fakeClient()
+    const session = sessionOf(client)
+    const events: Record<string, unknown>[] = []
+    session.subscribe((event) => events.push(event))
+    const running = session.prompt('hỏi')
+    await flush()
+    emit({ type: 'session.retry', data: { sessionID: 'ses_1', attempt: 1, maxAttempts: 3, delayMs: 1500, error: 'rate limit' } })
+    emit({ type: 'session.status', data: { sessionID: 'ses_1', status: { type: 'retry', attempt: 2, maxAttempts: 3, message: 'retry 2' } } })
+    const retries = events.filter((e) => e.type === 'auto_retry_start')
+    expect(retries).toHaveLength(2)
+    expect(retries[0]).toMatchObject({ attempt: 1, maxAttempts: 3, delayMs: 1500, errorMessage: 'rate limit' })
+    expect(retries[1]).toMatchObject({ attempt: 2, maxAttempts: 3, errorMessage: 'retry 2' })
+    emit({ type: 'session.error', data: { sessionID: 'ses_1', error: { message: 'SSE bị ngắt' } } })
+    await expect(running).rejects.toThrow('SSE bị ngắt')
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'error', errorMessage: 'SSE bị ngắt' })
+  })
+
+  it('watchdog ngắt lượt khi SSE im lặng quá idleTimeoutMs, nhưng tạm dừng khi đang chờ người dùng duyệt', async () => {
+    const { client, calls } = fakeClient()
+    const failures: ProviderFailure[] = []
+    const session = sessionOf(client, { idleTimeoutMs: 40, onProviderFailure: (f) => failures.push(f) })
+    session.subscribe(() => {})
+    const running = session.prompt('treo')
+    await expect(running).rejects.toThrow(/quá thời gian chờ|gián đoạn/)
+    expect(calls.interrupt).toBe(1)
+    expect(failures.at(-1)?.code).toBe('ai_connection_error')
+
+    // Khi hộp duyệt đang mở lâu hơn idleTimeoutMs thì không ngắt sớm.
+    const { client: c2, emit: emit2 } = fakeClient()
+    const root = mkdtempSync(join(tmpdir(), 'nex-idle-'))
+    writeFileSync(join(root, 'a.txt'), 'old\n')
+    let resolveGate!: (d: ApprovalDecision) => void
+    const gate = { request: vi.fn(() => new Promise<ApprovalDecision>((r) => { resolveGate = r })) }
+    const session2 = sessionOf(c2, { root, gate, idleTimeoutMs: 40 })
+    session2.subscribe(() => {})
+    const run2 = session2.prompt('sửa')
+    await flush()
+    const diff = '--- a/a.txt\n+++ a/a.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+    emit2({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_wait', action: 'edit', resources: ['a.txt'], metadata: { filepath: 'a.txt', diff } } })
+    await flush()
+    await new Promise((r) => setTimeout(r, 80))
+    resolveGate({ allow: true })
+    await flush()
+    emit2({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await expect(run2).resolves.toBeUndefined()
+  })
 })

@@ -2,7 +2,7 @@
 // Mỗi lúc chỉ giữ MỘT khung nhúng (spike A3: 3 trang cùng sống ~1 GB RAM).
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GraphPageSelection, GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
-import { GRAPH_PAGE_THEME_CHANNEL, canOpenPageSource, communityPageUrl, graphPageUrl } from '@nexgraph/contracts/graph-pages'
+import { GRAPH_PAGE_LOCALE_CHANNEL, GRAPH_PAGE_THEME_CHANNEL, canOpenPageSource, communityPageUrl, graphPageUrl } from '@nexgraph/contracts/graph-pages'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
 import { useTheme } from '../../shared/lib/useTheme'
@@ -58,23 +58,24 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   }, [modes, page])
   useEffect(() => { setSelection(null); setCommunity(null) }, [page, revision, projectId])
 
-  const sendTheme = useCallback(() => {
+  const sendAppearance = useCallback(() => {
     const frame = frameRef.current
     if (!frame?.send) return
     try {
       frame.send(GRAPH_PAGE_THEME_CHANNEL, theme)
+      frame.send(GRAPH_PAGE_LOCALE_CHANNEL, locale)
     } catch {
       // Khung chưa dom-ready: sự kiện dom-ready sẽ gửi lại.
     }
-  }, [theme])
-  useEffect(() => { sendTheme() }, [sendTheme])
+  }, [theme, locale])
+  useEffect(() => { sendAppearance() }, [sendAppearance])
   useEffect(() => {
     const frame = frameRef.current
     if (!frame) return
-    const onReady = () => sendTheme()
+    const onReady = () => sendAppearance()
     frame.addEventListener('dom-ready', onReady)
     return () => frame.removeEventListener('dom-ready', onReady)
-  }, [sendTheme, page, revision, community?.id])
+  }, [sendAppearance, page, revision, community?.id])
 
   // Panel nhỏ của app (NG-UI-3): nút vừa chọn trong trang + tệp:dòng từ engine.
   useEffect(() => {
