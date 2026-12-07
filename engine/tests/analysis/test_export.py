@@ -318,7 +318,7 @@ def test_callflow_html_in_vietnamese(copy_fixture, index_project, tmp_path):
     assert "Complete Call Flow &amp; Architecture Documentation" not in vi
     assert "— Tài liệu luồng gọi &amp; kiến trúc đầy đủ" in vi
     assert "Generated from graphify knowledge graph: 11 nodes" in en
-    assert "Sinh từ đồ thị tri thức graphify: 11 nút" in vi
+    assert "Sinh từ đồ thị tri thức NexGraph: 11 nút" in vi
     # Các khối chính
     assert "Call Details" in en and "Chi tiết lời gọi" in vi
     assert "Architecture Layers" in en and "Các tầng kiến trúc" in vi
@@ -332,7 +332,7 @@ def test_callflow_html_in_vietnamese(copy_fixture, index_project, tmp_path):
     assert "External entry / no inbound edge" in en and "Điểm vào ngoài / không có cạnh vào" in vi
     assert "groups implementation around" in en and "gom phần triển khai quanh" in vi
     assert "This section comes from graphify community clustering." in en
-    assert "Phần này do graphify gom cụm cộng đồng sinh ra." in vi
+    assert "Phần này do NexGraph gom cụm cộng đồng sinh ra." in vi
     # Thanh công cụ Mermaid (JS template của graphify, review-48 Minor 4)
     assert 'title="Zoom out"' in en and 'title="Thu nhỏ"' in vi
     assert 'title="Zoom in"' in en and 'title="Phóng to"' in vi
@@ -541,7 +541,7 @@ _CALLFLOW_RULE_SAMPLES = [
     # (nguồn tiếng Anh, bản dịch phải có trong kết quả) — phủ MỌI quy tắc trong _RULES + _NOTE.
     (" — Complete Call Flow &amp; Architecture Documentation", " — Tài liệu luồng gọi &amp; kiến trúc đầy đủ"),
     ("Generated from graphify knowledge graph: 11 nodes, 15 edges, 2 communities. Commit: abc1234",
-     "Sinh từ đồ thị tri thức graphify: 11 nút, 15 cạnh, 2 cộng đồng. Commit: abc1234"),
+     "Sinh từ đồ thị tri thức NexGraph: 11 nút, 15 cạnh, 2 cộng đồng. Commit: abc1234"),
     ('<h2 id="overview">1. Architecture Overview</h2>', '<h2 id="overview">1. Tổng quan kiến trúc</h2>'),
     ('<a href="#overview">Architecture Overview</a>', '<a href="#overview">Tổng quan kiến trúc</a>'),
     ('<h2 id="other">3. Other</h2>', '<h2 id="other">3. Khác</h2>'),
@@ -584,7 +584,7 @@ _CALLFLOW_RULE_SAMPLES = [
     ('title="Fit width">Fit</button>', 'title="Vừa chiều rộng">Vừa</button>'),
     ('title="Reset view">Reset</button>', 'title="Đặt lại khung nhìn">Đặt lại</button>'),
     (" — Architecture Documentation</p>", " — Tài liệu kiến trúc</p>"),
-    ("Generated: 2026-11-23 14:26 UTC · graphify callflow-html", "Tạo lúc: 2026-11-23 14:26 UTC · graphify callflow-html"),
+    ("Generated: 2026-11-23 14:26 UTC · graphify callflow-html", "Tạo lúc: 2026-11-23 14:26 UTC · NexGraph callflow"),
     ('<h2 id="hyperedges">Group Relationships (Hyperedges)</h2>',
      '<h2 id="hyperedges">Quan hệ nhóm (Siêu cạnh)</h2>'),
     ("    %% Omitted for readability: 3 nodes, 2 edges", "    %% Bỏ bớt cho dễ đọc: 3 nút, 2 cạnh"),

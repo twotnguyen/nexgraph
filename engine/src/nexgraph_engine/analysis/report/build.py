@@ -19,6 +19,7 @@ from nexgraph_engine.analysis.report.i18n import (
     warning_text,
 )
 from nexgraph_engine.analysis.changes.freshness import freshness
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 os.environ.setdefault("GRAPHIFY_BACKEND", "none")  # không bao giờ để Graphify tự dò claude-cli (spec F10 §5)
@@ -29,16 +30,19 @@ GOD_NODES = 10
 GAP_ITEMS = 20
 # Nút cô lập như Knowledge Gaps của Graphify (`report.py`, `_is_contains_only_ast_node`): không có láng giềng nào,
 # hoặc đúng một láng giềng mà không chỉ qua cạnh chứa. Khai báo chỉ có cạnh chứa từ tệp/lớp là bình thường.
-_ISOLATED = ("FROM nut n LEFT JOIN (SELECT ma_nut_nguon AS a, ma_nut_dich AS b, loai_canh AS t FROM canh"
+# Loại trừ nút nằm dưới tệp ảo `__(graphify-external)` (decorator/thư viện ngoài không phải lỗ hổng mã dự án).
+_ISOLATED = ("FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+             " LEFT JOIN (SELECT ma_nut_nguon AS a, ma_nut_dich AS b, loai_canh AS t FROM canh"
              " UNION ALL SELECT ma_nut_dich, ma_nut_nguon, loai_canh FROM canh) nb ON nb.a = n.ma_nut"
              " WHERE n.loai_nut NOT IN ('file', 'directory', 'repository') AND n.la_kiem_thu = 0"
+             " AND ifnull(t.duong_dan_tuong_doi, '') <> ?"
              " GROUP BY n.ma_nut HAVING count(DISTINCT nb.b) = 0"
              " OR (count(DISTINCT nb.b) = 1 AND sum(nb.t NOT IN ('CONTAINS', 'DEFINES')) > 0)")
 
 
 def _gaps(store: GraphStore) -> dict:
     q = store.conn.execute
-    isolated = [r[0] for r in q(f"SELECT n.ma_nut {_ISOLATED} ORDER BY n.ma_nut")]
+    isolated = [r[0] for r in q(f"SELECT n.ma_nut {_ISOLATED} ORDER BY n.ma_nut", (EXTERNAL_FILE,))]
     ambiguous = [r[0] for r in q("SELECT ma_canh FROM canh WHERE muc_tin_cay = 'AMBIGUOUS' ORDER BY diem_tin_cay, ma_canh"
                                  " LIMIT ?", (GAP_ITEMS,))]
     return {"isolated": {"total": len(isolated), "nodes": [node_json(n) for n in nodes_by_pk(store, isolated[:GAP_ITEMS])]},

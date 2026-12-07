@@ -96,16 +96,45 @@ def warning_text(key: str, lang: str, **params: str) -> str:
 
 
 def community_label(name: str, lang: str) -> str:
-    """Nhãn cụm lưu trong CSDL là tiếng Việt (`Cụm quanh X`, `Cộng đồng N`, `Khác`); dịch lúc trả (MIN-51b).
+    """Chuẩn hoá nhãn cụm theo `lang` ở tầng hiển thị (MIN-51b, P1-REPORT-POLISH).
 
-    Dữ liệu lưu không đổi — cùng cách `tour/build.py::_community_label` xử lý; `lang="vi"` trả nguyên.
+    CSDL có thể lưu tên Việt (`Cụm quanh X`, `Cộng đồng N`, `Khác`) hoặc tên mặc định từ pipeline
+    (`Community N`). Trả tên Việt sạch cho `vi` và tên Anh cho `en`.
     """
+    if lang == "vi":
+        for en, vi in (("Cluster around ", "Cụm quanh "), ("Community ", "Cộng đồng ")):
+            if name.startswith(en):
+                return vi + name[len(en):]
+        return "Khác" if name == "Other" else name
     if lang != "en":
         return name
     for vi, en in (("Cụm quanh ", "Cluster around "), ("Cộng đồng ", "Community ")):
         if name.startswith(vi):
             return en + name[len(vi):]
     return "Other" if name == "Khác" else name
+
+
+_LONG_FLOAT = re.compile(r"\b\d+\.\d{4,}\b")
+_BRIDGE_QUESTION_EN = re.compile(r"^Why does `(?P<label>.+?)` connect `(?P<a>.+?)` to (?P<rest>.+)\?$")
+_BACKTICK_ITEM = re.compile(r"`[^`]+`")
+_MAX_BRIDGE_COMMUNITIES = 3
+
+
+def _round_long_floats(text: str | None) -> str | None:
+    """Làm tròn số thực quá dài (>= 4 chữ số thập phân, vd 0.053821800090456805 → 0.05)."""
+    if not text:
+        return text
+    return _LONG_FLOAT.sub(lambda m: f"{float(m.group(0)):.2f}", text)
+
+
+def _compact_bridge_rest(rest: str, lang: str) -> str:
+    items = _BACKTICK_ITEM.findall(rest)
+    if len(items) <= _MAX_BRIDGE_COMMUNITIES + 1:
+        return rest
+    shown = ", ".join(items[:_MAX_BRIDGE_COMMUNITIES])
+    extra = len(items) - _MAX_BRIDGE_COMMUNITIES
+    suffix = f" và {extra} cộng đồng khác" if lang == "vi" else f" and {extra} other communities"
+    return shown + suffix
 
 
 def check_lang(lang: str | None, default: str) -> str:
@@ -128,10 +157,15 @@ def _translate_question(text: str | None) -> str | None:
         if template is None:  # isolated_nodes: lý do có hai nhánh
             reason = _ISOLATED_REASONS.get(match["reason"])
             if reason is None:
-                return text
+                return _round_long_floats(text)
             return f"Có {match['n']} nút ít kết nối - {reason}."
-        return template.format(**match.groupdict())
-    return text
+        groups = match.groupdict()
+        if "rest" in groups:
+            groups["rest"] = _compact_bridge_rest(groups["rest"], "vi")
+        if "score" in groups:
+            groups["score"] = _round_long_floats(groups["score"]) or groups["score"]
+        return template.format(**groups)
+    return _round_long_floats(text)
 
 
 def _translate_why(text: str) -> str:
@@ -148,15 +182,33 @@ def _translate_why(text: str) -> str:
     return "; ".join(parts)
 
 
+def _compact_en_question(text: str | None) -> str | None:
+    if not text:
+        return text
+    m = _BRIDGE_QUESTION_EN.match(text)
+    if m is not None:
+        rest = _compact_bridge_rest(m["rest"], "en")
+        if rest != m["rest"]:
+            text = f"Why does `{m['label']}` connect `{m['a']}` to {rest}?"
+    return _round_long_floats(text)
+
+
 def translate_questions(items: list[dict], lang: str) -> list[dict]:
     if lang != "vi":
-        return items
+        return [
+            {
+                **item,
+                "question": _compact_en_question(item.get("question")),
+                "why": _round_long_floats(item.get("why")) if item.get("why") else item.get("why", ""),
+            }
+            for item in items
+        ]
     out = []
     for item in items:
         why = item.get("why") or ""
         why_vi = _translate_question(why) if why else why
         if why_vi == why and why:
-            why_vi = _translate_why(why)
+            why_vi = _round_long_floats(_translate_why(why)) or ""
         out.append({**item, "question": _translate_question(item.get("question")), "why": why_vi})
     return out
 

@@ -13,6 +13,33 @@ from nexgraph_engine.storage.store.models import Node
 VALID_KINDS = {"main", "route", "cli", "event", "root"}
 
 
+def _owners_by_pk(conn: sqlite3.Connection, pks: list[int]) -> dict[int, str]:
+    """Tên lớp/widget/màn hình chứa từng nút (nếu có) để phân biệt các phương thức trùng tên như `.signIn()`."""
+    unique = sorted(set(pks))
+    if not unique:
+        return {}
+    marks = ",".join("?" * len(unique))
+    rows = conn.execute(
+        f"SELECT c.ma_nut_dich, p.nhan FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
+        f" WHERE c.ma_nut_dich IN ({marks}) AND c.loai_canh IN ('CONTAINS', 'DEFINES')"
+        f" AND p.loai_nut IN ('class', 'widget', 'screen') ORDER BY c.ma_canh",
+        unique,
+    ).fetchall()
+    owners: dict[int, str] = {}
+    for target_pk, owner_label in rows:
+        if owner_label:
+            owners.setdefault(target_pk, str(owner_label))
+    return owners
+
+
+def _display_label(label: str, owner: str | None) -> str:
+    if not owner or label.startswith(owner + "."):
+        return label
+    if label.startswith("."):
+        return f"{owner}{label}"
+    return label
+
+
 def _flow_summary(store: GraphStore, row: sqlite3.Row) -> dict[str, Any]:
     entry_node = store.nodes_by_pk([row["ma_nut_vao"]])[0]
     return {
@@ -115,7 +142,8 @@ def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
 
     step_rows = store.conn.execute(
         """
-        SELECT b.thu_tu, b.do_sau, b.ma_nut, b.dong_bang_chung, ng.id_nut AS caller_id
+        SELECT b.thu_tu, b.do_sau, b.ma_nut, b.ma_nut_goi, b.dong_bang_chung,
+               ng.id_nut AS caller_id, ng.nhan AS caller_nhan
         FROM buoc_luong b
         LEFT JOIN nut ng ON ng.ma_nut = b.ma_nut_goi
         WHERE b.ma_luong = ?
@@ -125,14 +153,22 @@ def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
     ).fetchall()
 
     node_pks = [r["ma_nut"] for r in step_rows]
+    caller_pks = [r["ma_nut_goi"] for r in step_rows if r["ma_nut_goi"] is not None]
     nodes_by_pk = dict(zip(node_pks, store.nodes_by_pk(node_pks))) if node_pks else {}
+    owners = _owners_by_pk(store.conn, [*node_pks, *caller_pks])
 
     steps = [
         {
             "order": r["thu_tu"],
             "depth": r["do_sau"],
             "node": node_json(nodes_by_pk[r["ma_nut"]]),
+            "display_label": _display_label(nodes_by_pk[r["ma_nut"]].label, owners.get(r["ma_nut"])),
             "caller": r["caller_id"],
+            "caller_label": (
+                _display_label(r["caller_nhan"], owners.get(r["ma_nut_goi"]))
+                if r["caller_nhan"]
+                else None
+            ),
             "line": r["dong_bang_chung"],
         }
         for r in step_rows
@@ -165,6 +201,7 @@ def trace_from_json(store: GraphStore, node_id: str) -> dict[str, Any]:
     caller_pks = [s.caller_pk for s in raw_steps if s.caller_pk is not None]
     all_needed_pks = list(set(step_pks + caller_pks))
     nodes_map = dict(zip(all_needed_pks, store.nodes_by_pk(all_needed_pks))) if all_needed_pks else {}
+    owners = _owners_by_pk(store.conn, all_needed_pks)
     files = {nodes_map[s.pk].file for s in raw_steps if s.pk in nodes_map and nodes_map[s.pk].file}
     summary = {
         "id": 0,
@@ -184,7 +221,13 @@ def trace_from_json(store: GraphStore, node_id: str) -> dict[str, Any]:
             "order": idx,
             "depth": s.depth,
             "node": node_json(nodes_map[s.pk]),
+            "display_label": _display_label(nodes_map[s.pk].label, owners.get(s.pk)),
             "caller": nodes_map[s.caller_pk].id if s.caller_pk is not None and s.caller_pk in nodes_map else None,
+            "caller_label": (
+                _display_label(nodes_map[s.caller_pk].label, owners.get(s.caller_pk))
+                if s.caller_pk is not None and s.caller_pk in nodes_map
+                else None
+            ),
             "line": s.line,
         }
         for idx, s in enumerate(raw_steps)

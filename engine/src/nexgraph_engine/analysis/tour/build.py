@@ -39,8 +39,14 @@ def _reaches(count: int) -> str:
 
 
 def _community_label(name: str, en: bool) -> str:
-    """Nhãn cụm lưu trong CSDL là tiếng Việt (`Cụm quanh X`, `Cộng đồng N`); đổi ở lớp hiển thị."""
+    """Nhãn cụm lưu trong CSDL có thể là tiếng Việt hoặc `Community N`; chuẩn hoá ở lớp hiển thị."""
     if not en:
+        if name.startswith("Community "):
+            return "Cộng đồng " + name[len("Community "):]
+        if name.startswith("Cluster around "):
+            return "Cụm quanh " + name[len("Cluster around "):]
+        if name == "Other":
+            return "Khác"
         return name if name.startswith(("Cụm", "Cộng đồng")) or name == "Khác" else f"Cụm {name}"
     for vi, translated in (("Cụm quanh ", "Cluster around "), ("Cộng đồng ", "Community ")):
         if name.startswith(vi):
