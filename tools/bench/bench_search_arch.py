@@ -1,4 +1,4 @@
-"""Đo tìm kiếm và kiến trúc (kế hoạch con 3). Chạy:
+"""Đo tìm kiếm và kiến trúc trên đường mặc định hiện tại (đường nhóm cho FULL_SUPPORT). Chạy:
     uv run --project engine python tools/bench/bench_search_arch.py <thư-mục-project>
     uv run --project engine python tools/bench/bench_search_arch.py --synthetic 6000      # sinh dự án giả để thử ngưỡng project lớn
 Đồ thị ghi vào thư mục tạm, không đụng thư mục project.

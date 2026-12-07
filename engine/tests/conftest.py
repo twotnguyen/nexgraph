@@ -36,17 +36,6 @@ def _tmp_trong_basetemp(tmp_path_factory):
     tempfile.tempdir = saved_tempdir
 
 
-@pytest.fixture(autouse=True)
-def _legacy_pipeline_for_existing_fixtures(monkeypatch):
-    """Đường lập chỉ mục mặc định đã đổi sang pipeline vendor (N2-E2).
-
-    Fixture hiện có dựng cho bộ trích xuất cũ (Dart, tài liệu, nguồn bổ sung, thư mục con…) nên
-    test cũ chạy đường legacy như trước — giữ khẳng định cũ thay vì sửa. Test của đường mới tự
-    đặt `NEXGRAPH_PIPELINE=graphify`. Đây là môi trường, không phải skip hay nới test.
-    """
-    monkeypatch.setenv("NEXGRAPH_PIPELINE", "legacy")
-
-
 @pytest.fixture
 def watched_tmp(tmp_path, monkeypatch):
     """Thư mục tạm riêng cho cả tiến trình này lẫn worker con (spawn kế thừa biến môi trường)."""

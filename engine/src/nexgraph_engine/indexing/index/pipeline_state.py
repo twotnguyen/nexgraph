@@ -1,32 +1,18 @@
 """Trạng thái đường lập chỉ mục kết hợp: chọn đường mặc định (đường nhóm cho FULL_SUPPORT, Graphify cho ngôn ngữ ngoài),
-mốc đường dựng trên đĩa và phát hiện lệch đường giữa đồ thị đã công bố với cấu hình hiện tại (P1)."""
+mốc đường dựng trên đĩa và phát hiện lệch đường giữa đồ thị đã công bố với cấu hình hiện tại (P1).
+
+Lưu ý: KHÔNG import `discovery` / `adapters.graphify` ở đầu module! `pipeline/__init__.py` import `mode`
+trước khi tiến trình con `pipeline/child.py` đặt `GRAPHIFY_OUT`; import `graphify` sớm sẽ làm
+`graphify.paths` đọc sai `GRAPHIFY_OUT` (ghi nhầm sang `graphify-out/` thay vì `.nexgraph/`).
+"""
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import pathspec
-
-from nexgraph_engine.adapters.graphify.extract import activate_language_overrides
-from nexgraph_engine.indexing.index.discovery import (
-    ALWAYS_SKIP_DIRS,
-    CONFIG_LANGUAGES,
-    FLUTTER_NATIVE_DIRS,
-    FULL_SUPPORT,
-    GENERATED_SUFFIXES,
-    MINIFIED_SUFFIXES,
-    SKIP_DIRS,
-    Rule,
-    _any_pattern,
-    _ignored,
-    _load_ignore,
-    is_dart_project,
-    is_flutter_project,
-    is_next_static,
-    language_of,
-)
-from nexgraph_engine.indexing.index.extra_sources import PREFIX as EXTRA_SOURCE_PREFIX
-from nexgraph_engine.storage.store.graph_store import GraphStore
+if TYPE_CHECKING:
+    from nexgraph_engine.storage.store.graph_store import GraphStore
 
 PIPELINE_ENV = "NEXGRAPH_PIPELINE"
 AUTO = "auto"
@@ -97,6 +83,27 @@ def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tup
     Dừng ngay khi gặp tệp `FULL_SUPPORT` đầu tiên (TS/JS/Python/C#/Dart) nên dự án thuộc 5 ngôn ngữ
     chính chỉ tốn < 1 ms. Bỏ qua các thư mục mặc định, `.gitignore`, `exclude` và symlink giống `discover`.
     """
+    import pathspec
+
+    from nexgraph_engine.adapters.graphify.extract import activate_language_overrides
+    from nexgraph_engine.indexing.index.discovery import (
+        ALWAYS_SKIP_DIRS,
+        CONFIG_LANGUAGES,
+        FLUTTER_NATIVE_DIRS,
+        FULL_SUPPORT,
+        GENERATED_SUFFIXES,
+        MINIFIED_SUFFIXES,
+        SKIP_DIRS,
+        Rule,
+        _any_pattern,
+        _ignored,
+        _load_ignore,
+        is_dart_project,
+        is_flutter_project,
+        is_next_static,
+        language_of,
+    )
+
     root = Path(root)
     if not root.is_dir():
         return False, False
@@ -164,6 +171,8 @@ def has_full_support_files(root: Path, *, exclude: list[str] | None = None) -> b
 
 
 def _has_extra_sources(store: GraphStore) -> bool:
+    from nexgraph_engine.indexing.index.extra_sources import PREFIX as EXTRA_SOURCE_PREFIX
+
     return store.conn.execute(
         "SELECT 1 FROM tep WHERE duong_dan_tuong_doi LIKE ? LIMIT 1",
         (f"{EXTRA_SOURCE_PREFIX}%",),
@@ -172,6 +181,8 @@ def _has_extra_sources(store: GraphStore) -> bool:
 
 def store_requires_legacy(store: GraphStore, root: Path) -> bool:
     """True nếu lần lập chỉ mục đã lưu dùng tuỳ chọn chỉ có ở đường nhóm (subdir, docs, media, config, sources, Dart)."""
+    from nexgraph_engine.indexing.index.discovery import is_dart_project
+
     docs, media = store.last_doc_flags()
     return bool(
         store.last_scope()

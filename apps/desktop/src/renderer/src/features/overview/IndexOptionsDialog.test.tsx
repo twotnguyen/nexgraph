@@ -21,7 +21,7 @@ describe('IndexOptionsDialog', () => {
     render(<IndexOptionsDialog projectId="p1" onSubmit={onSubmit} onClose={() => {}} />)
     await userEvent.type(screen.getByRole('spinbutton', { name: 'Số tiến trình' }), '2')
     await userEvent.click(screen.getByRole('checkbox', { name: /Index lại từ đầu/ }))
-    await userEvent.click(screen.getByRole('checkbox', { name: /Tương thích Graphify/ }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /Chế độ tương thích đa ngôn ngữ/ }))
     await userEvent.click(screen.getByRole('checkbox', { name: /Tệp cấu hình/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
     expect(onSubmit).toHaveBeenCalledWith({ exclude: [], includeDocs: false, includeMedia: false, includeConfig: true, graphifyCompat: true, force: true, workers: 2,
@@ -33,7 +33,7 @@ describe('IndexOptionsDialog', () => {
     render(<IndexOptionsDialog projectId="p1" onSubmit={vi.fn()} onClose={() => {}} />)
     expect(await screen.findByRole('checkbox', { name: /Gồm tài liệu/ })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /Tệp cấu hình/ })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: /Tương thích Graphify/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /Chế độ tương thích đa ngôn ngữ/ })).toBeChecked()
     expect(screen.getByRole('textbox', { name: 'Mẫu bỏ qua' })).toHaveValue('dist/')
     expect(screen.getByRole('spinbutton', { name: 'Số tiến trình' })).toHaveValue(3)
   })

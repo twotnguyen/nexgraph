@@ -1,5 +1,8 @@
 # Đánh giá NexGraph (H6)
 
+> [!WARNING]
+> **Số liệu trong tài liệu này đã lỗi thời (mốc trước 08/12/2026 — chờ số đo mới ở P7):** Các bảng hiệu năng và độ đúng bên dưới đo trước đợt nâng cấp đường lập chỉ mục kết hợp (Luồng P1–P6: đường nhóm là mặc định cho TS/JS/Python/C#/Dart, Graphify cho ngôn ngữ ngoài, thêm tuỳ chọn "Tương thích Graphify", sửa `line_end` hàm lá, khôi phục lời gọi trùng tên builtin TS/JS, dựng trang Sơ đồ/Cây/`graph.json` từ SQLite có debounce sau refresh, vá 5 lỗi engine và H-03). Chờ cập nhật số liệu hiện hành sau lượt đo lại P7.
+
 Tư liệu nội bộ của nhóm: được phép nêu tên các công cụ và dự án tham khảo. Bảng dùng cho báo cáo nộp khoa nằm trong `docs/project/bao-cao-va-tai-lieu.md` mục "Số liệu cho chương 3" (đã thay tên). Mọi số trong tệp này truy được tới tệp thô trong `docs/benchmarks/data/`.
 
 **Quy tắc ghi số:** mỗi phép đo ghi commit NexGraph, commit dự án, máy, ngày, số lần lặp; trung vị và khoảng min–max khi lặp ≥ 3. Kết quả không đạt mục tiêu vẫn ghi nguyên. Không số nào là ước lượng.
