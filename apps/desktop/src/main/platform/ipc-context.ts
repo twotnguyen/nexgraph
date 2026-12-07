@@ -46,6 +46,9 @@ export interface IpcContext extends IpcHost {
   onProjectRemove: (hook: ProjectRemoveHook) => void
   /** Chạy các việc dọn đã đăng ký. Phần đồng bộ chạy lần lượt ngay, phần async được chờ cùng lúc. */
   projectRemoved: (projectId: string) => Promise<void>
+  /** Dọn tài nguyên nền gắn với Workspace (ví dụ language server) khi rời dự án (`watch:stop`). */
+  onProjectLeave: (hook: ProjectRemoveHook) => void
+  projectLeft: (projectId: string) => Promise<void>
 }
 
 export function createIpcContext(host: IpcHost): IpcContext {
@@ -57,6 +60,15 @@ export function createIpcContext(host: IpcHost): IpcContext {
   const api = (): EngineApi => new EngineApi(handle())
   const listProjects = (): Promise<{ project_id: string; path: string }[]> => api().listProjects()
   const removeHooks: ProjectRemoveHook[] = []
+  const leaveHooks: ProjectRemoveHook[] = []
+  const runHooks = async (hooks: ProjectRemoveHook[], projectId: string): Promise<void> => {
+    const pending: Promise<void>[] = []
+    for (const hook of hooks) {
+      const result = hook(projectId)
+      if (result) pending.push(result)
+    }
+    await Promise.all(pending)
+  }
   return {
     ...host,
     handle,
@@ -80,14 +92,9 @@ export function createIpcContext(host: IpcHost): IpcContext {
       }))
     },
     onProjectRemove: (hook) => { removeHooks.push(hook) },
-    projectRemoved: async (projectId) => {
-      const pending: Promise<void>[] = []
-      for (const hook of removeHooks) {
-        const result = hook(projectId)
-        if (result) pending.push(result)
-      }
-      await Promise.all(pending)
-    }
+    projectRemoved: (projectId) => runHooks(removeHooks, projectId),
+    onProjectLeave: (hook) => { leaveHooks.push(hook) },
+    projectLeft: (projectId) => runHooks(leaveHooks, projectId)
   }
 }
 

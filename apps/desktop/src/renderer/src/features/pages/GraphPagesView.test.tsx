@@ -53,7 +53,7 @@ describe('chế độ xem trang đồ thị', () => {
     expect(container.querySelector('webview')?.getAttribute('src')).toBe('nxpage://pid-1/demo-callflow.html')
   })
 
-  it('đổi theme app → gửi theme cho trang, kể cả khi trang vừa dom-ready', async () => {
+  it('đổi theme và ngôn ngữ app → gửi cả theme lẫn locale cho trang, kể cả khi dom-ready', async () => {
     render(<GraphPagesView projectId="pid-1" status={status()} revision={0} />)
     const el = frame()
     act(() => { setTheme('dark') })
@@ -61,8 +61,12 @@ describe('chế độ xem trang đồ thị', () => {
     el.send.mockClear()
     act(() => { el.dispatchEvent(new Event('dom-ready')) })
     expect(el.send).toHaveBeenCalledWith('nxpage:theme', 'dark')
+    expect(el.send).toHaveBeenCalledWith('nxpage:locale', 'vi')
+    el.send.mockClear()
     act(() => { setTheme('light') })
     await waitFor(() => expect(el.send).toHaveBeenCalledWith('nxpage:theme', 'light'))
+    act(() => { setLocale('en') })
+    await waitFor(() => expect(el.send).toHaveBeenCalledWith('nxpage:locale', 'en'))
   })
 
   it('panel nhỏ hiện nút + tệp: dòng sau khi trang gửi lựa chọn, bỏ qua dự án khác', async () => {

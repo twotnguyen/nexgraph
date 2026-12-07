@@ -79,7 +79,8 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       gate: spec.gate, isEdit: () => (spec.getMode?.() ?? 'edit') === 'edit',
       stopSidecar: () => sidecar.stop(),
       watchSidecar: (listener) => sidecar.onUnexpectedExit(listener),
-      onProviderFailure: spec.onProviderFailure
+      onProviderFailure: spec.onProviderFailure,
+      onTurn: spec.beforeModelTurn
     }) as unknown as PiSession
   } catch (error) {
     // Không để tiến trình mồ côi khi dựng client/phiên hỏng sau khi sidecar đã lên.

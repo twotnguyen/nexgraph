@@ -87,7 +87,9 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   })
   on('watch:stop', async (pid: string) => {
     watchErrors.clear(pid)
-    return stopWatch(pid)
+    const stopped = stopWatch(pid)
+    await ctx.projectLeft(pid)
+    return stopped
   })
   // Nguồn bổ sung (W11): DSN chỉ đi một chiều renderer → main; renderer chỉ biết đã có DSN hay chưa.
   on('index-sources:has-dsn', async (pid: string) => indexSources.hasDsn(pid))

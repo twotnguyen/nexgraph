@@ -3,10 +3,11 @@
 // Chạy trong isolated world của trang; nói chuyện với main world qua postMessage vì
 // `network`/`nodesDS` của graph.html là khai báo top-level, không phải thuộc tính window.
 import { ipcRenderer, webFrame } from 'electron'
-import { COMMUNITY_PAGE_FILE, GRAPH_PAGE_NODE_CHANNEL, GRAPH_PAGE_THEME_CHANNEL } from '@nexgraph/contracts/graph-pages'
+import { COMMUNITY_PAGE_FILE, GRAPH_PAGE_LOCALE_CHANNEL, GRAPH_PAGE_NODE_CHANNEL, GRAPH_PAGE_THEME_CHANNEL } from '@nexgraph/contracts/graph-pages'
 
 export const PAGE_NODE_CHANNEL = GRAPH_PAGE_NODE_CHANNEL
 export const PAGE_THEME_CHANNEL = GRAPH_PAGE_THEME_CHANNEL
+export const PAGE_LOCALE_CHANNEL = GRAPH_PAGE_LOCALE_CHANNEL
 
 const fileName = (): string => {
   try {
@@ -134,12 +135,79 @@ function applyTheme(pref: unknown): void {
   classes.toggle('nx-light', value === 'light')
 }
 
+function applyLocale(raw: unknown): void {
+  const vi = raw !== 'en'
+  const themeLabels: Record<string, string> = vi
+    ? { light: 'Sáng', dark: 'Tối', system: 'Hệ thống' }
+    : { light: 'Light', dark: 'Dark', system: 'System' }
+  document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]').forEach((btn) => {
+    const key = btn.dataset.themeChoice ?? ''
+    if (themeLabels[key]) btn.textContent = themeLabels[key]
+  })
+  const search = document.getElementById('search') as HTMLInputElement | null
+  if (search) search.placeholder = vi ? 'Tìm nút…' : 'Search nodes...'
+  const infoTitle = document.querySelector('#info-panel h3')
+  if (infoTitle) infoTitle.textContent = vi ? 'Thông tin nút' : 'Node Info'
+  const emptyInfo = document.querySelector('#info-content .empty')
+  if (emptyInfo) emptyInfo.textContent = vi ? 'Chọn một nút để xem chi tiết' : 'Click a node to inspect it'
+  const legendTitle = document.querySelector('#legend-wrap h3')
+  if (legendTitle) {
+    const isCommunity = PAGE === COMMUNITY_PAGE_FILE
+    legendTitle.textContent = vi ? (isCommunity ? 'Loại nút' : 'Cộng đồng') : (isCommunity ? 'Types' : 'Communities')
+  }
+  const selectAllLabel = document.querySelector('#legend-wrap label, #select-all-wrap label')
+  if (selectAllLabel) {
+    for (const node of [...selectAllLabel.childNodes]) {
+      if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+        node.textContent = vi ? ' Chọn tất cả' : ' Select All'
+      }
+    }
+  }
+  const stats = document.getElementById('stats')
+  if (stats?.textContent) {
+    const orig = stats.dataset.nxOrig ?? stats.textContent
+    stats.dataset.nxOrig = orig
+    stats.textContent = vi
+      ? orig
+        .replace(/\bnodes?\b/g, 'nút')
+        .replace(/\bedges?\b/g, 'cạnh')
+        .replace(/\bcommunit(?:y|ies)\b/g, 'cộng đồng')
+        .replace(/\btop (\d+) of (\d+)\b/g, 'top $1 / $2')
+      : orig
+  }
+  const commHead = document.getElementById('community-name')
+  if (commHead) {
+    for (const node of [...commHead.childNodes]) {
+      if (node.nodeType === Node.TEXT_NODE && /Community:|Cộng đồng:/.test(node.textContent ?? '')) {
+        node.textContent = vi ? 'Cộng đồng: ' : 'Community: '
+      }
+    }
+  }
+  const commMeta = document.getElementById('community-meta')
+  if (commMeta?.textContent) {
+    const orig = commMeta.dataset.nxOrig ?? commMeta.textContent
+    commMeta.dataset.nxOrig = orig
+    commMeta.textContent = vi
+      ? orig.replace(/\bmembers?\b/g, 'thành viên').replace(/showing (\d+) by degree/g, 'hiển thị $1 nút liên kết cao')
+      : orig
+  }
+}
+
+let pendingLocale: unknown = null
 ipcRenderer.on(PAGE_THEME_CHANNEL, (_event, pref: unknown) => applyTheme(pref))
+ipcRenderer.on(PAGE_LOCALE_CHANNEL, (_event, locale: unknown) => {
+  pendingLocale = locale
+  applyLocale(locale)
+})
 
 window.addEventListener('DOMContentLoaded', () => {
+  if (pendingLocale !== null) applyLocale(pendingLocale)
   if (KIND === 'graph') {
     void installBridge().then((ok) => ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__bridge__', bridge: ok, tab: KIND, via: 'boot' }))
   } else {
     ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__boot__', tab: KIND, via: 'boot' })
   }
+})
+window.addEventListener('load', () => {
+  if (pendingLocale !== null) applyLocale(pendingLocale)
 })
