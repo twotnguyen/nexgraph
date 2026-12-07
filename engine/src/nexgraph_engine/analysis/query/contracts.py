@@ -16,6 +16,7 @@ from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 from nexgraph_engine.indexing.docs.text import doc_text
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.analysis.impact.analyze import analyze
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.indexing.index.extra_sources import is_source_language, is_source_path
 from nexgraph_engine.indexing.index.discovery import DOC_LANGUAGES, FULL_SUPPORT, language_of, sha256_file, source_path
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source, safe_project_path
@@ -32,8 +33,17 @@ CONVERTED_LANGUAGES = ("docx", "xlsx", "pdf", "html")  # HTML index qua bản Ma
 
 def stats_json(store: GraphStore, root: Path, sources_dir: Path | None = None) -> dict:
     stats = store.stats()
+    ext = store.file_record(EXTERNAL_FILE)
+    if ext is not None:
+        langs = dict(stats["languages"])
+        remaining = langs.get(ext.language, 0) - 1
+        if remaining > 0:
+            langs[ext.language] = remaining
+        else:
+            langs.pop(ext.language, None)
+        stats = {**stats, "files": max(0, stats["files"] - 1), "languages": langs}
     generic = sorted(lang for lang in stats["languages"] if lang not in FULL_SUPPORT and lang not in DOC_LANGUAGES
-                     and not is_source_language(lang))
+                     and lang != "external" and not is_source_language(lang))
     return {**stats, "generic_languages": generic, **freshness(store, root, sources_dir)}
 
 

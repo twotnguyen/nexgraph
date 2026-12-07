@@ -17,13 +17,8 @@ from nexgraph_engine.indexing.graphify_import.paths import (
     relative_posix_in_root,
     resolve_inside_root,
 )
+from nexgraph_engine.core.ids import EXTERNAL_FILE, EXTERNAL_LABEL
 from nexgraph_engine.core.schema.enums import EdgeType, Origin
-
-# graph.json không có nút gốc/khái niệm ngoài tệp: mọi nút thiếu `source_file` được gắn vào
-# tệp tổng hợp này để thoả RB11 (chỉ repository/directory được phép không có tệp).
-EXTERNAL_FILE = "__(graphify-external)"
-# Tên hiển thị của tệp tổng hợp trên Kiến trúc/Bản đồ: không lộ tên nội bộ ra UI (ADR 0025).
-EXTERNAL_LABEL = "Thư viện ngoài"
 
 RELATION: dict[str, tuple[EdgeType, str | None]] = {
     "contains": (EdgeType.CONTAINS, None),

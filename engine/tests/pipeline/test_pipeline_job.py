@@ -60,8 +60,11 @@ def test_job_publishes_step_progress_without_vendor_lines(api, pipeline_root, mo
         sub.close()
     assert job["state"] == "done"
     progress = [event for event in events if event["type"] == "job_progress"]
+    from nexgraph_engine.pipeline.job import STEP_MESSAGES
     # Chỉ còn câu NexGraph tự đặt; không dòng nào của vendor (vd. "AST extraction") lọt vào.
-    assert {event.get("message") for event in progress if event.get("message")} <= {"Đang nạp đồ thị vào chỉ mục"}
+    allowed = {*STEP_MESSAGES, "Đang nạp đồ thị vào chỉ mục"}
+    seen_messages = {event.get("message") for event in progress if event.get("message")}
+    assert seen_messages <= allowed and seen_messages >= {STEP_MESSAGES[0], "Đang nạp đồ thị vào chỉ mục"}
     assert sorted({event["files_done"] for event in progress if event["state"] == "structure"}) == [0, 1]
     assert job["result"]["vendor_warnings"], "log vendor vẫn được giữ trong kết quả job"
     # [N2-E2-vendor-warn] Log vendor đi qua API/MCP: không mang đường dẫn tuyệt đối của dự án hay thư mục nhà.

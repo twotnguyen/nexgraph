@@ -100,6 +100,15 @@ def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int =
     comm: dict[str, int] = dict(conn.execute(
         "SELECT t.duong_dan_tuong_doi, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
         " WHERE n.loai_nut = 'file' AND n.ma_khoi IS NOT NULL").fetchall())
+    # Dự phòng khi nút `file` chưa có `ma_khoi` trực tiếp: bầu theo cộng đồng phổ biến nhất của ký hiệu trong tệp.
+    sym_votes: dict[str, Counter[int]] = defaultdict(Counter)
+    for rel, cid in conn.execute(
+            "SELECT t.duong_dan_tuong_doi, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.loai_nut <> 'file' AND n.ma_khoi IS NOT NULL"):
+        if rel not in comm:
+            sym_votes[rel][cid] += 1
+    for rel, counts in sym_votes.items():
+        comm[rel] = min(counts, key=lambda k: (-counts[k], k))
     out_nodes = []
     for p, d in sorted(chosen, key=lambda it: (-n_files[it[0]] if it[1] else -1, it[0])):
         nid = f"{'dir' if d else 'file'}:{p}"

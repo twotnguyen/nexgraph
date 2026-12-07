@@ -8,6 +8,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.indexing.index.extra_sources import is_source_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import FileRec
@@ -28,5 +29,5 @@ def _git_head(root: Path) -> str | None:
 
 
 def real_file_records(store: GraphStore) -> dict[str, FileRec]:
-    """Tệp trên đĩa đã index; tệp ảo của nguồn bổ sung (W11) chỉ đổi khi index đầy đủ."""
-    return {p: r for p, r in store.file_records().items() if not is_source_path(p)}
+    """Tệp thật trên đĩa đã index; loại tệp ảo nguồn bổ sung (W11) và tệp tổng hợp `EXTERNAL_FILE`."""
+    return {p: r for p, r in store.file_records().items() if p != EXTERNAL_FILE and not is_source_path(p)}
