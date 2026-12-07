@@ -590,13 +590,14 @@ export interface DiffHandle {
 }
 
 /** Trình xem diff chỉ đọc; `automaticLayout` tự layout lại khi panel ẩn→hiện. */
-export function createDiffEditor(el: HTMLElement, opts: { before: string; after: string; language: string }): DiffHandle {
+export function createDiffEditor(el: HTMLElement, opts: { before: string; after: string; language: string; compact?: boolean }): DiffHandle {
   const font = getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim()
   // Không cấp host ở đây: Monaco sẽ dùng chung nó cho hai editor con. Mỗi con nhận host riêng
   // sau khi có DOM (MIN-42c M1) để toạ độ widget tràn neo đúng gốc editor của nó.
   const diff = monaco.editor.createDiffEditor(el, {
     readOnly: true, theme: editorTheme(), automaticLayout: true, renderSideBySide: false,
     minimap: { enabled: false }, scrollBeyondLastLine: false, ...monacoOptions(),
+    ...(opts.compact ? { renderOverviewRuler: false, folding: false, glyphMargin: false, lineNumbersMinChars: 3 } : {}),
     ...(font ? { fontFamily: font } : {})
   })
   const original = monaco.editor.createModel(opts.before, opts.language)

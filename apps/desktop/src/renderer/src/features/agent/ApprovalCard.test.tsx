@@ -41,7 +41,7 @@ describe('ApprovalCard', () => {
     const inspect = vi.fn()
     const request = { id: 'file', tool: 'edit' as const, path: 'src/app.ts', before: 'old', after: 'new' }
     const { unmount } = render(<ApprovalCard request={request} onDecide={vi.fn()} onInspect={inspect} />)
-    expect(mocks.create).toHaveBeenCalledWith(expect.anything(), { before: 'old', after: 'new', language: 'typescript' })
+    expect(mocks.create).toHaveBeenCalledWith(expect.anything(), { before: 'old', after: 'new', language: 'typescript', compact: true })
     await userEvent.click(screen.getByRole('button', { name: 'Xem diff ở giữa' }))
     expect(inspect).toHaveBeenCalledWith(request)
     const editor = mocks.create.mock.results.at(-1)!.value

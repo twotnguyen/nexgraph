@@ -169,6 +169,7 @@
 }
 .indexing-wu .phase-note, .indexing-wu .task-panel > p { margin: 0 4px 6px; font-size: 12px; }
 .indexing-wu .task-panel > .inline-message { margin: 6px 0 0; }
+.indexing-wu .task-panel > .inline-message:not(.warning):not(.error):not(.success) { padding: 4px; background: transparent; }
 /* Ô ghi chú tiến độ: gọn 1–2 dòng, cắt phần dài (đủ câu ở title) để thẻ không đổi chiều cao đột ngột. */
 .indexing-wu .phase-note { min-height: 1.45em; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 @keyframes welcome-spin { to { rotate: 360deg; } }

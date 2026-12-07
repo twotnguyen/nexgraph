@@ -304,8 +304,8 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
             <span>{tr('Đồng tác giả')}</span>
             <input type="text" value={coAuthor.value} aria-label={tr('Tên và email đồng tác giả')} placeholder={tr('Tên <email>')} onChange={(event) => setCoAuthor((v) => ({ ...v, value: event.target.value }))} />
           </label>
-          <button type="button" className="git-icon git-expand" aria-label={expanded ? tr('Thu nhỏ') : tr('Phóng to')} title={expanded ? tr('Thu nhỏ') : tr('Phóng to')} aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}><Icon name="chevron" size={13} /></button>
           <div className="git-commit-row">
+            <button type="button" className="git-icon git-expand" aria-label={expanded ? tr('Thu nhỏ') : tr('Phóng to')} title={expanded ? tr('Thu nhỏ') : tr('Phóng to')} aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}><Icon name="chevron" size={13} /></button>
             <button type="button" className="git-icon" disabled={!aiEnabled || busy || !status?.staged.length} aria-label={tr('Viết thông điệp commit')} title={aiEnabled ? tr('Viết thông điệp commit bằng AI từ diff đã stage') : tr('Bật “Tạo thông điệp bằng AI” trong Tuỳ chọn commit')} onClick={suggest}><Icon name="spark" size={14} /></button>
             <div className="git-split">
               <button type="button" disabled={!canCommit} onClick={commit}>{amend ? tr('Sửa commit cuối') : tr('Tạo commit')}{status?.staged.length ? ' ' + tr('{count} tệp', { count: status.staged.length }) : ''}</button>

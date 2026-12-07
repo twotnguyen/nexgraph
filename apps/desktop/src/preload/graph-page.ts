@@ -121,7 +121,9 @@ html.nx-light .mermaid-toolbar button { background:#f1f5f9 !important; color:#11
 let pendingLocale: unknown = null
 let applyingLocale = false
 let observerInstalled = false
-let treeFitRaf = 0
+let treeFitTimer = 0
+let treeSettleTimer = 0
+let treeControlsWired = false
 
 function fitTreeSvgWidth(): void {
   if (KIND !== 'tree') return
@@ -129,10 +131,24 @@ function fitTreeSvgWidth(): void {
   const g = svg?.querySelector('g') as SVGGElement | null
   if (!svg || !g) return
   try {
-    const bb = g.getBBox()
     const tf = g.getAttribute('transform') ?? ''
     const m = /translate\(\s*([-\d.]+)/.exec(tf)
-    const tx = m ? Number(m[1]) : 0
+    const tx = m ? Number(m[1]) : 450
+    // Vendor GRAPH_TREE.html cố định margin.left = 450 khiến gốc lệch phải ở 1280×800 và đẩy nhánh cấp 1 ra ngoài.
+    // Dịch SVG bằng marginLeft âm theo đúng bề rộng nhãn nút gốc (không xung đột D3 transition) để gốc + nhánh con hiện gọn.
+    const rootText = g.querySelector('g.node text') as SVGGraphicsElement | null
+    let minLeft = -140
+    if (rootText) {
+      try {
+        const rbb = rootText.getBBox()
+        if (Number.isFinite(rbb.x)) minLeft = rbb.x
+      } catch { /* dùng giá trị mặc định -140 */ }
+    }
+    const desiredLeft = Math.min(tx, Math.max(96, Math.ceil(-minLeft + 32)))
+    const shift = Math.max(0, Math.round(tx - desiredLeft))
+    svg.style.marginLeft = shift > 0 ? `-${shift}px` : ''
+
+    const bb = g.getBBox()
     const needed = Math.ceil(tx + bb.x + bb.width + 120)
     const current = Number(svg.getAttribute('width') ?? 0)
     if (Number.isFinite(needed) && needed > current) {
@@ -143,12 +159,33 @@ function fitTreeSvgWidth(): void {
   }
 }
 
-function scheduleTreeFit(): void {
-  if (KIND !== 'tree' || treeFitRaf) return
-  treeFitRaf = window.setTimeout(() => {
-    treeFitRaf = 0
-    fitTreeSvgWidth()
-  }, 120)
+function scheduleTreeFit(withSettle = false): void {
+  if (KIND !== 'tree') return
+  if (!treeFitTimer) {
+    treeFitTimer = window.setTimeout(() => {
+      treeFitTimer = 0
+      fitTreeSvgWidth()
+    }, 120)
+  }
+  if (withSettle) {
+    if (treeSettleTimer) window.clearTimeout(treeSettleTimer)
+    treeSettleTimer = window.setTimeout(() => {
+      treeSettleTimer = 0
+      fitTreeSvgWidth()
+    }, 620)
+  }
+}
+
+function wireTreeControls(): void {
+  if (KIND !== 'tree' || treeControlsWired) return
+  const controls = document.querySelector('.controls')
+  if (!controls) return
+  treeControlsWired = true
+  controls.addEventListener('click', () => {
+    const container = document.getElementById('tree-container')
+    if (container) container.scrollLeft = 0
+    scheduleTreeFit(true)
+  })
 }
 
 function localizeCommunityText(orig: string, vi: boolean): string {
@@ -188,7 +225,7 @@ function localizeTreeDom(vi: boolean): void {
       if (span.textContent !== next) span.textContent = next
     }
   })
-  scheduleTreeFit()
+  scheduleTreeFit(true)
 }
 
 function applyTheme(pref: unknown): void {
@@ -305,6 +342,7 @@ function installLocaleObserver(): void {
   const observer = new MutationObserver(() => {
     if (applyingLocale) return
     if (pendingLocale !== null) applyLocale(pendingLocale)
+    else if (KIND === 'tree') scheduleTreeFit(true)
   })
   for (const target of targets) {
     observer.observe(target as Node, { childList: true, subtree: true, characterData: false })
@@ -320,6 +358,7 @@ ipcRenderer.on(PAGE_LOCALE_CHANNEL, (_event, locale: unknown) => {
 
 window.addEventListener('DOMContentLoaded', () => {
   installLocaleObserver()
+  wireTreeControls()
   if (pendingLocale !== null) applyLocale(pendingLocale)
   if (KIND === 'graph') {
     void installBridge().then((ok) => {
@@ -327,11 +366,13 @@ window.addEventListener('DOMContentLoaded', () => {
       ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__bridge__', bridge: ok, tab: KIND, via: 'boot' })
     })
   } else {
+    scheduleTreeFit(true)
     ipcRenderer.send(PAGE_NODE_CHANNEL, { id: '__boot__', tab: KIND, via: 'boot' })
   }
 })
 window.addEventListener('load', () => {
   installLocaleObserver()
+  wireTreeControls()
   if (pendingLocale !== null) applyLocale(pendingLocale)
-  scheduleTreeFit()
+  scheduleTreeFit(true)
 })
