@@ -87,6 +87,9 @@ export type SessionSpec = {
   projectId?: string
   gate?: ApprovalGate
   getMode?: () => AgentMode
+  getTask?: () => TaskExecution | null
+  assertEditable?: (file: string) => void
+  onCheckpoint?: () => void
   beforeModelTurn?(): void
   remainingTokens?(): number
   /** Lỗi do app phát hiện trước khi gửi (cửa sổ ngữ cảnh, HTTP 4xx): main biết mã chính xác. */
@@ -914,6 +917,9 @@ export class AgentService {
       cwd: root, agentDir: join(this.deps.dataDir, 'agent'), tools: toolsFor('edit'),
       sessionManager: stored.manager,
       projectId, gate: entry.gate, getMode: () => this.getMode(projectId),
+      getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,
+      assertEditable: (file) => this.assertEditable(projectId, file),
+      onCheckpoint: () => this.persistTask(projectId, entry),
       extension: createNexgraphExtension({
         api: this.deps.api, projectId, root, gate: entry.gate,
         getMode: () => this.getMode(projectId), getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,

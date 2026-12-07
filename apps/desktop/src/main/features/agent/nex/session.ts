@@ -1,7 +1,10 @@
 import { readFileSync, existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import type { FileContent } from '@nexgraph/contracts/api'
 import type { ApprovalDecision, ApprovalRequest, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest } from '@nexgraph/contracts/agent-types'
+import { FsError, readProjectFile as readProjectContent } from '../../../platform/project-fs'
 import type { ApprovalGate } from '../approval'
+import type { CheckpointStore } from '../checkpoints'
 import type { ProviderFailure } from '../session'
 import { NEX_PROVIDER_ID } from './config'
 
@@ -42,6 +45,14 @@ export type NexSessionOptions = {
   onTurn?: () => void
   /** Thời gian im lặng tối đa (ms) giữa các sự kiện SSE trước khi coi luồng bị treo (mặc định 90 s; tạm dừng khi chờ người dùng duyệt). */
   idleTimeoutMs?: number
+  /** Số lần thử lại liên tiếp tối đa khi provider lỗi mạng/tạm thời trước khi cắt phiên (mặc định 2, khớp Pi). */
+  maxRetries?: number
+  /** Kho checkpoint của tác vụ đang chạy để ghi lại tệp đã duyệt sửa bởi Nex. */
+  getCheckpoints?: () => Pick<CheckpointStore, 'recordExternalWrite'> | null
+  /** Kiểm tra tệp chưa có bản nháp chưa lưu trong trình soạn thảo trước khi cho duyệt sửa. */
+  assertEditable?: (path: string) => void
+  /** Gọi sau khi đã ghi checkpoint để AgentService cập nhật `task.checkpointIds`. */
+  onCheckpoint?: () => void
 }
 
 /** Lý do ApprovalGate trả khi người dùng bấm Từ chối: giữ DeclinedError của OpenCode, không gửi phản hồi. */
@@ -153,12 +164,17 @@ export class NexSession {
   private stepTurnCounted = false
   private waitingPermission = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private consecutiveRetries = 0
   /**
    * [MIN-crlf-mixed] Tệp CRLF đã duyệt sửa: đường dẫn tuyệt đối → nội dung CRLF đúng như bản xem trước.
    * Công cụ `patch` của OpenCode ghi dòng mới bằng LF nên tệp thật bị lẫn kết thúc dòng; khi công cụ chạy
    * xong, app ghi lại bản CRLF — chỉ khi nội dung (bỏ qua kết thúc dòng) trùng đúng bản người dùng đã duyệt.
    */
   private crlfFixups = new Map<string, string>()
+  /** Bản trước sửa (chụp thật từ đĩa ngay trước `replyPermission('once')`) chờ ghi checkpoint khi tool xong. */
+  private pendingEdits = new Map<string, FileContent | null>()
+  /** Các lượt ghi checkpoint đang chạy bất đồng bộ: phải chờ xong trước khi `prompt()` hoàn tất. */
+  private pendingCheckpoints = new Set<Promise<void>>()
 
   constructor(private readonly o: NexSessionOptions) {
     this.currentModel = { ...o.model }
@@ -190,6 +206,8 @@ export class NexSession {
     this.rejected = false
     this.stepTurnCounted = false
     this.waitingPermission = 0
+    this.consecutiveRetries = 0
+    this.pendingEdits.clear()
     this.synthetic.push({ role: 'user' })
     const done = new Promise<void>((resolve, reject) => { this.pending = { resolve, reject, stopReason: 'stop' } })
     // Sidecar chết có thể reject lượt trước khi prompt kịp `await done`: nuốt bản sao để không
@@ -216,9 +234,12 @@ export class NexSession {
         if (!this.pending || this.pending.stopReason === 'stop') throw error
       }
       await done
+      await this.flushCheckpoints()
       if (this.pending?.stopReason === 'error') throw new Error(this.pending.error ?? 'Nex trả lỗi')
     } finally {
       this.clearIdleTimer()
+      this.pendingEdits.clear()
+      await this.flushCheckpoints()
       this.busy = false
       this.pending = null
     }
@@ -308,12 +329,16 @@ export class NexSession {
     if (event.type === 'permission.asked') { void this.onPermission(data); return }
     const sessionId = asString(data.sessionID)
     if (!this.ocId || sessionId !== this.ocId) return
-    this.armIdleTimer()
+    const isRetryEvent = event.type === 'session.retry' || event.type === 'session.retrying' || event.type === 'session.retry.scheduled'
+      || (event.type === 'session.status' && isObject(data.status) && data.status.type === 'retry')
+    // Không đặt lại bộ đếm im lặng khi OpenCode chỉ lặp retry; tránh treo vô hạn khi provider sập.
+    if (!isRetryEvent) this.armIdleTimer()
     switch (event.type) {
       case 'session.step.started':
         this.countTurnIfNeeded()
         break
       case 'session.text.delta':
+        this.consecutiveRetries = 0
         if (!this.countTurnIfNeeded()) return
         this.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: asString(data.delta) } })
         break
@@ -324,29 +349,40 @@ export class NexSession {
         this.toolNames.set(asString(data.id), asString(data.name))
         break
       case 'session.tool.called': {
+        this.consecutiveRetries = 0
         if (!this.countTurnIfNeeded()) return
         const id = asString(data.id)
         this.emit({ type: 'tool_execution_start', toolCallId: id, toolName: this.toolNames.get(id) ?? 'tool', args: data.input ?? {} })
         break
       }
       case 'session.tool.success': {
-        this.restoreCrlf()
         const id = asString(data.id)
+        const name = this.toolNames.get(id) ?? ''
+        if (!name || /edit|write|patch/i.test(name)) {
+          this.restoreCrlf()
+          this.recordApprovedEdits()
+        }
         this.emit({
-          type: 'tool_execution_end', toolCallId: id, toolName: this.toolNames.get(id) ?? 'tool', isError: false,
+          type: 'tool_execution_end', toolCallId: id, toolName: name || 'tool', isError: false,
           result: { content: Array.isArray(data.content) ? data.content : [] }
         })
         break
       }
       case 'session.tool.failed': {
         const id = asString(data.id)
+        const name = this.toolNames.get(id) ?? ''
+        if (!name || /edit|write|patch/i.test(name)) {
+          this.crlfFixups.clear()
+          this.pendingEdits.clear()
+        }
         this.emit({
-          type: 'tool_execution_end', toolCallId: id, toolName: this.toolNames.get(id) ?? 'tool', isError: true,
+          type: 'tool_execution_end', toolCallId: id, toolName: name || 'tool', isError: true,
           result: { content: Array.isArray(data.content) ? data.content : [{ type: 'text', text: errorText(data.error) }] }
         })
         break
       }
       case 'session.step.ended': {
+        this.consecutiveRetries = 0
         if (!this.countTurnIfNeeded()) return
         this.stepTurnCounted = false
         const tokens = isObject(data.tokens) ? data.tokens : {}
@@ -365,25 +401,37 @@ export class NexSession {
         this.emit({ type: 'turn_end' })
         break
       }
+      case 'session.retry.scheduled': {
+        const attempt = Number(data.attempt ?? 2)
+        const delayMs = typeof data.at === 'number'
+          ? Math.max(0, data.at - Date.now())
+          : Number(data.delayMs ?? data.delay_ms ?? 2_000)
+        const err = data.error
+        const rawMessage = errorText(err ?? data.message)
+        const transport = isObject(err) && asString(err.type) === 'provider.transport'
+        const message = transport && !/ECONN|network|connection error/i.test(rawMessage)
+          ? `network connection error: ${rawMessage}`
+          : rawMessage
+        const explicitMax = typeof data.maxAttempts === 'number' ? data.maxAttempts
+          : typeof data.max_attempts === 'number' ? data.max_attempts : undefined
+        this.handleRetry({ attempt, maxAttempts: explicitMax, delayMs, errorMessage: message, scheduled: true })
+        break
+      }
       case 'session.retry':
       case 'session.retrying': {
         const attempt = Number(data.attempt ?? 1)
-        const maxAttempts = Number(data.maxAttempts ?? data.max_attempts ?? 3)
+        const explicitMax = typeof data.maxAttempts === 'number' ? data.maxAttempts
+          : typeof data.max_attempts === 'number' ? data.max_attempts : undefined
         const delayMs = Number(data.delayMs ?? data.delay_ms ?? 2_000)
-        this.emit({ type: 'auto_retry_start', attempt, maxAttempts, delayMs, errorMessage: errorText(data.error ?? data.message) })
+        this.handleRetry({ attempt, maxAttempts: explicitMax, delayMs, errorMessage: errorText(data.error ?? data.message), scheduled: false })
         break
       }
       case 'session.status': {
         const st = isObject(data.status) ? data.status : null
         if (st && st.type === 'retry') {
           const nextMs = typeof st.next === 'number' ? Math.max(0, st.next - Date.now()) : 2_000
-          this.emit({
-            type: 'auto_retry_start',
-            attempt: Number(st.attempt ?? 1),
-            maxAttempts: Number(st.maxAttempts ?? 3),
-            delayMs: nextMs,
-            errorMessage: asString(st.message)
-          })
+          const explicitMax = typeof st.maxAttempts === 'number' ? st.maxAttempts : undefined
+          this.handleRetry({ attempt: Number(st.attempt ?? 1), maxAttempts: explicitMax, delayMs: nextMs, errorMessage: asString(st.message), scheduled: false })
         }
         break
       }
@@ -391,6 +439,8 @@ export class NexSession {
         this.finish('error', errorText(data.error ?? data.message) || 'Mất kết nối tới nhà cung cấp AI.')
         break
       case 'session.execution.succeeded':
+        this.restoreCrlf()
+        this.recordApprovedEdits()
         this.finish('stop')
         break
       case 'session.execution.failed':
@@ -400,6 +450,64 @@ export class NexSession {
         // Người dùng bấm Từ chối: nói rõ thao tác bị từ chối, không phải lượt bị huỷ.
         this.finish(this.rejected ? 'error' : 'aborted', this.rejected ? 'Đã từ chối thao tác.' : undefined)
         break
+    }
+  }
+
+  private handleRetry(info: { attempt: number; maxAttempts?: number; delayMs: number; errorMessage: string; scheduled: boolean }): void {
+    this.consecutiveRetries++
+    const maxRetries = this.o.maxRetries ?? 2
+    const exceeded = this.consecutiveRetries > maxRetries || (info.scheduled && info.attempt > maxRetries + 1)
+    if (exceeded) {
+      const detail = info.errorMessage || 'Không kết nối được tới nhà cung cấp AI.'
+      if (this.ocId) void this.o.client.interrupt(this.ocId).catch(() => {})
+      this.finish('error', detail)
+      return
+    }
+    const displayAttempt = info.scheduled
+      ? Math.max(1, info.attempt >= 2 ? info.attempt - 1 : info.attempt)
+      : info.attempt
+    const displayMax = info.scheduled
+      ? Math.max(1, Math.min(info.maxAttempts ?? maxRetries, maxRetries))
+      : Math.max(1, info.maxAttempts ?? maxRetries)
+    this.emit({
+      type: 'auto_retry_start',
+      attempt: displayAttempt,
+      maxAttempts: displayMax,
+      delayMs: info.delayMs,
+      errorMessage: info.errorMessage
+    })
+  }
+
+  private async readSnapshot(relPath: string): Promise<FileContent | null> {
+    try {
+      return await readProjectContent(this.o.root, relPath)
+    } catch (error) {
+      if (error instanceof FsError && error.code === 'file_not_found') return null
+      return null
+    }
+  }
+
+  private recordApprovedEdits(): void {
+    if (this.pendingEdits.size === 0) return
+    const entries = [...this.pendingEdits]
+    this.pendingEdits.clear()
+    const checkpoints = this.o.getCheckpoints?.()
+    if (!checkpoints) return
+    const job = (async () => {
+      let changed = false
+      for (const [relPath, before] of entries) {
+        const after = await this.readSnapshot(relPath)
+        if (await checkpoints.recordExternalWrite({ path: relPath, before, after })) changed = true
+      }
+      if (changed) this.o.onCheckpoint?.()
+    })().catch(() => { /* không làm sập luồng sự kiện nếu đĩa/checkpoint lỗi */ })
+    this.pendingCheckpoints.add(job)
+    void job.finally(() => { this.pendingCheckpoints.delete(job) })
+  }
+
+  private async flushCheckpoints(): Promise<void> {
+    while (this.pendingCheckpoints.size > 0) {
+      await Promise.allSettled([...this.pendingCheckpoints])
     }
   }
 
@@ -420,6 +528,7 @@ export class NexSession {
   private finish(stopReason: StopReason, error?: string): void {
     this.clearIdleTimer()
     this.crlfFixups.clear()
+    this.pendingEdits.clear()
     if (!this.pending || this.pending.settled) return
     const pending = this.pending
     pending.settled = true
@@ -474,9 +583,24 @@ export class NexSession {
         this.armIdleTimer()
       }
       if (decision.allow) {
+        if (this.o.assertEditable && fileRequests.length > 0) {
+          for (const item of fileRequests) {
+            try {
+              this.o.assertEditable(item.path)
+            } catch (error) {
+              decision = { allow: false, reason: error instanceof Error ? error.message : String(error) }
+              break
+            }
+          }
+        }
+      }
+      if (decision.allow) {
         for (const item of fileRequests) {
           const absolute = item.before.includes('\r\n') ? this.resolveProjectFile(item.path) : null
           if (absolute) this.crlfFixups.set(absolute, item.after)
+          if (this.o.getCheckpoints && !this.pendingEdits.has(item.path)) {
+            this.pendingEdits.set(item.path, await this.readSnapshot(item.path))
+          }
         }
       }
       if (!decision.allow && decision.reason === USER_DECLINED) {
@@ -505,6 +629,13 @@ export class NexSession {
     for (const [index, entry] of entries.entries()) {
       const path = this.projectRelative(entry.target)
       if (!path) return `Không sửa được ${entry.target || '(không rõ tệp)'}: đường dẫn nằm ngoài dự án.`
+      if (this.o.assertEditable) {
+        try {
+          this.o.assertEditable(path)
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error)
+        }
+      }
       const before = this.readProjectFile(path)
       if (before === null) return `Không đọc được ${path} an toàn (symlink ra ngoài dự án hoặc lỗi quyền), nên không sửa.`
       const after = applyUnifiedPatch(before, entry.diff)

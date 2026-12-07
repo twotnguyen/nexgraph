@@ -23,6 +23,7 @@ type RecordFile = CheckpointFile & {
 }
 type Snapshot = { version: 1; root: string; taskId: string; files: RecordFile[]; command?: { before: [string, FileContent][]; existingPaths: string[] } }
 export type RollbackResult = { restored: string[]; conflicts: { path: string; reason: string }[] }
+export type ExternalWriteSnapshot = { path: string; before: FileContent | null; after: FileContent | null }
 
 /** Checkpoint thuộc một tác vụ, ghi riêng trong userData và khôi phục có đối chiếu phiên bản. */
 export class CheckpointStore {
@@ -98,6 +99,35 @@ export class CheckpointStore {
       // Nếu ghi checkpoint lỗi sau khi công bố tệp, bản pending trên đĩa ngăn hoàn tác không chắc chắn.
       this.save()
       return revision
+    })
+  }
+
+  /** Ghi nhận thay đổi tệp do runtime ngoài (Nex/OpenCode) đã áp lên đĩa sau khi người dùng duyệt. */
+  recordExternalWrite(entry: ExternalWriteSnapshot): Promise<boolean> {
+    return this.enqueue(async () => {
+      const { path, before, after } = entry
+      if (!before && !after) return false
+      if (before && after && before.version === after.version) return false
+      const previous = this.snapshot.files.find((f) => f.path === path && f.state !== 'restored')
+      if (!previous && before && after && before.text === after.text && before.eol === after.eol && before.bom === after.bom) {
+        return false
+      }
+      const record: RecordFile = {
+        id: previous?.id ?? createHash('sha256').update(this.snapshot.taskId + '\0' + path).digest('hex'),
+        path,
+        before: previous?.before ?? before?.text ?? '',
+        after: after?.text ?? '',
+        created: previous?.created ?? !before,
+        deleted: !after,
+        eol: previous?.eol ?? before?.eol ?? after?.eol ?? '\n',
+        bom: previous?.bom ?? before?.bom ?? after?.bom ?? false,
+        afterVersion: after?.version ?? null,
+        state: 'applied',
+        createdAt: previous?.createdAt ?? Date.now()
+      }
+      this.snapshot.files = [...this.snapshot.files.filter((f) => f.path !== path), record]
+      this.save()
+      return true
     })
   }
 

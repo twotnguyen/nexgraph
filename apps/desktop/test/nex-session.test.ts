@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApprovalDecision, ApprovalRequest } from '@nexgraph/contracts/agent-types'
+import { CheckpointStore } from '../src/main/features/agent/checkpoints'
 import type { ProviderFailure } from '../src/main/features/agent/session'
 import { applyUnifiedPatch, NexSession, type NexSessionClient } from '../src/main/features/agent/nex/session'
 
@@ -472,6 +473,176 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     } finally {
       vi.useRealTimers()
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('[P1-R2-1] duyệt sửa Nex ghi checkpoint thật (cả tệp cũ & tệp mới), hoàn tác sạch không xung đột và không bị tool đọc xen ngang', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'nex-cp-'))
+    const root = join(base, 'proj')
+    const storeDir = join(base, 'store')
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, 'note.txt'), 'dòng 1\n')
+    try {
+      const { client, emit } = fakeClient()
+      const store = new CheckpointStore(root, storeDir, 'task-nex-1')
+      const onCheckpoint = vi.fn()
+      const request = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
+      const session = sessionOf(client, {
+        root, gate: { request }, getCheckpoints: () => store, onCheckpoint
+      })
+      session.subscribe(() => {})
+      const running = session.prompt('sửa note.txt và tạo new.txt')
+      await flush()
+
+      emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_1', id: 'call_read', name: 'nexgraph_graph_stats' } })
+      emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_1', id: 'call_edit', name: 'edit' } })
+      const diffExisting = '--- note.txt\n+++ note.txt\n@@ -1,1 +1,2 @@\n dòng 1\n+dòng 2\n'
+      const diffNew = '--- new.txt\n+++ new.txt\n@@ -0,0 +1 @@\n+tệp mới\n'
+      emit({
+        type: 'permission.asked',
+        data: {
+          sessionID: 'ses_1', id: 'per_cp', action: 'edit', resources: ['note.txt', 'new.txt'],
+          metadata: { files: [{ file: 'note.txt', patch: diffExisting }, { file: 'new.txt', patch: diffNew }] }
+        }
+      })
+      await flush()
+
+      // Tool đọc xong song song trước khi OpenCode ghi xong tệp → không được xả pendingEdits sớm.
+      emit({ type: 'session.tool.success', data: { sessionID: 'ses_1', id: 'call_read', content: [] } })
+      await flush()
+      expect(store.list()).toHaveLength(0)
+
+      // OpenCode ghi xong đĩa rồi phát tool.success của edit.
+      writeFileSync(join(root, 'note.txt'), 'dòng 1\ndòng 2\n')
+      writeFileSync(join(root, 'new.txt'), 'tệp mới\n')
+      emit({ type: 'session.tool.success', data: { sessionID: 'ses_1', id: 'call_edit', content: [] } })
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+      await running
+
+      // Checkpoint phải đã flush xong trước khi prompt() resolve.
+      expect(onCheckpoint).toHaveBeenCalledTimes(1)
+      const list = store.list()
+      expect(list.map((c) => [c.path, c.created, c.state])).toEqual([
+        ['note.txt', false, 'applied'],
+        ['new.txt', true, 'applied']
+      ])
+      expect(list[0].before).toBe('dòng 1\n')
+      expect(list[0].after).toBe('dòng 1\ndòng 2\n')
+
+      // Hoàn tác phải khôi phục sạch cả tệp sửa lẫn xoá tệp mới tạo, 0 xung đột.
+      const rolled = await store.rollback()
+      expect(rolled.conflicts).toEqual([])
+      expect(rolled.restored.sort()).toEqual(['new.txt', 'note.txt'])
+      expect(readFileSync(join(root, 'note.txt'), 'utf8')).toBe('dòng 1\n')
+      expect(existsSync(join(root, 'new.txt'))).toBe(false)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('[P1-R2-1] assertEditable chặn sửa tệp đang có bản nháp chưa lưu và tool.failed dọn pendingEdits', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'nex-dirty-'))
+    const root = join(base, 'proj')
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, 'a.txt'), 'old\n')
+    try {
+      const { client, calls, emit } = fakeClient()
+      const store = new CheckpointStore(root, join(base, 'store'), 'task-nex-2')
+      let dirty = true
+      const request = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
+      const session = sessionOf(client, {
+        root, gate: { request }, getCheckpoints: () => store,
+        assertEditable: (path) => { if (dirty && path === 'a.txt') throw new Error('Tệp đang có bản nháp chưa lưu') }
+      })
+      session.subscribe(() => {})
+      const running = session.prompt('sửa')
+      await flush()
+      const diff = '--- a.txt\n+++ a.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+      emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_dirty', action: 'edit', resources: ['a.txt'], metadata: { filepath: 'a.txt', diff } } })
+      await flush()
+      expect(request).not.toHaveBeenCalled()
+      expect(calls.replies.at(-1)).toMatchObject({ id: 'per_dirty', decision: 'reject', message: 'Tệp đang có bản nháp chưa lưu' })
+
+      // Khi hết dirty, duyệt thành công nhưng tool thất bại → không tạo checkpoint.
+      dirty = false
+      emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_1', id: 'call_fail', name: 'edit' } })
+      emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_ok', action: 'edit', resources: ['a.txt'], metadata: { filepath: 'a.txt', diff } } })
+      await flush()
+      expect(request).toHaveBeenCalledTimes(1)
+      emit({ type: 'session.tool.failed', data: { sessionID: 'ses_1', id: 'call_fail', error: 'disk error' } })
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+      await running
+      expect(store.list()).toEqual([])
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('[P1-R2-2] session.retry.scheduled của OpenCode 2.4.5 phát auto_retry_start rồi cắt phiên sau maxRetries', async () => {
+    const { client, calls, emit } = fakeClient()
+    const session = sessionOf(client, { maxRetries: 2 })
+    const events: Record<string, unknown>[] = []
+    session.subscribe((event) => events.push(event))
+    const running = session.prompt('hỏi khi provider sập')
+    await flush()
+
+    const now = Date.now()
+    const payload = (attempt: number) => ({
+      type: 'session.retry.scheduled',
+      data: {
+        sessionID: 'ses_1',
+        attempt,
+        at: now + 2000,
+        error: { type: 'provider.transport', message: 'ECONNREFUSED 127.0.0.1:41234' }
+      }
+    })
+    emit(payload(2))
+    emit(payload(3))
+    const retries = events.filter((e) => e.type === 'auto_retry_start')
+    expect(retries).toHaveLength(2)
+    expect(retries[0]).toMatchObject({ attempt: 1, maxAttempts: 2, errorMessage: 'ECONNREFUSED 127.0.0.1:41234' })
+    expect(retries[1]).toMatchObject({ attempt: 2, maxAttempts: 2, errorMessage: 'ECONNREFUSED 127.0.0.1:41234' })
+    expect(calls.interrupt).toBe(0)
+
+    // Lần retry thứ 3 (attempt=4) vượt maxRetries=2 → ngắt sidecar và báo lỗi ngay.
+    emit(payload(4))
+    await expect(running).rejects.toThrow('ECONNREFUSED 127.0.0.1:41234')
+    expect(calls.interrupt).toBe(1)
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'error', errorMessage: 'ECONNREFUSED 127.0.0.1:41234' })
+  })
+
+  it('[P1-R2-2] tiến triển thật đặt lại bộ đếm retry và sự kiện retry không kéo dài idleTimer', async () => {
+    const flushMicrotasks = async (): Promise<void> => { for (let i = 0; i < 12; i++) await Promise.resolve() }
+    vi.useFakeTimers()
+    try {
+      // 1. Có text delta giữa chừng thì bộ đếm retry liên tiếp được đặt lại.
+      const { client: c1, calls: calls1, emit: emit1 } = fakeClient()
+      const s1 = sessionOf(c1, { maxRetries: 2, idleTimeoutMs: 10_000 })
+      s1.subscribe(() => {})
+      const run1 = s1.prompt('có tiến triển')
+      await flushMicrotasks()
+      emit1({ type: 'session.retry.scheduled', data: { sessionID: 'ses_1', attempt: 2, at: Date.now() + 500, error: { type: 'provider.transport', message: 'ECONNREFUSED' } } })
+      emit1({ type: 'session.retry.scheduled', data: { sessionID: 'ses_1', attempt: 3, at: Date.now() + 500, error: { type: 'provider.transport', message: 'ECONNREFUSED' } } })
+      emit1({ type: 'session.text.delta', data: { sessionID: 'ses_1', delta: 'Đã nối lại' } })
+      emit1({ type: 'session.retry.scheduled', data: { sessionID: 'ses_1', attempt: 2, at: Date.now() + 500, error: { type: 'provider.transport', message: 'ECONNREFUSED' } } })
+      emit1({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+      await expect(run1).resolves.toBeUndefined()
+      expect(calls1.interrupt).toBe(0)
+
+      // 2. Sự kiện retry không reset idleTimer → nếu sidecar kẹt mãi giữa các lần retry vẫn bị cắt đúng hạn.
+      const { client: c2, calls: calls2, emit: emit2 } = fakeClient()
+      const s2 = sessionOf(c2, { maxRetries: 5, idleTimeoutMs: 5_000 })
+      s2.subscribe(() => {})
+      const run2 = s2.prompt('treo retry')
+      const rejected = expect(run2).rejects.toThrow(/quá thời gian chờ|gián đoạn/)
+      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(3_000)
+      emit2({ type: 'session.retry.scheduled', data: { sessionID: 'ses_1', attempt: 2, at: Date.now() + 60_000, error: { type: 'provider.transport', message: 'ECONNREFUSED' } } })
+      await vi.advanceTimersByTimeAsync(2_100)
+      await rejected
+      expect(calls2.interrupt).toBe(1)
+    } finally {
+      vi.useRealTimers()
     }
   })
 })
