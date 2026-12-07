@@ -11,6 +11,7 @@ import { getEditorPrefs, observeEditorPrefs } from '../../shared/lib/editorPrefs
 import { setTerminalHeight, useTerminalHeight } from '../../shared/lib/layoutPrefs'
 import { observeTheme } from '../../shared/lib/useTheme'
 import { errorText } from '../../shared/lib/errorText'
+import { runConfirmed } from '../../shared/ui/ConfirmDialog'
 import './terminal.css'
 
 type Tab = {
@@ -371,9 +372,15 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
   const rerunTask = (tab: Tab) => { if (tab.task) { add(tab.task); onRerunTask?.(tab.task) } }
   const closeTab = (tab: Tab) => {
     const running = tab.taskState?.type === 'running'
-    if (running && !window.confirm(tr('Terminal “{title}” đang chạy. Đóng terminal này?', { title: titleOf(tab) }))) return
-    dispatch({ type: 'close', key: tab.key })
-    onCloseTerminal?.(!!running)
+    const finish = () => {
+      dispatch({ type: 'close', key: tab.key })
+      onCloseTerminal?.(!!running)
+    }
+    if (running) {
+      runConfirmed({ message: tr('Terminal “{title}” đang chạy. Đóng terminal này?', { title: titleOf(tab) }), confirmLabel: tr('Đóng'), danger: true }, finish)
+      return
+    }
+    finish()
   }
   const commitRename = (key: number, title: string) => {
     dispatch({ type: 'rename', key, title })

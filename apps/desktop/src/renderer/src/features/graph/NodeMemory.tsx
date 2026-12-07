@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { MemoryKind, MemoryRecall } from '@nexgraph/contracts/graph-types'
-import { vi } from '../../i18n/strings'
+import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 
@@ -55,7 +55,7 @@ export function NodeMemory({ projectId, nodeId }: { projectId: string; nodeId: s
         <select aria-label={vi.memory.kindLabel} value={kind} onChange={(e) => setKind(e.target.value as MemoryKind)}>
           {KINDS.map((k) => <option key={k} value={k}>{vi.memory.kinds[k]}</option>)}
         </select>
-        <textarea aria-label={vi.memory.textLabel} rows={2} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} />
+        <textarea aria-label={vi.memory.textLabel} placeholder={tr('Ghi chú kiến trúc, quyết định hoặc lưu ý cho nút này…')} rows={2} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} />
         <button type="submit" disabled={!text.trim()}>{vi.memory.add}</button>
       </form>
       {note && <p role="status" className="small">{msgText(note)}</p>}

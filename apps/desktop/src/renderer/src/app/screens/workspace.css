@@ -67,7 +67,7 @@
   padding: 0 3px;
   border-radius: 7px;
   background: var(--blue);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 9px;
   font-weight: 600;
   line-height: 14px;
@@ -208,12 +208,34 @@
 .workspace-shell .center:has(> .terminal-panel[data-maximized]:not([hidden])) { position: relative; }
 
 .workspace-shell .ws-head {
+  position: relative;
+  z-index: 15;
+  overflow: visible;
   min-height: var(--ws-header);
   flex: 0 0 var(--ws-header);
   gap: 10px;
   padding: 0 12px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
+}
+
+.workspace-shell .ws-head .ws-back {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.workspace-shell .ws-head .ws-back:hover {
+  color: var(--color-text);
+  background: var(--track);
 }
 
 .workspace-shell .ws-head .ws-path { font-size: 11px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -317,6 +339,7 @@
 }
 .workspace-shell .ws-tabs .file-tab:is(:hover, :focus-within) .tab-close { opacity: 1; }
 .workspace-shell .ws-tabs .tab-pin { opacity: .8; }
+.workspace-shell .ws-tabs .tab-lock.is-locked { opacity: 1; color: var(--amber); }
 .workspace-shell .ws-tabs .tab-close:hover { color: var(--color-text); background: var(--track); }
 .workspace-shell .canvas-wrap { background: var(--color-surface); }
 .workspace-shell :is(.activity-bar button, .tab, .tab-name, .tab-close, .tree-row):focus-visible {
@@ -448,6 +471,21 @@
   background: color-mix(in srgb, var(--panel-raised, var(--color-surface)) 92%, transparent);
   color: var(--color-muted);
 }
+.workspace-shell .arch-canvas .legend {
+  left: 54px;
+  right: 92px;
+  max-width: calc(100% - 146px);
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  font-size: 11px;
+}
+.workspace-shell .arch-canvas:has(.relations) .legend {
+  right: 244px;
+  max-width: calc(100% - 298px);
+}
+.workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow {
+  width: calc(100% - 296px) !important;
+}
 
 .workspace-shell .path-notice { max-width: calc(100% - 32px); text-align: center; }
 .workspace-shell .canvas-area { position: relative; }
@@ -556,7 +594,7 @@
 }
 
 .workspace-shell .canvas-wrap:has(> .flows-view) { container-type: inline-size; }
-.workspace-shell .flows-view { grid-template-columns: minmax(155px, .23fr) minmax(0, 1fr) minmax(185px, .26fr); }
+.workspace-shell .flows-view { grid-template-columns: minmax(190px, .25fr) minmax(0, 1fr) minmax(220px, .28fr); }
 .workspace-shell .flows-view > .canvas-col { grid-column: 2 / -1; min-width: 0; min-height: 0; }
 .workspace-shell .flows-view:has(> :nth-child(3)) > .canvas-col { grid-column: 2; }
 .workspace-shell .flow-card { text-align: left; }
@@ -586,8 +624,8 @@
 @keyframes workspace-panel-in { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0 0; } }
 @keyframes workspace-spin { to { transform: rotate(360deg); } }
 
-@container (max-width: 740px) {
-  .workspace-shell .flows-view { grid-template-columns: minmax(125px, 30%) minmax(0, 1fr); }
+@container (max-width: 780px) {
+  .workspace-shell .flows-view { grid-template-columns: minmax(150px, 32%) minmax(0, 1fr); }
   .workspace-shell .flows-view:has(> :nth-child(3)) { grid-template-rows: minmax(0, 1fr) minmax(96px, 34%); }
   .workspace-shell .flows-view > :first-child { grid-row: 1 / -1; }
   .workspace-shell .flows-view > :nth-child(3) { grid-column: 2; grid-row: 2; border-top: 1px solid var(--color-border); }
@@ -616,8 +654,14 @@
 
 @media (max-width: 1120px) {
   .workspace-shell .arch-canvas:has(.relations) .react-flow { width: 100% !important; }
+  .workspace-shell .arch-canvas:has(.relations) .legend { right: 92px; max-width: calc(100% - 146px); }
+  .workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow { width: 100% !important; }
   .workspace-shell .arch-canvas .relations { inset: auto 10px 10px; width: auto; max-height: 30%; }
   .workspace-shell .arch-canvas:has(.relations) .evidence-popover { right: 10px; }
+}
+
+@media (max-width: 900px) {
+  .workspace-shell .ws-head .ws-back-text { display: none; }
 }
 
 @media (max-width: 780px) {

@@ -147,6 +147,9 @@ export interface ArchEvidence {
   edge: GraphEdge
   file: string
   line: number
+  source_label?: string
+  target_label?: string
+  target_file?: string
 }
 
 export interface ScanInfo {
@@ -325,6 +328,8 @@ export interface FlowStep {
   node: GraphNode
   caller: string | null
   line: number | null
+  display_label?: string
+  caller_label?: string | null
 }
 
 export interface FlowList {

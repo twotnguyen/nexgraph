@@ -8,6 +8,7 @@ import { vi, tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 import { shortPath } from '../../shared/lib/formatPath'
+import { bindingFor, formatKey } from '../../shared/lib/commands'
 import './welcome.css'
 import './projects.css'
 
@@ -43,7 +44,10 @@ function RemoveProjectDialog({ project, busy, onCancel, onRemove }: {
   return (
     <dialog className="modal" ref={dialog} aria-labelledby="remove-project-title"
       onCancel={(e) => { e.preventDefault(); if (!busy) onCancel() }}>
-      <h2 id="remove-project-title">{tr('Gỡ dự án khỏi danh sách')}</h2>
+      <header>
+        <h2 id="remove-project-title">{tr('Gỡ dự án khỏi danh sách')}</h2>
+        <button type="button" aria-label={tr('Đóng')} disabled={busy} onClick={onCancel}><Icon name="close" size={14} /></button>
+      </header>
       <p><strong>{project.name}</strong> {tr('sẽ biến mất khỏi danh sách dự án gần đây. Mã nguồn và đồ thị đã lưu vẫn được giữ để mở lại sau.')}</p>
       <footer>
         <button type="button" autoFocus disabled={busy} onClick={onCancel}>{tr('Hủy')}</button>
@@ -173,12 +177,17 @@ export function ProjectsScreen({ engineReady, onOpened, onOpenSettings, onOpenGl
         <h2 id="start-heading" className="welcome-section-title">{tr('Bắt đầu')}</h2>
         <button ref={openButton} type="button" className="welcome-row" disabled={!engineReady || pending !== null} onClick={() => open()}>
           <Icon name="folder" size={14} /><span>{pending === 'open' ? tr('Đang mở…') : vi.projects.open}</span>
-          <kbd className="welcome-kbd" aria-hidden="true">⌘O</kbd>
+          {bindingFor('folder.open') && <kbd className="welcome-kbd" aria-hidden="true">{formatKey(bindingFor('folder.open'))}</kbd>}
         </button>
         <button type="button" className="welcome-row" disabled={!engineReady || pending !== null} onClick={() => setCloneUrl((v) => v ?? '')}>
           <Icon name="download" size={14} /><span>{vi.sources.cloneOpen}</span>
         </button>
-        {onOpenSettings && <button type="button" className="welcome-row" onClick={onOpenSettings}><Icon name="sliders" size={14} /><span>{vi.projects.settings}</span><kbd className="welcome-kbd" aria-hidden="true">⌘,</kbd></button>}
+        {onOpenSettings && (
+          <button type="button" className="welcome-row" onClick={onOpenSettings}>
+            <Icon name="sliders" size={14} /><span>{vi.projects.settings}</span>
+            {bindingFor('settings.open') && <kbd className="welcome-kbd" aria-hidden="true">{formatKey(bindingFor('settings.open'))}</kbd>}
+          </button>
+        )}
         {cloneUrl !== null && (
           <form className="projects-clone" onSubmit={(e) => { e.preventDefault(); cloneFromUrl(cloneUrl) }}>
             <label>{vi.sources.cloneLabel}
@@ -217,7 +226,7 @@ export function ProjectsScreen({ engineReady, onOpened, onOpenSettings, onOpenGl
                   <button className="welcome-row recent-open" type="button" disabled={!engineReady || pending !== null} onClick={() => open(project.path)} title={project.path}>
                     <span className={`recent-dot${date ? ' is-indexed' : ''}`} aria-hidden="true" />
                     <Icon name="folder" size={14} />
-                    <span className="recent-identity"><b>{project.name}</b><span className="muted mono">{shortPath(project.path, 40)}</span></span>
+                    <span className="recent-identity"><b>{project.name}</b><span className="muted mono">{shortPath(project.path, 58)}</span></span>
                     <span className="projects-recent-date">
                       {date ? <time dateTime={date.toISOString()}>{formatDate(date, { dateStyle: 'medium' })}</time> : tr('Chưa lập chỉ mục')}
                     </span>
@@ -228,10 +237,12 @@ export function ProjectsScreen({ engineReady, onOpened, onOpenSettings, onOpenGl
                     )}
                   </button>
                   <span className="recent-row-actions">
-                    {!memberIds.has(project.project_id) && (
+                    {!memberIds.has(project.project_id) ? (
                       <button type="button" className="icon-button recent-remove recent-join" title={vi.globalGraph.addTo(project.name)}
                         aria-label={vi.globalGraph.addTo(project.name)} disabled={!engineReady || pending !== null}
                         onClick={() => changeMembership(() => window.nexgraph.globalGraph.add(project.project_id))}><Icon name="graph" size={15} /></button>
+                    ) : (
+                      <span className="recent-joined-slot" title={tr('Đã có trong Graph chung')} aria-hidden="true">✓</span>
                     )}
                     <button type="button" className="icon-button recent-remove recent-delete" title={tr('Gỡ khỏi danh sách')}
                       aria-label={tr('Gỡ {name} khỏi danh sách', { name: project.name })} disabled={!engineReady || loading || pending !== null}
@@ -263,7 +274,7 @@ export function ProjectsScreen({ engineReady, onOpened, onOpenSettings, onOpenGl
                       onChange={(e) => setPicked((ids) => e.target.checked ? [...ids, m.project_id] : ids.filter((id) => id !== m.project_id))} />
                     <span className="recent-identity"><b>{name}</b>
                       {!m.available ? <span className="muted">{vi.globalGraph.unavailable}</span>
-                        : m.path && <span className="muted mono" title={m.path}>{shortPath(m.path, 42)}</span>}
+                        : m.path && <span className="muted mono" title={m.path}>{shortPath(m.path, 58)}</span>}
                     </span>
                   </label>
                   <button type="button" className="icon-button recent-remove" title={vi.globalGraph.removeFrom(name)}

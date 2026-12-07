@@ -289,7 +289,9 @@ export default function App() {
       )}
       {screen.name === 'global' && <GlobalViewScreen projectIds={screen.projectIds} onBack={() => setScreen({ name: 'projects' })} />}
       {screen.name === 'licenses' && <LicensesScreen onBack={() => setScreen(screen.back)} />}
-      {screen.name === 'settings' && <SettingsScreen key={screen.page ?? ''} initialPage={screen.page} onBack={() => setScreen(screen.back)}
+      {screen.name === 'settings' && <SettingsScreen key={screen.page ?? ''} initialPage={screen.page}
+        backLabel={screen.back.name === 'projects' ? vi.settings.back : tr('← Quay lại')}
+        onBack={() => setScreen(screen.back)}
         onOpenLicenses={() => setScreen({ name: 'licenses', back: screen })} />}
       <EngineStatusBar status={status} onRestart={() => void window.nexgraph.engine.restart()} />
       {!window.nexgraph?.host && <CommandPaletteHost />}

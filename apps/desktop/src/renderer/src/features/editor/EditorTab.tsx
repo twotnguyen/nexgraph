@@ -23,6 +23,7 @@ import { largerSymbolAt, smallestSymbolAt } from './syntaxSelection'
 import { useActiveEditor } from './activeEditor'
 import { useDocumentSymbols } from './EditorPanels'
 import { Picker } from '../../shared/ui/Picker'
+import { confirmAction } from '../../shared/ui/ConfirmDialog'
 
 export type EditorContextGetter = () => Extract<AgentContextItem, { kind: 'file' }> | null
 
@@ -370,7 +371,7 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
         try {
           const disk = await fs.read(projectId, path)
           if (disk.readOnly) { if (alive) setError(msg('Tệp chỉ đọc nên không lưu được')); return false }
-          if (!window.confirm(tr('Tệp {path} đã tồn tại. Ghi đè?', { path }))) return false
+          if (!(await confirmAction({ message: tr('Tệp {path} đã tồn tại. Ghi đè?', { path }), confirmLabel: tr('Ghi đè'), danger: true }))) return false
           expectedVersion = disk.version
         } catch (e) {
           if ((e as { code?: string })?.code !== 'file_not_found') {

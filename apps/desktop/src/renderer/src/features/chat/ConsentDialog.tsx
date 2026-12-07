@@ -14,10 +14,10 @@ export function ConsentDialog({ project, target, model, onOk, onCancel }: {
             ? tr('Câu hỏi, ngữ cảnh đồ thị và nội dung tệp mà trợ lý đọc trong dự án {project} có thể được gửi tới tài khoản {provider} đã đăng nhập trong Nex (model {model}). Nex gửi bằng tài khoản đó, không qua khoá API của NexGraph.', { project, provider: target.provider, model })
             : vi.chat.consentBody(project, target.provider, target.baseUrl, model)}</p>
         {target.runtime === 'antigravity-cli' && <p className="muted small">{tr('Nếu bạn đổi tài khoản Google ngoài NexGraph, hãy ngắt kết nối NexGraph rồi kết nối lại trước khi tiếp tục.')}</p>}
-        <div className="row">
-          <button type="button" className="primary" onClick={onOk}>{vi.chat.consentOk}</button>
+        <footer>
           <button type="button" onClick={onCancel}>{vi.chat.consentCancel}</button>
-        </div>
+          <button type="button" className="primary" onClick={onOk}>{vi.chat.consentOk}</button>
+        </footer>
       </div>
     </div>
   )

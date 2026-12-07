@@ -6,6 +6,7 @@ import { msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 import { kindStyle } from '../graph/kindStyle'
 import { isVirtualSource } from '../graph/virtualSource'
+import { shortPath } from '../../shared/lib/formatPath'
 
 interface Props {
   projectId: string
@@ -24,6 +25,7 @@ const LIMIT = 30
 
 function NodeButton({ node, onOpen, onOpenCode }: { node: GraphNode; onOpen: (n: GraphNode) => void; onOpenCode?: Props['onOpenCode'] }) {
   const source = node.file && (node.line_start ? `${node.file}:${node.line_start}` : node.file)
+  const displaySource = node.file && (node.line_start ? `${shortPath(node.file, 32)}:${node.line_start}` : shortPath(node.file, 36))
   const file = node.file
   // Cột 1 để con trỏ đặt đúng dòng của symbol, không chỉ cuộn tới đó.
   // Nguồn ảo rơi về chọn trên graph như trước (review-50 M1).
@@ -34,7 +36,7 @@ function NodeButton({ node, onOpen, onOpenCode }: { node: GraphNode; onOpen: (n:
       <button type="button" className="entry" onClick={openCode ?? (() => onOpen(node))}>
         <b>{node.label}</b>
         <span className="kind" style={{ color: kindStyle(node.kind).color }}>{node.kind}</span>
-        {source && <span className="mono muted" title={source}>{source}</span>}
+        {source && <span className="mono muted" title={source}>{displaySource}</span>}
       </button>
       {openCode && (
         <button type="button" className="link" onClick={() => onOpen(node)}>{vi.search.showOnGraph}</button>

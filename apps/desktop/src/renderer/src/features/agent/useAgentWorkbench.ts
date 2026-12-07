@@ -92,7 +92,11 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       if (pid !== projectId || !alive.current) return
       if (!mutating.current && ['session', 'task', 'tool_detail', 'usage', 'command_output'].includes(event.type)) readSeq.current++
       if (event.type === 'session') setSessionId(event.sessionId)
-      if (event.type === 'task') { setTask(event.task); if (event.task.status === 'running' && event.task.turns === 0) { setTools([]); setNotice(''); setNoticeDetail('') } }
+      if (event.type === 'task') {
+        setTask(event.task)
+        if (event.task.status === 'running' && event.task.turns === 0) { setTools([]); setNotice(''); setNoticeDetail('') }
+        if (event.task.status === 'failed' || event.task.status === 'cancelled' || event.task.status === 'completed') { setNotice(''); setNoticeDetail('') }
+      }
       if (event.type === 'tool_detail') setTools((current) => current.some((t) => t.id === event.tool.id)
         ? current.map((t) => t.id === event.tool.id ? event.tool : t) : [...current, event.tool])
       if (event.type === 'usage') setUsage(event.usage)
@@ -100,7 +104,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       if (event.type === 'retry') { setNotice(retryNotice(event)); setNoticeDetail(event.message) }
       if (event.type === 'compaction') { setNotice(msg(event.active ? 'Đang tóm tắt ngữ cảnh để tiếp tục…' : 'Đã tóm tắt ngữ cảnh.')); setNoticeDetail('') }
       if (event.type === 'command_output') setTools((current) => current.map((t) => t.id === event.id ? { ...t, output: (t.output + event.delta).slice(-65_536) } : t))
-      if (event.type === 'done' || event.type === 'error') void refresh().catch(() => {})
+      if (event.type === 'done' || event.type === 'error') { setNotice(''); setNoticeDetail(''); void refresh().catch(() => {}) }
     })
     return () => { alive.current = false; readSeq.current++; mutationSeq.current++; loadingSeq.current++; off() }
   }, [projectId])

@@ -747,9 +747,13 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
     onPointerMove={(event) => { if (resize.current) saveChatWidth(resize.current.width + grow * (event.clientX - resize.current.x)) }}
     onPointerUp={() => { resize.current = null }} onPointerCancel={() => { resize.current = null }}
     onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); saveChatWidth(chatWidth + grow * (event.key === 'ArrowRight' ? 20 : -20)) } }} />
+  const closeInspect = useCallback((id: string) => {
+    setInspections((current) => current.filter((item) => item.id !== id))
+    setTab((current) => current === `task:${id}` ? lastMain : current)
+  }, [lastMain])
   const agentPanel = !hosted && <AgentPanel id={chatId} hidden={!chatOpen} projectId={project.project_id} projectName={project.name}
     activeFile={chatFile} onClose={() => setChatOpen(false)} onConnectOpenCode={() => setConnectOpenCode(true)}
-    getEditorContext={() => activeFile ? editorContexts.current.get(activeFile)?.() ?? null : null} graphContext={graphContext} beforePrompt={flushEditorState} onInspect={inspect}
+    getEditorContext={() => activeFile ? editorContexts.current.get(activeFile)?.() ?? null : null} graphContext={graphContext} beforePrompt={flushEditorState} onInspect={inspect} onCloseInspect={closeInspect}
     ask={ask} onOpenCode={openCode} onHighlight={highlightFromChat} onOpenSettings={openWorkspaceSettings ?? (() => {})} dock={chatDock} onToggleDock={toggleDock} />
 
   // Lệnh cho bảng lệnh và phím tắt (state/commands.ts); rời màn hình thì hỏi trước nếu còn tệp chưa lưu.
@@ -1132,7 +1136,12 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
       center={
         <WorkbenchCenter centered={centered}>
         <header className="ws-head">
-          {onBack && <button type="button" className="ws-icon-button ws-back" title={backLabel} aria-label={backLabel} onClick={guardLeave(onBack)}>←</button>}
+          {onBack && (
+            <button type="button" className="ws-back" title={backLabel} aria-label={backLabel} onClick={guardLeave(onBack)}>
+              <span aria-hidden="true">←</span>
+              <span className="ws-back-text">{backLabel.replace(/^←\s*/, '')}</span>
+            </button>
+          )}
           <span className="ws-path muted mono" title={project.path}>{shortPath(project.path, 52)}</span>
           <QuickActionBar />
           <span className="ws-actions">
@@ -1187,7 +1196,7 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
                 <FileTypeIcon name={f.file} /><span>{baseName(f.file)}</span>
                 {dirtyFiles.has(f.file) && <span className="dirty-dot" aria-hidden="true"> ●</span>}
               </button>
-              <button type="button" className="tab-close tab-lock" style={{ opacity: 1, color: locked ? 'var(--amber)' : undefined }} aria-pressed={locked}
+              <button type="button" className={`tab-close tab-lock${locked ? ' is-locked' : ''}`} aria-pressed={locked}
                 aria-label={locked ? tr('Bỏ khóa chỉ đọc {name}', { name: baseName(f.file) }) : tr('Khóa chỉ đọc {name}', { name: baseName(f.file) })}
                 title={locked ? tr('Cho phép sửa thẻ') : tr('Chỉ đọc thẻ')} onClick={() => toggleLocked(f.file)}>
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -1268,9 +1277,10 @@ export function WorkspaceScreen({ project, initialTab, initialFlowId, onBack, on
                 }}
                 onNodeContextMenu={(node, x, y) => setMenu({ node, x, y })}
                 overlay={overlay} onClearOverlay={clearOverlay}
+                onPaneClick={() => setSelected(null)}
                 onBackToRoot={() => { nodeRequest.current++; setFocus(null); setSelected(null) }} />
               {notice && <p role="status" className="path-notice">{msgText(notice)}</p>}
-              <NodeInspector node={selected} onOpenCode={openCode} projectId={project.project_id} onOpenNode={openNode} />
+              {selected && <NodeInspector node={selected} onOpenCode={openCode} projectId={project.project_id} onOpenNode={openNode} onClose={() => setSelected(null)} />}
               {menu && (
                 <NodeContextMenu node={menu.node} x={menu.x} y={menu.y} onClose={() => setMenu(null)}
                   onFindPath={(n) => { clearOverlay(); setPathFrom(n) }}

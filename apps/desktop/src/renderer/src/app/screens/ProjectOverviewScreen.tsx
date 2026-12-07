@@ -54,9 +54,20 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   const [integrating, setIntegrating] = useState(false)
   const [semantic, setSemantic] = useState<'run' | 'labels' | null>(null)
   const [ai, setAi] = useState<ProjectAiSettings | null>(null)
+  const [hasPages, setHasPages] = useState<boolean>(true)
   useEffect(() => {
     void window.nexgraph.semantic.getSettings(pid).then(setAi, () => setAi(null))
   }, [pid])
+  useEffect(() => {
+    let alive = true
+    const checkPages = window.nexgraph?.graphPages?.status
+    if (!checkPages) { setHasPages(true); return }
+    void checkPages(pid).then(
+      (s) => { if (alive) setHasPages(Boolean(s && (s.graph || s.tree || s.callflow))) },
+      () => { if (alive) setHasPages(false) }
+    )
+    return () => { alive = false }
+  }, [pid, refresh])
 
   useEffect(() => {
     let alive = true
@@ -155,7 +166,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
       <h2>{vi.overview.view}</h2>
       <div className="cards view-cards">
         <Card title={vi.workspace.archTab} icon="arch" tone={VIEW_TONE.arch} desc={vi.overview.archDesc} onClick={() => onOpenWorkspace('arch')} />
-        <Card title={vi.workspace.pagesTab} icon="pages" tone={VIEW_TONE.pages} desc={vi.overview.pagesDesc} onClick={() => onOpenWorkspace('pages')} />
+        {hasPages && <Card title={vi.workspace.pagesTab} icon="pages" tone={VIEW_TONE.pages} desc={vi.overview.pagesDesc} onClick={() => onOpenWorkspace('pages')} />}
         <Card title={vi.workspace.mapTab} icon="map" tone={VIEW_TONE.map} desc={vi.overview.mapDesc} onClick={() => onOpenWorkspace('map')} />
         <Card title={vi.workspace.flowsTab} icon="flows" tone={VIEW_TONE.flows} desc={vi.overview.flowsDesc} onClick={() => onOpenWorkspace('flows')} />
         <Card title={vi.workspace.graphTab} icon="graph" tone={VIEW_TONE.graph} desc={vi.overview.graphDesc} onClick={() => onOpenWorkspace('graph')} />

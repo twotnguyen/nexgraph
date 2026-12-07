@@ -127,12 +127,12 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
         {done && <p role="status">{done.map(msgText).join(' · ')}</p>}
         {error && <p role="alert" className="error">{msgText(error)}</p>}
         <p className="muted small">{removing ? vi.integration.sharedNote : vi.integrate.note}</p>
-        <div className="row">
+        <footer>
+          <button type="button" onClick={() => { setRemoving(!removing); setDone(null) }}>{removing ? vi.integration.back : vi.integration.remove}</button>
           <button type="button" className="primary" disabled={!plans || pendingWrites.length === 0} onClick={() => void run()}>
             {removing ? vi.integration.confirmRemove : updating ? vi.integrate.update : vi.integrate.writeAll}
           </button>
-          <button type="button" onClick={() => { setRemoving(!removing); setDone(null) }}>{removing ? vi.integration.back : vi.integration.remove}</button>
-        </div>
+        </footer>
       </div>
     </div>
   )

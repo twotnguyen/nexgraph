@@ -36,7 +36,7 @@ export function ApprovalCard({ request, disabled, onDecide, onInspect }: Props) 
   useEffect(() => {
     if (!host.current || !isFile(request)) return
     const diff = createDiffEditor(host.current, {
-      before: request.before, after: request.after, language: languageFor(request.path)
+      before: request.before, after: request.after, language: languageFor(request.path), compact: true
     })
     return () => diff.dispose()
   }, [request])

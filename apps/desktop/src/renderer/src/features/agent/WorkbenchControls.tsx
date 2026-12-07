@@ -98,12 +98,23 @@ export function WorkbenchSettings({ projectId, work, busy, mode, runtime, onSugg
   return <section className="agent-subpanel" aria-label={tr('Quyền và giới hạn AI')}>
     <label>{tr('Thực thi')}<select disabled={locked || mode !== 'edit'} value={work.execution.policy} onChange={(event) => {
       const policy = event.target.value === 'auto' ? 'auto' : 'review'
-      if (policy === 'auto' && !window.confirm(tr('Tự động ghi các tệp được phép trong dự án cho phiên này? Lệnh build/test luôn cần bạn duyệt riêng và chỉ chạy khi bạn bật quyền chạy lệnh.'))) return
+      if (policy === 'auto') {
+        runConfirmed({ message: tr('Tự động ghi các tệp được phép trong dự án cho phiên này? Lệnh build/test luôn cần bạn duyệt riêng và chỉ chạy khi bạn bật quyền chạy lệnh.'), confirmLabel: tr('Bật tự động') }, () => {
+          void work.saveExecution({ ...work.execution, policy })
+        })
+        return
+      }
       void work.saveExecution({ ...work.execution, policy })
     }}><option value="review">{tr('Duyệt từng thay đổi')}</option><option value="auto">{tr('Tự động trong phiên này')}</option></select></label>
     <label><input type="checkbox" checked={work.execution.allowCommands} disabled={locked || mode !== 'edit'} onChange={(event) => {
-      if (event.target.checked && !window.confirm(tr('Cho phép chạy script/lệnh của dự án bằng quyền tài khoản Windows/macOS hiện tại? Chỉ bật với dự án bạn tin cậy. Checkpoint lưu mã nguồn văn bản được phép; không hoàn tác mọi tác động bên ngoài của lệnh.'))) return
-      void work.saveExecution({ ...work.execution, allowCommands: event.target.checked })
+      const allowCommands = event.target.checked
+      if (allowCommands) {
+        runConfirmed({ message: tr('Cho phép chạy script/lệnh của dự án bằng quyền tài khoản Windows/macOS hiện tại? Chỉ bật với dự án bạn tin cậy. Checkpoint lưu mã nguồn văn bản được phép; không hoàn tác mọi tác động bên ngoài của lệnh.'), confirmLabel: tr('Cho phép') }, () => {
+          void work.saveExecution({ ...work.execution, allowCommands })
+        })
+        return
+      }
+      void work.saveExecution({ ...work.execution, allowCommands })
     }} />{tr('Cho phép chạy lệnh build/test')}</label>
     <form onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void work.saveLimits({ maxTurns: googleAccount ? work.limits.maxTurns : Number(data.get('turns')), maxDurationMs: Number(data.get('minutes')) * 60_000, maxTokens: googleAccount ? work.limits.maxTokens : Number(data.get('tokens')) }) }}>
       <div className="agent-limits" key={`${work.limits.maxTurns}/${work.limits.maxDurationMs}/${work.limits.maxTokens}`}>

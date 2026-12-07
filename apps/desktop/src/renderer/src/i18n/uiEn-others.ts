@@ -390,4 +390,23 @@ export const uiEnOthers: Record<string, string> = {
   'chưa chắc': 'uncertain',
   // N1-D1: panel nút đã chọn của trang đồ thị nhúng.
   'Chọn qua {via}': 'Selected via {via}',
+  // Hoàn thiện UI/UX (P1/P2).
+  '← Quay lại': '← Back',
+  'Đã có trong Graph chung': 'Already in Global Graph',
+  'Context {context} token': 'Context {context} {context, plural, one {token} other {tokens}}',
+  'Context: chưa xác định': 'Context: unknown',
+  'Đầu ra {output} token': 'Output {output} {output, plural, one {token} other {tokens}}',
+  'Đầu ra: chưa xác định': 'Output: unknown',
+  'Bật tự động': 'Enable auto-apply',
+  'Ngoài dự án': 'External',
+  'Thư viện ngoài': 'External libraries',
+  'Ghi đè': 'Overwrite',
+  'Đồng ý và gửi': 'Agree and send',
+  'Viết lại': 'Rewrite',
+  'Đánh dấu đã giải quyết': 'Mark as resolved',
+  'Đóng chi tiết nút': 'Close node inspector',
+  'Ghi chú kiến trúc, quyết định hoặc lưu ý cho nút này…': 'Add architectural notes, decisions, or reminders for this node…',
+  'Xem tất cả {count} cộng đồng': 'Show all {count} {count, plural, one {community} other {communities}}',
+  'Thu gọn ký hiệu trong {name}': 'Collapse symbols in {name}',
+  'Mở rộng ký hiệu trong {name}': 'Expand symbols in {name}',
 }

@@ -134,7 +134,7 @@ describe('FlowsView', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Xem thêm' }))
     expect(flows).toHaveBeenLastCalledWith('p1', { q: undefined, kind: undefined, limit: 50, offset: 1 })
 
-    await userEvent.type(screen.getByPlaceholderText('Tìm luồng theo tên hàm, route, bước…'), 'logout')
+    await userEvent.type(screen.getByPlaceholderText('Tìm luồng…'), 'logout')
     resolveMore({ flows: [{ ...list.flows[0], id: 9, name: 'stale' }], total: 2, truncated: false })
     expect(await screen.findByText('logout')).toBeInTheDocument()
     expect(screen.queryByText('stale')).toBeNull()

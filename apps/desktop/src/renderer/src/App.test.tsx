@@ -95,7 +95,7 @@ describe('App flow after opening a project', () => {
     await user.click(await screen.findByRole('tab', { name: 'Báo cáo' }))
     const modifier = /mac/i.test(navigator.platform) ? 'Meta' : 'Control'
     await user.keyboard(`{${modifier}>},{/${modifier}}`)
-    const back = await screen.findByRole('button', { name: '← Dự án' })
+    const back = await screen.findByRole('button', { name: '← Quay lại' })
     expect(screen.queryByRole('tab', { name: 'Báo cáo' })).not.toBeInTheDocument()
     await user.keyboard(`{${modifier}>}{Shift>}d{/Shift}{/${modifier}}`)
     await user.click(back)

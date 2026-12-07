@@ -29,6 +29,7 @@
   --button-primary: #235faa;
   --button-primary-hover: #194c8e;
   --on-primary: #ffffff;
+  --on-accent: #ffffff;
   --overlay: rgb(10 21 34 / 52%);
   --shadow: 0 10px 26px rgb(18 36 56 / 16%);
 }
@@ -63,6 +64,7 @@
   --success-soft: #1b392e;
   --button-primary: #265f9b;
   --button-primary-hover: #2d6bac;
+  --on-accent: #0b1220;
   --overlay: rgb(2 7 14 / 72%);
   --shadow: 0 10px 26px rgb(0 0 0 / 40%);
 }
@@ -591,10 +593,44 @@ button:disabled {
   font-size: 13px;
 }
 
+.inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .inspector h3 {
   margin: 0 0 6px;
   font-family: var(--font-mono);
   font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.inspector-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.inspector-close:hover {
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+  color: var(--color-text);
+}
+
+.inspector .inspector-sig {
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .mono {
@@ -780,7 +816,7 @@ button:disabled {
   z-index: 8;
   top: 16px;
   right: 16px;
-  width: 420px;
+  width: min(420px, calc(100% - 24px));
   max-height: 70%;
   overflow: auto;
   background: var(--color-surface);
@@ -795,6 +831,7 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
 }
 
 .evidence-popover ul {
@@ -807,9 +844,16 @@ button:disabled {
 
 .evidence-popover li button {
   width: 100%;
+  min-width: 0;
   text-align: left;
   display: grid;
   gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.evidence-pair {
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .sidebar.wide {
@@ -1225,6 +1269,11 @@ button.link.back {
   align-items: baseline;
 }
 
+.report-list button.link {
+  text-align: left;
+  padding-left: 0;
+}
+
 .tree-row {
   display: flex;
   align-items: center;
@@ -1518,15 +1567,24 @@ button.card:hover:not(:disabled) {
 .flow-card-meta {
   display: flex;
   justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
   color: var(--color-muted);
   margin-top: 4px;
   align-items: center;
+  white-space: nowrap;
+}
+
+.flow-card-meta > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .crit-bar {
+  flex: none;
   height: 4px;
-  width: 60px;
+  width: 44px;
   background: var(--track);
   border-radius: 2px;
   overflow: hidden;
@@ -1668,7 +1726,7 @@ button.card:hover:not(:disabled) {
 
 .step-row.current .step-num, .flow-step[aria-current="step"] .step-num {
   background: var(--color-map-blue);
-  color: var(--on-primary);
+  color: var(--on-accent);
 }
 
 .step-name {
@@ -1717,10 +1775,15 @@ button.card:hover:not(:disabled) {
 
 .btn-action {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
   border: 1px solid var(--color-border);
   border-radius: 6px;
-  padding: 5px;
+  padding: 4px 8px;
   font-size: 11.5px;
+  white-space: nowrap;
   cursor: pointer;
   text-align: center;
   background: var(--color-surface);
@@ -1832,7 +1895,18 @@ button.card:hover:not(:disabled) {
   display: grid;
   width: 100%;
   text-align: left;
-  gap: 2px;
+  gap: 4px;
+}
+
+.cycles-popover .cycle-title {
+  display: block;
+}
+
+.cycles-popover .cycle-files {
+  display: block;
+  word-break: normal;
+  overflow-wrap: break-word;
+  line-height: 1.4;
 }
 
 .cycles-popover button[aria-pressed='true'] {
@@ -1933,7 +2007,10 @@ button.card:hover:not(:disabled) {
   text-decoration: line-through;
   background: var(--error-soft);
   border-color: var(--color-error-red);
+  border-style: dashed;
   color: var(--color-error-red);
+  font-weight: 500;
+  opacity: 1;
   cursor: not-allowed;
 }
 
@@ -2050,7 +2127,7 @@ button.card:hover:not(:disabled) {
 
 .tour .cur .n {
   background: var(--color-map-blue);
-  color: var(--on-primary);
+  color: var(--on-accent);
 }
 
 .tour .tour-step p {
@@ -2505,10 +2582,13 @@ textarea {
   top: calc(100% + 4px);
   left: 50%;
   transform: translateX(-50%);
-  width: 132px;
+  width: 136px;
   display: flex;
   flex-direction: column;
   align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-bg) 84%, transparent);
   font-size: 11px;
   line-height: 1.25;
   text-align: center;
@@ -2887,7 +2967,31 @@ dialog.modal { padding: 12px; }
 dialog.modal::backdrop { background: rgb(0 0 0 / 28%); }
 .modal-backdrop > .modal.connection-dialog { width: min(600px, calc(100vw - 32px)); }
 .modal-backdrop > .modal { grid-template-columns: minmax(0, 1fr); }
-.modal-backdrop > .modal pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.modal-backdrop > .modal pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
+dialog.modal > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+dialog.modal > header > button:last-child {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+dialog.modal > header > button:last-child:hover { background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text); }
+.report-toggle-row { margin: 8px 0 0; }
 .modal-backdrop > .modal > header {
   position: sticky;
   z-index: 1;

@@ -330,7 +330,7 @@ describe('AgentPanel', () => {
     expect(dlg).toHaveTextContent('Kho thử nghiệm')
     expect(dlg).toHaveTextContent('provider-one')
     expect(dlg).toHaveTextContent('https://api.example.com/v1')
-    await userEvent.click(screen.getByRole('button', { name: 'Huỷ' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Hủy' }))
     expect(api.agent.prompt).not.toHaveBeenCalled()
     await userEvent.type(await screen.findByPlaceholderText(/Hỏi về dự án/), '{Enter}') // gửi lại lần nữa
     await userEvent.click(await screen.findByRole('button', { name: 'Đồng ý và gửi' }))

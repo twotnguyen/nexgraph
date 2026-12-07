@@ -7,6 +7,7 @@ import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { Icon } from '../../shared/ui/icons'
+import { confirmAction } from '../../shared/ui/ConfirmDialog'
 import './project-search.css'
 
 interface Props {
@@ -83,7 +84,7 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
   )
 
   const replace = async (files: string[], count: number, held = 0) => {
-    if (!api.replaceText || !files.length || !window.confirm(tr('Thay {count} chỗ trong {files} tệp bằng “{text}”?', { count, files: files.length, text: replacement }))) return
+    if (!api.replaceText || !files.length || !(await confirmAction({ message: tr('Thay {count} chỗ trong {files} tệp bằng “{text}”?', { count, files: files.length, text: replacement }), confirmLabel: tr('Thay tất cả'), danger: true }))) return
     try {
       const done = await api.replaceText(projectId, debounced, replacement, files)
       const skipped = done.skipped.length + held
