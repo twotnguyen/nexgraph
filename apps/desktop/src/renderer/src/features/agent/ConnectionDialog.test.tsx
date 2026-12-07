@@ -125,4 +125,27 @@ describe('ConnectionDialog', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Kết nối đã thay đổi')
     expect(api.ai.grantConsent).not.toHaveBeenCalled()
   })
+
+  it('API key Google (Gemini) lưu, chọn model, kiểm tra và cấp consent API', async () => {
+    const { api } = installNexgraph({
+      auth: {
+        list: vi.fn(async () => [{ id: 'google', label: 'Google', oauth: false, hasKey: false, loggedIn: false, custom: false, authMethods: ['api_key' as const] }]),
+        models: vi.fn(async () => [{ provider: 'google', id: 'gemini-api', label: 'Gemini API' }]),
+        test: vi.fn(async () => ({ ok: true, message: 'API key đã sẵn sàng' }))
+      },
+      ai: { getSettings: vi.fn(async () => ({ runtime: 'pi' as const, provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-api', hasKey: true })) }
+    })
+    const done = vi.fn()
+    render(<ConnectionDialog projectId="p1" onConnected={done} onClose={vi.fn()} />)
+    await userEvent.type(await screen.findByLabelText('API key'), 'google-test-key')
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu API key' }))
+    expect(api.auth.setKey).toHaveBeenCalledWith('google', 'google-test-key')
+    expect(await screen.findByLabelText('Model')).toHaveValue('gemini-api')
+    await userEvent.click(screen.getByRole('button', { name: 'Kiểm tra kết nối và công cụ' }))
+    await screen.findByText('API key đã sẵn sàng')
+    await userEvent.click(screen.getByRole('checkbox'))
+    await userEvent.click(screen.getByRole('button', { name: 'Dùng kết nối' }))
+    expect(api.ai.grantConsent).toHaveBeenCalledWith('p1', { provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com' })
+    expect(done).toHaveBeenCalledOnce()
+  })
 })

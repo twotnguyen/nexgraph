@@ -45,10 +45,10 @@ describe('chỉ dẫn hệ thống của Nex', () => {
     expect(text).toMatch(/lập chỉ mục/)
   })
 
-  it('dùng đúng quy tắc trích dẫn và quy tắc dữ liệu không tin cậy của Pi/Gemini, không viết lại bản khác', () => {
+  it('dùng đúng quy tắc trích dẫn và quy tắc dữ liệu không tin cậy dùng chung, không viết lại bản khác', () => {
     expect(text).toContain(CITATION_RULE)
     expect(text).toContain(UNTRUSTED_DATA_RULE)
-    // Tách hằng không được làm đổi chỉ dẫn của hai runtime còn lại.
+    // Tách hằng không được làm đổi chỉ dẫn dùng chung.
     expect(NEXGRAPH_RULES).toContain(`3. ${CITATION_RULE}`)
     expect(NEXGRAPH_RULES).toContain(`4. ${UNTRUSTED_DATA_RULE}`)
   })

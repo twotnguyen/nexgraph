@@ -14,11 +14,11 @@ const pending = <T,>() => {
   return { promise, resolve }
 }
 const info = { id: 's1', title: 'Hội thoại một', createdAt: 1, updatedAt: 2, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'm', messageCount: 1 }
-function Controls({ projectId = 'p1', runtime, onPicked, onSnapshot }: { projectId?: string; runtime?: 'pi' | 'antigravity-cli'; onPicked?: () => void; onSnapshot?: (snapshot: AgentSessionSnapshot) => void }) {
+function Controls({ projectId = 'p1', onPicked, onSnapshot }: { projectId?: string; onPicked?: () => void; onSnapshot?: (snapshot: AgentSessionSnapshot) => void }) {
   const work = useAgentWorkbench(projectId, onSnapshot ?? (() => {}))
   return <>
     <WorkbenchStatus projectId={projectId} work={work} busy={false} />
-    <WorkbenchSettings projectId={projectId} work={work} busy={false} mode="edit" runtime={runtime} />
+    <WorkbenchSettings projectId={projectId} work={work} busy={false} mode="edit" />
     <WorkbenchHistory work={work} busy={false} onPicked={onPicked} />
   </>
 }
@@ -37,20 +37,6 @@ const clickAction = (button: HTMLElement) => {
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
 
 describe('WorkbenchControls', () => {
-  it('không hiển thị số lượt hoặc số dư Pro giả khi CLI không cung cấp thống kê', async () => {
-    installNexgraph({ agent: { snapshot: vi.fn(async () => ({ ...emptyAgentSnapshot(), runtime: 'antigravity-cli' as const, task: {
-      id: 'task', sessionId: 'session', status: 'completed' as const, startedAt: 1, finishedAt: 2, turns: 0, turnsKnown: false,
-      runtime: 'antigravity-cli' as const, limits: emptyAgentSnapshot().limits, checkpointIds: []
-    } })) } })
-    render(<Controls runtime="antigravity-cli" />)
-    expect(await screen.findByText('Hoàn tất · Antigravity CLI')).toBeInTheDocument()
-    expect(screen.queryByText(/0\/20 lượt/)).not.toBeInTheDocument()
-    await openSettings()
-    expect(screen.getByText(/không phải số dư tài khoản hay trần thanh toán/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Lượt mô hình')).toBeDisabled()
-    expect(screen.getByLabelText('Token / tác vụ')).toBeDisabled()
-  })
-
   it('M3: dòng thử lại chỉ hiện câu dễ hiểu; chi tiết SDK thô nằm trong mục mở rộng', async () => {
     const { emitAgent } = installNexgraph()
     render(<Controls />)
@@ -63,17 +49,6 @@ describe('WorkbenchControls', () => {
     act(() => emitAgent('p1', { type: 'retry', attempt: 1, maxAttempts: 3, delayMs: 1000, message: '429 Too Many Requests' }))
     expect(screen.getByRole('status')).toHaveTextContent('Nhà cung cấp AI đang giới hạn tốc độ hoặc hết hạn mức.')
     expect(screen.getByRole('status')).not.toHaveTextContent('429')
-  })
-
-  it('Google chỉ sửa giới hạn thời gian và không gửi giá trị 0 từ ô lượt/token bị khóa', async () => {
-    const { api } = installNexgraph()
-    render(<Controls runtime="antigravity-cli" />)
-    await openSettings()
-    const minutes = screen.getByLabelText('Phút / tác vụ')
-    await userEvent.clear(minutes)
-    await userEvent.type(minutes, '5')
-    await userEvent.click(screen.getByRole('button', { name: 'Lưu thời gian' }))
-    expect(api.agent.setLimits).toHaveBeenCalledWith('p1', { maxTurns: 20, maxDurationMs: 300000, maxTokens: 100000 })
   })
 
   it('đợi snapshot và danh sách phiên trước khi bật thao tác', async () => {

@@ -3050,7 +3050,6 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .modal .connection-provider-card[aria-pressed=true] { border-color: color-mix(in srgb, var(--blue) 60%, var(--color-border)); background: color-mix(in srgb, var(--blue) 8%, transparent); }
 .modal .connection-provider-icon { flex-basis: 28px; width: 28px; height: 28px; border-radius: 6px; }
 .modal .connection-provider-detail { padding: 12px; border-radius: 8px; background: transparent; }
-.modal .connection-method-choice button { border-radius: 6px; }
 .modal .connection-methods { border-radius: 6px; }
 
 /* === Đợt nâng cấp giao diện, hiệu ứng & sửa lỗi hiển thị === */

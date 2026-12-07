@@ -42,8 +42,6 @@ vi.mock('../src/main/features/agent/session', () => ({
   AgentError: class extends Error { constructor(public code: string, message: string) { super(message) } },
   AgentService: class {}
 }))
-vi.mock('../src/main/features/agent/gemini/connection', () => ({ GeminiConnectionManager: class {} }))
-vi.mock('../src/main/features/agent/gemini/service', () => ({ GeminiAgentService: class {} }))
 
 import { registerIpc } from '../src/main/ipc'
 

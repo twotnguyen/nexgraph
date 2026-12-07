@@ -91,7 +91,7 @@ function targetOf(settings: AiSettings): AiConsentTarget | null {
 
 function connectionLabel(settings: AiSettings | null): string {
   const runtime = settings?.runtime === 'nex' ? 'Nex · ' : ''
-  return runtime + (settings?.runtime === 'antigravity-cli' ? `${settings.model === 'auto' || settings.model.toLowerCase().startsWith('gemini') ? 'Gemini' : 'Antigravity'} · ${tr('Tài khoản Google')}` : settings?.provider === 'google' ? 'Gemini · API key'
+  return runtime + (settings?.provider === 'google' ? 'Gemini · API key'
     : settings?.provider === 'ollama-local' ? tr('Ollama · Trên máy') : settings?.provider === 'openai' ? 'ChatGPT / OpenAI'
       : settings?.provider === 'openai-codex' ? 'Codex · ChatGPT' : settings?.provider === 'anthropic' ? 'Claude · API key'
         : settings?.provider === 'openrouter' ? 'OpenRouter · API key' : settings?.provider ?? tr('Chưa có kết nối'))
@@ -405,8 +405,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
   }, [hidden])
 
   const configured = !!cfg && !!targetOf(cfg)
-  const availableModels = models.filter((model) => cfg?.runtime === 'antigravity-cli'
-    ? model.runtime === 'antigravity-cli' || model.provider === 'google-antigravity' : model.provider === cfg?.provider && model.runtime !== 'antigravity-cli')
+  const availableModels = models.filter((model) => model.provider === cfg?.provider)
   const toolsUnavailable = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)?.supportsTools === false
 
   const isCurrent = (id: number) => mounted.current && visible.current && operation.current === id
@@ -568,8 +567,6 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
     }
     const selectedModel = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)
     if (value.images.length && selectedModel?.supportsImages === false) { setError(msg('Model hiện tại không nhận ảnh. Hãy đổi sang model hỗ trợ hình ảnh.')); return }
-    if (value.images.some((image) => cfg?.runtime === 'antigravity-cli')
-      && !(await confirmAction({ message: tr('Gemini có thể không nhận ảnh trong phiên bản CLI này. Nếu không hỗ trợ, lượt gửi sẽ báo lỗi rõ ràng. Tiếp tục?'), confirmLabel: tr('Tiếp tục') }))) return
     if (busy || activeRun.current || queueRef.current.some((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, scope.current))) {
       const target = scope.current
       if (!target || !cfg?.model) { setError(msg('Chưa cấu hình trợ lý AI. Mọi tính năng khác vẫn dùng được.')); return }
@@ -833,7 +830,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
       <header className="agent-head">
         {view !== 'chat' && <button type="button" className="agent-icon-button" aria-label={tr('Về cuộc trò chuyện')} title={tr('Về cuộc trò chuyện')} onClick={() => setView('chat')}><Icon name="back" size={16} /></button>}
         <h2 title={view === 'chat' ? sessionTitle : undefined}>{view === 'history' ? tr('Trò chuyện') : view === 'settings' ? tr('Quyền & giới hạn') : sessionTitle ?? vi.chat.title}</h2>
-        {cfg && view === 'chat' && <span className="agent-model agent-runtime" title={tr('Runtime agent')}>{cfg.runtime === 'nex' ? 'Nex' : cfg.runtime === 'antigravity-cli' ? 'Antigravity' : 'Pi'}</span>}
+        {cfg && view === 'chat' && <span className="agent-model agent-runtime" title={tr('Runtime agent')}>{cfg.runtime === 'nex' ? 'Nex' : 'Pi'}</span>}
         <div className="agent-actions">
           <button type="button" className="agent-icon-button" aria-label={tr('Lịch sử')} title={tr('Lịch sử trò chuyện')} aria-pressed={view === 'history'} disabled={workLocked}
             onClick={() => { setView(view === 'history' ? 'chat' : 'history'); void work.refresh().catch(() => {}) }}><Icon name="history" size={16} /></button>
@@ -843,7 +840,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
         </div>
       </header>
       {view === 'history' && <WorkbenchHistory work={work} busy={busy || checking} onPicked={() => setView('chat')} />}
-      {view === 'settings' && <div className="agent-settings-view"><WorkbenchSettings projectId={projectId} work={work} busy={busy || checking} mode={mode} runtime={cfg?.runtime} onSuggest={(suggestion) => { setText(suggestion); setView('chat'); input.current?.focus() }} /></div>}
+      {view === 'settings' && <div className="agent-settings-view"><WorkbenchSettings projectId={projectId} work={work} busy={busy || checking} mode={mode} onSuggest={(suggestion) => { setText(suggestion); setView('chat'); input.current?.focus() }} /></div>}
       <div className="agent-thread" hidden={view !== 'chat'}>
         {toolsUnavailable && <p className="agent-notice">{tr('Model này không hỗ trợ gọi công cụ. Hãy đổi model để sửa mã và chạy kiểm thử.')}</p>}
         {error && <p role="alert" className="error">{msgText(error)}</p>}
@@ -984,7 +981,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
         </div>
       </div>
       {attachedFile?.kind === 'file' && attachedFile.dirty && <span className="sr-only">{tr('Ngữ cảnh gồm bản nháp chưa lưu.')}</span>}
-      {connect && !hidden && <ConnectionDialog projectId={projectId} initialProvider={cfg?.runtime === 'antigravity-cli' || cfg?.provider === 'google' ? 'gemini' : cfg?.provider?.startsWith('openai') ? 'openai' : cfg?.provider === 'ollama-local' ? 'local' : cfg?.provider ? 'other' : undefined} initialMethod={cfg?.provider === 'google' ? 'api_key' : undefined} onClose={() => setConnect(false)} onConnected={() => {
+      {connect && !hidden && <ConnectionDialog projectId={projectId} initialProvider={cfg?.provider === 'google' ? 'gemini' : cfg?.provider?.startsWith('openai') ? 'openai' : cfg?.provider === 'ollama-local' ? 'local' : cfg?.provider ? 'other' : undefined} initialMethod={cfg?.provider === 'google' ? 'api_key' : undefined} onClose={() => setConnect(false)} onConnected={() => {
         setConnect(false)
         void Promise.all([window.nexgraph.ai.getSettings(), window.nexgraph.auth.models()]).then(async ([settings, available]) => { if (!mounted.current) return; applySettings(settings); setModels(available); await work.restore() }).catch((e) => setError(errorMessage(e)))
       }} />}

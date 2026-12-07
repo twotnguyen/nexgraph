@@ -60,7 +60,7 @@ async function smoke(bin, temp, disableWebgl, launchArgs = [], requireNex = laun
     const line = result.stdout.split('\n').find((s) => s.includes('SMOKE OK') &&
       s.includes('fs=OK agent=OK index=OK edit_policy=OK acceptance=OK') && s.includes('workspace_controls=OK') &&
       s.includes('sessions=OK plan=OK process=OK rollback=OK draft_context=OK') &&
-      s.includes('gemini_status=OK') && s.includes('gemini_ui=OK') &&
+      s.includes('connection_ui=OK') &&
       // Bộ cài đóng kèm binary Nex nên phải chạy được lượt Nex; bản dev có thể thiếu binary (nex=SKIP).
       (requireNex ? s.includes('nex=OK') : /nex=(OK|SKIP)/.test(s)) &&
       (!disableWebgl || s.includes('webgl_fallback=OK')))

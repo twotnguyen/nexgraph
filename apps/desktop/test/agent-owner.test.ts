@@ -54,15 +54,6 @@ vi.mock('../src/main/features/agent/session', async (importOriginal) => {
   return { ...actual, AgentService: FakeAgentService }
 })
 
-vi.mock('../src/main/features/agent/gemini/service', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/main/features/agent/gemini/service')>()
-  class FakeGeminiAgentService {
-    getMode() { return 'ask' }
-    close(projectId: string) { h.closed.push(`gemini:${projectId}`) }
-  }
-  return { ...actual, GeminiAgentService: FakeGeminiAgentService }
-})
-
 import { AgentError } from '../src/main/features/agent/session'
 import { closeWindowResources, registerIpc } from '../src/main/ipc'
 
@@ -117,7 +108,7 @@ describe('phiên agent thuộc cửa sổ đã mở', () => {
     expect(a.sent.at(-1)).toEqual(['agent:event', { projectId: 'p2', event: { type: 'text', delta: 'còn sống' } }])
     expect(c.sent).toEqual([])
     closeWindowResources(a as never)
-    expect(h.closed).toEqual(['p2', 'gemini:p2', 'nex:p2'])
+    expect(h.closed).toEqual(['p2', 'nex:p2'])
     // Cửa sổ đã dọn thì không còn chủ: sự kiện không bị gửi sang cửa sổ đang focus.
     h.agentDeps!.emit('p2', { type: 'text', delta: 'muộn' })
     expect(c.sent).toEqual([])

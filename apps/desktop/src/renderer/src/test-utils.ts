@@ -3,12 +3,6 @@ import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { Changes, EngineEvent, Job, JobState, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
-import type { GeminiCliEvent, GeminiCliStatus } from '@nexgraph/contracts/gemini-types'
-
-export const emptyGeminiStatus = (over: Partial<GeminiCliStatus> = {}): GeminiCliStatus => ({
-  state: 'not_installed', version: '1.5.11', installed: false, platformSupported: true, authenticated: false,
-  model: 'auto', connectionId: 'gemini-test-connection', ...over
-})
 
 export const emptyAgentSnapshot = (): AgentSessionSnapshot => ({
   session: null, messages: [], task: null, mode: 'ask', policy: 'review',
@@ -30,7 +24,6 @@ export const emptyChanges = (over: Partial<Changes> = {}): Changes => ({
 export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGraphApi[K]> } = {}) {
   const handlers = new Set<(e: EngineEvent) => void>()
   const agentHandlers = new Set<(pid: string, e: AgentEvent) => void>()
-  const geminiHandlers = new Set<(event: GeminiCliEvent) => void>()
   const watchHandlers = new Set<(failure: { projectId: string; message: string }) => void>()
   const watchRecoveredHandlers = new Set<(projectId: string) => void>()
   const api = {
@@ -83,14 +76,6 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       authCancel: vi.fn(async () => {}), saveKey: vi.fn(async () => {}), logout: vi.fn(async () => {}),
       selectModel: vi.fn(async () => {}), ...over.nex
     },
-    gemini: {
-      status: vi.fn(async () => emptyGeminiStatus()), setup: vi.fn(async () => emptyGeminiStatus({ state: 'signed_out', installed: true })),
-      login: vi.fn(async () => emptyGeminiStatus({ state: 'connected', installed: true, authenticated: true })),
-      loginCancel: vi.fn(async () => {}), disconnect: vi.fn(async () => {}), forget: vi.fn(async () => {}), activate: vi.fn(async () => {}),
-      models: vi.fn(async () => []), selectModel: vi.fn(async () => {}),
-      test: vi.fn(async () => ({ ok: true, message: 'Kết nối Gemini đã sẵn sàng', capabilities: { streaming: true, tools: true } })),
-      onEvent: vi.fn((cb: (event: GeminiCliEvent) => void) => { geminiHandlers.add(cb); return () => geminiHandlers.delete(cb) }), ...over.gemini
-    },
     agent: { prompt: vi.fn(async () => {}), abort: vi.fn(async () => {}), setMode: vi.fn(async () => {}), getMode: vi.fn(async () => 'ask' as const),
       approve: vi.fn(async () => {}), close: vi.fn(async () => {}),
       snapshot: vi.fn(async () => emptyAgentSnapshot()), listSessions: vi.fn(async () => []),
@@ -126,7 +111,6 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
   }
   ;(window as unknown as { nexgraph: unknown }).nexgraph = api
   return { api, emit: (e: EngineEvent) => handlers.forEach((h) => h(e)), emitAgent: (pid: string, e: AgentEvent) => agentHandlers.forEach((h) => h(pid, e)),
-    emitGemini: (event: GeminiCliEvent) => geminiHandlers.forEach((handler) => handler(event)),
     emitWatchError: (failure: { projectId: string; message: string }) => watchHandlers.forEach((handler) => handler(failure)),
     emitWatchRecovered: (projectId: string) => watchRecoveredHandlers.forEach((handler) => handler(projectId)) }
 }

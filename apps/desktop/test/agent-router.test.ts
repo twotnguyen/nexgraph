@@ -8,12 +8,12 @@ const runtime = (name: string) => ({
   setExecution: vi.fn(), getExecution: vi.fn(), setLimits: vi.fn(), getLimits: vi.fn(), checkpoints: vi.fn(), rollback: vi.fn(), hasActiveTurn: vi.fn(() => false)
 })
 describe('Agent runtime router', () => {
-  it('keeps the selected runtime for errors rather than falling back to an API provider', async () => {
-    const pi = runtime('pi'), google = runtime('google')
-    let selected: AgentRuntimeId = 'antigravity-cli'
-    const router = new AgentRouter(pi as unknown as AgentRuntime, google as unknown as AgentRuntime, () => selected)
-    google.prompt.mockRejectedValueOnce(new Error('quota'))
-    const target = { runtime: 'antigravity-cli' as const, provider: 'google-antigravity' as const, connectionId: 'a' }
+  it('keeps the selected runtime for errors rather than falling back to another runtime', async () => {
+    const pi = runtime('pi'), nex = runtime('nex')
+    let selected: AgentRuntimeId = 'nex'
+    const router = new AgentRouter(pi as unknown as AgentRuntime, () => selected, nex as unknown as AgentRuntime)
+    nex.prompt.mockRejectedValueOnce(new Error('quota'))
+    const target = { runtime: 'nex' as const, provider: 'openai', baseUrl: 'nex-account:openai' }
     await expect(router.prompt('p', 'hello', target)).rejects.toThrow('quota')
     expect(pi.prompt).not.toHaveBeenCalled()
     selected = 'pi'
@@ -21,31 +21,31 @@ describe('Agent runtime router', () => {
     expect(pi.prompt).toHaveBeenCalledOnce()
   })
   it('invalidates and closes both runtimes when a project or connection closes', async () => {
-    const pi = runtime('pi'), google = runtime('google')
-    const router = new AgentRouter(pi as unknown as AgentRuntime, google as unknown as AgentRuntime, () => 'pi')
-    router.selectionChanged(); await router.close('p'); router.closeAll()
-    expect(pi.selectionChanged).toHaveBeenCalledOnce(); expect(google.selectionChanged).toHaveBeenCalledOnce()
-    expect(pi.close).toHaveBeenCalledWith('p'); expect(google.close).toHaveBeenCalledWith('p')
-    expect(pi.closeAll).toHaveBeenCalledOnce(); expect(google.closeAll).toHaveBeenCalledOnce()
+    const pi = runtime('pi'), nex = runtime('nex')
+    const router = new AgentRouter(pi as unknown as AgentRuntime, () => 'pi', nex as unknown as AgentRuntime)
+    router.selectionChanged(); await router.close('p'); await router.closeAll()
+    expect(pi.selectionChanged).toHaveBeenCalledOnce(); expect(nex.selectionChanged).toHaveBeenCalledOnce()
+    expect(pi.close).toHaveBeenCalledWith('p'); expect(nex.close).toHaveBeenCalledWith('p')
+    expect(pi.closeAll).toHaveBeenCalledOnce(); expect(nex.closeAll).toHaveBeenCalledOnce()
   })
   it('routes to Nex when selected and falls back to Pi when Nex is absent', async () => {
-    const pi = runtime('pi'), google = runtime('google'), nex = runtime('nex')
+    const pi = runtime('pi'), nex = runtime('nex')
     let selected: AgentRuntimeId = 'nex'
-    const router = new AgentRouter(pi as unknown as AgentRuntime, google as unknown as AgentRuntime, () => selected, nex as unknown as AgentRuntime)
+    const router = new AgentRouter(pi as unknown as AgentRuntime, () => selected, nex as unknown as AgentRuntime)
     await router.prompt('p', 'hello', { provider: 'custom-1', baseUrl: 'https://ai.test/v1' })
     expect(nex.prompt).toHaveBeenCalledOnce()
     expect(pi.prompt).not.toHaveBeenCalled()
-    router.selectionChanged(); await router.close('p'); router.closeAll()
+    router.selectionChanged(); await router.close('p'); await router.closeAll()
     expect(nex.selectionChanged).toHaveBeenCalledOnce(); expect(nex.closeAll).toHaveBeenCalledOnce()
-    const fallbackPi = runtime('pi'), fallbackGoogle = runtime('google')
-    const fallback = new AgentRouter(fallbackPi as unknown as AgentRuntime, fallbackGoogle as unknown as AgentRuntime, () => selected)
+    const fallbackPi = runtime('pi')
+    const fallback = new AgentRouter(fallbackPi as unknown as AgentRuntime, () => selected)
     await fallback.prompt('p', 'hello', { provider: 'custom-1', baseUrl: 'https://ai.test/v1' })
     expect(fallbackPi.prompt).toHaveBeenCalledOnce()
     selected = 'pi'
   })
   it('phiếu duyệt đi tới runtime sở hữu lượt dù đang chọn runtime khác', () => {
-    const pi = runtime('pi'), google = runtime('google'), nex = runtime('nex')
-    const router = new AgentRouter(pi as unknown as AgentRuntime, google as unknown as AgentRuntime, () => 'pi', nex as unknown as AgentRuntime)
+    const pi = runtime('pi'), nex = runtime('nex')
+    const router = new AgentRouter(pi as unknown as AgentRuntime, () => 'pi', nex as unknown as AgentRuntime)
     ;(nex.pending as ReturnType<typeof vi.fn>).mockReturnValue(1)
     router.approve('p', 'approval-1', false)
     expect(nex.approve).toHaveBeenCalledWith('p', 'approval-1', false)

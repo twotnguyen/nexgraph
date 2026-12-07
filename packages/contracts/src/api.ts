@@ -1,6 +1,5 @@
 import type { EngineStatus } from './engine-status'
 import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration-types'
-import type { GeminiCliApi } from './gemini-types'
 import type {
   AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, CustomProvider, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentRunLimits, AgentSessionInfo, AgentSessionSnapshot,
@@ -131,7 +130,6 @@ export type AppMenuAction = { id: string }
 export type WatchFailure = { projectId: string; message: string }
 
 export interface NexGraphApi {
-  gemini: GeminiCliApi
   /** Chỉ có khi chạy trong extension (nền Code-OSS): thư mục đang mở và lệnh mở tệp bằng editor của nền. */
   host?: {
     folder: string | null
@@ -388,8 +386,8 @@ export interface NexGraphApi {
   ai: {
     /** Cấu hình của đích nhận dữ liệu đang chọn. */
     getSettings(): Promise<AiSettings>
-    /** Runtime agent đang chọn: `nex` (OpenCode sidecar), `pi` dự phòng, `antigravity-cli`. */
-    getRuntime(): Promise<{ runtime: 'nex' | 'pi' | 'antigravity-cli'; nexAvailable: boolean; nexReady: boolean }>
+    /** Runtime agent đang chọn: `nex` (OpenCode sidecar) hoặc `pi` dự phòng. */
+    getRuntime(): Promise<{ runtime: 'nex' | 'pi'; nexAvailable: boolean; nexReady: boolean }>
     setRuntime(runtime: 'nex' | 'pi'): Promise<void>
     hasConsent(projectId: string, target: AiConsentTarget): Promise<boolean>
     grantConsent(projectId: string, target: AiConsentTarget): Promise<void>

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EngineApiError, type EngineApi } from '../src/main/platform/engine/api'
 import { parseCitations, verifyCitations } from '../src/main/features/agent/citations'
-import { NEXGRAPH_RULES, acpRules } from '../src/main/features/agent/skill'
+import { NEXGRAPH_RULES } from '../src/main/features/agent/skill'
 
 describe('citations', () => {
   it('đọc các dạng trích dẫn', () => {
@@ -45,9 +45,7 @@ describe('citations', () => {
 
   it('AI-01: chỉ dẫn hệ thống dạy đúng dạng có ngoặc mà parser đọc được', () => {
     expect(NEXGRAPH_RULES).toContain('[[đường_dẫn:dòng_đầu–dòng_cuối]]')
-    const rules = acpRules('ask')
-    expect(rules).toContain(NEXGRAPH_RULES)
-    expect(rules).not.toContain('[[file:start-end]]')
+    expect(NEXGRAPH_RULES).not.toContain('[[file:start-end]]')
   })
 
   it('AI-02: đường dẫn có dấu cách — trong ngoặc đọc trọn, không ngoặc thì engine xác định lại', async () => {

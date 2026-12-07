@@ -85,10 +85,9 @@ export type NexAuthStatusView = { status: 'pending' | 'complete' | 'failed' | 'e
 
 
 export type PiConsentTarget = { runtime?: 'pi'; provider: string; baseUrl: string; accountId?: string }
-export type GeminiConsentTarget = { runtime: 'antigravity-cli'; provider: 'google-antigravity'; connectionId: string; accountId?: string; baseUrl?: never }
 /** Điểm đến của phiên Nex theo khối tài khoản Nex (#72): `baseUrl` là URL nhà cung cấp, hoặc `nex-account:<id>` cho tài khoản đăng nhập trong sidecar. */
 export type NexConsentTarget = { runtime: 'nex'; provider: string; baseUrl: string; accountId?: string }
-export type AiConsentTarget = PiConsentTarget | GeminiConsentTarget | NexConsentTarget
+export type AiConsentTarget = PiConsentTarget | NexConsentTarget
 
 export function normalizeConsentTarget(provider: string, baseUrl: string, accountId?: string): PiConsentTarget | null {
   try {
@@ -103,21 +102,15 @@ export function normalizeConsentTarget(provider: string, baseUrl: string, accoun
 
 export function sameConsentTarget(left: AiConsentTarget | null | undefined, right: AiConsentTarget | null | undefined): boolean {
   if (!left || !right || left.provider !== right.provider || left.accountId !== right.accountId) return false
-  if (left.runtime === 'antigravity-cli' || right.runtime === 'antigravity-cli')
-    return left.runtime === 'antigravity-cli' && right.runtime === 'antigravity-cli' && !!left.connectionId && left.connectionId === right.connectionId
   // Điểm đến Nex và điểm đến Pi cùng nhà cung cấp/URL vẫn là hai consent khác nhau.
   if ((left.runtime === 'nex') !== (right.runtime === 'nex')) return false
   return left.baseUrl === right.baseUrl
 }
 
-export function consentTargetForSettings(settings: { runtime?: 'nex' | 'pi' | 'antigravity-cli'; provider?: string; baseUrl?: string; model?: string; accountId?: string; connectionId?: string; nexDestination?: boolean }): AiConsentTarget | null {
+export function consentTargetForSettings(settings: { runtime?: 'nex' | 'pi'; provider?: string; baseUrl?: string; model?: string; accountId?: string; nexDestination?: boolean }): AiConsentTarget | null {
   if (!settings.model) return null
   if (settings.runtime === 'nex' && settings.nexDestination) return settings.provider && settings.baseUrl ? {
     runtime: 'nex', provider: settings.provider, baseUrl: settings.baseUrl, ...(settings.accountId ? { accountId: settings.accountId } : {})
-  } : null
-  if (settings.runtime === 'antigravity-cli') return settings.connectionId ? {
-    runtime: 'antigravity-cli', provider: 'google-antigravity', connectionId: settings.connectionId,
-    ...(settings.accountId ? { accountId: settings.accountId } : {})
   } : null
   // Preserve the exact canonical destination supplied by the main process.
   return settings.provider && settings.baseUrl ? { provider: settings.provider, baseUrl: settings.baseUrl, ...(settings.accountId ? { accountId: settings.accountId } : {}) } : null
@@ -133,7 +126,7 @@ export type CustomProvider = {
 }
 
 export type ModelInfo = {
-  runtime?: 'pi' | 'antigravity-cli'
+  runtime?: 'pi'
   provider: string; id: string; label: string
   contextWindow?: number
   maxTokens?: number
@@ -164,8 +157,7 @@ export type AgentToolRun = {
   startedAt: number; durationMs?: number
 }
 export type AgentTask = {
-  runtime?: 'pi' | 'antigravity-cli'
-  turnsKnown?: boolean
+  runtime?: 'pi'
   id: string; sessionId: string
   status: 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled'
   startedAt: number; finishedAt?: number; turns: number; limits: AgentRunLimits; error?: string; checkpointIds?: string[]
@@ -178,7 +170,7 @@ export type AgentTranscriptMessage = {
   id: string; role: 'user' | 'assistant'; text: string; timestamp: number; citations: Citation[]; tools: AgentToolRun[]
 }
 export type AgentSessionSnapshot = {
-  runtime?: 'pi' | 'antigravity-cli'
+  runtime?: 'pi'
   session: AgentSessionInfo | null; messages: AgentTranscriptMessage[]; task: AgentTask | null
   mode: AgentMode; policy: AgentExecutionPolicy; execution: AgentExecutionSettings; limits: AgentRunLimits; usage: AgentUsage
   context?: AgentContextUsage

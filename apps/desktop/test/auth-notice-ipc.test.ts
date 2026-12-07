@@ -26,12 +26,6 @@ vi.mock('../src/main/features/agent/session', () => ({
   AgentError: class extends Error { constructor(public code: string, message: string) { super(message) } },
   AgentService: class { selectionChanged() {} prompt() {} forkSession() {} snapshot() { return { runtime: 'pi' } } }
 }))
-vi.mock('../src/main/features/agent/gemini/connection', () => ({ GeminiConnectionManager: class {
-  status() { return { state: 'disconnected', installed: false, platformSupported: true, authenticated: false, connectionId: '', model: '', version: '' } }
-  connectionIdentity() { return '' }
-  selectedModel() { return '' }
-} }))
-vi.mock('../src/main/features/agent/gemini/service', () => ({ GeminiAgentService: class { selectionChanged() {} testConnection() {} prompt() {} forkSession() {} snapshot() { return { runtime: 'antigravity-cli' } } } }))
 
 import { registerIpc } from '../src/main/ipc'
 
