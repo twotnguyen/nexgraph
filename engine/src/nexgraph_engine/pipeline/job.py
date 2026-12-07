@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from nexgraph_engine.analysis.flows.build import rebuild_flows
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.pipeline.legacy_indexer import ProgressEvent
 from nexgraph_engine.pipeline.applied import forget_applied
 from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
@@ -33,6 +34,14 @@ _FILE_IN_LINE = re.compile(r"([\w][\w./\\-]*\.[A-Za-z0-9]{1,8})\b")
 #: thư mục đầu ra của chính pipeline nên vendor đã bỏ.
 DEFAULT_EXCLUDES = ("build", ".dart_tool", "node_modules", "dist", "__pycache__", ".venv", "venv",
                     "vendor", "third_party")
+
+#: Câu trạng thái tiếng Việt sạch cho từng bước của `FULL_STEPS` (không để lọt log thô của vendor ra UI).
+STEP_MESSAGES: tuple[str, ...] = (
+    "Đang trích xuất cấu trúc và ký hiệu mã nguồn…",
+    "Đang gom cụm cộng đồng và phân tích liên kết…",
+    "Đang dựng cây cấu trúc đồ thị…",
+    "Đang dựng sơ đồ luồng gọi hàm…",
+)
 
 
 def exclude_args(exclude: list[str] | None = None) -> tuple[str, ...]:
@@ -135,9 +144,10 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     total = len(FULL_STEPS)
 
     def progress(done: int, steps_total: int, _message: str) -> None:
-        # Chỉ báo số bước. Dòng thô của vendor (cảnh báo phiên bản skill, danh sách tệp không có
-        # ký hiệu…) không phải câu cho người dùng: giữ ở `vendor_warnings`, không thành `message`.
-        on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total))
+        # Chỉ báo số bước kèm câu trạng thái NexGraph tự đặt. Dòng thô của vendor (cảnh báo phiên bản
+        # skill, danh sách tệp không có ký hiệu…) ở lại `vendor_warnings`, không thành `message`.
+        step_msg = STEP_MESSAGES[done] if 0 <= done < len(STEP_MESSAGES) else None
+        on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total, step_msg))
 
     # extract sắp ghi đè manifest.json: tới khi công bố xong, graph.db không khớp manifest nào đã biết.
     forget_applied(root)
@@ -164,9 +174,10 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     seconds = round(time.perf_counter() - started, 3)
     # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
     on_event(ProgressEvent("done", total, total))
+    real_files = max(0, report.files - (1 if store.file_record(EXTERNAL_FILE) is not None else 0))
     return {
         "pipeline": GRAPHIFY, "fallback_reason": None,
-        "files": report.files, "nodes": report.nodes, "edges": report.edges,
+        "files": real_files, "nodes": report.nodes, "edges": report.edges,
         "communities": report.communities, "tested_by": report.tested_by,
         "seconds": seconds, "import_seconds": report.seconds,
         "files_skipped": 0, "skipped": {}, "workers_effective": 1, "fallback_serial": False,

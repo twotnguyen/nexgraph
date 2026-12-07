@@ -4,6 +4,10 @@ import hashlib
 from nexgraph_engine.core.schema.enums import NodeKind
 
 REPOSITORY_ID = f".#{NodeKind.REPOSITORY.value}"
+# Tệp tổng hợp chứa nút ngoài dự án không có `source_file` (thoả RB11); không phải tệp thật trên đĩa.
+EXTERNAL_FILE = "__(graphify-external)"
+# Tên hiển thị của tệp tổng hợp trên Kiến trúc/Bản đồ: không lộ tên nội bộ ra UI (ADR 0025).
+EXTERNAL_LABEL = "Thư viện ngoài"
 
 
 def node_id(rel_path: str, qualified_name: str, kind: NodeKind) -> str:

@@ -131,18 +131,39 @@ def _score(raw: object, confidence: Confidence) -> float:
     return 1.0 if confidence is Confidence.EXTRACTED else 0.6
 
 
-def _load_cohesion(analysis_path: Path | None) -> dict[str, float]:
+def _load_analysis(analysis_path: Path | None) -> tuple[dict[str, float], dict[str, int]]:
+    """Đọc `.graphify_analysis.json`: trả `(cohesion theo mã cụm, mã cụm theo id nút vendor)`.
+
+    Pipeline vendor `cluster-only` ghi danh sách thành viên cộng đồng vào `.graphify_analysis.json`,
+    trong khi phần lớn nút trong `graph.json` có thể không có trường `community`. Nạp bản đồ ngược
+    từ `communities` đảm bảo SQLite nhận đủ 100% cộng đồng cho Bản đồ và Báo cáo.
+    """
     if analysis_path is None or not analysis_path.is_file():
-        return {}
+        return {}, {}
     try:
-        raw = json.loads(analysis_path.read_text(encoding="utf-8")).get("cohesion") or {}
+        payload = json.loads(analysis_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
-    out: dict[str, float] = {}
-    for key, value in raw.items():
+        return {}, {}
+    if not isinstance(payload, dict):
+        return {}, {}
+    cohesion: dict[str, float] = {}
+    for key, value in (payload.get("cohesion") or {}).items():
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            out[str(key)] = max(0.0, min(1.0, float(value)))
-    return out
+            cohesion[str(key)] = max(0.0, min(1.0, float(value)))
+    node_community: dict[str, int] = {}
+    raw_comms = payload.get("communities") or {}
+    if isinstance(raw_comms, dict):
+        for key, members in raw_comms.items():
+            try:
+                cid = int(key)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(members, list):
+                continue
+            for member in members:
+                if member is not None:
+                    node_community.setdefault(str(member), cid)
+    return cohesion, node_community
 
 
 def load_graph_json(graph_json_path: Path) -> dict:
@@ -189,13 +210,24 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
         files.add(EXTERNAL_FILE)
 
     # ---- cộng đồng ----------------------------------------------------------------
-    cohesion = _load_cohesion(analysis_path)
+    cohesion, analysis_community = _load_analysis(analysis_path)
+
+    def community_of(node: dict) -> int | None:
+        raw_cid = node.get("community")
+        if raw_cid is not None:
+            return int(raw_cid)
+        return analysis_community.get(str(node.get("id") or ""))
+
     names: dict[int, str] = {}
+    found_cids: set[int] = set()
     for node in raw_nodes:
-        cid, name = node.get("community"), node.get("community_name")
-        if cid is not None and name and int(cid) not in names:
-            names[int(cid)] = str(name)[:200]
-    community_ids = sorted({int(node["community"]) for node in raw_nodes if node.get("community") is not None})
+        cid = community_of(node)
+        if cid is not None:
+            found_cids.add(cid)
+            name = node.get("community_name")
+            if name and cid not in names:
+                names[cid] = str(name)[:200]
+    community_ids = sorted(found_cids)
     communities = [CommunityRow(key=cid, name=names.get(cid, f"Community {cid}"),
                                cohesion=cohesion.get(str(cid))) for cid in community_ids]
 
@@ -268,13 +300,31 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
         seen_ids.add(node_id)
         label = str(raw_label).strip()[:255] or "?"
         doc = str(raw_label) if file_type in ("rationale", "document") else None
-        cid = node.get("community")
+        cid = community_of(node)
         nodes.append(NodeRow(
             gid=gid, node_id=node_id, kind=kind, label=label, qualified_name=qualified,
             file=file_ref, line_start=start, line_end=end, origin=origin_of(node.get("_origin")),
-            doc=doc, community=int(cid) if cid is not None else None,
+            doc=doc, community=cid,
         ))
         kinds[kind.value] += 1
+
+    # Nếu nút `file` chưa có cộng đồng trực tiếp, suy theo phiếu đa số các ký hiệu nằm trong cùng tệp.
+    file_votes: dict[str, Counter[int]] = {}
+    for row in nodes:
+        if row.community is not None and row.kind is not NodeKind.FILE:
+            file_votes.setdefault(row.file, Counter())[row.community] += 1
+    if file_votes:
+        nodes = [
+            NodeRow(
+                gid=row.gid, node_id=row.node_id, kind=row.kind, label=row.label,
+                qualified_name=row.qualified_name, file=row.file, line_start=row.line_start,
+                line_end=row.line_end, origin=row.origin, doc=row.doc,
+                community=min(file_votes[row.file], key=lambda k: (-file_votes[row.file][k], k)),
+            )
+            if row.kind is NodeKind.FILE and row.community is None and row.file in file_votes
+            else row
+            for row in nodes
+        ]
 
     # ---- cạnh ---------------------------------------------------------------------
     by_gid = {row.gid: row for row in nodes}
