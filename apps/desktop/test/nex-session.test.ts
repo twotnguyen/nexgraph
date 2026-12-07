@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -433,32 +433,45 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
   })
 
   it('watchdog ngắt lượt khi SSE im lặng quá idleTimeoutMs, nhưng tạm dừng khi đang chờ người dùng duyệt', async () => {
-    const { client, calls } = fakeClient()
-    const failures: ProviderFailure[] = []
-    const session = sessionOf(client, { idleTimeoutMs: 40, onProviderFailure: (f) => failures.push(f) })
-    session.subscribe(() => {})
-    const running = session.prompt('treo')
-    await expect(running).rejects.toThrow(/quá thời gian chờ|gián đoạn/)
-    expect(calls.interrupt).toBe(1)
-    expect(failures.at(-1)?.code).toBe('ai_connection_error')
-
-    // Khi hộp duyệt đang mở lâu hơn idleTimeoutMs thì không ngắt sớm.
-    const { client: c2, emit: emit2 } = fakeClient()
+    const flushMicrotasks = async (): Promise<void> => { for (let i = 0; i < 12; i++) await Promise.resolve() }
+    vi.useFakeTimers()
     const root = mkdtempSync(join(tmpdir(), 'nex-idle-'))
-    writeFileSync(join(root, 'a.txt'), 'old\n')
-    let resolveGate!: (d: ApprovalDecision) => void
-    const gate = { request: vi.fn(() => new Promise<ApprovalDecision>((r) => { resolveGate = r })) }
-    const session2 = sessionOf(c2, { root, gate, idleTimeoutMs: 40 })
-    session2.subscribe(() => {})
-    const run2 = session2.prompt('sửa')
-    await flush()
-    const diff = '--- a/a.txt\n+++ a/a.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n'
-    emit2({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_wait', action: 'edit', resources: ['a.txt'], metadata: { filepath: 'a.txt', diff } } })
-    await flush()
-    await new Promise((r) => setTimeout(r, 80))
-    resolveGate({ allow: true })
-    await flush()
-    emit2({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
-    await expect(run2).resolves.toBeUndefined()
+    try {
+      const { client, calls } = fakeClient()
+      const failures: ProviderFailure[] = []
+      const session = sessionOf(client, { idleTimeoutMs: 5_000, onProviderFailure: (f) => failures.push(f) })
+      session.subscribe(() => {})
+      const running = session.prompt('treo')
+      const rejected = expect(running).rejects.toThrow(/quá thời gian chờ|gián đoạn/)
+      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(5_000)
+      await rejected
+      expect(calls.interrupt).toBe(1)
+      expect(failures.at(-1)?.code).toBe('ai_connection_error')
+
+      // Khi hộp duyệt đang mở lâu hơn idleTimeoutMs thì không ngắt sớm.
+      const { client: c2, calls: c2Calls, emit: emit2 } = fakeClient()
+      writeFileSync(join(root, 'a.txt'), 'old\n')
+      let resolveGate!: (d: ApprovalDecision) => void
+      const gate = { request: vi.fn(() => new Promise<ApprovalDecision>((r) => { resolveGate = r })) }
+      const session2 = sessionOf(c2, { root, gate, idleTimeoutMs: 5_000 })
+      session2.subscribe(() => {})
+      const run2 = session2.prompt('sửa')
+      await flushMicrotasks()
+      const diff = '--- a/a.txt\n+++ a/a.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+      emit2({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_wait', action: 'edit', resources: ['a.txt'], metadata: { filepath: 'a.txt', diff } } })
+      await flushMicrotasks()
+      expect(gate.request).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(15_000)
+      resolveGate({ allow: true })
+      await flushMicrotasks()
+      expect(c2Calls.replies).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(2_000)
+      emit2({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+      await expect(run2).resolves.toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
