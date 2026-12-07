@@ -376,6 +376,16 @@ class JobManager:
                         mark_applied(info.path)
                     except OSError:
                         logger.warning("Không ghi được manifest đã nạp (dự án %s)", info.project_id, exc_info=True)
+                elif info.storage == "in_project":
+                    # P2 & P3: dựng graph.html, *-callflow.html, graph.json và GRAPH_TREE.html từ SQLite cho đường nhóm.
+                    from nexgraph_engine.pipeline.pages import export_project_pages
+
+                    try:
+                        page_warnings = export_project_pages(store, info.path, info.name, storage=info.storage)
+                        if page_warnings:
+                            index_result["page_warnings"] = page_warnings
+                    except Exception:
+                        logger.warning("Không dựng được trang Sơ đồ cho dự án %s", info.project_id, exc_info=True)
         except Exception as exc:
             logger.exception("Lập chỉ mục thất bại (job %s, dự án %s, đã công bố: %s)",
                              job_id, info.project_id, published)

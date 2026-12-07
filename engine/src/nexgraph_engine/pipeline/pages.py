@@ -1,0 +1,117 @@
+"""Dựng trang Sơ đồ (`graph.html`, `*-callflow.html`, `GRAPH_TREE.html`, `graph.json`) từ SQLite cho đường nhóm (P2 & P3).
+
+- Sau lập chỉ mục đầy đủ đường nhóm: dựng một lần ngay sau khi công bố staging.
+- Sau `refresh` 1 tệp: KHÔNG chặn request refresh; xếp vào `PageRebuilder` chạy nền sau độ trễ
+  debounce (`DEFAULT_PAGE_DEBOUNCE_SECONDS`), mở CSDL ở chế độ chỉ đọc để không tranh khoá ghi
+  và không phá ngưỡng refresh tầng L (< 2 s).
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from contextlib import closing
+from pathlib import Path
+
+from nexgraph_engine.analysis.export import run as export_run
+from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
+from nexgraph_engine.pipeline.rebrand import rebrand_exported
+from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.projects import ProjectRegistry
+
+DEFAULT_PAGE_DEBOUNCE_SECONDS = 1.5
+logger = logging.getLogger(__name__)
+
+
+def export_project_pages(
+    store: GraphStore,
+    root: Path,
+    project_name: str,
+    *,
+    storage: str = "in_project",
+    lang: str = "vi",
+) -> list[str]:
+    """Dựng bộ trang HTML + `graph.json` vào `<root>/.nexgraph/` cho dự án `in_project` và rebrand ADR 0025."""
+    if storage != "in_project":
+        return []
+    out = Path(root) / ".nexgraph"
+    warnings = export_run.write_pipeline_pages(store, out, project_name, lang=lang)
+    rebrand_exported(out)
+    return warnings
+
+
+class PageRebuilder:
+    """Xếp lịch rebuild trang HTML/`graph.json` theo dự án với debounce (gộp nhiều refresh liên tiếp)."""
+
+    def __init__(
+        self,
+        registry: ProjectRegistry,
+        *,
+        debounce_seconds: float = DEFAULT_PAGE_DEBOUNCE_SECONDS,
+    ) -> None:
+        self._registry = registry
+        self.debounce_seconds = debounce_seconds
+        self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
+        self._timers: dict[str, threading.Timer] = {}
+        self._running = 0
+        self._closed = False
+
+    def schedule(self, project_id: str) -> None:
+        """Hẹn dựng lại trang sau `debounce_seconds`; lời gọi mới cùng dự án thay hẹn cũ."""
+        with self._lock:
+            if self._closed:
+                return
+            old = self._timers.pop(project_id, None)
+            if old is not None:
+                old.cancel()
+            timer = threading.Timer(max(0.0, self.debounce_seconds), self._fire, args=(project_id,))
+            timer.daemon = True
+            timer.name = f"pages-{project_id[:8]}"
+            self._timers[project_id] = timer
+            timer.start()
+
+    def cancel(self, project_id: str) -> None:
+        """Huỷ hẹn đang chờ của dự án (khi gỡ dự án hoặc vừa lập chỉ mục đầy đủ xong)."""
+        with self._lock:
+            timer = self._timers.pop(project_id, None)
+            if timer is not None:
+                timer.cancel()
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """Huỷ mọi hẹn chờ và đợi tối đa `timeout` giây cho lượt rebuild đang chạy dở kết thúc sạch."""
+        with self._cv:
+            self._closed = True
+            timers = list(self._timers.values())
+            self._timers.clear()
+            for timer in timers:
+                timer.cancel()
+            if self._running > 0:
+                self._cv.wait_for(lambda: self._running == 0, timeout=timeout)
+
+    def _fire(self, project_id: str) -> None:
+        with self._cv:
+            if self._closed:
+                return
+            self._timers.pop(project_id, None)
+            self._running += 1
+        try:
+            info = self._registry.get(project_id)
+            if info is None or info.storage != "in_project" or not info.graph_db.is_file():
+                return
+            if not built_with_legacy(info.path):
+                return
+            with closing(open_graph_db(info.graph_db, read_only=True)) as conn:
+                store = GraphStore(conn)
+                if not store.has_published_graph():
+                    return
+                warnings = export_project_pages(store, info.path, info.name, storage=info.storage)
+                if warnings:
+                    logger.warning("Cảnh báo dựng lại trang nền cho %s: %s", project_id, "; ".join(warnings))
+        except Exception:
+            logger.warning("Dựng lại trang nền thất bại (dự án %s)", project_id, exc_info=True)
+        finally:
+            with self._cv:
+                self._running -= 1
+                if self._running == 0:
+                    self._cv.notify_all()

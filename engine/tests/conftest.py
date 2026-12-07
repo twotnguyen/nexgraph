@@ -142,7 +142,7 @@ def api(tmp_path):
     from nexgraph_engine.interfaces.api.app import create_app
     app = create_app(TOKEN, {"testserver"}, data_dir=tmp_path / "appdata", sse_ping_seconds=0.2)
     yield Api(TestClient(app), app)
-    app.state.services.jobs.shutdown()
+    app.state.services.shutdown()
 
 
 @pytest.fixture

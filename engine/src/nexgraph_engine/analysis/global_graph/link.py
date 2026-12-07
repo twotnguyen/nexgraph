@@ -169,6 +169,10 @@ def _vendor_member_graph(m: Member) -> nx.Graph | None:
     cũ (đường dẫn POSIX cả trên Windows; `same_type_as` chỉ cho ngôn ngữ có namespace theo thư mục).
     `None` khi không có graph.json, tệp quá lớn hoặc không khớp.
     """
+    from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
+
+    if built_with_legacy(m.info.path):
+        return None
     path = m.info.path / ".nexgraph" / "graph.json"
     try:
         if not path.is_file() or path.stat().st_size > _MAX_GRAPH_JSON:

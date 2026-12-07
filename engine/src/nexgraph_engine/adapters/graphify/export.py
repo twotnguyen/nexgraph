@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from graphify.export import _git_head, to_json
     from graphify.exporters.graphdb import push_to_falkordb, push_to_neo4j
     from graphify.exporters.html import to_html
+    from graphify.tree_html import write_tree_html
 
 #: tên cổng → (module vendor, thuộc tính; None = chính module)
 NAMES: dict[str, tuple[str, str | None]] = {
@@ -26,9 +27,10 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "push_to_neo4j": ("graphify.exporters.graphdb", "push_to_neo4j"),
     "to_html": ("graphify.exporters.html", "to_html"),
     "to_json": ("graphify.export", "to_json"),
+    "write_tree_html": ("graphify.tree_html", "write_tree_html"),
 }
 
-__all__ = ["_git_head", "export", "push_to_falkordb", "push_to_neo4j", "to_html", "to_json"]
+__all__ = ["_git_head", "export", "push_to_falkordb", "push_to_neo4j", "to_html", "to_json", "write_tree_html"]
 
 
 def __getattr__(name: str) -> Any:
