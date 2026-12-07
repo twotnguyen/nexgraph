@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import type { GraphReport } from '@nexgraph/contracts/graph-types'
 import { vi, tr } from '../../i18n/strings'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { CanvasState } from '../../shared/ui/CanvasState'
+import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
 import { LessonsSection } from './LessonsSection'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -44,12 +45,31 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
   if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />
   if (!report) return <CanvasState kind="loading" message={vi.report.loading} />
 
+  const maxDegree = Math.max(1, ...report.god_nodes.map((g) => g.degree))
   return (
     <div className="report-view">
       <header className="report-head">
         <h2>{vi.report.title}</h2>
         <button type="button" onClick={onExportMarkdown}>{vi.report.exportMd}</button>
       </header>
+      <div className="report-kpis" aria-hidden="true">
+        <div className="report-kpi" style={{ '--kpi-tone': 'var(--blue)' } as CSSProperties}>
+          <strong><AnimatedNumber value={report.god_nodes.length} /></strong>
+          <span>{tr('Node trung tâm')}</span>
+        </div>
+        <div className="report-kpi" style={{ '--kpi-tone': 'var(--teal)' } as CSSProperties}>
+          <strong><AnimatedNumber value={report.communities.length} /></strong>
+          <span>{tr('Cộng đồng')}</span>
+        </div>
+        <div className="report-kpi" style={{ '--kpi-tone': report.cycles.total > 0 ? 'var(--amber)' : 'var(--green)' } as CSSProperties}>
+          <strong><AnimatedNumber value={report.cycles.total} /></strong>
+          <span>{tr('Vòng import')}</span>
+        </div>
+        <div className="report-kpi" style={{ '--kpi-tone': report.gaps.isolated.total > 0 ? 'var(--violet)' : 'var(--green)' } as CSSProperties}>
+          <strong><AnimatedNumber value={report.gaps.isolated.total} /></strong>
+          <span>{tr('Điểm cô lập')}</span>
+        </div>
+      </div>
       {report.truncated && <p className="warn">{vi.report.truncated}</p>}
       {report.warnings?.map((warning) => <p className="warn" role="status" key={warning}>{warning}</p>)}
 
@@ -60,14 +80,22 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
           <thead><tr><th>{vi.report.colName}</th><th>{vi.report.colKind}</th><th>{vi.report.colFile}</th><th>{vi.report.colDegree}</th></tr></thead>
           <tbody>
             {report.god_nodes.length === 0 && <tr><td colSpan={4} className="muted">{tr('Chưa có nút phù hợp.')}</td></tr>}
-            {report.god_nodes.map(({ node, degree }) => (
+            {report.god_nodes.map(({ node, degree }) => {
+              const color = kindStyle(node.kind).color
+              return (
               <tr key={node.id}>
                 <td data-label={vi.report.colName}><button type="button" className="link" onClick={() => onOpenNode(node.id)}>{node.label}</button></td>
-                <td data-label={vi.report.colKind}><span className="kind" style={{ color: kindStyle(node.kind).color }}>{kindLabel(node.kind)}</span></td>
+                <td data-label={vi.report.colKind}><span className="kind report-kind-pill" style={{ '--kind-c': color, color } as CSSProperties}>{kindLabel(node.kind)}</span></td>
                 <td className="mono muted" data-label={vi.report.colFile} title={node.file ? `${node.file}${node.line_start ? `:${node.line_start}` : ''}` : undefined}>{node.file ? <>{breakablePath(node.file)}{node.line_start ? `:${node.line_start}` : ''}</> : ''}</td>
-                <td data-label={vi.report.colDegree}>{formatNumber(degree)}</td>
+                <td data-label={vi.report.colDegree}>
+                  <span className="report-bar-cell">
+                    <span className="tabular-num">{formatNumber(degree)}</span>
+                    <span className="report-mini-bar" aria-hidden="true"><span style={{ width: `${Math.max(8, Math.round((degree / maxDegree) * 100))}%` }} /></span>
+                  </span>
+                </td>
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
       </section>
@@ -80,7 +108,14 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
             {report.communities.length === 0 && <tr><td colSpan={4} className="muted">{tr('Chưa có dữ liệu nhóm.')}</td></tr>}
             {report.communities.map((c) => (
               <tr key={c.id}>
-                <td>{c.label}</td><td>{formatNumber(c.size)}</td><td>{c.cohesion.toFixed(2)}</td>
+                <td>{c.label}</td>
+                <td className="tabular-num">{formatNumber(c.size)}</td>
+                <td>
+                  <span className="report-bar-cell">
+                    <span className="tabular-num">{c.cohesion.toFixed(2)}</span>
+                    <span className="report-mini-bar report-mini-bar-teal" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.round(c.cohesion * 100))}%` }} /></span>
+                  </span>
+                </td>
                 <td><button type="button" className="link" aria-label={vi.report.exportCommunityNamed(c.label)}
                   onClick={() => onExportCommunity(c.id, c.label)}>{vi.report.exportCommunity}</button></td>
               </tr>

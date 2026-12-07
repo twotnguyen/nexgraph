@@ -61,6 +61,17 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
     return () => { alive = false; window.removeEventListener('focus', reload) }
   }, [agent, project.project_id, removing, strict, hasStrict])
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   const pick = (next: AgentId) => { setAgent(next); setRemoving(false); setDone(null) }
   const run = async () => {
     setError(null)
@@ -82,8 +93,8 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
   const pendingWrites = plans?.filter((p) => WRITES.has(p.status)) ?? []
   const updating = !removing && pendingWrites.length > 0 && pendingWrites.every((p) => p.status === 'update')
   return (
-    <div className="modal-backdrop">
-      <div role="dialog" aria-label={vi.integrate.title} className="modal">
+    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div role="dialog" aria-modal="true" aria-label={vi.integrate.title} className="modal">
         <header><h2>{vi.integrate.title}</h2><button type="button" aria-label={vi.integrate.close} onClick={onClose}><Icon name="close" size={14} /></button></header>
         <label className="row">
           <span>{vi.integrate.agentLabel}</span>

@@ -53,9 +53,16 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
   if (!steps) return <p role="status" className="muted">{tr('Đang chuẩn bị chuyến tham quan…')}</p>
   if (steps.length === 0) return <p className="muted">{vi.tour.empty}</p>
   const last = index === steps.length - 1
+  const pct = Math.min(100, Math.round(((index + 1) / steps.length) * 100))
   return (
     <div className="tour-panel">
-      <h3>{vi.tour.title(projectName, steps.length)}</h3>
+      <div className="tour-head">
+        <h3>{vi.tour.title(projectName, steps.length)}</h3>
+        <span className="tour-counter tabular-num">{index + 1} / {steps.length}</span>
+      </div>
+      <div className="tour-progress" aria-hidden="true">
+        <span style={{ width: `${pct}%` }} />
+      </div>
       <ol className="tour">
         {steps.map((s, i) => (
           <li key={s.order} className={`st${i === index ? ' cur' : ''}`} aria-current={i === index ? 'step' : undefined}>

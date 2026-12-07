@@ -9,6 +9,7 @@ import { useDiagnostics } from '../editor/diagnostics'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { Icon } from '../../shared/ui/icons'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
+import { runConfirmed } from '../../shared/ui/ConfirmDialog'
 import './tree-view.css'
 
 interface Props {
@@ -371,12 +372,13 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     const path = entryPath(node)
     if (!path || !fs.trash) return
     if (hasDirty(path)) { setOperationError(msg('Hãy lưu các tệp đang sửa trước khi chuyển vào Thùng rác.')); return }
-    if (!window.confirm(tr('Chuyển “{name}” vào Thùng rác?', { name: node.label }))) return
-    void run(async () => {
-      await fs.trash!(projectId, path)
-      onTrash?.(path)
-      if (clipboard && insidePath(clipboard.path, path)) updateClipboard()
-      refreshAfter(path)
+    runConfirmed({ message: tr('Chuyển “{name}” vào Thùng rác?', { name: node.label }), confirmLabel: tr('Chuyển vào Thùng rác'), danger: true }, () => {
+      void run(async () => {
+        await fs.trash!(projectId, path)
+        onTrash?.(path)
+        if (clipboard && insidePath(clipboard.path, path)) updateClipboard()
+        refreshAfter(path)
+      })
     })
   }
   const reveal = (node: TreeNode | null) => {

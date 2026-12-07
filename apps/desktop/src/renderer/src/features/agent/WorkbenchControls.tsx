@@ -7,6 +7,7 @@ import './agent-history.css'
 import { msgText } from '../../shared/lib/messages'
 import type { Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
+import { runConfirmed } from '../../shared/ui/ConfirmDialog'
 
 const pinText = (pinned: boolean): string => pinned ? tr('Bỏ ghim') : tr('Ghim')
 
@@ -63,7 +64,7 @@ export function WorkbenchHistory({ work, busy, onPicked }: { work: AgentWorkbenc
               <button type="button" className="agent-icon-button" disabled={locked} aria-label={tr('Tạo nhánh từ {name}', { name: session.title })} title={tr('Tạo nhánh từ {name}', { name: session.title })}
                 onClick={() => { void work.fork(session.id, onPicked) }}><Icon name="branch" size={13} /></button>
               <button type="button" className="agent-icon-button" disabled={locked} aria-label={tr('Đổi tên {name}', { name: session.title })} title={tr('Đổi tên {name}', { name: session.title })} onClick={() => setRenaming({ id: session.id, title: session.title })}><Icon name="pencil" size={13} /></button>
-              <button type="button" className="agent-icon-button" disabled={locked} aria-label={tr('Xóa {name}', { name: session.title })} title={tr('Xóa {name}', { name: session.title })} onClick={() => { if (window.confirm(tr('Xóa cuộc trò chuyện “{name}”?', { name: session.title }))) void work.remove(session.id) }}><Icon name="trash" size={13} /></button>
+              <button type="button" className="agent-icon-button" disabled={locked} aria-label={tr('Xóa {name}', { name: session.title })} title={tr('Xóa {name}', { name: session.title })} onClick={() => runConfirmed({ message: tr('Xóa cuộc trò chuyện “{name}”?', { name: session.title }), confirmLabel: tr('Xóa'), danger: true }, () => { void work.remove(session.id) })}><Icon name="trash" size={13} /></button>
             </span>
           </>}
         </li>
@@ -140,7 +141,7 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectI
             for (const checkpoint of checkpoints) onInspect?.({ id: checkpoint.id, title: tr('Thay đổi · {path}', { path: checkpoint.path }), file: checkpoint.path, before: checkpoint.before, after: checkpoint.after })
           }).catch((e) => setLocalError(errorMsg(e)))
         }}>{tr('Xem thay đổi')}</button>
-        <button type="button" disabled={work.pending} onClick={() => { if (window.confirm(tr('Khôi phục mã nguồn đã lưu trong checkpoint của tác vụ? Tệp đã bị sửa thêm sẽ được giữ và báo xung đột.'))) void work.rollback() }}>{tr('Hoàn tác')}</button>
+        <button type="button" disabled={work.pending} onClick={() => runConfirmed({ message: tr('Khôi phục mã nguồn đã lưu trong checkpoint của tác vụ? Tệp đã bị sửa thêm sẽ được giữ và báo xung đột.'), confirmLabel: tr('Hoàn tác'), danger: true }, () => { void work.rollback() })}>{tr('Hoàn tác')}</button>
       </>}
     </div>}
     {work.tools.length > 0 && <details className="agent-timeline"><summary>{tr('Công cụ ({count})', { count: work.tools.length })}</summary>{work.tools.map((tool) => <details key={tool.id}><summary>{tool.status === 'running' ? '◌' : tool.status === 'failed' ? '×' : '✓'} {tool.name} {tool.durationMs !== undefined && <small>{(tool.durationMs / 1000).toFixed(1)}s</small>}</summary><pre>{tool.input}</pre><pre>{tool.output || tr('Đang chờ kết quả…')}</pre>{onInspect && <button type="button" onClick={() => onInspect({ id: tool.id, title: tool.name, text: tr('Tham số\n{input}\n\nKết quả\n{output}', { input: tool.input, output: tool.output }) })}>{tr('Mở ở vùng làm việc')}</button>}</details>)}</details>}

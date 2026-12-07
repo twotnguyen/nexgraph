@@ -1,14 +1,16 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import type { GraphStats, IndexOptions, ProjectAiSettings, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import { ExportDialog } from '../../features/export/ExportDialog'
 import { IndexOptionsDialog } from '../../features/overview/IndexOptionsDialog'
 import { Icon, VIEW_TONE, type IconName, type Tone } from '../../shared/ui/icons'
+import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
+import { shortPath } from '../../shared/lib/formatPath'
 import { HookCard } from '../../features/overview/HookCard'
 import { IntegrationsDialog } from '../../features/overview/IntegrationsDialog'
 import { McpCard } from '../../features/overview/McpCard'
 import { SourcesPanel } from '../../features/overview/SourcesPanel'
 import { SemanticDialog } from '../../features/overview/SemanticDialog'
-import { formatDate, formatNumber } from '../../shared/lib/locale'
+import { formatDate } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { vi, tr } from '../../i18n/strings'
 import './welcome.css'
@@ -104,18 +106,30 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
       <button type="button" className="welcome-back" onClick={onBack}>{vi.overview.back}</button>
       <header className="welcome-head">
         <span className="welcome-icon"><Icon name="folder" size={22} /></span>
-        <div><h1>{project.name}</h1><p className="mono" title={project.path}>{project.path}</p></div>
+        <div><h1>{project.name}</h1><p className="mono" title={project.path}>{shortPath(project.path, 64)}</p></div>
       </header>
       <section className="workbench-panel overview-metrics" aria-label={vi.overview.statusLabel} aria-busy={!stats && !statsError}>
         <header className="panel-title">
           <h2>{tr('Tình trạng đồ thị')}</h2>
+          {stats && !noGraph && !stats.stale && stats.changed_files !== null && (
+            <span className="overview-fresh-pill"><Icon name="check" size={11} /> {tr('Đồ thị đồng bộ')}</span>
+          )}
           {when && <span className="muted">{vi.overview.lastIndexed(when)}</span>}
         </header>
         {stats ? (
           <div className="graph-metrics" aria-label={vi.overview.stats(stats.files, nodeCount, sum(stats.edges_by_type))}>
-            <div><strong>{formatNumber(stats.files)}</strong><span>{tr('Tệp đã lập chỉ mục')}</span></div>
-            <div><strong>{formatNumber(nodeCount)}</strong><span>{tr('Nút')}</span></div>
-            <div><strong>{formatNumber(sum(stats.edges_by_type))}</strong><span>{tr('Quan hệ')}</span></div>
+            <div className="metric-tile" style={{ '--metric-tone': 'var(--blue)' } as CSSProperties}>
+              <strong><AnimatedNumber value={stats.files} /></strong>
+              <span>{tr('Tệp đã lập chỉ mục')}</span>
+            </div>
+            <div className="metric-tile" style={{ '--metric-tone': 'var(--teal)' } as CSSProperties}>
+              <strong><AnimatedNumber value={nodeCount} /></strong>
+              <span>{tr('Nút')}</span>
+            </div>
+            <div className="metric-tile" style={{ '--metric-tone': 'var(--violet)' } as CSSProperties}>
+              <strong><AnimatedNumber value={sum(stats.edges_by_type)} /></strong>
+              <span>{tr('Quan hệ')}</span>
+            </div>
           </div>
         ) : !statsError && <div className="panel-empty"><p className="muted">{vi.overview.loading}</p><div className="skeleton-line" /></div>}
         {statsError && <div className="inline-message error" role="alert">
@@ -139,12 +153,12 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
       <SourcesPanel projectId={pid} />
 
       <h2>{vi.overview.view}</h2>
-      <div className="cards">
+      <div className="cards view-cards">
         <Card title={vi.workspace.archTab} icon="arch" tone={VIEW_TONE.arch} desc={vi.overview.archDesc} onClick={() => onOpenWorkspace('arch')} />
+        <Card title={vi.workspace.pagesTab} icon="pages" tone={VIEW_TONE.pages} desc={vi.overview.pagesDesc} onClick={() => onOpenWorkspace('pages')} />
         <Card title={vi.workspace.mapTab} icon="map" tone={VIEW_TONE.map} desc={vi.overview.mapDesc} onClick={() => onOpenWorkspace('map')} />
         <Card title={vi.workspace.flowsTab} icon="flows" tone={VIEW_TONE.flows} desc={vi.overview.flowsDesc} onClick={() => onOpenWorkspace('flows')} />
         <Card title={vi.workspace.graphTab} icon="graph" tone={VIEW_TONE.graph} desc={vi.overview.graphDesc} onClick={() => onOpenWorkspace('graph')} />
-        <Card title={vi.workspace.treeTab} icon="tree" tone={VIEW_TONE.tree} desc={vi.overview.treeDesc} onClick={() => onOpenWorkspace('tree')} />
         <Card title={vi.workspace.reportTab} icon="report" tone={VIEW_TONE.report} desc={vi.overview.reportDesc} onClick={() => onOpenWorkspace('report')} />
       </div>
 

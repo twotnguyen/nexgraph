@@ -16,7 +16,10 @@ import { CommandsEnabled, installKeymap, useCommand } from './shared/lib/command
 import { setBlame, setVimMode, useBlame, useVimMode } from './shared/lib/editorPrefs'
 import { loadExtensions } from './features/extensions/extensions'
 import { LargeProjectScreen } from './app/screens/LargeProjectScreen'
-import { IndexingScreen } from './app/screens/IndexingScreen'
+import { IndexingScreen, IndexingStepper } from './app/screens/IndexingScreen'
+import { IndexingGraphStage } from './app/screens/IndexingGraphStage'
+import { ConfirmDialogHost } from './shared/ui/ConfirmDialog'
+import { shortPath } from './shared/lib/formatPath'
 import { ProjectOverviewScreen, type WorkspaceTab } from './app/screens/ProjectOverviewScreen'
 import { SettingsScreen } from './app/screens/SettingsScreen'
 import { LicensesScreen } from './app/screens/LicensesScreen'
@@ -52,14 +55,26 @@ function ScanStep({ project, onDone }: { project: ProjectSummary; onDone: (scan:
     }
   }, [project.project_id]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <main className="screen task-screen" aria-busy="true">
-      <div className="page-title">
-        <span className="page-icon"><Icon name="folder" /></span>
-        <div><h1>{project.name}</h1><p className="muted">{vi.large.scanning}</p></div>
-      </div>
-      <div className="task-panel" role="status" aria-label={vi.large.scanning}>
-        <div className="bar indeterminate"><div className="bar-fill" /></div>
-        <div className="skeleton-line" /><div className="skeleton-line short" />
+    <main className="screen task-screen welcome-page indexing-wu" aria-busy="true">
+      <div className="welcome welcome-indexing">
+        <header className="welcome-head indexing-head">
+          <span className="welcome-icon" data-running="true"><Icon name="folder" size={22} /></span>
+          <div>
+            <h1>{project.name}</h1>
+            <p className="mono" title={project.path}>{shortPath(project.path, 58)}</p>
+          </div>
+        </header>
+        <IndexingGraphStage state="scanning" progress={0.14} caption={tr('Đang quét cấu trúc thư mục dự án…')} />
+        <IndexingStepper activeIndex={0} completed={false} />
+        <section className="task-panel welcome-section" role="status" aria-label={vi.large.scanning}>
+          <div className="phase">
+            <div className="phase-head">
+              <strong>{vi.large.scanning}</strong>
+              <span className="muted">{tr('Đang chuẩn bị…')}</span>
+            </div>
+            <div className="bar indeterminate"><div className="bar-fill" /></div>
+          </div>
+        </section>
       </div>
     </main>
   )
@@ -247,7 +262,7 @@ export default function App() {
             onExplore={() => showCompletedGraph(indexing.project, 'workspace')}
             onBack={(completed) => completed ? showCompletedGraph(indexing.project, 'overview')
               : setScreen(indexing.rebuild ? { name: 'overview', project: indexing.project } : { name: 'projects' })}
-            onShowExisting={() => setScreen({ ...indexing, exploring: true })}
+            onShowExisting={(terminal) => setScreen(terminal ? { name: 'workspace', project: indexing.project } : { ...indexing, exploring: true })}
             renderExisting={indexing.exploring && (!settingsOpen || !hostFolder) ? (notice) => (
               <WorkspaceScreen project={indexing.project} hidden={settingsOpen} indexNotice={notice} backLabel={vi.indexing.backToProgress}
                 onOpenSettings={(page) => setScreen({ name: 'settings', back: indexing, page })}
@@ -278,6 +293,7 @@ export default function App() {
         onOpenLicenses={() => setScreen({ name: 'licenses', back: screen })} />}
       <EngineStatusBar status={status} onRestart={() => void window.nexgraph.engine.restart()} />
       {!window.nexgraph?.host && <CommandPaletteHost />}
+      <ConfirmDialogHost />
     </div>
   )
 }

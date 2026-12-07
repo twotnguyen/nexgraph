@@ -241,8 +241,7 @@ describe('WorkspaceScreen', () => {
     expect(screen.getByRole('tabpanel', { name: 'Kiến trúc' })).toBeInTheDocument()
     screen.getByRole('tab', { name: 'Graph' }).focus()
     await userEvent.keyboard('{ArrowRight}')
-    expect(screen.getByRole('tab', { name: 'Cây', selected: true })).toHaveFocus()
-    expect(within(screen.getByRole('complementary', { name: 'Duyệt tệp' })).getByRole('tree')).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'Báo cáo', selected: true })).toHaveFocus()
   })
 
   it('mở tệp từ thanh Duyệt tệp bằng bàn phím, không buộc qua thẻ Graph', async () => {
@@ -259,7 +258,7 @@ describe('WorkspaceScreen', () => {
     expect(await screen.findByLabelText('editor')).toBeInTheDocument()
   })
 
-  it('Cây mở cột duyệt tệp và giữ editor đã mở cùng bản nháp', async () => {
+  it('initialTab="tree" mở cột duyệt tệp và giữ editor đã mở cùng bản nháp (không tạo thẻ Cây trên thanh tab)', async () => {
     const folder = { ...gnode('lib#directory', 'lib'), file: 'lib', kind: 'directory' as const }
     const file = { ...gnode('lib/a.dart#file', 'a.dart'), kind: 'file' as const, line_start: 1 }
     const child = (source: string, target: string) => ({ id: 1, source, target, type: 'CONTAINS' as const, evidence: null,
@@ -270,15 +269,12 @@ describe('WorkspaceScreen', () => {
     installNexgraph({ graph: { neighbors } })
     render(<WorkspaceScreen project={project()} initialTab="tree" />)
     const sidebar = screen.getByRole('complementary', { name: 'Duyệt tệp' })
-    const pane = screen.getByRole('tabpanel', { name: 'Cây' })
-    expect(within(pane).getByText('Chưa mở tệp')).toBeInTheDocument()
-    expect(within(pane).queryByRole('tree')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Cây' })).not.toBeInTheDocument()
     await userEvent.click(await within(sidebar).findByText('lib'))
     await userEvent.click(await within(sidebar).findByText('a.dart'))
     const editor = await within(screen.getByRole('tabpanel', { name: 'Xem trước a.dart' })).findByLabelText('editor')
     expect(within(sidebar).getByRole('treeitem', { name: 'a.dart', selected: true })).toBeVisible()
     await userEvent.type(editor, 'nháp')
-    await userEvent.click(screen.getByRole('tab', { name: 'Cây' }))
     expect(editor).toBeVisible()
     expect(screen.getByRole('tab', { name: 'Xem trước a.dart', selected: true })).toBeInTheDocument()
     expect(within(sidebar).getByRole('treeitem', { name: 'lib', expanded: true })).toBeVisible()
@@ -332,7 +328,7 @@ describe('WorkspaceScreen', () => {
     render(<WorkspaceScreen project={project()} initialCommand={{ name: 'view:tree' }} />)
     const sidebar = await screen.findByRole('complementary', { name: 'Duyệt tệp' })
     act(() => handle('view:tree'))
-    expect(screen.getByRole('tabpanel', { name: 'Cây' })).toHaveTextContent('trình soạn thảo của nền')
+    expect(screen.queryByRole('tab', { name: 'Cây' })).not.toBeInTheDocument()
     await userEvent.click(await within(sidebar).findByRole('treeitem', { name: 'a.dart' }))
     expect(openFile).toHaveBeenCalledWith('lib/a.dart', 1, undefined)
     expect(api.fs.read).not.toHaveBeenCalled()
@@ -806,7 +802,7 @@ describe('WorkspaceScreen: editor tabs', () => {
       questions: [{ question: 'run làm gì?', why: '' }] }))
     installNexgraph({ graph: { ask, report } })
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Kiến trúc', 'Bản đồ', 'Luồng', 'Graph', 'Cây', 'Báo cáo'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Kiến trúc', 'Bản đồ', 'Luồng', 'Graph', 'Báo cáo'])
     await userEvent.click(screen.getByRole('tab', { name: 'Báo cáo' }))
     await userEvent.click(screen.getByRole('button', { name: 'Xuất Markdown' }))
     expect(screen.getByLabelText('Báo cáo Markdown')).toBeChecked()

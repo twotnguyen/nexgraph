@@ -216,7 +216,15 @@
   background: var(--color-surface);
 }
 
-.workspace-shell .ws-head .ws-path { font-size: 11px; }
+.workspace-shell .ws-head .ws-path { font-size: 11px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-shell .ws-head .quick-actions {
+  border-bottom: 0;
+  padding: 0 6px;
+  background: transparent;
+  border-left: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+.workspace-shell .ws-head .quick-actions .popover-menu { left: auto; right: 0; }
 .workspace-shell .ws-head .ws-actions { gap: 5px; }
 .workspace-shell .ws-actions button {
   display: inline-flex;
@@ -515,7 +523,15 @@
 .workspace-shell .ws-editor-empty h2 { margin: 4px 0 0; font-size: 16px; }
 .workspace-shell .ws-editor-empty p { max-width: 320px; margin: 0; font-size: 13px; }
 .workspace-shell .ws-editor-empty button { margin-top: 5px; }
-.workspace-shell .editor-hit { background: color-mix(in srgb, var(--blue) 18%, transparent); }
+.workspace-shell .editor-hit {
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+  box-shadow: inset 3px 0 0 var(--blue);
+  animation: editor-line-flash .95s ease-out;
+}
+@keyframes editor-line-flash {
+  0% { background: color-mix(in srgb, var(--blue) 36%, transparent); }
+  100% { background: color-mix(in srgb, var(--blue) 18%, transparent); }
+}
 .workspace-shell .report-view { padding: clamp(14px, 2vw, 24px); }
 .workspace-shell .report-head { gap: 12px; flex-wrap: wrap; }
 .workspace-shell .report-view section { padding-top: 12px; border-top: 1px solid var(--color-border); }
@@ -628,7 +644,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .workspace-shell :is(.ws-feedback, .ws-tools, .chat, .canvas-spinner, .react-flow__edge-path) { animation: none !important; }
+  .workspace-shell :is(.ws-feedback, .ws-tools, .chat, .canvas-spinner, .react-flow__edge-path, .editor-hit) { animation: none !important; }
 }
 /* Chia đôi theo hướng: mặc định sang phải; các hướng khác đổi cạnh ngăn của cùng bộ editor. */
 .workspace-shell .canvas-wrap[data-split='left'] > .code-viewer.editor-tab:not(.editor-side) { right: 0; left: 50%; }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import type { DocSection, GraphNode, NodeExplain } from '@nexgraph/contracts/graph-types'
 import { vi } from '../../i18n/strings'
 import { kindLabel, kindStyle } from './kindStyle'
@@ -6,6 +6,10 @@ import { NodeMemory } from './NodeMemory'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { isVirtualSource } from './virtualSource'
+
+/** Chèn điểm ngắt sau dấu `/` để đường dẫn dài xuống dòng theo thư mục, không bẻ giữa tên tệp. */
+const breakablePath = (file: string) =>
+  file.split('/').flatMap((part, index, parts) => (index < parts.length - 1 ? [`${part}/`, <wbr key={index} />] : [part]))
 
 /** Bậc, cụm và cạnh vào/ra theo loại như `explain`: engine đã nhóm sẵn, phần quá 20 node gom theo tệp. */
 function Explain({ projectId, node, onOpenNode }: { projectId: string; node: GraphNode; onOpenNode?: (n: GraphNode) => void }) {
@@ -82,11 +86,16 @@ export function NodeInspector({ node, onOpenCode, projectId, onOpenNode }: {
 }) {
   if (!node) return <aside className="inspector muted">{vi.graph.nothingSelected}</aside>
   const where = node.file ? (node.line_start ? `${node.file}:${node.line_start}–${node.line_end ?? node.line_start}` : node.file) : null
+  const color = kindStyle(node.kind).color
   return (
     <aside className="inspector">
       <h3>{node.label}</h3>
-      <p><span className="kind" style={{ color: kindStyle(node.kind).color }}>{kindLabel(node.kind)}</span></p>
-      {where && <p className="mono">{where}</p>}
+      <p><span className="kind inspector-kind-pill" style={{ '--kind-c': color, color } as CSSProperties}>{kindLabel(node.kind)}</span></p>
+      {where && node.file && (
+        <p className="mono inspector-path" title={where}>
+          {breakablePath(node.file)}{node.line_start ? `:${node.line_start}–${node.line_end ?? node.line_start}` : ''}
+        </p>
+      )}
       {node.signature && <p className="mono">{node.signature}</p>}
       {node.is_test && <p>{vi.graph.isTest}</p>}
       {node.origin === 'llm' && <p className="ai-inferred" role="note">{vi.graph.aiInferred}</p>}

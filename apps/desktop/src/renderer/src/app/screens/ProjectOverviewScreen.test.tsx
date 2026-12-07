@@ -51,8 +51,8 @@ describe('ProjectOverviewScreen', () => {
     expect(props.onOpenWorkspace).toHaveBeenCalledWith('report')
     await userEvent.click(screen.getByRole('button', { name: /^Luồng/ }))
     expect(props.onOpenWorkspace).toHaveBeenCalledWith('flows')
-    await userEvent.click(screen.getByRole('button', { name: /^Cây/ }))
-    expect(props.onOpenWorkspace).toHaveBeenCalledWith('tree')
+    await userEvent.click(screen.getByRole('button', { name: /^Sơ đồ/ }))
+    expect(props.onOpenWorkspace).toHaveBeenCalledWith('pages')
   })
 
   it('gom cụm lại hiện số cụm', async () => {

@@ -226,4 +226,42 @@ describe('IndexingScreen', () => {
     await userEvent.click(backBtn)
     expect(onBack).toHaveBeenCalled()
   })
+
+  it('tự vào Workspace sau ~1,5s khi lập chỉ mục sạch xong và cho phép bấm "Ở lại xem số liệu"', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = installNexgraph()
+      const onExplore = vi.fn()
+      const first = render(<IndexingScreen project={project()} onExplore={onExplore} />)
+      await act(async () => { await Promise.resolve() })
+      emit(h, progress('done', 10, 10, { result: { files: 10, nodes: 120, edges: 340 } }))
+      expect(screen.getByRole('button', { name: 'Ở lại xem số liệu' })).toBeInTheDocument()
+      await act(async () => vi.advanceTimersByTimeAsync(1600))
+      expect(onExplore).toHaveBeenCalledTimes(1)
+      first.unmount()
+
+      const h2 = installNexgraph()
+      const onExplore2 = vi.fn()
+      render(<IndexingScreen project={project()} onExplore={onExplore2} />)
+      await act(async () => { await Promise.resolve() })
+      emit(h2, progress('done', 10, 10, { result: { files: 10, nodes: 120, edges: 340 } }))
+      act(() => { screen.getByRole('button', { name: 'Ở lại xem số liệu' }).click() })
+      await act(async () => vi.advanceTimersByTimeAsync(2000))
+      expect(onExplore2).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hiển thị sân khấu đồ thị và thanh 4 chặng trực quan theo đúng pha lập chỉ mục', async () => {
+    const h = setup()
+    await waitFor(() => expect(h.api.index.start).toHaveBeenCalled())
+    expect(document.querySelector('.idx-stage')).toHaveAttribute('data-state', 'queued')
+    emit(h, progress('structure', 2, 4, { message: 'Đang trích xuất mã nguồn' }))
+    expect(document.querySelector('.idx-stage')).toHaveAttribute('data-state', 'structure')
+    emit(h, progress('resolve', 4, 4))
+    expect(document.querySelector('.idx-stage')).toHaveAttribute('data-state', 'resolve')
+    emit(h, progress('done', 4, 4, { result: { files: 4, nodes: 42, edges: 88 } }))
+    expect(document.querySelector('.idx-stage')).toHaveAttribute('data-state', 'done')
+  })
 })

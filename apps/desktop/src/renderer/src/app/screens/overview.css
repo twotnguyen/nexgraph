@@ -1,37 +1,65 @@
-/* Tổng quan dự án kiểu Wu: số liệu là ba ô chữ gọn; mỗi "thẻ" thành một hàng nút ma: icon mờ 14px, tên, mô tả mờ, trạng thái bên phải.
+/* Tổng quan dự án: 3 thẻ KPI đếm mượt + lưới 2×3 thẻ Xem mã hóa màu theo từng góc nhìn đồ thị.
    Tiền tố .screen.welcome-page để thắng các luật .overview .card cũ trong styles.css bất kể thứ tự nạp CSS. */
-.screen.welcome-page .graph-metrics { display: flex; gap: 32px; padding: 4px 6px; }
-.screen.welcome-page .graph-metrics > div { display: grid; gap: 2px; padding: 0; border: 0; }
-.screen.welcome-page .graph-metrics strong { font-size: 18px; font-weight: 600; }
-.screen.welcome-page .graph-metrics span { color: var(--color-muted); font-size: 11px; }
+.screen.welcome-page .graph-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 4px 0 2px;
+}
+.screen.welcome-page .graph-metrics > div {
+  display: grid;
+  gap: 3px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--metric-tone, var(--color-border)) 28%, var(--color-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--metric-tone, var(--blue)) 6%, var(--color-surface));
+  animation: ov-card-in .32s cubic-bezier(.22, .9, .25, 1) backwards;
+}
+.screen.welcome-page .graph-metrics > div:nth-child(2) { animation-delay: 55ms; }
+.screen.welcome-page .graph-metrics > div:nth-child(3) { animation-delay: 110ms; }
+.screen.welcome-page .graph-metrics strong { font-size: 21px; font-weight: 650; line-height: 1.2; color: var(--color-text); }
+.screen.welcome-page .graph-metrics span { color: var(--color-muted); font-size: 11.5px; }
 .screen.welcome-page .overview-metrics { overflow: visible; }
 .screen.welcome-page > .welcome > p[role='note'] { margin: -12px 6px 0; font-size: 12px; }
 
-.screen.welcome-page .cards { display: flex; flex-direction: column; gap: 0; }
+.overview-fresh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--green) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green) 11%, transparent);
+  color: var(--green) !important;
+  font-size: 11px !important;
+  font-weight: 500;
+}
+
+.screen.welcome-page .cards { display: flex; flex-direction: column; gap: 2px; }
 .screen.welcome-page .card {
   display: grid;
-  grid-template-columns: 14px auto minmax(0, 1fr) auto;
+  grid-template-columns: 16px auto minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 8px;
-  min-height: 28px;
-  padding: 4px 6px;
+  min-height: 30px;
+  padding: 5px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   box-shadow: none;
   font-size: 13px;
   text-align: left;
+  transition: background-color .15s ease, border-color .15s ease, transform .18s cubic-bezier(.22, .9, .25, 1);
 }
 .screen.welcome-page .card > * { grid-column: auto; grid-row: auto; }
-.screen.welcome-page .card > .card-icon { width: 14px; height: 14px; border-radius: 0; background: none; color: var(--color-muted); }
+.screen.welcome-page .card > .card-icon { width: 16px; height: 16px; border-radius: 0; background: none; color: var(--color-muted); display: grid; place-items: center; }
 .screen.welcome-page .card > .card-icon svg { width: 14px; height: 14px; }
-.screen.welcome-page .card b { font-size: 13px; font-weight: 400; white-space: nowrap; }
+.screen.welcome-page .card b { font-size: 13px; font-weight: 500; white-space: nowrap; }
 .screen.welcome-page .card > .muted {
   min-width: 0;
   overflow: hidden;
   font-size: 12px;
   line-height: 1.35;
-  /* Mô tả dài (nhất là bản English) xuống tối đa 2 dòng thay vì cắt ngang; title của thẻ có bản đầy đủ. */
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -40,6 +68,54 @@
 .screen.welcome-page button.card:hover:not(:disabled) { border: 0; background: color-mix(in srgb, var(--color-text) 7%, transparent); box-shadow: none; transform: none; }
 .screen.welcome-page button.card:hover:not(:disabled) .card-icon { background: none; color: var(--color-text); }
 .screen.welcome-page button.card:disabled { opacity: .5; }
+
+/* Lưới 2×3 cho mục Xem: mỗi thẻ đồ thị mang icon pill màu đặc trưng (--tone) và đổ sâu nhẹ khi rê. */
+.screen.welcome-page .cards.view-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.screen.welcome-page .cards.view-cards .card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-height: 92px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--tone, var(--color-border)) 22%, var(--color-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tone, var(--blue)) 4%, var(--color-surface));
+  animation: ov-card-in .32s cubic-bezier(.22, .9, .25, 1) backwards;
+}
+.screen.welcome-page .cards.view-cards .card:nth-child(2) { animation-delay: 35ms; }
+.screen.welcome-page .cards.view-cards .card:nth-child(3) { animation-delay: 70ms; }
+.screen.welcome-page .cards.view-cards .card:nth-child(4) { animation-delay: 105ms; }
+.screen.welcome-page .cards.view-cards .card:nth-child(5) { animation-delay: 140ms; }
+.screen.welcome-page .cards.view-cards .card:nth-child(6) { animation-delay: 175ms; }
+.screen.welcome-page .cards.view-cards .card > .card-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--tone, var(--blue)) 14%, transparent);
+  color: var(--tone, var(--blue));
+}
+.screen.welcome-page .cards.view-cards .card > .card-icon svg { width: 15px; height: 15px; }
+.screen.welcome-page .cards.view-cards .card b { font-size: 13px; font-weight: 600; color: var(--color-text); }
+.screen.welcome-page .cards.view-cards .card > .muted { font-size: 11.5px; line-height: 1.4; }
+.screen.welcome-page .cards.view-cards button.card:hover:not(:disabled) {
+  border: 1px solid color-mix(in srgb, var(--tone, var(--blue)) 58%, var(--color-border));
+  background: color-mix(in srgb, var(--tone, var(--blue)) 9%, var(--color-surface));
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px -10px color-mix(in srgb, var(--tone, var(--blue)) 45%, transparent);
+}
+.screen.welcome-page .cards.view-cards button.card:hover:not(:disabled) .card-icon {
+  background: color-mix(in srgb, var(--tone, var(--blue)) 22%, transparent);
+  color: var(--tone, var(--blue));
+}
+
+@media (max-width: 640px) {
+  .screen.welcome-page .cards.view-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* Thẻ MCP có nút và công tắc bên trong: giữ dạng khối, chỉ bỏ khung. */
 .screen.welcome-page .mcp-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px 6px; }
@@ -52,3 +128,13 @@
 .screen.welcome-page .workbench-panel > form.row { display: flex; gap: 8px; padding: 0 6px; }
 .screen.welcome-page .workbench-panel > form.row input { flex: 1; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
 .screen.welcome-page .workbench-panel > form.row button { min-height: 28px; border-radius: 6px; font-size: 12px; }
+
+@keyframes ov-card-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .screen.welcome-page .graph-metrics > div,
+  .screen.welcome-page .cards.view-cards .card { animation: none; transition: none; }
+  .screen.welcome-page .cards.view-cards button.card:hover:not(:disabled) { transform: none; }
+}

@@ -42,7 +42,12 @@ export function ApprovalCard({ request, disabled, onDecide, onInspect }: Props) 
   }, [request])
   return (
     <div className="approval" role="group" aria-label={title}>
-      <p className="mono">{title}</p>
+      <div className="approval-head">
+        <p className="mono" title={title}>{title}</p>
+        {isFile(request) && onInspect && (
+          <button type="button" className="approval-inspect" onClick={() => onInspect(request)}>{tr('Xem diff ở giữa')}</button>
+        )}
+      </div>
       {request.tool === 'command' ? (
         <div className="approval-command">
           <pre><code>{[request.executable, ...request.args.map((arg) => JSON.stringify(arg))].join(' ')}</code></pre>
@@ -55,8 +60,7 @@ export function ApprovalCard({ request, disabled, onDecide, onInspect }: Props) 
         // Văn bản thuần, không phải link: người dùng đọc kỹ URL/câu tìm trước khi cho dữ liệu đi ra ngoài.
         <div className="approval-command"><pre><code>{request.target}</code></pre></div>
       ) : <div ref={host} className="approval-diff" />}
-      <div className="row">
-        {isFile(request) && onInspect && <button type="button" onClick={() => onInspect(request)}>{tr('Xem diff ở giữa')}</button>}
+      <div className="row approval-actions">
         <button type="button" className="primary" disabled={disabled} onClick={() => onDecide(true)}>{approveLabel(request)}</button>
         <button type="button" disabled={disabled} onClick={() => onDecide(false)}>{vi.agent.reject}</button>
       </div>

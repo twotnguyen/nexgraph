@@ -112,4 +112,13 @@ describe('IntegrationsDialog', () => {
     expect(remove).toHaveBeenCalledWith('claude', expect.any(String))
     expect(await screen.findByText('Đã gỡ NexGraph khỏi các tệp trên')).toBeInTheDocument()
   })
+
+  it('nhấn Escape đóng hộp thoại Tích hợp', async () => {
+    const onClose = vi.fn()
+    installNexgraph({ mcp: { plan: vi.fn(async () => [plan()]) } })
+    render(<IntegrationsDialog project={project()} onClose={onClose} />)
+    await screen.findByRole('dialog', { name: 'Tích hợp trợ lý AI' })
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })

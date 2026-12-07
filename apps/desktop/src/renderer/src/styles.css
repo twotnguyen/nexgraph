@@ -2827,7 +2827,7 @@ dialog.modal::backdrop { background: var(--overlay); }
 .quick-actions .popover-menu { right: auto; left: 0; }
 
 @keyframes screen-enter { from { opacity: .55; transform: translateY(3px); } to { opacity: 1; transform: none; } }
-@keyframes modal-enter { from { opacity: .65; } to { opacity: 1; } }
+@keyframes modal-enter { from { opacity: 0; transform: translateY(-4px) scale(.985); } to { opacity: 1; transform: none; } }
 @keyframes skeleton-pulse { from { opacity: .55; } to { opacity: 1; } }
 @keyframes bar-travel { from { transform: translateX(-100%); } to { transform: translateX(285%); } }
 
@@ -2948,3 +2948,249 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .modal .connection-provider-detail { padding: 12px; border-radius: 8px; background: transparent; }
 .modal .connection-method-choice button { border-radius: 6px; }
 .modal .connection-methods { border-radius: 6px; }
+
+/* === Đợt nâng cấp giao diện, hiệu ứng & sửa lỗi hiển thị === */
+
+/* 1. Graph: ẩn nhãn cạnh hàng loạt khi rê nút trung tâm (god node > 12 cạnh), chỉ hiện nhãn cạnh đang rê trực tiếp. */
+.dot-graph[data-dense] .react-flow__edge.lit .react-flow__edge-textwrapper { opacity: 0; }
+.dot-graph .react-flow__edge:hover .react-flow__edge-textwrapper { opacity: 1 !important; }
+
+/* Dòng năng lượng mượt dọc cạnh nổi bật (Luồng, đường đi, AI tô sáng) + vòng nhịp nhẹ trên nút đang chọn. */
+.dot-graph .react-flow__edge.animated .react-flow__edge-path {
+  stroke-dasharray: 8 5;
+  animation: nx-edge-flow .95s linear infinite;
+}
+.box-node.strong {
+  animation: nx-node-pulse 2.2s ease-in-out infinite;
+}
+@keyframes nx-edge-flow {
+  from { stroke-dashoffset: 26; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes nx-node-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--node-c) 22%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--node-c) 12%, transparent); }
+}
+
+/* 2. NodeInspector: huy hiệu màu loại nút + đường dẫn ngắt đúng dấu `/` thay vì cắt giữa chữ. */
+.inspector .inspector-kind-pill,
+.report-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--kind-c, var(--blue)) 32%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--kind-c, var(--blue)) 11%, transparent);
+  font-size: 11px;
+  font-weight: 500;
+}
+.inspector .inspector-path {
+  word-break: normal;
+  overflow-wrap: break-word;
+  font-size: 11.5px;
+  color: var(--color-muted);
+}
+
+/* 3. Flows: chống tràn/cắt chữ ở danh sách luồng, danh sách bước và khung mã xem trước + thanh tiến độ phát luồng. */
+.flow-list-col,
+.step-panel-col { min-width: 0; }
+.flow-card { width: 100%; min-width: 0; overflow: hidden; }
+.flow-card-title { gap: 6px; min-width: 0; }
+.flow-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-card-kind { flex: none; }
+.step-row, .flow-step { min-width: 0; }
+.step-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-detail-card { min-width: 0; }
+.detail-node-name, .detail-location { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-code { max-width: 100%; overflow: auto; }
+.player-bar { position: relative; }
+.player-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+}
+.player-progress > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--magenta), var(--blue));
+  transition: width .25s cubic-bezier(.22, .9, .25, 1);
+}
+
+/* 4. MapView: chip gợi ý thao tác gọn gàng ở góc dưới phải. */
+.map-hint {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 3;
+  padding: 4px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-raised, var(--color-surface)) 90%, transparent);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* 5. ReportView: 4 thẻ KPI đầu trang + thanh tỷ lệ ngang nhỏ + hàng bảng rõ khi rê chuột. */
+.report-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0 16px;
+}
+.report-kpi {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--kpi-tone, var(--blue)) 26%, var(--color-border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--kpi-tone, var(--blue)) 6%, var(--color-surface));
+  animation: nx-card-enter .28s cubic-bezier(.22, .9, .25, 1) backwards;
+}
+.report-kpi:nth-child(2) { animation-delay: 45ms; }
+.report-kpi:nth-child(3) { animation-delay: 90ms; }
+.report-kpi:nth-child(4) { animation-delay: 135ms; }
+.report-kpi strong { font-size: 20px; font-weight: 650; line-height: 1.2; color: var(--color-text); }
+.report-kpi span { font-size: 11px; color: var(--color-muted); }
+.report-view tbody tr:hover td { background: color-mix(in srgb, var(--color-text) 4%, transparent); }
+.report-bar-cell { display: inline-flex; align-items: center; gap: 8px; }
+.report-mini-bar {
+  display: inline-block;
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-text) 9%, transparent);
+}
+.report-mini-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--blue); }
+.report-mini-bar-teal > span { background: var(--teal); }
+@media (max-width: 720px) {
+  .report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 6. ChangesPanel (Vùng ảnh hưởng): hàng có cấu trúc rõ ràng, huy hiệu điểm rủi ro & số bước thay tường gạch chân. */
+.changes-panel .changes-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  margin-bottom: 4px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-text) 2.5%, var(--color-surface));
+  transition: border-color .14s ease, background-color .14s ease;
+}
+.changes-panel .changes-row:hover {
+  border-color: color-mix(in srgb, var(--color-text) 18%, var(--color-border));
+  background: color-mix(in srgb, var(--color-text) 5%, var(--color-surface));
+}
+.changes-row-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.changes-panel .changes-row button.entry {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+  font-weight: 500;
+  color: var(--color-text);
+}
+.changes-panel .changes-row button.entry:hover { text-decoration: underline; }
+.changes-panel .changes-row button.link {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--blue) 11%, transparent);
+  color: var(--blue);
+  font-size: 11px;
+  text-decoration: none;
+}
+.changes-panel .changes-row button.link:hover {
+  background: color-mix(in srgb, var(--blue) 20%, transparent);
+}
+.changes-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.changes-score {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--amber) 18%, transparent);
+  color: var(--amber);
+  font-weight: 600;
+}
+.changes-hop {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+  color: var(--color-muted);
+}
+
+/* 7. TourPanel: thanh tiến độ bước tham quan + nhấn bước hiện tại. */
+.tour-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.tour-head h3 { margin: 0; }
+.tour-counter { font-size: 11px; color: var(--color-muted); white-space: nowrap; }
+.tour-progress {
+  height: 4px;
+  margin-bottom: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-text) 9%, transparent);
+}
+.tour-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--blue), var(--teal));
+  transition: width .25s cubic-bezier(.22, .9, .25, 1);
+}
+.tour li.cur .tour-step {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--color-border));
+  border-left: 3px solid var(--blue);
+  background: color-mix(in srgb, var(--blue) 9%, var(--color-surface));
+}
+
+/* 8. Hộp thoại xác nhận tiếng Việt + hiệu ứng mở modal mượt. */
+:is(.modal-backdrop > .modal, dialog.modal) {
+  animation: modal-enter .15s cubic-bezier(.22, .9, .25, 1) backwards;
+}
+.confirm-dialog-message {
+  margin: 4px 0 8px;
+  line-height: 1.55;
+  white-space: pre-line;
+  color: var(--color-text);
+}
+
+@keyframes nx-card-enter {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-graph .react-flow__edge.animated .react-flow__edge-path,
+  .box-node.strong,
+  .report-kpi,
+  :is(.modal-backdrop > .modal, dialog.modal),
+  .player-progress > span,
+  .tour-progress > span {
+    animation: none !important;
+    transition: none !important;
+  }
+}

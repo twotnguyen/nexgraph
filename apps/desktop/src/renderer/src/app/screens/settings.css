@@ -126,7 +126,7 @@
 /* Điều khiển: ô chọn và nút cao 28px, ô nhập 32px, bo 6. */
 .settings-wu select { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
 .settings-wu input:not([type='checkbox'], [type='radio'], [type='search']) { height: 32px; padding: 0 10px; border-radius: 6px; font-size: 13px; }
-.settings-wu .settings-section button { min-height: 28px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
+.settings-wu .settings-section button:not(.switch, .link) { min-height: 28px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
 .settings-wu .settings-section button.link { min-height: 0; padding: 0 4px; }
 .settings-wu .field { display: grid; gap: 6px; margin-top: 12px; }
 .settings-wu .field label { font-size: 13px; }

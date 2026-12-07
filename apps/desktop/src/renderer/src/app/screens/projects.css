@@ -1,27 +1,68 @@
-/* Màn Dự án: khung chung ở welcome.css. Dự án gần đây hiện tên, đường dẫn mờ cắt bớt, ngày lập chỉ mục; nút phụ hiện khi rê chuột. */
-.projects-wu .recent { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.projects-wu .recent > li { position: relative; display: flex; align-items: center; min-width: 0; }
+/* Màn Dự án: danh sách dự án gần đây hiện rõ trạng thái lập chỉ mục, ngày, và nút thêm vào Graph chung không bị ẩn hoàn toàn. */
+.projects-wu .recent { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.projects-wu .recent > li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: 7px;
+  transition: background-color .14s ease;
+}
+.projects-wu .recent > li:hover { background: color-mix(in srgb, var(--color-text) 5%, transparent); }
+.projects-wu .recent-open { flex: 1; min-width: 0; }
+.projects-wu .recent > li:hover .recent-open { background: transparent; }
+
+.recent-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--color-muted) 55%, transparent);
+  background: transparent;
+}
+.recent-dot.is-indexed {
+  border-color: var(--green);
+  background: var(--green);
+}
+
 .projects-wu .recent-identity { display: flex; flex: 1; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
 .projects-wu .recent-identity b { flex: none; font-weight: 500; }
 .projects-wu .recent-identity .mono { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .projects-recent-date { flex: none; color: var(--color-muted); font-size: 11px; white-space: nowrap; }
+
+.recent-row-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+}
 .projects-wu .recent-remove {
-  position: absolute;
-  right: 4px;
-  display: none;
-  width: 22px;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
   min-width: 0;
-  height: 22px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 6px;
-  background: var(--color-surface);
+  background: transparent;
   color: var(--color-muted);
+  transition: opacity .15s ease, background-color .15s ease, color .15s ease;
 }
-.projects-wu .recent-join { right: 30px; }
-.projects-wu .recent > li:is(:hover, :focus-within) .recent-remove { display: grid; place-items: center; }
-.projects-wu .recent > li:is(:hover, :focus-within) .projects-recent-date { visibility: hidden; }
-.projects-wu .recent-remove:hover:not(:disabled) { background: color-mix(in srgb, var(--color-text) 10%, var(--color-surface)); color: var(--color-text); }
+/* Nút thêm vào Graph chung luôn hiện nhẹ (fix #7: không ẩn display:none); nút Xóa hiện rõ hơn khi rê chuột/focus. */
+.projects-wu .recent-join { opacity: .62; }
+.projects-wu .recent-delete { opacity: .35; }
+.projects-wu .recent > li:is(:hover, :focus-within) .recent-remove { opacity: 1; }
+.projects-wu .recent-join:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
+  color: var(--violet);
+}
+.projects-wu .recent-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
+  color: var(--color-text);
+}
 .projects-wu .recent-remove svg { width: 13px; height: 13px; }
 .projects-wu .recent-open:focus-visible, .projects-wu .recent-remove:focus-visible { outline-offset: -2px; }
 

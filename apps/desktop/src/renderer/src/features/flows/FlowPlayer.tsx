@@ -60,6 +60,7 @@ export function FlowPlayer({ count, index, onChange }: Props) {
   }
 
   const stepLabel = vi.flows.step(index + 1, count)
+  const pct = count > 0 ? Math.min(100, Math.round(((index + 1) / count) * 100)) : 0
 
   return (
     <div
@@ -69,6 +70,9 @@ export function FlowPlayer({ count, index, onChange }: Props) {
       tabIndex={0}
       onKeyDown={onKeyDown}
     >
+      <div className="player-progress" aria-hidden="true">
+        <span style={{ width: `${pct}%` }} />
+      </div>
       <div className="player-controls">
         <button
           type="button"
