@@ -9,7 +9,12 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.db import (
+    UnsafeDatabasePathError,
+    connect_sqlite,
+    open_graph_db,
+    validate_db_path,
+)
 
 
 class GraphWriteBusy(RuntimeError):
@@ -27,8 +32,11 @@ def is_busy_error(exc: BaseException) -> bool:
 @contextmanager
 def graph_writer(path: Path) -> Iterator[Path]:
     """Khóa ghi dùng chung giữa app và lệnh refresh; đóng tệp sẽ nhả khóa."""
+    validate_db_path(path)
     path = path.resolve()
     lock_path = path.with_name(f".{path.name}.writer-lock")
+    if lock_path.is_symlink():
+        raise UnsafeDatabasePathError(f"Từ chối tệp khoá symlink không an toàn: {lock_path}")
     with lock_path.open("a+b") as handle:
         try:
             if os.name == "nt":
@@ -70,7 +78,8 @@ def publish_stage(stage: sqlite3.Connection, live_path: Path, *, timeout: float 
     đặt `journal_size_limit` rồi cắt WAL ngay sau khi xong. Refresh tăng dần không đi qua đây nữa
     (một giao dịch trên CSDL thật), nên rủi ro này chỉ còn ở lập chỉ mục đầy đủ.
     """
-    with closing(sqlite3.connect(f"{live_path.as_uri()}?mode=rw", uri=True)) as live:
+    validate_db_path(live_path)
+    with closing(connect_sqlite(f"{live_path.as_uri()}?mode=rw", uri=True)) as live:
         live.execute(f"PRAGMA journal_size_limit = {WAL_SIZE_LIMIT}")
         backup_graph(stage, live, timeout=timeout)
         try:
@@ -87,10 +96,13 @@ def stage_graph(path: Path) -> Iterator[tuple[Path, sqlite3.Connection]]:
         scratch = (stage_path, *(stage_path.with_name(stage_path.name + suffix)
                                  for suffix in ("-wal", "-shm", "-journal")))
         for file in scratch:
+            if file.is_symlink():
+                raise UnsafeDatabasePathError(f"Từ chối tệp staging symlink không an toàn: {file}")
             file.unlink(missing_ok=True)  # dọn phần còn lại nếu engine trước bị dừng
         try:
-            with closing(sqlite3.connect(f"{live_path.as_uri()}?mode=ro", uri=True)) as live:
-                with closing(sqlite3.connect(stage_path)) as copy:
+            validate_db_path(live_path)
+            with closing(connect_sqlite(f"{live_path.as_uri()}?mode=ro", uri=True)) as live:
+                with closing(connect_sqlite(stage_path)) as copy:
                     backup_graph(live, copy)
             # Chỉ nâng cấp schema trên bản tạm để lỗi vẫn giữ nguyên bản đã công bố.
             with closing(open_graph_db(stage_path)) as stage:

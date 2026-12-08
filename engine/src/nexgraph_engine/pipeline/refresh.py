@@ -11,6 +11,7 @@ import json
 import time
 from pathlib import Path
 
+from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
 from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline
 from nexgraph_engine.pipeline.applied import applied_manifest, built_with_legacy, mark_applied
 from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
@@ -61,7 +62,7 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
     from nexgraph_engine.pipeline.legacy_refresh import RefreshResult
 
     root = Path(root)
-    out = root / ".nexgraph"
+    out = ensure_safe_nexgraph_path(root)
     started = time.perf_counter()
     manifest_path = out / "manifest.json"
     # So với manifest ĐÃ NẠP, không với manifest.json: job/refresh dở có thể đã cho nó đi trước graph.db.

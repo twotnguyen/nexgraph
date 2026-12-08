@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.core.ids import is_valid_uuid
 
 # Mã lỗi ổn định cho các nhánh của `graphify.security.validate_url`, để desktop dịch sang tiếng Việt
 # (A3 #8). Thứ tự quan trọng: mẫu cụ thể trước mẫu chung `Blocked URL`.
@@ -29,7 +30,11 @@ def url_error(exc: ValueError) -> ApiError:
 
 def sources_root(data_dir: Path | None, project_id: str | None) -> Path | None:
     """`<data_dir>/sources/<pid>/`: gốc phụ của dự án, hiện trong graph dưới dạng `sources/…`."""
-    return Path(data_dir) / "sources" / project_id if data_dir is not None and project_id else None
+    if data_dir is None or not project_id:
+        return None
+    if not is_valid_uuid(project_id):
+        raise ValueError(f"Mã dự án không phải UUID hợp lệ: {project_id!r}")
+    return Path(data_dir) / "sources" / project_id
 
 
 _INDEX = ".urls.json"  # tên tệp → URL gốc; bắt đầu bằng "." nên discovery bỏ qua

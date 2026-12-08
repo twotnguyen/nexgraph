@@ -19,6 +19,7 @@ from pathlib import Path
 from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, write_pipeline_graph_html
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
 from nexgraph_engine.pipeline.legacy_indexer import ProgressEvent
 from nexgraph_engine.pipeline.applied import forget_applied, is_compat_build
 from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode, project_code_support
@@ -140,7 +141,7 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     sự kiện kết thúc qua `on_event` để `JobManager` không công bố đồ thị dở.
     """
     root = Path(root).resolve()
-    out = root / ".nexgraph"
+    out = ensure_safe_nexgraph_path(root)
     started = time.perf_counter()
     total = len(FULL_STEPS)
 

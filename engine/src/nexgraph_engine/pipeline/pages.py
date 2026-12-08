@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 
 from nexgraph_engine.analysis.export import run as export_run
-from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path, open_graph_db
 from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -34,7 +34,7 @@ def export_project_pages(
     """Dựng bộ trang HTML + `graph.json` vào `<root>/.nexgraph/` cho dự án `in_project` và rebrand ADR 0025."""
     if storage != "in_project":
         return []
-    out = Path(root) / ".nexgraph"
+    out = ensure_safe_nexgraph_path(root)
     warnings = export_run.write_pipeline_pages(store, out, project_name, lang=lang)
     rebrand_exported(out)
     return warnings

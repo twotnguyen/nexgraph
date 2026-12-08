@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Literal
 
+from nexgraph_engine.core.ids import is_valid_sha256, is_valid_uuid
 from nexgraph_engine.core.text.keywords import search_keywords
 from nexgraph_engine.core.schema.db import GRAPH_SCHEMA_VERSION
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
@@ -42,7 +43,12 @@ class GraphStore:
     def init_project(self, name: str, has_git: bool, project_id: str | None = None) -> str:
         row = self.conn.execute("SELECT ma_du_an FROM du_an").fetchone()
         if row:
-            return row["ma_du_an"]
+            existing = row["ma_du_an"]
+            if not is_valid_uuid(existing):
+                raise ValueError(f"Mã dự án trong CSDL không phải UUID hợp lệ: {existing!r}")
+            return existing
+        if project_id is not None and not is_valid_uuid(project_id):
+            raise ValueError(f"Mã dự án không phải UUID hợp lệ: {project_id!r}")
         pid = project_id or str(uuid.uuid4())
         self.conn.execute(
             "INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES (?, ?, ?, ?, ?)",
@@ -53,7 +59,12 @@ class GraphStore:
 
     def project_id(self) -> str | None:
         row = self.conn.execute("SELECT ma_du_an FROM du_an").fetchone()
-        return row["ma_du_an"] if row else None
+        if not row:
+            return None
+        pid = row["ma_du_an"]
+        if not is_valid_uuid(pid):
+            raise ValueError(f"Mã dự án trong CSDL không phải UUID hợp lệ: {pid!r}")
+        return pid
 
     def begin_run(self, files_total: int = 0, commit_sha: str | None = None, *,
                   kind: Literal["day_du", "tang_dan"] = "day_du", subdir: str | None = None,
@@ -132,7 +143,10 @@ class GraphStore:
         self.conn.execute("INSERT INTO moc_tep (duong_dan_tuong_doi, ma_bam) SELECT duong_dan_tuong_doi, ma_bam FROM tep")
 
     def baseline(self) -> dict[str, str]:
-        return {r[0]: r[1] for r in self.conn.execute("SELECT duong_dan_tuong_doi, ma_bam FROM moc_tep")}
+        return {
+            r[0]: (r[1] if is_valid_sha256(r[1]) else "")
+            for r in self.conn.execute("SELECT duong_dan_tuong_doi, ma_bam FROM moc_tep")
+        }
 
     def set_run_state(self, run_id: int, state: RunState, *, files_done: int | None = None,
                       files_total: int | None = None, error: str | None = None) -> None:
@@ -255,6 +269,8 @@ class GraphStore:
 
     # --- ghi --------------------------------------------------------------------------
     def add_file(self, run_id: int, rec: FileRec) -> int:
+        if not is_valid_sha256(rec.sha256):
+            raise ValueError(f"Mã băm sha256 không hợp lệ cho tệp {rec.rel_path!r}")
         cur = self.conn.execute(
             "INSERT INTO tep (duong_dan_tuong_doi, ngon_ngu, kich_thuoc, mtime, ma_bam, la_kiem_thu, ma_lan)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -305,6 +321,8 @@ class GraphStore:
 
     def update_file_stat(self, rel_path: str, *, size: int, mtime: int, sha256: str) -> None:
         """Làm mới kích thước/mtime/sha256 của tệp đã có, đọc từ đĩa (NG-IMP-2)."""
+        if not is_valid_sha256(sha256):
+            raise ValueError(f"Mã băm sha256 không hợp lệ cho tệp {rel_path!r}")
         self.conn.execute("UPDATE tep SET kich_thuoc = ?, mtime = ?, ma_bam = ? WHERE duong_dan_tuong_doi = ?",
                           (size, mtime, sha256, rel_path))
 
@@ -425,10 +443,17 @@ class GraphStore:
         return row["ma_khoi"] if row else None
 
     # --- cập nhật tăng dần (kế hoạch con 4) -------------------------------------------------
+    @staticmethod
+    def _file_rec(r: sqlite3.Row) -> FileRec:
+        raw_sha = r["ma_bam"]
+        sha = raw_sha if is_valid_sha256(raw_sha) else ""
+        return FileRec(
+            rel_path=r["duong_dan_tuong_doi"], language=r["ngon_ngu"], size=r["kich_thuoc"],
+            mtime=r["mtime"], sha256=sha, is_test=bool(r["la_kiem_thu"]),
+        )
+
     def file_records(self) -> dict[str, FileRec]:
-        return {r["duong_dan_tuong_doi"]: FileRec(r["duong_dan_tuong_doi"], r["ngon_ngu"], r["kich_thuoc"], r["mtime"],
-                                                  r["ma_bam"], bool(r["la_kiem_thu"]))
-                for r in self.conn.execute("SELECT * FROM tep")}
+        return {r["duong_dan_tuong_doi"]: self._file_rec(r) for r in self.conn.execute("SELECT * FROM tep")}
 
     def touch_file(self, rec: FileRec) -> None:
         """Nội dung không đổi (cùng mã băm) nhưng kích thước/mtime khác: chỉ làm mới dấu vết để lần sau khỏi băm lại."""
@@ -452,6 +477,8 @@ class GraphStore:
                      refs: list[UnresolvedRef], bindings: dict[str, dict[str, str]],
                      errors: list[tuple[str, str]]) -> None:
         """Thay nội dung một tệp đã có tại chỗ: nút còn giữ nguyên `id_nut` (cạnh đi vào còn nguyên)."""
+        if not is_valid_sha256(rec.sha256):
+            raise ValueError(f"Mã băm sha256 không hợp lệ cho tệp {rec.rel_path!r}")
         c = self.conn
         c.execute("UPDATE tep SET ngon_ngu = ?, kich_thuoc = ?, mtime = ?, ma_bam = ?, la_kiem_thu = ?, ma_lan = ?"
                   " WHERE duong_dan_tuong_doi = ?",
@@ -609,8 +636,7 @@ class GraphStore:
             "SELECT * FROM tep WHERE duong_dan_tuong_doi = ?", (rel_path,)).fetchone()
         if not r:
             return None
-        return FileRec(rel_path=r["duong_dan_tuong_doi"], language=r["ngon_ngu"], size=r["kich_thuoc"],
-                       mtime=r["mtime"], sha256=r["ma_bam"], is_test=bool(r["la_kiem_thu"]))
+        return self._file_rec(r)
 
     def neighbors(self, node_id: str, *, types: set[EdgeType] | None = None,
                   direction: Literal["in", "out", "both"] = "both", depth: int = 1,

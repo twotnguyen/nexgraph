@@ -16,7 +16,7 @@ from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 from nexgraph_engine.indexing.docs.text import doc_text
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.analysis.impact.analyze import analyze
-from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.ids import EXTERNAL_FILE, is_valid_sha256
 from nexgraph_engine.indexing.index.extra_sources import is_source_language, is_source_path
 from nexgraph_engine.indexing.index.discovery import DOC_LANGUAGES, FULL_SUPPORT, language_of, sha256_file, source_path
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source, safe_project_path
@@ -94,7 +94,15 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
     cached_text = record.language in ("media", "google_workspace")
     snapshot = source.read(file, path) if source and not cached_text else None
     if cached_text:  # audio/video, lối tắt Google: phục vụ chữ đã lưu lúc index, không đọc lại tệp hay gọi gws
-        cached = transcript_dir / f"{record.sha256}.txt" if transcript_dir else None
+        if not is_valid_sha256(record.sha256):
+            raise ApiError(400, "bad_graph_data", f"Mã băm tệp không hợp lệ trong CSDL: {file}")
+        cached: Path | None = None
+        if transcript_dir is not None:
+            base = transcript_dir.resolve()
+            candidate = base / f"{record.sha256}.txt"
+            if candidate.is_symlink() or (candidate.exists() and not candidate.resolve().is_relative_to(base)):
+                raise ApiError(400, "bad_path", "Đường dẫn bản chép lời không an toàn")
+            cached = candidate
         if cached is None or not cached.is_file():
             raise ApiError(404, "no_text", f"Chưa có nội dung chữ cho {file}")
         lines = cached.read_text(encoding="utf-8").splitlines()

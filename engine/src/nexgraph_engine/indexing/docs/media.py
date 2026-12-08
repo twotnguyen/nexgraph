@@ -7,6 +7,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from nexgraph_engine.adapters.graphify.ingest import transcribe as gt
+from nexgraph_engine.core.ids import is_valid_sha256
 
 MISSING_WHISPER = "Cần cài faster-whisper để chép lời"
 
@@ -24,13 +25,23 @@ def has_gws() -> bool:
     return shutil.which("gws") is not None
 
 
+def _transcript_path(out_dir: Path, sha: str) -> Path:
+    if not is_valid_sha256(sha):
+        raise ValueError(f"Mã băm sha256 không hợp lệ: {sha!r}")
+    base = Path(out_dir).resolve()
+    cached = base / f"{sha}.txt"
+    if cached.is_symlink():
+        raise ValueError(f"Từ chối bản chép lời symlink: {cached}")
+    return cached
+
+
 def google_text(path: Path, sha: str, out_dir: Path) -> str:
     """Chữ của lối tắt Google Workspace, xuất bằng `gws` qua graphify và lưu theo mã băm như bản chép lời."""
     from tempfile import TemporaryDirectory
 
     from nexgraph_engine.adapters.graphify.extract import xlsx_to_markdown
     from nexgraph_engine.adapters.graphify.ingest import convert_google_workspace_file
-    cached = Path(out_dir) / f"{sha}.txt"
+    cached = _transcript_path(out_dir, sha)
     if cached.is_file():
         return cached.read_text(encoding="utf-8")
     with TemporaryDirectory(prefix="nexgraph-gws-") as tmp:
@@ -52,7 +63,7 @@ def tools_available() -> dict[str, bool]:
 
 def transcript_for(path: Path, sha: str, out_dir: Path, *, cancel: threading.Event | None = None) -> str:
     """Bản chép lời lưu theo mã băm tệp trong thư mục dữ liệu app (không ghi vào project, không trùng tên giữa thư mục)."""
-    cached = Path(out_dir) / f"{sha}.txt"
+    cached = _transcript_path(out_dir, sha)
     if cached.is_file():
         return cached.read_text(encoding="utf-8")
     # Không gọi gt.transcribe(): nó cache theo tên tệp và print ra stdout.

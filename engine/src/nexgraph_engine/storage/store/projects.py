@@ -9,7 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from nexgraph_engine.core.schema.db import SchemaOutdatedError, SchemaVersionError, open_app_db, open_graph_db
+from nexgraph_engine.core.ids import is_valid_uuid
+from nexgraph_engine.core.schema.db import (
+    SchemaOutdatedError,
+    SchemaVersionError,
+    UnsafeDatabasePathError,
+    connect_sqlite,
+    ensure_safe_nexgraph_path,
+    open_app_db,
+    open_graph_db,
+    validate_db_path,
+)
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 NEXGRAPH_DIR = ".nexgraph"
@@ -50,7 +60,15 @@ class ProjectRegistry:
         if not root.is_dir():
             raise ProjectPathError(f"Không phải thư mục: {root}")
         root = root.resolve()
-        in_project_db = root / NEXGRAPH_DIR / "graph.db"
+        try:
+            ensure_safe_nexgraph_path(root)
+            in_project_db = ensure_safe_nexgraph_path(root, "graph.db")
+            validate_db_path(in_project_db)
+            ensure_safe_nexgraph_path(root, ".gitignore")
+        except UnsafeDatabasePathError as exc:
+            raise ProjectPathError(str(exc)) from exc
+        if in_project_db.exists() and not in_project_db.is_file():
+            raise ProjectPathError(f"Đường dẫn graph.db không phải tệp hợp lệ: {in_project_db}")
 
         known_id = self._id_for_path(root)
         if in_project_db.exists():
@@ -64,13 +82,23 @@ class ProjectRegistry:
                 graph_db, storage = app_db, "app_dir"
             else:
                 graph_db, storage = self._create_storage(root, project_id, in_project_db)
+        self._assert_id_not_hijacking(project_id, root, graph_db)
         is_git = (root / ".git").exists()
-        conn = open_graph_db(graph_db)
         try:
-            # Lần mở đồng thời có thể đã ghi id khác vào graph.db: dùng id thật trong CSDL.
-            project_id = GraphStore(conn).init_project(root.name, is_git, project_id)
-        finally:
-            conn.close()
+            conn = open_graph_db(graph_db)
+            try:
+                # Lần mở đồng thời có thể đã ghi id khác vào graph.db: dùng id thật trong CSDL.
+                project_id = GraphStore(conn).init_project(root.name, is_git, project_id)
+            finally:
+                conn.close()
+        except (ProjectPathError, ProjectGraphUnreadable, SchemaVersionError):
+            raise
+        except UnsafeDatabasePathError as exc:
+            raise ProjectPathError(str(exc)) from exc
+        except (sqlite3.Error, ValueError) as exc:
+            raise ProjectGraphUnreadable(
+                f"Không đọc/khởi tạo được CSDL đồ thị {graph_db} ({type(exc).__name__}: {exc})") from exc
+        self._assert_id_not_hijacking(project_id, root, graph_db)
         return self._remember(project_id, root, storage, graph_db, is_git)
 
     def list_projects(self) -> list[ProjectInfo]:
@@ -83,6 +111,8 @@ class ProjectRegistry:
         return [self._info(r) for r in rows]
 
     def get(self, project_id: str) -> ProjectInfo | None:
+        if not is_valid_uuid(project_id):
+            return None
         conn = open_app_db(self._app_db, read_only=True)
         try:
             visible = self._visible(conn)
@@ -136,7 +166,32 @@ class ProjectRegistry:
         return "da_go = 0" if conn.execute("PRAGMA user_version").fetchone()[0] >= 2 else "1"
 
     def _app_dir_db(self, project_id: str) -> Path:
+        if not is_valid_uuid(project_id):
+            raise ProjectPathError(f"Mã dự án không phải UUID hợp lệ: {project_id!r}")
         return self.app_data_dir / "projects" / project_id / "graph.db"
+
+    def _path_for_id(self, project_id: str) -> Path | None:
+        conn = open_app_db(self._app_db, read_only=True)
+        try:
+            row = conn.execute("SELECT duong_dan_tuyet_doi FROM du_an_da_mo WHERE ma_du_an = ?",
+                               (project_id,)).fetchone()
+        finally:
+            conn.close()
+        return Path(row["duong_dan_tuyet_doi"]) if row else None
+
+    def _assert_id_not_hijacking(self, project_id: str, root: Path, graph_db: Path) -> None:
+        """Chặn repo lạ giả `ma_du_an` trùng một dự án khác vẫn còn tồn tại trên đĩa (ON CONFLICT hijack, H-04)."""
+        existing = self._path_for_id(project_id)
+        if existing is None or not existing.exists():
+            return
+        try:
+            existing_resolved = existing.resolve()
+        except OSError:
+            existing_resolved = existing
+        if existing_resolved != root:
+            raise ProjectGraphUnreadable(
+                f"Mã dự án {project_id} trong {graph_db} trùng với dự án khác đang tồn tại: {existing_resolved}"
+            )
 
     def _id_for_path(self, root: Path) -> str | None:
         conn = open_app_db(self._app_db, read_only=True)
@@ -149,15 +204,18 @@ class ProjectRegistry:
     @staticmethod
     def _read_id(graph_db: Path) -> str | None:
         try:
+            validate_db_path(graph_db)
             try:
                 conn = open_graph_db(graph_db, read_only=True)
             except SchemaOutdatedError:
-                conn = sqlite3.connect(f"{graph_db.resolve().as_uri()}?mode=ro", uri=True)
+                conn = connect_sqlite(f"{graph_db.resolve().as_uri()}?mode=ro", uri=True)
                 conn.row_factory = sqlite3.Row
             try:
                 row = conn.execute("SELECT ma_du_an FROM du_an").fetchone()
             finally:
                 conn.close()
+        except (UnsafeDatabasePathError, SchemaVersionError):
+            raise
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc).lower():
                 # Tệp rỗng: engine bị kill sau khi tạo tệp, trước khi có schema — mở lại tạo schema mới.
@@ -171,13 +229,20 @@ class ProjectRegistry:
             logger.warning("Không đọc được mã dự án trong %s", graph_db, exc_info=True)
             raise ProjectGraphUnreadable(
                 f"Không đọc được CSDL đồ thị {graph_db} ({type(exc).__name__}: {exc})") from exc
-        return row["ma_du_an"] if row else None
+        if not row:
+            return None
+        pid = row["ma_du_an"]
+        if not is_valid_uuid(pid):
+            raise ProjectGraphUnreadable(
+                f"Mã dự án trong CSDL đồ thị {graph_db} không phải UUID hợp lệ: {pid!r}"
+            )
+        return pid
 
     def _create_storage(self, root: Path, project_id: str, in_project_db: Path) -> tuple[Path, str]:
         try:
-            nexgraph_dir = in_project_db.parent
+            nexgraph_dir = ensure_safe_nexgraph_path(root)
             nexgraph_dir.mkdir(exist_ok=True)
-            ignore = nexgraph_dir / ".gitignore"
+            ignore = ensure_safe_nexgraph_path(root, ".gitignore")
             if not ignore.exists():
                 ignore.write_text("*\n", encoding="utf-8")
             open_graph_db(in_project_db).close()
@@ -217,11 +282,20 @@ class ProjectNotIndexed(RuntimeError):
 def resolve_graph_db(project: Path, data_dir: Path | None) -> Path:
     """Tìm CSDL đồ thị mà app đã tạo; không tạo mới (MCP không được ghi)."""
     root = project.resolve()
-    in_project = root / NEXGRAPH_DIR / "graph.db"
+    try:
+        ensure_safe_nexgraph_path(root)
+        in_project = ensure_safe_nexgraph_path(root, "graph.db")
+        validate_db_path(in_project)
+    except UnsafeDatabasePathError as exc:
+        raise ProjectPathError(str(exc)) from exc
     if in_project.is_file():
         return in_project
     if data_dir is not None and (data_dir / "app.db").is_file():
         for info in ProjectRegistry(data_dir, read_only=True).list_projects():
             if info.path.resolve() == root and info.graph_db.is_file():
+                try:
+                    validate_db_path(info.graph_db)
+                except UnsafeDatabasePathError as exc:
+                    raise ProjectPathError(str(exc)) from exc
                 return info.graph_db
     raise ProjectNotIndexed(f"Dự án chưa được lập chỉ mục trong NexGraph: {root}")

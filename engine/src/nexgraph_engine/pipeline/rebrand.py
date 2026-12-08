@@ -38,19 +38,23 @@ def rebrand_text(text: str) -> tuple[str, int]:
 
 
 def rebrand_exported(out_dir: Path) -> dict[str, int]:
-    """Đổi tên hiển thị trong báo cáo + 3 trang HTML đã xuất; trả số chỗ đổi theo tên tệp."""
+    """Đổi tên hiển thị trong báo cáo + 3 trang HTML đã xuất; đồng thời làm cứng mọi `*-callflow.html` (H-05)."""
+    from nexgraph_engine.analysis.export.callflow_security import harden_callflow_html
+
     out = Path(out_dir)
     targets = [out / name for name in EXPORTED] + sorted(out.glob(CALLFLOW_GLOB))
     counts: dict[str, int] = {}
     for path in targets:
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         new, hits = rebrand_text(text)
-        if hits:
+        if path.name.endswith("-callflow.html"):
+            new = harden_callflow_html(new)
+        if new != text:
             try:
                 path.write_text(new, encoding="utf-8")
             except OSError:

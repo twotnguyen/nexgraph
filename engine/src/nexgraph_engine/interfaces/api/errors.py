@@ -6,7 +6,12 @@ from pathlib import Path
 from fastapi.responses import JSONResponse
 
 from nexgraph_engine.core.errors import ApiError
-from nexgraph_engine.core.schema.db import SchemaOutdatedError, SchemaVersionError, open_graph_db
+from nexgraph_engine.core.schema.db import (
+    SchemaOutdatedError,
+    SchemaVersionError,
+    UnsafeDatabasePathError,
+    open_graph_db,
+)
 from nexgraph_engine.storage.store.publication import GraphWriteBusy, is_busy_error
 
 __all__ = ["ApiError", "error_response", "graph_error", "http_code", "open_graph_readonly"]
@@ -42,6 +47,8 @@ def graph_error(exc: BaseException) -> ApiError | None:
     (tệp chỉ đọc, khoá ghi, schema mới hơn) phải phân biệt được thay vì gộp vào `internal_error`.
     Thông điệp là câu cố định: không lộ đường dẫn hay chi tiết SQLite ra ngoài.
     """
+    if isinstance(exc, UnsafeDatabasePathError):
+        return ApiError(400, "bad_path", str(exc))
     if isinstance(exc, SchemaVersionError):
         return ApiError(400, "schema_version", str(exc))
     if isinstance(exc, SchemaOutdatedError):
@@ -71,6 +78,8 @@ def open_graph_readonly(path: Path) -> sqlite3.Connection:
     """Mở graph.db chỉ đọc; lỗi phiên bản schema thành ApiError thay vì 500."""
     try:
         return open_graph_db(path, read_only=True)
+    except UnsafeDatabasePathError as exc:
+        raise ApiError(400, "bad_path", str(exc)) from exc
     except SchemaVersionError as exc:
         raise ApiError(400, "schema_version", str(exc)) from exc
     except SchemaOutdatedError as exc:

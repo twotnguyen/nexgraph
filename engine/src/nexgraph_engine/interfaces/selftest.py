@@ -2,12 +2,13 @@ import importlib
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from importlib import resources
 from pathlib import Path
 
 from nexgraph_engine.adapters.graphify.extract import extract
 
-from nexgraph_engine.core.schema.db import load_sql
+from nexgraph_engine.core.schema.db import connect_sqlite, load_sql
 
 
 # Grammar graphify dùng (W2). tree_sitter_vb_dotnet không có wheel cho macOS Intel nên được phép thiếu ở đó.
@@ -44,7 +45,8 @@ def run_selftest() -> dict:
     # Kiểm tệp .sql có trong bản đóng gói và SQLite hiểu được schema (FTS5 contentless_delete).
     schema_ok = True
     try:
-        sqlite3.connect(":memory:").executescript(load_sql("graph"))
+        with closing(connect_sqlite(":memory:")) as mem:
+            mem.executescript(load_sql("graph"))
     except sqlite3.Error:
         schema_ok = False
     grammars, missing = _grammars()
