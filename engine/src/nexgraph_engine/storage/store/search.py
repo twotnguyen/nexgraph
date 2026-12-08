@@ -47,11 +47,14 @@ def search(conn: sqlite3.Connection, q: str, *, kinds: set[NodeKind] | None = No
     if kinds:
         where += f" AND n.loai_nut IN ({','.join('?' * len(kinds))})"
         args += sorted(k.value for k in kinds)
-    rows = conn.execute(
-        "SELECT n.*, t.duong_dan_tuong_doi AS file, t.ngon_ngu AS language"
-        " FROM nut_fts JOIN nut n ON n.ma_nut = nut_fts.rowid LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
-        f" WHERE {where} ORDER BY bm25(nut_fts, {BM25_WEIGHTS}) LIMIT ?",
-        [*args, min(limit * 5, MAX_CANDIDATES)]).fetchall()
+    try:
+        rows = conn.execute(
+            "SELECT n.*, t.duong_dan_tuong_doi AS file, t.ngon_ngu AS language"
+            " FROM nut_fts JOIN nut n ON n.ma_nut = nut_fts.rowid LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+            f" WHERE {where} ORDER BY bm25(nut_fts, {BM25_WEIGHTS}) LIMIT ?",
+            [*args, min(limit * 5, MAX_CANDIDATES)]).fetchall()
+    except sqlite3.OperationalError:
+        return []
     needle = q.strip().casefold()
     scored: list[tuple[Node, float]] = []
     for rank, row in enumerate(rows):  # rows đã theo bm25 tăng dần (tốt nhất trước)

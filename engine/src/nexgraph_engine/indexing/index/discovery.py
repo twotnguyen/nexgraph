@@ -67,7 +67,8 @@ CONFIG_LANGUAGES = frozenset({"json", "yaml", "package_manifest", "mcp_config"})
 MAX_MEDIA_BYTES = 500_000_000
 _TEST_DIRS = frozenset({"test", "tests", "__tests__", "integration_test"})
 _TEST_SUFFIXES = ("_test.dart", "_test.py", ".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx",
-                  ".test.js", ".spec.js", "_test.go", "Test.java", "Tests.java", "Test.cs", "Tests.cs",
+                  ".test.mts", ".spec.mts", ".test.js", ".spec.js", ".test.jsx", ".spec.jsx",
+                  "_test.go", "Test.java", "Tests.java", "Test.cs", "Tests.cs",
                   "_spec.rb", "_test.rb", "Test.kt", "Tests.kt", "_test.rs", "Test.php", "Tests.swift")
 
 

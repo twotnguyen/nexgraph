@@ -229,11 +229,22 @@ def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtracti
     scopes: dict[int, str] = {}  # start_byte của function_body -> id nút hàm/method
     used_ids: set[str] = set()
 
+    def _unique_id(qname: str, kind: NodeKind, line: int) -> tuple[str, str]:
+        nid = node_id(rel_path, qname, kind)
+        if nid not in used_ids:
+            return nid, qname
+        at = f"{qname}@{line}"
+        resolved_q, suffix_n = at, 1
+        nid = node_id(rel_path, resolved_q, kind)
+        while nid in used_ids:
+            suffix_n += 1
+            resolved_q = f"{at}.{suffix_n}"
+            nid = node_id(rel_path, resolved_q, kind)
+        return nid, resolved_q
+
     def add_node(kind: NodeKind, qname: str, label: str, n_start: TsNode, n_end: TsNode, sig: str | None,
                  parent_id: str) -> str:
-        nid = node_id(rel_path, qname, kind)
-        if nid in used_ids:  # getter/setter trùng tên hoặc khai báo lặp
-            nid = node_id(rel_path, f"{qname}@{n_start.start_point[0] + 1}", kind)
+        nid, _ = _unique_id(qname, kind, n_start.start_point[0] + 1)
         used_ids.add(nid)
         nodes.append(Node(id=nid, kind=kind, label=label, qualified_name=qname, file=rel_path,
                           line_start=n_start.start_point[0] + 1, line_end=_end_line(n_end), is_test=is_test,
@@ -351,12 +362,11 @@ def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtracti
                 base = base.prev_sibling
             if desc is None or base is None:
                 continue
-            nid = node_id(rel_path, desc, NodeKind.TEST)
-            qname = desc if nid not in used_ids else f"{desc}@{base.start_point[0] + 1}"
-            nodes.append(Node(id=node_id(rel_path, qname, NodeKind.TEST), kind=NodeKind.TEST, label=desc,
+            nid, qname = _unique_id(desc, NodeKind.TEST, base.start_point[0] + 1)
+            nodes.append(Node(id=nid, kind=NodeKind.TEST, label=desc,
                               qualified_name=qname, file=rel_path, line_start=base.start_point[0] + 1,
                               line_end=_end_line(sel), is_test=True))
-            used_ids.add(nodes[-1].id)
+            used_ids.add(nid)
             edges.append(Edge(source=fid, target=nodes[-1].id, type=EdgeType.DEFINES))
             test_ranges.append((base.start_byte, sel.end_byte, nodes[-1].id))
 

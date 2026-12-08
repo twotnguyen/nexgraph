@@ -22,7 +22,7 @@ from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
 from nexgraph_engine.pipeline.legacy_indexer import ProgressEvent
 from nexgraph_engine.pipeline.applied import forget_applied, is_compat_build
-from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode, project_code_support
+from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode, prefers_legacy_for_auto
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import FULL_STEPS, run_pipeline
 from nexgraph_engine.indexing.graphify_import import import_graph_json
@@ -134,14 +134,15 @@ def rebuild_flows_safely(store, root: Path) -> str | None:
 
 
 def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
-                       on_event, cancel) -> dict | None:
+                       on_event, cancel, out_dir: Path | None = None) -> dict | None:
     """Chạy pipeline + nạp chỉ mục trong `store` (bản staging của job).
 
     Trả dict kết quả job, hoặc `None` khi đã huỷ / vendor lỗi — cả hai trường hợp đều đã phát
     sự kiện kết thúc qua `on_event` để `JobManager` không công bố đồ thị dở.
     """
     root = Path(root).resolve()
-    out = ensure_safe_nexgraph_path(root)
+    out = Path(out_dir).resolve() if out_dir is not None else ensure_safe_nexgraph_path(root)
+    out.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     total = len(FULL_STEPS)
 
@@ -152,7 +153,7 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total, step_msg))
 
     # extract sắp ghi đè manifest.json: tới khi công bố xong, graph.db không khớp manifest nào đã biết.
-    forget_applied(root)
+    forget_applied(root, out_dir=out)
     result = run_pipeline(root, out, steps=FULL_STEPS, on_progress=progress, cancel=cancel,
                           extra_args=exclude_args(exclude), timeout=step_timeout())
     if result.cancelled:
@@ -209,6 +210,7 @@ def choose_index_pipeline(
     include_config: bool,
     exclude: list[str] | None = None,
     graphify_compat: bool | None = None,
+    out_dir: Path | None = None,
 ) -> tuple[str, str | None, bool]:
     """Chọn đường lập chỉ mục cho job đầy đủ (P1).
 
@@ -216,15 +218,15 @@ def choose_index_pipeline(
     - `NEXGRAPH_PIPELINE=legacy`: ép đường nhóm (`fallback_reason="env_legacy"`).
     - `NEXGRAPH_PIPELINE=graphify` hoặc `graphify_compat=True` (hoặc giữ mốc compat cũ khi `graphify_compat is None`):
       chạy Graphify nếu không có `fallback_reason`, ngược lại rơi về đường nhóm kèm lý do.
-    - Chế độ kết hợp mặc định (`auto`, không bật compat): dự án có tệp `FULL_SUPPORT` (TS/JS/Python/C#/Dart)
-      hoặc không có mã nguồn khác → mặc định chạy đường nhóm (`fallback_reason=None`); dự án chỉ có ngôn ngữ
-      ngoài (vd: Go/Rust thuần) → chạy Graphify (trừ khi có `fallback_reason`).
+    - Chế độ kết hợp mặc định (`auto`, không bật compat): chọn đường nhóm khi không có ngôn ngữ ngoài
+      hoặc tệp `FULL_SUPPORT` (TS/JS/Python/C#/Dart) chiếm đa số (≥ 50%); khi ngôn ngữ ngoài chiếm ưu thế
+      (vd: kho Go/Rust có vài script `.py`) → chạy Graphify (trừ khi có `fallback_reason`).
     """
     mode = pipeline_mode()
     if mode == LEGACY:
         return LEGACY, "env_legacy", False
 
-    want_compat = is_compat_build(root) if graphify_compat is None else bool(graphify_compat)
+    want_compat = is_compat_build(root, out_dir=out_dir) if graphify_compat is None else bool(graphify_compat)
     fb = fallback_reason(
         subdir=subdir, sources=sources, include_docs=include_docs, include_media=include_media,
         include_images=include_images, include_config=include_config, root=root,
@@ -234,8 +236,7 @@ def choose_index_pipeline(
             return GRAPHIFY, None, bool(want_compat)
         return LEGACY, fb, False
 
-    has_full, has_other = project_code_support(root, exclude=exclude)
-    if has_full or not has_other:
+    if prefers_legacy_for_auto(root, exclude=exclude):
         return LEGACY, None, False
     if fb is not None:
         return LEGACY, fb, False

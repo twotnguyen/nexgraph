@@ -32,7 +32,7 @@ def read_changes(root: Path, store: GraphStore) -> ChangeSet:
     from nexgraph_engine.analysis.changes.baseline import baseline_changes
     from nexgraph_engine.analysis.changes.gitdiff import git_changes_or_reason
 
-    cs, reason = git_changes_or_reason(root)
+    cs, reason = git_changes_or_reason(root, subdir=store.last_scope())
     if cs is not None:
         return cs
     base = baseline_changes(store)

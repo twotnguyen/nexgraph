@@ -19,11 +19,18 @@ def test_search_returns_ranked_hits(indexed):
     assert any(h["node"]["id"].endswith("AuthService.login#method") for h in hits)
 
 
-@pytest.mark.parametrize("q", ["", "%20%20", "%22%22", "***"])
+@pytest.mark.parametrize("q", ["", "%20%20"])
 def test_blank_query_is_400(indexed, q):
     api, pid = indexed
     r = api.get(f"/v1/projects/{pid}/search?q={q}")
     assert r.status_code == 400 and r.json()["error"]["code"] == "bad_param"
+
+
+@pytest.mark.parametrize("q", ['"', '""', "***", "()", "(((", "---"])
+def test_fts5_special_char_only_query_returns_200_empty(indexed, q):
+    api, pid = indexed
+    r = api.get(f"/v1/projects/{pid}/search", params={"q": q})
+    assert r.status_code == 200 and r.json() == []
 
 
 def test_params_validated(indexed):

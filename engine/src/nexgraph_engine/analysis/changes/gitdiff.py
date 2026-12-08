@@ -48,7 +48,10 @@ def _relevant(path: str) -> bool:
 
 def _parse_hunks(diff: str, modified: set[str]) -> dict[str, list[tuple[int, int]] | None]:
     """Đoạn dòng (phía mới) theo từng tệp sửa; tệp nhị phân ánh xạ sang `...` (bị bỏ) bằng khoá vắng mặt."""
-    header_to_path = {f"diff --git a/{p} b/{p}": p for p in modified}
+    header_to_path: dict[str, str] = {}
+    for p in modified:
+        header_to_path[f"diff --git {p} {p}"] = p
+        header_to_path[f"diff --git a/{p} b/{p}"] = p
     out: dict[str, list[tuple[int, int]] | None] = {}
     current: str | None = None
     for line in diff.splitlines():
@@ -69,7 +72,14 @@ def _parse_hunks(diff: str, modified: set[str]) -> dict[str, list[tuple[int, int
     return out
 
 
-def git_changes_or_reason(root: Path) -> tuple[ChangeSet | None, str | None]:
+def _in_subdir(path: str, subdir: str | None) -> bool:
+    if not subdir:
+        return True
+    prefix = subdir.strip("/")
+    return not prefix or path == prefix or path.startswith(prefix + "/")
+
+
+def git_changes_or_reason(root: Path, *, subdir: str | None = None) -> tuple[ChangeSet | None, str | None]:
     """(ChangeSet, None) nếu dùng được Git, ngược lại (None, lý do: no_git | not_repo | no_commit | failed)."""
     root = Path(root)
     if not (root / ".git").exists():
@@ -92,23 +102,23 @@ def git_changes_or_reason(root: Path) -> tuple[ChangeSet | None, str | None]:
             if code in "RC":
                 old, new = status[i + 1], status[i + 2]
                 i += 3
-                if _relevant(new):
+                if _relevant(new) and _in_subdir(new, subdir):
                     entries[new] = FileChange(new, "R", old, None)
             else:
                 path = status[i + 1]
                 i += 2
-                if _relevant(path):
+                if _relevant(path) and _in_subdir(path, subdir):
                     st = {"M": "M", "A": "A", "D": "D", "T": "M"}.get(code, "M")
                     entries[path] = FileChange(path, st, None, None)  # type: ignore[arg-type]
         for p in untracked:
-            if _relevant(p) and p not in entries:
+            if _relevant(p) and _in_subdir(p, subdir) and p not in entries:
                 entries[p] = FileChange(p, "A", None, None)
         ordered = sorted(entries.values(), key=lambda f: f.path)
         truncated = len(ordered) > MAX_FILES
         ordered = ordered[:MAX_FILES]
         modified = {f.path for f in ordered if f.status == "M"}
         if modified:
-            diff = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff", "-M", "--relative", "HEAD")
+            diff = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-prefix", "-M", "--relative", "HEAD")
             hunks = _parse_hunks(diff, modified)
             result = []
             for f in ordered:
@@ -127,8 +137,8 @@ def git_changes_or_reason(root: Path) -> tuple[ChangeSet | None, str | None]:
 
 
 def _is_binary_or_unknown(path: str, diff: str) -> bool:
-    return f"diff --git a/{path} b/{path}" in diff  # có khối nhưng bị gỡ vì nhị phân
+    return f"diff --git {path} {path}" in diff or f"diff --git a/{path} b/{path}" in diff  # có khối nhưng bị gỡ vì nhị phân
 
 
-def git_changes(root: Path) -> ChangeSet | None:
-    return git_changes_or_reason(root)[0]
+def git_changes(root: Path, *, subdir: str | None = None) -> ChangeSet | None:
+    return git_changes_or_reason(root, subdir=subdir)[0]

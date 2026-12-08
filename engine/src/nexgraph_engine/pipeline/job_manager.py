@@ -320,15 +320,16 @@ class JobManager:
                 from nexgraph_engine.pipeline.job import choose_index_pipeline, legacy_result, run_index_pipeline
                 from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY
 
+                storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
                 chosen, reason, compat_marker = choose_index_pipeline(
                     info.path,
                     subdir=subdir, sources=sources, include_docs=docs, include_media=media,
                     include_images=images, include_config=config, exclude=exclude,
-                    graphify_compat=graphify_compat,
+                    graphify_compat=graphify_compat, out_dir=storage_dir,
                 )
                 if chosen == GRAPHIFY:
                     index_result = run_index_pipeline(store, info.path, exclude=exclude,
-                                                      on_event=on_event, cancel=cancel)
+                                                      on_event=on_event, cancel=cancel, out_dir=storage_dir)
                     if index_result is None:
                         return  # đã phát sự kiện kết thúc (huỷ/lỗi), không công bố staging
                 else:
@@ -368,20 +369,23 @@ class JobManager:
                 from nexgraph_engine.pipeline.applied import mark_applied, mark_build
 
                 try:  # refresh sau phải đi đúng đường đã dựng graph.db (N2-E2-legacy-mix & P1)
-                    mark_build(info.path, index_result.get("pipeline") or LEGACY, compat=compat_marker)
+                    mark_build(info.path, index_result.get("pipeline") or LEGACY, compat=compat_marker,
+                               out_dir=storage_dir)
                 except OSError:
                     logger.warning("Không ghi được mốc đường dựng (dự án %s)", info.project_id, exc_info=True)
                 if index_result.get("pipeline") == GRAPHIFY:
                     try:  # mốc refresh tăng dần; lỗi ở đây chỉ làm refresh sau nạp lại toàn bộ
-                        mark_applied(info.path)
+                        mark_applied(info.path, out_dir=storage_dir)
                     except OSError:
                         logger.warning("Không ghi được manifest đã nạp (dự án %s)", info.project_id, exc_info=True)
-                elif info.storage == "in_project":
-                    # P2 & P3: dựng graph.html, *-callflow.html, graph.json và GRAPH_TREE.html từ SQLite cho đường nhóm.
+                else:
+                    # P2 & P3 + BUG-02: dựng trang Sơ đồ từ SQLite cho cả dự án `in_project` lẫn kho chỉ đọc `app_dir`.
                     from nexgraph_engine.pipeline.pages import export_project_pages
 
                     try:
-                        page_warnings = export_project_pages(store, info.path, info.name, storage=info.storage)
+                        page_warnings = export_project_pages(
+                            store, info.path, info.name, storage=info.storage, out_dir=storage_dir,
+                        )
                         if page_warnings:
                             index_result["page_warnings"] = page_warnings
                     except Exception:

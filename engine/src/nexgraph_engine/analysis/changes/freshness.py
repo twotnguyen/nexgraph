@@ -57,10 +57,11 @@ def _disk_changes(store: GraphStore, root: Path, sources_dir: Path | None = None
     return changed
 
 
-def freshness(store: GraphStore, root: Path, sources_dir: Path | None = None) -> dict:
+def freshness(store: GraphStore, root: Path, sources_dir: Path | None = None,
+              *, out_dir: Path | None = None) -> dict:
     run = store.last_completed_run()
-    built = built_pipeline(store, root)
-    expected = expected_pipeline(store, root) if built is not None else None
+    built = built_pipeline(store, root, out_dir=out_dir)
+    expected = expected_pipeline(store, root, out_dir=out_dir) if built is not None else None
     mismatch = built is not None and built != expected
     out: dict = {"indexed_at": run[0] if run else None, "index_commit": run[1] if run else None,
                  "head_commit": _git_head(root), "changed_files": None, "stale": mismatch,

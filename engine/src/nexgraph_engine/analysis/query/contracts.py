@@ -31,7 +31,8 @@ MAX_CODE_LINES = 2000
 CONVERTED_LANGUAGES = ("docx", "xlsx", "pdf", "html")  # HTML index qua bản Markdown: đọc lại cùng bản để khớp dòng
 
 
-def stats_json(store: GraphStore, root: Path, sources_dir: Path | None = None) -> dict:
+def stats_json(store: GraphStore, root: Path, sources_dir: Path | None = None,
+               *, out_dir: Path | None = None) -> dict:
     stats = store.stats()
     ext = store.file_record(EXTERNAL_FILE)
     if ext is not None:
@@ -44,7 +45,7 @@ def stats_json(store: GraphStore, root: Path, sources_dir: Path | None = None) -
         stats = {**stats, "files": max(0, stats["files"] - 1), "languages": langs}
     generic = sorted(lang for lang in stats["languages"] if lang not in FULL_SUPPORT and lang not in DOC_LANGUAGES
                      and lang != "external" and not is_source_language(lang))
-    return {**stats, "generic_languages": generic, **freshness(store, root, sources_dir)}
+    return {**stats, "generic_languages": generic, **freshness(store, root, sources_dir, out_dir=out_dir)}
 
 
 def get_node_json(store: GraphStore, node_id: str) -> dict:
@@ -138,13 +139,18 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
 
 
 def search_json(store: GraphStore, q: str, kinds, limit: int) -> list[dict]:
-    if build_match_query(q) is None:
-        # Câu toàn hư từ (vd "làm sao") trả cùng gợi ý thân thiện với ask/context (M5, review 23/11).
-        raise ApiError(400, "bad_param", NO_MATCH_SUGGESTION if has_words(q) else "Cần ít nhất một từ để tìm kiếm")
+    if not q.strip():
+        raise ApiError(400, "bad_param", "Cần ít nhất một từ để tìm kiếm")
     try:
         wanted = {NodeKind(k) for k in kinds if k} if kinds else None
     except ValueError as exc:
         raise ApiError(400, "bad_param", f"Loại nút không hợp lệ: {exc}") from exc
+    if build_match_query(q) is None:
+        # Câu toàn hư từ (vd "làm sao") trả cùng gợi ý thân thiện với ask/context (M5, review 23/11).
+        if has_words(q):
+            raise ApiError(400, "bad_param", NO_MATCH_SUGGESTION)
+        # Truy vấn chỉ gồm ký tự đặc biệt FTS5 (`"`, `*`, `()`…): trả rỗng 200 OK thay vì HTTP 400.
+        return []
     hits = search(store.conn, q, kinds=wanted, limit=limit)
     return [{"node": node_json(n), "score": score} for n, score in hits]
 

@@ -1,11 +1,12 @@
 """Đọc lại tệp nguồn bằng tree-sitter để lấy span, chữ ký và loại nút (NG-IMP-2).
 
 Không gọi resolver, không dựng lại đồ thị: chỉ parse cây cú pháp của tệp đã có nút trong
-`graph.json`. Grammar lấy từ các gói engine đã đóng gói (`tree_sitter_python`,
-`tree_sitter_typescript`), cùng bộ mà `index/generic.py` dùng cho bước trích xuất hiện có.
+`graph.json`. Grammar lấy từ các gói `tree-sitter-*` đã đóng gói sẵn trong engine
+(Python, TS/JS, Go, Rust, Java, C, C++, C#).
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,16 @@ logger = logging.getLogger(__name__)
 
 _PY_SUFFIXES = {".py", ".pyi"}
 _TS_SUFFIXES = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
+_GO_SUFFIXES = {".go"}
+_RS_SUFFIXES = {".rs"}
+_JAVA_SUFFIXES = {".java"}
+_C_SUFFIXES = {".c", ".h"}
+_CPP_SUFFIXES = {".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"}
+_CS_SUFFIXES = {".cs"}
+_ALL_SUFFIXES = (
+    _PY_SUFFIXES | _TS_SUFFIXES | _GO_SUFFIXES | _RS_SUFFIXES
+    | _JAVA_SUFFIXES | _C_SUFFIXES | _CPP_SUFFIXES | _CS_SUFFIXES
+)
 _TS_FUNCTIONS = ("arrow_function", "function_expression", "generator_function")
 
 
@@ -32,7 +43,7 @@ def file_spans(path: Path) -> list[Span] | None:
     """Các span của một tệp; `None` khi không đọc/không parse được (không phải lỗi của lần nạp)."""
     path = Path(path)
     suffix = path.suffix.lower()
-    if suffix not in _PY_SUFFIXES and suffix not in _TS_SUFFIXES:
+    if suffix not in _ALL_SUFFIXES:
         return None
     try:
         source = path.read_bytes()
@@ -43,11 +54,22 @@ def file_spans(path: Path) -> list[Span] | None:
     out: list[Span] = []
     if suffix in _PY_SUFFIXES:
         _walk_python(tree.root_node, source, out, in_class=False)
-    else:
+    elif suffix in _TS_SUFFIXES:
         _walk_typescript(tree.root_node, source, out, in_class=False)
+    elif suffix in _GO_SUFFIXES:
+        _walk_go(tree.root_node, source, out)
+    elif suffix in _RS_SUFFIXES:
+        _walk_rust(tree.root_node, source, out, in_class=False)
+    elif suffix in _JAVA_SUFFIXES:
+        _walk_java(tree.root_node, source, out, in_class=False)
+    elif suffix in _C_SUFFIXES or suffix in _CPP_SUFFIXES:
+        _walk_c_cpp(tree.root_node, source, out, in_class=False)
+    elif suffix in _CS_SUFFIXES:
+        _walk_csharp(tree.root_node, source, out, in_class=False)
     return out
 
 
+@lru_cache(maxsize=16)
 def _parser(suffix: str):
     from tree_sitter import Language, Parser
 
@@ -55,11 +77,35 @@ def _parser(suffix: str):
         import tree_sitter_python
 
         return Parser(Language(tree_sitter_python.language()))
-    import tree_sitter_typescript
+    if suffix in _TS_SUFFIXES:
+        import tree_sitter_typescript
 
-    language = (tree_sitter_typescript.language_tsx if suffix in (".tsx", ".jsx")
-                else tree_sitter_typescript.language_typescript)
-    return Parser(Language(language()))
+        language = (tree_sitter_typescript.language_tsx if suffix in (".tsx", ".jsx")
+                    else tree_sitter_typescript.language_typescript)
+        return Parser(Language(language()))
+    if suffix in _GO_SUFFIXES:
+        import tree_sitter_go
+
+        return Parser(Language(tree_sitter_go.language()))
+    if suffix in _RS_SUFFIXES:
+        import tree_sitter_rust
+
+        return Parser(Language(tree_sitter_rust.language()))
+    if suffix in _JAVA_SUFFIXES:
+        import tree_sitter_java
+
+        return Parser(Language(tree_sitter_java.language()))
+    if suffix in _C_SUFFIXES:
+        import tree_sitter_c
+
+        return Parser(Language(tree_sitter_c.language()))
+    if suffix in _CPP_SUFFIXES:
+        import tree_sitter_cpp
+
+        return Parser(Language(tree_sitter_cpp.language()))
+    import tree_sitter_c_sharp
+
+    return Parser(Language(tree_sitter_c_sharp.language()))
 
 
 def _text(source: bytes, node) -> str:
@@ -73,14 +119,15 @@ def _signature(source: bytes, node, body) -> str:
     return text.rstrip("{:;").strip()[:2000]
 
 
-def _add(source: bytes, node, name_node, kind: str, out: list[Span], *, span_node=None) -> None:
+def _add(source: bytes, node, name_node, kind: str, out: list[Span], *, span_node=None, body=None) -> None:
     if name_node is None:
         return
     holder = span_node if span_node is not None else node
+    body_node = body if body is not None else node.child_by_field_name("body")
     out.append(Span(
         name=_text(source, name_node), kind=kind,
         start=holder.start_point[0] + 1, end=holder.end_point[0] + 1,
-        signature=_signature(source, holder, node.child_by_field_name("body")),
+        signature=_signature(source, holder, body_node),
     ))
 
 
@@ -140,3 +187,158 @@ def _walk_typescript(node, source: bytes, out: list[Span], *, in_class: bool) ->
             _walk_typescript(child, source, out, in_class=in_class)
             continue
         _walk_typescript(child, source, out, in_class=in_class)
+
+
+def _brace_child(node):
+    """Nút mở khối `{` hoặc danh sách thân đầu tiên để cắt chữ ký Go/C/C++/Java/C#."""
+    if node is None:
+        return None
+    for child in node.children:
+        if child.type in ("{", "field_declaration_list", "declaration_list", "enum_variant_list"):
+            return child
+    return None
+
+
+def _walk_go(node, source: bytes, out: list[Span]) -> None:
+    for child in node.children:
+        kind = child.type
+        if kind == "type_declaration":
+            specs = [c for c in child.named_children if c.type == "type_spec"]
+            for spec in specs:
+                name_node = spec.child_by_field_name("name")
+                type_node = spec.child_by_field_name("type")
+                holder = child if len(specs) == 1 else spec
+                _add(source, spec, name_node, "class", out, span_node=holder, body=_brace_child(type_node))
+            continue
+        if kind == "method_declaration":
+            _add(source, child, child.child_by_field_name("name"), "method", out)
+            continue
+        if kind == "function_declaration":
+            _add(source, child, child.child_by_field_name("name"), "function", out)
+            continue
+        _walk_go(child, source, out)
+
+
+def _walk_rust(node, source: bytes, out: list[Span], *, in_class: bool) -> None:
+    for child in node.children:
+        kind = child.type
+        if kind in ("struct_item", "trait_item", "enum_item", "union_item"):
+            _add(source, child, child.child_by_field_name("name"), "class", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_rust(body, source, out, in_class=True)
+            continue
+        if kind == "impl_item":
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_rust(body, source, out, in_class=True)
+            continue
+        if kind == "function_item":
+            _add(source, child, child.child_by_field_name("name"), "method" if in_class else "function", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_rust(body, source, out, in_class=False)
+            continue
+        if kind == "function_signature_item":
+            _add(source, child, child.child_by_field_name("name"), "method" if in_class else "function", out)
+            continue
+        _walk_rust(child, source, out, in_class=in_class)
+
+
+def _walk_java(node, source: bytes, out: list[Span], *, in_class: bool) -> None:
+    type_decls = {
+        "class_declaration", "interface_declaration", "enum_declaration",
+        "record_declaration", "annotation_type_declaration",
+    }
+    for child in node.children:
+        kind = child.type
+        if kind in type_decls:
+            _add(source, child, child.child_by_field_name("name"), "class", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_java(body, source, out, in_class=True)
+            continue
+        if kind in ("method_declaration", "constructor_declaration"):
+            _add(source, child, child.child_by_field_name("name"), "method", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_java(body, source, out, in_class=False)
+            continue
+        _walk_java(child, source, out, in_class=in_class)
+
+
+def _c_decl_name(node) -> tuple[object | None, bool]:
+    """Tách tên hàm cuối cùng và cờ `qualified` (`Class::method`) từ `declarator` C/C++."""
+    cur = node
+    qualified = False
+    while cur is not None:
+        if cur.type in ("identifier", "field_identifier", "destructor_name", "operator_name"):
+            return cur, qualified
+        if cur.type == "qualified_identifier":
+            qualified = True
+            cur = cur.child_by_field_name("name")
+            continue
+        if cur.type in (
+            "function_declarator", "pointer_declarator", "reference_declarator",
+            "parenthesized_declarator", "attributed_declarator",
+        ):
+            nxt = cur.child_by_field_name("declarator")
+            if nxt is None:
+                nxt = next(
+                    (c for c in cur.named_children
+                     if c.type not in ("parameter_list", "type_qualifier", "attribute_specifier")),
+                    None,
+                )
+            cur = nxt
+            continue
+        return None, qualified
+    return None, qualified
+
+
+def _walk_c_cpp(node, source: bytes, out: list[Span], *, in_class: bool) -> None:
+    type_specs = {"class_specifier", "struct_specifier", "enum_specifier", "union_specifier"}
+    for child in node.children:
+        kind = child.type
+        if kind in type_specs:
+            body = child.child_by_field_name("body")
+            name_node = child.child_by_field_name("name")
+            if body is not None and name_node is not None:
+                _add(source, child, name_node, "class", out, body=body)
+                _walk_c_cpp(body, source, out, in_class=True)
+            continue
+        if kind == "function_definition":
+            name_node, is_qualified = _c_decl_name(child.child_by_field_name("declarator"))
+            _add(source, child, name_node, "method" if (in_class or is_qualified) else "function", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_c_cpp(body, source, out, in_class=False)
+            continue
+        _walk_c_cpp(child, source, out, in_class=in_class)
+
+
+def _walk_csharp(node, source: bytes, out: list[Span], *, in_class: bool) -> None:
+    type_decls = {
+        "class_declaration", "struct_declaration", "interface_declaration",
+        "record_declaration", "enum_declaration",
+    }
+    for child in node.children:
+        kind = child.type
+        if kind in type_decls:
+            _add(source, child, child.child_by_field_name("name"), "class", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_csharp(body, source, out, in_class=True)
+            continue
+        if kind in ("method_declaration", "constructor_declaration"):
+            _add(source, child, child.child_by_field_name("name"), "method", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_csharp(body, source, out, in_class=False)
+            continue
+        if kind == "local_function_statement":
+            _add(source, child, child.child_by_field_name("name"), "function", out)
+            body = child.child_by_field_name("body")
+            if body is not None:
+                _walk_csharp(body, source, out, in_class=False)
+            continue
+        _walk_csharp(child, source, out, in_class=in_class)

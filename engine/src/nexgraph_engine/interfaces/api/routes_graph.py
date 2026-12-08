@@ -55,7 +55,9 @@ def open_store(request: Request, project_id: str) -> Iterator[tuple[GraphStore, 
 @router.get("/stats")
 def stats(project_id: str, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
-        return stats_json(store, info.path, sources_root(request.app.state.services.data_dir, project_id))
+        storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
+        return stats_json(store, info.path, sources_root(request.app.state.services.data_dir, project_id),
+                          out_dir=storage_dir)
 
 
 @router.get("/nodes/{node_id:path}")

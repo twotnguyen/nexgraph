@@ -146,7 +146,7 @@ def build_nx(store: GraphStore, scope: Scope = Scope(), keep_file: Callable[[str
             continue
         data = G.get_edge_data(a, b)
         if data is None:  # hàm Graphify nhận nx.Graph đơn cạnh: gộp đa cạnh, giữ loại trong `types` (spec F10 §4.6)
-            G.add_edge(a, b, source=a, target=b, relation=RELATION[r["loai_canh"]], confidence=r["muc_tin_cay"],
+            G.add_edge(a, b, source=a, target=b, _src=a, _tgt=b, relation=RELATION[r["loai_canh"]], confidence=r["muc_tin_cay"],
                        confidence_score=r["diem_tin_cay"], source_file=r["tep"] or "",
                        source_location=f"L{r['dong_bang_chung']}" if r["dong_bang_chung"] else "",
                        weight=1.0, types=[r["loai_canh"]])

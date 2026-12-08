@@ -32,7 +32,10 @@ class Services:
 
     def _schedule_legacy_pages(self, project_id: str) -> None:
         info = self.registry.get(project_id)
-        if info is not None and info.storage == "in_project" and built_with_legacy(info.path):
+        if info is None:
+            return
+        storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
+        if built_with_legacy(info.path, out_dir=storage_dir):
             self.pages.schedule(project_id)
 
     def shutdown(self) -> None:

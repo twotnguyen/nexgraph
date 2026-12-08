@@ -47,20 +47,23 @@ def _nodes(conn: sqlite3.Connection, pks: list[int]) -> list[Node]:
 
 
 def map_to_nodes(conn: sqlite3.Connection, changes: ChangeSet) -> list[Node]:
-    """Nút ký hiệu của tệp đổi có khoảng dòng giao với một đoạn đổi (cả tệp khi không có đoạn)."""
+    """Nút ký hiệu của tệp đổi có khoảng dòng giao với một đoạn đổi (cả tệp khi xoá hoặc không có đoạn)."""
     pks: list[int] = []
     excluded = ",".join(f"'{k}'" for k in _SYMBOL_EXCLUDED)
     for f in changes.files:
-        if f.status == "D":
-            continue
         rows = conn.execute(
             "SELECT n.ma_nut, n.dong_bat_dau, n.dong_ket_thuc FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
             f" WHERE t.duong_dan_tuong_doi = ? AND n.loai_nut NOT IN ({excluded})"
             " ORDER BY n.dong_bat_dau, n.ma_nut", (f.path,)).fetchall()
         for r in rows:
-            if f.ranges is None or any(
-                    r["dong_bat_dau"] is not None and r["dong_bat_dau"] <= b and r["dong_ket_thuc"] >= a
-                    for a, b in f.ranges):
+            if f.status == "D" or f.ranges is None:
+                pks.append(r["ma_nut"])
+                continue
+            start = r["dong_bat_dau"]
+            if start is None:
+                continue
+            end = r["dong_ket_thuc"] if r["dong_ket_thuc"] is not None else start
+            if any(start <= b and end >= a for a, b in f.ranges):
                 pks.append(r["ma_nut"])
     return _nodes(conn, pks[:params.MAX_CHANGED_NODES])
 
@@ -153,13 +156,22 @@ def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
                 f" ({','.join('?' * len(chunk))})", chunk):
             test_pks.add(r[0])
     owners: set[int] = set()
-    for chunk in _chunks(list(covered)):
-        marks = ",".join("?" * len(chunk))
-        for r in conn.execute(
-                f"SELECT DISTINCT c.ma_nut_nguon FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
-                f" WHERE c.loai_canh IN ('CONTAINS', 'DEFINES') AND c.ma_nut_dich IN ({marks})"
-                " AND p.loai_nut IN ('class', 'mixin', 'enum', 'extension', 'file')", chunk):
-            owners.add(r[0])
+    owner_frontier = list(covered)
+    # Leo tối đa 2 bậc CONTAINS/DEFINES (method -> class -> file) để phủ cả TESTED_BY mức tệp (vd *.spec.ts).
+    for _ in range(2):
+        next_owners: list[int] = []
+        for chunk in _chunks(owner_frontier):
+            marks = ",".join("?" * len(chunk))
+            for r in conn.execute(
+                    f"SELECT DISTINCT c.ma_nut_nguon FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
+                    f" WHERE c.loai_canh IN ('CONTAINS', 'DEFINES') AND c.ma_nut_dich IN ({marks})"
+                    " AND p.loai_nut IN ('class', 'mixin', 'enum', 'extension', 'file')", chunk):
+                if r[0] not in owners:
+                    owners.add(r[0])
+                    next_owners.append(r[0])
+        if not next_owners:
+            break
+        owner_frontier = next_owners
     for chunk in _chunks(list(owners)):
         marks = ",".join("?" * len(chunk))
         for r in conn.execute(
@@ -173,8 +185,8 @@ def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
 def analyze(conn: sqlite3.Connection, changes: ChangeSet) -> ImpactReport:
     changed = map_to_nodes(conn, changes)
     truncated = len(changed) >= params.MAX_CHANGED_NODES
-    # Nút tệp chỉ làm hạt giống khi có ký hiệu bị đổi: sửa chú thích/khoảng trắng ngoài mọi ký hiệu không ảnh hưởng ai.
-    touched_files = {n.file for n in changed}
+    # Nút tệp làm hạt giống khi có ký hiệu bị đổi hoặc tệp bị xoá (xoá tệp không ký hiệu vẫn ảnh hưởng người import).
+    touched_files = {n.file for n in changed} | {f.path for f in changes.files if f.status == "D"}
     file_seeds = [f"{p}#file" for p in sorted(f for f in touched_files if f)]
     seeds = [n.id for n in changed] + file_seeds
     propagated, cut = propagate(conn, seeds) if seeds else ([], False)

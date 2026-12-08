@@ -19,26 +19,28 @@ from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import INCREMENTAL_STEPS, run_step
 
 
-def use_pipeline_refresh(root: Path) -> bool:
-    """Dự án có đồ thị pipeline (`.nexgraph/graph.json`), không bị ép legacy (R-N3), và lần đầy đủ
+def use_pipeline_refresh(root: Path, *, out_dir: Path | None = None) -> bool:
+    """Dự án có đồ thị pipeline (`graph.json`), không bị ép legacy (R-N3), và lần đầy đủ
     gần nhất cũng chạy pipeline (N2-E2-legacy-mix: graph.json cũ còn lại sau một job legacy)."""
-    return (pipeline_mode() != LEGACY and (Path(root) / ".nexgraph" / "graph.json").is_file()
-            and not built_with_legacy(root))
+    out = Path(out_dir) if out_dir is not None else Path(root) / ".nexgraph"
+    return (pipeline_mode() != LEGACY and (out / "graph.json").is_file()
+            and not built_with_legacy(root, out_dir=out_dir))
 
 
-def refresh_action(store, root: Path) -> str:
+def refresh_action(store, root: Path, *, out_dir: Path | None = None) -> str:
     """Chọn đường cho refresh tăng dần mà tuyệt đối không trộn ID hai đường (P1).
 
     Trả về `"graphify"`, `"legacy"`, hoặc `"pipeline_mismatch"` khi đồ thị hiện tại được dựng
     bằng đường khác với chế độ kỳ vọng (ví dụ đồ thị Graphify cũ mở ở chế độ kết hợp mặc định).
     """
-    built = built_pipeline(store, root)
+    built = built_pipeline(store, root, out_dir=out_dir)
     if built is None:
         return LEGACY
-    expected = expected_pipeline(store, root)
+    expected = expected_pipeline(store, root, out_dir=out_dir)
     if built != expected:
         return "pipeline_mismatch"
-    if built == GRAPHIFY and (Path(root) / ".nexgraph" / "graph.json").is_file():
+    out = Path(out_dir) if out_dir is not None else Path(root) / ".nexgraph"
+    if built == GRAPHIFY and (out / "graph.json").is_file():
         return GRAPHIFY
     return LEGACY
 
@@ -55,18 +57,19 @@ def _paths(store) -> set[str]:
     return {row[0] for row in store.conn.execute("SELECT duong_dan_tuong_doi FROM tep")}
 
 
-def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
+def refresh_pipeline(store, root: Path, *, timeout: float | None = None, out_dir: Path | None = None):
     """Chạy `update` rồi nạp lại đúng các tệp manifest báo đổi; trả `RefreshResult` (pipeline=graphify)."""
     from nexgraph_engine.indexing.graphify_import import changed_files_from_manifest, replace_files
     from nexgraph_engine.indexing.index.source_state import _git_head
     from nexgraph_engine.pipeline.legacy_refresh import RefreshResult
 
     root = Path(root)
-    out = ensure_safe_nexgraph_path(root)
+    out = Path(out_dir).resolve() if out_dir is not None else ensure_safe_nexgraph_path(root)
+    out.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     manifest_path = out / "manifest.json"
     # So với manifest ĐÃ NẠP, không với manifest.json: job/refresh dở có thể đã cho nó đi trước graph.db.
-    old = applied_manifest(root, _paths(store))
+    old = applied_manifest(root, _paths(store), out_dir=out)
 
     from nexgraph_engine.pipeline.job import DEFAULT_EXCLUDES
     import pathspec
@@ -83,7 +86,7 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
     if exclude_spec is not None:
         changed = [path for path in changed if not exclude_spec.match_file(path)]
     if not changed:
-        mark_applied(root, new)
+        mark_applied(root, new, out_dir=out)
         with store.atomic():  # giống refresh cũ: HEAD dịch mà nội dung không đổi vẫn ghi mốc commit
             store.set_last_run_commit(_git_head(root))
         return RefreshResult(0, 0, 0, len(new), round(time.perf_counter() - started, 3), (), pipeline="graphify")
@@ -106,7 +109,7 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
         warnings.append(f"Không dựng lại được graph.html đủ cộng đồng: {exc}")
     with store.atomic():  # như refresh cũ: lần tăng dần ghi commit HEAD (freshness/hook guard so mốc này)
         store.set_last_run_commit(_git_head(root))
-    mark_applied(root, new)  # chỉ sau khi graph.db đã chứa manifest mới
+    mark_applied(root, new, out_dir=out)  # chỉ sau khi graph.db đã chứa manifest mới
     rebrand_exported(out)  # ADR 0025: trang HTML vừa vẽ lại cũng phải sạch tên nguồn
     after = _paths(store)
     added = [path for path in changed if path in after and path not in before]
