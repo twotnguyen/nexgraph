@@ -14,9 +14,10 @@ import {
   type AgentTask, type AgentSessionInfo, type AgentSessionSnapshot, type AgentPromptOptions,
   type AgentCheckpointInfo, type AgentRollbackResult
 } from '@nexgraph/contracts/agent-types'
+import { FsError, resolveInside } from '../../platform/project-fs'
 import { verifyCitations } from './citations'
 import type { EngineApi } from '../../platform/engine/api'
-import { createApprovalGate, type ApprovalGate } from './approval'
+import { createApprovalGate, toProjectRelative, type ApprovalGate } from './approval'
 import { createNexgraphExtension, previewWrite, toolsFor } from './extension'
 import { modeInstruction, NEXGRAPH_RULES } from './skill'
 import { SessionStore, type SessionScope, type StoredSession } from './session-store'
@@ -99,6 +100,7 @@ export type SessionSpec = {
   projectId?: string
   gate?: ApprovalGate
   getMode?: () => AgentMode
+  getPolicy?: () => AgentExecutionPolicy
   getTask?: () => TaskExecution | null
   assertEditable?: (file: string) => void
   onCheckpoint?: () => void
@@ -595,12 +597,22 @@ export class AgentService {
     this.store.remove(this.scope(projectId, root, recipient), id)
   }
 
-  private assertEditable(projectId: string, file: string): void {
+  private assertEditable(projectId: string, file: string, root?: string): void {
     const canonical = (value: string) => {
       const normalized = posix.normalize(value.replace(/\\/g, '/'))
       return process.platform === 'win32' ? normalized.toLowerCase() : normalized
     }
-    if (this.deps.editorState?.(projectId).some((state) => state.dirty && canonical(state.file) === canonical(file))) {
+    let rel = file
+    if (root) {
+      try {
+        rel = toProjectRelative(root, file)
+        resolveInside(root, rel)
+      } catch (error) {
+        if (error instanceof FsError) throw new AgentError(error.code, error.message)
+        throw error
+      }
+    }
+    if (this.deps.editorState?.(projectId).some((state) => state.dirty && canonical(state.file) === canonical(rel))) {
       throw new AgentError('conflict', 'Tệp đang có bản nháp chưa lưu trong trình soạn thảo. Lưu hoặc đóng bản nháp trước khi trợ lý sửa.')
     }
   }
@@ -619,7 +631,7 @@ export class AgentService {
       throw new AgentError('task_not_found', 'Không tìm thấy hội thoại của tác vụ')
     }
     if (!recipient.isCurrent()) throw providerChanged()
-    return { scope, store: new CheckpointStore(root, join(directory, 'checkpoints'), taskId, (file) => this.assertEditable(projectId, file)) }
+    return { scope, store: new CheckpointStore(root, join(directory, 'checkpoints'), taskId, (file) => this.assertEditable(projectId, file, root)) }
   }
 
   async checkpoints(projectId: string, taskId: string): Promise<AgentCheckpointInfo[]> {
@@ -710,7 +722,7 @@ export class AgentService {
         root: entry.stored.scope.root, taskId: task.id, storageDir: join(entry.stored.directory, 'checkpoints'),
         ...settings, allowCommands: settings.allowCommands && this.getMode(projectId) === 'edit', signal: entry.controller.signal,
         assertCurrent: () => this.assertTaskCurrent(projectId, entry), gate: entry.gate,
-        assertEditable: (file) => this.assertEditable(projectId, file),
+        assertEditable: (file) => this.assertEditable(projectId, file, entry.stored.scope.root),
         sourceExcludes: () => this.deps.api.aiSourceExcludes(projectId),
         onOutput: (output) => {
           if (active() && !entry.stopped) this.deps.emit(projectId, { type: 'command_output', ...output, delta: cleanAgentText(output.delta, 16_000) })
@@ -945,7 +957,7 @@ export class AgentService {
         emit({ type: 'approval_closed', id: approvalId })
         if (entry.task?.status === 'waiting_approval') { entry.task.status = 'running'; this.persistTask(projectId, entry) }
       },
-      preview: (tool, input) => previewWrite(root, tool, input, (file) => this.assertEditable(projectId, file))
+      preview: (tool, input) => previewWrite(root, tool, input, (file) => this.assertEditable(projectId, file, root))
     })
     const create = this.deps.createSession ?? createPiSession
     entry.session = create({
@@ -956,13 +968,14 @@ export class AgentService {
       onOcId: (ocId) => this.store.setOcId(stored, ocId),
       replayHistory: () => replayHistory(stored, cleanAgentText),
       projectId, gate: entry.gate, getMode: () => this.getMode(projectId),
+      getPolicy: () => entry.execution?.policy ?? 'review',
       getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,
-      assertEditable: (file) => this.assertEditable(projectId, file),
+      assertEditable: (file) => this.assertEditable(projectId, file, root),
       onCheckpoint: () => this.persistTask(projectId, entry),
       extension: createNexgraphExtension({
         api: this.deps.api, projectId, root, gate: entry.gate,
         getMode: () => this.getMode(projectId), getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,
-        assertEditable: (file) => this.assertEditable(projectId, file),
+        assertEditable: (file) => this.assertEditable(projectId, file, root),
         onCheckpoint: () => this.persistTask(projectId, entry),
         onWriteConflict: (message) => {
           if (this.entries.get(projectId) === entry && !entry.stopped) emit({ type: 'write_conflict', message })

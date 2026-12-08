@@ -83,8 +83,11 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
     return new NexSession({
       root, client,
       model: account ? { provider: account.provider, id: account.id } : { provider: spec.model.provider, id: spec.model.id },
+      contextWindow: spec.model.contextWindow,
       ...(account ? { providerId: account.provider } : {}),
+      initialTools: spec.tools,
       gate: spec.gate, isEdit: () => (spec.getMode?.() ?? 'edit') === 'edit',
+      getPolicy: spec.getPolicy,
       getCheckpoints: () => spec.getTask?.()?.checkpoints ?? null,
       assertEditable: spec.assertEditable,
       onCheckpoint: spec.onCheckpoint,
