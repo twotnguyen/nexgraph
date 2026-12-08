@@ -2,181 +2,225 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Sơ đồ hoạt động lập chỉ mục đồ thị NexGraph</title>
+  <title>Sơ đồ hoạt động lập chỉ mục đồ thị NexGraph (UML 2.5.1)</title>
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="860" viewBox="0 0 1140 860" role="img" aria-labelledby="act-title act-desc">
-  <title id="act-title">Sơ đồ hoạt động quy trình lập chỉ mục đồ thị tri thức NexGraph (pipeline kết hợp)</title>
-  <desc id="act-desc">Sơ đồ hoạt động gồm ba làn: Giao diện, Điều phối tác vụ nền và Bộ phân tích SQLite với hai hình thoi quyết định chuẩn UML: định tuyến pipeline kết hợp (đường nhóm mặc định cho FULL_SUPPORT so với chế độ Tương thích Graphify) và nhánh hủy/lỗi an toàn về nút kết thúc.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="920" viewBox="0 0 1160 920" role="img" aria-labelledby="act-title act-desc">
+  <title id="act-title">Sơ đồ hoạt động quy trình lập chỉ mục đồ thị tri thức NexGraph chuẩn UML 2.5.1 (UC01)</title>
+  <desc id="act-desc">Sơ đồ hoạt động 3 làn chuẩn UML 2.5.1 với nút quyết định chọn đường lập chỉ mục, nút hợp nhất (Merge Diamond) riêng biệt trước nút quyết định hủy/lỗi, nhánh hoàn tác về đúng làn Giao diện và nút kết thúc hoạt động.</desc>
   <defs>
-    <marker id="act-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
+    <marker id="act-arr" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#1b2a3a" stroke-width="1.3"/>
     </marker>
-    <marker id="act-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
-    </marker>
-    <marker id="act-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
-    </marker>
-    <marker id="act-arr-warn" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#b45309"/>
+    <marker id="act-arr-solid" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#1b2a3a"/>
     </marker>
   </defs>
-  <rect x="0" y="0" width="1140" height="860" fill="#ffffff"/>
-  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ hoạt động: Quy trình lập chỉ mục đồ thị (Pipeline kết hợp — UC01)</text>
-  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ba làn phối hợp (Giao diện | Điều phối tác vụ | Bộ phân tích &amp; SQLite) với đường nhóm mặc định (FULL_SUPPORT) và chế độ Tương thích Graphify</text>
-  <line x1="32" y1="68" x2="1108" y2="68" stroke="#e2e8f0" stroke-width="1"/>
 
-  <!-- Swimlanes -->
-  <rect x="32" y="84" width="268" height="700" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="46" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">1. GIAO DIỆN (RENDERER)</text>
+  <style>
+    .ttl { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 18px; font-weight: 700; fill: #1b2a3a; }
+    .sub { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.5px; fill: #3d4b5c; }
+    .lane { fill: #f9fafb; stroke: #1b2a3a; stroke-width: 1.25; }
+    .lane-h { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.25; }
+    .lane-t { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 10px; font-weight: 700; fill: #1b2a3a; text-anchor: middle; letter-spacing: 0.04em; }
+    .act { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.3; }
+    .act-hi { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.5; }
+    .act-warn { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.3; stroke-dasharray: 5 3; }
+    .at { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.5px; font-weight: 600; fill: #1b2a3a; }
+    .as { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10px; fill: #3d4b5c; }
+    .dia { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.5; }
+    .dia-t { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; font-weight: 700; fill: #1b2a3a; text-anchor: middle; }
+    .flow { fill: none; stroke: #1b2a3a; stroke-width: 1.35; }
+    .flow-alt { fill: none; stroke: #1b2a3a; stroke-width: 1.25; stroke-dasharray: 5 4; }
+    .grd-bg { fill: #ffffff; }
+    .grd { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; font-weight: 600; fill: #1b2a3a; text-anchor: middle; }
+    .lgd-h { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 10px; font-weight: 700; fill: #1b2a3a; letter-spacing: 0.04em; }
+    .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
+  </style>
 
-  <rect x="316" y="84" width="340" height="700" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="330" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">2. ĐIỀU PHỐI TÁC VỤ (PIPELINE / JOB)</text>
+  <rect x="0" y="0" width="1160" height="920" fill="#ffffff"/>
+  <text x="28" y="34" class="ttl">Sơ đồ hoạt động: Quy trình lập chỉ mục đồ thị (Pipeline kết hợp — UC01)</text>
+  <text x="28" y="54" class="sub">Chuẩn UML 2.5.1 gồm 3 phân vùng (Swimlane), nút quyết định chọn đường, nút hợp nhất (Merge) và nhánh hủy/lỗi giữ nguyên đồ thị cũ</text>
+  <line x1="28" y1="64" x2="1132" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
 
-  <rect x="672" y="84" width="436" height="700" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="686" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">3. BỘ PHÂN TÍCH &amp; SQLITE STAGING (GRAPH.DB V8)</text>
+  <!-- 3 Swimlanes (contiguous partition columns per UML 2.5.1) -->
+  <!-- Lane 1: x=28..318 (w=290, cx=173) -->
+  <!-- Lane 2: x=318..678 (w=360, cx=498) -->
+  <!-- Lane 3: x=678..1132 (w=454, cx=905) -->
+  <rect x="28" y="78" width="290" height="780" class="lane"/>
+  <rect x="28" y="78" width="290" height="30" class="lane-h"/>
+  <text x="173" y="97" class="lane-t">1. GIAO DIỆN (RENDERER)</text>
 
-  <!-- Start node -->
-  <circle cx="166" cy="132" r="10" fill="#2546d8"/>
+  <rect x="318" y="78" width="360" height="780" class="lane"/>
+  <rect x="318" y="78" width="360" height="30" class="lane-h"/>
+  <text x="498" y="97" class="lane-t">2. ĐIỀU PHỐI TÁC VỤ (JOBMANAGER)</text>
+
+  <rect x="678" y="78" width="454" height="780" class="lane"/>
+  <rect x="678" y="78" width="454" height="30" class="lane-h"/>
+  <text x="905" y="97" class="lane-t">3. BỘ PHÂN TÍCH &amp; SQLITE STAGING (GRAPH.DB V8)</text>
+
+  <!-- Initial Node (Lane 1) -->
+  <circle cx="173" cy="130" r="9" fill="#1b2a3a"/>
 
   <!-- Arrows -->
   <!-- Start -> Step 1 -->
-  <path d="M 166,142 L 166,164" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#act-arr-acc)"/>
+  <path d="M 173,139 L 173,162" class="flow" marker-end="url(#act-arr-solid)"/>
   <!-- Step 1 -> Step 2 -->
-  <path d="M 282,196 L 340,196" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#act-arr-acc)"/>
+  <path d="M 294,192 L 346,192" class="flow" marker-end="url(#act-arr-solid)"/>
   <!-- Step 2 -> Step 3 -->
-  <path d="M 486,228 L 486,264" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#act-arr-acc)"/>
-  <!-- Step 3 -> Decision Diamond 1 (cx=486, cy=386) -->
-  <path d="M 486,328 L 486,356" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#act-arr-acc)"/>
+  <path d="M 498,224 L 498,256" class="flow" marker-end="url(#act-arr-solid)"/>
+  <!-- Step 3 -> Decision 1 (cx=498, cy=366) -->
+  <path d="M 498,318 L 498,340" class="flow" marker-end="url(#act-arr-solid)"/>
 
-  <!-- Decision 1 (FULL_SUPPORT & !compat) -> Default Path (Step 4A) -->
-  <path d="M 520,386 L 696,386" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
-  <!-- Decision 1 (Other langs / compat) -> Graphify Path (Step 4B) -->
-  <path d="M 486,416 L 486,496 L 696,496" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#act-arr-teal)"/>
+  <!-- Decision 1 -> 4A (Default 5-language path) -->
+  <path d="M 528,366 L 704,366" class="flow" marker-end="url(#act-arr-solid)"/>
+  <!-- Decision 1 -> 4B (Extended multi-language / compat path) -->
+  <path d="M 498,392 L 498,472 L 704,472" class="flow" marker-end="url(#act-arr-solid)"/>
 
-  <!-- Step 4A -> Decision 2 (Cancel/Error? at cx=890, cy=586) -->
-  <path d="M 1084,386 L 1094,386 L 1094,586 L 926,586" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#act-arr-acc)"/>
-  <!-- Step 4B -> Decision 2 -->
-  <path d="M 890,536 L 890,558" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#act-arr-teal)"/>
+  <!-- 4A -> Merge Diamond (cx=905, cy=548) -->
+  <path d="M 1106,366 L 1118,366 L 1118,548 L 931,548" class="flow" marker-end="url(#act-arr-solid)"/>
+  <!-- 4B -> Merge Diamond (cx=905, cy=548) -->
+  <path d="M 905,512 L 905,526" class="flow" marker-end="url(#act-arr-solid)"/>
 
-  <!-- Decision 2 [Hủy/Lỗi] -> Rollback box (lane 2) -> Cancel Final Node -->
-  <path d="M 854,586 L 632,586" fill="none" stroke="#b45309" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#act-arr-warn)"/>
-  <path d="M 340,586 L 200,586" fill="none" stroke="#b45309" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#act-arr-warn)"/>
+  <!-- Merge Diamond -> Decision 2 (Cancel/Error? at cx=905, cy=618) -->
+  <path d="M 905,570 L 905,592" class="flow" marker-end="url(#act-arr-solid)"/>
 
-  <!-- Decision 2 [Tiếp tục] -> Step 5 (Publish + Pages) -->
-  <path d="M 890,614 L 890,656" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
-  <!-- Step 5 -> Step 6 (SSE) -->
-  <path d="M 696,698 L 632,698" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
-  <!-- Step 6 -> Step 7 (Workspace) -->
-  <path d="M 340,698 L 282,698" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
-  <!-- Step 7 -> Main Final Node -->
-  <path d="M 166,732 L 166,752" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#act-arr-acc)"/>
+  <!-- Decision 2 [Hủy / Lỗi] -> Rollback (Lane 2) -> Notify Cancel (Lane 1) -> Cancel Final Node (Lane 1) -->
+  <path d="M 875,618 L 650,618" class="flow-alt" marker-end="url(#act-arr-solid)"/>
+  <path d="M 346,618 L 294,618" class="flow-alt" marker-end="url(#act-arr-solid)"/>
+  <path d="M 173,650 L 173,676" class="flow-alt" marker-end="url(#act-arr-solid)"/>
 
-  <!-- Labels on arrows -->
-  <rect x="288" y="176" width="44" height="12" rx="2" fill="#ffffff"/>
-  <text x="310" y="185" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">/INDEX</text>
+  <!-- Decision 2 [Hợp lệ] -> Step 5 (Atomic Publish) -->
+  <path d="M 905,644 L 905,716" class="flow" marker-end="url(#act-arr-solid)"/>
+  <!-- Step 5 -> Step 6 (Lane 2) -->
+  <path d="M 704,760 L 650,760" class="flow" marker-end="url(#act-arr-solid)"/>
+  <!-- Step 6 -> Step 7 (Lane 1) -->
+  <path d="M 346,760 L 294,760" class="flow" marker-end="url(#act-arr-solid)"/>
+  <!-- Step 7 -> Main Final Node (Lane 1) -->
+  <path d="M 173,794 L 173,822" class="flow" marker-end="url(#act-arr-solid)"/>
 
-  <rect x="530" y="366" width="156" height="12" rx="2" fill="#ffffff"/>
-  <text x="608" y="375" fill="#2546d8" font-size="8.2" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">[FULL_SUPPORT (MẶC ĐỊNH)]</text>
+  <!-- Guard labels -->
+  <rect x="296" y="174" width="48" height="13" class="grd-bg"/>
+  <text x="320" y="183" class="grd">/index</text>
 
-  <rect x="500" y="476" width="186" height="12" rx="2" fill="#ffffff"/>
-  <text x="593" y="485" fill="#0f766e" font-size="8.2" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">[NGÔN NGỮ KHÁC / TƯƠNG THÍCH]</text>
+  <rect x="536" y="348" width="156" height="13" class="grd-bg"/>
+  <text x="614" y="357" class="grd">[5 ngôn ngữ chính]</text>
 
-  <rect x="688" y="566" width="114" height="12" rx="2" fill="#ffffff"/>
-  <text x="745" y="575" fill="#b45309" font-size="8.2" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">[HỦY HOẶC LỖI]</text>
+  <rect x="514" y="454" width="176" height="13" class="grd-bg"/>
+  <text x="602" y="463" class="grd">[ngôn ngữ khác / tương thích]</text>
 
-  <rect x="900" y="628" width="70" height="12" rx="2" fill="#ffffff"/>
-  <text x="935" y="637" fill="#2546d8" font-size="8.2" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">[HỢP LỆ]</text>
+  <rect x="708" y="600" width="114" height="13" class="grd-bg"/>
+  <text x="765" y="609" class="grd">[hủy hoặc lỗi]</text>
 
-  <rect x="638" y="676" width="52" height="12" rx="2" fill="#ffffff"/>
-  <text x="664" y="685" fill="#2546d8" font-size="8.2" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">COMMIT</text>
+  <rect x="914" y="672" width="66" height="13" class="grd-bg"/>
+  <text x="947" y="681" class="grd">[hợp lệ]</text>
 
-  <rect x="288" y="676" width="46" height="12" rx="2" fill="#ffffff"/>
-  <text x="311" y="685" fill="#2546d8" font-size="8.2" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SSE OK</text>
+  <rect x="654" y="741" width="46" height="13" class="grd-bg"/>
+  <text x="677" y="750" class="grd">commit</text>
+
+  <rect x="296" y="741" width="46" height="13" class="grd-bg"/>
+  <text x="319" y="750" class="grd">SSE ok</text>
 
   <!-- Decision Diamond 1 (Routing) -->
-  <polygon points="486,356 520,386 486,416 452,386" fill="#fffbeb" stroke="#b45309" stroke-width="1.6"/>
-  <text x="486" y="389" fill="#92400e" font-size="8.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">CHỌN?</text>
+  <polygon points="498,340 528,366 498,392 468,366" class="dia"/>
+  <text x="498" y="369" class="dia-t">CHỌN?</text>
 
-  <!-- Decision Diamond 2 (Cancel/Error?) -->
-  <polygon points="890,558 926,586 890,614 854,586" fill="#fffbeb" stroke="#b45309" stroke-width="1.6"/>
-  <text x="890" y="589" fill="#92400e" font-size="8.5" font-weight="700" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HỦY?</text>
+  <!-- Explicit UML 2.5.1 Merge Diamond (hollow, unlabelled or small 'HỢP') -->
+  <polygon points="905,526 931,548 905,570 879,548" class="dia"/>
+  <text x="840" y="551" class="grd">Hợp nhất</text>
 
-  <!-- Activity Final Node (Cancel branch — no dead-end!) -->
-  <circle cx="186" cy="586" r="12" fill="#ffffff" stroke="#b45309" stroke-width="2"/>
-  <circle cx="186" cy="586" r="7" fill="#b45309"/>
-  <text x="166" y="616" fill="#b45309" font-size="9.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Kết thúc (giữ đồ thị cũ)</text>
+  <!-- Decision Diamond 2 (Cancel / Error) -->
+  <polygon points="905,592 935,618 905,644 875,618" class="dia"/>
+  <text x="905" y="621" class="dia-t">HỦY?</text>
 
-  <!-- Activity Final Node (Main branch) -->
-  <circle cx="166" cy="764" r="12" fill="#ffffff" stroke="#2546d8" stroke-width="2"/>
-  <circle cx="166" cy="764" r="7" fill="#2546d8"/>
+  <!-- Activity Final Node (Cancel branch — properly in Lane 1!) -->
+  <circle cx="173" cy="688" r="11" fill="#ffffff" stroke="#1b2a3a" stroke-width="1.8"/>
+  <circle cx="173" cy="688" r="6" fill="#1b2a3a"/>
+  <text x="173" y="714" class="grd">Kết thúc (đã hủy/lỗi)</text>
 
-  <!-- Activity Boxes -->
+  <!-- Activity Final Node (Main branch — Lane 1) -->
+  <circle cx="173" cy="834" r="11" fill="#ffffff" stroke="#1b2a3a" stroke-width="1.8"/>
+  <circle cx="173" cy="834" r="6" fill="#1b2a3a"/>
+
+  <!-- ==================== ACTIVITY NODES (rounded rectangles per UML 2.5.1) ==================== -->
   <!-- Step 1 -->
-  <rect x="50" y="164" width="232" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="64" y="190" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">1. Yêu cầu lập chỉ mục</text>
-  <text x="64" y="208" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chọn thư mục, exclude, Tương thích?</text>
+  <rect x="52" y="162" width="242" height="62" rx="14" class="act"/>
+  <text x="66" y="186" class="at">1. Yêu cầu lập chỉ mục</text>
+  <text x="66" y="204" class="as">Chọn thư mục, quy tắc loại trừ,</text>
+  <text x="66" y="217" class="as">tùy chọn tài liệu/ảnh/tương thích</text>
 
   <!-- Step 2 -->
-  <rect x="340" y="164" width="292" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="354" y="190" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">2. Khởi tạo job &amp; khóa dự án</text>
-  <text x="354" y="208" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Khóa ghi theo dự án (RB19), phát SSE</text>
+  <rect x="346" y="162" width="304" height="62" rx="14" class="act"/>
+  <text x="360" y="186" class="at">2. Khởi tạo tác vụ &amp; khóa dự án</text>
+  <text x="360" y="204" class="as">Khóa ghi theo dự án (RB19), chọn nơi lưu</text>
+  <text x="360" y="217" class="as">(.nexgraph/ hoặc app_dir nếu kho chỉ đọc)</text>
 
   <!-- Step 3 -->
-  <rect x="340" y="264" width="292" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="354" y="290" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">3. Khám phá &amp; kiểm tra tệp</text>
-  <text x="354" y="308" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Áp .gitignore, chặn symlink .nexgraph/</text>
+  <rect x="346" y="256" width="304" height="62" rx="14" class="act"/>
+  <text x="360" y="280" class="at">3. Quét tệp &amp; kiểm tra an toàn</text>
+  <text x="360" y="298" class="as">Áp .gitignore, lọc đường dẫn không phân biệt</text>
+  <text x="360" y="311" class="as">hoa/thường, chặn symlink .nexgraph/</text>
 
-  <!-- Step 4A: Default Hybrid Path -->
-  <rect x="696" y="344" width="388" height="84" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="710" y="368" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">4A. Đường nhóm mặc định (TS/JS/Py/C#/Dart)</text>
-  <text x="710" y="386" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Pha 1: AST + line_end thực → SQLite staging</text>
-  <text x="710" y="402" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Pha 2: resolver, khôi phục builtin, TESTED_BY,</text>
-  <text x="710" y="418" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">cụm Louvain, luồng, FTS5 + dựng 4 trang từ SQLite</text>
+  <!-- Step 4A: Default 5-language path -->
+  <rect x="704" y="324" width="402" height="86" rx="14" class="act-hi"/>
+  <text x="718" y="346" class="at">4A. Đường mặc định (TS/JS/Python/C#/Dart)</text>
+  <text x="718" y="363" class="as">Pha 1: Dart dùng bộ phân tích Tree-sitter riêng; 4 ngôn ngữ</text>
+  <text x="718" y="378" class="as">kết hợp bộ trích xuất cơ sở + tính dòng kết thúc thực → staging</text>
+  <text x="718" y="393" class="as">Pha 2: phân giải liên tệp, nối TESTED_BY, gom cụm, luồng, FTS5</text>
 
-  <!-- Step 4B: Graphify Compat Path -->
-  <rect x="696" y="456" width="388" height="80" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
-  <text x="710" y="480" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">4B. Chế độ Tương thích Graphify (ngôn ngữ khác)</text>
-  <text x="710" y="498" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chạy Graphify 0.9.120 qua adapters/graphify/</text>
-  <text x="710" y="514" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nạp graph.json vào SQLite staging (lưu exclude,</text>
-  <text x="710" y="528" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">lọc ZERO_SHA, sinh FTS5 &amp; luồng)</text>
+  <!-- Step 4B: Extended / compat path -->
+  <rect x="704" y="432" width="402" height="80" rx="14" class="act"/>
+  <text x="718" y="454" class="at">4B. Đường mở rộng đa ngôn ngữ / chế độ tương thích</text>
+  <text x="718" y="471" class="as">Trích xuất cấu trúc đa ngôn ngữ &amp; phân tích khoảng dòng</text>
+  <text x="718" y="486" class="as">Nạp đồ thị trung gian vào SQLite staging, lọc quy tắc loại trừ,</text>
+  <text x="718" y="501" class="as">tạo chỉ mục tìm kiếm toàn văn và dựng danh sách luồng</text>
 
-  <!-- Rollback Box -->
-  <rect x="340" y="554" width="292" height="64" rx="6" fill="#fffbeb" stroke="#b45309" stroke-width="1.5" stroke-dasharray="5,4"/>
-  <text x="354" y="580" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Rollback &amp; dọn staging an toàn</text>
-  <text x="354" y="598" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Xóa CSDL tạm, giữ nguyên bản graph.db cũ</text>
+  <!-- Rollback box (Lane 2) -->
+  <rect x="346" y="586" width="304" height="64" rx="14" class="act-warn"/>
+  <text x="360" y="610" class="at">Hoàn tác &amp; dọn CSDL tạm (staging)</text>
+  <text x="360" y="628" class="as">Xóa tệp tạm an toàn, giải phóng khóa ghi,</text>
+  <text x="360" y="641" class="as">phát sự kiện hủy/lỗi (giữ nguyên graph.db cũ)</text>
+
+  <!-- Cancel Notify box (Lane 1 — properly owns UI termination!) -->
+  <rect x="52" y="586" width="242" height="64" rx="14" class="act-warn"/>
+  <text x="66" y="610" class="at">Hiển thị trạng thái hủy/lỗi</text>
+  <text x="66" y="628" class="as">Cho phép mở lại đồ thị cũ</text>
+  <text x="66" y="641" class="as">hoặc thử lập chỉ mục lại</text>
 
   <!-- Step 5: Atomic Publish -->
-  <rect x="696" y="656" width="388" height="84" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="710" y="680" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">5. Công bố SQLite nguyên tử &amp; trang</text>
-  <text x="710" y="698" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">SQLite backup + WAL checkpoint (trusted_schema=OFF)</text>
-  <text x="710" y="714" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Callflow HTML Mermaid strict + CSP; refresh dùng</text>
-  <text x="710" y="728" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">PageRebuilder nền (debounce 1,5 s) giữ &lt; 2 s</text>
+  <rect x="704" y="716" width="402" height="88" rx="14" class="act-hi"/>
+  <text x="718" y="738" class="at">5. Công bố SQLite nguyên tử &amp; dựng trang</text>
+  <text x="718" y="755" class="as">Sao lưu nguyên tử + checkpoint WAL (trusted_schema = OFF)</text>
+  <text x="718" y="770" class="as">Ghi tạm rồi thay thế nguyên tử 4 trang ngoại tuyến (CSP chặt);</text>
+  <text x="718" y="785" class="as">khi refresh dùng PageRebuilder nền (debounce 1,5 s) giữ &lt; 2 s</text>
 
   <!-- Step 6 -->
-  <rect x="340" y="664" width="292" height="68" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="354" y="690" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">6. Ghi commit_sha &amp; phát SSE</text>
-  <text x="354" y="708" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phát graph_updated, giải phóng khóa ghi</text>
+  <rect x="346" y="728" width="304" height="66" rx="14" class="act"/>
+  <text x="360" y="753" class="at">6. Lưu mốc commit &amp; phát sự kiện SSE</text>
+  <text x="360" y="771" class="as">Cập nhật commit_sha, phát graph_updated,</text>
+  <text x="360" y="784" class="as">giải phóng khóa dự án</text>
 
   <!-- Step 7 -->
-  <rect x="50" y="664" width="232" height="68" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="64" y="690" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">7. Mở không gian làm việc</text>
-  <text x="64" y="708" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ, Kiến trúc, Luồng, Tìm kiếm</text>
+  <rect x="52" y="728" width="242" height="66" rx="14" class="act"/>
+  <text x="66" y="753" class="at">7. Mở Không gian làm việc</text>
+  <text x="66" y="771" class="as">Hiển thị Kiến trúc, Đồ thị,</text>
+  <text x="66" y="784" class="as">Luồng, Bản đồ và Tìm kiếm</text>
 
   <!-- Legend -->
-  <line x1="32" y1="806" x2="1108" y2="806" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="32" y="830" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
-  <rect x="124" y="820" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
-  <text x="148" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Đường nhóm mặc định &amp; công bố</text>
-  <rect x="372" y="820" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
-  <text x="396" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chế độ Tương thích Graphify</text>
-  <polygon points="598,818 608,826 598,834 588,826" fill="#fffbeb" stroke="#b45309" stroke-width="1.4"/>
-  <text x="616" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nút quyết định UML</text>
-  <circle cx="776" cy="826" r="8" fill="#ffffff" stroke="#2546d8" stroke-width="1.6"/>
-  <circle cx="776" cy="826" r="4.5" fill="#2546d8"/>
-  <text x="792" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nút kết thúc luồng (chính / hủy)</text>
+  <line x1="28" y1="874" x2="1132" y2="874" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="28" y="899" class="lgd-h">CHÚ GIẢI UML 2.5.1:</text>
+  <circle cx="176" cy="895" r="7" fill="#1b2a3a"/>
+  <text x="190" y="899" class="lgd">Nút khởi đầu</text>
+  <polygon points="292,887 302,895 292,903 282,895" class="dia"/>
+  <text x="310" y="899" class="lgd">Nút quyết định / Hợp nhất (Merge)</text>
+  <rect x="530" y="887" width="24" height="15" rx="6" class="act-hi"/>
+  <text x="562" y="899" class="lgd">Hoạt động lõi / công bố nguyên tử</text>
+  <rect x="782" y="887" width="24" height="15" rx="6" class="act-warn"/>
+  <text x="814" y="899" class="lgd">Nhánh hủy / hoàn tác</text>
+  <circle cx="964" cy="895" r="8" fill="#ffffff" stroke="#1b2a3a" stroke-width="1.6"/>
+  <circle cx="964" cy="895" r="4.5" fill="#1b2a3a"/>
+  <text x="980" y="899" class="lgd">Nút kết thúc hoạt động</text>
 </svg>
 </body>
 </html>

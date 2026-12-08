@@ -1,21 +1,32 @@
-# Đánh giá NexGraph (H6)
+# Đánh giá NexGraph (H6 — đồng bộ số đo hiện hành 08–09/12/2026)
 
-> [!WARNING]
-> **Số liệu trong tài liệu này đã lỗi thời (mốc trước 08/12/2026 — chờ số đo mới ở P7):** Các bảng hiệu năng và độ đúng bên dưới đo trước đợt nâng cấp đường lập chỉ mục kết hợp (Luồng P1–P6: đường nhóm là mặc định cho TS/JS/Python/C#/Dart, Graphify cho ngôn ngữ ngoài, thêm tuỳ chọn "Tương thích Graphify", sửa `line_end` hàm lá, khôi phục lời gọi trùng tên builtin TS/JS, dựng trang Sơ đồ/Cây/`graph.json` từ SQLite có debounce sau refresh, vá 5 lỗi engine và H-03). Chờ cập nhật số liệu hiện hành sau lượt đo lại P7.
+> [!NOTE]
+> **Số đo chính thức hiện hành (`v0.2.0-alpha.7`, commit `e026110`, 08/12/2026):** Toàn bộ dữ liệu thô đã được đồng bộ đầy đủ vào `docs/benchmarks/data/` — xem **Mục 0** bên dưới. Các mục §2–§4, §7 giữ nguyên số đo lịch sử tháng 11 và đầu tháng 12 để đối chiếu tiến triển (đều gắn rõ mốc ngày và commit). Số đo mới sau Wave 1–4 trên `v0.2.0-alpha.8` sẽ lưu tại `docs/benchmarks/data/perf-alpha8-2026-12.json`.
+
+## 0. Tổng hợp số đo chính thức hiện hành (đã đồng bộ tệp thô)
+
+| Thực nghiệm | Mốc / Commit | Tệp dữ liệu thô trong repo | Kết quả cốt lõi |
+|---|---|---|---|
+| **E5 — NFR trên bộ cài đóng gói** | `v0.2.0-alpha.7` (`e026110`, 08/12/2026) | [`data/perf-alpha7-2026-12-08.json`](data/perf-alpha7-2026-12-08.json) | **15/15 chỉ tiêu NFR đạt:** `TS-S` index `2,13 s`, refresh `35,22 ms`; `PY-S` index `4,02 s`, refresh `35,37 ms`; `TS-L` (`open-design`, 5.644 tệp) index `93,65 s` (gồm 4 trang), reopen API `259,46 ms` (lạnh `638,86 ms`), refresh `586,16 ms` (`< 2 s`), RAM đỉnh cả cây `1.217,4 MB` (`1,19 GB < 2 GB`), `stale = false`; bộ cài macOS `335,4 MB`, Windows `320,7 MB` (`< 500 MB`). *(Phân biệt: phép đo dev `uv run` PR #169 `6adaf36` là `87,97 s / 550 ms / 1,46 GB`.)* |
+| **E3 — Vùng ảnh hưởng (F6)** | `e026110` (08/12/2026, 10 ca) | [`data/e3-vung-anh-huong/ket-qua-chinh-thuc.json`](data/e3-vung-anh-huong/ket-qua-chinh-thuc.json) · [`README`](data/e3-vung-anh-huong/README.md) | `changed_nodes` F1 `1,0000`, `impacted_symbols` F1 `0,9054`, `impacted_all` F1 `0,8908`, `test_files` F1 `0,5385`, `test_gaps` F1 `0,5455`, trung vị `90,6 ms`. *(Lưu ý: đáp án 10 ca do agent soạn và giữ nguyên 10/10 khi duyệt tay; 9/10 ca sửa thân hàm lá.)* |
+| **A2 — Trợ lý AI có/không MCP** | `v0.2.0-alpha.3` (02/12/2026, 60 lượt) | [`data/agent-runs.csv`](data/agent-runs.csv) | 10 câu × 3 lần × 2 điều kiện trên `ecommerce-backend-nestjs` (Claude Sonnet): cả hai đạt `10,0/10`, có MCP gọi ~`20,0` tool đồ thị/lần nhưng thời gian `+10,9%` (`103,8 s` vs `93,5 s`), token vào `+24,0%` (`1.179.488` vs `951.404`), chi phí `0,57` vs `0,44 USD`. |
+| **Nghiệm thu bộ cài thật** | `alpha.3` – `alpha.7` (02–08/12/2026) | [`docs/release/acceptance/`](../release/acceptance/2026-12-08-alpha7-e5-macos.md) | Đầy đủ biên bản macOS + Windows `alpha.3–alpha.5`, macOS E2E `alpha.6` & `alpha.7`; mẫu `2026-12-alpha8-template.md` sẵn sàng cho nghiệm thu tay Windows `alpha.8`. |
+
+---
 
 Tư liệu đo đạc kỹ thuật của nhóm (ghi rõ tên các công cụ và dự án thử nghiệm để tái lập phép đo). Mọi số trong tệp này truy được tới tệp thô trong `docs/benchmarks/data/`.
 
 **Quy tắc ghi số:** mỗi phép đo ghi commit NexGraph, commit dự án, máy, ngày, số lần lặp; trung vị và khoảng min–max khi lặp ≥ 3. Kết quả không đạt mục tiêu vẫn ghi nguyên. Không số nào là ước lượng.
 
-**Phạm vi đã chạy (cập nhật 06/12/2026; các bảng gốc §2–§4, §7 ghi rõ mốc lịch sử tháng 11):**
+**Phạm vi đã chạy (cập nhật 09/12/2026; các bảng gốc §2–§4, §7 ghi rõ mốc lịch sử tháng 11):**
 
 | Mục | Trạng thái |
 |---|---|
-| Độ đúng (§2), đo lại trên đường nhập Graphify (§2.5), so với công cụ gốc (§3), hiệu năng engine (§4) | **Đã chạy** bằng script, số liệu thật, trên macOS; bổ sung đo lại đường nhập mới (29/11 tầng L hạn chế; 02/12 độ đúng) |
-| Nghiệm thu trên bộ cài Electron thật (macOS và Windows 11) với AI thật | **Đã chạy** trên `v0.2.0-alpha.3` đến `v0.2.0-alpha.5` (02–03/12): lập chỉ mục, Kiến trúc, Luồng, Graph, Hỏi AI có trích dẫn, Sửa có duyệt (gồm tệp CRLF), Vùng ảnh hưởng, thoát sạch tiến trình. **Còn:** cập nhật trong app và bấm nút X thật trên Windows, diễn tập 3 lượt + video dự phòng |
-| AI agent có/không MCP (§5) | **Đã chạy** 10 câu × 3 lần × 2 điều kiện trên `ecommerce-backend-nestjs` (02/12, báo cáo tuần 8: cả hai 10/10, MCP +11% thời gian / +24% token). Bộ 10 câu trên `hermes-agent` (`data/agent-questions.md`) **chưa chạy** |
-| Khảo sát người dùng (§6) | Phiếu và đáp án **đã sẵn**; **chưa khảo sát** (cần 5–10 bạn) |
-| CI trên `main` (macOS + Windows) | **Xanh 8/8 job** trên `main` `d26ea62` (run `47087637910`, gồm smoke bộ cài với runtime Nex) |
+| Độ đúng (§2), đo lại (§2.5), so với công cụ gốc (§3), hiệu năng engine (§4) và E5 bộ cài đóng gói (§0) | **Đã chạy** bằng script, số liệu thật, trên macOS; dữ liệu E5 `alpha.7` đồng bộ tại `data/perf-alpha7-2026-12-08.json`, dữ liệu E3 đồng bộ tại `data/e3-vung-anh-huong/` |
+| Nghiệm thu trên bộ cài Electron thật (macOS và Windows 11) với AI thật | **Đã chạy** trên `v0.2.0-alpha.3`–`alpha.5` (macOS + Windows) và `alpha.6`–`alpha.7` (macOS, xem `docs/release/acceptance/`). **Còn:** nghiệm thu tay `alpha.8` trên Windows thật (cập nhật trong app, bấm nút X thật), diễn tập 3 lượt + video dự phòng |
+| AI agent có/không MCP (§5) | **Đã chạy** 10 câu × 3 lần × 2 điều kiện (60 lượt) trên `ecommerce-backend-nestjs` (02/12, dữ liệu 60 lượt đã đổ đủ vào `data/agent-runs.csv`). Bộ 10 câu trên `hermes-agent` (`data/agent-questions.md`) **chưa chạy** |
+| Khảo sát người dùng (§6) | Phiếu và đáp án **đã sẵn** (`data/khao-sat-phieu.md`); **chưa khảo sát** (chờ n = 5–10 người điền `data/khao-sat-ket-qua.csv`) |
+| CI trên `main` (macOS + Windows) | **Xanh 11/11 job** trên `main` `e026110` (run `48016499207`) và **13/13 job** trên tag `v0.2.0-alpha.7` (run `48018127761`) |
 
 ## 1. Bộ dự án và máy đo
 
@@ -192,7 +203,7 @@ Mỗi tiến trình con lớn nhất đạt 1.008 MB trên `hermes-agent` (232 M
 
 Đã sẵn sàng:
 - `data/agent-questions.md`: 10 câu hỏi về `hermes-agent` (commit `cc8cc35e6074173d6a4afaeaa351d6cba250c0cc`) đúng phân bổ của kế hoạch (3 "ai gọi X", 2 luồng xử lý, 2 vùng ảnh hưởng và test, 2 định nghĩa trùng tên, 1 phụ thuộc thư mục), mỗi câu có đáp án là tập `tệp:dòng` hoặc tên symbol, lệnh xác minh và thang chấm 1 / 0,5 / 0. Đáp án do một agent AI lập bằng `grep`/đọc mã, không dùng NexGraph; tôi đã chạy lại 3 lệnh xác minh (Q1, Q8, Q9) và kết quả khớp. Chưa có ai khác kiểm lại 7 câu còn lại.
-- `data/agent-runs.csv`: bảng trống, cột `question,condition,tool_calls,tokens_in,tokens_out,seconds,score,notes`.
+- `data/agent-runs.csv`: đã đổ đủ **60 lượt đo thực tế** (Q1–Q10 × 2 điều kiện `no_mcp`/`with_mcp` × 3 lần lặp, ngày 02/12/2026 trên `ecommerce-backend-nestjs`) khớp tuyệt đối với bảng tổng hợp phía trên.
 - Cài MCP cho điều kiện (b): nút "Tích hợp trợ lý AI" ở Tổng quan (H5) hoặc sao chép cấu hình.
 
 Giao thức khi chạy: một agent, một model, cùng lời nhắc hệ thống; điều kiện (a) chỉ có công cụ đọc tệp/grep sẵn có, (b) thêm MCP của NexGraph; mỗi câu một phiên mới, mỗi điều kiện một lần (n = 1 mỗi ô; nên 3 lần nếu có thời gian). Dự án `hermes-agent` cần được lập chỉ mục trong NexGraph trước (120,9 s trên máy đo). Cần người dùng cho biết: agent nào (Claude Code, OpenCode…), model nào, và đồng ý chi phí token.

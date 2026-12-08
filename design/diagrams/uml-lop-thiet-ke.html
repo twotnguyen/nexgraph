@@ -2,202 +2,464 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Sơ đồ lớp thiết kế NexGraph</title>
+  <title>Sơ đồ lớp thiết kế NexGraph (UML 2.5.1)</title>
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="860" viewBox="0 0 1140 860" role="img" aria-labelledby="cls-title cls-desc">
-  <title id="cls-title">Sơ đồ lớp thiết kế hệ thống NexGraph theo ranh giới module</title>
-  <desc id="cls-desc">Sơ đồ lớp thiết kế gồm 6 tầng một chiều của Bộ phân tích Python (pipeline kết hợp, SQLite trusted_schema=OFF) và các lớp điều phối phía Electron Main: EngineSupervisor, AgentService, NexSidecar, NexClient, NexSession, ApprovalGate, ProjectFs và SessionStore.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1340" height="1010" viewBox="0 0 1340 1010" role="img" aria-labelledby="cls-title cls-desc">
+  <title id="cls-title">Sơ đồ lớp thiết kế hệ thống NexGraph chuẩn UML 2.5.1</title>
+  <desc id="cls-desc">Sơ đồ lớp 3 ngăn chuẩn UML 2.5.1 đối chiếu trực tiếp mã nguồn thật: gói nexgraph_engine (Services, JobManager, RefreshService, PageRebuilder, Indexer, GraphStore, ProjectRegistry, SourcePolicy) và gói tiến trình chính Electron (EngineApi, EngineSupervisor, AgentService, AgentSession, NexSession, ApprovalGate, CheckpointStore, SessionStore, NexClient, NexSidecar).</desc>
   <defs>
-    <marker id="cls-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
+    <!-- Open arrowhead for directed association / dependency -->
+    <marker id="arr-open" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polyline points="1 1, 9 4, 1 7" fill="none" stroke="#1b2a3a" stroke-width="1.3"/>
     </marker>
-    <marker id="cls-arr-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#475569"/>
+    <!-- Hollow triangle for UML realization / inheritance -->
+    <marker id="arr-realize" markerWidth="12" markerHeight="10" refX="11" refY="5" orient="auto">
+      <polygon points="1 1, 11 5, 1 9" fill="#ffffff" stroke="#1b2a3a" stroke-width="1.3"/>
     </marker>
-    <marker id="cls-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
+    <!-- Filled diamond at start for UML composition -->
+    <marker id="dia-comp" markerWidth="12" markerHeight="8" refX="1" refY="4" orient="auto">
+      <polygon points="1 4, 6 1, 11 4, 6 7" fill="#1b2a3a" stroke="#1b2a3a" stroke-width="1"/>
     </marker>
-    <marker id="cls-arr-acc-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#2546d8"/>
-    </marker>
-    <marker id="cls-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
+    <!-- Hollow diamond at start for UML aggregation -->
+    <marker id="dia-agg" markerWidth="12" markerHeight="8" refX="1" refY="4" orient="auto">
+      <polygon points="1 4, 6 1, 11 4, 6 7" fill="#ffffff" stroke="#1b2a3a" stroke-width="1.2"/>
     </marker>
   </defs>
-  <rect x="0" y="0" width="1140" height="860" fill="#ffffff"/>
-  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ lớp thiết kế hệ thống NexGraph (khớp mã nguồn hiện hành)</text>
-  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">6 tầng một chiều Bộ phân tích Python (pipeline kết hợp) và các lớp điều phối Electron Main (runtime duy nhất Nex / OpenCode 2.4.1)</text>
-  <line x1="32" y1="68" x2="1108" y2="68" stroke="#e2e8f0" stroke-width="1"/>
 
-  <!-- Engine container -->
-  <rect x="32" y="84" width="1076" height="290" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="46" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">BỘ PHÂN TÍCH PYTHON — 6 TẦNG MỘT CHIỀU (INTERFACES → PIPELINE → ANALYSIS → INDEXING → STORAGE → CORE)</text>
+  <style>
+    .ttl { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 18px; font-weight: 700; fill: #1b2a3a; }
+    .sub { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.5px; fill: #3d4b5c; }
+    .pkg-tab { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.3; }
+    .pkg-body { fill: #f9fafb; stroke: #1b2a3a; stroke-width: 1.3; }
+    .pkg-txt { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 10.5px; font-weight: 600; fill: #1b2a3a; }
+    .cbox { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.3; }
+    .chead { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.3; }
+    .chead-if { fill: #f4f6f8; stroke: #1b2a3a; stroke-width: 1.3; }
+    .csep { stroke: #1b2a3a; stroke-width: 1; }
+    .cstereo { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9px; fill: #3d4b5c; text-anchor: middle; }
+    .cname { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 12px; font-weight: 700; fill: #1b2a3a; text-anchor: middle; }
+    .cname-if { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 12px; font-weight: 700; font-style: italic; fill: #1b2a3a; text-anchor: middle; }
+    .cmem { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9px; fill: #1b2a3a; }
+    .cmult { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9px; font-weight: 600; fill: #1b2a3a; }
+    .clbl { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; fill: #3d4b5c; text-anchor: middle; }
+    .rel { fill: none; stroke: #1b2a3a; stroke-width: 1.25; }
+    .dep { fill: none; stroke: #1b2a3a; stroke-width: 1.15; stroke-dasharray: 5 4; }
+    .lbl-bg { fill: #ffffff; }
+    .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
+  </style>
 
-  <!-- Desktop Main container -->
-  <rect x="32" y="408" width="1076" height="378" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="116" y="430" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">TIẾN TRÌNH CHÍNH DESKTOP — ELECTRON MAIN (PLATFORM &amp; FEATURES/AGENT/NEX)</text>
+  <rect x="0" y="0" width="1340" height="1010" fill="#ffffff"/>
+  <text x="28" y="34" class="ttl">Sơ đồ lớp thiết kế hệ thống NexGraph (UML 2.5.1 — khớp trực tiếp mã nguồn)</text>
+  <text x="28" y="54" class="sub">18 lớp và giao diện thật thuộc hai gói: Bộ phân tích Python (nexgraph_engine) và Tiến trình chính Desktop (apps/desktop/src/main)</text>
+  <line x1="28" y1="64" x2="1312" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
 
-  <!-- Connectors -->
-  <path d="M 276,220 L 320,220" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 544,220 L 588,220" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 812,220 L 856,220" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 196,324 L 196,348 Q 196,356 204,356 L 692,356 Q 700,356 700,348 L 700,324" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#cls-arr)"/>
-  <!-- Main <-> Engine HTTP -->
-  <path d="M 76,448 L 76,324" fill="none" stroke="#2546d8" stroke-width="1.6" marker-start="url(#cls-arr-acc-start)" marker-end="url(#cls-arr-acc)"/>
-  <!-- AgentService -> EngineSupervisor -->
-  <path d="M 404,516 L 352,516" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#cls-arr)"/>
-  <!-- AgentService -> NexSidecar/NexClient -->
-  <path d="M 716,516 L 768,516" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#cls-arr-teal)"/>
-  <!-- AgentService -> ApprovalGate/ProjectFs -->
-  <path d="M 488,592 L 488,632" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <!-- NexSidecar/Client -> NexSession -->
-  <path d="M 908,592 L 908,632" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#cls-arr-teal)"/>
-  <!-- NexSession -> ApprovalGate/ProjectFs -->
-  <path d="M 624,704 L 568,704" fill="none" stroke="#2546d8" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#cls-arr-acc)"/>
+  <!-- ==================== PACKAGE 1: PYTHON ENGINE ==================== -->
+  <rect x="28" y="78" width="460" height="22" class="pkg-tab"/>
+  <text x="38" y="93" class="pkg-txt">package nexgraph_engine (Bộ phân tích Python — 6 tầng)</text>
+  <rect x="28" y="100" width="1284" height="398" class="pkg-body"/>
 
-  <!-- Edge labels -->
-  <rect x="283" y="196" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="298" y="205" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">JOB</text>
-  <rect x="551" y="196" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="566" y="205" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">RUN</text>
-  <rect x="819" y="196" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="834" y="205" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SQL</text>
-  <rect x="388" y="336" width="128" height="12" rx="2" fill="#ffffff"/>
-  <text x="452" y="345" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">TRUY VẤN TRỰC TIẾP</text>
-  <rect x="98" y="384" width="90" height="12" rx="2" fill="#ffffff"/>
-  <text x="143" y="393" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HTTP + BEARER</text>
-  <rect x="364" y="492" width="28" height="12" rx="2" fill="#ffffff"/>
-  <text x="378" y="501" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">API</text>
-  <rect x="720" y="492" width="44" height="12" rx="2" fill="#ffffff"/>
-  <text x="742" y="501" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SIDECAR</text>
-  <rect x="394" y="606" width="84" height="12" rx="2" fill="#ffffff"/>
-  <text x="436" y="615" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">DUYỆT &amp; FS</text>
-  <rect x="918" y="606" width="60" height="12" rx="2" fill="#ffffff"/>
-  <text x="948" y="615" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HTTP/SSE</text>
-  <rect x="572" y="680" width="48" height="12" rx="2" fill="#ffffff"/>
-  <text x="596" y="689" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">KIỂM QUYỀN</text>
+  <!-- Engine Connectors (drawn behind boxes/labels where helpful) -->
+  <!-- Services -> JobManager (composition 1) -->
+  <path d="M 332,390 L 364,390" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="352" y="382" class="cmult">1</text>
 
-  <!-- Engine Box 1: interfaces -->
-  <rect x="52" y="124" width="224" height="200" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="53" y="125" width="222" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="52" y1="168" x2="276" y2="168" stroke="#2546d8" stroke-width="1"/>
-  <text x="164" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«interfaces»</text>
-  <text x="164" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApiServer / McpServer</text>
-  <text x="62" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ routes /v1/* (Host+Bearer)</text>
-  <text x="62" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ serve_stdio() / serve_http()</text>
-  <text x="62" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ 28 tools (27 RO + remember)</text>
-  <text x="62" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ 6 resources (nexgraph://)</text>
-  <text x="62" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ hook_guard(event, strict)</text>
-  <text x="62" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ PR tools (cwd=root, --)</text>
+  <!-- Services -> RefreshService (composition 1, up-right) -->
+  <path d="M 190,322 L 190,296 L 512,296 L 512,276" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="520" y="288" class="cmult">1</text>
 
-  <!-- Engine Box 2: pipeline -->
-  <rect x="320" y="124" width="224" height="200" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="321" y="125" width="222" height="42" rx="5" fill="#f1f5f9"/>
-  <line x1="320" y1="168" x2="544" y2="168" stroke="#64748b" stroke-width="1"/>
-  <text x="432" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«pipeline»</text>
-  <text x="432" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">JobManager &amp; Refresh</text>
-  <text x="330" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start_index(graphify_compat)</text>
-  <text x="330" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start_task(kind, fn)</text>
-  <text x="330" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ RefreshService.refresh(pid)</text>
-  <text x="330" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ PageRebuilder.schedule(1.5s)</text>
-  <text x="330" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ cancel(job_id) / lock(pid)</text>
-  <text x="330" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ pipeline_mismatch guard</text>
+  <!-- Services -> PageRebuilder (composition 1, via corridor y=308) -->
+  <path d="M 225,322 L 225,308 L 832,308 L 832,276" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="840" y="288" class="cmult">1</text>
 
-  <!-- Engine Box 3: analysis -->
-  <rect x="588" y="124" width="224" height="200" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="589" y="125" width="222" height="42" rx="5" fill="#f1f5f9"/>
-  <line x1="588" y1="168" x2="812" y2="168" stroke="#64748b" stroke-width="1"/>
-  <text x="700" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«analysis»</text>
-  <text x="700" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">AnalysisServices</text>
-  <text x="598" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ build_architecture() / map()</text>
-  <text x="598" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ analyze_impact() / changes()</text>
-  <text x="598" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ build_flows() / context()</text>
-  <text x="598" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ write_pipeline_pages(strict)</text>
-  <text x="598" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ review_pr() / global_link()</text>
-  <text x="598" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ SourcePolicy / memory()</text>
+  <!-- Services -> ProjectRegistry (composition 1, bottom corridor y=484) -->
+  <path d="M 190,468 L 190,484 L 1148,484 L 1148,468" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="1156" y="479" class="cmult">1</text>
 
-  <!-- Engine Box 4: storage & indexing -->
-  <rect x="856" y="124" width="228" height="200" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="857" y="125" width="226" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="856" y1="168" x2="1084" y2="168" stroke="#2546d8" stroke-width="1"/>
-  <text x="970" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«indexing, storage &amp; core»</text>
-  <text x="970" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">GraphStore &amp; HybridIndexer</text>
-  <text x="866" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ open_graph_db(trusted=OFF)</text>
-  <text x="866" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ legacy_indexer (FULL_SUPPORT)</text>
-  <text x="866" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ graphify_import (compat)</text>
-  <text x="866" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ search_fts() / neighbors()</text>
-  <text x="866" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ publish_stage() (atomic WAL)</text>
-  <text x="866" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ adapters/graphify/ (gateway)</text>
+  <!-- JobManager -> Indexer (uses / creates 0..*) -->
+  <path d="M 462,322 L 462,286 L 190,286 L 190,276" class="dep" marker-end="url(#arr-open)"/>
+  <rect x="262" y="278" width="60" height="13" class="lbl-bg"/>
+  <text x="292" y="288" class="clbl">«create»</text>
+  <text x="170" y="286" class="cmult">0..*</text>
 
-  <!-- Main Row 1 Box 1: EngineSupervisor -->
-  <rect x="52" y="448" width="300" height="144" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="53" y="449" width="298" height="42" rx="5" fill="#f1f5f9"/>
-  <line x1="52" y1="492" x2="352" y2="492" stroke="#64748b" stroke-width="1"/>
-  <text x="202" y="464" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«platform/engine &amp; graph-pages»</text>
-  <text x="202" y="482" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">EngineSupervisor &amp; GraphPages</text>
-  <text x="62" y="512" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start() / restart() / stop()</text>
-  <text x="62" y="530" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ request(method, path, body)</text>
-  <text x="62" y="548" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ subscribeEvents() : SSEStream</text>
-  <text x="62" y="566" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ nxpage:// (injectCsp, _libs/)</text>
+  <!-- Indexer -> GraphStore (writes 1, dedicated corridor y=316) -->
+  <path d="M 332,196 L 348,196 L 348,316 L 760,316 L 760,322" class="rel" marker-end="url(#arr-open)"/>
+  <text x="742" y="313" class="cmult">1</text>
 
-  <!-- Main Row 1 Box 2: AgentService & SessionStore -->
-  <rect x="404" y="448" width="312" height="144" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="405" y="449" width="310" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="404" y1="492" x2="716" y2="492" stroke="#2546d8" stroke-width="1"/>
-  <text x="560" y="464" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent»</text>
-  <text x="560" y="482" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">AgentService &amp; SessionStore</text>
-  <text x="414" y="512" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ prompt(pid, text, mode, images)</text>
-  <text x="414" y="530" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ fork(pid, sid) / undoTask()</text>
-  <text x="414" y="548" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ SessionStore (JSONL + ocId)</text>
-  <text x="414" y="566" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ NexConsentStore (provider+acct)</text>
+  <!-- RefreshService -> GraphStore (updates 1) -->
+  <path d="M 654,196 L 670,196 L 670,388 L 686,388" class="rel" marker-end="url(#arr-open)"/>
+  <text x="676" y="381" class="cmult">1</text>
 
-  <!-- Main Row 1 Box 3: NexSidecar & NexClient -->
-  <rect x="768" y="448" width="316" height="144" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
-  <rect x="769" y="449" width="314" height="42" rx="5" fill="#f0fdfa"/>
-  <line x1="768" y1="492" x2="1084" y2="492" stroke="#0f766e" stroke-width="1"/>
-  <text x="926" y="464" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent/nex»</text>
-  <text x="926" y="482" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">NexSidecar &amp; NexClient</text>
-  <text x="778" y="512" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ resolveNexBinary(isPackaged)</text>
-  <text x="778" y="530" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start() / spawnOnce() / stop()</text>
-  <text x="778" y="548" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ createSession() / forkSession()</text>
-  <text x="778" y="566" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ generateText() / sessionGenerate()</text>
-  <text x="778" y="582" fill="#0f766e" font-size="8.8" font-family="'JetBrains Mono', ui-monospace, monospace">+ plugins/nexgraph-shell-env.js</text>
+  <!-- Indexer -> SourcePolicy (dependency via top corridor y=112) -->
+  <path d="M 190,124 L 190,111 L 1148,111 L 1148,124" class="dep" marker-end="url(#arr-open)"/>
+  <rect x="642" y="104" width="48" height="13" class="lbl-bg"/>
+  <text x="666" y="114" class="clbl">«use»</text>
 
-  <!-- Main Row 2 Box 1: ApprovalGate & ProjectFs -->
-  <rect x="148" y="632" width="420" height="136" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="149" y="633" width="418" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="148" y1="676" x2="568" y2="676" stroke="#2546d8" stroke-width="1"/>
-  <text x="358" y="648" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«platform/project-fs &amp; features/agent»</text>
-  <text x="358" y="666" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApprovalGate, ProjectFs &amp; CheckpointStore</text>
-  <text x="160" y="696" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ request(item) / checkCommand(allowCommands)</text>
-  <text x="160" y="714" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ resolveInside(root, rel) / isProtectedRel()</text>
-  <text x="160" y="732" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ writeProjectFile(O_NOFOLLOW, LF|CRLF, hash)</text>
-  <text x="160" y="750" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ CheckpointStore.record() / undo()</text>
+  <!-- PageRebuilder -> ProjectRegistry (reads registry 1) -->
+  <path d="M 974,234 L 990,234 L 990,388 L 1006,388" class="rel" marker-end="url(#arr-open)"/>
+  <text x="996" y="380" class="cmult">1</text>
 
-  <!-- Main Row 2 Box 2: NexSession & CitationVerifier -->
-  <rect x="624" y="632" width="460" height="136" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
-  <rect x="625" y="633" width="458" height="42" rx="5" fill="#f0fdfa"/>
-  <line x1="624" y1="676" x2="1084" y2="676" stroke="#0f766e" stroke-width="1"/>
-  <text x="854" y="648" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent/nex»</text>
-  <text x="854" y="666" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">NexSession &amp; CitationVerifier</text>
-  <text x="636" y="696" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ prompt(text, opts) / abort() / dispose()</text>
-  <text x="636" y="714" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ waitForMcpReady() / onPermission(evt)</text>
-  <text x="636" y="732" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ setActiveToolsByName() / getContextUsage()</text>
-  <text x="636" y="750" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ forkOcSession() / verifyCitations(text, api)</text>
+  <!-- === ENGINE ROW 1 (y=124..276, h=152) === -->
+  <!-- C1R1: Indexer -->
+  <g transform="translate(46,124)">
+    <rect x="0" y="0" width="286" height="152" class="cbox"/>
+    <rect x="0" y="0" width="286" height="36" class="chead"/>
+    <text x="143" y="13" class="cstereo">«pipeline/legacy_indexer»</text>
+    <text x="143" y="29" class="cname">Indexer</text>
+    <text x="8" y="51" class="cmem">+ include_images : bool</text>
+    <text x="8" y="64" class="cmem">- _workers_effective : int</text>
+    <text x="8" y="77" class="cmem">- _skip_stats : dict[str, int]</text>
+    <text x="8" y="90" class="cmem">- _unreadable : list[str]</text>
+    <line x1="0" y1="98" x2="286" y2="98" class="csep"/>
+    <text x="8" y="113" class="cmem">+ run() : RunResult</text>
+    <text x="8" y="126" class="cmem">+ skipped_files() : dict[str, int]</text>
+    <text x="8" y="139" class="cmem">+ unreadable_paths() : list[str]</text>
+  </g>
 
-  <!-- Legend -->
-  <line x1="32" y1="806" x2="1108" y2="806" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="32" y="830" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
-  <rect x="124" y="820" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
-  <text x="148" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lớp ranh giới / cổng duyệt &amp; an toàn tệp</text>
-  <rect x="412" y="820" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
-  <text x="436" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Runtime trợ lý AI duy nhất (Nex)</text>
-  <line x1="668" y1="826" x2="686" y2="826" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="692" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phụ thuộc / gọi trực tiếp</text>
-  <line x1="876" y1="826" x2="894" y2="826" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3"/>
-  <text x="900" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Truy vấn / ủy quyền kiểm soát</text>
+  <!-- C2R1: RefreshService -->
+  <g transform="translate(366,124)">
+    <rect x="0" y="0" width="288" height="152" class="cbox"/>
+    <rect x="0" y="0" width="288" height="36" class="chead"/>
+    <text x="144" y="13" class="cstereo">«pipeline/refresh_service»</text>
+    <text x="144" y="29" class="cname">RefreshService</text>
+    <text x="8" y="51" class="cmem">- _registry : ProjectRegistry</text>
+    <text x="8" y="64" class="cmem">- _locks : ProjectLocks</text>
+    <text x="8" y="77" class="cmem">+ on_refresh_done : list[Callable]</text>
+    <line x1="0" y1="98" x2="288" y2="98" class="csep"/>
+    <text x="8" y="113" class="cmem">+ refresh(project_id: str) : dict</text>
+    <text x="8" y="126" class="cmem">+ refresh_now(project_id: str) : dict</text>
+    <text x="8" y="139" class="cmem">+ recluster(project_id: str) : int</text>
+  </g>
+
+  <!-- C3R1: PageRebuilder -->
+  <g transform="translate(686,124)">
+    <rect x="0" y="0" width="288" height="152" class="cbox"/>
+    <rect x="0" y="0" width="288" height="36" class="chead"/>
+    <text x="144" y="13" class="cstereo">«pipeline/pages»</text>
+    <text x="144" y="29" class="cname">PageRebuilder</text>
+    <text x="8" y="51" class="cmem">- _registry : ProjectRegistry</text>
+    <text x="8" y="64" class="cmem">+ debounce_seconds : float</text>
+    <text x="8" y="77" class="cmem">- _timers : dict[str, Timer]</text>
+    <text x="8" y="90" class="cmem">- _closed : bool</text>
+    <line x1="0" y1="98" x2="288" y2="98" class="csep"/>
+    <text x="8" y="113" class="cmem">+ schedule(project_id: str) : None</text>
+    <text x="8" y="126" class="cmem">+ cancel(project_id: str) : None</text>
+    <text x="8" y="139" class="cmem">+ shutdown(timeout: float) : None</text>
+  </g>
+
+  <!-- C4R1: SourcePolicy -->
+  <g transform="translate(1006,124)">
+    <rect x="0" y="0" width="288" height="152" class="cbox"/>
+    <rect x="0" y="0" width="288" height="36" class="chead"/>
+    <text x="144" y="13" class="cstereo">«analysis/query/source_policy»</text>
+    <text x="144" y="29" class="cname">SourcePolicy</text>
+    <text x="8" y="51" class="cmem">+ root : Path</text>
+    <text x="8" y="64" class="cmem">- _exclude : list[str]</text>
+    <text x="8" y="77" class="cmem">- _gitignore : dict[tuple, Spec]</text>
+    <text x="8" y="90" class="cmem">- _root_sensitive : bool</text>
+    <line x1="0" y1="98" x2="288" y2="98" class="csep"/>
+    <text x="8" y="113" class="cmem">+ resolve(name: str) : Path</text>
+    <text x="8" y="126" class="cmem">+ allows(name: str) : bool</text>
+    <text x="8" y="139" class="cmem">+ read(name: str, path: Path) : bytes</text>
+  </g>
+
+  <!-- === ENGINE ROW 2 (y=322..468, h=146) === -->
+  <!-- C1R2: Services -->
+  <g transform="translate(46,322)">
+    <rect x="0" y="0" width="286" height="146" class="cbox"/>
+    <rect x="0" y="0" width="286" height="36" class="chead"/>
+    <text x="143" y="13" class="cstereo">«interfaces/api/services»</text>
+    <text x="143" y="29" class="cname">Services</text>
+    <text x="8" y="51" class="cmem">+ data_dir : Path</text>
+    <text x="8" y="64" class="cmem">+ registry : ProjectRegistry</text>
+    <text x="8" y="77" class="cmem">+ jobs : JobManager</text>
+    <text x="8" y="90" class="cmem">+ refresh : RefreshService</text>
+    <line x1="0" y1="98" x2="286" y2="98" class="csep"/>
+    <text x="8" y="112" class="cmem">+ shutdown() : None</text>
+    <text x="8" y="125" class="cmem">+ relink_global() : str</text>
+    <text x="8" y="138" class="cmem">+ leave_global(project_id: str) : None</text>
+  </g>
+
+  <!-- C2R2: JobManager -->
+  <g transform="translate(366,322)">
+    <rect x="0" y="0" width="288" height="146" class="cbox"/>
+    <rect x="0" y="0" width="288" height="36" class="chead"/>
+    <text x="144" y="13" class="cstereo">«pipeline/job_manager»</text>
+    <text x="144" y="29" class="cname">JobManager</text>
+    <text x="8" y="51" class="cmem">- _jobs : dict[str, dict]</text>
+    <text x="8" y="64" class="cmem">- _cancels : dict[str, Event]</text>
+    <text x="8" y="77" class="cmem">- _publishing : set[str]</text>
+    <text x="8" y="90" class="cmem">+ on_index_done : list[Callable]</text>
+    <line x1="0" y1="98" x2="288" y2="98" class="csep"/>
+    <text x="8" y="112" class="cmem">+ start_index(project_id: str) : str</text>
+    <text x="8" y="125" class="cmem">+ start_task(pid, kind, work) : str</text>
+    <text x="8" y="138" class="cmem">+ cancel(job_id: str) : bool</text>
+  </g>
+
+  <!-- C3R2: GraphStore -->
+  <g transform="translate(686,322)">
+    <rect x="0" y="0" width="288" height="146" class="cbox"/>
+    <rect x="0" y="0" width="288" height="36" class="chead"/>
+    <text x="144" y="13" class="cstereo">«storage/store/graph_store»</text>
+    <text x="144" y="29" class="cname">GraphStore</text>
+    <text x="8" y="51" class="cmem">+ conn : sqlite3.Connection</text>
+    <text x="8" y="64" class="cmem">- _file_pk : dict[str, int]</text>
+    <text x="8" y="77" class="cmem">- _node_pk : dict[str, int]</text>
+    <text x="8" y="90" class="cmem">- _atomic_depth : int</text>
+    <line x1="0" y1="98" x2="288" y2="98" class="csep"/>
+    <text x="8" y="112" class="cmem">+ init_project(name, has_git) : str</text>
+    <text x="8" y="125" class="cmem">+ begin_run(total, sha) : int</text>
+    <text x="8" y="138" class="cmem">+ bindings() : dict[str, dict]</text>
+  </g>
+
+  <!-- C4R2: ProjectRegistry -->
+  <g transform="translate(1006,322)">
+    <rect x="0" y="0" width="288" height="146" class="cbox"/>
+    <rect x="0" y="0" width="288" height="36" class="chead"/>
+    <text x="144" y="13" class="cstereo">«storage/store/projects»</text>
+    <text x="144" y="29" class="cname">ProjectRegistry</text>
+    <text x="8" y="51" class="cmem">+ app_data_dir : Path</text>
+    <text x="8" y="64" class="cmem">- _app_db : Path</text>
+    <text x="8" y="77" class="cmem">- _read_only : bool</text>
+    <line x1="0" y1="98" x2="288" y2="98" class="csep"/>
+    <text x="8" y="112" class="cmem">+ open_project(path: Path) : ProjectInfo</text>
+    <text x="8" y="125" class="cmem">+ list_projects() : list[ProjectInfo]</text>
+    <text x="8" y="138" class="cmem">+ ai_settings(project_id: str) : dict</text>
+  </g>
+
+  <!-- Cross-package HTTP+Bearer link: EngineApi -> Services -->
+  <path d="M 152,584 L 152,470" class="dep" marker-end="url(#arr-open)"/>
+  <rect x="78" y="510" width="148" height="15" class="lbl-bg"/>
+  <text x="152" y="521" class="clbl">«HTTP 127.0.0.1 + Bearer»</text>
+
+  <!-- ==================== PACKAGE 2: ELECTRON MAIN ==================== -->
+  <rect x="28" y="536" width="490" height="22" class="pkg-tab"/>
+  <text x="38" y="551" class="pkg-txt">package apps/desktop/src/main (Tiến trình chính Electron)</text>
+  <rect x="28" y="558" width="1284" height="388" class="pkg-body"/>
+
+  <!-- Desktop Main Connectors -->
+  <!-- EngineApi -> EngineSupervisor (association 1) -->
+  <path d="M 164,734 L 164,776" class="rel" marker-end="url(#arr-open)"/>
+  <text x="174" y="768" class="cmult">1</text>
+
+  <!-- AgentService -> EngineApi (association 1) -->
+  <path d="M 304,656 L 284,656" class="rel" marker-end="url(#arr-open)"/>
+  <text x="291" y="648" class="cmult">1</text>
+
+  <!-- AgentService -> AgentSession (composition 0..*) -->
+  <path d="M 540,656 L 560,656" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+
+  <!-- AgentService -> CheckpointStore (composition 0..*) -->
+  <path d="M 422,734 L 422,776" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="430" y="768" class="cmult">0..*</text>
+
+  <!-- AgentService -> ApprovalGate (composition 1, via top corridor y=570) -->
+  <path d="M 404,584 L 404,570 L 934,570 L 934,584" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="942" y="580" class="cmult">1</text>
+
+  <!-- AgentService -> SessionStore (composition 1, via upper corridor y=564) -->
+  <path d="M 442,584 L 442,564 L 1188,564 L 1188,584" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="1196" y="580" class="cmult">1</text>
+
+  <!-- NexSession ..|> AgentSession (UML Realization!) -->
+  <path d="M 678,776 L 678,735" class="dep" marker-end="url(#arr-realize)"/>
+  <rect x="640" y="748" width="76" height="13" class="lbl-bg"/>
+  <text x="678" y="758" class="clbl">«realize»</text>
+
+  <!-- NexSession -> ApprovalGate (dependency via middle gap y=755) -->
+  <path d="M 756,776 L 756,755 L 934,755 L 934,734" class="dep" marker-end="url(#arr-open)"/>
+  <rect x="816" y="748" width="60" height="13" class="lbl-bg"/>
+  <text x="846" y="758" class="clbl">«request»</text>
+
+  <!-- NexSession -> NexClient (association 1) -->
+  <path d="M 796,854 L 816,854" class="rel" marker-end="url(#arr-open)"/>
+  <text x="804" y="846" class="cmult">1</text>
+
+  <!-- NexClient -> NexSidecar (association 1) -->
+  <path d="M 1052,854 L 1072,854" class="rel" marker-end="url(#arr-open)"/>
+  <text x="1060" y="846" class="cmult">1</text>
+
+  <!-- === DESKTOP ROW 3 (y=584..734, h=150; 5 cols of 236px, gap 20px) === -->
+  <!-- C1R3: EngineApi (x=46..282) -->
+  <g transform="translate(46,584)">
+    <rect x="0" y="0" width="236" height="150" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead"/>
+    <text x="118" y="13" class="cstereo">«platform/engine»</text>
+    <text x="118" y="29" class="cname">EngineApi</text>
+    <text x="7" y="50" class="cmem">- handle : () =&gt; EngineHandle</text>
+    <text x="7" y="63" class="cmem">- modelMode : boolean</text>
+    <line x1="0" y1="74" x2="236" y2="74" class="csep"/>
+    <text x="7" y="89" class="cmem">+ startIndex(pid, o?) : Promise</text>
+    <text x="7" y="102" class="cmem">+ refresh(pid: str) : Promise</text>
+    <text x="7" y="115" class="cmem">+ search(pid, q) : Promise</text>
+    <text x="7" y="128" class="cmem">+ changes(pid) : Promise</text>
+    <text x="7" y="141" class="cmem">+ forModel() : EngineApi</text>
+  </g>
+
+  <!-- C2R3: AgentService (x=302..538) -->
+  <g transform="translate(302,584)">
+    <rect x="0" y="0" width="236" height="150" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead"/>
+    <text x="118" y="13" class="cstereo">«features/agent»</text>
+    <text x="118" y="29" class="cname">AgentService</text>
+    <text x="7" y="50" class="cmem">- entries : Map&lt;str, Entry&gt;</text>
+    <text x="7" y="63" class="cmem">- modes : Map&lt;str, Mode&gt;</text>
+    <text x="7" y="76" class="cmem">- store : SessionStore</text>
+    <line x1="0" y1="84" x2="236" y2="84" class="csep"/>
+    <text x="7" y="99" class="cmem">+ setMode(pid, mode) : void</text>
+    <text x="7" y="112" class="cmem">+ approve(pid, id, ok) : void</text>
+    <text x="7" y="125" class="cmem">+ rollback(pid, tid) : Promise</text>
+    <text x="7" y="138" class="cmem">+ abort(pid: str) : Promise</text>
+  </g>
+
+  <!-- C3R3: <<interface>> AgentSession (x=558..794) -->
+  <g transform="translate(558,584)">
+    <rect x="0" y="0" width="236" height="150" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead-if"/>
+    <text x="118" y="13" class="cstereo">«interface»</text>
+    <text x="118" y="29" class="cname-if">AgentSession</text>
+    <text x="7" y="50" class="cmem">+ model? : {provider, id}</text>
+    <text x="7" y="63" class="cmem">+ messages : AgentMessage[]</text>
+    <line x1="0" y1="74" x2="236" y2="74" class="csep"/>
+    <text x="7" y="89" class="cmem">+ prompt(text, opts?) : Promise</text>
+    <text x="7" y="102" class="cmem">+ abort() : Promise&lt;void&gt;</text>
+    <text x="7" y="115" class="cmem">+ setActiveToolsByName(n)</text>
+    <text x="7" y="128" class="cmem">+ setModel(model) : Promise</text>
+    <text x="7" y="141" class="cmem">+ dispose() : Promise&lt;void&gt;</text>
+  </g>
+
+  <!-- C4R3: <<interface>> ApprovalGate (x=814..1050) -->
+  <g transform="translate(814,584)">
+    <rect x="0" y="0" width="236" height="150" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead-if"/>
+    <text x="118" y="13" class="cstereo">«interface»</text>
+    <text x="118" y="29" class="cname-if">ApprovalGate</text>
+    <text x="7" y="52" class="cmem" fill="#64748b">/* cổng duyệt ghi &amp; lệnh */</text>
+    <line x1="0" y1="62" x2="236" y2="62" class="csep"/>
+    <text x="7" y="79" class="cmem">+ check(tool, input) : Promise</text>
+    <text x="7" y="93" class="cmem">+ request(req) : Promise</text>
+    <text x="7" y="107" class="cmem">+ resolve(id, allow) : void</text>
+    <text x="7" y="121" class="cmem">+ denyAll(reason: str) : void</text>
+    <text x="7" y="135" class="cmem">+ pending() : number</text>
+  </g>
+
+  <!-- C5R3: SessionStore (x=1070..1306) -->
+  <g transform="translate(1070,584)">
+    <rect x="0" y="0" width="226" height="150" class="cbox"/>
+    <rect x="0" y="0" width="226" height="36" class="chead"/>
+    <text x="113" y="13" class="cstereo">«features/agent»</text>
+    <text x="113" y="29" class="cname">SessionStore</text>
+    <text x="7" y="50" class="cmem">- rootDir : string</text>
+    <text x="7" y="63" class="cmem">- format : "jsonl"</text>
+    <line x1="0" y1="74" x2="226" y2="74" class="csep"/>
+    <text x="7" y="89" class="cmem">+ list(scope) : SessionInfo[]</text>
+    <text x="7" y="102" class="cmem">+ open(scope, model) : Promise</text>
+    <text x="7" y="115" class="cmem">+ fork(scope, m, sid) : Promise</text>
+    <text x="7" y="128" class="cmem">+ recordRollback(...) : Task</text>
+    <text x="7" y="141" class="cmem">+ remove(scope, id) : void</text>
+  </g>
+
+  <!-- === DESKTOP ROW 4 (y=776..930, h=154) === -->
+  <!-- C1R4: EngineSupervisor -->
+  <g transform="translate(46,776)">
+    <rect x="0" y="0" width="236" height="154" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead"/>
+    <text x="118" y="13" class="cstereo">«platform/engine»</text>
+    <text x="118" y="29" class="cname">EngineSupervisor</text>
+    <text x="7" y="50" class="cmem">- handle : EngineHandle | null</text>
+    <text x="7" y="63" class="cmem">- status : EngineStatus</text>
+    <text x="7" y="76" class="cmem">- retry : RetryPolicy</text>
+    <line x1="0" y1="86" x2="236" y2="86" class="csep"/>
+    <text x="7" y="101" class="cmem">+ startEngine() : Promise&lt;void&gt;</text>
+    <text x="7" y="114" class="cmem">+ restart() : Promise&lt;void&gt;</text>
+    <text x="7" y="127" class="cmem">+ stop() : Promise&lt;void&gt;</text>
+    <text x="7" y="140" class="cmem">+ getHandle() : EngineHandle</text>
+  </g>
+
+  <!-- C2R4: CheckpointStore -->
+  <g transform="translate(302,776)">
+    <rect x="0" y="0" width="236" height="154" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead"/>
+    <text x="118" y="13" class="cstereo">«features/agent»</text>
+    <text x="118" y="29" class="cname">CheckpointStore</text>
+    <text x="7" y="50" class="cmem">- file : string</text>
+    <text x="7" y="63" class="cmem">- root : string</text>
+    <text x="7" y="76" class="cmem">- snapshot : Snapshot</text>
+    <line x1="0" y1="86" x2="236" y2="86" class="csep"/>
+    <text x="7" y="101" class="cmem">+ list() : CheckpointFile[]</text>
+    <text x="7" y="114" class="cmem">+ recordExternalWrite(e)</text>
+    <text x="7" y="127" class="cmem">+ rollback() : Promise&lt;Result&gt;</text>
+  </g>
+
+  <!-- C3R4: NexSession -->
+  <g transform="translate(558,776)">
+    <rect x="0" y="0" width="236" height="154" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead"/>
+    <text x="118" y="13" class="cstereo">«features/agent/nex»</text>
+    <text x="118" y="29" class="cname">NexSession</text>
+    <text x="7" y="50" class="cmem">- mcpReady : boolean</text>
+    <text x="7" y="63" class="cmem">- activeToolNames : string[]</text>
+    <text x="7" y="76" class="cmem">- pendingEdits : Map&lt;str, FC&gt;</text>
+    <text x="7" y="89" class="cmem">- crlfFixups : Map&lt;str, str&gt;</text>
+    <line x1="0" y1="97" x2="236" y2="97" class="csep"/>
+    <text x="7" y="112" class="cmem">+ prompt(text, opts?) : Promise</text>
+    <text x="7" y="125" class="cmem">+ abort() : Promise&lt;void&gt;</text>
+    <text x="7" y="138" class="cmem">+ getContextUsage() : Usage</text>
+  </g>
+
+  <!-- C4R4: NexClient -->
+  <g transform="translate(814,776)">
+    <rect x="0" y="0" width="236" height="154" class="cbox"/>
+    <rect x="0" y="0" width="236" height="36" class="chead"/>
+    <text x="118" y="13" class="cstereo">«features/agent/nex»</text>
+    <text x="118" y="29" class="cname">NexClient</text>
+    <text x="7" y="50" class="cmem">- stopped : boolean</text>
+    <text x="7" y="63" class="cmem">- reconnectDelayMs : number</text>
+    <line x1="0" y1="86" x2="236" y2="86" class="csep"/>
+    <text x="7" y="101" class="cmem">+ prompt(sid, text, f?) : Promise</text>
+    <text x="7" y="114" class="cmem">+ replyPermission(sid, id, dec)</text>
+    <text x="7" y="127" class="cmem">+ interrupt(sid: str) : Promise</text>
+    <text x="7" y="140" class="cmem">+ mcpServers(dir?) : Promise</text>
+  </g>
+
+  <!-- C5R4: NexSidecar -->
+  <g transform="translate(1070,776)">
+    <rect x="0" y="0" width="226" height="154" class="cbox"/>
+    <rect x="0" y="0" width="226" height="36" class="chead"/>
+    <text x="113" y="13" class="cstereo">«features/agent/nex»</text>
+    <text x="113" y="29" class="cname">NexSidecar</text>
+    <text x="7" y="50" class="cmem">- child : ChildProcess | null</text>
+    <text x="7" y="63" class="cmem">- baseUrl : string</text>
+    <text x="7" y="76" class="cmem">- _status : NexSidecarStatus</text>
+    <line x1="0" y1="86" x2="226" y2="86" class="csep"/>
+    <text x="7" y="101" class="cmem">+ start() : Promise&lt;Conn&gt;</text>
+    <text x="7" y="114" class="cmem">+ stop() : Promise&lt;void&gt;</text>
+    <text x="7" y="127" class="cmem">- spawnOnce() : Promise&lt;Conn&gt;</text>
+    <text x="7" y="140" class="cmem">- terminate(child) : Promise</text>
+  </g>
+
+  <!-- Foreground multiplicity label above boxes to prevent clipping -->
+  <rect x="537" y="636" width="24" height="12" class="lbl-bg"/>
+  <text x="549" y="645" class="cmult" text-anchor="middle">0..*</text>
+
+  <!-- ==================== LEGEND ==================== -->
+  <line x1="28" y1="964" x2="1312" y2="964" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="28" y="988" class="pkg-txt">CHÚ GIẢI UML 2.5.1:</text>
+
+  <line x1="176" y1="984" x2="224" y2="984" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
+  <text x="232" y="988" class="lgd">Hợp thành (Composition)</text>
+
+  <line x1="392" y1="984" x2="438" y2="984" class="rel" marker-end="url(#arr-open)"/>
+  <text x="446" y="988" class="lgd">Kết hợp có hướng (Association)</text>
+
+  <line x1="646" y1="984" x2="692" y2="984" class="dep" marker-end="url(#arr-open)"/>
+  <text x="700" y="988" class="lgd">Phụ thuộc (Dependency)</text>
+
+  <line x1="862" y1="984" x2="910" y2="984" class="dep" marker-end="url(#arr-realize)"/>
+  <text x="918" y="988" class="lgd">Hiện thực giao diện (Realization)</text>
+
+  <text x="1126" y="988" class="lgd">+ công khai · - riêng tư</text>
 </svg>
 </body>
 </html>

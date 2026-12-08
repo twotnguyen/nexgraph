@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Sơ đồ ERD CSDL ứng dụng app.db (v4) và đồ thị chung global.db (v1)</title>
+  <link rel="stylesheet" href="uml.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="580" viewBox="0 0 1180 580" role="img" aria-labelledby="ag-title ag-desc">
+  <title id="ag-title">Sơ đồ ERD CSDL ứng dụng app.db lược đồ v4 và CSDL đồ thị chung global.db lược đồ v1</title>
+  <desc id="ag-desc">Sơ đồ thực thể liên kết chuẩn chân quạ cho hai CSDL SQLite mức ứng dụng: app.db phiên bản 4 gồm 2 bảng đang hoạt động DU_AN_DA_MO và AI_THEO_DU_AN (đã loại bỏ 6 bảng không dùng từ v3) và global.db phiên bản 1 gồm DU_AN_CHUNG và CANH_LIEN_REPO.</desc>
+  <defs>
+    <marker id="cf-one" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <line x1="6" y1="1" x2="6" y2="9" stroke="#1b2a3a" stroke-width="1.3"/>
+      <line x1="3" y1="1" x2="3" y2="9" stroke="#1b2a3a" stroke-width="1.3"/>
+    </marker>
+    <marker id="cf-zero-one" markerWidth="14" markerHeight="10" refX="12" refY="5" orient="auto">
+      <circle cx="4" cy="5" r="2.6" fill="#ffffff" stroke="#1b2a3a" stroke-width="1.2"/>
+      <line x1="10" y1="1" x2="10" y2="9" stroke="#1b2a3a" stroke-width="1.3"/>
+    </marker>
+    <marker id="cf-many" markerWidth="14" markerHeight="12" refX="12" refY="6" orient="auto">
+      <line x1="12" y1="1" x2="4" y2="6" stroke="#1b2a3a" stroke-width="1.2"/>
+      <line x1="12" y1="11" x2="4" y2="6" stroke="#1b2a3a" stroke-width="1.2"/>
+      <line x1="12" y1="6" x2="4" y2="6" stroke="#1b2a3a" stroke-width="1.2"/>
+      <circle cx="2.5" cy="6" r="2" fill="#ffffff" stroke="#1b2a3a" stroke-width="1.1"/>
+    </marker>
+    <marker id="arr-ref" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polyline points="1 1, 9 4, 1 7" fill="none" stroke="#3d4b5c" stroke-width="1.2"/>
+    </marker>
+  </defs>
+
+  <style>
+    .ttl { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 18px; font-weight: 700; fill: #1b2a3a; }
+    .sub { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.5px; fill: #3d4b5c; }
+    .grp { fill: #f9fafb; stroke: #1b2a3a; stroke-width: 1.2; }
+    .grp-t { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 10px; font-weight: 600; fill: #1b2a3a; letter-spacing: 0.04em; }
+    .tbl { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.4; }
+    .thd { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.4; }
+    .tname { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 10.5px; font-weight: 700; fill: #1b2a3a; }
+    .pk { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.2px; font-weight: 700; fill: #1b2a3a; }
+    .fk { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.2px; font-weight: 600; fill: #1b2a3a; }
+    .col { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.2px; fill: #3d4b5c; }
+    .ln-fk { fill: none; stroke: #1b2a3a; stroke-width: 1.3; }
+    .ln-log { fill: none; stroke: #3d4b5c; stroke-width: 1.2; stroke-dasharray: 6 4; }
+    .elbl-bg { fill: #ffffff; }
+    .elbl { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; font-weight: 600; fill: #1b2a3a; text-anchor: middle; }
+    .note { fill: #f6f7f9; stroke: #1b2a3a; stroke-width: 1; stroke-dasharray: 5 3; }
+    .ntxt { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10px; fill: #3d4b5c; }
+    .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
+  </style>
+
+  <rect x="0" y="0" width="1180" height="580" fill="#ffffff"/>
+  <text x="28" y="34" class="ttl">Sơ đồ ERD CSDL ứng dụng app.db (lược đồ v4) và đồ thị chung global.db (lược đồ v1)</text>
+  <text x="28" y="54" class="sub">Hai CSDL SQLite đặt tại thư mục dữ liệu ứng dụng (&lt;data_dir&gt;), bật PRAGMA foreign_keys = ON và trusted_schema = OFF</text>
+  <line x1="28" y1="64" x2="1152" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
+
+  <!-- Left container: app.db v4 -->
+  <rect x="28" y="80" width="490" height="430" rx="6" class="grp"/>
+  <text x="44" y="102" class="grp-t">1. CSDL ỨNG DỤNG app.db (PRAGMA user_version = 4 — 2 BẢNG)</text>
+
+  <!-- Right container: global.db v1 -->
+  <rect x="592" y="80" width="560" height="430" rx="6" class="grp"/>
+  <text x="608" y="102" class="grp-t">2. CSDL ĐỒ THỊ CHUNG ĐA KHO global.db (PRAGMA user_version = 1 — 2 BẢNG)</text>
+
+  <!-- Logical cross-DB reference: DU_AN_DA_MO.ma_du_an ..> DU_AN_CHUNG.ma_du_an -->
+  <path d="M 484,162 L 626,162" class="ln-log" marker-end="url(#arr-ref)"/>
+  <rect x="498" y="144" width="114" height="14" class="elbl-bg"/>
+  <text x="555" y="154" class="elbl">ma_du_an (UUID)</text>
+  <rect x="506" y="166" width="98" height="13" class="elbl-bg"/>
+  <text x="555" y="175" class="elbl">tham chiếu logic</text>
+
+  <!-- app.db FK: DU_AN_DA_MO (1) -> AI_THEO_DU_AN (0..1) -->
+  <path d="M 272,262 L 272,306" class="ln-fk" marker-start="url(#cf-one)" marker-end="url(#cf-zero-one)"/>
+  <rect x="280" y="276" width="160" height="14" class="elbl-bg"/>
+  <text x="360" y="286" class="elbl">ma_du_an (1:0..1, CASCADE)</text>
+
+  <!-- global.db FKs: DU_AN_CHUNG (1) -> CANH_LIEN_REPO (0..*) x 2 -->
+  <path d="M 756,216 L 756,262" class="ln-fk" marker-start="url(#cf-one)" marker-end="url(#cf-many)"/>
+  <rect x="652" y="232" width="134" height="13" class="elbl-bg"/>
+  <text x="719" y="241" class="elbl">du_an_nguon (1:N)</text>
+
+  <path d="M 964,216 L 964,262" class="ln-fk" marker-start="url(#cf-one)" marker-end="url(#cf-many)"/>
+  <rect x="912" y="232" width="134" height="13" class="elbl-bg"/>
+  <text x="979" y="241" class="elbl">du_an_dich (1:N)</text>
+
+  <!-- TABLE 1: DU_AN_DA_MO -->
+  <g transform="translate(56,120)">
+    <rect x="0" y="0" width="428" height="142" class="tbl"/>
+    <rect x="0" y="0" width="428" height="26" class="thd"/>
+    <text x="10" y="17" class="tname">DU_AN_DA_MO</text>
+    <text x="10" y="43" class="pk">PK ma_du_an            : TEXT (UUID 36 ký tự)</text>
+    <text x="10" y="58" class="pk">UQ duong_dan_tuyet_doi : TEXT (&lt;=2048, RB24)</text>
+    <text x="10" y="73" class="col">   ten                 : TEXT (1..255)</text>
+    <text x="10" y="88" class="col">   noi_luu             : TEXT ('trong_du_an' | 'thu_muc_app')</text>
+    <text x="10" y="103" class="col">   mo_lan_cuoi         : INTEGER (epoch s)</text>
+    <text x="10" y="118" class="col">   da_go               : INTEGER (0 | 1, DEFAULT 0)</text>
+  </g>
+
+  <!-- TABLE 2: AI_THEO_DU_AN -->
+  <g transform="translate(56,306)">
+    <rect x="0" y="0" width="428" height="114" class="tbl"/>
+    <rect x="0" y="0" width="428" height="26" class="thd"/>
+    <text x="10" y="17" class="tname">AI_THEO_DU_AN (v3 → v4)</text>
+    <text x="10" y="43" class="pk">PK,FK ma_du_an     : TEXT -&gt; DU_AN_DA_MO (CASCADE)</text>
+    <text x="10" y="58" class="col">      bat          : INTEGER (0 | 1, DEFAULT 0)</text>
+    <text x="10" y="73" class="col">      kieu_ket_noi : TEXT ('direct' | 'app' | NULL)</text>
+    <text x="10" y="88" class="col">      ten_model    : TEXT (&lt;=200 | NULL)</text>
+    <text x="10" y="105" class="col">/* Khóa API/OAuth lưu trong kho khóa HĐH, không ở bảng này */</text>
+  </g>
+
+  <!-- Note for app.db v4 cleanup -->
+  <g transform="translate(56,434)">
+    <rect x="0" y="0" width="428" height="60" class="note"/>
+    <text x="10" y="19" class="ntxt">• Lược đồ v4 gỡ 6 bảng lịch sử cũ không còn dùng lúc chạy (migrated v3 → v4).</text>
+    <text x="10" y="36" class="ntxt">• Lịch sử hội thoại và điểm kiểm tra hoàn tác lưu dạng tệp JSONL cô lập theo dự án.</text>
+    <text x="10" y="52" class="ntxt">• Khóa bảo mật giữ riêng trong kho khóa mã hóa của hệ điều hành.</text>
+  </g>
+
+  <!-- TABLE 3: DU_AN_CHUNG -->
+  <g transform="translate(626,120)">
+    <rect x="0" y="0" width="496" height="96" class="tbl"/>
+    <rect x="0" y="0" width="496" height="26" class="thd"/>
+    <text x="10" y="17" class="tname">DU_AN_CHUNG</text>
+    <text x="10" y="44" class="pk">PK ma_du_an : TEXT (UUID 36 ký tự)</text>
+    <text x="10" y="60" class="col">   them_luc : INTEGER (thời điểm thêm vào đồ thị chung)</text>
+    <text x="10" y="80" class="col">/* Chỉ tham chiếu (ma_du_an, id_nut), không sao chép bảng NUT */</text>
+  </g>
+
+  <!-- TABLE 4: CANH_LIEN_REPO -->
+  <g transform="translate(626,262)">
+    <rect x="0" y="0" width="496" height="232" class="tbl"/>
+    <rect x="0" y="0" width="496" height="26" class="thd"/>
+    <text x="10" y="17" class="tname">CANH_LIEN_REPO (global.sql — v1)</text>
+    <text x="10" y="43" class="pk">PK ma_canh         : INTEGER</text>
+    <text x="10" y="58" class="fk">FK du_an_nguon     : TEXT -&gt; DU_AN_CHUNG (ON DELETE CASCADE)</text>
+    <text x="10" y="73" class="col">   id_nut_nguon    : TEXT (1..2048)</text>
+    <text x="10" y="88" class="fk">FK du_an_dich      : TEXT -&gt; DU_AN_CHUNG (ON DELETE CASCADE)</text>
+    <text x="10" y="103" class="col">   id_nut_dich     : TEXT (1..2048)</text>
+    <text x="10" y="118" class="col">   loai_canh       : TEXT ('CALLS' | 'REFERENCES')</text>
+    <text x="10" y="133" class="col">   loai_con        : TEXT ('member_call'|'import_symbol'|'same_type_as')</text>
+    <text x="10" y="148" class="col">   muc_tin_cay     : TEXT ('INFERRED', DEFAULT 'INFERRED')</text>
+    <text x="10" y="163" class="col">   diem_tin_cay    : REAL (0..1)</text>
+    <text x="10" y="178" class="col">   tep_bang_chung  : TEXT | NULL · dong_bang_chung : INT (&gt;=1 | NULL)</text>
+    <text x="10" y="198" class="col">/* CHECK (du_an_nguon &lt;&gt; du_an_dich) */</text>
+    <text x="10" y="213" class="col">/* UQ(du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh) */</text>
+  </g>
+
+  <!-- Legend -->
+  <line x1="28" y1="530" x2="1152" y2="530" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="28" y="556" class="tname">CHÚ GIẢI:</text>
+  <line x1="112" y1="552" x2="176" y2="552" class="ln-fk" marker-start="url(#cf-one)" marker-end="url(#cf-zero-one)"/>
+  <text x="184" y="556" class="lgd">Khóa ngoại 1 : 0..1 (CASCADE)</text>
+
+  <line x1="392" y1="552" x2="456" y2="552" class="ln-fk" marker-start="url(#cf-one)" marker-end="url(#cf-many)"/>
+  <text x="464" y="556" class="lgd">Khóa ngoại 1 : 0..N (CASCADE)</text>
+
+  <line x1="680" y1="552" x2="740" y2="552" class="ln-log" marker-end="url(#arr-ref)"/>
+  <text x="748" y="556" class="lgd">Tham chiếu logic liên CSDL (không ràng buộc FK giữa 2 tệp SQLite)</text>
+</svg>
+</body>
+</html>

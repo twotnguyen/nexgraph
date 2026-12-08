@@ -6,161 +6,185 @@
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="700" viewBox="0 0 1100 700" role="img" aria-labelledby="arch-title arch-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="710" viewBox="0 0 1120 710" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Kiến trúc tổng thể hệ thống NexGraph</title>
-  <desc id="arch-desc">Sơ đồ kiến trúc ứng dụng desktop NexGraph gồm giao diện React (WorkspaceScreen tách hook, ErrorBoundary) và Monaco, tiến trình chính Electron, hai tiến trình phụ là bộ phân tích Python (pipeline kết hợp) và runtime trợ lý AI duy nhất Nex (OpenCode 2.4.1), kết nối lưu trữ cục bộ SQLite v8 và các kho trên đĩa.</desc>
+  <desc id="arch-desc">Sơ đồ kiến trúc ứng dụng desktop NexGraph gồm giao diện React và trình soạn thảo mã tích hợp, tiến trình chính Electron, hai tiến trình phụ là bộ phân tích Python (6 tầng, pipeline kết hợp) và sidecar trợ lý AI Nex khởi động theo nhu cầu, kết nối lưu trữ cục bộ SQLite (graph.db v8, app.db v4, global.db v1).</desc>
   <defs>
     <marker id="arch-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
+      <polygon points="0 0, 8 3, 0 6" fill="#1b2a3a"/>
     </marker>
     <marker id="arch-arr-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#475569"/>
-    </marker>
-    <marker id="arch-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
-    </marker>
-    <marker id="arch-arr-acc-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#2546d8"/>
-    </marker>
-    <marker id="arch-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
+      <polygon points="8 0, 0 3, 8 6" fill="#1b2a3a"/>
     </marker>
   </defs>
-  <rect x="0" y="0" width="1100" height="700" fill="#ffffff"/>
-  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Kiến trúc tổng thể hệ thống NexGraph</text>
-  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ứng dụng desktop Electron + Monaco (macOS, Windows) · Pipeline kết hợp · Runtime AI duy nhất Nex (OpenCode 2.4.1)</text>
-  <line x1="32" y1="68" x2="1068" y2="68" stroke="#e2e8f0" stroke-width="1"/>
-  <rect x="172" y="84" width="576" height="538" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="186" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">ỨNG DỤNG DESKTOP NEXGRAPH (MACOS ARM64 &amp; WINDOWS X64)</text>
-  <rect x="796" y="84" width="272" height="212" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="6,4"/>
-  <text x="810" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">BÊN NGOÀI ỨNG DỤNG</text>
-  <rect x="796" y="320" width="272" height="302" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="810" y="342" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">LƯU TRỮ CỤC BỘ TRÊN MÁY</text>
 
-  <!-- Arrows -->
-  <path d="M 152,168 L 200,168" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#arch-arr-acc)"/>
-  <path d="M 460,216 L 460,268" fill="none" stroke="#2546d8" stroke-width="1.6" marker-start="url(#arch-arr-acc-start)" marker-end="url(#arch-arr-acc)"/>
-  <path d="M 316,364 L 316,424" fill="none" stroke="#0f766e" stroke-width="1.4" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr-teal)"/>
-  <path d="M 596,364 L 596,424" fill="none" stroke="#2546d8" stroke-width="1.6" marker-start="url(#arch-arr-acc-start)" marker-end="url(#arch-arr-acc)"/>
-  <path d="M 428,506 L 476,506" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#arch-arr-teal)"/>
-  <path d="M 720,300 L 744,300 Q 752,300 752,292 L 752,164 Q 752,156 760,156 L 816,156" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#arch-arr)"/>
-  <path d="M 816,244 L 792,244 Q 784,244 784,252 L 784,436 Q 784,444 776,444 L 720,444" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#arch-arr-teal)"/>
-  <path d="M 720,468 L 744,468 Q 752,468 752,460 L 752,400 Q 752,392 760,392 L 816,392" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#arch-arr)"/>
-  <path d="M 720,504 L 816,504" fill="none" stroke="#2546d8" stroke-width="1.6" marker-start="url(#arch-arr-acc-start)" marker-end="url(#arch-arr-acc)"/>
-  <path d="M 720,572 L 816,572" fill="none" stroke="#2546d8" stroke-width="1.5" marker-start="url(#arch-arr-acc-start)" marker-end="url(#arch-arr-acc)"/>
+  <style>
+    .ttl { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 18px; font-weight: 700; fill: #1b2a3a; }
+    .sub { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.5px; fill: #3d4b5c; }
+    .zone { fill: #f9fafb; stroke: #1b2a3a; stroke-width: 1.2; }
+    .zone-ext { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.2; stroke-dasharray: 6 4; }
+    .zone-t { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.8px; font-weight: 700; fill: #1b2a3a; letter-spacing: 0.04em; }
+    .box { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.3; }
+    .box-hi { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.5; }
+    .box-ext { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .tag { fill: #ffffff; stroke: #1b2a3a; stroke-width: 0.9; }
+    .tag-t { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.2px; font-weight: 700; fill: #1b2a3a; text-anchor: middle; }
+    .bt { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 12.5px; font-weight: 700; fill: #1b2a3a; }
+    .bs { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #3d4b5c; }
+    .bm { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.2px; fill: #1b2a3a; }
+    .ln { fill: none; stroke: #1b2a3a; stroke-width: 1.4; }
+    .ln-d { fill: none; stroke: #1b2a3a; stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .el-bg { fill: #ffffff; }
+    .el { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; font-weight: 600; fill: #1b2a3a; text-anchor: middle; }
+    .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
+  </style>
 
-  <!-- Arrow labels -->
-  <rect x="483" y="236" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="498" y="245" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">IPC</text>
-  <rect x="218" y="388" width="110" height="12" rx="2" fill="#ffffff"/>
-  <text x="273" y="397" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HTTP/SSE + DUYỆT</text>
-  <rect x="612" y="388" width="84" height="12" rx="2" fill="#ffffff"/>
-  <text x="654" y="397" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HTTP + BEARER</text>
-  <rect x="437" y="482" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="452" y="491" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">MCP</text>
-  <rect x="763" y="132" width="42" height="12" rx="2" fill="#ffffff"/>
-  <text x="784" y="141" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HTTPS</text>
-  <rect x="762" y="220" width="48" height="12" rx="2" fill="#ffffff"/>
-  <text x="786" y="229" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">MCP</text>
-  <rect x="724" y="368" width="48" height="12" rx="2" fill="#ffffff"/>
-  <text x="748" y="377" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">ĐỌC MÃ</text>
-  <rect x="732" y="482" width="72" height="12" rx="2" fill="#ffffff"/>
-  <text x="768" y="491" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SQLITE V8</text>
-  <rect x="732" y="550" width="72" height="12" rx="2" fill="#ffffff"/>
-  <text x="768" y="559" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HỒ SƠ APP</text>
+  <rect x="0" y="0" width="1120" height="710" fill="#ffffff"/>
+  <text x="28" y="34" class="ttl">Kiến trúc tổng thể hệ thống NexGraph</text>
+  <text x="28" y="54" class="sub">Ứng dụng desktop đa nền tảng (macOS arm64 &amp; Windows x64) · Pipeline kết hợp · Trợ lý AI tích hợp Nex · Lưu trữ cục bộ SQLite</text>
+  <line x1="28" y1="64" x2="1092" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
+
+  <!-- Containers -->
+  <rect x="172" y="80" width="584" height="552" rx="6" class="zone"/>
+  <text x="186" y="100" class="zone-t">ỨNG DỤNG DESKTOP NEXGRAPH (ELECTRON + REACT)</text>
+
+  <rect x="804" y="80" width="288" height="214" rx="6" class="zone-ext"/>
+  <text x="818" y="100" class="zone-t">HỆ THỐNG BÊN NGOÀI (TÙY CHỌN)</text>
+
+  <rect x="804" y="316" width="288" height="316" rx="6" class="zone"/>
+  <text x="818" y="336" class="zone-t">LƯU TRỮ CỤC BỘ TRÊN MÁY</text>
+
+  <!-- Connectors -->
+  <path d="M 148,166 L 198,166" class="ln" marker-end="url(#arch-arr)"/>
+  <path d="M 464,214 L 464,266" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
+  <path d="M 316,364 L 316,424" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
+  <path d="M 604,364 L 604,424" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
+  <path d="M 432,516 L 478,516" class="ln" marker-end="url(#arch-arr)"/>
+
+  <!-- Main -> External AI (HTTPS) -->
+  <path d="M 730,298 L 760,298 L 760,152 L 822,152" class="ln-d" marker-end="url(#arch-arr)"/>
+  <!-- External MCP Agent -> Engine -->
+  <path d="M 822,242 L 794,242 L 794,444 L 730,444" class="ln-d" marker-end="url(#arch-arr)"/>
+
+  <!-- Engine -> Project folder -->
+  <path d="M 730,470 L 766,470 L 766,388 L 822,388" class="ln" marker-end="url(#arch-arr)"/>
+  <!-- Engine <-> .nexgraph/ -->
+  <path d="M 730,506 L 822,506" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
+  <!-- Engine <-> userData -->
+  <path d="M 730,582 L 822,582" class="ln" marker-start="url(#arch-arr-start)" marker-end="url(#arch-arr)"/>
+
+  <!-- Edge Labels -->
+  <rect x="478" y="233" width="38" height="13" class="el-bg"/>
+  <text x="497" y="242" class="el">IPC</text>
+  <rect x="206" y="387" width="122" height="13" class="el-bg"/>
+  <text x="267" y="396" class="el">HTTP/SSE + DUYỆT</text>
+  <rect x="614" y="387" width="90" height="13" class="el-bg"/>
+  <text x="659" y="396" class="el">HTTP + BEARER</text>
+  <rect x="438" y="496" width="34" height="13" class="el-bg"/>
+  <text x="455" y="505" class="el">MCP</text>
+  <rect x="762" y="132" width="46" height="13" class="el-bg"/>
+  <text x="785" y="141" class="el">HTTPS</text>
+  <rect x="768" y="220" width="38" height="13" class="el-bg"/>
+  <text x="787" y="229" class="el">MCP</text>
+  <rect x="738" y="366" width="50" height="13" class="el-bg"/>
+  <text x="763" y="375" class="el">ĐỌC MÃ</text>
+  <rect x="738" y="486" width="74" height="13" class="el-bg"/>
+  <text x="775" y="495" class="el">SQLITE V8</text>
+  <rect x="738" y="562" width="74" height="13" class="el-bg"/>
+  <text x="775" y="571" class="el">APP V4/GLB</text>
 
   <!-- Actor -->
-  <rect x="24" y="128" width="128" height="84" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="36" y="136" width="42" height="14" rx="2" fill="#ffffff" stroke="#475569" stroke-width="0.8"/>
-  <text x="57" y="146" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">ACTOR</text>
-  <text x="38" y="168" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lập trình viên</text>
-  <text x="38" y="186" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Người dùng</text>
-  <text x="38" y="202" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">chính (UI)</text>
+  <rect x="24" y="122" width="124" height="88" rx="6" class="box"/>
+  <rect x="36" y="130" width="56" height="14" class="tag"/>
+  <text x="64" y="140" class="tag-t">TÁC NHÂN</text>
+  <text x="36" y="164" class="bt">Lập trình viên</text>
+  <text x="36" y="182" class="bs">Người dùng</text>
+  <text x="36" y="198" class="bs">chính (UI)</text>
 
   <!-- Renderer -->
-  <rect x="200" y="120" width="520" height="96" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="212" y="128" width="60" height="14" rx="2" fill="#ffffff" stroke="#2546d8" stroke-width="0.8"/>
-  <text x="242" y="138" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">RENDERER</text>
-  <text x="214" y="160" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Giao diện React + Monaco (WorkspaceScreen tách hook &amp; ErrorBoundary)</text>
-  <text x="214" y="178" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">3 cột: Cây tệp | Monaco, Sơ đồ (offline), Kiến trúc, Luồng, Bản đồ | Trợ lý Nex</text>
-  <text x="214" y="194" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Vùng ảnh hưởng, Tìm kiếm FTS5, Tham quan, Phê duyệt diff, ContextRing &amp; Hoàn tác</text>
+  <rect x="198" y="116" width="532" height="98" rx="6" class="box-hi"/>
+  <rect x="210" y="124" width="68" height="14" class="tag"/>
+  <text x="244" y="134" class="tag-t">RENDERER</text>
+  <text x="210" y="157" class="bt">Giao diện React &amp; Trình soạn thảo mã tích hợp (Sandbox + CSP)</text>
+  <text x="210" y="176" class="bs">3 cột: Cây tệp | Soạn thảo, Sơ đồ ngoại tuyến, Kiến trúc, Luồng, Bản đồ | Trợ lý Nex</text>
+  <text x="210" y="194" class="bs">Vùng ảnh hưởng, Tìm kiếm toàn văn, Tham quan, Phê duyệt diff &amp; Hoàn tác</text>
 
   <!-- Main -->
-  <rect x="200" y="268" width="520" height="96" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="212" y="276" width="36" height="14" rx="2" fill="#ffffff" stroke="#475569" stroke-width="0.8"/>
-  <text x="230" y="286" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">MAIN</text>
-  <text x="214" y="308" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tiến trình chính Electron Main (điều phối, bảo mật &amp; F16)</text>
-  <text x="214" y="326" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">safeStorage · project-fs (O_NOFOLLOW) · ApprovalGate · Checkpoint · nxpage:// (không CDN)</text>
-  <text x="214" y="342" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">LSP, Terminal, Git, DAP, Cộng tác LAN (token qua header/tin nhắn đầu), Extension</text>
+  <rect x="198" y="266" width="532" height="98" rx="6" class="box"/>
+  <rect x="210" y="274" width="44" height="14" class="tag"/>
+  <text x="232" y="284" class="tag-t">MAIN</text>
+  <text x="210" y="307" class="bt">Tiến trình chính Electron Main (Điều phối, Bảo mật &amp; F16)</text>
+  <text x="210" y="326" class="bs">Kho khóa HĐH · project-fs (O_NOFOLLOW) · ApprovalGate · Checkpoint · nxpage:// (0 CDN)</text>
+  <text x="210" y="344" class="bs">LSP, Terminal, Git, Gỡ lỗi (DAP), Cộng tác mạng cục bộ (Yjs), Phần mở rộng</text>
 
   <!-- Sidecar AI -->
-  <rect x="200" y="424" width="228" height="174" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
-  <rect x="212" y="432" width="110" height="14" rx="2" fill="#ffffff" stroke="#0f766e" stroke-width="0.8"/>
-  <text x="267" y="442" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SIDECAR AI DUY NHẤT</text>
-  <text x="214" y="464" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý Nex (OpenCode 2.4.1)</text>
-  <text x="214" y="482" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Hỏi / Kế hoạch / Sửa + W9 không tool</text>
-  <text x="214" y="498" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Model miễn phí mặc định &amp; OAuth/Key</text>
-  <text x="214" y="514" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chỉ nạp MCP NexGraph (SourcePolicy)</text>
-  <text x="214" y="530" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">allowCommands tắt mặc định</text>
-  <text x="214" y="548" fill="#0f766e" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">--file-guard strict</text>
-  <text x="214" y="564" fill="#0f766e" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">nexgraph-shell-env.js</text>
-  <text x="214" y="580" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">opencode.db (ocId resume/fork)</text>
+  <rect x="198" y="424" width="234" height="190" rx="6" class="box"/>
+  <rect x="210" y="432" width="128" height="14" class="tag"/>
+  <text x="274" y="442" class="tag-t">SIDECAR TRỢ LÝ AI</text>
+  <text x="210" y="465" class="bt">Trợ lý AI tích hợp Nex</text>
+  <text x="210" y="484" class="bs">Khởi động theo nhu cầu (lazy-start)</text>
+  <text x="210" y="501" class="bs">Chế độ Hỏi / Kế hoạch / Sửa có duyệt</text>
+  <text x="210" y="518" class="bs">Chỉ nạp máy chủ MCP của NexGraph</text>
+  <text x="210" y="535" class="bs">Tắt chạy lệnh shell mặc định</text>
+  <text x="210" y="555" class="bm">• Cô lập biến môi trường &amp; HOME</text>
+  <text x="210" y="572" class="bm">• Chặn SSRF &amp; kiểm SHA-256 TOCTOU</text>
+  <text x="210" y="589" class="bm">• Chặn ghi bộ nhớ ở chế độ chỉ đọc</text>
 
   <!-- Sidecar Engine -->
-  <rect x="476" y="424" width="244" height="174" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="488" y="432" width="112" height="14" rx="2" fill="#ffffff" stroke="#2546d8" stroke-width="0.8"/>
-  <text x="544" y="442" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SIDECAR ENGINE</text>
-  <text x="490" y="464" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Bộ phân tích (Engine Python)</text>
-  <text x="490" y="482" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Pipeline kết hợp: đường nhóm mặc định</text>
-  <text x="490" y="498" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">(TS/JS/Py/C#/Dart) + tương thích Graphify</text>
-  <text x="490" y="514" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Dựng 4 trang từ SQLite (debounce 1,5 s)</text>
-  <text x="490" y="530" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">MCP: 28 tool (27 RO + remember) · 6 res</text>
-  <text x="490" y="548" fill="#2546d8" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">PRAGMA trusted_schema = OFF</text>
-  <text x="490" y="564" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">HTTP 127.0.0.1 + Bearer + Host</text>
-  <text x="490" y="580" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">Callflow Mermaid strict + CSP</text>
+  <rect x="478" y="424" width="252" height="190" rx="6" class="box-hi"/>
+  <rect x="490" y="432" width="118" height="14" class="tag"/>
+  <text x="549" y="442" class="tag-t">SIDECAR ENGINE</text>
+  <text x="490" y="465" class="bt">Bộ phân tích (Engine Python)</text>
+  <text x="490" y="484" class="bs">6 tầng một chiều (import-linter)</text>
+  <text x="490" y="501" class="bs">Pipeline kết hợp: 5 ngôn ngữ chính</text>
+  <text x="490" y="518" class="bs">+ mở rộng đa ngôn ngữ (tương thích)</text>
+  <text x="490" y="535" class="bs">Dựng nguyên tử 4 trang (debounce 1,5 s)</text>
+  <text x="490" y="555" class="bm">• MCP: 28 công cụ · 6 tài nguyên</text>
+  <text x="490" y="572" class="bm">• HTTP 127.0.0.1 + Bearer + Host</text>
+  <text x="490" y="589" class="bm">• SQLite trusted_schema = OFF</text>
 
   <!-- External AI Provider -->
-  <rect x="816" y="120" width="232" height="72" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5,4"/>
-  <text x="830" y="144" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nhà cung cấp AI</text>
-  <text x="830" y="162" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">OpenCode Console / OAuth / API / Ollama</text>
-  <text x="830" y="178" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Consent theo (dự án, provider, tài khoản)</text>
+  <rect x="822" y="116" width="252" height="76" rx="6" class="box-ext"/>
+  <text x="836" y="140" class="bt">Nhà cung cấp AI</text>
+  <text x="836" y="159" class="bs">Mô hình miễn phí · OAuth · API key · Cục bộ</text>
+  <text x="836" y="176" class="bs">Chấp thuận gửi dữ liệu theo từng dự án</text>
 
   <!-- External MCP Agent -->
-  <rect x="816" y="208" width="232" height="72" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5,4"/>
-  <text x="830" y="232" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý AI bên ngoài</text>
-  <text x="830" y="250" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Claude Code, Codex, Cursor… (21 nền tảng)</text>
-  <text x="830" y="266" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">MCP stdio / HTTP (27 RO + remember)</text>
+  <rect x="822" y="206" width="252" height="74" rx="6" class="box-ext"/>
+  <text x="836" y="230" class="bt">Trợ lý AI bên ngoài</text>
+  <text x="836" y="249" class="bs">Claude Code, Codex, Cursor… (21 nền tảng)</text>
+  <text x="836" y="266" class="bs">Kết nối qua MCP stdio hoặc HTTP cục bộ</text>
 
   <!-- Local Storage -->
-  <rect x="816" y="356" width="232" height="72" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="830" y="380" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Thư mục dự án</text>
-  <text x="830" y="398" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chỉ đọc khi lập chỉ mục; chỉ ghi mã khi</text>
-  <text x="830" y="414" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">người dùng lưu hoặc duyệt diff</text>
+  <rect x="822" y="352" width="252" height="74" rx="6" class="box"/>
+  <text x="836" y="376" class="bt">Thư mục mã nguồn dự án</text>
+  <text x="836" y="395" class="bs">Chỉ đọc khi lập chỉ mục (hỗ trợ kho chỉ đọc)</text>
+  <text x="836" y="412" class="bs">Chỉ ghi khi người dùng lưu hoặc duyệt diff</text>
 
-  <rect x="816" y="444" width="232" height="82" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="830" y="468" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Đồ thị dự án (.nexgraph/)</text>
-  <text x="830" y="486" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">graph.db (SQLite v8 + FTS5)</text>
-  <text x="830" y="502" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">graph.json · graph.html · tree</text>
-  <text x="830" y="518" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">&lt;project&gt;-callflow.html</text>
+  <rect x="822" y="442" width="252" height="88" rx="6" class="box-hi"/>
+  <text x="836" y="466" class="bt">Đồ thị dự án (.nexgraph/)</text>
+  <text x="836" y="485" class="bm">graph.db (SQLite v8 · 15 bảng + FTS5)</text>
+  <text x="836" y="502" class="bm">graph.json · graph.html · GRAPH_TREE</text>
+  <text x="836" y="519" class="bm">&lt;project&gt;-callflow.html (ngoại tuyến)</text>
 
-  <rect x="816" y="538" width="232" height="72" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="830" y="562" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Dữ liệu ứng dụng (userData)</text>
-  <text x="830" y="580" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">app.db · global.db · JSONL+CP</text>
-  <text x="830" y="596" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">safeStorage · nex/opencode.db</text>
+  <rect x="822" y="544" width="252" height="76" rx="6" class="box"/>
+  <text x="836" y="568" class="bt">Dữ liệu ứng dụng (userData)</text>
+  <text x="836" y="587" class="bm">app.db (v4: 2 bảng) · global.db (v1)</text>
+  <text x="836" y="604" class="bm">Lịch sử JSONL · Checkpoint · Kho khóa HĐH</text>
 
   <!-- Legend -->
-  <line x1="32" y1="644" x2="1068" y2="644" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="32" y="668" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
-  <rect x="124" y="658" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
-  <text x="148" y="668" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Thành phần lõi NexGraph</text>
-  <rect x="321" y="658" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
-  <text x="345" y="668" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Luồng trợ lý AI Nex &amp; MCP</text>
-  <rect x="525" y="658" width="16" height="12" rx="2" fill="#ffffff" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3,2"/>
-  <text x="549" y="668" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Hệ thống bên ngoài</text>
-  <line x1="686" y1="664" x2="704" y2="664" stroke="#475569" stroke-width="1.5"/>
-  <text x="710" y="668" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Giao tiếp nội bộ</text>
-  <line x1="840" y1="664" x2="858" y2="664" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3"/>
-  <text x="864" y="668" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Kết nối ngoài (tùy chọn)</text>
+  <line x1="28" y1="654" x2="1092" y2="654" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="28" y="680" class="zone-t">CHÚ GIẢI:</text>
+  <rect x="114" y="669" width="18" height="13" rx="2" class="box-hi"/>
+  <text x="140" y="680" class="lgd">Thành phần lõi &amp; CSDL đồ thị</text>
+  <rect x="348" y="669" width="18" height="13" rx="2" class="box"/>
+  <text x="374" y="680" class="lgd">Tiến trình điều phối / Sidecar AI</text>
+  <rect x="598" y="669" width="18" height="13" rx="2" class="box-ext"/>
+  <text x="624" y="680" class="lgd">Hệ thống ngoài (tùy chọn)</text>
+  <line x1="806" y1="675" x2="834" y2="675" class="ln" marker-end="url(#arch-arr)"/>
+  <text x="842" y="680" class="lgd">Giao tiếp cục bộ</text>
+  <line x1="964" y1="675" x2="992" y2="675" class="ln-d" marker-end="url(#arch-arr)"/>
+  <text x="1000" y="680" class="lgd">Kết nối ngoài</text>
 </svg>
 </body>
 </html>

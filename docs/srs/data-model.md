@@ -1,6 +1,6 @@
 # Mô hình dữ liệu NexGraph
 
-NexGraph sử dụng ba cơ sở dữ liệu SQLite riêng biệt theo phạm vi (**Graph v8**, **App v3**, **Global v1**) kết hợp với các kho dữ liệu trên đĩa của ứng dụng desktop và sidecar trợ lý AI **Nex** (OpenCode 2.4.1). Xem [kiến trúc](architecture.md) để theo dõi luồng dữ liệu giữa giao diện, tiến trình chính, engine Python và MCP. Các tài liệu chuẩn hoá BCNF của Sprint 2 được giữ làm lịch sử ở [csdl/](csdl/).
+NexGraph sử dụng ba cơ sở dữ liệu SQLite riêng biệt theo phạm vi (**Graph v8**, **App v4**, **Global v1**) kết hợp với các kho dữ liệu trên đĩa của ứng dụng desktop và sidecar trợ lý AI **Nex** (OpenCode 2.4.1). Xem [kiến trúc](architecture.md) để theo dõi luồng dữ liệu giữa giao diện, tiến trình chính, engine Python và MCP, cùng hai sơ đồ ERD chuẩn tại [`erd-do-thi.html`](../../design/diagrams/erd-do-thi.html) và [`erd-app-global.html`](../../design/diagrams/erd-app-global.html). Các tài liệu chuẩn hoá BCNF của Sprint 2 được giữ làm lịch sử ở [csdl/](csdl/).
 
 ## 1. CSDL đồ thị theo từng dự án (Graph v8)
 
@@ -209,28 +209,22 @@ erDiagram
 
 `loai_canh` thuộc `CALLS | REFERENCES`, `loai_con` thuộc `member_call | import_symbol | same_type_as`, `muc_tin_cay` luôn là `INFERRED`. [Schema Global v1](../../engine/src/nexgraph_engine/core/schema/global.sql) · [GlobalStore](../../engine/src/nexgraph_engine/analysis/global_graph/store.py) · [Route Global](../../engine/src/nexgraph_engine/interfaces/api/routes_global.py)
 
-## 3. CSDL ứng dụng (App v3) và giải thích minh bạch 6 bảng thiết kế của `app.sql`
+## 3. CSDL ứng dụng (App v4 — 2 bảng đang hoạt động)
 
-`<engine-data>/app.db` sử dụng lược đồ **App v3** (`PRAGMA user_version = 3`), đồng bộ từng byte giữa bản thiết kế [`design/database/app.sql`](../../design/database/app.sql) và bản chạy thực tế [`engine/src/nexgraph_engine/core/schema/app.sql`](../../engine/src/nexgraph_engine/core/schema/app.sql).
+`<engine-data>/app.db` sử dụng lược đồ **App v4** (`PRAGMA user_version = 4`), đồng bộ từng byte giữa bản thiết kế [`design/database/app.sql`](../../design/database/app.sql) và bản chạy thực tế [`engine/src/nexgraph_engine/core/schema/app.sql`](../../engine/src/nexgraph_engine/core/schema/app.sql).
 
-### Trạng thái sử dụng thực tế của 8 bảng trong `app.sql`
+### Trạng thái sử dụng thực tế sau khi nâng cấp v3 → v4
 
-| Bảng trong `app.sql` | Trạng thái lúc chạy | Vai trò thực tế |
+| Bảng trong `app.sql` (v4) | Trạng thái lúc chạy | Vai trò thực tế |
 | --- | --- | --- |
 | **`du_an_da_mo`** | **Đang dùng** | Danh bạ dự án đã mở: UUID `ma_du_an`, đường dẫn tuyệt đối, tên, nơi lưu (`trong_du_an` \| `thu_muc_app`), `mo_lan_cuoi` (ms), cờ gỡ mềm `da_go`. |
-| **`ai_theo_du_an`** (v3) | **Đang dùng** | Bật/tắt **phân tích ngữ nghĩa** theo từng dự án (`bat`, `kieu_ket_noi` ∈ `direct\|app`, `ten_model`). Khoá API không lưu tại đây. |
-| **`ket_noi_ai`, `dong_y_gui_du_lieu`, `phien_chat`, `tin_nhan`, `trich_dan`, `doan_ma_da_gui`** (6 bảng + 8 trigger `RB28/RB31/RB32/RB34`) | **Chỉ phục vụ thiết kế chuẩn hoá, KHÔNG dùng lúc chạy** | Đây là 6 bảng được chuẩn hoá BCNF ở giai đoạn thiết kế CSDL (Sprint 2) khi kiến trúc ban đầu dự định lưu hội thoại AI và kết nối ACP/API key trong SQLite `app.db`. Khi ứng dụng desktop chuyển sang kiến trúc trợ lý AI **Nex** (sidecar OpenCode 2.4.1) cùng bộ nhớ đệm độc lập theo từng dự án/tài khoản, nhóm quyết định lưu nhẹ và cô lập dữ liệu AI bằng các kho trên đĩa ở **Mục 4** (JSONL phiên riêng của NexGraph, `opencode.db` của sidecar, `NexConsentStore` theo tài khoản, và `safeStorage` của hệ điều hành) thay vì ghi vào 6 bảng này. Sáu bảng và các trigger vẫn được giữ trong `design/database/app.sql` và `app.sql` để giữ tương thích lược đồ đã công bố và duy trì 110 ca kiểm thử ràng buộc toàn vẹn trong [`design/database/kiem_thu.py`](../../design/database/kiem_thu.py). |
+| **`ai_theo_du_an`** | **Đang dùng** | Bật/tắt **phân tích ngữ nghĩa** theo từng dự án (`bat`, `kieu_ket_noi` ∈ `direct\|app`, `ten_model`). Khoá API không lưu tại đây. |
+
+> **Lý do gỡ 6 bảng không còn dùng ở migration `v3 → v4`:** Sáu bảng (`ket_noi_ai`, `dong_y_gui_du_lieu`, `phien_chat`, `tin_nhan`, `trich_dan`, `doan_ma_da_gui`) và 8 trigger `RB28/RB31/RB32/RB34` được thiết kế ở Sprint 2 trước khi ứng dụng chuyển sang lưu phiên hội thoại JSONL cô lập theo dự án, `opencode.db` quyền `0o700`, `NexConsentStore` và kho khóa `safeStorage` ở Mục 4. Từ **App v4**, 6 bảng chết này được gỡ bỏ sạch kèm migration nâng cấp an toàn `v3 → v4` (`DROP TABLE IF EXISTS` theo thứ tự khóa ngoại), đồng thời [`design/database/kiem_thu.py`](../../design/database/kiem_thu.py) được mở rộng bao phủ toàn bộ 6 bảng mới của `graph.sql` và `global.sql`.
 
 ```mermaid
 erDiagram
-    DU_AN_DA_MO ||--o| AI_THEO_DU_AN : "cấu hình phân tích ngữ nghĩa (đang dùng)"
-    DU_AN_DA_MO ||--o{ DONG_Y_GUI_DU_LIEU : "thiết kế Sprint 2 (không dùng lúc chạy)"
-    KET_NOI_AI ||--o{ DONG_Y_GUI_DU_LIEU : "thiết kế Sprint 2"
-    DU_AN_DA_MO ||..o{ PHIEN_CHAT : "thiết kế Sprint 2"
-    KET_NOI_AI |o..o{ PHIEN_CHAT : "thiết kế Sprint 2"
-    PHIEN_CHAT ||..o{ TIN_NHAN : "thiết kế Sprint 2"
-    TIN_NHAN ||..o{ TRICH_DAN : "thiết kế Sprint 2"
-    TIN_NHAN ||..o{ DOAN_MA_DA_GUI : "thiết kế Sprint 2"
+    DU_AN_DA_MO ||--o| AI_THEO_DU_AN : "cấu hình phân tích ngữ nghĩa (ma_du_an, CASCADE)"
 
     DU_AN_DA_MO {
         text ma_du_an PK
@@ -246,56 +240,9 @@ erDiagram
         text kieu_ket_noi
         text ten_model
     }
-    KET_NOI_AI {
-        integer ma_ket_noi PK
-        text loai
-        text ten_hien_thi
-        text ten_agent
-        text base_url
-        text ten_model
-        text muc_keychain
-        integer la_mac_dinh
-    }
-    DONG_Y_GUI_DU_LIEU {
-        text ma_du_an PK,FK
-        integer ma_ket_noi PK,FK
-        integer dong_y_luc
-    }
-    PHIEN_CHAT {
-        integer ma_phien PK
-        text ma_du_an FK
-        integer ma_ket_noi FK
-        text tieu_de
-        integer tao_luc
-        integer cap_nhat_luc
-    }
-    TIN_NHAN {
-        integer ma_tin PK
-        integer ma_phien FK
-        integer thu_tu
-        text vai_tro
-        text noi_dung
-        integer tao_luc
-    }
-    TRICH_DAN {
-        integer ma_trich_dan PK
-        integer ma_tin FK
-        text duong_dan_tuong_doi
-        integer dong_bat_dau
-        integer dong_ket_thuc
-        text trang_thai
-    }
-    DOAN_MA_DA_GUI {
-        integer ma_doan PK
-        integer ma_tin FK
-        text duong_dan_tuong_doi
-        integer dong_bat_dau
-        integer dong_ket_thuc
-        text ma_bam
-    }
 ```
 
-[App v3](../../engine/src/nexgraph_engine/core/schema/app.sql) · [Migration App 2→3](../../engine/src/nexgraph_engine/core/schema/migrate_app_2_to_3.sql) · [Kiểm thử ràng buộc SQL](../../design/database/kiem_thu.py) · [Danh bạ dự án](../../engine/src/nexgraph_engine/storage/store/projects.py)
+[App v4](../../engine/src/nexgraph_engine/core/schema/app.sql) · [ERD App & Global](../../design/diagrams/erd-app-global.html) · [Kiểm thử ràng buộc SQL](../../design/database/kiem_thu.py) · [Danh bạ dự án](../../engine/src/nexgraph_engine/storage/store/projects.py)
 
 ## 4. Các kho dữ liệu trên đĩa (thực tế khi ứng dụng chạy)
 
@@ -305,7 +252,7 @@ Gốc dữ liệu của ứng dụng desktop là `<userData>` (`app.getPath('use
 | --- | --- | --- |
 | `<project>/.nexgraph/graph.db` | Theo dự án · SQLite v8 (WAL) | **Nguồn sự thật** của đồ thị tri thức (nút, cạnh, bằng chứng, cụm, luồng, FTS5, ký ức, cache ngữ nghĩa). Dự phòng đặt tại `<engine-data>/projects/<projectId>/graph.db` nếu thư mục dự án chỉ đọc. Kèm `.nexgraph/.gitignore` (`*`). |
 | `<project>/.nexgraph/graph.json`, `graph.html`, `<project>-callflow.html`, `GRAPH_TREE.html` | Theo dự án · JSON & HTML tĩnh | Các trang Sơ đồ, luồng gọi, Cây và dữ liệu đồ thị phục vụ thẻ **Sơ đồ** (phục vụ nội bộ qua giao thức `nxpage://<projectId>/` kèm thư viện JS đóng gói sẵn `_libs/`, không gọi CDN ngoài). Trên đường lập chỉ mục mặc định, engine dựng nguyên tử đủ 4 tệp từ SQLite qua cầu nối `build_nx` sau lập chỉ mục và dựng lại nền qua `PageRebuilder` (debounce `1,5 s`) sau `refresh`. [Xuất trang](../../engine/src/nexgraph_engine/analysis/export/run.py) · [Dựng lại nền](../../engine/src/nexgraph_engine/pipeline/pages.py) · [Phục vụ trang](../../apps/desktop/src/main/features/graph-pages/pages.ts) |
-| `<engine-data>/app.db` | Theo máy · SQLite App v3 | Danh bạ dự án (`du_an_da_mo`) và trạng thái phân tích ngữ nghĩa theo dự án (`ai_theo_du_an`). |
+| `<engine-data>/app.db` | Theo máy · SQLite App v4 | Danh bạ dự án (`du_an_da_mo`) và trạng thái phân tích ngữ nghĩa theo dự án (`ai_theo_du_an`). |
 | `<engine-data>/global.db` | Theo máy · SQLite Global v1 | Danh sách thành viên và cạnh liên repo của **Graph chung** (`du_an_chung`, `canh_lien_repo`). |
 | `<userData>/nex/` và `opencode.db` | Theo máy / dự án · Thư mục cô lập + SQLite (`0600`) | Môi trường `HOME`/`XDG_*`/`OPENCODE_CONFIG_DIR` riêng cho sidecar **Nex (OpenCode 2.4.1)**: `opencode.json` (không chứa API key thật, chỉ tham chiếu `{env:…}`), `nexgraph-instructions.md`, plugin `plugins/nexgraph-read-alias.js` và `plugins/nexgraph-shell-env.js`, tệp PID `pids/*.json` để dọn tiến trình mồ côi, và CSDL `$XDG_DATA_HOME/opencode/opencode.db` lưu phiên hội thoại bền vững (truy xuất qua `ocId`) cùng token OAuth do OpenCode tự quản lý. [NexSidecar](../../apps/desktop/src/main/features/agent/nex/sidecar.ts) |
 | `<engine-data>/agent/sessions/<scopeId>/` | Theo dự án + tài khoản · JSONL & Checkpoint | Lịch sử hội thoại riêng của NexGraph: `index.json` (tiêu đề, phiên đang chọn, model, ánh xạ `ocId` tới `opencode.db`), tệp hội thoại `_<id>.jsonl`, `tasks/*.json`, và thư mục `checkpoints/` lưu bản sao tệp trước/sau của từng tác vụ Sửa để **Hoàn tác** không cần Git. `scopeId` là SHA-256 của `(projectId, realRoot, provider, baseUrl, account)`. [SessionStore](../../apps/desktop/src/main/features/agent/session-store.ts) · [CheckpointStore](../../apps/desktop/src/main/features/agent/checkpoints.ts) |
