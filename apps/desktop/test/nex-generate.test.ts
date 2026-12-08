@@ -85,7 +85,7 @@ const json = (res: ServerResponse, data: unknown, status = 200): void => {
 }
 
 describe('nexGenerateText (R2d — gọi model không tool qua OpenCode 2.4.1)', () => {
-  it('provider trả phí / tuỳ chỉnh: làm ấm GET /api/model?directory= rồi gọi POST /api/experimental/generate/text, không tạo phiên', async () => {
+  it('provider trả phí / tuỳ chỉnh: làm ấm GET /api/model?location[directory]= rồi gọi POST /api/experimental/generate/text, không tạo phiên', async () => {
     const { client, requests } = await fakeOpenCode({
       'GET /api/model': (_req, res) => json(res, { data: [{ providerID: 'nexgraph', id: 'm1' }] }),
       'POST /api/experimental/generate/text': (_req, res) => json(res, { data: { text: 'feat: thêm nút lưu' } })
@@ -99,7 +99,7 @@ describe('nexGenerateText (R2d — gọi model không tool qua OpenCode 2.4.1)',
     })
     expect(result).toEqual({ text: 'feat: thêm nút lưu', inputTokens: 0, outputTokens: 0 })
     expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
-      'GET /api/model?directory=%2Ftmp%2Fnex-cfg',
+      'GET /api/model?location%5Bdirectory%5D=%2Ftmp%2Fnex-cfg',
       'POST /api/experimental/generate/text'
     ])
     const payload = JSON.parse(requests[1].body) as Record<string, unknown>
@@ -170,6 +170,28 @@ describe('nexGenerateText (R2d — gọi model không tool qua OpenCode 2.4.1)',
       freeOpencode: true
     })).rejects.toThrow()
     expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/session/ses_err')).toBe(true)
+  })
+
+  it('model miễn phí opencode/* tự phục hồi 503 cold-start (khi plugin read-alias chưa kích hoạt xong)', async () => {
+    let attempts = 0
+    const { client, requests } = await fakeOpenCode({
+      'GET /api/model': (_req, res) => json(res, { data: [] }),
+      'POST /api/session': (_req, res) => json(res, { data: { id: 'ses_503' } }),
+      'POST /api/session/ses_503/generate': (_req, res) => {
+        attempts++
+        if (attempts === 1) json(res, { error: 'FreeUsageLimitError' }, 503)
+        else json(res, { data: { text: 'ok-after-503', tokens: { input: 50, output: 10 } } })
+      },
+      'DELETE /api/session/ses_503': (_req, res) => { res.statusCode = 204; res.end() }
+    })
+    const result = await nexGenerateText(client, {
+      user: 'hi',
+      model: { providerID: 'opencode', id: 'big-pickle' },
+      freeOpencode: true
+    })
+    expect(result).toEqual({ text: 'ok-after-503', inputTokens: 50, outputTokens: 10 })
+    expect(attempts).toBe(2)
+    expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/session/ses_503')).toBe(true)
   })
 
   it('chunk kèm ảnh (W9): gửi files data-URI qua phiên tạm, từ chối mọi permission.asked và xoá phiên sau khi xong', async () => {

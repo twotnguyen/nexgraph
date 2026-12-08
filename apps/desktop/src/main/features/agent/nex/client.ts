@@ -219,7 +219,8 @@ export class NexClient {
    */
   async models(query?: { directory?: string; types?: string }): Promise<NexModelEntry[]> {
     const params = new URLSearchParams()
-    if (query?.directory) params.set('directory', query.directory)
+    // OpenCode 2.4.1 LocationMiddleware đọc `location[directory]` (packages/server/src/location.ts:60).
+    if (query?.directory) params.set('location[directory]', query.directory)
     if (query?.types) params.set('types', query.types)
     const suffix = params.size ? `?${params.toString()}` : ''
     const raw = await this.request<unknown>(`/api/model${suffix}`)

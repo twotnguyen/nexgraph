@@ -75,20 +75,38 @@ export async function nexGenerateText(client: NexGenerateClient, req: NexGenerat
 
   const prompt = buildOneShotPrompt(req.system, req.user, false)
   const payload = { prompt, ...(req.model ? { model: req.model } : {}) }
+  const warmQuery = req.configDir ? { directory: req.configDir } : undefined
   // R0 §4.1: `Generate.text` chạy trên Location(global.config) và không tự gọi Plugin.awaitActivation.
-  // Làm ấm catalog trước (và retry 1 lần nếu vẫn gặp cold-start 404).
-  await client.models(req.configDir ? { directory: req.configDir } : undefined).catch(() => [])
-  try {
-    const res = await client.generateText(payload, req.signal)
-    return { text: res.text, inputTokens: 0, outputTokens: 0 }
-  } catch (error) {
-    if (error instanceof NexHttpError && error.status === 404) {
-      await client.models().catch(() => [])
-      const retry = await client.generateText(payload, req.signal)
-      return { text: retry.text, inputTokens: 0, outputTokens: 0 }
+  // Làm ấm catalog của Location(global.config) trước, và thử lại ngắn khi plugin chưa nạp xong (cold-start 404).
+  await client.models(warmQuery).catch(() => [])
+  const retryDelays = [120, 250, 500, 800]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await client.generateText(payload, req.signal)
+      return { text: res.text, inputTokens: 0, outputTokens: 0 }
+    } catch (error) {
+      if (!(error instanceof NexHttpError && error.status === 404) || attempt >= retryDelays.length) {
+        throw error
+      }
+      await sleepAbortable(retryDelays[attempt], req.signal)
+      await client.models(warmQuery).catch(() => [])
     }
-    throw error
   }
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error('Đã huỷ gọi mô hình'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new Error('Đã huỷ gọi mô hình'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 async function generateWithTempSession(client: NexGenerateClient, req: NexGenerateRequest): Promise<NexGenerateResult> {
@@ -100,7 +118,18 @@ async function generateWithTempSession(client: NexGenerateClient, req: NexGenera
   })
   try {
     const prompt = buildOneShotPrompt(req.system, req.user, true)
-    const result = await client.sessionGenerate(created.id, prompt, req.signal)
+    let result: Awaited<ReturnType<NexGenerateClient['sessionGenerate']>>
+    try {
+      result = await client.sessionGenerate(created.id, prompt, req.signal)
+    } catch (error) {
+      if (req.freeOpencode && error instanceof NexHttpError && (error.status === 503 || error.status === 404)) {
+        await sleepAbortable(350, req.signal)
+        await client.models().catch(() => [])
+        result = await client.sessionGenerate(created.id, prompt, req.signal)
+      } else {
+        throw error
+      }
+    }
     const input = (result.tokens?.input ?? 0) + (result.tokens?.cache?.read ?? 0) + (result.tokens?.cache?.write ?? 0)
     const output = (result.tokens?.output ?? 0) + (result.tokens?.reasoning ?? 0)
     return { text: result.text, inputTokens: input, outputTokens: output }
