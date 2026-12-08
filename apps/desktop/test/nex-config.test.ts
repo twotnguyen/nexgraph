@@ -8,6 +8,7 @@ import {
 } from '../src/main/features/agent/nex/config'
 import { NEX_INSTRUCTIONS_FILE, nexInstructions } from '../src/main/features/agent/nex/instructions'
 import { NEX_READ_ALIAS_PLUGIN, NEX_READ_ALIAS_PLUGIN_FILE } from '../src/main/features/agent/nex/read-alias-plugin'
+import { NEX_SHELL_ENV_PLUGIN, NEX_SHELL_ENV_PLUGIN_FILE } from '../src/main/features/agent/nex/shell-env-plugin'
 
 const engine = { command: '/opt/nexgraph/engine/nexgraph-engine', args: [] as string[] }
 const provider = { id: 'custom-1', label: 'NexGraph QA', baseUrl: 'https://ai.example.test/v1', apiKey: 'sk-sentinel-key', model: 'gpt-6-luna' }
@@ -84,9 +85,14 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     expect(viaAccount.instructions).toEqual(expected)
     // OpenCode tìm tệp bằng glob basename trong thư mục cha: tên tệp không được chứa ký tự glob.
     expect(NEX_INSTRUCTIONS_FILE).toMatch(/^[a-z0-9-]+\.md$/)
-    expect(nexConfigFiles()).toEqual({ [NEX_INSTRUCTIONS_FILE]: nexInstructions(), [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN })
+    expect(nexConfigFiles()).toEqual({
+      [NEX_INSTRUCTIONS_FILE]: nexInstructions(),
+      [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN,
+      [NEX_SHELL_ENV_PLUGIN_FILE]: NEX_SHELL_ENV_PLUGIN
+    })
     // OpenCode 2.4.1 chỉ nạp plugin cục bộ trong <configDir>/plugins/.
     expect(NEX_READ_ALIAS_PLUGIN_FILE).toMatch(/^plugins\/[a-z0-9-]+\.js$/)
+    expect(NEX_SHELL_ENV_PLUGIN_FILE).toMatch(/^plugins\/[a-z0-9-]+\.js$/)
   })
 
   it('tắt hẳn tool OpenCode mà app không phục vụ được (luật cuối cùng khớp là deny trên mọi tài nguyên)', () => {

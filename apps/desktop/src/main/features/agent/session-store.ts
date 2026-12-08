@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
-import type { SessionManager } from '@earendil-works/pi-coding-agent'
 import type { AgentSessionInfo, AgentTask } from '@nexgraph/contracts/agent-types'
 import { writeJson } from '../../platform/settings'
+import { NexGraphSessionLog } from './session-log'
 
 export type SessionScope = {
   projectId: string
@@ -13,14 +13,23 @@ export type SessionScope = {
   account: string
 }
 
-type SessionRecord = AgentSessionInfo & { file: string; task?: AgentTask }
+type SessionRecord = AgentSessionInfo & {
+  file: string
+  task?: AgentTask
+  /** ID phiên OpenCode gắn với hội thoại này (bền vững trong opencode.db qua restart sidecar). */
+  ocId?: string
+  /** Tệp JSONL Pi cũ bị hỏng một phần và không thể di trú: mở ở chế độ chỉ đọc. */
+  readOnly?: boolean
+}
 type SessionIndex = { version: 1; scope: string; activeId: string | null; sessions: SessionRecord[] }
-type SessionSdk = Pick<typeof import('@earendil-works/pi-coding-agent'), 'SessionManager'>
 export type StoredSession = {
   scope: SessionScope
   directory: string
   record: SessionRecord
-  manager: SessionManager
+  manager: NexGraphSessionLog
+  readOnly: boolean
+  /** ID phiên OpenCode của phiên gốc khi vừa fork; dùng để gọi POST /api/session/:id/fork ở lượt đầu. */
+  forkFromOcId?: string
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -35,9 +44,23 @@ export function sessionScopeId(scope: SessionScope): string {
   ])).digest('hex')
 }
 
-/** Pi JSONL is the conversation source. This index stores names, active selection and task results. */
+function assertSafeSessionFile(directory: string, path: string): void {
+  if (lstatSync(path).isSymbolicLink()) {
+    throw failure('session_corrupt', 'Đường dẫn hội thoại nằm ngoài kho dữ liệu')
+  }
+  const canonical = realpathSync.native(path)
+  const inside = relative(realpathSync.native(directory), canonical)
+  if (inside.startsWith('..' + sep) || inside === '..') {
+    throw failure('session_corrupt', 'Đường dẫn hội thoại nằm ngoài kho dữ liệu')
+  }
+}
+
+/**
+ * Kho hội thoại JSONL riêng của NexGraph (ADR 0029 — R2b).
+ * Lưu metadata, ánh xạ `ocId` ↔ phiên OpenCode, kết quả tác vụ và di trú một lần tệp Pi cũ.
+ */
 export class SessionStore {
-  constructor(private readonly dataDir: string, private readonly sdk: () => Promise<SessionSdk>) {}
+  constructor(private readonly dataDir: string, _unusedLegacySdk?: unknown) {}
 
   directory(scope: SessionScope): string {
     return join(this.dataDir, 'agent', 'sessions', sessionScopeId(scope))
@@ -62,6 +85,8 @@ export class SessionStore {
         !item.file.endsWith(`_${item.id}.jsonl`) || typeof item.title !== 'string' || typeof item.createdAt !== 'number' ||
         !Number.isFinite(item.createdAt) || !Number.isFinite(item.updatedAt) || typeof item.model !== 'string' ||
         !Number.isSafeInteger(item.messageCount) || item.messageCount < 0 || item.provider !== scope.provider || item.baseUrl !== scope.baseUrl ||
+        (item.ocId !== undefined && (typeof item.ocId !== 'string' || !item.ocId || item.ocId.length > 256)) ||
+        (item.readOnly !== undefined && typeof item.readOnly !== 'boolean') ||
         (item.task && (!ID.test(item.task.id) || item.task.sessionId !== item.id)))) {
       throw failure('session_corrupt', 'Hội thoại không khớp dự án hoặc tài khoản đang chọn.')
     }
@@ -74,7 +99,7 @@ export class SessionStore {
   }
 
   list(scope: SessionScope): AgentSessionInfo[] {
-    return this.index(scope).sessions.map(({ file: _file, task: _task, ...info }) => info)
+    return this.index(scope).sessions.map(({ file: _file, task: _task, ocId: _ocId, readOnly: _readOnly, ...info }) => info)
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
@@ -85,32 +110,26 @@ export class SessionStore {
     if (requestedId && !record) throw failure('session_not_found', 'Hội thoại không thuộc dự án và tài khoản đang chọn')
     const directory = this.directory(scope)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
-    const { SessionManager } = await this.sdk()
-    let manager: SessionManager
+    let manager: NexGraphSessionLog
     if (record && existsSync(join(directory, record.file))) {
       const path = join(directory, record.file)
-      const canonical = realpathSync.native(path)
-      const inside = relative(realpathSync.native(directory), canonical)
-      if (lstatSync(path).isSymbolicLink() || inside.startsWith('..' + sep) || inside === '..') {
-        throw failure('session_corrupt', 'Đường dẫn hội thoại nằm ngoài kho dữ liệu')
-      }
-      let header: { type?: string; id?: string; cwd?: string }
-      try { header = JSON.parse(readFileSync(path, 'utf8').split(/\r?\n/, 1)[0]) as typeof header } catch {
-        throw failure('session_corrupt', 'Không đọc được bản ghi hội thoại')
-      }
-      if (!header || header.type !== 'session' || header.id !== record.id || header.cwd !== scope.root) {
-        throw failure('session_corrupt', 'Hội thoại đã lưu không khớp gốc dự án')
-      }
-      manager = SessionManager.open(path, directory, scope.root)
+      assertSafeSessionFile(directory, path)
+      manager = NexGraphSessionLog.open(path, directory, scope.root, record.id)
+      if (!record.ocId && manager.getOcId()) record.ocId = manager.getOcId()!
+      if (manager.readOnly) record.readOnly = true
+      else delete record.readOnly
     } else {
       if (record && record.messageCount > 0) throw failure('session_missing', 'Tệp hội thoại đã lưu bị thiếu')
-      manager = SessionManager.create(scope.root, directory, { id: record?.id ?? randomUUID() })
+      manager = NexGraphSessionLog.create(scope.root, directory, {
+        id: record?.id ?? randomUUID(),
+        ...(record?.ocId ? { ocId: record.ocId } : {})
+      })
       const now = Date.now()
       record = record ?? {
         id: manager.getSessionId(), title: 'Hội thoại mới', provider: scope.provider, baseUrl: scope.baseUrl,
-        model, createdAt: now, updatedAt: now, messageCount: 0, file: basename(manager.getSessionFile()!)
+        model, createdAt: now, updatedAt: now, messageCount: 0, file: basename(manager.getSessionFile())
       }
-      record.file = basename(manager.getSessionFile()!)
+      record.file = basename(manager.getSessionFile())
       if (!index.sessions.some((item) => item.id === record!.id)) index.sessions.push(record)
     }
     if (record.task && (record.task.status === 'running' || record.task.status === 'waiting_approval')) {
@@ -121,34 +140,52 @@ export class SessionStore {
     }
     index.activeId = record.id
     this.save(scope, index)
-    return { scope, directory, record, manager }
+    return { scope, directory, record, manager, readOnly: manager.readOnly }
   }
 
-  async fork(scope: SessionScope, model: string, sourceId: string): Promise<StoredSession> {
+  async fork(scope: SessionScope, model: string, sourceId: string, ocId?: string): Promise<StoredSession> {
     const source = await this.open(scope, model, sourceId)
-    const { SessionManager } = await this.sdk()
-    const sourcePath = source.manager.getSessionFile()!
+    const sourcePath = source.manager.getSessionFile()
     const id = randomUUID()
+    if (existsSync(sourcePath)) assertSafeSessionFile(source.directory, sourcePath)
     const manager = existsSync(sourcePath)
-      ? SessionManager.forkFrom(sourcePath, scope.root, source.directory, { id })
-      : SessionManager.create(scope.root, source.directory, { id })
+      ? NexGraphSessionLog.forkFrom(sourcePath, scope.root, source.directory, { id, ...(ocId ? { ocId } : {}) })
+      : NexGraphSessionLog.create(scope.root, source.directory, { id, ...(ocId ? { ocId } : {}) })
     const sourceLeaf = source.manager.getLeafId()
-    if (sourceLeaf && manager.getLeafId() !== sourceLeaf) {
-      manager.branch(sourceLeaf)
+    if (sourceLeaf && !existsSync(sourcePath)) {
+      manager.appendCustomEntry('nexgraph_fork')
+    } else if (existsSync(sourcePath) && manager.getLeafId()) {
       manager.appendCustomEntry('nexgraph_fork')
     }
     const now = Date.now()
     const record: SessionRecord = {
       id, title: source.record.title, provider: scope.provider, baseUrl: scope.baseUrl,
       model: source.record.model, createdAt: now, updatedAt: now,
-      messageCount: manager.getBranch().filter((item) => item.type === 'message').length,
-      file: basename(manager.getSessionFile() ?? `${new Date().toISOString().replace(/[:.]/g, '-')}_${id}.jsonl`)
+      messageCount: manager.messageCount(),
+      file: basename(manager.getSessionFile()),
+      ...(ocId ? { ocId } : {})
     }
     const index = this.index(scope)
     index.sessions.push(record)
     index.activeId = id
     this.save(scope, index)
-    return { scope, directory: source.directory, record, manager }
+    return {
+      scope, directory: source.directory, record, manager, readOnly: false,
+      ...(!ocId && source.record.ocId ? { forkFromOcId: source.record.ocId } : {})
+    }
+  }
+
+  setOcId(session: StoredSession, ocId: string | null): void {
+    const index = this.index(session.scope)
+    const record = index.sessions.find((item) => item.id === session.record.id)
+    if (!record) return
+    if (ocId) record.ocId = ocId
+    else delete record.ocId
+    session.record = record
+    if (!session.readOnly) {
+      try { session.manager.appendOcSession(ocId) } catch { /* chỉ đọc thì chỉ giữ metadata */ }
+    }
+    this.save(session.scope, index)
   }
 
   touch(session: StoredSession, model: string, firstPrompt?: string): void {
@@ -156,10 +193,11 @@ export class SessionStore {
     const record = index.sessions.find((item) => item.id === session.record.id)
     if (!record) throw failure('session_not_found', 'Hội thoại đã bị xóa')
     if (record.messageCount === 0 && firstPrompt && record.title === 'Hội thoại mới') record.title = firstPrompt.replace(/\s+/g, ' ').slice(0, 72)
-    record.messageCount = session.manager.getBranch().filter((item) => item.type === 'message').length
+    record.messageCount = session.manager.messageCount()
     record.model = model
     record.updatedAt = Date.now()
     if (session.record.task) record.task = session.record.task
+    if (session.record.ocId) record.ocId = session.record.ocId
     session.record = record
     index.activeId = record.id
     this.save(session.scope, index)

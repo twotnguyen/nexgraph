@@ -3,6 +3,8 @@ import type { EngineCommand } from '../../../platform/engine/launcher'
 import { PYTHON_ENV_GUARD } from '../../../platform/engine/python-env'
 import { NEX_INSTRUCTIONS_FILE, nexInstructions } from './instructions'
 import { NEX_READ_ALIAS_PLUGIN, NEX_READ_ALIAS_PLUGIN_FILE } from './read-alias-plugin'
+import { NEX_SHELL_ENV_PLUGIN, NEX_SHELL_ENV_PLUGIN_FILE } from './shell-env-plugin'
+import type { NexPermissionRule } from './client'
 
 /** Mã provider bên trong tiến trình Nex; không dùng id nhà cung cấp của app để không lộ cấu hình nội bộ. */
 export const NEX_PROVIDER_ID = 'nexgraph'
@@ -66,7 +68,7 @@ export function nexConfig(input: NexConfigInput): Record<string, unknown> {
             name: model,
             capabilities: {
               tools: input.provider.supportsTools !== false,
-              input: ['text'],
+              input: ['text', 'image'],
               output: ['text'],
               temperature: true
             },
@@ -135,7 +137,27 @@ export const NEX_FILE_GUARD = 'strict'
 
 /** Các tệp sidecar ghi vào thư mục cấu hình cạnh `opencode.json` (đường dẫn tương đối với thư mục đó). */
 export function nexConfigFiles(): Record<string, string> {
-  return { [NEX_INSTRUCTIONS_FILE]: nexInstructions(), [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN }
+  return {
+    [NEX_INSTRUCTIONS_FILE]: nexInstructions(),
+    [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN,
+    [NEX_SHELL_ENV_PLUGIN_FILE]: NEX_SHELL_ENV_PLUGIN
+  }
+}
+
+/** Bộ luật quyền nền của Nex (dùng chung cho cấu hình khởi tạo và `PATCH /api/session/:id` khi đổi tool). */
+export function nexBasePermissionRules(): NexPermissionRule[] {
+  return [
+    { action: 'nexgraph_*', resource: '*', effect: 'allow' },
+    // Chỉ server `nexgraph`; resource của server khác rơi vào hỏi quyền, onPermission từ chối.
+    { action: 'opencode_list_mcp_resources', resource: 'nexgraph', effect: 'allow' },
+    { action: 'opencode_read_mcp_resource', resource: 'nexgraph:*', effect: 'allow' },
+    { action: 'edit', resource: '*', effect: 'ask' },
+    { action: 'shell', resource: '*', effect: 'ask' },
+    // Hỏi từng lần: URL hay câu tìm có thể mang dữ liệu dự án ra ngoài.
+    { action: 'webfetch', resource: '*', effect: 'ask' },
+    { action: 'websearch', resource: '*', effect: 'ask' },
+    ...NEX_DISABLED_TOOLS.map((action): NexPermissionRule => ({ action, resource: '*', effect: 'deny' }))
+  ]
 }
 
 /** Phần chung của cấu hình Nex: MCP engine, chỉ dẫn hệ thống, quyền. */
@@ -162,18 +184,7 @@ function nexBaseConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir'
     },
     // Mặc định của OpenCode khi không khớp rule là `ask` (spike A2 §3.3): vẫn khai báo rõ để không
     // phụ thuộc mặc định của bản cài. Chế độ Hỏi/Lập kế hoạch do lớp duyệt của app chặn thêm.
-    permissions: [
-      { action: 'nexgraph_*', resource: '*', effect: 'allow' },
-      // Chỉ server `nexgraph`; resource của server khác rơi vào hỏi quyền, onPermission từ chối.
-      { action: 'opencode_list_mcp_resources', resource: 'nexgraph', effect: 'allow' },
-      { action: 'opencode_read_mcp_resource', resource: 'nexgraph:*', effect: 'allow' },
-      { action: 'edit', resource: '*', effect: 'ask' },
-      { action: 'shell', resource: '*', effect: 'ask' },
-      // Hỏi từng lần: URL hay câu tìm có thể mang dữ liệu dự án ra ngoài.
-      { action: 'webfetch', resource: '*', effect: 'ask' },
-      { action: 'websearch', resource: '*', effect: 'ask' },
-      ...NEX_DISABLED_TOOLS.map((action) => ({ action, resource: '*', effect: 'deny' }))
-    ]
+    permissions: nexBasePermissionRules()
   }
 }
 
@@ -189,6 +200,43 @@ export function nexAccountConfig(input: Pick<NexConfigInput, 'root' | 'engine' |
     $schema: 'https://opencode.ai/config.json',
     model: `${input.providerID}/${input.model}`,
     ...nexBaseConfig(input)
+  }
+}
+
+/**
+ * Cấu hình tối giản cho phiên tạo văn bản không tool (`test()`, W9, gợi ý commit) với nhà cung cấp tuỳ chỉnh:
+ * không khởi động MCP server, không nạp chỉ dẫn agent, cấm mọi công cụ.
+ */
+export function nexGenerateConfig(provider: Pick<NexProvider, 'label' | 'model' | 'contextWindow' | 'maxTokens' | 'supportsTools'>): Record<string, unknown> {
+  const model = provider.model
+  const context = provider.contextWindow && provider.contextWindow > 0 ? provider.contextWindow : 128_000
+  const output = provider.maxTokens && provider.maxTokens > 0 ? provider.maxTokens : 8_192
+  return {
+    $schema: 'https://opencode.ai/config.json',
+    model: `${NEX_PROVIDER_ID}/${model}`,
+    providers: {
+      [NEX_PROVIDER_ID]: {
+        name: provider.label || 'NexGraph',
+        package: '@opencode/ai/providers/openai-compatible',
+        settings: {
+          baseURL: `{env:${NEX_PROVIDER_ENV.baseUrl}}`,
+          apiKey: `{env:${NEX_PROVIDER_ENV.apiKey}}`
+        },
+        models: {
+          [model]: {
+            name: model,
+            capabilities: {
+              tools: false,
+              input: ['text', 'image'],
+              output: ['text'],
+              temperature: true
+            },
+            limit: { context, output }
+          }
+        }
+      }
+    },
+    permissions: [{ action: '*', resource: '*', effect: 'deny' }]
   }
 }
 

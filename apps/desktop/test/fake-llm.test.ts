@@ -33,18 +33,27 @@ const NEX_TOOLS = [
         required: ['path', 'oldString', 'newString']
       }
     }
-  }
-]
-
-const PI_TOOLS = [
-  { type: 'function', function: { name: 'list_flows', parameters: { type: 'object', properties: { query: { type: 'string' } } } } },
-  { type: 'function', function: { name: 'trace_flow', parameters: { type: 'object', properties: { flow_id: { type: 'integer' } } } } },
-  { type: 'function', function: { name: 'get_impact', parameters: { type: 'object', properties: { node_id: { type: 'string' } } } } },
+  },
   {
     type: 'function',
     function: {
-      name: 'edit',
-      parameters: { type: 'object', properties: { path: { type: 'string' }, edits: { type: 'array' } } }
+      name: 'write',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' }, content: { type: 'string' } },
+        required: ['path', 'content']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'shell',
+      parameters: {
+        type: 'object',
+        properties: { command: { type: 'string' } },
+        required: ['command']
+      }
     }
   }
 ]
@@ -64,7 +73,7 @@ const TRACE_JSON = JSON.stringify({
   ]
 })
 
-describe('fake-llm hỗ trợ cả Nex (OpenCode) lẫn Pi', () => {
+describe('fake-llm cho Nex (OpenCode 2.4.1)', () => {
   it('tự dò tiền tố nexgraph_* và schema edit { path, oldString, newString } của Nex', async () => {
     const url = await startFakeLlm()
     const m1 = await ask(url, { messages: [{ role: 'user', content: 'NEXGRAPH_DEMO_EDIT' }], tools: NEX_TOOLS })
@@ -123,25 +132,27 @@ describe('fake-llm hỗ trợ cả Nex (OpenCode) lẫn Pi', () => {
     expect(m5.content).toContain('[[khong-co.ts:1-2]]')
   })
 
-  it('giữ nguyên tên không tiền tố và schema edit { path, edits } của Pi', async () => {
+  it('sinh đúng schema OpenCode 2.4.1 cho các kịch bản smoke write/edit/shell', async () => {
     const url = await startFakeLlm()
-    const m1 = await ask(url, { messages: [{ role: 'user', content: 'NEXGRAPH_DEMO_EDIT' }], tools: PI_TOOLS })
-    expect(m1.tool_calls[0].function.name).toBe('list_flows')
+    const writeMsg = await ask(url, { messages: [{ role: 'user', content: 'NEXGRAPH_SMOKE_AUTO_WRITE' }], tools: NEX_TOOLS })
+    expect(writeMsg.tool_calls[0].function.name).toBe('write')
+    expect(JSON.parse(writeMsg.tool_calls[0].function.arguments)).toEqual({
+      path: 'auto-created.ts',
+      content: 'export const autoCheckpoint = true\n'
+    })
 
-    const wrap = (tool: string, json: string) => `<nexgraph_tool_result> tool="${tool}"\n${json}\n</nexgraph_tool_result>`
-    const m4 = await ask(url, {
-      messages: [
-        { role: 'user', content: 'NEXGRAPH_DEMO_EDIT' },
-        m1, { role: 'tool', content: wrap('list_flows', FLOWS_JSON) },
-        { role: 'tool', content: wrap('trace_flow', TRACE_JSON) },
-        { role: 'tool', content: wrap('get_impact', '{}') }
-      ],
-      tools: PI_TOOLS
+    const editMsg = await ask(url, { messages: [{ role: 'user', content: 'NEXGRAPH_SMOKE_EDIT_FILE' }], tools: NEX_TOOLS })
+    expect(editMsg.tool_calls[0].function.name).toBe('edit')
+    expect(JSON.parse(editMsg.tool_calls[0].function.arguments)).toEqual({
+      path: 'smoke.ts',
+      oldString: '  return true',
+      newString: '  return false'
     })
-    expect(m4.tool_calls[0].function.name).toBe('edit')
-    expect(JSON.parse(m4.tool_calls[0].function.arguments)).toEqual({
-      path: 'service.py',
-      edits: [{ oldText: 'return save_session(user)', newText: 'return save_session(user)  # NexGraph demo' }]
-    })
+
+    const shellMsg = await ask(url, { messages: [{ role: 'user', content: 'NEXGRAPH_SMOKE_PROCESS' }], tools: NEX_TOOLS })
+    expect(shellMsg.tool_calls[0].function.name).toBe('shell')
+    const shellArgs = JSON.parse(shellMsg.tool_calls[0].function.arguments)
+    expect(shellArgs.command).toContain('NEXGRAPH_NEX_PROVIDER_API_KEY')
+    expect(shellArgs.command).toContain('OPENCODE_SERVER_PASSWORD')
   })
 })

@@ -97,3 +97,13 @@ export function transcriptUsage(session: StoredSession): AgentUsage {
   for (const usage of byTask.values()) total = total ? addUsage(total, usage) : usage
   return total ?? emptyUsage()
 }
+
+/**
+ * Lịch sử hội thoại gọn để phát lại vào phiên OpenCode mới khi `ocId` không còn ở sidecar (404)
+ * hoặc khi mở lại phiên đã di trú từ Pi cũ.
+ */
+export function replayHistory(session: StoredSession, clean: (text: string, limit?: number) => string): { role: 'user' | 'assistant'; text: string }[] {
+  return transcript(session, clean)
+    .filter((item) => item.text.trim().length > 0)
+    .map((item) => ({ role: item.role, text: item.text }))
+}

@@ -12,10 +12,12 @@ const NAMES: Record<string, string> = {
   anthropic: 'Anthropic / Claude',
   'claude-agent': 'Claude (Claude Code)',
   'github-copilot': 'GitHub Copilot',
-  opencode: 'OpenCode Zen/Go',
+  opencode: 'OpenCode Console',
+  'opencode-go': 'OpenCode Go',
   google: 'Google',
   xai: 'xAI',
   openrouter: 'OpenRouter',
+  ollama: 'Ollama (trên máy)',
   lmstudio: 'LM Studio'
 }
 
@@ -36,6 +38,7 @@ type Attempt = {
   url?: string
   instructions?: string
   userCode?: string
+  paste?: boolean
   opened?: boolean
   blockedReason?: string
 }
@@ -57,6 +60,7 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
   const [busy, setBusy] = useState(false)
   const [keyFor, setKeyFor] = useState<string | null>(null)
   const [keyValue, setKeyValue] = useState('')
+  const [pasteCode, setPasteCode] = useState('')
   const [formValues, setFormValues] = useState<Record<string, string>>({})
   const alive = useRef(true)
   const operation = useRef(false)
@@ -147,6 +151,7 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
     }
     if (result.attemptId) {
       setHint(null)
+      setPasteCode('')
       setAttempt({
         providerId: provider.id,
         kind: result.kind === 'command' ? 'command' : 'oauth',
@@ -154,15 +159,24 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
         ...(result.url ? { url: result.url } : {}),
         ...(result.instructions ? { instructions: result.instructions } : {}),
         ...(result.userCode ? { userCode: result.userCode } : {}),
+        ...(result.paste ? { paste: true } : {}),
         ...(result.opened !== undefined ? { opened: result.opened } : {}),
         ...(result.blockedReason ? { blockedReason: result.blockedReason } : {})
       })
     }
   })
 
+  const submitPasteCode = (current: Attempt) => void run(async () => {
+    const code = pasteCode.trim()
+    if (!code) return
+    await window.nexgraph.nex.authComplete(current.providerId, current.attemptId, code)
+    setPasteCode('')
+  })
+
   const cancel = () => {
     const current = attempt
     setAttempt(null)
+    setPasteCode('')
     if (current) void window.nexgraph.nex.authCancel(current.kind, current.providerId, current.attemptId).catch(() => {})
   }
 
@@ -248,6 +262,12 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
               {activeAttempt.instructions && <p>{activeAttempt.instructions}</p>}
               {activeAttempt.url && <p><a href={activeAttempt.url} target="_blank" rel="noreferrer">{tr('Mở trang xác nhận')}</a></p>}
               {!activeAttempt.opened && <p className="muted small">{tr('Không mở được trình duyệt tự động. Hãy mở liên kết bên dưới.')}</p>}
+              {activeAttempt.paste && <div className="field">
+                <label htmlFor={`nex-oauth-code-${provider.id}`}>{tr('Mã xác nhận thủ công')}</label>
+                <input id={`nex-oauth-code-${provider.id}`} type="text" autoComplete="off" value={pasteCode}
+                  onChange={(event) => setPasteCode(event.target.value)} />
+                <button type="button" className="primary" disabled={busy || !pasteCode.trim()} onClick={() => submitPasteCode(activeAttempt)}>{tr('Gửi mã')}</button>
+              </div>}
               <p className="muted small">{tr('Đang chờ xác nhận trong trình duyệt…')}</p>
               <button type="button" onClick={cancel}>{tr('Huỷ')}</button>
             </div>}
@@ -262,7 +282,7 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
             </div>}
             {provider.models.length > 0 && <label className="field nex-model">
               <span>{tr('Model mặc định')}</span>
-              <select aria-label={`${tr('Model mặc định')} ${displayName(provider)}`} disabled={busy || !provider.connected}
+              <select aria-label={`${tr('Model mặc định')} ${displayName(provider)}`} disabled={busy || (!provider.connected && provider.id !== 'opencode')}
                 value={selected} onChange={(event) => chooseModel(provider, event.target.value)}>
                 <option value="">{tr('Chọn model')}</option>
                 {provider.models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}

@@ -108,7 +108,7 @@ describe('phiên agent thuộc cửa sổ đã mở', () => {
     expect(a.sent.at(-1)).toEqual(['agent:event', { projectId: 'p2', event: { type: 'text', delta: 'còn sống' } }])
     expect(c.sent).toEqual([])
     closeWindowResources(a as never)
-    expect(h.closed).toEqual(['p2', 'nex:p2'])
+    expect(h.closed).toEqual(['nex:p2'])
     // Cửa sổ đã dọn thì không còn chủ: sự kiện không bị gửi sang cửa sổ đang focus.
     h.agentDeps!.emit('p2', { type: 'text', delta: 'muộn' })
     expect(c.sent).toEqual([])

@@ -91,10 +91,16 @@ function targetOf(settings: AiSettings): AiConsentTarget | null {
 
 function connectionLabel(settings: AiSettings | null): string {
   const runtime = settings?.runtime === 'nex' ? 'Nex · ' : ''
-  return runtime + (settings?.provider === 'google' ? 'Gemini · API key'
-    : settings?.provider === 'ollama-local' ? tr('Ollama · Trên máy') : settings?.provider === 'openai' ? 'ChatGPT / OpenAI'
-      : settings?.provider === 'openai-codex' ? 'Codex · ChatGPT' : settings?.provider === 'anthropic' ? 'Claude · API key'
-        : settings?.provider === 'openrouter' ? 'OpenRouter · API key' : settings?.provider ?? tr('Chưa có kết nối'))
+  return runtime + (settings?.freeTier ? tr('OpenCode · Miễn phí')
+    : settings?.provider === 'opencode' ? 'OpenCode Console'
+    : settings?.provider === 'opencode-go' ? 'OpenCode Go'
+    : settings?.provider === 'google' ? 'Gemini · API key'
+    : settings?.provider === 'ollama-local' || settings?.provider === 'ollama' ? tr('Ollama · Trên máy')
+    : settings?.provider === 'openai' ? 'ChatGPT / OpenAI'
+    : settings?.provider === 'openai-codex' ? 'Codex · ChatGPT'
+    : settings?.provider === 'anthropic' ? 'Claude · API key'
+    : settings?.provider === 'openrouter' ? 'OpenRouter · API key'
+    : settings?.provider ?? tr('Chưa có kết nối'))
 }
 
 function errorCode(e: unknown): string {

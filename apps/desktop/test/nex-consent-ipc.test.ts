@@ -8,8 +8,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
   userData: '', root: '', nexSelected: { provider: 'openai', id: 'gpt-x' } as { provider: string; id: string } | null,
+  accountId: 'acc-A' as string | undefined,
   piHasConsent: vi.fn(async () => false), piGrant: vi.fn(async () => {}),
-  selectionChanged: vi.fn(), nexSelect: vi.fn(async (_provider: string, _id: string) => {})
+  revokeConsent: vi.fn(),
+  selectionChanged: vi.fn(), nexSelect: vi.fn(async (_provider: string, _id: string) => {}),
+  nexLogout: vi.fn(async (_id: string) => {})
 }))
 
 vi.mock('electron', () => ({
@@ -28,6 +31,7 @@ vi.mock('../src/main/features/agent/nex/accounts', async (original) => {
   const actual = await original<typeof import('../src/main/features/agent/nex/accounts')>()
   return { ...actual, NexAccountManager: class {
     selectModel(provider: string, id: string) { h.nexSelected = { provider, id }; return h.nexSelect(provider, id) }
+    logout(id: string) { return h.nexLogout(id) }
     saveSelection() {}
     stop() { return Promise.resolve() }
     resetClient() {}
@@ -39,6 +43,10 @@ vi.mock('../src/main/features/agent/accounts', () => ({ AccountService: {
     nexSelectedModel: () => h.nexSelected,
     nexProviderFor: () => null, // tài khoản đăng nhập trong sidecar: baseUrl = nex-account:<provider>
     nexProvider: () => null,
+    accountIdentityFor: () => h.accountId,
+    ensureSelectionReady: async () => h.nexSelected,
+    revokeConsent: (id: string) => h.revokeConsent(id),
+    refreshCatalog: async () => {},
     getSelectedModel: () => null, hasKey: () => false,
     listProviders: async () => [], listModels: async () => [],
     hasConsent: (...args: unknown[]) => h.piHasConsent(...(args as [])),
@@ -60,7 +68,9 @@ type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: s
 const frame = {}
 const event = { sender: { mainFrame: frame }, senderFrame: frame }
 const invoke = <T = unknown,>(channel: string, ...args: unknown[]) => h.handlers.get(channel)!(event, ...args) as Promise<Result<T>>
-const nexTarget = (provider = 'openai') => ({ runtime: 'nex', provider, baseUrl: `nex-account:${provider}` })
+const nexTarget = (provider = 'openai', accountId = h.accountId) => ({
+  runtime: 'nex', provider, baseUrl: `nex-account:${provider}`, ...(accountId ? { accountId } : {})
+})
 
 describe('[NEX-ipc-consent-test] consent đích Nex qua IPC', () => {
   beforeEach(() => {
@@ -69,6 +79,7 @@ describe('[NEX-ipc-consent-test] consent đích Nex qua IPC', () => {
     h.root = mkdtempSync(join(tmpdir(), 'nex-consent-root-'))
     writeFileSync(join(h.userData, 'prefs.json'), JSON.stringify({ aiRuntime: 'nex' }))
     h.nexSelected = { provider: 'openai', id: 'gpt-x' }
+    h.accountId = 'acc-A'
     vi.clearAllMocks()
     registerIpc(() => ({ baseUrl: 'http://127.0.0.1:1', token: 't' }) as never, () => null, () => ({ command: 'engine', args: [] }), h.userData)
   })
@@ -92,5 +103,24 @@ describe('[NEX-ipc-consent-test] consent đích Nex qua IPC', () => {
     expect(h.selectionChanged).toHaveBeenCalled()
     expect(await invoke('ai:has-consent', 'p1', nexTarget('anthropic'))).toEqual({ ok: true, data: false })
     expect(await invoke('ai:grant-consent', 'p1', nexTarget())).toMatchObject({ ok: false, error: { code: 'ai_provider_changed' } })
+  })
+
+  it('[NEX-consent-identity] hai tài khoản cùng provider tách biệt consent và đăng xuất xoá sạch consent', async () => {
+    const targetA = nexTarget('openai', 'acc-A')
+    expect(await invoke('ai:grant-consent', 'p1', targetA)).toMatchObject({ ok: true })
+    expect(await invoke('ai:has-consent', 'p1', targetA)).toEqual({ ok: true, data: true })
+
+    // Đổi sang tài khoản B trên cùng provider openai → không dùng lại consent của A.
+    h.accountId = 'acc-B'
+    const targetB = nexTarget('openai', 'acc-B')
+    expect(await invoke('ai:has-consent', 'p1', targetB)).toEqual({ ok: true, data: false })
+    expect(await invoke('ai:grant-consent', 'p1', targetA)).toMatchObject({ ok: false, error: { code: 'ai_provider_changed' } })
+
+    // Đăng xuất qua nex:auth-logout → consent của A và B trên openai đều bị thu hồi.
+    expect(await invoke('ai:grant-consent', 'p1', targetB)).toMatchObject({ ok: true })
+    expect(await invoke('nex:auth-logout', 'openai')).toMatchObject({ ok: true })
+    expect(await invoke('ai:has-consent', 'p1', targetA)).toEqual({ ok: true, data: false })
+    expect(await invoke('ai:has-consent', 'p1', targetB)).toEqual({ ok: true, data: false })
+    expect(h.revokeConsent).toHaveBeenCalledWith('openai')
   })
 })

@@ -3,53 +3,98 @@ import type { AiConsentTarget, NexConsentTarget } from '@nexgraph/contracts/agen
 import type { AgentAccounts } from '../session'
 import type { NexProvider } from './config'
 
-/**
- * Điểm đến của phiên Nex (review #72 vòng 1, finding 1–2).
- *
- * Khối tài khoản Nex có lựa chọn riêng (`prefs.nexSelectedModel`): tài khoản đăng nhập trong sidecar
- * (OAuth/device — token chỉ ở sidecar) hoặc nhà cung cấp của app (API key/tuỳ chỉnh, key qua env con).
- * Phiên Nex phải xin consent theo ĐÚNG điểm đến đó, không theo model đang chọn của Pi: nếu không,
- * đồng ý gửi mã cho nhà cung cấp A được dùng cho dữ liệu thực sự gửi tới tài khoản B.
- */
+/** `baseUrl` ổn định cho tài khoản đăng nhập trong sidecar OpenCode. */
+export const nexAccountEndpoint = (provider: string): string => `nex-account:${provider}`
+/** `baseUrl` ổn định cho tầng model miễn phí OpenCode chưa đăng nhập. */
+export const NEX_FREE_ENDPOINT = 'nex-free:opencode'
+/** Định danh tài khoản cho tầng miễn phí OpenCode (tách biệt với mọi tài khoản OpenCode đã đăng nhập). */
+export const NEX_FREE_ACCOUNT_ID = 'opencode-free'
+
 export type NexDestinationSource = {
   readonly modelRuntime: AgentAccounts['modelRuntime']
   nexSelectedModel(): { provider: string; id: string } | null
   nexProviderFor(selected: { provider: string; id: string } | null): NexProvider | null
   nexProvider(): NexProvider | null
+  isFreeOpencodeModel?(selected: { provider: string; id: string } | null): boolean
+  accountIdentityFor?(provider: string): string | undefined
 } & Pick<AgentAccounts, 'getSelectedModel' | 'hasConsent'> & Partial<AgentAccounts>
 
 export type NexDestination = NexConsentTarget & { model: string; account: boolean }
-
-/** `baseUrl` của tài khoản sidecar: định danh ổn định (không phải URL) để so consent và phạm vi transcript. */
-export const nexAccountEndpoint = (provider: string): string => `nex-account:${provider}`
 
 export function nexDestination(a: NexDestinationSource): NexDestination | null {
   const selected = a.nexSelectedModel()
   if (!selected) return null
   const provider = a.nexProviderFor(selected)
-  return provider
-    ? { runtime: 'nex', provider: provider.id, baseUrl: provider.baseUrl, model: selected.id, account: false }
-    : { runtime: 'nex', provider: selected.provider, baseUrl: nexAccountEndpoint(selected.provider), model: selected.id, account: true }
+  const accountId = a.accountIdentityFor?.(selected.provider)
+  if (provider) {
+    return {
+      runtime: 'nex',
+      provider: provider.id,
+      baseUrl: provider.baseUrl,
+      model: selected.id,
+      account: false,
+      ...(accountId ? { accountId } : {})
+    }
+  }
+  if (a.isFreeOpencodeModel?.(selected)) {
+    return {
+      runtime: 'nex',
+      provider: selected.provider,
+      baseUrl: NEX_FREE_ENDPOINT,
+      accountId: NEX_FREE_ACCOUNT_ID,
+      freeTier: true,
+      model: selected.id,
+      account: true
+    }
+  }
+  const known = a.modelRuntime?.getModel?.(selected.provider, selected.id)
+  if (known && typeof known.baseUrl === 'string' && /^https?:\/\//i.test(known.baseUrl)) {
+    return {
+      runtime: 'nex',
+      provider: selected.provider,
+      baseUrl: known.baseUrl,
+      model: selected.id,
+      account: false,
+      ...(accountId ? { accountId } : {})
+    }
+  }
+  return {
+    runtime: 'nex',
+    provider: selected.provider,
+    baseUrl: nexAccountEndpoint(selected.provider),
+    model: selected.id,
+    account: true,
+    ...(accountId ? { accountId } : {})
+  }
 }
 
-/** Nex dùng được khi đã chọn trong khối tài khoản Nex, hoặc (đường #66) Pi đang chọn nhà cung cấp tuỳ chỉnh. */
-export const nexReady = (a: NexDestinationSource | null): boolean => !!a && (!!a.nexSelectedModel() || !!a.nexProvider())
+/** Nex sẵn sàng khi có model đang chọn (kể cả model miễn phí mặc định OpenCode) hoặc nhà cung cấp tuỳ chỉnh. */
+export const nexReady = (a: NexDestinationSource | null): boolean =>
+  !!a && (!!a.nexSelectedModel() || !!a.nexProvider())
 
-const changed = (): Error => Object.assign(new Error('Tài khoản AI của Nex đã thay đổi. Hãy kiểm tra và xác nhận lại trước khi gửi mã nguồn.'), { code: 'ai_provider_changed' })
+const changed = (): Error => Object.assign(
+  new Error('Tài khoản AI của Nex đã thay đổi. Hãy kiểm tra và xác nhận lại trước khi gửi mã nguồn.'),
+  { code: 'ai_provider_changed' }
+)
 
 /**
- * Consent cho điểm đến Nex, theo dự án (gốc thật) + nhà cung cấp + điểm đến. Chỉ giữ trong bộ nhớ:
- * app không biết danh tính tài khoản bên trong sidecar (đăng xuất rồi đăng nhập tài khoản khác cùng nhà
- * cung cấp trông y hệt), nên mỗi lần mở app phải xác nhận lại.
+ * Consent cho điểm đến Nex (`[NEX-consent-identity]`, ADR 0029):
+ * Gắn chặt theo `(projectId, realRoot, provider, baseUrl, accountId, freeTier)` để hai tài khoản
+ * khác nhau của cùng nhà cung cấp (hoặc tầng miễn phí vs tài khoản trả phí) không dùng chung consent,
+ * và tự xoá sạch khi đăng xuất (`revokeProvider`).
  */
 export class NexConsentStore {
-  private readonly approved = new Set<string>()
+  private readonly approved = new Map<string, { provider: string; accountId: string | null }>()
   constructor(private readonly rootOf: (projectId: string) => Promise<string>) {}
 
   private async key(projectId: string, target: AiConsentTarget): Promise<string> {
-    if (target?.runtime !== 'nex' || typeof target.provider !== 'string' || typeof target.baseUrl !== 'string') throw changed()
+    if (!target || target.runtime !== 'nex' ||
+        typeof target.provider !== 'string' || !target.provider ||
+        typeof target.baseUrl !== 'string' || !target.baseUrl) {
+      throw changed()
+    }
     const root = realpathSync.native(await this.rootOf(projectId))
-    return JSON.stringify([projectId, root, target.provider, target.baseUrl, target.accountId ?? null])
+    return JSON.stringify([projectId, root, target.provider, target.baseUrl, target.accountId ?? null, Boolean(target.freeTier)])
   }
 
   async hasConsent(projectId: string, target: AiConsentTarget): Promise<boolean> {
@@ -57,46 +102,58 @@ export class NexConsentStore {
   }
 
   async grantConsent(projectId: string, target: AiConsentTarget): Promise<void> {
-    this.approved.add(await this.key(projectId, target))
+    const k = await this.key(projectId, target)
+    this.approved.set(k, { provider: target.provider, accountId: target.accountId ?? null })
+  }
+
+  /** Xoá mọi consent của một nhà cung cấp (và tuỳ chọn một accountId cụ thể) khi đăng xuất hoặc đổi/xoá khoá. */
+  revokeProvider(provider: string, accountId?: string): void {
+    for (const [k, meta] of this.approved) {
+      if (meta.provider !== provider) continue
+      if (accountId !== undefined && meta.accountId !== accountId) continue
+      this.approved.delete(k)
+    }
+  }
+
+  /** Xoá toàn bộ consent trong bộ nhớ. */
+  clear(): void {
+    this.approved.clear()
   }
 }
 
 const DEFAULT_WINDOW = 200_000
 
 /**
- * `AgentAccounts` cho AgentService của Nex. Có lựa chọn Nex → model, recipient và consent theo lựa
- * chọn đó; không có → trả nguyên nguồn (hành vi #66: Nex dùng nhà cung cấp tuỳ chỉnh Pi đang chọn).
+ * `AgentAccounts` cho AgentService của Nex.
  */
 export function nexAgentAccounts<T extends NexDestinationSource>(a: T, consent: NexConsentStore): T | AgentAccounts {
   if (!nexDestination(a)) return a
-  // Đọc lựa chọn SỐNG ở mỗi lần gọi: recipient().isCurrent() so lại getSelectedModel/sessionIdentity để
-  // selectionChanged() huỷ phiên khi người dùng đổi/đăng xuất tài khoản Nex giữa chừng (review #72 vòng 2).
   const current = (): NexDestination | null => nexDestination(a)
   const base = a.modelRuntime
-  const known = (dest: NexDestination) => base.getModel(dest.provider, dest.model) as Record<string, unknown> | undefined
+  const known = (dest: NexDestination) => base.getModel(dest.provider, dest.model)
   const modelOf = (dest: NexDestination) => {
     const info = known(dest)
     return {
-      api: 'openai-completions', reasoning: false, input: ['text'],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: DEFAULT_WINDOW, maxTokens: 16_384,
+      api: 'openai-completions',
+      reasoning: false,
+      input: ['text', 'image'] as ('text' | 'image')[],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: DEFAULT_WINDOW,
+      maxTokens: 16_384,
       ...(info ?? {}),
-      id: dest.model, name: (info?.name as string | undefined) ?? dest.model, provider: dest.provider, baseUrl: dest.baseUrl
+      id: dest.model,
+      name: info?.name ?? dest.model,
+      provider: dest.provider,
+      baseUrl: dest.baseUrl
     }
   }
-  const modelRuntime = new Proxy(base, {
-    get(targetRuntime, key) {
-      if (key === 'getModel') {
-        return (provider: string, id: string) => {
-          const dest = current()
-          return dest && provider === dest.provider && id === dest.model ? modelOf(dest) : undefined
-        }
-      }
-      const value = Reflect.get(targetRuntime, key, targetRuntime) as unknown
-      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(targetRuntime) : value
-    }
-  })
   return {
-    modelRuntime,
+    modelRuntime: {
+      getModel: (provider: string, id: string) => {
+        const dest = current()
+        return dest && provider === dest.provider && id === dest.model ? modelOf(dest) : undefined
+      }
+    },
     getSelectedModel: () => {
       const dest = current()
       return dest ? { provider: dest.provider, id: dest.model } : null
@@ -104,15 +161,27 @@ export function nexAgentAccounts<T extends NexDestinationSource>(a: T, consent: 
     getConsentTarget: async () => {
       const dest = current()
       if (!dest) return null
-      const { runtime: _runtime, model: _model, account: _account, ...rest } = dest
-      return { runtime: 'nex', ...rest } satisfies NexConsentTarget
+      return {
+        runtime: 'nex',
+        provider: dest.provider,
+        baseUrl: dest.baseUrl,
+        ...(dest.accountId ? { accountId: dest.accountId } : {}),
+        ...(dest.freeTier ? { freeTier: true } : {})
+      } satisfies NexConsentTarget
     },
     hasConsent: (projectId, t) => consent.hasConsent(projectId, t),
     sessionIdentity: () => {
       const dest = current()
-      return dest ? JSON.stringify(['nex', dest.provider, dest.baseUrl]) : ''
+      return dest ? JSON.stringify(['nex', dest.provider, dest.baseUrl, dest.accountId ?? null, Boolean(dest.freeTier)]) : ''
     },
-    selectedModelPricing: () => current()?.account ? 'subscription' : 'unknown',
+    selectedModelPricing: () => {
+      const dest = current()
+      if (!dest) return 'unknown'
+      if (dest.freeTier) return 'free'
+      if (dest.provider === 'ollama' || dest.provider === 'ollama-local') return 'local'
+      if (dest.account) return 'subscription'
+      return a.selectedModelPricing?.() ?? 'unknown'
+    },
     selectedModelWindowKnown: () => {
       const dest = current()
       return !!dest && !!known(dest)

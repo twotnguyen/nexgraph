@@ -645,4 +645,110 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('R2b: giữ nguyên ocId qua restart sidecar và tiếp tục đúng phiên nếu GET /api/session/:id tồn tại', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const calls = { created: 0, get: [] as string[], prompt: [] as { sid: string; text: string }[] }
+    const client: NexSessionClient = {
+      async createSession() { calls.created++; return { id: 'ses_new' } },
+      async getSession(id) { calls.get.push(id); return { id } },
+      async prompt(sid, text) { calls.prompt.push({ sid, text }) },
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const saved: string[] = []
+    const session = sessionOf(client, { initialOcId: 'ses_existing', onOcId: (id) => saved.push(id) })
+    session.subscribe(() => {})
+
+    const t1 = session.prompt('lượt 1')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_existing' } })
+    await t1
+    expect(calls.created).toBe(0)
+    expect(calls.get).toEqual(['ses_existing'])
+    expect(calls.prompt).toEqual([{ sid: 'ses_existing', text: 'lượt 1' }])
+
+    // Giả lập sidecar khởi động lại (cùng opencode.db): không được xoá ocId.
+    session.noticeSidecarRestarted()
+    expect(session.getOcId()).toBe('ses_existing')
+
+    const t2 = session.prompt('lượt 2')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_existing' } })
+    await t2
+    expect(calls.created).toBe(0)
+    expect(calls.get).toEqual(['ses_existing', 'ses_existing'])
+    expect(calls.prompt.at(-1)).toEqual({ sid: 'ses_existing', text: 'lượt 2' })
+    expect(saved).toEqual([])
+  })
+
+  it('R2b: khi ocId trả 404 (hoặc phiên Pi cũ không có ocId), tạo phiên mới và phát lại lịch sử JSONL làm ngữ cảnh', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const prompts: { sid: string; text: string }[] = []
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_recreated' } },
+      async getSession() { throw Object.assign(new Error('not found'), { status: 404 }) },
+      async prompt(sid, text) { prompts.push({ sid, text }) },
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const saved: string[] = []
+    const session = sessionOf(client, {
+      initialOcId: 'ses_missing',
+      onOcId: (id) => saved.push(id),
+      replayHistory: () => [
+        { role: 'user', text: 'Nhớ mã ALPHA-999' },
+        { role: 'assistant', text: 'Đã nhớ ALPHA-999' }
+      ]
+    })
+    session.subscribe(() => {})
+
+    const t1 = session.prompt('Mã bí mật là gì?')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_recreated' } })
+    await t1
+
+    expect(saved).toEqual(['ses_recreated'])
+    expect(session.getOcId()).toBe('ses_recreated')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0].sid).toBe('ses_recreated')
+    expect(prompts[0].text).toContain('<previous_conversation_context>')
+    expect(prompts[0].text).toContain('ALPHA-999')
+    expect(prompts[0].text).toContain('Mã bí mật là gì?')
+  })
+
+  it('R2b: tách nhánh gọi POST /api/session/:id/fork và lưu ocId mới', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const forkedFrom: string[] = []
+    const prompts: { sid: string; text: string }[] = []
+    const client: NexSessionClient = {
+      async createSession() { throw new Error('không nên tạo phiên trống khi fork thành công') },
+      async forkSession(id) { forkedFrom.push(id); return { id: 'ses_forked_1' } },
+      async prompt(sid, text) { prompts.push({ sid, text }) },
+      async interrupt() {},
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const saved: string[] = []
+    const session = sessionOf(client, {
+      forkFromOcId: 'ses_parent_1',
+      onOcId: (id) => saved.push(id),
+      replayHistory: () => [{ role: 'user', text: 'nội dung cũ' }]
+    })
+    session.subscribe(() => {})
+
+    const t1 = session.prompt('Tiếp tục nhánh mới')
+    await flush()
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_forked_1' } })
+    await t1
+
+    expect(forkedFrom).toEqual(['ses_parent_1'])
+    expect(saved).toEqual(['ses_forked_1'])
+    expect(prompts).toEqual([{ sid: 'ses_forked_1', text: 'Tiếp tục nhánh mới' }])
+  })
 })

@@ -6,15 +6,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
   userData: '', dataDir: '', root: '',
-  piProvider: 'google', piModel: 'api-model',
   nexAvailable: true,
   nexSelected: { provider: 'openai', id: 'gpt-x' } as { provider: string; id: string } | null,
-  piModels: vi.fn(), piTest: vi.fn(),
-  piPrompt: vi.fn(), nexPrompt: vi.fn(),
-  piFork: vi.fn(), nexFork: vi.fn(),
-  piChanged: vi.fn(), nexChanged: vi.fn(),
-  piSelect: vi.fn(), setApiKey: vi.fn(),
-  piBusy: false, nexBusy: false
+  models: vi.fn(), test: vi.fn(),
+  nexPrompt: vi.fn(), nexFork: vi.fn(),
+  nexChanged: vi.fn(), selectModel: vi.fn(), setApiKey: vi.fn(),
+  nexBusy: false
 }))
 
 vi.mock('electron', () => ({
@@ -38,23 +35,25 @@ vi.mock('../src/main/features/agent/accounts', () => ({ AccountService: {
     nexSelectedModel: () => h.nexSelected,
     nexProviderFor: () => null,
     nexProvider: () => null,
-    getConsentTarget: async () => ({ provider: h.piProvider, baseUrl: 'https://api.example.com/v1' }),
-    getSelectedModel: () => ({ provider: h.piProvider, id: h.piModel }), hasKey: () => true,
+    ensureSelectionReady: async () => h.nexSelected,
+    getConsentTarget: async () => (h.nexSelected ? { runtime: 'nex', provider: h.nexSelected.provider, baseUrl: `nex-account:${h.nexSelected.provider}` } : null),
+    getSelectedModel: () => h.nexSelected, hasKey: () => true,
     listProviders: async () => [],
-    listModels: (...args: unknown[]) => h.piModels(...args), test: (...args: unknown[]) => h.piTest(...args),
-    selectModel: (...args: unknown[]) => h.piSelect(...args), setApiKey: (...args: unknown[]) => h.setApiKey(...args)
+    listModels: (...args: unknown[]) => h.models(...args), test: (...args: unknown[]) => h.test(...args),
+    selectModel: (...args: unknown[]) => h.selectModel(...args), setApiKey: (...args: unknown[]) => h.setApiKey(...args),
+    builtinProviderEnv: () => ({}),
+    revokeConsent: vi.fn(),
+    refreshCatalog: vi.fn(async () => {})
   })
 } }))
 vi.mock('../src/main/features/agent/session', () => ({
   AgentError: class extends Error { constructor(public code: string, message: string) { super(message) } },
   AgentService: class {
-    private readonly isNex: boolean
-    constructor(deps: { createSession?: unknown }) { this.isNex = !!deps.createSession }
-    selectionChanged() { (this.isNex ? h.nexChanged : h.piChanged)() }
-    prompt(...args: unknown[]) { return (this.isNex ? h.nexPrompt : h.piPrompt)(...args) }
-    forkSession(...args: unknown[]) { return (this.isNex ? h.nexFork : h.piFork)(...args) }
-    snapshot() { return { runtime: this.isNex ? 'nex' : 'pi' } }
-    hasActiveTurn() { return this.isNex ? h.nexBusy : h.piBusy }
+    selectionChanged() { h.nexChanged() }
+    prompt(...args: unknown[]) { return h.nexPrompt(...args) }
+    forkSession(...args: unknown[]) { return h.nexFork(...args) }
+    snapshot() { return { runtime: 'nex' } }
+    hasActiveTurn() { return h.nexBusy }
   }
 }))
 
@@ -77,21 +76,20 @@ beforeEach(() => {
   h.dataDir = base
   h.userData = join(base, 'user'); h.root = join(base, 'source')
   mkdirSync(h.userData); mkdirSync(h.root)
-  writeFileSync(join(h.userData, 'prefs.json'), JSON.stringify({ aiRuntime: 'pi' }))
-  h.piProvider = 'google'; h.piModel = 'api-model'
+  writeFileSync(join(h.userData, 'prefs.json'), JSON.stringify({ aiRuntime: 'nex' }))
   h.nexAvailable = true
   h.nexSelected = { provider: 'openai', id: 'gpt-x' }
-  h.piBusy = false; h.nexBusy = false
-  h.piModels.mockResolvedValue([{ provider: 'google', id: 'api-model', label: 'Google API key' }])
-  h.piTest.mockResolvedValue({ ok: true, message: 'Pi ready' })
-  h.piSelect.mockImplementation((provider: string, id: string) => { h.piProvider = provider; h.piModel = id })
-  h.piPrompt.mockResolvedValue(undefined); h.nexPrompt.mockResolvedValue(undefined)
+  h.nexBusy = false
+  h.models.mockResolvedValue([{ provider: 'openai', id: 'gpt-x', label: 'GPT X' }])
+  h.test.mockResolvedValue({ ok: true, message: 'Nex ready' })
+  h.selectModel.mockImplementation((provider: string, id: string) => { h.nexSelected = { provider, id } })
+  h.nexPrompt.mockResolvedValue(undefined)
   mountIpc()
 })
 
-describe('agent attachments and fork IPC', () => {
+describe('agent attachments and fork IPC (Nex duy nhất)', () => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX0AAAAASUVORK5CYII='
-  const target = { provider: 'google', baseUrl: 'https://api.example.com/v1' }
+  const target = { runtime: 'nex', provider: 'openai', baseUrl: 'nex-account:openai' }
 
   it('rejects malformed, oversized and mismatched image payloads before dispatch', async () => {
     for (const images of [
@@ -106,25 +104,20 @@ describe('agent attachments and fork IPC', () => {
       const result = await invoke('agent:prompt', 'p1', 'hello', target, { images })
       expect(result).toMatchObject({ ok: false, error: { code: 'bad_param' } })
     }
-    expect(h.piPrompt).not.toHaveBeenCalled()
+    expect(h.nexPrompt).not.toHaveBeenCalled()
   })
 
-  it('passes a validated base64 image through and routes forks to the selected runtime', async () => {
+  it('passes a validated base64 image through and routes forks to Nex', async () => {
     expect(await invoke('agent:prompt', 'p1', 'hello', target, { images: [{ mimeType: 'image/png', data: png }] })).toMatchObject({ ok: true })
-    expect(h.piPrompt).toHaveBeenCalledWith('p1', 'hello', target, { images: [{ mimeType: 'image/png', data: png }] }, expect.any(Function))
-    h.piFork.mockResolvedValueOnce({ session: { id: 'fork' } })
-    expect(await invoke('agent:fork-session', 'p1', 'source')).toMatchObject({ ok: true, data: { session: { id: 'fork' } } })
-    expect(h.piFork).toHaveBeenCalledWith('p1', 'source')
-
-    expect(await invoke('ai:set-runtime', 'nex')).toMatchObject({ ok: true })
+    expect(h.nexPrompt).toHaveBeenCalledWith('p1', 'hello', target, { images: [{ mimeType: 'image/png', data: png }] }, expect.any(Function))
     h.nexFork.mockResolvedValueOnce({ session: { id: 'nex-fork' } })
     expect(await invoke('agent:fork-session', 'p1', 'source')).toMatchObject({ ok: true, data: { session: { id: 'nex-fork' } } })
     expect(h.nexFork).toHaveBeenCalledWith('p1', 'source')
   })
 })
 
-describe('Di trú prefs aiRuntime cũ (R1)', () => {
-  it.each(['antigravity-cli', 'gemini-cli'])('khởi động với prefs cũ %s tự chuyển sang nex và dọn aiGeminiEnabled', async (savedRuntime) => {
+describe('Di trú prefs aiRuntime cũ sang Nex duy nhất (R1 + R2c, ADR 0029)', () => {
+  it.each(['pi', 'antigravity-cli', 'gemini-cli'])('khởi động với prefs cũ %s tự chuyển sang nex và dọn aiGeminiEnabled', async (savedRuntime) => {
     writeFileSync(join(h.userData, 'prefs.json'), JSON.stringify({ aiRuntime: savedRuntime, aiGeminiEnabled: '1' }))
     mountIpc()
     expect(prefs()).toEqual({ aiRuntime: 'nex' })
@@ -132,52 +125,30 @@ describe('Di trú prefs aiRuntime cũ (R1)', () => {
     expect(await invoke('ai:get-settings')).toMatchObject({ ok: true, data: { runtime: 'nex', provider: 'openai', model: 'gpt-x' } })
   })
 
-  it('đọc trực tiếp prefs.json mang giá trị antigravity-cli cũng trả về nex', async () => {
-    writeFileSync(join(h.userData, 'prefs.json'), JSON.stringify({ aiRuntime: 'antigravity-cli' }))
-    expect(await invoke('ai:get-runtime')).toMatchObject({ ok: true, data: { runtime: 'nex', nexAvailable: true } })
-    expect(await invoke('ai:get-settings')).toMatchObject({ ok: true, data: { runtime: 'nex' } })
-  })
-
-  it('khi chưa có binary Nex, prefs antigravity-cli vẫn di trú trên đĩa sang nex và lùi an toàn về pi', async () => {
-    h.nexAvailable = false
-    writeFileSync(join(h.userData, 'prefs.json'), JSON.stringify({ aiRuntime: 'antigravity-cli', aiGeminiEnabled: '1' }))
-    mountIpc()
-    expect(prefs()).toEqual({ aiRuntime: 'nex' })
-    expect(await invoke('ai:get-runtime')).toMatchObject({ ok: true, data: { runtime: 'pi', nexAvailable: false } })
-    expect(await invoke('ai:get-settings')).toMatchObject({ ok: true, data: { runtime: 'pi' } })
-  })
-
   it('không còn đăng ký bất kỳ kênh IPC gemini:* nào', () => {
     expect([...h.handlers.keys()].filter((channel) => channel.startsWith('gemini:'))).toEqual([])
   })
 })
 
-describe('Runtime agent IPC (review #66 Important 2, 4)', () => {
-  it('chặn đổi runtime khi có lượt đang chạy hoặc đang chờ duyệt, không đổi prefs', async () => {
-    h.piBusy = true
+describe('Runtime agent IPC (chỉ còn Nex)', () => {
+  it('chặn đổi runtime khi có lượt đang chạy hoặc đang chờ duyệt', async () => {
+    h.nexBusy = true
     expect(await invoke('ai:set-runtime', 'nex')).toMatchObject({ ok: false, error: { code: 'runtime_switch_blocked' } })
-    expect(prefs().aiRuntime).toBe('pi')
-    h.piBusy = false
+    h.nexBusy = false
   })
 
-  it('chỉ nhận nex|pi tại runtime, giá trị cũ antigravity-cli/gemini-cli hoặc lạ trả bad_param', async () => {
+  it('chỉ nhận nex; mọi giá trị cũ pi/antigravity-cli/gemini-cli hoặc lạ trả bad_param', async () => {
+    expect(await invoke('ai:set-runtime', 'pi')).toMatchObject({ ok: false, error: { code: 'bad_param' } })
     expect(await invoke('ai:set-runtime', 'antigravity-cli')).toMatchObject({ ok: false, error: { code: 'bad_param' } })
     expect(await invoke('ai:set-runtime', 'gemini-cli')).toMatchObject({ ok: false, error: { code: 'bad_param' } })
     expect(await invoke('ai:set-runtime', 'nex/../pi')).toMatchObject({ ok: false, error: { code: 'bad_param' } })
-    expect(prefs().aiRuntime).toBe('pi')
+    expect(await invoke('ai:set-runtime', 'nex')).toMatchObject({ ok: true })
   })
 
   it('từ chối khung không phải cửa sổ NexGraph (onTrusted)', async () => {
     const handler = h.handlers.get('ai:set-runtime')!
-    expect(await handler({}, 'pi')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await handler({}, 'nex')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
     const getter = h.handlers.get('ai:get-runtime')!
     expect(await getter({})).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
-  })
-
-  it('đổi sang Pi và sang Nex khi rảnh vẫn chạy', async () => {
-    expect(await invoke('ai:set-runtime', 'nex')).toMatchObject({ ok: true })
-    expect(prefs().aiRuntime).toBe('nex')
-    expect(await invoke('ai:set-runtime', 'pi')).toMatchObject({ ok: true })
-    expect(prefs().aiRuntime).toBe('pi')
   })
 })

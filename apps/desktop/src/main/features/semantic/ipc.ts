@@ -1,6 +1,6 @@
 import type { ProjectAiSettings, SemanticTarget } from '@nexgraph/contracts/graph-types'
 import { AgentError } from '../agent/session'
-import { directTransport, piComplete, selectedModelLabel } from './semantic-models'
+import { directTransport, nexComplete, selectedModelLabel } from './semantic-models'
 import { runSemanticJob } from './semantic-runner'
 import { SemanticUsageStore } from './semantic-usage'
 import type { IpcContext } from '../../platform/ipc-context'
@@ -16,13 +16,19 @@ export function registerSemanticIpc(ctx: IpcContext): void {
   on('semantic:set-settings', async (pid: string, settings: ProjectAiSettings) => {
     await rootOf(pid)
     const transport = settings?.transport === 'direct' || settings?.transport === 'app' ? settings.transport : null
-    const model = transport ? selectedModelLabel(await acc()) : null
+    const a = await acc()
+    if (transport) await a.ensureSelectionReady?.()
+    const model = transport ? selectedModelLabel(a) : null
     return api().setAiSettings(pid, { enabled: settings?.enabled === true, transport, model })
   })
   on('semantic:estimate', async (pid: string, target: SemanticTarget, noCache?: boolean) => {
     const estimate = await api().semanticEstimate(pid, target, noCache === true)
     let model: string | null = null
-    try { model = selectedModelLabel(await acc()) } catch { /* chưa chọn model: hộp thoại báo */ }
+    try {
+      const a = await acc()
+      await a.ensureSelectionReady?.()
+      model = selectedModelLabel(a)
+    } catch { /* chưa chọn model: hộp thoại báo */ }
     return { ...estimate, model }
   })
   on('semantic:start', async (pid: string, target: SemanticTarget, budget?: number, noCache?: boolean) => {
@@ -31,6 +37,7 @@ export function registerSemanticIpc(ctx: IpcContext): void {
     const local = target === 'dedup'
     if (!settings.enabled && !local) throw new AgentError('ai_disabled', 'Chưa bật phân tích bằng AI cho dự án này.')
     const a = await acc()
+    if (!local) await a.ensureSelectionReady?.()
     let transport: { kind: 'app'; model_label: string } | { kind: 'direct'; base_url: string; api_key: string; model: string }
     if (local) {
       transport = { kind: 'app', model_label: settings.model ?? '' }
@@ -51,7 +58,7 @@ export function registerSemanticIpc(ctx: IpcContext): void {
         jobState: async (id) => (await api().getJob(id)).state,
         next: (id) => api().llmNext(id),
         answer: (id, chunkId, body) => api().llmAnswer(id, chunkId, body)
-      }, piComplete(a), {
+      }, nexComplete(a), {
         signal: ac.signal, budget: max,
         onUsage: (usage) => { used.input += usage.inputTokens; used.output += usage.outputTokens }
       })

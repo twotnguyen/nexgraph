@@ -288,5 +288,8 @@ export const uiEnAgent: Record<string, string> = {
   'Đã chọn model mặc định cho {name}': 'Selected the default model for {name}',
   'Đã bỏ model mặc định của {name}': 'Cleared the default model for {name}',
   'Đăng nhập không thành công. Hãy thử lại.': 'Sign-in did not complete. Try again.',
-  'Đăng nhập bằng công cụ chính thức của nhà cung cấp.': 'Sign in with the provider’s official tool.'
+  'Đăng nhập bằng công cụ chính thức của nhà cung cấp.': 'Sign in with the provider’s official tool.',
+  'Mã xác nhận thủ công': 'Manual verification code',
+  'Gửi mã': 'Submit code',
+  'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.': 'This legacy conversation is partially corrupted and opened in read-only mode. Start a new conversation or fork it.'
 }

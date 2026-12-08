@@ -9,7 +9,14 @@ import { createRequire } from 'node:module'
 import { createFakeLlm } from './fake-llm.mjs'
 import { smokeInstaller } from './installer-smoke.mjs'
 
-const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+const desktopDir = join(dirname(fileURLToPath(import.meta.url)), '..')
+const dist = join(desktopDir, 'dist')
+
+function devNexBinary() {
+  const exe = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
+  const bundled = join(desktopDir, 'build-resources', 'opencode', exe)
+  return existsSync(bundled) ? bundled : null
+}
 
 function findBinary() {
   if (process.platform === 'win32') {
@@ -23,7 +30,7 @@ function findBinary() {
   return null
 }
 
-async function smoke(bin, temp, disableWebgl, launchArgs = [], requireNex = launchArgs.length === 0) {
+async function smoke(bin, temp, disableWebgl, launchArgs = [], requireNex = true) {
   const sourceParent = join(temp, 'Nguồn dự án NexGraph với thư mục dài và có dấu')
   mkdirSync(sourceParent)
   let droppedRequests = 0
@@ -40,10 +47,13 @@ async function smoke(bin, temp, disableWebgl, launchArgs = [], requireNex = laun
       server.once('error', reject)
       server.listen(0, '127.0.0.1', resolve)
     })
+    const nexBin = launchArgs.length > 0 && !process.env.NEX_OPENCODE_BIN ? devNexBinary() : null
     const result = await new Promise((resolve, reject) => {
       const child = spawn(bin, [...launchArgs, ...(disableWebgl ? ['--disable-webgl'] : [])], {
         cwd: temp,
-        env: { ...process.env, NEXGRAPH_SMOKE: '1', NEXGRAPH_DATA_DIR: join(temp, 'Đồ án', 'data'),
+        env: { ...process.env,
+          ...(nexBin ? { NEX_OPENCODE_BIN: nexBin } : {}),
+          NEXGRAPH_SMOKE: '1', NEXGRAPH_DATA_DIR: join(temp, 'Đồ án', 'data'),
           NEXGRAPH_USER_DATA_DIR: join(temp, 'user-data'),
           NEXGRAPH_SMOKE_SOURCE_PARENT: sourceParent,
           // Máy chủ LLM giả trên loopback dùng cờ dev để cho phép HTTP.
@@ -53,7 +63,7 @@ async function smoke(bin, temp, disableWebgl, launchArgs = [], requireNex = laun
       let stdout = '', stderr = ''
       child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c })
       child.stderr.setEncoding('utf8').on('data', (c) => { stderr += c })
-      const timer = setTimeout(() => child.kill('SIGKILL'), 95_000)
+      const timer = setTimeout(() => child.kill('SIGKILL'), 150_000)
       child.on('error', (err) => { clearTimeout(timer); reject(err) })
       child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
     })

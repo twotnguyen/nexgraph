@@ -298,6 +298,14 @@ export const uiEnScreens: Record<string, string> = {
   'Mục thanh trạng thái': 'Status Bar Items',
   'Trạng thái engine': 'Engine status',
   'Chi tiết chẩn đoán': 'Diagnostic details',
+  // Minh bạch nguồn OpenCode và quyền riêng tư tầng miễn phí (ADR 0029, R0 câu 9).
+  'Mô hình model runtime Nex kiểm tra kết nối': 'Model runtime Nex test connection',
+  'OpenCode · Miễn phí': 'OpenCode · Free',
+  'Runtime Nex (OpenCode) chưa được cấu hình.': 'The Nex (OpenCode) runtime is not configured.',
+  'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.': 'The OpenCode free model reached a temporary limit or requires sign-in. Try again later, switch to another free model (such as deepseek-v4.1-flash-free), or connect a backup account in Settings.',
+  'Câu hỏi, ngữ cảnh đồ thị và nội dung tệp mà trợ lý đọc trong dự án {project} sẽ được gửi tới dịch vụ model miễn phí của OpenCode (OpenCode Console, model {model}) theo Điều khoản sử dụng và Chính sách quyền riêng tư của OpenCode cùng nhà cung cấp mô hình phía sau.': 'Questions, graph context, and file contents read by the assistant in project {project} will be sent to OpenCode’s free model service (OpenCode Console, model {model}) under OpenCode’s Terms of Use and Privacy Policy and the upstream model providers.',
+  'Cảnh báo quyền riêng tư: các model miễn phí của OpenCode có thể lưu trữ và sử dụng nội dung gửi lên để cải thiện mô hình. Không gửi mã nguồn bí mật, khoá truy cập hoặc dữ liệu nhạy cảm lên model miễn phí — hãy chuyển sang tài khoản API trả phí hoặc Ollama chạy trên máy.': 'Privacy warning: OpenCode free models may store and use submitted content to improve models. Do not send confidential source code, credentials, or sensitive data to free models — switch to a paid API account or local Ollama instead.',
+  'Câu hỏi, ngữ cảnh đồ thị và nội dung tệp mà trợ lý đọc trong dự án {project} có thể được gửi tới tài khoản {provider} đã đăng nhập trong OpenCode / Nex (model {model}). OpenCode gửi bằng tài khoản đó, không qua khoá API của NexGraph.': 'Questions, graph context, and file contents read by the assistant in project {project} may be sent to the {provider} account signed in to OpenCode / Nex (model {model}). OpenCode sends requests using that account rather than a NexGraph API key.',
   // SettingsScreen: mô tả nhà cung cấp AI (main trả về trong listProviders)
   'Claude qua Anthropic API key': 'Claude via an Anthropic API key',
   'API key hoặc tài khoản ChatGPT đủ điều kiện': 'API key or an eligible ChatGPT account',

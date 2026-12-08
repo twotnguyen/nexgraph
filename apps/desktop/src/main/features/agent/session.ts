@@ -2,37 +2,30 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, posix } from 'node:path'
 import { readJson, writeJson } from '../../platform/settings'
-// Chỉ import kiểu: pi là ESM, main là CJS nên giá trị phải nạp bằng loadPi() (docs/spikes/2026-11-pi-monaco-electron.md mục a).
-import type { AgentSession, AgentSessionEvent, ContextUsage, ExtensionAPI, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
+import type {
+  AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage
+} from './types'
+export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 import {
   normalizeConsentTarget, sameConsentTarget, type AgentEvent, type AgentMode, type AiConsentTarget,
   type AgentExecutionSettings, type AgentExecutionPolicy, type AgentRunLimits, type AgentUsage, type AgentToolRun, type AgentContextUsage,
   type AgentTask, type AgentSessionInfo, type AgentSessionSnapshot, type AgentPromptOptions,
-  type AgentCheckpointInfo, type AgentRollbackResult, type PiConsentTarget, type NexConsentTarget
+  type AgentCheckpointInfo, type AgentRollbackResult
 } from '@nexgraph/contracts/agent-types'
+import { FsError, resolveInside } from '../../platform/project-fs'
 import { verifyCitations } from './citations'
 import type { EngineApi } from '../../platform/engine/api'
-import { createApprovalGate, type ApprovalGate } from './approval'
-import { createNexgraphExtension, previewWrite, toolsFor } from './extension'
-import { modeInstruction, NEXGRAPH_RULES } from './skill'
+import { createApprovalGate, toProjectRelative, type ApprovalGate } from './approval'
+import { previewWrite, toolsFor } from './tool-profiles'
+import { modeInstruction } from './skill'
 import { SessionStore, type SessionScope, type StoredSession } from './session-store'
-import { addUsage, emptyUsage, messageText, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
+import type { NexGraphSessionLog } from './session-log'
+import { addUsage, emptyUsage, messageText, replayHistory, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
 import { TaskExecution } from './process-tools'
 import { CheckpointStore } from './checkpoints'
 import { prepareAgentContext } from './context'
 import { contextTooSmall, smallContextMessage } from './context-window'
 import type { NexProvider } from './nex/config'
-
-/** Module bọc duy nhất nạp pi. */
-export const loadPi = () => import('@earendil-works/pi-coding-agent')
-
-// Các adapter này nhận fetch theo request. Google dùng transport SDK riêng.
-const GUARDED_HTTP_APIS = new Set([
-  'openai-completions', 'openai-responses', 'openai-codex-responses', 'azure-openai-responses',
-  'anthropic-messages', 'mistral-conversations', 'pi-messages'
-])
-const SYSTEM_PROMPT = 'Bạn là trợ lý mã nguồn NexGraph. Hỏi và Lập kế hoạch chỉ đọc. Chế độ Sửa dùng quyền thực thi do người dùng chọn cho tác vụ. Tra đồ thị, nêu ảnh hưởng, sửa mã và chạy kiểm thử khi được cấp công cụ. Khi công cụ báo xung đột hoặc bị từ chối, hãy báo rõ và điều chỉnh kế hoạch.'
-const TOOL_EXTENSION = 'nexgraph'
 
 /** Lỗi có mã mà toIpcResult chuyển nguyên về renderer. */
 export class AgentError extends Error {
@@ -42,9 +35,8 @@ export class AgentError extends Error {
   }
 }
 
-type Model = Parameters<AgentSession['setModel']>[0]
-// getContextUsage tùy chọn: phiên giả trong test không có; phiên Pi thật luôn có.
-export type PiSession = Pick<AgentSession, 'subscribe' | 'prompt' | 'abort' | 'dispose' | 'setActiveToolsByName' | 'getActiveToolNames' | 'setModel' | 'model' | 'messages'> & Partial<Pick<AgentSession, 'getContextUsage'>>
+type Model = AgentModel
+export type PiSession = AgentSession
 
 /**
  * Sàn đầu ra mỗi lượt gọi model. SDK kẹp `maxTokens` theo cửa sổ ngữ cảnh còn trống và có thể trả 1;
@@ -79,29 +71,33 @@ export type SessionSpec = {
   cwd: string
   agentDir: string
   tools: string[]
-  extension: (pi: ExtensionAPI) => void
-  modelRuntime: ModelRuntime
+  modelRuntime: AgentModelLookup
   model: Model
-  sessionManager?: SessionManager
-  /** Runtime khác Pi (Nex) cần id dự án, hộp duyệt và chế độ hiện tại; Pi bỏ qua. */
+  sessionManager?: NexGraphSessionLog
+  /** ID phiên OpenCode đã lưu (nếu có) để Nex tiếp tục phiên trong opencode.db. */
+  ocId?: string | null
+  /** ID phiên OpenCode gốc cần tách nhánh (`POST /api/session/:id/fork`). */
+  forkFromOcId?: string | null
+  /** Gọi khi có ID phiên OpenCode mới để SessionStore lưu lại. */
+  onOcId?: (ocId: string) => void
+  /** Lịch sử hội thoại JSONL để phát lại khi không còn phiên OpenCode trên sidecar. */
+  replayHistory?: () => { role: 'user' | 'assistant'; text: string }[]
   projectId?: string
   gate?: ApprovalGate
   getMode?: () => AgentMode
+  getPolicy?: () => AgentExecutionPolicy
   getTask?: () => TaskExecution | null
   assertEditable?: (file: string) => void
   onCheckpoint?: () => void
   beforeModelTurn?(): void
-  remainingTokens?(): number
   /** Lỗi do app phát hiện trước khi gửi (cửa sổ ngữ cảnh, HTTP 4xx): main biết mã chính xác. */
   onProviderFailure?(failure: ProviderFailure): void
-  /** Tín hiệu đóng phiên: cho runtime (Nex) dừng tiến trình ngay cả khi đang khởi động. */
+  /** Tín hiệu đóng phiên: cho runtime Nex dừng tiến trình ngay cả khi đang khởi động. */
   signal?: AbortSignal
-  assertDispatch(model: Model, resolvedEndpoint?: boolean): void
-  assertRequest(url: URL): void
 }
 
 export type AgentAccounts = {
-  readonly modelRuntime: ModelRuntime
+  readonly modelRuntime: AgentModelLookup
   getSelectedModel(): { provider: string; id: string } | null
   hasConsent(projectId: string, target: AiConsentTarget): Promise<boolean>
   getConsentTarget?(): Promise<AiConsentTarget | null>
@@ -119,82 +115,17 @@ export type AgentDeps = {
   accounts(): Promise<AgentAccounts>
   rootOf(projectId: string): Promise<string>
   emit(projectId: string, e: AgentEvent): void
-  createSession?: (spec: SessionSpec) => Promise<PiSession>
+  createSession?: (spec: SessionSpec) => Promise<AgentSession>
   editorState?(projectId: string): { file: string; dirty: boolean }[]
 }
 
-/** Phiên pi thật: không đọc ~/.pi, không nạp extension/skill/cài đặt của dự án (mở repo lạ không được chạy mã của nó). */
-export async function createPiSession(spec: SessionSpec): Promise<AgentSession> {
-  const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = await loadPi()
-  const settingsManager = SettingsManager.inMemory({
-    cacheWarming: 'off', retry: { enabled: true, maxRetries: 2, baseDelayMs: 1000, maxAgentDelayMs: 15_000, provider: { maxRetries: 0 } }
-  }, { projectTrusted: false })
-  const resourceLoader = new DefaultResourceLoader({
-    cwd: spec.cwd, agentDir: spec.agentDir, settingsManager,
-    // noContextFiles: pi đọc AGENTS.md/CLAUDE.md từ gốc dự án lên tận / và agentDir; tệp ngoài dự án không được gửi đi.
-    noExtensions: true, disabledBuiltinExtensions: ['mcp', 'codemode'],
-    noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    extensionFactories: [{ name: TOOL_EXTENSION, factory: spec.extension }],
-    systemPrompt: SYSTEM_PROMPT,
-    appendSystemPrompt: [NEXGRAPH_RULES]
-  })
-  await resourceLoader.reload()
-  const { session } = await createAgentSession({
-    cwd: spec.cwd, agentDir: spec.agentDir, settingsManager, resourceLoader,
-    sessionManager: spec.sessionManager ?? SessionManager.inMemory(spec.cwd),
-    modelRuntime: spec.modelRuntime, model: spec.model,
-    noTools: 'all', tools: spec.tools, excludeTools: ['mcp__*']
-  })
-  // Nếu extension tải thiếu, Pi có thể thay bằng công cụ dựng sẵn cùng tên.
-  const registered = session.getAllTools()
-  if (registered.length !== spec.tools.length ||
-      registered.some((tool) => !spec.tools.includes(tool.name) || tool.sourceInfo.path !== `<inline:${TOOL_EXTENSION}>`)) {
-    await session.dispose()
-    throw new AgentError('ai_error', 'Không nạp được bộ công cụ an toàn của NexGraph')
-  }
-  const stream = session.agent.streamFunction
-  session.agent.streamFunction = (model, context, options) => {
-    spec.beforeModelTurn?.()
-    spec.assertDispatch(model)
-    const fetch: typeof globalThis.fetch = async (input, init) => {
-      spec.assertDispatch(model)
-      spec.assertRequest(new URL(typeof input === 'string' || input instanceof URL ? input : input.url))
-      const response = await (options?.fetch ?? globalThis.fetch)(input, { ...init, redirect: 'manual' })
-      // SDK bọc lỗi HTTP thành chuỗi chung ("Connection error.") và mất mã trạng thái: ghi lại đúng mã + body
-      // để lượt chat báo "sai key / không có model / yêu cầu không hợp lệ" thay vì "không kết nối được".
-      if (!response.ok) {
-        let body = ''
-        try { body = (await response.clone().text()).slice(0, 4000) } catch { /* body không đọc được: chỉ dùng mã */ }
-        spec.onProviderFailure?.(classifyProviderStatus(response.status, body))
-      }
-      return response
-    }
-    return stream(model, context, {
-      ...options,
-      ...(spec.remainingTokens ? { maxTokens: Math.min(options?.maxTokens ?? model.maxTokens, Math.max(MIN_OUTPUT_TOKENS, spec.remainingTokens())) } : {}),
-      ...(GUARDED_HTTP_APIS.has(model.api) ? { fetch } : {}),
-      ...(model.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
-      onPayload: (payload, requestModel) => {
-        // SDK có thể đổi endpoint theo OAuth sau khi nhận model. Kiểm tra model thật ngay trước khi gửi payload.
-        spec.assertDispatch(requestModel, true)
-        // SDK tự kẹp maxTokens theo cửa sổ ngữ cảnh (có thể còn 1): chặn trước khi gửi thay vì để provider 400.
-        const capped = outputTokensOf(payload)
-        if (capped !== undefined && capped < MIN_OUTPUT_TOKENS) {
-          const failure = contextWindowFailure(requestModel.contextWindow)
-          spec.onProviderFailure?.(failure)
-          throw new AgentError(failure.code, failure.message)
-        }
-        return options?.onPayload?.(payload, requestModel)
-      }
-    })
-  }
-  return session
-}
+const missingRuntime = (): Promise<AgentSession> =>
+  Promise.reject(new AgentError('ai_not_configured', 'Runtime Nex (OpenCode) chưa được cấu hình.'))
 
 type Recipient = {
-  target: PiConsentTarget | NexConsentTarget
+  target: AiConsentTarget
   model: Model
-  modelRuntime: ModelRuntime
+  modelRuntime: AgentModelLookup
   isCurrent(): boolean
   account: string
   pricing: 'known' | 'unknown' | 'free' | 'subscription' | 'local'
@@ -204,8 +135,8 @@ type Recipient = {
 // stopped: đang dừng/đã đóng, yêu cầu duyệt mới bị từ chối ngay; lượt mới bỏ cờ.
 type Entry = {
   gate: ApprovalGate
-  session: Promise<PiSession>
-  target: PiConsentTarget | NexConsentTarget
+  session: Promise<AgentSession>
+  target: AiConsentTarget
   isCurrent(): boolean
   busy: boolean
   text: string
@@ -223,8 +154,8 @@ type Entry = {
   windowKnown: boolean
   /** Số context đã báo cuối cùng, để chỉ phát sự kiện khi đổi. */
   context: AgentContextUsage | null
-  /** Phiên Pi đã tạo xong (entry.session còn đang chờ thì chưa có). */
-  live?: PiSession
+  /** Phiên đã tạo xong (entry.session còn đang chờ thì chưa có). */
+  live?: AgentSession
   /** Lỗi provider do app phát hiện ở lượt đang chạy (cửa sổ ngữ cảnh, HTTP 4xx) — chính xác hơn chuỗi thô của SDK. */
   providerFailure?: ProviderFailure
   failed?: boolean
@@ -238,15 +169,6 @@ function selectedModel(accounts: AgentAccounts): Model | undefined {
 
 const targetFor = (model: Model | undefined): AiConsentTarget | null =>
   model ? normalizeConsentTarget(model.provider, model.baseUrl) : null
-
-function inConsentBase(base: URL, request: URL): boolean {
-  const path = base.pathname.replace(/\/+$/, '')
-  if (request.origin !== base.origin || (request.pathname !== path && !request.pathname.startsWith(path + '/'))) return false
-  for (const [name, value] of base.searchParams) {
-    if (!request.searchParams.getAll(name).includes(value)) return false
-  }
-  return true
-}
 
 const STATUS_LEADING = /^\s*(?:HTTP\s*)?([45]\d\d)\b/
 const STATUS_ANY = /\b([45]\d\d)\b/
@@ -315,12 +237,12 @@ export function classifyProviderStatus(status: number, body?: string): ProviderF
   return withDetail({ code: 'ai_bad_request', message: 'Nhà cung cấp AI từ chối yêu cầu.' })
 }
 
-const FREE_LIMIT_MESSAGE = 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'
+const FREE_LIMIT_MESSAGE = 'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.'
 
 /** Phân loại chuỗi lỗi thô của provider (dùng khi không có mã HTTP riêng, ví dụ "Kiểm tra kết nối"). */
 export function classifyProviderError(raw: string): ProviderFailure {
   // Cổng model miễn phí của OpenCode (Nex): hết hạn mức thật hoặc chưa đăng nhập; nói rõ cách xử lý ([NEX-free-limit-msg]).
-  if (/FreeUsageLimit|free usage limit/i.test(raw)) return { code: 'ai_rate_limited', message: FREE_LIMIT_MESSAGE }
+  if (/FreeUsageLimit|free usage limit|provider\.free-limit/i.test(raw)) return { code: 'ai_rate_limited', message: FREE_LIMIT_MESSAGE }
   const status = statusOf(raw)
   if (status) return classifyProviderStatus(status, raw)
   if (NETWORK.test(raw)) return { code: 'ai_unreachable', message: 'Không kết nối được tới nhà cung cấp AI.' }
@@ -369,7 +291,7 @@ export class AgentService {
   private readonly store: SessionStore
 
   constructor(private readonly deps: AgentDeps) {
-    this.store = new SessionStore(deps.dataDir, loadPi)
+    this.store = new SessionStore(deps.dataDir)
   }
 
   private active(projectId: string, generation: number): boolean {
@@ -520,13 +442,17 @@ export class AgentService {
       if (!recipient.isCurrent()) throw providerChanged()
       if (!this.active(projectId, initialGeneration)) throw providerChanged()
       if (!this.store.list(scope).some((item) => item.id === id)) throw new AgentError('session_not_found', 'Hội thoại không thuộc tài khoản và dự án đang chọn')
+      const liveEntry = this.entries.get(projectId)
+      const forkedOcId = liveEntry?.stored.record.id === id && liveEntry.live?.forkOcSession
+        ? await liveEntry.live.forkOcSession().catch(() => null)
+        : null
       const beforeRelease = this.generations.get(projectId) ?? 0
       await this.release(projectId)
       const generation = beforeRelease + 1
       if (!this.active(projectId, generation)) throw providerChanged()
       if (!recipient.isCurrent() || realpathSync.native(await this.deps.rootOf(projectId)) !== root) throw providerChanged()
       let fork: StoredSession
-      try { fork = await this.store.fork(scope, recipient.model.id, id) } catch (error) {
+      try { fork = await this.store.fork(scope, recipient.model.id, id, forkedOcId ?? undefined) } catch (error) {
         const known = error as { code?: string; message?: string }
         if (known.code && ['bad_param', 'session_not_found', 'session_missing', 'session_corrupt'].includes(known.code)) throw new AgentError(known.code, known.message ?? 'Không thể tách hội thoại')
         throw error
@@ -534,7 +460,7 @@ export class AgentService {
       const currentRoot = realpathSync.native(await this.deps.rootOf(projectId))
       if (!this.active(projectId, generation) || !recipient.isCurrent() || currentRoot !== root) throw providerChanged()
       this.executionSettings.delete(projectId)
-      await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation), fork.record.id)
+      await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation), fork.record.id, false, true, fork.forkFromOcId)
       return await this.snapshot(projectId)
     } finally {
       this.forking.delete(projectId)
@@ -579,12 +505,22 @@ export class AgentService {
     this.store.remove(this.scope(projectId, root, recipient), id)
   }
 
-  private assertEditable(projectId: string, file: string): void {
+  private assertEditable(projectId: string, file: string, root?: string): void {
     const canonical = (value: string) => {
       const normalized = posix.normalize(value.replace(/\\/g, '/'))
       return process.platform === 'win32' ? normalized.toLowerCase() : normalized
     }
-    if (this.deps.editorState?.(projectId).some((state) => state.dirty && canonical(state.file) === canonical(file))) {
+    let rel = file
+    if (root) {
+      try {
+        rel = toProjectRelative(root, file)
+        resolveInside(root, rel)
+      } catch (error) {
+        if (error instanceof FsError) throw new AgentError(error.code, error.message)
+        throw error
+      }
+    }
+    if (this.deps.editorState?.(projectId).some((state) => state.dirty && canonical(state.file) === canonical(rel))) {
       throw new AgentError('conflict', 'Tệp đang có bản nháp chưa lưu trong trình soạn thảo. Lưu hoặc đóng bản nháp trước khi trợ lý sửa.')
     }
   }
@@ -603,7 +539,7 @@ export class AgentService {
       throw new AgentError('task_not_found', 'Không tìm thấy hội thoại của tác vụ')
     }
     if (!recipient.isCurrent()) throw providerChanged()
-    return { scope, store: new CheckpointStore(root, join(directory, 'checkpoints'), taskId, (file) => this.assertEditable(projectId, file)) }
+    return { scope, store: new CheckpointStore(root, join(directory, 'checkpoints'), taskId, (file) => this.assertEditable(projectId, file, root)) }
   }
 
   async checkpoints(projectId: string, taskId: string): Promise<AgentCheckpointInfo[]> {
@@ -662,6 +598,9 @@ export class AgentService {
       const previous = this.entries.get(projectId)
       const entry = await this.ensureEntry(projectId, recipient, active, undefined, false, false)
       if (!entry || !active()) return
+      if (entry.stored.readOnly) {
+        throw new AgentError('session_readonly', 'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.')
+      }
       if (entry.busy) throw new AgentError('agent_busy', 'Trợ lý đang trả lời')
       entry.busy = true
       entry.stopped = false
@@ -691,7 +630,7 @@ export class AgentService {
         root: entry.stored.scope.root, taskId: task.id, storageDir: join(entry.stored.directory, 'checkpoints'),
         ...settings, allowCommands: settings.allowCommands && this.getMode(projectId) === 'edit', signal: entry.controller.signal,
         assertCurrent: () => this.assertTaskCurrent(projectId, entry), gate: entry.gate,
-        assertEditable: (file) => this.assertEditable(projectId, file),
+        assertEditable: (file) => this.assertEditable(projectId, file, entry.stored.scope.root),
         sourceExcludes: () => this.deps.api.aiSourceExcludes(projectId),
         onOutput: (output) => {
           if (active() && !entry.stopped) this.deps.emit(projectId, { type: 'command_output', ...output, delta: cleanAgentText(output.delta, 16_000) })
@@ -702,6 +641,8 @@ export class AgentService {
       try {
         const context = await prepareAgentContext({ root: entry.stored.scope.root, api: this.deps.api, projectId, items: options?.context ?? [] })
         this.assertTaskCurrent(projectId, entry)
+        const promptStartedAt = Date.now()
+        const beforeMessages = entry.stored.manager.messageCount()
         entry.stored.manager.appendCustomEntry('nexgraph_input', { text: cleanAgentText(text, 200_000), context: context.items })
         this.store.touch(entry.stored, recipient.model.id, cleanAgentText(text, 200_000))
         const planning = modeInstruction(this.getMode(projectId))
@@ -713,6 +654,16 @@ export class AgentService {
           task.status = completed ? 'completed' : entry.stopped && !entry.limitError ? 'cancelled' : 'failed'
           task.finishedAt = Date.now()
           if (error) task.error = error
+          // Phiên Nex không ghi trực tiếp vào JSONL của app: tự ghi cặp user/assistant vào SessionLog khi phiên chưa ghi.
+          if (entry.stored.manager.messageCount() === beforeMessages) {
+            entry.stored.manager.appendMessage({ role: 'user', content: cleanAgentText(text, 200_000), timestamp: promptStartedAt })
+            if (completed) {
+              entry.stored.manager.appendMessage({
+                role: 'assistant', content: [{ type: 'text', text: cleanAgentText(result.text, 200_000) }],
+                timestamp: Date.now(), stopReason: 'stop'
+              })
+            }
+          }
           if (completed) entry.stored.manager.appendCustomEntry('nexgraph_result', {
             text: cleanAgentText(result.text, 200_000), citations: result.citations, tools: [...entry.tools.values()]
           })
@@ -775,7 +726,11 @@ export class AgentService {
       if (session.model?.provider !== model.provider || session.model?.id !== model.id) await session.setModel(model)
       this.assertTaskCurrent(projectId, entry)
       entry.providerFailure = undefined
-      await session.prompt(text, { expandPromptTemplates: false, ...(images.length ? { images: images.map(({ mimeType, data }) => ({ type: 'image' as const, mimeType, data })) } : {}) } as Parameters<PiSession['prompt']>[1])
+      const promptOptions: AgentSessionPromptOptions = {
+        expandPromptTemplates: false,
+        ...(images.length ? { images: images.map(({ mimeType, data }): AgentImageContent => ({ type: 'image', mimeType, data })) } : {})
+      }
+      await session.prompt(text, promptOptions)
       if (closed()) return CANCELLED
       if (entry.limitError) return { type: 'error', code: 'agent_limit', message: entry.limitError }
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED
@@ -872,19 +827,19 @@ export class AgentService {
     await Promise.allSettled([...closings, ...this.disposing])
   }
 
-  private ensureEntry(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true): Promise<Entry | undefined> {
+  private ensureEntry(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true, forkFromOcId?: string): Promise<Entry | undefined> {
     const existing = this.entries.get(projectId)
     if (existing && !existing.failed && existing.isCurrent() && sameConsentTarget(existing.target, recipient.target) && !fresh && (!id || id === existing.stored.record.id)) return Promise.resolve(existing)
     const pending = this.opening.get(projectId)
-    if (pending) return pending.then(() => this.ensureEntry(projectId, recipient, active, id, fresh, announce))
+    if (pending) return pending.then(() => this.ensureEntry(projectId, recipient, active, id, fresh, announce, forkFromOcId))
     if (existing) this.discard(projectId, existing, PROVIDER_CHANGED.message)
-    const opening = this.open(projectId, recipient, active, id, fresh, announce)
+    const opening = this.open(projectId, recipient, active, id, fresh, announce, forkFromOcId)
     this.opening.set(projectId, opening)
     void opening.finally(() => { if (this.opening.get(projectId) === opening) this.opening.delete(projectId) }).catch(() => {})
     return opening
   }
 
-  private async open(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true): Promise<Entry | undefined> {
+  private async open(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true, forkFromOcId?: string): Promise<Entry | undefined> {
     const root = realpathSync.native(await this.deps.rootOf(projectId))
     if (!active()) return
     if (!recipient.isCurrent()) throw providerChanged()
@@ -897,7 +852,6 @@ export class AgentService {
       target: recipient.target, isCurrent: recipient.isCurrent, busy: false, text: '', stopped: false,
       dispatchBlocked: false, stored, closeController, taskUsage: emptyUsage(), tools: new Map(), pricing: recipient.pricing, windowKnown: recipient.windowKnown, context: null
     } as Entry
-    const consentBase = new URL(entry.target.baseUrl)
     entry.gate = createApprovalGate({
       root, getMode: () => this.getMode(projectId),
       getPolicy: () => entry.execution?.policy ?? 'review', canRunCommands: () => !!entry.execution?.allowCommands && !entry.stopped,
@@ -910,25 +864,21 @@ export class AgentService {
         emit({ type: 'approval_closed', id: approvalId })
         if (entry.task?.status === 'waiting_approval') { entry.task.status = 'running'; this.persistTask(projectId, entry) }
       },
-      preview: (tool, input) => previewWrite(root, tool, input, (file) => this.assertEditable(projectId, file))
+      preview: (tool, input) => previewWrite(root, tool, input, (file) => this.assertEditable(projectId, file, root))
     })
-    const create = this.deps.createSession ?? createPiSession
+    const create = this.deps.createSession ?? missingRuntime
     entry.session = create({
       cwd: root, agentDir: join(this.deps.dataDir, 'agent'), tools: toolsFor('edit'),
       sessionManager: stored.manager,
+      ocId: stored.record.ocId ?? null,
+      forkFromOcId: forkFromOcId ?? stored.forkFromOcId ?? null,
+      onOcId: (ocId) => this.store.setOcId(stored, ocId),
+      replayHistory: () => replayHistory(stored, cleanAgentText),
       projectId, gate: entry.gate, getMode: () => this.getMode(projectId),
+      getPolicy: () => entry.execution?.policy ?? 'review',
       getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,
-      assertEditable: (file) => this.assertEditable(projectId, file),
+      assertEditable: (file) => this.assertEditable(projectId, file, root),
       onCheckpoint: () => this.persistTask(projectId, entry),
-      extension: createNexgraphExtension({
-        api: this.deps.api, projectId, root, gate: entry.gate,
-        getMode: () => this.getMode(projectId), getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,
-        assertEditable: (file) => this.assertEditable(projectId, file),
-        onCheckpoint: () => this.persistTask(projectId, entry),
-        onWriteConflict: (message) => {
-          if (this.entries.get(projectId) === entry && !entry.stopped) emit({ type: 'write_conflict', message })
-        }
-      }),
       modelRuntime: recipient.modelRuntime, model: recipient.model,
       beforeModelTurn: () => {
         this.assertTaskCurrent(projectId, entry)
@@ -945,23 +895,8 @@ export class AgentService {
         task.turns++
         this.persistTask(projectId, entry)
       },
-      remainingTokens: () => {
-        const used = entry.taskUsage.inputTokens + entry.taskUsage.outputTokens + entry.taskUsage.cacheReadTokens + entry.taskUsage.cacheWriteTokens
-        return Math.max(0, (entry.task?.limits.maxTokens ?? DEFAULT_RUN_LIMITS.maxTokens) - used)
-      },
       onProviderFailure: (failure) => { entry.providerFailure = failure },
-      signal: closeController.signal,
-      assertDispatch: (requestModel, resolvedEndpoint) => {
-        this.assertTaskCurrent(projectId, entry)
-        if (!entry.isCurrent() || requestModel.provider !== entry.target.provider ||
-            (resolvedEndpoint && !sameConsentTarget(entry.target, normalizeConsentTarget(requestModel.provider, requestModel.baseUrl, entry.target.accountId)))) {
-          entry.dispatchBlocked = true
-          throw providerChanged()
-        }
-      },
-      assertRequest: (url) => {
-        if (!inConsentBase(consentBase, url)) { entry.dispatchBlocked = true; throw providerChanged() }
-      }
+      signal: closeController.signal
     }).then((session) => {
       session.setActiveToolsByName(toolsFor(this.getMode(projectId), projectId))
       session.subscribe((event) => this.onEvent(projectId, entry, event))

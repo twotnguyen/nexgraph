@@ -19,8 +19,13 @@ const FORBIDDEN = /graphify|opencode/i
 const ALLOWED: { file?: RegExp; value?: RegExp; why: string }[] = [
   {
     file: /^src\/renderer\/src\/i18n\/uiEn-screens\.ts$/,
-    value: /^(?:Gói )?OpenCode (?:Zen|Go)\b/,
-    why: 'mô tả nhà cung cấp dịch vụ "OpenCode Zen/Go" trong danh sách đăng nhập (ADR 0025 §1): neo đầu chuỗi, đúng ranh giới từ, chỉ ở tệp chứa các mô tả đó'
+    value: /^(?:Gói )?OpenCode (?:Zen|Go|· )\b/,
+    why: 'mô tả nhà cung cấp dịch vụ "OpenCode Zen/Go" và nhãn tầng miễn phí OpenCode (ADR 0025 §1, ADR 0029): neo đầu chuỗi, chỉ ở uiEn-screens.ts'
+  },
+  {
+    file: /^src\/renderer\/src\/i18n\/uiEn-screens\.ts$/,
+    value: /^(?:Câu hỏi, ngữ cảnh đồ thị|Questions, graph context|Cảnh báo quyền riêng tư: các model miễn phí|Privacy warning: OpenCode free models|Model miễn phí OpenCode|The OpenCode free model|Runtime Nex \(OpenCode\)|The Nex \(OpenCode\) runtime)/,
+    why: 'minh bạch nguồn OpenCode và cảnh báo quyền riêng tư tầng miễn phí theo ADR 0029 (R0 câu 9), chỉ ở uiEn-screens.ts'
   },
   { file: /^\.\.\/\.\.\/packages\/contracts\/src\/integration-types\.ts$/, value: /^opencode$/, why: 'ID nền tảng nội bộ cho khoá cấu hình MCP, không hiển thị' },
   { file: /^src\/renderer\/src\/app\/screens\/LicensesScreen\.tsx$/, why: 'màn Giấy phép mã nguồn mở — nơi duy nhất được nêu tên nguồn' }

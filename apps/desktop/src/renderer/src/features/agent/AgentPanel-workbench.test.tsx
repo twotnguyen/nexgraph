@@ -11,7 +11,7 @@ vi.mock('../editor/monaco', () => ({
   createDiffEditor: () => ({ dispose: vi.fn() })
 }))
 
-const target = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', accountId: 'account-a' }
+const target = { runtime: 'nex' as const, provider: 'openai', baseUrl: 'https://api.openai.com/v1', accountId: 'account-a' }
 const settings = { ...target, model: 'm', hasKey: true }
 const info = (id: string) => ({ id, title: `Phiên ${id}`, createdAt: 1, updatedAt: 2, provider: 'openai', baseUrl: target.baseUrl, model: 'm', messageCount: 1 })
 const snapshot = (id: string, text: string, mode: AgentSessionSnapshot['mode'] = 'ask'): AgentSessionSnapshot => ({

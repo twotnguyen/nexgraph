@@ -52,7 +52,7 @@ describe('ConnectionDialog', () => {
     await userEvent.click(screen.getByRole('checkbox'))
     await userEvent.click(finish)
     expect(api.ai.grantConsent).toHaveBeenCalledWith('project', {
-      provider: 'openai', baseUrl: 'https://api.openai.com/v1', accountId: 'account-a'
+      runtime: 'nex', provider: 'openai', baseUrl: 'https://api.openai.com/v1', accountId: 'account-a'
     })
     expect(connected).toHaveBeenCalledOnce()
   })
@@ -133,7 +133,7 @@ describe('ConnectionDialog', () => {
         models: vi.fn(async () => [{ provider: 'google', id: 'gemini-api', label: 'Gemini API' }]),
         test: vi.fn(async () => ({ ok: true, message: 'API key đã sẵn sàng' }))
       },
-      ai: { getSettings: vi.fn(async () => ({ runtime: 'pi' as const, provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-api', hasKey: true })) }
+      ai: { getSettings: vi.fn(async () => ({ runtime: 'nex' as const, provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-api', hasKey: true })) }
     })
     const done = vi.fn()
     render(<ConnectionDialog projectId="p1" onConnected={done} onClose={vi.fn()} />)
@@ -145,7 +145,7 @@ describe('ConnectionDialog', () => {
     await screen.findByText('API key đã sẵn sàng')
     await userEvent.click(screen.getByRole('checkbox'))
     await userEvent.click(screen.getByRole('button', { name: 'Dùng kết nối' }))
-    expect(api.ai.grantConsent).toHaveBeenCalledWith('p1', { provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com' })
+    expect(api.ai.grantConsent).toHaveBeenCalledWith('p1', { runtime: 'nex', provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com' })
     expect(done).toHaveBeenCalledOnce()
   })
 })

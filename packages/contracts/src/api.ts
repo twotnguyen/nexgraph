@@ -386,9 +386,9 @@ export interface NexGraphApi {
   ai: {
     /** Cấu hình của đích nhận dữ liệu đang chọn. */
     getSettings(): Promise<AiSettings>
-    /** Runtime agent đang chọn: `nex` (OpenCode sidecar) hoặc `pi` dự phòng. */
-    getRuntime(): Promise<{ runtime: 'nex' | 'pi'; nexAvailable: boolean; nexReady: boolean }>
-    setRuntime(runtime: 'nex' | 'pi'): Promise<void>
+    /** Runtime agent duy nhất: `nex` (OpenCode 2.4.1 sidecar, ADR 0029). */
+    getRuntime(): Promise<{ runtime: 'nex'; nexAvailable: boolean; nexReady: boolean }>
+    setRuntime(runtime: 'nex'): Promise<void>
     hasConsent(projectId: string, target: AiConsentTarget): Promise<boolean>
     grantConsent(projectId: string, target: AiConsentTarget): Promise<void>
   }
@@ -427,6 +427,7 @@ export interface NexGraphApi {
     /** Bắt đầu đăng nhập (OAuth/device/CLI/key); URL chỉ được mở sau khi main kiểm https + host. */
     authStart(integrationId: string, methodId: string, answers?: Record<string, unknown>): Promise<NexAuthStartView>
     authStatus(kind: 'oauth' | 'command', integrationId: string, attemptId: string): Promise<NexAuthStatusView>
+    authComplete(integrationId: string, attemptId: string, code?: string): Promise<void>
     authCancel(kind: 'oauth' | 'command', integrationId: string, attemptId: string): Promise<void>
     /** Lưu API key vào kho bí mật của app (không gửi key qua sidecar). */
     saveKey(integrationId: string, key: string): Promise<void>
