@@ -407,20 +407,22 @@ describe('R2e TDD — 4 lỗi chức năng Nex (tools, ảnh, ContextRing, đổ
     expect(rolled.restored).toContain('gen.ts')
   })
 
-  it('chờ MCP nexgraph rời trạng thái pending trước khi gửi lượt đầu (tránh hụt STARTUP_GRACE_MS 2 s trên Windows)', async () => {
+  it('chờ MCP nexgraph xuất hiện ([] -> pending -> connected) trước khi gửi lượt đầu (tránh hụt STARTUP_GRACE_MS 2 s trên CI/Windows)', async () => {
     const { root } = makeProject()
     const { client, calls, emit } = makeClient()
     let mcpPolls = 0
     client.mcpServers = async () => {
       mcpPolls++
-      return [{ name: 'nexgraph', status: mcpPolls < 3 ? 'pending' : 'connected' }]
+      if (mcpPolls === 1) return []
+      return [{ name: 'nexgraph', status: mcpPolls < 4 ? 'pending' : 'connected' }]
     }
-    const session = new NexSession({ root, client, model: { provider: 'openai', id: 'gpt-5' } })
+    const session = new NexSession({ root, client, model: { provider: 'openai', id: 'gpt-5' }, expectMcp: true })
     session.subscribe(() => {})
     const run = session.prompt('hỏi đồ thị')
-    // Đợi poll MCP hoàn tất rồi phát kết thúc lượt.
-    await new Promise((r) => setTimeout(r, 700))
-    expect(mcpPolls).toBe(3)
+    // Đợi poll MCP qua đủ 3 pha ([] -> pending -> connected + 200 ms debounce) rồi phát kết thúc lượt.
+    await new Promise((r) => setTimeout(r, 950))
+    expect(mcpPolls).toBe(4)
+    expect(session.getMcpStatus()).toEqual({ name: 'nexgraph', status: 'connected' })
     expect(calls.prompts).toHaveLength(1)
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_r2e' } })
     await run

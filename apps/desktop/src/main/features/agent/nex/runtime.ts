@@ -98,7 +98,8 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       initialOcId: spec.ocId,
       forkFromOcId: spec.forkFromOcId,
       onOcId: spec.onOcId,
-      replayHistory: spec.replayHistory
+      replayHistory: spec.replayHistory,
+      expectMcp: true
     })
   } catch (error) {
     // Không để tiến trình mồ côi khi dựng client/phiên hỏng sau khi sidecar đã lên.

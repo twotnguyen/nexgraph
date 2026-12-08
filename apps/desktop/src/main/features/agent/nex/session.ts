@@ -80,6 +80,8 @@ export type NexSessionOptions = {
   onOcId?: (ocId: string) => void
   /** Lịch sử hội thoại JSONL để phát lại làm ngữ cảnh nếu phiên OpenCode không còn (404) hoặc là phiên Pi cũ. */
   replayHistory?: () => { role: 'user' | 'assistant'; text: string }[]
+  /** true khi cấu hình sidecar có khai báo MCP server `nexgraph` (chờ xuất hiện rồi rời `pending`). */
+  expectMcp?: boolean
 }
 
 /** Lý do ApprovalGate trả khi người dùng bấm Từ chối: giữ DeclinedError của OpenCode, không gửi phản hồi. */
@@ -257,6 +259,7 @@ export class NexSession implements AgentSession {
   private forkFromOcId: string | null = null
   private verifiedOcId = false
   private mcpReady = false
+  private lastMcpServer: NexMcpServer | null = null
   private replayedHistory = false
   private listeners = new Set<Listener>()
   private unsubscribe: (() => void) | null = null
@@ -305,6 +308,7 @@ export class NexSession implements AgentSession {
   get messages(): readonly AgentMessage[] { return this.synthetic }
   getActiveToolNames(): string[] { return [...this.activeToolNames] }
   getOcId(): string | null { return this.ocId }
+  getMcpStatus(): NexMcpServer | null { return this.lastMcpServer }
 
   setActiveToolsByName(toolNames: string[]): void {
     this.activeToolNames = [...toolNames]
@@ -428,16 +432,18 @@ export class NexSession implements AgentSession {
 
   /**
    * OpenCode 2.4.1 chỉ chờ MCP khởi động tối đa `STARTUP_GRACE_MS = 2_000 ms` trước lượt đầu;
-   * trên Windows, `nexgraph-engine mcp` (PyInstaller hoặc `uv run`) có thể mất 3–10 s.
-   * Chờ ngắn cho tới khi server `nexgraph` rời trạng thái `pending` để lượt đầu có đủ tool đồ thị.
+   * trên Windows hoặc khi CI chạy nhiều worker song song, `nexgraph-engine mcp` có thể mất 3–15 s.
+   * Ngoài ra vài trăm ms đầu sau boot, `GET /api/mcp` trả `[]` trước khi plugin config đăng ký
+   * server `nexgraph`. Chờ server xuất hiện (khi `expectMcp`) rồi chờ tới khi rời `pending`.
    */
   private async waitForMcpReady(): Promise<void> {
     if (this.mcpReady || !this.o.client.mcpServers) {
       this.mcpReady = true
       return
     }
-    const deadline = Date.now() + 20_000
-    while (!this.disposed && !this.aborted && Date.now() < deadline) {
+    const appearDeadline = Date.now() + (this.o.expectMcp ? 8_000 : 0)
+    const readyDeadline = Date.now() + 30_000
+    while (!this.disposed && !this.aborted && Date.now() < readyDeadline) {
       let servers: NexMcpServer[]
       try {
         servers = await this.o.client.mcpServers()
@@ -445,10 +451,16 @@ export class NexSession implements AgentSession {
         break
       }
       const ng = servers.find((s) => s.name === 'nexgraph')
-      if (!ng || ng.status !== 'pending') {
-        if (ng?.status === 'connected') {
+      if (!ng) {
+        if (Date.now() >= appearDeadline) break
+        await new Promise((r) => setTimeout(r, 150))
+        continue
+      }
+      this.lastMcpServer = ng
+      if (ng.status !== 'pending') {
+        if (ng.status === 'connected') {
           // McpTool debounce 100 ms sau sự kiện mcp.tools.changed trước khi nạp lại registry.
-          await new Promise((r) => setTimeout(r, 150))
+          await new Promise((r) => setTimeout(r, 200))
         }
         break
       }
@@ -549,6 +561,7 @@ export class NexSession implements AgentSession {
     if (this.disposed) return
     this.verifiedOcId = false
     this.mcpReady = false
+    this.lastMcpServer = null
     this.toolNames.clear()
     if (!this.pending) return
     const message = 'Runtime Nex đã khởi động lại. Hãy gửi lại câu hỏi.'

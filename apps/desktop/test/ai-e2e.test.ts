@@ -82,25 +82,32 @@ run('AI end-to-end (Nex + engine thật + LLM giả)', () => {
     const target = (await accounts.getConsentTarget())!
     await accounts.grantConsent(pid, target)
     const events: AgentEvent[] = []
+    const sidecarLogs: string[] = []
+    const sessions: { getMcpStatus?: () => unknown }[] = []
     const svc = new AgentService({
       api: new EngineApi(h),
       dataDir: dir,
       accounts: async () => accounts,
       rootOf: async () => (await new EngineApi(h).listProjects()).find((p) => p.project_id === pid)!.path,
       emit: (_p, e) => events.push(e),
-      createSession: (spec) => createNexSession(spec, {
-        dataDir: engineDataDir,
-        nexDataDir: join(dir, 'nex'),
-        isPackaged: false,
-        resourcesPath: '',
-        engineCommand: () => engineCmd,
-        getProvider: async () => accounts.nexProvider(),
-        env: {
-          ...(process.env.UV_CACHE_DIR ? { UV_CACHE_DIR: process.env.UV_CACHE_DIR } : {}),
-          ...(process.env.UV_PYTHON_INSTALL_DIR ? { UV_PYTHON_INSTALL_DIR: process.env.UV_PYTHON_INSTALL_DIR } : {})
-        },
-        binPath
-      })
+      createSession: async (spec) => {
+        const s = await createNexSession(spec, {
+          dataDir: engineDataDir,
+          nexDataDir: join(dir, 'nex'),
+          isPackaged: false,
+          resourcesPath: '',
+          engineCommand: () => engineCmd,
+          getProvider: async () => accounts.nexProvider(),
+          env: {
+            ...(process.env.UV_CACHE_DIR ? { UV_CACHE_DIR: process.env.UV_CACHE_DIR } : {}),
+            ...(process.env.UV_PYTHON_INSTALL_DIR ? { UV_PYTHON_INSTALL_DIR: process.env.UV_PYTHON_INSTALL_DIR } : {})
+          },
+          log: (line) => { if (sidecarLogs.length < 40) sidecarLogs.push(line) },
+          binPath
+        })
+        sessions.push(s as { getMcpStatus?: () => unknown })
+        return s
+      }
     })
     try {
       await svc.prompt(pid, 'luồng đăng nhập chạy thế nào?', target)
@@ -108,15 +115,18 @@ run('AI end-to-end (Nex + engine thật + LLM giả)', () => {
       await svc.closeAll()
       try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* Windows handle release */ }
     }
+    const mcpStatus = sessions.at(-1)?.getMcpStatus?.()
+    const diag = `mcp=${JSON.stringify(mcpStatus)} logs=${JSON.stringify(sidecarLogs.slice(-10))}`
+    expect(mcpStatus, diag).toEqual({ name: 'nexgraph', status: 'connected' })
     const rawTools = events
       .filter((e) => e.type === 'tool' && e.status === 'start')
       .map((e) => (e as { name: string }).name)
-    expect(rawTools).toEqual(['nexgraph_list_flows', 'nexgraph_trace_flow'])
+    expect(rawTools, diag).toEqual(['nexgraph_list_flows', 'nexgraph_trace_flow'])
     // Usage/task telemetry may follow completion; inspect the terminal result,
     // rather than coupling success to the last event in the stream.
     const done = events.findLast((e) => e.type === 'done' || e.type === 'error')
-    expect(done?.type).toBe('done')
-    if (done?.type !== 'done') throw new Error('Lượt hỏi không hoàn tất thành công')
+    expect(done?.type, diag).toBe('done')
+    if (done?.type !== 'done') throw new Error(`Lượt hỏi không hoàn tất thành công (${diag})`)
     const usage = events.findLast((e) => e.type === 'usage')
     expect(usage).toMatchObject({ type: 'usage', usage: { costUsd: null } })
     if (usage?.type === 'usage') {
@@ -125,8 +135,8 @@ run('AI end-to-end (Nex + engine thật + LLM giả)', () => {
       expect(usage.usage.outputTokens).toBeGreaterThanOrEqual(0)
     }
     const valid = done.citations.filter((c) => c.valid)
-    expect(valid.length, `done.text=${JSON.stringify(done.text)} citations=${JSON.stringify(done.citations)}`).toBeGreaterThanOrEqual(3)
+    expect(valid.length, `${diag} done.text=${JSON.stringify(done.text)} citations=${JSON.stringify(done.citations)}`).toBeGreaterThanOrEqual(3)
     expect(done.citations.find((c) => c.file === 'khong-co.ts')).toMatchObject({ valid: false, reason: 'file_not_found' })
     expect(valid[0].file).toBe('app.py')
-  }, 90_000)
+  }, 120_000)
 })
