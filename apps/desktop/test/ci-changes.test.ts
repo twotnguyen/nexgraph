@@ -13,11 +13,12 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
   })
 
   it('chỉ tài liệu: không test desktop, không đóng gói; engine chỉ chạy nhóm test đọc tài liệu', () => {
-    expect(classify(['docs/srs.md', 'README.md', 'engine/README.md'])).toEqual({ engine: 'docs', desktop: false, package: false, labs: false })
+    expect(classify(['docs/srs.md', 'README.md', 'engine/README.md'])).toEqual({ engine: 'docs', desktop: false, package: false })
   })
 
-  it('design/database/*.sql là đầu vào của test schema engine: engine chạy đủ', () => {
+  it('design/database/*.sql và kiem_thu.py là đầu vào của test schema engine: engine chạy đủ', () => {
     expect(classify(['design/database/graph-v7.sql']).engine).toBe('full')
+    expect(classify(['design/database/kiem_thu.py'])).toEqual({ engine: 'full', desktop: false, package: false })
   })
 
   it('ảnh trong docs/ và design/ là đầu vào test desktop (agent-images): chỉ chạy desktop', () => {
@@ -26,7 +27,7 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
       'docs/release/acceptance/windows-nestjs-index.jpg',
       'docs/release/acceptance/DEMO.PNG',
     ]) {
-      expect(classify([file]), file).toEqual({ engine: 'skip', desktop: true, package: false, labs: false })
+      expect(classify([file]), file).toEqual({ engine: 'skip', desktop: true, package: false })
     }
   })
 
@@ -38,19 +39,19 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
       'design/diagrams/uml.js',
       'docs/benchmarks/data/summary.csv',
     ]) {
-      expect(classify([file]), file).toEqual({ engine: 'skip', desktop: false, package: false, labs: false })
+      expect(classify([file]), file).toEqual({ engine: 'skip', desktop: false, package: false })
     }
     expect(classify(['docs/benchmarks/2026-12-danh-gia.md', 'docs/benchmarks/data/2026-12-nestjs-alpha6.json']))
-      .toEqual({ engine: 'docs', desktop: false, package: false, labs: false })
+      .toEqual({ engine: 'docs', desktop: false, package: false })
   })
 
-  it('chỉ renderer: không chạy test engine, không đóng gói; vẫn test desktop và labs', () => {
+  it('chỉ renderer: không chạy test engine, không đóng gói; vẫn test desktop', () => {
     expect(classify(['apps/desktop/src/renderer/src/features/agent/ApprovalCard.tsx']))
-      .toEqual({ engine: 'skip', desktop: true, package: false, labs: true })
+      .toEqual({ engine: 'skip', desktop: true, package: false })
   })
 
   it('main process, preload, contracts: test desktop, không đóng gói ở PR (main vẫn đóng gói sau merge)', () => {
-    expect(classify(['apps/desktop/src/main/features/agent/nex/sidecar.ts'])).toEqual({ engine: 'skip', desktop: true, package: false, labs: true })
+    expect(classify(['apps/desktop/src/main/features/agent/nex/sidecar.ts'])).toEqual({ engine: 'skip', desktop: true, package: false })
     expect(classify(['apps/desktop/src/preload/index.ts']).package).toBe(false)
     expect(classify(['packages/contracts/src/agent-types.ts']).package).toBe(false)
   })
@@ -58,20 +59,20 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
   it('tệp chuyên về đóng gói: PR đóng gói và smoke bộ cài', () => {
     for (const file of ['apps/desktop/electron-builder.yml', 'apps/desktop/nex-runtime.json', 'apps/desktop/build/icon.png',
       'apps/desktop/scripts/smoke-packaged.mjs', 'apps/desktop/src/main/app/smoke-desktop.ts']) {
-      expect(classify([file]), file).toEqual({ engine: 'skip', desktop: true, package: true, labs: false })
+      expect(classify([file]), file).toEqual({ engine: 'skip', desktop: true, package: true })
     }
-    expect(classify(['engine/packaging/nexgraph-engine.spec'])).toEqual({ engine: 'skip', desktop: false, package: true, labs: false })
+    expect(classify(['engine/packaging/nexgraph-engine.spec'])).toEqual({ engine: 'skip', desktop: false, package: true })
   })
 
   it('dependency (lockfile, pyproject): chạy đủ test và đóng gói', () => {
-    expect(classify(['engine/uv.lock'])).toEqual({ engine: 'full', desktop: true, package: true, labs: false })
+    expect(classify(['engine/uv.lock'])).toEqual({ engine: 'full', desktop: true, package: true })
     expect(classify(['engine/pyproject.toml']).package).toBe(true)
     expect(classify(['pnpm-lock.yaml'])).toEqual(ALL)
   })
 
   it('chỉ test desktop: không đóng gói, không test engine', () => {
     expect(classify(['apps/desktop/test/nex-config.test.ts', 'apps/desktop/src/renderer/src/a.test.tsx']))
-      .toEqual({ engine: 'skip', desktop: true, package: false, labs: false })
+      .toEqual({ engine: 'skip', desktop: true, package: false })
   })
 
   it('package.json của desktop là nguồn version mà test engine đọc: engine chạy đủ', () => {
@@ -79,20 +80,16 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
   })
 
   it('mã engine: chạy đủ engine và desktop (E2E dùng engine thật); không đóng gói ở PR', () => {
-    expect(classify(['engine/src/nexgraph_engine/interfaces/mcp/server.py'])).toEqual({ engine: 'full', desktop: true, package: false, labs: false })
+    expect(classify(['engine/src/nexgraph_engine/interfaces/mcp/server.py'])).toEqual({ engine: 'full', desktop: true, package: false })
   })
 
   it('test engine: không đóng gói, không test desktop; trừ fixture mà E2E desktop dùng', () => {
-    expect(classify(['engine/tests/interfaces/test_mcp.py'])).toEqual({ engine: 'full', desktop: false, package: false, labs: false })
+    expect(classify(['engine/tests/interfaces/test_mcp.py'])).toEqual({ engine: 'full', desktop: false, package: false })
     expect(classify(['engine/tests/fixtures/flow_app/app.py'])).toMatchObject({ engine: 'full', desktop: true, package: false })
   })
 
   it('tệp đi kèm bộ cài (giấy phép) không bị coi là tài liệu', () => {
     for (const file of ['THIRD_PARTY_LICENSES.md', 'NOTICE', 'LICENSE']) expect(classify([file]).package, file).toBe(true)
-  })
-
-  it('chỉ labs: chỉ chạy labs', () => {
-    expect(classify(['labs/extension/src/a.ts'])).toEqual({ engine: 'skip', desktop: false, package: false, labs: true })
   })
 
   it('đường dẫn lạ (thư mục mới, examples/) rơi về chạy đủ', () => {
@@ -101,6 +98,6 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
   })
 
   it('PR nhiều loại tệp lấy hợp của từng loại', () => {
-    expect(classify(['docs/a.md', 'apps/desktop/src/renderer/src/a.tsx'])).toEqual({ engine: 'docs', desktop: true, package: false, labs: true })
+    expect(classify(['docs/a.md', 'apps/desktop/src/renderer/src/a.tsx'])).toEqual({ engine: 'docs', desktop: true, package: false })
   })
 })

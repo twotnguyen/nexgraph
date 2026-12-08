@@ -368,7 +368,8 @@ def test_v6_node_kinds_and_upgrades_v5(tmp_path):
     assert c6.execute("SELECT count(*) FROM nut").fetchone()[0] == 2
     assert c6.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert c6.execute("PRAGMA foreign_key_check").fetchall() == []
-    nut_sql = lambda c: c.execute("SELECT sql FROM sqlite_master WHERE name = 'nut'").fetchone()[0]
+    def nut_sql(c):
+        return c.execute("SELECT sql FROM sqlite_master WHERE name = 'nut'").fetchone()[0]
     assert nut_sql(c6) == nut_sql(fresh)
 
 
@@ -424,7 +425,8 @@ def test_v6_upgrades_to_v7_keeping_data(tmp_path):
     assert c7.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == GRAPH_SCHEMA_VERSION
     assert c7.execute("SELECT count(*) FROM nut").fetchone()[0] == 1
     ref = open_graph_db(tmp_path / "fresh.db")
-    sql_of = lambda c: sorted(r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"))
+    def sql_of(c):
+        return sorted(r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"))
     assert sql_of(c7) == sql_of(ref)
 
 

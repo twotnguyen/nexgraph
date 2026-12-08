@@ -106,26 +106,31 @@ test('mở dự án → index → tìm → Kiến trúc → Luồng → mở t�
     await page.reload()
     const recent = page.locator('.recent-open', { hasText: PROJECT_NAME })
     await expect(recent).toBeVisible()
-    await expect(recent).toContainText(projectPath)
+    // Đường dẫn hiển thị bị rút gọn (`shortPath(..., 58)`), đường dẫn đầy đủ nằm ở thuộc tính `title`.
+    await expect(recent).toHaveAttribute('title', projectPath)
+    await expect(recent.locator('.mono')).toContainText(PROJECT_NAME)
     await shot(page, testInfo, '02-recent-project')
 
-    // 2. Mở dự án từ danh sách → lập chỉ mục thật qua UI (màn Tiến độ) → Bắt đầu khám phá.
+    // 2. Mở dự án từ danh sách → lập chỉ mục thật qua UI (màn Tiến độ tự mở Không gian làm việc sau ~1,5s).
     await recent.click()
-    await expect(page.getByRole('heading', { name: `Đã lập chỉ mục: ${PROJECT_NAME}` })).toBeVisible({ timeout: 180_000 })
-    const explore = page.getByRole('button', { name: 'Bắt đầu khám phá' })
-    await expect(explore).toBeEnabled()
-    await shot(page, testInfo, '03-index-done')
-    await explore.click()
-
-    // 3. Không gian làm việc: đủ thẻ, Kiến trúc vẽ node.
-    await expect(page.getByRole('tablist', { name: 'Các thẻ không gian làm việc' })).toBeVisible()
-    for (const label of ['Kiến trúc', 'Bản đồ', 'Luồng', 'Graph', 'Cây', 'Báo cáo']) {
-      await expect(page.getByRole('tab', { name: label, exact: true })).toBeVisible()
+    const workspaceTabs = page.getByRole('tablist', { name: 'Các thẻ không gian làm việc' })
+    const doneHeading = page.getByRole('heading', { name: `Đã lập chỉ mục: ${PROJECT_NAME}` })
+    await expect(doneHeading.or(workspaceTabs)).toBeVisible({ timeout: 180_000 })
+    if (await doneHeading.isVisible()) {
+      await shot(page, testInfo, '03-index-done')
+      const explore = page.getByRole('button', { name: 'Bắt đầu khám phá' })
+      if (await explore.isVisible()) await explore.click().catch(() => undefined)
     }
-    const archNodes = page.locator('.arch-canvas .react-flow__node')
-    await expect(archNodes.first()).toBeVisible()
-    expect((await archNodes.first().innerText()).trim().length).toBeGreaterThan(0)
-    await shot(page, testInfo, '04-workspace-arch')
+
+    // 3. Không gian làm việc: đủ 6 thẻ hiện tại (không còn thẻ 'Cây'), thẻ mặc định là Sơ đồ.
+    await expect(workspaceTabs).toBeVisible({ timeout: 30_000 })
+    for (const label of ['Kiến trúc', 'Sơ đồ', 'Bản đồ', 'Luồng', 'Graph', 'Báo cáo']) {
+      await expect(workspaceTabs.getByRole('tab', { name: label, exact: true })).toBeVisible({ timeout: 30_000 })
+    }
+    await expect(workspaceTabs.getByRole('tab', { name: 'Cây', exact: true })).toHaveCount(0)
+    await expect(workspaceTabs.getByRole('tab', { name: 'Sơ đồ', exact: true })).toHaveAttribute('aria-selected', 'true', { timeout: 30_000 })
+    await expect(page.locator('.graph-pages')).toBeVisible()
+    await shot(page, testInfo, '04-workspace-pages')
 
     // 4. Tìm trong đồ thị: gõ từ khoá, thấy đúng symbol kèm tệp.
     await page.locator('.activity-bar button[aria-label="Tìm trong đồ thị"]').click()
@@ -138,14 +143,16 @@ test('mở dự án → index → tìm → Kiến trúc → Luồng → mở t�
     await expect(hit).toContainText('service.py')
     await shot(page, testInfo, '05-search')
 
-    // 5. Kiến trúc: thẻ đang chọn, canvas có node.
-    await page.getByRole('tab', { name: 'Kiến trúc', exact: true }).click()
-    await expect(page.getByRole('tab', { name: 'Kiến trúc', exact: true })).toHaveAttribute('aria-selected', 'true')
+    // 5. Kiến trúc: chuyển sang thẻ Kiến trúc, canvas vẽ node có nhãn.
+    const archNodes = page.locator('.arch-canvas .react-flow__node')
+    await workspaceTabs.getByRole('tab', { name: 'Kiến trúc', exact: true }).click()
+    await expect(workspaceTabs.getByRole('tab', { name: 'Kiến trúc', exact: true })).toHaveAttribute('aria-selected', 'true')
     await expect(archNodes.first()).toBeVisible()
+    expect((await archNodes.first().innerText()).trim().length).toBeGreaterThan(0)
     await shot(page, testInfo, '06-arch')
 
     // 6. Luồng: có luồng từ main(), mở luồng thấy các bước.
-    await page.getByRole('tab', { name: 'Luồng', exact: true }).click()
+    await workspaceTabs.getByRole('tab', { name: 'Luồng', exact: true }).click()
     await expect(page.locator('.flows-view')).toBeVisible()
     const flowCard = page.locator('.flow-card').first()
     await expect(flowCard).toBeVisible({ timeout: 60_000 })
@@ -170,12 +177,12 @@ test('mở dự án → index → tìm → Kiến trúc → Luồng → mở t�
     await expect(page.locator('.monaco-editor .view-lines')).toContainText('login_user')
     await shot(page, testInfo, '08-file-open')
 
-    // 8. Sửa trong Monaco: gõ thêm dòng, thấy “Chưa lưu”, lưu bằng Cmd+S, đĩa nhận nội dung mới.
+    // 8. Sửa trong Monaco: gõ thêm dòng, thấy “Chưa lưu”, lưu bằng Cmd/Ctrl+S, đĩa nhận nội dung mới.
     await editor.click()
     await page.keyboard.type('# e2e-edit-marker')
     await expect(page.getByRole('status').filter({ hasText: 'Chưa lưu' })).toBeVisible()
     await shot(page, testInfo, '09-edited')
-    await page.keyboard.press('Meta+s')
+    await page.keyboard.press('ControlOrMeta+s')
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 30_000 })
     expect(readFileSync(join(projectDir, 'service.py'), 'utf8')).toContain('e2e-edit-marker')
     await shot(page, testInfo, '10-saved')

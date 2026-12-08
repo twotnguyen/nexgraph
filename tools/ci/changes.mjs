@@ -12,17 +12,17 @@
 //
 // Đầu vào của test nằm ngoài thư mục của chính nó (đã kiểm khi viết luật):
 //   - engine/tests/indexing/test_docs_secrets.py quét MỌI tệp *.md của repo  → .md bật engine 'docs'
-//   - engine/tests/core/test_schema.py đọc design/database/*.sql              → engine 'full'
+//   - engine/tests/core/test_schema.py và design/database/kiem_thu.py đọc design/database/* → engine 'full'
 //   - engine/tests/repo/test_version_consistency.py đọc package.json gốc và của desktop
 //   - test desktop đọc .github/workflows/ci.yml, tools/ci/*, engine/tests/fixtures/** (E2E),
 //     ảnh trong docs/ và design/ (agent-images.test.ts)                         → chỉ tệp ảnh ở đó bật desktop
 //
 // Dùng: node tools/ci/changes.mjs --files <tệp danh sách> | --all
-//   Ghi engine=full|docs|skip, desktop|package|labs=true|false vào $GITHUB_OUTPUT (nếu có) và in JSON.
+//   Ghi engine=full|docs|skip, desktop|package=true|false vào $GITHUB_OUTPUT (nếu có) và in JSON.
 import { appendFileSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-export const ALL = Object.freeze({ engine: 'full', desktop: true, package: true, labs: true })
+export const ALL = Object.freeze({ engine: 'full', desktop: true, package: true })
 
 const ENGINE_LEVEL = { skip: 0, docs: 1, full: 2 }
 
@@ -37,7 +37,7 @@ const PACKAGING = [
   /^apps\/desktop\/src\/main\/app\/smoke[^/]*\.ts$/,
 ]
 const DOC_DESIGN_IMAGE = /\.(png|jpe?g|webp|gif|svg|ico|icns)$/i
-const need = (engine, desktop, pkg, labs) => ({ engine, desktop, package: pkg, labs })
+const need = (engine, desktop, pkg) => ({ engine, desktop, package: pkg })
 
 /** Phần CI một tệp cần. Thứ tự luật quan trọng: luật cụ thể trước, tệp lạ rơi về ALL. */
 function needOf(file) {
@@ -46,30 +46,29 @@ function needOf(file) {
   const base = (() => {
     if (f.startsWith('.github/') || f.startsWith('tools/ci/')) return ALL
     // Đi kèm bộ cài (extraResources), không phải tài liệu thường.
-    if (['THIRD_PARTY_LICENSES.md', 'NOTICE', 'LICENSE'].includes(f)) return need('docs', true, true, false)
-    if (f.startsWith('engine/tests/fixtures/')) return need('full', true, false, false)
-    if (f.startsWith('engine/tests/')) return need('full', false, false, false)
-    if (f.startsWith('design/database/')) return need('full', false, false, false)
-    if (f.startsWith('labs/')) return need('skip', false, false, true)
+    if (['THIRD_PARTY_LICENSES.md', 'NOTICE', 'LICENSE'].includes(f)) return need('docs', true, true)
+    if (f.startsWith('engine/tests/fixtures/')) return need('full', true, false)
+    if (f.startsWith('engine/tests/')) return need('full', false, false)
+    if (f.startsWith('design/database/')) return need('full', false, false)
     if ((f.startsWith('apps/desktop/') || f.startsWith('packages/')) && (f.includes('/test/') || /\.test\.[cm]?[jt]sx?$/.test(f))) {
-      return need('skip', true, false, false)
+      return need('skip', true, false)
     }
-    if (f.startsWith('apps/desktop/src/renderer/')) return need('skip', true, false, true)
+    if (f.startsWith('apps/desktop/src/renderer/')) return need('skip', true, false)
     if (f === 'apps/desktop/package.json') return ALL
     if (['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'].includes(f)) return ALL
     if (PACKAGING.some((re) => re.test(f))) {
-      if (f.startsWith('engine/packaging/')) return need('skip', false, true, false)
+      if (f.startsWith('engine/packaging/')) return need('skip', false, true)
       // Dependency của engine: đổi cả test lẫn bộ cài (PyInstaller thiếu hidden import).
-      if (f.startsWith('engine/')) return need('full', true, true, false)
-      return need('skip', true, true, false)
+      if (f.startsWith('engine/')) return need('full', true, true)
+      return need('skip', true, true)
     }
-    if (f.startsWith('apps/desktop/') || f.startsWith('packages/')) return need('skip', true, false, true)
-    if (md) return need('docs', false, false, false)
-    if (f.startsWith('engine/')) return need('full', true, false, false)
+    if (f.startsWith('apps/desktop/') || f.startsWith('packages/')) return need('skip', true, false)
+    if (md) return need('docs', false, false)
+    if (f.startsWith('engine/')) return need('full', true, false)
     // Chỉ ảnh trong docs/ và design/ là đầu vào test desktop (agent-images.test.ts đọc ảnh nghiệm thu và logo).
     // Tệp dữ liệu/sơ đồ không phải ảnh (.json, .html, .css, .js, .csv…) không ảnh hưởng engine hay desktop.
     if (f.startsWith('docs/') || f.startsWith('design/')) {
-      return need('skip', DOC_DESIGN_IMAGE.test(f), false, false)
+      return need('skip', DOC_DESIGN_IMAGE.test(f), false)
     }
     return ALL
   })()
@@ -80,13 +79,12 @@ function needOf(file) {
 /** Hợp phần CI cần của mọi tệp. Không có danh sách (lỗi API, PR rỗng) thì chạy tất cả. */
 export function classify(files) {
   if (!Array.isArray(files) || files.length === 0) return { ...ALL }
-  const out = need('skip', false, false, false)
+  const out = need('skip', false, false)
   for (const file of files) {
     const n = needOf(file)
     if (ENGINE_LEVEL[n.engine] > ENGINE_LEVEL[out.engine]) out.engine = n.engine
     out.desktop ||= n.desktop
     out.package ||= n.package
-    out.labs ||= n.labs
   }
   return out
 }

@@ -178,7 +178,8 @@ def test_global_export_twice_does_not_overwrite(api, copy_fixture, tmp_path):
 def test_incremental_refresh_relinks_cross_repo_edges(api, copy_fixture):
     lib, app = _pair(api, copy_fixture)
     _join(api, lib, app)
-    has_call = lambda rows: any((r["id_nut_nguon"], r["id_nut_dich"]) == APP_CALL for r in rows)
+    def has_call(rows):
+        return any((r["id_nut_nguon"], r["id_nut_dich"]) == APP_CALL for r in rows)
     _wait_edges(api, has_call)
     root = api.app.state.services.registry.get(app).path
     cart = root / "src" / "cart.ts"

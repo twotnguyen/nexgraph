@@ -17,7 +17,10 @@ from nexgraph_engine.indexing.graphify_import.paths import (
     relative_posix_in_root,
     resolve_inside_root,
 )
-from nexgraph_engine.core.ids import EXTERNAL_FILE, EXTERNAL_LABEL
+from nexgraph_engine.core.ids import (
+    EXTERNAL_FILE as EXTERNAL_FILE,
+    EXTERNAL_LABEL as EXTERNAL_LABEL,
+)
 from nexgraph_engine.core.schema.enums import EdgeType, Origin
 
 RELATION: dict[str, tuple[EdgeType, str | None]] = {

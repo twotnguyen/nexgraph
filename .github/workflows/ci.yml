@@ -28,7 +28,6 @@ jobs:
       engine: ${{ steps.pick.outputs.engine }}
       desktop: ${{ steps.pick.outputs.desktop }}
       package: ${{ steps.pick.outputs.package }}
-      labs: ${{ steps.pick.outputs.labs }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -61,23 +60,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-      # Chỉ các luật đang sạch trên toàn bộ code tự viết: lỗi mới bị chặn, nợ cũ không chặn PR.
+      # Cấu hình luật Biome gom tại `biome.json` ở gốc repo (luật bảo mật `security/noDangerouslySetInnerHtml` bật ở mức error).
       - name: Ruff (engine)
-        run: uvx ruff@0.14.0 check --select E9,F63,F7,F82 engine/src/nexgraph_engine engine/tests
+        run: uvx ruff@0.14.0 check --select E4,E7,E9,F --ignore E741 engine/src/nexgraph_engine engine/tests
       - name: Biome (desktop)
         run: >-
           npx --yes @biomejs/biome@2.3.0 lint --diagnostic-level=error
-          --skip=a11y
-          --skip=correctness/useExhaustiveDependencies
-          --skip=correctness/noVoidTypeReturn
-          --skip=suspicious/noAssignInExpressions
-          --skip=suspicious/useIterableCallbackReturn
-          --skip=suspicious/noShadowRestrictedNames
-          --skip=suspicious/noImplicitAnyLet
-          --skip=suspicious/noControlCharactersInRegex
-          --skip=suspicious/noArrayIndexKey
-          --skip=security/noDangerouslySetInnerHtml
-          apps/desktop/src
+          apps/desktop/src apps/desktop/e2e packages/contracts/src
 
   # Luật phụ thuộc giữa module (ADR 0026 pha 4e): check bắt buộc thứ 8 của ruleset `main-guard`.
   # `rules:strict` thoát 1 khi còn bất kỳ vi phạm (kể cả cảnh báo vòng phụ thuộc); summary của job vẫn có bảng chi tiết.
@@ -96,25 +85,30 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm rules:strict
 
-  # Nhánh thử nghiệm Code-OSS (labs/, ADR 0026 pha 1): ngoài pnpm workspace mặc định, lockfile riêng.
-  # Không thuộc 8 check bắt buộc, `release` không chờ; vẫn chạy để thấy ngay khi việc chuyển tệp desktop làm gãy labs.
-  labs:
-    name: labs (báo cáo)
-    needs: changes
-    if: needs.changes.outputs.labs == 'true'
+  # Quét lỗ hổng phụ thuộc runtime (npm prod + Python); chỉ báo cáo, KHÔNG chặn merge và `release` không chờ.
+  audit:
+    name: audit (báo cáo)
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: pnpm
-      # extension import thẳng mã desktop nên cần node_modules của desktop; không cần Electron.
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm --dir labs/extension install --ignore-workspace --frozen-lockfile
-      - run: pnpm --dir labs/extension typecheck
-      - run: pnpm --dir labs/extension test
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+      # Quét thẳng trên lockfile, không cần cài Electron hay chạy install scripts.
+      - name: Kiểm tra lỗ hổng phụ thuộc desktop (pnpm audit --prod)
+        continue-on-error: true
+        run: pnpm --dir apps/desktop audit --prod
+      - name: Kiểm tra lỗ hổng phụ thuộc engine (pip-audit)
+        continue-on-error: true
+        working-directory: engine
+        run: |
+          uv export --locked --no-dev --no-hashes --no-emit-project > "$RUNNER_TEMP/engine-requirements.txt"
+          uvx pip-audit --no-deps --disable-pip -r "$RUNNER_TEMP/engine-requirements.txt"
 
   engine:
     name: engine (${{ matrix.os }})
@@ -141,6 +135,10 @@ jobs:
       - run: uv sync --locked
         if: needs.changes.outputs.engine != 'skip'
         working-directory: engine
+      - name: Kiểm thử ràng buộc lược đồ SQLite (design/database/kiem_thu.py)
+        if: needs.changes.outputs.engine != 'skip'
+        working-directory: engine
+        run: uv run --locked python -X utf8 ../design/database/kiem_thu.py
       # CI-02: pytest-xdist, mỗi lõi một worker (122 s → 20 s trên máy 12 lõi; macOS CI 4m37 → 2m35).
       # TEMP/TMP về runner.temp: trên Windows là ổ D: của runner, thư mục tạm mặc định nằm ở ổ C: chậm.
       # --durations in 20 test chậm nhất để biết chỗ cần tối ưu tiếp.
@@ -221,6 +219,37 @@ jobs:
       - name: Không có tệp ảnh hưởng desktop
         if: needs.changes.outputs.desktop != 'true'
         run: echo "PR không đổi tệp nào mà test desktop đọc; push lên main vẫn chạy đủ."
+
+  # E2E Electron thật trên macOS (Playwright dùng binary Electron có sẵn, không tải Chromium).
+  # KHÔNG thuộc 6 check bắt buộc của ruleset `main-guard`, `release` không chờ; bỏ qua khi PR không đổi desktop,
+  # luôn chạy trên main/tag.
+  e2e:
+    name: e2e (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm run setup:dev
+      - name: Playwright E2E (Electron)
+        timeout-minutes: 10
+        run: pnpm --dir apps/desktop e2e
+      - name: Lưu trace/ảnh E2E khi thất bại
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-macos-results
+          path: apps/desktop/test-results/
+          if-no-files-found: ignore
 
   version-check:
     name: version-check
@@ -310,8 +339,8 @@ jobs:
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    # REL-06: release chỉ chạy khi version-check xanh (tag khớp cả 4 nguồn version).
-    needs: [version-check, engine, desktop, package, module-rules]
+    # REL-06: release chỉ chạy khi version-check, lint, test, package và module-rules đều xanh.
+    needs: [version-check, lint, engine, desktop, package, module-rules]
     runs-on: ubuntu-latest
     permissions:
       contents: write

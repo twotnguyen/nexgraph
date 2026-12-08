@@ -2,21 +2,12 @@ import shutil
 import threading
 from pathlib import Path
 
-import pytest
-
 from nexgraph_engine.pipeline.legacy_indexer import Indexer
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 FIX = Path(__file__).parents[1] / "fixtures" / "docs_app"
-
-
-@pytest.fixture
-def docs_root(tmp_path):
-    root = tmp_path / "Đồ án" / "docs app"
-    shutil.copytree(FIX, root)
-    return root
 
 
 def run_index(root: Path, db: Path, **flags) -> GraphStore:

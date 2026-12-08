@@ -7,7 +7,6 @@ import pytest
 
 from nexgraph_engine.pipeline import legacy_refresh as refresh_mod
 from nexgraph_engine.pipeline.legacy_refresh import refresh_project
-from nexgraph_engine.core.schema.enums import EdgeType
 
 
 def graph_state(store) -> dict:
