@@ -1,0 +1,175 @@
+"""Chống Stored XSS cho trang HTML callflow ở lớp NexGraph — không sửa mã vendor (H-05, ADR 0026).
+
+Bản vendor `graphify/callflow_html.py` khởi tạo Mermaid với `securityLevel: 'loose'` + `htmlLabels: true`
+(ở cả `mermaidConfig` lẫn chỉ thị `%%{init: ...}%%`), chỉ escape một lần trong `<div class="mermaid">`
+(bị trình duyệt giải mã ngược thành thẻ HTML sống), chèn tên mục chưa escape vào chú thích HTML, và
+không đặt thẻ CSP `<meta>`. Lớp này hậu xử lý toàn bộ HTML callflow sau khi sinh (idempotent).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+from html import escape as html_escape
+
+MERMAID_SCRIPT_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"
+
+_HTML_COMMENT_OR_RAW_TAG = re.compile(
+    r"<!--([\s\S]*?)-->|<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>",
+    re.I,
+)
+_MERMAID_DIV = re.compile(
+    r'(<div\b[^>]*\bclass\s*=\s*(?:"[^"]*\bmermaid\b[^"]*"|\'[^\']*\bmermaid\b[^\']*\')[^>]*>)([\s\S]*?)(</div>)',
+    re.I,
+)
+_MERMAID_INIT = re.compile(r"%%\{\s*init\s*:\s*(\{[\s\S]*?\})\s*\}%%")
+_DISALLOWED_MERMAID_TAG = re.compile(r"<(?!/?(?:br\s*/?>|small>))([a-zA-Z!/][^>]*)>", re.I)
+_SCRIPT_BLOCK = re.compile(r"(<script\b([^>]*)>)([\s\S]*?)(</script>)", re.I)
+_SCRIPT_SRC_ATTR = re.compile(r"\bsrc\s*=", re.I)
+
+_SECURITY_LEVEL_RE = re.compile(r"""(["']?)securityLevel\1\s*:\s*(["'])[^"']*\2""")
+_HTML_LABELS_TRUE_RE = re.compile(r"""(["']?)htmlLabels\1\s*:\s*true\b""")
+_HAS_SECURITY_LEVEL_RE = re.compile(r"""(["']?)securityLevel\1\s*:""")
+_HAS_HTML_LABELS_RE = re.compile(r"""(["']?)htmlLabels\1\s*:""")
+_FLOWCHART_OBJ_RE = re.compile(r"""(["']?)flowchart\1\s*:\s*\{""")
+_MERMAID_CONFIG_OBJ_RE = re.compile(
+    r"(mermaid\.initialize\s*\(\s*\{|(?:const|let|var)\s+mermaidConfig\s*=\s*\{)"
+)
+_MERMAID_EMPTY_INIT_RE = re.compile(r"mermaid\.initialize\s*\(\s*\)")
+
+_COMMENT_OR_CSP_META = re.compile(
+    r"""<!--[\s\S]*?(?:-->|$)|(\r?\n?[ \t]*<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy)[^>]*>)""",
+    re.I,
+)
+_COMMENT_OR_HEAD = re.compile(r"<!--[\s\S]*?(?:-->|$)|(<head(?:\s[^>]*)?>)", re.I)
+_DOCTYPE_RE = re.compile(r"^\s*<!doctype\b[^>]*>", re.I)
+
+
+def _sanitize_html_comments(html: str) -> str:
+    """Escape `<` và `>` trong chú thích HTML ngoài `<script>`/`<style>` (chặn raw `<img`/`<script>` và bẫy `<!-- <head> -->`)."""
+    def _clean(match: re.Match[str]) -> str:
+        body = match.group(1)
+        if body is None:
+            return match.group(0)
+        return "<!--" + body.replace("<", "&lt;").replace(">", "&gt;") + "-->"
+
+    return _HTML_COMMENT_OR_RAW_TAG.sub(_clean, html)
+
+
+def _harden_mermaid_init_directive(match: re.Match[str]) -> str:
+    raw = match.group(1)
+    try:
+        cfg = json.loads(raw)
+    except ValueError:
+        patched = re.sub(r'("htmlLabels"\s*:\s*)true\b', r"\1false", raw)
+        patched = re.sub(r'("securityLevel"\s*:\s*)"[^"]*"', r'\1"strict"', patched)
+        return f"%%{{init: {patched}}}%%"
+    if not isinstance(cfg, dict):
+        return match.group(0)
+    cfg["securityLevel"] = "strict"
+    flowchart = cfg.get("flowchart")
+    if not isinstance(flowchart, dict):
+        flowchart = {}
+        cfg["flowchart"] = flowchart
+    flowchart["htmlLabels"] = False
+    return f"%%{{init: {json.dumps(cfg, ensure_ascii=False)}}}%%"
+
+
+def _harden_mermaid_block(match: re.Match[str]) -> str:
+    opening, body, closing = match.group(1), match.group(2), match.group(3)
+    body = _MERMAID_INIT.sub(_harden_mermaid_init_directive, body)
+    # Trình duyệt giải mã `&lt;` → `<` trong `<div class="mermaid">` trước khi Mermaid đọc textContent:
+    # thoát lần hai để nhãn nút chứa `<img ...>` / `</script><script>` không bao giờ trở lại thành thẻ HTML sống.
+    body = body.replace("&lt;", "&amp;lt;").replace("&gt;", "&amp;gt;")
+    body = _DISALLOWED_MERMAID_TAG.sub(lambda m: f"&amp;lt;{m.group(1)}&amp;gt;", body)
+    return f"{opening}{body}{closing}"
+
+
+def _harden_mermaid_script_body(body: str) -> str:
+    body = _SECURITY_LEVEL_RE.sub("securityLevel: 'strict'", body)
+    body = _HTML_LABELS_TRUE_RE.sub("htmlLabels: false", body)
+
+    if _MERMAID_EMPTY_INIT_RE.search(body):
+        body = _MERMAID_EMPTY_INIT_RE.sub(
+            "mermaid.initialize({ securityLevel: 'strict', flowchart: { htmlLabels: false } })",
+            body,
+            count=1,
+        )
+        return body
+
+    if not _HAS_SECURITY_LEVEL_RE.search(body):
+        body = _MERMAID_CONFIG_OBJ_RE.sub(r"\1 securityLevel: 'strict',", body, count=1)
+
+    if not _HAS_HTML_LABELS_RE.search(body):
+        if _FLOWCHART_OBJ_RE.search(body):
+            body = _FLOWCHART_OBJ_RE.sub(r"\g<0> htmlLabels: false,", body, count=1)
+        else:
+            body = _MERMAID_CONFIG_OBJ_RE.sub(r"\1 flowchart: { htmlLabels: false },", body, count=1)
+    return body
+
+
+def _script_sha256_token(body: str) -> str:
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    digest = base64.b64encode(hashlib.sha256(normalized.encode("utf-8")).digest()).decode("ascii")
+    return f"'sha256-{digest}'"
+
+
+def build_callflow_csp(script_hashes: list[str]) -> str:
+    """Chính sách CSP chặt cho trang callflow độc lập: không `'unsafe-inline'`, chặn event handler inline."""
+    script_sources = ["'self'", *script_hashes, MERMAID_SCRIPT_URL]
+    return "; ".join([
+        "default-src 'none'",
+        f"script-src {' '.join(script_sources)}",
+        "script-src-attr 'none'",
+        "style-src 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'none'",
+        "frame-src 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+    ])
+
+
+def _strip_existing_csp_meta(html: str) -> str:
+    return _COMMENT_OR_CSP_META.sub(lambda m: "" if m.group(1) is not None else m.group(0), html)
+
+
+def _inject_csp_meta(html: str, csp: str) -> str:
+    """Chèn `<meta http-equiv="Content-Security-Policy">` ngay sau `<head>` THẬT, bỏ qua chú thích HTML."""
+    safe_attr = html_escape(csp, quote=False).replace('"', "&quot;")
+    meta = f'<meta http-equiv="Content-Security-Policy" content="{safe_attr}">'
+    cleaned = _strip_existing_csp_meta(html)
+    for match in _COMMENT_OR_HEAD.finditer(cleaned):
+        if match.group(1) is not None:
+            return f"{cleaned[:match.end()]}\n{meta}{cleaned[match.end():]}"
+    doctype = _DOCTYPE_RE.match(cleaned)
+    if doctype is not None:
+        return f"{cleaned[:doctype.end()]}\n{meta}{cleaned[doctype.end():]}"
+    return f"{meta}\n{cleaned}"
+
+
+def harden_callflow_html(html: str) -> str:
+    """Làm cứng HTML callflow chống Stored XSS (idempotent)."""
+    html = _sanitize_html_comments(html)
+    html = _MERMAID_DIV.sub(_harden_mermaid_block, html)
+
+    hashes: list[str] = []
+
+    def _patch_script(match: re.Match[str]) -> str:
+        opening, attrs, body, closing = match.group(1), match.group(2), match.group(3), match.group(4)
+        if _SCRIPT_SRC_ATTR.search(attrs):
+            return match.group(0)
+        if "mermaid.initialize" not in body:
+            # Không bao giờ cấp hash CSP cho khối <script> lạ không phải mã khởi tạo Mermaid của trang.
+            return match.group(0)
+        patched = _harden_mermaid_script_body(body)
+        token = _script_sha256_token(patched)
+        if token not in hashes:
+            hashes.append(token)
+        return f"{opening}{patched}{closing}"
+
+    html = _SCRIPT_BLOCK.sub(_patch_script, html)
+    return _inject_csp_meta(html, build_callflow_csp(hashes))

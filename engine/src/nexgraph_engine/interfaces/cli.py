@@ -148,18 +148,18 @@ def _import_graph_cmd(project: Path, graph_json: Path | None) -> int:
     nạp lại một đồ thị đã xuất mà không chạy lại pipeline.
     """
     from nexgraph_engine.indexing.graphify_import import import_graph_json
-    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path, open_graph_db
     from nexgraph_engine.storage.store.graph_store import GraphStore
 
     root = project.expanduser().resolve()
     if not root.is_dir():
         print(f"Không phải thư mục dự án: {root}", file=sys.stderr)
         return 2
-    source = graph_json.expanduser() if graph_json is not None else root / ".nexgraph" / "graph.json"
+    source = graph_json.expanduser() if graph_json is not None else ensure_safe_nexgraph_path(root, "graph.json")
     if not source.is_file():
         print(f"Không thấy graph.json: {source}", file=sys.stderr)
         return 3
-    conn = open_graph_db(root / ".nexgraph" / "graph.db")
+    conn = open_graph_db(ensure_safe_nexgraph_path(root, "graph.db"))
     try:
         report = import_graph_json(GraphStore(conn), root, source)
     finally:

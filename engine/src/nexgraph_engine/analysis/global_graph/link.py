@@ -169,15 +169,16 @@ def _vendor_member_graph(m: Member) -> nx.Graph | None:
     cũ (đường dẫn POSIX cả trên Windows; `same_type_as` chỉ cho ngôn ngữ có namespace theo thư mục).
     `None` khi không có graph.json, tệp quá lớn hoặc không khớp.
     """
+    from nexgraph_engine.core.schema.db import UnsafeDatabasePathError, ensure_safe_nexgraph_path
     from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 
     if built_with_legacy(m.info.path):
         return None
-    path = m.info.path / ".nexgraph" / "graph.json"
     try:
+        path = ensure_safe_nexgraph_path(m.info.path, "graph.json")
         if not path.is_file() or path.stat().st_size > _MAX_GRAPH_JSON:
             return None
-    except OSError:
+    except (OSError, UnsafeDatabasePathError):
         return None
     marks = ",".join("?" * len(SYMBOL_KINDS))
     db_rows = {r["id_nut"].rpartition("#")[0]: r for r in m.conn.execute(

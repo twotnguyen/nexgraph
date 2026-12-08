@@ -238,6 +238,7 @@ def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path
     from nexgraph_engine.adapters.graphify.analysis import write_callflow_html
     from nexgraph_engine.analysis.export.callflow_flow import apply_callflow_flow
     from nexgraph_engine.analysis.export.callflow_i18n import localize_callflow_html
+    from nexgraph_engine.analysis.export.callflow_security import harden_callflow_html
     from nexgraph_engine.analysis.report.i18n import community_label
 
     sections = _callflow_sections(bg, lang)
@@ -258,6 +259,8 @@ def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path
         html = localize_callflow_html(html, lang)
     # Mục lục theo cộng đồng thật: bỏ luồng/mũi tên mà fallback của vendor suy từ thứ tự mục (E9b-1).
     html = apply_callflow_flow(html, bg, sections, lang)
+    # H-05: khoá Mermaid strict + htmlLabels=false + thoát hai lần trong khối Mermaid + CSP meta.
+    html = harden_callflow_html(html)
     target.write_text(html, encoding="utf-8")
 
 

@@ -89,10 +89,13 @@ def apply_callflow_flow(html: str, bg, sections: list[dict], lang: str) -> str:
     weights = section_edge_weights(bg, sections)
     html = _DOTTED_LINK.sub("", html)
     if not weights:
-        html = _FLOW_TITLE.sub(f"<h4>{html_escape(_FLOW_HEADING[lang])}</h4>", html)
-        return _ARROW_CHAIN.sub(f'<div class="arrow-chain">{html_escape(_NO_FLOW[lang])}</div>', html)
+        heading = f"<h4>{html_escape(_FLOW_HEADING[lang])}</h4>"
+        no_flow = f'<div class="arrow-chain">{html_escape(_NO_FLOW[lang])}</div>'
+        html = _FLOW_TITLE.sub(lambda _: heading, html)
+        return _ARROW_CHAIN.sub(lambda _: no_flow, html)
     if not sections:  # mục lục do graphify tự suy: chuỗi của nó cũng đi theo cạnh thật
         return html
     names = {section["id"]: section.get("name", section["id"]) for section in sections}
     text = " -> ".join(names.get(sid, sid) for sid in flow_chain(sections, weights))
-    return _ARROW_CHAIN.sub(f'<div class="arrow-chain">{html_escape(text)}</div>', html)
+    chain_html = f'<div class="arrow-chain">{html_escape(text)}</div>'
+    return _ARROW_CHAIN.sub(lambda _: chain_html, html)

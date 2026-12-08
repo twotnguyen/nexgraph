@@ -23,6 +23,67 @@ class UnsupportedSqliteError(RuntimeError):
     """SQLite của Python đang chạy quá cũ."""
 
 
+class UnsafeDatabasePathError(ValueError):
+    """Đường dẫn CSDL hoặc `.nexgraph/` là symlink hay thoát khỏi dự án (H-04)."""
+
+
+_SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def _reject_if_symlink(path: Path, label: str | None = None) -> None:
+    if path.is_symlink():
+        raise UnsafeDatabasePathError(f"Từ chối đường dẫn symlink không an toàn: {label or path}")
+
+
+def validate_db_path(path: Path) -> None:
+    """Chặn mở CSDL qua symlink trực tiếp, tệp phụ SQLite (-wal/-shm/-journal), hoặc thư mục `.nexgraph` là symlink."""
+    db_path = Path(path)
+    _reject_if_symlink(db_path)
+    for suffix in _SQLITE_SIDECARS:
+        _reject_if_symlink(db_path.with_name(db_path.name + suffix))
+    for parent in db_path.parents:
+        if parent.name == ".nexgraph":
+            _reject_if_symlink(parent, ".nexgraph")
+            # Kiểm tra mọi thành phần đường dẫn bên trong `.nexgraph/` tới tệp CSDL.
+            cur = parent
+            for part in db_path.relative_to(parent).parts:
+                cur = cur / part
+                _reject_if_symlink(cur, f".nexgraph/{cur.relative_to(parent).as_posix()}")
+            break
+
+
+def ensure_safe_nexgraph_path(root: Path, *parts: str) -> Path:
+    """Trả `<root_resolved>/.nexgraph[/parts...]` sau khi xác nhận không có symlink hay thoát biên dự án (H-04)."""
+    resolved_root = Path(root).resolve()
+    nexgraph_dir = resolved_root / ".nexgraph"
+    _reject_if_symlink(nexgraph_dir, ".nexgraph")
+    if nexgraph_dir.exists() and not nexgraph_dir.is_dir():
+        raise UnsafeDatabasePathError(f"Đường dẫn .nexgraph không phải thư mục hợp lệ: {nexgraph_dir}")
+    current = nexgraph_dir
+    for part in parts:
+        if not part or part in (".", "..") or "/" in part or "\\" in part or "\x00" in part:
+            raise UnsafeDatabasePathError(f"Thành phần đường dẫn không hợp lệ trong .nexgraph: {part!r}")
+        current = current / part
+        _reject_if_symlink(current, f".nexgraph/{'/'.join(parts)}")
+    if current.exists():
+        real_target = current.resolve()
+        real_base = nexgraph_dir.resolve() if nexgraph_dir.exists() else nexgraph_dir
+        if not real_target.is_relative_to(real_base):
+            raise UnsafeDatabasePathError(f"Đường dẫn thoát ra ngoài .nexgraph: {current}")
+    return current
+
+
+def connect_sqlite(target: str | Path, *, uri: bool = False) -> sqlite3.Connection:
+    """Mở kết nối SQLite và đặt ngay `PRAGMA trusted_schema = OFF` để vô hiệu view/trigger độc (H-04)."""
+    conn = sqlite3.connect(target, uri=uri) if uri else sqlite3.connect(target)
+    try:
+        conn.execute("PRAGMA trusted_schema = OFF")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def load_sql(name: Literal["graph", "app", "global"]) -> str:
     return resources.files("nexgraph_engine.core.schema").joinpath(f"{name}.sql").read_text(encoding="utf-8")
 
@@ -171,11 +232,12 @@ def _open(
         raise UnsupportedSqliteError(
             f"SQLite {sqlite3.sqlite_version} quá cũ, cần >= {'.'.join(map(str, MIN_SQLITE))}"
         )
+    validate_db_path(path)
     if read_only:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        conn = connect_sqlite(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(path)
+        conn = connect_sqlite(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA foreign_keys = ON")

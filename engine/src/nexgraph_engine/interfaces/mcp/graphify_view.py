@@ -103,6 +103,10 @@ class GraphView:
     # -- nạp ---------------------------------------------------------------
     def get(self) -> LoadedGraph | None:
         """Đồ thị đã nạp, hoặc ``None`` khi chưa có ``graph.json`` (R-N3: rơi về NexGraph)."""
+        if self.graph_path.is_symlink() or (self.graph_path.parent.name == OUT_DIR_NAME
+                                            and self.graph_path.parent.is_symlink()):
+            self.release()
+            return None
         try:
             stat = self.graph_path.stat()
         except OSError:
