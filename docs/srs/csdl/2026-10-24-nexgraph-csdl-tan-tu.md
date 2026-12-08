@@ -1,9 +1,9 @@
 # NexGraph — Mô tả dữ liệu, tân từ và mô hình thực thể kết hợp (bản nháp)
 
-> **Cập nhật 2026-11-24:** tài liệu này mô tả lược đồ lúc thiết kế (Sprint 2, 24/10/2026). Mã hiện ở lược đồ đồ thị **v8**, CSDL app **v3**, CSDL graph chung **v1** (`engine/src/nexgraph_engine/core/schema/db.py:8-10`); SQL thiết kế đã cập nhật theo ở `design/database/`.
+> **Cập nhật 2026-12-08:** tài liệu này là bản lưu lịch sử thiết kế ban đầu (Sprint 2, 24/10/2026). Lược đồ hiện hành là đồ thị **v8**, CSDL app **v3**, CSDL graph chung **v1** (`engine/src/nexgraph_engine/core/schema/db.py:8-10`); xem [mô hình dữ liệu hiện hành](../data-model.md) và SQL tại `design/database/`.
 
-> Bản nháp cho báo cáo tuần 2, chưa duyệt. Cập nhật 2026-10-24. Nền: `2026-10-24-nexgraph-csdl-design.md` (thực thể, thuộc tính, quyết định đã chốt).
-> Sơ đồ: `design/diagrams/erd-do-thi.html`, `design/diagrams/erd-ca-nhan.html`.
+> Bản lưu báo cáo tuần 2 (2026-10-24). Nền: `2026-10-24-nexgraph-csdl-design.md`.
+> Sơ đồ: `design/diagrams/erd-do-thi.html` (bản v8 hiện hành), `design/diagrams/luu-tru/sprint-2/erd-ca-nhan.html` (bản lưu lịch sử Sprint 2).
 > Văn phong dưới đây viết theo kiểu báo cáo (không nêu tên repo khác). Tên thực thể/thuộc tính viết không dấu như giáo trình (MSSV, TenKH…).
 
 ## 1. Mô tả dữ liệu cần quản lý (theo mẫu "1.1 Mô tả" của giáo trình thực hành)

@@ -2,159 +2,221 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Sơ đồ ca sử dụng tổng thể NexGraph</title>
+  <title>Sơ đồ ca sử dụng tổng thể NexGraph (UC01–UC18)</title>
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760" role="img" aria-labelledby="uc-title uc-desc">
-  <title id="uc-title">Sơ đồ ca sử dụng tổng thể hệ thống NexGraph</title>
-  <desc id="uc-desc">Sơ đồ ca sử dụng gồm tám nhóm chức năng chính F1 đến F15 giữa lập trình viên, nhà cung cấp AI và trợ lý AI bên ngoài.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="920" viewBox="0 0 1200 920" role="img" aria-labelledby="uc-title uc-desc">
+  <title id="uc-title">Sơ đồ ca sử dụng tổng thể hệ thống NexGraph (UC01–UC18)</title>
+  <desc id="uc-desc">Sơ đồ ca sử dụng chuẩn UML với hệ đánh số thống nhất UC01 đến UC18 (F1–F16) giữa Lập trình viên, Nhà cung cấp AI và Trợ lý AI bên ngoài qua MCP.</desc>
   <defs>
     <marker id="uc-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
     </marker>
-    <marker id="uc-arr-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#475569"/>
-    </marker>
-    <marker id="uc-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
-    </marker>
-    <marker id="uc-arr-acc-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#2546d8"/>
-    </marker>
     <marker id="uc-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
     </marker>
-    <marker id="uc-arr-open" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
-      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#475569" stroke-width="1.3"/>
-    </marker>
   </defs>
-  <rect x="0" y="0" width="1100" height="760" fill="#ffffff"/>
-  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ ca sử dụng (Use Case) tổng thể hệ thống NexGraph</text>
-  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tám nhóm ca sử dụng chính (F1–F15) giữa Lập trình viên, Nhà cung cấp AI và Trợ lý AI bên ngoài</text>
-  <line x1="32" y1="68" x2="1068" y2="68" stroke="#e2e8f0" stroke-width="1"/>
-  <rect x="216" y="84" width="648" height="596" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="230" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">HỆ THỐNG NEXGRAPH (ỨNG DỤNG DESKTOP &amp; BỘ PHÂN TÍCH CỤC BỘ)</text>
-  <path d="M 148,284 L 168,284 Q 176,284 176,276 L 176,188 Q 176,180 184,180 L 236,180" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#uc-arr-acc)"/>
-  <path d="M 148,332 L 184,332 Q 192,332 192,324 L 192,316 Q 192,308 200,308 L 236,308" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#uc-arr-acc)"/>
-  <path d="M 148,380 L 184,380 Q 192,380 192,388 L 192,428 Q 192,436 200,436 L 236,436" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#uc-arr-acc)"/>
-  <path d="M 148,428 L 168,428 Q 176,428 176,436 L 176,556 Q 176,564 184,564 L 236,564" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#uc-arr-acc)"/>
-  <path d="M 584,180 L 496,180" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#uc-arr)"/>
-  <path d="M 584,308 L 496,308" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#uc-arr-teal)"/>
-  <path d="M 584,436 L 496,436" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#uc-arr-teal)"/>
-  <path d="M 924,180 L 844,180" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#uc-arr)"/>
-  <path d="M 924,308 L 844,308" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#uc-arr-teal)"/>
-  <path d="M 924,400 L 900,400 Q 892,400 892,408 L 892,428 Q 892,436 884,436 L 844,436" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#uc-arr-teal)"/>
-  <path d="M 924,564 L 844,564" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#uc-arr-acc)"/>
-  <rect x="510" y="156" width="60" height="12" rx="2" fill="#ffffff"/>
-  <text x="540" y="165" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">«EXTEND»</text>
-  <rect x="507" y="284" width="66" height="12" rx="2" fill="#ffffff"/>
-  <text x="540" y="293" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">«INCLUDE»</text>
-  <rect x="507" y="412" width="66" height="12" rx="2" fill="#ffffff"/>
-  <text x="540" y="421" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">«INCLUDE»</text>
-  <rect x="857" y="156" width="54" height="12" rx="2" fill="#ffffff"/>
-  <text x="884" y="165" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">LLM API</text>
-  <rect x="860" y="284" width="48" height="12" rx="2" fill="#ffffff"/>
-  <text x="884" y="293" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">HỎI AI</text>
-  <rect x="869" y="540" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="884" y="549" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">MCP</text>
-  <rect x="20" y="248" width="128" height="220" rx="6" fill="#ffffff"/>
-  <rect x="20" y="248" width="128" height="220" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="32" y="256" width="42" height="14" rx="2" fill="#ffffff" stroke="#2546d8" stroke-width="0.8"/>
-  <text x="53" y="266" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ACTOR</text>
-  <text x="34" y="288" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lập trình viên</text>
-  <text x="34" y="306" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Người dùng</text>
-  <text x="34" y="322" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">mới vào dự án</text>
-  <text x="34" y="338" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">hoặc đang</text>
-  <text x="34" y="354" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">sửa mã nguồn</text>
-  <text x="34" y="370" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif"></text>
-  <text x="34" y="386" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">(Mac &amp; Win)</text>
-  <rect x="924" y="160" width="148" height="260" rx="6" fill="#ffffff"/>
-  <rect x="924" y="160" width="148" height="260" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5,4"/>
-  <rect x="936" y="168" width="60" height="14" rx="2" fill="#ffffff" stroke="#475569" stroke-width="0.8"/>
-  <text x="966" y="178" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EXTERNAL</text>
-  <text x="938" y="200" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Nhà cung cấp AI</text>
-  <text x="938" y="218" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Khóa API hoặc</text>
-  <text x="938" y="234" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">tài khoản OAuth</text>
-  <text x="938" y="250" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">do người dùng</text>
-  <text x="938" y="266" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">cấu hình</text>
-  <text x="938" y="282" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif"></text>
-  <text x="938" y="298" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Gửi ngữ cảnh</text>
-  <text x="938" y="314" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">khi đã đồng ý</text>
-  <rect x="924" y="508" width="148" height="112" rx="6" fill="#ffffff"/>
-  <rect x="924" y="508" width="148" height="112" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5,4"/>
-  <rect x="936" y="516" width="60" height="14" rx="2" fill="#ffffff" stroke="#475569" stroke-width="0.8"/>
-  <text x="966" y="526" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EXTERNAL</text>
-  <text x="938" y="548" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý ngoài</text>
-  <text x="938" y="566" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Công cụ hỗ trợ</text>
-  <text x="938" y="582" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">chuẩn MCP</text>
-  <text x="938" y="598" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">(chỉ đọc)</text>
-  <rect x="236" y="132" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="236" y="132" width="260" height="96" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="248" y="140" width="36" height="14" rx="2" fill="#ffffff" stroke="#2546d8" stroke-width="0.8"/>
-  <text x="266" y="150" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CORE</text>
-  <text x="250" y="172" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC01. Lập chỉ mục &amp; Xuất</text>
-  <text x="250" y="190" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">F1, F9, F10 · Đa ngôn ngữ</text>
-  <text x="250" y="206" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tự cập nhật Git, xuất HTML/SVG</text>
-  <rect x="236" y="260" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="236" y="260" width="260" height="96" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="248" y="268" width="36" height="14" rx="2" fill="#ffffff" stroke="#475569" stroke-width="0.8"/>
-  <text x="266" y="278" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CORE</text>
-  <text x="250" y="300" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC02. Kiến trúc, Đồ thị, Luồng</text>
-  <text x="250" y="318" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">F2, F3, F11, F12 · Bằng chứng</text>
-  <text x="250" y="334" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Bản đồ toàn cảnh, vòng phụ thuộc</text>
-  <rect x="236" y="388" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="236" y="388" width="260" height="96" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="248" y="396" width="36" height="14" rx="2" fill="#ffffff" stroke="#2546d8" stroke-width="0.8"/>
-  <text x="266" y="406" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CORE</text>
-  <text x="250" y="428" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC03. Soạn thảo &amp; Ảnh hưởng</text>
-  <text x="250" y="446" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">F4, F6, F13 · Tìm kiếm FTS5</text>
-  <text x="250" y="462" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sửa tệp, tính rủi ro &amp; test gap</text>
-  <rect x="236" y="516" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="236" y="516" width="260" height="96" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="248" y="524" width="36" height="14" rx="2" fill="#ffffff" stroke="#475569" stroke-width="0.8"/>
-  <text x="266" y="534" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CORE</text>
-  <text x="250" y="556" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC04. Tham quan, PR &amp; Liên kho</text>
-  <text x="250" y="574" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">F7, W6–W8 · Tour 5–10 bước</text>
-  <text x="250" y="590" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Review PR cục bộ, graph chung</text>
-  <rect x="584" y="132" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="584" y="132" width="260" height="96" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="596" y="140" width="36" height="14" rx="2" fill="#ffffff" stroke="#475569" stroke-width="0.8"/>
-  <text x="614" y="150" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">AI</text>
-  <text x="598" y="172" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC05. Cấu hình AI &amp; Ngữ nghĩa</text>
-  <text x="598" y="190" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">W9–W10 · Kết nối, đặt tên cụm</text>
-  <text x="598" y="206" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Bộ nhớ neo nút, phân tích tài liệu</text>
-  <rect x="584" y="260" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="584" y="260" width="260" height="96" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
-  <rect x="596" y="268" width="36" height="14" rx="2" fill="#ffffff" stroke="#0f766e" stroke-width="0.8"/>
-  <text x="614" y="278" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">AI</text>
-  <text x="598" y="300" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC06. AI: Hỏi &amp; Lập kế hoạch</text>
-  <text x="598" y="318" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">F5, F14 · Chỉ đọc qua MCP</text>
-  <text x="598" y="334" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trích dẫn kiểm chứng, tô luồng</text>
-  <rect x="584" y="388" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="584" y="388" width="260" height="96" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
-  <rect x="596" y="396" width="36" height="14" rx="2" fill="#ffffff" stroke="#0f766e" stroke-width="0.8"/>
-  <text x="614" y="406" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">AI</text>
-  <text x="598" y="428" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC07. AI: Sửa có duyệt (Edit)</text>
-  <text x="598" y="446" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">F14 · Xem trước diff, cổng duyệt</text>
-  <text x="598" y="462" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Checkpoint hoàn tác, giữ CRLF</text>
-  <rect x="584" y="516" width="260" height="96" rx="6" fill="#ffffff"/>
-  <rect x="584" y="516" width="260" height="96" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="596" y="524" width="36" height="14" rx="2" fill="#ffffff" stroke="#2546d8" stroke-width="0.8"/>
-  <text x="614" y="534" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">MCP</text>
-  <text x="598" y="556" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">UC08. MCP &amp; Tích hợp trợ lý</text>
-  <text x="598" y="574" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">F8, F15 · 28 công cụ chỉ đọc</text>
-  <text x="598" y="590" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Cài cấu hình cho 21 nền tảng</text>
-  <line x1="32" y1="708" x2="1068" y2="708" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="32" y="726" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
-  <rect x="124" y="716" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
-  <text x="148" y="726" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ca sử dụng lõi / MCP</text>
-  <rect x="302" y="716" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
-  <text x="326" y="726" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ca sử dụng Trợ lý AI tích hợp</text>
-  <rect x="538" y="716" width="16" height="12" rx="2" fill="#ffffff" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3,2"/>
-  <text x="562" y="726" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tác nhân ngoài / quan hệ phụ thuộc</text>
-  <line x1="807" y1="722" x2="825" y2="722" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="831" y="726" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tương tác chính</text>
+  <rect x="0" y="0" width="1200" height="920" fill="#ffffff"/>
+  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ ca sử dụng (Use Case) tổng thể hệ thống NexGraph — UC01–UC18</text>
+  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Hệ đánh số thống nhất duy nhất UC01–UC18 khớp 1–1 với SRS (F1–F16), đặc tả docs/srs/use-cases/ và ma trận truy vết</text>
+  <line x1="32" y1="68" x2="1168" y2="68" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- System boundary -->
+  <rect x="192" y="84" width="800" height="752" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="208" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">HỆ THỐNG NEXGRAPH (DESKTOP ELECTRON + MONACO · ENGINE PYTHON · SIDECAR NEX)</text>
+
+  <!-- Subsystem visual grouping bands (subtle) -->
+  <rect x="210" y="118" width="368" height="702" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="224" y="136" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">LẬP CHỈ MỤC, KHÁM PHÁ, ẢNH HƯỞNG &amp; XUẤT (F1–F4, F6–F7, F9, F11)</text>
+
+  <rect x="602" y="118" width="372" height="236" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="616" y="136" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">BẢN ĐỒ, SOẠN THẢO, BÁO CÁO &amp; CÔNG CỤ (F10, F12–F13, F16)</text>
+
+  <rect x="602" y="366" width="372" height="270" rx="6" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1"/>
+  <text x="616" y="384" fill="#0f766e" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">TRỢ LÝ AI TÍCH HỢP NEX — OPENCODE 2.4.1 (F5, F14)</text>
+
+  <rect x="602" y="648" width="372" height="172" rx="6" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="616" y="666" fill="#2546d8" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">MCP &amp; TÍCH HỢP TRỢ LÝ NGOÀI (F8, F15)</text>
+
+  <!-- Association lines: Developer (x=114) to Column 1 UCs (left edge x=230) -->
+  <g stroke="#2546d8" stroke-width="1.2" fill="none" opacity="0.85">
+    <path d="M 114,420 L 154,420 L 154,174 L 230,174"/>
+    <path d="M 154,246 L 230,246"/>
+    <path d="M 154,318 L 230,318"/>
+    <path d="M 154,390 L 230,390"/>
+    <path d="M 154,462 L 230,462"/>
+    <path d="M 154,534 L 230,534"/>
+    <path d="M 154,606 L 230,606"/>
+    <path d="M 154,678 L 230,678"/>
+    <path d="M 154,420 L 154,750 L 230,750"/>
+  </g>
+  <!-- Association trunk: Developer to Column 2 UCs (via top/middle/bottom bus at x=590) -->
+  <g stroke="#2546d8" stroke-width="1.15" fill="none" opacity="0.72">
+    <path d="M 154,174 L 154,114 L 590,114 L 590,710"/>
+    <path d="M 590,174 L 622,174"/>
+    <path d="M 590,232 L 622,232"/>
+    <path d="M 590,290 L 622,290"/>
+    <path d="M 590,334 L 622,334"/>
+    <path d="M 590,424 L 622,424"/>
+    <path d="M 590,498 L 622,498"/>
+    <path d="M 590,572 L 622,572"/>
+    <path d="M 590,702 L 622,702"/>
+  </g>
+
+  <!-- Association lines: AI Provider (right actor x=1042) to UC08, UC07, UC15, UC17 -->
+  <g stroke="#0f766e" stroke-width="1.3" fill="none">
+    <path d="M 954,290 L 1010,290 L 1010,498 L 1042,498"/>
+    <path d="M 954,424 L 1010,424"/>
+    <path d="M 954,498 L 1042,498"/>
+    <path d="M 954,572 L 1010,572 L 1010,498"/>
+  </g>
+
+  <!-- Association line: External MCP Agent (right actor x=1042) to UC10 -->
+  <path d="M 954,774 L 1042,774" fill="none" stroke="#2546d8" stroke-width="1.6"/>
+
+  <!-- UML <<include>> / <<extend>> dependencies -->
+  <!-- UC07 -> UC08 (include) & UC15 -> UC08 (include) -->
+  <path d="M 954,498 L 966,498 L 966,432 L 954,432" fill="none" stroke="#0f766e" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#uc-arr-teal)"/>
+  <!-- UC07 & UC15 -> UC10 (include: Nex uses MCP) -->
+  <path d="M 788,602 L 788,642 L 964,642 L 964,764 L 954,764" fill="none" stroke="#0f766e" stroke-width="1.15" stroke-dasharray="4,3" marker-end="url(#uc-arr-teal)"/>
+  <rect x="854" y="635" width="70" height="13" rx="2" fill="#ffffff"/>
+  <text x="889" y="644" fill="#0f766e" font-size="8" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«include» MCP</text>
+
+  <!-- Actor 1 (Left): Stick figure — Lập trình viên -->
+  <g stroke="#2546d8" stroke-width="1.8" fill="none">
+    <circle cx="76" cy="382" r="14" fill="#eef2ff"/>
+    <line x1="76" y1="396" x2="76" y2="438"/>
+    <line x1="52" y1="412" x2="100" y2="412"/>
+    <line x1="76" y1="438" x2="56" y2="468"/>
+    <line x1="76" y1="438" x2="96" y2="468"/>
+  </g>
+  <text x="76" y="488" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Lập trình viên</text>
+  <text x="76" y="504" fill="#475569" font-size="10" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">(macOS / Windows)</text>
+
+  <!-- Actor 2 (Right top): Stick figure — Nhà cung cấp AI -->
+  <g stroke="#0f766e" stroke-width="1.8" fill="none">
+    <circle cx="1096" cy="462" r="14" fill="#f0fdfa"/>
+    <line x1="1096" y1="476" x2="1096" y2="518"/>
+    <line x1="1072" y1="492" x2="1120" y2="492"/>
+    <line x1="1096" y1="518" x2="1076" y2="548"/>
+    <line x1="1096" y1="518" x2="1116" y2="548"/>
+  </g>
+  <text x="1096" y="568" fill="#1a2142" font-size="12" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Nhà cung cấp AI</text>
+  <text x="1096" y="584" fill="#475569" font-size="9.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">OpenCode Console</text>
+  <text x="1096" y="598" fill="#475569" font-size="9.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">API key · OAuth · Ollama</text>
+
+  <!-- Actor 3 (Right bottom): Stick figure — Trợ lý AI bên ngoài -->
+  <g stroke="#2546d8" stroke-width="1.8" fill="none">
+    <circle cx="1096" cy="738" r="14" fill="#eef2ff"/>
+    <line x1="1096" y1="752" x2="1096" y2="794"/>
+    <line x1="1072" y1="768" x2="1120" y2="768"/>
+    <line x1="1096" y1="794" x2="1076" y2="824"/>
+    <line x1="1096" y1="794" x2="1116" y2="824"/>
+  </g>
+  <text x="1096" y="844" fill="#1a2142" font-size="12" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Trợ lý AI ngoài</text>
+  <text x="1096" y="860" fill="#475569" font-size="9.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Client MCP</text>
+  <text x="1096" y="874" fill="#475569" font-size="9.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">(stdio / HTTP)</text>
+
+  <!-- COLUMN 1: 9 UML Use Case Ovals (cx=395, rx=165, ry=27) -->
+  <!-- UC01 -->
+  <ellipse cx="395" cy="174" rx="165" ry="26" fill="#eef2ff" stroke="#2546d8" stroke-width="1.4"/>
+  <text x="395" y="170" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC01. Mở dự án &amp; lập chỉ mục</text>
+  <text x="395" y="186" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F1 · Pipeline kết hợp &amp; Tương thích</text>
+
+  <!-- UC02 -->
+  <ellipse cx="395" cy="246" rx="165" ry="26" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="395" y="242" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC02. Xem bản đồ kiến trúc</text>
+  <text x="395" y="258" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F2 · ≤12 khối &amp; bằng chứng tệp:dòng</text>
+
+  <!-- UC03 -->
+  <ellipse cx="395" cy="318" rx="165" ry="26" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="395" y="314" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC03. Khám phá đồ thị</text>
+  <text x="395" y="330" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F3 · Lân cận, tìm đường &amp; trang offline</text>
+
+  <!-- UC04 -->
+  <ellipse cx="395" cy="390" rx="165" ry="26" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="395" y="386" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC04. Tìm kiếm ký hiệu &amp; từ khoá</text>
+  <text x="395" y="402" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F4 · FTS5 &amp; Hỏi graph không cần AI</text>
+
+  <!-- UC05 -->
+  <ellipse cx="395" cy="462" rx="165" ry="26" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="395" y="458" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC05. Mở mã từ nút / bằng chứng</text>
+  <text x="395" y="474" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F3 · Mở đúng khoảng dòng trong Monaco</text>
+
+  <!-- UC06 -->
+  <ellipse cx="395" cy="534" rx="165" ry="26" fill="#eef2ff" stroke="#2546d8" stroke-width="1.4"/>
+  <text x="395" y="530" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC06. Xem vùng ảnh hưởng</text>
+  <text x="395" y="546" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F6 · Diff Git/mốc, test liên quan &amp; gap</text>
+
+  <!-- UC09 -->
+  <ellipse cx="395" cy="606" rx="165" ry="26" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="395" y="602" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC09. Tham quan dự án</text>
+  <text x="395" y="618" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F7 · Lộ trình tất định 5–10 bước</text>
+
+  <!-- UC11 -->
+  <ellipse cx="395" cy="678" rx="165" ry="26" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="395" y="674" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC11. Xuất sơ đồ &amp; dữ liệu</text>
+  <text x="395" y="690" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F9 · 9 định dạng, PNG, Neo4j/FalkorDB</text>
+
+  <!-- UC12 -->
+  <ellipse cx="395" cy="750" rx="165" ry="26" fill="#eef2ff" stroke="#2546d8" stroke-width="1.4"/>
+  <text x="395" y="746" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC12. Theo dõi luồng thực thi</text>
+  <text x="395" y="762" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">F11 · Điểm vào, criticality &amp; phát bước</text>
+
+  <!-- COLUMN 2: 9 UML Use Case Ovals (cx=788, rx=166, ry=24..28) -->
+  <!-- Band 1: UC13, UC14, UC17, UC18 -->
+  <ellipse cx="788" cy="172" rx="166" ry="22" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="788" y="169" fill="#1a2142" font-size="11" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC13. Xem bản đồ toàn cảnh (F12)</text>
+  <text x="788" y="183" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">WebGL, vòng phụ thuộc &amp; fallback Kiến trúc</text>
+
+  <ellipse cx="788" cy="226" rx="166" ry="22" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="788" y="223" fill="#1a2142" font-size="11" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC14. Sửa &amp; lưu mã trong editor (F13)</text>
+  <text x="788" y="237" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">Monaco, giữ LF/CRLF/BOM &amp; chống TOCTOU</text>
+
+  <ellipse cx="788" cy="280" rx="166" ry="22" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="788" y="277" fill="#1a2142" font-size="11" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC17. Báo cáo, tài liệu &amp; ngữ nghĩa (F10)</text>
+  <text x="788" y="291" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">Tài liệu, ảnh, PR cục bộ, graph chung, W9</text>
+
+  <ellipse cx="788" cy="330" rx="166" ry="20" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="788" y="328" fill="#1a2142" font-size="11" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC18. Công cụ phát triển tích hợp (F16)</text>
+  <text x="788" y="341" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">LSP · Terminal · Git · DAP · LAN · Ext</text>
+
+  <!-- Band 2: AI Nex (UC08, UC07, UC15) -->
+  <ellipse cx="788" cy="424" rx="166" ry="28" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <text x="788" y="420" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC08. Cấu hình nhà cung cấp AI (F5)</text>
+  <text x="788" y="436" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">Model miễn phí · safeStorage · OAuth · Ollama</text>
+
+  <ellipse cx="788" cy="498" rx="166" ry="28" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <text x="788" y="494" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC07. Hỏi đáp AI có trích dẫn (F5)</text>
+  <text x="788" y="510" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">Hỏi/Kế hoạch chỉ đọc · Ảnh · ContextRing</text>
+
+  <ellipse cx="788" cy="572" rx="166" ry="28" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <text x="788" y="568" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC15. Duyệt thao tác sửa mã AI (F14)</text>
+  <text x="788" y="584" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">Diff · Checkpoint · Chặn .env &amp; shell mặc định</text>
+
+  <!-- Band 3: MCP & Integrations (UC16, UC10) -->
+  <ellipse cx="788" cy="702" rx="166" ry="26" fill="#ffffff" stroke="#2546d8" stroke-width="1.4"/>
+  <text x="788" y="698" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC16. Tích hợp trợ lý AI ngoài (F15)</text>
+  <text x="788" y="714" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">Xem trước/cài/gỡ MCP, skill &amp; hook (21 nền tảng)</text>
+
+  <ellipse cx="788" cy="774" rx="166" ry="28" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="788" y="770" fill="#1a2142" font-size="11.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">UC10. Truy vấn &amp; ghi nhớ qua MCP (F8)</text>
+  <text x="788" y="786" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">28 tool (27 chỉ đọc + remember) · 6 resource</text>
+
+  <!-- Legend -->
+  <line x1="32" y1="862" x2="1168" y2="862" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="32" y="886" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
+  <ellipse cx="136" cy="882" rx="14" ry="8" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
+  <text x="158" y="886" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Ca sử dụng lõi / MCP</text>
+  <ellipse cx="322" cy="882" rx="14" ry="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="344" y="886" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý AI tích hợp (Nex)</text>
+  <ellipse cx="526" cy="882" rx="14" ry="8" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="548" y="886" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Khám phá, soạn thảo &amp; công cụ</text>
+  <line x1="766" y1="882" x2="790" y2="882" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="798" y="886" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Kết hợp tác nhân</text>
+  <line x1="936" y1="882" x2="964" y2="882" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#uc-arr-teal)"/>
+  <text x="974" y="886" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Quan hệ «include»</text>
 </svg>
 </body>
 </html>

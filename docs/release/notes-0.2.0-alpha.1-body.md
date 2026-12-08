@@ -4,7 +4,7 @@ Bản **alpha** (prerelease) đầu tiên của NexGraph 0.2.0, dựng từ tag 
 
 ## Tóm tắt
 
-0.2.0-alpha.1 gộp bộ công cụ phát triển kiểu Wu (F16, ADR 0020) vào bản Electron + Monaco: LSP, terminal, Git, gỡ lỗi DAP, cộng tác LAN và extension khai báo. Giao diện làm lại theo 5 vùng, có bảng lệnh, thanh trạng thái và chế độ tiếng Anh. Các luồng F1–F15 giữ nguyên hành vi.
+0.2.0-alpha.1 gộp bộ công cụ phát triển tích hợp (F16) vào bản Electron + Monaco: LSP, terminal, Git, gỡ lỗi DAP, cộng tác LAN và extension khai báo. Giao diện làm lại theo 5 vùng, có bảng lệnh, thanh trạng thái và chế độ tiếng Anh. Các luồng F1–F15 giữ nguyên hành vi.
 
 ## Tính năng mới
 
@@ -71,7 +71,7 @@ Bản **alpha** (prerelease) đầu tiên của NexGraph 0.2.0, dựng từ tag 
 - **#40** — E2E chạy lặp an toàn, lint e2e, guard test.
 - **#31** — hạ tầng E2E Electron (Playwright) và fixture checklist.
 - **#30** — sửa gốc 2 test desktop chập chờn trên CI macOS.
-- **#32** — đồng bộ tài liệu repo (SRS, ADR, hướng dẫn) và bản đầu của ghi chú phát hành 0.2.0.
+- **#32** — đồng bộ tài liệu repo (SRS, kiến trúc, hướng dẫn) và bản đầu của ghi chú phát hành 0.2.0.
 
 ## Giới hạn đã biết
 

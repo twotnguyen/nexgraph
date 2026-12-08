@@ -8,9 +8,16 @@ Tài liệu này gom các lệnh chạy test và các nhóm **opt-in** (chỉ ch
 # engine (Python), song song mỗi lõi một worker (pytest-xdist; bỏ `-n auto` khi cần đọc log tuần tự)
 cd engine && env -u PYTHONPATH uv run --locked pytest -q -n auto
 
+# kiểm thử 110 kịch bản CSDL SQLite
+cd engine && env -u PYTHONPATH uv run --locked python -X utf8 ../design/database/kiem_thu.py
+
 # desktop (Electron/Vitest) + typecheck
 env -u PYTHONPATH pnpm test
 pnpm typecheck
+
+# luật phụ thuộc giữa module + lint (Biome + Ruff)
+pnpm rules:strict
+pnpm lint
 ```
 
 `env -u PYTHONPATH` không phải mẹo trang trí: xem mục 4.
@@ -26,21 +33,20 @@ Job `changes` của `.github/workflows/ci.yml` đọc danh sách tệp đổi c�
 - **Tệp đóng gói** (`electron-builder.yml`, `engine/packaging/`, `nex-runtime.json`, `apps/desktop/scripts/`, `src/main/app/smoke*.ts`) **hoặc dependency** (`pyproject.toml`, `uv.lock`): có đóng gói.
 - **Tệp `.github/`, `tools/ci/`, `package.json`, lockfile, hoặc đường dẫn chưa có luật:** chạy đủ.
 
-6 check bắt buộc (`lint`, `module-rules`, `engine`/`desktop` × 2) luôn có kết quả: job vẫn chạy, chỉ các bước nặng được bỏ qua. `package` không bắt buộc ở PR (ADR 0027 của workspace) nên bị bỏ cả job khi không cần. **Push lên `main` và tag luôn chạy đủ, kể cả đóng gói**, nên lỗi lọt qua bộ lọc của PR vẫn bị bắt trên commit merge. `main` đỏ ở `package` thì sửa ngay.
+6 check bắt buộc (`lint`, `module-rules`, `engine`/`desktop` × 2) luôn có kết quả: job vẫn chạy, chỉ các bước nặng được bỏ qua. `package` không nằm trong 6 check bắt buộc ở PR (chỉ bật khi đổi tệp đóng gói hoặc dependency để tiết kiệm 7–11 phút mỗi PR), còn `e2e` (macOS) và `audit` (kiểm lỗ hổng phụ thuộc) chạy bổ sung không chặn merge. **Push lên `main` và tag luôn chạy đủ 8 job, kể cả đóng gói**, nên lỗi lọt qua bộ lọc của PR vẫn bị bắt trên commit merge. `main` đỏ ở `package` thì sửa ngay.
 
-Thêm một test đọc tệp ngoài thư mục của nó (tài liệu, ảnh, workflow) thì phải sửa luật trong `changes.mjs` và `apps/desktop/test/ci-changes.test.ts`.
+Thêm một test đọc tệp ngoài thư mục của nó (tài liệu, ảnh, workflow, lược đồ `design/database/`) thì phải sửa luật trong `changes.mjs` và `apps/desktop/test/ci-changes.test.ts`.
 
 ## 2. Nhóm opt-in
 
 | Biến | Nhóm test | Cách chạy | Vì sao không chạy mặc định |
 |---|---|---|---|
 | `NEXGRAPH_E2E=1` | `apps/desktop/test/ai-e2e.test.ts` và các test cần engine Python thật + LLM giả | `NEXGRAPH_E2E=1 pnpm --filter @nexgraph/desktop test ai-e2e` | cần engine chạy được và thời gian lâu hơn |
+| E2E Electron (Playwright) | `apps/desktop/e2e/app.spec.ts` | `pnpm --dir apps/desktop e2e` | mở cửa sổ Electron thật, CI chạy ở job `e2e` (`macos-latest`) |
 | `NEXGRAPH_DEBUG_IT=1` | `test/debug-manager.test.ts` (10 test) và `test/debug-launch-config.test.ts` (5 test) | `NEXGRAPH_DEBUG_IT=1 pnpm exec vitest run test/debug-manager.test.ts test/debug-launch-config.test.ts` | tải js-debug và debugpy từ mạng về thư mục tạm, chạy tiến trình thật |
-| `NEXGRAPH_ANTIGRAVITY_TEST_BINARY` | `test/gemini-installation.test.ts` (chỉ Windows) và một phần `test/gemini-cli-policy.test.ts` | `NEXGRAPH_ANTIGRAVITY_TEST_BINARY=<đường dẫn agy.exe> pnpm test` | cần binary Antigravity CLI thật, có chữ ký |
 
-- CI đặt `NEXGRAPH_E2E: '1'` ở job desktop; không đặt hai biến còn lại. Vì vậy 15 test DAP và 1 test Antigravity chỉ chạy khi có người chạy tay.
-- Khi chạy tay, ghi kết quả vào biên bản nghiệm thu (ngày, máy, phiên bản adapter/binary).
-- Test Antigravity trên Windows kiểm cả chữ ký số của binary; đừng trỏ vào bản tải từ nguồn lạ.
+- CI đặt `NEXGRAPH_E2E: '1'` ở job desktop; 15 test DAP (`NEXGRAPH_DEBUG_IT=1`) chỉ chạy khi có người chạy tay.
+- Khi chạy tay, ghi kết quả vào biên bản nghiệm thu (ngày, máy, phiên bản adapter).
 
 ## 3. Chạy trên bản đóng gói
 
@@ -64,7 +70,7 @@ env -u PYTHONPATH -u PYTHONHOME pnpm test
 env -u PYTHONPATH -u PYTHONHOME pnpm dev
 ```
 
-Bản sửa trong mã (bỏ `PYTHONPATH`/`PYTHONHOME` khi spawn engine, DSK-01) thuộc đợt hardening; cho tới khi merge, luôn chạy app/test từ shell đã bỏ hai biến này.
+Mã sản phẩm đã lọc bỏ `PYTHONPATH` và `PYTHONHOME` cùng đặt `PYTHONNOUSERSITE=1` khi spawn engine (`python-env.ts` và mọi cấu hình MCP sinh ra), nhưng vẫn nên chạy lệnh `env -u PYTHONPATH -u PYTHONHOME` ở shell khi chạy `pytest` hoặc `pnpm dev` trực tiếp trên máy có nhiều môi trường Python.
 
 ## 5. Hồ sơ dữ liệu riêng khi thử
 

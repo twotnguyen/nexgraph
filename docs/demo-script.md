@@ -1,12 +1,12 @@
 # Kịch bản demo NexGraph
 
-Dùng **bộ cài NexGraph mới nhất** (hiện là [v0.2.0-alpha.5](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.5), 03/12/2026) tải từ [GitHub Release, đối chiếu `.build.json`](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và provider trước mỗi lượt. [Biên bản nghiệm thu 18/11](release/acceptance/2026-11-18.md) · [biên bản RC 23/11](release/acceptance/2026-11-23-macos.md).
+Dùng **bộ cài NexGraph mới nhất** (hiện là [v0.2.0-alpha.6](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.6)) tải từ [GitHub Release, đối chiếu `.build.json`](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và provider trước mỗi lượt. [Biên bản nghiệm thu 18/11](release/acceptance/2026-11-18.md) · [biên bản RC 23/11](release/acceptance/2026-11-23-macos.md).
 
 Nhãn nút trong tài liệu chép đúng chuỗi giao diện tiếng Việt ở `apps/desktop/src/renderer/src/i18n/strings.ts`; bản English ghi trong ngoặc khi khác (ví dụ **Tìm trong đồ thị** / *Search Graph*, **Tô luồng trên graph** / *Highlight flow on graph*). Đổi ngôn ngữ trong **Cài đặt** có hiệu lực ngay, không cần khởi động lại.
 
 ## Kiểm nhanh bằng fixture Python
 
-Fixture `engine/tests/fixtures/flow_app` dùng để thử Monaco, luồng, trích dẫn và duyệt chỉnh sửa với engine kèm bộ cài và mô hình giả. Cài NexGraph trước theo [hướng dẫn phát hành](release/README.md#tải-đúng-bộ-cài). Dùng checkout cùng commit để lấy fixture và script máy chủ giả. Tạo bản sao và hồ sơ thử riêng mỗi lượt.
+Fixture `engine/tests/fixtures/flow_app` dùng để thử Monaco, luồng, trích dẫn và duyệt chỉnh sửa với engine và mô hình giả. Lưu ý bảo mật: cờ `NEXGRAPH_ALLOW_HTTP_PROVIDER=1` chỉ có hiệu lực trên bản chạy từ mã nguồn (`pnpm dev`, chưa đóng gói) hoặc luồng smoke nội bộ — **không hoạt động trên bộ cài đã đóng gói** để tránh hạ cấp TLS. Khi thử trên bộ cài thật, dùng model miễn phí mặc định OpenCode, Ollama cục bộ hoặc nhà cung cấp HTTPS; khi cần thử với `fake-llm.mjs` trên `http://127.0.0.1:8787/v1`, chạy từ mã nguồn (`pnpm dev`) hoặc qua `smoke-packaged.mjs`. Dùng checkout cùng commit để lấy fixture và script máy chủ giả. Tạo bản sao và hồ sơ thử riêng mỗi lượt.
 
 Mở một terminal ở gốc repo và khởi động máy chủ giả cục bộ. Giữ terminal này mở trong các lượt cần AI.
 

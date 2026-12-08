@@ -1,5 +1,7 @@
 # Rà soát chức năng và giao diện NexGraph
 
+> **Lưu ý lịch sử:** Đây là biên bản rà soát tại mốc `f9a8e6f` (tháng 11/2026). Từ tháng 12/2026, nguyên mẫu Code-OSS (`labs/`) và runtime Pi đã được gỡ khỏi kho để tập trung vào Electron + Monaco + runtime Nex.
+
 Phạm vi là ứng dụng Electron/Monaco, engine Python và bản xem trước Code-OSS. Checkout kiểm thử dựa trên Nhóm 8 ở `f9a8e6f`. Các sửa đổi lập chỉ mục ở checkout đang dùng được đọc để đối chiếu. Phiên này làm việc trên nhánh cục bộ `fix/comprehensive-audit-workbench`.
 
 ## Lỗi tìm thấy và sửa đổi
@@ -72,4 +74,4 @@ Các lệnh dùng môi trường Python của checkout và lockfile đã commit.
 - [Vòng đời dự án](../../engine/src/nexgraph_engine/storage/store/projects.py), [bộ lập chỉ mục](../../engine/src/nexgraph_engine/pipeline/legacy_indexer.py) và [định tuyến IPC](../../apps/desktop/src/main/ipc.ts).
 - [Workspace](../../apps/desktop/src/renderer/src/app/screens/WorkspaceScreen.tsx), [sắc thái hai theme](../../apps/desktop/src/renderer/src/styles.css) và [đồng bộ lựa chọn theme](../../apps/desktop/src/renderer/src/shared/lib/useTheme.ts).
 - [Dự án gần đây](../../apps/desktop/src/renderer/src/app/screens/ProjectsScreen.tsx), [Tổng quan](../../apps/desktop/src/renderer/src/app/screens/ProjectOverviewScreen.tsx), [Tiến độ](../../apps/desktop/src/renderer/src/app/screens/IndexingScreen.tsx) và [Cài đặt](../../apps/desktop/src/renderer/src/app/screens/SettingsScreen.tsx).
-- [Engine launcher](../../apps/desktop/src/main/platform/engine/launcher.ts), [MCP HTTP](../../apps/desktop/src/main/features/integrations/mcp-http.ts), [xuất graph](../../engine/src/nexgraph_engine/analysis/export/run.py) và [bridge Code-OSS](../../labs/extension/src/host-command.ts).
+- [Engine launcher](../../apps/desktop/src/main/platform/engine/launcher.ts), [MCP HTTP](../../apps/desktop/src/main/features/integrations/mcp-http.ts) và [xuất graph](../../engine/src/nexgraph_engine/analysis/export/run.py) (bridge Code-OSS ở `labs/extension/` đã ngừng bảo trì và gỡ khỏi repo tháng 12/2026).
