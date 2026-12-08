@@ -1,6 +1,6 @@
 # Checklist bấm tay: tương đương graphify (spec F10 §3)
 
-Mỗi dòng ứng với một dòng của bảng đối chiếu trong spec F10 §3 (`docs/superpowers/specs/2026-11-13-nexgraph-graphify-parity-design.md` của workspace). Chạy trên app thật, bản build từ mã nguồn hoặc bộ cài. Tích ô **macOS** và **Windows** khi đạt. Không đạt thì ghi hiện tượng, commit và ảnh vào cột Ghi chú.
+Mỗi dòng ứng với một mục tương đương tính năng Graphify (nhóm F10). Chạy trên app thật, bản build từ mã nguồn hoặc bộ cài. Tích ô **macOS** và **Windows** khi đạt. Không đạt thì ghi hiện tượng, commit và ảnh vào cột Ghi chú.
 
 Phần so sánh tự động nằm ở [graphify-parity.md](graphify-parity.md): số tệp, node, cặp node có cạnh, community, seed `query`, `path`, và `graph.json` nạp bằng `graphify-mcp`. Checklist này chỉ kiểm chỗ bấm và kết quả hiện trên giao diện. Chữ in đậm là nhãn đúng như trên giao diện (`apps/desktop/src/renderer/src/i18n/strings.ts`).
 
@@ -89,25 +89,19 @@ Mở hộp thoại **Xuất…**, lần lượt chọn **Phạm vi**: **Toàn b�
 
 ## §3.5 MCP và tích hợp trợ lý AI
 
-Số tool trên `main` tại `83e49b7` (`engine/tests/interfaces/test_mcp.py`; đối chiếu `grep -c "@mcp.tool" engine/src/nexgraph_engine/interfaces/mcp/server.py` = 27, trong đó 2 tool chỉ có ở chế độ `--global`):
+Số tool trên bản hiện hành (`engine/tests/interfaces/test_mcp.py`, `engine/src/nexgraph_engine/interfaces/mcp/server.py`; lưu ý phần Kết quả lần chạy A3 ngày 23/11 phía dưới ghi số lịch sử 25/26 tool ở thời điểm chạy):
 
-- `nexgraph-engine mcp --project …` có **25 tool**. 24 tool chỉ đọc (`readOnlyHint`); riêng `remember` ghi vào CSDL NexGraph.
-  - `search`, `get_node`, `get_neighbors`, `get_architecture`, `get_evidence`, `get_impact`, `read_code`;
-  - `query_graph`, `shortest_path`, `god_nodes`, `graph_stats`, `get_community`;
-  - `list_flows`, `trace_flow`, `get_context`;
-  - `get_section`, `get_callers`, `tests_for`, `find`;
-  - `remember`, `recall`;
-  - `list_prs`, `get_pr_impact`, `triage_prs`, `review_status`.
-- Thêm `--global` thì có **26 tool**: thêm `list_repositories`, và `query_graph` nhận thêm tham số `repository` và trả `cross_repo`.
-- Có **6 resource**.
+- `nexgraph-engine mcp --project …` có **28 tool** (27 tool chỉ đọc có `readOnlyHint`; riêng `remember` ghi vào bảng `ky_uc` trong CSDL NexGraph, không sửa tệp mã nguồn).
+- Thêm `--global` thì có **29 tool**: thêm `list_repositories`, và `query_graph` nhận thêm tham số `repository` và trả `cross_repo`.
+- Có **6 resource** (`nexgraph://report`, `stats`, `god-nodes`, `surprises`, `questions`, `audit`).
 
 | # | graphify | Nơi bấm | Cách thử, kết quả mong đợi | macOS | Windows | Ghi chú |
 |---|---|---|---|---|---|---|
-| 5.1 | `graphify-mcp` stdio | Thẻ **Trợ lý AI qua MCP** → **Sao chép cấu hình MCP** | Dán cấu hình vào Claude Code. `tools/list` ra đúng 25 tool như trên. `resources/list` ra 6 resource `nexgraph://…`. | ☐ | ☐ | |
+| 5.1 | `graphify-mcp` stdio | Thẻ **Trợ lý AI qua MCP** → **Sao chép cấu hình MCP** | Dán cấu hình vào Claude Code. `tools/list` ra đúng 28 tool. `resources/list` ra 6 resource `nexgraph://…`. | ☐ | ☐ | |
 | 5.2 | Kiểm chỉ đọc | MCP | Trong `tools/list`, mọi tool có `readOnlyHint: true`, trừ `remember`. Gọi `remember` chỉ ghi vào CSDL `.nexgraph/`, không đổi tệp dự án. | ☐ | ☐ | |
 | 5.3 | `query_graph`, `get_community`, `god_nodes`, `graph_stats`, `shortest_path` | MCP | Gọi từng tool trên `polyglot`. `shortest_path` `main → helper` có đường. Kết quả dài báo bị cắt. | ☐ | ☐ | |
 | 5.4 | `get_section`, `get_callers`, `tests_for`, `find` | MCP | Gọi được. `get_section` trả bản đã che secret. Tài liệu có **tên nhạy cảm** (`secret`, `kubeconfig`, `service-account`, `gcp-*.json`) bị **từ chối** thay vì trả bản che — đúng thiết kế bảo mật (#52); UI **Đọc mục** vẫn hiện bản che. | ☐ | ☐ | A3 23/11: gọi `get_section` trên `docs/secret.md` trả "Nguồn bị loại khỏi ngữ cảnh AI"; sửa mô tả checklist theo hành vi đúng. |
-| 5.5 | `global` + MCP chung | `nexgraph-engine mcp --global --data-dir <D>` | Với graph chung ở 6.1: `tools/list` ra 26 tool. `list_repositories` ra hai dự án. `query_graph` với `repository` trả `cross_repo`. Thiếu `--data-dir` thì báo lỗi rõ ràng. | ☐ | ☐ | |
+| 5.5 | `global` + MCP chung | `nexgraph-engine mcp --global --data-dir <D>` | Với graph chung ở 6.1: `tools/list` ra 29 tool. `list_repositories` ra hai dự án. `query_graph` với `repository` trả `cross_repo`. Thiếu `--data-dir` thì báo lỗi rõ ràng. | ☐ | ☐ | |
 | 5.6 | HTTP có API key | Công tắc **MCP qua HTTP** | Bật. Có **Hiện key** / **Sao chép key**. Chỉ nghe `127.0.0.1`. Gọi không có key: bị từ chối. | ☐ | ☐ | |
 | 5.7 | Tool PR (`list_prs`, `get_pr_impact`, `triage_prs`, `review_status`) | MCP | Trên kho có `gh`: trả danh sách PR và review. Không có `gh`: báo lỗi rõ ràng. | ☐ | ☐ | |
 | 5.8 | `install --platform` (21 nền tảng), `uninstall` | Thẻ **Tích hợp trợ lý AI** | Chọn Claude Code, Cursor, Codex. Xem **Tệp sẽ ghi**, bấm **Ghi các tệp này**, rồi Gỡ: dự án trở về như cũ (chỉ còn tệp `{}` nếu có). Nút **Sao chép cấu hình** dùng được. | ☐ | ☐ | |
@@ -140,7 +134,7 @@ Số tool trên `main` tại `83e49b7` (`engine/tests/interfaces/test_mcp.py`; �
 | # | graphify | Nơi bấm | Cách thử, kết quả mong đợi | macOS | Windows | Ghi chú |
 |---|---|---|---|---|---|---|
 | 8.1 | ~40 họ ngôn ngữ | Index `polyglot` | Trang tổng quan có dòng **Ngôn ngữ ở mức chung (…)**. Lời gọi `main → helper` có ở cả 8 ngôn ngữ. `cpp/main.cpp` có cạnh IMPORTS tới `cpp/util.h`. | ☐ | ☐ | Rust `use crate::…` chưa thành cạnh tệp (Ruling "không sửa") |
-| 8.2 | Bản vendor 0.9.120 (đóng băng, ADR 0026) | `THIRD_PARTY_LICENSES.md` / thông tin bản cài | Ghi đúng 0.9.120, commit `16127eb`. | ☐ | ☐ | |
+| 8.2 | Bản vendor 0.9.120 (đóng băng, chỉ backport vá bảo mật) | `THIRD_PARTY_LICENSES.md` / thông tin bản cài | Ghi đúng 0.9.120, commit `16127eb`. | ☐ | ☐ | |
 | 8.3 | Resource MCP `report`, `stats`, `god-nodes`, `surprises`, `audit`, `questions` | MCP `resources/read` | Đọc được cả 6 resource. | ☐ | ☐ | |
 | 8.4 | Chấm điểm `query` | Hỏi graph | Như 3.4. | ☐ | ☐ | |
 | 8.5 | Import Cycles, Freshness, Knowledge Gaps | Tab Báo cáo | Như 3.3. | ☐ | ☐ | |

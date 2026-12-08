@@ -1,6 +1,6 @@
 # Ranh giới module và luật phụ thuộc
 
-Repo đang chuyển sang cấu trúc module hoá theo ADR 0026 (tài liệu dự án). Luật phụ thuộc được viết thành cấu hình và chạy tự động, để ranh giới không chỉ nằm trong tài liệu.
+Repo được tổ chức theo cấu trúc module hoá nhiều tầng (engine 6 tầng + cổng vendor, desktop main/renderer theo tính năng, hợp đồng kiểu dùng chung `packages/contracts`). Luật phụ thuộc được viết thành cấu hình và chạy tự động, để ranh giới không chỉ nằm trong tài liệu.
 
 | Pha | Trạng thái luật |
 |---|---|
@@ -37,7 +37,7 @@ Ngoài tầng còn hai phần:
 
 **`graphify-gateway`**: chỉ `nexgraph_engine.adapters.graphify` được import `graphify`. **`graphify-gateway-core-only`**: cổng không phụ thuộc tầng nào của engine trừ lõi.
 
-Cổng (pha 4a) chia theo nhóm năng lực của ADR 0026 mục A.4: `extract`, `analysis`, `export`, `llm`, `security`, `ingest`, `serve`, `runner`. Mỗi module có bảng `NAMES` (tên → module vendor, thuộc tính) và `__getattr__` tra tên mỗi lần import. Cách này giữ hai tính chất của import trực tiếp cũ:
+Cổng (pha 4a) chia theo 8 nhóm năng lực: `extract`, `analysis`, `export`, `llm`, `security`, `ingest`, `serve`, `runner`. Mỗi module có bảng `NAMES` (tên → module vendor, thuộc tính) và `__getattr__` tra tên mỗi lần import. Cách này giữ hai tính chất của import trực tiếp cũ:
 - import trễ trong hàm vẫn chỉ tải module vendor khi gọi;
 - `monkeypatch` trên module vendor vẫn có tác dụng.
 
@@ -129,7 +129,7 @@ Khối `TYPE_CHECKING` khai báo cùng các tên để IDE có kiểu. Dùng tê
 
 - Kênh mới đặt trong `features/<tính năng>/ipc.ts`, đăng ký bằng `ctx.on` / `ctx.onFrom` / `ctx.onTrusted` (kiểm khung gửi). Path luôn suy từ `ctx.rootOf(projectId)`.
 - Tính năng giữ trạng thái theo dự án đăng ký việc dọn bằng `ctx.onProjectRemove(hook)`; `project:remove` gọi các hook theo thứ tự đăng ký sau khi engine gỡ xong.
-- Hàm vòng đời (`closeAllAgents`, `stopAllWatchers`, `stopEditorProcesses`…) vẫn xuất từ `ipc.ts` cho `index.ts` và `labs/extension`.
+- Hàm vòng đời (`closeAllAgents`, `stopAllWatchers`, `stopEditorProcesses`…) xuất từ `ipc.ts` cho `index.ts`.
 - `test/ipc-channels.test.ts` khoá: tập kênh main đăng ký bằng đúng tập kênh preload gọi, không kênh nào đăng ký hai lần, việc dọn khi gỡ dự án chạy đủ.
 
 Pha 2b đưa mọi module của `src/main` vào ba nhóm: `app/` (lắp ráp: menu, cửa sổ, khởi động, smoke), `platform/` (dùng chung: engine, an toàn đường dẫn, lỗi, cài đặt), `features/<x>/` (mã và IPC của một tính năng). Ở gốc chỉ còn `index.ts` (điểm vào electron-vite) và `ipc.ts`. Test của main vẫn ở `apps/desktop/test/`.
@@ -161,8 +161,8 @@ Mỗi PR chuyển thư mục thêm dòng vào bảng này. Tài liệu ngoài re
 
 | Pha | Cũ | Mới | Ghi chú |
 |---|---|---|---|
-| 1 | `apps/extension/` | `labs/extension/` | Ngoài pnpm workspace mặc định, lockfile riêng `labs/extension/pnpm-lock.yaml` (cùng phiên bản đã khoá trước đó). Cài: `pnpm --dir labs/extension install --ignore-workspace`. CI: job `labs (báo cáo)`, không bắt buộc. |
-| 1 | `apps/shell/` | `labs/shell/` | Không phải gói pnpm. `node labs/shell/build.mjs` |
+| 1 | `apps/extension/` | `labs/extension/` *(đã gỡ 12/2026)* | Nguyên mẫu extension Code-OSS ngoài pnpm workspace mặc định; đã ngừng bảo trì và gỡ khỏi repo ở đợt dọn CI tháng 12/2026. |
+| 1 | `apps/shell/` | `labs/shell/` *(đã gỡ 12/2026)* | Nguyên mẫu shell Code-OSS; đã ngừng bảo trì và gỡ khỏi repo cùng đợt dọn CI tháng 12/2026. |
 | 1 | `docs/superpowers/specs/2026-10-24-nexgraph-{csdl-chuan-hoa,csdl-design,csdl-tan-tu,phan-tich-chuc-nang}.md` | `docs/srs/csdl/` (cùng tên tệp) | Bản công khai; bản có ghi chú nội bộ ở tài liệu dự án |
 | 1 | `docs/superpowers/specs/2026-10-18-nexgraph-desktop-design.md`, `docs/superpowers/plans/` | bỏ khỏi repo | Bản cũ đã lệch; spec và kế hoạch hiện hành ở tài liệu dự án |
 | 1 | `design/` (hai bản: workspace và repo) | `design/` của repo | Thêm `diagrams/uml-hd-lap-chi-muc.html` |
@@ -180,7 +180,7 @@ Mỗi PR chuyển thư mục thêm dòng vào bảng này. Tài liệu ngoài re
 | 2 | `src/main/{mcp-http,git-hook,integrations}.ts` | `src/main/features/integrations/` | |
 | 2 | `src/main/{collab,debug,extensions,git,lsp,terminal,graph-pages}/` | `src/main/features/<cùng tên>/` | |
 | 2 | `src/main/tasks/` | `src/main/features/terminal/tasks/` | |
-| 3 | `apps/desktop/src/shared/` (8 tệp) | `packages/contracts/src/` (gói `@nexgraph/contracts`) | Import `@shared/x` và `../shared/x` → `@nexgraph/contracts/x` (267 chỗ). Alias trong `electron.vite.config.ts`, `vitest.config.mts`, hai `tsconfig`; không có bước build, mã được gom vào bundle. `labs/extension` import theo đường dẫn tương đối. |
+| 3 | `apps/desktop/src/shared/` (8 tệp) | `packages/contracts/src/` (gói `@nexgraph/contracts`) | Import `@shared/x` và `../shared/x` → `@nexgraph/contracts/x` (267 chỗ). Alias trong `electron.vite.config.ts`, `vitest.config.mts`, hai `tsconfig`; không có bước build, mã được gom vào bundle. |
 | 3 | `renderer/src/components/<x>/` (22 thư mục) | `renderer/src/features/<x>/` | `common/` → `shared/ui/`, `layout/` → `app/layout/` (trừ `Picker`, `PaneStack`, `FileFinder` → `shared/ui/`), `EngineStatusBar` → `shared/ui/`. |
 | 3 | `renderer/src/state/` (57 tệp) | `app/`, `shared/lib/`, `features/<x>/` | Theo nơi dùng; xem mục "Renderer theo tính năng". `savedPrompts.ts` → `features/agent/savedPromptsStore.ts`. |
 | 3 | `renderer/src/{screens,hosted}/`, `services/`, `strings.ts` | `app/{screens,hosted}/`, `features/architecture/layout/`, `i18n/strings.ts` | 311 tệp chuyển, 659 đường dẫn import sửa bằng script. |

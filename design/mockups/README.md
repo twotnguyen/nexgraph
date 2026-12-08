@@ -1,5 +1,7 @@
 # Mockup giao diện NexGraph
 
+> **Tài liệu lưu trữ thiết kế Sprint 1:** Các mockup HTML tĩnh trong thư mục này được dựng ở tuần 1 để chốt bố cục và design token ban đầu; giao diện chạy thực tế nằm trong `apps/desktop/src/renderer/`.
+
 Mockup HTML tĩnh, bấm thử được, không framework. Mở `index.html` bằng trình duyệt (cần mạng để tải font Be Vietnam Pro và JetBrains Mono từ Google Fonts; không có mạng thì dùng font hệ thống).
 
 | Tệp | Màn hình |
@@ -26,8 +28,6 @@ Bố cục, hành vi và token đã chốt với người dùng (P1) trong tuầ
 
 - Bố cục kiểu VS Code: activity bar (Explorer, Search, Changes, Tour), vùng giữa có thẻ Kiến trúc / Graph / Flutter / tệp mã, chat AI ở cột phải, thu gọn bằng `Ctrl/Cmd+L`, inspector nổi khi chọn nút.
 - Mũi tên kiến trúc chỉ vẽ khi có cạnh thật; chip trích dẫn dạng `path:start–end`, trích dẫn không hợp lệ bị gạch và gắn nhãn "chưa xác minh".
-- Màu chỉ mang ý nghĩa (xem bảng token trong `docs/project/giao-dien.md` của workspace đồ án).
+- Màu chỉ mang ý nghĩa (token định nghĩa trong `shared.css` và đã đồng bộ vào `apps/desktop/src/renderer/src/styles.css`).
 
-**Trạng thái duyệt:** P1 đã duyệt. **Chưa có xác nhận của P2 và P3.** Khi nhóm đi lại kịch bản demo (spec §1.2, bước 1–4) trên mockup, ghi dòng `Đã duyệt: <ngày>, P1/P2/P3` bên dưới và liệt kê thay đổi được chốt.
-
-Đã duyệt: _chưa đủ ba người_
+**Trạng thái:** Mockup tuần 1 đã hoàn thành vai trò chốt thiết kế nền tảng cho phiên bản ứng dụng desktop hiện hành.

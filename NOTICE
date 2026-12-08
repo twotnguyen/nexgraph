@@ -6,6 +6,10 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 This product includes software developed by the Graphify contributors
 (Copyright 2026 Safi Shamsi and the Graphify contributors), vendored under
 engine/src/graphify/ and licensed under the Apache License, Version 2.0.
+Modified or derived files carrying Apache-2.0 §4(b) modification notices:
+- engine/src/graphify/extract.py
+- engine/src/nexgraph_engine/interfaces/mcp/graphify_view.py
+- apps/desktop/src/main/features/graph-pages/pages.ts
 See engine/third_party/graphify/NOTICE for its notice and
 engine/third_party/graphify/LICENSE-MIT for the MIT terms that apply to
 portions contributed before relicensing.
@@ -14,14 +18,22 @@ This product includes code adapted from code-review-graph
 (Copyright (c) 2026 Tirth Kanani), licensed under the MIT License.
 See engine/third_party/code-review-graph/LICENSE.
 
-THIRD_PARTY_LICENSES.md lists every third-party source, commit and the
-NexGraph files that use it.
-
 This product includes ideas and algorithms adapted from CodeRAG
 (Copyright 2026 CodeRAG contributors), licensed under the Apache License,
 Version 2.0. See engine/third_party/coderag/LICENSE and
 engine/third_party/coderag/NOTICE.
 
 This product includes Monaco Editor (Copyright (c) 2016 - present Microsoft
-Corporation) and OpenCode (Copyright (c) 2025 opencode), licensed
-under the MIT License. Full license texts are in THIRD_PARTY_LICENSES.md.
+Corporation) and OpenCode (Copyright (c) 2025 opencode,
+https://github.com/anomalyco/opencode), licensed under the MIT License.
+
+This product includes ELK (elkjs, https://github.com/kieler/elkjs), used
+unmodified under the Eclipse Public License 2.0 (EPL-2.0). Source code for
+elkjs is available at https://github.com/kieler/elkjs, and the full EPL-2.0
+license text is provided in LICENSES/EPL-2.0.txt and THIRD_PARTY_LICENSES.md.
+
+This product includes the Symbols file icon set (92 SVG icons, Copyright (c)
+2020-22 Miguel Solorio), licensed under the MIT License.
+
+THIRD_PARTY_LICENSES.md lists every third-party source, version/commit,
+license text, and the NexGraph files that use it.

@@ -1,9 +1,8 @@
 # NexGraph — Thiết kế CSDL (bản nháp cho báo cáo tuần 2)
 
-> **Cập nhật 2026-11-24:** tài liệu này mô tả lược đồ lúc thiết kế (Sprint 2, 24/10/2026). Mã hiện ở lược đồ đồ thị **v8**, CSDL app **v3**, CSDL graph chung **v1** (`engine/src/nexgraph_engine/core/schema/db.py:8-10`); SQL thiết kế đã cập nhật theo ở `design/database/`.
+> **Cập nhật 2026-12-08:** tài liệu này là bản lưu lịch sử thiết kế ban đầu (Sprint 2, 24/10/2026). Lược đồ hiện hành là đồ thị **v8**, CSDL app **v3**, CSDL graph chung **v1** (`engine/src/nexgraph_engine/core/schema/db.py:8-10`); xem [mô hình dữ liệu hiện hành](../data-model.md) và SQL tại `design/database/`.
 
-> Trạng thái: **bản nháp chờ người dùng duyệt**, chưa phải quyết định. Cập nhật 2026-10-24.
-> Phục vụ báo cáo tuần 2 (phân tích chức năng UML + thiết kế CSDL theo môn PTTK CSDL). Nơi lưu dữ liệu: spec §5.10, ADR 0005.
+> Phục vụ báo cáo tuần 2 (phân tích chức năng UML + thiết kế CSDL theo môn PTTK CSDL). Nơi lưu dữ liệu được tách thành dữ liệu đồ thị trong `.nexgraph/` của dự án và dữ liệu cá nhân trong thư mục dữ liệu ứng dụng.
 
 ## 1. Nguyên tắc thiết kế
 
@@ -80,4 +79,4 @@ Cấu hình chung (ngôn ngữ, giao diện) là một bảng một dòng, khôn
 2. Không lưu phiên ACP ở MVP (thêm sau nếu cần tiếp tục hội thoại với agent).
 3. Không lưu bước tham quan và vùng ảnh hưởng (tính khi cần).
 
-Tân từ và sơ đồ thực thể kết hợp: `2026-10-24-nexgraph-csdl-tan-tu.md`, `design/diagrams/erd-do-thi.html`, `design/diagrams/erd-ca-nhan.html`.
+Tân từ và sơ đồ thực thể kết hợp: `2026-10-24-nexgraph-csdl-tan-tu.md`, `design/diagrams/erd-do-thi.html` (đã cập nhật v8), `design/diagrams/luu-tru/sprint-2/erd-ca-nhan.html` (bản lưu lịch sử Sprint 2).

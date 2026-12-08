@@ -4,7 +4,7 @@
 
 ## Tóm tắt
 
-0.2.0-alpha.1 gộp bộ công cụ phát triển kiểu Wu (F16, ADR 0020) vào bản Electron + Monaco: LSP, terminal, Git, gỡ lỗi DAP, cộng tác LAN và extension khai báo. Giao diện làm lại theo 5 vùng, có bảng lệnh, thanh trạng thái và chế độ tiếng Anh. Các luồng F1–F15 giữ nguyên hành vi. Bằng chứng nghiệm thu hiện có đến từ **hai bản RC — cả hai đều mang version 0.1.2, chưa phải bản alpha** — tóm tắt ở mục dưới. Bộ cài **0.2.0-alpha.1** chỉ được dựng từ tag `v0.2.0-alpha.1` (chưa tồn tại); việc cài và nghiệm thu bộ cài đó là lượt riêng sau phát hành.
+0.2.0-alpha.1 gộp bộ công cụ phát triển tích hợp (F16) vào bản Electron + Monaco: LSP, terminal, Git, gỡ lỗi DAP, cộng tác LAN và extension khai báo. Giao diện làm lại theo 5 vùng, có bảng lệnh, thanh trạng thái và chế độ tiếng Anh. Các luồng F1–F15 giữ nguyên hành vi. Bằng chứng nghiệm thu hiện có đến từ **hai bản RC — cả hai đều mang version 0.1.2, chưa phải bản alpha** — tóm tắt ở mục dưới. Bộ cài **0.2.0-alpha.1** chỉ được dựng từ tag `v0.2.0-alpha.1` (chưa tồn tại); việc cài và nghiệm thu bộ cài đó là lượt riêng sau phát hành.
 
 ## Bằng chứng nghiệm thu theo bộ cài
 
@@ -73,7 +73,7 @@ Hai bản RC đều là **0.1.2**: biên bản demo 23/11 chỉ áp dụng cho *
 - **#40** — E2E chạy lặp an toàn, lint e2e, guard test.
 - **#31** — hạ tầng E2E Electron (Playwright) và fixture checklist (đã merge trước đợt RC, vẫn là nền của bộ test hiện tại).
 - **#30** — sửa gốc 2 test desktop chập chờn trên CI macOS.
-- **#32** — đồng bộ tài liệu repo (SRS, ADR, hướng dẫn) và bản nháp release notes 0.2.0; bản hoàn chỉnh là tệp này.
+- **#32** — đồng bộ tài liệu repo (SRS, kiến trúc, hướng dẫn) và bản nháp release notes 0.2.0; bản hoàn chỉnh là tệp này.
 
 ## Giới hạn đã biết
 

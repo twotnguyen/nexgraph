@@ -1,139 +1,113 @@
 # Trợ lý AI trong không gian làm việc NexGraph
 
-NexGraph dùng `@earendil-works/pi-coding-agent` 1.5.2 cho API key, ChatGPT và Ollama; kết nối tài khoản Google dùng Antigravity CLI chính thức qua ACP. Cây tệp ở bên trái, Monaco và sơ đồ ở giữa, trợ lý ở bên phải. Hai runtime cùng dùng công cụ, quyền, phạm vi mã nguồn và checkpoint của NexGraph. Nút **OpenCode** cấu hình một client OpenCode bên ngoài kết nối MCP của NexGraph; nó không chạy một OpenCode server thứ hai bên trong khung chat.
+NexGraph sử dụng **Nex** (sidecar **OpenCode 2.4.1**, giấy phép MIT, đóng gói sẵn cùng bộ cài và ghim SHA-256 trong [`apps/desktop/nex-runtime.json`](../apps/desktop/nex-runtime.json)) làm **runtime trợ lý AI duy nhất**. Các runtime cũ (Pi và Antigravity CLI / Gemini ACP) đã được gỡ bỏ hoàn toàn để thống nhất mô hình bảo mật, lưu trữ phiên và trải nghiệm cấu hình.
+
+Trong không gian làm việc ba cột của NexGraph: cây tệp nằm bên trái, trình soạn thảo Monaco và các thẻ sơ đồ ở giữa, trợ lý AI nằm bên phải. Sidecar Nex chạy cô lập trong thư mục riêng `<userData>/nex/` (`HOME`, `XDG_*`, `OPENCODE_CONFIG_DIR`), chỉ nạp máy chủ MCP cục bộ của NexGraph với chính sách nguồn `SourcePolicy` và `--file-guard strict`.
 
 ## Chạy từ mã nguồn
 
-Cần Git, Node.js từ 22.19.0, pnpm 11.24.0 và uv. Từ thư mục gốc checkout:
+Cần Git, Node.js từ 22.19.0 (khuyến nghị Node.js 24), pnpm `11.24.0` và uv. Từ thư mục gốc checkout:
 
 ```sh
 pnpm run setup:dev
 pnpm dev
 ```
 
-Đợi **Engine: sẵn sàng**, mở thư mục và hoàn tất lập chỉ mục. Cây, tìm kiếm và sơ đồ hoạt động trước khi kết nối AI. Hướng dẫn cho máy mới và các lỗi Electron/Python nằm trong [install-notes.md](install-notes.md).
+Đợi **Engine: sẵn sàng**, mở thư mục và hoàn tất lập chỉ mục. Cây tệp, tìm kiếm, Kiến trúc, Sơ đồ, Luồng và Vùng ảnh hưởng hoạt động hoàn toàn cục bộ ngay cả khi chưa kết nối tài khoản AI. Hướng dẫn cài đặt và xử lý lỗi môi trường nằm ở [install-notes.md](install-notes.md).
 
-## 1. Kết nối tài khoản hoặc model
+## 1. Kết nối nhà cung cấp AI và model miễn phí mặc định
 
-Bấm **Kết nối** trong khung trợ lý. Chọn một phương thức, hoàn tất xác thực, chọn **Model**, chạy **Kiểm tra kết nối và công cụ**, rồi bấm **Dùng kết nối**. Phép kiểm gửi một yêu cầu nhỏ tới model để kiểm streaming và một công cụ thử; đây là một lời gọi nhà cung cấp thật khi dùng tài khoản thật.
+Khi người dùng chưa đăng nhập hoặc chưa thêm khoá API nào, NexGraph chọn mặc định tầng **model miễn phí của OpenCode** (*OpenCode Console*, đọc danh sách động qua `GET /api/model` và `GET /api/model/default`, ưu tiên `opencode/big-pickle`) chạy trực tiếp bằng chính binary OpenCode 2.4.1 chính thức — không dùng bất kỳ cơ chế giả danh client nào.
 
-| Lựa chọn | Cách kết nối | Giới hạn cần hiểu |
+Để thêm hoặc đổi nhà cung cấp, mở **Kết nối** trong khung trợ lý hoặc **Cài đặt → Tài khoản AI**, xác thực, chọn **Model**, chạy **Kiểm tra kết nối** rồi kích hoạt.
+
+| Phương thức | Cách kết nối | Ghi chú và giới hạn |
 | --- | --- | --- |
-| ChatGPT | **Tài khoản → ChatGPT → Tiếp tục đăng nhập**, hoàn tất trình duyệt | Dùng nhà cung cấp OpenAI của Pi cùng adapter Sign in with ChatGPT của NexGraph. Hiện cần Plus/Pro đủ điều kiện, workspace cho phép và còn hạn mức chia sẻ. Hoàn tất trang web chưa có nghĩa bước đổi token hoặc gọi model đã thành công. |
-| Claude | **API key → Anthropic** | Dùng Anthropic API key. Đăng nhập Claude Pro/Max bằng OAuth không được cung cấp cho chat tích hợp. |
-| Gemini · Tài khoản Google | **Gemini → Tài khoản Google**, thiết lập Antigravity CLI rồi đăng nhập Google trong trình duyệt | Dùng quyền và hạn mức Antigravity của tài khoản. Hỗ trợ tài khoản cá nhân/Google AI Pro đủ điều kiện; NexGraph không tự xác nhận gói Pro chỉ từ việc đăng nhập. |
-| Gemini · API key | **Gemini → API key**, dùng key từ Google AI Studio | Đây là Gemini API qua Pi, với quota/billing riêng. Gói Google AI Pro không thay thế API key hoặc cấp sẵn ngân sách Gemini API. |
-| OpenRouter | **API key → OpenRouter** | Có cả model miễn phí và trả phí. Chọn đúng mục có giá phù hợp; model phải hỗ trợ gọi công cụ để sửa/test tự động. |
-| Ollama | **Ollama local**, địa chỉ mặc định `http://localhost:11434/v1` | Ollama phải đang chạy và đã tải model. NexGraph tìm model từ máy chủ local; khả năng tool calling và cửa sổ ngữ cảnh phụ thuộc model/cấu hình Ollama. |
-| OpenAI-compatible | **Cài đặt → Tài khoản AI → Nhà cung cấp tùy chỉnh** | Nhập Base URL, model và key nếu có. Endpoint phải hỗ trợ giao thức và công cụ cần dùng. Giá tùy chỉnh chưa khai báo được hiển thị là chưa xác định. |
+| **OpenCode · Miễn phí (mặc định)** | Không cần đăng nhập; chọn sẵn khi chưa cấu hình tài khoản nào | Chạy trực tiếp qua binary OpenCode 2.4.1. Có hạn mức theo chính sách dịch vụ và **không dành cho mã nguồn bí mật** (xem cảnh báo quyền riêng tư bên dưới). Luôn chuẩn bị thêm một nhà cung cấp dự phòng khi cần độ ổn định cao. |
+| **API key** (Anthropic, OpenAI, Gemini API, OpenRouter, OpenCode Console…) | **Cài đặt → Tài khoản AI → API key nhà cung cấp** | Khoá API được mã hoá trong kho khoá hệ điều hành (`safeStorage`) và chỉ bơm qua biến môi trường khi khởi chạy sidecar; **không ghi vào bảng `credential` dạng bản rõ của `opencode.db`**. |
+| **Đăng nhập OAuth** (ChatGPT, GitHub Copilot, OpenCode Console, OpenCode Go…) | **Cài đặt → Tài khoản AI → Tài khoản đăng nhập** | Hỗ trợ trình duyệt, mã thiết bị và dán mã hoàn tất (`completeOAuth` cho luồng `chatgpt-token-sharing`). Token OAuth do OpenCode tự quản lý và xoay vòng trong `$XDG_DATA_HOME/opencode/opencode.db` (quyền tệp `0600` trên POSIX). |
+| **Ollama cục bộ** | Tự khám phá tại `http://localhost:11434` (qua `/api/tags` và `/api/show`) | Không cần API key; tự đọc cửa sổ ngữ cảnh, hỗ trợ tool và ảnh từ máy chủ Ollama đang chạy. |
+| **Nhà cung cấp tuỳ chỉnh (OpenAI-compatible)** | **Cài đặt → Tài khoản AI → Nhà cung cấp tuỳ chỉnh** | Nhập Base URL (mặc định yêu cầu HTTPS và qua lớp chặn SSRF; `NEXGRAPH_ALLOW_HTTP_PROVIDER=1` chỉ dùng khi phát triển chưa đóng gói), model và API key nếu có. |
 
-API key và token OAuth của Pi được lưu bằng kho khóa mã hóa của NexGraph trên máy, không gửi qua renderer dưới dạng khóa thuần. Khi kho an toàn không khả dụng, OAuth của Pi báo lỗi thay vì tự lưu token thuần. Đổi key, đăng nhập hoặc xóa kết nối làm danh tính kết nối và sự đồng ý cũ hết hiệu lực; lịch sử của kết nối khác không tự ghép vào phiên mới.
+### Đồng ý gửi dữ liệu (Consent) và minh bạch quyền riêng tư
 
-### Gemini với tài khoản Google
+- **Đồng ý theo định danh tài khoản (`provider + account`):** Trước lần gửi đầu tiên tới một đích mới, hộp thoại đồng ý (`ConsentDialog`) hiển thị dự án, nhà cung cấp, điểm đến và danh tính tài khoản. `NexConsentStore` lưu trạng thái đồng ý theo bộ `(projectId, realRoot, provider, baseUrl, accountId, freeTier)` nên hai tài khoản khác nhau của cùng nhà cung cấp (hoặc tầng miễn phí và tài khoản trả phí) không dùng chung quyền đồng ý. Đăng xuất hoặc đổi/xoá khoá sẽ tự động thu hồi toàn bộ đồng ý của nhà cung cấp đó (`revokeProvider`).
+- **Minh bạch cho tầng miễn phí OpenCode:** Khi sử dụng model miễn phí (`opencode/*`), `ConsentDialog` nêu rõ yêu cầu được gửi tới dịch vụ miễn phí của **OpenCode** (*OpenCode Console*), chịu Terms of Use và Privacy Policy của OpenCode cùng nhà cung cấp model thượng nguồn, đồng thời cảnh báo **không gửi mã nguồn bí mật lên model miễn phí** (vì `big-pickle` và đa số model `*-free` có thể thu thập dữ liệu để cải thiện mô hình).
+- **Bảo vệ bí mật trong lớp giao tiếp:** `NexClient` không bao giờ ghi log phần thân phản hồi của `/api/credential`, `/api/provider`, `/api/model`, và lọc bỏ các trường `settings`, `headers`, `body` khi nạp danh mục model (chỉ giữ `providerID`, `id`, `name`, `limit`, `capabilities`, `cost`).
 
-Gemini CLI cũ đã ngừng phục vụ tài khoản cá nhân và Google AI Pro/Ultra từ **18/6/2026**. Đường được Google hỗ trợ cho các tài khoản này là **Antigravity CLI**, với server `agy acp` dành cho ứng dụng/editor bên ngoài. Không tiếp tục dùng Gemini CLI cũ hoặc đổi giả danh client để vượt lỗi `UNSUPPORTED_CLIENT`. [Thông báo chuyển đổi](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) · [Tích hợp ACP chính thức](https://antigravity.google/docs/ide/extensions/acp/).
+## 2. Chế độ làm việc, phạm vi tệp và cổng duyệt bảo mật
 
-1. Chọn **Gemini → Tài khoản Google → Thiết lập Antigravity CLI**. NexGraph tải binary chính thức đã ghim và kiểm hash trước khi cài vào thư mục dữ liệu. CLI này là chương trình native, không yêu cầu cài Node riêng. Máy chạy mã nguồn NexGraph vẫn cần môi trường dev như trên.
-2. Chọn **Đăng nhập Google**, hoàn tất trình duyệt rồi quay lại NexGraph. CLI chính thức tự quản lý OAuth và refresh. NexGraph không đọc token Google để đưa sang Pi hoặc tự gọi backend riêng của Google.
-3. Chọn model được CLI cung cấp, chạy **Kiểm tra kết nối và công cụ**. Phép kiểm chỉ dùng công cụ thử, chưa gửi mã nguồn dự án. Đăng nhập xong vẫn có thể bị thiếu quyền, model hoặc quota.
-4. Đồng ý gửi ngữ cảnh dự án khi cần rồi chọn **Dùng tài khoản Google**. Header phân biệt **Gemini · Tài khoản Google** và **Gemini · API key**. Mỗi thay đổi model cần kiểm tra lại trước khi kích hoạt từ luồng kết nối.
-
-CLI dùng thư mục cấu hình và thư mục làm việc do NexGraph quản lý dưới `antigravity/` trong dữ liệu engine. Token do CLI quản lý theo cơ chế lưu của nó, **không thuộc kho token mã hóa của Pi**. Không nhập hoặc sao chép token từ hồ sơ Google bên ngoài. Không coi thư mục cấu hình riêng là bảo đảm tài khoản OAuth riêng: CLI có thể dùng kho xác thực của hệ điều hành cùng với Antigravity đã cài. **Ngắt kết nối NexGraph** dừng runtime trong ứng dụng, không đăng xuất hoặc thu hồi tài khoản Google dùng bởi công cụ khác.
-
-Sau mỗi lần mở NexGraph, kết nối Google phải được kiểm tra và kích hoạt lại; quyền gửi ngữ cảnh và lịch sử cũng phải được xác nhận lại cho dự án. Lịch sử cục bộ được giữ cùng kết nối, nhưng mã kết nối không phải danh tính Google đã được xác minh. Nếu đổi tài khoản trong Antigravity bên ngoài, ngắt kết nối NexGraph rồi kết nối lại trước khi gửi câu hỏi; ứng dụng không cung cấp bộ chuyển nhiều tài khoản Google độc lập.
-
-CLI được cấp thư mục làm việc riêng, không phải gốc dự án. Các công cụ đọc/ghi tệp, shell và subagent mặc định bị loại bỏ; hook, skill, tệp ngữ cảnh và MCP của dự án nguồn không tự được nạp. Các tiện ích resource của CLI chỉ thấy MCP NexGraph, và cổng này không cung cấp resource để đọc tệp trực tiếp. Mã nguồn được đọc/ghi qua MCP loopback có token riêng của NexGraph, áp dụng cùng phạm vi tệp, duyệt thay đổi và quyền chạy lệnh. Đường đọc/ghi/terminal ACP trực tiếp bị từ chối. Không dùng chế độ yolo toàn cục.
-
-Khi Google báo lỗi hoặc hết hạn mức, NexGraph giữ kết nối đã chọn và báo lỗi; không tự chuyển sang API key có thể phát sinh phí. Xem [xác thực](https://antigravity.google/docs/authentication) và [ACP](https://antigravity.google/docs/ide/extensions/acp/) của Antigravity.
-
-Adapter ChatGPT dùng callback HTTP loopback trên `127.0.0.1` với cổng trống, PKCE và state/nonce riêng cho từng lần xác nhận. Nó kiểm chữ ký ID token qua JWKS của OpenAI, issuer, audience, hạn dùng, nonce, danh tính `sub` và quyền `chatgpt.tokens.use.direct` trước khi chấp nhận token. Nếu đổi code trả `invalid_grant`, lần xác nhận mới dùng code/PKCE mới và client ID vừa được cấp; không gửi lại code cũ. Pi tiếp tục quản lý refresh và gọi Responses API. [Giao thức đăng ký và xác nhận chính thức](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
-
-## 2. Chọn chế độ và quyền thực thi
-
-| Chế độ | Hành vi |
+| Chế độ | Quyền và hành vi |
 | --- | --- |
-| **Hỏi** | Đọc mã, tìm kiếm và tra đồ thị. Không ghi tệp, không chạy lệnh. |
-| **Kế hoạch** | Cùng quyền chỉ đọc; yêu cầu kế hoạch có tệp liên quan và kiểm thử dự kiến. |
-| **Sửa** | Cho phép công cụ sửa/tạo tệp. Quyền chạy lệnh và cách duyệt được chọn riêng trong **Quyền & giới hạn**. |
+| **Hỏi** | Chỉ đọc mã nguồn (qua `SourcePolicy`) và tra cứu đồ thị MCP. Mọi thao tác ghi tệp hoặc chạy lệnh đều bị từ chối. |
+| **Kế hoạch** | Cùng quyền chỉ đọc như **Hỏi**; yêu cầu lập kế hoạch kèm tệp liên quan và kiểm thử dự kiến trước khi sửa. |
+| **Sửa** | Mở công cụ `edit`/`write` đi qua cổng duyệt (`ApprovalGate`) và `CheckpointStore`. Quyền chạy lệnh (`shell`) là công tắc riêng và **tắt mặc định**. |
 
-Mặc định **Duyệt từng thay đổi**: mỗi thao tác ghi hiển thị đường dẫn cùng diff trước/sau. Lệnh được duyệt bằng executable, args, cwd và timeout. **Tự động trong phiên này** bỏ bước duyệt từng thao tác trong phạm vi đã cấp; **lệnh thì luôn phải duyệt từng lệnh** và vẫn cần bật **Cho phép chạy lệnh build/test** riêng (ADR 0016). Hỏi và Kế hoạch luôn chỉ đọc, kể cả khi trước đó đã bật quyền tự động.
+### Chính sách đọc tệp và tra đồ thị trước
 
-**Đọc tệp (Nex):** Nex đọc, tìm và liệt kê tệp bằng `nexgraph_read_file`, `nexgraph_grep`, `nexgraph_glob` của engine, không dùng `read`/`grep`/`glob` của OpenCode (các tool đó đọc thẳng đĩa). Ba tool này áp cùng chính sách nguồn với `read_code`:
-- bỏ tệp có tên nhạy cảm (`.env*`, khoá, `credentials*`, kubeconfig…), tệp trong `.gitignore`, mẫu **Loại khỏi AI** của Tuỳ chọn index, thư mục như `node_modules`, `.git`, `.nexgraph`;
-- không theo symlink, không ra ngoài thư mục dự án;
-- che secret trong tài liệu và tệp cấu hình (YAML, JSON cấu hình, Terraform, tệp không rõ loại); `grep` tìm trên bản đã che nên không dò được giá trị;
-- đọc được cả tệp chưa lập chỉ mục (tệp Nex vừa tạo).
+Nex gỡ hoàn toàn các plugin đọc/tìm gốc của OpenCode (`opencode.tool.read`, `grep`, `glob`, `subagent`, `execute`, `automation`, `skill`, `question`, `image-generate`, `video-generate`) thông qua cấu hình loại trừ plugin và luật `deny`. Thay vào đó, Nex đọc và tìm tệp qua `nexgraph_read_file`, `nexgraph_grep`, `nexgraph_glob` của engine cùng bí danh `read` (`plugins/nexgraph-read-alias.js` gọi lại `nexgraph_read_file` để tương thích yêu cầu tool của tầng miễn phí mà vẫn đi qua `SourcePolicy`):
 
-**Tra đồ thị trước (Nex):** app chạy MCP với `--file-guard strict`, tương đương `graphify hook-guard --strict` với agent ngoài. Lần đầu Nex đọc hay tìm tệp thô khi phiên chưa gọi tool đồ thị nào, và đồ thị còn mới (cùng commit, tệp đích chưa sửa sau lần index), tool từ chối **một lần** kèm lời nhắc gọi `query_graph`/`get_context`/`search`/`find`; lần gọi lại được phép. Liệt kê thư mục không bị chặn. Lỗi khi kiểm thì cho qua. Agent ngoài chạy `nexgraph-engine mcp` mặc định `--file-guard off`; `nudge` chỉ thêm trường `hint`.
+- Chặn tệp có tên nhạy cảm (`.env*`, tệp khoá, `credentials*`, kubeconfig…), tệp trong `.gitignore`, mẫu **Loại khỏi AI** của Tuỳ chọn lập chỉ mục và các thư mục phụ thuộc/hệ thống (`node_modules`, `.git`, `.nexgraph`).
+- Không đi theo symlink ra ngoài gốc dự án (`O_NOFOLLOW`, `realpath` so gốc).
+- Tự động che bí mật (API key, token, chuỗi nhạy cảm) trong tài liệu và tệp cấu hình; `grep` tìm trên bản đã che nên không thể dò giá trị thật.
+- **Tra đồ thị trước (`--file-guard strict`):** Lần đầu trong phiên Nex đọc hoặc tìm tệp thô khi chưa gọi công cụ đồ thị và đồ thị còn mới, engine từ chối một lần kèm lời nhắc gọi `query_graph`/`get_context`/`search`/`find`; lần gọi kế tiếp được phép.
 
-Lệnh shell (`cat .env`…) không qua chính sách này nhưng luôn hiện hộp duyệt kèm nguyên văn lệnh. Dự án chưa lập chỉ mục thì Nex không đọc được tệp nào.
+### Bảo vệ ghi tệp và phòng chống thoát biên thư mục
 
-**Web (Nex):** Nex có thể tìm trên web và mở một trang để tra tài liệu thư viện hay thông báo lỗi. Mỗi lần đều hiện hộp duyệt kèm nguyên văn câu tìm hoặc URL, ở cả ba chế độ (web không ghi tệp dự án), kể cả khi đã bật **Tự động trong phiên này**. Đọc kỹ trước khi cho phép: câu tìm và URL đi ra ngoài máy, nên một tệp chứa chỉ dẫn độc có thể lợi dụng chúng để gửi dữ liệu dự án đi. Câu tìm được gửi tới dịch vụ tìm kiếm Exa; trang được mở trực tiếp từ máy bạn.
+Mặc định ở chế độ **Duyệt từng thay đổi**: mỗi đề xuất `edit` hoặc `write` hiển thị đường dẫn và diff trước/sau để người dùng chọn **Duyệt thay đổi** hoặc **Từ chối**. Tuỳ chọn **Tự động trong phiên này** bỏ qua bước bấm duyệt từng thao tác ghi tệp trong phạm vi đã cấp (vẫn bắt buộc duyệt tay với tệp cấu hình nhạy cảm như `.vscode/tasks.json`, `.husky/**`, `.github/workflows/**`, `package.json`, và không tự bật lại khi mở lại dự án).
 
-Quyền tự động và chạy lệnh không được bật lại khi đóng rồi mở dự án. Công cụ chạy tiến trình bằng executable và mảng args, không diễn giải chuỗi shell chung. Tiến trình dùng quyền tài khoản Windows/macOS hiện tại; đây không phải máy ảo hay sandbox của hệ điều hành. Script của dự án có thể có tác động ngoài mã nguồn mà checkpoint không hoàn tác được.
+- Kiểm tra phạm vi tệp sửa (`assertEditable` và đường dẫn đề xuất trong `NexSession`) dùng chung `resolveInside` và `isProtectedRel` của [`platform/project-fs.ts`](../apps/desktop/src/main/platform/project-fs.ts): chặn tuyệt đối `.env*`, `.git/hooks/*`, `.npmrc`, tệp khoá và mọi **symlink lơ lửng (dangling symlink)** trỏ ra ngoài thư mục dự án.
+- Tệp đang có bản nháp Monaco chưa lưu được bảo vệ khỏi thao tác ghi hoặc hoàn tác của AI; khi tệp trên đĩa thay đổi trong lúc chờ duyệt, NexGraph kiểm tra lại phiên bản (chống TOCTOU) và báo xung đột thay vì ghi đè.
+- Định dạng kết thúc dòng gốc (LF/CRLF) được giữ nguyên khi áp dụng bản vá.
+- Danh sách công cụ đang bật/tắt trên giao diện (`setActiveToolsByName`) được đồng bộ thực tế xuống phiên OpenCode qua `PATCH /api/session/:id` (cập nhật mảng `permissions`).
 
-## 3. Gửi ngữ cảnh đúng vị trí
+### Chạy lệnh shell và lọc sạch biến môi trường sidecar
 
-Mở tệp ở giữa rồi dùng thao tác thêm tệp đang mở vào câu hỏi. Có thể đính kèm vùng dòng hoặc đối tượng sơ đồ được giao diện hỗ trợ. Khi bản nháp chưa lưu được chọn làm ngữ cảnh, nội dung đính kèm thể hiện bản nháp; đồ thị vẫn thể hiện lần lập chỉ mục gần nhất. Trợ lý phải đọc lại mã trước khi đề xuất sửa.
+- Công tắc **Cho phép chạy lệnh build/test (`allowCommands`)** luôn **tắt mặc định** và không tự bật lại khi đóng/mở dự án.
+- Mọi yêu cầu `shell` từ OpenCode đều đi qua `gate.checkCommand`: khi `allowCommands` đang tắt, yêu cầu bị từ chối ngay; khi bật, mỗi lệnh đều hiện thẻ duyệt riêng (kể cả khi đang bật **Tự động trong phiên này**) với câu lệnh, thư mục chạy và vỏ lệnh phù hợp hệ điều hành (không viết cứng `/bin/sh`).
+- **Lọc sạch biến môi trường bí mật:** Plugin cục bộ `plugins/nexgraph-shell-env.js` (đăng ký `ctx.shell.hook("create.before")`, sinh bởi [`shell-env-plugin.ts`](../apps/desktop/src/main/features/agent/nex/shell-env-plugin.ts)) xoá sạch khỏi môi trường tiến trình shell con toàn bộ các biến bí mật do NexGraph bơm vào sidecar (`NEXGRAPH_NEX_PROVIDER_API_KEY`, `NEXGRAPH_NEX_PROVIDER_BASE_URL`, `OPENCODE_SERVER_PASSWORD`, `OPENCODE_PASSWORD`, cùng các biến khoá API nhà cung cấp).
+- **Giới hạn mô hình mối đe doạ:** Cơ chế lọc env ngăn tiến trình shell con đọc bí mật từ môi trường của chính nó, nhưng tiến trình lệnh vẫn chạy dưới quyền tài khoản hệ điều hành hiện tại (không phải máy ảo hay OS sandbox). Không bật `allowCommands` và không duyệt lệnh lạ trên kho mã nguồn không tin cậy.
 
-Mỗi lượt nhận tối đa 12 mục ngữ cảnh, trong tổng giới hạn 32.000 ký tự. Nội dung bị cắt có đánh dấu. Công cụ đọc mã và ngữ cảnh tuân theo phạm vi tệp được phép cho AI; đường dẫn ngoài dự án, tệp bí mật bị chặn, thư mục phụ thuộc và các mẫu loại trừ không được đưa vào kết quả. Thư mục dự án không tự nạp extension, skill hoặc lệnh từ `.pi`, `AGENTS.md` hay `CLAUDE.md` để thực thi trong Pi.
+### Truy cập web (`webfetch`, `websearch`)
 
-Tệp có bản nháp Monaco chưa lưu được bảo vệ trước thao tác ghi hoặc hoàn tác của AI. Lưu bản nháp hoặc đóng nó trước khi yêu cầu trợ lý thay đổi tệp đó. Khi tệp trên đĩa đổi trong lúc chờ duyệt, NexGraph giữ phiên bản mới và báo xung đột để đọc/duyệt lại.
+Nex có thể tìm kiếm web (mặc định qua Exa) hoặc mở URL để tra tài liệu. Mọi yêu cầu `webfetch`/`websearch` đều bắt buộc hiển thị hộp duyệt kèm nguyên văn câu tìm hoặc URL ở cả ba chế độ (kể cả khi đã bật **Tự động trong phiên này**), vì nội dung truy vấn đi ra ngoài máy.
 
-**Tin nhắn đã lưu**: nút đánh dấu ở ô soạn (hoặc lệnh `/saved`) lưu nội dung ô soạn thành một mục có tên, tối đa 50 mục, ghi trên máy theo khóa `nexgraph.agent.savedPrompts` nên còn sau khi khởi động lại và dùng chung mọi dự án. Chọn một mục để chèn vào chỗ con trỏ của ô soạn; thùng rác xóa mục. Lưu cùng tên thì thay nội dung mục cũ.
+## 3. Ngữ cảnh, ảnh đính kèm và vòng ngữ cảnh (`ContextRing`)
 
-## 4. Lịch sử và tiếp tục tác vụ
+- **Ngữ cảnh mã & đồ thị:** Mỗi lượt nhận tối đa 12 mục ngữ cảnh (tổng giới hạn 32.000 ký tự, có đánh dấu nếu cắt bớt) từ tệp đang mở, vùng dòng đang chọn hoặc đối tượng sơ đồ, tuân thủ cùng `SourcePolicy`. Dự án đang mở không tự nạp cấu hình `.opencode` hay `CLAUDE.md` vào sidecar (`OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1`).
+- **Ảnh đính kèm:** Cấu hình model của Nex khai báo `capabilities.input: ['text', 'image']` (khi model hỗ trợ vision) và gửi ảnh đính kèm qua trường `files: [{ uri: 'data:<mime>;base64,...', name }]` của `POST /api/session/:id/prompt` (base64 chuẩn, tối đa 20 MiB).
+- **Vòng context (`ContextRing`):** Hiển thị tỷ lệ đầy của cửa sổ ngữ cảnh theo từng bước (chuyển vàng từ 75%, đỏ từ 90%, rê chuột xem `x / y token (z%)`). Số liệu lấy từ sự kiện SSE `session.step.ended` (`input + output + reasoning + cache.read + cache.write`) và khi mở lại phiên cũ đọc từ tin nhắn `assistant` gần nhất (`GET /api/session/:id/message?type=assistant&order=desc&limit=1`), chia cho `model.limit.context` trả về từ `GET /api/model` — không dùng tổng tích luỹ cả phiên.
+- **Tin nhắn đã lưu (`/saved`):** Lưu tối đa 50 mẫu câu hỏi trên máy (khoá `nexgraph.agent.savedPrompts`), dùng chung giữa các dự án.
 
-**+ Phiên mới** tạo một hội thoại riêng. **Lịch sử** cho mở lại, đổi tên hoặc xóa hội thoại của kết nối đang chọn. Đóng rồi mở ứng dụng khôi phục phiên đang chọn; không tự chạy lại tác vụ dở dang. Tác vụ bị gián đoạn được đánh dấu đã dừng. Gemini dùng `session/load` với mã phiên native do CLI cấp; NexGraph chỉ liệt kê các phiên do ứng dụng tạo. Đổi tên và xóa là thao tác trên chỉ mục/lịch sử cục bộ NexGraph, không phải xóa dữ liệu phía Google hoặc toàn bộ phiên lưu bởi CLI.
+## 4. Lịch sử phiên, tiếp tục sau khởi động lại và tách nhánh
 
-Lịch sử được tách theo dự án, gốc thư mục thực, runtime, nhà cung cấp, endpoint hoặc kết nối Google. Đổi model trong cùng kết nối có thể tiếp tục hội thoại; đổi kết nối hoặc endpoint không đưa lịch sử cũ sang đích mới. Không nhập lịch sử từ `~/.pi`, `~/.gemini` hay thư mục dự án.
+- **Kho JSONL riêng + ánh xạ `ocId`:** `SessionStore` ghi lịch sử hội thoại theo định dạng JSONL riêng của NexGraph (`NexGraphSessionLog`) dưới `<engine-data>/agent/sessions/<scopeId>/` (`index.json` + `_<id>.jsonl`), tách biệt theo SHA-256 của `(projectId, realRoot, provider, baseUrl, account)`. Mỗi phiên lưu kèm mã `ocId` trỏ tới phiên bền vững trong CSDL SQLite `$XDG_DATA_HOME/opencode/opencode.db` của sidecar.
+- **Tiếp tục phiên và tách nhánh (`fork`):** Do `opencode.db` bền vững trên đĩa, khi mở lại phiên hoặc sau khi sidecar khởi động lại (dù đổi cổng và mật khẩu), Nex tiếp tục đúng phiên `ocId` (`GET /api/session/:ocId`) mà không mất ngữ cảnh; chỉ phát lại lịch sử JSONL khi phiên không còn trên sidecar (`404`). Thao tác tách nhánh gọi thẳng `POST /api/session/:id/fork`.
+- **Di trú phiên cũ:** Các tệp lịch sử JSONL cũ từ phiên bản trước trên máy người dùng được chuyển đổi một lần khi mở; tệp bị hỏng cấu trúc được giữ nguyên và mở ở chế độ chỉ đọc để tránh mất dữ liệu.
 
-Dữ liệu Pi nằm dưới `agent/sessions/<scope>/`; tài khoản Google có chỉ mục, transcript, tác vụ và checkpoint riêng dưới `antigravity/sessions/`, cùng kho phiên native của CLI. Hội thoại và mã nguồn đính kèm là dữ liệu cục bộ trên đĩa; cơ chế mã hóa token không đồng nghĩa transcript đã được mã hóa. Bản ghi hỏng hoặc không khớp gốc dự án báo lỗi và được giữ lại để khôi phục, không bị âm thầm thay bằng lịch sử trống.
+## 5. Gọi mô hình không công cụ (Phân tích ngữ nghĩa & Gợi ý commit)
 
-## 5. Sửa, xem diff và hoàn tác
+Các tác vụ sinh văn bản một lượt không cần vòng agent (như **Phân tích ngữ nghĩa** tài liệu/ảnh/đặt tên cụm/xếp hạng PR và **Gợi ý thông điệp commit Git**) được điều phối qua [`nex/generate.ts`](../apps/desktop/src/main/features/agent/nex/generate.ts):
 
-Một tác vụ Sửa có thể kết hợp chỉnh tệp và chạy test, dựa trên quyền đã chọn. **Xem thay đổi** mở diff trong vùng làm việc ở giữa. **Hoàn tác** chỉ áp dụng các checkpoint của tác vụ được chọn; không yêu cầu dự án có Git.
+- Với nhà cung cấp trả phí, nhà cung cấp tuỳ chỉnh và Ollama: gọi `POST /api/experimental/generate/text` (không tạo phiên DB, không gửi danh sách tool, có bước khởi động ấm danh mục model).
+- Với model miễn phí `opencode/*` (khi chưa đăng nhập): do cổng miễn phí yêu cầu cấu trúc phiên tiêu chuẩn, NexGraph tạo một phiên tạm với quyền đọc/shell chỉ khai báo cấu trúc, gọi `POST /api/session/:id/generate` đúng một lượt (**không thực thi bất kỳ tool nào**, không lưu lịch sử) rồi xoá phiên tạm ngay bằng `DELETE /api/session/:id`.
 
-Checkpoint giữ bản gốc trước lần sửa đầu và bản cuối sau các lần ghi của cùng tác vụ. Với lệnh, NexGraph đối chiếu mã nguồn văn bản được phép trước/sau tiến trình, gồm tạo và xóa tệp. Thu thập bị giới hạn 32 MiB và bỏ qua tệp bí mật, binary, dependency cùng đường dẫn sinh tự động. Kết quả công cụ ghi cảnh báo nếu phạm vi checkpoint không đầy đủ.
+## 6. Sửa mã, Checkpoint hoàn tác và ngân sách tác vụ
 
-Hoàn tác kiểm tra phiên bản hiện tại trước khi ghi. Nếu người dùng đã sửa tiếp, tệp đó được giữ nguyên và báo xung đột; các tệp còn đủ điều kiện vẫn có thể khôi phục. Sau sửa hoặc hoàn tác thực tế, NexGraph yêu cầu cập nhật đồ thị. Nếu engine chưa cập nhật được, thay đổi tệp vẫn được giữ và ứng dụng báo cần lập chỉ mục lại.
+- **Xem thay đổi & Hoàn tác:** `CheckpointStore` lưu bản sao tệp trước và sau các thao tác ghi của từng tác vụ trong thư mục `checkpoints/` của phiên (giới hạn 32 MiB, bỏ qua tệp bí mật, nhị phân và thư mục phụ thuộc), cho phép xem diff và **Hoàn tác** theo tác vụ mà không cần Git. Nếu người dùng đã chỉnh sửa tiếp tệp đó, hoàn tác giữ nguyên bản hiện tại và báo xung đột.
+- **Ngân sách & thông báo:** Mặc định mỗi tác vụ giới hạn 30 lượt gọi mô hình, 10 phút và 400.000 token đầu vào (cấu hình được trong **Quyền & giới hạn** khi không có tác vụ chạy). Nút **Dừng** gọi `POST /api/session/:id/interrupt`, từ chối các yêu cầu duyệt đang chờ và dừng tiến trình con. Thông báo hệ thống + âm thanh khi hoàn tất/chờ duyệt có thể bật/tắt trong **Cài đặt → Trợ lý AI → Khi trợ lý xong**.
+- **Chi phí:** Hiển thị ước tính theo bảng giá model nếu có; model miễn phí hiển thị `0`, còn tài khoản gói cước, Ollama cục bộ hoặc endpoint tuỳ chỉnh không khai báo giá hiển thị **Chi phí: chưa xác định**.
 
-## 6. Chạy test và đọc kết quả công cụ
+## 7. Xử lý lỗi thường gặp và kiểm thử
 
-Trong **Quyền & giới hạn**, **Nhận diện lệnh dự án** đọc script `test`, `lint`, `typecheck`, `check`, `build` của `package.json`, hoặc gợi ý pytest theo tệp cấu hình Python. Nó không tự cài dependency hay tự chạy script khi chỉ mở dự án.
+- **`401/403`:** Kiểm tra lại API key, phiên đăng nhập OAuth hoặc quyền dùng model đã chọn.
+- **`429` (`provider.free-limit` hoặc hết hạn mức):** Tầng miễn phí OpenCode có hạn mức theo thời điểm; thử lại sau, chuyển sang model miễn phí khác trong danh sách hoặc chọn nhà cung cấp dự phòng (API key, OAuth, Ollama).
+- **Đích nhận thay đổi (`ai_provider_changed`):** Đăng xuất, đổi tài khoản hoặc đổi Base URL làm consent cũ hết hiệu lực; xác nhận lại hộp thoại đồng ý trước khi gửi tiếp.
+- **Tệp bị chặn hoặc xung đột checkpoint:** Không cho phép ghi `.env`/`.git/hooks`/đường dẫn ngoài dự án; khi có xung đột chỉnh sửa, đối chiếu diff thủ công thay vì ghi đè.
 
-Bật quyền chạy lệnh trong chế độ Sửa, rồi yêu cầu chạy một kiểm tra cụ thể. Công cụ trả exit code, stdout/stderr, thời gian, timeout và trạng thái bị hủy. Exit code khác 0 là kết quả thất bại để model phân tích và sửa tiếp; không được coi việc khởi động được tiến trình là test đã qua. Mỗi lệnh có timeout, tối đa 5 phút; stdout/stderr được giới hạn 64 KiB.
+Các tệp kiểm thử tự động chính cho runtime Nex và bảo mật trợ lý AI:
 
-Không kế thừa key của provider từ môi trường NexGraph vào tiến trình. Các kiểm tra cần dịch vụ, dependency hoặc cấu hình riêng vẫn phải được chuẩn bị trong môi trường dự án. Công cụ không tự cấp quyền cài gói, phát hành hay push Git.
-
-## 7. Theo dõi tác vụ, ngân sách và chi phí
-
-Khung trợ lý hiển thị tác vụ đang chạy/chờ duyệt/hoàn tất/thất bại/đã dừng, số lượt mô hình và các công cụ với args, kết quả cùng thời lượng. **Mở ở vùng làm việc** đưa kết quả dài sang giữa. Thông tin công cụ được giới hạn kích thước và che các khóa đã nhận diện.
-
-Với Pi và Nex, mặc định một tác vụ có 30 lượt gọi mô hình, 10 phút và 400.000 token (cộng dồn đầu vào của mọi lượt gọi tool). Có thể đổi trong **Quyền & giới hạn** khi không có tác vụ đang chạy; giá trị đã đổi được lưu theo dự án và giữ qua lần mở lại app. Đạt giới hạn thời gian/lượt gọi sẽ dừng công việc; **Dừng** hủy suy luận, từ chối yêu cầu duyệt còn chờ và dừng cây tiến trình của tác vụ.
-
-Token được cộng từ usage nhà cung cấp báo sau mỗi phản hồi. Khi API hỗ trợ, NexGraph đặt giới hạn output còn lại; một request đang chạy vẫn có thể vượt tổng ngân sách do input và quy tắc API. Sign in with ChatGPT không nhận trường `max_output_tokens`, nên SDK bỏ trường này; ngân sách token không phải trần thanh toán cứng của nhà cung cấp. Các lượt gọi đã hoàn tất vẫn được ghi usage nếu phần còn lại của tác vụ bị hủy.
-
-Chi phí chỉ là ước tính khi có bảng giá model. Model tùy chỉnh không có giá, tài khoản subscription và Ollama local hiển thị **Chi phí: chưa xác định**, không giả thành `$0`. Model có giá miễn phí được khai báo rõ mới hiển thị 0; hạn mức tài khoản vẫn có thể áp dụng.
-
-Với Antigravity CLI, NexGraph thực thi giới hạn thời gian và nút Dừng. Không áp dụng giả giới hạn số lượt/token của Pi cho CLI khi giao thức không hỗ trợ. Khi ACP không báo số lượt hoặc token thực tế, giao diện không suy ra chúng từ số lần gọi công cụ. `usage_update.used/size` là mức dùng cửa sổ ngữ cảnh, không phải quota ngày. Chi phí và quota Google không được tự ước lượng; usage CLI báo không phải trần thanh toán cứng của tài khoản.
-
-**Vòng context** ở dòng chân khung chat hiện % ngữ cảnh của phiên đang mở (vàng từ 75%, đỏ từ 90%); rê chuột để xem `x / y token (z%)`. Với Pi, số lấy từ `getContextUsage()` của SDK (usage của phản hồi gần nhất cộng ước tính phần tin mới) chia cho cửa sổ của model đang chọn; model tùy chỉnh chưa khai báo cửa sổ thì ẩn vòng thay vì dùng giá trị mặc định 4096. Với Antigravity CLI, số lấy từ `usage_update` mà CLI gửi trong lượt chạy và được lưu cùng hội thoại. Không có số tin cậy (phiên trống, vừa tóm tắt, backend không báo) thì không có vòng, không hiện 0% giả.
-
-**Thông báo khi xong**: khi một lượt trả lời xong, gặp lỗi hoặc chờ duyệt thay đổi mà cửa sổ NexGraph không được chọn, ứng dụng hiện thông báo hệ thống mang tên hội thoại (bấm vào để đưa cửa sổ lên) và, nếu bật, phát một tiếng chuông ngắn riêng cho từng loại. Dừng bằng nút **Dừng** không báo. Hai công tắc nằm ở **Cài đặt → Trợ lý AI → Khi trợ lý xong**; mặc định bật thông báo, tắt âm thanh.
-
-## 8. Lỗi và cách kiểm chứng
-
-- **401/403**: kiểm tra key, tài khoản hoặc quyền dùng model. Đăng nhập lại khi nhà cung cấp yêu cầu.
-- **429**: kiểm tra quota/rate limit; retry của SDK có giới hạn và vẫn chịu ngân sách tác vụ. Lặp yêu cầu không tạo thêm quota.
-- **Trang ChatGPT khóa Tiếp tục, chỉ cho Nâng cấp/Hủy**: tài khoản/workspace/gói đang chọn thiếu quyền dùng gói cho ứng dụng. Hủy luồng và chọn tài khoản đủ điều kiện hoặc phương thức AI khác; không lặp OAuth để cố vượt quyền. [Điều kiện sử dụng gói ChatGPT](https://developers.openai.com/siwc/quickstart).
-- **`invalid_grant` khi đăng nhập ChatGPT**: phiên đổi token chưa thành công. Thử lại từ luồng đăng nhập mới và kiểm tra tài khoản đủ điều kiện; không coi màn hình trình duyệt hoàn tất là đã kết nối.
-- **Đích nhận đã thay đổi**: kiểm tra lại tài khoản/endpoint và xác nhận gửi dữ liệu tới đích mới. Lượt cũ bị dừng.
-- **Checkpoint xung đột**: giữ thay đổi hiện tại, đọc diff và đối chiếu thủ công; không ghi đè bản người dùng chỉ để khôi phục tự động.
-- **Lịch sử hỏng/thiếu tệp**: giữ bản sao dữ liệu trước khi xử lý; không xóa kho token hoặc toàn bộ dữ liệu chỉ để bỏ thông báo lỗi.
-- **Antigravity CLI chưa thiết lập**: dùng nút thiết lập trong kết nối Gemini, cần mạng để tải binary đã ghim. Lỗi kiểm hash không được bỏ qua bằng cách chạy gói chưa xác minh.
-- **Google đã đăng nhập nhưng kiểm tra thất bại**: đọc lỗi quyền, quota hoặc mạng rồi thử lại; chưa kích hoạt cho dự án khi công cụ chưa được xác nhận. Nếu CLI yêu cầu xác thực lại, đăng nhập lại trong luồng Google.
-
-Các kiểm thử tự động dùng Pi SDK, ACP transport, broker MCP và CLI chính thức được ghim. Chúng xác nhận giao thức, lưu/khôi phục lịch sử, cách ly kết nối, quyền ghi/chạy lệnh, checkpoint và giới hạn. Chúng không thay thế nghiệm thu token/model thật của từng nhà cung cấp. Đăng nhập Google hoặc ChatGPT thật cần kiểm riêng trên tài khoản của người dùng; chưa được coi là đạt chỉ vì test giả lập đã qua.
-
-Các tệp kiểm thử chính: `apps/desktop/test/agent-session-pi.test.ts`, `agent-session.test.ts`, `agent-session-store.test.ts`, `task-execution.test.ts`, cùng smoke Electron trong `apps/desktop/src/main/app/smoke-desktop.ts`.
+- [`apps/desktop/test/nex-session.test.ts`](../apps/desktop/test/nex-session.test.ts), [`nex-r2e-security-and-bugs.test.ts`](../apps/desktop/test/nex-r2e-security-and-bugs.test.ts) (H-01 `allowCommands` & lọc env shell, H-02 `resolveInside`/`isProtectedRel`, ảnh đính kèm, `ContextRing`, `setActiveToolsByName`)
+- [`apps/desktop/test/nex-sidecar.test.ts`](../apps/desktop/test/nex-sidecar.test.ts), [`nex-client.test.ts`](../apps/desktop/test/nex-client.test.ts), [`nex-config.test.ts`](../apps/desktop/test/nex-config.test.ts), [`nex-generate.test.ts`](../apps/desktop/test/nex-generate.test.ts)
+- [`apps/desktop/test/nex-accounts.test.ts`](../apps/desktop/test/nex-accounts.test.ts), [`nex-consent-ipc.test.ts`](../apps/desktop/test/nex-consent-ipc.test.ts), [`nex-destination.test.ts`](../apps/desktop/test/nex-destination.test.ts)
+- [`apps/desktop/test/agent-session.test.ts`](../apps/desktop/test/agent-session.test.ts), [`agent-session-store.test.ts`](../apps/desktop/test/agent-session-store.test.ts), [`agent-approval.test.ts`](../apps/desktop/test/agent-approval.test.ts) và smoke bản đóng gói [`apps/desktop/src/main/app/smoke-desktop.ts`](../apps/desktop/src/main/app/smoke-desktop.ts)

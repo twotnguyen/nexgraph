@@ -2,13 +2,13 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Sơ đồ lớp thiết kế NexGraph (ADR 0026)</title>
+  <title>Sơ đồ lớp thiết kế NexGraph</title>
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="820" viewBox="0 0 1100 820" role="img" aria-labelledby="cls-title cls-desc">
-  <title id="cls-title">Sơ đồ lớp thiết kế hệ thống NexGraph theo ranh giới module ADR 0026</title>
-  <desc id="cls-desc">Sơ đồ lớp thiết kế gồm các tầng một chiều của Bộ phân tích Python và các lớp điều phối phía Tiến trình chính Desktop gồm EngineSupervisor, AgentService, NexSidecar, NexSession, ApprovalGate và CitationVerifier.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="860" viewBox="0 0 1140 860" role="img" aria-labelledby="cls-title cls-desc">
+  <title id="cls-title">Sơ đồ lớp thiết kế hệ thống NexGraph theo ranh giới module</title>
+  <desc id="cls-desc">Sơ đồ lớp thiết kế gồm 6 tầng một chiều của Bộ phân tích Python (pipeline kết hợp, SQLite trusted_schema=OFF) và các lớp điều phối phía Electron Main: EngineSupervisor, AgentService, NexSidecar, NexClient, NexSession, ApprovalGate, ProjectFs và SessionStore.</desc>
   <defs>
     <marker id="cls-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
@@ -25,147 +25,179 @@
     <marker id="cls-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
     </marker>
-    <marker id="cls-arr-open" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
-      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#475569" stroke-width="1.3"/>
-    </marker>
   </defs>
-  <rect x="0" y="0" width="1100" height="820" fill="#ffffff"/>
-  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ lớp thiết kế theo ranh giới module (ADR 0026)</text>
-  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Kiến trúc phân tầng Bộ phân tích Python và các lớp điều phối trợ lý AI phía Tiến trình chính Desktop</text>
-  <line x1="32" y1="68" x2="1068" y2="68" stroke="#e2e8f0" stroke-width="1"/>
-  <rect x="32" y="84" width="1036" height="284" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="46" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">BỘ PHÂN TÍCH PYTHON — 6 TẦNG MỘT CHIỀU (INTERFACES → PIPELINE → ANALYSIS → STORAGE)</text>
-  <rect x="32" y="404" width="1036" height="336" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
-  <text x="112" y="426" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">TIẾN TRÌNH CHÍNH DESKTOP — ELECTRON MAIN (PLATFORM &amp; FEATURES/AGENT)</text>
-  <path d="M 264,216 L 312,216" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 524,216 L 572,216" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 784,216 L 832,216" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 196,316 L 196,336 Q 196,344 204,344 L 670,344 Q 678,344 678,336 L 678,316" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#cls-arr)"/>
-  <path d="M 76,444 L 76,316" fill="none" stroke="#2546d8" stroke-width="1.6" marker-start="url(#cls-arr-acc-start)" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 404,504 L 348,504" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#cls-arr)"/>
-  <path d="M 696,504 L 752,504" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#cls-arr-teal)"/>
-  <path d="M 480,568 L 480,612" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
-  <path d="M 860,568 L 860,612" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#cls-arr-teal)"/>
-  <path d="M 636,664 L 568,664" fill="none" stroke="#2546d8" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#cls-arr-acc)"/>
-  <rect x="273" y="192" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="288" y="201" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">JOB</text>
-  <rect x="533" y="192" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="548" y="201" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">RUN</text>
-  <rect x="793" y="192" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="808" y="201" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">SQL</text>
-  <rect x="376" y="324" width="120" height="12" rx="2" fill="#ffffff"/>
-  <text x="436" y="333" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">TRUY VẤN TRỰC TIẾP</text>
-  <rect x="100" y="380" width="84" height="12" rx="2" fill="#ffffff"/>
-  <text x="142" y="389" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">HTTP + TOKEN</text>
-  <rect x="361" y="480" width="30" height="12" rx="2" fill="#ffffff"/>
-  <text x="376" y="489" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">API</text>
-  <rect x="703" y="480" width="42" height="12" rx="2" fill="#ffffff"/>
-  <text x="724" y="489" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">SPAWN</text>
-  <rect x="391" y="584" width="66" height="12" rx="2" fill="#ffffff"/>
-  <text x="424" y="593" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">DUYỆT GHI</text>
-  <rect x="892" y="584" width="48" height="12" rx="2" fill="#ffffff"/>
-  <text x="916" y="593" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">STREAM</text>
-  <rect x="584" y="640" width="36" height="12" rx="2" fill="#ffffff"/>
-  <text x="602" y="649" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">GATE</text>
-  <rect x="52" y="124" width="212" height="192" rx="6" fill="#ffffff"/>
-  <rect x="52" y="124" width="212" height="192" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="53" y="125" width="210" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="52" y1="168" x2="264" y2="168" stroke="#2546d8" stroke-width="1"/>
-  <text x="158" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«interfaces»</text>
-  <text x="158" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApiServer / McpServer</text>
-  <text x="62" y="186" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ routes /v1/* : JSON</text>
-  <text x="62" y="202" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ serveStdio() : void</text>
-  <text x="62" y="218" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ serveHttp(token)</text>
-  <text x="62" y="234" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ tools() : 28 tools</text>
-  <text x="62" y="250" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ hookGuard(event)</text>
-  <rect x="312" y="124" width="212" height="192" rx="6" fill="#ffffff"/>
-  <rect x="312" y="124" width="212" height="192" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="313" y="125" width="210" height="42" rx="5" fill="#f1f5f9"/>
-  <line x1="312" y1="168" x2="524" y2="168" stroke="#64748b" stroke-width="1"/>
-  <text x="418" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«pipeline»</text>
-  <text x="418" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">JobManager / Refresh</text>
-  <text x="322" y="186" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ startIndex(pid) : id</text>
-  <text x="322" y="202" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ startTask(kind, fn)</text>
-  <text x="322" y="218" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ refreshPipeline()</text>
-  <text x="322" y="234" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ cancel(jobId) : void</text>
-  <text x="322" y="250" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ lockWriter(pid)</text>
-  <rect x="572" y="124" width="212" height="192" rx="6" fill="#ffffff"/>
-  <rect x="572" y="124" width="212" height="192" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="573" y="125" width="210" height="42" rx="5" fill="#f1f5f9"/>
-  <line x1="572" y1="168" x2="784" y2="168" stroke="#64748b" stroke-width="1"/>
-  <text x="678" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«analysis»</text>
-  <text x="678" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">AnalysisServices</text>
-  <text x="582" y="186" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ buildArchitecture()</text>
-  <text x="582" y="202" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ analyzeImpact(diff)</text>
-  <text x="582" y="218" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ buildFlows(store)</text>
-  <text x="582" y="234" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ buildContext(q)</text>
-  <text x="582" y="250" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ reviewPr() / tour()</text>
-  <rect x="832" y="124" width="212" height="192" rx="6" fill="#ffffff"/>
-  <rect x="832" y="124" width="212" height="192" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="833" y="125" width="210" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="832" y1="168" x2="1044" y2="168" stroke="#2546d8" stroke-width="1"/>
-  <text x="938" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«storage &amp; indexing»</text>
-  <text x="938" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">GraphStore &amp; Indexer</text>
-  <text x="842" y="186" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ replaceFiles(paths)</text>
-  <text x="842" y="202" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ searchFts(query)</text>
-  <text x="842" y="218" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ neighbors(id, hops)</text>
-  <text x="842" y="234" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ deriveTestedBy()</text>
-  <text x="842" y="250" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ sourcePolicy(path)</text>
-  <rect x="56" y="444" width="292" height="124" rx="6" fill="#ffffff"/>
-  <rect x="56" y="444" width="292" height="124" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <rect x="57" y="445" width="290" height="42" rx="5" fill="#f1f5f9"/>
-  <line x1="56" y1="488" x2="348" y2="488" stroke="#64748b" stroke-width="1"/>
-  <text x="202" y="460" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«platform/engine»</text>
-  <text x="202" y="478" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">EngineSupervisor &amp; Client</text>
-  <text x="66" y="506" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ start() / restart() / stop()</text>
-  <text x="66" y="522" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ request(method, path, body)</text>
-  <text x="66" y="538" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ subscribeEvents() : SSEStream</text>
-  <rect x="404" y="444" width="292" height="124" rx="6" fill="#ffffff"/>
-  <rect x="404" y="444" width="292" height="124" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="405" y="445" width="290" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="404" y1="488" x2="696" y2="488" stroke="#2546d8" stroke-width="1"/>
-  <text x="550" y="460" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent»</text>
-  <text x="550" y="478" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">AgentService (Router)</text>
-  <text x="414" y="506" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ ask(projectId, prompt, mode)</text>
-  <text x="414" y="522" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ switchMode(ask|plan|edit)</text>
-  <text x="414" y="538" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ routeRuntime(nex | fallback)</text>
-  <rect x="752" y="444" width="292" height="124" rx="6" fill="#ffffff"/>
-  <rect x="752" y="444" width="292" height="124" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
-  <rect x="753" y="445" width="290" height="42" rx="5" fill="#f0fdfa"/>
-  <line x1="752" y1="488" x2="1044" y2="488" stroke="#0f766e" stroke-width="1"/>
-  <text x="898" y="460" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent/nex»</text>
-  <text x="898" y="478" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">NexSidecar</text>
-  <text x="762" y="506" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ verifyMachoSha256(bin)</text>
-  <text x="762" y="522" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ spawn(mcpHttpUrl, token)</text>
-  <text x="762" y="538" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ shutdownClean() : Promise</text>
-  <rect x="228" y="612" width="340" height="108" rx="6" fill="#ffffff"/>
-  <rect x="228" y="612" width="340" height="108" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
-  <rect x="229" y="613" width="338" height="42" rx="5" fill="#eef2ff"/>
-  <line x1="228" y1="656" x2="568" y2="656" stroke="#2546d8" stroke-width="1"/>
-  <text x="398" y="628" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent»</text>
-  <text x="398" y="646" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApprovalGate &amp; CheckpointStore</text>
-  <text x="238" y="674" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ requestWriteApproval(diff) : bool</text>
-  <text x="238" y="690" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ preserveEolWrite(file, LF|CRLF)</text>
-  <text x="238" y="706" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ saveCheckpoint() / undoTask()</text>
-  <rect x="636" y="612" width="340" height="108" rx="6" fill="#ffffff"/>
-  <rect x="636" y="612" width="340" height="108" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
-  <rect x="637" y="613" width="338" height="42" rx="5" fill="#f0fdfa"/>
-  <line x1="636" y1="656" x2="976" y2="656" stroke="#0f766e" stroke-width="1"/>
-  <text x="806" y="628" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent»</text>
-  <text x="806" y="646" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">NexSession &amp; CitationVerifier</text>
-  <text x="646" y="674" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ streamTurn(prompt) : AsyncIter</text>
-  <text x="646" y="690" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ verifyCitations(text, engine)</text>
-  <text x="646" y="706" fill="#475569" font-size="9.5" font-family="'JetBrains Mono', ui-monospace, monospace">+ persistTranscriptJsonl(session)</text>
-  <line x1="32" y1="766" x2="1068" y2="766" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="32" y="784" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
-  <rect x="124" y="774" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
-  <text x="148" y="784" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lớp ranh giới / cổng duyệt lõi</text>
-  <rect x="367" y="774" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
-  <text x="391" y="784" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lớp điều phối trợ lý AI (Nex)</text>
-  <line x1="603" y1="780" x2="621" y2="780" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="627" y="784" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Gọi đồng bộ / phụ thuộc trực tiếp</text>
-  <line x1="865" y1="780" x2="883" y2="780" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3"/>
-  <text x="889" y="784" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Truy vấn / ủy quyền kiểm soát</text>
+  <rect x="0" y="0" width="1140" height="860" fill="#ffffff"/>
+  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ lớp thiết kế hệ thống NexGraph (khớp mã nguồn hiện hành)</text>
+  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">6 tầng một chiều Bộ phân tích Python (pipeline kết hợp) và các lớp điều phối Electron Main (runtime duy nhất Nex / OpenCode 2.4.1)</text>
+  <line x1="32" y1="68" x2="1108" y2="68" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- Engine container -->
+  <rect x="32" y="84" width="1076" height="290" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="46" y="106" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">BỘ PHÂN TÍCH PYTHON — 6 TẦNG MỘT CHIỀU (INTERFACES → PIPELINE → ANALYSIS → INDEXING → STORAGE → CORE)</text>
+
+  <!-- Desktop Main container -->
+  <rect x="32" y="408" width="1076" height="378" rx="8" fill="#f6f8fd" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="116" y="430" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">TIẾN TRÌNH CHÍNH DESKTOP — ELECTRON MAIN (PLATFORM &amp; FEATURES/AGENT/NEX)</text>
+
+  <!-- Connectors -->
+  <path d="M 276,220 L 320,220" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
+  <path d="M 544,220 L 588,220" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
+  <path d="M 812,220 L 856,220" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
+  <path d="M 196,324 L 196,348 Q 196,356 204,356 L 692,356 Q 700,356 700,348 L 700,324" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#cls-arr)"/>
+  <!-- Main <-> Engine HTTP -->
+  <path d="M 76,448 L 76,324" fill="none" stroke="#2546d8" stroke-width="1.6" marker-start="url(#cls-arr-acc-start)" marker-end="url(#cls-arr-acc)"/>
+  <!-- AgentService -> EngineSupervisor -->
+  <path d="M 404,516 L 352,516" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#cls-arr)"/>
+  <!-- AgentService -> NexSidecar/NexClient -->
+  <path d="M 716,516 L 768,516" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#cls-arr-teal)"/>
+  <!-- AgentService -> ApprovalGate/ProjectFs -->
+  <path d="M 488,592 L 488,632" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#cls-arr-acc)"/>
+  <!-- NexSidecar/Client -> NexSession -->
+  <path d="M 908,592 L 908,632" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#cls-arr-teal)"/>
+  <!-- NexSession -> ApprovalGate/ProjectFs -->
+  <path d="M 624,704 L 568,704" fill="none" stroke="#2546d8" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#cls-arr-acc)"/>
+
+  <!-- Edge labels -->
+  <rect x="283" y="196" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="298" y="205" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">JOB</text>
+  <rect x="551" y="196" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="566" y="205" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">RUN</text>
+  <rect x="819" y="196" width="30" height="12" rx="2" fill="#ffffff"/>
+  <text x="834" y="205" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SQL</text>
+  <rect x="388" y="336" width="128" height="12" rx="2" fill="#ffffff"/>
+  <text x="452" y="345" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">TRUY VẤN TRỰC TIẾP</text>
+  <rect x="98" y="384" width="90" height="12" rx="2" fill="#ffffff"/>
+  <text x="143" y="393" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HTTP + BEARER</text>
+  <rect x="364" y="492" width="28" height="12" rx="2" fill="#ffffff"/>
+  <text x="378" y="501" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">API</text>
+  <rect x="720" y="492" width="44" height="12" rx="2" fill="#ffffff"/>
+  <text x="742" y="501" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">SIDECAR</text>
+  <rect x="394" y="606" width="84" height="12" rx="2" fill="#ffffff"/>
+  <text x="436" y="615" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">DUYỆT &amp; FS</text>
+  <rect x="918" y="606" width="60" height="12" rx="2" fill="#ffffff"/>
+  <text x="948" y="615" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HTTP/SSE</text>
+  <rect x="572" y="680" width="48" height="12" rx="2" fill="#ffffff"/>
+  <text x="596" y="689" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">KIỂM QUYỀN</text>
+
+  <!-- Engine Box 1: interfaces -->
+  <rect x="52" y="124" width="224" height="200" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
+  <rect x="53" y="125" width="222" height="42" rx="5" fill="#eef2ff"/>
+  <line x1="52" y1="168" x2="276" y2="168" stroke="#2546d8" stroke-width="1"/>
+  <text x="164" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«interfaces»</text>
+  <text x="164" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApiServer / McpServer</text>
+  <text x="62" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ routes /v1/* (Host+Bearer)</text>
+  <text x="62" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ serve_stdio() / serve_http()</text>
+  <text x="62" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ 28 tools (27 RO + remember)</text>
+  <text x="62" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ 6 resources (nexgraph://)</text>
+  <text x="62" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ hook_guard(event, strict)</text>
+  <text x="62" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ PR tools (cwd=root, --)</text>
+
+  <!-- Engine Box 2: pipeline -->
+  <rect x="320" y="124" width="224" height="200" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="321" y="125" width="222" height="42" rx="5" fill="#f1f5f9"/>
+  <line x1="320" y1="168" x2="544" y2="168" stroke="#64748b" stroke-width="1"/>
+  <text x="432" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«pipeline»</text>
+  <text x="432" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">JobManager &amp; Refresh</text>
+  <text x="330" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start_index(graphify_compat)</text>
+  <text x="330" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start_task(kind, fn)</text>
+  <text x="330" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ RefreshService.refresh(pid)</text>
+  <text x="330" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ PageRebuilder.schedule(1.5s)</text>
+  <text x="330" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ cancel(job_id) / lock(pid)</text>
+  <text x="330" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ pipeline_mismatch guard</text>
+
+  <!-- Engine Box 3: analysis -->
+  <rect x="588" y="124" width="224" height="200" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="589" y="125" width="222" height="42" rx="5" fill="#f1f5f9"/>
+  <line x1="588" y1="168" x2="812" y2="168" stroke="#64748b" stroke-width="1"/>
+  <text x="700" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«analysis»</text>
+  <text x="700" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">AnalysisServices</text>
+  <text x="598" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ build_architecture() / map()</text>
+  <text x="598" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ analyze_impact() / changes()</text>
+  <text x="598" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ build_flows() / context()</text>
+  <text x="598" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ write_pipeline_pages(strict)</text>
+  <text x="598" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ review_pr() / global_link()</text>
+  <text x="598" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ SourcePolicy / memory()</text>
+
+  <!-- Engine Box 4: storage & indexing -->
+  <rect x="856" y="124" width="228" height="200" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
+  <rect x="857" y="125" width="226" height="42" rx="5" fill="#eef2ff"/>
+  <line x1="856" y1="168" x2="1084" y2="168" stroke="#2546d8" stroke-width="1"/>
+  <text x="970" y="140" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«indexing, storage &amp; core»</text>
+  <text x="970" y="158" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">GraphStore &amp; HybridIndexer</text>
+  <text x="866" y="188" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ open_graph_db(trusted=OFF)</text>
+  <text x="866" y="206" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ legacy_indexer (FULL_SUPPORT)</text>
+  <text x="866" y="224" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ graphify_import (compat)</text>
+  <text x="866" y="242" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ search_fts() / neighbors()</text>
+  <text x="866" y="260" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ publish_stage() (atomic WAL)</text>
+  <text x="866" y="278" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ adapters/graphify/ (gateway)</text>
+
+  <!-- Main Row 1 Box 1: EngineSupervisor -->
+  <rect x="52" y="448" width="300" height="144" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="53" y="449" width="298" height="42" rx="5" fill="#f1f5f9"/>
+  <line x1="52" y1="492" x2="352" y2="492" stroke="#64748b" stroke-width="1"/>
+  <text x="202" y="464" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«platform/engine &amp; graph-pages»</text>
+  <text x="202" y="482" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">EngineSupervisor &amp; GraphPages</text>
+  <text x="62" y="512" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start() / restart() / stop()</text>
+  <text x="62" y="530" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ request(method, path, body)</text>
+  <text x="62" y="548" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ subscribeEvents() : SSEStream</text>
+  <text x="62" y="566" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ nxpage:// (injectCsp, _libs/)</text>
+
+  <!-- Main Row 1 Box 2: AgentService & SessionStore -->
+  <rect x="404" y="448" width="312" height="144" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
+  <rect x="405" y="449" width="310" height="42" rx="5" fill="#eef2ff"/>
+  <line x1="404" y1="492" x2="716" y2="492" stroke="#2546d8" stroke-width="1"/>
+  <text x="560" y="464" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent»</text>
+  <text x="560" y="482" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">AgentService &amp; SessionStore</text>
+  <text x="414" y="512" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ prompt(pid, text, mode, images)</text>
+  <text x="414" y="530" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ fork(pid, sid) / undoTask()</text>
+  <text x="414" y="548" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ SessionStore (JSONL + ocId)</text>
+  <text x="414" y="566" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ NexConsentStore (provider+acct)</text>
+
+  <!-- Main Row 1 Box 3: NexSidecar & NexClient -->
+  <rect x="768" y="448" width="316" height="144" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+  <rect x="769" y="449" width="314" height="42" rx="5" fill="#f0fdfa"/>
+  <line x1="768" y1="492" x2="1084" y2="492" stroke="#0f766e" stroke-width="1"/>
+  <text x="926" y="464" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent/nex»</text>
+  <text x="926" y="482" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">NexSidecar &amp; NexClient</text>
+  <text x="778" y="512" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ resolveNexBinary(isPackaged)</text>
+  <text x="778" y="530" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ start() / spawnOnce() / stop()</text>
+  <text x="778" y="548" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ createSession() / forkSession()</text>
+  <text x="778" y="566" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ generateText() / sessionGenerate()</text>
+  <text x="778" y="582" fill="#0f766e" font-size="8.8" font-family="'JetBrains Mono', ui-monospace, monospace">+ plugins/nexgraph-shell-env.js</text>
+
+  <!-- Main Row 2 Box 1: ApprovalGate & ProjectFs -->
+  <rect x="148" y="632" width="420" height="136" rx="6" fill="#ffffff" stroke="#2546d8" stroke-width="1.5"/>
+  <rect x="149" y="633" width="418" height="42" rx="5" fill="#eef2ff"/>
+  <line x1="148" y1="676" x2="568" y2="676" stroke="#2546d8" stroke-width="1"/>
+  <text x="358" y="648" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«platform/project-fs &amp; features/agent»</text>
+  <text x="358" y="666" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApprovalGate, ProjectFs &amp; CheckpointStore</text>
+  <text x="160" y="696" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ request(item) / checkCommand(allowCommands)</text>
+  <text x="160" y="714" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ resolveInside(root, rel) / isProtectedRel()</text>
+  <text x="160" y="732" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ writeProjectFile(O_NOFOLLOW, LF|CRLF, hash)</text>
+  <text x="160" y="750" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ CheckpointStore.record() / undo()</text>
+
+  <!-- Main Row 2 Box 2: NexSession & CitationVerifier -->
+  <rect x="624" y="632" width="460" height="136" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+  <rect x="625" y="633" width="458" height="42" rx="5" fill="#f0fdfa"/>
+  <line x1="624" y1="676" x2="1084" y2="676" stroke="#0f766e" stroke-width="1"/>
+  <text x="854" y="648" fill="#475569" font-size="9" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">«features/agent/nex»</text>
+  <text x="854" y="666" fill="#1a2142" font-size="12.5" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">NexSession &amp; CitationVerifier</text>
+  <text x="636" y="696" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ prompt(text, opts) / abort() / dispose()</text>
+  <text x="636" y="714" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ waitForMcpReady() / onPermission(evt)</text>
+  <text x="636" y="732" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ setActiveToolsByName() / getContextUsage()</text>
+  <text x="636" y="750" fill="#475569" font-size="9.2" font-family="'JetBrains Mono', ui-monospace, monospace">+ forkOcSession() / verifyCitations(text, api)</text>
+
+  <!-- Legend -->
+  <line x1="32" y1="806" x2="1108" y2="806" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="32" y="830" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
+  <rect x="124" y="820" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
+  <text x="148" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lớp ranh giới / cổng duyệt &amp; an toàn tệp</text>
+  <rect x="412" y="820" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="436" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Runtime trợ lý AI duy nhất (Nex)</text>
+  <line x1="668" y1="826" x2="686" y2="826" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="692" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phụ thuộc / gọi trực tiếp</text>
+  <line x1="876" y1="826" x2="894" y2="826" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <text x="900" y="830" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Truy vấn / ủy quyền kiểm soát</text>
 </svg>
 </body>
 </html>

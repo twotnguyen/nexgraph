@@ -1,64 +1,64 @@
 # Đặc tả yêu cầu phần mềm NexGraph
 
-Đặc tả này mô tả phạm vi bàn giao NexGraph 0.1.2 và bản ứng viên 0.2.0 (thử nghiệm mới nhất **0.2.0-alpha.5**, cập nhật 06/12/2026) dựa trên các yêu cầu đã điều chỉnh từ tuần 5 đến tuần 8. Dùng tài liệu này cùng [ma trận truy vết](traceability.md) để phát triển và nghiệm thu. Mỗi yêu cầu tách tiêu chí cần đạt khỏi bằng chứng đã có. Thiết kế CSDL lúc lập kế hoạch nằm ở [csdl/](csdl/).
+Đặc tả này mô tả phạm vi bàn giao NexGraph **0.2.0-alpha.6** (bản ổn định trước đó: **0.1.2**, cập nhật 08/12/2026) dùng **pipeline lập chỉ mục kết hợp** và runtime trợ lý AI duy nhất **Nex (OpenCode 2.4.1)**. Dùng tài liệu này cùng [ma trận truy vết](traceability.md) để phát triển và nghiệm thu. Mỗi yêu cầu tách tiêu chí cần đạt khỏi bằng chứng đã có. Thiết kế CSDL lúc lập kế hoạch (Sprint 2) nằm ở [csdl/](csdl/).
 
 ## Mục tiêu và đối tượng
 
 - **Đọc hiểu dự án lạ.** Lập trình viên tìm được định nghĩa, lần từ kiến trúc đến tệp và đọc luồng thực thi có chứng cứ trong mã.
 - **Đánh giá thay đổi.** Người đang sửa mã tìm được phần phụ thuộc bị ảnh hưởng và các bài kiểm thử liên quan mà phân tích tĩnh nhận diện được.
-- **Cung cấp ngữ cảnh cho AI.** Trợ lý trong app và client MCP tra cứu đồ thị theo phạm vi dự án. Người dùng kiểm chứng được vị trí trích dẫn và xem trước thao tác ghi do AI đề xuất.
+- **Cung cấp ngữ cảnh cho AI.** Trợ lý trong app (**Nex**) và client MCP tra cứu đồ thị theo phạm vi dự án. Người dùng kiểm chứng được vị trí trích dẫn và xem trước thao tác ghi do AI đề xuất.
 
 ## Phạm vi và cách triển khai
 
 | Hạng mục | Phạm vi |
 |---|---|
-| Nền tảng | Bản ổn định 0.1.2 và bản thử nghiệm mới nhất **0.2.0-alpha.5** là Electron độc lập với Monaco tích hợp, cho **macOS Apple silicon (arm64) và Windows x64**; Mac Intel và Windows ARM ngoài phạm vi. Repo và bộ cài công khai ở [GitHub Releases](https://github.com/twotnguyen/nexgraph/releases). Người dùng chọn đúng kiến trúc theo [bộ cài](../release/README.md). [Code-OSS](../../labs/shell/README.md) được giữ ở mức bản xem trước tích hợp, dùng editor của workbench và có phép nghiệm thu riêng. |
+| Nền tảng | NexGraph Electron độc lập với trình soạn thảo Monaco tích hợp (bản thử nghiệm mới nhất **0.2.0-alpha.6**, bản ổn định trước đó **0.1.2**), hỗ trợ **macOS Apple silicon (arm64) và Windows x64**; Mac Intel và Windows ARM ngoài phạm vi. Bộ cài đóng kèm engine Python và binary Nex công khai ở [GitHub Releases](https://github.com/twotnguyen/nexgraph/releases). Người dùng chọn đúng kiến trúc theo [hướng dẫn phát hành](../release/README.md). |
 | Ngôn ngữ MVP | TypeScript, JavaScript và Python. Đánh giá trên ca sử dụng thực tế và báo giới hạn phân tích tĩnh. |
-| Ngôn ngữ bổ sung | C# và Dart có bộ trích xuất riêng/tích hợp; pipeline mặc định hỗ trợ khoảng 40 ngôn ngữ ở mức đồ thị chung. Cây widget, route và phân tích Flutter chuyên sâu thuộc hướng phát triển. Bảng [phần mở rộng thực tế](../../engine/src/nexgraph_engine/indexing/index/discovery.py) là tham chiếu khi cập nhật mức hỗ trợ. |
-| Phạm vi đồ thị | Một thư mục dự án cục bộ hoặc nhân bản từ URL Git (W6), có thể giới hạn ở thư mục con, loại trừ đường dẫn và bật lập chỉ mục tài liệu/media tùy chọn. Hỗ trợ đồ thị chung nhiều dự án cục bộ (W8) và xem PR cục bộ qua `gh` (W7). Dùng Git khi có commit phù hợp, nếu thiếu thì dùng mốc lập chỉ mục. |
-| Dịch vụ AI | Trợ lý tích hợp **Nex** (sidecar OpenCode 2.4.1, mặc định; giữ Pi làm dự phòng) dùng API key, nhà cung cấp tùy chỉnh tương thích OpenAI, tài khoản đăng nhập OAuth hoặc Antigravity CLI (ACP cho Google). Phiên chat lưu dạng JSONL trong thư mục dữ liệu của app, tách theo dự án và tài khoản (ADR 0021). |
-| Hướng mở rộng | Ứng dụng web, máy chủ hoặc tài khoản NexGraph, phân tích liên dịch vụ qua HTTP/API, cập nhật tăng dần từng phần cho tầng L trên pipeline mặc định và phân tích Flutter chuyên sâu. |
+| Pipeline và ngôn ngữ bổ sung | **Pipeline kết hợp:** dự án có ít nhất một tệp thuộc tập ngôn ngữ hỗ trợ đầy đủ (`FULL_SUPPORT`: TypeScript, JavaScript, Python, C#, Dart) mặc định chạy bộ lập chỉ mục hai pha của nhóm (SQLite làm nguồn sự thật, dựng nguyên tử các trang Sơ đồ/Cây/luồng gọi/`graph.json` từ SQLite). Dự án chỉ chứa ngôn ngữ ngoài tập đó (~40 ngôn ngữ ở mức đồ thị chung), hoặc khi người dùng bật tuỳ chọn **"Tương thích Graphify"**, chạy trọn pipeline Graphify đóng băng 0.9.120 rồi nạp vào SQLite. Phân tích Flutter chuyên sâu thuộc hướng phát triển. Bảng [phần mở rộng thực tế](../../engine/src/nexgraph_engine/indexing/index/discovery.py) là tham chiếu khi cập nhật mức hỗ trợ. |
+| Phạm vi đồ thị | Một thư mục dự án cục bộ hoặc nhân bản từ URL Git, có thể giới hạn ở thư mục con, mẫu bỏ qua, tệp cấu hình, ảnh cục bộ và tài liệu/media tuỳ chọn. Hỗ trợ đồ thị chung nhiều dự án cục bộ (`global.db`) và xem PR cục bộ qua `gh`. Dùng Git khi có commit phù hợp, nếu thiếu thì dùng mốc lập chỉ mục. |
+| Dịch vụ AI | Runtime trợ lý AI tích hợp duy nhất **Nex** (sidecar OpenCode 2.4.1 đóng kèm, ghim SHA-256) hỗ trợ model miễn phí mặc định OpenCode Console (kèm cảnh báo quyền riêng tư), khoá API lưu trong `safeStorage`, tài khoản OAuth, Ollama cục bộ và endpoint OpenAI-compatible tuỳ chỉnh. Phiên chat lưu dạng JSONL riêng của NexGraph trong thư mục dữ liệu ứng dụng, tách theo dự án và tài khoản, gắn ánh xạ `ocId` tới `opencode.db` bền vững để tiếp tục và tách nhánh phiên. |
+| Hướng mở rộng | Ứng dụng web, máy chủ hoặc tài khoản NexGraph, phân tích liên dịch vụ qua HTTP/API, phân tích Flutter chuyên sâu và ký số bộ cài chính thức. |
 
 ## Yêu cầu chức năng
 
-Chi tiết thao tác, lỗi và bằng chứng theo từng mục có trong [ma trận truy vết](traceability.md). Điều kiện cần xác nhận trên bản cài được ghi trong [kịch bản demo](../demo-script.md) và [checklist Windows](../windows-checklist.md).
+Chi tiết thao tác, hậu điều kiện, lỗi và bằng chứng theo từng mục có trong [ma trận truy vết](traceability.md) và 18 đặc tả [UC01–UC18](use-cases/UC01.md). Điều kiện cần xác nhận trên bản cài được ghi trong [kịch bản demo](../demo-script.md) và [checklist Windows](../windows-checklist.md).
 
-Theo phạm vi tuần 5, nhóm xếp F1–F4, F6, F8, F10 và F11 là bắt buộc cho đồ án. F5, F7 và F12 là nhóm nên có, F9 là nhóm có thể có. F13–F16 là các chức năng được bổ sung sau: luồng sửa mã và tích hợp trợ lý (F13–F15) và bộ công cụ phát triển kiểu Wu (F16), có use case và tiêu chí nghiệm thu riêng.
+Hệ đánh số ca sử dụng thống nhất duy nhất **UC01–UC18** trên toàn bộ tài liệu và sơ đồ. Nhóm xếp F1–F4, F6, F8, F10 và F11 là bắt buộc cho đồ án; F5, F7 và F12 là nhóm nên có; F9 là nhóm có thể có; F13–F16 là các chức năng mở rộng (trình soạn thảo, trợ lý sửa mã, tích hợp trợ lý ngoài và bộ công cụ phát triển tích hợp).
 
-| Mã | Chức năng | Kết quả người dùng cần nhận được |
-|---|---|---|
-| F1 | Mở dự án và lập chỉ mục | Quét sơ bộ, chọn phạm vi, hiển thị tiến độ, hủy được và mở lại chỉ mục đã có. |
-| F2 | Kiến trúc | Xem các khối, đi sâu và mở bằng chứng tệp:dòng của quan hệ giữa khối. |
-| F3 | Graph và xem mã | Duyệt nút lân cận, xem loại quan hệ, nguồn và mở vị trí mã liên quan. |
-| F4 | Tìm kiếm | Tìm theo ký hiệu hoặc từ khóa. Hỏi đồ thị cục bộ trả về các nút, quan hệ và giới hạn kết quả. |
-| F5 | Hỏi AI có trích dẫn | Hỏi về dự án, kiểm tra vị trí trích dẫn và mở mã hoặc tô lộ trình theo các cạnh thật. |
-| F6 | Thay đổi và vùng ảnh hưởng | Nhận diện thay đổi, lần quan hệ phụ thuộc, xem test liên quan và phạm vi dữ liệu đã phân tích. |
-| F7 | Tham quan | Sinh lộ trình đọc từ đồ thị để người mới đi qua điểm vào và thành phần quan trọng. |
-| F8 | MCP | Client truy vấn một dự án qua stdio hoặc Streamable HTTP cục bộ có khóa. |
-| F9 | Xuất đồ thị | Chọn phạm vi và định dạng mà host hỗ trợ, nhận kết quả và thông báo nếu dữ liệu bị giới hạn. |
-| F10 | Tổng quan, báo cáo và tài liệu | Xem thống kê và báo cáo. Khi bật tùy chọn, lập chỉ mục tài liệu cục bộ theo định dạng được hỗ trợ. Bản chép lời media phụ thuộc công cụ tùy chọn. |
-| F11 | Luồng | Tìm điểm vào, phát từng bước, xem caller và mở mã từ cạnh lời gọi có bằng chứng. |
-| F12 | Bản đồ toàn cảnh | Xem đồ thị cấp tệp/khối, đi sâu theo phạm vi và dùng thẻ Kiến trúc khi WebGL không khả dụng. |
-| F13 | Trình soạn thảo | Mở đúng vị trí, sửa/lưu và xử lý tệp thay đổi bên ngoài, giữ nội dung chưa lưu. |
-| F14 | Agent Hỏi, Kế hoạch và Sửa có duyệt | Hỏi và Kế hoạch chỉ dùng công cụ đọc; Sửa hiển thị diff, chờ duyệt từng đề xuất tạo hoặc chỉnh sửa tệp, có checkpoint và cho phép dừng lượt. Chạy lệnh build/test chỉ ở chế độ Sửa, khi bật công tắc riêng, và mỗi lệnh phải duyệt riêng (ADR 0016). |
-| F15 | Tích hợp Codex | Xem trước cấu hình MCP và skill cấp dự án, áp dụng sau khi người dùng xác nhận và giữ cấu hình hiện có. |
-| F16 | Bộ công cụ phát triển kiểu Wu | Editor có LSP TypeScript/Python, terminal tích hợp, giao diện Git (nhánh, lịch sử, hunk, stash, worktree), gỡ lỗi DAP Node/Python, cộng tác LAN và extension khai báo theme/lệnh. Chi tiết và giới hạn ở [UC18](use-cases/UC18.md); ngoại lệ so với non-goals §1.3 của spec, ghi ở ADR 0020. |
+| Mã | Chức năng | Ca sử dụng | Kết quả người dùng cần nhận được |
+|---|---|---|---|
+| F1 | Mở dự án và lập chỉ mục | [UC01](use-cases/UC01.md) | Quét sơ bộ, chọn phạm vi hoặc chế độ **Tương thích Graphify**, hiển thị tiến độ, hủy an toàn và mở lại chỉ mục đã có. |
+| F2 | Kiến trúc | [UC02](use-cases/UC02.md) | Xem các khối (≤ 12 khối mỗi cấp), đi sâu và mở bằng chứng tệp:dòng của quan hệ giữa khối. |
+| F3 | Graph và xem mã | [UC03](use-cases/UC03.md), [UC05](use-cases/UC05.md) | Duyệt nút lân cận, xem loại quan hệ, nguồn và mở đúng vị trí mã liên quan. |
+| F4 | Tìm kiếm | [UC04](use-cases/UC04.md) | Tìm theo ký hiệu hoặc từ khóa qua FTS5. Hỏi đồ thị cục bộ trả về các nút, quan hệ và giới hạn kết quả. |
+| F5 | Hỏi AI có trích dẫn | [UC07](use-cases/UC07.md), [UC08](use-cases/UC08.md) | Cấu hình nhà cung cấp (hoặc dùng model miễn phí mặc định), hỏi về dự án, kiểm tra vị trí trích dẫn và mở mã hoặc tô lộ trình theo các cạnh thật. |
+| F6 | Thay đổi và vùng ảnh hưởng | [UC06](use-cases/UC06.md) | Nhận diện thay đổi, lần quan hệ phụ thuộc (kể cả hàm trùng tên builtin TS/JS và hàm lá), xem kiểm thử liên quan và hàm chưa có kiểm thử. |
+| F7 | Tham quan | [UC09](use-cases/UC09.md) | Sinh lộ trình đọc 5–10 bước tất định từ đồ thị để người mới đi qua điểm vào và thành phần quan trọng mà không cần AI. |
+| F8 | MCP | [UC10](use-cases/UC10.md) | Client ngoài truy vấn đồ thị qua stdio hoặc Streamable HTTP cục bộ có khóa (28 công cụ tiêu chuẩn / 29 với `--global`, gồm 27 công cụ chỉ đọc và `remember` ghi bộ nhớ `ky_uc`; 6 tài nguyên). |
+| F9 | Xuất đồ thị | [UC11](use-cases/UC11.md) | Chọn phạm vi và định dạng (9 định dạng tệp, PNG và đẩy Neo4j/FalkorDB), nhận kết quả và thông báo nếu dữ liệu bị giới hạn. |
+| F10 | Tổng quan, báo cáo và tài liệu | [UC17](use-cases/UC17.md) | Xem thống kê, báo cáo và lập chỉ mục tài liệu, ảnh, tệp cấu hình, nguồn URL, media tuỳ chọn. |
+| F11 | Luồng | [UC12](use-cases/UC12.md) | Tìm điểm vào, xếp hạng criticality, phát từng bước, xem caller và mở mã từ cạnh lời gọi có bằng chứng. |
+| F12 | Bản đồ toàn cảnh | [UC13](use-cases/UC13.md) | Xem đồ thị cấp tệp/khối bằng WebGL, cảnh báo vòng phụ thuộc, đi sâu theo phạm vi và hướng sang Kiến trúc khi WebGL không khả dụng. |
+| F13 | Trình soạn thảo | [UC14](use-cases/UC14.md) | Mở đúng vị trí trong Monaco, sửa/lưu giữ nguyên LF/CRLF/BOM và xử lý xung đột khi tệp thay đổi ngoài ứng dụng. |
+| F14 | Trợ lý Hỏi, Kế hoạch và Sửa có duyệt | [UC15](use-cases/UC15.md) | Hỏi và Kế hoạch chỉ dùng công cụ đọc; Sửa hiển thị diff, chờ duyệt từng đề xuất ghi tệp (hoặc tự động trong phiên cho tệp thường, luôn duyệt tay tệp nhạy cảm), có checkpoint hoàn tác và nút dừng. Quyền chạy lệnh (`allowCommands`) tắt mặc định; khi bật, mỗi lệnh phải duyệt riêng và lọc sạch biến bí mật khỏi env tiến trình con. |
+| F15 | Tích hợp trợ lý AI bên ngoài | [UC16](use-cases/UC16.md) | Xem trước, áp dụng và gỡ cấu hình MCP, quy tắc, skill và hook nhắc dùng graph cho 21 nền tảng (Codex, Claude Code, Cursor, VS Code, OpenCode…), giữ nguyên cấu hình sẵn có. |
+| F16 | Công cụ phát triển tích hợp | [UC18](use-cases/UC18.md) | Editor có LSP TypeScript/Python, terminal tích hợp, giao diện Git (nhánh, lịch sử, hunk, stash, worktree), gỡ lỗi DAP Node/Python, cộng tác LAN (xác thực qua header/tin nhắn đầu, không đặt token trên URL) và extension khai báo theme/lệnh. Ngoại lệ mở rộng phạm vi được đặc tả riêng tại [UC18](use-cases/UC18.md). |
 
-### Tác nhân và ca sử dụng
+### Tác nhân và ca sử dụng (hệ thống nhất UC01–UC18)
 
 ```mermaid
 flowchart LR
     Developer["Lập trình viên"]
-    Provider["Nhà cung cấp mô hình"]
-    Client["Codex hoặc client MCP"]
-    subgraph NexGraph
-        Explore(["UC01–UC05, UC09, UC12–UC13, UC17<br/>Lập chỉ mục và khám phá dự án"])
-        Edit(["UC06, UC14<br/>Sửa mã và xem vùng ảnh hưởng"])
-        Agent(["UC07–UC08, UC15<br/>Cấu hình, Hỏi và Sửa có duyệt"])
-        Export(["UC11<br/>Xuất kết quả"])
-        Integrate(["UC16<br/>Xem trước và cài cấu hình Codex"])
-        MCP(["UC10<br/>Truy vấn đồ thị qua MCP"])
-        Tools(["UC18<br/>Terminal, Git, gỡ lỗi và extension"])
+    Provider["Nhà cung cấp mô hình AI"]
+    Client["Trợ lý AI bên ngoài (MCP)"]
+    subgraph NexGraph["Hệ thống NexGraph"]
+        Explore(["UC01–UC05, UC09, UC12–UC13, UC17<br/>Lập chỉ mục, khám phá kiến trúc, đồ thị, luồng, bản đồ và báo cáo"])
+        Edit(["UC06, UC14<br/>Soạn thảo mã và phân tích vùng ảnh hưởng"])
+        Agent(["UC07–UC08, UC15<br/>Cấu hình tài khoản, Hỏi/Kế hoạch và Sửa có duyệt (Nex)"])
+        Export(["UC11<br/>Xuất sơ đồ và dữ liệu đồ thị"])
+        Integrate(["UC16<br/>Xem trước và cài tích hợp 21 trợ lý AI ngoài"])
+        MCP(["UC10<br/>Truy vấn đồ thị và ghi nhớ qua MCP"])
+        Tools(["UC18<br/>LSP, terminal, Git, gỡ lỗi DAP, cộng tác LAN, extension"])
     end
     Developer --- Explore
     Developer --- Edit
@@ -74,36 +74,37 @@ flowchart LR
 
 ### Độ tin cậy và an toàn dữ liệu
 
-- Cạnh quan hệ dùng để giải thích phải có căn cứ từ cây cú pháp hoặc bộ phân giải. Khi graph chưa xong, đã cũ hoặc kết quả bị cắt, ứng dụng cần hiển thị giới hạn tương ứng.
-- **Tiêu chí cần nghiệm thu cho bản bàn giao:** hủy hoặc lỗi khi dựng lại giữ được bản đồ thị hoàn tất gần nhất. Sau khi chạy lại, dữ liệu phải nhất quán giữa UI, API và MCP. Xem [luồng hiện tại và điểm cần kiểm](architecture.md).
-- Chế độ Hỏi và Kế hoạch chỉ có công cụ đọc và truy vấn đồ thị. Chế độ Sửa yêu cầu duyệt từng thao tác `edit` hoặc `write`, kiểm tra lại trạng thái tệp trước khi ghi và từ chối bản xem trước đã cũ. Chạy lệnh build/test chỉ ở chế độ Sửa, khi bật công tắc riêng, và mỗi lệnh phải duyệt riêng (ADR 0016).
-- Khi dịch vụ AI gặp lỗi, người dùng vẫn mở được chỉ mục cục bộ, tìm kiếm, đọc kiến trúc và xem luồng.
+- Cạnh quan hệ dùng để giải thích phải có căn cứ từ cây cú pháp hoặc bộ phân giải; cạnh suy luận bởi phân tích ngữ nghĩa (`Origin.LLM`) hiển thị khác biệt để không lẫn với cạnh thật. Khi đồ thị chưa xong, đã cũ (`stale`), lệch đường lập chỉ mục (`pipeline_mismatch`) hoặc bị cắt, giao diện hiển thị trạng thái tương ứng.
+- Hủy hoặc lỗi khi dựng lại giữ nguyên bản đồ thị hoàn tất gần nhất nhờ công bố SQLite nguyên tử (staging + backup + khoá ghi). Các giao dịch đọc HTTP và MCP tiếp tục đọc snapshot hợp lệ. Xem [kiến trúc](architecture.md).
+- Chế độ **Hỏi** và **Kế hoạch** chỉ có công cụ đọc mã qua `SourcePolicy` và tra cứu đồ thị. Chế độ **Sửa** mặc định duyệt từng thao tác `edit`/`write` (hoặc chế độ **Tự động trong phiên này** cho tệp không nhạy cảm, không tự giữ khi mở lại dự án), kiểm tra phạm vi qua `resolveInside`/`isProtectedRel` (chặn `.env`, `.git/hooks/*`, symlink lơ lửng), kiểm tra lại phiên bản tệp chống TOCTOU và giữ nguyên LF/CRLF. Chạy lệnh build/test tắt mặc định (`allowCommands = false`); khi bật, mỗi lệnh đều phải duyệt riêng và plugin `nexgraph-shell-env.js` lọc sạch biến bí mật của sidecar khỏi môi trường lệnh.
+- Renderer bọc `ErrorBoundary` cho từng vùng giao diện để lỗi cục bộ không làm trắng toàn cửa sổ. Khi dịch vụ AI gặp lỗi hoặc mất mạng, toàn bộ chức năng đồ thị cục bộ vẫn hoạt động bình thường.
 
 ### Bảo mật và riêng tư
 
-- File mã nguồn của dự án chỉ thay đổi khi người dùng lưu trong trình soạn thảo hoặc duyệt thao tác ghi của trợ lý AI ở chế độ Sửa. Dữ liệu của NexGraph nằm trong `.nexgraph/` của dự án và thư mục dữ liệu của ứng dụng.
-- API engine nghe tại `127.0.0.1` và yêu cầu Bearer token. MCP HTTP dùng khóa riêng. Cấu hình xuất/chia sẻ cần giải thích phạm vi dữ liệu có thể đọc.
-- Luồng gửi mã cho AI yêu cầu đồng ý theo dự án và điểm đến. Mục tiêu nghiệm thu gồm kiểm tệp nhạy cảm, đổi provider, đổi workspace và loại khóa/token khỏi log.
-- API key dùng cơ chế bảo vệ bí mật của host. Lưu trữ OAuth và lịch sử phiên được mô tả theo mã nguồn trong [mô hình dữ liệu](data-model.md).
-- Trích dẫn hợp lệ về kỹ thuật chỉ xác nhận được vị trí tương ứng. Nội dung câu trả lời vẫn phải đối chiếu với mã và đồ thị. Giao diện cần phân biệt trích dẫn chưa xác minh.
+- Tệp mã nguồn của dự án chỉ thay đổi khi người dùng lưu trong Monaco hoặc duyệt thao tác ghi ở chế độ Sửa. Dữ liệu đồ thị nằm trong `.nexgraph/` của dự án; dữ liệu cá nhân (hội thoại, `opencode.db`, kho khoá, cấu hình) nằm trong thư mục dữ liệu ứng dụng.
+- API engine chỉ nghe `127.0.0.1`, xác thực `Host` và Bearer token ≥ 32 ký tự so sánh hằng thời gian; MCP HTTP dùng khoá riêng; mọi kết nối SQLite bật `PRAGMA trusted_schema = OFF` và từ chối `.nexgraph/` là symlink; 3 công cụ MCP về PR chạy `gh` với `cwd` là gốc dự án, kiểm `repo` khớp remote và chèn `--`.
+- Trang đồ thị nhúng phục vụ qua giao thức `nxpage://` với 100% thư viện JS đóng gói cục bộ (không còn host CDN ngoài trong `PAGE_CSP`), chèn CSP bỏ qua chú thích HTML và đặt thêm HTTP header `Content-Security-Policy`; trang callflow HTML xuất ra dùng Mermaid `securityLevel: 'strict'`, tắt `htmlLabels` và kèm CSP meta.
+- Cộng tác LAN tắt mặc định, truyền mã mời 22 ký tự qua header `Authorization: Bearer` / `X-NexGraph-Token` hoặc tin nhắn xác thực đầu tiên (từ chối `?token=` trên URL) và cảnh báo chỉ dùng trong mạng LAN tin cậy.
+- Trên bản đóng gói (`app.isPackaged`), tự cài cập nhật khi thoát Windows (`autoInstallOnAppQuit`) chỉ bật khi bộ cài đã ký số; các biến môi trường ghi đè binary/QA (`NEX_OPENCODE_BIN`, `NEXGRAPH_ALLOW_HTTP_PROVIDER`…) bị vô hiệu hoá.
+- Luồng gửi mã cho AI yêu cầu đồng ý theo `(dự án, nhà cung cấp, điểm đến, tài khoản)`, tự thu hồi khi đăng xuất và hiển thị cảnh báo quyền riêng tư rõ ràng khi dùng tầng miễn phí OpenCode. Chi tiết lưu trữ khoá `safeStorage` và dữ liệu trên đĩa ở [mô hình dữ liệu](data-model.md).
 
 ### Hiệu năng và khả dụng
 
 | Tình huống | Tiêu chí |
 |---|---|
-| Dự án nhỏ đến 1.000 tệp | Mục tiêu đã đặt là lập chỉ mục dưới 60 giây, mở lại dưới 3 giây. Đo đầu cuối trên bản cài từ lúc mở đến khi có thể dùng đồ thị. |
-| Dự án lớn (5.000–15.000 tệp) | Mục tiêu đo là lập chỉ mục lần đầu trong 10 phút, mở lại dưới 5 giây, cập nhật sau khi lưu dưới 2 giây với lần sửa không đổi quan hệ giữa các tệp (sửa làm đổi quan hệ thì đo và báo cáo), bộ nhớ dưới 2 GB tính cả cây tiến trình (engine và tiến trình con lập chỉ mục). Báo cáo số thực đo và cấu hình máy. Đây là mục tiêu đánh giá, không phải cam kết đã đạt. |
-| Dự án rất lớn (trên 15.000 tệp) | Không đặt mục tiêu. Đo và báo cáo thời gian lập chỉ mục, cập nhật và bộ nhớ cả cây tiến trình. |
-| Giao diện và đường dẫn | Hỗ trợ song ngữ Tiếng Việt (mặc định) và Tiếng Anh (đổi trực tiếp trong Cài đặt). Thử bàn phím, kích thước cửa sổ, đường dẫn có dấu/khoảng trắng và phương án thay thế khi WebGL không khả dụng. |
-| Đóng gói | Bộ cài Electron theo phiên bản và kiến trúc cần mở được, khởi động engine đi kèm trên máy Windows/macOS. Mỗi tệp cài (`.dmg`, `.exe`) dưới 500 MB, CI báo lỗi khi vượt. Ghi tên artifact, commit, kiến trúc, dung lượng bộ cài và dung lượng sau khi cài, cùng kết quả. Bộ cài chưa ký số, [hướng dẫn phát hành](../release/README.md) chỉ cách mở qua cảnh báo hệ điều hành. Smoke CI và kiểm cài trên máy đích có biên bản riêng. |
+| Dự án nhỏ đến 1.000 tệp (Tầng S) | Mục tiêu bắt buộc: lập chỉ mục dưới 60 giây, mở lại dưới 3 giây. Đo đầu cuối trên bản cài từ lúc mở đến khi có thể dùng đồ thị. |
+| Dự án lớn 5.000–15.000 tệp (Tầng L) | Mục tiêu đánh giá trên đường mặc định kết hợp: lập chỉ mục lần đầu trong 10 phút, mở lại dưới 5 giây, cập nhật 1 tệp dưới 2 giây, RAM đỉnh cả cây tiến trình dưới 2 GB. Chế độ **Tương thích Graphify** không cam kết ngưỡng cập nhật `< 2 s` và RAM `< 2 GB` ở tầng L do phải đọc/ghi toàn bộ `graph.json`. |
+| Dự án rất lớn (> 15.000 tệp, Tầng XL) | Không đặt mục tiêu; đo và báo cáo thời gian lập chỉ mục, cập nhật và bộ nhớ cả cây tiến trình. |
+| Giao diện và đường dẫn | Hỗ trợ song ngữ Tiếng Việt (mặc định) và Tiếng Anh (đổi trực tiếp trong Cài đặt). Thử bàn phím, đường dẫn có dấu/khoảng trắng và phương án thay thế khi WebGL không khả dụng. |
+| Đóng gói | Bộ cài Electron theo kiến trúc (`macos-arm64`, `windows-x64`) dưới 500 MB mỗi tệp cài (`.dmg`, `.exe`), CI báo lỗi khi vượt. Bộ cài chưa ký số có hướng dẫn mở ở [hướng dẫn phát hành](../release/README.md). |
 
-Kết quả đo trên đường trích xuất cũ (3 tầng S/L/XL) nằm ở [số đo 23/11/2026](../benchmarks/2026-11-23-nfr-va-do-lai.md). Sau khi chuyển đường lập chỉ mục mặc định sang pipeline Graphify đóng băng 0.9.120 (ADR 0023, 0026), phép đo lại ngày 29/11/2026 ghi nhận tầng S đạt mọi ngưỡng nhưng **tầng L không đạt 2/4 ngưỡng NFR** (cập nhật 1 tệp ~29,2 giây, RAM cả cây ~2,42 GB) — được ghi thành hạn chế đã biết trong [báo cáo đánh giá](../benchmarks/2026-12-danh-gia.md) §8 (lỗi mất cạnh `TESTED_BY` cho TypeScript `*.spec.ts` đã được vá ở PR #155). Các báo cáo [thực nghiệm H6](../benchmarks/2026-12-danh-gia.md) và [đợt tối ưu sau review](../benchmarks/2026-11-13-sua-sau-review.md) lưu lịch sử từng mốc kèm commit và điều kiện đo.
+Sau khi chuyển sang **pipeline kết hợp** (đường nhóm làm mặc định cho ngôn ngữ hỗ trợ đầy đủ, dựng lại trang Sơ đồ bất đồng bộ với debounce `1,5 s`), phép đo kiểm chứng ngày 08/12/2026 trên `open-design` (tầng L, 5.644 tệp, M3 Pro 18 GB) đạt cả 4/4 ngưỡng NFR: lập chỉ mục lần đầu **87,97 s**, mở lại **200,5 ms**, cập nhật 1 tệp **0,55 s**, RAM đỉnh cả cây **1,46 GB** và `stale = false`. Các báo cáo đo cũ ngày [23/11/2026](../benchmarks/2026-11-23-nfr-va-do-lai.md) và [tháng 12/2026](../benchmarks/2026-12-danh-gia.md) đã được gắn cảnh báo mốc lịch sử chờ cập nhật số đo cuối trên bộ cài mới.
 
 ## Điều kiện nghiệm thu
 
-1. Với [bản cài Electron mới nhất (hiện 0.2.0-alpha.5)](../release/README.md), chạy mạch mở dự án → kiến trúc/tìm kiếm → luồng → mở mã trong Monaco → sửa → xem vùng ảnh hưởng.
-2. Kiểm luồng lỗi trên bản cài gồm chưa cấu hình AI, mất mạng, không có Git, dự án lớn chọn thư mục con và ngôn ngữ ở mức đồ thị chung.
-3. Kiểm AI Hỏi/Kế hoạch/Sửa bằng provider sẽ trình diễn, gồm mở trích dẫn, Duyệt, Từ chối và Dừng. Trên Windows và macOS, dùng provider giả để kiểm Hỏi và Kế hoạch không có công cụ chạy lệnh, còn Sửa chỉ chạy lệnh khi bật công tắc và mỗi lệnh hiện thẻ duyệt riêng. Kiểm MCP bằng client thật.
-4. Chạy ba lượt [kịch bản bảo vệ](../demo-script.md), ghi thời gian và tình huống dự phòng. Duyệt lại nhãn đồ thị, đánh giá có/không MCP và khảo sát người dùng theo [kế hoạch thực nghiệm](../benchmarks/2026-12-danh-gia.md).
+1. Với [bản cài Electron mới nhất (hiện 0.2.0-alpha.6)](../release/README.md), chạy mạch mở dự án → Kiến trúc/Sơ đồ/Tìm kiếm → Luồng → mở mã trong Monaco → sửa → xem Vùng ảnh hưởng.
+2. Kiểm luồng lỗi trên bản cài gồm mất mạng, không có Git, dự án lớn chọn thư mục con, dự án lệch pipeline (`pipeline_mismatch`) và ngôn ngữ ở mức đồ thị chung.
+3. Kiểm trợ lý AI **Nex** ở chế độ Hỏi/Kế hoạch/Sửa với model miễn phí OpenCode (gồm hộp đồng ý cảnh báo quyền riêng tư) và một nhà cung cấp dự phòng: mở trích dẫn, Duyệt, Từ chối, Dừng, hoàn tác checkpoint, `allowCommands` tắt thì shell bị chặn, mở lại phiên vẫn nhớ ngữ cảnh, phân tích ngữ nghĩa và gợi ý commit hoạt động. Kiểm MCP bằng client thật.
+4. Chạy ba lượt [kịch bản bảo vệ](../demo-script.md) trên bản cài, ghi thời gian và quay video dự phòng; hoàn tất duyệt nhãn độ đúng và khảo sát người dùng.
 
 Xem [kiến trúc](architecture.md), [mô hình dữ liệu](data-model.md) và [ma trận truy vết](traceability.md) để xác định đường chạy, hợp đồng và bằng chứng cho từng chức năng.

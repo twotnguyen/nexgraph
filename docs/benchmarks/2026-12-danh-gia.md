@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Số liệu trong tài liệu này đã lỗi thời (mốc trước 08/12/2026 — chờ số đo mới ở P7):** Các bảng hiệu năng và độ đúng bên dưới đo trước đợt nâng cấp đường lập chỉ mục kết hợp (Luồng P1–P6: đường nhóm là mặc định cho TS/JS/Python/C#/Dart, Graphify cho ngôn ngữ ngoài, thêm tuỳ chọn "Tương thích Graphify", sửa `line_end` hàm lá, khôi phục lời gọi trùng tên builtin TS/JS, dựng trang Sơ đồ/Cây/`graph.json` từ SQLite có debounce sau refresh, vá 5 lỗi engine và H-03). Chờ cập nhật số liệu hiện hành sau lượt đo lại P7.
 
-Tư liệu nội bộ của nhóm: được phép nêu tên các công cụ và dự án tham khảo. Bảng dùng cho báo cáo nộp khoa nằm trong `docs/project/bao-cao-va-tai-lieu.md` mục "Số liệu cho chương 3" (đã thay tên). Mọi số trong tệp này truy được tới tệp thô trong `docs/benchmarks/data/`.
+Tư liệu đo đạc kỹ thuật của nhóm (ghi rõ tên các công cụ và dự án thử nghiệm để tái lập phép đo). Mọi số trong tệp này truy được tới tệp thô trong `docs/benchmarks/data/`.
 
 **Quy tắc ghi số:** mỗi phép đo ghi commit NexGraph, commit dự án, máy, ngày, số lần lặp; trung vị và khoảng min–max khi lặp ≥ 3. Kết quả không đạt mục tiêu vẫn ghi nguyên. Không số nào là ước lượng.
 
@@ -80,7 +80,7 @@ Sau sửa, toàn bộ bộ test engine xanh. Số ở §2.2 đã gồm tác đ�
 
 ### 2.5 Đo lại trên đường nhập đồ thị từ công cụ gốc (02/12/2026)
 
-Sau ADR 0023, đồ thị dựng bằng công cụ trích xuất gốc rồi nạp vào SQLite; id nút đổi sang dạng `src_..._lop#class` và tên đầy đủ của phương thức không kèm lớp, nên `eval_score.py` dựng khoá từ `ten_day_du` cộng lớp chủ (cạnh CONTAINS/DEFINES) và bỏ đích ngoài dự án (nút `concept` của gói, tệp tổng hợp nút ngoài) như quy tắc nhãn. Nhãn giữ nguyên bản sau sửa (không sửa thêm sau khi xem kết quả). NestJS lập chỉ mục bằng engine `662a83b` (v0.2.0-alpha.3), Albion bằng `3473af1`; máy như §1. Số liệu: `data/accuracy/score-*-2026-12-02.json`, `details-*-2026-12-02.json`.
+Sau khi chuyển sang dựng đồ thị bằng công cụ trích xuất gốc rồi nạp vào SQLite (cuối tháng 11/2026); id nút đổi sang dạng `src_..._lop#class` và tên đầy đủ của phương thức không kèm lớp, nên `eval_score.py` dựng khoá từ `ten_day_du` cộng lớp chủ (cạnh CONTAINS/DEFINES) và bỏ đích ngoài dự án (nút `concept` của gói, tệp tổng hợp nút ngoài) như quy tắc nhãn. Nhãn giữ nguyên bản sau sửa (không sửa thêm sau khi xem kết quả). NestJS lập chỉ mục bằng engine `662a83b` (v0.2.0-alpha.3), Albion bằng `3473af1`; máy như §1. Số liệu: `data/accuracy/score-*-2026-12-02.json`, `details-*-2026-12-02.json`.
 
 | Loại | NestJS 23/11 → 02/12 (precision ; recall) | Albion 23/11 → 02/12 |
 |---|---|---|

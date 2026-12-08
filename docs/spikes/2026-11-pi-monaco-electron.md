@@ -1,5 +1,7 @@
 # Spike pi coding-agent SDK + Monaco trong Electron (Task 0)
 
+> **Lưu ý lịch sử:** Đây là ghi chép thử nghiệm kỹ thuật ngày 15/11/2026. Từ tháng 12/2026, NexGraph đã gỡ bỏ hoàn toàn runtime Pi (cùng Antigravity CLI) và chuyển sang dùng duy nhất runtime **Nex** (OpenCode `2.4.1`) — xem [hướng dẫn trợ lý AI](../ai-workbench.md).
+
 **Ngày:** 2026-11-15 · **Máy:** MacBook Apple Silicon, macOS 15.7 (darwin-arm64). Chưa chạy trên Windows.
 **Mã spike:** nhánh `spike/pi-monaco` (worktree `nexgraph-spike-pi`, commit `8210429`, `3f183c6`), không merge.
 

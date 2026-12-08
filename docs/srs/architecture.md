@@ -1,213 +1,180 @@
 # Kiến trúc NexGraph
 
-Tài liệu mô tả mã tại mốc `d26ea62` (origin/main, 03/12/2026; bản thử nghiệm mới nhất **0.2.0-alpha.5**) và bổ sung cho [SRS](SRS.md), [mô hình dữ liệu](data-model.md) và [ranh giới module](../module-boundaries.md). Các thiết kế ở Sprint 2 phản ánh thời điểm lập kế hoạch. Sơ đồ dưới đây lấy điểm vào, hợp đồng và chỗ lưu dữ liệu từ mã hiện hành. [Bản phát hành Electron độc lập và Monaco](../release/README.md) là bản bàn giao chính; Code-OSS là bản xem trước tích hợp (`labs/`).
+Tài liệu mô tả kiến trúc hiện hành của NexGraph (cập nhật 08/12/2026, phiên bản **0.2.0-alpha.6**) và bổ sung cho [SRS](SRS.md), [mô hình dữ liệu](data-model.md), [trợ lý AI](../ai-workbench.md) và [ranh giới module](../module-boundaries.md). Bản bàn giao là ứng dụng **Electron độc lập tích hợp trình soạn thảo Monaco** (nhánh thử nghiệm Code-OSS trước đây đã ngừng và gỡ khỏi kho mã nguồn).
 
-## Thành phần và ranh giới tiến trình
+## 1. Thành phần và ranh giới tiến trình
 
 ```mermaid
 flowchart LR
     Person["Người dùng"]
-    ExtAgent["Agent ngoài dùng MCP"]
-    Provider["Nhà cung cấp mô hình đã chọn"]
-    Repo[("Thư mục nguồn và Git")]
+    ExtAgent["Trợ lý AI bên ngoài (MCP)"]
+    Provider["Nhà cung cấp AI (OpenCode Console / API key / OAuth / Ollama)"]
+    Repo[("Thư mục mã nguồn và Git")]
 
-    subgraph Electron["Electron và Monaco · Bản bàn giao chính"]
-        React["Renderer React<br/>Không gian dự án, đồ thị và sidebar"]
-        Monaco["Monaco tích hợp"]
-        Preload["Preload và NexGraphApi"]
-        Main["Electron main<br/>Đăng ký IPC và quản lý tiến trình"]
-        DevTools["Công cụ phát triển (F16)<br/>LSP · terminal · Git · DAP<br/>cộng tác LAN · extension"]
-        React --> Monaco
+    subgraph Electron["Ứng dụng desktop NexGraph (Electron + Monaco)"]
+        React["Renderer React<br/>WorkspaceScreen (5 custom hook + ErrorBoundary)<br/>Cây tệp · Monaco · Sơ đồ · Kiến trúc · Luồng · Bản đồ · Trợ lý AI"]
+        Preload["Preload & NexGraphApi"]
+        Main["Electron Main (platform & features)<br/>EngineSupervisor · project-fs · nxpage:// (offline)<br/>AccountService · AgentService · ApprovalGate · CheckpointStore"]
+        DevTools["Công cụ phát triển (F16)<br/>LSP · Terminal · Git · DAP<br/>Cộng tác LAN · Extension"]
         React -->|"NexGraphApi"| Preload
-        Preload <-->|"IPC giới hạn kênh"| Main
+        Preload <-->|"IPC kiểm soát kênh"| Main
         Main --> DevTools
     end
 
-    subgraph Hosted["Code-OSS · Bản xem trước tích hợp"]
-        Webview["Webview dùng lại giao diện React"]
-        Editor["Editor của Code-OSS"]
-        Bridge["Extension host<br/>Bộ chuyển tiếp tương thích IPC"]
-        Webview <-->|"postMessage theo kênh"| Bridge
-        Bridge -->|"Mở tệp và chọn dòng"| Editor
+    subgraph NexSidecar["Sidecar trợ lý AI duy nhất: Nex (OpenCode 2.4.1)"]
+        Nex["opencode serve (127.0.0.1, Basic Auth)<br/>chỉ nạp MCP NexGraph (--file-guard strict)<br/>plugins: nexgraph-read-alias · nexgraph-shell-env"]
     end
 
-    subgraph Shared["Mô-đun TypeScript dùng lại ở hai nền"]
-        Services["EngineSupervisor, EngineApi,<br/>watcher, thao tác tệp và tích hợp"]
-        Account["AccountService"]
-        Agent["AgentService · Nex (mặc định)<br/>Pi (dự phòng) · Cổng duyệt"]
-        Services --> Account
-        Services --> Agent
-        Agent --> Account
+    subgraph Python["Bộ phân tích nexgraph-engine (6 tầng một chiều)"]
+        API["FastAPI /v1 (127.0.0.1 + Bearer + Host guard)"]
+        Pipeline["Pipeline kết hợp<br/>Đường nhóm mặc định (FULL_SUPPORT) · Tương thích Graphify<br/>JobManager · RefreshService · PageRebuilder"]
+        Analysis["Phân tích: Kiến trúc · Luồng · Impact · Changes<br/>Bản đồ · Báo cáo · PR (gh) · Ngữ nghĩa · Xuất"]
+        Storage["SQLite v8 (PRAGMA trusted_schema = OFF)<br/>GraphStore · FTS5 · Publication"]
+        MCP["FastMCP (28 công cụ · 29 với --global · 6 tài nguyên)"]
+        API --> Pipeline
+        API --> Analysis
+        MCP --> Analysis
+        Pipeline --> Storage
+        Analysis --> Storage
     end
 
-    subgraph NexSidecar["Sidecar trợ lý Nex (OpenCode 2.4.1)"]
-        Nex["Tiến trình Nex<br/>chỉ nạp MCP NexGraph<br/>--file-guard strict"]
-    end
-
-    subgraph Python["Các điểm vào nexgraph-engine (6 tầng, ADR 0026)"]
-        API["FastAPI serve /v1"]
-        Index["Điều phối pipeline Graphify 0.9.120<br/>(đóng băng) và legacy_indexer"]
-        Query["Truy vấn đồ thị, flow,<br/>kiến trúc, impact và export"]
-        MCP["FastMCP (28 công cụ, 6 tài nguyên)"]
-        API --> Index
-        API --> Query
-        MCP --> Query
-    end
-
-    Graph[("graph.json + graph.db theo dự án")]
-    Registry[("app.db danh bạ dự án")]
-    HostData[("Cấu hình, bí mật và credential của host")]
+    Graph[(".nexgraph/graph.db + trang HTML/graph.json")]
+    Registry[("app.db · global.db")]
+    HostData[("safeStorage · prefs.json · JSONL · opencode.db")]
 
     Person --> React
-    Person --> Webview
-    Main --> Services
-    Bridge --> Services
-    Services <-->|"HTTP Bearer và SSE trên loopback"| API
-    Services <-->|"Đọc, lưu, theo dõi và Git hook"| Repo
-    Agent <-->|"HTTP loopback + duyệt thao tác"| Nex
+    Main <-->|"HTTP Bearer & SSE (loopback)"| API
+    Main <-->|"Đọc/ghi an toàn (O_NOFOLLOW) · watcher · Git hook"| Repo
+    Main <-->|"HTTP Basic + SSE (loopback) · duyệt thao tác"| Nex
     Nex -->|"MCP stdio qua SourcePolicy"| MCP
     Nex -->|"Yêu cầu mô hình sau đồng ý"| Provider
-    Agent -->|"Dự phòng (Pi) gọi đồ thị / mô hình"| API
-    Account <--> HostData
-    ExtAgent <-->|"stdio hoặc Streamable HTTP loopback"| MCP
-    Index -->|"Đọc mã và cập nhật chỉ mục"| Graph
-    Index --> Repo
-    Query -->|"Truy vấn"| Graph
-    Query -->|"Đọc bằng chứng và Git diff"| Repo
+    Main <--> HostData
+    ExtAgent <-->|"stdio hoặc Streamable HTTP (X-API-Key)"| MCP
+    Pipeline -->|"Đọc mã nguồn"| Repo
+    Storage -->|"Công bố nguyên tử"| Graph
+    Analysis -->|"Đọc bằng chứng & Git diff"| Repo
     API --> Registry
 ```
 
-- **Electron** dựng renderer React và Monaco. Cửa sổ bật `contextIsolation`, tắt `nodeIntegration` và bật sandbox của renderer. `preload` công bố `NexGraphApi`. Main được tổ chức theo tính năng (`main/features/<x>`), quản lý tiến trình engine, sidecar Nex, token, thao tác tệp, watcher, thiết lập MCP và agent; tiến trình con chạy dưới allowlist biến môi trường (`platform/process-env.ts`). Mở/lưu tệp dùng gốc tra theo `projectId` và các kiểm tra đường dẫn của dịch vụ tệp. [Main](../../apps/desktop/src/main/index.ts) · [Preload](../../apps/desktop/src/preload/index.ts) · [IPC](../../apps/desktop/src/main/ipc.ts) · [Dịch vụ tệp](../../apps/desktop/src/main/platform/project-fs.ts) · [Luật module](../module-boundaries.md)
-- **Code-OSS** dùng extension host với lớp tương thích `electron`, dùng lại mô-đun main và renderer. Webview gọi các kênh đã đăng ký qua `postMessage`. Editor của nền mở mã và chọn dòng. Code-OSS, extension và Python engine có quy trình đóng gói riêng ở `labs/shell`. [Extension](../../labs/extension/src/extension.ts) · [Lớp tương thích](../../labs/extension/src/electron-host.ts) · [Quy trình build shell](../../labs/shell/README.md)
-- **HTTP nội bộ** chạy tại `127.0.0.1`. Engine báo cổng đang nghe và phục vụ `/v1` với Host hợp lệ và Bearer token. SSE truyền tiến độ và thông báo đồ thị thay đổi. Renderer cũng đọc `/v1/jobs/{id}` qua host để tiếp tục theo dõi nếu mất sự kiện. CLI `refresh` là điểm vào cập nhật độc lập mà Git hook có thể gọi. [CLI engine](../../engine/src/nexgraph_engine/interfaces/cli.py) · [FastAPI](../../engine/src/nexgraph_engine/interfaces/api/app.py) · [SSE](../../engine/src/nexgraph_engine/interfaces/api/routes_events.py) · [Git hook](../../apps/desktop/src/main/features/integrations/git-hook.ts)
-- **Sidecar Nex và MCP:** NexGraph chạy tiến trình phụ thứ hai **Nex** (OpenCode 2.4.1, đóng gói kèm bộ cài) chỉ nạp MCP server của NexGraph (28 công cụ, 29 khi bật `--global`, và 6 tài nguyên). Nex đọc/tìm tệp dự án qua `read_file`/`grep`/`glob` của engine để mọi dữ liệu gửi lên mô hình đều đi qua `SourcePolicy` và che bí mật, kèm `--file-guard strict` yêu cầu tra đồ thị trước khi đọc tệp thô. Runtime **Pi** được giữ làm dự phòng. Agent ngoài kết nối cùng MCP server qua stdio hoặc Streamable HTTP tại `127.0.0.1` (`X-API-Key`). [Nex sidecar](../../apps/desktop/src/main/features/agent/nex/sidecar.ts) · [Nex session](../../apps/desktop/src/main/features/agent/nex/session.ts) · [MCP server](../../engine/src/nexgraph_engine/interfaces/mcp/server.py) · [MCP HTTP phía host](../../apps/desktop/src/main/features/integrations/mcp-http.ts) · [Registry](../../engine/src/nexgraph_engine/storage/store/projects.py)
+- **Renderer React & Monaco (đã tái cấu trúc theo hook & cô lập lỗi):** `WorkspaceScreen.tsx` (< 350 dòng) tách trách nhiệm thành 5 custom hook (`useWorkspaceProject`, `useWorkspaceGraph`, `useWorkspaceEditorTabs`, `useWorkspaceDockAndTasks`, `useWorkspaceCommands`) cùng các component con trong `screens/workspace/` và bọc [`ErrorBoundary`](../../apps/desktop/src/renderer/src/shared/ui/ErrorBoundary.tsx) cho từng vùng giao diện để lỗi cục bộ không đánh sập toàn cửa sổ. Trình soạn thảo Monaco giải phóng đầy đủ listener `stopDiagnostics` trong `dispose()` để tránh rò rỉ bộ nhớ. [WorkspaceScreen](../../apps/desktop/src/renderer/src/app/screens/WorkspaceScreen.tsx) · [Monaco](../../apps/desktop/src/renderer/src/features/editor/monaco.ts)
+- **Electron Main & bảo mật nền tảng:** Cửa sổ bật `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, không expose preload chính vào `<webview>` trang đồ thị. Mọi thao tác đường dẫn tệp dùng `resolveInside`/`isProtectedRel` và ghi chống TOCTOU (`O_NOFOLLOW`, đối chiếu inode/hash, giữ LF/CRLF/BOM) trong [`project-fs.ts`](../../apps/desktop/src/main/platform/project-fs.ts). Các trang đồ thị trong `.nexgraph/` phục vụ qua giao thức `nxpage://<projectId>/` với toàn bộ thư viện JS (`vis-network`, `d3`, `mermaid`) đóng gói cục bộ dưới `_libs/`, **không còn host CDN ngoài trong `PAGE_CSP`**, `injectCsp()` bỏ qua chú thích HTML `<!-- <head> -->` và gắn thêm HTTP header `Content-Security-Policy`. Trên bản đóng gói (`app.isPackaged`), cập nhật Windows chỉ tự cài khi thoát nếu bộ cài đã ký số (`autoInstallOnAppQuit = isSigned`), và các cờ ghi đè QA/binary như `NEX_OPENCODE_BIN` bị vô hiệu hoá. [Main](../../apps/desktop/src/main/index.ts) · [Preload](../../apps/desktop/src/preload/index.ts) · [Trang đồ thị](../../apps/desktop/src/main/features/graph-pages/pages.ts) · [Updater](../../apps/desktop/src/main/app/update/updater.ts)
+- **Sidecar Nex duy nhất (OpenCode 2.4.1):** NexGraph chỉ vận hành một runtime trợ lý AI là **Nex** (đã gỡ Pi và Antigravity CLI). `NexSidecar` khởi chạy binary OpenCode đã ghim SHA-256 ở `127.0.0.1:<random>` với mật khẩu Basic Auth mới mỗi lần chạy và thư mục `HOME`/`XDG_*`/`OPENCODE_CONFIG_DIR` cô lập dưới `<userData>/nex/`. `NexClient` giao tiếp HTTP/SSE (không bao giờ log body `/api/credential`, `/api/provider`, `/api/model`). `NexSession` chờ MCP sẵn sàng (`waitForMcpReady()`), thực thi chính sách công cụ (`setActiveToolsByName` qua `PATCH /api/session/:id`), xác minh đường dẫn qua `resolveInside`/`isProtectedRel`, kiểm `gate.checkCommand` cho mọi yêu cầu `shell` (`allowCommands` tắt mặc định) và nhúng plugin `plugins/nexgraph-shell-env.js` (`ctx.shell.hook("create.before")`) lọc sạch biến môi trường bí mật khỏi tiến trình shell con. [NexSidecar](../../apps/desktop/src/main/features/agent/nex/sidecar.ts) · [NexClient](../../apps/desktop/src/main/features/agent/nex/client.ts) · [NexSession](../../apps/desktop/src/main/features/agent/nex/session.ts) · [Shell Env Plugin](../../apps/desktop/src/main/features/agent/nex/shell-env-plugin.ts)
+- **Engine Python 6 tầng & MCP:** Kiểm soát phụ thuộc một chiều tự động bằng `import-linter` (`interfaces → pipeline → analysis → indexing → storage → core`, cộng cổng duy nhất `adapters/graphify/`). API HTTP nghe `127.0.0.1` với Host guard và Bearer token ≥ 32 ký tự so bằng `hmac.compare_digest`. Máy chủ MCP cung cấp **28 công cụ** (**29** khi bật `--global`, trong đó 27 công cụ chỉ đọc và `remember` ghi vào bảng `ky_uc` của `.nexgraph/graph.db`, không ghi tệp dự án) cùng **6 tài nguyên** (`nexgraph://…`). Với dự án dựng bằng đường mặc định, MCP luôn đi nhánh SQLite thống nhất khớp `SERVER_INSTRUCTIONS`; cả 3 công cụ PR (`list_prs`, `get_pr_impact`, `triage_prs`) chạy qua `analysis/prs/` của nhóm với `cwd = root`, kiểm `repo` khớp remote của dự án và chèn `--`. [FastAPI](../../engine/src/nexgraph_engine/interfaces/api/app.py) · [MCP server](../../engine/src/nexgraph_engine/interfaces/mcp/server.py) · [Ranh giới module](../module-boundaries.md)
 
-## Công cụ phát triển tích hợp (F16, ADR 0020)
+## 2. Công cụ phát triển tích hợp (F16)
 
-Sáu nhóm dưới đây chạy trong tiến trình chính của Electron, cùng tiến trình với dịch vụ tệp và watcher; renderer chỉ mở thẻ và gửi lệnh qua IPC. Mỗi nhóm có lớp quản lý riêng và test riêng.
+Sáu phân hệ phát triển chạy trong tiến trình chính Electron, dùng chung dịch vụ tệp và cơ chế dọn tiến trình con; renderer mở thẻ và giao tiếp qua IPC.
 
-| Nhóm | Lớp quản lý | Cách chạy |
+| Nhóm | Mô-đun chính | Cơ chế chạy và giới hạn bảo mật |
 |---|---|---|
-| LSP | [quản lý LSP](../../apps/desktop/src/main/features/lsp/manager.ts), [kết nối](../../apps/desktop/src/main/features/lsp/connection.ts) | `typescript-language-server` và `pyright` là tiến trình con (stdio), đóng gói trong `asarUnpack`; khai báo `callHierarchy`, `definition`, `references`, `hover`, `completion` |
-| Terminal | [quản lý terminal](../../apps/desktop/src/main/features/terminal/manager.ts) | `node-pty` với shell mặc định của máy; mỗi dự án một phiên, đóng thẻ thì kill tiến trình con |
-| Git | [kho Git](../../apps/desktop/src/main/features/git/repo.ts), [lịch sử](../../apps/desktop/src/main/features/git/history.ts), [hunk](../../apps/desktop/src/main/features/git/hunks.ts), [thao tác](../../apps/desktop/src/main/features/git/operations.ts), [worktree](../../apps/desktop/src/main/features/git/worktree.ts), [permalink](../../apps/desktop/src/main/features/git/permalink.ts) | Gọi `git` CLI của máy; thao tác ghi chỉ chạy khi người dùng xác nhận |
-| Gỡ lỗi | [quản lý gỡ lỗi](../../apps/desktop/src/main/features/debug/manager.ts), [DAP client](../../apps/desktop/src/main/features/debug/dap-client.ts), [adapter](../../apps/desktop/src/main/features/debug/adapters.ts), [cấu hình chạy](../../apps/desktop/src/main/features/debug/launch-config.ts) | DAP trên stdio; js-debug và debugpy tải về lần đầu |
-| Cộng tác LAN | [hub](../../apps/desktop/src/main/features/collab/hub.ts) | WebSocket trong LAN, mã tham gia, không qua máy chủ ngoài |
-| Extension | [registry](../../apps/desktop/src/main/features/extensions/registry.ts) | Khai báo theme và lệnh (`insertText`/`runCommands`); không nạp mã Node tuỳ ý |
+| LSP | [quản lý LSP](../../apps/desktop/src/main/features/lsp/manager.ts), [kết nối](../../apps/desktop/src/main/features/lsp/connection.ts) | `typescript-language-server` và `pyright` chạy qua stdio, đóng gói trong `asarUnpack`; cung cấp `definition`, `references`, `callHierarchy`, `hover`, `completion`. |
+| Terminal | [quản lý terminal](../../apps/desktop/src/main/features/terminal/manager.ts) | `node-pty` với shell mặc định hệ điều hành; mỗi dự án một phiên, đóng thẻ thì dừng tiến trình con. Không phải OS sandbox. |
+| Git | [kho Git](../../apps/desktop/src/main/features/git/repo.ts), [lịch sử](../../apps/desktop/src/main/features/git/history.ts), [hunk](../../apps/desktop/src/main/features/git/hunks.ts), [thao tác](../../apps/desktop/src/main/features/git/operations.ts), [worktree](../../apps/desktop/src/main/features/git/worktree.ts), [permalink](../../apps/desktop/src/main/features/git/permalink.ts) | Gọi `git` CLI cục bộ; thao tác ghi yêu cầu xác nhận từ người dùng. |
+| Gỡ lỗi | [quản lý gỡ lỗi](../../apps/desktop/src/main/features/debug/manager.ts), [DAP client](../../apps/desktop/src/main/features/debug/dap-client.ts), [adapter](../../apps/desktop/src/main/features/debug/adapters.ts), [cấu hình chạy](../../apps/desktop/src/main/features/debug/launch-config.ts) | DAP trên stdio; `js-debug` và `debugpy` tải lần đầu theo SHA-256 cố định. |
+| Cộng tác LAN | [hub](../../apps/desktop/src/main/features/collab/hub.ts) | Tắt mặc định; chỉ nghe địa chỉ IPv4 LAN, xác thực mã mời 22 ký tự qua header `Authorization: Bearer` / `X-NexGraph-Token` hoặc tin nhắn đầu `{ type: 'auth', token }` (từ chối `?token=` trên URL), khoá IP sau 5 lần sai và đóng phiên sau 20 lần sai. Chỉ dùng trong mạng LAN tin cậy vì dùng `ws://`. |
+| Extension | [registry](../../apps/desktop/src/main/features/extensions/registry.ts) | Chỉ khai báo JSON theme và lệnh; không nạp mã Node tuỳ ý, không có marketplace. |
 
-Trạng thái dùng chung của nhóm này nằm trong bộ nhớ tiến trình chính (không vào CSDL), trừ lịch sử phiên chat của agent. Các giới hạn (không marketplace, LSP chỉ TS/JS + Python, terminal không phải sandbox, cộng tác LAN cần mạng tin cậy) ghi ở [UC18](use-cases/UC18.md).
+Chi tiết và giới hạn của F16 nằm ở [UC18](use-cases/UC18.md).
 
-## Mở dự án, lập chỉ mục và xem vùng ảnh hưởng
+## 3. Pipeline kết hợp: lập chỉ mục, cập nhật tăng dần và vùng ảnh hưởng
 
 ```mermaid
 sequenceDiagram
     actor User as Người dùng
-    participant UI as Renderer hoặc webview
-    participant Host as IPC và dịch vụ host
-    participant API as HTTP API và SSE
-    participant Job as Indexer hoặc RefreshService
-    participant Disk as Thư mục dự án
-    participant Stage as SQLite dựng chỉ mục
-    participant DB as SQLite ứng dụng và đồ thị
+    participant UI as Renderer React
+    participant Main as Electron Main
+    participant API as FastAPI /v1 & SSE
+    participant Pipe as JobManager & RefreshService
+    participant Engine as Đường nhóm (mặc định) / Graphify (tương thích)
+    participant DB as SQLite graph.db & .nexgraph/
 
     User->>UI: Chọn thư mục và tùy chọn lập chỉ mục
-    UI->>Host: Mở dự án và yêu cầu lập chỉ mục
-    Host->>API: POST /v1/projects
-    API->>DB: Mở danh bạ và lưu dự án
-    Host->>API: POST /v1/projects/{id}/index
-    API->>Job: Tạo job theo dự án
-    API-->>Host: HTTP 202 và job ID
-    Job->>Disk: Khám phá rồi phân tích từng tệp
-    Job->>Stage: Ghi cấu trúc, ký hiệu và tham chiếu chờ
-    API-->>Host: SSE tiến độ cấu trúc và phân giải
-    Host->>API: GET /v1/jobs/{id} lấy tiến độ hiện tại
-    Host-->>UI: Sự kiện tiến độ
-    Job->>Stage: Phân giải quan hệ, dựng flow, cụm và mốc tệp
-    alt Hoàn tất và công bố
-        Job->>DB: Commit toàn bộ chỉ mục mới bằng SQLite backup
-        API-->>Host: SSE hoàn tất và đồ thị đã đổi
-        Host-->>UI: Cho mở đồ thị vừa công bố
-    else Hủy hoặc lỗi
-        Job->>Stage: Dọn dữ liệu đang dựng
-        API-->>Host: Trạng thái job bị hủy hoặc lỗi
-        Host-->>UI: Giữ quyền mở đồ thị trước đó nếu có
+    UI->>Main: Mở dự án & yêu cầu lập chỉ mục (graphifyCompat?)
+    Main->>API: POST /v1/projects & POST /v1/projects/{id}/index
+    API->>Pipe: Xếp job dưới khoá ghi dự án, trả HTTP 202
+    Pipe->>Engine: Chọn đường theo FULL_SUPPORT hoặc cờ Tương thích Graphify
+    alt Mặc định (dự án có TS/JS/Python/C#/Dart)
+        Engine->>DB: Pha 1 (cấu trúc + line_end AST) & Pha 2 (resolver, builtin, TESTED_BY, cụm, luồng) trên staging
+        Engine->>DB: Công bố SQLite nguyên tử + dựng 4 tệp trang (.nexgraph/graph.json, graph.html, callflow, tree)
+    else Ngôn ngữ ngoài FULL_SUPPORT hoặc bật Tương thích Graphify
+        Engine->>DB: Chạy pipeline Graphify 0.9.120 qua adapters/graphify/ → nạp graph.db nguyên tử (lưu exclude)
     end
-    User->>Disk: Lưu thay đổi vào tệp
-    Disk-->>Host: Sự kiện watcher đã bật
-    Host->>API: POST /v1/projects/{id}/refresh
-    API->>Job: Đối chiếu tệp và phân giải phần bị tác động
-    Job->>DB: Cập nhật đồ thị theo tệp
-    UI->>Host: Mở Thay đổi và vùng ảnh hưởng
-    Host->>API: GET /v1/projects/{id}/changes
-    API->>Disk: So với Git HEAD hoặc mốc chỉ mục
-    API->>DB: Ánh xạ vùng dòng và lan ngược quan hệ
-    API-->>Host: JSON tệp đổi, ký hiệu, ảnh hưởng, test và khoảng trống
-    Host-->>UI: Hiển thị Thay đổi và vùng ảnh hưởng
+    API-->>Main: SSE job_progress & graph_updated
+    Main-->>UI: Mở không gian làm việc (Sơ đồ, Kiến trúc, Luồng, Tìm kiếm)
+    User->>UI: Lưu chỉnh sửa trong Monaco (hoặc sửa trên đĩa)
+    Main->>API: POST /v1/projects/{id}/refresh
+    API->>Pipe: Đối chiếu mã băm tệp thật (loại ZERO_SHA) và phân giải gia tăng
+    Pipe->>DB: Cập nhật SQLite (< 1 s ở tầng L) và hẹn PageRebuilder (debounce 1,5 s) dựng lại trang nền
+    UI->>Main: Mở Vùng ảnh hưởng
+    Main->>API: GET /v1/projects/{id}/changes
+    API->>DB: So Git HEAD hoặc moc_tep → ánh xạ nút → lan ngược phụ thuộc & test liên quan
+    API-->>Main: JSON changed_files, changed_nodes, impacted, tests, test_gaps
+    Main-->>UI: Hiển thị Vùng ảnh hưởng
 ```
 
-Từ ADR 0023 và ADR 0026, **đường lập chỉ mục mặc định** chạy pipeline Graphify vendor đóng băng **0.9.120** qua cổng duy nhất `adapters/graphify/` để dựng `.nexgraph/graph.json` (gom cụm Leiden bằng `graspologic-native`, lùi về Louvain khi thiếu), rồi nạp vào SQLite `graph.db` qua `graphify_import` và bổ sung chỉ mục FTS5, luồng thực thi, tài liệu/media tùy chọn. Bộ trích xuất cũ (`NEXGRAPH_PIPELINE=legacy`, gồm extractor Tree-sitter Dart và bộ phân giải 2 lượt) được giữ song song để đối chiếu và phục vụ các dự án lập chỉ mục trước đó; `RefreshService` tự động đi đúng đường đã dựng `graph.db` (#143). [Cổng Graphify](../../engine/src/nexgraph_engine/adapters/graphify/) · [Nhập đồ thị](../../engine/src/nexgraph_engine/indexing/graphify_import/importer.py) · [Điều phối refresh](../../engine/src/nexgraph_engine/pipeline/refresh_service.py) · [Legacy indexer](../../engine/src/nexgraph_engine/pipeline/legacy_indexer.py) · [Nguồn Graphify](../../engine/third_party/graphify/UPSTREAM.md) · [Cụm](../../engine/src/nexgraph_engine/analysis/arch/communities.py) · [Flow](../../engine/src/nexgraph_engine/analysis/flows/build.py)
+- **Định tuyến pipeline kết hợp:** Dự án có ít nhất một tệp thuộc tập ngôn ngữ hỗ trợ đầy đủ (`FULL_SUPPORT`: TypeScript, JavaScript, Python, C#, Dart) chạy **đường lập chỉ mục của nhóm** làm mặc định (SQLite là nguồn sự thật); dự án chỉ chứa ngôn ngữ khác (~40 ngôn ngữ ở mức đồ thị chung), hoặc khi người dùng chọn **"Tương thích Graphify"** (`graphify_compat: true`), chạy trọn pipeline Graphify đóng băng `0.9.120` qua cổng `adapters/graphify/`. Biến môi trường `NEXGRAPH_PIPELINE` vẫn ép được cả hai chiều khi kiểm thử. [Chọn chế độ](../../engine/src/nexgraph_engine/pipeline/mode.py) · [Điều phối job](../../engine/src/nexgraph_engine/pipeline/job_manager.py)
+- **Không trộn định dạng ID nút giữa hai đường:** Đường nhóm dùng định dạng `<path>::<sym>#<kind>`, còn đường Graphify dùng `<gid>#<kind>`. Nếu mở dự án đã lập chỉ mục bằng đường khác, engine trả `stale = true` kèm `pipeline_mismatch = true` để đề nghị dựng lại, và `POST /refresh` trả `status: "skipped", reason: "pipeline_mismatch"`.
+- **Dựng trang Sơ đồ từ SQLite và bảo toàn ngưỡng cập nhật `< 2 s`:** Cuối mỗi job đường nhóm, `write_pipeline_pages` gọi cầu nối `build_nx` một lần từ SQLite để ghi nguyên tử đủ 4 tệp trong `.nexgraph/` (`graph.json`, `graph.html`, `<project>-callflow.html`, `GRAPH_TREE.html`). Sau `POST /refresh`, `PageRebuilder` dựng lại các trang ở nền với debounce `1,5 s` nên thao tác cập nhật 1 tệp trên tầng L giữ ở mức ~0,55 s và RAM đỉnh ~1,46 GB. Trang callflow HTML xuất ra được hậu xử lý đặt Mermaid `securityLevel: 'strict'`, `htmlLabels: false` và chèn CSP meta chống XSS lưu trữ. [Xuất trang](../../engine/src/nexgraph_engine/analysis/export/run.py) · [Dựng trang nền](../../engine/src/nexgraph_engine/pipeline/pages.py)
+- **Độ chính xác và độ mới đã khắc phục:** `generic.py` tính `line_end` thực từ AST (giúp `GET /changes` nhận đúng hàm lá) và khôi phục lời gọi trần tới hàm trùng tên builtin đa ngôn ngữ (như `hash`) khi hàm đó được khai báo hoặc import trong dự án mà không sửa mã vendor; `real_file_records` lọc bỏ bản ghi ảo `ZERO_SHA` để loại bỏ cảnh báo "Graph cũ" giả trên dự án JS/TS có import gói ngoài; `exclude` được lưu đủ ở cả hai đường; `incremental.py` bảo toàn cạnh chiều vào trên đường Graphify. [Generic indexer](../../engine/src/nexgraph_engine/indexing/index/generic.py) · [Source state](../../engine/src/nexgraph_engine/indexing/index/source_state.py) · [Refresh](../../engine/src/nexgraph_engine/pipeline/refresh_service.py) · [Impact](../../engine/src/nexgraph_engine/analysis/impact/analyze.py)
 
-Trên Windows, engine mặc định trích xuất tuần tự để có tiến độ ngay khi đọc được tệp đầu. `NEXGRAPH_INDEX_WORKERS` cho phép thử nhiều tiến trình khi dự án có đủ tệp mã nguồn và tắt media. Khi tiến trình con không trả kết quả trong giới hạn chờ hoặc thoát đột ngột, engine tiếp tục tuần tự từ tệp đầu tiên chưa ghi. [Chính sách worker](../../engine/src/nexgraph_engine/pipeline/legacy_indexer.py) · [Kiểm thử phục hồi](../../engine/tests/pipeline/test_indexer.py)
-
-Mỗi dự án dùng một khóa ghi chung cho lập chỉ mục đầy đủ, refresh, gom cụm và Git hook. HTTP và MCP tiếp tục đọc `graph.db` trong giao dịch chỉ đọc khi bản mới đang dựng. Lần đầu chỉ hiển thị tiến độ cho tới khi có bản công bố. Khi engine dừng giữa chừng, lần dựng kế tiếp dọn tệp tạm dưới khóa rồi bắt đầu lại. Truy vấn mã vẫn đọc tệp hiện tại trên đĩa và có thể báo dữ liệu chỉ mục cũ hơn nội dung tệp. [Công bố SQLite](../../engine/src/nexgraph_engine/storage/store/publication.py) · [Cổng đọc HTTP](../../engine/src/nexgraph_engine/interfaces/api/routes_graph.py)
-
-Refresh đối chiếu trạng thái và mã băm tệp. Khi ký hiệu thêm, mất hoặc trở nên mơ hồ, một số tệp phụ thuộc cũng được phân tích lại. Changes lấy Git diff khi có thể, dùng mốc full index khi thiếu Git hoặc HEAD. Impact nối vùng dòng với ký hiệu rồi lan ngược các quan hệ phụ thuộc có trọng số để tìm nút bị ảnh hưởng và test liên quan. Xem thay đổi và cập nhật đồ thị là hai tác vụ riêng. Route Changes có thể yêu cầu refresh trước khi tính kết quả. [Refresh](../../engine/src/nexgraph_engine/pipeline/legacy_refresh.py) · [Nguồn diff](../../engine/src/nexgraph_engine/analysis/changes/model.py) · [Impact](../../engine/src/nexgraph_engine/analysis/impact/analyze.py) · [Route Changes](../../engine/src/nexgraph_engine/interfaces/api/routes_changes.py)
-
-## Tài khoản, đồng ý gửi dữ liệu và duyệt thao tác
+## 4. Tài khoản AI, đồng ý gửi dữ liệu và duyệt thao tác (Nex)
 
 ```mermaid
 sequenceDiagram
     actor User as Người dùng
-    participant UI as Cài đặt và panel AI
-    participant Host as AccountService và AgentService
-    participant Nex as Sidecar Nex (hoặc Pi dự phòng)
-    participant MCP as MCP / EngineApi và graph
+    participant UI as Renderer (Cài đặt & Panel AI)
+    participant Main as Electron Main (AccountService · AgentService · ApprovalGate)
+    participant Nex as Sidecar Nex (OpenCode 2.4.1)
+    participant MCP as MCP Server (SourcePolicy · --file-guard strict)
     participant Model as Nhà cung cấp AI
 
-    User->>UI: Chọn tài khoản, mô hình và xác thực
-    UI->>Host: Cấu hình API key, nhà cung cấp tuỳ chỉnh hoặc OAuth
-    Host-->>UI: Trạng thái tài khoản và xác thực
-    User->>UI: Hỏi hoặc yêu cầu sửa
-    UI->>Host: Gửi lời nhắc theo projectId
-    Host->>Host: Kiểm tra đồng ý cho dự án và host
+    User->>UI: Chọn model miễn phí OpenCode hoặc cấu hình API key / OAuth / Ollama
+    UI->>Main: IPC cấu hình tài khoản (API key lưu safeStorage)
+    Main-->>UI: Trạng thái kết nối & danh mục model động
+    User->>UI: Gửi câu hỏi hoặc yêu cầu sửa (có thể kèm ảnh)
+    UI->>Main: IPC agent:prompt (projectId, mode, context, images)
+    Main->>Main: Kiểm tra NexConsentStore theo (project, provider, baseUrl, accountId, freeTier)
     alt Chưa có đồng ý
-        Host-->>UI: Yêu cầu đồng ý
-        User->>UI: Xác nhận hoặc hủy
+        Main-->>UI: Yêu cầu mở ConsentDialog (cảnh báo quyền riêng tư nếu freeTier)
+        User->>UI: Xác nhận hoặc Hủy
         opt Đã xác nhận
-            UI->>Host: Lưu đồng ý và gửi lại lời nhắc
+            UI->>Main: Lưu đồng ý & tiếp tục lượt hỏi
         end
     end
-    opt Có đồng ý và lời nhắc đang hoạt động
-        Host->>Nex: Mở phiên theo chế độ (Hỏi / Kế hoạch / Sửa)
-        Nex->>Model: Gửi lời nhắc và ngữ cảnh
-        opt Mô hình yêu cầu công cụ đọc đồ thị hoặc tệp
-            Model-->>Nex: Gọi công cụ MCP (SourcePolicy + --file-guard strict)
-            Nex->>MCP: Tìm kiếm, lấy ngữ cảnh hoặc đọc tệp đã lọc bí mật
-            MCP-->>Nex: Kết quả cùng vị trí nguồn
+    opt Đã đồng ý
+        Main->>Nex: waitForMcpReady() → mở/tiếp tục phiên (ocId) & POST /api/session/:id/prompt
+        Nex->>Model: Gửi ngữ cảnh (kèm files ảnh nếu có)
+        opt Mô hình gọi công cụ đọc đồ thị / tệp
+            Model-->>Nex: Gọi nexgraph_* hoặc bí danh read
+            Nex->>MCP: Tra đồ thị / đọc tệp đã lọc bí mật
+            MCP-->>Nex: Kết quả kèm vị trí tệp:dòng
             Nex->>Model: Trả kết quả công cụ
         end
-        opt Chế độ Sửa có yêu cầu edit, patch hoặc write
-            Nex->>Host: Yêu cầu quyền ghi tệp
-            Host-->>UI: Bản xem trước diff chờ duyệt
+        opt Chế độ Sửa đề xuất edit / write
+            Nex->>Main: SSE permission.asked (edit/write)
+            Main->>Main: resolveInside & isProtectedRel (chặn .env, .git/hooks, dangling symlink)
+            Main-->>UI: Thẻ duyệt + diff trước/sau
             User->>UI: Duyệt thay đổi hoặc Từ chối
-            UI->>Host: Trả quyết định
-            Host-->>Nex: Cho thực hiện hoặc từ chối (kèm giữ CRLF)
+            UI->>Main: IPC trả quyết định duyệt
+            Main->>Main: Lưu Checkpoint, áp bản vá giữ LF/CRLF (chống TOCTOU)
+            Main-->>Nex: POST /permission/:req/reply (once | reject)
         end
-        opt Chế độ Sửa (đã bật công tắc chạy lệnh) hoặc truy cập web
-            Nex->>Host: Yêu cầu duyệt lệnh / URL tìm kiếm
-            Host-->>UI: Lệnh, tham số, cwd hoặc URL cần duyệt
-            User->>UI: Cho phép hoặc từ chối
-            UI->>Host: Trả quyết định
-            Host-->>Nex: Cho chạy hoặc chặn
+        opt Yêu cầu shell (chỉ khi bật allowCommands) hoặc webfetch / websearch
+            Nex->>Main: SSE permission.asked (shell / web)
+            Main->>Main: gate.checkCommand (từ chối ngay nếu allowCommands = false)
+            Main-->>UI: Thẻ duyệt nguyên văn lệnh / URL
+            User->>UI: Cho phép hoặc Từ chối
+            UI->>Main: IPC trả quyết định
+            Main-->>Nex: Phản hồi quyền (shell chạy qua plugin nexgraph-shell-env.js đã lọc sạch env)
         end
-        Nex-->>Host: Sự kiện và lời đáp
-        Host-->>UI: Hiện lời đáp và trích dẫn đã xác minh
+        Nex-->>Main: SSE session.step.ended (tokens ContextRing) & phản hồi
+        Main->>Main: verifyCitations() & ghi JSONL + ocId (SessionStore)
+        Main-->>UI: Hiển thị phản hồi, trích dẫn đã xác minh & ContextRing
     end
 ```
 
-Chế độ Hỏi và Kế hoạch chỉ cho đọc tệp (qua MCP của engine có `SourcePolicy` và che bí mật) và tra cứu đồ thị. Chế độ Sửa cấp thêm thao tác ghi (`edit`/`patch`/`write`) và chạy lệnh khi bật công tắc riêng; mọi thao tác ghi đều dựng diff chờ duyệt, kiểm lại trạng thái tệp và giữ nguyên định dạng xuống dòng (CRLF/LF). Mọi truy cập web (`webfetch`/`websearch`) của Nex đều phải duyệt ở mọi chế độ. Quyền gửi dữ liệu gắn với dự án, nhà cung cấp và URL đích; các request LLM trực tiếp từ engine đi qua lớp chống SSRF (`url_guard.py`) và chặn chuyển hướng mang header xác thực. [Nex session](../../apps/desktop/src/main/features/agent/nex/session.ts) · [Phiên Pi dự phòng](../../apps/desktop/src/main/features/agent/session.ts) · [Cổng duyệt](../../apps/desktop/src/main/features/agent/approval.ts) · [Công cụ chạy lệnh](../../apps/desktop/src/main/features/agent/process-tools.ts) · [Phạm vi tệp](../../apps/desktop/src/main/features/agent/file-scope.ts) · [Tài khoản và consent](../../apps/desktop/src/main/features/agent/accounts.ts) · [Lọc dữ liệu đồ thị](../../engine/src/nexgraph_engine/analysis/query/model_view.py)
+[AgentService](../../apps/desktop/src/main/features/agent/session.ts) · [NexSession](../../apps/desktop/src/main/features/agent/nex/session.ts) · [ApprovalGate](../../apps/desktop/src/main/features/agent/approval.ts) · [Consent](../../apps/desktop/src/main/features/agent/nex/destination.ts) · [Gọi không tool](../../apps/desktop/src/main/features/agent/nex/generate.ts) · [Kiểm trích dẫn](../../apps/desktop/src/main/features/agent/citations.ts)
 
-## Phạm vi đã có và phần cần kiểm chứng
+## 5. Kiểm chứng và ranh giới tự động
 
-- CI của Electron chạy engine test, desktop test, dựng bộ cài và smoke bản đã giải nén trên macOS/Windows. Kết quả từ máy đích và provider thật cần ghi riêng theo [hướng dẫn bàn giao](../release/README.md). Code-OSS có mã build riêng. Khi xét chuyển thành bản chính, cần CI và smoke độc lập trên hai hệ điều hành, engine kèm bản dựng và biên bản kiểm các luồng người dùng tương ứng. [Workflow](../../.github/workflows/ci.yml) · [Build Code-OSS](../../labs/shell/README.md) · [Windows checklist](../windows-checklist.md)
-- Test tích hợp kiểm tra HTTP và MCP tiếp tục đọc đồ thị đã công bố khi lần dựng mới bị hủy, lỗi hoặc engine bị ngắt. [Kiểm thử công bố](../../engine/tests/pipeline/test_published_index.py)
+- CI chạy 6 check bắt buộc cho PR (`lint`, `module-rules`, `engine` × 2, `desktop` × 2), và chạy đủ trên `main` và tag (kèm `package` × 2 kiểm smoke bộ cài thật với Nex + `fake-llm`, cùng job `e2e` macOS và `audit` không chặn merge). [Workflow CI](../../.github/workflows/ci.yml) · [Kiểm thử](../../docs/testing.md) · [Kiểm thử công bố](../../engine/tests/pipeline/test_published_index.py)

@@ -1,6 +1,6 @@
 # NexGraph — Phân tích chức năng và hồ sơ UML (bản nháp cho báo cáo tuần 2)
 
-> **Cập nhật 2026-11-24:** tài liệu này mô tả lược đồ lúc thiết kế (Sprint 2, 24/10/2026). Mã hiện ở lược đồ đồ thị **v8**, CSDL app **v3**, CSDL graph chung **v1** (`engine/src/nexgraph_engine/core/schema/db.py:8-10`); SQL thiết kế đã cập nhật theo ở `design/database/`.
+> **Cập nhật 2026-12-08 (bản lưu lịch sử Sprint 2):** tài liệu này ghi lại phạm vi thiết kế tuần 2 (24/10/2026, mới gồm tập con `UC01–UC11` và kết nối ACP cũ). **Nguồn sự thật hiện hành** dùng hệ đánh số thống nhất duy nhất **`UC01–UC18`** tại [SRS.md](../SRS.md), [traceability.md](../traceability.md) và [use-cases/UC01.md–UC18.md](../use-cases/UC01.md) (trong đó `UC01–UC11` giữ nguyên mã, bổ sung `UC12–UC18` cho Luồng, Bản đồ toàn cảnh, Trình soạn thảo, Trợ lý Sửa có duyệt qua Nex, Tích hợp trợ lý ngoài, Tổng quan/tài liệu và Công cụ phát triển tích hợp). Các sơ đồ UML Sprint 2 cũ đã chuyển vào `design/diagrams/luu-tru/sprint-2/`; sơ đồ hiện hành nằm ở `design/diagrams/`.
 
 > Bản nháp chờ người dùng duyệt. Cập nhật 2026-10-24. Nền: spec (§3.1 use case, §4 tính năng, §5 kiến trúc), báo cáo tuần 1 (Bảng 2.2, 2.3), hợp đồng API engine v1 trong `plans/2026-10-18-nexgraph-roadmap.md`, CSDL trong `2026-10-24-nexgraph-csdl-*.md`.
 > Tên lớp, thành phần ở §3 (sơ đồ lớp thiết kế) là **đề xuất mức thiết kế**; spec giao việc chốt tên chính xác cho người cài đặt.
@@ -114,7 +114,7 @@ Mỗi use case được đặc tả theo: tác nhân, mô tả, tiền điều k
 
 ## 3. Các sơ đồ UML
 
-Bảng dưới là danh sách hình dự kiến đưa vào báo cáo (Chương 3, mục "Hồ sơ thiết kế"). Tệp nguồn ở `design/diagrams/`, ảnh ở `bao-cao/tuan-02/hinh/`.
+Bảng dưới là danh sách hình lưu từ báo cáo tuần 2 (Sprint 2). Các sơ đồ lịch sử của đợt đó đã chuyển vào `design/diagrams/luu-tru/sprint-2/`; các sơ đồ kiến trúc và UML cập nhật cho hệ thống nhất `UC01–UC18` nằm trực tiếp ở `design/diagrams/` (xem `design/diagrams/README.md`).
 
 | Hình | Loại | Nội dung | Tệp |
 |---|---|---|---|

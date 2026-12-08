@@ -6,111 +6,158 @@
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780" viewBox="0 0 1100 780" role="img" aria-labelledby="seq-title seq-desc">
-  <title id="seq-title">Sơ đồ tuần tự chế độ Sửa có duyệt và bảo toàn CRLF của NexGraph</title>
-  <desc id="seq-desc">Sơ đồ tuần tự mô tả tương tác giữa lập trình viên, giao diện, tiến trình chính với ApprovalGate và Checkpoint, trợ lý AI tích hợp và bộ phân tích khi duyệt hoặc từ chối thao tác sửa tệp và giữ nguyên kết thúc dòng LF/CRLF.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="860" viewBox="0 0 1140 860" role="img" aria-labelledby="seq-title seq-desc">
+  <title id="seq-title">Sơ đồ tuần tự chế độ Sửa có duyệt và bảo toàn CRLF của NexGraph (UC15)</title>
+  <desc id="seq-desc">Sơ đồ tuần tự tuân thủ ranh giới Electron sandbox (Người dùng ↔ Renderer ↔ Main ↔ Nex Sidecar ↔ Engine Python &amp; Đĩa), kiểm tra resolveInside/isProtectedRel, ApprovalGate, CheckpointStore, bảo toàn LF/CRLF và cập nhật Vùng ảnh hưởng.</desc>
   <defs>
     <marker id="seq-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
     </marker>
-    <marker id="seq-arr-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#475569"/>
-    </marker>
     <marker id="seq-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
-    </marker>
-    <marker id="seq-arr-acc-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto">
-      <polygon points="8 0, 0 3, 8 6" fill="#2546d8"/>
     </marker>
     <marker id="seq-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
       <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
     </marker>
-    <marker id="seq-arr-open" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
-      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#475569" stroke-width="1.3"/>
-    </marker>
   </defs>
-  <rect x="0" y="0" width="1100" height="780" fill="#ffffff"/>
-  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ tuần tự: Trợ lý AI chế độ Sửa có duyệt (bảo toàn LF/CRLF)</text>
-  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Cơ chế kiểm soát ghi tệp qua cổng duyệt (ApprovalGate), lưu Checkpoint hoàn tác và cập nhật vùng ảnh hưởng tức thì</text>
-  <line x1="32" y1="68" x2="1068" y2="68" stroke="#e2e8f0" stroke-width="1"/>
-  <rect x="52" y="344" width="996" height="280" rx="8" fill="#f8fafc" stroke="#2546d8" stroke-width="1.2"/>
-  <text x="66" y="366" fill="#475569" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">ALT [NGƯỜI DÙNG PHÊ DUYỆT DIFF]</text>
-  <line x1="52" y1="538" x2="1048" y2="538" stroke="#b45309" stroke-width="1.2" stroke-dasharray="6,4"/>
-  <text x="66" y="558" fill="#b45309" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.05em">[NGƯỜI DÙNG TỪ CHỐI]</text>
-  <line x1="116" y1="156" x2="116" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="328" y1="156" x2="328" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="552" y1="156" x2="552" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="772" y1="156" x2="772" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="980" y1="156" x2="980" y2="692" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <path d="M 116,188 L 328,188" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
-  <path d="M 328,220 L 772,220" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#seq-arr-teal)"/>
-  <path d="M 772,256 L 980,256" fill="none" stroke="#0f766e" stroke-width="1.3" marker-end="url(#seq-arr-teal)"/>
-  <path d="M 772,292 L 552,292" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
-  <path d="M 552,324 L 328,324" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
-  <path d="M 116,402 L 328,402" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
-  <path d="M 328,430 L 552,430" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
-  <path d="M 552,460 L 980,460" fill="none" stroke="#2546d8" stroke-width="1.6" marker-end="url(#seq-arr-acc)"/>
-  <path d="M 980,492 L 552,492" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
-  <path d="M 552,520 L 328,520" fill="none" stroke="#2546d8" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arr-acc)"/>
-  <path d="M 116,586 L 552,586" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
-  <path d="M 552,610 L 772,610" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
-  <path d="M 772,664 L 116,664" fill="none" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
-  <rect x="159" y="168" width="126" height="12" rx="2" fill="#ffffff"/>
-  <text x="222" y="177" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">1. NHẬP YÊU CẦU SỬA</text>
-  <rect x="451" y="200" width="198" height="12" rx="2" fill="#ffffff"/>
-  <text x="550" y="209" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">2. GỬI TÁC VỤ SỬA (IPC → SIDECAR)</text>
-  <rect x="798" y="236" width="156" height="12" rx="2" fill="#ffffff"/>
-  <text x="876" y="245" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">3. TRA CỨU MCP &amp; ĐỌC TỆP</text>
-  <rect x="566" y="272" width="192" height="12" rx="2" fill="#ffffff"/>
-  <text x="662" y="281" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">4. ĐỀ XUẤT BẢN VÁ (EDIT/WRITE)</text>
-  <rect x="341" y="304" width="198" height="12" rx="2" fill="#ffffff"/>
-  <text x="440" y="313" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">5. MỞ THẺ DUYỆT + DIFF TRƯỚC/SAU</text>
-  <rect x="174" y="382" width="96" height="12" rx="2" fill="#ffffff"/>
-  <text x="222" y="391" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">6A. CHỌN DUYỆT</text>
-  <rect x="368" y="410" width="144" height="12" rx="2" fill="#ffffff"/>
-  <text x="440" y="419" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">7A. XÁC NHẬN PHÊ DUYỆT</text>
-  <rect x="685" y="440" width="162" height="12" rx="2" fill="#ffffff"/>
-  <text x="766" y="449" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">8A. CHECKPOINT &amp; GHI CRLF</text>
-  <rect x="679" y="472" width="174" height="12" rx="2" fill="#ffffff"/>
-  <text x="766" y="481" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">9A. REFRESH + IMPACT &amp; TEST</text>
-  <rect x="353" y="500" width="174" height="12" rx="2" fill="#ffffff"/>
-  <text x="440" y="509" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">10A. CẬP NHẬT DIFF &amp; IMPACT</text>
-  <rect x="256" y="566" width="156" height="12" rx="2" fill="#ffffff"/>
-  <text x="334" y="575" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">6B. TỪ CHỐI → GIỮ NGUYÊN</text>
-  <rect x="578" y="590" width="168" height="12" rx="2" fill="#ffffff"/>
-  <text x="662" y="599" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">7B. BÁO TỪ CHỐI (DỪNG GHI)</text>
-  <rect x="357" y="644" width="174" height="12" rx="2" fill="#ffffff"/>
-  <text x="444" y="653" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.03em">8. TRẢ LỜI &amp; TRÍCH DẪN THẬT</text>
-  <rect x="44" y="92" width="144" height="64" rx="6" fill="#ffffff"/>
-  <rect x="44" y="92" width="144" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="58" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Lập trình viên</text>
-  <text x="58" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Người dùng</text>
-  <rect x="244" y="92" width="168" height="64" rx="6" fill="#ffffff"/>
-  <rect x="244" y="92" width="168" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="258" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Giao diện &amp; Editor</text>
-  <text x="258" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Diff / Vùng ảnh hưởng</text>
-  <rect x="464" y="92" width="176" height="64" rx="6" fill="#ffffff"/>
-  <rect x="464" y="92" width="176" height="64" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="478" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Tiến trình chính</text>
-  <text x="478" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">ApprovalGate · Checkpoint</text>
-  <rect x="688" y="92" width="168" height="64" rx="6" fill="#ffffff"/>
-  <rect x="688" y="92" width="168" height="64" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
-  <text x="702" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý AI (Nex)</text>
-  <text x="702" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Chế độ Sửa (Sidecar)</text>
-  <rect x="904" y="92" width="152" height="64" rx="6" fill="#ffffff"/>
-  <rect x="904" y="92" width="152" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="918" y="118" fill="#1a2142" font-size="13" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Engine &amp; Đĩa</text>
-  <text x="918" y="136" fill="#475569" font-size="11" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">MCP · SQLite · Tệp</text>
-  <line x1="32" y1="726" x2="1068" y2="726" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="32" y="744" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
-  <rect x="124" y="734" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
-  <text x="148" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Cổng duyệt &amp; ghi tệp an toàn</text>
-  <rect x="354" y="734" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
-  <text x="378" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Trợ lý AI &amp; truy vấn đồ thị</text>
-  <line x1="577" y1="740" x2="595" y2="740" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="601" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Yêu cầu / hành động đồng bộ</text>
-  <line x1="800" y1="740" x2="818" y2="740" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="4,3"/>
-  <text x="824" y="744" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phản hồi / sự kiện cập nhật</text>
+  <rect x="0" y="0" width="1140" height="860" fill="#ffffff"/>
+  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ tuần tự: Chế độ Sửa có duyệt — UC15 (tuân thủ ranh giới Electron sandbox)</text>
+  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Mọi tương tác đi qua Renderer ↔ IPC ↔ Main (resolveInside · isProtectedRel · ApprovalGate · CheckpointStore · nexgraph-shell-env.js)</text>
+  <line x1="32" y1="68" x2="1108" y2="68" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- ALT block -->
+  <rect x="44" y="424" width="1052" height="278" rx="8" fill="#f8fafc" stroke="#2546d8" stroke-width="1.2"/>
+  <text x="58" y="444" fill="#2546d8" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">ALT [NGƯỜI DÙNG CHỌN DUYỆT THAY ĐỔI]</text>
+  <line x1="44" y1="596" x2="1096" y2="596" stroke="#b45309" stroke-width="1.2" stroke-dasharray="6,4"/>
+  <text x="58" y="614" fill="#b45309" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.05em">[NGƯỜI DÙNG TỪ CHỐI HOẶC TỆP BỊ CHẶN (.ENV / .GIT/HOOKS / DANGLING SYMLINK)]</text>
+
+  <!-- Lifelines: x = 112, 330, 570, 810, 1020 -->
+  <line x1="112" y1="156" x2="112" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="330" y1="156" x2="330" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="570" y1="156" x2="570" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="810" y1="156" x2="810" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <line x1="1020" y1="156" x2="1020" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+
+  <!-- 1. User -> Renderer -->
+  <path d="M 112,186 L 330,186" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
+  <rect x="136" y="168" width="170" height="12" rx="2" fill="#ffffff"/>
+  <text x="221" y="177" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">1. NHẬP YÊU CẦU (CHẾ ĐỘ SỬA)</text>
+
+  <!-- 2. Renderer -> Main (IPC) -->
+  <path d="M 330,218 L 570,218" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
+  <rect x="352" y="200" width="196" height="12" rx="2" fill="#ffffff"/>
+  <text x="450" y="209" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">2. IPC agent:prompt (KIỂM CONSENT)</text>
+
+  <!-- 3. Main -> Nex -->
+  <path d="M 570,250 L 810,250" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#seq-arr-teal)"/>
+  <rect x="584" y="232" width="212" height="12" rx="2" fill="#ffffff"/>
+  <text x="690" y="241" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">3. waitForMcpReady() &amp; POST /prompt</text>
+
+  <!-- 4. Nex -> Engine -->
+  <path d="M 810,282 L 1020,282" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#seq-arr-teal)"/>
+  <rect x="828" y="264" width="174" height="12" rx="2" fill="#ffffff"/>
+  <text x="915" y="273" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">4. MCP nexgraph_* (SourcePolicy)</text>
+
+  <!-- 5. Nex -> Main (permission.asked) -->
+  <path d="M 810,318 L 570,318" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
+  <rect x="590" y="300" width="200" height="12" rx="2" fill="#ffffff"/>
+  <text x="690" y="309" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">5. SSE permission.asked (edit/write)</text>
+
+  <!-- 6. Main self-check: resolveInside & isProtectedRel -->
+  <path d="M 570,340 L 620,340 L 620,362 L 570,362" fill="none" stroke="#2546d8" stroke-width="1.4" marker-end="url(#seq-arr-acc)"/>
+  <rect x="626" y="344" width="270" height="14" rx="2" fill="#eef2ff" stroke="#c7d2fe" stroke-width="0.8"/>
+  <text x="761" y="354" fill="#1a2142" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">6. resolveInside + isProtectedRel (chặn .env/symlink)</text>
+
+  <!-- 7. Main -> Renderer (ApprovalCard + diff) -->
+  <path d="M 570,396 L 330,396" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
+  <rect x="348" y="378" width="204" height="12" rx="2" fill="#ffffff"/>
+  <text x="450" y="387" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">7. MỞ THẺ DUYỆT + DIFF TRƯỚC/SAU</text>
+
+  <!-- Branch A: Approved -->
+  <!-- 8A. User -> Renderer -->
+  <path d="M 112,474 L 330,474" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
+  <rect x="150" y="456" width="142" height="12" rx="2" fill="#ffffff"/>
+  <text x="221" y="465" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">8A. BẤM DUYỆT THAY ĐỔI</text>
+
+  <!-- 9A. Renderer -> Main -->
+  <path d="M 330,504 L 570,504" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
+  <rect x="372" y="486" width="156" height="12" rx="2" fill="#ffffff"/>
+  <text x="450" y="495" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">9A. IPC XÁC NHẬN PHÊ DUYỆT</text>
+
+  <!-- 10A. Main -> Engine & Disk -->
+  <path d="M 570,536 L 1020,536" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
+  <rect x="658" y="518" width="274" height="12" rx="2" fill="#ffffff"/>
+  <text x="795" y="527" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">10A. CHECKPOINT + GHI CRLF (O_NOFOLLOW) + REFRESH</text>
+
+  <!-- 11A. Main -> Nex -->
+  <path d="M 570,570 L 810,570" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
+  <rect x="600" y="552" width="180" height="12" rx="2" fill="#ffffff"/>
+  <text x="690" y="561" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">11A. POST /permission/reply (once)</text>
+
+  <!-- Branch B: Rejected (strictly User -> Renderer -> Main -> Nex) -->
+  <!-- 8B. User -> Renderer -->
+  <path d="M 112,644 L 330,644" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
+  <rect x="166" y="626" width="110" height="12" rx="2" fill="#ffffff"/>
+  <text x="221" y="635" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">8B. BẤM TỪ CHỐI</text>
+
+  <!-- 9B. Renderer -> Main -->
+  <path d="M 330,666 L 570,666" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
+  <rect x="358" y="648" width="184" height="12" rx="2" fill="#ffffff"/>
+  <text x="450" y="657" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">9B. IPC TỪ CHỐI (GIỮ NGUYÊN TỆP)</text>
+
+  <!-- 10B. Main -> Nex -->
+  <path d="M 570,688 L 810,688" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
+  <rect x="594" y="670" width="192" height="12" rx="2" fill="#ffffff"/>
+  <text x="690" y="679" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">10B. POST /permission/reply (reject)</text>
+
+  <!-- Final response strictly Nex -> Main -> Renderer -> User -->
+  <!-- 12. Nex -> Main -->
+  <path d="M 810,726 L 570,726" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
+  <rect x="594" y="708" width="192" height="12" rx="2" fill="#ffffff"/>
+  <text x="690" y="717" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">12. SSE step.ended (tokens) &amp; ĐÁP</text>
+
+  <!-- 13. Main -> Renderer -->
+  <path d="M 570,754 L 330,754" fill="none" stroke="#2546d8" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#seq-arr-acc)"/>
+  <rect x="342" y="736" width="216" height="12" rx="2" fill="#ffffff"/>
+  <text x="450" y="745" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">13. verifyCitations + JSONL + IMPACT</text>
+
+  <!-- 14. Renderer -> User -->
+  <path d="M 330,780 L 112,780" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
+  <rect x="130" y="762" width="182" height="12" rx="2" fill="#ffffff"/>
+  <text x="221" y="771" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">14. HIỆN TRÍCH DẪN &amp; CONTEXTRING</text>
+
+  <!-- Lifeline Headers -->
+  <rect x="44" y="92" width="136" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="112" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Lập trình viên</text>
+  <text x="112" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Tác nhân</text>
+
+  <rect x="234" y="92" width="192" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="330" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Renderer (Sandbox)</text>
+  <text x="330" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Monaco · Diff · AgentPanel</text>
+
+  <rect x="466" y="92" width="208" height="64" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="570" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Electron Main</text>
+  <text x="570" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApprovalGate · project-fs · CP</text>
+
+  <rect x="716" y="92" width="188" height="64" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="810" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Sidecar Nex</text>
+  <text x="810" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">OpenCode 2.4.1 (shell-env)</text>
+
+  <rect x="944" y="92" width="152" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
+  <text x="1020" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Engine &amp; Đĩa</text>
+  <text x="1020" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">MCP · SQLite · Tệp</text>
+
+  <!-- Legend -->
+  <line x1="32" y1="810" x2="1108" y2="810" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="32" y="834" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
+  <rect x="124" y="824" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
+  <text x="148" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Kiểm soát ghi tệp &amp; duyệt (Main)</text>
+  <rect x="378" y="824" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="402" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sidecar Nex &amp; MCP (allowCommands tắt mặc định)</text>
+  <line x1="726" y1="830" x2="744" y2="830" stroke="#2546d8" stroke-width="1.5"/>
+  <text x="750" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Yêu cầu đồng bộ</text>
+  <line x1="882" y1="830" x2="900" y2="830" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <text x="906" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phản hồi / SSE</text>
 </svg>
 </body>
 </html>
