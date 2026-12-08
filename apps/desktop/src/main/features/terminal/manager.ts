@@ -5,6 +5,7 @@ import type { TaskDefinition } from '@nexgraph/contracts/api'
 import { resolveInside } from '../../platform/project-fs'
 import { userShellEnv } from '../../platform/process-env'
 import { shellQuote } from './quote'
+import { sanitizeTaskEnv } from './tasks'
 import { UserError } from '../../platform/user-error'
 
 type PtyModule = typeof import('node-pty')
@@ -83,8 +84,8 @@ export class TerminalManager {
         cols: Math.max(2, Math.floor(cols) || 80),
         rows: Math.max(1, Math.floor(rows) || 24),
         cwd,
-        // Shell của người dùng: giữ env người dùng (CLI aws/gh/npm của họ cần), chỉ bỏ NEXGRAPH_TOKEN.
-        env: userShellEnv(process.env, { ...task?.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'NexGraph' }) as Record<string, string>
+        // Shell của người dùng: giữ env người dùng (CLI aws/gh/npm của họ cần), lọc biến nguy hiểm từ task.env và NEXGRAPH_TOKEN.
+        env: userShellEnv(process.env, { ...sanitizeTaskEnv(task?.env), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'NexGraph' }) as Record<string, string>
       })
     } catch (error) {
       throw new UserError('terminal_spawn', `Không mở được ${program}: ${error instanceof Error ? error.message : String(error)}`)

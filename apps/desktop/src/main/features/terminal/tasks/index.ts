@@ -108,6 +108,56 @@ export function parseJsonc(input: string): unknown {
   return JSON.parse(json.replace(/^\uFEFF/, ''))
 }
 
+const DANGEROUS_TASK_ENV_NAMES = new Set([
+  'ld_preload', 'ld_library_path', 'ld_audit', 'node_options', 'node_extra_ca_certs',
+  'pythonstartup', 'pythonpath', 'bash_env', 'env', 'zdotdir', 'ifs'
+])
+
+/** H-06: loại biến môi trường tiêm nạp thư viện / mã khởi động khỏi `task.env` của repo không tin cậy. */
+export function sanitizeTaskEnv(env: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!env) return undefined
+  const cleaned: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env)) {
+    const lower = key.toLowerCase()
+    if (DANGEROUS_TASK_ENV_NAMES.has(lower) || lower.startsWith('dyld_')) continue
+    cleaned[key] = value
+  }
+  return cleaned
+}
+
+const SHELL_UNSAFE = /[\s"'$`\\&|;<>()*?[\]{}!~#%]/
+
+function quoteShellExpansion(value: string, quoteContext: '"' | "'" | null): string {
+  if (process.platform === 'win32') {
+    if (quoteContext === '"') return value.replace(/(\\*)"/g, '$1$1\\"').replace(/%/g, '"^%"')
+    if (quoteContext === "'") return value.replace(/'/g, "''")
+    return SHELL_UNSAFE.test(value)
+      ? `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"^%"')}"`
+      : value
+  }
+  if (quoteContext === "'") return value.replace(/'/g, `'\\''`)
+  if (quoteContext === '"') return value.replace(/[$`"\\]/g, '\\$&')
+  return SHELL_UNSAFE.test(value) ? `'${value.replace(/'/g, `'\\''`)}'` : value
+}
+
+/** Xác định trạng thái dấu nháy đơn/kép bao quanh vị trí `offset` trong chuỗi lệnh shell. */
+function quoteContextAt(input: string, offset: number): '"' | "'" | null {
+  let state: '"' | "'" | null = null
+  for (let i = 0; i < offset; i++) {
+    const c = input[i]
+    if (state === "'") {
+      if (c === "'") state = null
+    } else if (state === '"') {
+      if (c === '\\' && i + 1 < offset) i++
+      else if (c === '"') state = null
+    } else {
+      if (c === '\\' && i + 1 < offset) i++
+      else if (c === "'" || c === '"') state = c
+    }
+  }
+  return state
+}
+
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -125,7 +175,7 @@ function taskDefinition(value: unknown): TaskDefinition | null {
   let env: Record<string, string> | undefined
   if (rawEnv !== undefined) {
     if (!record(rawEnv) || !Object.values(rawEnv).every((entry) => typeof entry === 'string')) return null
-    env = Object.fromEntries(Object.entries(rawEnv)) as Record<string, string>
+    env = sanitizeTaskEnv(Object.fromEntries(Object.entries(rawEnv)) as Record<string, string>)
   }
 
   return {
@@ -172,9 +222,9 @@ export async function ensureTasksFile(root: string): Promise<string> {
 }
 
 /**
- * Thay biến `${file}`/`${fileDirname}`… **nguyên văn** như VS Code, kể cả trong `command`: người dùng tự đặt ngoặc
- * nếu cần, không chèn thêm nháy (review #47 I1/I3). Task do repo khai báo vốn chạy lệnh tuỳ ý nên quote biến không
- * tăng an toàn thật (ADR 0016). `args` để nguyên vì shellTask tự quote từng arg.
+ * Thay biến `${file}`/`${fileDirname}`…; trong lệnh shell (`type !== 'process'`), trích dẫn an toàn
+ * các đường dẫn có ký tự đặc biệt để tránh chèn lệnh shell qua tên tệp (H-06). `task.env` lọc bỏ
+ * `LD_PRELOAD`/`DYLD_*`/`NODE_OPTIONS`.
  */
 export function resolveTask(root: string, task: TaskDefinition, context: { file?: string; line?: number }): TaskDefinition {
   const workspace = resolveInside(root, '.')
@@ -191,21 +241,27 @@ export function resolveTask(root: string, task: TaskDefinition, context: { file?
     ZED_WORKTREE_ROOT: 'workspaceFolder', ZED_FILE: 'file', ZED_RELATIVE_FILE: 'relativeFile',
     ZED_FILENAME: 'fileBasename', ZED_DIRNAME: 'fileDirname', ZED_ROW: 'lineNumber'
   }
-  const expand = (value: string) => value.replace(
-    /\$\{(workspaceFolder|file|relativeFile|fileBasename|fileDirname|lineNumber|ZED_WORKTREE_ROOT|ZED_RELATIVE_FILE|ZED_FILENAME|ZED_DIRNAME|ZED_FILE|ZED_ROW)\}|\$(ZED_WORKTREE_ROOT|ZED_RELATIVE_FILE|ZED_FILENAME|ZED_DIRNAME|ZED_FILE|ZED_ROW)(?![A-Za-z0-9_])/g,
-    (match: string, name: string | undefined, zedName: string | undefined) => {
+  const VAR_RE = /\$\{(workspaceFolder|file|relativeFile|fileBasename|fileDirname|lineNumber|ZED_WORKTREE_ROOT|ZED_RELATIVE_FILE|ZED_FILENAME|ZED_DIRNAME|ZED_FILE|ZED_ROW)\}|\$(ZED_WORKTREE_ROOT|ZED_RELATIVE_FILE|ZED_FILENAME|ZED_DIRNAME|ZED_FILE|ZED_ROW)(?![A-Za-z0-9_])/g
+  const expand = (value: string, shellEscape = false) => value.replace(
+    VAR_RE,
+    (match: string, name: string | undefined, zedName: string | undefined, offset: number) => {
       const key = name ?? zedName!
-      const result = values[zed[key] ?? key]
+      const resolvedKey = zed[key] ?? key
+      const result = values[resolvedKey]
       if (result === undefined) throw new UserError('missing_task_context', `Không có ngữ cảnh cho biến ${match}.`)
+      if (shellEscape && resolvedKey !== 'lineNumber') {
+        return quoteShellExpansion(result, quoteContextAt(value, offset))
+      }
       return result
     }
   )
+  const cleanEnv = sanitizeTaskEnv(task.env)
   return {
     ...task,
     label: expand(task.label),
-    command: expand(task.command),
+    command: expand(task.command, task.type !== 'process'),
     ...(task.args !== undefined ? { args: task.args.map((arg) => expand(arg)) } : {}),
     ...(task.cwd !== undefined ? { cwd: expand(task.cwd) } : {}),
-    ...(task.env !== undefined ? { env: Object.fromEntries(Object.entries(task.env).map(([key, value]) => [key, expand(value)])) } : {})
+    ...(cleanEnv !== undefined ? { env: Object.fromEntries(Object.entries(cleanEnv).map(([key, value]) => [key, expand(value)])) } : {})
   }
 }

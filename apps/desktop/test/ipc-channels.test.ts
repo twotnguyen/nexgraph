@@ -87,9 +87,11 @@ describe('kênh IPC theo tính năng', () => {
   })
 
   it('gỡ dự án chạy việc dọn của các tính năng (watcher, MCP HTTP) sau khi engine gỡ xong', async () => {
+    const mainFrame = {}
+    const appEvent = { sender: { mainFrame }, senderFrame: mainFrame }
     h.projects = [{ project_id: 'p1', path: root }]
-    await h.handlers.get('watch:start')!({}, 'p1')
-    const result = await h.handlers.get('project:remove')!({}, 'p1') as { ok: boolean }
+    await h.handlers.get('watch:start')!(appEvent, 'p1')
+    const result = await h.handlers.get('project:remove')!(appEvent, 'p1') as { ok: boolean }
     expect(result.ok).toBe(true)
     expect(h.removed).toEqual(['p1'])
     expect(h.watcherStops).toEqual([root])

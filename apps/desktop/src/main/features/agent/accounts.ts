@@ -262,9 +262,9 @@ const isCustom = (v: unknown): v is CustomProvider =>
 
 const BASE_URL = /^https:\/\/[^\s/]+/i
 const PROVIDER_ID = /^[\w.-]{1,64}$/
-/** M-05: cờ cho phép HTTP loopback chỉ hiệu lực ở bản dev hoặc smoke CI (`NEXGRAPH_SMOKE=1`). */
+/** SEC-09 / M-05: cờ cho phép HTTP loopback chỉ hiệu lực ở bản chưa đóng gói (`isPackaged === false`); không mở lại qua `NEXGRAPH_SMOKE`. */
 export function devHttpAllowed(isPackaged = false, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (isPackaged && env.NEXGRAPH_SMOKE !== '1') return false
+  if (isPackaged) return false
   return /^(1|true)$/i.test(env.NEXGRAPH_ALLOW_HTTP_PROVIDER ?? '')
 }
 const badUrl = (message: string): AgentError => new AgentError('bad_param', message)

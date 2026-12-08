@@ -1,5 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import type { WebContents } from 'electron'
+import type { IpcMainInvokeEvent, WebContents } from 'electron'
+import { realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { EngineApi, EngineApiError } from './engine/api'
 import type { EngineCommand, EngineHandle } from './engine/launcher'
 import type { AccountDevHooks } from '../features/agent/accounts'
@@ -33,15 +35,18 @@ export interface IpcContext extends IpcHost {
   listProjects: () => Promise<{ project_id: string; path: string }[]>
   /** Gốc của dự án đã đăng ký; id lạ → FsError('unknown_project'). */
   rootOf: (projectId: string) => Promise<string>
+  /**
+   * H-07 / SEC-10: mặc định MỌI kênh `on()`, `onFrom()`, `onTrusted()` đều xác thực yêu cầu đến từ
+   * `mainFrame` của một `BrowserWindow` thuộc NexGraph (chặn `<webview>` / iframe lạ gọi kênh đặc quyền).
+   */
   on: <A extends unknown[], R>(channel: string, fn: Handler<A, R>) => void
   /** Như on() nhưng truyền webContents đã gọi vào handler (tài nguyên gắn cửa sổ đã mở nó). */
   onFrom: <A extends unknown[], R>(channel: string, fn: (owner: WebContents, ...args: A) => Promise<R>) => void
-  /**
-   * Kênh mới (#38/REV-*): chỉ nhận lệnh từ khung chính của một cửa sổ NexGraph.
-   * Renderer không có iframe/webview, nhưng chặn ở đây để khung lạ không gọi ké được
-   * các kênh mở hộp thoại/tạo cửa sổ/đổi menu.
-   */
+  /** Bí danh tường minh của `on()` (cùng kiểm tra `senderFrame === sender.mainFrame && BrowserWindow.fromWebContents(sender)`). */
   onTrusted: <A extends unknown[], R>(channel: string, fn: Handler<A, R>) => void
+  /** Ghi nhận thư mục do người dùng chọn qua hộp thoại OS hoặc worktree hợp lệ để `project:open` chấp nhận (H-07). */
+  approveProjectPath: (dirPath: string) => void
+  isApprovedProjectPath: (dirPath: string) => boolean
   /** Tính năng giữ trạng thái theo dự án đăng ký việc dọn khi `project:remove`, chạy theo thứ tự đăng ký. */
   onProjectRemove: (hook: ProjectRemoveHook) => void
   /** Chạy các việc dọn đã đăng ký. Phần đồng bộ chạy lần lượt ngay, phần async được chờ cùng lúc. */
@@ -49,6 +54,26 @@ export interface IpcContext extends IpcHost {
   /** Dọn tài nguyên nền gắn với Workspace (ví dụ language server) khi rời dự án (`watch:stop`). */
   onProjectLeave: (hook: ProjectRemoveHook) => void
   projectLeft: (projectId: string) => Promise<void>
+}
+
+/** H-07 / SEC-10: xác thực IPC invoke đến từ `mainFrame` của một `BrowserWindow` thuộc NexGraph. */
+export function assertTrustedSender(event: Partial<IpcMainInvokeEvent> | null | undefined): WebContents {
+  const sender = event?.sender
+  const frame = event?.senderFrame
+  if (!sender || !frame || frame !== sender.mainFrame || !BrowserWindow.fromWebContents(sender)) {
+    throw new UserError('forbidden_sender', 'Yêu cầu không đến từ cửa sổ NexGraph.')
+  }
+  return sender
+}
+
+function canonicalProjectKey(dirPath: string): string {
+  let abs: string
+  try {
+    abs = realpathSync.native(dirPath)
+  } catch {
+    abs = resolve(dirPath)
+  }
+  return process.platform === 'win32' || process.platform === 'darwin' ? abs.toLowerCase() : abs
 }
 
 export function createIpcContext(host: IpcHost): IpcContext {
@@ -61,6 +86,7 @@ export function createIpcContext(host: IpcHost): IpcContext {
   const listProjects = (): Promise<{ project_id: string; path: string }[]> => api().listProjects()
   const removeHooks: ProjectRemoveHook[] = []
   const leaveHooks: ProjectRemoveHook[] = []
+  const approvedPaths = new Set<string>()
   const runHooks = async (hooks: ProjectRemoveHook[], projectId: string): Promise<void> => {
     const pending: Promise<void>[] = []
     for (const hook of hooks) {
@@ -69,28 +95,30 @@ export function createIpcContext(host: IpcHost): IpcContext {
     }
     await Promise.all(pending)
   }
+  const registerTrusted = <A extends unknown[], R>(channel: string, fn: Handler<A, R>): void => {
+    ipcMain.handle(channel, (event, ...args) => toIpcResult(async () => {
+      assertTrustedSender(event)
+      return fn(...(args as A))
+    }))
+  }
   return {
     ...host,
     handle,
     api,
     listProjects,
     rootOf: projectRoot(listProjects),
-    on: (channel, fn) => {
-      ipcMain.handle(channel, (_e, ...args) => toIpcResult(() => fn(...(args as never))))
-    },
+    on: registerTrusted,
     onFrom: (channel, fn) => {
-      ipcMain.handle(channel, (event, ...args) => toIpcResult(() => fn(event?.sender as WebContents, ...(args as never))))
-    },
-    onTrusted: (channel, fn) => {
       ipcMain.handle(channel, (event, ...args) => toIpcResult(async () => {
-        const sender = event?.sender
-        const frame = event?.senderFrame
-        if (!sender || !frame || frame !== sender.mainFrame || !BrowserWindow.fromWebContents(sender)) {
-          throw new UserError('forbidden_sender', 'Yêu cầu không đến từ cửa sổ NexGraph.')
-        }
-        return fn(...(args as never))
+        const sender = assertTrustedSender(event)
+        return fn(sender, ...(args as never))
       }))
     },
+    onTrusted: registerTrusted,
+    approveProjectPath: (dirPath) => {
+      if (typeof dirPath === 'string' && dirPath.trim()) approvedPaths.add(canonicalProjectKey(dirPath))
+    },
+    isApprovedProjectPath: (dirPath) => typeof dirPath === 'string' && !!dirPath.trim() && approvedPaths.has(canonicalProjectKey(dirPath)),
     onProjectRemove: (hook) => { removeHooks.push(hook) },
     projectRemoved: (projectId) => runHooks(removeHooks, projectId),
     onProjectLeave: (hook) => { leaveHooks.push(hook) },

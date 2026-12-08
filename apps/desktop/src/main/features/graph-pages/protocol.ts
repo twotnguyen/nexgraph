@@ -3,7 +3,9 @@
 import * as electron from 'electron'
 import type { WebContents } from 'electron'
 import { fileURLToPath } from 'node:url'
-import { handlePageRequest, handleWebRequest, isAllowedRequest, type PageServeOptions } from './pages'
+import { handlePageRequest, handleWebRequest, isAllowedRequest, SVG_CSP, type PageServeOptions } from './pages'
+
+export { SVG_CSP }
 
 export const PAGES_SCHEME = 'nxpage'
 /** Partition riêng, không lưu đĩa: trang chỉ đọc thư viện cục bộ nên không cần dữ liệu bền. */

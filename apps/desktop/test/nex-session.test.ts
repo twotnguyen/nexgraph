@@ -275,7 +275,11 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
   it('chế độ Hỏi không hỏi duyệt ghi/lệnh, trả reject ngay', async () => {
     const { client, calls, emit } = fakeClient()
     const request = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
-    const session = sessionOf(client, { gate: { request }, isEdit: () => false })
+    const session = sessionOf(client, {
+      gate: { request },
+      isEdit: () => false,
+      lookupHost: async () => [{ address: '93.184.216.34' }]
+    })
     session.subscribe(() => {})
     const running = session.prompt('sửa')
     await flush()
@@ -291,7 +295,11 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     const { client, calls, emit } = fakeClient()
     const decisions: ApprovalDecision[] = [{ allow: true }, { allow: false, reason: 'Người dùng từ chối thao tác này' }]
     const request = vi.fn(async (_req: ApprovalRequest): Promise<ApprovalDecision> => decisions.shift() ?? { allow: false, reason: 'x' })
-    const session = sessionOf(client, { gate: { request }, isEdit: () => false })
+    const session = sessionOf(client, {
+      gate: { request },
+      isEdit: () => false,
+      lookupHost: async () => [{ address: '93.184.216.34' }]
+    })
     session.subscribe(() => {})
     const running = session.prompt('tra tài liệu')
     await flush()

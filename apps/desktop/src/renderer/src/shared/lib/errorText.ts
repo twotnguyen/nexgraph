@@ -143,6 +143,7 @@ const dynamicErrors: { re: RegExp; key: string }[] = [
 export const codeErrors: Record<string, string> = {
   engine_unavailable: 'Engine chưa sẵn sàng.',
   forbidden_sender: 'Yêu cầu không đến từ cửa sổ NexGraph.',
+  forbidden_project_path: 'Thư mục dự án chưa được chọn qua hộp thoại hệ thống hoặc đăng ký trước đó.',
   forbidden_owner: 'Chỉ cửa sổ đang chạy tác vụ được duyệt, dừng hoặc đổi cài đặt của tác vụ.',
   bad_locale: 'Ngôn ngữ không hợp lệ.',
   bad_color: 'Màu thanh tiêu đề không hợp lệ.',

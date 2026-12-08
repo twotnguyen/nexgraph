@@ -44,14 +44,22 @@ const deny = (reason: string): ApprovalDecision => ({ allow: false, reason })
 const OUTSIDE = deny('Đường dẫn nằm ngoài dự án')
 
 /**
- * Tệp mà một lần ghi có thể biến thành chạy mã ngoài phạm vi checkpoint: task của VS Code,
- * hook của Husky, workflow CI, script npm (postinstall) và cấu hình npm. Policy `auto` không
- * được tự duyệt các đường này (REV-15).
+ * Tệp mà một lần ghi có thể biến thành chạy mã ngoài phạm vi checkpoint: task/launch của VS Code/Zed,
+ * hook của Husky, workflow CI, cấu hình MCP/build/test, script npm (postinstall) và cấu hình npm.
+ * Policy `auto` không được tự duyệt các đường này (REV-15, SEC-05 / H-05).
  */
 const ALWAYS_ASK = [
   /^\.vscode[/\\]tasks\.json$/i,
+  /^\.vscode[/\\]launch\.json$/i,
+  /^\.zed[/\\]debug\.json$/i,
   /^\.husky[/\\]/i,
   /^\.github[/\\]workflows[/\\]/i,
+  /^(?:.*[/\\])?\.mcp\.json$/i,
+  /^(?:.*[/\\])?makefile$/i,
+  /^(?:.*[/\\])?conftest\.py$/i,
+  /^(?:.*[/\\])?pyproject\.toml$/i,
+  /^(?:.*[/\\])?vite\.config\.[^/\\]+$/i,
+  /^(?:.*[/\\])?tsconfig[^/\\]*\.json$/i,
   /^(?:.*[/\\])?package\.json$/i,
   /^(?:.*[/\\])?\.npmrc$/i
 ]

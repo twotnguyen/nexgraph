@@ -14,7 +14,10 @@ export function registerAppIpc(ctx: IpcContext): void {
     const win = getWindow()
     const opts = { properties: ['openDirectory' as const], title: 'Chọn thư mục mã nguồn' }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-    return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+    if (r.canceled || r.filePaths.length === 0) return null
+    const picked = r.filePaths[0]
+    ctx.approveProjectPath(picked)
+    return picked
   })
   if (openWindow) onTrusted('window:open-new', async () => { openWindow() })
   // Menu native và hộp thoại của menu File đổi nhãn theo ngôn ngữ UI; renderer gửi khi đổi.

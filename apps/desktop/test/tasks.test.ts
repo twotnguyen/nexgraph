@@ -159,9 +159,15 @@ describe('project tasks', () => {
     expect(multi.command).toBe(`echo "line 7: ${join(root, 'src', 'a.ts')}"`)
   })
 
-  it.runIf(process.platform !== 'win32')('MIN-38b M1 (quyết định lead): echo ${file} chèn nguyên văn, giống VS Code', () => {
-    const resolved = resolveTask(root, { label: 'x', command: 'echo ${file}' }, { file: 'a;touch pwned;' })
-    expect(resolved.command).toBe(`echo ${join(root, 'a;touch pwned;')}`)
+  it.runIf(process.platform !== 'win32')('[H-06] echo ${file} trích dẫn an toàn tên tệp có ký tự shell và lọc biến env tiêm nạp', () => {
+    const resolved = resolveTask(root, {
+      label: 'x',
+      command: 'echo ${file}',
+      env: { SAFE: '1', LD_PRELOAD: '/evil.so', DYLD_INSERT_LIBRARIES: '/evil.dylib', NODE_OPTIONS: '--require /evil.js' }
+    }, { file: 'a;touch pwned;' })
+    expect(resolved.command).toBe(`echo '${join(root, 'a;touch pwned;')}'`)
+    expect(execFileSync('/bin/sh', ['-c', resolved.command], { cwd: root, encoding: 'utf8' }).trim()).toBe(join(root, 'a;touch pwned;'))
+    expect(resolved.env).toEqual({ SAFE: '1' })
   })
 
   it.runIf(process.platform !== 'win32')('MIN-38b M1: task type process giữ command là chương trình, không quote', () => {

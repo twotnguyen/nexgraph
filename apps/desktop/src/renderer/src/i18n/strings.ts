@@ -1649,6 +1649,7 @@ export const uiEn: Record<string, string> = {
   'Đã bật tự lưu': 'Auto Save enabled',
   'Đã tắt tự lưu': 'Auto Save disabled',
   'Yêu cầu không đến từ cửa sổ NexGraph.': 'The request did not come from a NexGraph window.',
+  'Thư mục dự án chưa được chọn qua hộp thoại hệ thống hoặc đăng ký trước đó.': 'The project folder was not selected through the system dialog or previously registered.',
   'Ngôn ngữ không hợp lệ.': 'Invalid language.',
   // Câu lỗi engine khi thư mục không có mã nguồn (pipeline/runner.py NO_CODE_MESSAGE).
   'Không tìm thấy tệp mã nguồn được hỗ trợ trong thư mục này (chỉ có tài liệu hoặc tệp khác), nên chưa dựng được đồ thị. Hãy mở thư mục có mã nguồn (vd. .py, .ts, .js, .java, .go).':

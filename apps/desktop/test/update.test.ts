@@ -160,8 +160,21 @@ describe('Updater — Windows', () => {
     expect(signed.fake.autoInstallOnAppQuit).toBe(true)
   })
 
-  it('Cập nhật → tải (có tiến độ trên thanh tác vụ) → Khởi động lại → thoát qua đường thường rồi mới cài', async () => {
-    const { env, fake, boxes, progress, updater } = makeEnv({ answers: [0, 0] })
+  it('[SEC-07/M-01] Windows bản chưa ký Authenticode: nút mặc định [0] mở trang phát hành, KHÔNG tải hay chạy quitAndInstall', async () => {
+    const { env, fake, boxes, updater } = makeEnv({ isSigned: false, answers: [0] })
+    fake.next = '0.2.0-alpha.8'
+    await updater.check(false)
+    expect(boxes[0].buttons).toEqual(['Mở trang phát hành', 'Để sau'])
+    expect(env.openExternal).toHaveBeenCalledWith('https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.8')
+    expect(fake.downloadUpdate).not.toHaveBeenCalled()
+    expect(env.quit).not.toHaveBeenCalled()
+    updater.quitOrInstall()
+    expect(fake.quitAndInstall).not.toHaveBeenCalled()
+    expect(env.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('Windows bản đã ký số: Cập nhật → tải (có tiến độ) → Khởi động lại → thoát qua đường thường rồi mới cài', async () => {
+    const { env, fake, boxes, progress, updater } = makeEnv({ isSigned: true, answers: [0, 0] })
     fake.next = '0.2.0-alpha.2'
     await updater.check(false)
     expect(boxes[0].message).toContain('0.2.0-alpha.2')
@@ -176,34 +189,35 @@ describe('Updater — Windows', () => {
     expect(fake.quitAndInstall).toHaveBeenCalledWith(true, true)
   })
 
-  it('Để sau sau khi tải xong (bản chưa ký): không thoát, autoInstallOnAppQuit là false, quitOrInstall thoát thường không cài đè', async () => {
-    const { env, fake, updater } = makeEnv({ isSigned: false, answers: [0, 1] })
+  it('Để sau ở hộp thoại đầu (bản chưa ký): không mở liên kết, không tải', async () => {
+    const { env, fake, updater } = makeEnv({ isSigned: false, answers: [1] })
     fake.next = '0.2.0'
     await updater.check(false)
     expect(fake.autoInstallOnAppQuit).toBe(false)
-    expect(env.quit).not.toHaveBeenCalled()
+    expect(env.openExternal).not.toHaveBeenCalled()
+    expect(fake.downloadUpdate).not.toHaveBeenCalled()
     updater.quitOrInstall()
     expect(fake.quitAndInstall).not.toHaveBeenCalled()
     expect(env.quit).toHaveBeenCalledTimes(1)
   })
 
-  it('Để sau ở hộp thoại đầu: không tải', async () => {
-    const { fake, updater } = makeEnv({ answers: [2] })
+  it('Để sau ở hộp thoại đầu (bản đã ký): không tải', async () => {
+    const { fake, updater } = makeEnv({ isSigned: true, answers: [2] })
     fake.next = '0.2.0'
     await updater.check(false)
     expect(fake.downloadUpdate).not.toHaveBeenCalled()
   })
 
-  it('Xem thay đổi mở trang Release của đúng tag', async () => {
-    const { env, fake, updater } = makeEnv({ answers: [1] })
+  it('Xem thay đổi mở trang Release của đúng tag (bản đã ký)', async () => {
+    const { env, fake, updater } = makeEnv({ isSigned: true, answers: [1] })
     fake.next = '0.2.0'
     await updater.check(false)
     expect(env.openExternal).toHaveBeenCalledWith('https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0')
     expect(fake.downloadUpdate).not.toHaveBeenCalled()
   })
 
-  it('tải lỗi sau khi đã bấm Cập nhật thì báo lỗi, kể cả lượt kiểm lúc khởi động', async () => {
-    const { boxes, fake, progress, updater } = makeEnv({ answers: [0] })
+  it('tải lỗi sau khi đã bấm Cập nhật thì báo lỗi, kể cả lượt kiểm lúc khởi động (bản đã ký)', async () => {
+    const { boxes, fake, progress, updater } = makeEnv({ isSigned: true, answers: [0] })
     fake.next = '0.2.0'
     fake.downloadFails = true
     await updater.check(false)

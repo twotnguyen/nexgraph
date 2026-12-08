@@ -74,7 +74,10 @@ const supervisor = new EngineSupervisor(
   (status) => {
     broadcast('engine:status-changed', status)
     followEvents(status.state === 'ready' ? supervisor.getHandle() : null)
-  }
+  },
+  undefined,
+  {},
+  app.isPackaged
 )
 
 async function createWindow(show = true): Promise<void> {

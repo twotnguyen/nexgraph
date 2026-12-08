@@ -28,17 +28,17 @@ const protectedPath = (relPath: string): FsError => new FsError('protected_path'
 const danglingLink = (): Error => Object.assign(new Error('Symlink treo'), { code: 'dangling_symlink' })
 const conflict = (relPath: string): FsError => new FsError('conflict', `Tệp đã thay đổi trên đĩa: ${relPath}`)
 
-const PROTECTED_NAMES = new Set(['.git', '.nexgraph', '.npmrc', '.netrc'])
-const PROTECTED_PREFIXES = ['.env', 'credentials', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']
+const PROTECTED_NAMES = new Set(['.git', '.nexgraph', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'])
+const PROTECTED_PREFIXES = ['.env', 'credentials', 'kubeconfig', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']
 
 /**
- * Deny-list dùng chung cho fs:read/write và cổng tool của pi (`pinPath` → `previewWrite`):
+ * Deny-list dùng chung cho fs:read/write và cổng tool của AI (`pinPath` → `previewWrite`):
  * mặc định chặn dữ liệu nhạy cảm, kể cả khi người dùng đã duyệt một thao tác ghi.
  * Nhận cả dấu `/` lẫn `\` để cùng đúng trên macOS/Linux và Windows.
  */
 export function isProtectedRel(relPath: string): boolean {
   return relPath.toLowerCase().split(/[/\\]/).some((name) =>
-    PROTECTED_NAMES.has(name) || name.endsWith('.pem') || name.endsWith('.key') ||
+    PROTECTED_NAMES.has(name) || name.endsWith('.pem') || name.endsWith('.key') || name.endsWith('.kubeconfig') ||
     PROTECTED_PREFIXES.some((prefix) => name.startsWith(prefix)))
 }
 
