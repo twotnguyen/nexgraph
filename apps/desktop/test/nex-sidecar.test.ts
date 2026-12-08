@@ -227,13 +227,21 @@ describe('NexSidecar', () => {
     expect(existsSync(join(dir, 'nex', 'p3', 'home', '.config', 'escape.md'))).toBe(false)
   }, 30_000)
 
-  it('tìm binary theo thứ tự env → bản đóng gói → ~/.opencode', () => {
+  it('[M-05] bản đóng gói chỉ dùng binary trong resourcesPath, bỏ qua NEX_OPENCODE_BIN và ~/.opencode; bản dev vẫn nhận env', () => {
     // join() theo hệ đang chạy: Windows dùng dấu \ nên không so chuỗi posix cứng.
     const packaged = join('/res', 'opencode', 'opencode')
     const dev = join('/home', '.opencode', 'bin', 'opencode')
-    const exists = (path: string) => path === '/env/opencode' || path === packaged || path === dev
-    expect(resolveNexBinary({ env: { NEX_OPENCODE_BIN: '/env/opencode' }, isPackaged: true, resourcesPath: '/res', home: '/home', platform: 'darwin', exists })).toBe('/env/opencode')
-    expect(resolveNexBinary({ env: {}, isPackaged: true, resourcesPath: '/res', home: '/home', platform: 'darwin', exists })).toBe(packaged)
+    const existsAll = (path: string) => path === '/env/opencode' || path === packaged || path === dev
+    // Khi isPackaged: true → bỏ qua NEX_OPENCODE_BIN dù tệp đó tồn tại, dùng bản trong resourcesPath.
+    expect(resolveNexBinary({ env: { NEX_OPENCODE_BIN: '/env/opencode' }, isPackaged: true, resourcesPath: '/res', home: '/home', platform: 'darwin', exists: existsAll })).toBe(packaged)
+    expect(resolveNexBinary({ env: {}, isPackaged: true, resourcesPath: '/res', home: '/home', platform: 'darwin', exists: existsAll })).toBe(packaged)
+    // Khi isPackaged: true và thiếu binary đóng gói → trả null, không rơi sang env hay ~/.opencode/bin.
+    expect(resolveNexBinary({
+      env: { NEX_OPENCODE_BIN: '/env/opencode' }, isPackaged: true, resourcesPath: '/res', home: '/home', platform: 'darwin',
+      exists: (path) => path === '/env/opencode' || path === dev
+    })).toBeNull()
+    // Khi isPackaged: false (dev) → vẫn nhận NEX_OPENCODE_BIN rồi mới rơi về ~/.opencode/bin.
+    expect(resolveNexBinary({ env: { NEX_OPENCODE_BIN: '/env/opencode' }, isPackaged: false, resourcesPath: '/res', home: '/home', platform: 'darwin', exists: existsAll })).toBe('/env/opencode')
     expect(resolveNexBinary({ env: {}, isPackaged: false, home: '/home', platform: 'linux', exists: (path) => path === dev })).toBe(dev)
     expect(resolveNexBinary({ env: {}, isPackaged: false, home: '/home', platform: 'win32', exists: (path) => path.endsWith('opencode.exe') })).toBe(join('/home', '.opencode', 'bin', 'opencode.exe'))
     expect(resolveNexBinary({ env: {}, isPackaged: false, home: '/nope', exists: () => false })).toBeNull()

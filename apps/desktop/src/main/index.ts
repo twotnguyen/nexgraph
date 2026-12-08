@@ -14,7 +14,7 @@ import { runRendererSmoke, runWorkspaceAcceptanceSmoke } from './app/smoke-deskt
 import { EngineSupervisor } from './platform/engine/supervisor'
 import { runSmoke, runWithSmokeCleanup } from './app/smoke'
 import { externalWebUrl, isSameDocument } from './platform/external-links'
-import { accountDevHooks } from './app/dev-hooks'
+import { accountDevHooks, devRendererUrl } from './app/dev-hooks'
 import { installPermissionHandlers } from './app/permissions'
 import { getMenuLocale, installAppMenu, setCheckUpdatesHandler } from './app/appMenu'
 import { titlebarWindowOptions } from './app/titlebar'
@@ -132,7 +132,8 @@ async function createWindow(show = true): Promise<void> {
     if (appWindows.remove(win).empty) void closeAllAgents()
   })
 
-  if (process.env['ELECTRON_RENDERER_URL']) await win.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  const rendererUrl = devRendererUrl(app.isPackaged)
+  if (rendererUrl) await win.loadURL(rendererUrl)
   else await win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
@@ -220,7 +221,7 @@ async function smoke(): Promise<void> {
 app.whenReady().then(() => {
   // Dọn sidecar Nex mồ côi của lần chạy trước bị kill cứng/crash; chạy nền, không chặn mở cửa sổ.
   setTimeout(() => { try { reapOrphanNexSidecars(join(app.getPath('userData'), 'nex'), { before: APP_STARTED_AT }) } catch { /* bỏ qua */ } }, 0)
-  // Partition riêng cho trang nhúng: chỉ scheme nxpage + 3 URL thư viện, chặn mọi mạng khác.
+  // Partition riêng cho trang nhúng: chỉ scheme nxpage (cả trang lẫn thư viện đóng gói cục bộ), chặn 100% mạng ngoài.
   // `electron.session?.` vì test main giả lập 'electron' không có session; tiến trình thật luôn có.
   const pagesSession = electron.session?.fromPartition?.(PAGES_PARTITION)
   if (pagesSession) installGraphPagesProtocol(pagesSession, { roots: pageRoots, libsDir: graphPagesLibsDir() })

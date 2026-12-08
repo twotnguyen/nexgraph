@@ -9,7 +9,7 @@ import { AccountService, type AccountDevHooks, type AccountNexBackend } from './
 import { EditorStateRegistry } from './editor-state'
 import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profiles'
 import { validatePromptImages } from './images'
-import { NexAccountManager, checkNexAuthUrl, withAppKeys, withCustomProviders } from './nex/accounts'
+import { NexAccountManager, checkNexAuthUrl, nexAuthNoOpenAllowed, withAppKeys, withCustomProviders } from './nex/accounts'
 import { NexClient } from './nex/client'
 import { nexGenerateConfig, nexProjectKey, nexProviderEnv, type NexProvider } from './nex/config'
 import { NexConsentStore, nexAgentAccounts, nexDestination, nexReady } from './nex/destination'
@@ -158,6 +158,7 @@ const accounts = (getWindow: () => BrowserWindow | null, dataDir: string, devHoo
     dataDir,
     prefsFile: prefsFile(),
     secrets: new SecretStore(join(app.getPath('userData'), 'ai-key.json'), secretBox),
+    isPackaged: app.isPackaged,
     openExternal: (raw) => { const url = externalWebUrl(raw); if (url) void shell.openExternal(url).catch(() => {}) },
     devHooks,
     nex: createNexBackend(dataDir),
@@ -257,7 +258,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     openExternal: (raw) => {
       const check = checkNexAuthUrl(raw)
       if (!check.ok) return
-      if (/^(1|true)$/i.test(process.env.NEXGRAPH_NEX_AUTH_NO_OPEN ?? '')) {
+      if (nexAuthNoOpenAllowed(app.isPackaged)) {
         try {
           const nexRoot = join(app.getPath('userData'), 'nex')
           mkdirSync(nexRoot, { recursive: true })

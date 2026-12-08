@@ -38,6 +38,7 @@ export type AccountDeps = {
   dataDir: string
   prefsFile: string
   secrets: SecretStore
+  isPackaged?: boolean
   openExternal(url: string): void
   /** Sự kiện đăng nhập (auth_url, device_code…) gửi xuống renderer. */
   notify(event: AuthEventView): void
@@ -229,11 +230,11 @@ async function ollamaRequest(baseUrl: string, path: string, body?: object): Prom
 /**
  * `context_length` từ `GET {baseUrl}/models` (OpenRouter, vLLM, LM Studio…) khi người dùng để trống ô context window.
  */
-export async function discoverContextWindow(baseUrl: string, model: string, apiKey?: string): Promise<number | undefined> {
+export async function discoverContextWindow(baseUrl: string, model: string, apiKey?: string, isPackaged = false): Promise<number | undefined> {
   let url: URL
   try { url = new URL('models', baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`) } catch { return undefined }
   const local = isLocalHost(url.hostname)
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local && devHttpAllowed())) return undefined
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local && devHttpAllowed(isPackaged))) return undefined
   if (!apiKey && !local) return undefined
   try {
     const response = await fetch(url, {
@@ -261,7 +262,11 @@ const isCustom = (v: unknown): v is CustomProvider =>
 
 const BASE_URL = /^https:\/\/[^\s/]+/i
 const PROVIDER_ID = /^[\w.-]{1,64}$/
-const devHttpAllowed = (): boolean => /^(1|true)$/i.test(process.env.NEXGRAPH_ALLOW_HTTP_PROVIDER ?? '')
+/** M-05: cờ cho phép HTTP loopback chỉ hiệu lực ở bản dev hoặc smoke CI (`NEXGRAPH_SMOKE=1`). */
+export function devHttpAllowed(isPackaged = false, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isPackaged && env.NEXGRAPH_SMOKE !== '1') return false
+  return /^(1|true)$/i.test(env.NEXGRAPH_ALLOW_HTTP_PROVIDER ?? '')
+}
 const badUrl = (message: string): AgentError => new AgentError('bad_param', message)
 
 const isLocalHost = (host: string): boolean => {
@@ -284,15 +289,16 @@ function isBlockedIp(address: string): boolean {
   return x === 0 || x === 10 || x === 127 || x === 169 && y === 254 || x === 172 && y >= 16 && y <= 31 || x === 192 && y === 168 || x === 100 && y >= 64 && y <= 127
 }
 
-export async function validateBaseUrl(raw: string): Promise<string> {
+export async function validateBaseUrl(raw: string, isPackaged = false): Promise<string> {
   let url: URL
   try { url = new URL(raw.trim()) } catch { throw badUrl('Base URL không hợp lệ') }
   if (url.username || url.password) throw badUrl('Base URL không được chứa thông tin đăng nhập')
   const local = isLocalHost(url.hostname)
+  const allowHttp = devHttpAllowed(isPackaged)
   if (url.protocol === 'http:') {
-    if (!devHttpAllowed() || !local) throw badUrl('Base URL phải dùng HTTPS (HTTP chỉ cho localhost khi bật cờ dev)')
+    if (!allowHttp || !local) throw badUrl('Base URL phải dùng HTTPS (HTTP chỉ cho localhost khi bật cờ dev)')
   } else if (url.protocol !== 'https:') throw badUrl('Base URL phải bắt đầu bằng https://')
-  if (local && devHttpAllowed()) return url.origin
+  if (local && allowHttp) return url.origin
   let addresses: { address: string }[]
   try { addresses = await lookup(url.hostname, { all: true }) } catch { throw badUrl('Không phân giải được tên máy chủ của Base URL') }
   if (addresses.length === 0 || addresses.some((a) => isBlockedIp(a.address)))
@@ -359,7 +365,7 @@ export class AccountService {
     for (const c of svc.customs()) {
       try {
         if (c.kind === 'ollama') localBaseUrl(c.baseUrl)
-        else await validateBaseUrl(c.baseUrl)
+        else await validateBaseUrl(c.baseUrl, deps.isPackaged ?? false)
         svc.safeCustoms.set(c.id, c)
       } catch { /* provider không an toàn */ }
     }
@@ -669,13 +675,13 @@ export class AccountService {
     }
     if (p.cost && (![p.cost.input, p.cost.output].every((v) => Number.isFinite(v) && v >= 0))) throw badUrl('Đơn giá không hợp lệ')
     const baseUrl = p.kind === 'ollama' ? localBaseUrl(p.baseUrl) : p.baseUrl.trim()
-    const origin = p.kind === 'ollama' ? new URL(baseUrl).origin : await validateBaseUrl(baseUrl)
+    const origin = p.kind === 'ollama' ? new URL(baseUrl).origin : await validateBaseUrl(baseUrl, this.deps.isPackaged ?? false)
     const previous = this.customs().find((c) => c.id === p.id)
     if (!previous && BUILTIN_BY_ID.has(p.id)) throw new AgentError('bad_param', 'ID đã thuộc nhà cung cấp có sẵn')
     if (previous && new URL(previous.baseUrl).origin !== origin) await this.removeApiKey(p.id)
     const discovered = p.contextWindow !== undefined ? undefined
       : p.kind === 'ollama' ? undefined
-        : await discoverContextWindow(baseUrl, p.model.trim(), apiKey?.trim() || (this.deps.secrets.get(p.id) ?? undefined))
+        : await discoverContextWindow(baseUrl, p.model.trim(), apiKey?.trim() || (this.deps.secrets.get(p.id) ?? undefined), this.deps.isPackaged ?? false)
     const contextWindow = p.contextWindow ?? discovered ?? (previous?.model === p.model.trim() ? previous?.contextWindow : undefined)
     const custom: CustomProvider = {
       id: p.id, label: p.label.trim(), baseUrl, model: p.model.trim(),

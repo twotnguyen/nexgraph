@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { app, dialog, shell, type BrowserWindow, type MessageBoxOptions } from 'electron'
 import type { AppUpdater, ProgressInfo } from 'electron-updater'
 import type { MenuLocale } from '../app-menu-labels'
@@ -20,10 +22,32 @@ const STARTUP_DELAY_MS = 10_000
 const FETCH_TIMEOUT_MS = 15_000
 
 
+/**
+ * M-05: bộ cài Windows chỉ được coi là đã ký số khi `app-update.yml` (do `electron-builder` sinh
+ * vào `resources/`) khai báo `publisherName` không rỗng — lúc đó `electron-updater` mới xác thực
+ * chữ ký Authenticode trước khi chạy bộ cài mới. Mặc định fail-closed (`false`).
+ */
+export function hasSignedUpdateConfig(resourcesPath: string | undefined): boolean {
+  if (!resourcesPath) return false
+  try {
+    const yml = readFileSync(join(resourcesPath, 'app-update.yml'), 'utf8')
+    const match = /^publisherName\s*:\s*(.*)$/m.exec(yml)
+    if (!match) return false
+    const inline = match[1].trim()
+    if (inline && inline !== 'null' && inline !== '~' && inline !== '[]' && inline !== '""' && inline !== "''") return true
+    const after = yml.slice(match.index + match[0].length)
+    return /^\r?\n[ \t]+-\s+\S+/.test(after)
+  } catch {
+    return false
+  }
+}
+
 export interface UpdateEnv {
   platform: NodeJS.Platform
   arch: string
   isPackaged: boolean
+  /** Chỉ `true` khi bộ cài hiện tại đã được ký số và cấu hình xác thực chữ ký (`publisherName`). */
+  isSigned?: boolean
   version: string
   env: NodeJS.ProcessEnv
   getWindow: () => BrowserWindow | null
@@ -42,6 +66,7 @@ export function electronUpdateEnv(getWindow: () => BrowserWindow | null, getLoca
     platform: process.platform,
     arch: process.arch,
     get isPackaged() { return app.isPackaged },
+    get isSigned() { return app.isPackaged && hasSignedUpdateConfig(process.resourcesPath) },
     get version() { return app.getVersion() },
     env: process.env,
     getWindow,
@@ -153,7 +178,8 @@ export class Updater {
       updater.removeListener('download-progress', progress)
       win?.setProgressBar(-1)
     }
-    const restart = await this.ask(t.downloaded(next), t.downloadedDetail, [t.restart, t.later])
+    const detail = this.env.isSigned === true ? t.downloadedDetail : t.downloadedDetailManual
+    const restart = await this.ask(t.downloaded(next), detail, [t.restart, t.later])
     if (restart !== 0) return
     this.installOnQuit = true
     // Đi qua đường thoát thường: hỏi tệp chưa lưu, dừng engine, rồi `quitOrInstall` mới chạy bộ cài.
@@ -178,8 +204,8 @@ export class Updater {
     if (this.windowsUpdater) return this.windowsUpdater
     const updater = await this.env.loadWindowsUpdater()
     updater.autoDownload = false
-    // Chọn "Để sau" sau khi tải xong: cài lặng khi người dùng thoát app.
-    updater.autoInstallOnAppQuit = true
+    // M-05: chỉ tự cài đè khi thoát ở bộ cài đã ký số (có xác thực Authenticode); bản chưa ký buộc tắt.
+    updater.autoInstallOnAppQuit = this.env.isSigned === true
     updater.allowPrerelease = acceptsPrerelease(this.env.version)
     updater.logger = null
     this.windowsUpdater = updater

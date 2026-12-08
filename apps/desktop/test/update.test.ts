@@ -1,11 +1,14 @@
 // Cập nhật trong app: chọn bản phát hành (macOS) và luồng hộp thoại cho cả Windows lẫn macOS.
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: {}, dialog: {}, shell: {} }))
 
 import { pickMacUpdate, acceptsPrerelease, type GithubRelease } from '../src/main/app/update/releases'
-import { Updater, updatesEnabled, type UpdateEnv } from '../src/main/app/update/updater'
+import { Updater, hasSignedUpdateConfig, updatesEnabled, type UpdateEnv } from '../src/main/app/update/updater'
 
 const release = (tag: string, patch: Partial<GithubRelease> = {}): GithubRelease => {
   const version = tag.replace(/^v/, '')
@@ -114,14 +117,47 @@ function makeEnv(patch: Partial<UpdateEnv> & { answers?: number[]; releases?: un
   return { env, fake, boxes, progress, updater: new Updater(env) }
 }
 
+describe('hasSignedUpdateConfig [M-05]', () => {
+  it('chỉ trả true khi app-update.yml khai báo publisherName không rỗng', () => {
+    expect(hasSignedUpdateConfig(undefined)).toBe(false)
+    const missing = mkdtempSync(join(tmpdir(), 'ng-upd-empty-'))
+    expect(hasSignedUpdateConfig(missing)).toBe(false)
+
+    const unsigned = mkdtempSync(join(tmpdir(), 'ng-upd-unsigned-'))
+    writeFileSync(join(unsigned, 'app-update.yml'), 'provider: github\nowner: twotnguyen\nrepo: nexgraph\n')
+    expect(hasSignedUpdateConfig(unsigned)).toBe(false)
+
+    const emptyVal = mkdtempSync(join(tmpdir(), 'ng-upd-emptyval-'))
+    writeFileSync(join(emptyVal, 'app-update.yml'), 'provider: github\npublisherName: []\n')
+    expect(hasSignedUpdateConfig(emptyVal)).toBe(false)
+
+    const signedInline = mkdtempSync(join(tmpdir(), 'ng-upd-signed1-'))
+    writeFileSync(join(signedInline, 'app-update.yml'), 'provider: github\npublisherName: NexGraph Studio\n')
+    expect(hasSignedUpdateConfig(signedInline)).toBe(true)
+
+    const signedList = mkdtempSync(join(tmpdir(), 'ng-upd-signed2-'))
+    writeFileSync(join(signedList, 'app-update.yml'), 'provider: github\npublisherName:\n  - CN=NexGraph\n')
+    expect(hasSignedUpdateConfig(signedList)).toBe(true)
+  })
+})
+
 describe('Updater — Windows', () => {
-  it('cấu hình electron-updater: không tự tải, cài khi thoát, nhận pre-release khi đang chạy alpha', async () => {
-    const { fake, updater } = makeEnv()
-    await updater.check(false)
-    expect(fake.autoDownload).toBe(false)
-    expect(fake.autoInstallOnAppQuit).toBe(true)
-    expect(fake.allowPrerelease).toBe(true)
-    expect(fake.logger).toBeNull()
+  it('[M-05] bản chưa ký (mặc định / isSigned: false) tắt autoInstallOnAppQuit; chỉ bật khi isSigned: true', async () => {
+    const unsignedDefault = makeEnv()
+    await unsignedDefault.updater.check(false)
+    expect(unsignedDefault.fake.autoDownload).toBe(false)
+    expect(unsignedDefault.fake.autoInstallOnAppQuit).toBe(false)
+    expect(unsignedDefault.fake.allowPrerelease).toBe(true)
+    expect(unsignedDefault.fake.logger).toBeNull()
+
+    const unsignedExplicit = makeEnv({ isSigned: false })
+    await unsignedExplicit.updater.check(false)
+    expect(unsignedExplicit.fake.autoInstallOnAppQuit).toBe(false)
+
+    const signed = makeEnv({ isSigned: true })
+    await signed.updater.check(false)
+    expect(signed.fake.autoDownload).toBe(false)
+    expect(signed.fake.autoInstallOnAppQuit).toBe(true)
   })
 
   it('Cập nhật → tải (có tiến độ trên thanh tác vụ) → Khởi động lại → thoát qua đường thường rồi mới cài', async () => {
@@ -140,10 +176,11 @@ describe('Updater — Windows', () => {
     expect(fake.quitAndInstall).toHaveBeenCalledWith(true, true)
   })
 
-  it('Để sau sau khi tải xong: không thoát, quitOrInstall thoát thường (electron-updater cài khi thoát)', async () => {
-    const { env, fake, updater } = makeEnv({ answers: [0, 1] })
+  it('Để sau sau khi tải xong (bản chưa ký): không thoát, autoInstallOnAppQuit là false, quitOrInstall thoát thường không cài đè', async () => {
+    const { env, fake, updater } = makeEnv({ isSigned: false, answers: [0, 1] })
     fake.next = '0.2.0'
     await updater.check(false)
+    expect(fake.autoInstallOnAppQuit).toBe(false)
     expect(env.quit).not.toHaveBeenCalled()
     updater.quitOrInstall()
     expect(fake.quitAndInstall).not.toHaveBeenCalled()

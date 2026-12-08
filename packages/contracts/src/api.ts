@@ -350,7 +350,7 @@ export interface NexGraphApi {
   }
   /** Cộng tác trong LAN (WebSocket ngang hàng): chia sẻ một tệp đang mở, người khác nối bằng địa chỉ + mã. */
   collab?: {
-    host(hello: CollabHello): Promise<{ addresses: string[]; port: number; code: string }>
+    host(hello: CollabHello): Promise<{ addresses: string[]; port: number; code: string; url?: string }>
     join(address: string, code: string): Promise<CollabHello>
     send(data: Uint8Array): Promise<void>
     stop(): Promise<void>

@@ -29,6 +29,12 @@ export type NexAuthUrlCheck =
   | { ok: true; url: string }
   | { ok: false; reason: 'invalid_url' | 'host_not_allowed' }
 
+/** Cờ QA bỏ mở trình duyệt khi đăng nhập OAuth Nex (M-05): chỉ có hiệu lực ở bản chưa đóng gói. */
+export function nexAuthNoOpenAllowed(isPackaged: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isPackaged) return false
+  return /^(1|true)$/i.test(env.NEXGRAPH_NEX_AUTH_NO_OPEN ?? '')
+}
+
 /** Kiểm URL đăng nhập trước khi gọi `shell.openExternal`. Có thể cấp thêm host HTTPS tường minh do người dùng nhập (ví dụ GitHub Enterprise). */
 export function checkNexAuthUrl(raw: unknown, extraAllowedHosts: readonly string[] = []): NexAuthUrlCheck {
   if (typeof raw !== 'string' || !raw.trim()) return { ok: false, reason: 'invalid_url' }
