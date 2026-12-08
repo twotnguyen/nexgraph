@@ -60,13 +60,21 @@ test('Chủ đề màu không lặp nhãn, Cài đặt các mục và Giấy ph�
     await expect(licensesDoc).toBeVisible({ timeout: 30_000 })
     expect(await licensesDoc.locator('.license-markdown p, .license-markdown li').count()).toBeGreaterThan(0)
     expect(await licensesDoc.locator('.license-section h2').count()).toBeGreaterThan(0)
+    expect(await licensesDoc.locator('.license-markdown strong').count()).toBeGreaterThan(0)
     await expect(licensesDoc.locator('.license-markdown strong').first()).toBeVisible()
     await expect(licensesDoc.locator('.license-markdown code').first()).toBeVisible()
 
-    const rawRendered = await licensesDoc.innerText()
-    expect(rawRendered).not.toMatch(/^#{1,4}\s/m)
-    expect(rawRendered).not.toMatch(/\*\*[^*\n]+\*\*/)
-    expect(rawRendered).not.toContain('```')
+    // Kiểm văn bản Markdown ngoài khối giấy phép nguyên văn (<pre>) không còn cú pháp thô (#, **bold**, ```).
+    const proseRendered = await licensesDoc.evaluate((root) =>
+      Array.from(root.querySelectorAll<HTMLElement>('.license-markdown > :not(pre)'))
+        .map((el) => el.innerText)
+        .join('\n')
+    )
+    expect(proseRendered.length).toBeGreaterThan(0)
+    expect(proseRendered).not.toMatch(/^#{1,4}\s/m)
+    expect(proseRendered).not.toMatch(/(?<!\*)\*\*[^\s*][^*\n]*[^\s*]\*\*(?!\*)/)
+    expect(proseRendered).not.toContain('```')
+    expect(await licensesDoc.innerText()).not.toContain('```')
 
     // Tìm kiếm trong giấy phép tạo thẻ <mark>.
     const licenseSearch = page.locator('input[aria-label="Tìm trong giấy phép"]')
