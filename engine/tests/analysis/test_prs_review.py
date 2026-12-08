@@ -188,8 +188,8 @@ def test_monorepo_test_command_uses_the_nearest_package_manifest(tmp_path):
     files = [DiffFile("packages/web/src/cart.test.ts"), DiffFile("packages/api/tests/test_cart.py")]
     sel = select_tests(tmp_path, report, files, False)
     assert sel["commands"] == [
-        f"cd packages/api && python -m pytest tests/test_cart.py",
-        f"cd packages/web && npx vitest run src/cart.test.ts",
+        "cd packages/api && python -m pytest tests/test_cart.py",
+        "cd packages/web && npx vitest run src/cart.test.ts",
     ]
     assert sel["run_all"] is False
 

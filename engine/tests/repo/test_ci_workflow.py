@@ -29,7 +29,7 @@ def test_package_runs_in_parallel_with_tests():
 
 def test_release_still_waits_for_tests_and_package():
     release = _jobs()["release"]
-    assert {"version-check", "engine", "desktop", "package"} <= _needs(release)
+    assert {"version-check", "lint", "engine", "desktop", "package", "module-rules"} <= _needs(release)
     assert release["if"] == "startsWith(github.ref, 'refs/tags/v')"
 
 
@@ -84,7 +84,7 @@ def test_changes_job_runs_everything_outside_pull_requests():
     pick = next(s for s in jobs["changes"]["steps"] if s.get("id") == "pick")
     assert "node tools/ci/changes.mjs --all" in pick["run"]
     assert '[ "$EVENT" = pull_request ]' in pick["run"]
-    assert set(jobs["changes"]["outputs"]) == {"engine", "desktop", "package", "labs"}
+    assert set(jobs["changes"]["outputs"]) == {"engine", "desktop", "package"}
     assert (WORKFLOW.parents[2] / "tools" / "ci" / "changes.mjs").is_file()
 
 
@@ -115,13 +115,43 @@ def test_defender_step_only_on_windows_and_never_fails_the_job():
         assert step["continue-on-error"] is True, job
 
 
-def test_labs_job_reports_without_gating():
-    """ADR 0026 pha 1: labs/ (Code-OSS thử nghiệm) có job riêng, không thuộc check bắt buộc, không chặn phát hành."""
+def test_labs_job_removed():
+    """Thư mục labs/ đã gỡ khỏi repo (vẫn còn trong lịch sử git); không còn job labs trong CI."""
     jobs = _jobs()
-    job = jobs["labs"]
-    assert job["name"] not in {"lint", "engine", "desktop", "package", "module-rules"}
+    assert "labs" not in jobs
+    assert "labs" not in jobs["changes"]["outputs"]
+    assert not (WORKFLOW.parents[2] / "labs").exists()
+
+
+def test_engine_runs_database_constraint_tests():
+    """design/database/kiem_thu.py chạy trong job engine (cả macOS lẫn Windows) khi engine không bị skip."""
+    steps = _jobs()["engine"]["steps"]
+    step = next((s for s in steps if "design/database/kiem_thu.py" in s.get("run", "")), None)
+    assert step is not None
+    assert step.get("if") == "needs.changes.outputs.engine != 'skip'"
+    assert step.get("working-directory") == "engine"
+    assert "-X utf8" in step["run"]
+
+
+def test_e2e_job_runs_on_macos_without_blocking_release():
+    """E2E Electron chạy trên macOS theo cờ desktop; không thuộc 6 check bắt buộc và release không chờ."""
+    jobs = _jobs()
+    job = jobs["e2e"]
+    assert job["runs-on"] == "macos-latest"
+    assert "changes" in _needs(job)
+    assert job["if"] == "needs.changes.outputs.desktop == 'true'"
     runs = [s.get("run", "") for s in job["steps"]]
-    assert "pnpm --dir labs/extension test" in runs
-    assert "labs" not in _needs(jobs["release"])
-    desktop_runs = " ".join(s.get("run", "") for s in jobs["desktop"]["steps"])
-    assert "extension" not in desktop_runs
+    assert "pnpm --dir apps/desktop e2e" in runs
+    assert "e2e" not in _needs(jobs["release"])
+
+
+def test_audit_job_reports_without_blocking():
+    """Job audit quét lỗ hổng phụ thuộc npm/Python trên ubuntu-latest, chỉ báo cáo, không chặn merge/release."""
+    jobs = _jobs()
+    job = jobs["audit"]
+    assert job["runs-on"] == "ubuntu-latest"
+    assert job.get("continue-on-error") is True
+    assert "audit" not in _needs(jobs["release"])
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    assert "pnpm --dir apps/desktop audit --prod" in runs
+    assert "pip-audit" in runs

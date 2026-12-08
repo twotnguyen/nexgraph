@@ -5,8 +5,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 # Script đo/đánh giá ở tools/ của repo (ADR 0026 pha 1), chạy trong môi trường uv của engine.
 TOOLS = Path(__file__).resolve().parents[3] / "tools"
 SCRIPTS = {"eval_score": TOOLS / "eval", "eval_sample": TOOLS / "eval", "bench_all": TOOLS / "bench"}

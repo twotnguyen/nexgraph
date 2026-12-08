@@ -38,7 +38,7 @@ export function MermaidBlock({ code, children }: { code: string; children: React
     }).then(({ svg }) => { if (live) setResult({ svg }) }, (error: unknown) => { if (live) setResult({ error: errorMsg(error) }) })
     return () => { live = false }
   }, [source, theme])
-  // SVG do mermaid trả về ở securityLevel 'strict' (đã qua DOMPurify), không chèn HTML nào khác.
+  // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG do mermaid render với securityLevel 'strict' (đã sanitize bằng DOMPurify), không chèn HTML thô từ nguồn ngoài.
   if (result.svg) return <div className="md-mermaid" dangerouslySetInnerHTML={{ __html: result.svg }} />
   return <>
     {result.error && <p role="alert" className="md-mermaid-error">{tr('Không vẽ được sơ đồ: {error}', { error: msgText(result.error) })}</p>}

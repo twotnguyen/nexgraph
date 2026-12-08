@@ -9,7 +9,6 @@ import pytest
 
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.pipeline.legacy_refresh import refresh_project
-from nexgraph_engine.storage.store.graph_store import GraphStore
 
 GIT = ["git", "-c", "user.email=test@example.invalid", "-c", "user.name=test", "-c", "commit.gpgsign=false"]
 

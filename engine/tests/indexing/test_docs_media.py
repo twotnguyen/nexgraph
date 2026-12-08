@@ -6,7 +6,7 @@ import graphify.transcribe as gt
 from nexgraph_engine.indexing.docs import media
 from nexgraph_engine.core.schema.enums import EdgeType
 
-from test_docs_extract import docs_root, edges, run_index  # noqa: F401  (fixture dùng chung)
+from test_docs_extract import edges, run_index
 
 LOGIN = "lib/auth.py::AuthService.login#method"
 

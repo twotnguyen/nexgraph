@@ -16,6 +16,14 @@ import json
 import os
 from pathlib import Path
 
+from nexgraph_engine.indexing.index.pipeline_state import (
+    GRAPHIFY_COMPAT as GRAPHIFY_COMPAT,
+    LEGACY_BUILD as LEGACY_BUILD,
+    built_with_legacy as built_with_legacy,
+    is_compat_build as is_compat_build,
+    write_build_markers,
+)
+
 MANIFEST = "manifest.json"
 APPLIED_MANIFEST = "manifest.applied.json"
 
@@ -58,15 +66,6 @@ def applied_manifest(root: Path, indexed_paths: set[str]) -> dict:
     if data is not None:
         return data
     return {path: {} for path in indexed_paths}
-
-
-from nexgraph_engine.indexing.index.pipeline_state import (
-    GRAPHIFY_COMPAT,
-    LEGACY_BUILD,
-    built_with_legacy,
-    is_compat_build,
-    write_build_markers,
-)
 
 
 def mark_build(root: Path, pipeline: str, *, compat: bool = False) -> None:

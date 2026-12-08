@@ -1,3 +1,16 @@
+// Copyright 2026 Safi Shamsi and the Graphify contributors (original HTML/CSS/JS template in graphify/exporters/html.py)
+// Copyright 2026 Nguyễn Ngọc Tình, Nguyễn Hoàng Tùng, Võ Thành Đông (NexGraph modifications)
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+//
+// Notice of modification (Apache-2.0 §4(b)):
+// The community page HTML/CSS/JS template (`renderCommunityPage`) in this file is adapted from
+// Graphify (`graphify/exporters/html.py`, v0.9.120, Apache-2.0; see `engine/third_party/graphify/NOTICE`
+// and `NOTICE`), modified by the NexGraph authors for local bundled libraries, strict CSP injection,
+// safe `nxpage://` serving, and NexGraph UI/theming integration.
+
 // NG-UI-1: tệp trang trong `<root>/.nexgraph/` + thư viện đóng gói + rebrand/CSP ở lớp phục vụ.
 // Mọi hàm ở đây không phụ thuộc Electron để test được bằng Node; `protocol.ts` mới nối vào session.
 import { createHash } from 'node:crypto'

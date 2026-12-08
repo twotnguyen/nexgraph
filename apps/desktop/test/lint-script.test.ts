@@ -25,13 +25,18 @@ function stepAfter(marker: string): string {
 }
 
 /** Lệnh ruff bóc thành token: CI viết nhiều dòng, script nối bằng `&&` — cả hai về cùng dạng. */
-function ruffCommand(text: string): { version: string; select: string[]; paths: string[] } | null {
-  const match = /uvx ruff@(\S+) check --select ([^\s&|]+)([^&|]*)/.exec(flat(text))
+function ruffCommand(text: string): { version: string; select: string[]; ignore: string[]; paths: string[] } | null {
+  const match = /uvx ruff@(\S+) check([^&|]*)/.exec(flat(text))
   if (!match) return null
+  const tail = match[2]
+  const select = /--select\s+([^\s]+)/.exec(tail)?.[1]?.split(',').sort() ?? []
+  if (select.length === 0) return null
+  const ignore = /--ignore\s+([^\s]+)/.exec(tail)?.[1]?.split(',').sort() ?? []
   return {
     version: match[1],
-    select: match[2].split(',').sort(),
-    paths: tokens(match[3]).filter((token) => token.startsWith('engine/')).sort()
+    select,
+    ignore,
+    paths: tokens(tail).filter((token) => token.startsWith('engine/')).sort()
   }
 }
 
@@ -44,7 +49,7 @@ function biomeCommand(text: string): { version: string; diagnosticLevel: string 
     version: match[1],
     diagnosticLevel: /--diagnostic-level=([^\s&|]+)/.exec(tail)?.[1] ?? null,
     skips: [...tail.matchAll(/--skip=([^\s&|]+)/g)].map((item) => item[1]).sort(),
-    paths: tokens(tail).filter((token) => /^apps\/desktop\/[\w/-]+$/.test(token)).sort()
+    paths: tokens(tail).filter((token) => /^(?:apps\/desktop|packages\/contracts)\/[\w/-]+$/.test(token)).sort()
   }
 }
 
@@ -56,34 +61,40 @@ describe('script lint ở gốc chạy đúng như CI', () => {
     expect(scripts().lint).toContain('lint:desktop')
   })
 
-  it('lint:engine khớp CI theo token: phiên bản, bộ luật và đường dẫn', () => {
+  it('lint:engine khớp CI theo token: phiên bản, bộ luật (E4,E7,E9,F trừ E741) và đường dẫn', () => {
     const fromCi = ruffCommand(stepAfter('Ruff (engine)'))
     const fromScript = ruffCommand(scripts()['lint:engine'])
     expect(fromCi).not.toBeNull()
     expect(fromScript).toEqual(fromCi)
+    expect(fromScript?.select).toEqual(['E4', 'E7', 'E9', 'F'])
+    expect(fromScript?.ignore).toEqual(['E741'])
   })
 
-  it('lint:desktop khớp CI cả hai chiều: phiên bản, mức chẩn đoán và tập --skip bằng nhau', () => {
+  it('lint:desktop khớp CI cả hai chiều và gom cấu hình về biome.json (bật luật security)', () => {
     const fromCi = biomeCommand(stepAfter('@biomejs/biome'))
     const fromScript = biomeCommand(scripts()['lint:desktop'])
     expect(fromCi).not.toBeNull()
     expect(fromScript?.version).toBe(fromCi?.version)
     expect(fromScript?.diagnosticLevel).toBe(fromCi?.diagnosticLevel)
-    // So tập bằng nhau: thêm `--skip` riêng ở một bên (lỏng hơn CI) cũng đỏ, không chỉ thiếu cờ.
+    // So tập bằng nhau: không còn --skip=security/noDangerouslySetInnerHtml ở CLI cả hai bên.
     expect(fromScript?.skips).toEqual(fromCi?.skips)
-    expect(fromScript?.skips.length).toBeGreaterThan(0)
+    expect(fromScript?.skips).not.toContain('security/noDangerouslySetInnerHtml')
+    const biomeConfig = JSON.parse(read('biome.json')) as {
+      formatter?: { enabled?: boolean }
+      linter?: { enabled?: boolean; rules?: { security?: { noDangerouslySetInnerHtml?: string } } }
+    }
+    expect(biomeConfig.formatter?.enabled).toBe(false)
+    expect(biomeConfig.linter?.enabled).toBe(true)
+    expect(biomeConfig.linter?.rules?.security?.noDangerouslySetInnerHtml).toBe('error')
   })
 
   it('bóc lệnh không phụ thuộc định dạng YAML: folded scalar và xuống dòng vẫn cùng token', () => {
-    const folded = 'run: >-\n  uvx ruff@0.14.0 check --select E9,F63,F7,F82\n  engine/src/nexgraph_engine engine/tests'
+    const folded = 'run: >-\n  uvx ruff@0.14.0 check --select E4,E7,E9,F --ignore E741\n  engine/src/nexgraph_engine engine/tests'
     expect(ruffCommand(folded)).toEqual(ruffCommand(scripts()['lint:engine']))
     expect(biomeCommand('@biomejs/biome@2.3.0 lint\n  --skip=a11y\n  apps/desktop/src')?.skips).toEqual(['a11y'])
   })
 
-  // e2e/ (spec Playwright) được lint ở máy qua `lint:desktop`, không phải script `lint` riêng: `lint` giữ nguyên
-  // chuỗi lint:engine && lint:desktop để không mất cổng ruff. ci.yml hiện chỉ lint `apps/desktop/src` nên e2e/
-  // chưa có cổng CI (đợi X1); test chỉ đòi local phủ mọi đường dẫn CI lint nên vẫn đúng khi CI mở rộng.
-  it('lint:desktop phủ thêm e2e/ ngoài phạm vi Biome của CI', () => {
+  it('lint:desktop phủ e2e/ và mọi đường dẫn Biome của CI', () => {
     expect(scripts()['lint:desktop']).toContain('apps/desktop/e2e')
     const fromCi = biomeCommand(stepAfter('@biomejs/biome'))
     const fromScript = biomeCommand(scripts()['lint:desktop'])

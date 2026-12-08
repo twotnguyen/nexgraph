@@ -5,10 +5,9 @@ import sqlite3
 from typing import Any
 
 from nexgraph_engine.core.errors import ApiError
-from nexgraph_engine.analysis.flows.build import MAX_DEPTH, load_adjacency, trace
+from nexgraph_engine.analysis.flows.build import load_adjacency, trace
 from nexgraph_engine.storage.store.json_v1 import node_json
 from nexgraph_engine.storage.store.graph_store import GraphStore
-from nexgraph_engine.storage.store.models import Node
 
 VALID_KINDS = {"main", "route", "cli", "event", "root"}
 

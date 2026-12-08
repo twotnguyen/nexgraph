@@ -1,7 +1,6 @@
 """`TESTED_BY` của Python khi test gọi lớp/hàm qua tên mô-đun: `import pkg.mod`, `import pkg.mod as m`,
 `from pkg import mod` rồi `mod.Class(...)` / `mod.func(...)`."""
 import threading
-from pathlib import Path
 
 import pytest
 

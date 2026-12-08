@@ -4,7 +4,6 @@ Chỉ nối khi kiểu của `self.x` xác định tĩnh trong cùng lớp: gán
 `self.x: ClassName` / thuộc tính lớp `x: ClassName`. Mơ hồ hoặc không resolve được lớp → không có cạnh.
 """
 import threading
-from pathlib import Path
 
 import pytest
 

@@ -599,7 +599,7 @@ _CALLFLOW_RULE_SAMPLES = [
 
 def test_every_callflow_translation_rule_applies():
     """MIN-48: test cũ chỉ phủ ~15/42 quy tắc; đây phủ từng quy tắc, để graphify đổi chuỗi là đỏ ngay."""
-    from nexgraph_engine.analysis.export.callflow_i18n import _NOTE, _RULES
+    from nexgraph_engine.analysis.export.callflow_i18n import _RULES
 
     assert len(_RULES) + 1 == len(_CALLFLOW_RULE_SAMPLES)  # thêm quy tắc phải thêm mẫu
     for english, vietnamese in _CALLFLOW_RULE_SAMPLES:

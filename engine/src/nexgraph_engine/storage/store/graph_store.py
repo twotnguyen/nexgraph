@@ -152,13 +152,17 @@ class GraphStore:
                       files_total: int | None = None, error: str | None = None) -> None:
         sets, args = ["trang_thai = ?"], [state]
         if files_total is not None:
-            sets.append("so_tep_tong = ?"); args.append(files_total)
+            sets.append("so_tep_tong = ?")
+            args.append(files_total)
         if files_done is not None:
-            sets.append("so_tep_xu_ly = ?"); args.append(files_done)
+            sets.append("so_tep_xu_ly = ?")
+            args.append(files_done)
         if state in _END_STATES:
-            sets.append("ket_thuc_luc = ?"); args.append(int(time.time()))
+            sets.append("ket_thuc_luc = ?")
+            args.append(int(time.time()))
         if state == "loi":
-            sets.append("thong_bao_loi = ?"); args.append(error or "lỗi không rõ")
+            sets.append("thong_bao_loi = ?")
+            args.append(error or "lỗi không rõ")
         self.conn.execute(f"UPDATE lan_lap_chi_muc SET {', '.join(sets)} WHERE ma_lan = ?", (*args, run_id))
         self._commit()
 
