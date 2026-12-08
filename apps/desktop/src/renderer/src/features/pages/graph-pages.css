@@ -10,10 +10,20 @@
 
 .graph-pages-modes {
   display: flex;
+  align-items: center;
   gap: 2px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
+}
+
+.graph-pages-scope-note {
+  margin-left: auto;
+  padding-right: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .graph-pages-mode {

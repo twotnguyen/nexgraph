@@ -11,7 +11,7 @@ describe('IndexOptionsDialog', () => {
     const onSubmit = vi.fn()
     render(<IndexOptionsDialog projectId="p1" onSubmit={onSubmit} onClose={() => {}} />)
     await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
-    expect(onSubmit).toHaveBeenCalledWith({ exclude: [], includeDocs: false, includeMedia: false, includeConfig: false, graphifyCompat: false, force: false,
+    expect(onSubmit).toHaveBeenCalledWith({ exclude: [], includeDocs: false, includeMedia: false, includeImages: false, includeConfig: false, graphifyCompat: false, force: false,
       sources: { postgres: false, cargo: false, manifests: false, scipFiles: [], mcpFiles: [] } })
   })
 
@@ -23,15 +23,17 @@ describe('IndexOptionsDialog', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: /Index lại từ đầu/ }))
     await userEvent.click(screen.getByRole('checkbox', { name: /Chế độ tương thích đa ngôn ngữ/ }))
     await userEvent.click(screen.getByRole('checkbox', { name: /Tệp cấu hình/ }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /Gồm ảnh cục bộ/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
-    expect(onSubmit).toHaveBeenCalledWith({ exclude: [], includeDocs: false, includeMedia: false, includeConfig: true, graphifyCompat: true, force: true, workers: 2,
+    expect(onSubmit).toHaveBeenCalledWith({ exclude: [], includeDocs: false, includeMedia: false, includeImages: true, includeConfig: true, graphifyCompat: true, force: true, workers: 2,
       sources: { postgres: false, cargo: false, manifests: false, scipFiles: [], mcpFiles: [] } })
   })
 
   it('mở hộp thoại thì hiện lại lựa chọn đã lưu của dự án (A3 #7)', async () => {
-    installNexgraph({ index: { options: vi.fn(async () => ({ exclude: ['dist/'], includeDocs: true, includeMedia: false, includeConfig: true, graphifyCompat: true, workers: 3 })) } })
+    installNexgraph({ index: { options: vi.fn(async () => ({ exclude: ['dist/'], includeDocs: true, includeMedia: false, includeImages: true, includeConfig: true, graphifyCompat: true, workers: 3 })) } })
     render(<IndexOptionsDialog projectId="p1" onSubmit={vi.fn()} onClose={() => {}} />)
     expect(await screen.findByRole('checkbox', { name: /Gồm tài liệu/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /Gồm ảnh cục bộ/ })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /Tệp cấu hình/ })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /Chế độ tương thích đa ngôn ngữ/ })).toBeChecked()
     expect(screen.getByRole('textbox', { name: 'Mẫu bỏ qua' })).toHaveValue('dist/')

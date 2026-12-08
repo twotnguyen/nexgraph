@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import type { GraphReport } from '@nexgraph/contracts/graph-types'
 import { vi, tr } from '../../i18n/strings'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
@@ -35,6 +35,37 @@ const formatCommunityLabel = (label: string, locale: string): string => {
 
 const formatReportFile = (file: string): string =>
   file === '__(graphify-external)' ? tr('Thư viện ngoài') : file
+
+/** Chuyển chuỗi có dấu backtick thành nút `<code>` để không lộ ký tự `` ` `` thô trong Báo cáo (GUI-07). */
+export function renderInlineCode(text: string): ReactNode {
+  if (!text.includes('`')) return text
+  const parts = text.split(/`([^`]+)`/g)
+  return parts.map((part, index) => (index % 2 === 1 ? <code key={index} className="mono">{part}</code> : part))
+}
+
+const RELATION_LABELS: Record<string, { vi: string; en: string }> = {
+  calls: { vi: 'gọi', en: 'calls' },
+  imports: { vi: 'import', en: 'imports' },
+  inherits: { vi: 'kế thừa', en: 'inherits' },
+  implements: { vi: 'triển khai', en: 'implements' },
+  tested_by: { vi: 'kiểm thử bởi', en: 'tested by' },
+  documents: { vi: 'tài liệu cho', en: 'documents' },
+  references: { vi: 'tham chiếu', en: 'references' },
+  semantically_similar_to: { vi: 'tương đồng ngữ nghĩa', en: 'semantically similar' }
+}
+
+const formatRelation = (relation: string, locale: string): string => {
+  const entry = RELATION_LABELS[relation.toLowerCase()]
+  if (!entry) return relation
+  return locale === 'en' ? entry.en : entry.vi
+}
+
+const formatWhyConfidence = (why: string, locale: string): string => {
+  if (locale === 'en') return why
+  return why
+    .replace(/\bkết nối INFERRED\b/g, 'kết nối suy luận (INFERRED)')
+    .replace(/\bkết nối AMBIGUOUS\b/g, 'kết nối chưa chắc (AMBIGUOUS)')
+}
 
 export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExportMarkdown, onExportCommunity }: Props) {
   const [report, setReport] = useState<GraphReport | null>(null)
@@ -88,6 +119,9 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
           <span>{tr('Điểm cô lập')}</span>
         </div>
       </div>
+      <p className="muted small report-scope-note" role="note">
+        {tr('Lưu ý: Số nút và cạnh trong Báo cáo và Sơ đồ chỉ tính các thực thể mã nguồn và tài liệu tham gia phân tích (không gồm nút kho mã, thư mục và cạnh chứa cấu trúc), nên có thể nhỏ hơn tổng số nút/quan hệ trong CSDL ở màn Tổng quan.')}
+      </p>
       {report.truncated && <p className="warn">{vi.report.truncated}</p>}
       {report.warnings?.map((warning) => <p className="warn" role="status" key={warning}>{warning}</p>)}
 
@@ -161,8 +195,8 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
             {report.surprising.map((s, i) => (
               <li key={i}>
                 <b className="mono">{`${s.source} → ${s.target}`}</b>
-                {s.relation && <span className="kind">{s.relation}</span>}
-                {s.why && <span className="muted">{s.why}</span>}
+                {s.relation && <span className="kind" title={s.relation}>{formatRelation(s.relation, locale)}</span>}
+                {s.why && <span className="muted">{renderInlineCode(formatWhyConfidence(s.why, locale))}</span>}
                 {s.source_files.length > 0 && <span className="mono muted small">{s.source_files.join(' · ')}</span>}
               </li>
             ))}
@@ -177,8 +211,8 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
           <ul className="report-list">
             {report.questions.map((q, i) => (
               <li key={`${i}:${q.question}`}>
-                <button type="button" className="link" onClick={() => onAsk(q.question)}>{q.question}</button>
-                {q.why && <span className="muted small">{q.why}</span>}
+                <button type="button" className="link" onClick={() => onAsk(q.question)}>{renderInlineCode(q.question)}</button>
+                {q.why && <span className="muted small">{renderInlineCode(q.why)}</span>}
               </li>
             ))}
           </ul>

@@ -4,7 +4,7 @@ import { useDebounced } from '../../shared/lib/useDebounced'
 import { vi, tr } from '../../i18n/strings'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
-import { kindStyle } from '../graph/kindStyle'
+import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { isVirtualSource } from '../graph/virtualSource'
 import { shortPath } from '../../shared/lib/formatPath'
 
@@ -35,7 +35,7 @@ function NodeButton({ node, onOpen, onOpenCode }: { node: GraphNode; onOpen: (n:
     <div className="search-hit">
       <button type="button" className="entry" onClick={openCode ?? (() => onOpen(node))}>
         <b>{node.label}</b>
-        <span className="kind" style={{ color: kindStyle(node.kind).color }}>{node.kind}</span>
+        <span className="kind" style={{ color: kindStyle(node.kind).color }}>{kindLabel(node.kind)}</span>
         {source && <span className="mono muted" title={source}>{displaySource}</span>}
       </button>
       {openCode && (
@@ -185,7 +185,7 @@ function AskGraph({ projectId, revision, onOpen, onShowSubgraph, onOpenFlow }: P
                   <li key={f.id}>
                     <button type="button" onClick={() => onOpenFlow?.(f.id)}>
                       <b>{f.name}</b>
-                      <small className="kind">{f.kind}</small>
+                      <small className="kind">{vi.flows.kinds[f.kind] ?? f.kind}</small>
                     </button>
                   </li>
                 ))}

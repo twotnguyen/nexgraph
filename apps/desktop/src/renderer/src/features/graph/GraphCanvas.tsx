@@ -8,7 +8,7 @@ import { useLocale } from '../../shared/lib/locale'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes, dotSize, radialLayout, type DotData } from '../../shared/ui/dotGraph'
-import { HIGHLIGHT_COLORS, kindStyle, type HighlightKind } from './kindStyle'
+import { HIGHLIGHT_COLORS, kindLabel, kindStyle, type HighlightKind } from './kindStyle'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 
@@ -31,6 +31,8 @@ interface Props {
   onBackToRoot?: () => void
   onPaneClick?: () => void
   hideBackToRoot?: boolean
+  /** Vùng trống bên phải cần chừa lại cho drawer chi tiết nút (GUI-03). */
+  insetRight?: number
 }
 
 const toFlowEdges = (edges: GraphEdge[], strong: boolean, routes: Record<string, { x: number; y: number }[]> = {}): Edge[] =>
@@ -64,7 +66,7 @@ export async function fallbackRoot(projectId: string): Promise<string | null> {
   }
 }
 
-export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId, onSelect, highlights, onNodeContextMenu, overlay, onClearOverlay, onBackToRoot, onPaneClick, hideBackToRoot }: Props) {
+export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId, onSelect, highlights, onNodeContextMenu, overlay, onClearOverlay, onBackToRoot, onPaneClick, hideBackToRoot, insetRight = 0 }: Props) {
   const theme = useTheme()
   const locale = useLocale()
   const [center, setCenter] = useState(focusNodeId ?? startNodeId)
@@ -177,7 +179,7 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
           initialWidth: size,
           initialHeight: view.boxes ? BOX_H : size,
           data: {
-            label: n.label, sub: n.kind, size,
+            label: n.label, sub: kindLabel(n.kind), size,
             color: h ? HIGHLIGHT_COLORS[h] : kindStyle(n.kind).color,
             tag: h && h !== 'current' && h !== 'visited' ? vi.changes.tag[h] : undefined,
             strong: (!overlay && n.id === center) || (overlay != null && !stepping) || h === 'changed' || h === 'gap' || h === 'current'
@@ -233,8 +235,8 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
           onNodeMouseEnter={(_, n) => setHover(n.id)} onNodeMouseLeave={() => setHover(null)} onNodeClick={onNodeClick} onNodeContextMenu={onContextMenu} onPaneClick={onPaneClick}
           nodesDraggable={false} minZoom={0.2}>
           <Background />
-          <Controls showInteractive={false} />
-          <AutoFit />
+          <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
+          <AutoFit insetRight={insetRight} />
         </ReactFlow>
       )}
     </div>

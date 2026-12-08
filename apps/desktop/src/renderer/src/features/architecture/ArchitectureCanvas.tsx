@@ -145,7 +145,7 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
         <ReactFlow className="dot-graph show-edge-labels" colorMode={theme} key={current ?? 'root'} nodes={graph.nodes} edges={graph.edges} nodeTypes={dotNodeTypes} edgeTypes={dotEdgeTypes} minZoom={0.2} onNodeClick={onNodeClick} onEdgeClick={onEdgeClick}
                    nodesDraggable={false}>
           <Background />
-          <Controls showInteractive={false} />
+          <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
           <AutoFit />
         </ReactFlow>
       )}

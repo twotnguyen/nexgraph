@@ -131,7 +131,7 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
         </div>
       ))}
     </> },
-    { id: 'modules', title: 'Modules', children: <>
+    { id: 'modules', title: 'Mô-đun', children: <>
       {debug.moduleError && <p role="alert" className="dbg-error">{msgText(debug.moduleError)}</p>}
       {!debug.modules.length && !debug.moduleError && <p className="dbg-empty muted">{tr('Adapter không cung cấp danh sách module.')}</p>}
       <ul className="dbg-list">{debug.modules.map((module) => (
@@ -162,7 +162,7 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
         </li>
       ))}</ul>
     </> },
-    { id: 'console', title: 'Debug console', children: <>
+    { id: 'console', title: 'Bảng điều khiển gỡ lỗi', children: <>
       <pre ref={output} className="dbg-output">{debug.output.join('')}</pre>
       <form className="dbg-input" onSubmit={(event) => {
         event.preventDefault()
@@ -228,14 +228,14 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
         {configError && <p role="alert" className="dbg-error">{msgText(configError)}</p>}
       </section>
       {status === 'idle' && (
-        <section aria-label={tr('Attach vào tiến trình')}><h3>{tr('Attach')}</h3>
+        <section aria-label={tr('Gắn vào tiến trình')}><h3>{tr('Gắn vào tiến trình')}</h3>
           <form className="dbg-input dbg-attach" onSubmit={(event) => { event.preventDefault(); attach() }}>
             <select aria-label={tr('Loại tiến trình')} value={attachKind} onChange={(event) => setAttachKind(event.target.value as DebugKind)}>
               <option value="node">Node.js</option><option value="python">Python</option>
             </select>
-            <input aria-label={tr('Địa chỉ')} placeholder={ATTACH_DEFAULT[attachKind].host} value={attachHost} onChange={(event) => setAttachHost(event.target.value)} />
+            <input className="dbg-host" aria-label={tr('Địa chỉ')} placeholder={ATTACH_DEFAULT[attachKind].host} value={attachHost} onChange={(event) => setAttachHost(event.target.value)} />
             <input aria-label={tr('Cổng')} className="dbg-port" inputMode="numeric" placeholder={String(ATTACH_DEFAULT[attachKind].port)} value={attachPort} onChange={(event) => setAttachPort(event.target.value)} />
-            <button type="submit" disabled={nodeAttachBlocked}>{tr('Attach')}</button>
+            <button type="submit" disabled={nodeAttachBlocked}>{tr('Gắn vào')}</button>
           </form>
           <p className="dbg-empty muted">{attachKind === 'node' ? tr('Chạy tiến trình bằng node --inspect (cổng mặc định 9229).') : tr('Mã Python cần gọi debugpy.listen(5678) (cổng mặc định 5678).')}</p>
           {nodeAttachBlocked && needsAdapter !== 'node' && banner('node')}

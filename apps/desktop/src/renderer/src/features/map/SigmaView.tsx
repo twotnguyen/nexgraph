@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Graph from 'graphology'
 import forceAtlas2 from 'graphology-layout-forceatlas2'
 import type Sigma from 'sigma'
 import type { MapEdge, MapNode } from '@nexgraph/contracts/graph-types'
+import { tr } from '../../i18n/strings'
 import { useThemeId } from '../../shared/lib/useTheme'
 import { communityColor, edgeSize, nodeSize, PALETTE } from './mapStyle'
 
 export const FA2_ITERATIONS = 100
+export const labelThresholdFor = (nodeCount: number): number => (nodeCount <= 50 ? 0 : 6)
 const TOKEN_PALETTE = ['--blue', '--teal', '--violet', '--magenta', '--amber', '--green', '--orange', '--blue', '--orange', '--color-muted']
 const edgeId = (source: string, target: string) => `${source}\0${target}`
 
@@ -39,6 +41,7 @@ interface Props {
 export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeClick, onEdgeClick, onStageClick, onUnsupported }: Props) {
   const theme = useThemeId()
   const box = useRef<HTMLDivElement>(null)
+  const [initializing, setInitializing] = useState(true)
   const cb = useRef({ onNodeClick, onEdgeClick, onStageClick, onUnsupported })
   cb.current = { onNodeClick, onEdgeClick, onStageClick, onUnsupported }
   const dimmedRef = useRef(dimmed)
@@ -51,6 +54,7 @@ export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeCl
 
   useEffect(() => {
     if (!box.current) return
+    setInitializing(true)
     const graph = new Graph({ type: 'directed', multi: false })
     nodes.forEach((n, i) => {
       const angle = (2 * Math.PI * i) / Math.max(nodes.length, 1)
@@ -67,6 +71,8 @@ export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeCl
     if (graph.order > 1) forceAtlas2.assign(graph, { iterations: FA2_ITERATIONS, settings: forceAtlas2.inferSettings(graph) })
 
     let cancelled = false
+    const smallGraph = nodes.length <= 50
+    const labelRenderedSizeThreshold = labelThresholdFor(nodes.length)
     // sigma nạp lúc chạy: nó đọc WebGL2RenderingContext ngay khi import nên không thể import tĩnh (jsdom, build không có WebGL).
     void Promise.all([import('sigma'), import('sigma/rendering')]).then(([{ default: SigmaCtor }, { drawDiscNodeLabel }]) => {
       if (cancelled || !box.current) return
@@ -75,7 +81,13 @@ export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeCl
       let sigma: Sigma
       try {
         let hovered: string | null = null
-        sigma = new SigmaCtor(graph, box.current, { renderEdgeLabels: false, labelRenderedSizeThreshold: 10, enableEdgeEvents: true,
+        sigma = new SigmaCtor(graph, box.current, {
+          renderEdgeLabels: false,
+          labelRenderedSizeThreshold,
+          labelDensity: smallGraph ? 1 : 0.25,
+          labelGridCellSize: smallGraph ? 40 : 80,
+          stagePadding: 56,
+          enableEdgeEvents: true,
           labelColor: { color: colors.text },
           // Nhãn khi rê chuột: sigma mặc định vẽ nền trắng, không hợp theme tối → vẽ nền bằng màu bề mặt.
           defaultDrawNodeHover: (ctx, data, settings) => {
@@ -96,7 +108,7 @@ export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeCl
             const off = (dimmedRef.current?.has(node) ?? false) || (hovered != null && !near)
             const palette = colorsRef.current ?? colors
             const color = communityColor(graph.getNodeAttribute(node, 'community'), palette.palette, palette.edge)
-            return off ? { ...data, color: palette.muted, label: null } : { ...data, color }
+            return off ? { ...data, color: palette.muted, label: null, forceLabel: false } : { ...data, color, ...(smallGraph ? { forceLabel: true } : {}) }
           },
           edgeReducer: (edge, data) => {
             const [s, t] = edgeKey.get(edge) ?? ['', '']
@@ -114,11 +126,18 @@ export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeCl
         })
         sigma.on('clickStage', () => cb.current.onStageClick())
       } catch {
+        setInitializing(false)
         cb.current.onUnsupported()
         return
       }
       sigmaRef.current = sigma
-    }).catch(() => { if (!cancelled) cb.current.onUnsupported() })
+      setInitializing(false)
+    }).catch(() => {
+      if (!cancelled) {
+        setInitializing(false)
+        cb.current.onUnsupported()
+      }
+    })
     return () => {
       cancelled = true
       sigmaRef.current?.kill()
@@ -138,5 +157,28 @@ export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeCl
     sigmaRef.current?.scheduleRefresh()
   }, [theme])
 
-  return <div ref={box} className="map-canvas" data-testid="sigma" />
+  const zoomIn = () => { void sigmaRef.current?.getCamera().animatedZoom({ factor: 1.5, duration: 180 }) }
+  const zoomOut = () => { void sigmaRef.current?.getCamera().animatedUnzoom({ factor: 1.5, duration: 180 }) }
+  const fitView = () => { void sigmaRef.current?.getCamera().animatedReset({ duration: 200 }) }
+
+  return (
+    <div className="map-stage">
+      <div ref={box} className="map-canvas" data-testid="sigma" />
+      {initializing && (
+        <div className="map-loading" role="status" aria-label={tr('Đang khởi tạo bản đồ…')}>
+          <span className="map-spinner" aria-hidden="true" />
+          <span>{tr('Đang khởi tạo bản đồ…')}</span>
+        </div>
+      )}
+      {!initializing && (
+        <div className="map-controls" role="group" aria-label={tr('Điều khiển thu phóng bản đồ')}>
+          <button type="button" aria-label={tr('Phóng to')} title={tr('Phóng to')} onClick={zoomIn}>+</button>
+          <button type="button" aria-label={tr('Thu nhỏ')} title={tr('Thu nhỏ')} onClick={zoomOut}>−</button>
+          <button type="button" className="map-control-fit" aria-label={tr('Vừa màn hình')} title={tr('Vừa màn hình')} onClick={fitView}>
+            {tr('Vừa màn hình')}
+          </button>
+        </div>
+      )}
+    </div>
+  )
 }

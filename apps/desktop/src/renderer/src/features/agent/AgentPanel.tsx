@@ -46,6 +46,8 @@ interface Props {
   onToggleDock?: () => void
   /** NG-ACT-1: câu hỏi điền sẵn từ "Hỏi Nex" (nonce đổi mỗi lần bấm). Không tự gửi. */
   ask?: { text: string; nonce: number } | null
+  /** GUI-06: trì hoãn gọi IPC khởi động sidecar AI cho tới khi người dùng tương tác với khung AI. */
+  lazy?: boolean
 }
 
 type FileContext = { file: string; line: number; lineEnd?: number }
@@ -143,7 +145,16 @@ export function AgentPanel(props: Props) {
   return <ProjectAgentPanel key={props.projectId} {...props} />
 }
 
-function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, activeFile, getEditorContext, graphContext, beforePrompt, onInspect, onCloseInspect, onClose, onConnectOpenCode, onOpenCode, onHighlight, onOpenSettings, dock, onToggleDock, ask }: Props) {
+function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, lazy = false, activeFile, getEditorContext, graphContext, beforePrompt, onInspect, onCloseInspect, onClose, onConnectOpenCode, onOpenCode, onHighlight, onOpenSettings, dock, onToggleDock, ask }: Props) {
+  const [activated, setActivated] = useState(!lazy || !!ask)
+  const dormant = !activated
+  const pendingSubmit = useRef(false)
+  const activate = () => {
+    if (activated) return
+    modePending.current = true
+    setChangingMode(true)
+    setActivated(true)
+  }
   const [view, setView] = useState<'chat' | 'history' | 'settings'>('chat')
   const [cfg, setCfg] = useState<AiSettings | null>(null)
   const [msgs, setMsgs] = useState<Msg[]>([])
@@ -174,17 +185,18 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
   const [draft, setDraft] = useState('') // chữ đang chảy về của lượt hiện tại
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
   const [mode, setMode] = useState<AgentMode | null>(null)
-  const [changingMode, setChangingMode] = useState(true)
+  const [changingMode, setChangingMode] = useState(!lazy || !!ask)
   // Hồ sơ trợ lý: tool đang bị tắt cho dự án (main giữ), để biết hồ sơ tự tạo nào đang dùng.
   const profiles = useAgentProfiles()
   const [disabledTools, setDisabledToolsState] = useState<string[]>([])
   useEffect(() => {
+    if (!activated) return
     let live = true
     window.nexgraph.agent.getDisabledTools?.(projectId).then((tools) => { if (live) setDisabledToolsState(tools) }).catch(() => {})
     return () => { live = false }
-  }, [projectId])
+  }, [projectId, activated])
   const modeRef = useRef<AgentMode | null>(null)
-  const modePending = useRef(true)
+  const modePending = useRef(!lazy || !!ask)
   const turn = useRef<{ id: number; q: string; context?: FileContext; attachments: AgentContextItem[]; images: ImageAttachment[]; target: AiConsentTarget; model: string; sessionId: string | null; tools: string[]; mode: AgentMode; cancelled?: boolean; completed?: boolean } | null>(null)
   const turnSeq = useRef(0)
   const imageSeq = useRef(0)
@@ -223,7 +235,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
     modeRef.current = snapshot.mode
     setMode(snapshot.mode)
     if (snapshot.mode === 'edit') editWarned.current = true
-  })
+  }, activated)
   const sessionIdRef = useRef(work.sessionId)
   const activeTarget = targetOf(cfg ?? { baseUrl: '', model: '', hasKey: false })
   const sessionQueue = queue.filter((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, activeTarget))
@@ -240,6 +252,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
   // NG-ACT-1: "Hỏi Nex" từ trang đồ thị điền câu hỏi + ngữ cảnh vào ô soạn, focus, không tự gửi.
   useEffect(() => {
     if (!ask) return
+    activate()
     setView('chat')
     setComposer({ text: ask.text, attachments: [], images: [] })
     requestAnimationFrame(() => input.current?.focus())
@@ -304,9 +317,10 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
 
   useEffect(() => {
     projectGeneration.current++
+    mounted.current = true
+    if (!activated) return () => { mounted.current = false }
     let alive = true
     let read = 0
-    mounted.current = true
     const refresh = () => {
       if (operation.current !== null || turn.current) { refreshWanted.current = true; return }
       refreshWanted.current = false
@@ -403,7 +417,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
       offModels()
       off()
     }
-  }, [projectId])
+  }, [projectId, activated])
 
   useEffect(() => {
     if (!hidden) return
@@ -574,6 +588,11 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
       executeSlash(command)
       return
     }
+    if (!activated || modePending.current || !modeRef.current || work.loading) {
+      pendingSubmit.current = true
+      activate()
+      return
+    }
     const selectedModel = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)
     if (value.images.length && selectedModel?.supportsImages === false) { setError(msg('Model hiện tại không nhận ảnh. Hãy đổi sang model hỗ trợ hình ảnh.')); return }
     if (busy || activeRun.current || queueRef.current.some((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, scope.current))) {
@@ -657,8 +676,15 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
       if (mounted.current) setError(errorMessage(e))
     })
   }
+  useEffect(() => {
+    if (!pendingSubmit.current || !activated || changingMode || work.loading || !modeRef.current) return
+    pendingSubmit.current = false
+    void submit()
+  }, [activated, changingMode, work.loading, mode])
+
+  const bootstrapping = lazy && activated && mode === null && !error
   const modeLocked = changingMode || checking || !!consent || work.pending || work.loading
-  const composerLocked = !configured || !mode || modeLocked || stopping || (mode === 'edit' && toolsUnavailable)
+  const composerLocked = dormant || bootstrapping ? false : (!configured || !mode || modeLocked || stopping || (mode === 'edit' && toolsUnavailable))
   const changeModel = async (key: string) => {
     if (busy || checking) return
     setChecking(true)
@@ -835,7 +861,8 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
   ]
 
   return (
-    <aside id={id} className="chat agent-panel" data-dock={dock} aria-label={vi.chat.title} hidden={hidden}>
+    <aside id={id} className="chat agent-panel" data-dock={dock} aria-label={vi.chat.title} hidden={hidden}
+      onPointerDownCapture={activate} onFocusCapture={activate} onKeyDownCapture={activate}>
       <header className="agent-head">
         {view !== 'chat' && <button type="button" className="agent-icon-button" aria-label={tr('Về cuộc trò chuyện')} title={tr('Về cuộc trò chuyện')} onClick={() => setView('chat')}><Icon name="back" size={16} /></button>}
         <h2 title={view === 'chat' ? sessionTitle : undefined}>{view === 'history' ? tr('Trò chuyện') : view === 'settings' ? tr('Quyền & giới hạn') : sessionTitle ?? vi.chat.title}</h2>
@@ -857,9 +884,9 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
           const el = event.currentTarget
           followMessages.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36
         }}>
-          {cfg && msgs.length === 0 && !busy && (
+          {(cfg || dormant) && msgs.length === 0 && !busy && (
             <div className="agent-welcome">
-              {configured ? <>
+              {configured || dormant ? <>
                 <span className="agent-folder-chip" title={projectName}><Icon name="folder" size={13} />{projectName}</span>
                 <h3>{vi.chat.startTitle}</h3>
                 <div className="agent-starters">
@@ -950,7 +977,7 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
               {images.map((image) => <div className="agent-image" key={image.id}><img src={image.dataUrl} alt={image.name} /><button type="button" className="agent-icon-button" aria-label={tr('Gỡ ảnh {name}', { name: image.name })} title={tr('Gỡ ảnh')} onClick={() => setImages((current) => current.filter((item) => item.id !== image.id))}><Icon name="close" size={11} /></button></div>)}
               {stagingImages && <span className="agent-image-loading">{tr('Đang chuẩn bị ảnh…')}</span>}
             </div>}
-            <textarea ref={input} value={text} aria-label={vi.chat.message} placeholder={vi.chat.placeholder} rows={3} disabled={modeLocked || stopping}
+            <textarea ref={input} value={text} aria-label={vi.chat.message} placeholder={vi.chat.placeholder} rows={3} disabled={(modeLocked && !dormant && !bootstrapping) || stopping}
               aria-autocomplete="list" aria-expanded={!!completion} aria-controls={completion ? 'agent-completions' : undefined} aria-activedescendant={completionCount ? `agent-completion-${selectedCompletion}` : undefined}
               onFocus={(event) => { setFocused(true); setCursor(event.currentTarget.selectionStart) }} onBlur={() => setFocused(false)}
               onSelect={(event) => setCursor(event.currentTarget.selectionStart)} onChange={(event) => { setText(event.target.value); setCursor(event.target.selectionStart); setCompletionIndex(0); setDismissedCompletion('') }} onKeyDown={onKey}
@@ -962,10 +989,12 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
                 title={activeFile ? `${vi.chat.attachFile}: ${fileReference(activeFile)}` : vi.chat.noActiveFile} onClick={attachEditor}><Icon name="folder" size={15} /></button>
               <SavedPrompts open={savedOpen} onOpenChange={setSavedOpen} composerText={text} onInsert={insertSaved} />
               {graphContext && <button type="button" className="agent-chip" disabled={composerLocked || attachments.some((item) => item.kind === graphContext.kind && contextLabel(item) === contextLabel(graphContext))} title={tr('Đính kèm {name}', { name: contextLabel(graphContext) })} aria-label={tr('Đính kèm đồ thị')} onClick={() => setAttachments((current) => [...current, { ...graphContext }])}><Icon name="graph" size={14} />{tr('Đồ thị')}</button>}
-              {availableModels.length > 0 && configured ? <select ref={modelSelect} className="agent-model-select" aria-label={tr('Mô hình AI')} value={`${cfg?.provider}\n${cfg?.model}`} disabled={busy || modeLocked} onChange={(event) => void changeModel(event.target.value)}>
+              {availableModels.length > 0 && configured ? <select ref={modelSelect} className="agent-model-select" aria-label={tr('Mô hình AI')}
+                title={availableModels.find((m) => m.provider === cfg?.provider && m.id === cfg?.model)?.label ?? cfg?.model}
+                value={`${cfg?.provider}\n${cfg?.model}`} disabled={busy || modeLocked} onChange={(event) => void changeModel(event.target.value)}>
                 {!availableModels.some((model) => model.provider === cfg?.provider && model.id === cfg?.model) && <option value={`${cfg?.provider}\n${cfg?.model}`}>{cfg?.model === 'auto' ? tr('Tự động') : cfg?.model}</option>}
                 {availableModels.map((model) => <option key={`${model.provider}/${model.id}`} value={`${model.provider}\n${model.id}`}>{model.id === 'auto' ? tr('Tự động') : model.label}</option>)}
-              </select> : <span className="agent-model" title={configured ? `${connectionLabel(cfg)} · ${cfg?.model}` : undefined}>{configured ? cfg?.model === 'auto' ? tr('Tự động') : cfg?.model : tr('Chưa chọn model')}</span>}
+              </select> : <span className="agent-model" title={configured ? `${connectionLabel(cfg)} · ${cfg?.model}` : undefined}>{dormant ? 'Nex' : configured ? cfg?.model === 'auto' ? tr('Tự động') : cfg?.model : tr('Chưa chọn model')}</span>}
               {busy && !text.trim() && !attachments.length && !fileContext && !images.length && !editingQueue
                 ? <button type="button" className="agent-send" aria-label={vi.chat.stop} title={vi.chat.stop} disabled={stopping} onClick={stop}><span className="agent-stop-square" /></button>
                 : <button type="button" className="agent-send" aria-label={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} title={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} disabled={(text.trim() !== '/login' && composerLocked) || stagingImages || (!text.trim() && !attachments.length && !fileContext && !images.length)} onClick={() => void submit()}><Icon name="send" size={15} /></button>}

@@ -116,7 +116,8 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
             onNodeContextMenu={p.onNodeContextMenu}
             overlay={p.overlay} onClearOverlay={p.onClearOverlay}
             onPaneClick={p.onClearSelected}
-            onBackToRoot={p.onBackToRoot} />
+            onBackToRoot={p.onBackToRoot}
+            insetRight={p.selected ? 312 : 0} />
           {p.notice && <p role="status" className="path-notice">{msgText(p.notice)}</p>}
           {p.selected && <NodeInspector node={p.selected} onOpenCode={p.onOpenCode} projectId={p.projectId} onOpenNode={p.onOpenNode} onClose={p.onClearSelected} />}
           {p.menu && (

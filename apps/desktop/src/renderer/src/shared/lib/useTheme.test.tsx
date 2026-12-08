@@ -46,3 +46,14 @@ it('previews while moving through the list and Escape restores the saved theme',
   expect(document.documentElement.dataset.theme).toBe('wu-dark')
   expect(localStorage.getItem('nexgraph.theme')).toBe('wu-dark')
 })
+
+it('GUI-08: không lặp nhãn NexGraph Tối Tối / NexGraph Sáng Sáng trong bộ chọn chủ đề', async () => {
+  localStorage.setItem('nexgraph.theme', 'dark')
+  initializeTheme()
+  render(<WorkbenchBar />)
+  await userEvent.click(screen.getByRole('button', { name: 'Giao diện: NexGraph Tối' }))
+  const search = screen.getByRole('combobox', { name: 'Chọn chủ đề màu' })
+  await userEvent.type(search, 'NexGraph')
+  const texts = screen.getAllByRole('option').map((o) => o.textContent)
+  expect(texts).toEqual(['NexGraph Tối', 'NexGraph Sáng'])
+})

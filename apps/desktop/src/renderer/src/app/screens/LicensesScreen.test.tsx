@@ -51,8 +51,35 @@ describe('màn Giấy phép mã nguồn mở (LIC-2)', () => {
     expect(screen.getByText(/Copyright 2026 Safi Shamsi and the Graphify contributors\./)).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Monaco Editor' })).toBeInTheDocument()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
-    expect(document.querySelectorAll('pre').length).toBeGreaterThanOrEqual(3)
+    expect(document.querySelectorAll('.license-section').length).toBe(3)
     expect(document.querySelector('[role="document"]')).toHaveAttribute('aria-readonly', 'true')
+  })
+
+  it('GUI-07: dựng Markdown chuẩn (tiêu đề, in đậm, mã nội tuyến, khối mã rào) không lộ cú pháp thô', async () => {
+    const md = [
+      '# Giấy phép bên thứ ba',
+      '',
+      'Tài liệu gồm **nhiều gói** và tệp `NOTICE`.',
+      '',
+      '## Graphify',
+      '',
+      '### Ghi chú',
+      '',
+      'Giấy phép **Apache-2.0** với tệp `LICENSE` và đoạn mã:',
+      '',
+      '```text',
+      'Copyright 2026 Contributors',
+      '```'
+    ].join('\n')
+    open(vi.fn(async () => ({ text: md, path: '/x/THIRD_PARTY_LICENSES.md' })))
+    expect(await screen.findByRole('heading', { name: 'Graphify' })).toBeInTheDocument()
+    const doc = document.querySelector('[role="document"]') as HTMLElement
+    expect(doc.textContent).not.toContain('# ')
+    expect(doc.textContent).not.toContain('**')
+    expect(doc.textContent).not.toContain('```')
+    expect(doc.querySelector('strong')?.textContent).toBe('nhiều gói')
+    expect([...doc.querySelectorAll('code')].map((el) => el.textContent)).toContain('LICENSE')
+    expect(doc.querySelector('pre code')?.textContent).toContain('Copyright 2026 Contributors')
   })
 
   it('ô tìm lọc theo mục, tô sáng từ khoá và báo số mục khớp', async () => {

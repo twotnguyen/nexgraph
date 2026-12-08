@@ -1797,11 +1797,86 @@ button.card:hover:not(:disabled) {
 .map-view {
   position: absolute;
   inset: 0;
+  background: var(--color-bg);
+}
+
+.map-stage {
+  position: absolute;
+  inset: 0;
 }
 
 .map-canvas {
   position: absolute;
   inset: 0;
+  background: var(--color-bg);
+}
+
+.map-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--color-bg);
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.map-spinner {
+  width: 24px;
+  height: 24px;
+  border: 2.5px solid color-mix(in srgb, var(--blue) 22%, transparent);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: map-spin 0.75s linear infinite;
+}
+
+@keyframes map-spin {
+  to { transform: rotate(360deg); }
+}
+
+.map-controls {
+  position: absolute;
+  z-index: 6;
+  right: 12px;
+  bottom: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
+}
+
+.map-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.map-controls button.map-control-fit {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0 9px;
+}
+
+.map-controls button:hover {
+  background: var(--track);
 }
 
 .map-toolbar {
@@ -2950,7 +3025,9 @@ dialog.modal::backdrop { background: var(--overlay); }
 
 /* --- Hộp thoại kiểu Wu (Modal trong crate ui): neo cách đỉnh 80px, nền nổi, viền 1px, bo 8.
    Đầu: đệm 8/12px, tiêu đề 15px, nút đóng là nút ma 24px. Chân: kẻ trên, đệm 8px, nút 28px dồn phải cách 4px. --- */
-.modal-backdrop { place-items: start center; padding: 80px 16px 16px; overflow-y: auto; background: rgb(0 0 0 / 28%); }
+.modal-backdrop { place-items: start center; padding: 80px 16px 16px; overflow-y: auto; background: rgb(0 0 0 / 48%); }
+.modal-backdrop--elevated { z-index: 1000; background: rgb(0 0 0 / 58%); backdrop-filter: blur(2px); }
+body[data-modal-open='true'] .graph-pages-frame { pointer-events: none; opacity: 0.35; }
 :is(.modal-backdrop > .modal, dialog.modal) {
   gap: 12px;
   width: min(560px, calc(100vw - 32px));

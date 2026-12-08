@@ -85,6 +85,7 @@ export class EngineApi {
       // Không gửi cờ = engine giữ tuỳ chọn lần trước; false là tắt tường minh.
       ...(o?.includeDocs !== undefined ? { include_docs: o.includeDocs } : {}),
       ...(o?.includeMedia !== undefined ? { include_media: o.includeMedia } : {}),
+      ...(o?.includeImages !== undefined ? { include_images: o.includeImages } : {}),
       ...(o?.includeConfig !== undefined ? { include_config: o.includeConfig } : {}),
       ...(o?.graphifyCompat !== undefined ? { graphify_compat: o.graphifyCompat } : {}),
       ...(o?.workers ? { workers: o.workers } : {}), ...(o?.force ? { force: true } : {}),

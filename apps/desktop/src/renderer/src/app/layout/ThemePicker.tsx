@@ -31,10 +31,14 @@ export function ThemePicker({ onClose }: { onClose: () => void }) {
       onActive={(theme) => previewTheme(theme.id)}
       onCancel={() => { previewTheme(original.current); onClose() }}
       onPick={(theme) => { setTheme(theme.id); onClose() }}
-      renderItem={(theme, positions) => <>
-        <span><Highlight text={theme.name} positions={positions} /></span>
-        <small>{theme.appearance === 'dark' ? tr('Tối') : tr('Sáng')}</small>
-        {theme.id === original.current && <Icon name="check" size={14} />}
-      </>} />
+      renderItem={(theme, positions) => {
+        const appearanceLabel = theme.appearance === 'dark' ? tr('Tối') : tr('Sáng')
+        const redundant = theme.name.toLocaleLowerCase('vi').includes(appearanceLabel.toLocaleLowerCase('vi'))
+        return <>
+          <span><Highlight text={theme.name} positions={positions} /></span>
+          {!redundant && <small>{appearanceLabel}</small>}
+          {theme.id === original.current && <Icon name="check" size={14} />}
+        </>
+      }} />
   )
 }

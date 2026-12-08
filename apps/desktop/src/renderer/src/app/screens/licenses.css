@@ -54,18 +54,52 @@
 .licenses-empty { padding: 18px 0; color: var(--color-muted); }
 .licenses-loading { padding: 18px 0; }
 
-.license-section { padding: 10px 0 4px; border-top: 1px solid var(--color-border); }
+.license-section { padding: 12px 0 6px; border-top: 1px solid var(--color-border); }
 .license-section:first-of-type { border-top: 0; }
-.license-section h2 { margin: 0 0 6px; font-size: 14px; }
+.license-section h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--color-text); }
+
+.license-markdown {
+  color: var(--color-text);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.license-markdown .license-md-h1 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
+.license-markdown h3 { margin: 12px 0 6px; font-size: 13.5px; font-weight: 600; }
+.license-markdown h4, .license-markdown h5 { margin: 10px 0 4px; font-size: 12.5px; font-weight: 600; }
+.license-markdown p { margin: 0 0 8px; }
+.license-markdown p:last-child { margin-bottom: 0; }
+.license-markdown ul, .license-markdown ol { margin: 4px 0 8px; padding-left: 20px; }
+.license-markdown li { margin: 2px 0; }
+.license-markdown a { color: var(--blue); text-decoration: underline; }
+.license-markdown code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+.license-markdown table { width: 100%; margin: 8px 0; border-collapse: collapse; font-size: 12px; }
+.license-markdown th, .license-markdown td { padding: 5px 8px; border: 1px solid var(--color-border); text-align: left; }
+.license-markdown th { background: color-mix(in srgb, var(--color-text) 5%, transparent); font-weight: 600; }
+.license-markdown blockquote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--color-border); color: var(--color-muted); }
 
 .licenses-doc pre {
-  margin: 0;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-text) 4%, var(--color-surface));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--color-text);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
   line-height: 1.45;
+}
+.licenses-doc pre code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
 }
 
 .licenses-doc mark { border-radius: 2px; background: color-mix(in srgb, var(--amber, #f5c542) 55%, transparent); color: inherit; }

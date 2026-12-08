@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { GlobalGraph, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import { GraphCanvas } from '../../features/graph/GraphCanvas'
+import { kindLabel } from '../../features/graph/kindStyle'
 import { Icon } from '../../shared/ui/icons'
 import { vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
@@ -96,7 +97,7 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
                   <li key={id}>
                     <button type="button" aria-current={focus === id || undefined} onClick={() => setFocus(id)}>
                       <b>{h.node.label}</b>
-                      <span className="mono">{h.project_name} · {h.node.file ?? h.node.kind}</span>
+                      <span className="mono">{h.project_name} · {h.node.file ?? kindLabel(h.node.kind)}</span>
                     </button>
                   </li>
                 )
