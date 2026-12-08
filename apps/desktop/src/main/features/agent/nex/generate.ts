@@ -124,10 +124,15 @@ async function generateWithTempPrompt(client: NexGenerateClient, req: NexGenerat
   let inputTokens = 0
   let outputTokens = 0
   let unsubscribe: () => void = () => {}
-  const onAbort = () => { void client.interrupt(created.id).catch(() => {}) }
+  let abortReject: (() => void) | null = null
+  const onAbort = () => {
+    void client.interrupt(created.id).catch(() => {})
+    abortReject?.()
+  }
   req.signal?.addEventListener('abort', onAbort, { once: true })
   try {
     const done = new Promise<void>((resolve, reject) => {
+      abortReject = () => reject(new Error('Đã huỷ phân tích ảnh'))
       unsubscribe = client.subscribe((event) => {
         const data = event.data ?? {}
         if (event.type === 'permission.asked' && data.sessionID === created.id && typeof data.id === 'string') {
