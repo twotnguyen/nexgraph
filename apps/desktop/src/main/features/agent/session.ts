@@ -13,6 +13,7 @@ import {
   type AgentCheckpointInfo, type AgentRollbackResult
 } from '@nexgraph/contracts/agent-types'
 import { FsError, resolveInside } from '../../platform/project-fs'
+import { UserError } from '../../platform/user-error'
 import { verifyCitations } from './citations'
 import type { EngineApi } from '../../platform/engine/api'
 import { createApprovalGate, toProjectRelative, type ApprovalGate } from './approval'
@@ -27,10 +28,10 @@ import { prepareAgentContext } from './context'
 import { contextTooSmall, smallContextMessage } from './context-window'
 import type { NexProvider } from './nex/config'
 
-/** Lỗi có mã mà toIpcResult chuyển nguyên về renderer. */
-export class AgentError extends Error {
-  constructor(public readonly code: string, message: string) {
-    super(message)
+/** Lỗi có mã kế thừa `UserError` để `toIpcResult` chuyển nguyên về renderer mà tầng platform không cần import `features/`. */
+export class AgentError extends UserError {
+  constructor(code: string, message: string) {
+    super(code, message)
     this.name = 'AgentError'
   }
 }

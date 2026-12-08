@@ -18,20 +18,23 @@ function requireFile(path) {
 }
 
 async function withCleanup(action, cleanup) {
+  let result
   let failure
+  let hasFailure = false
   try {
-    return await action()
+    result = await action()
   } catch (error) {
     failure = error
-    throw error
-  } finally {
-    try {
-      cleanup()
-    } catch (error) {
-      if (failure) throw new AggregateError([failure, error], 'Kiểm bộ cài và dọn dữ liệu đều thất bại')
-      throw error
-    }
+    hasFailure = true
   }
+  try {
+    cleanup()
+  } catch (cleanupError) {
+    if (hasFailure) throw new AggregateError([failure, cleanupError], 'Kiểm bộ cài và dọn dữ liệu đều thất bại')
+    throw cleanupError
+  }
+  if (hasFailure) throw failure
+  return result
 }
 
 function requireCleanWindowsInstall() {

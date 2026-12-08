@@ -6,6 +6,7 @@ import {
   type LocalModelInfo, type ModelInfo, type ProviderInfo
 } from '@nexgraph/contracts/agent-types'
 import { readJson, writeJson, type SecretStore } from '../../platform/settings'
+import type { AccountDevHooks } from '../../platform/ipc-context'
 import { contextTooSmall } from './context-window'
 import type { NexAttemptState, NexIntegration, NexModelEntry, NexOAuthAttempt } from './nex/client'
 import type { NexProvider } from './nex/config'
@@ -14,10 +15,7 @@ import type { NexGenerateRequest, NexGenerateResult } from './nex/generate'
 import { AgentError, classifyProviderError, rememberSecret, scrub } from './session'
 import type { AgentModel, AgentModelLookup } from './types'
 
-export type AccountDevHooks = {
-  /** Hook kiểm thử dành cho môi trường chưa đóng gói. */
-  failRestoreKey?: boolean
-}
+export type { AccountDevHooks }
 
 /** Cầu nối tới OpenCode 2.4.1 sidecar cho AccountService (test có thể truyền bản giả). */
 export type AccountNexBackend = {

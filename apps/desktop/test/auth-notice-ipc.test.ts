@@ -23,10 +23,13 @@ vi.mock('../src/main/platform/engine/api', async (original) => {
 })
 vi.mock('../src/main/features/integrations/mcp-http', () => ({ McpHttpManager: class {} }))
 vi.mock('../src/main/features/agent/accounts', () => ({ AccountService: { create: (...args: unknown[]) => h.create(...args) } }))
-vi.mock('../src/main/features/agent/session', () => ({
-  AgentError: class extends Error { constructor(public code: string, message: string) { super(message) } },
-  AgentService: class { selectionChanged() {} prompt() {} forkSession() {} snapshot() { return { runtime: 'pi' } } }
-}))
+vi.mock('../src/main/features/agent/session', async () => {
+  const { UserError } = await import('../src/main/platform/user-error')
+  return {
+    AgentError: class extends UserError {},
+    AgentService: class { selectionChanged() {} prompt() {} forkSession() {} snapshot() { return { runtime: 'pi' } } }
+  }
+})
 
 import { registerIpc } from '../src/main/ipc'
 

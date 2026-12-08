@@ -10,9 +10,17 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "isolatedModules": true,
-    "types": ["node", "vitest/globals", "@testing-library/jest-dom/vitest"],
+    "types": [],
     "baseUrl": ".",
     "paths": { "@nexgraph/contracts/*": ["../../packages/contracts/src/*"] }
   },
-  "include": ["src/renderer/src/**/*", "../../packages/contracts/src/**/*", "src/preload/index.d.ts"]
+  "include": ["src/renderer/src/**/*", "../../packages/contracts/src/**/*", "src/preload/index.d.ts"],
+  "exclude": [
+    "src/renderer/src/**/*.test.ts",
+    "src/renderer/src/**/*.test.tsx",
+    "src/renderer/src/**/*.spec.ts",
+    "src/renderer/src/**/*.spec.tsx",
+    "src/renderer/src/test-utils.ts",
+    "src/renderer/src/i18n/scanPaths.ts"
+  ]
 }
