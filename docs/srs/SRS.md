@@ -1,6 +1,6 @@
 # Đặc tả yêu cầu phần mềm NexGraph
 
-Đặc tả này mô tả phạm vi bàn giao NexGraph **0.2.0-alpha.6** (bản ổn định trước đó: **0.1.2**, cập nhật 08/12/2026) dùng **pipeline lập chỉ mục kết hợp** và runtime trợ lý AI duy nhất **Nex (OpenCode 2.4.1)**. Dùng tài liệu này cùng [ma trận truy vết](traceability.md) để phát triển và nghiệm thu. Mỗi yêu cầu tách tiêu chí cần đạt khỏi bằng chứng đã có. Thiết kế CSDL lúc lập kế hoạch (Sprint 2) nằm ở [csdl/](csdl/).
+Đặc tả này mô tả phạm vi bàn giao NexGraph **0.2.0-alpha.7** (bản ổn định trước đó: **0.1.2**, cập nhật 08/12/2026) dùng **pipeline lập chỉ mục kết hợp** và runtime trợ lý AI duy nhất **Nex (OpenCode 2.4.1)**. Dùng tài liệu này cùng [ma trận truy vết](traceability.md) để phát triển và nghiệm thu. Mỗi yêu cầu tách tiêu chí cần đạt khỏi bằng chứng đã có. Thiết kế CSDL lúc lập kế hoạch (Sprint 2) nằm ở [csdl/](csdl/).
 
 ## Mục tiêu và đối tượng
 
@@ -12,7 +12,7 @@
 
 | Hạng mục | Phạm vi |
 |---|---|
-| Nền tảng | NexGraph Electron độc lập với trình soạn thảo Monaco tích hợp (bản thử nghiệm mới nhất **0.2.0-alpha.6**, bản ổn định trước đó **0.1.2**), hỗ trợ **macOS Apple silicon (arm64) và Windows x64**; Mac Intel và Windows ARM ngoài phạm vi. Bộ cài đóng kèm engine Python và binary Nex công khai ở [GitHub Releases](https://github.com/twotnguyen/nexgraph/releases). Người dùng chọn đúng kiến trúc theo [hướng dẫn phát hành](../release/README.md). |
+| Nền tảng | NexGraph Electron độc lập với trình soạn thảo Monaco tích hợp (bản thử nghiệm mới nhất **0.2.0-alpha.7**, bản ổn định trước đó **0.1.2**), hỗ trợ **macOS Apple silicon (arm64) và Windows x64**; Mac Intel và Windows ARM ngoài phạm vi. Bộ cài đóng kèm engine Python và binary Nex công khai ở [GitHub Releases](https://github.com/twotnguyen/nexgraph/releases). Người dùng chọn đúng kiến trúc theo [hướng dẫn phát hành](../release/README.md). |
 | Ngôn ngữ MVP | TypeScript, JavaScript và Python. Đánh giá trên ca sử dụng thực tế và báo giới hạn phân tích tĩnh. |
 | Pipeline và ngôn ngữ bổ sung | **Pipeline kết hợp:** dự án có ít nhất một tệp thuộc tập ngôn ngữ hỗ trợ đầy đủ (`FULL_SUPPORT`: TypeScript, JavaScript, Python, C#, Dart) mặc định chạy bộ lập chỉ mục hai pha của nhóm (SQLite làm nguồn sự thật, dựng nguyên tử các trang Sơ đồ/Cây/luồng gọi/`graph.json` từ SQLite). Dự án chỉ chứa ngôn ngữ ngoài tập đó (~40 ngôn ngữ ở mức đồ thị chung), hoặc khi người dùng bật tuỳ chọn **"Tương thích Graphify"**, chạy trọn pipeline Graphify đóng băng 0.9.120 rồi nạp vào SQLite. Phân tích Flutter chuyên sâu thuộc hướng phát triển. Bảng [phần mở rộng thực tế](../../engine/src/nexgraph_engine/indexing/index/discovery.py) là tham chiếu khi cập nhật mức hỗ trợ. |
 | Phạm vi đồ thị | Một thư mục dự án cục bộ hoặc nhân bản từ URL Git, có thể giới hạn ở thư mục con, mẫu bỏ qua, tệp cấu hình, ảnh cục bộ và tài liệu/media tuỳ chọn. Hỗ trợ đồ thị chung nhiều dự án cục bộ (`global.db`) và xem PR cục bộ qua `gh`. Dùng Git khi có commit phù hợp, nếu thiếu thì dùng mốc lập chỉ mục. |
@@ -102,7 +102,7 @@ Sau khi chuyển sang **pipeline kết hợp** (đường nhóm làm mặc đị
 
 ## Điều kiện nghiệm thu
 
-1. Với [bản cài Electron mới nhất (hiện 0.2.0-alpha.6)](../release/README.md), chạy mạch mở dự án → Kiến trúc/Sơ đồ/Tìm kiếm → Luồng → mở mã trong Monaco → sửa → xem Vùng ảnh hưởng.
+1. Với [bản cài Electron mới nhất (hiện 0.2.0-alpha.7)](../release/README.md), chạy mạch mở dự án → Kiến trúc/Sơ đồ/Tìm kiếm → Luồng → mở mã trong Monaco → sửa → xem Vùng ảnh hưởng.
 2. Kiểm luồng lỗi trên bản cài gồm mất mạng, không có Git, dự án lớn chọn thư mục con, dự án lệch pipeline (`pipeline_mismatch`) và ngôn ngữ ở mức đồ thị chung.
 3. Kiểm trợ lý AI **Nex** ở chế độ Hỏi/Kế hoạch/Sửa với model miễn phí OpenCode (gồm hộp đồng ý cảnh báo quyền riêng tư) và một nhà cung cấp dự phòng: mở trích dẫn, Duyệt, Từ chối, Dừng, hoàn tác checkpoint, `allowCommands` tắt thì shell bị chặn, mở lại phiên vẫn nhớ ngữ cảnh, phân tích ngữ nghĩa và gợi ý commit hoạt động. Kiểm MCP bằng client thật.
 4. Chạy ba lượt [kịch bản bảo vệ](../demo-script.md) trên bản cài, ghi thời gian và quay video dự phòng; hoàn tất duyệt nhãn độ đúng và khảo sát người dùng.

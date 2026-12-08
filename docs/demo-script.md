@@ -1,25 +1,35 @@
 # Kịch bản demo NexGraph
 
-Dùng **bộ cài NexGraph mới nhất** (hiện là [v0.2.0-alpha.6](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.6)) tải từ [GitHub Release, đối chiếu `.build.json`](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và provider trước mỗi lượt. [Biên bản nghiệm thu 18/11](release/acceptance/2026-11-18.md) · [biên bản RC 23/11](release/acceptance/2026-11-23-macos.md).
+Dùng **bộ cài NexGraph mới nhất** (hiện là [v0.2.0-alpha.7](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.7)) tải từ [GitHub Release, đối chiếu `.build.json`](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và nhà cung cấp AI trước mỗi lượt. [Biên bản nghiệm thu 18/11](release/acceptance/2026-11-18.md) · [biên bản RC 23/11](release/acceptance/2026-11-23-macos.md).
 
 Nhãn nút trong tài liệu chép đúng chuỗi giao diện tiếng Việt ở `apps/desktop/src/renderer/src/i18n/strings.ts`; bản English ghi trong ngoặc khi khác (ví dụ **Tìm trong đồ thị** / *Search Graph*, **Tô luồng trên graph** / *Highlight flow on graph*). Đổi ngôn ngữ trong **Cài đặt** có hiệu lực ngay, không cần khởi động lại.
 
+## Kiến trúc hiện hành cần nắm trước khi trình bày
+
+- **Pipeline lập chỉ mục kết hợp:** với 5 ngôn ngữ hỗ trợ đầy đủ (TypeScript/JavaScript, Python, C#, Dart), engine mặc định chạy đường lập chỉ mục nhanh giúp cập nhật tăng dần 1 tệp khoảng **0,5 giây** (dự án tầng L `open-design` 5.644 tệp: lập chỉ mục đầy đủ ~88 giây gồm dựng đủ 4 trang, cập nhật 1 tệp ~0,55 giây, RAM đỉnh ~1,46 GB — đạt 4/4 NFR); với dự án chỉ có ngôn ngữ ngoài (Go, Rust, Java…) hoặc khi bật tuỳ chọn **Tương thích Graphify**, engine tự chuyển sang bộ phân tích đa ngôn ngữ. Trang **Sơ đồ** chạy 100% offline qua thư viện đóng gói cục bộ (`/_libs/`), không gọi CDN ngoài.
+- **Runtime trợ lý AI duy nhất — Nex (OpenCode 2.4.1):** ứng dụng đóng gói sẵn sidecar Nex kết nối duy nhất MCP của engine (`--file-guard strict`). Mặc định có sẵn gói mô hình miễn phí OpenCode (`opencode/big-pickle`, không cần đăng nhập) kèm hộp thoại đồng ý nêu rõ chính sách lưu trữ dữ liệu; đồng thời hỗ trợ kết nối nhà cung cấp HTTPS/API key dự phòng (khoá API lưu mã hoá trong `safeStorage`, chỉ truyền qua biến môi trường khi chạy và bị lọc sạch khỏi tiến trình shell con).
+- **An toàn chế độ Sửa & thực thi:** mỗi thao tác ghi tệp luôn hiện diff để người dùng duyệt hoặc từ chối, chặn ghi tệp nhạy cảm (`.env`, `.git/hooks/`, symlink ngoài dự án), và **cho phép chạy lệnh shell (`allowCommands`) tắt mặc định**.
+
 ## Kiểm nhanh bằng fixture Python
 
-Fixture `engine/tests/fixtures/flow_app` dùng để thử Monaco, luồng, trích dẫn và duyệt chỉnh sửa với engine và mô hình giả. Lưu ý bảo mật: cờ `NEXGRAPH_ALLOW_HTTP_PROVIDER=1` chỉ có hiệu lực trên bản chạy từ mã nguồn (`pnpm dev`, chưa đóng gói) hoặc luồng smoke nội bộ — **không hoạt động trên bộ cài đã đóng gói** để tránh hạ cấp TLS. Khi thử trên bộ cài thật, dùng model miễn phí mặc định OpenCode, Ollama cục bộ hoặc nhà cung cấp HTTPS; khi cần thử với `fake-llm.mjs` trên `http://127.0.0.1:8787/v1`, chạy từ mã nguồn (`pnpm dev`) hoặc qua `smoke-packaged.mjs`. Dùng checkout cùng commit để lấy fixture và script máy chủ giả. Tạo bản sao và hồ sơ thử riêng mỗi lượt.
+Fixture `engine/tests/fixtures/flow_app` (4 tệp Python) dùng để thử Monaco, luồng, trích dẫn kiểm chứng và duyệt chỉnh sửa.
 
-Mở một terminal ở gốc repo và khởi động máy chủ giả cục bộ. Giữ terminal này mở trong các lượt cần AI.
+- **Trên bộ cài đã đóng gói:** dùng mô hình miễn phí mặc định **OpenCode** (`opencode/big-pickle`), Ollama cục bộ hoặc nhà cung cấp HTTPS. Lưu ý bảo mật: cờ `NEXGRAPH_ALLOW_HTTP_PROVIDER=1` **không có hiệu lực trên bộ cài đã đóng gói** để tránh hạ cấp TLS (chỉ chạy trong `pnpm dev` hoặc luồng smoke nội bộ `smoke-packaged.mjs`).
+- **Khi cần thử máy chủ giả `fake-llm.mjs` trên `http://127.0.0.1:8787/v1`:** chạy từ mã nguồn (`pnpm dev`) với hồ sơ tạm riêng.
+
+### Chạy với `fake-llm.mjs` (từ mã nguồn)
+
+Mở terminal 1 ở gốc repo và khởi động máy chủ giả:
 
 ```sh
 node apps/desktop/scripts/fake-llm.mjs 8787
 ```
 
-Trong terminal thứ hai, cũng ở gốc repo, tạo bản sao có đường dẫn tiếng Việt và khoảng trắng rồi mở executable đã cài. Ghi lại đường dẫn fixture mà lệnh in ra.
+Mở terminal 2 ở gốc repo, tạo bản sao fixture có đường dẫn tiếng Việt và khoảng trắng rồi chạy bản dev với hồ sơ cô lập:
 
 **Windows (PowerShell)**
 
 ```powershell
-$app = (Get-Item -LiteralPath (Read-Host 'Đường dẫn đầy đủ đến NexGraph.exe đã cài')).FullName
 $demo = Join-Path ([System.IO.Path]::GetTempPath()) ('nexgraph-demo-' + [guid]::NewGuid())
 $fixture = Join-Path $demo 'Đồ án\flow app'
 New-Item -ItemType Directory -Path (Split-Path $fixture -Parent) -Force | Out-Null
@@ -28,73 +38,70 @@ $env:NEXGRAPH_USER_DATA_DIR = Join-Path $demo 'user-data'
 $env:NEXGRAPH_DATA_DIR = Join-Path $demo 'engine-data'
 $env:NEXGRAPH_ALLOW_HTTP_PROVIDER = '1'
 $fixture
-& $app
+pnpm dev
 ```
 
 **macOS**
 
 ```sh
-app='/Applications/NexGraph.app'
 demo=$(mktemp -d)
 fixture="$demo/Đồ án/flow app"
 mkdir -p "$demo/Đồ án"
 cp -R engine/tests/fixtures/flow_app "$fixture"
 printf '%s\n' "$fixture"
 NEXGRAPH_USER_DATA_DIR="$demo/user-data" NEXGRAPH_DATA_DIR="$demo/engine-data" \
-  NEXGRAPH_ALLOW_HTTP_PROVIDER=1 "$app/Contents/MacOS/NexGraph"
+  NEXGRAPH_ALLOW_HTTP_PROVIDER=1 pnpm dev
 ```
 
-**Lần đầu mở bản cài ad-hoc (macOS, BUG-A).** Bản cài chưa ký số; lần đầu app dùng kho khoá để lưu API key, macOS có thể hiện hộp thoại Keychain hỏi quyền truy cập mục “… Safe Storage”. Bấm **Always Allow** (Luôn cho phép) **trước buổi demo**, không phải trong lúc demo: lời gọi `safeStorage` chạy đồng bộ trên main thread nên app đứng cho tới khi có người bấm, và trên máy không người trực thì không ai bấm được. Đây là hành vi của macOS với bản ad-hoc khác chữ ký, không phải lỗi NexGraph. Mở app một lần, bấm **Always Allow**, thoát rồi mới bắt đầu tính giờ.
+**Lần đầu mở bản cài ad-hoc (macOS).** Bộ cài chưa ký số; lần đầu app dùng kho khoá để lưu API key, macOS có thể hiện hộp thoại Keychain hỏi quyền truy cập mục “… Safe Storage”. Bấm **Always Allow** (Luôn cho phép) **trước buổi demo**, không phải trong lúc demo: lời gọi `safeStorage` chạy đồng bộ trên main thread nên app đứng cho tới khi có người bấm. Mở app một lần, bấm **Always Allow**, thoát rồi mới bắt đầu tính giờ.
 
-1. Trong app, kiểm engine sẵn sàng, mở bản sao fixture và lập chỉ mục. Xem **Tìm trong đồ thị**, **Kiến trúc** và **Luồng** trước khi cấu hình AI. Vào **Cài đặt → Tài khoản AI → Nhà cung cấp tuỳ chỉnh**, thêm Base URL `http://127.0.0.1:8787/v1` và model `fake`, để trống API key. Lưu, chọn model và bấm **Kiểm tra kết nối**.
-2. Ở **Luồng**, tìm `login`. Mở Agent ở chế độ **Hỏi**, đồng ý gửi dữ liệu cho endpoint cục bộ rồi hỏi về luồng đăng nhập. Kiểm trích dẫn hợp lệ mở đúng dòng trong Monaco; chip đặt con trỏ và tô khoảng dòng của trích dẫn (#54) — với tệp dài, chip cuộn tới đúng vùng. Bấm **Tô luồng trên graph**: các nút và cạnh của luồng được tô, hiện nút **Bỏ tô**. Máy chủ giả cố ý trả thêm một trích dẫn tới tệp không tồn tại để kiểm tra app không cho mở chip đó (chip bị khoá, có nhãn “Tệp không có trong dự án đã lập chỉ mục”).
-3. Chuyển sang **Sửa**, gửi `NEXGRAPH_DEMO_EDIT`. Máy chủ giả đề xuất thêm comment vào dòng `return save_session(user)` trong `service.py`. Bấm **Từ chối**, xác nhận tệp giữ nguyên, gửi lại và bấm **Duyệt thay đổi**. Kiểm nội dung đã ghi và thẻ **Vùng ảnh hưởng**.
-4. Quay về **Hỏi**. Dừng máy chủ giả bằng Ctrl+C rồi gửi một câu hỏi. Ghi lỗi kết nối và kiểm **Tìm trong đồ thị**, **Kiến trúc** và **Luồng** vẫn mở được. Ghi phép thử này là gián đoạn endpoint AI cục bộ.
-5. Thoát ứng dụng, kiểm engine của lượt thử đã dừng rồi đóng terminal đã đặt biến thử trên Windows.
+1. Trong app, kiểm engine sẵn sàng, mở bản sao fixture và lập chỉ mục. Xem **Tìm trong đồ thị**, **Kiến trúc** và **Luồng** trước khi cấu hình AI. Nếu chạy `fake-llm.mjs` ở bản dev: vào **Cài đặt → Tài khoản AI → Nhà cung cấp tuỳ chỉnh**, thêm Base URL `http://127.0.0.1:8787/v1`, model `fake`, để trống API key, lưu và bấm **Kiểm tra kết nối** (trên bộ cài thật thì chọn trực tiếp mô hình miễn phí OpenCode mặc định hoặc nhà cung cấp HTTPS).
+2. Ở **Luồng**, tìm `login`. Mở trợ lý AI ở chế độ **Hỏi**, đọc và chấp nhận hộp thoại đồng ý (hiển thị rõ đích kết nối và chính sách dữ liệu), rồi hỏi về luồng đăng nhập. Kiểm trích dẫn hợp lệ mở đúng dòng trong Monaco; chip đặt con trỏ và tô khoảng dòng của trích dẫn — với tệp dài, chip cuộn tới đúng vùng. Bấm **Tô luồng trên graph**: các nút và cạnh của luồng được tô, hiện nút **Bỏ tô**. Với `fake-llm.mjs`, máy chủ giả cố ý trả thêm một trích dẫn tới tệp không tồn tại để kiểm chứng app khoá chip đó (nhãn “Tệp không có trong dự án đã lập chỉ mục”).
+3. Chuyển sang **Sửa**, kiểm tra tuỳ chọn chạy lệnh shell đang **tắt mặc định**, rồi gửi `NEXGRAPH_DEMO_EDIT` (hoặc yêu cầu thêm một dòng chú thích ngắn khi dùng mô hình thật). Hộp duyệt hiện diff sửa `service.py`: bấm **Từ chối**, xác nhận tệp giữ nguyên; gửi lại rồi bấm **Duyệt thay đổi**. Kiểm nội dung đã ghi và thẻ **Vùng ảnh hưởng** (cập nhật trong ~0,5 giây).
+4. Quay về **Hỏi**. Dừng máy chủ giả bằng `Ctrl+C` (hoặc ngắt mạng) rồi gửi một câu hỏi. Ghi lỗi kết nối và xác nhận **Tìm trong đồ thị**, **Kiến trúc**, **Sơ đồ** (offline) và **Luồng** vẫn hoạt động bình thường.
+5. Thoát ứng dụng, kiểm engine và sidecar Nex đã dừng sạch (0 tiến trình sót).
 
-**Sự cố engine giữa buổi.** Nếu engine chết (kill, hết bộ nhớ), app tự khởi động lại có backoff — tối đa 5 lần trong 10 phút — và thanh trạng thái nêu lý do chết; quá số lần thì hiện nút **Khởi động lại engine**. Không cần thoát app. Kịch bản “engine bị kill” để trình bày: `kill -9` tiến trình `nexgraph-engine serve`, đợi vài giây, thanh trạng thái đổi sang trạng thái đang khởi động lại rồi **Engine: sẵn sàng**, tra đồ thị vẫn chạy (sửa ở #50).
-
-[Phiên kiểm Electron đóng gói trên macOS ngày 15/11](benchmarks/2026-11-15-editor-agent.md) ghi lại lượt thử fixture trước khi bỏ công cụ chạy lệnh. Ghi riêng kết quả của bản đang dùng và loại nhà cung cấp đã thử.
+**Sự cố engine giữa buổi.** Nếu engine dừng bất thường, app tự khởi động lại có backoff — tối đa 5 lần trong 10 phút — và thanh trạng thái nêu lý do; quá số lần thì hiện nút **Khởi động lại engine**, không cần thoát app.
 
 ## Demo cho giảng viên
 
-Dùng bản sao **`ecommerce-backend-nestjs`**, repo demo riêng của nhóm, baseline `d11f4ef7d906ba514cf9e3c2234116ad49789ee7`. Bản sao này có 287 tệp được lập chỉ mục, cho ra 2.032 nút và 5.226 quan hệ, như nhau trên macOS và Windows (nghiệm thu 02–03/12). Không dùng fixture `flow_app` ở mục trên cho phần này: `flow_app` chỉ có 4 tệp Python.
+Dùng bản sao **`ecommerce-backend-nestjs`**, repo demo của nhóm tại commit `d11f4ef7d906ba514cf9e3c2234116ad49789ee7`. Bản sao có 287 tệp TypeScript được lập chỉ mục bằng đường kết hợp mặc định (cập nhật 1 tệp ~0,5 giây). Không dùng fixture `flow_app` ở mục trên cho phần này: `flow_app` chỉ có 4 tệp Python.
 
 ### Chuẩn bị (không tính giờ)
 
-1. Cài bộ cài mới nhất. Trên macOS, mở app một lần và bấm **Always Allow** ở hộp thoại Keychain (xem BUG-A ở trên).
-2. Tạo bản sao sạch, **giữ lịch sử Git** để **Vùng ảnh hưởng** so được với HEAD. Mở trong app và lập chỉ mục sẵn (khoảng 18 giây trên Windows 11).
-3. Cấu hình tài khoản AI. Model phải hỗ trợ tool calling. Bấm **Kiểm tra kết nối** và gửi thử một câu ở chế độ **Hỏi**.
+1. Cài bộ cài **`v0.2.0-alpha.7`**. Trên macOS, mở app một lần và bấm **Always Allow** ở hộp thoại Keychain (xem mục trên).
+2. Tạo bản sao sạch của `ecommerce-backend-nestjs`, **giữ lịch sử Git** để **Vùng ảnh hưởng** so được với `HEAD`. Mở trong app và lập chỉ mục sẵn.
+3. Kiểm tra trợ lý AI **Nex**: dùng mô hình miễn phí mặc định **OpenCode** (`opencode/big-pickle`) **và chuẩn bị sẵn 1 nhà cung cấp HTTPS/API key dự phòng** (ví dụ OpenAI / Anthropic / Gemini API key hoặc endpoint OpenAI-compatible HTTPS) trong **Cài đặt → Tài khoản AI**. Bấm **Kiểm tra kết nối** và gửi thử 1 câu ở chế độ **Hỏi** (xác nhận đã qua hộp thoại đồng ý minh bạch và chế độ chạy lệnh shell đang tắt).
 4. Mở sẵn không gian làm việc của dự án, đóng thẻ thừa, tắt thông báo của hệ điều hành.
-5. Để sẵn video dự phòng (quay ở lượt diễn tập 1) và slide số liệu.
+5. Để sẵn video dự phòng (quay ở lượt diễn tập 1) và slide số liệu đánh giá.
 
 ### Bảy bước
 
 | # | Thao tác | Nói gì | Thời lượng |
 | --- | --- | --- | --- |
-| 1 | Chỉ không gian làm việc: cây tệp bên trái, mã và sơ đồ ở giữa, trợ lý AI bên phải. Bấm **← Tổng quan** để chỉ số tệp, nút, quan hệ, rồi trở lại | Vào một dự án lạ, cần hiểu nhanh cấu trúc và biết sửa chỗ này ảnh hưởng chỗ nào. NexGraph biến mã nguồn thành đồ thị tri thức | 0:45 |
-| 2 | **Kiến trúc**: mở `src` → `apps` → `auth`, bấm mũi tên xem bằng chứng. Mở **Graph** hoặc **Bản đồ** (máy thiếu WebGL thì chỉ dùng Kiến trúc) | Module phụ thuộc nhau ra sao; mỗi quan hệ có bằng chứng là dòng mã cụ thể | 1:00 |
-| 3 | **Luồng**: chọn `signIn`, phát qua các bước | Theo luồng đăng nhập từ controller xuống service và cơ sở dữ liệu mà không phải mở từng tệp | 1:00 |
-| 4 | Trợ lý AI, chế độ **Hỏi**: "Luồng đăng nhập chạy thế nào?" (khoảng 30 giây). Bấm một chip trích dẫn, rồi **Tô luồng trên graph** | AI trả lời dựa trên đồ thị và có trích dẫn; app kiểm tra từng trích dẫn trỏ vào tệp và dòng có thật | 1:30 |
-| 5 | Chế độ **Sửa**: "Thêm comment phía trên `compare()` trong `src/common/utils/string-util/string-util.service.ts`". Hộp duyệt hiện → **Xem diff ở giữa** → **Từ chối** (tệp giữ nguyên) → gửi lại → **Duyệt thay đổi** | AI không tự ghi tệp. Mỗi thao tác ghi đều phải được người dùng xem diff và duyệt | 1:30 |
-| 6 | **Vùng ảnh hưởng**: tệp vừa sửa, lớp `StringUtilService` và các nơi phụ thuộc | Trước khi commit, biết thay đổi lan tới đâu và cần chạy test nào | 0:45 |
-| 7 | Slide số liệu: độ đúng, trợ lý AI có và không có MCP, hiệu năng, hạn chế | Số đo ở [báo cáo đánh giá](benchmarks/2026-12-danh-gia.md) và báo cáo tuần 7–8 | 0:30 |
+| 1 | Chỉ không gian làm việc 3 cột: cây tệp bên trái, mã và sơ đồ ở giữa, trợ lý AI Nex bên phải. Bấm **← Tổng quan** chỉ số tệp, nút, quan hệ và đường lập chỉ mục kết hợp, rồi trở lại | Vào một dự án lạ, cần hiểu nhanh cấu trúc và biết sửa chỗ này ảnh hưởng chỗ nào. NexGraph biến mã nguồn thành đồ thị tri thức cục bộ | 0:45 |
+| 2 | **Kiến trúc**: mở `src` → `apps` → `auth`, bấm mũi tên xem bằng chứng `file:dòng`. Mở **Sơ đồ** (chạy 100% offline) hoặc **Graph** / **Bản đồ** (máy thiếu WebGL dùng Kiến trúc/Sơ đồ) | Module phụ thuộc nhau ra sao; mỗi mũi tên kiến trúc đều dựa trên cạnh thật kèm bằng chứng là dòng mã cụ thể | 1:00 |
+| 3 | **Luồng**: chọn `signIn`, phát qua các bước từ đầu vào tới service và cơ sở dữ liệu | Lần theo luồng đăng nhập mà không phải mở tay từng tệp; tô trực tiếp đường đi trên đồ thị | 1:00 |
+| 4 | Trợ lý AI **Nex**, chế độ **Hỏi**: “Luồng đăng nhập chạy thế nào?” (gọi MCP `list_flows` / `trace_flow`). Bấm chip trích dẫn mở đúng dòng trong Monaco, rồi bấm **Tô luồng trên graph** | Trợ lý chỉ đọc qua MCP của đồ thị; mọi trích dẫn đều được app kiểm chứng tồn tại và đúng khoảng dòng, trích dẫn sai bị khoá chip | 1:30 |
+| 5 | Chế độ **Sửa** (chạy lệnh shell tắt mặc định): “Thêm comment phía trên `compare()` trong `src/common/utils/string-util/string-util.service.ts`”. Hộp duyệt hiện → **Xem diff ở giữa** → **Từ chối** (tệp giữ nguyên) → gửi lại → **Duyệt thay đổi** | AI không tự ghi tệp hay chạy lệnh. Mỗi thao tác ghi phải qua hộp duyệt diff và bị chặn nếu chạm tệp nhạy cảm (`.env`, `.git/hooks`) | 1:30 |
+| 6 | **Vùng ảnh hưởng**: chỉ tệp vừa sửa (đồ thị tự cập nhật trong ~0,5 giây), nút `compare`, lớp `StringUtilService`, các nơi phụ thuộc và **Kiểm thử liên quan** | Trước khi commit, biết thay đổi lan tới đâu và cần chạy bộ kiểm thử nào ngay sau khi sửa | 0:45 |
+| 7 | Slide số liệu: độ đúng trích xuất, hiệu năng tầng L đạt 4/4 NFR (`refresh` 0,55 s, RAM 1,46 GB), an toàn bảo mật, giới hạn | Trình bày ngắn kết quả thực nghiệm và hạn chế còn lại của đồ án | 0:30 |
 
-Tổng khoảng 7 phút. Nếu chỉ có 5 phút: ở bước 2 chỉ mở Kiến trúc, gộp bước 6 vào cuối bước 5.
+Tổng khoảng 7 phút. Nếu chỉ có 5 phút: ở bước 2 chỉ mở **Kiến trúc**, gộp bước 6 vào cuối bước 5.
 
 ### Khi có sự cố
 
-- **Mất kết nối AI:** bỏ bước 4–5. Dùng **Luồng** để trình bày, sửa tay một comment trong Monaco, lưu bằng `⌘S` hoặc `Ctrl+S`, rồi mở **Vùng ảnh hưởng**.
-- **Engine chết:** app tự khởi động lại (xem "Sự cố engine giữa buổi" ở trên). Có thể trình bày như một tính năng chịu lỗi.
-- **Lượt Sửa đầu báo "Trợ lý AI gặp lỗi" không kèm chi tiết:** bấm **Phiên mới** rồi gửi lại. Lỗi này gặp một lần khi nghiệm thu alpha.5 trên Windows (03/12); phiên mới chạy đúng.
-- **Ngay sau Từ chối, model trả lời "hãy duyệt" mà không đề xuất lại:** gửi lại yêu cầu trong **Phiên mới**.
-- **Hỏng hẳn:** chiếu video dự phòng.
+- **Mô hình miễn phí OpenCode bị chậm hoặc giới hạn lượt:** chuyển ngay sang **nhà cung cấp HTTPS/API key dự phòng** đã lưu sẵn trong **Cài đặt → Tài khoản AI** (không cần khởi động lại app).
+- **Mất mạng hoặc mất kết nối AI hoàn toàn:** bỏ bước 4–5. Dùng **Kiến trúc**, **Sơ đồ** (chạy 100% offline) và **Luồng** để trình bày, sửa tay một comment trong Monaco, lưu bằng `⌘S` hoặc `Ctrl+S`, rồi mở **Vùng ảnh hưởng**.
+- **Engine dừng bất thường:** app tự khởi động lại có backoff (xem mục trên). Có thể trình bày như một cơ chế chịu lỗi.
+- **Lượt Sửa gặp phản hồi lạ hoặc ngay sau Từ chối model nhắc “hãy duyệt” mà không đề xuất lại:** bấm **Phiên mới** rồi gửi lại yêu cầu.
+- **Hỏng hẳn:** chiếu video dự phòng đã quay ở lượt diễn tập 1.
 
-## Nghiệm thu
+## Nghiệm thu và diễn tập
 
-Diễn tập ba lượt: chạy bảy bước ở mục trên ba lần, trên bộ cài, không dùng bản dev. Mỗi lượt kiểm một rủi ro khác nhau.
+Diễn tập ba lượt: chạy bảy bước ở mục trên ba lần trên **bộ cài `v0.2.0-alpha.7`**, không dùng bản dev. Mỗi lượt kiểm một rủi ro khác nhau.
 
-- [ ] **Lượt 1: trọn vẹn.** Chạy đủ bảy bước, bấm giờ, quay màn hình làm video dự phòng. Ghi thời gian từng bước, commit của bộ cài, hệ điều hành, model. Ghi thời gian lập chỉ mục mới bên cạnh thời gian trình bày.
-- [ ] **Lượt 2: Duyệt / Từ chối.** Dùng bản sao sạch. Kiểm **Từ chối** giữ nguyên tệp và **Duyệt** ghi đúng thay đổi (`git diff`). Ghi provider, model và diff thấy được.
-- [ ] **Lượt 3: mất kết nối AI.** Đang **Hỏi** thì tắt mạng hoặc tắt provider. Chuyển sang **Luồng** để trình bày tiếp. Sửa tay một tệp chưa lưu rồi đổi thẻ, kiểm bản nháp không mất. Ghi cách gây gián đoạn và nội dung lỗi.
-- [ ] Điền [checklist cho Windows và macOS](windows-checklist.md), cập nhật biên bản nghiệm thu. Gắn ảnh hoặc video, log, artifact, hệ điều hành và cấu hình máy theo từng lượt.
+- [ ] **Lượt 1: trọn vẹn.** Chạy đủ bảy bước, bấm giờ, quay màn hình làm video dự phòng. Ghi thời gian từng bước, commit của bộ cài, hệ điều hành, mô hình (OpenCode miễn phí hoặc provider dự phòng) và thời gian lập chỉ mục mới.
+- [ ] **Lượt 2: Duyệt / Từ chối và rào chắn an toàn.** Dùng bản sao sạch. Kiểm **Từ chối** giữ nguyên tệp, **Duyệt thay đổi** ghi đúng diff (`git diff`), kiểm **Vùng ảnh hưởng** cập nhật ~0,5 giây, và kiểm `allowCommands` tắt mặc định.
+- [ ] **Lượt 3: mất kết nối AI & offline.** Đang **Hỏi** thì tắt mạng hoặc đổi sang endpoint hỏng. Chuyển sang **Sơ đồ** (xác nhận hiển thị bình thường khi mất mạng) và **Luồng**. Sửa tay một tệp chưa lưu rồi đổi thẻ, xác nhận bản nháp không mất.
+- [ ] Điền [checklist cho Windows và macOS](windows-checklist.md), cập nhật [biên bản nghiệm thu](release/acceptance/). Gắn ảnh hoặc video, log, artifact, hệ điều hành và cấu hình máy theo từng lượt.

@@ -25,7 +25,7 @@ Mở thư mục mã nguồn trong cửa sổ NexGraph. Dự án nhỏ được q
 - [Danh sách kiểm trên Windows và macOS](docs/windows-checklist.md)
 - [Trợ lý AI Nex: tài khoản, ngữ cảnh, quyền thực thi, lịch sử và hoàn tác](docs/ai-workbench.md)
 
-**NexGraph Electron/Monaco** là bản dùng để bàn giao và bảo vệ (bản thử nghiệm mới nhất **0.2.0-alpha.6**, bản ổn định trước đó **0.1.2**). Bộ cài có engine Python và runtime trợ lý Nex đi kèm. Lệnh `pnpm dev` khởi động cùng giao diện và chạy engine từ mã nguồn.
+**NexGraph Electron/Monaco** là bản dùng để bàn giao và bảo vệ (bản thử nghiệm mới nhất **0.2.0-alpha.7**, bản ổn định trước đó **0.1.2**). Bộ cài có engine Python và runtime trợ lý Nex đi kèm. Lệnh `pnpm dev` khởi động cùng giao diện và chạy engine từ mã nguồn.
 
 ## Đặc tả và thiết kế
 

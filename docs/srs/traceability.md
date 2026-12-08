@@ -1,6 +1,6 @@
 # Ma trận truy vết yêu cầu và nghiệm thu NexGraph
 
-Mỗi hàng liên kết yêu cầu chức năng (**F1–F16**), ca sử dụng theo hệ đánh số thống nhất duy nhất (**UC01–UC18**), thao tác nghiệm thu, kiểm thử tự động trong kho mã và bằng chứng. [Bản phát hành thử nghiệm hiện hành **0.2.0-alpha.6**](../release/README.md) (bản ổn định trước đó: **0.1.2**) dùng ứng dụng Electron độc lập với Monaco tích hợp, pipeline lập chỉ mục kết hợp và runtime trợ lý AI duy nhất **Nex (OpenCode 2.4.1)**.
+Mỗi hàng liên kết yêu cầu chức năng (**F1–F16**), ca sử dụng theo hệ đánh số thống nhất duy nhất (**UC01–UC18**), thao tác nghiệm thu, kiểm thử tự động trong kho mã và bằng chứng. [Bản phát hành thử nghiệm hiện hành **0.2.0-alpha.7**](../release/README.md) (bản ổn định trước đó: **0.1.2**) dùng ứng dụng Electron độc lập với Monaco tích hợp, pipeline lập chỉ mục kết hợp và runtime trợ lý AI duy nhất **Nex (OpenCode 2.4.1)**.
 
 | Yêu cầu | Use case và thao tác nghiệm thu | Kiểm thử trong repo | Bằng chứng và mục cần ghi nhận |
 |---|---|---|---|
