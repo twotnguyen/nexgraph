@@ -6,6 +6,7 @@ import { FsError, readProjectFile as readProjectContent } from '../../../platfor
 import type { ApprovalGate } from '../approval'
 import type { CheckpointStore } from '../checkpoints'
 import type { ProviderFailure } from '../session'
+import type { AgentMessage, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from '../types'
 import { NEX_PROVIDER_ID } from './config'
 
 /** Tối thiểu của client HTTP mà adapter cần; test truyền bản giả. */
@@ -19,8 +20,7 @@ export type NexSessionClient = {
   subscribe(listener: (event: { type: string; data?: Record<string, unknown> }) => void): () => void
 }
 
-type SessionEvent = Record<string, unknown>
-type Listener = (event: SessionEvent) => void
+type Listener = (event: AgentSessionEvent) => void
 type StopReason = 'stop' | 'aborted' | 'error'
 
 export type NexSessionOptions = {
@@ -147,8 +147,8 @@ function applyHunks(before: string, hunks: Hunk[], restoreIndent: boolean): stri
   return out.join('\n') + (endsWithNewline ? '\n' : '')
 }
 
-/** Phiên Nex theo đúng giao diện `PiSession` mà AgentService dùng: sự kiện Pi, prompt chặn tới khi xong lượt. */
-export class NexSession {
+/** Phiên Nex cài đặt giao diện `AgentSession` nội bộ của NexGraph: prompt chặn tới khi xong lượt. */
+export class NexSession implements AgentSession {
   private ocId: string | null = null
   private listeners = new Set<Listener>()
   private unsubscribe: (() => void) | null = null
@@ -158,7 +158,7 @@ export class NexSession {
   private toolNames = new Map<string, string>()
   private unwatch: (() => void) | null = null
   private pending: { resolve: () => void; reject: (error: Error) => void; stopReason: StopReason; error?: string; settled?: boolean } | null = null
-  private synthetic: { role: 'user' | 'assistant'; stopReason?: StopReason; errorMessage?: string }[] = []
+  private synthetic: AgentMessage[] = []
   private disposed = false
   private currentModel: { provider: string; id: string }
   private stepTurnCounted = false
@@ -182,9 +182,11 @@ export class NexSession {
   }
 
   get model(): { provider: string; id: string } { return this.currentModel }
-  get messages(): unknown[] { return this.synthetic }
+  get messages(): readonly AgentMessage[] { return this.synthetic }
   getActiveToolNames(): string[] { return [] }
-  setActiveToolsByName(): void { /* công cụ do MCP nexgraph trong tiến trình Nex phụ trách */ }
+  setActiveToolsByName(_toolNames: string[]): void { /* công cụ do MCP nexgraph trong tiến trình Nex phụ trách */ }
+  getContextUsage(): ContextUsage | undefined { return undefined }
+  getOcId(): string | null { return this.ocId }
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
@@ -192,13 +194,13 @@ export class NexSession {
     return () => { this.listeners.delete(listener) }
   }
 
-  private emit(event: SessionEvent): void {
+  private emit(event: AgentSessionEvent): void {
     for (const listener of [...this.listeners]) {
       try { listener(event) } catch { /* lỗi renderer không được làm hỏng luồng sự kiện */ }
     }
   }
 
-  async prompt(text: string): Promise<void> {
+  async prompt(text: string, _options?: AgentSessionPromptOptions): Promise<void> {
     if (this.busy) throw new Error('Trợ lý đang trả lời')
     if (this.disposed) throw new Error('Phiên Nex đã đóng')
     this.busy = true

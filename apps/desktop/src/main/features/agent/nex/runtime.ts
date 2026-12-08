@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { EngineCommand } from '../../../platform/engine/launcher'
-import type { PiSession, SessionSpec } from '../session'
+import type { SessionSpec } from '../session'
+import type { AgentSession } from '../types'
 import { NexClient } from './client'
 import { nexAccountConfig, nexConfig, nexConfigFiles, nexProjectKey, nexProviderEnv, type NexProvider } from './config'
 import { NexSession } from './session'
@@ -37,7 +38,7 @@ export function nexAvailable(o: { isPackaged: boolean; resourcesPath: string; en
 }
 
 /** Một tiến trình Nex cho mỗi dự án; phiên đóng thì tiến trình dừng theo. */
-export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions): Promise<PiSession> {
+export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions): Promise<AgentSession> {
   const account = await o.getAccountModel?.() ?? null
   const provider = account ? null : await o.getProvider()
   if (!account && !provider) {
@@ -88,7 +89,7 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       watchSidecar: (listener) => sidecar.onUnexpectedExit(listener),
       onProviderFailure: spec.onProviderFailure,
       onTurn: spec.beforeModelTurn
-    }) as unknown as PiSession
+    })
   } catch (error) {
     // Không để tiến trình mồ côi khi dựng client/phiên hỏng sau khi sidecar đã lên.
     await sidecar.stop().catch(() => {})

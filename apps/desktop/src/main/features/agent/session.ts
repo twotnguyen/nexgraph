@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { join, posix } from 'node:path'
 import { readJson, writeJson } from '../../platform/settings'
 // Chỉ import kiểu: pi là ESM, main là CJS nên giá trị phải nạp bằng loadPi() (docs/spikes/2026-11-pi-monaco-electron.md mục a).
-import type { AgentSession, AgentSessionEvent, ContextUsage, ExtensionAPI, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
+import type {
+  AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage
+} from './types'
+export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 import {
   normalizeConsentTarget, sameConsentTarget, type AgentEvent, type AgentMode, type AiConsentTarget,
   type AgentExecutionSettings, type AgentExecutionPolicy, type AgentRunLimits, type AgentUsage, type AgentToolRun, type AgentContextUsage,
@@ -42,9 +46,8 @@ export class AgentError extends Error {
   }
 }
 
-type Model = Parameters<AgentSession['setModel']>[0]
-// getContextUsage tùy chọn: phiên giả trong test không có; phiên Pi thật luôn có.
-export type PiSession = Pick<AgentSession, 'subscribe' | 'prompt' | 'abort' | 'dispose' | 'setActiveToolsByName' | 'getActiveToolNames' | 'setModel' | 'model' | 'messages'> & Partial<Pick<AgentSession, 'getContextUsage'>>
+type Model = AgentModel
+export type PiSession = AgentSession
 
 /**
  * Sàn đầu ra mỗi lượt gọi model. SDK kẹp `maxTokens` theo cửa sổ ngữ cảnh còn trống và có thể trả 1;
@@ -80,7 +83,7 @@ export type SessionSpec = {
   agentDir: string
   tools: string[]
   extension: (pi: ExtensionAPI) => void
-  modelRuntime: ModelRuntime
+  modelRuntime: AgentModelLookup
   model: Model
   sessionManager?: SessionManager
   /** Runtime khác Pi (Nex) cần id dự án, hộp duyệt và chế độ hiện tại; Pi bỏ qua. */
@@ -101,7 +104,7 @@ export type SessionSpec = {
 }
 
 export type AgentAccounts = {
-  readonly modelRuntime: ModelRuntime
+  readonly modelRuntime: AgentModelLookup
   getSelectedModel(): { provider: string; id: string } | null
   hasConsent(projectId: string, target: AiConsentTarget): Promise<boolean>
   getConsentTarget?(): Promise<AiConsentTarget | null>
@@ -119,7 +122,7 @@ export type AgentDeps = {
   accounts(): Promise<AgentAccounts>
   rootOf(projectId: string): Promise<string>
   emit(projectId: string, e: AgentEvent): void
-  createSession?: (spec: SessionSpec) => Promise<PiSession>
+  createSession?: (spec: SessionSpec) => Promise<AgentSession>
   editorState?(projectId: string): { file: string; dirty: boolean }[]
 }
 
@@ -142,7 +145,7 @@ export async function createPiSession(spec: SessionSpec): Promise<AgentSession> 
   const { session } = await createAgentSession({
     cwd: spec.cwd, agentDir: spec.agentDir, settingsManager, resourceLoader,
     sessionManager: spec.sessionManager ?? SessionManager.inMemory(spec.cwd),
-    modelRuntime: spec.modelRuntime, model: spec.model,
+    modelRuntime: spec.modelRuntime as unknown as ModelRuntime, model: spec.model as unknown as NonNullable<Parameters<typeof createAgentSession>[0]>['model'],
     noTools: 'all', tools: spec.tools, excludeTools: ['mcp__*']
   })
   // Nếu extension tải thiếu, Pi có thể thay bằng công cụ dựng sẵn cùng tên.
@@ -155,9 +158,9 @@ export async function createPiSession(spec: SessionSpec): Promise<AgentSession> 
   const stream = session.agent.streamFunction
   session.agent.streamFunction = (model, context, options) => {
     spec.beforeModelTurn?.()
-    spec.assertDispatch(model)
+    spec.assertDispatch(model as unknown as AgentModel)
     const fetch: typeof globalThis.fetch = async (input, init) => {
-      spec.assertDispatch(model)
+      spec.assertDispatch(model as unknown as AgentModel)
       spec.assertRequest(new URL(typeof input === 'string' || input instanceof URL ? input : input.url))
       const response = await (options?.fetch ?? globalThis.fetch)(input, { ...init, redirect: 'manual' })
       // SDK bọc lỗi HTTP thành chuỗi chung ("Connection error.") và mất mã trạng thái: ghi lại đúng mã + body
@@ -176,7 +179,7 @@ export async function createPiSession(spec: SessionSpec): Promise<AgentSession> 
       ...(model.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
       onPayload: (payload, requestModel) => {
         // SDK có thể đổi endpoint theo OAuth sau khi nhận model. Kiểm tra model thật ngay trước khi gửi payload.
-        spec.assertDispatch(requestModel, true)
+        spec.assertDispatch(requestModel as unknown as AgentModel, true)
         // SDK tự kẹp maxTokens theo cửa sổ ngữ cảnh (có thể còn 1): chặn trước khi gửi thay vì để provider 400.
         const capped = outputTokensOf(payload)
         if (capped !== undefined && capped < MIN_OUTPUT_TOKENS) {
@@ -188,13 +191,13 @@ export async function createPiSession(spec: SessionSpec): Promise<AgentSession> 
       }
     })
   }
-  return session
+  return session as unknown as AgentSession
 }
 
 type Recipient = {
   target: PiConsentTarget | NexConsentTarget
   model: Model
-  modelRuntime: ModelRuntime
+  modelRuntime: AgentModelLookup
   isCurrent(): boolean
   account: string
   pricing: 'known' | 'unknown' | 'free' | 'subscription' | 'local'
@@ -204,7 +207,7 @@ type Recipient = {
 // stopped: đang dừng/đã đóng, yêu cầu duyệt mới bị từ chối ngay; lượt mới bỏ cờ.
 type Entry = {
   gate: ApprovalGate
-  session: Promise<PiSession>
+  session: Promise<AgentSession>
   target: PiConsentTarget | NexConsentTarget
   isCurrent(): boolean
   busy: boolean
@@ -223,8 +226,8 @@ type Entry = {
   windowKnown: boolean
   /** Số context đã báo cuối cùng, để chỉ phát sự kiện khi đổi. */
   context: AgentContextUsage | null
-  /** Phiên Pi đã tạo xong (entry.session còn đang chờ thì chưa có). */
-  live?: PiSession
+  /** Phiên đã tạo xong (entry.session còn đang chờ thì chưa có). */
+  live?: AgentSession
   /** Lỗi provider do app phát hiện ở lượt đang chạy (cửa sổ ngữ cảnh, HTTP 4xx) — chính xác hơn chuỗi thô của SDK. */
   providerFailure?: ProviderFailure
   failed?: boolean
@@ -775,7 +778,11 @@ export class AgentService {
       if (session.model?.provider !== model.provider || session.model?.id !== model.id) await session.setModel(model)
       this.assertTaskCurrent(projectId, entry)
       entry.providerFailure = undefined
-      await session.prompt(text, { expandPromptTemplates: false, ...(images.length ? { images: images.map(({ mimeType, data }) => ({ type: 'image' as const, mimeType, data })) } : {}) } as Parameters<PiSession['prompt']>[1])
+      const promptOptions: AgentSessionPromptOptions = {
+        expandPromptTemplates: false,
+        ...(images.length ? { images: images.map(({ mimeType, data }): AgentImageContent => ({ type: 'image', mimeType, data })) } : {})
+      }
+      await session.prompt(text, promptOptions)
       if (closed()) return CANCELLED
       if (entry.limitError) return { type: 'error', code: 'agent_limit', message: entry.limitError }
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED
