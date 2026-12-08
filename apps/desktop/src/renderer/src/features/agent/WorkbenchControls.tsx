@@ -73,7 +73,7 @@ export function WorkbenchHistory({ work, busy, onPicked }: { work: AgentWorkbenc
   </section>
 }
 
-export function WorkbenchSettings({ projectId, work, busy, mode, runtime, onSuggest }: { projectId: string; work: AgentWorkbench; busy: boolean; mode: AgentMode | null; runtime?: 'nex' | 'pi' | 'antigravity-cli'; onSuggest?: (text: string) => void }) {
+export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { projectId: string; work: AgentWorkbench; busy: boolean; mode: AgentMode | null; onSuggest?: (text: string) => void }) {
   const [commands, setCommands] = useState<ProjectCommands | null>(null)
   const [localError, setLocalError] = useState<Message | null>(null)
   const [commandsLoading, setCommandsLoading] = useState(false)
@@ -84,7 +84,6 @@ export function WorkbenchSettings({ projectId, work, busy, mode, runtime, onSugg
     return () => { commandRead.current++ }
   }, [projectId])
   const locked = busy || work.pending || work.loading
-  const googleAccount = runtime === 'antigravity-cli'
   const loadCommands = async () => {
     const read = ++commandRead.current
     setCommandsLoading(true); setLocalError('')
@@ -116,15 +115,14 @@ export function WorkbenchSettings({ projectId, work, busy, mode, runtime, onSugg
       }
       void work.saveExecution({ ...work.execution, allowCommands })
     }} />{tr('Cho phép chạy lệnh build/test')}</label>
-    <form onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void work.saveLimits({ maxTurns: googleAccount ? work.limits.maxTurns : Number(data.get('turns')), maxDurationMs: Number(data.get('minutes')) * 60_000, maxTokens: googleAccount ? work.limits.maxTokens : Number(data.get('tokens')) }) }}>
+    <form onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void work.saveLimits({ maxTurns: Number(data.get('turns')), maxDurationMs: Number(data.get('minutes')) * 60_000, maxTokens: Number(data.get('tokens')) }) }}>
       <div className="agent-limits" key={`${work.limits.maxTurns}/${work.limits.maxDurationMs}/${work.limits.maxTokens}`}>
-        <label>{tr('Lượt mô hình')}{googleAccount ? <input type="text" value={tr('Chưa hỗ trợ')} disabled /> : <input type="number" name="turns" min="1" max="200" defaultValue={work.limits.maxTurns} disabled={locked} required />}</label>
+        <label>{tr('Lượt mô hình')}<input type="number" name="turns" min="1" max="200" defaultValue={work.limits.maxTurns} disabled={locked} required /></label>
         <label>{tr('Phút / tác vụ')}<input type="number" name="minutes" min="1" max="60" defaultValue={work.limits.maxDurationMs / 60_000} disabled={locked} required /></label>
-        <label>{tr('Token / tác vụ')}{googleAccount ? <input type="text" value={tr('Chưa hỗ trợ')} disabled /> : <input type="number" name="tokens" min="1000" max="2000000" step="1000" defaultValue={work.limits.maxTokens} disabled={locked} required />}</label>
-      </div><button type="submit" disabled={locked}>{googleAccount ? tr('Lưu thời gian') : tr('Lưu giới hạn')}</button>
+        <label>{tr('Token / tác vụ')}<input type="number" name="tokens" min="1000" max="2000000" step="1000" defaultValue={work.limits.maxTokens} disabled={locked} required /></label>
+      </div><button type="submit" disabled={locked}>{tr('Lưu giới hạn')}</button>
     </form>
     <p className="muted small">{tr('Hỏi và Lập kế hoạch luôn chỉ đọc. Quyền chạy lệnh không được bật lại tự động khi mở ứng dụng.')}</p>
-    {googleAccount && <p className="muted small">{tr('NexGraph dừng tác vụ khi hết thời gian. Antigravity chưa cung cấp trần lượt mô hình hoặc token cho kết nối này. Token chỉ hiển thị khi CLI báo, không phải số dư tài khoản hay trần thanh toán.')}</p>}
     <button type="button" disabled={locked || commandsLoading} onClick={() => void loadCommands()}>{commandsLoading ? tr('Đang nhận diện lệnh…') : tr('Nhận diện lệnh dự án')}</button>
     {commands && <div className="agent-command-suggestions">{commands.commands.map((command) => <button type="button" key={command.id} disabled={locked} title={`${command.executable} ${command.args.join(' ')}`} onClick={() => onSuggest?.(tr('Hãy chạy {command} và phân tích kết quả. Nếu thất bại, tìm nguyên nhân và đề xuất hoặc thực hiện sửa phù hợp với chế độ hiện tại.', { command: `${command.executable} ${command.args.join(' ')}` }))}>{command.label}</button>)}{commands.warnings.map((warning) => <p className="muted small" key={warning}>{warning}</p>)}</div>}
     {localError && <p role="alert" className="error">{msgText(localError)}</p>}
@@ -143,7 +141,7 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectI
     {localError && <p role="alert" className="error">{msgText(localError)}</p>}
     {work.notice && <p role="status" className="agent-notice">{msgText(work.notice)}</p>}
     {work.notice && work.noticeDetail && <details className="agent-notice-detail"><summary>{tr('Chi tiết kỹ thuật')}</summary><pre>{work.noticeDetail}</pre></details>}
-    {work.task && <div className="agent-task-status" role="status"><span>{taskLabels[work.task.status]}{work.task.turnsKnown === false ? ' · Antigravity CLI' : tr(' · {turns}/{max} lượt', { turns: work.task.turns, max: work.task.limits.maxTurns })}</span>
+    {work.task && <div className="agent-task-status" role="status"><span>{taskLabels[work.task.status]}{tr(' · {turns}/{max} lượt', { turns: work.task.turns, max: work.task.limits.maxTurns })}</span>
       {!busy && !!work.task.checkpointIds?.length && <>
         <button type="button" disabled={work.pending || work.loading} onClick={() => {
           const taskId = work.task!.id

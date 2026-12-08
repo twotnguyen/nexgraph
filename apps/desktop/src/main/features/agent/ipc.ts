@@ -2,7 +2,7 @@ import { app, ipcMain, shell } from 'electron'
 import type { BrowserWindow, WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AgentRunLimits, AiConsentTarget, AuthEventView, AuthPromptView, GeminiConsentTarget } from '@nexgraph/contracts/agent-types'
+import type { AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AgentRunLimits, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { AccountService, type AccountDevHooks } from './accounts'
@@ -22,9 +22,6 @@ import { SecretStore, writeJson } from '../../platform/settings'
 import { EngineApi } from '../../platform/engine/api'
 import { externalWebUrl } from '../../platform/external-links'
 import { resolveInside } from '../../platform/project-fs'
-import { GeminiConsentStore } from './gemini-consent'
-import { GeminiConnectionManager } from './gemini/connection'
-import { GeminiAgentService } from './gemini/service'
 import { git } from '../git/repo'
 import { toIpcResult } from '../../platform/ipc-result'
 import { type IpcContext, sendOwned } from '../../platform/ipc-context'
@@ -33,7 +30,6 @@ import { UserError } from '../../platform/user-error'
 import { WindowOwners } from './window-owners'
 
 let agents: AgentRouter | null = null
-let geminiConnection: GeminiConnectionManager | null = null
 let editors: EditorStateRegistry | null = null
 /** Phiên agent của mỗi dự án thuộc về cửa sổ đã mở nó (không theo cửa sổ đang focus). */
 const agentOwners = new WindowOwners<WebContents>()
@@ -157,15 +153,13 @@ export const closeAgentsOwnedBy = (owner: WebContents): void => {
 export const closeAllAgents = async (): Promise<void> => {
   editors?.clearAll()
   cancelPendingAuthPrompts()
-  geminiConnection?.cancelLogin()
   await Promise.allSettled([
     agents?.closeAll(),
-    accountsPromise?.then((a) => a.cancelLogin()),
-    geminiConnection?.shutdown()
+    accountsPromise?.then((a) => a.cancelLogin())
   ])
 }
 
-/** Trợ lý AI: tài khoản (Pi, Nex, Google/Antigravity), chọn runtime, đồng ý gửi mã nguồn, phiên agent. */
+/** Trợ lý AI: tài khoản (Pi, Nex), chọn runtime, đồng ý gửi mã nguồn, phiên agent. */
 export function registerAgentIpc(ctx: IpcContext): void {
   const { on, onTrusted, getWindow, getCommand, dataDir, devHooks, rootOf, handle } = ctx
   ctx.onProjectRemove((pid) => {
@@ -231,50 +225,28 @@ export function registerAgentIpc(ctx: IpcContext): void {
 
   const win = (): BrowserWindow | null => getWindow()
   const acc = (): Promise<AccountService> => accounts(win, dataDir, devHooks)
-  // A local connection ID cannot verify a shared native Google account after restart.
-  // Keep history local until the user explicitly checks and activates the connection again.
+  // Di trú prefs cũ: runtime Antigravity / Gemini CLI đã bị gỡ (ADR 0029), tự chuyển về 'nex'.
   const startupPrefs = readJson(prefsFile())
-  if (startupPrefs.aiRuntime === 'antigravity-cli' || startupPrefs.aiRuntime === 'gemini-cli')
-    writeJson(prefsFile(), { ...startupPrefs, aiRuntime: 'antigravity-cli', aiGeminiEnabled: '0' })
-  let runtimeVersion = 0
-  let googleProbe: string | null = null
-  let googleProbeVersion = 0
-  const invalidateGoogleProbe = () => { googleProbe = null; googleProbeVersion++ }
+  if (startupPrefs.aiRuntime === 'antigravity-cli' || startupPrefs.aiRuntime === 'gemini-cli' || 'aiGeminiEnabled' in startupPrefs) {
+    const { aiGeminiEnabled: _removed, ...rest } = startupPrefs
+    writeJson(prefsFile(), startupPrefs.aiRuntime === 'antigravity-cli' || startupPrefs.aiRuntime === 'gemini-cli'
+      ? { ...rest, aiRuntime: 'nex' }
+      : rest)
+  }
   /** Binary Nex (OpenCode) có trên máy/bản cài: điều kiện để Nex là runtime mặc định. */
   const nexRuntime = (): boolean => nexAvailable({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
   const selectedRuntime = (): AgentRuntimeId => {
     const pref = readJson(prefsFile()).aiRuntime
-    if (pref === 'antigravity-cli') return 'antigravity-cli'
     if (pref === 'pi') return 'pi'
-    // Chưa chọn (hoặc đã chọn Nex): Nex là mặc định khi máy có binary, Pi là dự phòng.
+    // Chưa chọn, đã chọn Nex, hoặc giá trị cũ 'antigravity-cli'/'gemini-cli' (đã gỡ): Nex là mặc định khi có binary, Pi là dự phòng.
     return nexRuntime() ? 'nex' : 'pi'
   }
-  const geminiEnabled = (): boolean => selectedRuntime() === 'antigravity-cli' && readJson(prefsFile()).aiGeminiEnabled === '1'
-  const selectRuntime = (runtime: AgentRuntimeId, enabled = runtime === 'antigravity-cli') => {
-    runtimeVersion++
-    invalidateGoogleProbe()
+  const selectRuntime = (runtime: AgentRuntimeId) => {
     agent.selectionChanged()
-    writeJson(prefsFile(), { ...readJson(prefsFile()), aiRuntime: runtime, aiGeminiEnabled: enabled ? '1' : '0' })
+    writeJson(prefsFile(), { ...readJson(prefsFile()), aiRuntime: runtime })
   }
-  /** Giữ Nex khi đổi model; rời Google/Antigravity về Pi (chọn model API không thể chạy bằng CLI Google). */
-  const keepRuntime = (): void => { selectRuntime(selectedRuntime() === 'nex' ? 'nex' : 'pi') }
-  const google = (geminiConnection = new GeminiConnectionManager({
-    dataDir,
-    binaryPath: !app.isPackaged ? process.env.NEXGRAPH_ANTIGRAVITY_BINARY_PATH : undefined,
-    notify: (event) => win()?.webContents.send('gemini:event', { type: 'auth', event }),
-    onStatus: (status) => win()?.webContents.send('gemini:event', { type: 'status', status })
-  }))
-  const googleTarget = async (): Promise<GeminiConsentTarget | null> => {
-    const status = await google.status()
-    return status.authenticated && status.connectionId ? { runtime: 'antigravity-cli', provider: 'google-antigravity', connectionId: status.connectionId } : null
-  }
-  const googleConsent = new GeminiConsentStore(join(dataDir, 'google-consent.json'), rootOf, googleTarget)
   const nexConsent = new NexConsentStore(rootOf)
   const derivedSettings = async (): Promise<AiSettings> => {
-    if (selectedRuntime() === 'antigravity-cli') {
-      const status = await google.status()
-      return { runtime: 'antigravity-cli', provider: 'google-antigravity', baseUrl: '', model: status.authenticated && geminiEnabled() ? google.selectedModel() : '', hasKey: false, connectionId: status.connectionId }
-    }
     const a = await acc()
     // Runtime Nex có lựa chọn riêng trong khối tài khoản Nex: renderer phải hỏi consent theo điểm đến đó.
     const dest = selectedRuntime() === 'nex' ? nexDestination(a) : null
@@ -294,12 +266,11 @@ export function registerAgentIpc(ctx: IpcContext): void {
     }
   }
   on('ai:get-settings', () => derivedSettings())
-  on('ai:has-consent', async (pid: string, target: AiConsentTarget) => target?.runtime === 'antigravity-cli' ? googleConsent.hasConsent(pid, target)
-    : target?.runtime === 'nex' ? nexConsent.hasConsent(pid, target) : (await acc()).hasConsent(pid, target))
+  on('ai:has-consent', async (pid: string, target: AiConsentTarget) =>
+    target?.runtime === 'nex' ? nexConsent.hasConsent(pid, target) : (await acc()).hasConsent(pid, target))
   on('ai:grant-consent', async (pid: string, target: AiConsentTarget) => {
     await rootOf(pid)
-    if (target?.runtime === 'antigravity-cli') await googleConsent.grantConsent(pid, target)
-    else if (target?.runtime === 'nex') {
+    if (target?.runtime === 'nex') {
       // Chỉ nhận đúng điểm đến Nex hiện tại: renderer không được tự chọn điểm đến khác để xin consent.
       const current = selectedRuntime() === 'nex' ? nexDestination(await acc()) : null
       if (!current || !sameConsentTarget(target, { runtime: 'nex', provider: current.provider, baseUrl: current.baseUrl }))
@@ -433,25 +404,10 @@ export function registerAgentIpc(ctx: IpcContext): void {
   on('auth:forget-registration', async () => {
     try { await (await acc()).forgetOpenAiRegistration() } finally { agent.selectionChanged() }
   })
-  on('auth:models', async () => {
-    const results = await Promise.allSettled([(async () => (await acc()).listModels())(), google.models()])
-    return results.flatMap((result) => result.status === 'fulfilled' ? result.value : [])
-  })
+  on('auth:models', async () => (await acc()).listModels())
   on('auth:select-model', async (provider: string, id: string) => {
-    if (provider === 'google-antigravity') {
-      if (!geminiEnabled()) throw new AgentError('ai_not_configured', 'Kết nối và kiểm tra Gemini qua mục Tài khoản Google trước khi dùng.')
-      const version = runtimeVersion
-      const identity = google.connectionIdentity()
-      agent.selectionChanged()
-      await google.selectModel(id)
-      const status = await google.status()
-      if (!geminiEnabled() || version !== runtimeVersion || identity !== google.connectionIdentity() || status.connectionId !== identity || status.model !== id || !status.authenticated)
-        throw new AgentError('ai_not_configured', 'Kết nối Google đã thay đổi. Hãy kiểm tra lại kết nối Gemini.')
-      selectRuntime('antigravity-cli')
-    } else {
-      (await acc()).selectModel(provider, id)
-      keepRuntime()
-    }
+    (await acc()).selectModel(provider, id)
+    selectRuntime(selectedRuntime())
   })
   onTrusted('ai:get-runtime', async () => {
     const a = await acc().catch(() => null)
@@ -468,7 +424,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     }
     selectRuntime(runtime)
   })
-  on('auth:test', async () => selectedRuntime() === 'antigravity-cli' ? googleAgent.testConnection() : (await acc()).test())
+  on('auth:test', async () => (await acc()).test())
   on('auth:discover-local', async (baseUrl?: string) => (await acc()).discoverLocal(baseUrl))
   on('auth:connect-local', async (baseUrl: string, modelId: string) => {
     try { await (await acc()).connectLocal(baseUrl, modelId); selectRuntime('pi') } finally { agent.selectionChanged() }
@@ -481,13 +437,6 @@ export function registerAgentIpc(ctx: IpcContext): void {
     accounts: acc,
     rootOf,
     editorState: (projectId) => editorStates.get(projectId),
-    emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event })
-  })
-  const googleAgent = new GeminiAgentService({
-    api: liveApi, dataDir, rootOf, connection: google,
-    consentTarget: () => geminiEnabled() ? googleTarget() : null,
-    hasConsent: (pid, target) => googleConsent.hasConsent(pid, target),
-    editorState: (pid) => editorStates.get(pid),
     emit: (projectId, event) => sendOwned(agentOwners.ownerOf(projectId), 'agent:event', { projectId, event })
   })
   // Cùng AgentService (phiên, transcript, checklist, giới hạn) nhưng phiên do Nex/OpenCode phụ trách.
@@ -514,46 +463,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       }
     })
   })
-  const agent = (agents = new AgentRouter(piAgent, googleAgent, selectedRuntime, nexAgent))
-  const probeKey = () => JSON.stringify([google.connectionIdentity(), google.selectedModel()])
-  on('gemini:status', () => google.status())
-  on('gemini:setup', () => google.setup())
-  on('gemini:login', async () => {
-    agent.selectionChanged(); invalidateGoogleProbe()
-    if (selectedRuntime() === 'antigravity-cli') selectRuntime('antigravity-cli', false)
-    return google.login()
-  })
-  on('gemini:login-cancel', async () => { invalidateGoogleProbe(); google.cancelLogin() })
-  on('gemini:disconnect', async () => {
-    agent.selectionChanged(); invalidateGoogleProbe()
-    if (selectedRuntime() === 'antigravity-cli') selectRuntime('antigravity-cli', false)
-    await google.disconnect()
-  })
-  on('gemini:forget', async () => {
-    agent.selectionChanged(); invalidateGoogleProbe()
-    if (selectedRuntime() === 'antigravity-cli') selectRuntime('antigravity-cli', false)
-    await google.forget()
-  })
-  on('gemini:models', () => google.models())
-  on('gemini:select-model', async (id: string) => { agent.selectionChanged(); invalidateGoogleProbe(); await google.selectModel(id) })
-  on('gemini:test', async () => {
-    invalidateGoogleProbe()
-    const version = googleProbeVersion
-    const key = probeKey()
-    const result = await googleAgent.testConnection()
-    if (version === googleProbeVersion)
-      googleProbe = result.ok && result.capabilities?.streaming === true && result.capabilities.tools === true && key === probeKey() ? key : null
-    return result
-  })
-  on('gemini:activate', async () => {
-    const key = probeKey()
-    const version = runtimeVersion
-    const probeVersion = googleProbeVersion
-    const status = await google.status()
-    if (googleProbe !== key || key !== probeKey() || version !== runtimeVersion || probeVersion !== googleProbeVersion || !status.authenticated || status.connectionId !== google.connectionIdentity() || status.model !== google.selectedModel())
-      throw new AgentError('ai_not_configured', 'Kiểm tra kết nối và công cụ thành công trước khi dùng Gemini.')
-    selectRuntime('antigravity-cli')
-  })
+  const agent = (agents = new AgentRouter(piAgent, selectedRuntime, nexAgent))
   agentPrompt('agent:prompt', async (pid, text, target, options, accepted) => {
     validatePromptImages(options)
     await editorStates.wait(pid)

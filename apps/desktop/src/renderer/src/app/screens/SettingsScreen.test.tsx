@@ -2,7 +2,7 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { emptyGeminiStatus, installNexgraph } from '../../test-utils'
+import { installNexgraph } from '../../test-utils'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ModelInfo } from '@nexgraph/contracts/agent-types'
 import { SettingsScreen } from './SettingsScreen'
@@ -44,24 +44,6 @@ describe('SettingsScreen', () => {
     expect(cursorSwitch).toHaveAttribute('aria-checked', 'true')
     expect(isStatusItemHidden('cursor')).toBe(false)
     act(() => { ids.forEach((id) => setStatusItemHidden(id, false)) })
-  })
-
-  it('ngắt Gemini không còn báo đang dùng dù vẫn giữ runtime Google và hồ sơ đăng nhập', async () => {
-    const settings = { runtime: 'antigravity-cli' as const, provider: 'google-antigravity', baseUrl: '', model: 'auto', connectionId: 'account-a', hasKey: false }
-    const { api } = installNexgraph({
-      ai: { getSettings: vi.fn(async () => ({ ...settings })) },
-      gemini: {
-        status: vi.fn(async () => emptyGeminiStatus({ state: 'connected', authenticated: true, installed: true })),
-        disconnect: vi.fn(async () => { settings.model = '' })
-      }
-    })
-    render(<SettingsScreen onBack={vi.fn()} />)
-    expect(await screen.findByText('Đang dùng tài khoản Google')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Ngắt kết nối NexGraph' }))
-    expect(await screen.findByText('Đã có kết nối Google')).toBeInTheDocument()
-    expect(screen.queryByText('Đang dùng tài khoản Google')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Ngắt kết nối NexGraph' })).not.toBeInTheDocument()
-    expect(api.gemini.forget).not.toHaveBeenCalled()
   })
 
   it('ô tìm lọc mục và danh mục; vị trí khung chat lưu cho Workspace', async () => {

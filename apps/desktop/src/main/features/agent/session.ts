@@ -453,7 +453,7 @@ export class AgentService {
     const model = selectedModel(accounts)
     if (!model) return
     const target = accounts.getConsentTarget ? await accounts.getConsentTarget() : targetFor(model)
-    if (!target || target.runtime === 'antigravity-cli') return
+    if (!target) return
     const identity = accounts.sessionIdentity?.() ?? 'legacy-local-account'
     // The sync identity detects save/login/logout while a run is active. The
     // resolved consent account also covers keys supplied by the provider runtime.

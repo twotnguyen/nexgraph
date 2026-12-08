@@ -396,13 +396,12 @@ export interface IndexSources {
 }
 
 export interface AiSettings {
-  runtime?: 'nex' | 'pi' | 'antigravity-cli'
+  runtime?: 'nex' | 'pi'
   baseUrl: string
   model: string
   hasKey: boolean
   provider?: string
   accountId?: string
-  connectionId?: string
   /** Runtime Nex đang gửi tới điểm đến chọn trong khối tài khoản Nex (consent riêng, không theo model Pi). */
   nexDestination?: boolean
 }

@@ -13,7 +13,6 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { ConnectionDialog } from '../../features/agent/ConnectionDialog'
 import { AuthLinks } from '../../features/agent/AuthLinks'
-import { GeminiAccountSettingsCard } from '../../features/agent/GeminiAccountSettingsCard'
 import { KeymapEditor } from '../../features/settings/KeymapEditor'
 import { ProfileEditor } from '../../features/settings/ProfileEditor'
 import { ExtensionList } from '../../features/settings/ExtensionList'
@@ -45,7 +44,6 @@ const SECTION_WORDS = {
   notify: () => tr('Thông báo hệ thống âm thanh chuông trợ lý xong lỗi chờ duyệt cửa sổ nền notification sound'),
   extensions: () => tr('Extension tiện ích mở rộng plugin theme lệnh cài'),
   quick: () => tr('Kết nối nhanh ollama local tài khoản AI'),
-  gemini: () => tr('Gemini Google Antigravity tài khoản AI'),
   apikey: () => tr('API key nhà cung cấp OpenAI Anthropic Claude khoá'),
   custom: () => tr('Nhà cung cấp tuỳ chỉnh custom base URL OpenRouter'),
   oauth: () => tr('Đăng nhập gói đăng ký ChatGPT OAuth'),
@@ -61,7 +59,7 @@ const PAGES = (): { id: string; label: string; icon: IconName; sections: (keyof 
   { id: 'vcs', label: tr('Quản lý phiên bản'), icon: 'branch', sections: ['blame'] },
   { id: 'agent', label: tr('Trợ lý AI'), icon: 'spark', sections: ['profiles', 'notify'] },
   { id: 'extensions', label: tr('Extension'), icon: 'plug', sections: ['extensions'] },
-  { id: 'ai', label: tr('Tài khoản AI'), icon: 'plug', sections: ['quick', 'gemini', 'apikey', 'custom', 'oauth'] },
+  { id: 'ai', label: tr('Tài khoản AI'), icon: 'plug', sections: ['quick', 'apikey', 'custom', 'oauth'] },
   { id: 'model', label: tr('Mô hình'), icon: 'spark', sections: ['model'] },
   { id: 'privacy', label: tr('Quyền riêng tư'), icon: 'shield', sections: ['privacy'] },
   { id: 'about', label: tr('Giới thiệu'), icon: 'info', sections: ['about'] }
@@ -92,7 +90,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const [providers, setProviders] = useState<ProviderInfo[]>([])
   const [models, setModels] = useState<ModelInfo[]>([])
   const [settings, setSettings] = useState<AiSettings | null>(null)
-  const [runtimeInfo, setRuntimeInfo] = useState<{ runtime: 'nex' | 'pi' | 'antigravity-cli'; nexAvailable: boolean; nexReady: boolean } | null>(null)
+  const [runtimeInfo, setRuntimeInfo] = useState<{ runtime: 'nex' | 'pi'; nexAvailable: boolean; nexReady: boolean } | null>(null)
   const [keyProvider, setKeyProvider] = useState('')
   const [keyInput, setKeyInput] = useState('')
   const [custom, setCustom] = useState(EMPTY_CUSTOM)
@@ -516,9 +514,6 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
         </div>
       </section>}
 
-      {shows('gemini') && <GeminiAccountSettingsCard active={settings?.runtime === 'antigravity-cli' && !!settings.model} disabled={busy} onConnect={() => setConnecting('oauth')}
-        onApiKey={() => setConnecting('api_key')} onDisconnected={() => void load()} />}
-
       {shows('apikey') && <section className="settings-section">
         <h2>{vi.accounts.apiKeyTitle}</h2>
         <p className="muted">{vi.accounts.apiKeyLead}</p>
@@ -644,7 +639,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
             if (m) void run(() => window.nexgraph.auth.selectModel(m.provider, m.id))
           }}>
             <option value="">{vi.accounts.modelPlaceholder}</option>
-            {models.filter((m) => settings?.runtime === 'antigravity-cli' ? m.runtime === 'antigravity-cli' || m.provider === 'google-antigravity' : m.runtime !== 'antigravity-cli' && m.provider !== 'google-antigravity').map((m) => <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>{m.id === 'auto' ? tr('Tự động') : m.label} ({m.provider === 'google-antigravity' ? tr('Tài khoản Google') : m.provider})</option>)}
+            {models.map((m) => <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>{m.label} ({m.provider})</option>)}
           </select>
         </label>
         {selectedModel && <p className="muted small">

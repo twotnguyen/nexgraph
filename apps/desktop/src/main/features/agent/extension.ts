@@ -17,7 +17,7 @@ export const EDIT_TOOLS = [...ASK_TOOLS, 'edit', 'write', 'run_process']
 const ALL_TOOLS = [...EDIT_TOOLS, ...GRAPH_TOOLS]
 const ALLOWED = new Set(ALL_TOOLS)
 
-// Hồ sơ trợ lý kiểu Wu: mỗi dự án có thể tắt bớt tool (ví dụ không cho chạy lệnh), áp dụng cho cả Pi và Gemini.
+// Hồ sơ trợ lý kiểu Wu: mỗi dự án có thể tắt bớt tool (ví dụ không cho chạy lệnh).
 const disabledTools = new Map<string, ReadonlySet<string>>()
 /** Tên mọi tool NexGraph cho trợ lý (để màn Hồ sơ liệt kê). */
 export const allToolNames = (): string[] => [...ALL_TOOLS]
@@ -35,7 +35,7 @@ export const toolsFor = (mode: AgentMode, projectId?: string): string[] => {
 
 export type NexgraphToolCall = { toolName: string; toolCallId: string; input: unknown }
 export type NexgraphToolGateResult = { block: true; reason: string } | undefined
-/** Registration surface shared by Pi and the controlled Gemini MCP bridge. */
+/** Registration surface for NexGraph tools on Pi. */
 export interface NexgraphToolPort extends Pick<ExtensionAPI, 'registerTool'> {
   on(event: 'agent_start', callback: () => void): unknown
   on(event: 'tool_call', callback: (event: NexgraphToolCall) => Promise<NexgraphToolGateResult>): unknown

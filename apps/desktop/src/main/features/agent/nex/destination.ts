@@ -40,7 +40,7 @@ const changed = (): Error => Object.assign(new Error('Tài khoản AI của Nex 
 /**
  * Consent cho điểm đến Nex, theo dự án (gốc thật) + nhà cung cấp + điểm đến. Chỉ giữ trong bộ nhớ:
  * app không biết danh tính tài khoản bên trong sidecar (đăng xuất rồi đăng nhập tài khoản khác cùng nhà
- * cung cấp trông y hệt), nên mỗi lần mở app phải xác nhận lại — giống consent của Antigravity CLI.
+ * cung cấp trông y hệt), nên mỗi lần mở app phải xác nhận lại.
  */
 export class NexConsentStore {
   private readonly approved = new Set<string>()

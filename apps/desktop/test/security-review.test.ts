@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { SecretStore, writeJson } from '../src/main/platform/settings'
 import { isProtectedRel, resolveInside } from '../src/main/platform/project-fs'
-import { GeminiConnectionManager } from '../src/main/features/agent/gemini/connection'
 
 // NTFS không có mode POSIX: chỉ kiểm quyền tệp trên macOS/Linux.
 const posix = process.platform !== 'win32'
@@ -14,7 +13,7 @@ const base = (tag: string) => mkdtempSync(join(tmpdir(), `ng-sec-${tag}-`))
 /** Khoá giả: "mã hoá" bằng tiền tố để kiểm nội dung đĩa không bao giờ là bản rõ. */
 const box = { available: () => true, encrypt: (s: string) => `enc:${Buffer.from(s).toString('base64')}`, decrypt: (b: string) => Buffer.from(b.slice(4), 'base64').toString() }
 
-// AI-07: các bất biến đã đọc khi review connection.ts / kho token / project-fs.ts.
+// AI-07: các bất biến đã đọc khi review kho token / project-fs.ts.
 describe('kho token (ai/settings SecretStore)', () => {
   it('chỉ ghi bản mã hoá và đọc lại đúng', () => {
     const dir = base('secret')
@@ -49,17 +48,6 @@ describe('kho token (ai/settings SecretStore)', () => {
     const store = new SecretStore(file, { ...box, available: () => false })
     expect(() => store.set('openai', 'sk')).toThrow(/kho khoá an toàn/)
     expect(existsSync(file)).toBe(false)
-  })
-})
-
-describe('metadata kết nối Google (gemini/connection)', () => {
-  it('ghi connection.json 0600 và bỏ profileId không phải UUID trong tệp cũ', async () => {
-    const dir = base('meta')
-    writeFileSync(join(dir, 'connection.json'), JSON.stringify({ profileId: '../../etc', connectionId: 'x' }))
-    const manager = new GeminiConnectionManager({ dataDir: dir, notify: () => {} } as never)
-    const status = await manager.status()
-    expect(status.connectionId).toMatch(/^[0-9a-f-]{36}$/i)
-    expect(manager.connectionIdentity()).not.toContain('..')
   })
 })
 

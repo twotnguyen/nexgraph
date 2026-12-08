@@ -32,12 +32,13 @@ function section(source: string, heading: string): string {
 describe('THIRD_PARTY_LICENSES.md (LIC-1)', () => {
   const text = read('THIRD_PARTY_LICENSES.md')
 
-  it('giữ các mục cũ (không xoá nghĩa vụ đã ghi)', () => {
-    for (const heading of ['Antigravity CLI', 'code-review-graph', 'CodeRAG', 'Monaco Editor', 'pi coding-agent',
+  it('giữ các mục cũ (không xoá nghĩa vụ đã ghi) và đã gỡ Antigravity CLI', () => {
+    for (const heading of ['code-review-graph', 'CodeRAG', 'Monaco Editor', 'pi coding-agent',
       'TypeBox', 'monaco-vim', 'typescript-language-server và TypeScript', 'Pyright', 'xterm.js', 'node-pty',
       'Yjs, y-monaco, y-protocols, ws', 'react-markdown', 'remark-gfm', 'electron-updater', 'semver']) {
       expect(text).toContain(`## ${heading}`)
     }
+    expect(text).not.toContain('## Antigravity CLI')
   })
 
   it('Graphify: NOTICE nguyên văn, Apache-2.0 đầy đủ, MIT cũ từ LICENSE-MIT, ghi chú sửa đổi §4(b)', () => {

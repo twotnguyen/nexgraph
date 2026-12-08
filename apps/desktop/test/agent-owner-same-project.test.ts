@@ -59,17 +59,6 @@ vi.mock('../src/main/features/agent/session', async (importOriginal) => {
   return { ...actual, AgentService: FakeAgentService }
 })
 
-vi.mock('../src/main/features/agent/gemini/service', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/main/features/agent/gemini/service')>()
-  class FakeGeminiAgentService {
-    getMode() { return 'ask' }
-    close(projectId: string) { h.closed.push(`gemini:${projectId}`) }
-    getExecution(): AgentExecutionSettings { return { policy: 'review', allowCommands: false } }
-    async prompt() { return Promise.resolve() }
-  }
-  return { ...actual, GeminiAgentService: FakeGeminiAgentService }
-})
-
 import { AgentError } from '../src/main/features/agent/session'
 import { closeWindowResources, registerIpc } from '../src/main/ipc'
 
@@ -163,7 +152,7 @@ describe('cùng dự án ở hai cửa sổ', () => {
       .toEqual({ ok: true, data: { policy: 'review', allowCommands: true } })
     // Chủ rời màn thì phiên đóng thật.
     expect(await invokeAs({ sender: a }, 'agent:close', 'p4')).toMatchObject({ ok: true })
-    expect(h.closed).toEqual(['p4', 'gemini:p4', 'nex:p4'])
+    expect(h.closed).toEqual(['p4', 'nex:p4'])
     expect(await invokeAs({ sender: a }, 'agent:get-execution', 'p4'))
       .toEqual({ ok: true, data: { policy: 'review', allowCommands: false } })
   })

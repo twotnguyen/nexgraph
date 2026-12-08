@@ -8,7 +8,6 @@ import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { Icon } from '../../shared/ui/icons'
 import { AuthLinks } from './AuthLinks'
 import { ConnectionProviderPicker, type ConnectionProvider } from './ConnectionProviderPicker'
-import { GeminiConnectionPane } from './GeminiConnectionPane'
 import { NexAccountsPane } from './NexAccountsPane'
 import './connection-dialog.css'
 
@@ -26,7 +25,6 @@ type Props = {
 
 export function ConnectionDialog({ projectId, onConnected, onClose, initialMethod, initialProvider }: Props) {
   const [provider, setProvider] = useState<ConnectionProvider>(initialProvider ?? (initialMethod === 'local' ? 'local' : 'gemini'))
-  const [geminiMethod, setGeminiMethod] = useState<'account' | 'api_key'>(initialMethod === 'api_key' ? 'api_key' : 'account')
   const [busy, setBusy] = useState(false)
   const dialog = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -45,17 +43,11 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
   return <div className="modal-backdrop"><section ref={dialog} role="dialog" aria-modal="true" aria-labelledby="connection-title" className="modal connection-dialog" onKeyDown={keyboard}>
     <header className="connection-heading"><div><h2 id="connection-title">{tr('Kết nối trợ lý AI')}</h2><p className="muted">{tr('Chọn nhà cung cấp phù hợp với tài khoản của bạn.')}</p></div>
       <button type="button" className="icon-button" aria-label={tr('Đóng kết nối AI')} onClick={onClose}><Icon name="close" size={18} /></button></header>
-    <ConnectionProviderPicker value={provider} disabled={busy} onChange={(next) => { setProvider(next); setGeminiMethod('account') }} />
+    <ConnectionProviderPicker value={provider} disabled={busy} onChange={setProvider} />
     <div className="connection-provider-detail">
-      {provider === 'gemini' && <div className="connection-method-choice" role="group" aria-label={tr('Cách dùng Gemini')}>
-        <button type="button" aria-label={tr('Gemini bằng tài khoản Google')} aria-pressed={geminiMethod === 'account'} disabled={busy} onClick={() => setGeminiMethod('account')}><strong>{tr('Tài khoản Google')}</strong><small>{tr('Antigravity CLI chính thức')}<br />{tr('Hạn mức theo tài khoản')}</small></button>
-        <button type="button" aria-label={tr('Gemini bằng API key')} aria-pressed={geminiMethod === 'api_key'} disabled={busy} onClick={() => setGeminiMethod('api_key')}><strong>API key</strong><small>Google AI Studio<br />{tr('Hạn mức API riêng')}</small></button>
-      </div>}
       {provider === 'nex'
         ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
-        : provider === 'gemini' && geminiMethod === 'account'
-          ? <GeminiConnectionPane projectId={projectId} onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
-          : <PiConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider}
+        : <PiConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider}
             initialMethod={provider === 'local' ? 'local' : provider === 'gemini' || provider === 'other' ? 'api_key' : initialMethod === 'api_key' ? 'api_key' : 'oauth'} onBusyChange={setBusy} />}
     </div>
   </section></div>
