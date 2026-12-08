@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join, posix } from 'node:path'
 import { readJson, writeJson } from '../../platform/settings'
 // Chỉ import kiểu: pi là ESM, main là CJS nên giá trị phải nạp bằng loadPi() (docs/spikes/2026-11-pi-monaco-electron.md mục a).
-import type { ExtensionAPI, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type {
   AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage
 } from './types'
@@ -20,7 +20,8 @@ import { createApprovalGate, type ApprovalGate } from './approval'
 import { createNexgraphExtension, previewWrite, toolsFor } from './extension'
 import { modeInstruction, NEXGRAPH_RULES } from './skill'
 import { SessionStore, type SessionScope, type StoredSession } from './session-store'
-import { addUsage, emptyUsage, messageText, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
+import type { NexGraphSessionLog } from './session-log'
+import { addUsage, emptyUsage, messageText, replayHistory, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
 import { TaskExecution } from './process-tools'
 import { CheckpointStore } from './checkpoints'
 import { prepareAgentContext } from './context'
@@ -85,7 +86,15 @@ export type SessionSpec = {
   extension: (pi: ExtensionAPI) => void
   modelRuntime: AgentModelLookup
   model: Model
-  sessionManager?: SessionManager
+  sessionManager?: NexGraphSessionLog
+  /** ID phiên OpenCode đã lưu (nếu có) để Nex tiếp tục phiên trong opencode.db. */
+  ocId?: string | null
+  /** ID phiên OpenCode gốc cần tách nhánh (`POST /api/session/:id/fork`). */
+  forkFromOcId?: string | null
+  /** Gọi khi có ID phiên OpenCode mới để SessionStore lưu lại. */
+  onOcId?: (ocId: string) => void
+  /** Lịch sử hội thoại JSONL để phát lại khi không còn phiên OpenCode trên sidecar. */
+  replayHistory?: () => { role: 'user' | 'assistant'; text: string }[]
   /** Runtime khác Pi (Nex) cần id dự án, hộp duyệt và chế độ hiện tại; Pi bỏ qua. */
   projectId?: string
   gate?: ApprovalGate
@@ -144,7 +153,7 @@ export async function createPiSession(spec: SessionSpec): Promise<AgentSession> 
   await resourceLoader.reload()
   const { session } = await createAgentSession({
     cwd: spec.cwd, agentDir: spec.agentDir, settingsManager, resourceLoader,
-    sessionManager: spec.sessionManager ?? SessionManager.inMemory(spec.cwd),
+    sessionManager: SessionManager.inMemory(spec.cwd),
     modelRuntime: spec.modelRuntime as unknown as ModelRuntime, model: spec.model as unknown as NonNullable<Parameters<typeof createAgentSession>[0]>['model'],
     noTools: 'all', tools: spec.tools, excludeTools: ['mcp__*']
   })
@@ -372,7 +381,7 @@ export class AgentService {
   private readonly store: SessionStore
 
   constructor(private readonly deps: AgentDeps) {
-    this.store = new SessionStore(deps.dataDir, loadPi)
+    this.store = new SessionStore(deps.dataDir)
   }
 
   private active(projectId: string, generation: number): boolean {
@@ -523,13 +532,17 @@ export class AgentService {
       if (!recipient.isCurrent()) throw providerChanged()
       if (!this.active(projectId, initialGeneration)) throw providerChanged()
       if (!this.store.list(scope).some((item) => item.id === id)) throw new AgentError('session_not_found', 'Hội thoại không thuộc tài khoản và dự án đang chọn')
+      const liveEntry = this.entries.get(projectId)
+      const forkedOcId = liveEntry?.stored.record.id === id && liveEntry.live?.forkOcSession
+        ? await liveEntry.live.forkOcSession().catch(() => null)
+        : null
       const beforeRelease = this.generations.get(projectId) ?? 0
       await this.release(projectId)
       const generation = beforeRelease + 1
       if (!this.active(projectId, generation)) throw providerChanged()
       if (!recipient.isCurrent() || realpathSync.native(await this.deps.rootOf(projectId)) !== root) throw providerChanged()
       let fork: StoredSession
-      try { fork = await this.store.fork(scope, recipient.model.id, id) } catch (error) {
+      try { fork = await this.store.fork(scope, recipient.model.id, id, forkedOcId ?? undefined) } catch (error) {
         const known = error as { code?: string; message?: string }
         if (known.code && ['bad_param', 'session_not_found', 'session_missing', 'session_corrupt'].includes(known.code)) throw new AgentError(known.code, known.message ?? 'Không thể tách hội thoại')
         throw error
@@ -537,7 +550,7 @@ export class AgentService {
       const currentRoot = realpathSync.native(await this.deps.rootOf(projectId))
       if (!this.active(projectId, generation) || !recipient.isCurrent() || currentRoot !== root) throw providerChanged()
       this.executionSettings.delete(projectId)
-      await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation), fork.record.id)
+      await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation), fork.record.id, false, true, fork.forkFromOcId)
       return await this.snapshot(projectId)
     } finally {
       this.forking.delete(projectId)
@@ -665,6 +678,9 @@ export class AgentService {
       const previous = this.entries.get(projectId)
       const entry = await this.ensureEntry(projectId, recipient, active, undefined, false, false)
       if (!entry || !active()) return
+      if (entry.stored.readOnly) {
+        throw new AgentError('session_readonly', 'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.')
+      }
       if (entry.busy) throw new AgentError('agent_busy', 'Trợ lý đang trả lời')
       entry.busy = true
       entry.stopped = false
@@ -705,6 +721,8 @@ export class AgentService {
       try {
         const context = await prepareAgentContext({ root: entry.stored.scope.root, api: this.deps.api, projectId, items: options?.context ?? [] })
         this.assertTaskCurrent(projectId, entry)
+        const promptStartedAt = Date.now()
+        const beforeMessages = entry.stored.manager.messageCount()
         entry.stored.manager.appendCustomEntry('nexgraph_input', { text: cleanAgentText(text, 200_000), context: context.items })
         this.store.touch(entry.stored, recipient.model.id, cleanAgentText(text, 200_000))
         const planning = modeInstruction(this.getMode(projectId))
@@ -716,6 +734,16 @@ export class AgentService {
           task.status = completed ? 'completed' : entry.stopped && !entry.limitError ? 'cancelled' : 'failed'
           task.finishedAt = Date.now()
           if (error) task.error = error
+          // Phiên Nex không ghi trực tiếp vào JSONL của app: tự ghi cặp user/assistant vào SessionLog khi phiên chưa ghi.
+          if (entry.stored.manager.messageCount() === beforeMessages) {
+            entry.stored.manager.appendMessage({ role: 'user', content: cleanAgentText(text, 200_000), timestamp: promptStartedAt })
+            if (completed) {
+              entry.stored.manager.appendMessage({
+                role: 'assistant', content: [{ type: 'text', text: cleanAgentText(result.text, 200_000) }],
+                timestamp: Date.now(), stopReason: 'stop'
+              })
+            }
+          }
           if (completed) entry.stored.manager.appendCustomEntry('nexgraph_result', {
             text: cleanAgentText(result.text, 200_000), citations: result.citations, tools: [...entry.tools.values()]
           })
@@ -879,19 +907,19 @@ export class AgentService {
     await Promise.allSettled([...closings, ...this.disposing])
   }
 
-  private ensureEntry(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true): Promise<Entry | undefined> {
+  private ensureEntry(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true, forkFromOcId?: string): Promise<Entry | undefined> {
     const existing = this.entries.get(projectId)
     if (existing && !existing.failed && existing.isCurrent() && sameConsentTarget(existing.target, recipient.target) && !fresh && (!id || id === existing.stored.record.id)) return Promise.resolve(existing)
     const pending = this.opening.get(projectId)
-    if (pending) return pending.then(() => this.ensureEntry(projectId, recipient, active, id, fresh, announce))
+    if (pending) return pending.then(() => this.ensureEntry(projectId, recipient, active, id, fresh, announce, forkFromOcId))
     if (existing) this.discard(projectId, existing, PROVIDER_CHANGED.message)
-    const opening = this.open(projectId, recipient, active, id, fresh, announce)
+    const opening = this.open(projectId, recipient, active, id, fresh, announce, forkFromOcId)
     this.opening.set(projectId, opening)
     void opening.finally(() => { if (this.opening.get(projectId) === opening) this.opening.delete(projectId) }).catch(() => {})
     return opening
   }
 
-  private async open(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true): Promise<Entry | undefined> {
+  private async open(projectId: string, recipient: Recipient, active: () => boolean, id?: string, fresh = false, announce = true, forkFromOcId?: string): Promise<Entry | undefined> {
     const root = realpathSync.native(await this.deps.rootOf(projectId))
     if (!active()) return
     if (!recipient.isCurrent()) throw providerChanged()
@@ -923,6 +951,10 @@ export class AgentService {
     entry.session = create({
       cwd: root, agentDir: join(this.deps.dataDir, 'agent'), tools: toolsFor('edit'),
       sessionManager: stored.manager,
+      ocId: stored.record.ocId ?? null,
+      forkFromOcId: forkFromOcId ?? stored.forkFromOcId ?? null,
+      onOcId: (ocId) => this.store.setOcId(stored, ocId),
+      replayHistory: () => replayHistory(stored, cleanAgentText),
       projectId, gate: entry.gate, getMode: () => this.getMode(projectId),
       getTask: () => !entry.stopped && entry.busy ? entry.execution ?? null : null,
       assertEditable: (file) => this.assertEditable(projectId, file),

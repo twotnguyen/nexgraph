@@ -88,7 +88,11 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       stopSidecar: () => sidecar.stop(),
       watchSidecar: (listener) => sidecar.onUnexpectedExit(listener),
       onProviderFailure: spec.onProviderFailure,
-      onTurn: spec.beforeModelTurn
+      onTurn: spec.beforeModelTurn,
+      initialOcId: spec.ocId,
+      forkFromOcId: spec.forkFromOcId,
+      onOcId: spec.onOcId,
+      replayHistory: spec.replayHistory
     })
   } catch (error) {
     // Không để tiến trình mồ côi khi dựng client/phiên hỏng sau khi sidecar đã lên.

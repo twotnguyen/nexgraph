@@ -1,3 +1,17 @@
+/** Quy tắc quyền cho phiên OpenCode (`permissions`). */
+export type NexPermissionRule = { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }
+
+/** Tệp đính kèm (ảnh data URL hoặc file://) gửi qua `POST /api/session/:id/prompt`. */
+export type NexPromptFile = { uri: string; name: string }
+
+/** Metadata phiên OpenCode (`GET /api/session`, `GET /api/session/:id`, `POST /api/session/:id/fork`). */
+export type NexSessionInfo = {
+  id: string
+  title?: string
+  fork?: { sessionID: string; boundary?: unknown }
+  tokens?: Record<string, unknown>
+}
+
 /** Sự kiện SSE của Nex; `type` là tên sự kiện, `data` là payload (đã bóc envelope). */
 export type NexEvent = { type: string; data?: Record<string, unknown> }
 
@@ -95,12 +109,57 @@ export class NexClient {
     return this.request('/api/info')
   }
 
-  async createSession(input: { title?: string; model: { providerID: string; id: string } }): Promise<{ id: string }> {
+  async listSessions(query?: { directory?: string; limit?: number; order?: 'asc' | 'desc' }): Promise<NexSessionInfo[]> {
+    const params = new URLSearchParams()
+    if (query?.directory) params.set('directory', query.directory)
+    if (query?.limit !== undefined) params.set('limit', String(query.limit))
+    if (query?.order) params.set('order', query.order)
+    const suffix = params.size ? `?${params.toString()}` : ''
+    const raw = await this.request<unknown>(`/api/session${suffix}`)
+    return Array.isArray(raw) ? (raw as NexSessionInfo[]) : []
+  }
+
+  async getSession(sessionId: string): Promise<NexSessionInfo> {
+    return this.request(`/api/session/${encodeURIComponent(sessionId)}`)
+  }
+
+  async createSession(input: {
+    title?: string
+    model: { providerID: string; id: string }
+    permissions?: NexPermissionRule[]
+  }): Promise<{ id: string }> {
     return this.request('/api/session', { method: 'POST', body: JSON.stringify(input) })
   }
 
-  async prompt(sessionId: string, text: string): Promise<void> {
-    await this.request(`/api/session/${encodeURIComponent(sessionId)}/prompt`, { method: 'POST', body: JSON.stringify({ text }) })
+  async patchSession(sessionId: string, body: {
+    title?: string
+    permissions?: NexPermissionRule[]
+    archived?: boolean
+  }): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: JSON.stringify(body) })
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+  }
+
+  async forkSession(sessionId: string, input: { before?: string } = {}): Promise<NexSessionInfo> {
+    return this.request(`/api/session/${encodeURIComponent(sessionId)}/fork`, {
+      method: 'POST', body: JSON.stringify(input)
+    })
+  }
+
+  async setEnvironment(sessionId: string, env: Record<string, string>): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/environment`, {
+      method: 'PUT', body: JSON.stringify({ environment: env })
+    })
+  }
+
+  async prompt(sessionId: string, text: string, files?: NexPromptFile[]): Promise<void> {
+    await this.request(`/api/session/${encodeURIComponent(sessionId)}/prompt`, {
+      method: 'POST',
+      body: JSON.stringify(files?.length ? { text, files } : { text })
+    })
   }
 
   async interrupt(sessionId: string): Promise<void> {
@@ -117,8 +176,15 @@ export class NexClient {
     })
   }
 
-  async messages(sessionId: string): Promise<unknown[]> {
-    return this.request(`/api/session/${encodeURIComponent(sessionId)}/message`)
+  async messages(sessionId: string, query?: { limit?: number; order?: 'asc' | 'desc'; type?: string; cursor?: string }): Promise<unknown[]> {
+    const params = new URLSearchParams()
+    if (query?.limit !== undefined) params.set('limit', String(query.limit))
+    if (query?.order) params.set('order', query.order)
+    if (query?.type) params.set('type', query.type)
+    if (query?.cursor) params.set('cursor', query.cursor)
+    const suffix = params.size ? `?${params.toString()}` : ''
+    const raw = await this.request<unknown>(`/api/session/${encodeURIComponent(sessionId)}/message${suffix}`)
+    return Array.isArray(raw) ? raw : []
   }
 
   /** Danh sách integration + phương thức đăng nhập + kết nối hiện có. */

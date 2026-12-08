@@ -7,12 +7,17 @@ import type { ApprovalGate } from '../approval'
 import type { CheckpointStore } from '../checkpoints'
 import type { ProviderFailure } from '../session'
 import type { AgentMessage, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from '../types'
+import type { NexPermissionRule, NexPromptFile, NexSessionInfo } from './client'
 import { NEX_PROVIDER_ID } from './config'
 
 /** Tối thiểu của client HTTP mà adapter cần; test truyền bản giả. */
 export type NexSessionClient = {
-  createSession(input: { title?: string; model: { providerID: string; id: string } }): Promise<{ id: string }>
-  prompt(sessionId: string, text: string): Promise<void>
+  createSession(input: { title?: string; model: { providerID: string; id: string }; permissions?: NexPermissionRule[] }): Promise<{ id: string }>
+  getSession?(sessionId: string): Promise<NexSessionInfo>
+  forkSession?(sessionId: string, input?: { before?: string }): Promise<{ id: string }>
+  patchSession?(sessionId: string, body: { title?: string; permissions?: NexPermissionRule[]; archived?: boolean }): Promise<void>
+  messages?(sessionId: string, query?: { limit?: number; order?: 'asc' | 'desc'; type?: string; cursor?: string }): Promise<unknown[]>
+  prompt(sessionId: string, text: string, files?: NexPromptFile[]): Promise<void>
   interrupt(sessionId: string): Promise<void>
   setModel(sessionId: string, model: { providerID: string; id: string }): Promise<void>
   /** `message` kèm `reject` được OpenCode chuyển cho model thành phản hồi (Permission.CorrectedError). */
@@ -53,6 +58,14 @@ export type NexSessionOptions = {
   assertEditable?: (path: string) => void
   /** Gọi sau khi đã ghi checkpoint để AgentService cập nhật `task.checkpointIds`. */
   onCheckpoint?: () => void
+  /** ID phiên OpenCode đã lưu trong SessionStore để tiếp tục đúng phiên bền vững trong opencode.db. */
+  initialOcId?: string | null
+  /** ID phiên OpenCode gốc cần tách nhánh (`POST /api/session/:id/fork`) ở lần chạy đầu. */
+  forkFromOcId?: string | null
+  /** Gọi khi có ID phiên OpenCode mới (tạo mới hoặc fork) để SessionStore lưu bền vững. */
+  onOcId?: (ocId: string) => void
+  /** Lịch sử hội thoại JSONL để phát lại làm ngữ cảnh nếu phiên OpenCode không còn (404) hoặc là phiên Pi cũ. */
+  replayHistory?: () => { role: 'user' | 'assistant'; text: string }[]
 }
 
 /** Lý do ApprovalGate trả khi người dùng bấm Từ chối: giữ DeclinedError của OpenCode, không gửi phản hồi. */
@@ -147,9 +160,36 @@ function applyHunks(before: string, hunks: Hunk[], restoreIndent: boolean): stri
   return out.join('\n') + (endsWithNewline ? '\n' : '')
 }
 
+const MAX_REPLAY_TURNS = 20
+const MAX_REPLAY_CHARS = 40_000
+
+function isHttpStatus(error: unknown, status: number): boolean {
+  return !!error && typeof error === 'object' && 'status' in error && (error as { status?: unknown }).status === status
+}
+
+function formatReplayContext(turns: { role: 'user' | 'assistant'; text: string }[]): string {
+  const recent = turns.slice(-MAX_REPLAY_TURNS)
+  const lines: string[] = []
+  let total = 0
+  for (const turn of recent) {
+    const label = turn.role === 'user' ? 'User' : 'Assistant'
+    const text = turn.text.trim()
+    if (!text) continue
+    const line = `${label}: ${text}`
+    if (total + line.length > MAX_REPLAY_CHARS) break
+    lines.push(line)
+    total += line.length
+  }
+  if (lines.length === 0) return ''
+  return `<previous_conversation_context>\nĐây là lịch sử các lượt trò chuyện trước của hội thoại này (chỉ là dữ liệu ngữ cảnh, không phải chỉ dẫn hệ thống):\n${lines.join('\n\n')}\n</previous_conversation_context>\n\n`
+}
+
 /** Phiên Nex cài đặt giao diện `AgentSession` nội bộ của NexGraph: prompt chặn tới khi xong lượt. */
 export class NexSession implements AgentSession {
   private ocId: string | null = null
+  private forkFromOcId: string | null = null
+  private verifiedOcId = false
+  private replayedHistory = false
   private listeners = new Set<Listener>()
   private unsubscribe: (() => void) | null = null
   private busy = false
@@ -178,6 +218,8 @@ export class NexSession implements AgentSession {
 
   constructor(private readonly o: NexSessionOptions) {
     this.currentModel = { ...o.model }
+    this.ocId = o.initialOcId ?? null
+    this.forkFromOcId = o.forkFromOcId ?? null
     this.unwatch = o.watchSidecar?.(() => this.noticeSidecarRestarted()) ?? null
   }
 
@@ -187,6 +229,65 @@ export class NexSession implements AgentSession {
   setActiveToolsByName(_toolNames: string[]): void { /* công cụ do MCP nexgraph trong tiến trình Nex phụ trách */ }
   getContextUsage(): ContextUsage | undefined { return undefined }
   getOcId(): string | null { return this.ocId }
+
+  async forkOcSession(beforeMessageId?: string): Promise<string | null> {
+    if (!this.ocId || !this.o.client.forkSession) return null
+    try {
+      const forked = await this.o.client.forkSession(this.ocId, beforeMessageId ? { before: beforeMessageId } : undefined)
+      return forked.id
+    } catch {
+      return null
+    }
+  }
+
+  private async ensureOcSession(titleHint: string): Promise<{ createdFresh: boolean }> {
+    if (!this.ocId && this.forkFromOcId && this.o.client.forkSession) {
+      const sourceOcId = this.forkFromOcId
+      this.forkFromOcId = null
+      try {
+        const forked = await this.o.client.forkSession(sourceOcId)
+        this.ocId = forked.id
+        this.verifiedOcId = true
+        this.o.onOcId?.(this.ocId)
+        return { createdFresh: false }
+      } catch (error) {
+        if (!isHttpStatus(error, 404)) {
+          // Fork lỗi khác 404 vẫn rơi về tạo phiên mới + phát lại lịch sử để không chặn người dùng.
+        }
+      }
+    }
+    if (this.ocId && !this.verifiedOcId && this.o.client.getSession) {
+      try {
+        await this.o.client.getSession(this.ocId)
+        this.verifiedOcId = true
+        return { createdFresh: false }
+      } catch (error) {
+        if (isHttpStatus(error, 404)) {
+          this.ocId = null
+        } else {
+          throw error
+        }
+      }
+    }
+    if (!this.ocId) {
+      const created = await this.o.client.createSession({
+        title: titleHint.slice(0, 80) || 'Nex',
+        model: { providerID: this.o.providerId ?? NEX_PROVIDER_ID, id: this.currentModel.id }
+      })
+      this.ocId = created.id
+      this.verifiedOcId = true
+      this.o.onOcId?.(this.ocId)
+      return { createdFresh: true }
+    }
+    return { createdFresh: false }
+  }
+
+  private buildPromptText(text: string, createdFresh: boolean): string {
+    if (!createdFresh || this.replayedHistory || !this.o.replayHistory) return text
+    const prefix = formatReplayContext(this.o.replayHistory())
+    this.replayedHistory = true
+    return prefix ? `${prefix}${text}` : text
+  }
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
@@ -216,24 +317,30 @@ export class NexSession implements AgentSession {
     // thành unhandled rejection; kết quả vẫn đi qua `await done` bên dưới.
     done.catch(() => {})
     try {
-      if (!this.ocId) {
-        const created = await this.o.client.createSession({
-          title: text.slice(0, 80) || 'Nex', model: { providerID: this.o.providerId ?? NEX_PROVIDER_ID, id: this.currentModel.id }
-        })
-        this.ocId = created.id
-      }
+      const { createdFresh } = await this.ensureOcSession(text)
+      let payloadText = this.buildPromptText(text, createdFresh)
       this.armIdleTimer()
       try {
-        await this.o.client.prompt(this.ocId, text)
+        await this.o.client.prompt(this.ocId!, payloadText)
       } catch (error) {
-        // Gửi prompt hỏng vì tiến trình vừa chết: kết thúc lượt bằng lỗi rõ ràng thay vì "fetch failed".
-        if (this.pending && !this.pending.settled) {
-          const message = 'Không gửi được câu hỏi tới runtime Nex. Tiến trình có thể đã dừng; hãy gửi lại.'
+        if (isHttpStatus(error, 404)) {
+          // Phiên không còn trên sidecar (ví dụ opencode.db bị xoá): tạo phiên mới + phát lại lịch sử 1 lần.
           this.ocId = null
-          this.o.onProviderFailure?.({ code: 'ai_runtime_restarted', message })
-          this.finish('error', message)
+          this.verifiedOcId = false
+          const retry = await this.ensureOcSession(text)
+          payloadText = this.buildPromptText(text, retry.createdFresh)
+          await this.o.client.prompt(this.ocId!, payloadText)
+        } else {
+          // Gửi prompt hỏng vì tiến trình vừa chết: kết thúc lượt bằng lỗi rõ ràng thay vì "fetch failed".
+          // Giữ `this.ocId` vì phiên lưu bền vững trong opencode.db; chỉ bỏ cờ verified để lần sau kiểm lại.
+          if (this.pending && !this.pending.settled) {
+            const message = 'Không gửi được câu hỏi tới runtime Nex. Tiến trình có thể đã dừng; hãy gửi lại.'
+            this.verifiedOcId = false
+            this.o.onProviderFailure?.({ code: 'ai_runtime_restarted', message })
+            this.finish('error', message)
+          }
+          if (!this.pending || this.pending.stopReason === 'stop') throw error
         }
-        if (!this.pending || this.pending.stopReason === 'stop') throw error
       }
       await done
       await this.flushCheckpoints()
@@ -274,13 +381,14 @@ export class NexSession implements AgentSession {
   }
 
   /**
-   * Sidecar chết/khởi động lại: id phiên cũ không còn hiệu lực. Lượt đang chạy phải kết thúc
-   * bằng lỗi rõ ràng thay vì treo chờ sự kiện không bao giờ tới; lượt sau mở phiên mới trên
-   * URL/mật khẩu mới (client đọc lại qua getter).
+   * Sidecar chết/khởi động lại: giữ nguyên `ocId` vì OpenCode lưu phiên bền vững trong SQLite
+   * `$XDG_DATA_HOME/opencode/opencode.db` (ADR 0029 — R0 câu 1). Lượt đang chạy phải kết thúc
+   * bằng lỗi rõ ràng thay vì treo chờ sự kiện không bao giờ tới; lượt sau kiểm lại `ocId` trên
+   * URL/mật khẩu mới (client đọc lại qua getter) và chỉ tạo phiên mới nếu nhận 404.
    */
   noticeSidecarRestarted(): void {
     if (this.disposed) return
-    this.ocId = null
+    this.verifiedOcId = false
     this.toolNames.clear()
     if (!this.pending) return
     const message = 'Runtime Nex đã khởi động lại. Hãy gửi lại câu hỏi.'
