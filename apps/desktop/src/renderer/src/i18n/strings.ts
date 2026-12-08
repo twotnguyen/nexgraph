@@ -1689,7 +1689,15 @@ export const uiEn: Record<string, string> = {
   'Giải thích nút "{label}" ({source}) trong đồ thị này.': 'Explain the node "{label}" ({source}) in this graph.',
   'Giải thích nút "{label}" trong đồ thị này.': 'Explain the node "{label}" in this graph.',
   'Cộng đồng: {name}': 'Community: {name}',
-  'Tóm tắt cộng đồng "{label}" ({count} thành phần) trong đồ thị này.': 'Summarize the community "{label}" ({count, plural, one {1 member} other {{count} members}}) in this graph.'
+  'Tóm tắt cộng đồng "{label}" ({count} thành phần) trong đồ thị này.': 'Summarize the community "{label}" ({count, plural, one {1 member} other {{count} members}}) in this graph.',
+  // ErrorBoundary và tên các vùng của Không gian làm việc
+  'Vùng {name} gặp sự cố hiển thị': 'The {name} pane encountered a display error',
+  'Khung này gặp sự cố hiển thị': 'This pane encountered a display error',
+  'Đã xảy ra lỗi không mong muốn khi hiển thị giao diện.': 'An unexpected error occurred while rendering this view.',
+  'Thanh bên': 'Sidebar',
+  'Vùng làm việc chính': 'Main workspace area',
+  'Terminal': 'Terminal',
+  'Bảng phụ': 'Auxiliary panels'
 }
 
 /** Dịch chuỗi khi có bản Anh, giữ nguyên tiếng Việt khi thiếu, rồi thay các biến {name}.
