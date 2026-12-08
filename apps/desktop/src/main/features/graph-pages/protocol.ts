@@ -103,11 +103,14 @@ export function bindGraphPageGuest(contents: {
   return binding
 }
 
-/** Trang nhúng không được điều hướng sang dự án khác/ra ngoài và không mở cửa sổ. */
+/** Trang nhúng không được điều hướng sang dự án khác/ra ngoài (kể cả subframe) và không mở cửa sổ. */
 export function wireGraphPageContents(contents: WebContents, binding: GuestBinding): void {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', (event, url) => {
     if (!navigationAllowed(url, binding)) event.preventDefault()
+  })
+  contents.on('will-frame-navigate', (details) => {
+    if (!navigationAllowed(details.url, binding)) details.preventDefault()
   })
   contents.on('destroyed', () => forgetGraphPageGuest(binding.guestId))
 }

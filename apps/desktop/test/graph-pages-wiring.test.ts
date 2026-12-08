@@ -41,18 +41,24 @@ const fakeSession = () => {
 }
 
 describe('gắn protocol vào session của partition', () => {
-  it('phục vụ trang qua scheme và chặn https lạ', async () => {
+  it('phục vụ trang và thư viện cục bộ qua nxpage:// và chặn toàn bộ https/http ngoài', async () => {
     const root = fixture()
     const { ses, handlers, state } = fakeSession()
     installGraphPagesProtocol(ses as never, { roots: new Map([['pid-1', root]]), libsDir: libsDir() })
     const page = await handlers.get('nxpage')!(new Request(pageUrl('pid-1', 'graph.html')))
     expect(page.status).toBe(200)
+    expect(page.headers.get('content-security-policy')).not.toMatch(/https?:\/\//i)
     expect(await page.text()).toContain('<title>NexGraph - .nexgraph/graph.html</title>')
+    const localLib = await handlers.get('nxpage')!(new Request('nxpage://pid-1/_libs/vis-network-9.1.6.min.js'))
+    expect(localLib.status).toBe(200)
     expect((await handlers.get('https')!(new Request('https://example.com/x.js'))).status).toBe(403)
-    expect((await handlers.get('https')!(new Request('https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js'))).status).toBe(200)
+    expect((await handlers.get('https')!(new Request('https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js'))).status).toBe(403)
     expect((await handlers.get('http')!(new Request('http://127.0.0.1/x'))).status).toBe(403)
     let cancelled: { cancel?: boolean } | null = null
     state.before!({ url: 'https://example.com/track.js' }, (r) => { cancelled = r })
+    expect(cancelled).toEqual({ cancel: true })
+    cancelled = null
+    state.before!({ url: 'https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js' }, (r) => { cancelled = r })
     expect(cancelled).toEqual({ cancel: true })
     cancelled = null
     state.before!({ url: 'nxpage://pid-1/graph.html' }, (r) => { cancelled = r })
@@ -126,7 +132,7 @@ describe('chỉ khung nhúng của tính năng được gắn vào cửa sổ', 
     expect(guestBinding(80)).toBeNull()
   })
 
-  it('wireGraphPageContents chặn điều hướng sang dự án khác, cho phép cùng dự án', () => {
+  it('wireGraphPageContents chặn điều hướng sang dự án khác (kể cả subframe), cho phép cùng dự án', () => {
     const listeners = new Map<string, (...args: never[]) => void>()
     const contents = { id: 72, setWindowOpenHandler: vi.fn(), on: (name: string, cb: (...args: never[]) => void) => listeners.set(name, cb) }
     wireGraphPageContents(contents as never, { guestId: 72, ownerId: 20, projectId: 'pid-1', root })
@@ -137,5 +143,17 @@ describe('chỉ khung nhúng của tính năng được gắn vào cửa sổ', 
     const allowed = { preventDefault: vi.fn() }
     navigate(allowed as never, pageUrl('pid-1', 'GRAPH_TREE.html') as never)
     expect(allowed.preventDefault).not.toHaveBeenCalled()
+
+    const frameNavigate = listeners.get('will-frame-navigate')
+    expect(frameNavigate).toBeTypeOf('function')
+    const blockedFrame = { url: 'https://example.com/phish', preventDefault: vi.fn() }
+    frameNavigate!(blockedFrame as never)
+    expect(blockedFrame.preventDefault).toHaveBeenCalled()
+    const blockedOtherProject = { url: pageUrl('pid-2', 'graph.html'), preventDefault: vi.fn() }
+    frameNavigate!(blockedOtherProject as never)
+    expect(blockedOtherProject.preventDefault).toHaveBeenCalled()
+    const allowedFrame = { url: pageUrl('pid-1', 'GRAPH_TREE.html'), preventDefault: vi.fn() }
+    frameNavigate!(allowedFrame as never)
+    expect(allowedFrame.preventDefault).not.toHaveBeenCalled()
   })
 })

@@ -145,6 +145,7 @@ export const uiEnOthers: Record<string, string> = {
   'Terminal “{title}” đang chạy. Đóng terminal này?': 'Terminal “{title}” is running. Close this terminal?',
   'Tham gia': 'Join',
   'Tham gia cộng tác': 'Join collaboration',
+  'Chỉ dùng trong mạng tin cậy (LAN) — kết nối WebSocket nội bộ không mã hoá TLS.': 'Use on a trusted network (LAN) only — internal WebSocket connections are not TLS-encrypted.',
   'Thao tác không được hỗ trợ ở chế độ này.': 'This action is not supported in this mode.',
   'Thao tác {ref}': 'Actions for {ref}',
   'Thay bằng': 'Replace with',

@@ -53,8 +53,10 @@ export class NexStartError extends Error {
 export type NexSidecarStatus = 'stopped' | 'starting' | 'running' | 'failed'
 
 /**
- * Binary Nex: `NEXGRAPH_NEX_OPENCODE_BIN` (đặt tên qua NEX_BIN_ENV) → bản đóng gói
- * `<resources>/opencode/opencode` → `~/.opencode/bin/opencode` khi dev.
+ * Binary Nex (M-05):
+ * - Bản đóng gói (`isPackaged: true`): CHỈ dùng binary đóng gói trong `<resources>/opencode/opencode`,
+ *   bỏ qua hoàn toàn `NEX_OPENCODE_BIN` và `~/.opencode/bin/opencode`.
+ * - Bản dev (`isPackaged: false`): `NEX_OPENCODE_BIN` → `~/.opencode/bin/opencode`.
  */
 export function resolveNexBinary(o: {
   env?: NodeJS.ProcessEnv
@@ -67,10 +69,14 @@ export function resolveNexBinary(o: {
   const platform = o.platform ?? process.platform
   const exe = platform === 'win32' ? 'opencode.exe' : 'opencode'
   const exists = o.exists ?? existsSync
+  if (o.isPackaged) {
+    if (!o.resourcesPath) return null
+    const bundled = join(o.resourcesPath, 'opencode', exe)
+    return exists(bundled) ? bundled : null
+  }
   const candidates: string[] = []
   const fromEnv = (o.env ?? process.env)[NEX_BIN_ENV]
   if (fromEnv) candidates.push(fromEnv)
-  if (o.isPackaged && o.resourcesPath) candidates.push(join(o.resourcesPath, 'opencode', exe))
   candidates.push(join(o.home ?? homedir(), '.opencode', 'bin', exe))
   return candidates.find((path) => exists(path)) ?? null
 }

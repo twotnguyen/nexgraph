@@ -14,22 +14,31 @@ export const GRAPH_FILE = 'graph.html'
 export const TREE_FILE = 'GRAPH_TREE.html'
 const CALLFLOW_SUFFIX = '-callflow.html'
 
-/** Trang chỉ tải đúng 3 URL này; mọi thứ khác bị chặn (spike A3 §2). */
-// Đóng băng: bảng này cũng là danh sách cho phép mạng của phân vùng trang; mô-đun xuất chỉ được đọc.
+/** Tiền tố đường dẫn cùng nguồn phục vụ thư viện JS đóng gói trên `nxpage://<projectId>/_libs/<file>`. */
+export const LOCAL_LIBS_PREFIX = '_libs/'
+export const localLibUrl = (file: string): string => `/${LOCAL_LIBS_PREFIX}${file}`
+
+/** Bảng ánh xạ URL CDN mà Graphify sinh ra sang tệp cục bộ đóng gói trong `resources/graph-pages/`. */
+// Đóng băng: cả lớp phục vụ trang lẫn bộ xuất offline (`export/offline-libs.ts`) đọc chung bảng này.
 export const LIB_URLS: Readonly<Record<string, Readonly<Record<string, string>>>> = Object.freeze({
   'unpkg.com': Object.freeze({ '/vis-network@9.1.6/standalone/umd/vis-network.min.js': 'vis-network-9.1.6.min.js' }),
   'cdn.jsdelivr.net': Object.freeze({ '/npm/mermaid@11/dist/mermaid.min.js': 'mermaid-11.min.js' }),
   'd3js.org': Object.freeze({ '/d3.v7.min.js': 'd3.v7.min.js' })
 })
 
-/** sha384 của vis-network 9.1.6 trên unpkg — trùng chuỗi `integrity` trong graph.html; lệch là trang trắng. */
+const BUNDLED_LIB_FILES: ReadonlySet<string> = new Set(
+  Object.values(LIB_URLS).flatMap((paths) => Object.values(paths))
+)
+
+/** sha384 của vis-network 9.1.6 — trùng chuỗi `integrity` trong graph.html; lệch là trang trắng. */
 export const VIS_INTEGRITY = 'Ux6phic9PEHJ38YtrijhkzyJ8yQlH8i/+buBR8s3mAZOJrP1gwyvAcIYl3GWtpX1'
 
-// graph.html chứa <script> inline và onchange=… nên buộc phải cho 'unsafe-inline'; còn lại khoá hết.
+// graph.html chứa <script> inline và onchange=… nên buộc phải cho 'unsafe-inline'; mọi thư viện
+// đều đóng gói sẵn và phục vụ cùng nguồn qua `nxpage://<projectId>/_libs/...`, không mở host CDN ngoài.
 export const PAGE_CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net https://d3js.org",
-  "style-src 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "connect-src 'none'",
@@ -122,10 +131,82 @@ export function rebrandHtml(html: string): string {
   }).join('')
 }
 
-/** Chromium bỏ header CSP trên scheme tự tạo → chèn <meta> ngay sau <head> (spike A3 §3.2). */
+const HTML_COMMENT_CLOSE = /--!?>/g
+const RAW_TAG_START = /<(script|style)(?=[\s/>])/iy
+const SCRIPT_CLOSE = /<\/script\s*>/gi
+const STYLE_CLOSE = /<\/style\s*>/gi
+const HEAD_TAG_OPEN = /<head(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/iy
+
+/** Tìm vị trí ngay sau thẻ `<head>` THẬT (bỏ qua chú thích HTML `<!-- ... -->` và khối `<script>`/`<style>`). */
+function findRealHeadTagEnd(html: string): number {
+  let i = 0
+  while (i < html.length) {
+    const lt = html.indexOf('<', i)
+    if (lt < 0) return -1
+    if (html.startsWith('<!--', lt)) {
+      if (html.startsWith('<!-->', lt)) { i = lt + 5; continue }
+      if (html.startsWith('<!--->', lt)) { i = lt + 6; continue }
+      HTML_COMMENT_CLOSE.lastIndex = lt + 4
+      const close = HTML_COMMENT_CLOSE.exec(html)
+      if (!close) return -1
+      i = close.index + close[0].length
+      continue
+    }
+    RAW_TAG_START.lastIndex = lt
+    const raw = RAW_TAG_START.exec(html)
+    if (raw) {
+      const afterOpen = html.indexOf('>', lt + raw[0].length)
+      if (afterOpen < 0) return -1
+      const closeRe = raw[1].toLowerCase() === 'script' ? SCRIPT_CLOSE : STYLE_CLOSE
+      closeRe.lastIndex = afterOpen + 1
+      const endMatch = closeRe.exec(html)
+      if (!endMatch) return -1
+      i = endMatch.index + endMatch[0].length
+      continue
+    }
+    HEAD_TAG_OPEN.lastIndex = lt
+    const head = HEAD_TAG_OPEN.exec(html)
+    if (head) return lt + head[0].length
+    i = lt + 1
+  }
+  return -1
+}
+
+/**
+ * M-01: chèn `<meta http-equiv="Content-Security-Policy">` ngay sau `<head>` THẬT (bỏ qua chú thích HTML
+ * `<!-- <head> -->`) để bổ trợ cho header phản hồi HTTP `Content-Security-Policy` trên scheme `nxpage://`.
+ */
 export function injectCsp(html: string, csp: string = PAGE_CSP): string {
   const meta = `<meta http-equiv="Content-Security-Policy" content="${csp.replace(/"/g, '&quot;')}">`
-  return /<head(\s[^>]*)?>/i.test(html) ? html.replace(/<head(\s[^>]*)?>/i, (m) => m + meta) : meta + html
+  const end = findRealHeadTagEnd(html)
+  return end >= 0 ? html.slice(0, end) + meta + html.slice(end) : meta + html
+}
+
+const HTML_TAG_OR_COMMENT = /<!--[\s\S]*?(?:--!?>|$)|<style\b[^>]*>[\s\S]*?<\/style>|(<script\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?<\/script>)?|(<link\b(?:[^>"']|"[^"]*"|'[^']*')*>)/gi
+const SRC_ATTR = /(\bsrc\s*=\s*)(["'])([^"']+)\2/gi
+const HREF_ATTR = /(\bhref\s*=\s*)(["'])([^"']+)\2/gi
+
+/** Đổi `<script src>` / `<link href>` trỏ về URL CDN đã đóng gói sang đường dẫn cục bộ cùng nguồn `/_libs/...`. */
+export function rewriteLocalLibUrls(html: string): string {
+  return html.replace(
+    HTML_TAG_OR_COMMENT,
+    (full, scriptOpen?: string, scriptRest?: string, linkTag?: string) => {
+      if (scriptOpen) {
+        const nextOpen = scriptOpen.replace(SRC_ATTR, (attr, prefix: string, quote: string, url: string) => {
+          const lib = localLibFor(url)
+          return lib ? `${prefix}${quote}${localLibUrl(lib)}${quote}` : attr
+        })
+        return nextOpen + (scriptRest ?? '')
+      }
+      if (linkTag) {
+        return linkTag.replace(HREF_ATTR, (attr, prefix: string, quote: string, url: string) => {
+          const lib = localLibFor(url)
+          return lib ? `${prefix}${quote}${localLibUrl(lib)}${quote}` : attr
+        })
+      }
+      return full
+    }
+  )
 }
 
 /** Tên tệp thư viện cục bộ cho một URL CDN Graphify sinh ra, null nếu ngoài allowlist. */
@@ -139,9 +220,9 @@ export function localLibFor(url: string): string | null {
   }
 }
 
-/** Lớp chặn cuối của partition: nxpage, devtools và đúng 3 URL thư viện. */
+/** Lớp chặn cuối của partition: chỉ scheme nội bộ nxpage và devtools; chặn 100% mạng ngoài. */
 export function isAllowedRequest(url: string): boolean {
-  return url.startsWith('nxpage://') || url.startsWith('devtools://') || localLibFor(url) !== null
+  return url.startsWith('nxpage://') || url.startsWith('devtools://')
 }
 
 export interface PageServeOptions {
@@ -175,6 +256,22 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
   } catch {
     return text('bad path', 400)
   }
+  if (name.startsWith(LOCAL_LIBS_PREFIX)) {
+    const libName = name.slice(LOCAL_LIBS_PREFIX.length)
+    if (!libName || libName.includes('/') || libName.includes('\\') || libName.includes('..') || libName.includes('\0')) {
+      return text('forbidden', 403)
+    }
+    if (!BUNDLED_LIB_FILES.has(libName)) return text('not found', 404)
+    try {
+      return await fileResponse(join(opts.libsDir, libName), {
+        'access-control-allow-origin': '*',
+        'cross-origin-resource-policy': 'same-origin',
+        'timing-allow-origin': '*'
+      })
+    } catch {
+      return text('library missing', 500)
+    }
+  }
   if (!name || name.includes('/') || name.includes('\\') || name.split('/').includes('..')) return text('forbidden', 403)
   // NG-ACT-2: trang cộng đồng sinh từ graph.json, không có tệp trên đĩa.
   if (name === COMMUNITY_PAGE_FILE) {
@@ -189,25 +286,15 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
   const file = await resolveGraphPage(root, name)
   if (!file) return text('not found', 404)
   if (extname(file).toLowerCase() === '.html') {
-    const html = injectCsp(rebrandHtml(await readFile(file, 'utf8')))
+    const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(await readFile(file, 'utf8'))))
     return new Response(html, { status: 200, headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP } })
   }
   return fileResponse(file, {})
 }
 
-/** Mọi request https của partition: trả thư viện đóng gói hoặc 403. */
-export async function handleWebRequest(url: string, opts: { libsDir: string }): Promise<Response> {
-  const lib = localLibFor(url)
-  if (!lib) return text('blocked by NexGraph offline policy', 403)
-  try {
-    return await fileResponse(join(opts.libsDir, lib), {
-      'access-control-allow-origin': '*',
-      'cross-origin-resource-policy': 'cross-origin',
-      'timing-allow-origin': '*'
-    })
-  } catch {
-    return text('library missing', 500)
-  }
+/** Mọi request https/http của partition đều bị chặn: thư viện đã phục vụ cục bộ qua `nxpage://<pid>/_libs/`. */
+export async function handleWebRequest(_url: string, _opts?: { libsDir: string }): Promise<Response> {
+  return text('blocked by NexGraph offline policy', 403)
 }
 
 /** Test khói sau mỗi lần nâng Graphify: 3 URL phải còn đúng byte (SRI của vis-network). */
@@ -465,7 +552,7 @@ export function renderCommunityPage(graph: CommunityGraph): string {
 <head>
 <meta charset="UTF-8">
 <title>${escapeHtml(title)}</title>
-<script src="https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js"
+<script src="${localLibUrl('vis-network-9.1.6.min.js')}"
         integrity="sha384-${VIS_INTEGRITY}" crossorigin="anonymous"></script>
 <style>
   :root {

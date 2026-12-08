@@ -20,7 +20,7 @@ export type CollabState = {
   role: 'host' | 'guest' | null
   file: string | null
   peers: number
-  share: { addresses: string[]; port: number; code: string } | null
+  share: { addresses: string[]; port: number; code: string; url?: string } | null
   remote: { name: string; color: string }[]
   error: Message | null
 }

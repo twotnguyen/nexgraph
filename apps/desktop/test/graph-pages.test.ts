@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  PAGE_CSP, VIS_INTEGRITY, discoverGraphPages, handlePageRequest, handleWebRequest,
-  injectCsp, isAllowedRequest, lineFromSourceLocation, localLibFor, readGraphJsonIndex, rebrandHtml, resolveGraphPage
+  LIB_URLS, LOCAL_LIBS_PREFIX, PAGE_CSP, VIS_INTEGRITY, discoverGraphPages, handlePageRequest, handleWebRequest,
+  injectCsp, isAllowedRequest, lineFromSourceLocation, localLibFor, localLibUrl, readGraphJsonIndex, rebrandHtml,
+  resolveGraphPage, rewriteLocalLibUrls
 } from '../src/main/features/graph-pages/pages'
 import { canOpenPageSource } from '@nexgraph/contracts/graph-pages'
 
@@ -84,6 +85,27 @@ describe('rebrand + CSP ở lớp phục vụ (ADR 0025)', () => {
     const out = injectCsp('<html><head><meta charset="utf-8"></head><body></body></html>', PAGE_CSP)
     expect(out).toContain(`<head><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP.replace(/"/g, '&quot;')}">`)
   })
+
+  it('[M-01] injectCsp bỏ qua chú thích HTML chứa <head> (một dòng, nhiều dòng, --!>, chưa đóng) và <header>/<script>', () => {
+    const meta = `<meta http-equiv="Content-Security-Policy" content="${PAGE_CSP.replace(/"/g, '&quot;')}">`
+    const single = injectCsp('<!-- <head> --><html><head><title>ok</title></head><body></body></html>', PAGE_CSP)
+    expect(single).toBe(`<!-- <head> --><html><head>${meta}<title>ok</title></head><body></body></html>`)
+
+    const multi = injectCsp('<!--\n  <head data-fake="1">\n  comment\n-->\n<html><HEAD lang="vi"><title>ok</title></HEAD></html>', PAGE_CSP)
+    expect(multi).toBe(`<!--\n  <head data-fake="1">\n  comment\n-->\n<html><HEAD lang="vi">${meta}<title>ok</title></HEAD></html>`)
+
+    const bang = injectCsp('<!-- <head> --!><head></head>', PAGE_CSP)
+    expect(bang).toBe(`<!-- <head> --!><head>${meta}</head>`)
+
+    const unclosed = injectCsp('<!-- <head> unclosed', PAGE_CSP)
+    expect(unclosed).toBe(`${meta}<!-- <head> unclosed`)
+
+    const headerOnly = injectCsp('<html><body><header>hi</header></body></html>', PAGE_CSP)
+    expect(headerOnly).toBe(`${meta}<html><body><header>hi</header></body></html>`)
+
+    const scriptBeforeHead = injectCsp('<script>const s = "<head>";</script><head><title>t</title></head>', PAGE_CSP)
+    expect(scriptBeforeHead).toBe(`<script>const s = "<head>";</script><head>${meta}<title>t</title></head>`)
+  })
 })
 
 describe('hành động Mở mã từ panel nút đã chọn', () => {
@@ -148,14 +170,22 @@ describe('neo thư mục .nexgraph vào gốc dự án', () => {
 })
 
 describe('phục vụ trang qua scheme riêng', () => {
-  it('200 + CSP + đổi tên, chỉ đọc trong .nexgraph', async () => {
-    const { root } = fixture()
+  it('200 + CSP (cả meta và HTTP header) + đổi tên, chỉ đọc trong .nexgraph', async () => {
+    const { root, dir } = fixture()
+    writeFileSync(join(dir, 'comment-head.html'), '<!-- <head> --><!DOCTYPE html><html><head><title>graphify</title></head><body></body></html>')
     const res = await handlePageRequest('nxpage://pid-1/graph.html', { roots: roots('pid-1', root), libsDir: libs() })
     expect(res.status).toBe(200)
+    expect(res.headers.get('content-security-policy')).toBe(PAGE_CSP)
     const html = await res.text()
     expect(html).toContain('http-equiv="Content-Security-Policy"')
     expect(html).toContain('<title>NexGraph - .nexgraph/graph.html</title>')
     expect(html).not.toContain('<title>graphify')
+
+    const commented = await handlePageRequest('nxpage://pid-1/comment-head.html', { roots: roots('pid-1', root), libsDir: libs() })
+    expect(commented.status).toBe(200)
+    expect(commented.headers.get('content-security-policy')).toBe(PAGE_CSP)
+    const commentedHtml = await commented.text()
+    expect(commentedHtml).toContain('<!-- <head> --><!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"')
   })
 
   it('404 cho tệp không có, 403 cho dự án lạ và traversal', async () => {
@@ -175,13 +205,30 @@ describe('phục vụ trang qua scheme riêng', () => {
   })
 })
 
-describe('3 URL CDN trả từ thư viện đóng gói, còn lại chặn', () => {
-  it('ánh xạ đúng URL Graphify sinh ra', () => {
+describe('thư viện đồ thị đóng gói cục bộ và PAGE_CSP không còn CDN ngoài', () => {
+  it('PAGE_CSP không chứa bất kỳ domain ngoài nào và cho phép script-src cùng nguồn', () => {
+    expect(PAGE_CSP).not.toMatch(/https?:\/\//i)
+    expect(PAGE_CSP).not.toMatch(/unpkg|jsdelivr|d3js|cdnjs/i)
+    expect(PAGE_CSP).toContain("script-src 'self' 'unsafe-inline'")
+    expect(PAGE_CSP).toContain("connect-src 'none'")
+  })
+
+  it('ánh xạ đúng URL CDN Graphify sinh ra và mọi tệp thư viện tồn tại trên đĩa + được đóng gói', () => {
     expect(localLibFor('https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js')).toBe('vis-network-9.1.6.min.js')
     expect(localLibFor('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js')).toBe('mermaid-11.min.js')
     expect(localLibFor('https://d3js.org/d3.v7.min.js')).toBe('d3.v7.min.js')
     expect(localLibFor('https://unpkg.com/vis-network@9.1.7/standalone/umd/vis-network.min.js')).toBeNull()
     expect(localLibFor('https://example.com/x.js')).toBeNull()
+
+    const files = Object.values(LIB_URLS).flatMap((paths) => Object.values(paths))
+    expect(files.length).toBeGreaterThanOrEqual(3)
+    for (const file of files) {
+      const bytes = readFileSync(new URL(`../resources/graph-pages/${file}`, import.meta.url))
+      expect(bytes.length, file).toBeGreaterThan(10_000)
+    }
+    const builderCfg = readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8')
+    expect(builderCfg).toContain('from: resources/graph-pages')
+    expect(builderCfg).toContain('to: graph-pages')
   })
 
   it('vis-network phải byte-identical để SRI của trang khớp', () => {
@@ -190,23 +237,64 @@ describe('3 URL CDN trả từ thư viện đóng gói, còn lại chặn', () =
     expect(digest).toBe(VIS_INTEGRITY)
   })
 
-  it('trả bản cục bộ kèm CORS cho SRI; URL lạ 403', async () => {
-    const libsDir = libs()
-    const ok = await handleWebRequest('https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js', { libsDir })
-    expect(ok.status).toBe(200)
-    expect(ok.headers.get('access-control-allow-origin')).toBe('*')
-    expect((ok.headers.get('content-type') ?? '')).toContain('javascript')
-    expect(Buffer.from(await ok.arrayBuffer()).length).toBeGreaterThan(700_000)
-    const bad = await handleWebRequest('https://example.com/a.js', { libsDir })
-    expect(bad.status).toBe(403)
+  it('rewriteLocalLibUrls đổi mọi thẻ script CDN sang đường dẫn cục bộ cùng nguồn, bỏ qua chú thích và thân script', () => {
+    const raw = [
+      '<!-- <script src="https://d3js.org/d3.v7.min.js"></script> -->',
+      `<script src="https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js"\n        integrity="sha384-${VIS_INTEGRITY}"\n        crossorigin="anonymous"></script>`,
+      '<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>',
+      "<script src='https://d3js.org/d3.v7.min.js'></script>",
+      '<script>const ref = "https://d3js.org/d3.v7.min.js";</script>',
+      '<script src="https://example.com/other.js"></script>'
+    ].join('\n')
+    const out = rewriteLocalLibUrls(raw)
+    expect(out).toContain('<!-- <script src="https://d3js.org/d3.v7.min.js"></script> -->')
+    expect(out).toContain(`src="${localLibUrl('vis-network-9.1.6.min.js')}"`)
+    expect(out).toContain(`integrity="sha384-${VIS_INTEGRITY}"`)
+    expect(out).toContain(`src="${localLibUrl('mermaid-11.min.js')}"`)
+    expect(out).toContain(`src='${localLibUrl('d3.v7.min.js')}'`)
+    expect(out).toContain('const ref = "https://d3js.org/d3.v7.min.js";')
+    expect(out).toContain('https://example.com/other.js')
   })
 
-  it('allowlist lớp webRequest: nxpage + 3 URL, ngoài ra cancel', () => {
+  it('handlePageRequest viết lại script CDN trong HTML và phục vụ thư viện qua nxpage://<pid>/_libs/<file>', async () => {
+    const { root, dir } = fixture()
+    writeFileSync(
+      join(dir, 'graph.html'),
+      `<!DOCTYPE html><html><head><script src="https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js" integrity="sha384-${VIS_INTEGRITY}" crossorigin="anonymous"></script></head><body></body></html>`
+    )
+    const opts = { roots: roots('pid-1', root), libsDir: libs() }
+    const page = await handlePageRequest('nxpage://pid-1/graph.html', opts)
+    expect(page.status).toBe(200)
+    const html = await page.text()
+    expect(html).toContain(`src="/${LOCAL_LIBS_PREFIX}vis-network-9.1.6.min.js"`)
+    expect(html).not.toContain('https://unpkg.com')
+
+    const visRes = await handlePageRequest(`nxpage://pid-1/${LOCAL_LIBS_PREFIX}vis-network-9.1.6.min.js`, opts)
+    expect(visRes.status).toBe(200)
+    expect((visRes.headers.get('content-type') ?? '')).toContain('javascript')
+    expect(Buffer.from(await visRes.arrayBuffer()).length).toBeGreaterThan(700_000)
+
+    const d3Res = await handlePageRequest(`nxpage://pid-1/${LOCAL_LIBS_PREFIX}d3.v7.min.js`, opts)
+    expect(d3Res.status).toBe(200)
+    const mermaidRes = await handlePageRequest(`nxpage://pid-1/${LOCAL_LIBS_PREFIX}mermaid-11.min.js`, opts)
+    expect(mermaidRes.status).toBe(200)
+
+    expect((await handlePageRequest(`nxpage://pid-1/${LOCAL_LIBS_PREFIX}unknown.js`, opts)).status).toBe(404)
+    expect((await handlePageRequest(`nxpage://pid-1/${LOCAL_LIBS_PREFIX}..%2Fsecret.txt`, opts)).status).toBe(403)
+    expect((await handlePageRequest(`nxpage://pid-2/${LOCAL_LIBS_PREFIX}d3.v7.min.js`, opts)).status).toBe(403)
+  })
+
+  it('chặn hoàn toàn mọi request https/http ngoài ở lớp webRequest và handleWebRequest', async () => {
+    const libsDir = libs()
+    expect((await handleWebRequest('https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js', { libsDir })).status).toBe(403)
+    expect((await handleWebRequest('https://example.com/a.js', { libsDir })).status).toBe(403)
+
     expect(isAllowedRequest('nxpage://pid-1/graph.html')).toBe(true)
+    expect(isAllowedRequest(`nxpage://pid-1/${LOCAL_LIBS_PREFIX}vis-network-9.1.6.min.js`)).toBe(true)
     expect(isAllowedRequest('devtools://devtools/bundled/inspector.html')).toBe(true)
-    expect(isAllowedRequest('https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js')).toBe(true)
-    expect(isAllowedRequest('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js')).toBe(true)
-    expect(isAllowedRequest('https://d3js.org/d3.v7.min.js')).toBe(true)
+    expect(isAllowedRequest('https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js')).toBe(false)
+    expect(isAllowedRequest('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js')).toBe(false)
+    expect(isAllowedRequest('https://d3js.org/d3.v7.min.js')).toBe(false)
     expect(isAllowedRequest('https://example.com/track.js')).toBe(false)
     expect(isAllowedRequest('http://127.0.0.1:9999/x')).toBe(false)
     expect(isAllowedRequest('file:///etc/passwd')).toBe(false)
