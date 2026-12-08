@@ -29,7 +29,34 @@ export function registerGraphPagesIpc(ctx: IpcContext, preloadDir: string): void
       sender, senderFrame: event.senderFrame, binding, payload,
       getNode: (projectId, id) => api().getNode(projectId, id),
       // graph.html dùng id của Graphify (khác id graph.db) và không xuất source_location.
-      getPageNode: async (root, id) => (await readGraphJsonIndex(root)).get(id) ?? null
+      getPageNode: async (root, id) => (await readGraphJsonIndex(root)).get(id) ?? null,
+      // B04: khi id Graphify không trùng id trong graph.db, tra ngược bằng search/locate để nút "Vùng ảnh hưởng" gọi đúng node_id.
+      resolveGraphNode: async (projectId, hint) => {
+        const norm = (p: string | null | undefined): string => (p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')
+        const targetFile = norm(hint.file)
+        const cleanLabel = (hint.label ?? '').replace(/\(\)$/, '').trim()
+        if (cleanLabel) {
+          try {
+            const hits = await api().search(projectId, cleanLabel, { limit: 20 })
+            const sameFile = hits.filter((hit) => {
+              if (!targetFile) return true
+              const hf = norm(hit.node.file)
+              return hf === targetFile || hf.endsWith(`/${targetFile}`)
+            })
+            const byLine = hint.line != null ? sameFile.find((hit) => hit.node.line_start === hint.line) : undefined
+            const exactLabel = sameFile.find((hit) => hit.node.label === cleanLabel || hit.node.label === hint.label)
+            const picked = byLine ?? exactLabel ?? sameFile[0]
+            if (picked?.node?.id) return picked.node
+          } catch { /* thử locate theo tệp:dòng */ }
+        }
+        if (hint.file) {
+          try {
+            const located = await api().locate(projectId, hint.file, hint.line ?? 1)
+            if (located?.node?.id) return located.node
+          } catch { /* không tồn tại trong graph.db */ }
+        }
+        return null
+      }
     })
       .then((result) => {
         if (!result || !binding) return

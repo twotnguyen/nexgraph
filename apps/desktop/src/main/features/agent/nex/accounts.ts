@@ -288,8 +288,12 @@ export class NexAccountManager {
     }
   }
 
-  /** Chọn model của một integration: phải có trong danh sách model sidecar trả về. */
+  /** Chọn hoặc bỏ chọn (`id === ''`) model của một integration. */
   async selectModel(provider: string, id: string): Promise<void> {
+    if (id === '') {
+      if (this.selected()?.provider === provider) this.saveSelection(null)
+      return
+    }
     const client = await this.client()
     const models = await client.models()
     if (!models.some((model) => model.providerID === provider && model.id === id))
@@ -369,13 +373,16 @@ export class NexAccountManager {
     else await client.cancelOAuth(integrationId, attemptId)
   }
 
-  /** Đăng xuất: xoá mọi credential của integration trong sidecar. */
-  async logout(integrationId: string): Promise<void> {
+  /** Đăng xuất: xoá mọi credential của integration trong sidecar và bỏ model đang chọn của provider đó. */
+  async logout(integrationId: string, opts?: { ignoreMissing?: boolean }): Promise<void> {
     const client = await this.client()
     const integration = (await client.integrations()).find((item) => item.id === integrationId)
-    if (!integration) throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
-    const credentials = integration.connections.filter(isCredential)
-    for (const connection of credentials) await client.removeCredential(String(connection.id))
+    if (!integration) {
+      if (!opts?.ignoreMissing) throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
+    } else {
+      const credentials = integration.connections.filter(isCredential)
+      for (const connection of credentials) await client.removeCredential(String(connection.id))
+    }
     if (this.selected()?.provider === integrationId) this.saveSelection(null)
   }
 

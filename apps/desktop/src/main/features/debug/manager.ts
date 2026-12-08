@@ -46,8 +46,17 @@ type Session = {
  */
 export class DebugManager {
   private session: Session | null = null
+  private readonly adapterTimeoutMs: number
+  private readonly spawnImpl: typeof spawn
 
-  constructor(private readonly adaptersBase: string, private readonly emit: (event: DebugEvent) => void) {}
+  constructor(
+    private readonly adaptersBase: string,
+    private readonly emit: (event: DebugEvent) => void,
+    opts: { adapterTimeoutMs?: number; spawnImpl?: typeof spawn } = {}
+  ) {
+    this.adapterTimeoutMs = opts.adapterTimeoutMs ?? 20_000
+    this.spawnImpl = opts.spawnImpl ?? spawn
+  }
 
   private abs(root: string, file: string) { return resolveInside(root, file) }
   private rel(root: string, path: string): string | null {
@@ -129,8 +138,17 @@ export class DebugManager {
   private async dial(host: string, port: number): Promise<Socket> {
     const socket = connect(port, host)
     await new Promise<void>((ok, err) => {
-      socket.once('connect', ok)
-      socket.once('error', () => err(fail('connect_failed', `Không kết nối được tới ${host}:${port}`)))
+      const onConnect = () => {
+        socket.off('error', onError)
+        ok()
+      }
+      const onError = () => {
+        socket.off('connect', onConnect)
+        socket.destroy()
+        err(fail('connect_failed', `Không kết nối được tới ${host}:${port}`))
+      }
+      socket.once('connect', onConnect)
+      socket.once('error', onError)
     })
     // Lỗi sau khi đã nối (tiến trình đích thoát đột ngột) kết thúc phiên qua sự kiện close; không được thành ngoại lệ của main.
     socket.on('error', () => {})
@@ -149,9 +167,10 @@ export class DebugManager {
       client = new DapClient(socket, socket)
     } else {
       python = await findPython()
-      adapter = spawn(python, ['-m', 'debugpy.adapter'], {
+      adapter = this.spawnImpl(python, ['-m', 'debugpy.adapter'], {
         cwd: root, env: debugEnv({ PYTHONPATH: adapterDir(this.adaptersBase, 'python') }), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true
       })
+      adapter.on('error', () => {})
       client = new DapClient(adapter.stdout!, adapter.stdin!)
       adapter.stdin!.on('error', () => {})
     }
@@ -175,21 +194,42 @@ export class DebugManager {
 
   private async startNode(root: string, spec: DebugSpec, breakpoints: DebugBreakpoints): Promise<Session> {
     const server = join(adapterDir(this.adaptersBase, 'node'), ...ADAPTERS.node.entry)
-    const adapter = spawn(process.execPath, [server, '0', '127.0.0.1'], {
+    const adapter = this.spawnImpl(process.execPath, [server, '0', '127.0.0.1'], {
       cwd: root, env: debugEnv({ ELECTRON_RUN_AS_NODE: '1' }), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
     })
-    const port = await new Promise<number>((resolvePort, reject) => {
-      let text = ''
-      const timer = setTimeout(() => reject(fail('adapter_timeout', 'js-debug không khởi động')), 20_000)
-      adapter.stdout!.on('data', (chunk: Buffer) => {
-        text += chunk.toString()
-        const match = /listening at .*?:(\d+)/i.exec(text)
-        if (match) { clearTimeout(timer); resolvePort(Number(match[1])) }
+    let port: number
+    let rootSocket: Socket
+    try {
+      // BUG-09: luôn gỡ listener stdout/exit/error sau khi lấy cổng hoặc lỗi, và kill tiến trình con nếu timeout/dial lỗi.
+      port = await new Promise<number>((resolvePort, reject) => {
+        let text = ''
+        const cleanup = () => {
+          clearTimeout(timer)
+          adapter.stdout?.off('data', onData)
+          adapter.off('exit', onExit)
+          adapter.off('error', onError)
+        }
+        const onData = (chunk: Buffer) => {
+          text += chunk.toString()
+          if (text.length > 65_536) text = text.slice(-4096)
+          const match = /listening at .*?:(\d+)/i.exec(text)
+          if (match) { cleanup(); resolvePort(Number(match[1])) }
+        }
+        const onExit = () => { cleanup(); reject(fail('adapter_exit', 'js-debug đã dừng')) }
+        const onError = () => { cleanup(); reject(fail('adapter_exit', 'js-debug đã dừng')) }
+        const timer = setTimeout(() => { cleanup(); reject(fail('adapter_timeout', 'js-debug không khởi động')) }, this.adapterTimeoutMs)
+        adapter.stdout!.on('data', onData)
+        adapter.once('exit', onExit)
+        adapter.once('error', onError)
       })
-      adapter.once('exit', () => { clearTimeout(timer); reject(fail('adapter_exit', 'js-debug đã dừng')) })
-    })
+      adapter.on('error', () => {})
+      adapter.stdout?.resume()
+      rootSocket = await this.dial('127.0.0.1', port)
+    } catch (error) {
+      adapter.kill()
+      throw error
+    }
     const open = () => this.dial('127.0.0.1', port)
-    const rootSocket = await open()
     const client = new DapClient(rootSocket, rootSocket)
     const session: Session = { spec, root, supportsRestart: false, supportsModules: false, supportsLoadedSources: false, state: 'starting', adapter, control: client, clients: [client], sockets: [rootSocket], breakpoints, threadWaiters: new Set() }
     this.session = session

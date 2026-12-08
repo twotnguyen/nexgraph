@@ -97,7 +97,10 @@ describe('nexGenerateText (R2d — gọi model không tool qua OpenCode 2.4.1)',
       configDir: '/tmp/nex-cfg',
       freeOpencode: false
     })
-    expect(result).toEqual({ text: 'feat: thêm nút lưu', inputTokens: 0, outputTokens: 0 })
+    expect(result.text).toBe('feat: thêm nút lưu')
+    // B02: endpoint stateless không trả usage → ước lượng bảo thủ theo độ dài prompt/output (> 0) để chặn ngân sách token.
+    expect(result.inputTokens).toBeGreaterThan(0)
+    expect(result.outputTokens).toBeGreaterThan(0)
     expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
       'GET /api/model?location%5Bdirectory%5D=%2Ftmp%2Fnex-cfg',
       'POST /api/experimental/generate/text'

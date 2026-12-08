@@ -44,8 +44,11 @@ export async function runSemanticJob(jobId: string, engine: SemanticEngine, comp
     let body: { text: string } | { error: string }
     try {
       const r = await complete(chunk, o.signal)
-      out.tokens += r.inputTokens + r.outputTokens
-      o.onUsage?.({ inputTokens: r.inputTokens, outputTokens: r.outputTokens })
+      // B02: dự phòng nếu provider trả usage = 0 để bộ đếm ngân sách token vẫn hoạt động bảo thủ.
+      const inputTokens = r.inputTokens > 0 ? r.inputTokens : Math.ceil((chunk.system.length + chunk.user.length) / 4)
+      const outputTokens = r.outputTokens > 0 ? r.outputTokens : Math.ceil(r.text.length / 4)
+      out.tokens += inputTokens + outputTokens
+      o.onUsage?.({ inputTokens, outputTokens })
       body = { text: r.text }
     } catch (e) {
       if (o.signal.aborted) return out

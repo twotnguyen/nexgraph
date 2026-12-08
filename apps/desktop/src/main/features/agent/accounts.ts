@@ -396,16 +396,41 @@ export class AccountService {
   async refreshCatalog(): Promise<void> {
     if (!this.deps.nex) return
     try {
+      let integrationsOk = true
       const [integrations, models, defaultModel] = await Promise.all([
-        this.deps.nex.listIntegrations().catch(() => []),
+        this.deps.nex.listIntegrations().catch(() => { integrationsOk = false; return [] as NexIntegration[] }),
         this.deps.nex.listModels().catch(() => []),
         this.deps.nex.defaultModel().catch(() => null)
       ])
-      this.nexIntegrations = integrations
+      if (integrationsOk) {
+        this.nexIntegrations = integrations
+        this.syncPersistedOAuthProviders()
+      }
       this.nexModels = models
       this.nexDefaultModel = defaultModel
-      this.catalogLoaded = true
+      this.catalogLoaded = integrationsOk || models.length > 0
     } catch { /* sidecar chưa sẵn sàng: giữ cache hiện tại */ }
+  }
+
+  private persistedOAuthProviders(): string[] {
+    const raw = readJson(this.deps.prefsFile).aiOAuthProviders
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string' && !BLOCKED_OAUTH.has(item)) : []
+  }
+
+  private syncPersistedOAuthProviders(): void {
+    const live = [...new Set(
+      this.nexIntegrations
+        .filter((item) => !BLOCKED_OAUTH.has(item.id) && item.connections.some((c) => c.type === 'credential' && typeof c.id === 'string' && !!c.id))
+        .map((item) => item.id)
+    )].sort()
+    const prev = [...new Set(this.persistedOAuthProviders())].sort()
+    if (live.length === prev.length && live.every((id, idx) => id === prev[idx])) return
+    const prefs = readJson(this.deps.prefsFile)
+    if (live.length > 0) writeJson(this.deps.prefsFile, { ...prefs, aiOAuthProviders: live })
+    else {
+      delete prefs.aiOAuthProviders
+      writeJson(this.deps.prefsFile, prefs)
+    }
   }
 
   // ----- nhà cung cấp tuỳ chỉnh (prefs.json, không bí mật) -----
@@ -453,7 +478,8 @@ export class AccountService {
 
   isUsingOAuth(providerId: string): boolean {
     if (BLOCKED_OAUTH.has(providerId)) return false
-    return this.activeOAuthConnection(providerId) !== null
+    if (this.catalogLoaded) return this.activeOAuthConnection(providerId) !== null
+    return this.activeOAuthConnection(providerId) !== null || this.persistedOAuthProviders().includes(providerId)
   }
 
   /** true khi model là model miễn phí OpenCode chưa đăng nhập (không có API key và không có tài khoản OAuth OpenCode). */
@@ -524,6 +550,39 @@ export class AccountService {
       for (const name of def.envVars) env[name] = key
     }
     return env
+  }
+
+  /** Danh sách provider built-in hiện sẽ được bơm API key qua `builtinProviderEnv()`. */
+  builtinEnvProviderIds(): string[] {
+    const ids: string[] = []
+    for (const def of BUILTIN_PROVIDERS) {
+      if (!def.envVars.length || this.isUsingOAuth(def.id)) continue
+      if (this.deps.secrets.get(def.id)) ids.push(def.id)
+    }
+    return ids
+  }
+
+  isCustomProvider(providerId: string): boolean {
+    return this.safeCustoms.has(providerId) || this.customs().some((c) => c.id === providerId)
+  }
+
+  hasStoredApiKey(providerId: string): boolean {
+    return this.deps.secrets.get(providerId) != null
+  }
+
+  /** Xoá lựa chọn model mặc định trong prefs nếu đang trỏ tới `providerId` (hoặc mọi provider khi không truyền). */
+  clearSelectedModel(providerId?: string): void {
+    const sel = this.explicitSelectedModel()
+    if (!sel) return
+    if (providerId && sel.provider !== providerId) return
+    const prefs = readJson(this.deps.prefsFile)
+    delete prefs.aiSelectedModel
+    delete prefs.nexSelectedModel
+    writeJson(this.deps.prefsFile, prefs)
+  }
+
+  notifyModelsChanged(providerId: string): void {
+    this.deps.modelsChanged(providerId)
   }
 
   /** Model miễn phí mặc định của OpenCode (đọc động từ `/api/model/default` và `/api/model`). */

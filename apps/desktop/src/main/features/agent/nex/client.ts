@@ -309,13 +309,38 @@ export class NexClient {
   async generateText(
     input: { prompt: string; model?: { providerID: string; id: string } },
     signal?: AbortSignal
-  ): Promise<{ text: string }> {
-    const raw = await this.request<{ text?: unknown }>('/api/experimental/generate/text', {
+  ): Promise<{ text: string; tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } } }> {
+    const raw = await this.request<Record<string, unknown>>('/api/experimental/generate/text', {
       method: 'POST',
       body: JSON.stringify(input),
       ...(signal ? { signal } : {})
     })
-    return { text: typeof raw?.text === 'string' ? raw.text : '' }
+    const text = typeof raw?.text === 'string' ? raw.text : ''
+    const usage = raw?.tokens && typeof raw.tokens === 'object' ? raw.tokens as Record<string, unknown>
+      : raw?.usage && typeof raw.usage === 'object' ? raw.usage as Record<string, unknown>
+        : null
+    if (!usage) return { text }
+    const num = (value: unknown): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+    const cacheRaw = usage.cache && typeof usage.cache === 'object' ? usage.cache as Record<string, unknown> : null
+    const cache = cacheRaw && (num(cacheRaw.read) !== undefined || num(cacheRaw.write) !== undefined)
+      ? { read: num(cacheRaw.read) ?? 0, write: num(cacheRaw.write) ?? 0 }
+      : undefined
+    const inputCount = num(usage.input) ?? num(usage.input_tokens) ?? num(usage.prompt_tokens)
+    const outputCount = num(usage.output) ?? num(usage.output_tokens) ?? num(usage.completion_tokens)
+    const reasoning = num(usage.reasoning)
+    if (inputCount === undefined && outputCount === undefined && reasoning === undefined && !cache) {
+      return { text }
+    }
+    return {
+      text,
+      tokens: {
+        ...(inputCount !== undefined ? { input: inputCount } : {}),
+        ...(outputCount !== undefined ? { output: outputCount } : {}),
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        ...(cache ? { cache } : {})
+      }
+    }
   }
 
   /** Sinh văn bản 1 lượt trong phiên mà không thực thi tool, không ghi lịch sử (`POST /api/session/:id/generate`). */

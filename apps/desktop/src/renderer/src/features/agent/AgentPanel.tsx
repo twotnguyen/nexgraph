@@ -320,10 +320,13 @@ function ProjectAgentPanel({ id, projectId, projectName = projectId, hidden, act
         applySettings({ baseUrl: '', model: '', hasKey: false })
         setError(errorMessage(e))
       })
+      // Đồng bộ lại danh mục model khi `auth:models-changed` hoặc cửa sổ lấy lại focus.
+      void window.nexgraph.auth.models().then((items) => {
+        if (alive && which === read) setModels(items)
+      }).catch(() => {})
     }
     refreshNow.current = refresh
     refresh()
-    void window.nexgraph.auth.models().then((items) => { if (alive) setModels(items) }).catch(() => {})
     window.addEventListener('focus', refresh)
     // Đổi model trong Cài đặt không làm panel chat đang mở biết (A1 F3): main bắn khi danh sách model đổi (#37).
     const offModels = window.nexgraph.auth.onModelsChanged(() => refresh())

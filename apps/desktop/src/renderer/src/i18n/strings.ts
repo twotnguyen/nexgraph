@@ -1587,6 +1587,8 @@ export const uiEn: Record<string, string> = {
   'Kết nối Ollama local': 'Connect local Ollama',
   'Đăng nhập ChatGPT và các tài khoản được nhà cung cấp hỗ trợ. Quyền dùng model và hạn mức tùy tài khoản. Claude trong NexGraph dùng Anthropic API key.': 'Sign in to ChatGPT and other supported provider accounts. Model access and quotas depend on the account. Claude in NexGraph uses an Anthropic API key.',
   'Đã bỏ đăng ký ChatGPT đã lưu. Lần đăng nhập tiếp theo có thể chọn tài khoản hoặc workspace khác.': 'Removed the saved ChatGPT registration. The next sign-in can choose a different account or workspace.',
+  'Đã xoá đồng ý gửi mã cho OpenAI. Lần gửi tiếp theo sẽ hỏi xác nhận lại.': 'Cleared code-sharing consent for OpenAI. The next request will ask for confirmation again.',
+  'Xoá đồng ý gửi mã OpenAI': 'Clear OpenAI code-sharing consent',
   'Đang kiểm tra…': 'Checking…',
   'Dữ liệu': 'Data',
   // Màn Giấy phép mã nguồn mở + mục Giới thiệu (LIC-2)

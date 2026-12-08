@@ -76,6 +76,11 @@ export async function handlePageNodeMessage(args: {
   getNode(projectId: string, id: string): Promise<GraphNode>
   /** Nguồn dự phòng cho id của Graphify (khác id graph.db): tra trong `.nexgraph/graph.json`. */
   getPageNode?(root: string, id: string): Promise<{ file: string | null; line: number | null } | null>
+  /** B04: Ánh xạ ngược từ metadata Graphify (tệp, dòng, nhãn) về đúng nút thật trong `graph.db` để nút "Vùng ảnh hưởng" hoạt động. */
+  resolveGraphNode?(
+    projectId: string,
+    hint: { file: string | null; line: number | null; label: string | null; id: string }
+  ): Promise<GraphNode | null>
 }): Promise<{ ownerId: number; projectId: string; selection: GraphPageSelection } | null> {
   const { sender, senderFrame, binding } = args
   if (!sender || !senderFrame || senderFrame.parent !== null || sender.getType() !== 'webview') return null
@@ -98,15 +103,30 @@ export async function handlePageNodeMessage(args: {
       // Không có graph.json: dùng thông tin trang gửi.
     }
   }
-  const sourceFile = node?.file ?? pageNode?.file ?? payload.source_file
-  const sourceLine = node?.line_start ?? pageNode?.line ?? lineFromLocation(payload.source_location)
+  const fallbackFile = pageNode?.file ?? payload.source_file
+  const fallbackLine = pageNode?.line ?? lineFromLocation(payload.source_location)
+  let resolvedNode: GraphNode | null = null
+  if (!node && payload.memberCount === null && args.resolveGraphNode && (fallbackFile || payload.label)) {
+    try {
+      resolvedNode = await args.resolveGraphNode(projectId, {
+        file: fallbackFile ?? null,
+        line: fallbackLine ?? null,
+        label: payload.label,
+        id: payload.id
+      })
+    } catch {
+      // Không tìm được nút tương ứng trong graph.db: giữ nguyên id trang gửi.
+    }
+  }
+  const sourceFile = node?.file ?? resolvedNode?.file ?? fallbackFile
+  const sourceLine = node?.line_start ?? resolvedNode?.line_start ?? fallbackLine
   return {
     ownerId: binding.ownerId,
     projectId,
     selection: {
       projectId,
-      id: payload.id,
-      label: node?.label ?? payload.label ?? payload.id,
+      id: resolvedNode?.id ?? payload.id,
+      label: node?.label ?? resolvedNode?.label ?? payload.label ?? payload.id,
       sourceFile: sourceFile ?? null,
       sourceLine: sourceLine ?? null,
       sourceLocation: sourceFile ? `${sourceFile}${sourceLine ? `:${sourceLine}` : ''}` : payload.source_location,

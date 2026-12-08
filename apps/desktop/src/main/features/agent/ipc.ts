@@ -52,6 +52,8 @@ const cancelPendingAuthPrompts = (): void => {
 
 let nexAccounts: NexAccountManager | null = null
 let nexAccountsSidecar: NexSidecar | null = null
+let nexAccountsSidecarStarting: Promise<{ baseUrl: string; password: string }> | null = null
+let nexAccountsInjectedKeyProviders = new Set<string>()
 let nexGenerateSidecar: { key: string; sidecar: NexSidecar; configDir: string } | null = null
 
 const stopGenerateSidecar = async (): Promise<void> => {
@@ -62,6 +64,8 @@ const stopGenerateSidecar = async (): Promise<void> => {
 
 const restartAccountsSidecar = async (): Promise<void> => {
   await stopGenerateSidecar()
+  nexAccountsSidecarStarting = null
+  nexAccountsInjectedKeyProviders.clear()
   if (nexAccounts) await nexAccounts.stop().catch(() => {})
   else if (nexAccountsSidecar) {
     const s = nexAccountsSidecar
@@ -78,28 +82,42 @@ export const stopNexAccounts = async (): Promise<void> => {
   ])
 }
 
-/** Sidecar riêng cho màn tài khoản: HOME dùng chung với phiên chat, config riêng; gia cố chống chạy tool (SEC-01). */
-const startNexAccountsSidecar = (dataDir: string): Promise<{ baseUrl: string; password: string }> => {
-  if (!nexAccountsSidecar) {
-    const bin = resolveNexBinary({ env: process.env, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
-    if (!bin) return Promise.reject(Object.assign(new Error('Nex runtime is not available'), { code: 'nex_not_available' }))
-    // Token OAuth do sidecar lưu dưới `<userData>/nex/`; API key built-in đi qua env từ `safeStorage` (không ghi đĩa).
-    const nexRoot = join(app.getPath('userData'), 'nex')
-    nexAccountsSidecar = new NexSidecar({
-      bin,
-      dataDir: nexRoot,
-      projectKey: 'accounts',
-      homeDir: join(nexRoot, 'home'),
-      configDir: join(nexRoot, 'accounts', 'config'),
-      cwd: dataDir,
-      config: () => nexAccountsSidecarConfig(),
-      files: nexNonChatConfigFiles,
-      env: accountsInstance?.builtinProviderEnv?.() ?? {},
-      envSource: process.env
-    })
-    nexAccountsSidecar.onUnexpectedExit(() => (nexAccounts as NexAccountManager | null)?.resetClient())
-  }
-  return nexAccountsSidecar.start()
+/** Sidecar riêng cho màn tài khoản: HOME dùng chung với phiên chat, config riêng; gia cố chống chạy tool (SEC-01) và chờ AccountService (B03). */
+const startNexAccountsSidecar = (
+  dataDir: string,
+  getAccounts?: () => Promise<AccountService>
+): Promise<{ baseUrl: string; password: string }> => {
+  if (nexAccountsSidecar) return nexAccountsSidecar.start()
+  if (nexAccountsSidecarStarting) return nexAccountsSidecarStarting
+  nexAccountsSidecarStarting = (async () => {
+    // B03: bảo đảm AccountService (safeStorage + aiOAuthProviders) sẵn sàng trước khi đọc builtinProviderEnv().
+    const a = getAccounts ? await getAccounts().catch(() => accountsInstance) : accountsInstance
+    if (!nexAccountsSidecar) {
+      const bin = resolveNexBinary({ env: process.env, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
+      if (!bin) throw Object.assign(new Error('Nex runtime is not available'), { code: 'nex_not_available' })
+      // Token OAuth do sidecar lưu dưới `<userData>/nex/`; API key built-in đi qua env từ `safeStorage` (không ghi đĩa).
+      const nexRoot = join(app.getPath('userData'), 'nex')
+      const builtinEnv = a?.builtinProviderEnv?.() ?? {}
+      nexAccountsInjectedKeyProviders = new Set(a?.builtinEnvProviderIds?.() ?? [])
+      nexAccountsSidecar = new NexSidecar({
+        bin,
+        dataDir: nexRoot,
+        projectKey: 'accounts',
+        homeDir: join(nexRoot, 'home'),
+        configDir: join(nexRoot, 'accounts', 'config'),
+        cwd: dataDir,
+        config: () => nexAccountsSidecarConfig(),
+        files: nexNonChatConfigFiles,
+        env: builtinEnv,
+        envSource: process.env
+      })
+      nexAccountsSidecar.onUnexpectedExit(() => (nexAccounts as NexAccountManager | null)?.resetClient())
+    }
+    return nexAccountsSidecar.start()
+  })().finally(() => {
+    nexAccountsSidecarStarting = null
+  })
+  return nexAccountsSidecarStarting
 }
 
 /** Sidecar tối giản tái sử dụng cho `generate()` trên nhà cung cấp OpenAI-compatible tuỳ chỉnh / Ollama local. */
@@ -252,13 +270,17 @@ export function registerAgentIpc(ctx: IpcContext): void {
   accountsPromise = null
   accountsInstance = null
   nexAccountsSidecar = null
+  nexAccountsSidecarStarting = null
+  nexAccountsInjectedKeyProviders.clear()
   nexGenerateSidecar = null
+  const win = (): BrowserWindow | null => getWindow()
+  const acc = (): Promise<AccountService> => accounts(win, dataDir, devHooks)
   ctx.onProjectRemove((pid) => {
     agents?.close(pid)
     editors?.clear(pid)
   })
   nexAccounts = new NexAccountManager({
-    connect: () => startNexAccountsSidecar(dataDir),
+    connect: () => startNexAccountsSidecar(dataDir, acc),
     openExternal: (raw) => {
       const check = checkNexAuthUrl(raw)
       if (!check.ok) return
@@ -299,9 +321,6 @@ export function registerAgentIpc(ctx: IpcContext): void {
       const accepted = (): void => { if (typeof pid === 'string' && sender && !sender.isDestroyed()) agentOwners.assign(pid, sender) }
       return fn(pid, text, target, options, accepted)
     }))
-
-  const win = (): BrowserWindow | null => getWindow()
-  const acc = (): Promise<AccountService> => accounts(win, dataDir, devHooks)
 
   // Di trú prefs cũ: mọi giá trị runtime cũ ('pi', 'antigravity-cli', 'gemini-cli') chuyển về 'nex' (ADR 0029).
   const startupPrefs = readJson(prefsFile())
@@ -407,9 +426,21 @@ export function registerAgentIpc(ctx: IpcContext): void {
   on('nex:accounts', async () => {
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
-    const view = await manager.list()
+    // B03: khởi tạo AccountService trước manager.list() để sidecar nhận đủ API key từ safeStorage.
+    const a = await acc().catch(() => null)
+    let view = await manager.list()
+    if (a && view.available) {
+      // B03 (chiều ngược): nếu provider có OAuth credential trong opencode.db nhưng bị bơm kèm API key env lúc cold-start,
+      // đồng bộ danh sách OAuth sang prefs rồi khởi động lại sidecar để API key không che khuất phiên OAuth.
+      const shadowed = view.providers.some((p) => p.connected && nexAccountsInjectedKeyProviders.has(p.id))
+      if (shadowed) {
+        await a.refreshCatalog().catch(() => {})
+        await restartAccountsSidecar()
+        view = await manager.list()
+      }
+    }
+    if (!a) return view
     try {
-      const a = await acc()
       const providers = (await a.listProviders()).filter((p) => p.custom)
       const models = await a.listModels()
       const withKeys = withAppKeys(view, (id) => a.hasUsableBuiltinKey?.(id) || !!a.nexProviderFor({ provider: id, id: '' }))
@@ -421,11 +452,20 @@ export function registerAgentIpc(ctx: IpcContext): void {
   })
   onTrusted('nex:select-model', async (rawProvider: unknown, rawId: unknown) => {
     const provider = nexId(rawProvider)
-    const id = nexId(rawId, 1024)
+    // B05: cho phép `rawId === ''` để bỏ chọn model mặc định sạch từ `<option value="">` mà không ném bad_param.
+    if (typeof rawId !== 'string' || rawId.length > 1024) throw new AgentError('bad_param', 'Tham số không hợp lệ')
+    const id = rawId
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
     const a = await acc()
-    const custom = (await a.listProviders()).some((p) => p.custom && p.id === provider)
+    if (id === '') {
+      if (manager.selected()?.provider === provider) manager.saveSelection(null)
+      a.clearSelectedModel?.(provider)
+      a.notifyModelsChanged?.(provider)
+      agent.selectionChanged()
+      return
+    }
+    const custom = a.isCustomProvider?.(provider) || (await a.listProviders()).some((p) => p.custom && p.id === provider)
     if (custom) {
       if (!(await a.listModels()).some((m) => m.provider === provider && m.id === id)) throw new AgentError('bad_param', 'Không có model này')
       a.selectModel(provider, id)
@@ -433,6 +473,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     } else {
       await manager.selectModel(provider, id)
       await a.refreshCatalog?.()
+      a.notifyModelsChanged?.(provider)
     }
     agent.selectionChanged()
   })
@@ -452,6 +493,12 @@ export function registerAgentIpc(ctx: IpcContext): void {
       const a = await acc().catch(() => null)
       a?.revokeConsent?.(args[1])
       await a?.refreshCatalog?.()
+      // B03: nếu provider từng có API key bơm vào env sidecar, khởi động lại sidecar để OAuth ưu tiên không bị key đè.
+      if (nexAccountsInjectedKeyProviders.has(args[1]) || a?.hasStoredApiKey?.(args[1])) {
+        await restartAccountsSidecar()
+        await a?.refreshCatalog?.()
+      }
+      a?.notifyModelsChanged?.(args[1])
       agent.selectionChanged()
     }
     return status
@@ -475,11 +522,28 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const manager = nexAccounts
     if (!manager) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng')
     try {
-      await manager.logout(integrationId)
-      nexConsent.revokeProvider(integrationId)
       const a = await acc().catch(() => null)
-      a?.revokeConsent?.(integrationId)
-      await a?.refreshCatalog?.()
+      const isCustom = a?.isCustomProvider?.(integrationId) ?? false
+      if (isCustom && a) {
+        // B05: đăng xuất nhà cung cấp tuỳ chỉnh xoá API key khỏi safeStorage, thu hồi consent và bỏ chọn model.
+        await a.removeApiKey(integrationId)
+        if (manager.selected()?.provider === integrationId) manager.saveSelection(null)
+        a.clearSelectedModel?.(integrationId)
+        nexConsent.revokeProvider(integrationId)
+      } else {
+        const hasStoredKey = a?.hasStoredApiKey?.(integrationId) ?? false
+        await manager.logout(integrationId, { ignoreMissing: hasStoredKey })
+        // B05: với nhà cung cấp built-in, xoá đồng thời credential sidecar lẫn API key trong safeStorage.
+        if (hasStoredKey && a) {
+          await a.removeApiKey(integrationId)
+        }
+        nexConsent.revokeProvider(integrationId)
+        a?.clearSelectedModel?.(integrationId)
+        a?.revokeConsent?.(integrationId)
+        await restartAccountsSidecar()
+        await a?.refreshCatalog?.()
+        a?.notifyModelsChanged?.(integrationId)
+      }
     } finally { agent.selectionChanged() }
   })
   onTrusted('nex:save-key', async (rawIntegrationId: unknown, rawKey: unknown) => {

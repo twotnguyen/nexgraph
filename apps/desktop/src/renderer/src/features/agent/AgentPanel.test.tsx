@@ -274,17 +274,23 @@ describe('AgentPanel', () => {
   it('đổi model trong Cài đặt cập nhật panel chat đang mở ngay, không cần reload (A1 F3)', async () => {
     let fire: (e: { providerId: string }) => void = () => {}
     const getSettings = vi.fn(async () => ({ ...target, model: 'm1', hasKey: true }))
+    const models = vi.fn(async () => [{ runtime: 'nex' as const, provider: 'provider-one', id: 'm1', label: 'm1', supportsImages: false, pricing: 'unknown' as const, cost: { input: null, output: null } }])
     installNexgraph({
       ai: { getSettings, hasConsent: vi.fn(async () => true) },
-      auth: { onModelsChanged: vi.fn((cb: (e: { providerId: string }) => void) => { fire = cb; return () => {} }) }
+      auth: { models, onModelsChanged: vi.fn((cb: (e: { providerId: string }) => void) => { fire = cb; return () => {} }) }
     })
     render(<AgentPanel {...props()} />)
     expect(await screen.findByText('m1')).toBeInTheDocument()
-    // Cài đặt đã đổi model và main báo danh sách model đổi; panel đang mở phải đọc lại cấu hình.
+    expect(models).toHaveBeenCalledTimes(1)
+    // Cài đặt đã đổi model và main báo danh sách model đổi; panel đang mở phải đọc lại cả cấu hình lẫn danh mục model.
     getSettings.mockResolvedValue({ ...target, model: 'm2', hasKey: true })
+    models.mockResolvedValue([
+      { runtime: 'nex' as const, provider: 'provider-one', id: 'm1', label: 'm1', supportsImages: false, pricing: 'unknown' as const, cost: { input: null, output: null } },
+      { runtime: 'nex' as const, provider: 'provider-one', id: 'm2', label: 'm2', supportsImages: false, pricing: 'unknown' as const, cost: { input: null, output: null } }
+    ])
     act(() => fire({ providerId: 'provider-one' }))
     expect(await screen.findByText('m2')).toBeInTheDocument()
-    expect(screen.queryByText('m1')).toBeNull()
+    await waitFor(() => expect(models).toHaveBeenCalledTimes(2))
   })
 
   it('models-changed khi đang có lượt: hoãn tới lúc lượt kết thúc rồi cập nhật (MIN-54)', async () => {

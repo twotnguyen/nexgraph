@@ -301,6 +301,13 @@ export const uiEnOthers: Record<string, string> = {
   'Ẩn terminal (⌃`)': 'Hide terminal (⌃`)',
   'Ẩn ô thay': 'Hide replace field',
   // GitPanel: view options (giữ dấu ✓ do component thêm)
+  'Cây thư mục': 'Tree',
+  'Sắp xếp: Đường dẫn': 'Sort: Path',
+  'Sắp xếp: Tên tệp': 'Sort: Name',
+  'Nhóm theo: Không nhóm': 'Group By: None',
+  'Nhóm theo: Trạng thái': 'Group By: Status',
+  'Nhóm theo: Thư mục': 'Group By: Directory',
+  'Xem diff tệp thay đổi đầu tiên': 'View diff of the first changed file',
   'List': 'List',
   'Tree': 'Tree',
   'Sort: Path': 'Sort: Path',

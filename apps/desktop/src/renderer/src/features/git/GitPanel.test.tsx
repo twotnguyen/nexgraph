@@ -123,7 +123,7 @@ it('chuyển tab Lịch sử rồi trở lại Tệp thay đổi', async () => {
 it('giữ tuỳ chọn hiển thị qua localStorage khi reload panel', async () => {
   const { unmount } = setup()
   await screen.findByText('staged.txt')
-  for (const name of ['List', 'Sort: Name', 'Group By: Directory']) {
+  for (const name of ['Danh sách', 'Sắp xếp: Tên tệp', 'Nhóm theo: Thư mục']) {
     fireEvent.click(screen.getByRole('button', { name: 'Tuỳ chọn hiển thị' }))
     fireEvent.click(screen.getByRole('menuitem', { name }))
   }
@@ -132,18 +132,22 @@ it('giữ tuỳ chọn hiển thị qua localStorage khi reload panel', async ()
   setup()
   await screen.findByText('staged.txt')
   fireEvent.click(screen.getByRole('button', { name: 'Tuỳ chọn hiển thị' }))
-  expect(screen.getByRole('menuitem', { name: '✓ List' })).toBeInTheDocument()
-  expect(screen.getByRole('menuitem', { name: '✓ Sort: Name' })).toBeInTheDocument()
-  expect(screen.getByRole('menuitem', { name: '✓ Group By: Directory' })).toBeInTheDocument()
+  expect(screen.getByRole('menuitem', { name: '✓ Danh sách' })).toBeInTheDocument()
+  expect(screen.getByRole('menuitem', { name: '✓ Sắp xếp: Tên tệp' })).toBeInTheDocument()
+  expect(screen.getByRole('menuitem', { name: '✓ Nhóm theo: Thư mục' })).toBeInTheDocument()
 })
 
 it('giữ nhãn và dấu ✓ của tuỳ chọn hiển thị ở cả hai locale', async () => {
+  const expectedByLocale = {
+    vi: ['Danh sách', 'Cây thư mục', 'Sắp xếp: Đường dẫn', 'Sắp xếp: Tên tệp', 'Nhóm theo: Không nhóm', 'Nhóm theo: Trạng thái', 'Nhóm theo: Thư mục'],
+    en: ['List', 'Tree', 'Sort: Path', 'Sort: Name', 'Group By: None', 'Group By: Status', 'Group By: Directory']
+  } as const
   for (const locale of ['vi', 'en'] as const) {
     setLocale(locale)
     const { unmount } = setup()
     await screen.findByText('staged.txt')
     fireEvent.click(screen.getByRole('button', { name: locale === 'vi' ? 'Tuỳ chọn hiển thị' : 'Display options' }))
-    for (const name of ['List', 'Tree', 'Sort: Path', 'Sort: Name', 'Group By: None', 'Group By: Status', 'Group By: Directory']) {
+    for (const name of expectedByLocale[locale]) {
       expect(screen.getByRole('menuitem', { name: new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) })).toBeInTheDocument()
     }
     expect(screen.getAllByRole('menuitem').some((item) => item.textContent?.includes('✓'))).toBe(true)
@@ -175,13 +179,13 @@ it('split button Stage All gọi đúng API và menu không có mục Clean', as
   await waitFor(() => expect(git.unstage).toHaveBeenCalledWith('p1', ['staged.txt']))
 })
 
-it('Xem diff mở diff mọi thay đổi và đưa xung đột vào editor', async () => {
+it('Xem diff mở đúng một tab diff đầu tiên thay vì mở hàng loạt mọi tệp', async () => {
   const { onOpenDiff, onOpenFile } = setup()
   await screen.findByText('staged.txt')
   fireEvent.click(screen.getByRole('button', { name: 'Xem diff' }))
+  expect(onOpenDiff).toHaveBeenCalledTimes(1)
   expect(onOpenDiff).toHaveBeenCalledWith('staged.txt', true)
-  expect(onOpenDiff).toHaveBeenCalledWith('new.txt', false)
-  expect(onOpenFile).toHaveBeenCalledWith('conflict.txt')
+  expect(onOpenFile).not.toHaveBeenCalled()
 })
 
 it('chỉ bật nút tạo thông điệp bằng AI sau khi bật trong tuỳ chọn commit', async () => {
@@ -237,13 +241,19 @@ it('MM: dòng chưa stage mở diff unstaged và gọi stage, dòng đã stage m
   await waitFor(() => expect(git.unstage).toHaveBeenCalledWith('p1', ['both.txt']))
 })
 
-it('Xem diff mở cả hai diff đã stage và chưa stage cho cùng một path MM', async () => {
-  const { onOpenDiff } = setup(mmStatus)
+it('Xem diff chỉ mở một tab diff đầu tiên cho tệp MM và vẫn mở được tệp xung đột khi chỉ có xung đột', async () => {
+  const { onOpenDiff, unmount } = setup(mmStatus)
   await screen.findAllByText('both.txt')
   fireEvent.click(screen.getByRole('button', { name: 'Xem diff' }))
+  expect(onOpenDiff).toHaveBeenCalledTimes(1)
   expect(onOpenDiff).toHaveBeenCalledWith('both.txt', true)
-  expect(onOpenDiff).toHaveBeenCalledWith('both.txt', false)
-  expect(onOpenDiff).toHaveBeenCalledTimes(2)
+  unmount()
+
+  const onlyConflict = setup({ ...status, staged: [], unstaged: [] })
+  await screen.findByText('conflict.txt')
+  fireEvent.click(screen.getByRole('button', { name: 'Xem diff' }))
+  expect(onlyConflict.onOpenFile).toHaveBeenCalledWith('conflict.txt')
+  expect(onlyConflict.onOpenDiff).not.toHaveBeenCalled()
 })
 
 it('Group By None giữ hai dòng MM với khoá riêng và mở đúng diff từng dòng', async () => {
@@ -251,7 +261,7 @@ it('Group By None giữ hai dòng MM với khoá riêng và mở đúng diff t�
   const { onOpenDiff } = setup(mmStatus)
   await screen.findAllByText('both.txt')
   fireEvent.click(screen.getByRole('button', { name: 'Tuỳ chọn hiển thị' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Group By: None' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Nhóm theo: Không nhóm' }))
   const group = screen.getByRole('region', { name: 'Tệp thay đổi' })
   const boxes = within(group).getAllByRole('checkbox')
   expect(boxes).toHaveLength(2)
