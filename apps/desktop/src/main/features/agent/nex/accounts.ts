@@ -1,18 +1,17 @@
 import { readJson, writeJson } from '../../../platform/settings'
 import {
-  NexClient, type NexAttemptState, type NexIntegration, type NexIntegrationMethod
+  NexClient, type NexAttemptState, type NexIntegration, type NexIntegrationMethod, type NexModelEntry
 } from './client'
 import type {
   NexAccountConnection, NexAccountMethod, NexAccountProvider, NexAccountsView, NexAuthStartView, NexAuthStatusView
 } from '@nexgraph/contracts/agent-types'
 
 /**
- * Nhà cung cấp hiện trong khối "Tài khoản AI cho Nex". Chỉ những integration có đăng nhập gói
- * hoặc API key phổ biến (brief N2-A2); thứ tự này là thứ tự hiển thị.
- * `ollama` không có integration riêng — Ollama local đi qua nhà cung cấp tuỳ chỉnh của app.
+ * Nhà cung cấp hiện trong khối "Tài khoản AI cho Nex" (ADR 0029 — R2c).
+ * Đã bổ sung `opencode-go` và `ollama` (hợp nhất từ `GET /api/model` khi plugin local gỡ `ollama` khỏi `/api/integration`).
  */
 export const NEX_ACCOUNT_INTEGRATIONS = [
-  'openai', 'anthropic', 'claude-agent', 'github-copilot', 'opencode', 'google', 'xai', 'openrouter', 'lmstudio'
+  'openai', 'anthropic', 'claude-agent', 'github-copilot', 'opencode', 'opencode-go', 'google', 'xai', 'openrouter', 'ollama', 'lmstudio'
 ] as const
 
 /**
@@ -30,15 +29,31 @@ export type NexAuthUrlCheck =
   | { ok: true; url: string }
   | { ok: false; reason: 'invalid_url' | 'host_not_allowed' }
 
-/** Kiểm URL đăng nhập trước khi gọi `shell.openExternal`. */
-export function checkNexAuthUrl(raw: unknown): NexAuthUrlCheck {
+/** Kiểm URL đăng nhập trước khi gọi `shell.openExternal`. Có thể cấp thêm host HTTPS tường minh do người dùng nhập (ví dụ GitHub Enterprise). */
+export function checkNexAuthUrl(raw: unknown, extraAllowedHosts: readonly string[] = []): NexAuthUrlCheck {
   if (typeof raw !== 'string' || !raw.trim()) return { ok: false, reason: 'invalid_url' }
   let url: URL
   try { url = new URL(raw) } catch { return { ok: false, reason: 'invalid_url' } }
   if (url.protocol !== 'https:' || url.username || url.password) return { ok: false, reason: 'invalid_url' }
   const host = url.hostname.toLowerCase()
   const allowed = NEX_AUTH_HOSTS.some((item) => host === item || host.endsWith(`.${item}`))
+    || extraAllowedHosts.some((item) => host === item.toLowerCase())
   return allowed ? { ok: true, url: url.href } : { ok: false, reason: 'host_not_allowed' }
+}
+
+/** Trích hostname HTTPS an toàn từ `enterpriseUrl` người dùng nhập ở form GitHub Copilot Enterprise. */
+function enterpriseHostsFromAnswers(integrationId: string, answers?: Record<string, unknown>): string[] {
+  if (integrationId !== 'github-copilot' || !answers || answers.deploymentType !== 'enterprise') return []
+  const raw = typeof answers.enterpriseUrl === 'string' ? answers.enterpriseUrl.trim() : ''
+  if (!raw) return []
+  try {
+    const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+    const parsed = new URL(candidate)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !parsed.hostname) return []
+    return [parsed.hostname.toLowerCase()]
+  } catch {
+    return []
+  }
 }
 
 /** Mã device flow nằm trong `instructions` của sidecar: "Enter code: 520C-1E7F". */
@@ -76,7 +91,7 @@ const connectionView = (connection: NexIntegration['connections'][number]): NexA
 const isCredential = (connection: NexIntegration['connections'][number]): boolean =>
   connection.type === 'credential' && !!connection.id
 
-/** Nhà cung cấp OpenAI-compatible tuỳ chỉnh của app (kho bí mật + env như N1-A1). */
+/** Nhà cung cấp OpenAI-compatible tuỳ chỉnh của app (kho bí mật + env). */
 export type NexCustomProviderInput = {
   id: string
   label: string
@@ -98,9 +113,8 @@ export function withCustomProviders(view: NexAccountsView, customs: NexCustomPro
 }
 
 /**
- * Nhà cung cấp built-in có API key trong kho của app (nhập ở khối Nex, `nex:save-key`): key không đi
- * qua sidecar mà vào env tiến trình con, nên sidecar báo "chưa kết nối". `usable(id)` = app dựng được
- * provider OpenAI-compatible cho nó (có baseUrl + key) — khi đó hiện đã kết nối để chọn được model.
+ * Nhà cung cấp built-in có API key trong kho của app (`safeStorage`): key đi qua env tiến trình con
+ * chứ không ghi plaintext vào `opencode.db`, nên đánh dấu connected khi app có key hợp lệ.
  */
 export function withAppKeys(view: NexAccountsView, usable: (providerId: string) => boolean): NexAccountsView {
   return {
@@ -124,14 +138,18 @@ export type NexAccountManagerOptions = {
 }
 
 /**
- * Quản lý tài khoản AI của Nex qua API integration của sidecar: liệt kê nhà cung cấp/trạng thái,
- * bắt đầu và theo dõi OAuth/device, đăng xuất. Token do sidecar lưu trong `<userData>/nex/`;
- * lớp này không đọc, không trả và không log token.
+ * Quản lý tài khoản AI của Nex qua API integration/model của OpenCode 2.4.1.
+ * Token OAuth do sidecar quản lý trong `<userData>/nex/`; API key ở `safeStorage` của Electron.
+ * Lớp này tuyệt đối không đọc, không trả và không log token/key từ `/api/credential`, `/api/provider`, `/api/model`.
  */
 export class NexAccountManager {
   private clientPromise: Promise<NexClient> | null = null
 
   constructor(private readonly o: NexAccountManagerOptions) {}
+
+  async getClient(): Promise<NexClient> {
+    return this.client()
+  }
 
   private client(): Promise<NexClient> {
     if (!this.clientPromise) {
@@ -153,30 +171,72 @@ export class NexAccountManager {
     return (error as { code?: string }).code === 'nex_no_runtime' || (error as { code?: string }).code === 'nex_not_available'
   }
 
-  async list(): Promise<NexAccountsView> {
-    let client: NexClient
-    try { client = await this.client() } catch (error) {
-      return {
-        available: false,
-        reason: NexAccountManager.noRuntime(error) ? 'no_runtime' : 'sidecar_error',
-        providers: [], selected: this.selected()
-      }
+  /** Lấy danh sách integration và danh mục model chi tiết (đã lọc bỏ secret) từ sidecar. */
+  async snapshot(): Promise<{ integrations: NexIntegration[]; models: NexModelEntry[] }> {
+    const client = await this.client()
+    const models = await client.models().catch(() => [])
+    const pluginsReady = (list: NexIntegration[]): boolean =>
+      list.find((item) => item.id === 'openai')?.methods.some((method) => method.type === 'oauth') ?? false
+    let integrations = await client.integrations()
+    for (let attempt = 0; attempt < 8 && !pluginsReady(integrations); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      integrations = await client.integrations()
     }
+    const freshModels = models.length > 0 ? models : await client.models().catch(() => [])
+    return { integrations, models: freshModels }
+  }
+
+  /** Danh sách model chi tiết từ `GET /api/model` (đã loại bỏ `settings`/`headers`/`body`). */
+  async listModelsDetailed(): Promise<NexModelEntry[]> {
+    const client = await this.client()
+    return client.models()
+  }
+
+  /** Model mặc định do sidecar đề xuất (`GET /api/model/default`). */
+  async defaultModel(): Promise<{ providerID: string; id: string } | null> {
     try {
-      // Catalog provider của sidecar nạp lazily: lần gọi đầu có thể trả [] hoặc thiếu phương thức
-      // OAuth do plugin provider chưa đăng ký (spike A2 §3.4). Gọi /api/model để đánh thức catalog
-      // rồi chờ tới khi integration openai có phương thức oauth (hoặc hết ~4 s).
-      const models = await client.models().catch(() => [])
-      const pluginsReady = (list: NexIntegration[]): boolean =>
-        list.find((item) => item.id === 'openai')?.methods.some((method) => method.type === 'oauth') ?? false
-      let integrations = await client.integrations()
-      for (let attempt = 0; attempt < 8 && !pluginsReady(integrations); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 500))
-        integrations = await client.integrations()
-      }
+      const client = await this.client()
+      return await client.defaultModel()
+    } catch {
+      return null
+    }
+  }
+
+  /** Định danh credential OAuth đang hoạt động của một integration (phục vụ `[NEX-consent-identity]`). */
+  async activeCredentialIdentity(integrationId: string): Promise<string | null> {
+    try {
+      const client = await this.client()
+      const integration = (await client.integrations()).find((item) => item.id === integrationId)
+      const cred = integration?.connections.find(isCredential)
+      if (!cred?.id) return null
+      return `${cred.id}:${cred.label ?? ''}`
+    } catch {
+      return null
+    }
+  }
+
+  async list(): Promise<NexAccountsView> {
+    try {
+      const { integrations, models } = await this.snapshot()
       const providers = NEX_ACCOUNT_INTEGRATIONS.flatMap((id): NexAccountProvider[] => {
+        const providerModels = models.filter((model) => model.providerID === id).map((model) => ({
+          id: model.id, label: model.name && model.name !== model.id ? `${model.name}` : model.id
+        }))
         const integration = integrations.find((item) => item.id === id)
-        if (!integration) return []
+        if (!integration) {
+          // R0 §2.3: plugin local.ts gỡ `ollama` khỏi `/api/integration` khi khám phá local không cần key → hợp nhất từ `/api/model`.
+          if (id === 'ollama' && providerModels.length > 0) {
+            return [{
+              id: 'ollama',
+              name: 'Ollama',
+              connected: true,
+              connections: [{ id: 'ollama-local', label: 'Ollama local', method: 'external' }],
+              methods: [],
+              models: providerModels
+            }]
+          }
+          return []
+        }
         const connections = integration.connections.map(connectionView)
         const methods = integration.methods
           .filter((method) => method.type !== 'env')
@@ -187,9 +247,7 @@ export class NexAccountManager {
           connected: integration.connections.some(isCredential),
           connections,
           methods,
-          models: models.filter((model) => model.providerID === id).map((model) => ({
-            id: model.id, label: model.name && model.name !== model.id ? `${model.name}` : model.id
-          }))
+          models: providerModels
         }]
       })
       return { available: true, providers, selected: this.selected() }
@@ -204,18 +262,22 @@ export class NexAccountManager {
   }
 
   selected(): { provider: string; id: string } | null {
-    const value = readJson(this.o.prefsFile).nexSelectedModel
+    const prefs = readJson(this.o.prefsFile)
+    const value = prefs.nexSelectedModel ?? prefs.aiSelectedModel
     if (!value || typeof value !== 'object') return null
     const { provider, id } = value as { provider?: unknown; id?: unknown }
     return typeof provider === 'string' && typeof id === 'string' ? { provider, id } : null
   }
 
-  /** Lưu lựa chọn model mặc định cho Nex (cùng tệp prefs app đang dùng cho model). */
+  /** Lưu lựa chọn model mặc định (đồng bộ cả `nexSelectedModel` và `aiSelectedModel`). */
   saveSelection(selection: { provider: string; id: string } | null): void {
     const prefs = readJson(this.o.prefsFile)
-    if (selection) writeJson(this.o.prefsFile, { ...prefs, nexSelectedModel: { provider: selection.provider, id: selection.id } })
-    else {
+    if (selection) {
+      const next = { provider: selection.provider, id: selection.id }
+      writeJson(this.o.prefsFile, { ...prefs, nexSelectedModel: next, aiSelectedModel: next })
+    } else {
       delete prefs.nexSelectedModel
+      delete prefs.aiSelectedModel
       writeJson(this.o.prefsFile, prefs)
     }
   }
@@ -231,7 +293,7 @@ export class NexAccountManager {
 
   /**
    * Bắt đầu đăng nhập. OAuth/device: sidecar trả URL + mã; URL chỉ được mở sau khi kiểm https và
-   * host. `key`: không gửi key qua sidecar — renderer nhập key vào kho bí mật của app (N1-A1).
+   * host. `key`: không gửi key qua sidecar — renderer nhập key vào kho bí mật của app (`safeStorage`).
    */
   async startAuth(integrationId: string, methodId: string, answers?: Record<string, unknown>): Promise<NexAuthStartView> {
     const client = await this.client()
@@ -256,8 +318,9 @@ export class NexAccountManager {
       }
     }
 
+    const extraHosts = enterpriseHostsFromAnswers(integrationId, answers)
     const attempt = await client.connectOAuth(integrationId, methodId, answers)
-    const check = checkNexAuthUrl(attempt.url)
+    const check = checkNexAuthUrl(attempt.url, extraHosts)
     const blockedUrl = !check.ok && typeof attempt.url === 'string' && !!attempt.url.trim()
     let opened = false
     if (check.ok) {
@@ -265,16 +328,23 @@ export class NexAccountManager {
     }
     return {
       kind: 'oauth', integrationId, attemptId: attempt.attemptID,
-      // Chỉ trả URL đã qua kiểm tra: renderer hiện nó thành liên kết (NEX-auth-nonblock).
+      // Chỉ trả URL đã qua kiểm tra: renderer hiện nó thành liên kết.
       ...(check.ok ? { url: check.url } : {}),
-      // URL bị chặn thì hướng dẫn đi kèm cũng dẫn tới host đó: không hiện (NEX-auth-legacy-ipc).
+      // URL bị chặn thì hướng dẫn đi kèm cũng dẫn tới host đó: không hiện.
       ...(attempt.instructions && !blockedUrl ? { instructions: attempt.instructions } : {}),
       ...(!blockedUrl && deviceCodeFromInstructions(attempt.instructions)
         ? { userCode: deviceCodeFromInstructions(attempt.instructions) } : {}),
       ...(attempt.mode ? { mode: attempt.mode } : {}),
+      ...(attempt.paste ? { paste: true } : {}),
       opened,
       ...(!check.ok ? { blockedReason: check.reason } : {})
     }
+  }
+
+  /** Hoàn tất luồng OAuth thủ công (`paste: true`, ví dụ `chatgpt-token-sharing`). */
+  async completeOAuth(integrationId: string, attemptId: string, code?: string): Promise<void> {
+    const client = await this.client()
+    await client.completeOAuth(integrationId, attemptId, code)
   }
 
   async authStatus(kind: 'oauth' | 'command', integrationId: string, attemptId: string): Promise<NexAuthStatusView> {

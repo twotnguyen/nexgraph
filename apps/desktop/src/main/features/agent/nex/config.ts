@@ -192,6 +192,43 @@ export function nexAccountConfig(input: Pick<NexConfigInput, 'root' | 'engine' |
   }
 }
 
+/**
+ * Cấu hình tối giản cho phiên tạo văn bản không tool (`test()`, W9, gợi ý commit) với nhà cung cấp tuỳ chỉnh:
+ * không khởi động MCP server, không nạp chỉ dẫn agent, cấm mọi công cụ.
+ */
+export function nexGenerateConfig(provider: Pick<NexProvider, 'label' | 'model' | 'contextWindow' | 'maxTokens' | 'supportsTools'>): Record<string, unknown> {
+  const model = provider.model
+  const context = provider.contextWindow && provider.contextWindow > 0 ? provider.contextWindow : 128_000
+  const output = provider.maxTokens && provider.maxTokens > 0 ? provider.maxTokens : 8_192
+  return {
+    $schema: 'https://opencode.ai/config.json',
+    model: `${NEX_PROVIDER_ID}/${model}`,
+    providers: {
+      [NEX_PROVIDER_ID]: {
+        name: provider.label || 'NexGraph',
+        package: '@opencode/ai/providers/openai-compatible',
+        settings: {
+          baseURL: `{env:${NEX_PROVIDER_ENV.baseUrl}}`,
+          apiKey: `{env:${NEX_PROVIDER_ENV.apiKey}}`
+        },
+        models: {
+          [model]: {
+            name: model,
+            capabilities: {
+              tools: false,
+              input: ['text', 'image'],
+              output: ['text'],
+              temperature: true
+            },
+            limit: { context, output }
+          }
+        }
+      }
+    },
+    permissions: [{ action: '*', resource: '*', effect: 'deny' }]
+  }
+}
+
 /** Tên thư mục cấu hình/dữ liệu của một dự án trong `<userData>/nex`; chỉ ký tự an toàn. */
 export function nexProjectKey(projectId: string): string {
   const safe = projectId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80)

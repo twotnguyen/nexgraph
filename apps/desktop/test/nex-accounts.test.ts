@@ -283,3 +283,65 @@ describe('nhà cung cấp built-in có API key trong kho app', () => {
     expect(out.providers.find((p) => p.id === 'github')?.connections).toHaveLength(1)
   })
 })
+
+describe('R2c — 5 điểm lệch R0 §2.3 (opencode-go, ollama, completeOAuth, paste, GitHub Enterprise)', () => {
+  const json = (res: import('node:http').ServerResponse, body: unknown, status = 200): void => {
+    res.statusCode = status
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify(body))
+  }
+
+  it('hiện opencode-go và hợp nhất ollama từ /api/model khi /api/integration không trả ollama', async () => {
+    const { manager } = await managerFor({
+      integrations: [
+        integration('openai', 'OpenAI'),
+        integration('opencode-go', 'OpenCode Go', { methods: [{ type: 'key' }] })
+      ],
+      models: [
+        { providerID: 'opencode-go', id: 'glm-5', name: 'GLM-5', limit: { context: 128_000, output: 8_192 }, capabilities: { input: ['text'], tools: true }, settings: { apiKey: SECRET } },
+        { providerID: 'ollama', id: 'qwen3:8b', name: 'Qwen 3 8B', limit: { context: 32_768, output: 4_096 }, capabilities: { input: ['text'], tools: true } }
+      ]
+    })
+    const view = await manager.list()
+    expect(view.providers.map((p) => p.id)).toEqual(['openai', 'opencode-go', 'ollama'])
+    expect(view.providers[2]).toMatchObject({ id: 'ollama', connected: true, models: [{ id: 'qwen3:8b', label: 'Qwen 3 8B' }] })
+    const detailed = await manager.listModelsDetailed()
+    expect(detailed[0]).toMatchObject({ providerID: 'opencode-go', id: 'glm-5', limit: { context: 128_000, output: 8_192 } })
+    expect(JSON.stringify(detailed)).not.toContain(SECRET)
+  })
+
+  it('hỗ trợ paste: true và gọi completeOAuth POST /connect/oauth/:attemptID', async () => {
+    let receivedBody = ''
+    const { manager, requests } = await managerFor({
+      integrations: [integration('openai', 'OpenAI')],
+      routes: {
+        'POST /api/integration/openai/connect/oauth': (_req, res) => json(res, {
+          data: { attemptID: 'con_code', url: 'https://auth.openai.com/paste', instructions: 'Dán mã', mode: 'code', paste: true }
+        }),
+        'POST /api/integration/openai/connect/oauth/con_code/complete': (req, res) => {
+          req.on('data', (c) => { receivedBody += String(c) })
+          req.on('end', () => { res.statusCode = 204; res.end() })
+        }
+      }
+    })
+    const view = await manager.startAuth('openai', 'chatgpt-token-sharing')
+    expect(view).toMatchObject({ kind: 'oauth', attemptId: 'con_code', paste: true, mode: 'code' })
+    await manager.completeOAuth('openai', 'con_code', 'code-xyz')
+    expect(requests).toContain('POST /api/integration/openai/connect/oauth/con_code/complete')
+    expect(JSON.parse(receivedBody)).toEqual({ code: 'code-xyz' })
+  })
+
+  it('cho phép host HTTPS của GitHub Enterprise khi người dùng nhập tường minh trong form Copilot', async () => {
+    const { manager, opened } = await managerFor({
+      integrations: [integration('github-copilot', 'GitHub Copilot', { methods: [{ id: 'device', type: 'oauth', label: 'Copilot' }] })],
+      routes: {
+        'POST /api/integration/github-copilot/connect/oauth': (_req, res) => json(res, {
+          data: { attemptID: 'con_ghe', url: 'https://git.corp.example/login/device', instructions: 'Enter code: 9999-AAAA', mode: 'auto' }
+        })
+      }
+    })
+    const view = await manager.startAuth('github-copilot', 'device', { deploymentType: 'enterprise', enterpriseUrl: 'https://git.corp.example' })
+    expect(view).toMatchObject({ opened: true, userCode: '9999-AAAA' })
+    expect(opened).toEqual(['https://git.corp.example/login/device'])
+  })
+})

@@ -400,7 +400,8 @@ export interface IndexSources {
 }
 
 export interface AiSettings {
-  runtime?: 'nex' | 'pi'
+  runtime?: 'nex'
+  freeTier?: boolean
   baseUrl: string
   model: string
   hasKey: boolean

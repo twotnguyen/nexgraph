@@ -11,7 +11,7 @@ import type { EngineApi } from '../src/main/platform/engine/api'
 import type { AgentEvent } from '@nexgraph/contracts/agent-types'
 
 const GRAPH = TOOL_DEFS.map((t) => t.function.name)
-const TARGET = { provider: 'nexgraph-custom', baseUrl: 'https://test.example/v1' }
+const TARGET = { runtime: 'nex' as const, provider: 'nexgraph-custom', baseUrl: 'https://test.example/v1' }
 type ToolCallHandler = (e: { type: 'tool_call'; toolName: string; toolCallId: string; input: Record<string, unknown> }) => Promise<{ block: true; reason: string } | undefined>
 type Listener = (e: unknown) => void
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -240,9 +240,10 @@ describe('AgentService (phiên giả)', () => {
   it.each([
     ['401 Unauthorized', 'ai_unauthorized', 'API key bị từ chối. Kiểm tra lại trong Cài đặt.'],
     ['429 Too Many Requests', 'ai_rate_limited', 'Đã chạm hạn mức hoặc giới hạn tốc độ của nhà cung cấp. Kiểm tra hạn mức rồi thử lại.'],
-    // [NEX-free-limit-msg]: cổng miễn phí của OpenCode (Nex) trả FreeUsageLimitError, kể cả kèm mã 429.
-    ['FreeUsageLimitError: Free usage limit reached', 'ai_rate_limited', 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'],
-    ['429 {"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}', 'ai_rate_limited', 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'],
+    // [NEX-free-limit-msg]: cổng miễn phí của OpenCode (Nex) trả FreeUsageLimitError hoặc provider.free-limit, kể cả kèm mã 429.
+    ['FreeUsageLimitError: Free usage limit reached', 'ai_rate_limited', 'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.'],
+    ['429 {"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}', 'ai_rate_limited', 'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.'],
+    ['429 {"error":{"code":"provider.free-limit"}}', 'ai_rate_limited', 'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.'],
     ['fetch failed: ECONNREFUSED', 'ai_unreachable', 'Không kết nối được tới nhà cung cấp AI.'],
     // AI-05: stream đứt giữa câu trả lời cũng là mất kết nối, không phải "Trợ lý AI gặp lỗi" chung.
     ['stream ended without a finish reason', 'ai_unreachable', 'Không kết nối được tới nhà cung cấp AI.'],

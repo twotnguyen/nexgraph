@@ -237,6 +237,7 @@ const api: NexGraphApi = {
     accounts: () => call('nex:accounts'),
     authStart: (integrationId, methodId, answers) => call('nex:auth-start', integrationId, methodId, answers),
     authStatus: (kind, integrationId, attemptId) => call('nex:auth-status', kind, integrationId, attemptId),
+    authComplete: (integrationId, attemptId, code) => call('nex:auth-complete', integrationId, attemptId, code),
     authCancel: (kind, integrationId, attemptId) => call('nex:auth-cancel', kind, integrationId, attemptId),
     saveKey: (integrationId, key) => call('nex:save-key', integrationId, key),
     logout: (integrationId) => call('nex:auth-logout', integrationId),

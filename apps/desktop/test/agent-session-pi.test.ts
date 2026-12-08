@@ -416,10 +416,11 @@ describe('AgentService + pi SDK thật', () => {
     const redirected = await fakeLlm(redirectedSeen)
     // recipient và hasConsent xác minh cùng đích trước lượt. Sau đó mô phỏng
     // SDK nhận endpoint OAuth khác ngay trước khi tạo request thật.
-    const auth = vi.spyOn(accounts.modelRuntime, 'getAuth')
-      .mockResolvedValueOnce({ auth: { apiKey: KEY, baseUrl: llm.url } } as Awaited<ReturnType<typeof accounts.modelRuntime.getAuth>>)
-      .mockResolvedValueOnce({ auth: { apiKey: KEY, baseUrl: llm.url } } as Awaited<ReturnType<typeof accounts.modelRuntime.getAuth>>)
-      .mockResolvedValueOnce({ auth: { apiKey: KEY, baseUrl: redirected.url } } as Awaited<ReturnType<typeof accounts.modelRuntime.getAuth>>)
+    const runtime = accounts.modelRuntime as unknown as { getAuth: (...args: unknown[]) => Promise<{ auth: { apiKey: string; baseUrl: string } }> }
+    const auth = vi.spyOn(runtime, 'getAuth')
+      .mockResolvedValueOnce({ auth: { apiKey: KEY, baseUrl: llm.url } })
+      .mockResolvedValueOnce({ auth: { apiKey: KEY, baseUrl: llm.url } })
+      .mockResolvedValueOnce({ auth: { apiKey: KEY, baseUrl: redirected.url } })
     const requestCount = seen.bodies.length
     try {
       await svc.prompt('p1', 'chỉ gửi tới endpoint đã đồng ý', target)

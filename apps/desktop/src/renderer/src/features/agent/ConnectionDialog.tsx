@@ -47,13 +47,13 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
     <div className="connection-provider-detail">
       {provider === 'nex'
         ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
-        : <PiConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider}
+        : <ProviderConnectionForm key={provider} projectId={projectId} onConnected={onConnected} onClose={onClose} providerGroup={provider}
             initialMethod={provider === 'local' ? 'local' : provider === 'gemini' || provider === 'other' ? 'api_key' : initialMethod === 'api_key' ? 'api_key' : 'oauth'} onBusyChange={setBusy} />}
     </div>
   </section></div>
 }
 
-function PiConnectionForm({ projectId, onConnected, onClose, initialMethod = 'oauth', providerGroup, onBusyChange }: Props & {
+function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod = 'oauth', providerGroup, onBusyChange }: Props & {
   providerGroup: ConnectionProvider
   onBusyChange: (busy: boolean) => void
 }) {

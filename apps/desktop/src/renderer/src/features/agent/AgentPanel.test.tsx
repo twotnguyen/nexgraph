@@ -23,7 +23,7 @@ vi.mock('../editor/monaco', () => ({
 
 import { AgentPanel } from './AgentPanel'
 
-const target = { provider: 'provider-one', baseUrl: 'https://api.example.com/v1' }
+const target = { runtime: 'nex' as const, provider: 'provider-one', baseUrl: 'https://api.example.com/v1' }
 const configured = vi.fn(async () => ({ ...target, model: 'm1', hasKey: true }))
 const consented = () => ({ ai: { getSettings: configured, hasConsent: vi.fn(async () => true) } })
 const props = () => ({ projectId: 'p1', onOpenCode: vi.fn(), onHighlight: vi.fn(), onOpenSettings: vi.fn() })

@@ -20,8 +20,10 @@ export type NexRuntimeOptions = {
   resourcesPath: string
   engineCommand: () => EngineCommand
   getProvider: () => Promise<NexProvider | null>
-  /** Model mặc định đã chọn trong khối tài khoản Nex; null thì dùng nhà cung cấp của app. */
+  /** Model mặc định đã chọn trong khối tài khoản Nex; null thì dùng nhà cung cấp tuỳ chỉnh của app. */
   getAccountModel?: () => Promise<{ provider: string; id: string } | null>
+  /** Biến môi trường API key của nhà cung cấp built-in (từ Electron `safeStorage`, không ghi đĩa). */
+  getBuiltinEnv?: () => Promise<Record<string, string>>
   /** Gốc dữ liệu Nex (mặc định `<dataDir>/nex`); tài khoản/token nằm trong `<userData>/nex`. */
   nexDataDir?: string
   env?: NodeJS.ProcessEnv
@@ -42,12 +44,13 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
   const account = await o.getAccountModel?.() ?? null
   const provider = account ? null : await o.getProvider()
   if (!account && !provider) {
-    throw coded('ai_not_configured', 'Nex chưa có tài khoản AI. Hãy đăng nhập hoặc thêm nhà cung cấp trong Cài đặt, hoặc chuyển runtime sang Pi.')
+    throw coded('ai_not_configured', 'Chưa chọn model AI. Hãy chọn model miễn phí OpenCode hoặc kết nối nhà cung cấp trong Cài đặt.')
   }
   const bin = o.binPath === null ? null : o.binPath ?? resolveNexBinary({
     env: o.env ?? process.env, isPackaged: o.isPackaged, resourcesPath: o.resourcesPath
   })
-  if (!bin) throw coded('ai_not_configured', 'Chưa tìm thấy runtime Nex trên máy này. Hãy chọn runtime Pi trong Cài đặt.')
+  if (!bin) throw coded('ai_not_configured', 'Chưa tìm thấy runtime Nex (OpenCode) trên máy này.')
+  const builtinEnv = account ? (await o.getBuiltinEnv?.() ?? {}) : {}
   const root = spec.cwd
   const dataRoot = o.nexDataDir ?? join(o.dataDir, 'nex')
   const projectKey = nexProjectKey(spec.projectId ?? root)
@@ -64,7 +67,7 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
       ? nexAccountConfig({ root, engine: o.engineCommand(), dataDir: o.dataDir, configDir, providerID: account.provider, model: account.id })
       : nexConfig({ root, engine: o.engineCommand(), dataDir: o.dataDir, configDir, provider: provider! }),
     files: nexConfigFiles,
-    env: { ...(provider ? nexProviderEnv(provider) : {}), ...extraEnv(o.env) },
+    env: { ...builtinEnv, ...(provider ? nexProviderEnv(provider) : {}), ...extraEnv(o.env) },
     envSource: process.env,
     startupTimeoutMs: o.startupTimeoutMs,
     log: o.log

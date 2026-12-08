@@ -76,6 +76,9 @@ export type NexAuthStartView = {
   url?: string
   instructions?: string
   userCode?: string
+  mode?: 'auto' | 'code'
+  /** true khi luồng OAuth hỗ trợ dán mã/URL hoàn tất thủ công (ví dụ chatgpt-token-sharing). */
+  paste?: boolean
   /** URL đã được kiểm và mở bằng trình duyệt hệ thống. */
   opened?: boolean
   /** URL không mở vì không qua kiểm https + host cho phép. */
@@ -83,37 +86,37 @@ export type NexAuthStartView = {
 }
 export type NexAuthStatusView = { status: 'pending' | 'complete' | 'failed' | 'expired'; message?: string }
 
+/** Điểm đến của phiên Nex: `baseUrl` là URL nhà cung cấp, `nex-account:<id>` cho tài khoản đăng nhập sidecar, hoặc `nex-free:opencode` cho tầng miễn phí OpenCode. */
+export type NexConsentTarget = { runtime?: 'nex'; provider: string; baseUrl: string; accountId?: string; freeTier?: boolean }
+export type AiConsentTarget = NexConsentTarget
 
-export type PiConsentTarget = { runtime?: 'pi'; provider: string; baseUrl: string; accountId?: string }
-/** Điểm đến của phiên Nex theo khối tài khoản Nex (#72): `baseUrl` là URL nhà cung cấp, hoặc `nex-account:<id>` cho tài khoản đăng nhập trong sidecar. */
-export type NexConsentTarget = { runtime: 'nex'; provider: string; baseUrl: string; accountId?: string }
-export type AiConsentTarget = PiConsentTarget | NexConsentTarget
-
-export function normalizeConsentTarget(provider: string, baseUrl: string, accountId?: string): PiConsentTarget | null {
+export function normalizeConsentTarget(provider: string, baseUrl: string, accountId?: string): NexConsentTarget | null {
   try {
     const url = new URL(baseUrl)
     if (!provider || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null
     url.hash = ''
-    return { provider, baseUrl: url.href, ...(accountId ? { accountId } : {}) }
+    return { runtime: 'nex', provider, baseUrl: url.href, ...(accountId ? { accountId } : {}) }
   } catch {
     return null
   }
 }
 
 export function sameConsentTarget(left: AiConsentTarget | null | undefined, right: AiConsentTarget | null | undefined): boolean {
-  if (!left || !right || left.provider !== right.provider || left.accountId !== right.accountId) return false
-  // Điểm đến Nex và điểm đến Pi cùng nhà cung cấp/URL vẫn là hai consent khác nhau.
-  if ((left.runtime === 'nex') !== (right.runtime === 'nex')) return false
+  if (!left || !right || left.runtime !== right.runtime || left.provider !== right.provider || left.accountId !== right.accountId) return false
+  if (Boolean(left.freeTier) !== Boolean(right.freeTier)) return false
   return left.baseUrl === right.baseUrl
 }
 
-export function consentTargetForSettings(settings: { runtime?: 'nex' | 'pi'; provider?: string; baseUrl?: string; model?: string; accountId?: string; nexDestination?: boolean }): AiConsentTarget | null {
+export function consentTargetForSettings(settings: { runtime?: 'nex'; provider?: string; baseUrl?: string; model?: string; accountId?: string; freeTier?: boolean; nexDestination?: boolean }): AiConsentTarget | null {
   if (!settings.model) return null
-  if (settings.runtime === 'nex' && settings.nexDestination) return settings.provider && settings.baseUrl ? {
-    runtime: 'nex', provider: settings.provider, baseUrl: settings.baseUrl, ...(settings.accountId ? { accountId: settings.accountId } : {})
-  } : null
-  // Preserve the exact canonical destination supplied by the main process.
-  return settings.provider && settings.baseUrl ? { provider: settings.provider, baseUrl: settings.baseUrl, ...(settings.accountId ? { accountId: settings.accountId } : {}) } : null
+  if (!settings.provider || !settings.baseUrl) return null
+  return {
+    runtime: 'nex',
+    provider: settings.provider,
+    baseUrl: settings.baseUrl,
+    ...(settings.accountId ? { accountId: settings.accountId } : {}),
+    ...(settings.freeTier ? { freeTier: true } : {})
+  }
 }
 
 export type CustomProvider = {
@@ -126,7 +129,7 @@ export type CustomProvider = {
 }
 
 export type ModelInfo = {
-  runtime?: 'pi'
+  runtime?: 'nex'
   provider: string; id: string; label: string
   contextWindow?: number
   maxTokens?: number
@@ -157,7 +160,7 @@ export type AgentToolRun = {
   startedAt: number; durationMs?: number
 }
 export type AgentTask = {
-  runtime?: 'pi'
+  runtime?: 'nex'
   id: string; sessionId: string
   status: 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled'
   startedAt: number; finishedAt?: number; turns: number; limits: AgentRunLimits; error?: string; checkpointIds?: string[]
@@ -170,7 +173,7 @@ export type AgentTranscriptMessage = {
   id: string; role: 'user' | 'assistant'; text: string; timestamp: number; citations: Citation[]; tools: AgentToolRun[]
 }
 export type AgentSessionSnapshot = {
-  runtime?: 'pi'
+  runtime?: 'nex'
   session: AgentSessionInfo | null; messages: AgentTranscriptMessage[]; task: AgentTask | null
   mode: AgentMode; policy: AgentExecutionPolicy; execution: AgentExecutionSettings; limits: AgentRunLimits; usage: AgentUsage
   context?: AgentContextUsage

@@ -117,16 +117,14 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
     if (settings.provider !== id || settings.baseUrl !== endpoint) {
       throw new Error(`agent IPC did not expose the selected smoke provider ${id}`)
     }
-    const target = { provider: settings.provider, baseUrl: settings.baseUrl, accountId: settings.accountId }
+    const target = { runtime: 'nex' as const, provider: settings.provider, baseUrl: settings.baseUrl, accountId: settings.accountId }
     await api.ai.grantConsent(pid, target)
     return target
   }
 
-  // Kịch bản dưới đây kiểm chính sách IPC của runtime Pi (LLM giả gọi tool theo giao thức Pi). Bản cài
-  // đóng kèm binary Nex (#73) nên runtime mặc định là Nex: ghim Pi, nếu không smoke đi nhầm đường.
+  // Runtime duy nhất của NexGraph là Nex (OpenCode 2.4.1 — ADR 0029).
   let nex = 'nex=SKIP'
-  await api.ai.setRuntime('pi')
-  if ((await api.ai.getRuntime()).runtime !== 'pi') throw new Error('agent IPC smoke could not select the Pi runtime')
+  if ((await api.ai.getRuntime()).runtime !== 'nex') throw new Error('agent IPC smoke expected runtime nex')
   const target = await selectProvider('smoke', baseUrl)
   const expectedEdit = source.replace('  return true', '  return false')
   const original = await api.fs.read(pid, filename)

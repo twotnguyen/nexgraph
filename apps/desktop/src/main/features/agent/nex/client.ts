@@ -39,8 +39,27 @@ export type NexIntegration = {
   connections: NexIntegrationConnection[]
 }
 
-/** Model của sidecar; chỉ id/nhãn — KHÔNG giữ `settings` vì phản hồi đó có thể chứa API key đã resolve. */
-export type NexModelEntry = { providerID: string; id: string; name?: string }
+/** Model của sidecar; giữ metadata năng lực/giới hạn/đơn giá — KHÔNG giữ `settings`/`headers`/`body` vì phản hồi đó có thể chứa API key đã resolve. */
+export type NexModelEntry = {
+  providerID: string
+  id: string
+  name?: string
+  limit?: { context: number; input?: number; output: number }
+  capabilities?: { input: string[]; tools: boolean; reasoning?: boolean }
+  cost?: { input: number; output: number }
+}
+
+/** Kết quả sinh văn bản đồng bộ từ `POST /api/session/:id/generate`. */
+export type NexSessionGenerateResult = {
+  text: string
+  tokens?: {
+    input: number
+    output: number
+    reasoning?: number
+    cache?: { read: number; write: number }
+  }
+  cost?: number
+}
 
 /** Lần đăng nhập OAuth/device do sidecar bắt đầu. */
 export type NexOAuthAttempt = {
@@ -195,17 +214,107 @@ export class NexClient {
 
   /**
    * Model của sidecar. Phản hồi thật chứa `settings.apiKey` (đã resolve từ `{env:…}`), nên chỉ
-   * giữ `providerID`/`id`/`name`; không trả nguyên phản hồi ra ngoài và không log.
+   * giữ trường an toàn (`providerID`, `id`, `name`, `limit`, `capabilities`, `cost`);
+   * KHÔNG trả `settings`/`headers`/`body` ra ngoài và TUYỆT ĐỐI KHÔNG log.
    */
-  async models(): Promise<NexModelEntry[]> {
-    const raw = await this.request<unknown>('/api/model')
+  async models(query?: { directory?: string; types?: string }): Promise<NexModelEntry[]> {
+    const params = new URLSearchParams()
+    if (query?.directory) params.set('directory', query.directory)
+    if (query?.types) params.set('types', query.types)
+    const suffix = params.size ? `?${params.toString()}` : ''
+    const raw = await this.request<unknown>(`/api/model${suffix}`)
     if (!Array.isArray(raw)) return []
-    return raw.flatMap((item) => {
+    return raw.flatMap((item): NexModelEntry[] => {
       if (!item || typeof item !== 'object') return []
       const value = item as Record<string, unknown>
       if (typeof value.providerID !== 'string' || typeof value.id !== 'string') return []
-      return [{ providerID: value.providerID, id: value.id, ...(typeof value.name === 'string' ? { name: value.name } : {}) }]
+      const entry: NexModelEntry = {
+        providerID: value.providerID,
+        id: value.id,
+        ...(typeof value.name === 'string' ? { name: value.name } : {})
+      }
+      if (value.limit && typeof value.limit === 'object') {
+        const lim = value.limit as Record<string, unknown>
+        const context = typeof lim.context === 'number' && Number.isFinite(lim.context) && lim.context > 0 ? lim.context : 0
+        const output = typeof lim.output === 'number' && Number.isFinite(lim.output) && lim.output > 0 ? lim.output : 0
+        const input = typeof lim.input === 'number' && Number.isFinite(lim.input) && lim.input > 0 ? lim.input : undefined
+        if (context > 0) entry.limit = { context, output, ...(input !== undefined ? { input } : {}) }
+      }
+      const cap = value.capabilities && typeof value.capabilities === 'object' ? value.capabilities as Record<string, unknown> : null
+      const mod = value.modalities && typeof value.modalities === 'object' ? value.modalities as Record<string, unknown> : null
+      if (cap || mod) {
+        const rawInput = Array.isArray(cap?.input) ? cap.input : Array.isArray(mod?.input) ? mod.input : ['text']
+        const input = rawInput.filter((x): x is string => typeof x === 'string')
+        const rawTools = cap?.tools
+        const tools = typeof rawTools === 'boolean' ? rawTools
+          : rawTools && typeof rawTools === 'object' ? (rawTools as { supported?: unknown }).supported !== false : true
+        const rawReasoning = cap?.reasoning
+        const reasoning = typeof rawReasoning === 'boolean' ? rawReasoning
+          : rawReasoning && typeof rawReasoning === 'object' ? (rawReasoning as { supported?: unknown }).supported === true : undefined
+        entry.capabilities = { input: input.length ? input : ['text'], tools, ...(reasoning !== undefined ? { reasoning } : {}) }
+      }
+      if (value.cost && typeof value.cost === 'object') {
+        const c = value.cost as Record<string, unknown>
+        const textCost = c.text && typeof c.text === 'object' ? c.text as Record<string, unknown> : null
+        const input = typeof c.input === 'number' ? c.input
+          : textCost?.input && typeof textCost.input === 'object' && typeof (textCost.input as { price?: unknown }).price === 'number'
+            ? (textCost.input as { price: number }).price : undefined
+        const output = typeof c.output === 'number' ? c.output
+          : textCost?.output && typeof textCost.output === 'object' && typeof (textCost.output as { price?: unknown }).price === 'number'
+            ? (textCost.output as { price: number }).price : undefined
+        if (typeof input === 'number' && Number.isFinite(input) && typeof output === 'number' && Number.isFinite(output)) {
+          entry.cost = { input, output }
+        }
+      }
+      return [entry]
     })
+  }
+
+  /** Model mặc định do sidecar đề xuất (`GET /api/model/default`; khi chưa đăng nhập ưu tiên model miễn phí). */
+  async defaultModel(): Promise<{ providerID: string; id: string } | null> {
+    try {
+      const raw = await this.request<unknown>('/api/model/default')
+      if (!raw || typeof raw !== 'object') return null
+      const value = raw as Record<string, unknown>
+      if (typeof value.providerID === 'string' && typeof value.id === 'string') {
+        return { providerID: value.providerID, id: value.id }
+      }
+      return null
+    } catch {
+      return null
+    }
+  }
+
+  /** Sinh văn bản không phiên, không bật tool (`POST /api/experimental/generate/text`). */
+  async generateText(
+    input: { prompt: string; model?: { providerID: string; id: string } },
+    signal?: AbortSignal
+  ): Promise<{ text: string }> {
+    const raw = await this.request<{ text?: unknown }>('/api/experimental/generate/text', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      ...(signal ? { signal } : {})
+    })
+    return { text: typeof raw?.text === 'string' ? raw.text : '' }
+  }
+
+  /** Sinh văn bản 1 lượt trong phiên mà không thực thi tool, không ghi lịch sử (`POST /api/session/:id/generate`). */
+  async sessionGenerate(
+    sessionId: string,
+    prompt: string,
+    signal?: AbortSignal
+  ): Promise<NexSessionGenerateResult> {
+    const raw = await this.request<Record<string, unknown>>(`/api/session/${encodeURIComponent(sessionId)}/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+      ...(signal ? { signal } : {})
+    })
+    const tokens = raw?.tokens && typeof raw.tokens === 'object' ? raw.tokens as NexSessionGenerateResult['tokens'] : undefined
+    return {
+      text: typeof raw?.text === 'string' ? raw.text : '',
+      ...(tokens ? { tokens } : {}),
+      ...(typeof raw?.cost === 'number' ? { cost: raw.cost } : {})
+    }
   }
 
   async connectOAuth(integrationId: string, methodID: string, answer?: Record<string, unknown>): Promise<NexOAuthAttempt> {

@@ -12,7 +12,7 @@ import {
   normalizeConsentTarget, sameConsentTarget, type AgentEvent, type AgentMode, type AiConsentTarget,
   type AgentExecutionSettings, type AgentExecutionPolicy, type AgentRunLimits, type AgentUsage, type AgentToolRun, type AgentContextUsage,
   type AgentTask, type AgentSessionInfo, type AgentSessionSnapshot, type AgentPromptOptions,
-  type AgentCheckpointInfo, type AgentRollbackResult, type PiConsentTarget, type NexConsentTarget
+  type AgentCheckpointInfo, type AgentRollbackResult
 } from '@nexgraph/contracts/agent-types'
 import { verifyCitations } from './citations'
 import type { EngineApi } from '../../platform/engine/api'
@@ -204,7 +204,7 @@ export async function createPiSession(spec: SessionSpec): Promise<AgentSession> 
 }
 
 type Recipient = {
-  target: PiConsentTarget | NexConsentTarget
+  target: AiConsentTarget
   model: Model
   modelRuntime: AgentModelLookup
   isCurrent(): boolean
@@ -217,7 +217,7 @@ type Recipient = {
 type Entry = {
   gate: ApprovalGate
   session: Promise<AgentSession>
-  target: PiConsentTarget | NexConsentTarget
+  target: AiConsentTarget
   isCurrent(): boolean
   busy: boolean
   text: string
@@ -327,12 +327,12 @@ export function classifyProviderStatus(status: number, body?: string): ProviderF
   return withDetail({ code: 'ai_bad_request', message: 'Nhà cung cấp AI từ chối yêu cầu.' })
 }
 
-const FREE_LIMIT_MESSAGE = 'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.'
+const FREE_LIMIT_MESSAGE = 'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.'
 
 /** Phân loại chuỗi lỗi thô của provider (dùng khi không có mã HTTP riêng, ví dụ "Kiểm tra kết nối"). */
 export function classifyProviderError(raw: string): ProviderFailure {
   // Cổng model miễn phí của OpenCode (Nex): hết hạn mức thật hoặc chưa đăng nhập; nói rõ cách xử lý ([NEX-free-limit-msg]).
-  if (/FreeUsageLimit|free usage limit/i.test(raw)) return { code: 'ai_rate_limited', message: FREE_LIMIT_MESSAGE }
+  if (/FreeUsageLimit|free usage limit|provider\.free-limit/i.test(raw)) return { code: 'ai_rate_limited', message: FREE_LIMIT_MESSAGE }
   const status = statusOf(raw)
   if (status) return classifyProviderStatus(status, raw)
   if (NETWORK.test(raw)) return { code: 'ai_unreachable', message: 'Không kết nối được tới nhà cung cấp AI.' }

@@ -300,22 +300,16 @@ describe('SettingsScreen', () => {
     expect(screen.getAllByRole('status').filter((el) => el.closest('.toast'))).toHaveLength(2)
   })
 
-  it('hiện runtime Nex khi máy có binary, đổi được sang Pi và có nhãn English', async () => {
-    const { api } = installNexgraph({
+  it('không còn ô chọn runtime Nex/Pi trong Cài đặt (chỉ dùng runtime Nex duy nhất — ADR 0029)', async () => {
+    installNexgraph({
       ai: {
-        getSettings: vi.fn(async () => ({ runtime: 'nex' as const, provider: 'custom-1', baseUrl: 'https://ai.test/v1', model: 'gpt-6-luna', hasKey: true })),
-        getRuntime: vi.fn(async () => ({ runtime: 'nex' as const, nexAvailable: true, nexReady: true }))
+        getSettings: vi.fn(async () => ({ runtime: 'nex' as const, provider: 'opencode', baseUrl: 'nex-free:opencode', model: 'big-pickle', hasKey: true, freeTier: true }))
       }
     })
     render(<SettingsScreen onBack={() => {}} />)
-    const select = await screen.findByLabelText('Runtime agent', { selector: 'select' })
-    expect(select).toHaveValue('nex')
-    expect(screen.getByRole('option', { name: 'Nex (khuyến nghị)' })).toBeInTheDocument()
-    await userEvent.selectOptions(select, 'pi')
-    expect(api.ai.setRuntime).toHaveBeenCalledWith('pi')
-    act(() => setLocale('en'))
-    expect(screen.getAllByText('Agent runtime').length).toBeGreaterThan(0)
-    expect(screen.getByRole('option', { name: 'Nex (recommended)' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Mô hình' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Runtime agent')).not.toBeInTheDocument()
+    expect(document.getElementById('settings-runtime')).toBeNull()
   })
 
   it('main báo catalog model đổi sau khi lưu key → danh sách tự tải lại, listener huỷ khi unmount', async () => {
