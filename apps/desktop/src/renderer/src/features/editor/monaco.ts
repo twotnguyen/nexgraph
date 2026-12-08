@@ -408,9 +408,10 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
       monaco.editor.setModelMarkers(model, 'lsp', getDiagnostics(opts.projectId, opts.path).map(diagnosticMarker))
     }
   }
-  const stopDiagnostics = subscribeDiagnostics((event) => {
+  let stopDiagnostics: (() => void) | null = subscribeDiagnostics((event) => {
     if (event.projectId === opts.projectId && event.file === opts.path) setMarkers()
   })
+  let disposed = false
   setMarkers()
   const overflowHost = overflowWidgetsHost()
   const editor = monaco.editor.create(el, {
@@ -544,6 +545,11 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
       editor.focus()
     },
     dispose: () => {
+      if (disposed) return
+      disposed = true
+      stopDiagnostics?.()
+      stopDiagnostics = null
+      openers.delete(editor)
       setVim(null)
       detachOverflowHost()
       detachConflicts()

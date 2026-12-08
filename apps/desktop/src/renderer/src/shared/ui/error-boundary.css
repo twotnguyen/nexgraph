@@ -1,0 +1,52 @@
+.error-boundary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-error-red);
+  border-radius: 6px;
+  background: var(--panel-raised, var(--color-surface));
+  color: var(--color-text);
+  font-size: 13px;
+  overflow: auto;
+}
+
+.error-boundary[hidden] {
+  display: none;
+}
+
+.error-boundary-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.error-boundary-message {
+  margin: 0;
+  max-width: 100%;
+  color: var(--color-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.error-boundary-retry {
+  margin-top: 4px;
+  padding: 5px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.error-boundary-retry:hover {
+  background: var(--track);
+  border-color: var(--blue);
+}

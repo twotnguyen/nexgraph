@@ -1,0 +1,90 @@
+import type { ExportFormat, ExportScope, ProjectSummary } from '@nexgraph/contracts/graph-types'
+import type { LspDocumentSymbol, TaskDefinition } from '@nexgraph/contracts/api'
+import type { ActiveEditor } from '../../../features/editor/activeEditor'
+import { EditorTools } from '../../../features/editor/EditorTools'
+import { ExportDialog } from '../../../features/export/ExportDialog'
+import { IntegrationsDialog } from '../../../features/overview/IntegrationsDialog'
+import { FileFinder } from '../../../shared/ui/FileFinder'
+import { TaskPicker, type RecentTask } from '../../../features/terminal/TaskPicker'
+import { WorktreePicker } from '../../../features/git/WorktreePicker'
+import { JoinDialog } from '../../../features/collab/CollabUi'
+import type { Message } from '../../../shared/lib/messages'
+
+interface WorkspaceDialogsProps {
+  project: ProjectSummary
+  hidden: boolean
+  activeEditor: ActiveEditor | null
+  symbols: LspDocumentSymbol[]
+  symbolsError: Message | null
+  exportScope: ExportScope | null
+  exportScopeLabel: string | null
+  exportFormat: ExportFormat
+  connectOpenCode: boolean
+  finder: boolean
+  recentFiles: string[]
+  taskPicker: boolean
+  taskHistory: RecentTask[]
+  worktrees: boolean
+  openWorktree?: (path: string) => void
+  joining: boolean
+  onOpenCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
+  onOpenDiagnostics: () => void
+  onError: (message: Message | null) => void
+  onCloseExport: () => void
+  onCloseConnectOpenCode: () => void
+  onCloseFinder: () => void
+  onRunTask: (task: TaskDefinition, oneshot: boolean) => void
+  onCloseTaskPicker: () => void
+  onCloseWorktrees: () => void
+  onCloseJoining: () => void
+  onJoinedCollab: () => void
+}
+
+/** Các hộp thoại, bảng chọn và công cụ editor đi kèm Không gian làm việc. */
+export function WorkspaceDialogs({
+  project,
+  hidden,
+  activeEditor,
+  symbols,
+  symbolsError,
+  exportScope,
+  exportScopeLabel,
+  exportFormat,
+  connectOpenCode,
+  finder,
+  recentFiles,
+  taskPicker,
+  taskHistory,
+  worktrees,
+  openWorktree,
+  joining,
+  onOpenCode,
+  onOpenDiagnostics,
+  onError,
+  onCloseExport,
+  onCloseConnectOpenCode,
+  onCloseFinder,
+  onRunTask,
+  onCloseTaskPicker,
+  onCloseWorktrees,
+  onCloseJoining,
+  onJoinedCollab
+}: WorkspaceDialogsProps) {
+  return (
+    <>
+      {exportScope && (
+        <ExportDialog projectId={project.project_id} projectName={project.name} scope={exportScope} scopeLabel={exportScopeLabel ?? undefined}
+          initialFormat={exportFormat} onClose={onCloseExport} />
+      )}
+      {!hidden && (
+        <EditorTools projectId={project.project_id} editor={activeEditor} symbols={symbols} symbolsError={symbolsError}
+          onOpen={(file, line, column) => onOpenCode(file, line, undefined, column)} onDiagnostics={onOpenDiagnostics} onError={onError} />
+      )}
+      {connectOpenCode && <IntegrationsDialog project={project} initialAgent="opencode" onClose={onCloseConnectOpenCode} />}
+      {finder && <FileFinder projectId={project.project_id} projectName={project.name} recent={recentFiles} onOpen={(path) => onOpenCode(path)} onClose={onCloseFinder} />}
+      {taskPicker && <TaskPicker projectId={project.project_id} history={taskHistory} onPick={onRunTask} onOpenFile={(path) => onOpenCode(path)} onClose={onCloseTaskPicker} />}
+      {worktrees && openWorktree && <WorktreePicker projectId={project.project_id} onOpen={openWorktree} onClose={onCloseWorktrees} />}
+      {joining && <JoinDialog onClose={onCloseJoining} onJoined={onJoinedCollab} />}
+    </>
+  )
+}

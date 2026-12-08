@@ -40,6 +40,9 @@ const fake = vi.hoisted(() => {
   const collections: FakeCollection[] = []
   const editors: FakeEditor[] = []
   const providers: { name: string; language: string; provider: FakeProvider }[] = []
+  const diagnosticListeners = new Set<(event: { projectId: string; file: string }) => void>()
+  const diagnosticStops: Mock[] = []
+  const setModelMarkers = vi.fn()
   const disposable = { dispose() {} }
   const createModel = vi.fn((value: string, language: string, uri?: { toString(): string }): FakeModel => {
     let text = value
@@ -92,7 +95,7 @@ const fake = vi.hoisted(() => {
     editors.push(editor)
     return editor
   })
-  return { models, collections, editors, providers, createModel, createEditorMock, diffOptions: [] as EditorOptions[], disposable, installFontKeys: vi.fn() }
+  return { models, collections, editors, providers, diagnosticListeners, diagnosticStops, setModelMarkers, createModel, createEditorMock, diffOptions: [] as EditorOptions[], disposable, installFontKeys: vi.fn() }
 })
 
 const sideEffectModules = [
@@ -131,7 +134,15 @@ vi.doMock('../git/conflict-widgets', () => ({ attachConflictWidgets: () => () =>
 vi.doMock('../../shared/lib/useTheme', () => ({ currentTheme: () => 'dark', observeTheme: () => () => {} }))
 vi.doMock('./monacoPrefs', () => ({ installFontKeys: fake.installFontKeys, monacoOptions: () => ({}) }))
 vi.doMock('./lspEdits', () => ({ applyProjectEdits: async () => {}, diagnosticMarker: () => ({}) }))
-vi.doMock('./diagnostics', () => ({ getDiagnostics: () => [], subscribeDiagnostics: () => () => {} }))
+vi.doMock('./diagnostics', () => ({
+  getDiagnostics: () => [],
+  subscribeDiagnostics: (cb: (event: { projectId: string; file: string }) => void) => {
+    fake.diagnosticListeners.add(cb)
+    const stop = vi.fn(() => { fake.diagnosticListeners.delete(cb) })
+    fake.diagnosticStops.push(stop)
+    return stop
+  }
+}))
 vi.doMock('monaco-editor/editor/editor.api.js', () => {
   class Range {
     constructor(
@@ -183,7 +194,7 @@ vi.doMock('monaco-editor/editor/editor.api.js', () => {
     getModels: () => [...fake.models.values()],
     defineTheme: () => {},
     setTheme: () => {},
-    setModelMarkers: () => {},
+    setModelMarkers: fake.setModelMarkers,
     getEditors: () => fake.editors,
     setModelLanguage: (model: FakeModel, language: string) => model.setLanguageId(language),
     registerEditorOpener: () => fake.disposable,
@@ -215,6 +226,9 @@ beforeEach(() => {
   fake.models.clear()
   fake.collections.length = 0
   fake.editors.length = 0
+  fake.diagnosticListeners.clear()
+  fake.diagnosticStops.length = 0
+  fake.setModelMarkers.mockClear()
   fake.createModel.mockClear()
   fake.createEditorMock.mockClear()
   fake.installFontKeys.mockClear()
@@ -345,6 +359,29 @@ describe('E3 editor handles', () => {
     mirror.dispose()
     expect(host.parentElement).toBeNull()
     expect(diffEl.querySelectorAll('.ne-overflow-widgets')).toHaveLength(0)
+  })
+
+  it('calls stopDiagnostics and removes the diagnostic listener on dispose (idempotent)', () => {
+    const handle = createEditor(el(), opts('src/diag.ts'))
+    expect(fake.diagnosticListeners.size).toBe(1)
+    expect(fake.diagnosticStops).toHaveLength(1)
+    const stop = fake.diagnosticStops[0]
+    expect(stop).not.toHaveBeenCalled()
+
+    fake.setModelMarkers.mockClear()
+    for (const listener of fake.diagnosticListeners) listener({ projectId: 'p1', file: 'src/diag.ts' })
+    expect(fake.setModelMarkers).toHaveBeenCalledTimes(1)
+
+    fake.setModelMarkers.mockClear()
+    handle.dispose()
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(fake.diagnosticListeners.size).toBe(0)
+    for (const listener of fake.diagnosticListeners) listener({ projectId: 'p1', file: 'src/diag.ts' })
+    expect(fake.setModelMarkers).not.toHaveBeenCalled()
+
+    // Gọi dispose lần 2 không gọi lại stopDiagnostics (tránh lệch bộ đếm mounts).
+    handle.dispose()
+    expect(stop).toHaveBeenCalledTimes(1)
   })
 })
 

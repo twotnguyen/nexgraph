@@ -1,0 +1,244 @@
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from 'react'
+import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
+import type { MultiBufferRequest } from '../../../features/editor/multiBuffer'
+import { leaveSession, type CollabState } from '../../../features/collab/collab'
+import { Icon, VIEW_TONE } from '../../../shared/ui/icons'
+import { FileTypeIcon } from '../../../shared/ui/FileTypeIcon'
+import { msgText } from '../../../shared/lib/messages'
+import { tr, vi } from '../../../i18n/strings'
+import { baseName, diffKey, MAIN_TABS, tabLabels, type DiffTab, type MainTab, type OpenFile, type Tab } from './types'
+
+interface WorkspaceTabBarProps {
+  tab: Tab
+  viewId: string
+  tabId: (name: Tab) => string
+  hasPages: boolean
+  prsAvailable: boolean
+  orderedFiles: OpenFile[]
+  previews: string[]
+  inspections: AgentInspection[]
+  diffs: DiffTab[]
+  multiBuffers: MultiBufferRequest[]
+  collab: CollabState
+  dirtyFiles: ReadonlySet<string>
+  lockedFiles: ReadonlySet<string>
+  pinned: ReadonlySet<string>
+  dropTarget: string | null
+  setDropTarget: (file: string | null | ((cur: string | null) => string | null)) => void
+  draggedTab: MutableRefObject<string | null>
+  tabCycle: MutableRefObject<{ order: string[]; index: number } | null>
+  focusTabAfterClose: MutableRefObject<boolean>
+  tabMenu: { file: string; x: number; y: number } | null
+  setTabMenu: (menu: { file: string; x: number; y: number } | null) => void
+  onSelectView: (view: MainTab) => void
+  onSelectTab: (tab: Tab) => void
+  onMoveTab: (from: string, to: string) => void
+  onCloseFile: (file: string) => void
+  onCloseFiles: (files: string[]) => void
+  onToggleLocked: (file: string) => void
+  onTogglePinned: (file: string) => void
+  onClosePreview: (file: string) => void
+  onCloseInspect: (id: string) => void
+  onCloseDiff: (diff: DiffTab) => void
+  onCloseMulti: (request: MultiBufferRequest) => void
+}
+
+/** Thanh thẻ vùng giữa: thẻ góc nhìn chính, thẻ tệp (kéo thả, ghim, khoá chỉ đọc), xem trước, diff, multibuffer và menu ngữ cảnh. */
+export function WorkspaceTabBar({
+  tab,
+  viewId,
+  tabId,
+  hasPages,
+  prsAvailable,
+  orderedFiles,
+  previews,
+  inspections,
+  diffs,
+  multiBuffers,
+  collab,
+  dirtyFiles,
+  lockedFiles,
+  pinned,
+  dropTarget,
+  setDropTarget,
+  draggedTab,
+  tabCycle,
+  focusTabAfterClose,
+  tabMenu,
+  setTabMenu,
+  onSelectView,
+  onSelectTab,
+  onMoveTab,
+  onCloseFile,
+  onCloseFiles,
+  onToggleLocked,
+  onTogglePinned,
+  onClosePreview,
+  onCloseInspect,
+  onCloseDiff,
+  onCloseMulti
+}: WorkspaceTabBarProps) {
+  const tabList = useRef<HTMLDivElement>(null)
+
+  // Vạch trượt dưới thanh tab: đo bằng rect nên chạy đúng cả tab tệp và khi thanh tab cuộn ngang.
+  useLayoutEffect(() => {
+    const list = tabList.current
+    if (!list) return
+    const position = () => {
+      const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      if (!active || !active.getBoundingClientRect || !list.getBoundingClientRect) return
+      const base = list.getBoundingClientRect()
+      const item = active.getBoundingClientRect()
+      const tone = active.dataset.tone
+      list.style.setProperty('--tab-x', `${item.left - base.left + list.scrollLeft}px`)
+      list.style.setProperty('--tab-w', `${item.width}px`)
+      list.style.setProperty('--tab-tone', tone ? `var(--${tone})` : 'var(--teal)')
+    }
+    position()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(position)
+    observer.observe(list)
+    list.addEventListener('scroll', position, { passive: true })
+    return () => {
+      observer.disconnect()
+      list.removeEventListener('scroll', position)
+    }
+  }, [tab, hasPages, prsAvailable, orderedFiles])
+
+  useEffect(() => {
+    if (!focusTabAfterClose.current) return
+    focusTabAfterClose.current = false
+    tabList.current?.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]')?.focus()
+  }, [tab, focusTabAfterClose])
+
+  const onTabKeys = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || !(event.target instanceof HTMLButtonElement)) return
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]'))
+    const index = buttons.indexOf(event.target)
+    if (index < 0) return
+    let next: number
+    if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = buttons.length - 1
+    else if (event.key === 'ArrowRight') next = (index + 1) % buttons.length
+    else if (event.key === 'ArrowLeft') next = (index + buttons.length - 1) % buttons.length
+    else return
+    event.preventDefault()
+    buttons[next]?.focus()
+    buttons[next]?.click()
+  }
+
+  return (
+    <>
+      <div className="tabs ws-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={tabList} onKeyDown={onTabKeys}>
+        {MAIN_TABS.filter((t) => t !== 'pages' || hasPages).map((t) => (
+          <button key={t} id={tabId(t)} type="button" role="tab" aria-selected={tab === t} aria-controls={viewId} tabIndex={tab === t ? 0 : -1}
+            data-tone={VIEW_TONE[t]} className={`tab${tab === t ? ' active' : ''}`} onClick={() => onSelectView(t)}>
+            <Icon name={t} size={16} /><span>{tabLabels()[t]}</span>
+          </button>
+        ))}
+        {prsAvailable && (
+          <button id={tabId('prs')} type="button" role="tab" aria-selected={tab === 'prs'} aria-controls={viewId} tabIndex={tab === 'prs' ? 0 : -1}
+            data-tone="teal" className={`tab${tab === 'prs' ? ' active' : ''}`} onClick={() => onSelectTab('prs')}>
+            <Icon name="pr" size={16} /><span>{vi.prs.tab}</span>
+          </button>
+        )}
+        {orderedFiles.map((f) => {
+          const locked = lockedFiles.has(f.file)
+          return (
+            <span key={f.file} className={`tab file-tab${tab === `file:${f.file}` ? ' active' : ''}`}
+              style={dropTarget === f.file ? { outline: '2px solid var(--teal)', outlineOffset: -2 } : undefined}
+              draggable
+              onDragStart={(event) => { draggedTab.current = f.file; if (event.dataTransfer) { event.dataTransfer.setData('text/plain', f.file); event.dataTransfer.effectAllowed = 'move' } }}
+              onDragOver={(event) => { event.preventDefault(); if (draggedTab.current && draggedTab.current !== f.file) setDropTarget(f.file) }}
+              onDragLeave={() => setDropTarget((cur) => cur === f.file ? null : cur)}
+              onDrop={(event) => { event.preventDefault(); const from = draggedTab.current ?? event.dataTransfer?.getData('text/plain') ?? ''; onMoveTab(from, f.file); draggedTab.current = null; setDropTarget(null) }}
+              onDragEnd={() => { draggedTab.current = null; setDropTarget(null) }}
+              onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); onCloseFile(f.file) } }}
+              onContextMenu={(event) => { event.preventDefault(); setTabMenu({ file: f.file, x: event.clientX, y: event.clientY }) }}>
+              <button id={tabId(`file:${f.file}`)} type="button" role="tab" aria-selected={tab === `file:${f.file}`} aria-controls={viewId}
+                aria-label={baseName(f.file)} tabIndex={tab === `file:${f.file}` ? 0 : -1}
+                title={f.file} className="tab-name" onClick={() => { tabCycle.current = null; onSelectTab(`file:${f.file}`) }}>
+                <FileTypeIcon name={f.file} /><span>{baseName(f.file)}</span>
+                {dirtyFiles.has(f.file) && <span className="dirty-dot" aria-hidden="true"> ●</span>}
+              </button>
+              <button type="button" className={`tab-close tab-lock${locked ? ' is-locked' : ''}`} aria-pressed={locked}
+                aria-label={locked ? tr('Bỏ khóa chỉ đọc {name}', { name: baseName(f.file) }) : tr('Khóa chỉ đọc {name}', { name: baseName(f.file) })}
+                title={locked ? tr('Cho phép sửa thẻ') : tr('Chỉ đọc thẻ')} onClick={() => onToggleLocked(f.file)}>
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <rect x="5" y="10" width="14" height="10" rx="2" />
+                  <path d={locked ? 'M8 10V7a4 4 0 0 1 8 0v3' : 'M8 10V7a4 4 0 0 1 7-2.6'} />
+                </svg>
+              </button>
+              {pinned.has(f.file)
+                ? (
+                  <button type="button" className="tab-close tab-pin" aria-label={tr('Bỏ ghim {name}', { name: baseName(f.file) })} title={tr('Bỏ ghim')} onClick={() => onTogglePinned(f.file)}>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m9 3 6 6-1 3 3 3-1 1-5-1-5 5 2-6-3-3 1-1 3 1z" /></svg>
+                  </button>
+                )
+                : <button type="button" className="tab-close" aria-label={tr('Đóng {name}', { name: baseName(f.file) })} onClick={() => onCloseFile(f.file)}><Icon name="close" size={12} /></button>}
+            </span>
+          )
+        })}
+        {previews.map((file) => (
+          <span key={`preview:${file}`} className={`tab file-tab${tab === `preview:${file}` ? ' active' : ''}`}>
+            <button id={tabId(`preview:${file}`)} type="button" role="tab" aria-selected={tab === `preview:${file}`} aria-controls={viewId}
+              tabIndex={tab === `preview:${file}` ? 0 : -1} title={file} className="tab-name" onClick={() => onSelectTab(`preview:${file}`)}>
+              <FileTypeIcon name={file} /><span>{tr('Xem trước {name}', { name: baseName(file) })}</span>
+            </button>
+            <button type="button" className="tab-close" aria-label={tr('Đóng xem trước {name}', { name: baseName(file) })} onClick={() => onClosePreview(file)}><Icon name="close" size={12} /></button>
+          </span>
+        ))}
+        {inspections.map((inspection) => (
+          <span key={inspection.id} className={`tab file-tab${tab === `task:${inspection.id}` ? ' active' : ''}`}>
+            <button id={tabId(`task:${inspection.id}`)} type="button" role="tab" aria-selected={tab === `task:${inspection.id}`} aria-controls={viewId}
+              tabIndex={tab === `task:${inspection.id}` ? 0 : -1} className="tab-name" onClick={() => onSelectTab(`task:${inspection.id}`)}>
+              <Icon name="spark" size={14} /><span>{inspection.title}</span>
+            </button>
+            <button type="button" className="tab-close" aria-label={tr('Đóng {name}', { name: inspection.title })} onClick={() => onCloseInspect(inspection.id)}><Icon name="close" size={12} /></button>
+          </span>
+        ))}
+        {collab.role === 'guest' && collab.file && (
+          <span className={`tab file-tab${tab === 'collab' ? ' active' : ''}`}>
+            <button id={tabId('collab')} type="button" role="tab" aria-selected={tab === 'collab'} aria-controls={viewId} tabIndex={tab === 'collab' ? 0 : -1} className="tab-name"
+              title={tr('Cộng tác: {file}', { file: collab.file })} onClick={() => onSelectTab('collab')}><Icon name="share" size={14} /><span>{tr('{name} · cộng tác', { name: baseName(collab.file) })}</span></button>
+            <button type="button" className="tab-close" aria-label={tr('Rời phiên cộng tác')} onClick={leaveSession}><Icon name="close" size={12} /></button>
+          </span>
+        )}
+        {diffs.map((d) => (
+          <span key={diffKey(d)} className={`tab file-tab${tab === diffKey(d) ? ' active' : ''}`}>
+            <button id={tabId(diffKey(d))} type="button" role="tab" aria-selected={tab === diffKey(d)} aria-controls={viewId} tabIndex={tab === diffKey(d) ? 0 : -1} className="tab-name"
+              title={`${d.file} (${d.staged ? tr('đã stage') : tr('chưa stage')})`} onClick={() => onSelectTab(diffKey(d))}><Icon name="commit" size={14} /><span>{baseName(d.file)} · diff</span></button>
+            <button type="button" className="tab-close" aria-label={tr('Đóng diff {name}', { name: baseName(d.file) })} onClick={() => onCloseDiff(d)}><Icon name="close" size={12} /></button>
+          </span>
+        ))}
+        {multiBuffers.map((request) => (
+          <span key={request.id} className={`tab file-tab${tab === `multi:${request.id}` ? ' active' : ''}`}>
+            <button id={tabId(`multi:${request.id}`)} type="button" role="tab" aria-selected={tab === `multi:${request.id}`} aria-controls={viewId}
+              tabIndex={tab === `multi:${request.id}` ? 0 : -1} title={msgText(request.title)} className="tab-name" onClick={() => onSelectTab(`multi:${request.id}`)}>
+              <Icon name="tree" size={14} /><span>{msgText(request.title)}</span>
+            </button>
+            <button type="button" className="tab-close" aria-label={tr('Đóng {name}', { name: msgText(request.title) })} onClick={() => onCloseMulti(request)}><Icon name="close" size={12} /></button>
+          </span>
+        ))}
+      </div>
+      {tabMenu && (
+        <>
+          <div className="menu-backdrop" onClick={() => setTabMenu(null)} onContextMenu={(event) => { event.preventDefault(); setTabMenu(null) }} />
+          <div role="menu" aria-label={tr('Thẻ {name}', { name: baseName(tabMenu.file) })} className="context-menu ws-tab-menu"
+            style={{ left: Math.max(4, Math.min(tabMenu.x, window.innerWidth - 220)), top: Math.max(4, Math.min(tabMenu.y, window.innerHeight - 200)) }}>
+            {[
+              { label: tr('Đóng'), action: () => onCloseFile(tabMenu.file) },
+              { label: tr('Đóng thẻ khác'), action: () => onCloseFiles(orderedFiles.filter((item) => item.file !== tabMenu.file && !pinned.has(item.file)).map((item) => item.file)) },
+              { label: tr('Đóng thẻ bên phải'), action: () => onCloseFiles(orderedFiles.slice(orderedFiles.findIndex((item) => item.file === tabMenu.file) + 1).filter((item) => !pinned.has(item.file)).map((item) => item.file)) },
+              { label: tr('Đóng tất cả'), action: () => onCloseFiles(orderedFiles.filter((item) => !pinned.has(item.file)).map((item) => item.file)) },
+              { label: lockedFiles.has(tabMenu.file) ? tr('Cho phép sửa thẻ') : tr('Chỉ đọc thẻ'), action: () => onToggleLocked(tabMenu.file) },
+              { label: pinned.has(tabMenu.file) ? tr('Bỏ ghim thẻ') : tr('Ghim thẻ'), action: () => onTogglePinned(tabMenu.file) }
+            ].map((item) => (
+              <button key={item.label} type="button" role="menuitem" onClick={() => { setTabMenu(null); item.action() }}>{item.label}</button>
+            ))}
+          </div>
+        </>
+      )}
+    </>
+  )
+}
