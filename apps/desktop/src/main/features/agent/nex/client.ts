@@ -4,6 +4,9 @@ export type NexPermissionRule = { action: string; resource: string; effect: 'all
 /** Tệp đính kèm (ảnh data URL hoặc file://) gửi qua `POST /api/session/:id/prompt`. */
 export type NexPromptFile = { uri: string; name: string }
 
+/** Trạng thái kết nối của một MCP server trong sidecar (`GET /api/mcp`). */
+export type NexMcpServer = { name: string; status: string; error?: string }
+
 /** Metadata phiên OpenCode (`GET /api/session`, `GET /api/session/:id`, `POST /api/session/:id/fork`). */
 export type NexSessionInfo = {
   id: string
@@ -210,6 +213,22 @@ export class NexClient {
   async integrations(): Promise<NexIntegration[]> {
     const raw = await this.request<unknown>('/api/integration')
     return Array.isArray(raw) ? (raw as NexIntegration[]) : []
+  }
+
+  /** Trạng thái các MCP server của sidecar (`GET /api/mcp`). */
+  async mcpServers(directory?: string): Promise<NexMcpServer[]> {
+    const suffix = directory ? `?${new URLSearchParams({ 'location[directory]': directory }).toString()}` : ''
+    const raw = await this.request<unknown>(`/api/mcp${suffix}`)
+    if (!Array.isArray(raw)) return []
+    return raw.flatMap((item): NexMcpServer[] => {
+      if (!item || typeof item !== 'object') return []
+      const row = item as Record<string, unknown>
+      if (typeof row.name !== 'string') return []
+      const st = row.status && typeof row.status === 'object' ? row.status as Record<string, unknown> : null
+      const status = typeof st?.status === 'string' ? st.status : typeof row.status === 'string' ? row.status : 'unknown'
+      const error = typeof st?.error === 'string' ? st.error : undefined
+      return [{ name: row.name, status, ...(error ? { error } : {}) }]
+    })
   }
 
   /**

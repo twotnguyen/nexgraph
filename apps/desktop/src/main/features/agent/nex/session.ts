@@ -12,7 +12,7 @@ import { captureWorkspaceSnapshot } from '../process-tools'
 import type { ProviderFailure } from '../session'
 import { TOOL_DEFS } from '../tools'
 import type { AgentMessage, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from '../types'
-import type { NexPermissionRule, NexPromptFile, NexSessionInfo } from './client'
+import type { NexMcpServer, NexPermissionRule, NexPromptFile, NexSessionInfo } from './client'
 import { NEX_PROVIDER_ID, nexBasePermissionRules } from './config'
 
 /** Tối thiểu của client HTTP mà adapter cần; test truyền bản giả. */
@@ -22,6 +22,7 @@ export type NexSessionClient = {
   forkSession?(sessionId: string, input?: { before?: string }): Promise<{ id: string }>
   patchSession?(sessionId: string, body: { title?: string; permissions?: NexPermissionRule[]; archived?: boolean }): Promise<void>
   messages?(sessionId: string, query?: { limit?: number; order?: 'asc' | 'desc'; type?: string; cursor?: string }): Promise<unknown[]>
+  mcpServers?(directory?: string): Promise<NexMcpServer[]>
   prompt(sessionId: string, text: string, files?: NexPromptFile[]): Promise<void>
   interrupt(sessionId: string): Promise<void>
   setModel(sessionId: string, model: { providerID: string; id: string }): Promise<void>
@@ -255,6 +256,7 @@ export class NexSession implements AgentSession {
   private ocId: string | null = null
   private forkFromOcId: string | null = null
   private verifiedOcId = false
+  private mcpReady = false
   private replayedHistory = false
   private listeners = new Set<Listener>()
   private unsubscribe: (() => void) | null = null
@@ -424,6 +426,37 @@ export class NexSession implements AgentSession {
     }
   }
 
+  /**
+   * OpenCode 2.4.1 chỉ chờ MCP khởi động tối đa `STARTUP_GRACE_MS = 2_000 ms` trước lượt đầu;
+   * trên Windows, `nexgraph-engine mcp` (PyInstaller hoặc `uv run`) có thể mất 3–10 s.
+   * Chờ ngắn cho tới khi server `nexgraph` rời trạng thái `pending` để lượt đầu có đủ tool đồ thị.
+   */
+  private async waitForMcpReady(): Promise<void> {
+    if (this.mcpReady || !this.o.client.mcpServers) {
+      this.mcpReady = true
+      return
+    }
+    const deadline = Date.now() + 20_000
+    while (!this.disposed && !this.aborted && Date.now() < deadline) {
+      let servers: NexMcpServer[]
+      try {
+        servers = await this.o.client.mcpServers()
+      } catch {
+        break
+      }
+      const ng = servers.find((s) => s.name === 'nexgraph')
+      if (!ng || ng.status !== 'pending') {
+        if (ng?.status === 'connected') {
+          // McpTool debounce 100 ms sau sự kiện mcp.tools.changed trước khi nạp lại registry.
+          await new Promise((r) => setTimeout(r, 150))
+        }
+        break
+      }
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    this.mcpReady = true
+  }
+
   async prompt(text: string, options?: AgentSessionPromptOptions): Promise<void> {
     if (this.busy) throw new Error('Trợ lý đang trả lời')
     if (this.disposed) throw new Error('Phiên Nex đã đóng')
@@ -440,6 +473,7 @@ export class NexSession implements AgentSession {
     const files = this.buildPromptFiles(options)
     try {
       const { createdFresh } = await this.ensureOcSession(text)
+      await this.waitForMcpReady()
       if (this.pendingPermissionsPatch) await this.pendingPermissionsPatch
       let payloadText = this.buildPromptText(text, createdFresh)
       this.armIdleTimer()
@@ -514,6 +548,7 @@ export class NexSession implements AgentSession {
   noticeSidecarRestarted(): void {
     if (this.disposed) return
     this.verifiedOcId = false
+    this.mcpReady = false
     this.toolNames.clear()
     if (!this.pending) return
     const message = 'Runtime Nex đã khởi động lại. Hãy gửi lại câu hỏi.'

@@ -45,11 +45,17 @@ run('AI end-to-end (Nex + engine thật + LLM giả)', () => {
     const api = new EngineApi(h)
     pid = (await api.openProject(join(tempRoot, 'proj'))).project_id
     const { job_id } = await api.startIndex(pid)
+    let state = ''
     for (;;) {
-      const job = await (await fetch(`${h.baseUrl}/v1/jobs/${job_id}`, { headers: { Authorization: `Bearer ${h.token}` } })).json() as { state: string }
-      if (['done', 'error', 'cancelled'].includes(job.state)) break
+      const job = await (await fetch(`${h.baseUrl}/v1/jobs/${job_id}`, { headers: { Authorization: `Bearer ${h.token}` } })).json() as { state: string; error?: string }
+      state = job.state
+      if (['done', 'error', 'cancelled'].includes(job.state)) {
+        if (job.state !== 'done') throw new Error(`Lập chỉ mục flow_app thất bại: ${job.state} (${job.error ?? ''})`)
+        break
+      }
       await new Promise((r) => setTimeout(r, 100))
     }
+    expect(state).toBe('done')
     llm = createFakeLlm()
     await new Promise<void>((r) => llm.listen(0, '127.0.0.1', r))
   }, 120_000)
@@ -89,6 +95,10 @@ run('AI end-to-end (Nex + engine thật + LLM giả)', () => {
         resourcesPath: '',
         engineCommand: () => engineCmd,
         getProvider: async () => accounts.nexProvider(),
+        env: {
+          ...(process.env.UV_CACHE_DIR ? { UV_CACHE_DIR: process.env.UV_CACHE_DIR } : {}),
+          ...(process.env.UV_PYTHON_INSTALL_DIR ? { UV_PYTHON_INSTALL_DIR: process.env.UV_PYTHON_INSTALL_DIR } : {})
+        },
         binPath
       })
     })
@@ -98,10 +108,10 @@ run('AI end-to-end (Nex + engine thật + LLM giả)', () => {
       await svc.closeAll()
       try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* Windows handle release */ }
     }
-    const tools = events
+    const rawTools = events
       .filter((e) => e.type === 'tool' && e.status === 'start')
-      .map((e) => (e as { name: string }).name.replace(/^nexgraph_/, ''))
-    expect(tools).toEqual(['list_flows', 'trace_flow'])
+      .map((e) => (e as { name: string }).name)
+    expect(rawTools).toEqual(['nexgraph_list_flows', 'nexgraph_trace_flow'])
     // Usage/task telemetry may follow completion; inspect the terminal result,
     // rather than coupling success to the last event in the stream.
     const done = events.findLast((e) => e.type === 'done' || e.type === 'error')
@@ -115,7 +125,7 @@ run('AI end-to-end (Nex + engine thật + LLM giả)', () => {
       expect(usage.usage.outputTokens).toBeGreaterThanOrEqual(0)
     }
     const valid = done.citations.filter((c) => c.valid)
-    expect(valid.length).toBeGreaterThanOrEqual(3)
+    expect(valid.length, `done.text=${JSON.stringify(done.text)} citations=${JSON.stringify(done.citations)}`).toBeGreaterThanOrEqual(3)
     expect(done.citations.find((c) => c.file === 'khong-co.ts')).toMatchObject({ valid: false, reason: 'file_not_found' })
     expect(valid[0].file).toBe('app.py')
   }, 90_000)

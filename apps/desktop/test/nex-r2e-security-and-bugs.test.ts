@@ -406,4 +406,23 @@ describe('R2e TDD — 4 lỗi chức năng Nex (tools, ảnh, ContextRing, đổ
     expect(rolled.conflicts).toEqual([])
     expect(rolled.restored).toContain('gen.ts')
   })
+
+  it('chờ MCP nexgraph rời trạng thái pending trước khi gửi lượt đầu (tránh hụt STARTUP_GRACE_MS 2 s trên Windows)', async () => {
+    const { root } = makeProject()
+    const { client, calls, emit } = makeClient()
+    let mcpPolls = 0
+    client.mcpServers = async () => {
+      mcpPolls++
+      return [{ name: 'nexgraph', status: mcpPolls < 3 ? 'pending' : 'connected' }]
+    }
+    const session = new NexSession({ root, client, model: { provider: 'openai', id: 'gpt-5' } })
+    session.subscribe(() => {})
+    const run = session.prompt('hỏi đồ thị')
+    // Đợi poll MCP hoàn tất rồi phát kết thúc lượt.
+    await new Promise((r) => setTimeout(r, 700))
+    expect(mcpPolls).toBe(3)
+    expect(calls.prompts).toHaveLength(1)
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_r2e' } })
+    await run
+  })
 })
