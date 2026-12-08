@@ -1,3 +1,16 @@
+# Copyright 2026 Safi Shamsi and the Graphify contributors (original PR parsing/triage logic in graphify/serve.py and graphify/prs.py)
+# Copyright 2026 Nguyễn Ngọc Tình, Nguyễn Hoàng Tùng, Võ Thành Đông (NexGraph modifications)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+#
+# Notice of modification (Apache-2.0 §4(b)):
+# This file adapts PR status parsing and deterministic triage from Graphify
+# (`graphify/serve.py` and `graphify/prs.py`, v0.9.120, Apache-2.0; see
+# `engine/third_party/graphify/NOTICE` and `NOTICE`), modified by the NexGraph
+# authors to integrate SQLite graph impact propagation and Vietnamese UI labels.
+
 """Danh sách PR mở: phân loại bằng chính hàm của graphify (`_parse_pr_dict` -> `PRInfo.status`), xung đột theo tệp
 và theo vùng ảnh hưởng trên đồ thị, triage tất định giống tool MCP `triage_prs` của graphify (`serve.py:3363`)."""
 from __future__ import annotations

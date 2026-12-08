@@ -1,3 +1,8 @@
+# Weighted reverse/forward impact propagation and 2-hop test discovery adapted from code-review-graph
+# (https://github.com/tirth8205/code-review-graph, commit 29d8bd94312a02dc85b2f4e3e6c97ebe7e768fb8,
+# MIT License, Copyright (c) 2026 Tirth Kanani; see `engine/third_party/code-review-graph/LICENSE` and `NOTICE`).
+# Modified by NexGraph contributors, 2026.
+
 """Từ vùng đổi tới nút bị đổi, nút bị ảnh hưởng (lan truyền có trọng số), test liên quan và test gap."""
 from __future__ import annotations
 

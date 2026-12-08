@@ -60,6 +60,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
       # Cấu hình luật Biome gom tại `biome.json` ở gốc repo (luật bảo mật `security/noDangerouslySetInnerHtml` bật ở mức error).
       - name: Ruff (engine)
         run: uvx ruff@0.14.0 check --select E4,E7,E9,F --ignore E741 engine/src/nexgraph_engine engine/tests
@@ -67,6 +74,12 @@ jobs:
         run: >-
           npx --yes @biomejs/biome@2.3.0 lint --diagnostic-level=error
           apps/desktop/src apps/desktop/e2e packages/contracts/src
+      # C-01: chặn phụ thuộc runtime mang giấy phép copyleft mạnh (AGPL/GPL không có linking exception/SSPL/PolyForm).
+      - name: Kiểm tra giấy phép phụ thuộc (C-01)
+        run: |
+          uv --directory engine sync --locked --no-dev
+          pnpm install --frozen-lockfile --ignore-scripts
+          node tools/ci/check-licenses.mjs
 
   # Luật phụ thuộc giữa module (ADR 0026 pha 4e): check bắt buộc thứ 8 của ruleset `main-guard`.
   # `rules:strict` thoát 1 khi còn bất kỳ vi phạm (kể cả cảnh báo vòng phụ thuộc); summary của job vẫn có bảng chi tiết.

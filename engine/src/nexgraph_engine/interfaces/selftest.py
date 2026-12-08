@@ -12,10 +12,11 @@ from nexgraph_engine.core.schema.db import connect_sqlite, load_sql
 
 
 # Grammar graphify dùng (W2). tree_sitter_vb_dotnet không có wheel cho macOS Intel nên được phép thiếu ở đó.
+# Không đóng gói tree_sitter_pascal (AGPL-3.0-only, C-01); Pascal dùng regex fallback trong graphify/extractors/pascal.py.
 GRAMMAR_MODULES = tuple(f"tree_sitter_{n}" for n in (
     "bash", "c", "c_sharp", "commonlisp", "cpp", "dart", "dm", "elixir", "embedded_template", "fortran", "go",
     "groovy", "hcl", "java", "javascript", "json", "julia", "kotlin", "language_pack", "lua", "objc", "ocaml",
-    "pascal", "php", "powershell", "python", "ruby", "rust", "scala", "solidity", "sql", "swift", "typescript",
+    "php", "powershell", "python", "ruby", "rust", "scala", "solidity", "sql", "swift", "typescript",
     "vb_dotnet", "verilog", "yaml", "zig")) + ("robot",)
 
 

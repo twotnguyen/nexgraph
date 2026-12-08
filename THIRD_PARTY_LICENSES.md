@@ -12,7 +12,11 @@ Mỗi mục ghi nguồn, giấy phép, commit được dùng và phần nào c�
   - `engine/src/graphify/extract.py` — tệp vendor đã sửa đổi so với bản gốc: chuyển dòng "AST cache:" sang `stderr` để không làm hỏng JSON của `refresh` và kênh MCP stdio (commit `e484705`); giữ dòng đầu `# Modified by NexGraph contributors, 2026`.
   - `engine/src/nexgraph_engine/interfaces/mcp/graphify_view.py` — kế thừa và điều chỉnh hàm hiển thị/truy vấn đồ thị MCP từ `graphify/serve.py` (v0.9.120) sang `SourcePolicy`, SQLite và tuyến PR của NexGraph; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
   - `apps/desktop/src/main/features/graph-pages/pages.ts` — kế thừa và điều chỉnh mẫu trang đồ thị HTML/CSS/JS từ `graphify/exporters/html.py` (v0.9.120) sang giao thức ngoại tuyến `nxpage://` không dùng CDN và CSP chặt; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
-  - `engine/src/nexgraph_engine/interfaces/hook_guard.py` (port từ `graphify/cli.py`, Apache-2.0) và dữ liệu kiểm thử `engine/tests/fixtures/mixed_corpus/`.
+  - `engine/src/nexgraph_engine/interfaces/hook_guard.py` — port logic hook-guard từ `graphify/cli.py:1131-1290` (v0.9.112+, Apache-2.0) sang kiểm tra độ mới trên SQLite và dấu dự án riêng của NexGraph; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
+  - `engine/src/nexgraph_engine/analysis/semantic/prompt.py` — kế thừa và điều chỉnh mẫu prompt phân tích ngữ nghĩa/đặt nhãn/triage từ `graphify/llm.py` và `graphify/prs.py` (v0.9.120, Apache-2.0), bổ sung rào `<untrusted_source>` và đầu ra JSON kiểm chứng; có thông báo sửa đổi Apache-2.0 §4(b) ở đầu tệp.
+  - `engine/src/nexgraph_engine/analysis/prs/listing.py` — kế thừa phân loại trạng thái PR và triage tất định từ `graphify/serve.py` và `graphify/prs.py` (v0.9.120, Apache-2.0), kết nối lan truyền ảnh hưởng trên đồ thị SQLite; có thông báo sửa đổi Apache-2.0 §4(b) ở đầu tệp.
+  - `engine/src/nexgraph_engine/analysis/export/callflow_flow.py` — điều chỉnh dựng chuỗi luồng HTML callflow từ `graphify/callflow_html.py` (v0.9.120, Apache-2.0) để chỉ in cạnh có thật trong đồ thị; có thông báo sửa đổi Apache-2.0 §4(b) ở đầu tệp.
+  - Dữ liệu kiểm thử `engine/tests/fixtures/mixed_corpus/`.
   - Mọi tệp vendor hoặc tệp kế thừa sửa tiếp đều phải mang dòng thông báo sửa đổi tương tự ở đầu tệp.
 
 Tệp `NOTICE` nguyên văn (`engine/third_party/graphify/NOTICE`):
@@ -299,7 +303,8 @@ SOFTWARE.
 - Giấy phép: MIT, Copyright (c) 2026 Tirth Kanani. Bản đầy đủ ở `engine/third_party/code-review-graph/LICENSE`.
 - Dùng ở:
   - `engine/src/nexgraph_engine/interfaces/mcp/server.py` — chép và rút gọn `_run_off_loop`, `_offload` (chạy tool ngoài vòng sự kiện, giới hạn thời gian) và cách viết hướng dẫn server định tuyến theo loại câu hỏi, từ `code_review_graph/main.py`. Đã sửa cho NexGraph.
-  - `engine/src/nexgraph_engine/analysis/flows/build.py` — port thuật toán dựng BFS và chấm điểm criticality luồng từ `code_review_graph/flows.py`. Đã sửa cho NexGraph (bỏ external calls, áp dụng lược đồ SQLite v5).
+  - `engine/src/nexgraph_engine/analysis/flows/build.py` — port thuật toán duyệt BFS, công thức chấm điểm criticality luồng và bộ 25 `SECURITY_KEYWORDS` từ `code_review_graph/flows.py`. Đã sửa cho NexGraph (bỏ hệ số external calls, chỉnh lại trọng số cho lược đồ SQLite v5+).
+  - `engine/src/nexgraph_engine/analysis/impact/params.py` và `engine/src/nexgraph_engine/analysis/impact/analyze.py` — kế thừa bộ trọng số cạnh (`CALLS=1.0`, `INHERITS=0.9`, `IMPLEMENTS=0.9`, `TESTED_BY=0.7`, `REFERENCES=0.6`, `IMPORTS=0.5`), hệ số suy giảm `DECAY=0.6`, `MAX_DEPTH=2`, quy tắc lan truyền ngược/xuôi và tìm kiểm thử 2-hop từ `code_review_graph/constants.py` và phân tích ảnh hưởng của `code-review-graph`. Đã sửa cho lược đồ SQLite của NexGraph.
 
 ## CodeRAG
 
@@ -1229,3 +1234,230 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
+
+## pathspec và certifi (MPL-2.0)
+
+Hai thư viện Python sau được đóng gói nguyên vẹn (không sửa đổi mã nguồn) vào bản đóng gói PyInstaller của engine theo giấy phép **Mozilla Public License, Version 2.0 (`MPL-2.0`)**. Theo điều 3.2 của MPL-2.0, mã nguồn tương ứng sẵn có công khai tại kho gốc của từng dự án và bản văn đầy đủ MPL-2.0 đi kèm bộ cài tại `LICENSES/MPL-2.0.txt`:
+
+- **pathspec** — phiên bản `1.1.1`, nguồn: https://github.com/cpburnz/python-pathspec, tác giả: Caleb P. Burns (`Copyright (c) Caleb P. Burns`). Dùng ở `engine/src/nexgraph_engine/analysis/query/source_policy.py` và `engine/src/graphify/detect.py` để khớp mẫu `.gitignore` và danh sách loại trừ.
+- **certifi** — phiên bản `2026.10.23`, nguồn: https://github.com/certifi/python-certifi, tác giả: Kenneth Reitz và cộng sự (gói chứng thư gốc CA của Mozilla trích từ `certdata.txt`). Dùng làm phụ thuộc TLS của `httpx`/`httpcore`.
+
+Thông báo bản quyền nguyên văn của `certifi` (`certifi-2026.10.23.dist-info/licenses/LICENSE`):
+
+```text
+This package contains a modified version of ca-bundle.crt:
+
+ca-bundle.crt -- Bundle of CA Root Certificates
+
+This is a bundle of X.509 certificates of public Certificate Authorities
+(CA). These were automatically extracted from Mozilla's root certificates
+file (certdata.txt).  This file can be found in the mozilla source tree:
+https://hg.mozilla.org/mozilla-central/file/tip/security/nss/lib/ckfw/builtins/certdata.txt
+It contains the certificates in PEM format and therefore
+can be directly used with curl / libcurl / php_curl, or with
+an Apache+mod_ssl webserver for SSL client authentication.
+Just configure this file as the SSLCACertificateFile.#
+
+***** BEGIN LICENSE BLOCK *****
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain
+one at http://mozilla.org/MPL/2.0/.
+
+***** END LICENSE BLOCK *****
+@(#) $RCSfile: certdata.txt,v $ $Revision: 1.80 $ $Date: 2011/11/03 15:11:58 $
+```
+
+## neo4j (Python Driver)
+
+- Nguồn: https://github.com/neo4j/neo4j-python-driver
+- Phiên bản: `6.4.1` (đóng gói trong PyInstaller cho chức năng xuất đồ thị tùy chọn sang Neo4j của Graphify).
+- Giấy phép: `Apache-2.0 AND Python-2.0`. Tệp `NOTICE.txt` nguyên văn (`neo4j-6.4.1.dist-info/licenses/NOTICE.txt`, chuyển tiếp theo Apache-2.0 §4(d) cả ở đây lẫn trong `NOTICE`):
+
+```text
+Neo4j
+Copyright (c) Neo4j Sweden AB (referred to in this notice as "Neo4j") [https://neo4j.com]
+
+This product includes software ("Software") developed by Neo4j
+```
+
+## tree-sitter-elixir
+
+- Nguồn: https://github.com/elixir-lang/tree-sitter-elixir
+- Phiên bản: `0.3.5` (đóng gói trong PyInstaller cho bộ trích xuất AST ngôn ngữ Elixir).
+- Giấy phép: Apache-2.0 (và MIT cho tệp sinh bởi `tree-sitter-cli`). Tệp `NOTICE` nguyên văn (`tree_sitter_elixir-0.3.5.dist-info/licenses/NOTICE`, chuyển tiếp theo Apache-2.0 §4(d) cả ở đây lẫn trong `NOTICE`):
+
+```text
+LEGAL NOTICE INFORMATION
+------------------------
+
+All the files in this distribution are copyright to the terms below.
+
+== All files in src/ except scanner.cc (generated by tree-sitter-cli)
+
+Copyright (c) 2018-2021 Max Brunsfeld
+
+The MIT License (MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+== Some file fragments in test/corpus/
+
+Copyright (c) 2021 Anantha Kumaran
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+== All other files
+
+Copyright 2021 The Elixir Team
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+## Các gói phụ thuộc Python runtime (đóng gói qua PyInstaller)
+
+Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engine/uv.lock`, kiểm tra tự động bằng `tools/ci/check-licenses.mjs` để chặn AGPL/GPL/SSPL/PolyForm) đều dùng giấy phép permissive (MIT, BSD, Apache-2.0, PSF-2.0, ISC/0BSD/Zlib/CC0-1.0) hoặc weak copyleft MPL-2.0 (`pathspec`, `certifi`). Gói `tree-sitter-pascal` (`AGPL-3.0-only`) **không** được cài đặt hay đóng gói; ngôn ngữ Pascal/Delphi dùng bộ trích xuất dự phòng bằng regex thuần Python trong `engine/src/graphify/extractors/pascal.py`.
+
+| Gói Python | Phiên bản (`uv.lock`) | Giấy phép |
+|---|---|---|
+| `annotated-doc` | `0.0.5` | MIT |
+| `annotated-types` | `0.8.0` | MIT |
+| `anyio` | `4.15.1` | MIT |
+| `attrs` | `26.1.0` | MIT |
+| `certifi` | `2026.10.23` | MPL-2.0 (xem mục riêng & `LICENSES/MPL-2.0.txt`) |
+| `cffi` | `2.1.1` | MIT-0 |
+| `click` | `8.5.0` | BSD-3-Clause |
+| `contourpy` | `1.4.0` | BSD-3-Clause |
+| `cryptography` | `50.0.2` | Apache-2.0 OR BSD-3-Clause |
+| `cycler` | `0.12.1` | BSD-3-Clause |
+| `et_xmlfile` | `2.0.0` | MIT |
+| `FalkorDB` | `1.8.2` | MIT |
+| `fastapi` | `0.162.0` | MIT |
+| `fonttools` | `4.68.0` | MIT |
+| `graspologic-native` | `1.3.1` | MIT |
+| `h11` | `0.16.0` | MIT |
+| `httpcore` | `1.0.9` | BSD-3-Clause |
+| `httpx` | `0.28.1` | BSD-3-Clause |
+| `httpx-sse` | `0.4.3` | MIT |
+| `idna` | `3.20` | BSD-3-Clause |
+| `jsonschema` | `4.26.0` | MIT |
+| `jsonschema-specifications` | `2025.9.1` | MIT |
+| `kiwisolver` | `1.5.1` | BSD-3-Clause |
+| `lxml` | `6.1.3` | BSD-3-Clause |
+| `matplotlib` | `3.11.2` | PSF-based (Matplotlib License) |
+| `mcp` | `1.30.0` | MIT |
+| `neo4j` | `6.4.1` | Apache-2.0 AND Python-2.0 (xem `NOTICE`) |
+| `networkx` | `3.7` | BSD-3-Clause |
+| `numpy` | `2.5.4` | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
+| `openpyxl` | `3.1.5` | MIT |
+| `opentelemetry-api` | `1.45.1` | Apache-2.0 |
+| `packaging` | `26.3` | Apache-2.0 OR BSD-2-Clause |
+| `pathspec` | `1.1.1` | MPL-2.0 (xem mục riêng & `LICENSES/MPL-2.0.txt`) |
+| `pillow` | `13.0.0` | MIT-CMU |
+| `pycparser` | `3.12` | BSD-3-Clause |
+| `pydantic` | `2.14.1` | MIT |
+| `pydantic-settings` | `2.16.2` | MIT |
+| `pydantic_core` | `2.50.1` | MIT |
+| `PyJWT` | `2.15.1` | MIT |
+| `pyparsing` | `3.3.3` | MIT |
+| `pypdf` | `7.0.1` | BSD-3-Clause |
+| `python-dateutil` | `3.0.0` | Apache-2.0 OR BSD-3-Clause |
+| `python-docx` | `1.2.0` | MIT |
+| `python-dotenv` | `1.2.4` | BSD-3-Clause |
+| `python-multipart` | `0.0.33` | Apache-2.0 |
+| `pytz` | `2026.6` | MIT |
+| `pywin32` *(chỉ Windows)* | `312` | PSF-2.0 |
+| `PyYAML` | `6.0.3` | MIT |
+| `RapidFuzz` | `3.14.6` | MIT |
+| `redis` | `8.1.0` | MIT |
+| `referencing` | `0.37.0` | MIT |
+| `robotframework` | `7.5.1` | Apache-2.0 |
+| `rpds-py` | `2026.9.1` | MIT |
+| `scipy` | `1.18.1` | BSD-3-Clause |
+| `six` | `1.17.0` | MIT |
+| `sse-starlette` | `3.7.0` | BSD-3-Clause |
+| `starlette` | `1.10.0` | BSD-3-Clause |
+| `tree-sitter` | `0.25.2` | MIT |
+| `tree-sitter-bash` | `0.25.1` | MIT |
+| `tree-sitter-c` | `0.24.2` | MIT |
+| `tree-sitter-c-sharp` | `0.23.5` | MIT |
+| `tree-sitter-commonlisp` | `0.4.1` | MIT |
+| `tree-sitter-cpp` | `0.23.4` | MIT |
+| `tree-sitter-dart` | `0.1.0` | MIT |
+| `tree-sitter-dm` | `0.25.4` | MIT |
+| `tree-sitter-elixir` | `0.3.5` | Apache-2.0 / MIT (xem `NOTICE`) |
+| `tree-sitter-embedded-template` | `0.25.0` | MIT |
+| `tree-sitter-fortran` | `0.6.0` | MIT |
+| `tree-sitter-go` | `0.25.0` | MIT |
+| `tree-sitter-groovy` | `0.1.2` | MIT |
+| `tree-sitter-hcl` | `1.2.0` | Apache-2.0 |
+| `tree-sitter-java` | `0.23.5` | MIT |
+| `tree-sitter-javascript` | `0.25.0` | MIT |
+| `tree-sitter-json` | `0.24.8` | MIT |
+| `tree-sitter-julia` | `0.23.1` | MIT |
+| `tree-sitter-kotlin` | `1.1.0` | MIT |
+| `tree-sitter-language-pack` | `0.11.0` | MIT OR Apache-2.0 |
+| `tree-sitter-lua` | `0.5.0` | MIT |
+| `tree-sitter-objc` | `3.0.2` | MIT |
+| `tree-sitter-ocaml` | `0.26.0` | MIT |
+| `tree-sitter-php` | `0.24.1` | MIT |
+| `tree-sitter-powershell` | `0.26.4` | MIT |
+| `tree-sitter-python` | `0.25.0` | MIT |
+| `tree-sitter-ruby` | `0.23.1` | MIT |
+| `tree-sitter-rust` | `0.24.2` | MIT |
+| `tree-sitter-scala` | `0.26.3` | MIT |
+| `tree-sitter-solidity` | `1.2.13` | MIT |
+| `tree-sitter-sql` | `0.3.11` | MIT |
+| `tree-sitter-swift` | `0.7.4` | MIT |
+| `tree-sitter-typescript` | `0.23.2` | MIT |
+| `tree-sitter-vb-dotnet` | `0.3.0` | MIT |
+| `tree-sitter-verilog` | `1.0.3` | MIT |
+| `tree-sitter-yaml` | `0.7.2` | MIT |
+| `tree-sitter-zig` | `1.1.2` | MIT |
+| `typing-inspection` | `0.4.4` | MIT |
+| `typing_extensions` | `4.16.0` | PSF-2.0 |
+| `tzdata` | `2026.6` | Apache-2.0 |
+| `uvicorn` | `0.54.0` | BSD-3-Clause |
