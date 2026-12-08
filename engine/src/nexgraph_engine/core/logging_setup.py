@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from contextlib import suppress
 from typing import TextIO
 
 PACKAGE = "nexgraph_engine"
@@ -36,10 +37,8 @@ def _utf8_stderr() -> TextIO:
     stream = sys.stderr
     reconfigure = getattr(stream, "reconfigure", None)
     if reconfigure is not None:
-        try:
+        with suppress(AttributeError, ValueError, OSError):
             reconfigure(encoding="utf-8", errors="replace")
-        except (AttributeError, ValueError, OSError):
-            pass
     return stream
 
 

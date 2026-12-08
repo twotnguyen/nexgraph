@@ -11,18 +11,21 @@ Agent native (Nex) trước đây dùng `read`/`grep`/`glob` của OpenCode: cá
 """
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 try:  # Python 3.11+: module công khai sre_* đã deprecated, bản trong `re` giữ nguyên API
-    from re import _constants as sre_constants, _parser as sre_parse
+    sre_constants: Any = importlib.import_module("re._constants")
+    sre_parse: Any = importlib.import_module("re._parser")
 except ImportError:  # pragma: no cover
-    import sre_constants  # type: ignore[no-redef]
-    import sre_parse  # type: ignore[no-redef]
+    sre_constants = importlib.import_module("sre_constants")
+    sre_parse = importlib.import_module("sre_parse")
 
 from pathspec import GitIgnoreSpec
 
@@ -353,7 +356,38 @@ def _can_consume_all(repeat_cs: frozenset[int], bridge_items: list, ignorecase: 
     return True
 
 
-def _has_unsafe_quantifiers(items: sre_parse.SubPattern | list, *, inside: bool = False, ignorecase: bool = False) -> bool:
+def _has_polynomial_repeats(seq: list[Any], *, ignorecase: bool) -> bool:
+    """Quét các lượng từ lặp mở ở cùng tầng chuỗi để chặn ReDoS đa thức (kề nhau / bắc cầu >= 3)."""
+    repeats: list[tuple[int, frozenset[int]]] = []
+    for idx, (op, arg) in enumerate(seq):
+        cs = _unbounded_repeat_charset(op, arg, ignorecase)
+        if cs is not None:
+            repeats.append((idx, cs))
+
+    for pos in range(len(repeats) - 1):
+        i1, cs1 = repeats[pos]
+        i2, cs2 = repeats[pos + 1]
+        between = seq[i1 + 1:i2]
+        if all(_is_nullable(o, a) for o, a in between) and _charsets_overlap(cs1, cs2):
+            return True
+
+    # Chuỗi >= 3 lượng từ lặp mở có thể nuốt qua đoạn nối giữa chúng → O(n^3) trở lên.
+    if len(repeats) >= 3:
+        chain_len = 1
+        for pos in range(len(repeats) - 1):
+            i1, cs1 = repeats[pos]
+            i2, cs2 = repeats[pos + 1]
+            between = seq[i1 + 1:i2]
+            if _charsets_overlap(cs1, cs2) and _can_consume_all(cs1, between, ignorecase):
+                chain_len += 1
+                if chain_len >= 3:
+                    return True
+            else:
+                chain_len = 1
+    return False
+
+
+def _has_unsafe_quantifiers(items: Any, *, inside: bool = False, ignorecase: bool = False) -> bool:
     """Phát hiện dạng ReDoS (SEC-09 / M-03):
     1. Lượng từ lồng nhau hoặc nhánh `|` trong lượng từ (hàm mũ O(2^n)).
     2. Tham chiếu ngược (`\\1`) gây quay lui hàm mũ.
@@ -383,35 +417,7 @@ def _has_unsafe_quantifiers(items: sre_parse.SubPattern | list, *, inside: bool 
         elif op in (sre_constants.ASSERT, sre_constants.ASSERT_NOT):
             if _has_unsafe_quantifiers(arg[1], inside=inside, ignorecase=ignorecase):
                 return True
-
-    # Quét các lượng từ lặp mở ở cùng tầng chuỗi để chặn ReDoS đa thức (kề nhau / bắc cầu >= 3).
-    repeats: list[tuple[int, frozenset[int]]] = []
-    for idx, (op, arg) in enumerate(seq):
-        cs = _unbounded_repeat_charset(op, arg, ignorecase)
-        if cs is not None:
-            repeats.append((idx, cs))
-
-    for pos in range(len(repeats) - 1):
-        i1, cs1 = repeats[pos]
-        i2, cs2 = repeats[pos + 1]
-        between = seq[i1 + 1:i2]
-        if all(_is_nullable(o, a) for o, a in between) and _charsets_overlap(cs1, cs2):
-            return True
-
-    # Chuỗi >= 3 lượng từ lặp mở có thể nuốt qua đoạn nối giữa chúng → O(n^3) trở lên.
-    if len(repeats) >= 3:
-        chain_len = 1
-        for pos in range(len(repeats) - 1):
-            i1, cs1 = repeats[pos]
-            i2, cs2 = repeats[pos + 1]
-            between = seq[i1 + 1:i2]
-            if _charsets_overlap(cs1, cs2) and _can_consume_all(cs1, between, ignorecase):
-                chain_len += 1
-                if chain_len >= 3:
-                    return True
-            else:
-                chain_len = 1
-    return False
+    return _has_polynomial_repeats(seq, ignorecase=ignorecase)
 
 
 def _compile(pattern: str, literal: bool, case_sensitive: bool) -> re.Pattern[str]:

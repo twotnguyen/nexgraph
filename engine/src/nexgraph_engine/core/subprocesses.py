@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -85,7 +86,7 @@ def pid_alive(pid: int) -> bool:
     """
     if pid <= 0:
         return False
-    if os.name != "nt":
+    if sys.platform != "win32":
         try:
             os.kill(pid, 0)
         except ProcessLookupError:

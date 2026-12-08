@@ -27,9 +27,7 @@ def _is_file_node(G: nx.Graph, node_id: str) -> bool:
         return True
     # Module-level function stub: labeled 'function_name()' - only has a contains edge
     # These are real functions but structurally isolated by definition; not a gap worth flagging
-    if label.endswith("()") and G.degree(node_id) <= 1:
-        return True
-    return False
+    return label.endswith("()") and G.degree(node_id) <= 1
 
 
 def god_nodes(G: nx.Graph, top_n: int = 10) -> list[dict]:
@@ -100,9 +98,7 @@ def _is_concept_node(G: nx.Graph, node_id: str) -> bool:
     if not source:
         return True
     # Has no file extension → probably a concept label, not a real file
-    if "." not in source.split("/")[-1]:
-        return True
-    return False
+    return "." not in source.split("/")[-1]
 
 
 _CODE_EXTENSIONS = {"py", "ts", "tsx", "js", "go", "rs", "java", "rb", "cpp", "c", "h", "cs", "kt", "scala", "php"}

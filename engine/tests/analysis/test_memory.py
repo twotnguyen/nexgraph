@@ -2,7 +2,7 @@
 import json
 import unicodedata
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import anyio
 import pytest
@@ -16,7 +16,7 @@ from nexgraph_engine.storage.store.publication import graph_writer
 AUTH = "lib/services/auth_service.dart#file"
 LOGIN = "lib/screens/login_screen.dart#file"
 BUTTON = "lib/widgets/primary_button.dart#file"
-NOW = datetime(2026, 11, 21, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 21, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -116,10 +116,8 @@ def test_remember_validates_input(project):
 
 def test_remember_while_indexing_is_rejected(project):
     _, db, _ = project
-    with graph_writer(db):  # khoá mà index giữ suốt lúc dựng bản tạm và công bố
-        with pytest.raises(MemoryBusy):
-            with writer(db) as conn:
-                remember(conn, "lesson", "x", [], "mcp")
+    with graph_writer(db), pytest.raises(MemoryBusy), writer(db) as conn:  # khoá mà index giữ suốt lúc dựng bản tạm và công bố
+        remember(conn, "lesson", "x", [], "mcp")
 
 
 def test_memory_survives_reindex_without_node(api, project):

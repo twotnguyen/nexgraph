@@ -6,7 +6,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Literal
 
 from nexgraph_engine.core.ids import is_valid_sha256, is_valid_uuid
@@ -78,7 +78,7 @@ class GraphStore:
              int(include_docs), int(include_media), int(include_config), int(include_images)),
         )
         self._commit()
-        return int(cur.lastrowid)
+        return self._rowid(cur)
 
     def last_scope(self) -> str | None:
         """Thư mục con của lần lập chỉ mục đầy đủ gần nhất (đã xong hoặc đang chạy); None = cả project."""
@@ -150,7 +150,8 @@ class GraphStore:
 
     def set_run_state(self, run_id: int, state: RunState, *, files_done: int | None = None,
                       files_total: int | None = None, error: str | None = None) -> None:
-        sets, args = ["trang_thai = ?"], [state]
+        sets = ["trang_thai = ?"]
+        args: list[object] = [state]
         if files_total is not None:
             sets.append("so_tep_tong = ?")
             args.append(files_total)
@@ -242,10 +243,8 @@ class GraphStore:
             # trước khi handler lỗi ghi trạng thái, tránh `set_run_state('loi')` commit lại dữ liệu dở (N3).
             if not committed:
                 if conn.in_transaction:
-                    try:
-                        conn.execute("ROLLBACK")
-                    except sqlite3.Error:
-                        pass  # SQLite đã tự rollback hoặc CSDL hỏng: lỗi COMMIT gốc mới là thứ cần báo
+                    with suppress(sqlite3.Error):
+                        conn.execute("ROLLBACK")  # SQLite đã tự rollback hoặc CSDL hỏng: lỗi COMMIT gốc mới là thứ cần báo
                 self._file_pk.clear()
                 self._node_pk.clear()
             conn.isolation_level = previous
@@ -287,8 +286,9 @@ class GraphStore:
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
             (rec.rel_path, rec.language, rec.size, rec.mtime, rec.sha256, int(rec.is_test), run_id),
         )
-        self._file_pk[rec.rel_path] = int(cur.lastrowid)
-        return int(cur.lastrowid)
+        rowid = self._rowid(cur)
+        self._file_pk[rec.rel_path] = rowid
+        return rowid
 
     def add_file_error(self, rel_path: str, kind: str, detail: str | None) -> None:
         self.conn.execute(
@@ -343,8 +343,9 @@ class GraphStore:
                 "INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, dong_bat_dau, dong_ket_thuc, la_kiem_thu,"
                 " nguon_goc, chu_ky, tai_lieu, ma_tep) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 self._node_values(n))
-            self._node_pk[n.id] = int(cur.lastrowid)
-            self._index_fts(int(cur.lastrowid), n)
+            rowid = self._rowid(cur)
+            self._node_pk[n.id] = rowid
+            self._index_fts(rowid, n)
 
     def _node_values(self, n: Node) -> tuple:
         return (n.id, n.kind.value, n.label[:255] or "?", n.qualified_name[:1024] or "?", n.line_start,
@@ -392,11 +393,9 @@ class GraphStore:
         except (KeyError, IndexError):
             return
         if source_file:
-            try:
+            with suppress(KeyError, sqlite3.Error):
                 # `loai` phải nằm trong RB4: dùng 'extract' (lỗi khi dựng cạnh), chi tiết giữ nguyên RB22.
                 self.add_file_error(source_file, "extract", f"{e.target} ({e.type.value}): {detail}")
-            except (KeyError, sqlite3.Error):
-                pass  # lỗi ghi log không được làm sập lần lập chỉ mục
 
     def add_unresolved(self, refs: Iterable[UnresolvedRef]) -> None:
         for r in refs:
@@ -431,7 +430,7 @@ class GraphStore:
     def add_community(self, name: str, cohesion: float, files: list[str]) -> int:
         cur = self.conn.execute("INSERT INTO khoi_kien_truc (ten, do_gan_ket) VALUES (?, ?)",
                                 (name[:200] or "Cụm", max(0.0, min(1.0, cohesion))))
-        block_id = int(cur.lastrowid)
+        block_id = self._rowid(cur)
         for chunk in _chunks(list(files)):
             self.conn.execute(
                 "UPDATE nut SET ma_khoi = ? WHERE ma_tep IN (SELECT ma_tep FROM tep WHERE duong_dan_tuong_doi IN"
@@ -592,7 +591,7 @@ class GraphStore:
         """Tệp có cạnh phụ thuộc tới nút loại `kinds` có `ten_day_du` thuộc `names` (nguồn gốc của mơ hồ mới)."""
         out: set[str] = set()
         kind_marks = ",".join("?" * len(kinds))
-        for chunk in _chunks(names):  # type: ignore[arg-type]
+        for chunk in _chunks(names):
             for r in self.conn.execute(
                     "SELECT DISTINCT t.duong_dan_tuong_doi FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
                     " JOIN tep t ON t.ma_tep = ns.ma_tep JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
@@ -743,8 +742,14 @@ class GraphStore:
 
     _pk = pk_of  # alias cho mã cũ
 
+    @staticmethod
+    def _rowid(cur: sqlite3.Cursor) -> int:
+        assert cur.lastrowid is not None
+        return int(cur.lastrowid)
+
     def _edge_rows(self, pks: list[int], types: set[EdgeType] | None, direction: str) -> list[sqlite3.Row]:
         marks = ",".join("?" * len(pks))
+        args: list[object]
         if direction == "out":
             where, args = f"c.ma_nut_nguon IN ({marks})", list(pks)
         elif direction == "in":
@@ -753,7 +758,7 @@ class GraphStore:
             where, args = f"(c.ma_nut_nguon IN ({marks}) OR c.ma_nut_dich IN ({marks}))", [*pks, *pks]
         if types:
             where += f" AND c.loai_canh IN ({','.join('?' * len(types))})"
-            args += [t.value for t in types]
+            args.extend(t.value for t in types)
         return self.conn.execute(
             "SELECT c.*, ns.id_nut AS src_id, nd.id_nut AS dst_id, ts.duong_dan_tuong_doi AS ev_file"
             " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"

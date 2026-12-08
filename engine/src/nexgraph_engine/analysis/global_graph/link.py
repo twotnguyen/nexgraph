@@ -272,13 +272,14 @@ def member_graph(m: Member) -> tuple[nx.Graph, dict]:
     types: dict[tuple[int, str], str] = {(r[0], r[1]): r[2] for r in c.execute("SELECT ma_nut, ten, kieu FROM kieu_bien")}
 
     def receiver_type(pk: int, recv: str) -> str | None:
-        seen = set()
-        while pk is not None and pk not in seen:  # khai báo ở hàm, rồi lớp chứa, rồi tệp
-            seen.add(pk)
-            if (pk, recv) in types:
-                found = _IDENT.match(types[(pk, recv)])
+        cur: int | None = pk
+        seen: set[int] = set()
+        while cur is not None and cur not in seen:  # khai báo ở hàm, rồi lớp chứa, rồi tệp
+            seen.add(cur)
+            if (cur, recv) in types:
+                found = _IDENT.match(types[(cur, recv)])
                 return found.group(0) if found else None
-            pk = parent.get(pk)
+            cur = parent.get(cur)
         return recv if recv[:1].isupper() else None  # gọi tĩnh `Calculator.create()`
 
     bare: list[tuple[str, str, str, int, str]] = []  # (id nút gọi, tên, tệp, dòng, ngôn ngữ)
@@ -324,7 +325,7 @@ def compute_links(members: list[Member]) -> list[dict]:
     link_cross_repo_member_calls(merged)
 
     rows = []
-    for u, v, d in merged.edges(data=True):
+    for _u, _v, d in merged.edges(data=True):
         if d.get(CROSS_REPO_CALL_MARKER):
             rows.append(_row(d["_src"], d["_tgt"], "CALLS", "member_call", d.get("confidence_score", 0.85),
                              d.get("source_file"), d.get("source_location")))
@@ -394,9 +395,10 @@ def visible_cross_repo(data_dir: Path, project_id: str, entries: list[dict], *, 
                     opened[pid] = (conn, store, ModelGraph(store, info.path) if for_model else None)
             except (sqlite3.Error, OSError, SchemaOutdatedError, SchemaVersionError, ApiError):
                 pass
-        if opened[pid] is None:
+        entry = opened[pid]
+        if entry is None:
             return False
-        _, store, model = opened[pid]
+        _, store, model = entry
         try:
             return store.get_node(node_id) is not None and (model is None or model.allows_node(node_id))
         except ApiError:  # .gitignore không đọc được: coi như bị loại

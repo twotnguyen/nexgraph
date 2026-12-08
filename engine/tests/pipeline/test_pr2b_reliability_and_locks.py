@@ -198,8 +198,7 @@ def test_graph_store_clears_pk_caches_on_atomic_rollback_and_rollback_to(tmp_pat
         sha_a = "a" * 64
         sha_b = "b" * 64
 
-        with pytest.raises(RuntimeError, match="boom"):
-            with store.atomic():
+        with pytest.raises(RuntimeError, match="boom"), store.atomic():
                 store.add_file(run_id, FileRec("a.py", "python", 10, 1, sha_a, False))
                 store.add_nodes([Node("a.py#file", NodeKind.FILE, "a.py", "a.py", "python", "a.py", 1, 1, False, Origin.AST)])
                 assert "a.py" in store._file_pk and "a.py#file" in store._node_pk

@@ -64,8 +64,10 @@ def section_edge_weights(bg, sections: list[dict]) -> dict[tuple[str, str], int]
     for src_node, tgt_node, data in bg.G.edges(data=True):
         if not should_include_edge(data):
             continue
-        src = by_community.get(community_of.get(src_node))
-        tgt = by_community.get(community_of.get(tgt_node))
+        src_cid = community_of.get(src_node)
+        tgt_cid = community_of.get(tgt_node)
+        src = by_community.get(src_cid) if src_cid is not None else None
+        tgt = by_community.get(tgt_cid) if tgt_cid is not None else None
         if src is None or tgt is None or src == tgt:
             continue
         weights[(src, tgt)] += int(data.get("weight", 1) or 1)

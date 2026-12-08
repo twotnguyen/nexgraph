@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import errno
-import os
 import sqlite3
+import sys
 import time
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from nexgraph_engine.core.schema.db import (
@@ -39,7 +39,7 @@ def graph_writer(path: Path) -> Iterator[Path]:
         raise UnsafeDatabasePathError(f"Từ chối tệp khoá symlink không an toàn: {lock_path}")
     with lock_path.open("a+b") as handle:
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
 
                 handle.seek(0)
@@ -82,10 +82,8 @@ def publish_stage(stage: sqlite3.Connection, live_path: Path, *, timeout: float 
     with closing(connect_sqlite(f"{live_path.as_uri()}?mode=rw", uri=True)) as live:
         live.execute(f"PRAGMA journal_size_limit = {WAL_SIZE_LIMIT}")
         backup_graph(stage, live, timeout=timeout)
-        try:
-            live.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.OperationalError:
-            pass  # còn độc giả đang mở: checkpoint sau (hoặc lần publish sau) sẽ cắt
+        with suppress(sqlite3.OperationalError):
+            live.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # còn độc giả đang mở: checkpoint sau sẽ cắt
 
 
 @contextmanager
@@ -101,16 +99,13 @@ def stage_graph(path: Path) -> Iterator[tuple[Path, sqlite3.Connection]]:
             file.unlink(missing_ok=True)  # dọn phần còn lại nếu engine trước bị dừng
         try:
             validate_db_path(live_path)
-            with closing(connect_sqlite(f"{live_path.as_uri()}?mode=ro", uri=True)) as live:
-                with closing(connect_sqlite(stage_path)) as copy:
-                    backup_graph(live, copy)
+            with closing(connect_sqlite(f"{live_path.as_uri()}?mode=ro", uri=True)) as live, closing(connect_sqlite(stage_path)) as copy:
+                backup_graph(live, copy)
             # Chỉ nâng cấp schema trên bản tạm để lỗi vẫn giữ nguyên bản đã công bố.
             with closing(open_graph_db(stage_path)) as stage:
                 yield live_path, stage
         finally:
             for file in scratch:
-                try:
-                    file.unlink(missing_ok=True)
-                except OSError:
+                with suppress(OSError):
                     # Lần sau dọn lại dưới khóa. Không đổi kết quả sau khi đã xuất bản.
-                    pass
+                    file.unlink(missing_ok=True)

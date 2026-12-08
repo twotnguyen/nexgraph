@@ -5,6 +5,7 @@ from __future__ import annotations
 import shlex
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from nexgraph_engine.analysis.impact.analyze import ImpactReport, analyze
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, is_test_path, language_of
@@ -31,6 +32,8 @@ def cross_repo_impact(store: GraphStore, changed: list[Node], data_dir: Path | N
         return None
     from nexgraph_engine.analysis.global_graph import link
     pid = store.project_id()
+    if pid is None:
+        return None
     # Luôn lọc theo SourcePolicy hai đầu: nhận xét PR được dán ra ngoài hoặc đưa cho AI.
     return link.visible_cross_repo(data_dir, pid, link.cross_repo_impact(data_dir, pid, [n.id for n in changed]))
 
@@ -54,9 +57,9 @@ def stale_docs(store: GraphStore, changed: list[Node], diff_paths: set[str],
         if allows_node(r["sym"]):  # tên symbol của tệp bị loại khỏi AI không được lọt qua danh sách chữ
             by_doc.setdefault(r["doc"], []).append(r["label"])
     docs = store.nodes_by_pk(list(by_doc))
-    pk_of = dict(zip(list(by_doc), docs))
-    out = [{"node": node_json(d), "symbols": sorted(set(by_doc[pk]))}
-           for pk, d in pk_of.items() if d.file not in diff_paths]
+    pk_of = dict(zip(list(by_doc), docs, strict=True))
+    out: list[dict[str, Any]] = [{"node": node_json(d), "symbols": sorted(set(by_doc[pk]))}
+                                 for pk, d in pk_of.items() if d.file not in diff_paths]
     return sorted(out, key=lambda x: (x["node"]["file"] or "", x["node"]["line_start"] or 0))[:MAX_LISTED]
 
 
@@ -304,7 +307,7 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
     deleted = {f.path for f in files if f.status == "D"}
     allows_node = model.allows_node if model is not None else (lambda _: True)
     allows = model.source.allows if model is not None else (lambda _: True)
-    detail = {
+    detail: dict[str, Any] = {
         "pr": pr_json(pr, view.get("url"), view.get("state")),
         "changed_files": [{"path": f.path, "status": f.status, "old_path": f.old_path} for f in files],
         "changed_nodes": [node_json(x) for x in report.changed_nodes],

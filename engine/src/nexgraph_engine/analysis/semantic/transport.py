@@ -53,7 +53,7 @@ class DirectTransport:
         if chunk.images:
             content = [{"type": "text", "text": chunk.user}, *(
                 {"type": "image_url", "image_url": {"url": f"data:{t};base64,{b}", "detail": "auto"}}
-                for b, t in zip(chunk.images, chunk.image_types))]
+                for b, t in zip(chunk.images, chunk.image_types, strict=True))]
         body = {"model": self.model, "stream": False,
                 "messages": [{"role": "system", "content": chunk.system}, {"role": "user", "content": content}],
                 **_openai_max_tokens_kwarg("openai", chunk.max_output_tokens)}

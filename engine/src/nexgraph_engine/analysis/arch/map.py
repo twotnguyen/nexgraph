@@ -16,20 +16,9 @@ from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE, EXTE
 MAX_EDGES = 5000
 
 
-def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int = 400) -> dict:
-    kind, _, base = (parent or "").partition(":")
-    if parent and kind != "dir":
-        raise UnknownBlock(parent)
-    all_files = [r[0] for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep ORDER BY 1")]
-    files = [f for f in all_files if f.startswith(base + "/")] if parent else all_files
-    if parent and not files:
-        raise UnknownBlock(parent)
-    symbols: Counter[str] = Counter(dict(conn.execute(
-        "SELECT t.duong_dan_tuong_doi, count(*) FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
-        " WHERE n.loai_nut <> 'file' GROUP BY 1").fetchall()))
-
-    # Cây thư mục của phạm vi: đường dẫn thư mục -> các con trực tiếp (thư mục hoặc tệp), số tệp bên dưới.
-    children: dict[str, list[tuple[str, bool]]] = defaultdict(list)   # dir -> [(đường dẫn, là_thư_mục)]
+def _build_dir_tree(files: list[str], base: str) -> tuple[dict[str, list[tuple[str, bool]]], Counter[str]]:
+    """Cây thư mục của phạm vi: đường dẫn thư mục -> các con trực tiếp (thư mục hoặc tệp), số tệp bên dưới."""
+    children: dict[str, list[tuple[str, bool]]] = defaultdict(list)
     n_files: Counter[str] = Counter()
     seen_dirs: set[str] = set()
     for f in files:
@@ -48,6 +37,61 @@ def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int =
             if d == base or d == "":
                 break
             d = posixpath.dirname(d)
+    return children, n_files
+
+
+def _assign_file_nodes(
+    files: list[str], chosen: set[tuple[str, bool]], base: str,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Ánh xạ tệp -> nút chứa nó: đi ngược từ tệp lên tới thư mục đã chọn."""
+    chosen_dirs = {p for p, d in chosen if d}
+    chosen_files = {p for p, d in chosen if not d}
+    node_of: dict[str, str] = {}
+    members: dict[str, list[str]] = defaultdict(list)
+    for f in files:
+        if f in chosen_files:
+            nid = f"file:{f}"
+        else:
+            d = posixpath.dirname(f)
+            while d and d not in chosen_dirs and d != base:
+                d = posixpath.dirname(d)
+            if d not in chosen_dirs:
+                continue
+            nid = f"dir:{d}"
+        node_of[f] = nid
+        members[nid].append(f)
+    return node_of, members
+
+
+def _file_communities(conn: sqlite3.Connection) -> dict[str, int]:
+    comm: dict[str, int] = dict(conn.execute(
+        "SELECT t.duong_dan_tuong_doi, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE n.loai_nut = 'file' AND n.ma_khoi IS NOT NULL").fetchall())
+    # Dự phòng khi nút `file` chưa có `ma_khoi` trực tiếp: bầu theo cộng đồng phổ biến nhất của ký hiệu trong tệp.
+    sym_votes: dict[str, Counter[int]] = defaultdict(Counter)
+    for rel, cid in conn.execute(
+            "SELECT t.duong_dan_tuong_doi, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.loai_nut <> 'file' AND n.ma_khoi IS NOT NULL"):
+        if rel not in comm:
+            sym_votes[rel][cid] += 1
+    for rel, counts in sym_votes.items():
+        comm[rel] = min(counts, key=lambda k: (-counts[k], k))
+    return comm
+
+
+def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int = 400) -> dict:
+    kind, _, base = (parent or "").partition(":")
+    if parent and kind != "dir":
+        raise UnknownBlock(parent)
+    all_files = [r[0] for r in conn.execute("SELECT duong_dan_tuong_doi FROM tep ORDER BY 1")]
+    files = [f for f in all_files if f.startswith(base + "/")] if parent else all_files
+    if parent and not files:
+        raise UnknownBlock(parent)
+    symbols: Counter[str] = Counter(dict(conn.execute(
+        "SELECT t.duong_dan_tuong_doi, count(*) FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE n.loai_nut <> 'file' GROUP BY 1").fetchall()))
+
+    children, n_files = _build_dir_tree(files, base)
 
     def collapse(path: str, is_dir: bool) -> tuple[str, bool]:
         while is_dir and len(children[path]) == 1:
@@ -79,36 +123,8 @@ def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int =
             if k[1]:
                 heapq.heappush(heap, (-n_files[k[0]], k[0]))
 
-    # Ánh xạ tệp -> nút chứa nó: đi ngược từ tệp lên tới thư mục đã chọn.
-    chosen_dirs = {p for p, d in chosen if d}
-    chosen_files = {p for p, d in chosen if not d}
-    node_of: dict[str, str] = {}
-    members: dict[str, list[str]] = defaultdict(list)
-    for f in files:
-        if f in chosen_files:
-            nid = f"file:{f}"
-        else:
-            d = posixpath.dirname(f)
-            while d and d not in chosen_dirs and d != base:
-                d = posixpath.dirname(d)
-            if d not in chosen_dirs:
-                continue
-            nid = f"dir:{d}"
-        node_of[f] = nid
-        members[nid].append(f)
-
-    comm: dict[str, int] = dict(conn.execute(
-        "SELECT t.duong_dan_tuong_doi, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
-        " WHERE n.loai_nut = 'file' AND n.ma_khoi IS NOT NULL").fetchall())
-    # Dự phòng khi nút `file` chưa có `ma_khoi` trực tiếp: bầu theo cộng đồng phổ biến nhất của ký hiệu trong tệp.
-    sym_votes: dict[str, Counter[int]] = defaultdict(Counter)
-    for rel, cid in conn.execute(
-            "SELECT t.duong_dan_tuong_doi, n.ma_khoi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
-            " WHERE n.loai_nut <> 'file' AND n.ma_khoi IS NOT NULL"):
-        if rel not in comm:
-            sym_votes[rel][cid] += 1
-    for rel, counts in sym_votes.items():
-        comm[rel] = min(counts, key=lambda k: (-counts[k], k))
+    node_of, members = _assign_file_nodes(files, chosen, base)
+    comm = _file_communities(conn)
     out_nodes = []
     for p, d in sorted(chosen, key=lambda it: (-n_files[it[0]] if it[1] else -1, it[0])):
         nid = f"{'dir' if d else 'file'}:{p}"
@@ -124,9 +140,11 @@ def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int =
         s, g = node_of.get(a), node_of.get(b)
         if s and g and s != g:
             agg[(s, g)][t] += n
-    edges = [{"source": s, "target": g, "weight": sum(c.values()), "types": dict(sorted(c.items()))}
-             for (s, g), c in agg.items()]
-    edges.sort(key=lambda e: (-e["weight"], e["source"], e["target"]))
+    ranked = sorted(
+        ((sum(c.values()), s, g, dict(sorted(c.items()))) for (s, g), c in agg.items()),
+        key=lambda item: (-item[0], item[1], item[2]),
+    )
+    edges = [{"source": s, "target": g, "weight": w, "types": types} for w, s, g, types in ranked]
     if len(edges) > MAX_EDGES:
         edges, truncated = edges[:MAX_EDGES], True
     return {"parent": {"id": parent, "label": base.rsplit("/", 1)[-1]} if parent else None,

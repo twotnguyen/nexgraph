@@ -17,7 +17,7 @@ TIMEOUT = 30.0
 # App đóng gói trên macOS chạy với PATH tối giản (/usr/bin:/bin) nên không thấy gh của Homebrew/bộ cài.
 EXTRA_DIRS: tuple[str, ...] = (
     ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin") if os.name != "nt"
-    else (os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "GitHub CLI"),))
+    else (os.path.join(os.environ.get("PROGRAMFILES", r"C:\Program Files"), "GitHub CLI"),))
 _SECRETS = [
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})"), "***"),
     (re.compile(r"(://)[^/\s@]+@"), r"\1***@"),

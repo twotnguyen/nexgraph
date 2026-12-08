@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Any
 
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.analysis.query.common import nodes_by_pk
@@ -24,7 +25,7 @@ def explain_json(store: GraphStore, node_id: str, limit: int = 20) -> dict:
     if node is None:
         raise ApiError(404, "unknown_node", f"Không có nút {node_id}")
     pk = store.pk_of(node_id)
-    groups = []
+    groups: list[dict[str, Any]] = []
     for direction, sql in _SIDES.items():
         by_type: dict[str, list[tuple[int, str | None]]] = {}
         for type_, other, file in store.conn.execute(sql, (pk,)):

@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import suppress
 from pathlib import Path
 
 import anyio
@@ -127,10 +128,10 @@ def parity(tmp_path_factory) -> tuple[Path, Path]:
 class StdioClient:
     """Client MCP stdio tối thiểu (như `research/cmp11-cmp.py`)."""
 
-    def __init__(self, argv: list[str], cwd: Path) -> None:
+    def __init__(self, argv: list[str], cwd: Path, stderr) -> None:
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         # stderr ra tệp tạm: PIPE không đọc sẽ đầy và làm treo tiến trình.
-        self._stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+        self._stderr = stderr
         self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=self._stderr,
                                      text=True, encoding="utf-8")
@@ -174,20 +175,21 @@ class StdioClient:
             for stream in (self.proc.stdin, self.proc.stdout):
                 if stream is not None:
                     stream.close()
-            self._stderr.close()
 
 
 @pytest.fixture(scope="module")
 def servers(parity):
     root, graph_json = parity
-    original = StdioClient([sys.executable, "-m", "graphify.serve", str(graph_json)], cwd=root)
-    ours = StdioClient([sys.executable, "-m", "nexgraph_engine.cli", "mcp", "--project", str(root)],
-                       cwd=root)
-    try:
-        yield original, ours
-    finally:
-        original.close()
-        ours.close()
+    with (tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as orig_err,
+          tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as ours_err):
+        original = StdioClient([sys.executable, "-m", "graphify.serve", str(graph_json)], cwd=root, stderr=orig_err)
+        ours = StdioClient([sys.executable, "-m", "nexgraph_engine.cli", "mcp", "--project", str(root)],
+                           cwd=root, stderr=ours_err)
+        try:
+            yield original, ours
+        finally:
+            original.close()
+            ours.close()
 
 
 # ── NG-PAR-2: 8 tool đồ thị ─────────────────────────────────────────────────
@@ -486,10 +488,8 @@ def test_project_path_outside_project_is_refused(policy_project):
     """AI chỉ được đồng ý cho dự án đang mở: `project_path` trỏ sang dự án khác bị từ chối, không đọc dữ liệu."""
     other = _other_project(policy_project.parent)
     paths = [str(other), "../B-du-an-khac"]
-    try:
+    with suppress(ValueError):  # Windows: thư mục tạm và cwd khác ổ đĩa
         paths.append(os.path.relpath(other, Path.cwd()))
-    except ValueError:  # Windows: thư mục tạm và cwd khác ổ đĩa
-        pass
     for project_path in paths:
         for tool, arguments in [("get_node", {"label": "b_private"}),
                                 ("get_section", {"label": "Riêng B"}),

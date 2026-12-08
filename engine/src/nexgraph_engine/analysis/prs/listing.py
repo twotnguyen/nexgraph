@@ -16,9 +16,10 @@ và theo vùng ảnh hưởng trên đồ thị, triage tất định giống to
 from __future__ import annotations
 
 import json
-from datetime import timezone
+from datetime import UTC
 from itertools import combinations
 from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.adapters.graphify.serve import _PR_JSON_FIELDS, _STATUS_ORDER, PRInfo, _parse_pr_dict
 
@@ -75,7 +76,7 @@ def pr_json(pr: PRInfo, url: str | None = None, state: str | None = None) -> dic
     status = state if state in ("CLOSED", "MERGED") else pr.status  # PR đã đóng/merge không được gán READY
     return {"number": pr.number, "title": pr.title, "branch": pr.branch, "base": pr.base_branch,
             "author": pr.author, "draft": pr.is_draft, "review": pr.review_decision or None, "ci": pr.ci_status,
-            "updated_at": pr.updated_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "updated_at": pr.updated_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             "days_old": pr.days_old, "status": status, "url": url}
 
 
@@ -105,12 +106,16 @@ def list_prs_json(store: GraphStore, root: Path, limit: int = 50, *, base: str |
     gh.verify_repo(repo, info.get("repo"))
     target_base = base_filter or info["default_branch"]
     raw = _json(root, ["pr", "list", "--state", "open", "--limit", str(limit), "--json", FIELDS + ",files"])
-    prs, marks = [], {}
+    prs: list[dict[str, Any]] = []
+    marks: dict[int, tuple[set[str], set[str], set[str]]] = {}
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
         pr = parse_pr(item, target_base)
-        files = sorted({f.get("path") for f in item.get("files") or [] if isinstance(f, dict) and f.get("path")})
+        files: list[str] = sorted({
+            path for f in item.get("files") or []
+            if isinstance(f, dict) and isinstance((path := f.get("path")), str) and path
+        })
         if model is not None:
             files = [f for f in files if model.source.allows(f)]
         changed, nodes = changed_and_footprint(store, files)
@@ -121,13 +126,13 @@ def list_prs_json(store: GraphStore, root: Path, limit: int = 50, *, base: str |
         marks[pr.number] = (set(files), changed, nodes)
     # Xung đột = cùng tệp hoặc cùng nút đổi trực tiếp. Trùng vùng ảnh hưởng chỉ là điểm "liên quan": qua các nút hub,
     # gần như mọi cặp PR đều trùng, nên không dùng để báo xung đột.
-    conflicts = []
+    conflicts: list[dict[str, Any]] = []
     for a, b in combinations([p for p in prs if p["status"] != "WRONG-BASE"], 2):
         (fa, ca, ia), (fb, cb, ib) = marks[a["number"]], marks[b["number"]]
-        files, changed = fa & fb, ca & cb
-        if files or changed:
-            conflicts.append({"a": a["number"], "b": b["number"], "files": sorted(files)[:20], "nodes": len(changed),
-                              "related": len(ia & ib)})
+        shared_files, shared_changed = fa & fb, ca & cb
+        if shared_files or shared_changed:
+            conflicts.append({"a": a["number"], "b": b["number"], "files": sorted(shared_files)[:20],
+                              "nodes": len(shared_changed), "related": len(ia & ib)})
     conflicts.sort(key=lambda c: (-len(c["files"]), -c["nodes"], -c["related"], c["a"], c["b"]))
     return {**info, "base": target_base, "prs": prs, "conflicts": conflicts[:MAX_CONFLICTS],
             "conflicts_truncated": len(conflicts) > MAX_CONFLICTS, "truncated": len(prs) >= limit}

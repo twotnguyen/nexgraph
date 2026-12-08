@@ -153,7 +153,7 @@ def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
 
     node_pks = [r["ma_nut"] for r in step_rows]
     caller_pks = [r["ma_nut_goi"] for r in step_rows if r["ma_nut_goi"] is not None]
-    nodes_by_pk = dict(zip(node_pks, store.nodes_by_pk(node_pks))) if node_pks else {}
+    nodes_by_pk = dict(zip(node_pks, store.nodes_by_pk(node_pks), strict=True)) if node_pks else {}
     owners = _owners_by_pk(store.conn, [*node_pks, *caller_pks])
 
     steps = [
@@ -199,7 +199,7 @@ def trace_from_json(store: GraphStore, node_id: str) -> dict[str, Any]:
     step_pks = [s.pk for s in raw_steps]
     caller_pks = [s.caller_pk for s in raw_steps if s.caller_pk is not None]
     all_needed_pks = list(set(step_pks + caller_pks))
-    nodes_map = dict(zip(all_needed_pks, store.nodes_by_pk(all_needed_pks))) if all_needed_pks else {}
+    nodes_map = dict(zip(all_needed_pks, store.nodes_by_pk(all_needed_pks), strict=True)) if all_needed_pks else {}
     owners = _owners_by_pk(store.conn, all_needed_pks)
     files = {nodes_map[s.pk].file for s in raw_steps if s.pk in nodes_map and nodes_map[s.pk].file}
     summary = {
