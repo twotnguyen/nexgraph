@@ -1,6 +1,6 @@
 # Kiến trúc NexGraph
 
-Tài liệu mô tả kiến trúc hiện hành của NexGraph (cập nhật 08/12/2026, phiên bản **0.2.0-alpha.6**) và bổ sung cho [SRS](SRS.md), [mô hình dữ liệu](data-model.md), [trợ lý AI](../ai-workbench.md) và [ranh giới module](../module-boundaries.md). Bản bàn giao là ứng dụng **Electron độc lập tích hợp trình soạn thảo Monaco** (nhánh thử nghiệm Code-OSS trước đây đã ngừng và gỡ khỏi kho mã nguồn).
+Tài liệu mô tả kiến trúc hiện hành của NexGraph (cập nhật 08/12/2026, phiên bản **0.2.0-alpha.7**) và bổ sung cho [SRS](SRS.md), [mô hình dữ liệu](data-model.md), [trợ lý AI](../ai-workbench.md) và [ranh giới module](../module-boundaries.md). Bản bàn giao là ứng dụng **Electron độc lập tích hợp trình soạn thảo Monaco** (nhánh thử nghiệm Code-OSS trước đây đã ngừng và gỡ khỏi kho mã nguồn).
 
 ## 1. Thành phần và ranh giới tiến trình
 

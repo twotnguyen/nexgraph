@@ -7,7 +7,7 @@ Một trang cho người phát hành (hiện là Tình). Tệp này gom các bư
 Không tạo tag khi còn bất kỳ điều kiện nào dưới đây chưa đạt:
 
 - Workflow trên `main` có đủ `version-check` (so tag với bốn nguồn version), job `release` chờ đủ `lint`, `module-rules`, `version-check`, `engine`, `desktop`, `package`, và tự gắn `--prerelease` khi tag có dấu `-` (đã có từ #60).
-- Phiên bản mới đã được đồng bộ ở bốn tệp nguồn cộng `engine/uv.lock` (bản hiện hành: `0.2.0-alpha.6` / engine `0.2.0a6`).
+- Phiên bản mới đã được đồng bộ ở bốn tệp nguồn cộng `engine/uv.lock` (bản hiện hành: `0.2.0-alpha.7` / engine `0.2.0a7`).
 - Mọi lỗi chặn (blocker/Important) của lượt nghiệm thu trước đã merge vào `main`.
 - CI của **commit merge cuối trên `main`** xanh đủ **8 job**: 6 check bắt buộc của PR (`lint`, `module-rules`, `engine (macos-latest)`, `engine (windows-latest)`, `desktop (macos-latest)`, `desktop (windows-latest)`) cộng `package (macos-latest)` và `package (windows-latest)` (chạy đủ trên `main` và tag; trên PR chỉ chạy khi đổi tệp đóng gói hoặc dependency). Ngoài ra còn job `e2e` (macOS) và `audit` (không chặn merge). Job `release` chỉ chạy khi có tag.
 - Bản dựng từ `main` cuối đã được nghiệm thu: cài đúng bộ cài, làm checklist trên máy macOS (và Windows nếu có máy), biên bản trong [acceptance/](acceptance/) ghi Đạt các mục chặn. Biên bản của bản trước **không thay** cho lượt nghiệm thu bộ cài dựng từ commit mới.
@@ -33,12 +33,12 @@ Phải khớp nhau; sau #60, job `version-check` (và `package`) gọi `tools/ci
 | Tệp | Trường | Ghi chú |
 |---|---|---|
 | `package.json` (gốc) | `"version"` | Từ đợt V1 (24/11/2026) đã về cùng số với app; trước đó lệch (0.1.0 so với 0.1.2) |
-| `apps/desktop/package.json` | `"version"` | Nguồn cho tên tệp bộ cài và bước kiểm tag; viết theo semver (vd. `0.2.0-alpha.6`) |
-| `engine/pyproject.toml` | `version` | `nexgraph-engine`; viết theo PEP 440 (vd. `0.2.0a6`) |
+| `apps/desktop/package.json` | `"version"` | Nguồn cho tên tệp bộ cài và bước kiểm tag; viết theo semver (vd. `0.2.0-alpha.7`) |
+| `engine/pyproject.toml` | `version` | `nexgraph-engine`; viết theo PEP 440 (vd. `0.2.0a7`) |
 | `engine/src/nexgraph_engine/__init__.py` | `__version__` | Giá trị engine trả ở `/v1/health` và hiện trên thanh trạng thái app; cùng dạng PEP 440 |
 | `engine/uv.lock` | `[[package]] name = "nexgraph-engine"` → `version` | Cập nhật bằng `cd engine && uv lock` sau khi sửa pyproject; chỉ đổi dòng version của gói, không nâng phụ thuộc |
 
-Bản alpha dùng semver ở hai `package.json` và PEP 440 ở phía Python: ví dụ `0.2.0-alpha.6` ↔ `0.2.0a6`. `engine/tests/repo/test_version_consistency.py` so bốn tệp (và `uv.lock`) khớp nhau, nên bump sót sẽ đỏ ngay ở `pytest`.
+Bản alpha dùng semver ở hai `package.json` và PEP 440 ở phía Python: ví dụ `0.2.0-alpha.7` ↔ `0.2.0a7`. `engine/tests/repo/test_version_consistency.py` so bốn tệp (và `uv.lock`) khớp nhau, nên bump sót sẽ đỏ ngay ở `pytest`.
 
 Kiểm nhanh trước khi commit:
 
@@ -64,7 +64,7 @@ Commit dạng `chore: phát hành <version>`, mở PR, chờ 6 check bắt buộ
 Chỉ tạo tag khi **mục 0** đã đạt hết. Tag gắn vào **đúng `ACCEPTED_SHA`** đã nghiệm thu — không gắn `HEAD` sau `git pull`, không gắn nhánh PR hay commit chưa merge:
 
 ```sh
-# ACCEPTED_SHA lấy từ mục 0; ví dụ <version> = 0.2.0-alpha.6
+# ACCEPTED_SHA lấy từ mục 0; ví dụ <version> = 0.2.0-alpha.7
 test "$(git rev-parse origin/main)" = "$ACCEPTED_SHA" \
   || { echo "main khác ACCEPTED_SHA — dừng, xem mục 0"; exit 1; }
 git tag -a "v<version>" "$ACCEPTED_SHA" -m "NexGraph <version>"
@@ -82,7 +82,7 @@ gh run list --commit "$ACCEPTED_SHA" --limit 5 \
 
 Run của tag phải có `headBranch` = `v<version>`, `event` = `push`, `headSha` = `ACCEPTED_SHA`; các job `lint`/`module-rules`/`version-check`/`engine`/`desktop`/`package` phải xanh trước khi `release` chạy. Run có `headSha` khác là tag gắn sai chỗ: xoá tag trên GitHub, sửa, làm lại.
 
-Bản alpha dùng tag đúng chuỗi `v<version>` (vd. `v0.2.0-alpha.6`; CI so **tuyệt đối** với `version` trong `apps/desktop/package.json`):
+Bản alpha dùng tag đúng chuỗi `v<version>` (vd. `v0.2.0-alpha.7`; CI so **tuyệt đối** với `version` trong `apps/desktop/package.json`):
 
 - Job `version-check` chạy trước và chặn `release` nếu tag không khớp version ở cả bốn nguồn.
 - Tag có dấu `-` (`0.2.0-alpha.1`, `-beta.N`, `-rc.N`) thì job `release` gọi `gh release create … --prerelease` **ngay khi tạo Release** — không có khoảng thời gian bản alpha bị xếp là bản thường.

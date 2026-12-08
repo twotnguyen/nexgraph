@@ -1,6 +1,6 @@
 # Kế hoạch kiểm thử NexGraph 0.2.0
 
-Áp dụng cho bản ứng viên **0.2.0** (hiện hành: `0.2.0-alpha.6`, bản ổn định gần nhất: `0.1.2`). Mục tiêu: chứng minh F1–F16 và các yêu cầu phi chức năng trong [SRS](../srs/SRS.md) đạt trên bản cài thật ở cả hai hệ điều hành, và ghi lại bằng chứng đủ để bảo vệ trước hội đồng.
+Áp dụng cho bản ứng viên **0.2.0** (hiện hành: `0.2.0-alpha.7`, bản ổn định gần nhất: `0.1.2`). Mục tiêu: chứng minh F1–F16 và các yêu cầu phi chức năng trong [SRS](../srs/SRS.md) đạt trên bản cài thật ở cả hai hệ điều hành, và ghi lại bằng chứng đủ để bảo vệ trước hội đồng.
 
 ## 1. Phạm vi
 
