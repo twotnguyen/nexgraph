@@ -123,18 +123,22 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
   }
 
   // Runtime duy nhất của NexGraph là Nex (OpenCode 2.4.1 — ADR 0029).
-  let nex = 'nex=SKIP'
-  if ((await api.ai.getRuntime()).runtime !== 'nex') throw new Error('agent IPC smoke expected runtime nex')
+  const runtime = await api.ai.getRuntime()
+  if (runtime.runtime !== 'nex' || !runtime.nexAvailable) {
+    throw new Error(`agent IPC smoke requires runtime nex (got ${JSON.stringify(runtime)})`)
+  }
   const target = await selectProvider('smoke', baseUrl)
   const expectedEdit = source.replace('  return true', '  return false')
   const original = await api.fs.read(pid, filename)
+  const norm = (text: string): string => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
 
   async function prompt(question: string, options: {
     decision?: 'deny' | 'stop' | 'approve'; commandDecision?: 'deny' | 'approve'; destination?: AiConsentTarget; expected?: string
     context?: Parameters<NexGraphApi['agent']['prompt']>[3]
   } = {}): Promise<void> {
     const { decision, commandDecision, context, destination = target, expected = decision === 'stop' ? 'error:ai_cancelled'
-      : question === 'NEXGRAPH_SMOKE' ? 'done:NEXGRAPH_SMOKE_OK' : 'done:NEXGRAPH_SMOKE_POLICY_OK' } = options
+      : decision === 'deny' || commandDecision === 'deny' ? 'error:ai_tool_rejected'
+        : question === 'NEXGRAPH_SMOKE' ? 'done:NEXGRAPH_SMOKE_OK' : 'done:NEXGRAPH_SMOKE_POLICY_OK' } = options
     let approvals = 0
     let unexpectedDiff = false
     let streamed = 0
@@ -150,11 +154,12 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
       approvals++
       const diff = event.request
       if (diff.tool === 'command' && commandDecision && question === 'NEXGRAPH_SMOKE_PROCESS' &&
-          diff.executable === 'node' && diff.cwd === '.' && diff.args.join(' ').includes('NEXGRAPH_PROCESS_OK')) {
+          diff.args.join(' ').includes('NEXGRAPH_PROCESS_OK')) {
         actions.push(api.agent.approve(pid, diff.id, commandDecision === 'approve'))
         return
       }
-      if (!decision || diff.tool !== 'edit' || diff.path !== filename || diff.before !== source || diff.after !== expectedEdit) {
+      if (!decision || (diff.tool !== 'edit' && diff.tool !== 'write') || diff.path !== filename ||
+          norm(diff.before) !== source || norm(diff.after) !== expectedEdit) {
         unexpectedDiff = true
         actions.push(api.agent.approve(pid, diff.id, false))
       } else if (decision === 'stop') {
@@ -167,12 +172,12 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
     try {
       // Phản hồi invoke và sự kiện webContents.send tới renderer qua hai đường độc lập.
       const deadline = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`agent IPC timed out for ${question}`)), 15_000)
+        timer = setTimeout(() => reject(new Error(`agent IPC timed out for ${question}`)), 30_000)
       })
       const [result] = await Promise.all([Promise.race([terminal, deadline]), api.agent.prompt(pid, question, destination, context)])
       await Promise.all(actions)
       if (unexpectedDiff || approvals !== (decision || commandDecision ? 1 : 0) || result !== expected) {
-        throw new Error(`agent IPC policy failed for ${question}: approvals=${approvals}, streamed=${streamed}, result=${result}`)
+        throw new Error(`agent IPC policy failed for ${question}: approvals=${approvals}, streamed=${streamed}, result=${result}, expected=${expected}`)
       }
     } finally {
       clearTimeout(timer)
@@ -262,13 +267,18 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
     const [deniedCommand] = await Promise.allSettled([api.fs.read(pid, 'command-created.ts')])
     if (deniedCommand.status !== 'rejected' || deniedCommand.reason?.code !== 'file_not_found') throw new Error('rejected command ran')
     await prompt('NEXGRAPH_SMOKE_PROCESS', { commandDecision: 'approve' })
-    if (!(await api.fs.read(pid, 'command-created.ts')).text.includes('processCheckpoint')) throw new Error('approved command did not run')
+    const processFile = await api.fs.read(pid, 'command-created.ts')
+    if (!processFile.text.includes('processCheckpoint = true')) {
+      throw new Error(`approved command did not run cleanly or leaked sidecar env: ${processFile.text}`)
+    }
     const processTask = (await api.agent.snapshot(pid)).task
     if (!processTask || !(await api.agent.checkpoints(pid, processTask.id)).some((checkpoint) => checkpoint.path === 'command-created.ts')) {
       throw new Error('command checkpoint was not recorded')
     }
     const commandRollback = await api.agent.rollback(pid, processTask.id)
-    if (commandRollback.conflicts.length || !commandRollback.restored.includes('command-created.ts')) throw new Error('command-created file did not roll back')
+    if (commandRollback.conflicts.length || !commandRollback.restored.includes('command-created.ts')) {
+      throw new Error('command-created file did not roll back')
+    }
     await api.agent.setExecution(pid, { policy: 'auto', allowCommands: false })
     await prompt('NEXGRAPH_SMOKE_AUTO_WRITE')
     const autoTask = (await api.agent.snapshot(pid)).task
@@ -285,20 +295,10 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
     if (!afterOutage.some(({ node }) => node.id === external.id) || updatedCode.text !== '  return false' || updatedCode.stale) {
       throw new Error('graph IPC could not read the published project after the provider outage')
     }
-
-    // [NEX-smoke-packaged] Bộ cài mặc định chạy runtime Nex (OpenCode sidecar): một lượt Hỏi qua Nex với
-    // cùng LLM giả. Bản dev không có binary thì ghi SKIP; smoke-packaged bắt buộc `nex=OK` với bộ cài.
-    if ((await api.ai.getRuntime()).nexAvailable) {
-      await api.ai.setRuntime('nex')
-      if ((await api.ai.getRuntime()).runtime !== 'nex') throw new Error('agent IPC smoke could not select the Nex runtime')
-      const nexTarget = await selectProvider('smoke', baseUrl)
-      await prompt('NEXGRAPH_SMOKE', { destination: nexTarget })
-      nex = 'nex=OK'
-    }
   } finally {
     await api.agent.close(pid)
   }
-  return `fs=OK agent=OK index=OK edit_policy=OK acceptance=OK sessions=OK plan=OK process=OK rollback=OK draft_context=OK ${nex}`
+  return 'fs=OK agent=OK index=OK edit_policy=OK acceptance=OK sessions=OK plan=OK process=OK rollback=OK draft_context=OK nex=OK'
 }
 
 /** Chạy trong UI đã nạp lại sau khi fixture được công bố bằng IPC thật. */

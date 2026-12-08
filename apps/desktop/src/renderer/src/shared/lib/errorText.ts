@@ -14,6 +14,9 @@ const knownErrors: Record<string, true> = {
   'Không kết nối được tới nhà cung cấp AI.': true,
   'Trợ lý AI gặp lỗi': true,
   'Model miễn phí từ chối yêu cầu: đã hết hạn mức miễn phí hoặc chưa đăng nhập. Vào Kết nối AI → Nex để đăng nhập, hoặc chọn model khác.': true,
+  'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.': true,
+  'Runtime Nex (OpenCode) chưa được cấu hình.': true,
+  'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.': true,
   'Đã dừng': true,
   'Nhà cung cấp AI đã thay đổi. Hãy kiểm tra đích nhận và gửi lại câu hỏi.': true,
   'Chưa chọn model hoặc model không còn': true,
@@ -156,6 +159,7 @@ export const codeErrors: Record<string, string> = {
   runtime_switch_blocked: 'Không đổi runtime khi trợ lý đang chạy hoặc đang chờ duyệt. Hãy dừng lượt hiện tại trước.',
   ai_not_configured: 'Chưa cấu hình trợ lý AI',
   session_not_found: 'Hội thoại không thuộc tài khoản và dự án đang chọn',
+  session_readonly: 'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.',
   unapproved_task: 'Chỉ chạy được task khai trong .vscode/tasks.json hoặc .nexgraph/tasks.json của dự án.',
   // Mã của engine (#48/#52): câu engine trả là tiếng Việt (CSDL đồ thị) hoặc tiếng Anh (nguồn URL),
   // nên renderer dịch theo mã cho cả hai chiều.

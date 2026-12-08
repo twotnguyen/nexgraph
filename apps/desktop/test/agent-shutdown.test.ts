@@ -6,7 +6,7 @@ import type { EngineApi } from '../src/main/platform/engine/api'
 import { AgentService, type PiSession, type SessionSpec } from '../src/main/features/agent/session'
 import { createNexSession } from '../src/main/features/agent/nex/runtime'
 
-const TARGET = { provider: 'nexgraph-custom', baseUrl: 'https://test.example/v1' }
+const TARGET = { runtime: 'nex' as const, provider: 'nexgraph-custom', baseUrl: 'https://test.example/v1' }
 const dirs: string[] = []
 const makeTmp = (prefix: string) => {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -158,13 +158,10 @@ describe('AgentService.closeAll & createNexSession shutdown', () => {
       cwd: root,
       agentDir: join(base, 'agent'),
       tools: [],
-      extension: () => {},
       modelRuntime: {} as never,
       model: { ...TARGET, id: 'm1' } as never,
       projectId: 'p1',
-      signal: controller.signal,
-      assertDispatch: () => {},
-      assertRequest: () => {}
+      signal: controller.signal
     } satisfies SessionSpec, {
       dataDir: join(base, 'data'),
       isPackaged: false,

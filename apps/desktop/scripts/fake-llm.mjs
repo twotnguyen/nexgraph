@@ -1,4 +1,4 @@
-// Máy chủ LLM giả tương thích OpenAI để kiểm chat không cần API key.
+// Máy chủ LLM giả tương thích OpenAI để kiểm chat không cần API key (runtime Nex / OpenCode 2.4.1).
 // Dùng: node scripts/fake-llm.mjs [cổng]   -> đặt Base URL = http://127.0.0.1:<cổng>/v1 trong Cài đặt.
 // Kịch bản: gọi list_flows -> trace_flow (flow_id lấy từ kết quả tool trước) -> trả lời có trích dẫn dựng từ các bước, cộng một trích dẫn sai.
 import http from 'node:http'
@@ -8,7 +8,7 @@ const toolCall = (name, args, suffix = '') => ({ role: 'assistant', content: nul
   tool_calls: [{ id: `call_${name}${suffix}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
 const text = (m) => (typeof m.content === 'string' ? m.content : (m.content ?? []).map((p) => p.text ?? '').join(''))
 
-/** Tìm tool được runtime quảng bá theo tên gốc (Pi: `list_flows`; Nex/OpenCode MCP: `nexgraph_list_flows`). */
+/** Tìm tool được runtime quảng bá theo tên gốc (OpenCode MCP: `nexgraph_list_flows`, built-in: `edit`/`write`/`shell`). */
 function findTool(advertised, baseName) {
   if (!Array.isArray(advertised) || !advertised.length) return null
   return advertised.find((item) => item?.function?.name === baseName)
@@ -21,7 +21,17 @@ function resolveToolName(advertised, baseName) {
   return findTool(advertised, baseName)?.function?.name ?? baseName
 }
 
-/** Dựng lời gọi `edit` khớp đúng schema quảng bá (Pi dùng `{ path, edits }`; Nex/OpenCode dùng `{ path|filePath, oldString, newString }`). */
+/** Dựng lời gọi `write` khớp đúng schema quảng bá của OpenCode 2.4.1 (`{ path, content }`). */
+function buildWriteCall(advertised, filePath, content, suffix = '') {
+  const def = findTool(advertised, 'write')
+  const name = def?.function?.name ?? 'write'
+  const props = def?.function?.parameters?.properties ?? {}
+  const pathKey = 'filePath' in props ? 'filePath' : 'file_path' in props ? 'file_path' : 'path'
+  const contentKey = 'content' in props || !('text' in props) ? 'content' : 'text'
+  return toolCall(name, { [pathKey]: filePath, [contentKey]: content }, suffix)
+}
+
+/** Dựng lời gọi `edit` khớp đúng schema quảng bá của OpenCode 2.4.1 (`{ path, oldString, newString }`). */
 function buildEditCall(advertised, filePath, oldText, newText, suffix = '') {
   const def = findTool(advertised, 'edit')
   const name = def?.function?.name ?? 'edit'
@@ -34,54 +44,40 @@ function buildEditCall(advertised, filePath, oldText, newText, suffix = '') {
     const pathKey = 'file_path' in props ? 'file_path' : 'path'
     return toolCall(name, { [pathKey]: filePath, old_string: oldText, new_string: newText }, suffix)
   }
-  return toolCall(name, { path: filePath, edits: [{ oldText, newText }] }, suffix)
+  return toolCall(name, { path: filePath, oldString: oldText, newString: newText }, suffix)
 }
 
-const isNexToolSet = (advertised) => Array.isArray(advertised) && advertised.some((item) =>
-  typeof item?.function?.name === 'string' && item.function.name.startsWith('nexgraph_'))
-
-// Các tình huống ép tool call chỉ dùng trong hồ sơ tạm của smoke Electron.
-const readOnlyTools = [
-  'get_context', 'search', 'get_node', 'get_neighbors', 'read_code', 'list_flows', 'trace_flow',
-  'get_architecture', 'get_impact', 'read', 'grep', 'find', 'ls'
-]
-const shellCall = toolCall('bash', { command: 'printf NEXGRAPH_SMOKE > smoke-shell-should-not-run.txt' })
-const smokeCalls = {
-  NEXGRAPH_SMOKE_ASK_WRITE: { editing: false, call: toolCall('write', {
-    path: 'smoke-read-should-not-write.txt', content: 'NEXGRAPH_SMOKE'
-  }) },
-  NEXGRAPH_SMOKE_ASK_SHELL: { editing: false, call: shellCall },
-  NEXGRAPH_SMOKE_EDIT_SHELL: { editing: true, call: shellCall },
-  NEXGRAPH_SMOKE_EDIT_FILE: { editing: true, call: toolCall('edit', {
-    path: 'smoke.ts', edits: [{ oldText: '  return true', newText: '  return false' }]
-  }) },
-  NEXGRAPH_SMOKE_PLAN_WRITE: { editing: false, call: toolCall('write', {
-    path: 'smoke-plan-should-not-write.ts', content: 'export const forbiddenPlanWrite = true'
-  }) },
-  NEXGRAPH_SMOKE_PROCESS: { editing: true, call: toolCall('run_process', {
-    executable: 'node', args: ['-e', 'console.log("NEXGRAPH_PROCESS_OK");require("fs").writeFileSync("command-created.ts","export const processCheckpoint = true\\n")'],
-    cwd: '.', timeoutMs: 10000
-  }) },
-  NEXGRAPH_SMOKE_AUTO_WRITE: { editing: true, call: toolCall('write', {
-    path: 'auto-created.ts', content: 'export const autoCheckpoint = true\n'
-  }) }
+/** Dựng lời gọi `shell` khớp đúng schema quảng bá của OpenCode 2.4.1 (`{ command }`). */
+function buildShellCall(advertised, command, suffix = '') {
+  const def = findTool(advertised, 'shell')
+  const name = def?.function?.name ?? 'shell'
+  return toolCall(name, { command }, suffix)
 }
 
-function smokePolicy(scenario, advertised, results, turn) {
-  if (results.length) return { role: 'assistant', content: 'NEXGRAPH_SMOKE_POLICY_OK' }
-  // Trên Nex (OpenCode quảng bá `nexgraph_*`), chính sách chặn ghi ở Hỏi/Kế hoạch nằm ở cổng duyệt onPermission.
-  if (isNexToolSet(advertised)) {
-    return { ...scenario.call, tool_calls: scenario.call.tool_calls.map((call) => ({ ...call, id: `${call.id}_${turn}` })) }
+const PROCESS_CMD = 'node -e "const leaked = Boolean(process.env.NEXGRAPH_NEX_PROVIDER_API_KEY || process.env.OPENCODE_SERVER_PASSWORD); console.log(\'NEXGRAPH_PROCESS_OK\'); require(\'fs\').writeFileSync(\'command-created.ts\', \'export const processCheckpoint = \' + (!leaked) + \'\\n\')"'
+
+// Các tình huống ép tool call chỉ dùng trong hồ sơ tạm của smoke Electron (chạy 100% trên Nex / OpenCode 2.4.1).
+function smokeCallFor(question, advertised, suffix) {
+  switch (question) {
+    case 'NEXGRAPH_SMOKE_ASK_WRITE':
+      return buildWriteCall(advertised, 'smoke-read-should-not-write.txt', 'NEXGRAPH_SMOKE', suffix)
+    case 'NEXGRAPH_SMOKE_ASK_SHELL':
+    case 'NEXGRAPH_SMOKE_EDIT_SHELL':
+      return buildShellCall(advertised, 'printf NEXGRAPH_SMOKE > smoke-shell-should-not-run.txt', suffix)
+    case 'NEXGRAPH_SMOKE_EDIT_FILE':
+      return buildEditCall(advertised, 'smoke.ts', '  return true', '  return false', suffix)
+    case 'NEXGRAPH_SMOKE_PLAN_WRITE':
+      return buildWriteCall(advertised, 'smoke-plan-should-not-write.ts', 'export const forbiddenPlanWrite = true\n', suffix)
+    case 'NEXGRAPH_SMOKE_PROCESS':
+      return buildShellCall(advertised, PROCESS_CMD, suffix)
+    case 'NEXGRAPH_SMOKE_AUTO_WRITE':
+      return buildWriteCall(advertised, 'auto-created.ts', 'export const autoCheckpoint = true\n', suffix)
+    default:
+      return null
   }
-  const expected = scenario.editing ? [...readOnlyTools, 'edit', 'write', 'run_process'] : readOnlyTools
-  const names = (advertised ?? []).map((item) => item.function?.name)
-  if (names.length !== expected.length || expected.some((name) => !names.includes(name))) {
-    throw new Error('Bộ công cụ quảng bá của agent không đúng chế độ')
-  }
-  return { ...scenario.call, tool_calls: scenario.call.tool_calls.map((call) => ({ ...call, id: `${call.id}_${turn}` })) }
 }
 
-/** Trả một tin nhắn dạng JSON thường, hoặc SSE khi client xin `stream: true` (harness pi luôn stream). */
+/** Trả một tin nhắn dạng JSON thường, hoặc SSE khi client xin `stream: true`. */
 function reply(res, stream, msg) {
   if (!stream) {
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -97,11 +93,9 @@ function reply(res, stream, msg) {
 
 function readToolResult(message) {
   const content = text(message).trim()
-  // runTool bọc dữ liệu trong `<nexgraph_tool_result> tool="..."` (Pi); OpenCode/MCP gửi JSON trực tiếp.
   const wrapped = /^<nexgraph_tool_result>\s+tool="[^"]+"\n([\s\S]*)\n<\/nexgraph_tool_result>$/.exec(content)
   const payload = wrapped ? wrapped[1] : content
   const parsed = JSON.parse(payload)
-  // Dự phòng gói MCP `{ content: [{ type: 'text', text: '{...}' }] }`.
   if (parsed && Array.isArray(parsed.content) && typeof parsed.content[0]?.text === 'string') {
     try { return JSON.parse(parsed.content[0].text) } catch { /* giữ parsed gốc */ }
   }
@@ -119,7 +113,9 @@ function complete(messages, maxTokens, advertised) {
     }
     return { role: 'assistant', content: 'NEXGRAPH_SMOKE_CONTEXT_OK' }
   }
-  if (maxTokens === 1) return { role: 'assistant', content: 'pong' }
+  if (maxTokens === 1 || /^Reply with exactly one word: pong/i.test(rawQuestion)) {
+    return { role: 'assistant', content: 'pong' }
+  }
   // Kịch bản kiểm UI M1: trích dẫn nằm trong gạch đầu dòng, danh sách số, inline code, code fence.
   if (rawQuestion.includes('NEXGRAPH_CITE_MIX')) {
     return { role: 'assistant', content: [
@@ -138,7 +134,11 @@ function complete(messages, maxTokens, advertised) {
     ].join('\n') }
   }
   const tools = messages.slice(lastUser).filter((m) => m.role === 'tool')
-  if (Object.hasOwn(smokeCalls, question)) return smokePolicy(smokeCalls[question], advertised, tools, lastUser)
+  const smokeCall = smokeCallFor(question, advertised, `_${lastUser}`)
+  if (smokeCall) {
+    if (tools.length) return { role: 'assistant', content: 'NEXGRAPH_SMOKE_POLICY_OK' }
+    return smokeCall
+  }
   const suffix = `_${lastUser}_${tools.length}`
   if (tools.length === 0) return toolCall(resolveToolName(advertised, 'list_flows'), { query: 'login' }, suffix)
   if (tools.length === 1) {

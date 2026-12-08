@@ -258,7 +258,7 @@ SOFTWARE.
 
 ## OpenCode
 
-- Nguồn: https://github.com/sst/opencode
+- Nguồn: https://github.com/anomalyco/opencode
 - Phiên bản: `2.4.1` (binary chạy thành tiến trình con, không sửa mã).
 - Giấy phép: MIT, Copyright (c) 2025 opencode. Bản đầy đủ nguyên văn từ `LICENSE` của gói `opencode` 2.4.1.
 - Dùng ở: runtime agent Nex — `apps/desktop/src/main/features/agent/nex/` khởi chạy `opencode serve` cục bộ với `HOME`/`XDG_*`/`OPENCODE_CONFIG_DIR` riêng; binary đóng gói ở N3-P1.
@@ -371,44 +371,6 @@ SOFTWARE.
 - Nguồn: thư mục `assets/icon_themes/symbols/` của Wu (https://github.com/dstrml/wu), commit `288f144420fc9f22016b6d65dacbd2a3d77842b3`; gốc là bộ Symbols của Miguel Solorio.
 - Giấy phép: MIT, Copyright (c) 2020-22 Miguel Solorio. Bản đầy đủ ở `apps/desktop/src/renderer/src/assets/file-icons/LICENSE`.
 - Dùng ở: `apps/desktop/src/renderer/src/assets/file-icons/` (66 SVG chép nguyên, biến thể tối có hậu tố `.dark.svg`) và bảng tra đuôi tệp → icon trong `apps/desktop/src/renderer/src/shared/ui/FileTypeIcon.tsx` (phần con của `icon_theme.json`).
-
-## pi coding-agent
-
-- Nguồn: https://github.com/earendil-works/pi
-- Phiên bản: `1.5.2` (gói npm `@earendil-works/pi-coding-agent`, dùng qua API công khai, không chép mã)
-- Giấy phép: MIT, Copyright (c) 2025 Mario Zechner. Áp dụng cả các gói pi 1.5.2 đi kèm: `pi-agent-core`, `pi-ai`, `pi-codemode`, `pi-mcp`, `pi-tui` (cùng scope `@earendil-works`).
-- Dùng ở: `apps/desktop/src/main/features/agent/` — harness agent lập trình chạy trong tiến trình main; NexGraph đăng ký tool đồ thị và cổng duyệt qua extension.
-
-```text
-MIT License
-
-Copyright (c) 2025 Mario Zechner
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## TypeBox
-
-- Nguồn: https://github.com/sinclairzx81/typebox
-- Phiên bản: `1.3.27` (gói npm `typebox`, dùng qua API công khai, không chép mã)
-- Giấy phép: MIT, Copyright (c) 2017-2026 Haydn Paterson.
-- Dùng ở: `apps/desktop/src/main/features/agent/extension.ts` — bọc JSON Schema của tool đồ thị thành tham số tool của pi.
 
 ## monaco-vim
 

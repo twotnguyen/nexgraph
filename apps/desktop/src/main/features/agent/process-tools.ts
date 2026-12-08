@@ -187,6 +187,35 @@ export type TaskExecutionOptions = {
   onOutput?(event: { id: string; stream: 'stdout' | 'stderr'; delta: string }): void
 }
 
+export async function captureWorkspaceSnapshot(
+  root: string,
+  options: { assertEditable?: (path: string) => void; sourceExcludes?: () => Promise<string[]>; signal?: AbortSignal } = {}
+): Promise<{ files: Map<string, FileContent>; excluded: number; existingPaths: Set<string> }> {
+  const rules = [...GENERATED_PATHS, ...await (options.sourceExcludes?.() ?? Promise.resolve([]))]
+  const scope = new AgentFileScope(root, rules)
+  const state = { limited: false }
+  const files = new Map<string, FileContent>()
+  const existingPaths = new Set<string>()
+  let total = 0
+  let excluded = 0
+  for await (const entry of scope.entries(scope.entry('.'), true, state, options.signal)) {
+    if (entry.directory) continue
+    existingPaths.add(entry.relative)
+    if (lstatSync(join(root, entry.relative)).isSymbolicLink()) { excluded++; continue }
+    let content: FileContent
+    try {
+      content = await readProjectFile(root, entry.relative)
+    } catch { excluded++; continue }
+    if (content.readOnly) { excluded++; continue }
+    options.assertEditable?.(entry.relative)
+    total += Buffer.byteLength(content.text)
+    if (total > SNAPSHOT_LIMIT) throw new Error('Phạm vi checkpoint vượt 32 MiB. Chọn dự án hoặc phạm vi nhỏ hơn trước khi chạy lệnh.')
+    files.set(entry.relative, content)
+  }
+  if (state.limited) throw new Error('Phạm vi checkpoint vượt 20000 mục. Chọn dự án hoặc phạm vi nhỏ hơn trước khi chạy lệnh.')
+  return { files, excluded, existingPaths }
+}
+
 /** Quyền chỉ do session tạo sau thao tác của người dùng, không có tool để tự cấp quyền. */
 export class TaskExecution {
   readonly checkpoints: CheckpointStore

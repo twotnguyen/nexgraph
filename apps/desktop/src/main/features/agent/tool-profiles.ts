@@ -1,0 +1,92 @@
+import { realpathSync } from 'node:fs'
+import { relative, sep } from 'node:path'
+import type { AgentMode } from '@nexgraph/contracts/agent-types'
+import { FsError, readProjectFile, resolveInside } from '../../platform/project-fs'
+import { UserError } from '../../platform/user-error'
+import { toProjectRelative, type WritePreview } from './approval'
+import { TOOL_DEFS } from './tools'
+
+const GRAPH_TOOLS = TOOL_DEFS.map((t) => t.function.name)
+export const ASK_TOOLS = ['read', 'grep', 'find', 'ls']
+export const EDIT_TOOLS = [...ASK_TOOLS, 'edit', 'write', 'run_process']
+const ALL_TOOLS = [...EDIT_TOOLS, ...GRAPH_TOOLS]
+const ALLOWED = new Set(ALL_TOOLS)
+
+// Hồ sơ trợ lý kiểu Wu: mỗi dự án có thể tắt bớt tool (ví dụ không cho chạy lệnh).
+const disabledTools = new Map<string, ReadonlySet<string>>()
+
+/** Tên mọi tool NexGraph cho trợ lý (để màn Hồ sơ liệt kê). */
+export const allToolNames = (): string[] => [...ALL_TOOLS]
+
+export function setDisabledTools(projectId: string, tools: unknown): void {
+  if (!Array.isArray(tools) || tools.some((t) => typeof t !== 'string' || !ALLOWED.has(t))) {
+    throw new UserError('bad_param', 'Danh sách tool không hợp lệ')
+  }
+  if (tools.length) disabledTools.set(projectId, new Set(tools as string[]))
+  else disabledTools.delete(projectId)
+}
+
+export const getDisabledTools = (projectId: string): string[] => [...(disabledTools.get(projectId) ?? [])]
+
+/** Tool được bật theo chế độ và hồ sơ của dự án. */
+export const toolsFor = (mode: AgentMode, projectId?: string): string[] => {
+  const off = projectId ? disabledTools.get(projectId) : undefined
+  return [...(mode === 'edit' ? EDIT_TOOLS : ASK_TOOLS), ...GRAPH_TOOLS].filter((name) => !off?.has(name))
+}
+
+const toLF = (t: string): string => t.replace(/\r\n?/g, '\n')
+
+type Edit = { oldText: string; newText: string }
+
+function applyEdits(before: string, edits: Edit[]): string {
+  const found = edits.map((e, i) => {
+    if (typeof e?.oldText !== 'string' || typeof e.newText !== 'string' || e.oldText === '') {
+      throw new Error(`edits[${i}] không hợp lệ`)
+    }
+    const oldText = toLF(e.oldText)
+    const at = before.indexOf(oldText)
+    if (at === -1) throw new Error(`Không tìm thấy edits[${i}]`)
+    if (before.indexOf(oldText, at + 1) !== -1) throw new Error(`edits[${i}] xuất hiện nhiều lần`)
+    return { at, end: at + oldText.length, newText: toLF(e.newText) }
+  }).sort((a, b) => a.at - b.at)
+  let out = ''
+  let pos = 0
+  for (const f of found) {
+    if (f.at < pos) throw new Error('Các edit chồng nhau')
+    out += before.slice(pos, f.at) + f.newText
+    pos = f.end
+  }
+  out += before.slice(pos)
+  if (out === before) throw new Error('Edit không thay đổi nội dung')
+  return out
+}
+
+/** Dựng bản xem trước diff an toàn qua `resolveInside` + `readProjectFile` cho `ApprovalGate`. */
+export async function previewWrite(
+  root: string,
+  tool: 'edit' | 'write',
+  input: unknown,
+  assertEditable?: (path: string) => void
+): Promise<WritePreview> {
+  const i = (input ?? {}) as { path?: unknown; content?: unknown; edits?: unknown }
+  if (typeof i.path !== 'string') throw new Error('Thiếu đường dẫn tệp')
+  const abs = resolveInside(root, toProjectRelative(root, i.path))
+  const path = relative(realpathSync.native(root), abs).split(sep).join('/')
+  assertEditable?.(path)
+  let before = ''
+  let file: WritePreview['file']
+  try {
+    const f = await readProjectFile(root, path)
+    if (f.readOnly) throw new Error(`Không xem trước được tệp (${f.reason ?? 'chỉ đọc'})`)
+    before = toLF(f.text)
+    file = { eol: f.eol, bom: f.bom, version: f.version }
+  } catch (e) {
+    if (!(tool === 'write' && e instanceof FsError && e.code === 'file_not_found')) throw e
+  }
+  if (tool === 'write') {
+    if (typeof i.content !== 'string') throw new Error('Thiếu nội dung')
+    return { path, before, after: toLF(i.content), file }
+  }
+  if (!Array.isArray(i.edits)) throw new Error('Thiếu edits')
+  return { path, before, after: applyEdits(before, i.edits as Edit[]), file }
+}

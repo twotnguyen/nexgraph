@@ -8,6 +8,7 @@ import {
 } from '../../../platform/project-fs'
 import { needsExplicitApproval, toProjectRelative, type ApprovalGate } from '../approval'
 import type { CheckpointStore } from '../checkpoints'
+import { captureWorkspaceSnapshot } from '../process-tools'
 import type { ProviderFailure } from '../session'
 import { TOOL_DEFS } from '../tools'
 import type { AgentMessage, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from '../types'
@@ -64,8 +65,8 @@ export type NexSessionOptions = {
   idleTimeoutMs?: number
   /** Số lần thử lại liên tiếp tối đa khi provider lỗi mạng/tạm thời trước khi cắt phiên (mặc định 2). */
   maxRetries?: number
-  /** Kho checkpoint của tác vụ đang chạy để ghi lại tệp đã duyệt sửa bởi Nex. */
-  getCheckpoints?: () => Pick<CheckpointStore, 'recordExternalWrite'> | null
+  /** Kho checkpoint của tác vụ đang chạy để ghi lại tệp đã duyệt sửa / lệnh đã chạy bởi Nex. */
+  getCheckpoints?: () => (Pick<CheckpointStore, 'recordExternalWrite'> & Partial<Pick<CheckpointStore, 'beginCommand' | 'finishCommand'>>) | null
   /** Kiểm tra tệp chưa có bản nháp chưa lưu trong trình soạn thảo (và không phải tệp bảo vệ) trước khi duyệt sửa. */
   assertEditable?: (path: string) => void
   /** Gọi sau khi đã ghi checkpoint để AgentService cập nhật `task.checkpointIds`. */
@@ -164,10 +165,18 @@ export function applyUnifiedPatch(before: string, diff: string): string | null {
     hunks.push({ oldStart: Number(match[1]), body })
   }
   if (hunks.length === 0) return null
-  const crlf = before.includes('\r\n')
-  const base = crlf ? before.replace(/\r\n/g, '\n') : before
-  const after = applyHunks(base, hunks, false) ?? applyHunks(base, hunks, true)
-  return after !== null && crlf ? after.replace(/\n/g, '\r\n') : after
+  const applyOn = (source: string): string | null => {
+    const crlf = source.includes('\r\n')
+    const base = crlf ? source.replace(/\r\n/g, '\n') : source
+    const after = applyHunks(base, hunks, false) ?? applyHunks(base, hunks, true)
+    return after !== null && crlf ? after.replace(/\n/g, '\r\n') : after
+  }
+  // OpenCode 2.4.1 tách UTF-8 BOM trước khi sinh unified diff (FileMutation.readEditableText / Bom.split).
+  if (before.startsWith('\uFEFF')) {
+    const withoutBom = applyOn(before.slice(1))
+    if (withoutBom !== null) return `\uFEFF${withoutBom}`
+  }
+  return applyOn(before)
 }
 
 type Hunk = { oldStart: number; body: { sign: string; text: string }[] }
@@ -262,6 +271,7 @@ export class NexSession implements AgentSession {
   private currentContextWindow: number | undefined
   private activeToolNames: string[]
   private hasExplicitTools: boolean
+  private pendingPermissionsPatch: Promise<void> | null = null
   private lastStepTokens: number | null = null
   private stepTurnCounted = false
   private waitingPermission = 0
@@ -273,6 +283,8 @@ export class NexSession implements AgentSession {
   private crlfFixups = new Map<string, string>()
   /** Bản trước sửa (chụp thật từ đĩa ngay trước `replyPermission('once')`) chờ ghi checkpoint khi tool xong. */
   private pendingEdits = new Map<string, FileContent | null>()
+  /** Checkpoint trước lệnh shell đang chạy (bắt đầu bằng `beginCommand`, chốt bằng `finishCommand`). */
+  private pendingCommandCheckpoint: { finishCommand: CheckpointStore['finishCommand'] } | null = null
   /** Các tác vụ ghi CRLF + checkpoint đang chạy bất đồng bộ: phải chờ xong trước khi `prompt()` hoàn tất. */
   private pendingCheckpoints = new Set<Promise<void>>()
 
@@ -297,7 +309,9 @@ export class NexSession implements AgentSession {
     this.hasExplicitTools = true
     if (this.ocId && this.o.client.patchSession) {
       const permissions = permissionRulesForTools(this.activeToolNames)
-      void this.o.client.patchSession(this.ocId, { permissions }).catch(() => {})
+      const job = this.o.client.patchSession(this.ocId, { permissions }).catch(() => {})
+      this.pendingPermissionsPatch = job
+      void job.finally(() => { if (this.pendingPermissionsPatch === job) this.pendingPermissionsPatch = null })
     }
   }
 
@@ -342,7 +356,7 @@ export class NexSession implements AgentSession {
         this.o.onOcId?.(this.ocId)
         await this.hydrateContextUsage(this.ocId)
         if (this.hasExplicitTools && this.o.client.patchSession) {
-          void this.o.client.patchSession(this.ocId, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
+          await this.o.client.patchSession(this.ocId, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
         }
         return { createdFresh: false }
       } catch (error) {
@@ -357,7 +371,7 @@ export class NexSession implements AgentSession {
         this.verifiedOcId = true
         await this.hydrateContextUsage(this.ocId)
         if (this.hasExplicitTools && this.o.client.patchSession) {
-          void this.o.client.patchSession(this.ocId, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
+          await this.o.client.patchSession(this.ocId, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
         }
         return { createdFresh: false }
       } catch (error) {
@@ -426,6 +440,7 @@ export class NexSession implements AgentSession {
     const files = this.buildPromptFiles(options)
     try {
       const { createdFresh } = await this.ensureOcSession(text)
+      if (this.pendingPermissionsPatch) await this.pendingPermissionsPatch
       let payloadText = this.buildPromptText(text, createdFresh)
       this.armIdleTimer()
       try {
@@ -580,6 +595,9 @@ export class NexSession implements AgentSession {
         if (!name || /edit|write|patch/i.test(name)) {
           this.finalizeApprovedEdits()
         }
+        if (!name || /shell|bash|command/i.test(name)) {
+          this.finalizeApprovedCommand()
+        }
         this.emit({
           type: 'tool_execution_end', toolCallId: id, toolName: name || 'tool', isError: false,
           result: { content: Array.isArray(data.content) ? data.content : [] }
@@ -592,6 +610,9 @@ export class NexSession implements AgentSession {
         if (!name || /edit|write|patch/i.test(name)) {
           this.crlfFixups.clear()
           this.pendingEdits.clear()
+        }
+        if (!name || /shell|bash|command/i.test(name)) {
+          this.finalizeApprovedCommand()
         }
         this.emit({
           type: 'tool_execution_end', toolCallId: id, toolName: name || 'tool', isError: true,
@@ -660,6 +681,7 @@ export class NexSession implements AgentSession {
         break
       case 'session.execution.succeeded':
         this.finalizeApprovedEdits()
+        this.finalizeApprovedCommand()
         this.finish('stop')
         break
       case 'session.execution.failed':
@@ -716,24 +738,26 @@ export class NexSession implements AgentSession {
     const job = (async () => {
       for (const [relPath, approved] of fixups) {
         try {
+          const hadBom = approved.startsWith('\uFEFF')
+          const normalizedApproved = approved.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
           if (this.o.readFile || this.o.writeFile) {
             const abs = resolveInside(this.o.root, relPath)
             const current = this.o.readFile ? this.o.readFile(abs) : readProjectFileBytes(this.o.root, relPath).toString('utf8')
-            if (current !== approved && current.replace(/\r\n/g, '\n') === approved.replace(/\r\n/g, '\n')) {
+            if (current !== approved && current.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n') === normalizedApproved) {
               if (this.o.writeFile) this.o.writeFile(abs, approved)
               else {
                 const snap = await readProjectContent(this.o.root, relPath)
-                await writeProjectFile(this.o.root, relPath, approved.replace(/\r\n/g, '\n'), {
-                  eol: '\r\n', bom: snap.bom, expectedVersion: snap.version
+                await writeProjectFile(this.o.root, relPath, normalizedApproved, {
+                  eol: '\r\n', bom: hadBom || snap.bom, expectedVersion: snap.version
                 })
               }
             }
           } else {
             const rawCurrent = readProjectFileBytes(this.o.root, relPath).toString('utf8')
-            if (rawCurrent !== approved && rawCurrent.replace(/\r\n/g, '\n') === approved.replace(/\r\n/g, '\n')) {
+            if (rawCurrent !== approved && rawCurrent.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n') === normalizedApproved) {
               const snap = await readProjectContent(this.o.root, relPath)
-              await writeProjectFile(this.o.root, relPath, approved.replace(/\r\n/g, '\n'), {
-                eol: '\r\n', bom: snap.bom, expectedVersion: snap.version
+              await writeProjectFile(this.o.root, relPath, normalizedApproved, {
+                eol: '\r\n', bom: hadBom || snap.bom, expectedVersion: snap.version
               })
             }
           }
@@ -751,6 +775,19 @@ export class NexSession implements AgentSession {
     void job.finally(() => { this.pendingCheckpoints.delete(job) })
   }
 
+  private finalizeApprovedCommand(): void {
+    const pending = this.pendingCommandCheckpoint
+    if (!pending) return
+    this.pendingCommandCheckpoint = null
+    const job = (async () => {
+      const after = await captureWorkspaceSnapshot(this.o.root)
+      const changed = await pending.finishCommand(after.files, after.existingPaths)
+      if (changed.length > 0) this.o.onCheckpoint?.()
+    })().catch(() => { /* không làm sập luồng sự kiện nếu đĩa/checkpoint lỗi */ })
+    this.pendingCheckpoints.add(job)
+    void job.finally(() => { this.pendingCheckpoints.delete(job) })
+  }
+
   private async flushCheckpoints(): Promise<void> {
     while (this.pendingCheckpoints.size > 0) {
       await Promise.allSettled([...this.pendingCheckpoints])
@@ -761,6 +798,7 @@ export class NexSession implements AgentSession {
     this.clearIdleTimer()
     this.crlfFixups.clear()
     this.pendingEdits.clear()
+    this.finalizeApprovedCommand()
     if (!this.pending || this.pending.settled) return
     const pending = this.pending
     pending.settled = true
@@ -829,6 +867,16 @@ export class NexSession implements AgentSession {
         }
       } else {
         decision = { allow: false, reason: COMMANDS_DISABLED_REASON }
+      }
+      if (decision.allow) {
+        const checkpoints = this.o.getCheckpoints?.()
+        if (checkpoints?.beginCommand && checkpoints.finishCommand && !this.pendingCommandCheckpoint) {
+          try {
+            const before = await captureWorkspaceSnapshot(this.o.root, { assertEditable: this.o.assertEditable })
+            await checkpoints.beginCommand(before.files, before.existingPaths)
+            this.pendingCommandCheckpoint = { finishCommand: checkpoints.finishCommand.bind(checkpoints) }
+          } catch { /* bỏ qua checkpoint lệnh nếu vượt giới hạn hoặc có tệp chưa lưu */ }
+        }
       }
       if (!decision.allow && decision.reason === USER_DECLINED) {
         this.rejected = true

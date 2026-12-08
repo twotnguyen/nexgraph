@@ -86,7 +86,7 @@ export type NexAuthStartView = {
 }
 export type NexAuthStatusView = { status: 'pending' | 'complete' | 'failed' | 'expired'; message?: string }
 
-/** Điểm đến của phiên Nex: `baseUrl` là URL nhà cung cấp, `nex-account:<id>` cho tài khoản đăng nhập sidecar, hoặc `nex-free:opencode` cho tầng miễn phí OpenCode. */
+/** Điểm đến của phiên Nex: `baseUrl` là URL nhà cung cấp, `nex-account:<id>` cho tài khoản đăng nhập sidecar, hoặc `nex-free:<provider>` cho tầng miễn phí. */
 export type NexConsentTarget = { runtime?: 'nex'; provider: string; baseUrl: string; accountId?: string; freeTier?: boolean }
 export type AiConsentTarget = NexConsentTarget
 

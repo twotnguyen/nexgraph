@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentService, DEFAULT_RUN_LIMITS, rememberSecret, scrub, type AgentAccounts, type PiSession, type SessionSpec } from '../src/main/features/agent/session'
 import { NexSession, type NexSessionClient } from '../src/main/features/agent/nex/session'
-import { ASK_TOOLS, EDIT_TOOLS } from '../src/main/features/agent/extension'
+import { ASK_TOOLS, EDIT_TOOLS } from '../src/main/features/agent/tool-profiles'
 import { TOOL_DEFS } from '../src/main/features/agent/tools'
 import { modeInstruction } from '../src/main/features/agent/skill'
 import type { EngineApi } from '../src/main/platform/engine/api'
@@ -36,13 +36,13 @@ class FakeSession {
   constructor(public spec: SessionSpec) {
     this.active = [...spec.tools]
     this.messages = [...(spec.sessionManager?.buildSessionContext().messages ?? [])] as typeof this.messages
-    spec.extension({
-      registerTool: () => {},
-      on: (event: string, handler: ToolCallHandler | (() => void)) => {
-        if (event === 'tool_call') this.handler = handler as ToolCallHandler
-        if (event === 'agent_start') this.startTurn = handler as () => void
-      },
-    } as never)
+    this.handler = async ({ toolName, input }) => {
+      if ((toolName === 'edit' || toolName === 'write') && spec.gate) {
+        const res = await spec.gate.check(toolName, input)
+        if (!res.allow) return { block: true, reason: res.reason }
+      }
+      return undefined
+    }
   }
   subscribe(l: Listener) { this.listeners.push(l); return () => { this.listeners = this.listeners.filter((x) => x !== l) } }
   emit(e: unknown) { for (const l of this.listeners) l(e) }

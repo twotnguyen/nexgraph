@@ -4,9 +4,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApprovalRequest } from '@nexgraph/contracts/agent-types'
 import { createApprovalGate } from '../src/main/features/agent/approval'
+import { CheckpointStore } from '../src/main/features/agent/checkpoints'
 import { nexConfig, nexConfigFiles } from '../src/main/features/agent/nex/config'
 import type { NexPermissionRule, NexPromptFile } from '../src/main/features/agent/nex/client'
-import { NexSession, shellInvocation, type NexSessionClient } from '../src/main/features/agent/nex/session'
+import { applyUnifiedPatch, NexSession, shellInvocation, type NexSessionClient } from '../src/main/features/agent/nex/session'
 
 const dirs: string[] = []
 const flush = async (): Promise<void> => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
@@ -357,5 +358,52 @@ describe('R2e TDD — 4 lỗi chức năng Nex (tools, ảnh, ContextRing, đổ
 
     await session.setModel({ provider: 'openrouter', id: 'gpt-5' })
     expect(calls.setModels).toEqual([{ sid: 'ses_r2e', model: { providerID: 'openrouter', id: 'gpt-5' } }])
+  })
+
+  it('applyUnifiedPatch xử lý tệp UTF-8 BOM + CRLF khi diff của OpenCode tách BOM', () => {
+    const before = '\uFEFFexport function ok(): boolean {\r\n  return true\r\n}\r\n'
+    const diff = [
+      '@@ -1,3 +1,3 @@',
+      ' export function ok(): boolean {',
+      '-  return true',
+      '+  return false',
+      ' }'
+    ].join('\n')
+    expect(applyUnifiedPatch(before, diff)).toBe('\uFEFFexport function ok(): boolean {\r\n  return false\r\n}\r\n')
+  })
+
+  it('lệnh shell được duyệt ghi checkpoint trước/sau lệnh và cho phép hoàn tác tệp mới tạo', async () => {
+    const { root, outside } = makeProject()
+    const { client, emit } = makeClient()
+    const checkpoints = new CheckpointStore(root, outside, 'task_cmd')
+    const gate = createApprovalGate({
+      root,
+      getMode: () => 'edit',
+      canRunCommands: () => true,
+      ask: (req) => { gate.resolve(req.id, true) },
+      preview: async () => { throw new Error('unused') }
+    })
+    let checkpointEvents = 0
+    const session = new NexSession({
+      root, client, model: { provider: 'openai', id: 'gpt-5' },
+      gate, isEdit: () => true, getCheckpoints: () => checkpoints, onCheckpoint: () => { checkpointEvents++ }
+    })
+    session.subscribe(() => {})
+    const run = session.prompt('tạo tệp bằng lệnh')
+    await flush()
+    emit({ type: 'session.tool.input.started', data: { sessionID: 'ses_r2e', id: 'tc_sh', name: 'shell' } })
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_r2e', id: 'perm_sh', action: 'shell', resources: ['touch gen.ts'] } })
+    await flush()
+    // Mô phỏng shell tạo tệp mới sau khi được duyệt.
+    writeFileSync(join(root, 'gen.ts'), 'export const created = true\n')
+    emit({ type: 'session.tool.success', data: { sessionID: 'ses_r2e', id: 'tc_sh', content: [] } })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_r2e' } })
+    await run
+
+    expect(checkpointEvents).toBeGreaterThan(0)
+    expect(checkpoints.list().some((c) => c.path === 'gen.ts' && c.created)).toBe(true)
+    const rolled = await checkpoints.rollback()
+    expect(rolled.conflicts).toEqual([])
+    expect(rolled.restored).toContain('gen.ts')
   })
 })

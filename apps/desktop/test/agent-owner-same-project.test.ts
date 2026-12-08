@@ -152,7 +152,7 @@ describe('cùng dự án ở hai cửa sổ', () => {
       .toEqual({ ok: true, data: { policy: 'review', allowCommands: true } })
     // Chủ rời màn thì phiên đóng thật.
     expect(await invokeAs({ sender: a }, 'agent:close', 'p4')).toMatchObject({ ok: true })
-    expect(h.closed).toEqual(['p4', 'nex:p4'])
+    expect(h.closed).toEqual(['nex:p4'])
     expect(await invokeAs({ sender: a }, 'agent:get-execution', 'p4'))
       .toEqual({ ok: true, data: { policy: 'review', allowCommands: false } })
   })

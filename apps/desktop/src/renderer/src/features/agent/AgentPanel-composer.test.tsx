@@ -7,7 +7,7 @@ import { AgentPanel } from './AgentPanel'
 
 vi.mock('../editor/monaco', () => ({ createDiffEditor: () => ({ dispose: vi.fn() }) }))
 
-const target = { provider: 'openai', baseUrl: 'https://api.example.com/v1' }
+const target = { runtime: 'nex' as const, provider: 'openai', baseUrl: 'https://api.example.com/v1' }
 const props = { projectId: 'composer-test', onOpenCode: vi.fn(), onHighlight: vi.fn(), onOpenSettings: vi.fn() }
 const ai = { getSettings: vi.fn(async () => ({ ...target, model: 'm', hasKey: true })), hasConsent: vi.fn(async () => true) }
 const box = async () => { const input = screen.getByRole('textbox', { name: 'Tin nhắn cho trợ lý AI' }); await waitFor(() => expect(input).toBeEnabled()); return input }

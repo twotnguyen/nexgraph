@@ -604,7 +604,7 @@ describe('WorkspaceScreen: editor tabs', () => {
   })
 
   it('sends the pinned unsaved editor snapshot and flushes dirty metadata before AI inference', async () => {
-    const target = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', accountId: 'account-a' }
+    const target = { runtime: 'nex' as const, provider: 'openai', baseUrl: 'https://api.openai.com/v1', accountId: 'account-a' }
     const prompt = vi.fn(async () => {})
     const { api } = await openFromSearch({ ai: {
       getSettings: vi.fn(async () => ({ ...target, model: 'test-model', hasKey: false })), hasConsent: vi.fn(async () => true)
