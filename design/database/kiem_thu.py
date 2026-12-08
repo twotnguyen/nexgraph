@@ -277,43 +277,158 @@ def kiem_thu_do_thi():
     am(G, "v2 moc_tep đường dẫn tuyệt đối", con, "insert into moc_tep values ('/b.dart', ?)", (sha("b"),), CHECK)
     am(G, "v2 moc_tep đường dẫn có dấu gạch ngược", con, "insert into moc_tep values (char(108, 92, 98), ?)", (sha("b"),), CHECK)
     am(G, "v2 thu_muc_con rỗng", con, "update lan_lap_chi_muc set thu_muc_con = '' where ma_lan = ?", (lan,), CHECK)
+
+    # v8: gom_anh trên lan_lap_chi_muc
+    duong_chay(G, "v8 gom_anh = 1 hợp lệ", con, "update lan_lap_chi_muc set gom_anh = 1 where ma_lan = ?", (lan,))
+    am(G, "v8 gom_anh = 2 không hợp lệ", con, "update lan_lap_chi_muc set gom_anh = 2 where ma_lan = ?", (lan,), CHECK)
+
+    # v5: luong & buoc_luong
+    luong_id = chen(con, "luong", ma_nut_vao=n_build, ten="Luồng đăng nhập", loai_vao="route",
+                    mo_ta_vao="POST /login", so_buoc=2, so_tep=1, do_sau=1, diem=0.85, bi_cat=0)
+    duong(G, "v5 ghi luong hợp lệ", luong_id > 0)
+    chen(con, "buoc_luong", ma_luong=luong_id, thu_tu=0, ma_nut=n_build, do_sau=0, ma_nut_goi=None, dong_bang_chung=None)
+    chen(con, "buoc_luong", ma_luong=luong_id, thu_tu=1, ma_nut=n_auth, do_sau=1, ma_nut_goi=n_build, dong_bang_chung=30)
+    duong(G, "v5 ghi 2 bước luồng hợp lệ",
+          con.execute("select count(*) from buoc_luong where ma_luong=?", (luong_id,)).fetchone()[0] == 2)
+
+    def luong_sql(**doi):
+        d = dict(ma_nut_vao=n_auth, ten="Luồng khác", loai_vao="main", mo_ta_vao=None,
+                 so_buoc=2, so_tep=1, do_sau=1, diem=0.5, bi_cat=0)
+        d.update(doi)
+        return ("insert into luong (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v5 luong ten rỗng", dict(ten=""), CHECK),
+        ("v5 luong loai_vao không hợp lệ", dict(loai_vao="cron"), CHECK),
+        ("v5 luong mo_ta_vao quá 200 ký tự", dict(mo_ta_vao="x" * 201), CHECK),
+        ("v5 luong so_buoc < 2", dict(so_buoc=1), CHECK),
+        ("v5 luong so_tep < 1", dict(so_tep=0), CHECK),
+        ("v5 luong do_sau < 1", dict(do_sau=0), CHECK),
+        ("v5 luong diem > 1", dict(diem=1.1), CHECK),
+        ("v5 luong diem < 0", dict(diem=-0.1), CHECK),
+        ("v5 luong bi_cat = 2", dict(bi_cat=2), CHECK),
+        ("v5 luong trùng ma_nut_vao", dict(ma_nut_vao=n_build), UNIQUE),
+        ("v5 luong ma_nut_vao không tồn tại", dict(ma_nut_vao=999999), FK),
+    ]:
+        s, p = luong_sql(**doi); am(G, ten, con, s, p, mong)
+
+    def buoc_sql(**doi):
+        d = dict(ma_luong=luong_id, thu_tu=2, ma_nut=n_home, do_sau=2, ma_nut_goi=n_auth, dong_bang_chung=12)
+        d.update(doi)
+        return ("insert into buoc_luong (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    for ten, doi, mong in [
+        ("v5 buoc_luong thu_tu âm", dict(thu_tu=-1), CHECK),
+        ("v5 buoc_luong do_sau âm", dict(do_sau=-1), CHECK),
+        ("v5 buoc_luong trùng (ma_luong, thu_tu)", dict(thu_tu=1), UNIQUE),
+        ("v5 buoc_luong trùng (ma_luong, ma_nut)", dict(ma_nut=n_auth), UNIQUE),
+        ("v5 buoc_luong ma_luong không tồn tại", dict(ma_luong=999999), FK),
+        ("v5 buoc_luong ma_nut không tồn tại", dict(ma_nut=999999), FK),
+        ("v5 buoc_luong ma_nut_goi không tồn tại", dict(ma_nut_goi=999999), FK),
+    ]:
+        s, p = buoc_sql(**doi); am(G, ten, con, s, p, mong)
+
+    con.execute("savepoint s_luong")
+    con.execute("delete from luong where ma_luong=?", (luong_id,))
+    duong(G, "v5 xoá luong xoá dây chuyền buoc_luong",
+          con.execute("select count(*) from buoc_luong where ma_luong=?", (luong_id,)).fetchone()[0] == 0)
+    con.execute("rollback to s_luong"); con.execute("release s_luong")
+
+    con.execute("savepoint s_nut_luong")
+    con.execute("delete from nut where ma_nut=?", (n_build,))
+    duong(G, "v5 xoá nut điểm vào xoá dây chuyền luong và buoc_luong",
+          con.execute("select count(*) from luong where ma_luong=?", (luong_id,)).fetchone()[0] == 0
+          and con.execute("select count(*) from buoc_luong where ma_luong=?", (luong_id,)).fetchone()[0] == 0)
+    con.execute("rollback to s_nut_luong"); con.execute("release s_nut_luong")
+
+    # v7: nhan_cum, ky_uc, bo_nho_dem_ngu_nghia
+    chen(con, "nhan_cum", cum_id="0", ten="Xác thực người dùng", chu_ky_thanh_vien=sha("c0"), nguon="llm", tao_luc=2000)
+    duong(G, "v7 ghi nhan_cum hợp lệ (llm)",
+          con.execute("select count(*) from nhan_cum where cum_id='0'").fetchone()[0] == 1)
+    duong_chay(G, "v7 ghi nhan_cum nguồn nguoi_dung", con,
+               "insert into nhan_cum values ('1', 'Trang chủ', ?, 'nguoi_dung', 2001)", (sha("c1"),))
+    am(G, "v7 nhan_cum ten toàn khoảng trắng", con,
+       "insert into nhan_cum values ('2', '   ', ?, 'llm', 1)", (sha("c2"),), CHECK)
+    am(G, "v7 nhan_cum chu_ky_thanh_vien sai độ dài", con,
+       "insert into nhan_cum values ('2', 'X', 'short', 'llm', 1)", (), CHECK)
+    am(G, "v7 nhan_cum nguon không hợp lệ", con,
+       "insert into nhan_cum values ('2', 'X', ?, 'auto', 1)", (sha("c2"),), CHECK)
+    am(G, "v7 nhan_cum trùng cum_id", con,
+       "insert into nhan_cum values ('0', 'Khác', ?, 'llm', 1)", (sha("c2"),), UNIQUE)
+
+    chen(con, "ky_uc", loai="lesson", noi_dung="Kiểm tra token trước khi ghi", node_ids_json='["a#function"]',
+         ket_qua=None, tao_luc=2000, nguon="mcp")
+    chen(con, "ky_uc", loai="danh_gia", noi_dung="Câu trả lời chính xác", node_ids_json="[]",
+         ket_qua="huu_ich", tao_luc=2001, nguon="nguoi_dung")
+    duong(G, "v7 ghi ky_uc hợp lệ (lesson + danh_gia)",
+          con.execute("select count(*) from ky_uc").fetchone()[0] == 2)
+    duong_chay(G, "v7 ky_uc các loại decision/incident/owner & nguồn tro_ly", con,
+               "insert into ky_uc(loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon) values ('decision', 'Giữ WAL', '[]', NULL, 2002, 'tro_ly')")
+    for ten, sql, tham_so in [
+        ("v7 ky_uc loai không hợp lệ",
+         "insert into ky_uc(loai, noi_dung, tao_luc, nguon) values ('note', 'abc', 1, 'mcp')", ()),
+        ("v7 ky_uc noi_dung toàn khoảng trắng",
+         "insert into ky_uc(loai, noi_dung, tao_luc, nguon) values ('lesson', '   ', 1, 'mcp')", ()),
+        ("v7 ky_uc node_ids_json không phải JSON hợp lệ",
+         "insert into ky_uc(loai, noi_dung, node_ids_json, tao_luc, nguon) values ('lesson', 'ok', '{bad', 1, 'mcp')", ()),
+        ("v7 ky_uc node_ids_json không phải mảng JSON",
+         "insert into ky_uc(loai, noi_dung, node_ids_json, tao_luc, nguon) values ('lesson', 'ok', '{\"a\":1}', 1, 'mcp')", ()),
+        ("v7 ky_uc ket_qua không hợp lệ",
+         "insert into ky_uc(loai, noi_dung, ket_qua, tao_luc, nguon) values ('danh_gia', 'ok', 'tot', 1, 'nguoi_dung')", ()),
+        ("v7 ky_uc nguon không hợp lệ",
+         "insert into ky_uc(loai, noi_dung, tao_luc, nguon) values ('lesson', 'ok', 1, 'bot')", ()),
+        ("v7 ky_uc danh_gia thiếu ket_qua",
+         "insert into ky_uc(loai, noi_dung, ket_qua, tao_luc, nguon) values ('danh_gia', 'ok', NULL, 1, 'nguoi_dung')", ()),
+        ("v7 ky_uc lesson nhưng lại có ket_qua",
+         "insert into ky_uc(loai, noi_dung, ket_qua, tao_luc, nguon) values ('lesson', 'ok', 'huu_ich', 1, 'mcp')", ()),
+    ]:
+        am(G, ten, con, sql, tham_so, CHECK)
+
+    chen(con, "bo_nho_dem_ngu_nghia", khoa=sha("chunk-1"), ket_qua_json='{"nodes":[],"edges":[]}', tao_luc=2000)
+    duong(G, "v7 ghi bo_nho_dem_ngu_nghia hợp lệ",
+          con.execute("select count(*) from bo_nho_dem_ngu_nghia").fetchone()[0] == 1)
+    am(G, "v7 bo_nho_dem_ngu_nghia khoa sai độ dài", con,
+       "insert into bo_nho_dem_ngu_nghia values ('short', '{}', 1)", (), CHECK)
+    am(G, "v7 bo_nho_dem_ngu_nghia ket_qua_json lỗi cú pháp", con,
+       "insert into bo_nho_dem_ngu_nghia values (?, '{bad json', 1)", (sha("chunk-2"),), CHECK)
+    am(G, "v7 bo_nho_dem_ngu_nghia trùng khoa", con,
+       "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
     con.close()
 
 
-# ------------------------------------------------------------ CSDL cá nhân
+# ------------------------------------------------------------ CSDL cá nhân (app.sql v4)
 def kiem_thu_ca_nhan():
     P = "Cá nhân"
     con = mo("app.sql")
+    duong(P, "app.sql đặt PRAGMA user_version = 4",
+          con.execute("PRAGMA user_version").fetchone()[0] == 4)
+    tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+    triggers = {r[0] for r in con.execute("select name from sqlite_master where type='trigger'")}
+    duong(P, "app.sql v4 chỉ còn đúng 2 bảng (du_an_da_mo, ai_theo_du_an) và 0 trigger chết",
+          tables == {"du_an_da_mo", "ai_theo_du_an"} and triggers == set(),
+          f"tables={sorted(tables)}, triggers={sorted(triggers)}")
+
     ma_da = str(uuid.uuid4())
     chen(con, "du_an_da_mo", ma_du_an=ma_da, duong_dan_tuyet_doi="/Users/tinh/bookstore_app", ten="bookstore_app",
          noi_luu="trong_du_an", mo_lan_cuoi=1)
-    k_acp = chen(con, "ket_noi_ai", loai="acp", ten_hien_thi="Agent cục bộ", ten_agent="agent-cuc-bo", la_mac_dinh=1)
-    k_api = chen(con, "ket_noi_ai", loai="api_key", ten_hien_thi="Dịch vụ OpenAI-compatible", base_url="https://x/v1",
-                 ten_model="m", muc_keychain="nexgraph/2")
-    p1 = chen(con, "phien_chat", ma_du_an=ma_da, ma_ket_noi=k_acp, tieu_de="Luồng đăng nhập", tao_luc=1, cap_nhat_luc=1)
-    m_nd = chen(con, "tin_nhan", ma_phien=p1, thu_tu=1, vai_tro="nguoi_dung", noi_dung="Luồng đăng nhập chạy thế nào?", tao_luc=1)
-    m_tl = chen(con, "tin_nhan", ma_phien=p1, thu_tu=2, vai_tro="tro_ly", noi_dung="Xem LoginScreen", tao_luc=2)
-    chen(con, "dong_y_gui_du_lieu", ma_du_an=ma_da, ma_ket_noi=k_acp, dong_y_luc=1)
-    chen(con, "doan_ma_da_gui", ma_tin=m_nd, duong_dan_tuong_doi="lib/screens/login_screen.dart", dong_bat_dau=10,
-         dong_ket_thuc=60, ma_bam=sha("a"))
-    chen(con, "trich_dan", ma_tin=m_tl, duong_dan_tuong_doi="lib/screens/login_screen.dart", dong_bat_dau=20,
-         dong_ket_thuc=58, trang_thai="da_xac_minh")
+    chen(con, "ai_theo_du_an", ma_du_an=ma_da, bat=1, kieu_ket_noi="direct", ten_model="gpt-4o-mini")
 
-    duong(P, "Dữ liệu mẫu nạp được (đồng ý trước khi ghi đoạn mã đã gửi)", True)
+    duong(P, "Dữ liệu mẫu nạp được (du_an_da_mo + ai_theo_du_an)",
+          con.execute("select count(*) from du_an_da_mo").fetchone()[0] == 1
+          and con.execute("select bat from ai_theo_du_an where ma_du_an=?", (ma_da,)).fetchone()[0] == 1)
     for dd in ["C:\\Users\\tinh\\app", "C:/Users/tinh/app", "\\\\server\\share\\app"]:
         duong_chay(P, f"RB24 đường dẫn tuyệt đối hợp lệ: {dd}", con,
-                   "insert into du_an_da_mo (ma_du_an, duong_dan_tuyet_doi, ten, noi_luu, mo_lan_cuoi) values (?, ?, 'x', 'thu_muc_app', 1)", (str(uuid.uuid4()), dd))
-    con.execute("savepoint s")
-    con.execute("delete from ket_noi_ai where ma_ket_noi=?", (k_acp,))
-    duong(P, "Xóa kết nối đặt ma_ket_noi của phiên về NULL và xóa dòng đồng ý",
-          con.execute("select ma_ket_noi from phien_chat").fetchone()[0] is None
-          and con.execute("select count(*) from dong_y_gui_du_lieu").fetchone()[0] == 0)
-    con.execute("rollback to s"); con.execute("release s")
+                   "insert into du_an_da_mo (ma_du_an, duong_dan_tuyet_doi, ten, noi_luu, mo_lan_cuoi) values (?, ?, 'x', 'thu_muc_app', 1)",
+                   (str(uuid.uuid4()), dd))
+    duong_chay(P, "ai_theo_du_an kieu_ket_noi = 'app' hợp lệ", con,
+               "update ai_theo_du_an set kieu_ket_noi='app', ten_model=NULL where ma_du_an=?", (ma_da,))
+    duong_chay(P, "ai_theo_du_an kieu_ket_noi = NULL hợp lệ", con,
+               "update ai_theo_du_an set bat=0, kieu_ket_noi=NULL where ma_du_an=?", (ma_da,))
+
     con.execute("savepoint s")
     con.execute("delete from du_an_da_mo where ma_du_an=?", (ma_da,))
-    duong(P, "Xóa dự án xóa dây chuyền phiên, tin nhắn, trích dẫn, đoạn mã, đồng ý",
-          all(con.execute(f"select count(*) from {b}").fetchone()[0] == 0
-              for b in ["phien_chat", "tin_nhan", "trich_dan", "doan_ma_da_gui", "dong_y_gui_du_lieu"]))
+    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an",
+          con.execute("select count(*) from ai_theo_du_an").fetchone()[0] == 0)
     con.execute("rollback to s"); con.execute("release s")
 
     ins = lambda b, d: ("insert into %s (%s) values (%s)" % (b, ",".join(d), ",".join("?" * len(d))), tuple(d.values()))
@@ -322,54 +437,93 @@ def kiem_thu_ca_nhan():
         ("RB24 noi_luu không hợp lệ", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/a", ten="x", noi_luu="x", mo_lan_cuoi=1)), CHECK),
         ("RB24 đường dẫn tương đối", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="a/b", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1)), CHECK),
         ("RB24 đường dẫn trùng", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/Users/tinh/bookstore_app", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1)), UNIQUE),
-        ("RB25 loai kết nối không hợp lệ", *ins("ket_noi_ai", D(loai="x", ten_hien_thi="x")), CHECK),
-        ("RB25 acp thiếu ten_agent", *ins("ket_noi_ai", D(loai="acp", ten_hien_thi="x")), CHECK),
-        ("RB25 api_key thiếu base_url", *ins("ket_noi_ai", D(loai="api_key", ten_hien_thi="x", ten_model="m", muc_keychain="k")), CHECK),
-        ("RB25 api_key thiếu muc_keychain", *ins("ket_noi_ai", D(loai="api_key", ten_hien_thi="x", base_url="u", ten_model="m")), CHECK),
-        ("RB26 kết nối mặc định thứ hai", *ins("ket_noi_ai", D(loai="acp", ten_hien_thi="y", ten_agent="a", la_mac_dinh=1)), UNIQUE),
-        ("RB27 cap_nhat_luc < tao_luc", *ins("phien_chat", D(ma_du_an=ma_da, tieu_de="x", tao_luc=5, cap_nhat_luc=1)), CHECK),
-        ("RB33 phiên của dự án không tồn tại", *ins("phien_chat", D(ma_du_an=str(uuid.uuid4()), tieu_de="x", tao_luc=1, cap_nhat_luc=1)), FK),
-        ("RB28 vai_tro không hợp lệ", *ins("tin_nhan", D(ma_phien=p1, thu_tu=3, vai_tro="x", noi_dung="x", tao_luc=1)), CHECK),
-        ("RB28 thu_tu = 0 (INSERT, trigger liên tục chặn trước CHECK)", *ins("tin_nhan", D(ma_phien=p1, thu_tu=0, vai_tro="tro_ly", noi_dung="x", tao_luc=1)), "RB28"),
-        ("RB28 thu_tu trùng (INSERT, trigger liên tục chặn trước UNIQUE)", *ins("tin_nhan", D(ma_phien=p1, thu_tu=2, vai_tro="tro_ly", noi_dung="x", tao_luc=1)), "RB28"),
-        ("RB28 UPDATE thu_tu về 0 (CHECK)", "update tin_nhan set thu_tu=0 where ma_tin=?", (m_tl,), CHECK),
-        ("RB28 UPDATE thu_tu trùng (UNIQUE)", "update tin_nhan set thu_tu=1 where ma_tin=?", (m_tl,), UNIQUE),
-        ("RB28 thu_tu nhảy cóc (4 khi mới có 2)", *ins("tin_nhan", D(ma_phien=p1, thu_tu=4, vai_tro="tro_ly", noi_dung="x", tao_luc=1)), "RB28"),
-        ("RB29 trang_thai trích dẫn không hợp lệ", *ins("trich_dan", D(ma_tin=m_tl, duong_dan_tuong_doi="a", dong_bat_dau=1, dong_ket_thuc=2, trang_thai="x")), CHECK),
-        ("RB29 dong_bat_dau = 0", *ins("trich_dan", D(ma_tin=m_tl, duong_dan_tuong_doi="a", dong_bat_dau=0, dong_ket_thuc=2, trang_thai="da_xac_minh")), CHECK),
-        ("RB29 dong_ket_thuc < dong_bat_dau", *ins("trich_dan", D(ma_tin=m_tl, duong_dan_tuong_doi="a", dong_bat_dau=5, dong_ket_thuc=2, trang_thai="da_xac_minh")), CHECK),
-        ("RB30 đoạn mã: dong_ket_thuc < dong_bat_dau", *ins("doan_ma_da_gui", D(ma_tin=m_nd, duong_dan_tuong_doi="a", dong_bat_dau=5, dong_ket_thuc=2, ma_bam=sha("b"))), CHECK),
-        ("RB30 đoạn mã: ma_bam sai định dạng", *ins("doan_ma_da_gui", D(ma_tin=m_nd, duong_dan_tuong_doi="a", dong_bat_dau=1, dong_ket_thuc=2, ma_bam="z" * 64)), CHECK),
-        ("RB31 trích dẫn thuộc tin nhắn của người dùng", *ins("trich_dan", D(ma_tin=m_nd, duong_dan_tuong_doi="a", dong_bat_dau=1, dong_ket_thuc=2, trang_thai="da_xac_minh")), "RB31"),
-        ("RB32 đoạn mã thuộc tin nhắn của trợ lý", *ins("doan_ma_da_gui", D(ma_tin=m_tl, duong_dan_tuong_doi="a", dong_bat_dau=1, dong_ket_thuc=2, ma_bam=sha("b"))), "RB32"),
-        ("RB31/32 đổi vai trò tin nhắn đang có đoạn mã", "update tin_nhan set vai_tro='tro_ly' where ma_tin=?", (m_nd,), "RB31/RB32"),
-        ("RB33 đồng ý cho kết nối không tồn tại", *ins("dong_y_gui_du_lieu", D(ma_du_an=ma_da, ma_ket_noi=999, dong_y_luc=1)), FK),
-        ("Khóa chính: đồng ý trùng cặp (dự án, kết nối)", *ins("dong_y_gui_du_lieu", D(ma_du_an=ma_da, ma_ket_noi=k_acp, dong_y_luc=2)), UNIQUE),
+        ("RB24 ma_du_an sai độ dài", *ins("du_an_da_mo", D(ma_du_an="short", duong_dan_tuyet_doi="/b", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1)), CHECK),
+        ("RB24 ten rỗng", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/c", ten="", noi_luu="thu_muc_app", mo_lan_cuoi=1)), CHECK),
+        ("v2 da_go = 2 không hợp lệ", *ins("du_an_da_mo", D(ma_du_an=str(uuid.uuid4()), duong_dan_tuyet_doi="/d", ten="x", noi_luu="thu_muc_app", mo_lan_cuoi=1, da_go=2)), CHECK),
+        ("ai_theo_du_an bat = 2 không hợp lệ", "update ai_theo_du_an set bat=2 where ma_du_an=?", (ma_da,), CHECK),
+        ("ai_theo_du_an kieu_ket_noi không hợp lệ", "update ai_theo_du_an set kieu_ket_noi='acp' where ma_du_an=?", (ma_da,), CHECK),
+        ("ai_theo_du_an ten_model quá 200 ký tự", "update ai_theo_du_an set ten_model=? where ma_du_an=?", ("m" * 201, ma_da), CHECK),
+        ("ai_theo_du_an ma_du_an không tồn tại", *ins("ai_theo_du_an", D(ma_du_an=str(uuid.uuid4()), bat=1)), FK),
+        ("ai_theo_du_an trùng khóa chính ma_du_an", *ins("ai_theo_du_an", D(ma_du_an=ma_da, bat=0)), UNIQUE),
     ]
     for ten, sql, tham_so, mong in ca:
         am(P, ten, con, sql, tham_so, mong)
+    con.close()
 
-    # RB34: đoạn mã đã gửi cần đồng ý đúng kết nối của phiên
-    p2 = chen(con, "phien_chat", ma_du_an=ma_da, ma_ket_noi=k_api, tieu_de="Phiên API", tao_luc=1, cap_nhat_luc=1)
-    m2 = chen(con, "tin_nhan", ma_phien=p2, thu_tu=1, vai_tro="nguoi_dung", noi_dung="Hỏi", tao_luc=1)
-    am(P, "RB34 gửi mã tới kết nối chưa được dự án đồng ý", con,
-       "insert into doan_ma_da_gui(ma_tin, duong_dan_tuong_doi, dong_bat_dau, dong_ket_thuc, ma_bam) values (?, 'a', 1, 2, ?)",
-       (m2, sha("c")), "RB34")
-    chen(con, "dong_y_gui_du_lieu", ma_du_an=ma_da, ma_ket_noi=k_api, dong_y_luc=3)
-    duong_chay(P, "RB34 sau khi đồng ý thì ghi được đoạn mã", con,
-               "insert into doan_ma_da_gui(ma_tin, duong_dan_tuong_doi, dong_bat_dau, dong_ket_thuc, ma_bam) values (?, 'a', 1, 2, ?)",
-               (m2, sha("c")))
-    p3 = chen(con, "phien_chat", ma_du_an=ma_da, ma_ket_noi=None, tieu_de="Không kết nối", tao_luc=1, cap_nhat_luc=1)
-    m3 = chen(con, "tin_nhan", ma_phien=p3, thu_tu=1, vai_tro="nguoi_dung", noi_dung="Hỏi", tao_luc=1)
-    am(P, "RB34 phiên không có kết nối thì không ghi được đoạn mã", con,
-       "insert into doan_ma_da_gui(ma_tin, duong_dan_tuong_doi, dong_bat_dau, dong_ket_thuc, ma_bam) values (?, 'a', 1, 2, ?)",
-       (m3, sha("c")), "RB34")
+
+# ------------------------------------------------------------ CSDL graph chung (global.sql v1)
+def kiem_thu_global():
+    GL = "Graph chung"
+    global_sql = os.path.join(DIR, "..", "..", "engine", "src", "nexgraph_engine", "core", "schema", "global.sql")
+    con = sqlite3.connect(":memory:")
+    con.isolation_level = None
+    con.execute("PRAGMA foreign_keys = ON")
+    with open(global_sql, encoding="utf-8") as f:
+        con.executescript(f.read())
+
+    duong(GL, "global.sql đặt PRAGMA user_version = 1",
+          con.execute("PRAGMA user_version").fetchone()[0] == 1)
+    da_a, da_b = str(uuid.uuid4()), str(uuid.uuid4())
+    chen(con, "du_an_chung", ma_du_an=da_a, them_luc=1000)
+    chen(con, "du_an_chung", ma_du_an=da_b, them_luc=1001)
+    chen(con, "canh_lien_repo", du_an_nguon=da_a, id_nut_nguon="src/cart.ts::checkout#function",
+         du_an_dich=da_b, id_nut_dich="src/calc.ts::add#method", loai_canh="CALLS",
+         loai_con="member_call", muc_tin_cay="INFERRED", diem_tin_cay=0.75,
+         tep_bang_chung="src/cart.ts", dong_bang_chung=12)
+    duong(GL, "Dữ liệu mẫu global nạp được (2 dự án, 1 cạnh liên repo)",
+          con.execute("select count(*) from du_an_chung").fetchone()[0] == 2
+          and con.execute("select count(*) from canh_lien_repo").fetchone()[0] == 1)
+    duong_chay(GL, "canh_lien_repo REFERENCES/import_symbol không có dong_bang_chung", con,
+               "insert into canh_lien_repo(du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh, loai_con, diem_tin_cay)"
+               " values (?, 'a#f', ?, 'b#c', 'REFERENCES', 'import_symbol', 0.6)", (da_a, da_b))
+    duong_chay(GL, "canh_lien_repo loai_con = 'same_type_as' hợp lệ", con,
+               "insert into canh_lien_repo(du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh, loai_con, diem_tin_cay)"
+               " values (?, 'a#t', ?, 'b#t', 'REFERENCES', 'same_type_as', 0.5)", (da_a, da_b))
+
+    con.execute("savepoint s_gl_src")
+    con.execute("delete from du_an_chung where ma_du_an=?", (da_a,))
+    duong(GL, "Xóa dự án nguồn xóa dây chuyền canh_lien_repo",
+          con.execute("select count(*) from canh_lien_repo").fetchone()[0] == 0)
+    con.execute("rollback to s_gl_src"); con.execute("release s_gl_src")
+
+    con.execute("savepoint s_gl_dst")
+    con.execute("delete from du_an_chung where ma_du_an=?", (da_b,))
+    duong(GL, "Xóa dự án đích xóa dây chuyền canh_lien_repo",
+          con.execute("select count(*) from canh_lien_repo").fetchone()[0] == 0)
+    con.execute("rollback to s_gl_dst"); con.execute("release s_gl_dst")
+
+    def clr_sql(**doi):
+        d = dict(du_an_nguon=da_a, id_nut_nguon="x#f", du_an_dich=da_b, id_nut_dich="y#f",
+                 loai_canh="CALLS", loai_con="member_call", muc_tin_cay="INFERRED",
+                 diem_tin_cay=0.7, tep_bang_chung="x.ts", dong_bang_chung=3)
+        d.update(doi)
+        return ("insert into canh_lien_repo (" + ",".join(d) + ") values (" + ",".join("?" * len(d)) + ")", tuple(d.values()))
+
+    am(GL, "du_an_chung ma_du_an sai độ dài", con, "insert into du_an_chung values ('short', 1)", (), CHECK)
+    am(GL, "du_an_chung trùng ma_du_an", con, "insert into du_an_chung values (?, 2)", (da_a,), UNIQUE)
+    for ten, doi, mong in [
+        ("canh_lien_repo tự nối chính dự án (du_an_nguon = du_an_dich)", dict(du_an_dich=da_a), CHECK),
+        ("canh_lien_repo id_nut_nguon rỗng", dict(id_nut_nguon=""), CHECK),
+        ("canh_lien_repo id_nut_dich rỗng", dict(id_nut_dich=""), CHECK),
+        ("canh_lien_repo loai_canh không hợp lệ", dict(loai_canh="IMPORTS"), CHECK),
+        ("canh_lien_repo loai_con không hợp lệ", dict(loai_con="other"), CHECK),
+        ("canh_lien_repo muc_tin_cay phải là INFERRED", dict(muc_tin_cay="EXTRACTED"), CHECK),
+        ("canh_lien_repo diem_tin_cay > 1", dict(diem_tin_cay=1.2), CHECK),
+        ("canh_lien_repo diem_tin_cay < 0", dict(diem_tin_cay=-0.1), CHECK),
+        ("canh_lien_repo dong_bang_chung = 0", dict(dong_bang_chung=0), CHECK),
+        ("canh_lien_repo trùng khoá duy nhất",
+         dict(id_nut_nguon="src/cart.ts::checkout#function", id_nut_dich="src/calc.ts::add#method"), UNIQUE),
+        ("canh_lien_repo du_an_nguon không tồn tại", dict(du_an_nguon=str(uuid.uuid4())), FK),
+        ("canh_lien_repo du_an_dich không tồn tại", dict(du_an_dich=str(uuid.uuid4())), FK),
+    ]:
+        s, p = clr_sql(**doi); am(GL, ten, con, s, p, mong)
     con.close()
 
 
 def main():
     kiem_thu_do_thi()
     kiem_thu_ca_nhan()
+    kiem_thu_global()
     loi = [k for k in ket_qua if not k[2]]
     nhom_cu = None
     for nhom, ten, dat, ghi in ket_qua:

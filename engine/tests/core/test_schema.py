@@ -453,30 +453,95 @@ def test_v7_upgrades_to_v8_with_image_flag_column(tmp_path):
     assert c8.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_app_v3_ai_per_project_and_upgrades_v2(tmp_path):
+def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
     from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION
-    c = open_app_db(tmp_path / "app.db")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 3
-    pid = "1" * 36
-    c.execute("INSERT INTO du_an_da_mo VALUES (?, '/p', 'p', 'thu_muc_app', 0, 0)", (pid,))
-    c.execute("INSERT INTO ai_theo_du_an (ma_du_an, bat, kieu_ket_noi, ten_model) VALUES (?, 1, 'direct', 'gpt')", (pid,))
-    with pytest.raises(sqlite3.IntegrityError):
-        c.execute("UPDATE ai_theo_du_an SET kieu_ket_noi = 'khac'")
-    assert c.execute("SELECT bat FROM ai_theo_du_an").fetchone()[0] == 1
-    c.execute("DELETE FROM du_an_da_mo")
-    assert c.execute("SELECT count(*) FROM ai_theo_du_an").fetchone()[0] == 0  # xoá dự án thì xoá cấu hình AI
 
-    path = tmp_path / "v2.db"
-    c2 = sqlite3.connect(path)
-    sql = load_sql("app")
-    c2.executescript(sql[:sql.index("-- v3")].replace("PRAGMA user_version = 3;", "PRAGMA user_version = 2;"))
-    c2.execute("INSERT INTO du_an_da_mo VALUES (?, '/q', 'q', 'thu_muc_app', 0, 0)", (pid,))
+    c = open_app_db(tmp_path / "app.db")
+    try:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 4
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+        assert tables == {"du_an_da_mo", "ai_theo_du_an"}
+        assert triggers == set()
+        pid = "1" * 36
+        c.execute("INSERT INTO du_an_da_mo VALUES (?, '/p', 'p', 'thu_muc_app', 0, 0)", (pid,))
+        c.execute("INSERT INTO ai_theo_du_an (ma_du_an, bat, kieu_ket_noi, ten_model) VALUES (?, 1, 'direct', 'gpt')", (pid,))
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE ai_theo_du_an SET kieu_ket_noi = 'khac'")
+        assert c.execute("SELECT bat FROM ai_theo_du_an").fetchone()[0] == 1
+        c.execute("DELETE FROM du_an_da_mo")
+        assert c.execute("SELECT count(*) FROM ai_theo_du_an").fetchone()[0] == 0  # xoá dự án thì xoá cấu hình AI
+    finally:
+        c.close()
+
+    # Nâng cấp v2 → v3 → v4 (CSDL cũ có 6 bảng chết, chưa có ai_theo_du_an).
+    v2_path = tmp_path / "v2.db"
+    c2 = sqlite3.connect(v2_path)
+    c2.executescript(
+        """
+        PRAGMA foreign_keys = ON;
+        PRAGMA user_version = 2;
+        CREATE TABLE du_an_da_mo (
+            ma_du_an TEXT NOT NULL PRIMARY KEY CHECK (length(ma_du_an) = 36),
+            duong_dan_tuyet_doi TEXT NOT NULL UNIQUE,
+            ten TEXT NOT NULL,
+            noi_luu TEXT NOT NULL,
+            mo_lan_cuoi INTEGER NOT NULL,
+            da_go INTEGER NOT NULL DEFAULT 0 CHECK (da_go IN (0, 1))
+        );
+        CREATE TABLE ket_noi_ai (ma_ket_noi INTEGER PRIMARY KEY, loai TEXT NOT NULL);
+        CREATE TABLE dong_y_gui_du_lieu (
+            ma_du_an TEXT NOT NULL REFERENCES du_an_da_mo (ma_du_an) ON DELETE CASCADE,
+            ma_ket_noi INTEGER NOT NULL REFERENCES ket_noi_ai (ma_ket_noi) ON DELETE CASCADE,
+            dong_y_luc INTEGER NOT NULL,
+            PRIMARY KEY (ma_du_an, ma_ket_noi)
+        );
+        CREATE TABLE phien_chat (
+            ma_phien INTEGER PRIMARY KEY,
+            ma_du_an TEXT NOT NULL REFERENCES du_an_da_mo (ma_du_an) ON DELETE CASCADE,
+            ma_ket_noi INTEGER REFERENCES ket_noi_ai (ma_ket_noi) ON DELETE SET NULL
+        );
+        CREATE TABLE tin_nhan (
+            ma_tin INTEGER PRIMARY KEY,
+            ma_phien INTEGER NOT NULL REFERENCES phien_chat (ma_phien) ON DELETE CASCADE,
+            thu_tu INTEGER NOT NULL,
+            vai_tro TEXT NOT NULL
+        );
+        CREATE TRIGGER trg_tin_nhan_lien_tuc BEFORE INSERT ON tin_nhan BEGIN SELECT 1; END;
+        CREATE TABLE trich_dan (
+            ma_trich_dan INTEGER PRIMARY KEY,
+            ma_tin INTEGER NOT NULL REFERENCES tin_nhan (ma_tin) ON DELETE CASCADE
+        );
+        CREATE TABLE doan_ma_da_gui (
+            ma_doan INTEGER PRIMARY KEY,
+            ma_tin INTEGER NOT NULL REFERENCES tin_nhan (ma_tin) ON DELETE CASCADE
+        );
+        """
+    )
+    c2.execute("INSERT INTO du_an_da_mo VALUES (?, '/q', 'q', 'thu_muc_app', 10, 0)", (pid,))
+    c2.execute("INSERT INTO ket_noi_ai VALUES (1, 'acp')")
+    c2.execute("INSERT INTO dong_y_gui_du_lieu VALUES (?, 1, 10)", (pid,))
+    c2.execute("INSERT INTO phien_chat VALUES (1, ?, 1)", (pid,))
+    c2.execute("INSERT INTO tin_nhan VALUES (1, 1, 1, 'nguoi_dung')")
+    c2.execute("INSERT INTO trich_dan VALUES (1, 1)")
+    c2.execute("INSERT INTO doan_ma_da_gui VALUES (1, 1)")
     c2.commit()
     c2.close()
-    c3 = open_app_db(path)
-    assert c3.execute("PRAGMA user_version").fetchone()[0] == 3
-    assert c3.execute("SELECT count(*) FROM du_an_da_mo").fetchone()[0] == 1
-    assert c3.execute("SELECT count(*) FROM ai_theo_du_an").fetchone()[0] == 0
+
+    c4 = open_app_db(v2_path)
+    try:
+        assert c4.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert {r[0] for r in c4.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
+            "du_an_da_mo",
+            "ai_theo_du_an",
+        }
+        assert c4.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall() == []
+        assert [tuple(r) for r in c4.execute("SELECT ma_du_an, duong_dan_tuyet_doi FROM du_an_da_mo")] == [(pid, "/q")]
+        assert c4.execute("SELECT count(*) FROM ai_theo_du_an").fetchone()[0] == 0
+        assert c4.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert c4.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        c4.close()
 
 
 def test_global_db_created_at_v1_and_matches_script(tmp_path):
