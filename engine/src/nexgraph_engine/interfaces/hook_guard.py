@@ -63,9 +63,9 @@ def touch_query_stamp(data_dir: Path | None, project_id: str | None) -> None:
 def _git_head(root: Path) -> str | None:
     if not (root / ".git").exists():
         return None
-    from nexgraph_engine.core.subprocesses import run_captured
+    from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
     try:
-        out = run_captured(["git", "rev-parse", "HEAD"], cwd=root, timeout=5)
+        out = run_captured(safe_git_cmd("rev-parse", "HEAD"), cwd=root, env=safe_git_env(), timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
     sha = out.stdout.decode("ascii", "replace").strip()

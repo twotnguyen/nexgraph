@@ -73,11 +73,12 @@ _SKIPPED = {"status": "skipped", "added": 0, "changed": 0, "removed": 0, "second
 
 def _git_out(project: Path, *args: str) -> str | None:
     import subprocess
+    from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
     try:
-        r = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        r = run_captured(safe_git_cmd(*args, cwd_flag=project), cwd=project, env=safe_git_env(), timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout.strip() if r.returncode == 0 else None
+    return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None
 
 
 def _git_dir(project: Path) -> Path | None:

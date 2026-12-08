@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 
 from nexgraph_engine.core.errors import UserMessageError
+from nexgraph_engine.core.subprocesses import safe_git_cmd, safe_git_env
 from nexgraph_engine.core.tasks import TaskCancelled
 
 MAX_CLONE_DEPTH = 50
@@ -124,11 +125,13 @@ def clone_repo(url: str, dest: Path, *, depth: int, cancel: threading.Event, max
     if git is None:
         raise UserMessageError(CLONE_GIT_MISSING)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}  # repo riêng tư không được treo chờ nhập mật khẩu
+    env = safe_git_env({"GIT_TERMINAL_PROMPT": "0"})  # repo riêng tư không được treo chờ nhập mật khẩu
     # Tệp tạm thay pipe: Git for Windows có thể để tiến trình con giữ handle (xem subprocesses.run_captured).
     with TemporaryFile() as err:
-        proc = subprocess.Popen([git, "clone", "--depth", str(depth), "--", git_remote(url), str(dest)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=env)
+        proc = subprocess.Popen(
+            safe_git_cmd("clone", "--depth", str(depth), "--", git_remote(url), str(dest), git_bin=git),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=env,
+        )
         try:
             next_check = time.monotonic() + _SIZE_CHECK_SECONDS
             while proc.poll() is None:

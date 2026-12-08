@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from nexgraph_engine.adapters.graphify.ingest import introspect_cargo
 from nexgraph_engine.adapters.graphify.ingest import extract_package_manifest
@@ -137,23 +140,93 @@ def convert(vpath: str, kind_of: Callable[[dict], NodeKind | None], results: lis
 
 
 # --- đọc từng nguồn ---------------------------------------------------------------------------------
-def _resolve(root: Path, p: str) -> Path:
-    path = Path(p).expanduser()
-    return path if path.is_absolute() else root / path
+class _UnsafeSourcePath(ValueError):
+    """Đường dẫn nguồn bổ sung thoát ra ngoài thư mục dự án hoặc đi qua symlink (H-07)."""
+
+
+def _resolve_contained(root: Path, p: str) -> Path:
+    """Phân giải đường dẫn nằm chặt trong `root` (nhận cả tương đối lẫn tuyệt đối bên trong dự án),
+    từ chối mọi đường dẫn thoát biên dự án (`..`, ngoài gốc) và mọi thành phần symlink."""
+    canonical_root = root.resolve()
+    raw = Path(p).expanduser()
+    candidate = raw if raw.is_absolute() else canonical_root / raw
+
+    # Kiểm tra trước bằng lstat: nếu đích là symlink (kể cả symlink chỉ vào trong dự án), chặn ngay.
+    try:
+        raw_stat = candidate.lstat()
+    except FileNotFoundError:
+        raise FileNotFoundError(p) from None
+    except OSError as exc:
+        raise _UnsafeSourcePath(f"Đường dẫn không hợp lệ: {p}") from exc
+    if stat.S_ISLNK(raw_stat.st_mode):
+        raise _UnsafeSourcePath(f"Không cho phép đọc nguồn qua symlink: {p}")
+
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError:
+        raise FileNotFoundError(p) from None
+    except (OSError, RuntimeError) as exc:
+        raise _UnsafeSourcePath(f"Đường dẫn không hợp lệ: {p}") from exc
+
+    if not resolved.is_relative_to(canonical_root):
+        raise _UnsafeSourcePath(f"Tệp nằm ngoài thư mục dự án: {p}")
+
+    # Kiểm tra từng thành phần từ gốc dự án xuống đích để chặn thư mục cha là symlink.
+    rel_parts = resolved.relative_to(canonical_root).parts
+    if not rel_parts:
+        raise _UnsafeSourcePath(f"Không phải tệp thường: {p}")
+    cursor = canonical_root
+    for part in rel_parts:
+        cursor = cursor / part
+        try:
+            st = cursor.lstat()
+        except OSError as exc:
+            raise _UnsafeSourcePath(f"Không kiểm tra được thành phần đường dẫn: {p}") from exc
+        if stat.S_ISLNK(st.st_mode):
+            raise _UnsafeSourcePath(f"Không cho phép đọc nguồn qua symlink: {p}")
+    return resolved
+
+
+def _read_bounded_nofollow(path: Path, max_bytes: int = MAX_FILE_BYTES) -> bytes:
+    """Mở tệp bằng `O_NOFOLLOW`, xác nhận là tệp thường và đọc tối đa `max_bytes` byte (chống TOCTOU)."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise _UnsafeSourcePath(f"Không phải tệp thường: {path.name}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"lớn hơn {max_bytes // (1024 * 1024)} MB")
+        data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"lớn hơn {max_bytes // (1024 * 1024)} MB")
+        return data
 
 
 def _read_files(root: Path, paths: tuple[str, ...], read: Callable[[Path], dict]) -> tuple[list[dict], list[str]]:
     results, errors = [], []
     for p in paths:
-        path = _resolve(root, p)
         try:
-            if not path.is_file():
-                errors.append(f"Không thấy tệp {p}")
-                continue
-            if path.stat().st_size > MAX_FILE_BYTES:
-                errors.append(f"{p} lớn hơn {MAX_FILE_BYTES // (1024 * 1024)} MB")
-                continue
-            result = read(path)
+            path = _resolve_contained(root, p)
+            data = _read_bounded_nofollow(path, MAX_FILE_BYTES)
+        except FileNotFoundError:
+            errors.append(f"Không thấy tệp {p}")
+            continue
+        except _UnsafeSourcePath as exc:
+            errors.append(str(exc))
+            continue
+        except ValueError as exc:
+            errors.append(f"{p} {exc}")
+            continue
+        except OSError as exc:
+            errors.append(f"{p}: {type(exc).__name__}: {exc}")
+            continue
+        try:
+            # Truyền bản sao byte đã xác minh (giữ đúng tên tệp) để parser bên dưới không mở lại đường dẫn thật.
+            with TemporaryDirectory(prefix="nexgraph-extra-src-") as tmp:
+                safe_copy = Path(tmp) / path.name
+                safe_copy.write_bytes(data)
+                result = read(safe_copy)
         except Exception as exc:  # noqa: BLE001 — tệp người dùng chọn có thể hỏng bất kỳ kiểu nào
             errors.append(f"{p}: {type(exc).__name__}: {exc}")
             continue

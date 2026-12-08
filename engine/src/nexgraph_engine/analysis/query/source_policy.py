@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import re
 import stat
+import sys
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from pathspec import GitIgnoreSpec
@@ -65,29 +67,76 @@ def _unchanged(before: os.stat_result, after: os.stat_result) -> bool:
     return _identity(before) == _identity(after) and before.st_ctime_ns == after.st_ctime_ns
 
 
+def _is_case_insensitive_fs(root: Path) -> bool:
+    """Phát hiện hệ tệp không phân biệt hoa/thường (macOS APFS/HFS+, Windows NTFS, hoặc mount SMB/FAT).
+
+    SEC-03: trên macOS/Windows `Path.resolve()` giữ nguyên hoa/thường đầu vào (`Private/config.ts`),
+    nên so chuỗi phân biệt hoa/thường với `private/` trong `.gitignore`/`exclude` sẽ bị vượt qua.
+    """
+    default = os.name == "nt" or sys.platform == "darwin"
+    try:
+        candidates: list[Path] = []
+        if any(ch.isalpha() for ch in root.name):
+            candidates.append(root)
+        if root.is_dir():
+            with os.scandir(root) as it:
+                for entry in it:
+                    if any(ch.isalpha() for ch in entry.name):
+                        candidates.append(Path(entry.path))
+                        if len(candidates) >= 4:
+                            break
+        for target in candidates:
+            swapped_name = target.name.swapcase()
+            if swapped_name == target.name:
+                continue
+            swapped = target.with_name(swapped_name)
+            try:
+                st_orig = os.lstat(target)
+                st_swap = os.lstat(swapped)
+            except FileNotFoundError:
+                return False
+            except OSError:
+                continue
+            if st_orig.st_dev == st_swap.st_dev and st_orig.st_ino == st_swap.st_ino:
+                return True
+            return False
+    except OSError:
+        pass
+    return default
+
+
+def _lower_gitignore_lines(lines: Iterable[str]) -> list[str]:
+    return [line.lower() for line in lines]
+
+
 class SourcePolicy:
     """Một chính sách cho mỗi truy vấn. Mẫu người dùng và .gitignore đều có quyền loại trừ."""
 
-    def __init__(self, root: Path, exclude: list[str] | None = None) -> None:
+    def __init__(self, root: Path, exclude: list[str] | None = None, *, case_insensitive: bool | None = None) -> None:
         self.root = root.resolve()
+        self._case_insensitive = (
+            _is_case_insensitive_fs(self.root) if case_insensitive is None else bool(case_insensitive)
+        )
+        patterns = _lower_gitignore_lines(exclude or []) if self._case_insensitive else (exclude or [])
         try:
-            self._exclude = GitIgnoreSpec.from_lines(exclude or [])
+            self._exclude = GitIgnoreSpec.from_lines(patterns)
         except ValueError as exc:
             raise protected_source() from exc
         self._gitignore: dict[tuple[str, ...], GitIgnoreSpec | None] = {}
-        self._known: dict[tuple[str, bool, bool], bool] = {}
+        self._known: dict[tuple[str, bool], bool] = {}
         self._root_sensitive = any(p.lower() in _CREDENTIAL_STORE_DIRS | _AMBIGUOUS_SENSITIVE_DIRS for p in self.root.parts)
 
     def _rules(self, parent: tuple[str, ...]) -> GitIgnoreSpec | None:
-        if parent not in self._gitignore:
+        cache_key = tuple(p.lower() for p in parent) if self._case_insensitive else parent
+        if cache_key not in self._gitignore:
             path = self.root.joinpath(*parent, ".gitignore")
             try:
                 info = path.lstat()
             except FileNotFoundError:
-                self._gitignore[parent] = None
+                self._gitignore[cache_key] = None
                 return None
             if stat.S_ISLNK(info.st_mode):
-                self._gitignore[parent] = None  # Git không đọc .gitignore qua symlink.
+                self._gitignore[cache_key] = None  # Git không đọc .gitignore qua symlink.
                 return None
             if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_IGNORE_BYTES
                     or not path.resolve().is_relative_to(self.root)):
@@ -96,8 +145,11 @@ class SourcePolicy:
                 contents = stream.read(MAX_IGNORE_BYTES + 1)
             if len(contents) > MAX_IGNORE_BYTES:
                 raise protected_source()
-            self._gitignore[parent] = GitIgnoreSpec.from_lines(contents.decode("utf-8-sig").splitlines())
-        return self._gitignore[parent]
+            lines = contents.decode("utf-8-sig").splitlines()
+            if self._case_insensitive:
+                lines = _lower_gitignore_lines(lines)
+            self._gitignore[cache_key] = GitIgnoreSpec.from_lines(lines)
+        return self._gitignore[cache_key]
 
     def _excluded(self, parts: tuple[str, ...], *, directory: bool) -> bool:
         if _blocked_name(parts):
@@ -108,14 +160,15 @@ class SourcePolicy:
         if parts and not directory and _is_sensitive(
                 Path(*parts) if self._root_sensitive else self.root.joinpath(*parts)):
             return True
+        match_parts = tuple(p.lower() for p in parts) if self._case_insensitive else parts
         # Git không đi vào thư mục đã ẩn, kể cả khi tệp con có mẫu phủ định.
         for end in range(1, len(parts) + 1):
             suffix = "/" if end < len(parts) or directory else ""
-            if self._exclude.match_file("/".join(parts[:end]) + suffix):
+            if self._exclude.match_file("/".join(match_parts[:end]) + suffix):
                 return True
             for start in range(end):
                 rules = self._rules(parts[:start])
-                if rules is not None and rules.match_file("/".join(parts[start:end]) + suffix):
+                if rules is not None and rules.match_file("/".join(match_parts[start:end]) + suffix):
                     return True
         return False
 

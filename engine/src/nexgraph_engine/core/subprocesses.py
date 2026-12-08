@@ -3,8 +3,52 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryFile
+
+# SEC-02 / H-01: biến nhạy cảm không bao giờ được kế thừa sang tiến trình git chạy trên kho người dùng.
+_GIT_SENSITIVE_ENV = frozenset({"NEXGRAPH_TOKEN", "NEXGRAPH_MCP_KEY", "GH_TOKEN", "GITHUB_TOKEN"})
+
+
+def safe_git_env(extra: dict[str, str] | None = None, *, base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Biến môi trường an toàn cho git trên kho không tin cậy: bỏ token nhạy cảm và tắt optional locks."""
+    source = os.environ if base is None else base
+    env = {k: v for k, v in source.items() if k not in _GIT_SENSITIVE_ENV}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    if extra:
+        env.update(extra)
+    return env
+
+
+def safe_git_cmd(
+    *args: str,
+    git_bin: str = "git",
+    cwd_flag: Path | None = None,
+    config: tuple[str, ...] = (),
+    no_optional_locks: bool = True,
+    no_textconv: bool | None = None,
+) -> list[str]:
+    """Dựng lệnh git an toàn (SEC-02/H-01): luôn ép `-c core.fsmonitor= -c core.hooksPath=/dev/null`,
+    và tự chèn `--no-textconv` cho lệnh `diff`/`show` để chặn filter textconv từ `.git/config` kho lạ."""
+    cmd: list[str] = [git_bin]
+    if cwd_flag is not None:
+        cmd.extend(["-C", str(cwd_flag)])
+    if no_optional_locks:
+        cmd.append("--no-optional-locks")
+    cmd.extend(["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"])
+    for item in config:
+        cmd.extend(["-c", item])
+    arg_list = list(args)
+    subcmd = arg_list[0] if arg_list else ""
+    want_no_textconv = (subcmd in ("diff", "show")) if no_textconv is None else no_textconv
+    if want_no_textconv and arg_list and "--no-textconv" not in arg_list:
+        cmd.append(arg_list[0])
+        cmd.append("--no-textconv")
+        cmd.extend(arg_list[1:])
+    else:
+        cmd.extend(arg_list)
+    return cmd
 
 
 def run_captured(
