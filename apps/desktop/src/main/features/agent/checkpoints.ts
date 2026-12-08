@@ -38,7 +38,7 @@ export class CheckpointStore {
     const id = createHash('sha256').update(taskId).digest('hex')
     const directory = join(storageDir, 'checkpoints', project)
     mkdirSync(directory, { recursive: true })
-    this.file = join(directory, id + '.json')
+    this.file = join(directory, `${id}.json`)
     this.snapshot = { version: 1, root: this.root, taskId, files: [] }
     try {
       const value = JSON.parse(readFileSync(this.file, 'utf8')) as Snapshot
@@ -56,7 +56,7 @@ export class CheckpointStore {
   }
 
   private save(): void {
-    const temporary = this.file + '.' + randomUUID() + '.tmp'
+    const temporary = `${this.file}.${randomUUID()}.tmp`
     writeFileSync(temporary, JSON.stringify(this.snapshot), { mode: 0o600 })
     renameSync(temporary, this.file)
   }
@@ -76,7 +76,7 @@ export class CheckpointStore {
         throw new FsError('conflict', 'Tệp đã thay đổi sau checkpoint. Giữ thay đổi của người dùng và đọc lại tác vụ.')
       }
       const record: RecordFile = {
-        id: previous?.id ?? createHash('sha256').update(this.snapshot.taskId + '\0' + preview.path).digest('hex'),
+        id: previous?.id ?? createHash('sha256').update(`${this.snapshot.taskId}\0${preview.path}`).digest('hex'),
         path: preview.path, before: previous?.before ?? preview.before, after: preview.after,
         created: previous?.created ?? !preview.file, eol: previous?.eol ?? preview.file?.eol ?? '\n',
         bom: previous?.bom ?? preview.file?.bom ?? false, state: 'pending', createdAt: previous?.createdAt ?? Date.now()
@@ -113,7 +113,7 @@ export class CheckpointStore {
         return false
       }
       const record: RecordFile = {
-        id: previous?.id ?? createHash('sha256').update(this.snapshot.taskId + '\0' + path).digest('hex'),
+        id: previous?.id ?? createHash('sha256').update(`${this.snapshot.taskId}\0${path}`).digest('hex'),
         path,
         before: previous?.before ?? before?.text ?? '',
         after: after?.text ?? '',
@@ -162,7 +162,7 @@ export class CheckpointStore {
         const previous = this.snapshot.files.find((file) => file.path === path && file.state !== 'restored')
         if (!previous && old && after && old.text === after.text && old.eol === after.eol && old.bom === after.bom) continue
         const record: RecordFile = {
-          id: previous?.id ?? createHash('sha256').update(this.snapshot.taskId + '\0' + path).digest('hex'),
+          id: previous?.id ?? createHash('sha256').update(`${this.snapshot.taskId}\0${path}`).digest('hex'),
           path, before: previous?.before ?? old?.text ?? '', after: after?.text ?? '',
           created: previous?.created ?? !old, deleted: !after,
           eol: previous?.eol ?? old?.eol ?? after?.eol ?? '\n', bom: previous?.bom ?? old?.bom ?? after?.bom ?? false,

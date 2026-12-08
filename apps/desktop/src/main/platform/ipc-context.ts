@@ -15,6 +15,21 @@ export type AccountDevHooks = {
 
 type Handler<A extends unknown[], R> = (...args: A) => Promise<R>
 type ProjectRemoveHook = (projectId: string) => void | Promise<void>
+type ProjectLeaveHook = (projectId: string, owner?: WebContents) => void | Promise<void>
+
+const fallbackOwnerIds = new WeakMap<object, number>()
+let nextFallbackOwnerId = -1
+
+/** Khoá số duy nhất theo `webContents.id` để cô lập trạng thái đa cửa sổ (dự phòng WeakMap cho mock không có `.id`). */
+export function ownerIdOf(owner: WebContents): number {
+  const raw = (owner as { id?: unknown }).id
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  const existing = fallbackOwnerIds.get(owner)
+  if (existing !== undefined) return existing
+  const assigned = nextFallbackOwnerId--
+  fallbackOwnerIds.set(owner, assigned)
+  return assigned
+}
 
 /** Tham số `registerIpc` nhận từ `index.ts` (và extension Code-OSS ở labs/). */
 export interface IpcHost {
@@ -37,8 +52,10 @@ export interface IpcContext extends IpcHost {
   handle: () => EngineHandle
   api: () => EngineApi
   listProjects: () => Promise<{ project_id: string; path: string }[]>
-  /** Gốc của dự án đã đăng ký; id lạ → FsError('unknown_project'). */
+  /** Gốc của dự án đã đăng ký (có bộ đệm TTL ngắn); id lạ → FsError('unknown_project'). */
   rootOf: (projectId: string) => Promise<string>
+  /** Huỷ bộ đệm `projectRoot()` khi mở, gỡ hoặc lập chỉ mục lại dự án. */
+  invalidateProjectRoot: (projectId?: string) => void
   /**
    * H-07 / SEC-10: mặc định MỌI kênh `on()`, `onFrom()`, `onTrusted()` đều xác thực yêu cầu đến từ
    * `mainFrame` của một `BrowserWindow` thuộc NexGraph (chặn `<webview>` / iframe lạ gọi kênh đặc quyền).
@@ -55,9 +72,9 @@ export interface IpcContext extends IpcHost {
   onProjectRemove: (hook: ProjectRemoveHook) => void
   /** Chạy các việc dọn đã đăng ký. Phần đồng bộ chạy lần lượt ngay, phần async được chờ cùng lúc. */
   projectRemoved: (projectId: string) => Promise<void>
-  /** Dọn tài nguyên nền gắn với Workspace (ví dụ language server) khi rời dự án (`watch:stop`). */
-  onProjectLeave: (hook: ProjectRemoveHook) => void
-  projectLeft: (projectId: string) => Promise<void>
+  /** Dọn tài nguyên nền gắn với Workspace (ví dụ language server) khi một cửa sổ rời dự án (`watch:stop`). */
+  onProjectLeave: (hook: ProjectLeaveHook) => void
+  projectLeft: (projectId: string, owner?: WebContents) => Promise<void>
 }
 
 /** H-07 / SEC-10: xác thực IPC invoke đến từ `mainFrame` của một `BrowserWindow` thuộc NexGraph. */
@@ -88,13 +105,22 @@ export function createIpcContext(host: IpcHost): IpcContext {
   }
   const api = (): EngineApi => new EngineApi(handle())
   const listProjects = (): Promise<{ project_id: string; path: string }[]> => api().listProjects()
+  const rootLookup = projectRoot(listProjects)
   const removeHooks: ProjectRemoveHook[] = []
-  const leaveHooks: ProjectRemoveHook[] = []
+  const leaveHooks: ProjectLeaveHook[] = []
   const approvedPaths = new Set<string>()
-  const runHooks = async (hooks: ProjectRemoveHook[], projectId: string): Promise<void> => {
+  const runRemoveHooks = async (projectId: string): Promise<void> => {
     const pending: Promise<void>[] = []
-    for (const hook of hooks) {
+    for (const hook of removeHooks) {
       const result = hook(projectId)
+      if (result) pending.push(result)
+    }
+    await Promise.all(pending)
+  }
+  const runLeaveHooks = async (projectId: string, owner?: WebContents): Promise<void> => {
+    const pending: Promise<void>[] = []
+    for (const hook of leaveHooks) {
+      const result = hook(projectId, owner)
       if (result) pending.push(result)
     }
     await Promise.all(pending)
@@ -110,7 +136,8 @@ export function createIpcContext(host: IpcHost): IpcContext {
     handle,
     api,
     listProjects,
-    rootOf: projectRoot(listProjects),
+    rootOf: rootLookup,
+    invalidateProjectRoot: (projectId?: string) => rootLookup.invalidate(projectId),
     on: registerTrusted,
     onFrom: (channel, fn) => {
       ipcMain.handle(channel, (event, ...args) => toIpcResult(async () => {
@@ -124,15 +151,18 @@ export function createIpcContext(host: IpcHost): IpcContext {
     },
     isApprovedProjectPath: (dirPath) => typeof dirPath === 'string' && !!dirPath.trim() && approvedPaths.has(canonicalProjectKey(dirPath)),
     onProjectRemove: (hook) => { removeHooks.push(hook) },
-    projectRemoved: (projectId) => runHooks(removeHooks, projectId),
+    projectRemoved: async (projectId) => {
+      rootLookup.invalidate(projectId)
+      await runRemoveHooks(projectId)
+    },
     onProjectLeave: (hook) => { leaveHooks.push(hook) },
-    projectLeft: (projectId) => runHooks(leaveHooks, projectId)
+    projectLeft: (projectId, owner) => runLeaveHooks(projectId, owner)
   }
 }
 
 /** Gửi sự kiện của tài nguyên về đúng cửa sổ sở hữu; cửa sổ đã đóng thì bỏ, không gửi sang cửa sổ khác. */
 export const sendOwned = (owner: unknown, channel: string, payload: unknown): void => {
   const contents = owner as WebContents | undefined
-  if (!contents || contents.isDestroyed()) return
+  if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) return
   contents.send(channel, payload)
 }

@@ -4,7 +4,7 @@ import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { FileContent } from '@nexgraph/contracts/api'
 import type {
-  AgentExecutionPolicy, ApprovalDecision, ApprovalRequest, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest
+  AgentExecutionPolicy, ApprovalDecision, CommandApprovalRequest, FileApprovalRequest, WebApprovalRequest
 } from '@nexgraph/contracts/agent-types'
 import {
   FsError, readProjectFile as readProjectContent, readProjectFileBytes, resolveInside, writeProjectFile
@@ -435,7 +435,7 @@ export class NexSession implements AgentSession {
     } catch { /* không chặn phiên nếu sidecar không hỗ trợ truy vấn messages */ }
   }
 
-  private async ensureOcSession(titleHint: string): Promise<{ createdFresh: boolean }> {
+  private async ensureOcSession(titleHint: string): Promise<{ createdFresh: boolean; ocId: string }> {
     if (!this.ocId && this.forkFromOcId && this.o.client.forkSession) {
       const sourceOcId = this.forkFromOcId
       this.forkFromOcId = null
@@ -443,12 +443,12 @@ export class NexSession implements AgentSession {
         const forked = await this.o.client.forkSession(sourceOcId)
         this.ocId = forked.id
         this.verifiedOcId = true
-        this.o.onOcId?.(this.ocId)
-        await this.hydrateContextUsage(this.ocId)
+        this.o.onOcId?.(forked.id)
+        await this.hydrateContextUsage(forked.id)
         if (this.hasExplicitTools && this.o.client.patchSession) {
-          await this.o.client.patchSession(this.ocId, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
+          await this.o.client.patchSession(forked.id, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
         }
-        return { createdFresh: false }
+        return { createdFresh: false, ocId: forked.id }
       } catch (error) {
         if (!isHttpStatus(error, 404)) {
           // Fork lỗi khác 404 vẫn rơi về tạo phiên mới + phát lại lịch sử để không chặn người dùng.
@@ -456,14 +456,15 @@ export class NexSession implements AgentSession {
       }
     }
     if (this.ocId && !this.verifiedOcId && this.o.client.getSession) {
+      const currentOcId = this.ocId
       try {
-        await this.o.client.getSession(this.ocId)
+        await this.o.client.getSession(currentOcId)
         this.verifiedOcId = true
-        await this.hydrateContextUsage(this.ocId)
+        await this.hydrateContextUsage(currentOcId)
         if (this.hasExplicitTools && this.o.client.patchSession) {
-          await this.o.client.patchSession(this.ocId, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
+          await this.o.client.patchSession(currentOcId, { permissions: permissionRulesForTools(this.activeToolNames) }).catch(() => {})
         }
-        return { createdFresh: false }
+        return { createdFresh: false, ocId: currentOcId }
       } catch (error) {
         if (isHttpStatus(error, 404)) {
           this.ocId = null
@@ -480,10 +481,10 @@ export class NexSession implements AgentSession {
       })
       this.ocId = created.id
       this.verifiedOcId = true
-      this.o.onOcId?.(this.ocId)
-      return { createdFresh: true }
+      this.o.onOcId?.(created.id)
+      return { createdFresh: true, ocId: created.id }
     }
-    return { createdFresh: false }
+    return { createdFresh: false, ocId: this.ocId }
   }
 
   private buildPromptText(text: string, createdFresh: boolean): string {
@@ -569,20 +570,20 @@ export class NexSession implements AgentSession {
     done.catch(() => {})
     const files = this.buildPromptFiles(options)
     try {
-      const { createdFresh } = await this.ensureOcSession(text)
+      const { createdFresh, ocId } = await this.ensureOcSession(text)
       await this.waitForMcpReady()
       if (this.pendingPermissionsPatch) await this.pendingPermissionsPatch
       let payloadText = this.buildPromptText(text, createdFresh)
       this.armIdleTimer()
       try {
-        await this.o.client.prompt(this.ocId!, payloadText, files)
+        await this.o.client.prompt(ocId, payloadText, files)
       } catch (error) {
         if (isHttpStatus(error, 404)) {
           this.ocId = null
           this.verifiedOcId = false
           const retry = await this.ensureOcSession(text)
           payloadText = this.buildPromptText(text, retry.createdFresh)
-          await this.o.client.prompt(this.ocId!, payloadText, files)
+          await this.o.client.prompt(retry.ocId, payloadText, files)
         } else {
           if (this.pending && !this.pending.settled) {
             const message = 'Không gửi được câu hỏi tới runtime Nex. Tiến trình có thể đã dừng; hãy gửi lại.'
@@ -1254,13 +1255,8 @@ export class NexSession implements AgentSession {
       // Gốc chưa tồn tại trên đĩa (ví dụ unit test): fallback về phép tính đường dẫn chuẩn.
       const absolute = isAbsolute(path) ? path : resolve(this.o.root, path)
       const rel = relative(this.o.root, absolute)
-      if (!rel || rel.startsWith('..' + sep) || rel === '..' || isAbsolute(rel)) return null
+      if (!rel || rel.startsWith(`..${sep}`) || rel === '..' || isAbsolute(rel)) return null
       return rel.split(sep).join('/')
     }
-  }
-
-  /** null khi không đọc được an toàn; tệp chưa có (`file_not_found`) trả '' cho bản xem trước tệp mới. */
-  private readProjectFile(relPath: string): string | null {
-    return this.readProjectFileWithFingerprint(relPath)?.text ?? null
   }
 }

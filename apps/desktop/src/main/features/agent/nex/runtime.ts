@@ -63,9 +63,13 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
     homeDir: join(dataRoot, 'home'),
     configDir,
     cwd: root,
-    config: () => account
-      ? nexAccountConfig({ root, engine: o.engineCommand(), dataDir: o.dataDir, configDir, providerID: account.provider, model: account.id })
-      : nexConfig({ root, engine: o.engineCommand(), dataDir: o.dataDir, configDir, provider: provider! }),
+    config: () => {
+      if (account) {
+        return nexAccountConfig({ root, engine: o.engineCommand(), dataDir: o.dataDir, configDir, providerID: account.provider, model: account.id })
+      }
+      if (!provider) throw coded('ai_not_configured', 'Chưa chọn model AI.')
+      return nexConfig({ root, engine: o.engineCommand(), dataDir: o.dataDir, configDir, provider })
+    },
     files: nexConfigFiles,
     env: { ...builtinEnv, ...(provider ? nexProviderEnv(provider) : {}), ...extraEnv(o.env) },
     envSource: process.env,

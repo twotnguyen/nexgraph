@@ -12,6 +12,8 @@
 export class WindowOwners<Owner> {
   private readonly owners = new Map<string, Owner>()
 
+  constructor(private readonly same: (a: Owner, b: Owner) => boolean = (a, b) => a === b) {}
+
   /** Gán chủ nếu khoá chưa có chủ; giữ nguyên chủ cũ khi phiên đang sống. */
   claim(key: string, owner: Owner): void {
     if (!this.owners.has(key)) this.owners.set(key, owner)
@@ -35,11 +37,15 @@ export class WindowOwners<Owner> {
   release(owner: Owner): string[] {
     const keys: string[] = []
     for (const [key, held] of this.owners) {
-      if (held !== owner) continue
+      if (!this.same(held, owner)) continue
       this.owners.delete(key)
       keys.push(key)
     }
     return keys
+  }
+
+  clear(): void {
+    this.owners.clear()
   }
 
   get size(): number {

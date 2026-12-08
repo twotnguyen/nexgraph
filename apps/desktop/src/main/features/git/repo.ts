@@ -190,7 +190,7 @@ export async function gitCommit(root: string, message: unknown, amend = false, c
  */
 export async function gitDiffSides(root: string, file: unknown, staged: boolean, base?: string): Promise<{ before: string; after: string }> {
   const path = relativePath(root, safePaths(root, [file])[0])
-  if (base !== undefined && (typeof base !== 'string' || !/^(?!-)[A-Za-z0-9._\/^~-]+$/.test(base))) throw fail('bad_param', 'Base không hợp lệ')
+  if (base !== undefined && (typeof base !== 'string' || !/^(?!-)[A-Za-z0-9._/^~-]+$/.test(base))) throw fail('bad_param', 'Base không hợp lệ')
   const show = (spec: string) => git(root, ['show', spec]).catch(() => '')
   const rel = `./${path}`
   const after = staged ? show(`:${rel}`) : readFile(resolveInside(root, path), 'utf8').catch(() => '')
@@ -223,7 +223,8 @@ export async function gitBlame(root: string, file: unknown): Promise<GitBlameLin
     const head = /^([0-9a-f]{40}) \d+ (\d+)/.exec(row)
     if (head) { current = { sha: head[1], line: Number(head[2]) }; if (!commits.has(head[1])) commits.set(head[1], { author: '', time: 0, summary: '' }); continue }
     if (!current) continue
-    const info = commits.get(current.sha)!
+    const info = commits.get(current.sha)
+    if (!info) continue
     if (row.startsWith('author ')) info.author = row.slice(7)
     else if (row.startsWith('author-time ')) info.time = Number(row.slice(12))
     else if (row.startsWith('summary ')) info.summary = row.slice(8)

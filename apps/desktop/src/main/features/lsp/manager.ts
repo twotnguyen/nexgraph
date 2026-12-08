@@ -101,8 +101,9 @@ export class LspManager {
     const existing = this.servers.get(key)
     if (existing && existing.process.exitCode === null) return existing
     const child = this.launchImpl(kind)
-    const rpc = new LspConnection(child.stdout!, child.stdin!)
-    child.stdin!.on('error', () => {})
+    if (!child.stdout || !child.stdin) throw new Error('Language server không mở được stdio')
+    const rpc = new LspConnection(child.stdout, child.stdin)
+    child.stdin.on('error', () => {})
     rpc.onRequest = (method, params) => {
       if (method === 'workspace/applyEdit') return { applied: false, failureReason: 'Thay đổi phải được áp dụng từ editor' }
       if (method !== 'workspace/configuration') return null
@@ -287,7 +288,8 @@ export class LspManager {
     const raw = await doc.server.rpc.request<unknown>('textDocument/formatting', { textDocument: { uri: doc.uri }, options })
     if (raw === null) return []
     const normalized = normalizeWorkspaceEdit(root, { changes: { [doc.uri]: raw } })
-    return normalized[projectFile(root, doc.uri)!] ?? []
+    const safeFile = projectFile(root, doc.uri)
+    return safeFile ? (normalized[safeFile] ?? []) : []
   }
 
   async signatureHelp(root: string, file: string, text: string, line: number, character: number): Promise<LspSignatureHelp | null> {
@@ -379,7 +381,8 @@ export class LspManager {
   async codeActions(root: string, file: string, text: string, range: LspRange): Promise<LspCodeAction[]> {
     const doc = await this.withDoc(root, file, text)
     if (!doc) return []
-    const safeFile = projectFile(root, doc.uri)!
+    const safeFile = projectFile(root, doc.uri)
+    if (!safeFile) return []
     const raw = await doc.server.rpc.request<unknown>('textDocument/codeAction', {
       textDocument: { uri: doc.uri }, range, context: { diagnostics: doc.server.diagnostics.get(safeFile) ?? [] }
     })

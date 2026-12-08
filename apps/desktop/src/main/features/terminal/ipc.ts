@@ -2,7 +2,7 @@ import type { WebContents } from 'electron'
 import { randomBytes } from 'node:crypto'
 import type { TaskDefinition } from '@nexgraph/contracts/api'
 import { FsError } from '../../platform/project-fs'
-import { type IpcContext, sendOwned } from '../../platform/ipc-context'
+import { type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
 import { ensureTasksFile, listTasks, resolveTask } from './tasks'
 import { createTaskSigner, taskContentKey } from './tasks/signature'
 import { TerminalManager, resolveTerminalPath, validateTask } from './manager'
@@ -42,10 +42,10 @@ export function registerTerminalIpc(ctx: IpcContext): void {
     }
     return term.create(root, Number(cols), Number(rows), approved, owner)
   })
-  /** Chỉ cửa sổ đã mở terminal mới được ghi/đổi kích thước/kill nó (id đoán được). */
+  /** Chỉ cửa sổ đã mở terminal mới được ghi/đổi kích thước/kill nó (so theo `webContents.id`, tránh đoán id). */
   const ownsTerminal = (owner: WebContents, id: number): boolean => {
-    const held = term.ownerOf(Number(id))
-    return held === undefined || held === owner
+    const held = term.ownerOf(Number(id)) as WebContents | undefined
+    return held !== undefined && ownerIdOf(held) === ownerIdOf(owner)
   }
   onFrom('terminal:write', async (owner, id: number, data: string) => {
     if (ownsTerminal(owner, Number(id)) && typeof data === 'string') term.write(Number(id), data)

@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs'
+import { type Dirent, lstatSync, realpathSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -37,7 +37,7 @@ export class AgentFileScope {
   private rules(directory: string): Ignore | undefined {
     const key = this.caseInsensitive ? directory.toLowerCase() : directory
     if (!this.gitignore.has(key)) {
-      let rules
+      let rules: Ignore | undefined
       const path = join(directory, '.gitignore')
       // Git không áp dụng .gitignore qua symlink.
       try {
@@ -98,8 +98,9 @@ export class AgentFileScope {
     let inspected = 0
     while (queue.length) {
       signal?.throwIfAborted()
-      const directory = queue.pop()!
-      let names
+      const directory = queue.pop()
+      if (!directory) break
+      let names: Dirent[]
       try {
         if (this.entry(directory.relative).absolute !== directory.absolute) continue
         names = await readdir(directory.absolute, { withFileTypes: true })

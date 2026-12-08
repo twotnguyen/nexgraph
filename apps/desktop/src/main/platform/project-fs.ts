@@ -80,7 +80,7 @@ export function resolveInside(root: string, relPath: string): string {
     throw e
   }
   const rel = relative(realRoot, abs)
-  if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw outside(relPath)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside(relPath)
   if (isProtectedRel(rel)) throw protectedPath(relPath)
   return abs
 }
@@ -150,7 +150,7 @@ function snapshotFile(abs: string, relPath: string, maxBytes = MAX_EDIT_BYTES): 
     return { stat, bytes: null, revision: revision(stat, null) }
   }
   // Gắn nội dung và thông tin định danh với cùng một inode, kể cả khi có người đổi đích trong lúc đọc.
-  let fd
+  let fd: number
   try {
     fd = openSync(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   } catch (error) {
@@ -183,7 +183,7 @@ function snapshotFile(abs: string, relPath: string, maxBytes = MAX_EDIT_BYTES): 
 function decodeFile(file: DiskFile): FileContent {
   const base = { ...file.revision, eol: '\n' as Eol, bom: false, readOnly: true }
   if (!file.bytes) return { ...base, text: '', reason: 'too_large' }
-  let text
+  let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file.bytes)
   } catch {
@@ -364,12 +364,70 @@ export async function deleteProjectFile(root: string, relPath: string, expectedV
   }
 }
 
-/** Thân handler `fs:read`/`fs:write`: tra gốc dự án từ `projectId` rồi gọi hàm đọc/ghi an toàn. */
-/** Gốc dự án theo projectId; id lạ → FsError('unknown_project'). */
-export const projectRoot = (listProjects: ProjectLookup) => async (pid: string): Promise<string> => {
-  const p = (await listProjects()).find((x) => x.project_id === pid)
-  if (!p) throw new FsError('unknown_project', `Không tìm thấy dự án: ${pid}`) // cùng mã với engine
-  return p.path
+export const DEFAULT_PROJECT_ROOT_TTL_MS = 5_000
+
+export type ProjectRootLookup = ((pid: string) => Promise<string>) & {
+  /** Huỷ bộ đệm của một dự án (hoặc toàn bộ khi bỏ trống) khi mở/gỡ/lập chỉ mục lại. */
+  invalidate: (pid?: string) => void
+}
+
+/**
+ * Gốc dự án theo `projectId` với bộ đệm TTL ngắn + gộp yêu cầu đồng thời để tránh gọi lặp
+ * `GET /v1/projects` trên mỗi lệnh IPC; id lạ → `FsError('unknown_project')`.
+ */
+export function projectRoot(
+  listProjects: ProjectLookup,
+  opts: { ttlMs?: number; now?: () => number } = {}
+): ProjectRootLookup {
+  const ttlMs = opts.ttlMs ?? DEFAULT_PROJECT_ROOT_TTL_MS
+  const now = opts.now ?? (() => Date.now())
+  let entries = new Map<string, string>()
+  let expiresAt = 0
+  let inFlight: Promise<Map<string, string>> | null = null
+  let generation = 0
+
+  const refresh = (): Promise<Map<string, string>> => {
+    if (inFlight) return inFlight
+    const gen = generation
+    const task = Promise.resolve().then(() => listProjects()).then((list) => {
+      const next = new Map<string, string>()
+      for (const item of list) next.set(item.project_id, item.path)
+      // Nếu có invalidate() xen giữa lúc đang gọi HTTP, không ghi đè bộ đệm bằng ảnh chụp cũ.
+      if (generation === gen) {
+        entries = next
+        expiresAt = ttlMs > 0 ? now() + ttlMs : 0
+      }
+      return next
+    }).finally(() => {
+      if (inFlight === task) inFlight = null
+    })
+    inFlight = task
+    return task
+  }
+
+  const lookup = (async (pid: string): Promise<string> => {
+    if (ttlMs > 0 && now() < expiresAt) {
+      const cached = entries.get(pid)
+      if (cached !== undefined) return cached
+    }
+    const latest = await refresh()
+    const path = latest.get(pid)
+    if (!path) throw new FsError('unknown_project', `Không tìm thấy dự án: ${pid}`) // cùng mã với engine
+    return path
+  }) as ProjectRootLookup
+
+  lookup.invalidate = (pid?: string): void => {
+    generation += 1
+    inFlight = null
+    if (pid === undefined) {
+      entries.clear()
+      expiresAt = 0
+    } else {
+      entries.delete(pid)
+    }
+  }
+
+  return lookup
 }
 
 /** `target` có nằm trong `base` không (realpath hoá phần tồn tại, chặn `..` và symlink ra ngoài). */
@@ -377,18 +435,18 @@ export function isWithin(base: string, target: string): boolean {
   try {
     const realBase = realpathSync.native(base)
     const rel = relative(realBase, realpathLoose(resolve(realBase, target)))
-    return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
   } catch {
     return false
   }
 }
 
-export function fsHandlers(listProjects: ProjectLookup): {
+export function fsHandlers(listProjects: ProjectLookup, customRootOf?: (pid: string) => Promise<string>): {
   list: (pid: string, directory: string) => Promise<ProjectDirectory>
   read: (pid: string, relPath: string) => Promise<FileContent>
   write: (pid: string, relPath: string, text: string, opts: WriteOpts) => Promise<FileRevision>
 } {
-  const rootOf = projectRoot(listProjects)
+  const rootOf = customRootOf ?? projectRoot(listProjects, { ttlMs: 0 })
   return {
     list: async (pid, directory) => listProjectDirectory(await rootOf(pid), directory),
     read: async (pid, relPath) => readProjectFile(await rootOf(pid), relPath),

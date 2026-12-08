@@ -43,7 +43,7 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
     throw new Error('fs IPC allowed a conflicting file creation')
   }
 
-  const edits = [source + '// save A\n', source + '// save B\n']
+  const edits = [`${source}// save A\n`, `${source}// save B\n`]
   const saves = await Promise.allSettled(edits.map((text) =>
     api.fs.write(pid, filename, text, { ...format, expectedVersion: file.version })
   ))
@@ -242,7 +242,7 @@ export async function runRendererSmoke(api: NexGraphApi, root: string, baseUrl: 
     if (!second.session || second.session.id === savedSession.session.id || second.messages.length) throw new Error('new session was not isolated')
     await api.agent.switchSession(pid, savedSession.session.id)
     await api.agent.renameSession(pid, savedSession.session.id, 'Smoke persistent conversation')
-    if (!(await api.agent.listSessions(pid)).some((session) => session.id === savedSession.session!.id && session.title === 'Smoke persistent conversation')) {
+    if (!(await api.agent.listSessions(pid)).some((session) => session.id === savedSession.session?.id && session.title === 'Smoke persistent conversation')) {
       throw new Error('session name was not persisted')
     }
     await api.agent.deleteSession(pid, second.session.id)

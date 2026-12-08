@@ -210,8 +210,8 @@ async function perform<T>(action: string, fn: () => T | Promise<T>): Promise<T> 
   }
 }
 
-export function projectOperations(listProjects: ProjectLookup, shell: ProjectShell) {
-  const rootOf = projectRoot(listProjects)
+export function projectOperations(listProjects: ProjectLookup, shell: ProjectShell, customRootOf?: (pid: string) => Promise<string>) {
+  const rootOf = customRootOf ?? projectRoot(listProjects, { ttlMs: 0 })
   const root = async (pid: string): Promise<string> => realpathSync.native(await rootOf(pid))
   return {
     createFile: (pid: string, path: string): Promise<void> => perform('tạo tệp', async () => {

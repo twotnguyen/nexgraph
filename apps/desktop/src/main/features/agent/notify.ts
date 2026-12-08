@@ -21,7 +21,10 @@ export function notifyAgent(win: BrowserWindow | null, title: unknown, body: unk
   })
   note.on('close', done)
   note.on('failed', done)
-  if (live.size >= 20) live.delete(live.values().next().value!)
+  if (live.size >= 20) {
+    const oldest = live.values().next().value
+    if (oldest) live.delete(oldest)
+  }
   live.add(note)
   note.show()
 }

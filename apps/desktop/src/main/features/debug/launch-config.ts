@@ -74,7 +74,8 @@ function expander(root: string, file?: string): (text: string) => string {
   return (text) => text.replace(VARIABLE, (match, env?: string, braced?: string, bare?: string) => {
     // H-06 / SEC-08: không đọc raw process.env (tránh lộ OPENAI_API_KEY / GH_TOKEN / AWS_* từ main process).
     if (env !== undefined) return safeEnv[env] ?? ''
-    const value = values[(braced ?? bare)!]
+    const key = braced ?? bare
+    const value = key ? values[key] : undefined
     if (value === undefined) throw bad(`${match} cần một tệp đang mở, nhưng chưa có tệp .js/.py nào được chọn`)
     return value
   })
@@ -188,15 +189,17 @@ export async function resolveConfig(projectRoot: string, source: string, name: s
   return toSpec(config, root, file === undefined ? undefined : resolveInside(root, file))
 }
 
-const SAMPLE = '// Cấu hình gỡ lỗi (cú pháp VS Code, cho phép chú thích). Biến: ${workspaceFolder}, ${file}, ${fileDirname}, ${env:TÊN}.\n' + JSON.stringify({
+const vscodeVar = (name: string): string => `\${${name}}`
+
+const SAMPLE = `// Cấu hình gỡ lỗi (cú pháp VS Code, cho phép chú thích). Biến: ${vscodeVar('workspaceFolder')}, ${vscodeVar('file')}, ${vscodeVar('fileDirname')}, ${vscodeVar('env:TÊN')}.\n${JSON.stringify({
   version: '0.2.0',
   configurations: [
-    { name: 'Python: chạy tệp đang mở', type: 'debugpy', request: 'launch', program: '${file}', cwd: '${workspaceFolder}' },
-    { name: 'Node.js: chạy tệp đang mở', type: 'node', request: 'launch', program: '${file}', cwd: '${workspaceFolder}' },
+    { name: 'Python: chạy tệp đang mở', type: 'debugpy', request: 'launch', program: vscodeVar('file'), cwd: vscodeVar('workspaceFolder') },
+    { name: 'Node.js: chạy tệp đang mở', type: 'node', request: 'launch', program: vscodeVar('file'), cwd: vscodeVar('workspaceFolder') },
     { name: 'Python: attach (debugpy.listen, cổng 5678)', type: 'debugpy', request: 'attach', connect: { host: '127.0.0.1', port: 5678 } },
     { name: 'Node.js: attach (node --inspect, cổng 9229)', type: 'node', request: 'attach', address: 'localhost', port: 9229 }
   ]
-}, null, 2) + '\n'
+}, null, 2)}\n`
 
 /** Tệp cấu hình để mở trong editor: tệp đã có, hoặc `.vscode/launch.json` mẫu vừa tạo. */
 export async function ensureConfigFile(root: string): Promise<string> {

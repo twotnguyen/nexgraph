@@ -61,11 +61,14 @@ export function registerProjectsIpc(ctx: IpcContext): void {
       isApproved: ctx.isApprovedProjectPath,
       listProjects: ctx.listProjects
     })
-    return api().openProject(safePath)
+    const opened = await api().openProject(safePath)
+    ctx.invalidateProjectRoot()
+    return opened
   })
   on('project:list', () => api().listProjects())
   on('project:remove', async (pid: string) => {
     await api().removeProject(pid)
+    ctx.invalidateProjectRoot(pid)
     await ctx.projectRemoved(pid)
   })
 }

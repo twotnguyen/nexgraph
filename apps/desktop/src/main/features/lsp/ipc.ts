@@ -1,42 +1,86 @@
+import type { WebContents } from 'electron'
 import type { LspCallHierarchyItem, LspRange } from '@nexgraph/contracts/api'
 import { FsError } from '../../platform/project-fs'
 import { LspManager } from './manager'
-import type { IpcContext } from '../../platform/ipc-context'
+import { type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
 
-/** Language server cho editor; khởi động khi mở tệp TS/JS/Python đầu tiên. */
-const lsp = new LspManager()
-const lspProjects = new Map<string, string>()
+type WindowLsp = {
+  owner: WebContents
+  manager: LspManager
+  projects: Map<string, string>
+}
+
+/** Mỗi cửa sổ có một LspManager và bảng ánh xạ dự án riêng theo `webContents.id`, tránh lẫn diagnostics và xung đột buffer. */
+const lspByWindow = new Map<number, WindowLsp>()
+
+/** Dừng mọi language server thuộc MỘT cửa sổ khi reload/crash/đóng cửa sổ. */
+export const stopLanguageServersOwnedBy = (owner: WebContents): void => {
+  const key = ownerIdOf(owner)
+  const entry = lspByWindow.get(key)
+  if (!entry) return
+  lspByWindow.delete(key)
+  entry.manager.stopAll()
+  entry.projects.clear()
+}
 
 /** Dừng mọi language server khi thoát app. */
 export const stopLanguageServers = (): void => {
-  lsp.stopAll()
-  lspProjects.clear()
+  for (const entry of lspByWindow.values()) {
+    entry.manager.stopAll()
+    entry.projects.clear()
+  }
+  lspByWindow.clear()
 }
 
 /** Language server cho editor: tệp phải nằm trong dự án (resolveInside), dòng/cột từ Monaco (tính từ 1) đổi sang LSP (từ 0). */
 export function registerLspIpc(ctx: IpcContext): void {
-  const { on, rootOf, getWindow } = ctx
-  const stopProject = (pid: string): void => {
-    const root = lspProjects.get(pid)
-    if (root) lsp.stop(root)
-    lspProjects.delete(pid)
-  }
-  ctx.onProjectRemove(stopProject)
-  ctx.onProjectLeave(stopProject)
-  lsp.onDiagnostics = (root, file, diagnostics) => {
-    for (const [pid, projectRootPath] of lspProjects) {
-      if (projectRootPath === root) getWindow()?.webContents.send('lsp:diagnostics', { projectId: pid, file, diagnostics })
+  const { onFrom, rootOf } = ctx
+  stopLanguageServers()
+  const entryFor = (owner: WebContents): WindowLsp => {
+    const key = ownerIdOf(owner)
+    const existing = lspByWindow.get(key)
+    if (existing) {
+      existing.owner = owner
+      return existing
     }
+    const manager = new LspManager()
+    const projects = new Map<string, string>()
+    const created: WindowLsp = { owner, manager, projects }
+    manager.onDiagnostics = (root, file, diagnostics) => {
+      for (const [pid, projectRootPath] of projects) {
+        if (projectRootPath === root) sendOwned(created.owner, 'lsp:diagnostics', { projectId: pid, file, diagnostics })
+      }
+    }
+    lspByWindow.set(key, created)
+    return created
   }
-  const lspFor = async (pid: string): Promise<string> => {
+  const stopProjectInEntry = (entry: WindowLsp, pid: string): void => {
+    const root = entry.projects.get(pid)
+    if (root) entry.manager.stop(root)
+    entry.projects.delete(pid)
+  }
+  const stopProjectAll = (pid: string): void => {
+    for (const entry of lspByWindow.values()) stopProjectInEntry(entry, pid)
+  }
+  ctx.onProjectRemove(stopProjectAll)
+  ctx.onProjectLeave((pid, owner) => {
+    if (!owner) {
+      stopProjectAll(pid)
+      return
+    }
+    const entry = lspByWindow.get(ownerIdOf(owner))
+    if (entry) stopProjectInEntry(entry, pid)
+  })
+  const lspFor = async (owner: WebContents, pid: string): Promise<{ manager: LspManager; root: string }> => {
+    const entry = entryFor(owner)
     const root = await rootOf(pid)
-    const expected = lspProjects.get(pid)
+    const expected = entry.projects.get(pid)
     if (expected && expected !== root) {
-      lsp.stop(expected)
-      lspProjects.delete(pid)
+      entry.manager.stop(expected)
+      entry.projects.delete(pid)
     }
-    lspProjects.set(pid, root)
-    return root
+    entry.projects.set(pid, root)
+    return { manager: entry.manager, root }
   }
   const lspArgs = (text: unknown, line: unknown, column: unknown): [string, number, number] => {
     if (typeof text !== 'string' || !Number.isInteger(line) || !Number.isInteger(column) ||
@@ -47,48 +91,51 @@ export function registerLspIpc(ctx: IpcContext): void {
     const [, lineIndex, character] = lspArgs(text, line, column)
     return [lineIndex, character]
   }
-  const lspRequest = <A extends unknown[], R>(method: (root: string, ...args: A) => Promise<R>) =>
-    async (pid: string, ...args: A): Promise<R> => method(await lspFor(pid), ...args)
-  on('lsp:definition', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.definition(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:declaration', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.declaration(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:type-definition', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.typeDefinition(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:completion', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.completion(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:hover', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.hover(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:references', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.references(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:implementation', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.implementation(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:rename', lspRequest((root, file: string, text: string, line: number, column: number, newName: string) => {
+  const lspRequest = <A extends unknown[], R>(method: (manager: LspManager, root: string, ...args: A) => Promise<R>) =>
+    async (owner: WebContents, pid: string, ...args: A): Promise<R> => {
+      const { manager, root } = await lspFor(owner, pid)
+      return method(manager, root, ...args)
+    }
+  onFrom('lsp:definition', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.definition(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:declaration', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.declaration(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:type-definition', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.typeDefinition(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:completion', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.completion(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:hover', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.hover(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:references', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.references(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:implementation', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.implementation(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:rename', lspRequest((manager, root, file: string, text: string, line: number, column: number, newName: string) => {
     if (typeof newName !== 'string' || !newName) throw new FsError('bad_param', 'Tên mới không hợp lệ')
-    return lsp.rename(root, file, text, ...lspPos(text, line, column), newName)
+    return manager.rename(root, file, text, ...lspPos(text, line, column), newName)
   }))
-  on('lsp:format', lspRequest((root, file: string, text: string, options: { tabSize: number; insertSpaces: boolean }) => {
+  onFrom('lsp:format', lspRequest((manager, root, file: string, text: string, options: { tabSize: number; insertSpaces: boolean }) => {
     if (!options || !Number.isInteger(options.tabSize) || options.tabSize < 1 || options.tabSize > 16 || typeof options.insertSpaces !== 'boolean')
       throw new FsError('bad_param', 'Tuỳ chọn định dạng không hợp lệ')
-    return lsp.format(root, file, text, options)
+    return manager.format(root, file, text, options)
   }))
-  on('lsp:document-symbols', lspRequest((root, file: string, text: string) => lsp.documentSymbols(root, file, lspArgs(text, 1, 1)[0])))
-  on('lsp:call-hierarchy-prepare', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.callHierarchyPrepare(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:call-hierarchy-incoming', lspRequest((root, file: string, text: string, line: number, column: number, item: LspCallHierarchyItem) =>
-    lsp.callHierarchyIncoming(root, file, text, ...lspPos(text, line, column), item)))
-  on('lsp:call-hierarchy-outgoing', lspRequest((root, file: string, text: string, line: number, column: number, item: LspCallHierarchyItem) =>
-    lsp.callHierarchyOutgoing(root, file, text, ...lspPos(text, line, column), item)))
-  on('lsp:workspace-symbols', lspRequest((root, query: string) => {
+  onFrom('lsp:document-symbols', lspRequest((manager, root, file: string, text: string) => manager.documentSymbols(root, file, lspArgs(text, 1, 1)[0])))
+  onFrom('lsp:call-hierarchy-prepare', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.callHierarchyPrepare(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:call-hierarchy-incoming', lspRequest((manager, root, file: string, text: string, line: number, column: number, item: LspCallHierarchyItem) =>
+    manager.callHierarchyIncoming(root, file, text, ...lspPos(text, line, column), item)))
+  onFrom('lsp:call-hierarchy-outgoing', lspRequest((manager, root, file: string, text: string, line: number, column: number, item: LspCallHierarchyItem) =>
+    manager.callHierarchyOutgoing(root, file, text, ...lspPos(text, line, column), item)))
+  onFrom('lsp:workspace-symbols', lspRequest((manager, root, query: string) => {
     if (typeof query !== 'string') throw new FsError('bad_param', 'Truy vấn không hợp lệ')
-    return lsp.workspaceSymbols(root, query)
+    return manager.workspaceSymbols(root, query)
   }))
-  on('lsp:signature-help', lspRequest((root, file: string, text: string, line: number, column: number) =>
-    lsp.signatureHelp(root, file, text, ...lspPos(text, line, column))))
-  on('lsp:code-actions', lspRequest((root, file: string, text: string, range: LspRange) => {
+  onFrom('lsp:signature-help', lspRequest((manager, root, file: string, text: string, line: number, column: number) =>
+    manager.signatureHelp(root, file, text, ...lspPos(text, line, column))))
+  onFrom('lsp:code-actions', lspRequest((manager, root, file: string, text: string, range: LspRange) => {
     if (!range || typeof range !== 'object') throw new FsError('bad_param', 'Phạm vi không hợp lệ')
-    return lsp.codeActions(root, file, text, range)
+    return manager.codeActions(root, file, text, range)
   }))
-  on('lsp:close', lspRequest((root, file: string) => { lsp.close(root, file); return Promise.resolve() }))
-  on('lsp:open', lspRequest((root, file: string, text: string) => lsp.open(root, file, lspArgs(text, 1, 1)[0])))
+  onFrom('lsp:close', lspRequest((manager, root, file: string) => { manager.close(root, file); return Promise.resolve() }))
+  onFrom('lsp:open', lspRequest((manager, root, file: string, text: string) => manager.open(root, file, lspArgs(text, 1, 1)[0])))
 }

@@ -125,8 +125,15 @@ export class TerminalManager {
 
   /** Kill mọi phiên do một cửa sổ mở (cửa sổ reload/crash/đóng) — không đụng phiên cửa sổ khác. */
   killOwned(owner: unknown): void {
+    const ownerId = owner && typeof owner === 'object' && 'id' in owner && typeof (owner as { id?: unknown }).id === 'number'
+      ? (owner as { id: number }).id
+      : undefined
     for (const [id, term] of [...this.sessions]) {
-      if (this.owners.get(id) !== owner) continue
+      const held = this.owners.get(id)
+      const same = held === owner || (
+        ownerId !== undefined && held !== null && typeof held === 'object' && 'id' in held && (held as { id?: unknown }).id === ownerId
+      )
+      if (!same) continue
       term.kill()
       this.sessions.delete(id)
       this.owners.delete(id)
