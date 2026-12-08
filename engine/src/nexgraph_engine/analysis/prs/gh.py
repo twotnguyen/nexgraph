@@ -23,6 +23,8 @@ _SECRETS = [
     (re.compile(r"(://)[^/\s@]+@"), r"\1***@"),
 ]
 MAX_PR_NUMBER = 1_000_000_000
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 
 _HTTP = {"gh_missing": 409, "gh_auth": 409, "not_github": 409, "gh_timeout": 504, "gh_failed": 502, "pr_not_found": 404}
 _MESSAGES = {
@@ -95,4 +97,39 @@ def pr_number(value: object) -> int:
         value = int(value)
     if not isinstance(value, int) or not 1 <= value <= MAX_PR_NUMBER:
         raise ValueError("Số pull request không hợp lệ")
+    return value
+
+
+def check_repo_syntax(repo: object) -> str | None:
+    """Kiểm cú pháp `owner/name` (H-03): chặn `[HOST/]OWNER/REPO`, cờ `-*`, khoảng trắng trước khi gọi `gh`."""
+    if repo is None or repo == "":
+        return None
+    if not isinstance(repo, str) or repo.startswith("-") or not _REPO_RE.fullmatch(repo):
+        raise ValueError("Tham số repo không hợp lệ; chỉ nhận dạng owner/repo khớp remote của dự án")
+    return repo
+
+
+def verify_repo(repo: object, expected: str | None) -> str | None:
+    """Chỉ chấp nhận `repo` khớp chính xác remote GitHub của dự án đang mở (H-03)."""
+    cleaned = check_repo_syntax(repo)
+    if cleaned is None:
+        return expected
+    if not expected or cleaned.lower() != expected.lower():
+        raise ValueError(
+            f"Tham số repo ({cleaned}) không khớp remote của dự án đang mở ({expected or 'không xác định'})"
+        )
+    return expected
+
+
+def branch_name(value: object) -> str | None:
+    """Kiểm tên nhánh cơ sở `base` (H-03): chặn cờ `-*`, `..` và ký tự lạ."""
+    if value is None or value == "":
+        return None
+    if (
+        not isinstance(value, str)
+        or value.startswith("-")
+        or ".." in value
+        or not _BRANCH_RE.fullmatch(value)
+    ):
+        raise ValueError("Tên nhánh base không hợp lệ")
     return value

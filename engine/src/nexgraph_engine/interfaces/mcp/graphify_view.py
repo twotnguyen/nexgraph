@@ -466,113 +466,8 @@ def tool_shortest_path(view: LoadedGraph, arguments: dict) -> str:
     return _shortest_path_text(view.G, arguments)
 
 
-# ── 3 tool PR: thân hàm chép 1:1 từ graphify/serve.py ────────────────────────
-
-
-def tool_list_prs(view: LoadedGraph, arguments: dict) -> str:
-    """graphify/serve.py:3320–3331 ``_tool_list_prs``."""
-    from nexgraph_engine.adapters.graphify.serve import _detect_default_branch, fetch_prs, fetch_worktrees, format_prs_text
-
-    repo = arguments.get("repo") or None
-    base = arguments.get("base") or _detect_default_branch(repo)
-    try:
-        prs = fetch_prs(repo=repo, base=base)
-    except RuntimeError as e:
-        raise VendorToolError(f"Error: {e}") from e
-    worktrees = fetch_worktrees()
-    for pr in prs:
-        pr.worktree_path = worktrees.get(pr.branch)
-    return format_prs_text(prs, base)
-
-
-def tool_get_pr_impact(view: LoadedGraph, arguments: dict) -> str:
-    """graphify/serve.py:3333–3361 ``_tool_get_pr_impact``."""
-    from nexgraph_engine.adapters.graphify.serve import _gh, _parse_ci, compute_pr_impact, fetch_pr_files
-
-    G = view.G
-    number = int(arguments["pr_number"])
-    repo = arguments.get("repo") or None
-    # Use gh pr view directly — works for any base branch, not just the default
-    view_args = ["pr", "view", str(number), "--json",
-                 "title,headRefName,baseRefName,author,isDraft,reviewDecision,statusCheckRollup,updatedAt"]
-    if repo:
-        view_args += ["--repo", repo]
-    pr_data = _gh(*view_args)
-    if pr_data is None:
-        raise VendorToolError(f"PR #{number} not found or gh not authenticated.")
-    files = fetch_pr_files(number, repo)
-    if not files:
-        return f"PR #{number}: no changed files found (may require gh auth)."
-    comms, nodes = compute_pr_impact(files, G)
-    ci = _parse_ci(pr_data.get("statusCheckRollup") or [])
-    lines = [
-        f"PR #{number}: {pr_data['title']}",
-        f"CI: {ci}  Review: {pr_data.get('reviewDecision') or 'none'}",
-        f"Base: {pr_data['baseRefName']}  Author: {(pr_data.get('author') or {}).get('login', '?')}",
-        f"\nGraph impact: {nodes} nodes across {len(comms)} communities",
-        f"Communities touched: {comms}",
-        f"Files changed ({len(files)}):",
-    ]
-    lines += [f"  {f}" for f in files[:20]]
-    if len(files) > 20:
-        lines.append(f"  … and {len(files) - 20} more")
-    return "\n".join(lines)
-
-
-def tool_triage_prs(view: LoadedGraph, arguments: dict) -> str:
-    """graphify/serve.py:3363–3403 ``_tool_triage_prs``."""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    from nexgraph_engine.adapters.graphify.serve import (
-        _STATUS_ORDER,
-        _detect_default_branch,
-        compute_pr_impact,
-        fetch_pr_files,
-        fetch_prs,
-        fetch_worktrees,
-    )
-
-    G = view.G
-    repo = arguments.get("repo") or None
-    base = arguments.get("base") or _detect_default_branch(repo)
-    try:
-        prs = fetch_prs(repo=repo, base=base)
-    except RuntimeError as e:
-        raise VendorToolError(f"Error: {e}") from e
-    worktrees = fetch_worktrees()
-    for pr in prs:
-        pr.worktree_path = worktrees.get(pr.branch)
-    actionable = [p for p in prs if p.base_branch == base and p.status not in ("WRONG-BASE", "STALE")]
-    if not actionable:
-        return f"No actionable PRs targeting {base}."
-    # Fetch diffs concurrently then compute graph impact using in-memory G
-    workers = min(8, len(actionable))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_to_pr = {pool.submit(fetch_pr_files, pr.number, repo): pr for pr in actionable}
-        for fut in as_completed(future_to_pr):
-            pr = future_to_pr[fut]
-            try:
-                files = fut.result()
-            except Exception:
-                files = []
-            if files:
-                pr.files_changed = files
-                pr.communities_touched, pr.nodes_affected = compute_pr_impact(files, G)
-    header = (
-        f"Actionable PRs targeting {base}: {len(actionable)}\n"
-        "Rank these by review priority. Higher blast_radius = more graph communities affected = higher merge risk.\n"
-    )
-    lines = [header]
-    for p in sorted(actionable, key=lambda x: (_STATUS_ORDER.index(x.status) if x.status in _STATUS_ORDER else 99)):
-        impact = f"  blast_radius={p.blast_radius}" if p.blast_radius else ""
-        wt = f"  worktree={p.worktree_path}" if p.worktree_path else ""
-        lines.append(
-            f"PR #{p.number} [{p.status}] CI={p.ci_status} review={p.review_decision or 'none'} "
-            f"age={p.days_old}d author={p.author}{impact}{wt}\n  title: {p.title}"
-        )
-    return "\n\n".join(lines)
-
-
+# H-03: 3 tool PR (`list_prs`, `get_pr_impact`, `triage_prs`) đã chuyển hẳn sang `analysis/prs/`
+# cho cả hai đường lập chỉ mục (`cwd=root`, khoá `repo` khớp remote dự án, chèn `--` trước tham số).
 HANDLERS = {
     "query_graph": tool_query_graph,
     "get_node": tool_get_node,
@@ -582,7 +477,4 @@ HANDLERS = {
     "god_nodes": tool_god_nodes,
     "graph_stats": tool_graph_stats,
     "shortest_path": tool_shortest_path,
-    "list_prs": tool_list_prs,
-    "get_pr_impact": tool_get_pr_impact,
-    "triage_prs": tool_triage_prs,
 }

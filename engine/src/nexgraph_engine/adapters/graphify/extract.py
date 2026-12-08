@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from graphify.detect import DOC_EXTENSIONS, _AMBIGUOUS_SENSITIVE_DIRS, _CREDENTIAL_STORE_DIRS, _is_sensitive, docx_to_markdown, extract_pdf_text, xlsx_to_markdown
     from graphify.extract import _file_node_id, _get_extractor, _safe_extract_with_xaml_root, extract
+    from graphify.extractors.base import _LANGUAGE_BUILTIN_GLOBALS
     from graphify.extractors.json_config import _CONFIG_JSON_NAMES
     from graphify.extractors.markdown import extract_markdown
     from graphify.rcfile import activate_language_overrides
@@ -25,6 +26,7 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "_AMBIGUOUS_SENSITIVE_DIRS": ("graphify.detect", "_AMBIGUOUS_SENSITIVE_DIRS"),
     "_CONFIG_JSON_NAMES": ("graphify.extractors.json_config", "_CONFIG_JSON_NAMES"),
     "_CREDENTIAL_STORE_DIRS": ("graphify.detect", "_CREDENTIAL_STORE_DIRS"),
+    "_LANGUAGE_BUILTIN_GLOBALS": ("graphify.extractors.base", "_LANGUAGE_BUILTIN_GLOBALS"),
     "_file_node_id": ("graphify.extract", "_file_node_id"),
     "_get_extractor": ("graphify.extract", "_get_extractor"),
     "_is_sensitive": ("graphify.detect", "_is_sensitive"),
@@ -37,7 +39,7 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "xlsx_to_markdown": ("graphify.detect", "xlsx_to_markdown"),
 }
 
-__all__ = ["DOC_EXTENSIONS", "_AMBIGUOUS_SENSITIVE_DIRS", "_CONFIG_JSON_NAMES", "_CREDENTIAL_STORE_DIRS", "_file_node_id", "_get_extractor", "_is_sensitive", "_safe_extract_with_xaml_root", "activate_language_overrides", "docx_to_markdown", "extract", "extract_markdown", "extract_pdf_text", "xlsx_to_markdown"]
+__all__ = ["DOC_EXTENSIONS", "_AMBIGUOUS_SENSITIVE_DIRS", "_CONFIG_JSON_NAMES", "_CREDENTIAL_STORE_DIRS", "_LANGUAGE_BUILTIN_GLOBALS", "_file_node_id", "_get_extractor", "_is_sensitive", "_safe_extract_with_xaml_root", "activate_language_overrides", "docx_to_markdown", "extract", "extract_markdown", "extract_pdf_text", "xlsx_to_markdown"]
 
 
 def __getattr__(name: str) -> Any:

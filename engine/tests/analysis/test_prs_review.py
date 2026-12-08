@@ -61,7 +61,7 @@ def detail(store, monkeypatch, diff):
 
 def test_helper_change_selects_test_and_flags_stale_doc(store, monkeypatch):
     d, calls = detail(store, monkeypatch, HELPER_DIFF)
-    assert ["pr", "diff", "9"] in calls and not any("checkout" in c for c in calls)
+    assert ["pr", "diff", "--", "9"] in calls and not any("checkout" in c for c in calls)
     assert [n["label"] for n in d["changed_nodes"]] == ["helper"]
     assert any(i["node"]["label"] == "run" for i in d["impacted"])
     sel = d["test_selection"]

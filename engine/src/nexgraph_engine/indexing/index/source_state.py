@@ -28,6 +28,17 @@ def _git_head(root: Path) -> str | None:
         return None
 
 
+ZERO_SHA = "0" * 64
+
+
+def is_phantom_file(rec: FileRec) -> bool:
+    """Bản ghi tệp ảo không tồn tại trên đĩa lúc nạp (tên gói ngoài hoặc import không phân giải được)."""
+    return rec.sha256 == ZERO_SHA and rec.size == 0 and rec.mtime == 0
+
+
 def real_file_records(store: GraphStore) -> dict[str, FileRec]:
-    """Tệp thật trên đĩa đã index; loại tệp ảo nguồn bổ sung (W11) và tệp tổng hợp `EXTERNAL_FILE`."""
-    return {p: r for p, r in store.file_records().items() if p != EXTERNAL_FILE and not is_source_path(p)}
+    """Tệp thật trên đĩa đã index; loại tệp ảo nguồn bổ sung (W11), `EXTERNAL_FILE` và import không có trên đĩa."""
+    return {
+        p: r for p, r in store.file_records().items()
+        if p != EXTERNAL_FILE and not is_source_path(p) and not is_phantom_file(r)
+    }

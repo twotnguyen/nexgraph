@@ -1,0 +1,168 @@
+"""Luồng P2 & P3: dựng graph.html, *-callflow.html, graph.json và GRAPH_TREE.html từ SQLite cho đường nhóm,
+và rebuild trễ (debounce) sau refresh để không làm chậm refresh tăng dần."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.storage.store.graph_store import GraphStore
+
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+
+
+def _copy_sample(tmp_path: Path, name: str = "legacy_pages_app") -> Path:
+    root = tmp_path / name
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    return root
+
+
+def test_p2_p3_legacy_full_index_writes_all_pages_and_graph_json(api, tmp_path, monkeypatch):
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = _copy_sample(tmp_path)
+    pid = api.open(root)["project_id"]
+
+    job = api.index(pid, timeout=60)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+
+    out = root / ".nexgraph"
+    graph_html = out / "graph.html"
+    graph_json = out / "graph.json"
+    tree_html = out / "GRAPH_TREE.html"
+    callflows = list(out.glob("*-callflow.html"))
+
+    assert graph_html.is_file() and graph_html.stat().st_size > 200
+    assert graph_json.is_file() and graph_json.stat().st_size > 100
+    assert len(callflows) == 1 and callflows[0].stat().st_size > 200
+    assert tree_html.is_file() and tree_html.stat().st_size > 200
+
+    # Kiểm tra cấu trúc graph.json phục vụ trang cộng đồng và chỉ mục tệp:dòng của desktop (pages.ts).
+    data = json.loads(graph_json.read_text(encoding="utf-8"))
+    assert data.get("project_name") == root.name
+    nodes = data.get("nodes") or []
+    links = data.get("links") or []
+    assert len(nodes) >= 4 and len(links) >= 2
+    by_label = {n.get("label"): n for n in nodes}
+    greet_node = next((n for n in nodes if "greet" in str(n.get("label", "")) and n.get("source_file") == "app.py"), None)
+    assert greet_node is not None, list(by_label)
+    assert re.match(r"^L\d+$", str(greet_node.get("source_location", ""))), greet_node
+    assert "community" in greet_node
+
+    # Rebrand ADR 0025: tiêu đề các trang HTML không còn chữ Graphify.
+    for page in (graph_html, tree_html, callflows[0]):
+        title_match = re.search(r"<title>(.*?)</title>", page.read_text(encoding="utf-8"), re.S)
+        assert title_match is not None, page.name
+        assert "graphify" not in title_match.group(1).lower(), (page.name, title_match.group(1))
+
+
+def test_p2_legacy_refresh_is_non_blocking_when_page_export_is_slow(api, tmp_path, monkeypatch):
+    """Refresh 1 tệp không bao giờ chạy export HTML/graph.json đồng bộ (giữ ngưỡng refresh < 2 s)."""
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = _copy_sample(tmp_path, "fast_refresh_app")
+    pid = api.open(root)["project_id"]
+    job = api.index(pid, timeout=60)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+
+    from nexgraph_engine.analysis.export import run as export_run
+
+    real_write = export_run.write_pipeline_pages
+    calls: list[float] = []
+
+    def slow_write(*args, **kwargs):
+        calls.append(time.monotonic())
+        time.sleep(1.5)
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(export_run, "write_pipeline_pages", slow_write)
+    # Đặt debounce lớn để đảm bảo chỉ kiểm thời gian POST /refresh trả lời ngay.
+    api.app.state.services.pages.debounce_seconds = 5.0
+
+    app_py = root / "app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef fast_added():\n    return 99\n", encoding="utf-8")
+
+    t0 = time.perf_counter()
+    ref = api.post(f"/v1/projects/{pid}/refresh").json()
+    elapsed = time.perf_counter() - t0
+
+    assert ref["status"] == "ok" and ref["changed"] == 1 and ref["pipeline"] == "legacy", ref
+    assert elapsed < 0.8, f"POST /refresh bị chậm bất thường ({elapsed:.3f}s) — nghi chạy export đồng bộ"
+    assert calls == [], "export trang không được chạy đồng bộ bên trong POST /refresh"
+
+
+def test_p2_p3_debounced_rebuilder_coalesces_bursts_and_updates_pages(api, tmp_path, monkeypatch):
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = _copy_sample(tmp_path, "debounced_app")
+    pid = api.open(root)["project_id"]
+    job = api.index(pid, timeout=60)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+
+    from nexgraph_engine.analysis.export import run as export_run
+
+    real_write = export_run.write_pipeline_pages
+    rebuilt = threading.Event()
+    rebuild_count = 0
+
+    def tracked_write(*args, **kwargs):
+        nonlocal rebuild_count
+        rebuild_count += 1
+        res = real_write(*args, **kwargs)
+        rebuilt.set()
+        return res
+
+    monkeypatch.setattr(export_run, "write_pipeline_pages", tracked_write)
+    api.app.state.services.pages.debounce_seconds = 0.2
+
+    # Hai lần sửa + refresh liên tiếp trong cửa sổ debounce phải được gộp lại thành một lần dựng trang.
+    app_py = root / "app.py"
+    base = app_py.read_text(encoding="utf-8")
+    app_py.write_text(base + "\n\ndef burst_one():\n    return 1\n", encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    app_py.write_text(base + "\n\ndef burst_one():\n    return 1\n\ndef brand_new_debounced_fn():\n    return 2\n", encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+
+    assert rebuilt.wait(timeout=5.0), "debounce rebuilder không chạy sau khi refresh"
+    # Đợi thêm ngắn để chắc chắn không chạy thừa.
+    time.sleep(0.15)
+    assert rebuild_count == 1, f"hai refresh sát nhau phải gộp thành 1 lần dựng trang, thực tế: {rebuild_count}"
+
+    data = json.loads((root / ".nexgraph" / "graph.json").read_text(encoding="utf-8"))
+    labels = {str(n.get("label", "")) for n in data.get("nodes", [])}
+    assert any("brand_new_debounced_fn" in label for label in labels), labels
+    assert "brand_new_debounced_fn" in (root / ".nexgraph" / "GRAPH_TREE.html").read_text(encoding="utf-8")
+
+
+def test_p3_tree_failure_removes_stale_tree_without_breaking_index(api, tmp_path, monkeypatch):
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = _copy_sample(tmp_path, "tree_fallback_app")
+    stale_tree = root / ".nexgraph" / "GRAPH_TREE.html"
+    stale_tree.parent.mkdir(parents=True, exist_ok=True)
+    stale_tree.write_text("<html>stale</html>", encoding="utf-8")
+
+    import graphify.tree_html as vendor_tree
+
+    monkeypatch.setattr(vendor_tree, "write_tree_html", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("tree boom")))
+
+    pid = api.open(root)["project_id"]
+    job = api.index(pid, timeout=60)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+    assert (root / ".nexgraph" / "graph.html").is_file()
+    assert (root / ".nexgraph" / "graph.json").is_file()
+    assert not stale_tree.exists(), "khi dựng GRAPH_TREE.html lỗi phải xoá bản cũ để desktop ẩn sạch thẻ Cây"
+
+
+def test_p2_app_dir_storage_does_not_write_pages_into_project_root(tmp_path):
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = _copy_sample(tmp_path, "readonly_like")
+    conn = open_graph_db(tmp_path / "external.db")
+    try:
+        store = GraphStore(conn)
+        warnings = export_project_pages(store, root, root.name, storage="app_dir")
+    finally:
+        conn.close()
+    assert warnings == []
+    assert not (root / ".nexgraph").exists()

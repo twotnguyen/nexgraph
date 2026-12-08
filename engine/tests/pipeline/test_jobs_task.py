@@ -131,11 +131,12 @@ def test_index_job_has_kind_and_result(api, copy_fixture):
     # A1 F6 (trường ổn định cho cảnh báo thư mục không đọc được) — MỘT dict, đủ cả hai phía.
     # N2-E2 thêm `pipeline`/`fallback_reason` (đường đã chạy + lý do rơi về legacy): sửa khẳng định
     # thay vì ẩn hai khoá ở đường cũ để client luôn đọc được cùng một hợp đồng.
+    # P1: `py_mini` (Python thuộc FULL_SUPPORT) mặc định chạy đường nhóm (`fallback_reason=None`).
     assert job["kind"] == "index"
     assert job["result"] == {"files_skipped": 0, "skipped": {}, "workers_effective": 1,
                              "fallback_serial": False, "parallel_files": 0, "serial_files": 0,
                              "unreadable_paths": [], "unreadable_count": 0,
-                             "pipeline": "legacy", "fallback_reason": "env_legacy"}
+                             "pipeline": "legacy", "fallback_reason": None}
 
 
 def test_project_task_can_refresh_now(api, copy_fixture):

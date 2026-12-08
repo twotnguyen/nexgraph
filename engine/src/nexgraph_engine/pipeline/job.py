@@ -20,8 +20,8 @@ from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, wr
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.pipeline.legacy_indexer import ProgressEvent
-from nexgraph_engine.pipeline.applied import forget_applied
-from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
+from nexgraph_engine.pipeline.applied import forget_applied, is_compat_build
+from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode, project_code_support
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import FULL_STEPS, run_pipeline
 from nexgraph_engine.indexing.graphify_import import import_graph_json
@@ -163,7 +163,7 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         return None
 
     on_event(ProgressEvent("resolve", total, total, "Đang nạp đồ thị vào chỉ mục"))
-    report = import_graph_json(store, root, graph_json)
+    report = import_graph_json(store, root, graph_json, exclude=exclude)
     # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
     flow_warning = rebuild_flows_safely(store, root)
     # Dựng lại graph.html (đủ toàn bộ cộng đồng + legend) và *-callflow.html (cộng đồng thật, tiếng Việt) từ SQLite.
@@ -197,8 +197,52 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     }
 
 
-def legacy_result(index_result: dict, reason: str) -> dict:
-    """Kết quả job của đường cũ: ghi rõ đường đã chạy và lý do rơi về (R-N3)."""
+def choose_index_pipeline(
+    root: Path,
+    *,
+    subdir: str | None,
+    sources,
+    include_docs: bool,
+    include_media: bool,
+    include_images: bool,
+    include_config: bool,
+    exclude: list[str] | None = None,
+    graphify_compat: bool | None = None,
+) -> tuple[str, str | None, bool]:
+    """Chọn đường lập chỉ mục cho job đầy đủ (P1).
+
+    Trả về `(pipeline, fallback_reason, compat_marker)`:
+    - `NEXGRAPH_PIPELINE=legacy`: ép đường nhóm (`fallback_reason="env_legacy"`).
+    - `NEXGRAPH_PIPELINE=graphify` hoặc `graphify_compat=True` (hoặc giữ mốc compat cũ khi `graphify_compat is None`):
+      chạy Graphify nếu không có `fallback_reason`, ngược lại rơi về đường nhóm kèm lý do.
+    - Chế độ kết hợp mặc định (`auto`, không bật compat): dự án có tệp `FULL_SUPPORT` (TS/JS/Python/C#/Dart)
+      hoặc không có mã nguồn khác → mặc định chạy đường nhóm (`fallback_reason=None`); dự án chỉ có ngôn ngữ
+      ngoài (vd: Go/Rust thuần) → chạy Graphify (trừ khi có `fallback_reason`).
+    """
+    mode = pipeline_mode()
+    if mode == LEGACY:
+        return LEGACY, "env_legacy", False
+
+    want_compat = is_compat_build(root) if graphify_compat is None else bool(graphify_compat)
+    fb = fallback_reason(
+        subdir=subdir, sources=sources, include_docs=include_docs, include_media=include_media,
+        include_images=include_images, include_config=include_config, root=root,
+    )
+    if mode == GRAPHIFY or want_compat:
+        if fb is None:
+            return GRAPHIFY, None, bool(want_compat)
+        return LEGACY, fb, False
+
+    has_full, has_other = project_code_support(root, exclude=exclude)
+    if has_full or not has_other:
+        return LEGACY, None, False
+    if fb is not None:
+        return LEGACY, fb, False
+    return GRAPHIFY, None, False
+
+
+def legacy_result(index_result: dict, reason: str | None) -> dict:
+    """Kết quả job của đường nhóm: ghi rõ đường đã chạy và lý do rơi về nếu có (None khi là mặc định P1)."""
     return {**index_result, "pipeline": LEGACY, "fallback_reason": reason}
 
 

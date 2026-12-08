@@ -39,6 +39,7 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
     ...(options?.includeDocs !== undefined ? { includeDocs: options.includeDocs } : {}),
     ...(options?.includeMedia !== undefined ? { includeMedia: options.includeMedia } : {}),
     ...(options?.includeConfig !== undefined ? { includeConfig: options.includeConfig } : {}),
+    ...(options?.graphifyCompat !== undefined ? { graphifyCompat: options.graphifyCompat } : {}),
     ...(options?.workers ? { workers: options.workers } : {}), ...(options?.force ? { force: true } : {}),
     ...(options?.sources ? { sources: options.sources } : {})
   }

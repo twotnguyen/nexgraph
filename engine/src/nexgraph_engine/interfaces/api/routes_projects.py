@@ -45,6 +45,8 @@ class IndexBody(BaseModel):
     include_images: bool | None = None
     workers: int | None = Field(default=None, ge=1, le=64)  # None = tự chọn theo số tệp
     force: bool = False  # bỏ cache AST, trích lại mọi tệp
+    # None = giữ chế độ tương thích cũ nếu có; True = chạy Graphify ("Tương thích Graphify"); False = tắt tường minh.
+    graphify_compat: bool | None = None
     sources: SourcesBody | None = None
 
 
@@ -121,6 +123,7 @@ def remove_project(project_id: str, request: Request) -> dict:
         raise ApiError(404, "unknown_project", f"Không có dự án {project_id}") from exc
     except IndexAlreadyRunning as exc:
         raise ApiError(409, "project_busy", "Dự án đang được cập nhật. Hãy đợi hoàn tất hoặc hủy lập chỉ mục rồi thử lại.") from exc
+    request.app.state.services.pages.cancel(project_id)
     request.app.state.services.leave_global(project_id)  # W8: gỡ khỏi app thì gỡ khỏi graph chung
     return {"removed": True}
 
@@ -145,6 +148,7 @@ def start_index(project_id: str, request: Request, body: IndexBody | None = None
                                                                        include_images=body.include_images if body else None,
                                                                        workers=body.workers if body else None,
                                                                        force=body.force if body else False,
+                                                                       graphify_compat=body.graphify_compat if body else None,
                                                                        sources=_sources(body))}
     except ProjectPathError as exc:
         raise ApiError(400, "bad_path", str(exc)) from exc

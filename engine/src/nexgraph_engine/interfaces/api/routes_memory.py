@@ -57,7 +57,7 @@ def _write(request: Request, project_id: str, body: Callable[[sqlite3.Connection
 
 def _ai_filter(request: Request, store: GraphStore, info):
     """Chỉ khi trả cho model: ẩn ký ức có node thuộc nguồn bị loại khỏi ngữ cảnh AI."""
-    return memory.source_filter(SourcePolicy(info.path, store.last_exclude())) if for_model(request) else None
+    return memory.source_filter(SourcePolicy(info.path, store.last_exclude()), store.conn) if for_model(request) else None
 
 
 def _cited_nodes(conn: sqlite3.Connection, citations: list[CitationBody]) -> list[str]:

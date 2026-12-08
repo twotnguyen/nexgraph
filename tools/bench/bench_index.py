@@ -1,11 +1,15 @@
 """Đo lập chỉ mục một thư mục project (đồ thị ghi vào thư mục tạm, không đụng thư mục project).
 
-Chạy: uv run --project engine python tools/bench/bench_index.py <thư-mục-project> [--repeat N]
+Đường mặc định nay là đường nhóm (`Indexer`) cho các ngôn ngữ `FULL_SUPPORT` (TS/JS/Python/C#/Dart).
+Thêm `--graphify-compat` để đo chế độ "Tương thích Graphify" (pipeline vendor trên bản sao tạm).
+
+Chạy: uv run --project engine python tools/bench/bench_index.py <thư-mục-project> [--repeat N] [--graphify-compat]
 In: thời gian hai giai đoạn, số tệp/nút/cạnh theo loại, tham chiếu chưa phân giải, RAM đỉnh, thời gian mở lại.
 """
 import argparse
 import platform
 import resource
+import shutil
 import sys
 import tempfile
 import threading
@@ -26,6 +30,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("project", type=Path)
     ap.add_argument("--repeat", type=int, default=1, help="lập chỉ mục N lần (lần 2 trở đi là chạy lại, không cache)")
+    ap.add_argument("--graphify-compat", action="store_true",
+                    help="đo chế độ Tương thích Graphify (pipeline vendor) trên bản sao tạm")
     ap.add_argument("--tracemalloc", action="store_true", help="in top 10 dòng cấp phát bộ nhớ")
     args = ap.parse_args()
     if args.tracemalloc:
@@ -38,6 +44,11 @@ def main() -> None:
         conn = open_graph_db(db)
         store = GraphStore(conn)
         store.init_project(root.name, (root / ".git").exists())
+        work_root = root
+        if args.graphify_compat:
+            work_root = Path(tmp) / "project"
+            shutil.copytree(root, work_root, ignore=shutil.ignore_patterns(
+                ".git", ".nexgraph", "node_modules", "build", ".dart_tool", "__pycache__", ".venv", "venv"), symlinks=True)
         for i in range(args.repeat):
             marks: dict[str, float] = {}
 
@@ -45,11 +56,22 @@ def main() -> None:
                 marks.setdefault(e.state, time.perf_counter())
 
             t0 = time.perf_counter()
-            result = Indexer(store, root, on_progress=on_progress, cancel=threading.Event()).run()
+            if args.graphify_compat:
+                from nexgraph_engine.pipeline.job import run_index_pipeline
+
+                shutil.rmtree(work_root / ".nexgraph", ignore_errors=True)
+                res = run_index_pipeline(store, work_root, on_event=on_progress, cancel=threading.Event())
+                if res is None:
+                    raise RuntimeError("Lập chỉ mục chế độ Tương thích Graphify thất bại")
+                state = "done"
+            else:
+                result = Indexer(store, work_root, on_progress=on_progress, cancel=threading.Event()).run()
+                state = result.state
             t_end = time.perf_counter()
             structure = marks.get("resolve", t_end) - t0
             resolve = t_end - marks.get("resolve", t_end)
-            print(f"[lần {i + 1}] trạng thái={result.state} tổng={t_end - t0:.2f}s "
+            mode_tag = "graphify-compat" if args.graphify_compat else "legacy"
+            print(f"[lần {i + 1} | {mode_tag}] trạng thái={state} tổng={t_end - t0:.2f}s "
                   f"(giai đoạn 1={structure:.2f}s, giai đoạn 2={resolve:.2f}s)")
         stats = store.stats()
         conn.close()

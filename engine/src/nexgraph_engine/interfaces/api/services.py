@@ -3,7 +3,9 @@ import threading
 from pathlib import Path
 
 from nexgraph_engine.indexing.index.events import EventBus
+from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 from nexgraph_engine.pipeline.job_manager import JobManager
+from nexgraph_engine.pipeline.pages import PageRebuilder
 from nexgraph_engine.pipeline.refresh_service import ProjectLocks, RefreshService
 from nexgraph_engine.storage.store.projects import ProjectRegistry
 
@@ -20,13 +22,22 @@ class Services:
         self.locks = ProjectLocks()
         self.jobs = JobManager(self.registry, self.bus, locks=self.locks)
         self.refresh = RefreshService(self.registry, self.bus, self.jobs, self.locks)
+        self.pages = PageRebuilder(self.registry)
+        self.jobs.on_index_done.append(self.pages.cancel)
         self.jobs.on_index_done.append(self._relink_if_member)
+        self.refresh.on_refresh_done.append(self._schedule_legacy_pages)
         self.refresh.on_refresh_done.append(self._relink_if_member)
         self.llm_queues: dict = {}  # job_id → LlmQueue của job semantic đường A (W9)
         self._relink_lock = threading.Lock()  # gộp hai yêu cầu relink trùng thời điểm
 
+    def _schedule_legacy_pages(self, project_id: str) -> None:
+        info = self.registry.get(project_id)
+        if info is not None and info.storage == "in_project" and built_with_legacy(info.path):
+            self.pages.schedule(project_id)
+
     def shutdown(self) -> None:
-        """Tắt engine: huỷ/join job nền và đóng mọi hàng đợi LLM còn mở (REV-19)."""
+        """Tắt engine: huỷ/join job nền, hẹn dựng trang và đóng mọi hàng đợi LLM còn mở (REV-19)."""
+        self.pages.shutdown()
         self.jobs.shutdown()
         for llm_queue in list(self.llm_queues.values()):
             llm_queue.close()

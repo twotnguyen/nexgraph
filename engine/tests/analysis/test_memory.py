@@ -262,3 +262,58 @@ def test_mcp_remember_does_not_recreate_missing_db(project, tmp_path):
     r = _call(server, "remember", {"kind": "lesson", "text": "x", "node_ids": []})
     assert r.isError and "sqlite" not in r.content[0].text.lower()
     assert not db.exists()
+
+
+def test_source_filter_handles_both_legacy_and_graphify_node_ids(tmp_path):
+    """P5 (`memory.source_filter`): lọc theo bảng `nut`/`tep` cho cả id `<path>::<sym>#<kind>` lẫn `<gid>#<kind>`."""
+    from nexgraph_engine.analysis.memory import source_filter
+    from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+    from nexgraph_engine.core.schema.enums import NodeKind
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import FileRec, Node
+
+    root = tmp_path / "mem_filter"
+    (root / "private").mkdir(parents=True)
+    (root / "src").mkdir()
+    (root / "private" / "secret.py").write_text("def leak():\n    return 1\n", encoding="utf-8")
+    (root / "src" / "ok.py").write_text("def ok():\n    return 2\n", encoding="utf-8")
+    (root / ".gitignore").write_text("private/\n", encoding="utf-8")
+
+    db = tmp_path / "graph.db"
+    conn = open_graph_db(db)
+    try:
+        store = GraphStore(conn)
+        store.init_project("mem_filter", has_git=False)
+        run_id = store.begin_run(files_total=2, kind="day_du")
+        store.add_file(run_id, FileRec("private/secret.py", "python", 25, 1, "a" * 64))
+        store.add_file(run_id, FileRec("src/ok.py", "python", 21, 1, "b" * 64))
+        store.add_nodes([
+            Node("private_secret_leak#function", NodeKind.FUNCTION, "leak()", "private/secret.py::leak()",
+                 file="private/secret.py", line_start=1, line_end=2),
+            Node("src_ok_ok#function", NodeKind.FUNCTION, "ok()", "src/ok.py::ok()",
+                 file="src/ok.py", line_start=1, line_end=2),
+            Node("private/secret.py::leak#function", NodeKind.FUNCTION, "leak", "leak",
+                 file="private/secret.py", line_start=1, line_end=2),
+            Node("src/ok.py::ok#function", NodeKind.FUNCTION, "ok", "ok",
+                 file="src/ok.py", line_start=1, line_end=2),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=2, files_total=2)
+        store.commit()
+
+        remember(conn, "incident", "Mật khẩu ở hàm leak", ["private_secret_leak#function"], "nguoi_dung")
+        remember(conn, "lesson", "Hàm ok an toàn", ["src_ok_ok#function"], "nguoi_dung")
+        conn.commit()
+
+        policy = SourcePolicy(root)
+        allows = source_filter(policy, conn)
+        assert not allows("private_secret_leak#function")
+        assert allows("src_ok_ok#function")
+        assert not allows("private/secret.py::leak#function")
+        assert allows("src/ok.py::ok#function")
+
+        out = recall(conn, query="Mật khẩu", allows=allows)
+        assert out["memories"] == []
+        ok_out = recall(conn, query="an toàn", allows=allows)
+        assert len(ok_out["memories"]) == 1
+    finally:
+        conn.close()

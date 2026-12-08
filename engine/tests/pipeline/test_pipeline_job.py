@@ -85,7 +85,12 @@ def test_legacy_flag_keeps_old_extractor(api, copy_fixture, monkeypatch):
     assert job["result"]["pipeline"] == "legacy" and job["result"]["fallback_reason"] == "env_legacy"
     stats = api.get(f"/v1/projects/{job['project_id']}/stats").json()
     assert stats["nodes_by_kind"]["widget"] == 3  # Dart: chỉ bộ trích xuất cũ hiểu
-    assert not (root / ".nexgraph" / "graph.html").exists()
+    # P2 & P3: đường nhóm cũng dựng đủ graph.html, *-callflow.html, graph.json và GRAPH_TREE.html từ SQLite.
+    out = root / ".nexgraph"
+    assert (out / "graph.html").is_file()
+    assert (out / "graph.json").is_file()
+    assert (out / "GRAPH_TREE.html").is_file()
+    assert len(list(out.glob("*-callflow.html"))) == 1
 
 
 def test_pipeline_maps_ignore_dirs_to_vendor_excludes(api, pipeline_root, monkeypatch):

@@ -35,6 +35,12 @@ describe('ProjectOverviewScreen', () => {
     expect(await screen.findByText('Graph cũ hơn mã nguồn')).toBeInTheDocument()
   })
 
+  it('hiện gợi ý dựng lại khi đồ thị lệch đường lập chỉ mục (P1)', async () => {
+    renderOverview({ graph: { stats: vi.fn(async () => ({ ...stats, stale: true, pipeline_mismatch: true, changed_files: 0 })) } })
+    expect(await screen.findByText('Graph cũ hơn mã nguồn')).toBeInTheDocument()
+    expect(screen.getByText(/chế độ lập chỉ mục khác/)).toBeInTheDocument()
+  })
+
   it('shows a failed stats request and lets the user reload it', async () => {
     const get = vi.fn(async () => ({ ...stats, changed_files: null }))
       .mockRejectedValueOnce(new Error('engine indisponible'))
@@ -68,7 +74,7 @@ describe('ProjectOverviewScreen', () => {
     await userEvent.type(screen.getByLabelText('Mẫu bỏ qua'), 'gen/{Enter}vendor/{Enter}{Enter}')
     expect(screen.getByLabelText(/Số tiến trình/)).not.toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
-    expect(props.onReindex).toHaveBeenCalledWith({ exclude: ['gen/', 'vendor/'], includeDocs: false, includeMedia: false, includeConfig: false, force: false,
+    expect(props.onReindex).toHaveBeenCalledWith({ exclude: ['gen/', 'vendor/'], includeDocs: false, includeMedia: false, includeConfig: false, graphifyCompat: false, force: false,
       sources: { postgres: false, cargo: false, manifests: false, scipFiles: [], mcpFiles: [] } })
   })
 
@@ -80,7 +86,7 @@ describe('ProjectOverviewScreen', () => {
     await userEvent.click(screen.getByLabelText(/Gồm tài liệu/))
     expect(media).toBeEnabled()
     await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
-    expect(props.onReindex).toHaveBeenCalledWith({ exclude: [], includeDocs: true, includeMedia: false, includeConfig: false, force: false,
+    expect(props.onReindex).toHaveBeenCalledWith({ exclude: [], includeDocs: true, includeMedia: false, includeConfig: false, graphifyCompat: false, force: false,
       sources: { postgres: false, cargo: false, manifests: false, scipFiles: [], mcpFiles: [] } })
   })
 

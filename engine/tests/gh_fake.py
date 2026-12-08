@@ -22,10 +22,23 @@ def install(monkeypatch, responses: dict[tuple[str, ...], str | Exception]) -> l
     table = {("repo", "view"): fixture("repo_view.json"), ("pr", "list"): fixture("pr_list.json"), **responses}
     calls: list[list[str]] = []
 
+    def _matches(prefix: tuple[str, ...], args: list[str]) -> bool:
+        if tuple(args[:len(prefix)]) == prefix:
+            return True
+        # H-03: `pr view --json ... -- <n>` và `pr diff -- <n>` chèn `--` trước số PR.
+        if len(prefix) == 3 and prefix[:2] in (("pr", "view"), ("pr", "diff")):
+            return (
+                tuple(args[:2]) == prefix[:2]
+                and "--" in args
+                and args.index("--") + 1 < len(args)
+                and args[args.index("--") + 1] == prefix[2]
+            )
+        return False
+
     def run(root, args, timeout=gh.TIMEOUT):
         calls.append(list(args))
         for prefix in sorted(table, key=len, reverse=True):
-            if tuple(args[:len(prefix)]) == prefix:
+            if _matches(prefix, args):
                 out = table[prefix]
                 if isinstance(out, Exception):
                     raise out

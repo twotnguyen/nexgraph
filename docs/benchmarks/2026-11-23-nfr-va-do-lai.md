@@ -1,5 +1,8 @@
 # Số đo hiện hành cho NFR tầng S/L/XL — 23/11/2026
 
+> [!WARNING]
+> **Tài liệu đã lỗi thời (mốc lịch sử 23/11/2026 — chờ số đo mới ở P7):** Bộ số dưới đây đo trước đợt nâng cấp đường lập chỉ mục kết hợp (Luồng P1–P6, 08/12/2026: chọn mặc định đường nhóm cho TS/JS/Python/C#/Dart và Graphify cho ngôn ngữ ngoài, sửa `line_end` hàm lá, khôi phục lời gọi trùng tên builtin TS/JS, dựng trang Sơ đồ/Cây/`graph.json` từ SQLite có debounce sau refresh, và vá H-03). Chỉ giữ làm mốc đối chiếu lịch sử; không dùng làm số liệu hiện hành cho tới khi có báo cáo đo lại P7.
+
 Tài liệu này chốt **một bộ số** cho các tuyên bố NFR trong repo, thay cho các bảng đo ở những commit khác nhau. Số thô nằm trong [`data/perf-*-2026-11-23.json`](data/) và [`data/accuracy/*-2026-11-23.json`](data/accuracy/); nguồn gốc là báo cáo A5 của đợt nghiệm thu RC, báo cáo PERF-L và re-review #53.
 
 **Máy đo:** Apple M3 Pro, 12 lõi, 18 GB RAM, macOS 15.7.3, Python 3.12.16, Node 26.12.1. **Ngày:** 23/11/2026. **Máy có tải nền** của các đợt khác (load 1 phút 2,6–10,5 khi đo A5); số lập chỉ mục tầng L/XL vì thế kém ổn định hơn các chỉ số truy vấn.

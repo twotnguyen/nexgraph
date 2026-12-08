@@ -147,7 +147,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
           {msgText(statsError)} <button type="button" onClick={() => setRefresh((value) => value + 1)}>{tr('Tải lại số liệu')}</button>
         </div>}
         {noGraph ? <div className="inline-message" role="status">{tr('Chưa có dữ liệu đồ thị. Chọn')} <strong>{vi.overview.reindex}</strong> {tr('để đọc lại thư mục này.')}</div>
-          : stats?.stale ? <div className="inline-message warning" role="status"><strong>{vi.overview.stale}</strong><span>{vi.overview.staleHint}</span></div>
+          : stats?.stale ? <div className="inline-message warning" role="status"><strong>{vi.overview.stale}</strong><span>{stats.pipeline_mismatch ? vi.overview.stalePipelineHint : vi.overview.staleHint}</span></div>
           : stats?.changed_files === null && <div className="inline-message">{tr('Chưa xác minh được đồ thị có khớp với mã nguồn hiện tại.')}</div>}
       </section>
       {stats?.generic_languages?.length ? <p className="muted" role="note">{vi.overview.genericLanguages(stats.generic_languages.join(', '))}</p> : null}

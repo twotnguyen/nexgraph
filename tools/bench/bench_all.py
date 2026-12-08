@@ -1,6 +1,10 @@
 """Đo hiệu năng toàn bộ trên một dự án (H6 Task 3). Dự án được CHÉP sang thư mục tạm; thư mục gốc không bị đụng.
 
-Chạy: uv run --project engine python tools/bench/bench_all.py <thư-mục-project> [--repeat 3] [--index-repeat N] --out perf.json
+Đường lập chỉ mục mặc định của NexGraph nay là đường nhóm (`Indexer` / `refresh_project`) cho các ngôn ngữ
+`FULL_SUPPORT` (TS/JS/Python/C#/Dart). Thêm `--graphify-compat` để đo chế độ "Tương thích Graphify"
+(pipeline vendor `run_index_pipeline` / `refresh_pipeline`).
+
+Chạy: uv run --project engine python tools/bench/bench_all.py <thư-mục-project> [--repeat 3] [--index-repeat N] [--graphify-compat] --out perf.json
 Mỗi chỉ số: {median, min, max, n} (ms, trừ khi tên có hậu tố khác). Hàm chưa có thì ghi null.
 Chạy từ gốc repo (script dùng `git` để ghi commit của repo). Cần `if __name__ == "__main__"` vì lập chỉ mục dùng ProcessPoolExecutor.
 """
@@ -107,11 +111,22 @@ def top_degree_node(conn) -> str | None:
     return row[0] if row else None
 
 
-def one_index(root: Path, db: Path) -> tuple[GraphStore, float, object]:
+def one_index(root: Path, db: Path, *, graphify_compat: bool = False) -> tuple[GraphStore, float, object]:
     conn = open_graph_db(db)
     store = GraphStore(conn)
     store.init_project(root.name, False)
     t0 = time.perf_counter()
+    if graphify_compat:
+        from nexgraph_engine.pipeline.applied import mark_applied, mark_build
+        from nexgraph_engine.pipeline.job import run_index_pipeline
+
+        shutil.rmtree(root / ".nexgraph", ignore_errors=True)
+        result = run_index_pipeline(store, root, on_event=lambda e: None, cancel=threading.Event())
+        if result is None:
+            raise RuntimeError("Lập chỉ mục chế độ Tương thích Graphify thất bại")
+        mark_build(root, "graphify", compat=True)
+        mark_applied(root)
+        return store, (time.perf_counter() - t0) * 1000, result
     result = Indexer(store, root, on_progress=lambda e: None, cancel=threading.Event()).run()
     if result.state != "hoan_tat" and result.state != "done":
         print(f"CẢNH BÁO: lập chỉ mục kết thúc ở trạng thái {result.state}", file=sys.stderr)
@@ -130,6 +145,8 @@ def main() -> None:
     ap.add_argument("project", type=Path)
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--index-repeat", type=int, default=None, help="mặc định bằng --repeat")
+    ap.add_argument("--graphify-compat", action="store_true",
+                    help="đo chế độ Tương thích Graphify (pipeline vendor) thay vì đường nhóm mặc định")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     index_repeat = args.index_repeat or args.repeat
@@ -137,6 +154,7 @@ def main() -> None:
     result: dict = {
         "project": src.name, "project_commit": sh("git", "rev-parse", "HEAD", cwd=src) or None,
         "nexgraph_commit": sh("git", "rev-parse", "HEAD"), "machine": machine(), "date": date.today().isoformat(),
+        "pipeline": "graphify" if args.graphify_compat else "legacy",
         "repeat": args.repeat, "index_repeat": index_repeat, "metrics": {},
     }
     m = result["metrics"]
@@ -147,7 +165,7 @@ def main() -> None:
 
         stores, index_ms, runs = [], [], []
         for i in range(index_repeat):
-            store, ms, run = one_index(root, tmp / f"graph{i}.db")
+            store, ms, run = one_index(root, tmp / f"graph{i}.db", graphify_compat=args.graphify_compat)
             index_ms.append(ms)
             runs.append(run)
             if i < index_repeat - 1:
@@ -158,14 +176,22 @@ def main() -> None:
         m["index_full_ms"] = stat(index_ms)
         m["peak_rss_after_index_mb"] = _rounded(peak_rss_mb())  # tiến trình cha, tích luỹ qua các lần lặp; KHÔNG gồm worker
         m["worker_peak_rss_mb"] = _rounded(peak_children_rss_mb())  # worker lớn nhất (null nếu không đo được)
-        from nexgraph_engine.pipeline.legacy_indexer import index_workers
-        m["index_workers"] = index_workers(store.stats()["files"], False)
-        # Số worker THẬT SỰ dùng và cờ rơi về tuần tự: thiếu hai số này thì bảng NFR so 1 worker với 8
-        # worker mà không ai biết (đúng như A5 đã xảy ra — PERF-L mục 4).
-        m["workers_effective"] = runs[-1].workers_effective
-        m["fallback_serial"] = runs[-1].fallback_serial
-        m["parallel_files"], m["serial_files"] = runs[-1].parallel_files, runs[-1].serial_files
-        m["files_skipped"] = runs[-1].files_skipped
+        if args.graphify_compat:
+            last_run = runs[-1]
+            m["index_workers"] = 1
+            m["workers_effective"] = last_run.get("workers_effective", 1)
+            m["fallback_serial"] = False
+            m["parallel_files"], m["serial_files"] = 0, 0
+            m["files_skipped"] = last_run.get("files_skipped", 0)
+        else:
+            from nexgraph_engine.pipeline.legacy_indexer import index_workers
+            m["index_workers"] = index_workers(store.stats()["files"], False)
+            # Số worker THẬT SỰ dùng và cờ rơi về tuần tự: thiếu hai số này thì bảng NFR so 1 worker với 8
+            # worker mà không ai biết (đúng như A5 đã xảy ra — PERF-L mục 4).
+            m["workers_effective"] = runs[-1].workers_effective
+            m["fallback_serial"] = runs[-1].fallback_serial
+            m["parallel_files"], m["serial_files"] = runs[-1].parallel_files, runs[-1].serial_files
+            m["files_skipped"] = runs[-1].files_skipped
         conn = store.conn
         stats = store.stats()
         m["files"], m["nodes"] = stats["files"], sum(stats["nodes_by_kind"].values())
@@ -193,10 +219,15 @@ def main() -> None:
         files = [f.rel_path for f in discover(root)]
         target = root / files[len(files) // 2]
         refresh = []
+        if args.graphify_compat:
+            from nexgraph_engine.pipeline.refresh import refresh_pipeline
+            refresh_fn = lambda: refresh_pipeline(store, root)  # noqa: E731
+        else:
+            refresh_fn = lambda: refresh_project(store, root)  # noqa: E731
         for _ in range(r):
             with target.open("a", encoding="utf-8") as fh:
                 fh.write("\n")
-            refresh.append(timed(lambda: refresh_project(store, root))[1])
+            refresh.append(timed(refresh_fn)[1])
         m["refresh_one_file_ms"] = stat(refresh)
 
         try:

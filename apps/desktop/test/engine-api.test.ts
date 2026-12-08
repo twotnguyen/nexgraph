@@ -196,6 +196,8 @@ describe('EngineApi: F10 wave 1 routes', () => {
     expect(await api.startIndex('p1', { includeDocs: true })).toMatchObject({ received_body: { include_docs: true } })
     expect(await api.startIndex('p1', { includeDocs: true, includeMedia: true })).toMatchObject({ received_body: { include_docs: true, include_media: true } })
     expect(await api.startIndex('p1', { includeDocs: false, includeMedia: false })).toMatchObject({ received_body: { include_docs: false, include_media: false } })
+    expect(await api.startIndex('p1', { graphifyCompat: true })).toMatchObject({ received_body: { graphify_compat: true } })
+    expect(await api.startIndex('p1', { graphifyCompat: false })).toMatchObject({ received_body: { graphify_compat: false } })
     expect((await api.startIndex('p1', { exclude: ['a/'] }) as unknown as { received_body: object }).received_body).toEqual({ exclude: ['a/'] })
   })
 

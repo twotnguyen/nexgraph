@@ -283,14 +283,20 @@ def comment_markdown(d: dict) -> str:
     return "\n".join(out)
 
 
-def pr_detail_json(store: GraphStore, root: Path, number: object, *, model: ModelGraph | None = None,
-                   data_dir: Path | None = None) -> dict:
-    """`model` (đường MCP / header model): lọc mọi thứ theo SourcePolicy trước khi dựng nhận xét từ bản đã lọc."""
+def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str | None = None,
+                   model: ModelGraph | None = None, data_dir: Path | None = None) -> dict:
+    """`model` (đường MCP / header model): lọc mọi thứ theo SourcePolicy trước khi dựng nhận xét từ bản đã lọc.
+
+    H-03: kiểm cú pháp và đối chiếu `repo` với remote dự án (`cwd=root`), chèn `--` trước tham số PR.
+    """
     n = gh.pr_number(number)
-    base = repo_info(root)["default_branch"]
-    view = _json(root, ["pr", "view", str(n), "--json", FIELDS])
+    gh.check_repo_syntax(repo)
+    info = repo_info(root)
+    gh.verify_repo(repo, info.get("repo"))
+    base = info["default_branch"]
+    view = _json(root, ["pr", "view", "--json", FIELDS, "--", str(n)])
     pr = parse_pr(view, base)
-    files = parse_unified_diff(gh.run_gh(root, ["pr", "diff", str(n)]))
+    files = parse_unified_diff(gh.run_gh(root, ["pr", "diff", "--", str(n)]))
     cs = to_changeset(files)
     report = analyze(store.conn, cs)
     truncated = cs.truncated or report.truncated

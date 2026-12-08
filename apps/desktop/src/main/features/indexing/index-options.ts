@@ -2,7 +2,7 @@ import type { IndexOptions } from '@nexgraph/contracts/graph-types'
 import { readJson, writeJson } from '../../platform/settings'
 
 /** Lựa chọn của hộp thoại Index được nhớ theo dự án; `force` và `subdir` là của một lần chạy nên không dính. */
-const STICKY = ['exclude', 'includeDocs', 'includeMedia', 'includeConfig', 'workers'] as const
+const STICKY = ['exclude', 'includeDocs', 'includeMedia', 'includeConfig', 'graphifyCompat', 'workers'] as const
 type Sticky = Pick<IndexOptions, (typeof STICKY)[number]>
 
 const isSticky = (key: string): key is (typeof STICKY)[number] => (STICKY as readonly string[]).includes(key)

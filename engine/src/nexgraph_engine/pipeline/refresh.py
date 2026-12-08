@@ -11,8 +11,9 @@ import json
 import time
 from pathlib import Path
 
+from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline
 from nexgraph_engine.pipeline.applied import applied_manifest, built_with_legacy, mark_applied
-from nexgraph_engine.pipeline.mode import LEGACY, pipeline_mode
+from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import INCREMENTAL_STEPS, run_step
 
@@ -22,6 +23,23 @@ def use_pipeline_refresh(root: Path) -> bool:
     gần nhất cũng chạy pipeline (N2-E2-legacy-mix: graph.json cũ còn lại sau một job legacy)."""
     return (pipeline_mode() != LEGACY and (Path(root) / ".nexgraph" / "graph.json").is_file()
             and not built_with_legacy(root))
+
+
+def refresh_action(store, root: Path) -> str:
+    """Chọn đường cho refresh tăng dần mà tuyệt đối không trộn ID hai đường (P1).
+
+    Trả về `"graphify"`, `"legacy"`, hoặc `"pipeline_mismatch"` khi đồ thị hiện tại được dựng
+    bằng đường khác với chế độ kỳ vọng (ví dụ đồ thị Graphify cũ mở ở chế độ kết hợp mặc định).
+    """
+    built = built_pipeline(store, root)
+    if built is None:
+        return LEGACY
+    expected = expected_pipeline(store, root)
+    if built != expected:
+        return "pipeline_mismatch"
+    if built == GRAPHIFY and (Path(root) / ".nexgraph" / "graph.json").is_file():
+        return GRAPHIFY
+    return LEGACY
 
 
 def _read_manifest(path: Path) -> dict | None:
@@ -49,13 +67,20 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
     # So với manifest ĐÃ NẠP, không với manifest.json: job/refresh dở có thể đã cho nó đi trước graph.db.
     old = applied_manifest(root, _paths(store))
 
+    from nexgraph_engine.pipeline.job import DEFAULT_EXCLUDES
+    import pathspec
+
     update = run_step(root, out, INCREMENTAL_STEPS[0], timeout=timeout)
     if update.returncode != 0:
         tail = update.tail[-1] if update.tail else ""
         raise RuntimeError(f"Bước update lỗi (mã {update.returncode})" + (f": {tail}" if tail else ""))
 
     new = _read_manifest(manifest_path) or {}
+    excludes = [*DEFAULT_EXCLUDES, *store.last_exclude()]
+    exclude_spec = pathspec.PathSpec.from_lines("gitignore", excludes) if excludes else None
     changed = changed_files_from_manifest(old, new)
+    if exclude_spec is not None:
+        changed = [path for path in changed if not exclude_spec.match_file(path)]
     if not changed:
         mark_applied(root, new)
         with store.atomic():  # giống refresh cũ: HEAD dịch mà nội dung không đổi vẫn ghi mốc commit
@@ -68,7 +93,7 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None):
         warnings.append(f"Không vẽ lại được graph.html (mã {html.returncode}); trang cũ được giữ")
 
     before = _paths(store)
-    report = replace_files(store, changed, out / "graph.json", root=root)
+    report = replace_files(store, changed, out / "graph.json", root=root, exclude=excludes)
     from nexgraph_engine.pipeline.job import rebuild_flows_safely
 
     if (flow_warning := rebuild_flows_safely(store, root)) is not None:  # tệp đổi làm đổi luồng đi qua nó

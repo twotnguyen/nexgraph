@@ -129,11 +129,12 @@ def _relinked(api, *pids):
 
 
 def test_same_type_as_only_for_namespaced_languages(api, tmp_path):
+    # P1: dự án Java thuần (ngoài FULL_SUPPORT) tự chọn đường Graphify; cạnh `same_type_as` vẫn khớp trên graph chung.
     java = {"src/main/java/com/acme/Event.java": "package com.acme;\npublic class Event {\n  public int id;\n}\n"}
     a = _project(api, tmp_path / "svc-a", java)
     b = _project(api, tmp_path / "svc-b", java)
     same = [r for r in _relinked(api, a, b) if r["loai_con"] == "same_type_as"]
-    assert [(r["id_nut_nguon"], r["id_nut_dich"]) for r in same] == [("src/main/java/com/acme/Event.java::Event#class",) * 2]
+    assert [(r["id_nut_nguon"], r["id_nut_dich"]) for r in same] == [("src_main_java_com_acme_event_event#class",) * 2]
 
 
 UTILS_LIB = {"package.json": '{ "name": "utils" }',
