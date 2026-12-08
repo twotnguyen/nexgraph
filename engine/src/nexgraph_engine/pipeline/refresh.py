@@ -92,10 +92,6 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None, out_dir
         return RefreshResult(0, 0, 0, len(new), round(time.perf_counter() - started, 3), (), pipeline="graphify")
 
     warnings: list[str] = []
-    html = run_step(root, out, INCREMENTAL_STEPS[1], timeout=timeout)
-    if html.returncode != 0:
-        warnings.append(f"Không vẽ lại được graph.html (mã {html.returncode}); trang cũ được giữ")
-
     before = _paths(store)
     report = replace_files(store, changed, out / "graph.json", root=root, exclude=excludes)
     from nexgraph_engine.pipeline.job import rebuild_flows_safely
@@ -104,6 +100,7 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None, out_dir
         warnings.append(flow_warning)
     from nexgraph_engine.analysis.export.run import write_pipeline_graph_html
     try:
+        # Dựng lại graph.html nguyên tử trực tiếp từ SQLite (đủ cộng đồng/legend), không chạy thừa `graphify export html` (BUG-06).
         write_pipeline_graph_html(store, out, root.name, lang="vi")
     except Exception as exc:
         warnings.append(f"Không dựng lại được graph.html đủ cộng đồng: {exc}")

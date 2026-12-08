@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, write_pipeline_graph_html
@@ -133,9 +136,54 @@ def rebuild_flows_safely(store, root: Path) -> str | None:
     return None
 
 
+def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
+    """Công bố nguyên tử các tệp HTML/JSON/manifest/cache từ thư mục staging sang `out_dir` sau `publish_stage` (BUG-06)."""
+    stage = Path(stage_dir)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    entries = sorted(stage.iterdir(), key=lambda p: p.name)
+    staged_callflows: set[str] = set()
+    has_tree = False
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        dest = out / entry.name
+        if dest.is_symlink():
+            continue
+        if entry.is_file():
+            if entry.name.endswith("-callflow.html"):
+                staged_callflows.add(entry.name)
+            elif entry.name == "GRAPH_TREE.html":
+                has_tree = True
+            os.replace(entry, dest)
+        elif entry.is_dir():
+            if dest.exists():
+                backup = out / f".{entry.name}.old-{uuid.uuid4().hex}"
+                os.replace(dest, backup)
+                try:
+                    os.replace(entry, dest)
+                finally:
+                    shutil.rmtree(backup, ignore_errors=True)
+            else:
+                os.replace(entry, dest)
+    if staged_callflows:
+        for stale in out.glob("*-callflow.html"):
+            if stale.name not in staged_callflows and not stale.is_symlink():
+                stale.unlink(missing_ok=True)
+    if not has_tree:
+        stale_tree = out / "GRAPH_TREE.html"
+        if not stale_tree.is_symlink():
+            stale_tree.unlink(missing_ok=True)
+
+
 def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
-                       on_event, cancel, out_dir: Path | None = None) -> dict | None:
+                       on_event, cancel, out_dir: Path | None = None,
+                       stage_out: Path | None = None) -> dict | None:
     """Chạy pipeline + nạp chỉ mục trong `store` (bản staging của job).
+
+    Mọi tệp đầu ra của pipeline (`graph.json`, `graph.html`, `GRAPH_TREE.html`, `*-callflow.html`,
+    `manifest.json`) được dựng trong thư mục staging (`stage_out` hoặc thư mục tạm nội bộ) để không bao
+    giờ ghi đè trang đang phục vụ khi job bị huỷ/lỗi trước `publish_stage` (BUG-06).
 
     Trả dict kết quả job, hoặc `None` khi đã huỷ / vendor lỗi — cả hai trường hợp đều đã phát
     sự kiện kết thúc qua `on_event` để `JobManager` không công bố đồ thị dở.
@@ -143,6 +191,9 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     root = Path(root).resolve()
     out = Path(out_dir).resolve() if out_dir is not None else ensure_safe_nexgraph_path(root)
     out.mkdir(parents=True, exist_ok=True)
+    owns_stage = stage_out is None
+    work_out = Path(tempfile.mkdtemp(prefix=".pipeline-stage-", dir=out)) if owns_stage else Path(stage_out).resolve()
+    work_out.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     total = len(FULL_STEPS)
 
@@ -152,51 +203,58 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         step_msg = STEP_MESSAGES[done] if 0 <= done < len(STEP_MESSAGES) else None
         on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total, step_msg))
 
-    # extract sắp ghi đè manifest.json: tới khi công bố xong, graph.db không khớp manifest nào đã biết.
-    forget_applied(root, out_dir=out)
-    result = run_pipeline(root, out, steps=FULL_STEPS, on_progress=progress, cancel=cancel,
-                          extra_args=exclude_args(exclude), timeout=step_timeout())
-    if result.cancelled:
-        on_event(ProgressEvent("cancelled", 0, 0))
-        return None
-    graph_json = out / "graph.json"
-    if not result.ok or not graph_json.is_file():
-        on_event(ProgressEvent("error", 0, 0, result.message() or "Pipeline không tạo được graph.json"))
-        return None
-
-    on_event(ProgressEvent("resolve", total, total, "Đang nạp đồ thị vào chỉ mục"))
-    report = import_graph_json(store, root, graph_json, exclude=exclude)
-    # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
-    flow_warning = rebuild_flows_safely(store, root)
-    # Dựng lại graph.html (đủ toàn bộ cộng đồng + legend) và *-callflow.html (cộng đồng thật, tiếng Việt) từ SQLite.
-    page_warnings: list[str] = []
     try:
-        write_pipeline_graph_html(store, out, root.name, lang="vi")
-    except Exception as exc:
-        page_warnings.append(f"Không dựng lại được graph.html đủ cộng đồng: {exc}")
-    try:
-        write_pipeline_callflow_html(store, out, root.name, lang="vi")
-    except Exception as exc:
-        page_warnings.append(f"Không dựng lại được trang luồng gọi: {exc}")
-    rebrand_exported(out)  # ADR 0025: tên hiển thị trong báo cáo/trang HTML, không đổi id/đường dẫn
+        result = run_pipeline(root, work_out, steps=FULL_STEPS, on_progress=progress, cancel=cancel,
+                              extra_args=exclude_args(exclude), timeout=step_timeout())
+        if result.cancelled:
+            on_event(ProgressEvent("cancelled", 0, 0))
+            return None
+        graph_json = work_out / "graph.json"
+        if not result.ok or not graph_json.is_file():
+            on_event(ProgressEvent("error", 0, 0, result.message() or "Pipeline không tạo được graph.json"))
+            return None
 
-    vendor_lines = [line for step in result.steps for line in step.tail]
-    errors = _record_vendor_errors(store, vendor_lines)
-    warnings = [_relative_paths(line, root) for line in
-                (*result.warnings, *page_warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
-    seconds = round(time.perf_counter() - started, 3)
-    # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
-    on_event(ProgressEvent("done", total, total))
-    real_files = max(0, report.files - (1 if store.file_record(EXTERNAL_FILE) is not None else 0))
-    return {
-        "pipeline": GRAPHIFY, "fallback_reason": None,
-        "files": real_files, "nodes": report.nodes, "edges": report.edges,
-        "communities": report.communities, "tested_by": report.tested_by,
-        "seconds": seconds, "import_seconds": report.seconds,
-        "files_skipped": 0, "skipped": {}, "workers_effective": 1, "fallback_serial": False,
-        "parallel_files": 0, "serial_files": 0, "unreadable_paths": [], "unreadable_count": 0,
-        "vendor_warnings": warnings[-20:], "vendor_file_errors": errors,
-    }
+        on_event(ProgressEvent("resolve", total, total, "Đang nạp đồ thị vào chỉ mục"))
+        report = import_graph_json(store, root, graph_json, exclude=exclude)
+        # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
+        flow_warning = rebuild_flows_safely(store, root)
+        # Dựng lại graph.html (đủ toàn bộ cộng đồng + legend) và *-callflow.html (cộng đồng thật, tiếng Việt) từ SQLite.
+        page_warnings: list[str] = []
+        try:
+            write_pipeline_graph_html(store, work_out, root.name, lang="vi")
+        except Exception as exc:
+            page_warnings.append(f"Không dựng lại được graph.html đủ cộng đồng: {exc}")
+        try:
+            write_pipeline_callflow_html(store, work_out, root.name, lang="vi")
+        except Exception as exc:
+            page_warnings.append(f"Không dựng lại được trang luồng gọi: {exc}")
+        rebrand_exported(work_out)  # ADR 0025: tên hiển thị trong báo cáo/trang HTML, không đổi id/đường dẫn
+
+        if owns_stage:
+            # Gọi trực tiếp ngoài JobManager: chỉ công bố ra `out` sau khi mọi bước đã hoàn tất.
+            forget_applied(root, out_dir=out)
+            publish_pipeline_artifacts(work_out, out)
+
+        vendor_lines = [line for step in result.steps for line in step.tail]
+        errors = _record_vendor_errors(store, vendor_lines)
+        warnings = [_relative_paths(line, root) for line in
+                    (*result.warnings, *page_warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
+        seconds = round(time.perf_counter() - started, 3)
+        # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
+        on_event(ProgressEvent("done", total, total))
+        real_files = max(0, report.files - (1 if store.file_record(EXTERNAL_FILE) is not None else 0))
+        return {
+            "pipeline": GRAPHIFY, "fallback_reason": None,
+            "files": real_files, "nodes": report.nodes, "edges": report.edges,
+            "communities": report.communities, "tested_by": report.tested_by,
+            "seconds": seconds, "import_seconds": report.seconds,
+            "files_skipped": 0, "skipped": {}, "workers_effective": 1, "fallback_serial": False,
+            "parallel_files": 0, "serial_files": 0, "unreadable_paths": [], "unreadable_count": 0,
+            "vendor_warnings": warnings[-20:], "vendor_file_errors": errors,
+        }
+    finally:
+        if owns_stage:
+            shutil.rmtree(work_out, ignore_errors=True)
 
 
 def choose_index_pipeline(

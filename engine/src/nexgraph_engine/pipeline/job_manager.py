@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 
 from nexgraph_engine.indexing.index.events import EventBus
 from nexgraph_engine.indexing.index.extra_sources import ExtraSources
@@ -291,6 +294,8 @@ class JobManager:
         indexer: Indexer | None = None  # giữ lại để lấy số liệu kết quả (workers_effective, tệp bị bỏ)
         result: RunResult | None = None
         index_result: dict | None = None
+        pipeline_stage_dir: Path | None = None
+        pipeline_out_dir: Path | None = None
 
         def on_event(e: ProgressEvent) -> None:
             nonlocal terminal_event
@@ -317,7 +322,13 @@ class JobManager:
                 images = store.last_image_flag() if include_images is None else include_images
                 # Đường kết hợp (P1): đường nhóm mặc định cho dự án có tệp FULL_SUPPORT (TS/JS/Py/C#/Dart),
                 # Graphify cho dự án chỉ có ngôn ngữ ngoài (Go/Rust…) hoặc khi bật "Tương thích Graphify".
-                from nexgraph_engine.pipeline.job import choose_index_pipeline, legacy_result, run_index_pipeline
+                from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
+                from nexgraph_engine.pipeline.job import (
+                    choose_index_pipeline,
+                    legacy_result,
+                    publish_pipeline_artifacts,
+                    run_index_pipeline,
+                )
                 from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY
 
                 storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
@@ -328,10 +339,16 @@ class JobManager:
                     graphify_compat=graphify_compat, out_dir=storage_dir,
                 )
                 if chosen == GRAPHIFY:
+                    pipeline_out_dir = (
+                        Path(storage_dir).resolve() if storage_dir is not None else ensure_safe_nexgraph_path(info.path)
+                    )
+                    pipeline_out_dir.mkdir(parents=True, exist_ok=True)
+                    pipeline_stage_dir = Path(tempfile.mkdtemp(prefix=".pipeline-stage-", dir=pipeline_out_dir))
                     index_result = run_index_pipeline(store, info.path, exclude=exclude,
-                                                      on_event=on_event, cancel=cancel, out_dir=storage_dir)
+                                                      on_event=on_event, cancel=cancel, out_dir=storage_dir,
+                                                      stage_out=pipeline_stage_dir)
                     if index_result is None:
-                        return  # đã phát sự kiện kết thúc (huỷ/lỗi), không công bố staging
+                        return  # đã phát sự kiện kết thúc (huỷ/lỗi), không công bố staging hay trang HTML
                 else:
                     if reason is not None and reason != "env_legacy":
                         msg = ("Dùng bộ trích xuất Tree-sitter Dart cho dự án Dart/Flutter"
@@ -368,6 +385,11 @@ class JobManager:
                 published = True
                 from nexgraph_engine.pipeline.applied import mark_applied, mark_build
 
+                if index_result.get("pipeline") == GRAPHIFY and pipeline_stage_dir is not None and pipeline_out_dir is not None:
+                    try:  # chỉ thay trang HTML/JSON/manifest SAU khi graph.db đã công bố xong (BUG-06)
+                        publish_pipeline_artifacts(pipeline_stage_dir, pipeline_out_dir)
+                    except OSError:
+                        logger.warning("Không công bố được trang pipeline (dự án %s)", info.project_id, exc_info=True)
                 try:  # refresh sau phải đi đúng đường đã dựng graph.db (N2-E2-legacy-mix & P1)
                     mark_build(info.path, index_result.get("pipeline") or LEGACY, compat=compat_marker,
                                out_dir=storage_dir)
@@ -396,6 +418,8 @@ class JobManager:
             if not published:
                 terminal_event = ProgressEvent("error", 0, 0, f"{type(exc).__name__}: {exc}")
         finally:
+            if pipeline_stage_dir is not None:
+                shutil.rmtree(pipeline_stage_dir, ignore_errors=True)
             if lock is not None:
                 lock.release()
             if terminal_event is not None:

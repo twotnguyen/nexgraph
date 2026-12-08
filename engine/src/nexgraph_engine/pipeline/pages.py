@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import tempfile
 import threading
 from contextlib import closing
 from pathlib import Path
@@ -32,16 +35,35 @@ def export_project_pages(
     out_dir: Path | None = None,
     lang: str = "vi",
 ) -> list[str]:
-    """Dựng bộ trang HTML + `graph.json` vào `<root>/.nexgraph/` hoặc `out_dir` (kho chỉ đọc `app_dir`) và rebrand ADR 0025."""
+    """Dựng bộ trang HTML + `graph.json` vào thư mục staging, rebrand ADR 0025 rồi `os.replace` nguyên tử (BUG-06)."""
     if storage != "in_project":
         if out_dir is None:
             return []
         out = Path(out_dir)
     else:
         out = Path(out_dir) if out_dir is not None else ensure_safe_nexgraph_path(root)
-    warnings = export_run.write_pipeline_pages(store, out, project_name, lang=lang)
-    rebrand_exported(out)
-    return warnings
+    out.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=".pages-stage-", dir=out))
+    try:
+        warnings = export_run.write_pipeline_pages(store, stage_dir, project_name, lang=lang)
+        staged_files = [p for p in sorted(stage_dir.iterdir()) if p.is_file() and not p.is_symlink()]
+        if staged_files:
+            rebrand_exported(stage_dir)
+            staged_names = {p.name for p in staged_files}
+            staged_callflows = {name for name in staged_names if name.endswith("-callflow.html")}
+            for staged in staged_files:
+                os.replace(staged, out / staged.name)
+            if staged_callflows:
+                for stale in out.glob("*-callflow.html"):
+                    if stale.name not in staged_callflows and not stale.is_symlink():
+                        stale.unlink(missing_ok=True)
+            if "GRAPH_TREE.html" not in staged_names:
+                stale_tree = out / "GRAPH_TREE.html"
+                if not stale_tree.is_symlink():
+                    stale_tree.unlink(missing_ok=True)
+        return warnings
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 class PageRebuilder:

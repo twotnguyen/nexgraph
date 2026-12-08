@@ -47,7 +47,8 @@ def _disk_changes(store: GraphStore, root: Path, sources_dir: Path | None = None
         if not target.is_file():
             changed += 1
             continue
-        if st.st_size == record.size and st.st_mtime == record.mtime and abs(now - st.st_mtime) >= RACY_SECONDS:
+        mtime = int(st.st_mtime)
+        if st.st_size == record.size and mtime == record.mtime and abs(now - mtime) >= RACY_SECONDS:
             continue
         try:
             if sha256_file(target) != record.sha256:

@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from nexgraph_engine.core.schema.db import UnsafeDatabasePathError, ensure_safe_nexgraph_path
+
 if TYPE_CHECKING:
     from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -23,8 +25,21 @@ LEGACY_BUILD = "legacy-build"
 GRAPHIFY_COMPAT = "graphify-compat"
 
 
-def _out(root: Path, out_dir: Path | None = None) -> Path:
-    return Path(out_dir) if out_dir is not None else Path(root) / ".nexgraph"
+def _safe_out_path(root: Path, *parts: str, out_dir: Path | None = None) -> Path:
+    """Trả đường dẫn tệp trạng thái an toàn (chặn symlink `.nexgraph` và marker, BUG-07)."""
+    if out_dir is None:
+        return ensure_safe_nexgraph_path(root, *parts)
+    base = Path(out_dir)
+    if base.is_symlink():
+        raise UnsafeDatabasePathError(f"Từ chối thư mục đầu ra symlink không an toàn: {base}")
+    current = base
+    for part in parts:
+        if not part or part in (".", "..") or "/" in part or "\\" in part or "\x00" in part:
+            raise UnsafeDatabasePathError(f"Thành phần đường dẫn không hợp lệ: {part!r}")
+        current = current / part
+        if current.is_symlink():
+            raise UnsafeDatabasePathError(f"Từ chối tệp mốc symlink không an toàn: {current}")
+    return current
 
 
 def pipeline_mode() -> str:
@@ -43,18 +58,26 @@ def pipeline_mode() -> str:
 
 
 def built_with_legacy(root: Path, *, out_dir: Path | None = None) -> bool:
-    return (_out(root, out_dir) / LEGACY_BUILD).is_file()
+    try:
+        marker = _safe_out_path(root, LEGACY_BUILD, out_dir=out_dir)
+    except UnsafeDatabasePathError:
+        return False
+    return marker.is_file()
 
 
 def is_compat_build(root: Path, *, out_dir: Path | None = None) -> bool:
-    return (_out(root, out_dir) / GRAPHIFY_COMPAT).is_file()
+    try:
+        marker = _safe_out_path(root, GRAPHIFY_COMPAT, out_dir=out_dir)
+    except UnsafeDatabasePathError:
+        return False
+    return marker.is_file()
 
 
 def write_build_markers(root: Path, pipeline: str, *, compat: bool = False, out_dir: Path | None = None) -> None:
-    """Ghi/xoá mốc đường dựng trên thư mục lưu trữ (`.nexgraph/` hoặc `app_dir`)."""
-    out = _out(root, out_dir)
-    legacy_marker = out / LEGACY_BUILD
-    compat_marker = out / GRAPHIFY_COMPAT
+    """Ghi/xoá mốc đường dựng trên thư mục lưu trữ (`.nexgraph/` hoặc `app_dir`), luôn qua kiểm symlink."""
+    out = _safe_out_path(root, out_dir=out_dir)
+    legacy_marker = _safe_out_path(root, LEGACY_BUILD, out_dir=out_dir)
+    compat_marker = _safe_out_path(root, GRAPHIFY_COMPAT, out_dir=out_dir)
     if pipeline == LEGACY:
         out.mkdir(parents=True, exist_ok=True)
         legacy_marker.write_text("graph.db dựng bằng đường nhóm; refresh dùng đường nhóm.\n", encoding="utf-8")
@@ -215,7 +238,11 @@ def built_pipeline(store: GraphStore, root: Path, *, out_dir: Path | None = None
     ).fetchone() is not None
     if has_repo:
         return LEGACY
-    if (_out(root, out_dir) / "graph.json").is_file() or is_compat_build(root, out_dir=out_dir):
+    try:
+        has_graph_json = _safe_out_path(root, "graph.json", out_dir=out_dir).is_file()
+    except UnsafeDatabasePathError:
+        has_graph_json = False
+    if has_graph_json or is_compat_build(root, out_dir=out_dir):
         return GRAPHIFY
     has_nodes = store.conn.execute("SELECT 1 FROM nut LIMIT 1").fetchone() is not None
     return GRAPHIFY if has_nodes else LEGACY

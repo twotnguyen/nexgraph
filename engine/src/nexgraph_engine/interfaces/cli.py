@@ -311,7 +311,15 @@ def _serve(data_dir: Path, port: int, exit_on_stdin_close: bool) -> int:
 
     print(json.dumps({"event": "ready", "port": real_port, "pid": os.getpid()}), flush=True)
     logger.info("HTTP API tại 127.0.0.1:%s (pid %s), dữ liệu %s", real_port, os.getpid(), data_dir)
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+
+    class _GracefulServer(uvicorn.Server):
+        async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+            # Đóng mọi subscriber SSE trước khi uvicorn chờ request xong, tránh treo 15 s khi tắt (ENG-09).
+            app.state.services.bus.close()
+            await super().shutdown(sockets=sockets)
+
+    server = _GracefulServer(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=2))
+    app.state.on_shutdown = lambda: setattr(server, "should_exit", True)
     # Dọn cache trích xuất của engine trước bị dừng cứng (ENG-extract-killed); nền, không làm chậm lúc sẵn sàng.
     threading.Thread(target=sweep_orphan_caches, name="don-cache-trich-xuat", daemon=True).start()
     if exit_on_stdin_close:

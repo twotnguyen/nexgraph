@@ -28,6 +28,7 @@ from nexgraph_engine.storage.store.json_v1 import edge_json, node_json
 from nexgraph_engine.storage.store.search import build_match_query, search
 
 MAX_CODE_LINES = 2000
+MAX_CODE_FILE_BYTES = 2 * 1024 * 1024  # 2 MB — chặn OOM khi đọc tệp quá lớn qua /code (ENG-06)
 CONVERTED_LANGUAGES = ("docx", "xlsx", "pdf", "html")  # HTML index qua bản Markdown: đọc lại cùng bản để khớp dòng
 
 
@@ -94,6 +95,28 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
         raise ApiError(400, "bad_param", f"start >= 1, end >= start, tối đa {MAX_CODE_LINES} dòng mỗi lần")
     cached_text = record.language in ("media", "google_workspace")
     snapshot = source.read(file, path) if source and not cached_text else None
+    raw_bytes: bytes | None = None
+
+    def _read_bounded_text_bytes(target: Path, display: str) -> bytes:
+        try:
+            st = target.stat()
+        except OSError as exc:
+            raise ApiError(404, "file_not_found", f"Tệp không còn tồn tại: {display}") from exc
+        if st.st_size > MAX_CODE_FILE_BYTES:
+            limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
+            raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {display}")
+        try:
+            with target.open("rb") as fh:
+                data = fh.read(MAX_CODE_FILE_BYTES + 1)
+        except OSError as exc:
+            raise ApiError(404, "file_not_found", f"Không đọc được tệp: {display}") from exc
+        if len(data) > MAX_CODE_FILE_BYTES:
+            limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
+            raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {display}")
+        if b"\x00" in data:
+            raise ApiError(415, "binary_file", f"Tệp nhị phân, không đọc dạng chữ được: {display}")
+        return data
+
     if cached_text:  # audio/video, lối tắt Google: phục vụ chữ đã lưu lúc index, không đọc lại tệp hay gọi gws
         if not is_valid_sha256(record.sha256):
             raise ApiError(400, "bad_graph_data", f"Mã băm tệp không hợp lệ trong CSDL: {file}")
@@ -106,7 +129,7 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
             cached = candidate
         if cached is None or not cached.is_file():
             raise ApiError(404, "no_text", f"Chưa có nội dung chữ cho {file}")
-        lines = cached.read_text(encoding="utf-8").splitlines()
+        lines = _read_bounded_text_bytes(cached, file).decode("utf-8", errors="replace").splitlines()
     elif record.language in CONVERTED_LANGUAGES:  # docx/xlsx/PDF: chuyển lại sang chữ, cùng hàm lúc index
         if snapshot is None:
             lines = doc_text(path, record.language).splitlines()
@@ -117,7 +140,16 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
                 document.write_bytes(snapshot)
                 lines = doc_text(document, record.language).splitlines()
     else:
-        lines = (snapshot if snapshot is not None else path.read_bytes()).decode("utf-8", errors="replace").splitlines()
+        if snapshot is not None:
+            if len(snapshot) > MAX_CODE_FILE_BYTES:
+                limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
+                raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {file}")
+            if b"\x00" in snapshot:
+                raise ApiError(415, "binary_file", f"Tệp nhị phân, không đọc dạng chữ được: {file}")
+            raw_bytes = snapshot
+        else:
+            raw_bytes = _read_bounded_text_bytes(path, file)
+        lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
     # Đường tới model: tài liệu trả bản đã che (re-review #52 Important 2). Tệp mã giữ nguyên.
     is_document = redact_documents and record.language in DOC_LANGUAGES and record.language != "image"
     pre_redacted = False
@@ -126,7 +158,12 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
         lines = redact_doc_secrets("\n".join(lines)).splitlines()
         pre_redacted = True
     last = min(len(lines), end if end is not None else first + MAX_CODE_LINES - 1)
-    digest = hashlib.sha256(snapshot).hexdigest() if snapshot is not None else sha256_file(path)
+    if raw_bytes is not None:
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+    elif snapshot is not None:
+        digest = hashlib.sha256(snapshot).hexdigest()
+    else:
+        digest = sha256_file(path)
     # REV-21: chỉ cắt ngầm khi người đọc không truyền `end` mà tệp dài hơn giới hạn; xin dải cụ thể thì
     # trả đúng dải đó, không tính là cắt (MCP/UI đọc cả tệp mới là chỗ trước đây mất dòng mà không báo).
     truncated = end is None and last < len(lines)

@@ -762,11 +762,12 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
     resource_json("nexgraph://audit", audit_json, "Tỉ lệ cạnh EXTRACTED/INFERRED/AMBIGUOUS và lỗi phân tích.")
 
     if global_graph:
-        _add_global_tools(mcp, root, graph_db, data_dir)
+        _add_global_tools(mcp, root, graph_db, data_dir, guard_state=guard_state)
     return mcp
 
 
-def _add_global_tools(mcp: FastMCP, root: Path, graph_db: Path, data_dir: Path | None) -> None:
+def _add_global_tools(mcp: FastMCP, root: Path, graph_db: Path, data_dir: Path | None, *,
+                      guard_state: dict[str, bool] | None = None) -> None:
     """`--global` (W8): thêm `list_repositories`, thay `query_graph` bằng bản nhận `repository`. Đều chỉ đọc."""
     from nexgraph_engine.analysis.global_graph.link import cross_repo_edges, visible_cross_repo
     from nexgraph_engine.analysis.global_graph.store import GlobalStore
@@ -795,10 +796,13 @@ def _add_global_tools(mcp: FastMCP, root: Path, graph_db: Path, data_dir: Path |
     mcp.remove_tool("query_graph")
 
     @mcp.tool(annotations=READ_ONLY, name="query_graph")
-    async def query_graph_global(question: str, depth: int = 2, budget: int = 2000,
-                                 mode: Literal["bfs", "dfs"] = "bfs", repository: str | None = None) -> dict:
+    async def query_graph_global(question: str, depth: int | None = None, budget: int | None = None,
+                                 mode: Literal["bfs", "dfs"] = "bfs", repository: str | None = None,
+                                 token_budget: int | None = None, context_filter: list[str] | None = None,
+                                 demote_docs: bool = True, project_path: str | None = None) -> dict:
         """Hỏi đồ thị bằng câu tự do. repository = id hoặc tên dự án trong graph chung (xem list_repositories);
-        bỏ trống là dự án hiện tại. Kết quả kèm cross_repo: cạnh liên repo chạm các nút tìm được."""
+        bỏ trống là dự án hiện tại. Nhận đủ tham số tương thích của `query_graph` (`token_budget`,
+        `context_filter`, `demote_docs`, `project_path`). Kết quả kèm `cross_repo`."""
         def work() -> dict:
             if repository is None:
                 pid, db, base = None, graph_db, root
@@ -808,6 +812,16 @@ def _add_global_tools(mcp: FastMCP, root: Path, graph_db: Path, data_dir: Path |
                     raise ToolError(f"Không có dự án {repository} trong graph chung (gọi list_repositories)")
                 info = registry.get(found[0]["project_id"])
                 pid, db, base = info.project_id, info.graph_db, info.path
+            if project_path:
+                try:
+                    requested = Path(project_path).expanduser().resolve()
+                except (OSError, RuntimeError, ValueError):
+                    requested = None
+                if requested != base.resolve():
+                    raise ToolError("project_path chỉ nhận thư mục của dự án đang mở")
+            effective_budget = budget if budget is not None else (2000 if token_budget is None else token_budget)
+            effective_depth = 2 if depth is None else depth
+            _ = (context_filter, demote_docs)
             try:
                 conn = open_graph_db(db, read_only=True)
             except (sqlite3.Error, OSError) as exc:
@@ -818,10 +832,13 @@ def _add_global_tools(mcp: FastMCP, root: Path, graph_db: Path, data_dir: Path |
                     raise ToolError("Dự án chưa được lập chỉ mục xong")
                 pid = pid or s.project_id()
                 try:
-                    out = ask_graph(s, question, max(1, min(depth, 6)), max(1, min(budget, 100_000)), mode)
+                    out = ask_graph(s, question, max(1, min(effective_depth, 6)),
+                                    max(1, min(effective_budget, 100_000)), mode)
                 except ValueError as exc:
                     raise ToolError(str(exc)) from exc
                 touch_query_stamp(data_dir, s.project_id())
+                if guard_state is not None:
+                    guard_state["consulted"] = True
                 # Lọc trước rồi mới lấy id: nút bị loại khỏi AI không được dẫn sang cạnh liên repo.
                 shown = ModelGraph(s, base).filter({**out, "repository": pid})
                 ids = [n["id"] for n in shown.get("nodes", [])]

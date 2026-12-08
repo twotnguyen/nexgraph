@@ -9,7 +9,9 @@ Danh sách câu mẫu dùng chung ở `core/text/rebrand.py`; tệp này thêm p
 """
 from __future__ import annotations
 
+import os
 import re
+import uuid
 from pathlib import Path
 
 from nexgraph_engine.core.text import rebrand as core_rebrand
@@ -55,9 +57,12 @@ def rebrand_exported(out_dir: Path) -> dict[str, int]:
         if path.name.endswith("-callflow.html"):
             new = harden_callflow_html(new)
         if new != text:
+            tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
             try:
-                path.write_text(new, encoding="utf-8")
+                tmp.write_text(new, encoding="utf-8")
+                os.replace(tmp, path)
             except OSError:
+                tmp.unlink(missing_ok=True)
                 continue
         counts[path.name] = hits
     return counts

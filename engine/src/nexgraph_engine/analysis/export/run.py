@@ -265,7 +265,7 @@ def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path
 
 
 def write_pipeline_graph_html(store: GraphStore, out_dir: Path, project_name: str, *, lang: str = "vi") -> bool:
-    """Dựng lại `.nexgraph/graph.html` từ SQLite (đủ toàn bộ cộng đồng & legend, tránh bản thiếu nhãn của vendor)."""
+    """Dựng lại `.nexgraph/graph.html` từ SQLite một cách nguyên tử (ghi tệp tạm rồi `os.replace`, BUG-06)."""
     from nexgraph_engine.adapters.graphify.export import to_html
     from nexgraph_engine.analysis.report.i18n import community_label
 
@@ -274,10 +274,20 @@ def write_pipeline_graph_html(store: GraphStore, out_dir: Path, project_name: st
         return False
     labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
     target = Path(out_dir) / "graph.html"
-    written = to_html(bg.G, bg.communities, str(target), community_labels=labels, node_limit=EXPORT_NODE_LIMIT)
-    if written:
-        _retitle_html(target, f"{project_name} — NexGraph")
-    return bool(written)
+    written = False
+
+    def _write(tmp: Path) -> None:
+        nonlocal written
+        written = bool(to_html(bg.G, bg.communities, str(tmp), community_labels=labels, node_limit=EXPORT_NODE_LIMIT))
+        if not written:
+            raise RuntimeError("to_html không ghi tệp")
+        _retitle_html(tmp, f"{project_name} — NexGraph")
+
+    try:
+        _replace_atomic(target, _write)
+    except RuntimeError:
+        return False
+    return written
 
 
 def write_pipeline_callflow_html(store: GraphStore, out_dir: Path, project_name: str, *, lang: str = "vi") -> Path | None:

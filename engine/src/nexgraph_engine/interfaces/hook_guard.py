@@ -91,7 +91,7 @@ def fresh_project(root: Path, data_dir: Path | None, target: Path | None) -> str
     head = _git_head(root)  # cùng phép như index.indexer._git_head, tránh nạp indexer (0,23 s mỗi lần gọi tool)
     if head and run[1] and head != run[1]:
         return None
-    if target is not None and target.is_file() and target.stat().st_mtime > run[0]:
+    if target is not None and target.is_file() and int(target.stat().st_mtime) > run[0]:
         return None
     if data_dir is not None:
         try:
