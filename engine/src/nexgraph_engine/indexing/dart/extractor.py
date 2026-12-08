@@ -215,49 +215,59 @@ def _field_bindings(class_body: TsNode) -> dict[str, str]:
     return out
 
 
-def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtraction:
-    if source.startswith(b"\xef\xbb\xbf"):
-        source = source[3:]
-    tree = _parser().parse(source)
-    root = tree.root_node
-    fid = file_node_id(rel_path)
+_TOP_TYPE_KINDS = {
+    "class_definition": NodeKind.CLASS,
+    "mixin_declaration": NodeKind.MIXIN,
+    "enum_declaration": NodeKind.ENUM,
+    "extension_declaration": NodeKind.EXTENSION,
+}
 
-    nodes: list[Node] = []
-    edges: list[Edge] = []
-    refs: list[UnresolvedRef] = []
-    bindings: dict[str, dict[str, str]] = {}
-    scopes: dict[int, str] = {}  # start_byte của function_body -> id nút hàm/method
-    used_ids: set[str] = set()
 
-    def _unique_id(qname: str, kind: NodeKind, line: int) -> tuple[str, str]:
-        nid = node_id(rel_path, qname, kind)
-        if nid not in used_ids:
+class _DartExtractor:
+    """Trích xuất AST cho một tệp Dart, chia pha rõ ràng (khai báo, test, lời gọi, lỗi cú pháp)."""
+
+    def __init__(self, rel_path: str, source: bytes, *, is_test: bool) -> None:
+        self.rel_path = rel_path
+        self.source = source
+        self.is_test = is_test
+        self.fid = file_node_id(rel_path)
+        self.nodes: list[Node] = []
+        self.edges: list[Edge] = []
+        self.refs: list[UnresolvedRef] = []
+        self.bindings: dict[str, dict[str, str]] = {}
+        self.scopes: dict[int, str] = {}
+        self.used_ids: set[str] = set()
+        self.test_ranges: list[tuple[int, int, str]] = []
+
+    def _unique_id(self, qname: str, kind: NodeKind, line: int) -> tuple[str, str]:
+        nid = node_id(self.rel_path, qname, kind)
+        if nid not in self.used_ids:
             return nid, qname
         at = f"{qname}@{line}"
         resolved_q, suffix_n = at, 1
-        nid = node_id(rel_path, resolved_q, kind)
-        while nid in used_ids:
+        nid = node_id(self.rel_path, resolved_q, kind)
+        while nid in self.used_ids:
             suffix_n += 1
             resolved_q = f"{at}.{suffix_n}"
-            nid = node_id(rel_path, resolved_q, kind)
+            nid = node_id(self.rel_path, resolved_q, kind)
         return nid, resolved_q
 
-    def add_node(kind: NodeKind, qname: str, label: str, n_start: TsNode, n_end: TsNode, sig: str | None,
-                 parent_id: str) -> str:
-        nid, _ = _unique_id(qname, kind, n_start.start_point[0] + 1)
-        used_ids.add(nid)
-        nodes.append(Node(id=nid, kind=kind, label=label, qualified_name=qname, file=rel_path,
-                          line_start=n_start.start_point[0] + 1, line_end=_end_line(n_end), is_test=is_test,
-                          signature=sig, doc=_doc_for(n_start)))
-        edges.append(Edge(source=parent_id, target=nid, type=EdgeType.DEFINES))
+    def _add_node(self, kind: NodeKind, qname: str, label: str, n_start: TsNode, n_end: TsNode,
+                  sig: str | None, parent_id: str) -> str:
+        nid, _ = self._unique_id(qname, kind, n_start.start_point[0] + 1)
+        self.used_ids.add(nid)
+        self.nodes.append(Node(id=nid, kind=kind, label=label, qualified_name=qname, file=self.rel_path,
+                               line_start=n_start.start_point[0] + 1, line_end=_end_line(n_end),
+                               is_test=self.is_test, signature=sig, doc=_doc_for(n_start)))
+        self.edges.append(Edge(source=parent_id, target=nid, type=EdgeType.DEFINES))
         return nid
 
-    def add_ref(source_id: str, name: str, type_: EdgeType, at: TsNode) -> None:
-        refs.append(UnresolvedRef(source=source_id, name=name, type=type_, line=at.start_point[0] + 1,
-                                  col=at.start_point[1]))
+    def _add_ref(self, source_id: str, name: str, type_: EdgeType, at: TsNode) -> None:
+        self.refs.append(UnresolvedRef(source=source_id, name=name, type=type_,
+                                       line=at.start_point[0] + 1, col=at.start_point[1]))
 
-    def add_callable(owner: str | None, sig_holder: TsNode, sig: TsNode, body: TsNode | None, parent_id: str,
-                     class_binding: dict[str, str] | None) -> None:
+    def _add_callable(self, owner: str | None, sig_holder: TsNode, sig: TsNode,
+                      body: TsNode | None, parent_id: str) -> None:
         name_node = _child(sig, "identifier")
         if name_node is None:
             return
@@ -265,14 +275,15 @@ def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtracti
         qname = f"{owner}.{name}" if owner else name
         kind = NodeKind.METHOD if owner else NodeKind.FUNCTION
         end_node = body if body is not None else sig_holder
-        nid = add_node(kind, qname, name, sig_holder, end_node, _signature_text(sig_holder, body, source), parent_id)
+        nid = self._add_node(kind, qname, name, sig_holder, end_node,
+                             _signature_text(sig_holder, body, self.source), parent_id)
         if body is not None:
-            scopes[body.start_byte] = nid
+            self.scopes[body.start_byte] = nid
             b = {**_param_bindings(sig), **_local_bindings(body)}
             if b:
-                bindings[nid] = b
+                self.bindings[nid] = b
 
-    def handle_members(owner: str, owner_id: str, container: TsNode) -> None:
+    def _handle_members(self, owner: str, owner_id: str, container: TsNode) -> None:
         kids = container.children
         for i, c in enumerate(kids):
             if c.type == "method_signature":
@@ -280,13 +291,31 @@ def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtracti
                                                                   "setter_signature")), None)
                 body = kids[i + 1] if i + 1 < len(kids) and kids[i + 1].type == "function_body" else None
                 if sig is not None:
-                    add_callable(owner, c, sig, body, owner_id, None)
+                    self._add_callable(owner, c, sig, body, owner_id)
             elif c.type == "declaration":
                 sig = next((x for x in c.children if x.type in ("function_signature", "getter_signature")), None)
                 if sig is not None:  # khai báo trừu tượng, không thân hàm
-                    add_callable(owner, c, sig, None, owner_id, None)
+                    self._add_callable(owner, c, sig, None, owner_id)
 
-    def handle_type(n: TsNode, kind: NodeKind) -> None:
+    def _add_type_relations(self, n: TsNode, kind: NodeKind, nid: str, superclass: TsNode | None) -> None:
+        if superclass is not None:
+            base = _child(superclass, "type_identifier")
+            if base is not None:
+                self._add_ref(nid, _txt(base), EdgeType.INHERITS, base)
+            mixins = _child(superclass, "mixins")
+            for m in (mixins.children if mixins is not None else []):
+                if m.type == "type_identifier":
+                    self._add_ref(nid, f"mixin:{_txt(m)}", EdgeType.INHERITS, m)
+        interfaces = _child(n, "interfaces")
+        for t in (interfaces.children if interfaces is not None else []):
+            if t.type == "type_identifier":
+                self._add_ref(nid, _txt(t), EdgeType.IMPLEMENTS, t)
+        if kind == NodeKind.MIXIN:
+            on = next((c for c in n.children if c.type == "type_identifier"), None)
+            if on is not None:
+                self._add_ref(nid, f"on:{_txt(on)}", EdgeType.INHERITS, on)
+
+    def _handle_type(self, n: TsNode, kind: NodeKind) -> None:
         ident = _child(n, "identifier")
         body = _child(n, "class_body", "enum_body", "extension_body")
         if kind == NodeKind.EXTENSION:
@@ -301,57 +330,39 @@ def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtracti
             base = _child(superclass, "type_identifier")
             if base is not None and _txt(base) in WIDGET_BASES:
                 kind = NodeKind.WIDGET
-        nid = add_node(kind, name, name, n, n, _signature_text(n, body, source), fid)
+        nid = self._add_node(kind, name, name, n, n, _signature_text(n, body, self.source), self.fid)
         if body is not None:
             fb = _field_bindings(body) if body.type == "class_body" else {}
             if fb:
-                bindings[nid] = fb
-            handle_members(name, nid, body)
-        if superclass is not None:
-            base = _child(superclass, "type_identifier")
-            if base is not None:
-                add_ref(nid, _txt(base), EdgeType.INHERITS, base)
-            mixins = _child(superclass, "mixins")
-            for m in (mixins.children if mixins is not None else []):
-                if m.type == "type_identifier":
-                    add_ref(nid, f"mixin:{_txt(m)}", EdgeType.INHERITS, m)
-        interfaces = _child(n, "interfaces")
-        for t in (interfaces.children if interfaces is not None else []):
-            if t.type == "type_identifier":
-                add_ref(nid, _txt(t), EdgeType.IMPLEMENTS, t)
-        if kind == NodeKind.MIXIN:
-            on = next((c for c in n.children if c.type == "type_identifier"), None)
-            if on is not None:
-                add_ref(nid, f"on:{_txt(on)}", EdgeType.INHERITS, on)
+                self.bindings[nid] = fb
+            self._handle_members(name, nid, body)
+        self._add_type_relations(n, kind, nid, superclass)
 
-    # --- khai báo cấp cao nhất ---------------------------------------------------------
-    top = root.children
-    for i, n in enumerate(top):
-        if n.type == "class_definition":
-            handle_type(n, NodeKind.CLASS)
-        elif n.type == "mixin_declaration":
-            handle_type(n, NodeKind.MIXIN)
-        elif n.type == "enum_declaration":
-            handle_type(n, NodeKind.ENUM)
-        elif n.type == "extension_declaration":
-            handle_type(n, NodeKind.EXTENSION)
-        elif n.type == "function_signature":
-            body = top[i + 1] if i + 1 < len(top) and top[i + 1].type == "function_body" else None
-            add_callable(None, n, n, body, fid, None)
-        elif n.type == "import_or_export" or n.type == "part_directive":
-            kind_prefix = ""
-            directive = _child(n, "library_import", "library_export") or n
-            if directive.type == "library_export":
-                kind_prefix = "export:"
-            elif n.type == "part_directive":
-                kind_prefix = "part:"
-            lit = next((x for x in _walk(directive) if x.type == "string_literal"), None)
-            if lit is not None:
-                add_ref(fid, kind_prefix + _string_value(lit), EdgeType.IMPORTS, n)
+    def _handle_directive(self, n: TsNode) -> None:
+        kind_prefix = ""
+        directive = _child(n, "library_import", "library_export") or n
+        if directive.type == "library_export":
+            kind_prefix = "export:"
+        elif n.type == "part_directive":
+            kind_prefix = "part:"
+        lit = next((x for x in _walk(directive) if x.type == "string_literal"), None)
+        if lit is not None:
+            self._add_ref(self.fid, kind_prefix + _string_value(lit), EdgeType.IMPORTS, n)
 
-    # --- test(...) trong tệp kiểm thử -------------------------------------------------------
-    test_ranges: list[tuple[int, int, str]] = []
-    if is_test:
+    def _collect_top_level(self, root: TsNode) -> None:
+        top = root.children
+        for i, n in enumerate(top):
+            if n.type in _TOP_TYPE_KINDS:
+                self._handle_type(n, _TOP_TYPE_KINDS[n.type])
+            elif n.type == "function_signature":
+                body = top[i + 1] if i + 1 < len(top) and top[i + 1].type == "function_body" else None
+                self._add_callable(None, n, n, body, self.fid)
+            elif n.type in ("import_or_export", "part_directive"):
+                self._handle_directive(n)
+
+    def _collect_tests(self, root: TsNode) -> None:
+        if not self.is_test:
+            return
         for sel in (x for x in _walk(root) if x.type == "selector" and _child(x, "argument_part") is not None):
             called = _callee_name(sel)
             if called is None or called[0] not in TEST_CALLS:
@@ -362,56 +373,73 @@ def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtracti
                 base = base.prev_sibling
             if desc is None or base is None:
                 continue
-            nid, qname = _unique_id(desc, NodeKind.TEST, base.start_point[0] + 1)
-            nodes.append(Node(id=nid, kind=NodeKind.TEST, label=desc,
-                              qualified_name=qname, file=rel_path, line_start=base.start_point[0] + 1,
-                              line_end=_end_line(sel), is_test=True))
-            used_ids.add(nid)
-            edges.append(Edge(source=fid, target=nodes[-1].id, type=EdgeType.DEFINES))
-            test_ranges.append((base.start_byte, sel.end_byte, nodes[-1].id))
+            nid, qname = self._unique_id(desc, NodeKind.TEST, base.start_point[0] + 1)
+            self.nodes.append(Node(id=nid, kind=NodeKind.TEST, label=desc,
+                                   qualified_name=qname, file=self.rel_path,
+                                   line_start=base.start_point[0] + 1, line_end=_end_line(sel), is_test=True))
+            self.used_ids.add(nid)
+            self.edges.append(Edge(source=self.fid, target=self.nodes[-1].id, type=EdgeType.DEFINES))
+            self.test_ranges.append((base.start_byte, sel.end_byte, self.nodes[-1].id))
 
-    def owner_of(at: TsNode, own_range: tuple[int, int]) -> str | None:
-        inner = [r for r in test_ranges if r[0] <= at.start_byte and at.end_byte <= r[1] and (r[0], r[1]) != own_range]
+    def _owner_of(self, at: TsNode, own_range: tuple[int, int]) -> str | None:
+        inner = [r for r in self.test_ranges
+                 if r[0] <= at.start_byte and at.end_byte <= r[1] and (r[0], r[1]) != own_range]
         if inner:
             return min(inner, key=lambda r: r[1] - r[0])[2]
         p = at.parent
         while p is not None:
-            if p.type == "function_body" and p.start_byte in scopes:
-                return scopes[p.start_byte]
+            if p.type == "function_body" and p.start_byte in self.scopes:
+                return self.scopes[p.start_byte]
             p = p.parent
         return None
 
-    # --- lời gọi -------------------------------------------------------------------------------
-    for n in _walk(root):
-        name: str | None = None
-        at = n
+    def _call_target(self, n: TsNode) -> tuple[str, TsNode, tuple[int, int]] | None:
         if n.type == "selector" and _child(n, "argument_part") is not None:
             called = _callee_name(n)
             if called is None:
-                continue
+                return None
             name, at = called
             first = n.prev_sibling
             while first is not None and first.prev_sibling is not None:
                 first = first.prev_sibling
             own = (first.start_byte if first is not None else n.start_byte, n.end_byte)
-        elif n.type in ("const_object_expression", "new_expression"):
+            return name, at, own
+        if n.type in ("const_object_expression", "new_expression"):
             tid = _child(n, "type_identifier")
             args = _child(n, "arguments")
             if tid is None or args is None:
-                continue
-            name = _strip_generics(source[tid.start_byte:args.start_byte].decode("utf-8", "replace")).replace(" ", "")
-            own = (n.start_byte, n.end_byte)
-        else:
-            continue
-        if is_test and name in _NOISE_IN_TESTS:
-            continue
-        src = owner_of(n, own)
-        if src is not None:
-            add_ref(src, name, EdgeType.CALLS, at)
+                return None
+            name = _strip_generics(self.source[tid.start_byte:args.start_byte].decode("utf-8", "replace")).replace(" ", "")
+            return name, n, (n.start_byte, n.end_byte)
+        return None
 
-    errors: list[tuple[str, str]] = []
-    if root.has_error:
-        bad = next((x for x in _walk(root) if x.type == "ERROR" or x.is_missing), None)
-        where = f"dòng {bad.start_point[0] + 1}" if bad is not None else "không rõ vị trí"
-        errors.append(("parse_partial" if nodes else "parse_unusable", f"Cú pháp lỗi tại {where}"))
-    return FileExtraction(nodes=nodes, edges=edges, refs=refs, bindings=bindings, errors=errors)
+    def _collect_calls(self, root: TsNode) -> None:
+        for n in _walk(root):
+            target = self._call_target(n)
+            if target is None:
+                continue
+            name, at, own = target
+            if self.is_test and name in _NOISE_IN_TESTS:
+                continue
+            src = self._owner_of(n, own)
+            if src is not None:
+                self._add_ref(src, name, EdgeType.CALLS, at)
+
+    def run(self) -> FileExtraction:
+        root = _parser().parse(self.source).root_node
+        self._collect_top_level(root)
+        self._collect_tests(root)
+        self._collect_calls(root)
+        errors: list[tuple[str, str]] = []
+        if root.has_error:
+            bad = next((x for x in _walk(root) if x.type == "ERROR" or x.is_missing), None)
+            where = f"dòng {bad.start_point[0] + 1}" if bad is not None else "không rõ vị trí"
+            errors.append(("parse_partial" if self.nodes else "parse_unusable", f"Cú pháp lỗi tại {where}"))
+        return FileExtraction(nodes=self.nodes, edges=self.edges, refs=self.refs,
+                              bindings=self.bindings, errors=errors)
+
+
+def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtraction:
+    if source.startswith(b"\xef\xbb\xbf"):
+        source = source[3:]
+    return _DartExtractor(rel_path, source, is_test=is_test).run()

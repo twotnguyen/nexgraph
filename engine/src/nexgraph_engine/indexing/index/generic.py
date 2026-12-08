@@ -107,6 +107,289 @@ def _line(loc: str | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _build_qnames_and_ids(
+    raw: dict, raw_edges: list[dict], rel_path: str, language: str, *, full: bool
+) -> tuple[dict[str, str], dict[str, tuple[str, NodeKind]], dict[str, str], dict[str, str], set[str]]:
+    parent_class: dict[str, str] = {e["target"]: e["source"] for e in raw_edges if e["relation"] == "method"}
+    type_sources = {e["source"] for e in raw_edges if e["relation"] in _TYPE_RELATIONS}
+    # Thành viên dữ liệu (biến thể enum, hằng trong kiểu) mang tên cha để id không phải phân biệt bằng số dòng.
+    data_parent = {
+        e["target"]: e["source"]
+        for e in raw_edges
+        if full and e["relation"] in ("defines", "case_of", "contains") and e["source"] in raw and e["source"] != e["target"]
+    }
+    qnames: dict[str, tuple[str, NodeKind]] = {}
+    for gid, n in raw.items():
+        name = _plain_name(raw, gid)
+        if full:
+            name = name.replace("::", ".")
+        callable_ = bool(n.get("_callable")) or (full and _looks_callable(n))
+        if n.get("_callable_class"):
+            qnames[gid] = (name, NodeKind.CLASS)
+        elif callable_ and gid in parent_class and parent_class[gid] in raw:
+            parent_name = _plain_name(raw, parent_class[gid])
+            if full:
+                parent_name = parent_name.replace("::", ".")
+            qnames[gid] = (f"{parent_name}.{name}", NodeKind.METHOD)
+        elif callable_:
+            qnames[gid] = (name, NodeKind.FUNCTION)
+        else:
+            kind = _data_kind(n, name, language, gid in type_sources)
+            if gid in data_parent:
+                name = f"{_plain_name(raw, data_parent[gid]).replace('::', '.')}.{name}"
+            qnames[gid] = (name, kind)
+
+    ids: dict[str, str] = {}
+    used: set[str] = set()
+    first: dict[str, str] = {}  # id NexGraph -> gid đầu tiên mang id đó
+    merged: set[str] = set()
+    for gid in sorted(qnames, key=lambda g: _line(raw[g].get("source_location")) or 1):
+        q, k = qnames[gid]
+        nid = node_id(rel_path, q, k)
+        if nid in used and k == NodeKind.METHOD:  # overload: gộp một nút như 0.9.92, id không phụ thuộc số dòng
+            ids[gid] = nid
+            merged.add(gid)
+            continue
+        if nid in used:  # hàm lồng cùng tên, hoặc khai báo lặp: cùng quy ước `@dòng` với Dart
+            at = f"{q}@{_line(raw[gid].get('source_location')) or 1}"
+            nid, seq = node_id(rel_path, at, k), 1
+            while nid in used:  # mã rút gọn: nhiều hàm cùng tên cùng dòng
+                seq += 1
+                nid = node_id(rel_path, f"{at}.{seq}", k)
+        used.add(nid)
+        ids[gid] = nid
+        first[nid] = gid
+    return parent_class, qnames, ids, first, merged
+
+
+def _parse_python_context(source_bytes: bytes) -> tuple[ast.AST | None, dict[str, str], _ShadowScopes | None, int | None]:
+    py_ast: ast.AST | None = None
+    py_syntax_error_line: int | None = None
+    try:
+        py_ast = ast.parse(source_bytes)
+    except SyntaxError as exc:
+        py_syntax_error_line = exc.lineno or 1
+    except ValueError:
+        py_syntax_error_line = 1
+    py_aliases = _py_module_aliases(source_bytes, tree=py_ast)
+    shadows = _py_shadow_scopes(source_bytes, tree=py_ast, aliases=py_aliases) if py_ast is not None else None
+    return py_ast, py_aliases, shadows, py_syntax_error_line
+
+
+def _compute_line_ends(
+    raw: dict,
+    raw_edges: list[dict],
+    parent_class: dict[str, str],
+    span_ends: dict[str, int],
+    cross: list[tuple[str | None, str, int]],
+    ids: dict[str, str],
+    first: dict[str, str],
+    merged: set[str],
+    *,
+    full: bool,
+) -> dict[str, int]:
+    # line_end lấy từ span AST thực (TS/JS/Python/C#), đồng thời luôn bao dòng bằng chứng cạnh đi ra và phương thức con.
+    end: dict[str, int] = {gid: _line(raw[gid].get("source_location")) or 1 for gid in raw}
+    for gid, span_end in span_ends.items():
+        if gid in end:
+            end[gid] = max(end[gid], span_end)
+    for e in raw_edges:
+        # Ngôn ngữ mức chung: mọi quan hệ có thể thành cạnh (impl/extension tách khỏi thân kiểu) nới khoảng dòng (RB22).
+        if e["source"] in end and (full or e["relation"] in ("calls", "imports", "imports_from")):
+            end[e["source"]] = max(end[e["source"]], _line(e.get("source_location")) or 0)
+    for caller, _, call_line in cross:
+        if caller is not None and caller in end:
+            end[caller] = max(end[caller], call_line)
+    for gid in merged:
+        end[first[ids[gid]]] = max(end[first[ids[gid]]], end[gid])
+    for child, cls in parent_class.items():
+        if cls in end and child in end:
+            end[cls] = max(end[cls], end[child])
+    return end
+
+
+def _append_call_edge(
+    edges: list[Edge],
+    refs: list[UnresolvedRef],
+    *,
+    src: str,
+    dst: str,
+    edge_line: int,
+    conf: Confidence,
+    score: float,
+    ids: dict[str, str],
+    qnames: dict[str, tuple[str, NodeKind]],
+    lines: list[str],
+    shadows: _ShadowScopes | None,
+) -> None:
+    if shadows is not None and shadows.shadowed(dst.partition(".")[0], edge_line):
+        return  # `models.User()` với `models` là biến/tham số che bí danh mô-đun (M1)
+    foreign = _foreign_receiver(lines, edge_line, qnames[dst][0].split(".")[-1]) if dst in ids else None
+    if foreign and shadows is not None and shadows.shadowed(foreign.partition(".")[0], edge_line):
+        return  # extractor khớp nhầm `models.User()` vào lớp cục bộ; `models` là biến che (M1)
+    if foreign:  # extractor chỉ khớp theo tên: `bcrypt.compare()` không phải phương thức `compare` của lớp này
+        refs.append(
+            UnresolvedRef(
+                source=ids[src],
+                name=f"{foreign}.{qnames[dst][0].split('.')[-1]}",
+                type=EdgeType.CALLS,
+                line=edge_line,
+                col=0,
+            )
+        )
+    elif dst in ids:
+        edges.append(
+            Edge(
+                source=ids[src],
+                target=ids[dst],
+                type=EdgeType.CALLS,
+                confidence=conf,
+                confidence_score=score,
+                line=edge_line,
+                subtype="construct" if qnames[dst][1] == NodeKind.CLASS else None,
+            )
+        )
+    else:
+        refs.append(UnresolvedRef(source=ids[src], name=dst, type=EdgeType.CALLS, line=edge_line, col=0))
+
+
+def _append_heritage_edge(
+    edges: list[Edge],
+    refs: list[UnresolvedRef],
+    *,
+    src: str,
+    dst: str,
+    etype: EdgeType,
+    subtype: str | None,
+    edge_line: int,
+    conf: Confidence,
+    score: float,
+    ids: dict[str, str],
+    labels: dict[str, str],
+    skip_self: bool,
+) -> None:
+    if dst in ids:
+        if not skip_self or ids[src] != ids[dst]:
+            edges.append(
+                Edge(
+                    source=ids[src],
+                    target=ids[dst],
+                    type=etype,
+                    confidence=conf,
+                    confidence_score=score,
+                    line=edge_line,
+                    subtype=subtype,
+                )
+            )
+    else:
+        # lớp cha/giao diện ở tệp khác là nút giữ chỗ id viết thường; tên thật nằm ở nhãn, dạng `mod.Base` lấy phần cuối
+        base_name = (labels.get(dst) or dst).replace("::", ".").split(".")[-1]
+        refs.append(UnresolvedRef(source=ids[src], name=base_name, type=etype, line=edge_line, col=0))
+
+
+def _build_edges_and_refs(
+    raw_edges: list[dict],
+    raw: dict,
+    result_nodes: list[dict],
+    parent_class: dict[str, str],
+    qnames: dict[str, tuple[str, NodeKind]],
+    ids: dict[str, str],
+    fid: str,
+    lines: list[str],
+    shadows: _ShadowScopes | None,
+    *,
+    full: bool,
+) -> tuple[list[Edge], list[UnresolvedRef]]:
+    edges: list[Edge] = []
+    refs: list[UnresolvedRef] = []
+    labels = {n["id"]: n["label"] for n in result_nodes if not n.get("source_file")}
+    from_lines = {_line(e.get("source_location")) for e in raw_edges if e.get("relation") == "imports_from"}
+    from_lines.discard(None)
+    # 0.9.112 tách constructor/indexer/operator C# thành nút không `_callable`: lời gọi của chúng thuộc về lớp như 0.9.92.
+    owner = {c: p for c, p in parent_class.items() if c not in raw and p in raw}
+    for e in raw_edges:
+        rel, src, dst = e["relation"], owner.get(e["source"], e["source"]), e["target"]
+        edge_line = _line(e.get("source_location"))
+        conf = Confidence.INFERRED if e.get("confidence") == "INFERRED" else Confidence.EXTRACTED
+        score = 1.0 if conf == Confidence.EXTRACTED else 0.8
+        if rel in ("contains", "method") or (full and rel in ("defines", "case_of")):
+            parent_id = ids.get(src) if rel == "method" or (full and src in ids) else fid
+            if parent_id and dst in ids:
+                edges.append(Edge(source=parent_id, target=ids[dst], type=EdgeType.DEFINES))
+        elif full and rel in ("indirect_call", "dispatches_to") and src in ids and dst in ids:
+            edges.append(
+                Edge(
+                    source=ids[src],
+                    target=ids[dst],
+                    type=EdgeType.CALLS,
+                    confidence=Confidence.INFERRED,
+                    confidence_score=0.8,
+                    line=edge_line,
+                    subtype=rel,
+                )
+            )
+        elif full and rel in _HERITAGE and src in ids and edge_line:
+            etype, sub = _HERITAGE[rel]
+            _append_heritage_edge(
+                edges, refs, src=src, dst=dst, etype=etype, subtype=sub,
+                edge_line=edge_line, conf=conf, score=score, ids=ids, labels=labels, skip_self=False,
+            )
+        elif full and rel in _REFERENCE_RELATIONS and src in ids and dst in ids and ids[src] != ids[dst]:
+            edges.append(
+                Edge(
+                    source=ids[src],
+                    target=ids[dst],
+                    type=_REFERENCE_RELATIONS[rel],
+                    confidence=conf,
+                    confidence_score=score,
+                    line=edge_line,
+                    subtype=None if rel == "references" else rel,
+                )
+            )
+        elif rel in ("imports", "imports_from") and edge_line:
+            if rel == "imports" and edge_line in from_lines:
+                continue
+            # id tệp đích của `#include` mất phần mở rộng (`util.h`, `util.cpp` cùng là `cpp_util`): lấy lại đường dẫn gốc
+            inc = _C_INCLUDE.match(lines[edge_line - 1]) if edge_line <= len(lines) else None
+            name = inc.group(1).strip('"') if inc else dst  # `<...>` giữ ngoặc nhọn: resolver phân biệt include hệ thống với đường dẫn tương đối
+            refs.append(UnresolvedRef(source=fid, name=name, type=EdgeType.IMPORTS, line=edge_line, col=0))
+        elif rel == "calls" and src in ids and edge_line:
+            _append_call_edge(
+                edges, refs, src=src, dst=dst, edge_line=edge_line, conf=conf, score=score,
+                ids=ids, qnames=qnames, lines=lines, shadows=shadows,
+            )
+        elif rel in ("inherits", "implements") and src in ids and edge_line:
+            etype = EdgeType.INHERITS if rel == "inherits" else EdgeType.IMPLEMENTS
+            _append_heritage_edge(
+                edges, refs, src=src, dst=dst, etype=etype, subtype=None,
+                edge_line=edge_line, conf=conf, score=score, ids=ids, labels=labels, skip_self=True,
+            )
+    return edges, refs
+
+
+def _append_ts_heritage_refs(
+    raw: dict,
+    qnames: dict[str, tuple[str, NodeKind]],
+    ids: dict[str, str],
+    first: dict[str, str],
+    lines: list[str],
+    edges: list[Edge],
+    refs: list[UnresolvedRef],
+) -> None:
+    have = {(r.source, r.name, r.type) for r in refs}
+    for e in edges:
+        if e.type in (EdgeType.INHERITS, EdgeType.IMPLEMENTS):
+            target_gid = first.get(e.target)
+            if target_gid in qnames:
+                have.add((e.source, qnames[target_gid][0].split(".")[-1], e.type))
+    for gid, (_, kind) in qnames.items():
+        if kind == NodeKind.CLASS:
+            cls_line = _line(raw[gid].get("source_location")) or 1
+            for rtype, name in _ts_heritage(lines, cls_line):
+                if (ids[gid], name, rtype) not in have:
+                    refs.append(UnresolvedRef(source=ids[gid], name=name, type=rtype, line=cls_line, col=0))
+
+
 def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) -> FileExtraction:
     root = Path(root).resolve()  # gốc là symlink thì kết quả lấy từ cache của bộ trích xuất mang id theo đường dẫn khác
     path = root / rel_path
@@ -132,65 +415,13 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
     full = language not in _LEGACY_LANGUAGES
     raw = {n["id"]: n for n in result["nodes"] if _keep(n, base, full)}
     raw_edges = result["edges"]
-
-    parent_class: dict[str, str] = {e["target"]: e["source"] for e in raw_edges if e["relation"] == "method"}
-    type_sources = {e["source"] for e in raw_edges if e["relation"] in _TYPE_RELATIONS}
-    # Thành viên dữ liệu (biến thể enum, hằng trong kiểu) mang tên cha để id không phải phân biệt bằng số dòng.
-    data_parent = {e["target"]: e["source"] for e in raw_edges
-                   if full and e["relation"] in ("defines", "case_of", "contains") and e["source"] in raw
-                   and e["source"] != e["target"]}
-    qnames: dict[str, tuple[str, NodeKind]] = {}
-    for gid, n in raw.items():
-        name = _plain_name(raw, gid)
-        if full:
-            name = name.replace("::", ".")
-        callable_ = bool(n.get("_callable")) or (full and _looks_callable(n))
-        if n.get("_callable_class"):
-            qnames[gid] = (name, NodeKind.CLASS)
-        elif callable_ and gid in parent_class and parent_class[gid] in raw:
-            parent = _plain_name(raw, parent_class[gid]).replace("::", ".") if full else _plain_name(raw, parent_class[gid])
-            qnames[gid] = (f"{parent}.{name}", NodeKind.METHOD)
-        elif callable_:
-            qnames[gid] = (name, NodeKind.FUNCTION)
-        else:
-            kind = _data_kind(n, name, language, gid in type_sources)
-            if gid in data_parent:
-                name = f"{_plain_name(raw, data_parent[gid]).replace('::', '.')}.{name}"
-            qnames[gid] = (name, kind)
-    ids: dict[str, str] = {}
-    used: set[str] = set()
-    first: dict[str, str] = {}  # id NexGraph -> gid đầu tiên mang id đó
-    merged: set[str] = set()
-    for gid in sorted(qnames, key=lambda g: _line(raw[g].get("source_location")) or 1):
-        q, k = qnames[gid]
-        nid = node_id(rel_path, q, k)
-        if nid in used and k == NodeKind.METHOD:  # overload: gộp một nút như 0.9.92, id không phụ thuộc số dòng
-            ids[gid] = nid
-            merged.add(gid)
-            continue
-        if nid in used:  # hàm lồng cùng tên, hoặc khai báo lặp: cùng quy ước `@dòng` với Dart
-            at = f"{q}@{_line(raw[gid].get('source_location')) or 1}"
-            nid, n = node_id(rel_path, at, k), 1
-            while nid in used:  # mã rút gọn: nhiều hàm cùng tên cùng dòng
-                n += 1
-                nid = node_id(rel_path, f"{at}.{n}", k)
-        used.add(nid)
-        ids[gid] = nid
-        first[nid] = gid
+    parent_class, qnames, ids, first, merged = _build_qnames_and_ids(raw, raw_edges, rel_path, language, full=full)
 
     suffix = path.suffix.lower()
-    is_python = suffix in _PY_SUFFIXES
-    py_ast: ast.AST | None = None
-    py_syntax_error_line: int | None = None
-    if is_python:
-        try:
-            py_ast = ast.parse(source_bytes)
-        except SyntaxError as exc:
-            py_syntax_error_line = exc.lineno or 1
-        except ValueError:
-            py_syntax_error_line = 1
-    py_aliases = _py_module_aliases(source_bytes, tree=py_ast) if is_python else {}
-    shadows = _py_shadow_scopes(source_bytes, tree=py_ast, aliases=py_aliases) if is_python and py_ast is not None else None
+    if suffix in _PY_SUFFIXES:
+        py_ast, py_aliases, shadows, py_syntax_error_line = _parse_python_context(source_bytes)
+    else:
+        py_ast, py_aliases, shadows, py_syntax_error_line = None, {}, None, None
 
     cross, type_table, scoped_types, span_ends, import_aliases, parse_error_line = _cross_file_calls(
         path, Path(root), raw, raw_edges, file_gid, parent_class,
@@ -198,109 +429,27 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
     )
     if parse_error_line is None and py_syntax_error_line is not None:
         parse_error_line = py_syntax_error_line
-    # line_end lấy từ span AST thực (TS/JS/Python/C#), đồng thời luôn bao dòng bằng chứng cạnh đi ra và phương thức con.
-    end: dict[str, int] = {gid: _line(raw[gid].get("source_location")) or 1 for gid in raw}
-    for gid, span_end in span_ends.items():
-        if gid in end:
-            end[gid] = max(end[gid], span_end)
-    for e in raw_edges:
-        # Ngôn ngữ mức chung: mọi quan hệ có thể thành cạnh (impl/extension tách khỏi thân kiểu) nới khoảng dòng (RB22).
-        if e["source"] in end and (full or e["relation"] in ("calls", "imports", "imports_from")):
-            end[e["source"]] = max(end[e["source"]], _line(e.get("source_location")) or 0)
-    for caller, _, line in cross:
-        if caller is not None and caller in end:
-            end[caller] = max(end[caller], line)
-    for gid in merged:
-        end[first[ids[gid]]] = max(end[first[ids[gid]]], end[gid])
-    for child, cls in parent_class.items():
-        if cls in end and child in end:
-            end[cls] = max(end[cls], end[child])
 
+    end = _compute_line_ends(raw, raw_edges, parent_class, span_ends, cross, ids, first, merged, full=full)
     nodes = [
         Node(id=ids[gid], kind=qnames[gid][1], label=qnames[gid][0].split(".")[-1], qualified_name=qnames[gid][0],
              file=rel_path, line_start=_line(raw[gid].get("source_location")) or 1, line_end=end[gid],
              is_test=is_test, origin=Origin.AST)
         for gid in raw if gid not in merged
     ]
-    edges: list[Edge] = []
-    refs: list[UnresolvedRef] = []
-    labels = {n["id"]: n["label"] for n in result["nodes"] if not n.get("source_file")}
     lines = source_bytes.decode("utf-8", errors="replace").splitlines()
-    from_lines = {_line(e.get("source_location")) for e in raw_edges if e.get("relation") == "imports_from"}
-    from_lines.discard(None)
-    # 0.9.112 tách constructor/indexer/operator C# thành nút không `_callable`: lời gọi của chúng thuộc về lớp như 0.9.92.
-    owner = {c: p for c, p in parent_class.items() if c not in raw and p in raw}
-    for e in raw_edges:
-        rel, src, dst, line = e["relation"], owner.get(e["source"], e["source"]), e["target"], _line(e.get("source_location"))
-        conf = Confidence.INFERRED if e.get("confidence") == "INFERRED" else Confidence.EXTRACTED
-        score = 1.0 if conf == Confidence.EXTRACTED else 0.8
-        if rel in ("contains", "method") or (full and rel in ("defines", "case_of")):
-            parent = ids.get(src) if rel == "method" or (full and src in ids) else fid
-            if parent and dst in ids:
-                edges.append(Edge(source=parent, target=ids[dst], type=EdgeType.DEFINES))
-        elif full and rel in ("indirect_call", "dispatches_to") and src in ids and dst in ids:
-            edges.append(Edge(source=ids[src], target=ids[dst], type=EdgeType.CALLS, confidence=Confidence.INFERRED,
-                              confidence_score=0.8, line=line, subtype=rel))
-        elif full and rel in _HERITAGE and src in ids and line:
-            etype, sub = _HERITAGE[rel]
-            if dst in ids:
-                edges.append(Edge(source=ids[src], target=ids[dst], type=etype, confidence=conf,
-                                  confidence_score=score, line=line, subtype=sub))
-            else:
-                base_name = (labels.get(dst) or dst).replace("::", ".").split(".")[-1]
-                refs.append(UnresolvedRef(source=ids[src], name=base_name, type=etype, line=line, col=0))
-        elif full and rel in _REFERENCE_RELATIONS and src in ids and dst in ids and ids[src] != ids[dst]:
-            edges.append(Edge(source=ids[src], target=ids[dst], type=_REFERENCE_RELATIONS[rel], confidence=conf,
-                              confidence_score=score, line=line, subtype=None if rel == "references" else rel))
-        elif rel in ("imports", "imports_from") and line:
-            if rel == "imports" and line in from_lines:
-                continue
-            # id tệp đích của `#include` mất phần mở rộng (`util.h`, `util.cpp` cùng là `cpp_util`): lấy lại đường dẫn gốc
-            inc = _C_INCLUDE.match(lines[line - 1]) if line <= len(lines) else None
-            name = inc.group(1).strip('"') if inc else dst  # `<...>` giữ ngoặc nhọn: resolver phân biệt include hệ thống với đường dẫn tương đối
-            refs.append(UnresolvedRef(source=fid, name=name, type=EdgeType.IMPORTS, line=line, col=0))
-        elif rel == "calls" and src in ids and line:
-            if shadows is not None and shadows.shadowed(dst.partition(".")[0], line):
-                continue  # `models.User()` với `models` là biến/tham số che bí danh mô-đun (M1)
-            foreign = _foreign_receiver(lines, line, qnames[dst][0].split(".")[-1]) if dst in ids else None
-            if foreign and shadows is not None and shadows.shadowed(foreign.partition(".")[0], line):
-                continue  # extractor khớp nhầm `models.User()` vào lớp cục bộ; `models` là biến che (M1)
-            if foreign:  # extractor chỉ khớp theo tên: `bcrypt.compare()` không phải phương thức `compare` của lớp này
-                refs.append(UnresolvedRef(source=ids[src], name=f"{foreign}.{qnames[dst][0].split('.')[-1]}", type=EdgeType.CALLS,
-                                          line=line, col=0))
-            elif dst in ids:
-                edges.append(Edge(source=ids[src], target=ids[dst], type=EdgeType.CALLS, confidence=conf,
-                                  confidence_score=score, line=line,
-                                  subtype="construct" if qnames[dst][1] == NodeKind.CLASS else None))
-            else:
-                refs.append(UnresolvedRef(source=ids[src], name=dst, type=EdgeType.CALLS, line=line, col=0))
-        elif rel in ("inherits", "implements") and src in ids and line:
-            etype = EdgeType.INHERITS if rel == "inherits" else EdgeType.IMPLEMENTS
-            if dst in ids:
-                if ids[src] != ids[dst]:
-                    edges.append(Edge(source=ids[src], target=ids[dst], type=etype, confidence=conf,
-                                      confidence_score=score, line=line))
-            else:
-                # lớp cha/giao diện ở tệp khác là nút giữ chỗ id viết thường; tên thật nằm ở nhãn, dạng `mod.Base` lấy phần cuối
-                base = (labels.get(dst) or dst).replace("::", ".").split(".")[-1]
-                refs.append(UnresolvedRef(source=ids[src], name=base, type=etype, line=line, col=0))
+    edges, refs = _build_edges_and_refs(
+        raw_edges, raw, result["nodes"], parent_class, qnames, ids, fid, lines, shadows, full=full,
+    )
     # Ngôn ngữ mức chung: lời gọi không rõ hàm gọi sẽ được batch_calls nối đúng hàm; không gán cho cả tệp.
     batch = is_batch_language(language)
-    refs += [UnresolvedRef(source=fid if c is None else ids[c], name=name, type=EdgeType.CALLS, line=line, col=0)
-             for c, name, line in cross if not (batch and c is None)]
+    refs += [
+        UnresolvedRef(source=fid if c is None else ids[c], name=name, type=EdgeType.CALLS, line=call_line, col=0)
+        for c, name, call_line in cross if not (batch and c is None)
+    ]
     if suffix in _TS_SUFFIXES:
-        have = {(r.source, r.name, r.type) for r in refs}
-        for e in edges:
-            if e.type in (EdgeType.INHERITS, EdgeType.IMPLEMENTS):
-                target_gid = first.get(e.target)
-                if target_gid in qnames:
-                    have.add((e.source, qnames[target_gid][0].split(".")[-1], e.type))
-        for gid, (_, kind) in qnames.items():
-            if kind == NodeKind.CLASS:
-                line = _line(raw[gid].get("source_location")) or 1
-                for rtype, name in _ts_heritage(lines, line):
-                    if (ids[gid], name, rtype) not in have:
-                        refs.append(UnresolvedRef(source=ids[gid], name=name, type=rtype, line=line, col=0))
+        _append_ts_heritage_refs(raw, qnames, ids, first, lines, edges, refs)
+
     file_bindings = dict(type_table)
     for local_name, target_spec in import_aliases.items():
         file_bindings[f"alias:{local_name}"] = target_spec
@@ -310,6 +459,52 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
     if parse_error_line is not None:
         errors.append(("parse_partial" if nodes else "parse_unusable", f"Cú pháp lỗi tại dòng {parse_error_line}"))
     return FileExtraction(nodes=nodes, edges=edges, refs=refs, bindings=bindings, errors=errors)
+
+
+def _parse_raw_call(
+    rc: dict,
+    *,
+    per_file_fid: str | None,
+    file_gid: str,
+    path_suffix: str,
+    by_suffix: list[str],
+    source: bytes,
+    aliases: dict[str, str],
+    shadows: _ShadowScopes | None,
+) -> tuple[str | None, str, str, int] | None:
+    caller_nid = rc.get("caller_nid") or ""
+    if caller_nid == per_file_fid or (
+        file_gid
+        and (
+            caller_nid == file_gid
+            or caller_nid.endswith("_" + file_gid)
+            or caller_nid.endswith("_" + file_gid + "_" + path_suffix)
+        )
+    ):
+        caller = None
+    else:
+        caller = next((g for g in by_suffix if caller_nid == g or caller_nid.endswith("_" + g)), None)
+        if caller is None:
+            return None
+    line, callee, recv = _line(rc.get("source_location")), rc.get("callee"), rc.get("receiver")
+    if not line or not callee:
+        return None
+    if rc.get("_python_receiver_shadowed") and recv and shadows is not None and shadows.shadowed(recv, line):
+        # Bộ trích xuất cũng thấy receiver trùng tên biến/tham số: không đoán đó là mô-đun (M1).
+        return None
+    if not recv and rc.get("is_member_call"):
+        recv = _call_receiver(source, rc)  # `self.repo.save()` / `app.models.User()`: receiver bị extractor ẩn
+    if recv in ("self", "this"):
+        name = f"this.{callee}"
+    elif recv:
+        if shadows is not None and shadows.shadowed(recv, line):
+            return None  # biến/tham số trùng tên mô-đun trong scope này: không đoán đó là mô-đun (M1)
+        name = f"{aliases.get(recv, recv)}.{callee}"  # `import pkg.mod as m` → m.x thành pkg.mod.x
+    elif rc.get("is_member_call"):
+        return None  # `X().m()`: không biết kiểu của receiver, không đoán
+    else:
+        name = callee
+    return caller, name, callee, line
 
 
 def _cross_file_calls(
@@ -323,7 +518,7 @@ def _cross_file_calls(
     rel_path: str = "",
     source_bytes: bytes | None = None,
     py_aliases: dict[str, str] | None = None,
-    shadows: "_ShadowScopes | None" = None,
+    shadows: _ShadowScopes | None = None,
     py_ast: ast.AST | None = None,
 ) -> tuple[list[tuple[str | None, str, int]], dict[str, str], dict[str, dict[str, str]], dict[str, int], dict[str, str], int | None]:
     """Lời gọi chưa nối, bảng kiểu TS toàn tệp, bảng kiểu theo callable, span, bí danh import và dòng lỗi cú pháp."""
@@ -368,37 +563,16 @@ def _cross_file_calls(
     if shadows is None and python:
         shadows = _py_shadow_scopes(source, tree=py_ast, aliases=aliases)
     per_file_fid = next((n["id"] for n in per_file.get("nodes", []) if n.get("label") == path.name), None)
+    path_suffix = path.suffix.lstrip(".")
     seen_out: set[tuple[str | None, str, int]] = set()
     for rc in per_file.get("raw_calls") or []:
-        caller_nid = rc.get("caller_nid") or ""
-        if caller_nid == per_file_fid or (file_gid and (
-            caller_nid == file_gid
-            or caller_nid.endswith("_" + file_gid)
-            or caller_nid.endswith("_" + file_gid + "_" + path.suffix.lstrip("."))
-        )):
-            caller = None
-        else:
-            caller = next((g for g in by_suffix if caller_nid == g or caller_nid.endswith("_" + g)), None)
-            if caller is None:
-                continue
-        line, callee, recv = _line(rc.get("source_location")), rc.get("callee"), rc.get("receiver")
-        if not line or not callee:
+        parsed = _parse_raw_call(
+            rc, per_file_fid=per_file_fid, file_gid=file_gid, path_suffix=path_suffix,
+            by_suffix=by_suffix, source=source, aliases=aliases, shadows=shadows,
+        )
+        if parsed is None:
             continue
-        if rc.get("_python_receiver_shadowed") and shadows is not None and shadows.shadowed(recv, line):
-            # Bộ trích xuất cũng thấy receiver trùng tên biến/tham số: không đoán đó là mô-đun (M1).
-            continue
-        if not recv and rc.get("is_member_call"):
-            recv = _call_receiver(source, rc)  # `self.repo.save()` / `app.models.User()`: receiver bị extractor ẩn
-        if recv in ("self", "this"):
-            name = f"this.{callee}"
-        elif recv:
-            if shadows is not None and shadows.shadowed(recv, line):
-                continue  # biến/tham số trùng tên mô-đun trong scope này: không đoán đó là mô-đun (M1)
-            name = f"{aliases.get(recv, recv)}.{callee}"  # `import pkg.mod as m` → m.x thành pkg.mod.x
-        elif rc.get("is_member_call"):
-            continue  # `X().m()`: không biết kiểu của receiver, không đoán
-        else:
-            name = callee
+        caller, name, callee, line = parsed
         if (caller, line, callee) in done:
             continue
         entry = (caller, name, line)
@@ -464,6 +638,76 @@ def _ts_module_for(rel_path: str, spec: str) -> str | None:
     return joined.replace("/", ".")
 
 
+def _collect_ts_import_stmt(node, text, rel_path: str, out: dict[str, str], aliases: dict[str, str]) -> None:
+    src_node = node.child_by_field_name("source")
+    mod = _ts_module_for(rel_path, text(src_node)) if src_node is not None else None
+    for child in node.named_children:
+        if child.type != "import_clause":
+            continue
+        for item in child.named_children:
+            if item.type == "identifier":
+                n = text(item)
+                out[n] = n
+            elif item.type == "named_imports":
+                for spec in item.named_children:
+                    if spec.type != "import_specifier":
+                        continue
+                    orig = spec.child_by_field_name("name")
+                    alias = spec.child_by_field_name("alias")
+                    if orig is not None:
+                        orig_name = text(orig)
+                        local_name = text(alias) if alias is not None else orig_name
+                        out[local_name] = orig_name
+                        if alias is not None and local_name != orig_name:
+                            aliases[local_name] = f"{mod}.{orig_name}" if mod else orig_name
+
+
+def _collect_ts_require_object_pattern(
+    lhs, text, mod: str | None, out: dict[str, str], aliases: dict[str, str]
+) -> None:
+    for item in lhs.named_children:
+        if item.type == "shorthand_property_identifier_pattern":
+            n = text(item)
+            out[n] = n
+        elif item.type == "pair_pattern":
+            key = item.child_by_field_name("key")
+            val = item.child_by_field_name("value")
+            if key is not None and val is not None and val.type == "identifier":
+                orig_name, local_name = text(key), text(val)
+                out[local_name] = orig_name
+                if local_name != orig_name:
+                    aliases[local_name] = f"{mod}.{orig_name}" if mod else orig_name
+
+
+def _collect_ts_require_declarator(node, text, rel_path: str, out: dict[str, str], aliases: dict[str, str]) -> None:
+    lhs = node.child_by_field_name("name")
+    rhs = node.child_by_field_name("value")
+    if lhs is None or rhs is None:
+        return
+    prop_name: str | None = None
+    req_call = rhs
+    if rhs.type == "member_expression":
+        req_call = rhs.child_by_field_name("object")
+        prop = rhs.child_by_field_name("property")
+        prop_name = text(prop) if prop is not None else None
+    if req_call is None or req_call.type != "call_expression":
+        return
+    fn = req_call.child_by_field_name("function")
+    if fn is None or fn.type != "identifier" or text(fn) != "require":
+        return
+    args = req_call.child_by_field_name("arguments")
+    arg0 = next((c for c in args.named_children), None) if args is not None else None
+    mod = _ts_module_for(rel_path, text(arg0)) if arg0 is not None else None
+    if lhs.type == "identifier":
+        local = text(lhs)
+        orig_name = prop_name or local
+        out[local] = orig_name
+        if prop_name and local != prop_name:
+            aliases[local] = f"{mod}.{orig_name}" if mod else orig_name
+    elif lhs.type == "object_pattern":
+        _collect_ts_require_object_pattern(lhs, text, mod, out, aliases)
+
+
 def _ts_imported_bindings(root_node, text, rel_path: str = "") -> tuple[dict[str, str], dict[str, str]]:
     """Tên cục bộ được import (ESM/CJS) → (tên gốc, bí danh `local -> module.orig` khi đặt tên khác)."""
     out: dict[str, str] = {}
@@ -471,65 +715,223 @@ def _ts_imported_bindings(root_node, text, rel_path: str = "") -> tuple[dict[str
     stack = [root_node]
     while stack:
         node = stack.pop()
-        ntype = node.type
-        if ntype == "import_statement":
-            src_node = node.child_by_field_name("source")
-            mod = _ts_module_for(rel_path, text(src_node)) if src_node is not None else None
-            for child in node.named_children:
-                if child.type == "import_clause":
-                    for item in child.named_children:
-                        if item.type == "identifier":
-                            n = text(item)
-                            out[n] = n
-                        elif item.type == "named_imports":
-                            for spec in item.named_children:
-                                if spec.type == "import_specifier":
-                                    orig = spec.child_by_field_name("name")
-                                    alias = spec.child_by_field_name("alias")
-                                    if orig is not None:
-                                        orig_name = text(orig)
-                                        local_name = text(alias) if alias is not None else orig_name
-                                        out[local_name] = orig_name
-                                        if alias is not None and local_name != orig_name:
-                                            aliases[local_name] = f"{mod}.{orig_name}" if mod else orig_name
+        if node.type == "import_statement":
+            _collect_ts_import_stmt(node, text, rel_path, out, aliases)
             continue
-        if ntype == "variable_declarator":
-            lhs = node.child_by_field_name("name")
-            rhs = node.child_by_field_name("value")
-            if lhs is not None and rhs is not None:
-                prop_name: str | None = None
-                req_call = rhs
-                if rhs.type == "member_expression":
-                    req_call = rhs.child_by_field_name("object")
-                    prop = rhs.child_by_field_name("property")
-                    prop_name = text(prop) if prop is not None else None
-                if req_call is not None and req_call.type == "call_expression":
-                    fn = req_call.child_by_field_name("function")
-                    if fn is not None and fn.type == "identifier" and text(fn) == "require":
-                        args = req_call.child_by_field_name("arguments")
-                        arg0 = next((c for c in args.named_children), None) if args is not None else None
-                        mod = _ts_module_for(rel_path, text(arg0)) if arg0 is not None else None
-                        if lhs.type == "identifier":
-                            local = text(lhs)
-                            orig_name = prop_name or local
-                            out[local] = orig_name
-                            if prop_name and local != prop_name:
-                                aliases[local] = f"{mod}.{orig_name}" if mod else orig_name
-                        elif lhs.type == "object_pattern":
-                            for item in lhs.named_children:
-                                if item.type == "shorthand_property_identifier_pattern":
-                                    n = text(item)
-                                    out[n] = n
-                                elif item.type == "pair_pattern":
-                                    key = item.child_by_field_name("key")
-                                    val = item.child_by_field_name("value")
-                                    if key is not None and val is not None and val.type == "identifier":
-                                        orig_name, local_name = text(key), text(val)
-                                        out[local_name] = orig_name
-                                        if local_name != orig_name:
-                                            aliases[local_name] = f"{mod}.{orig_name}" if mod else orig_name
+        if node.type == "variable_declarator":
+            _collect_ts_require_declarator(node, text, rel_path, out, aliases)
         stack.extend(node.children)
     return out, aliases
+
+
+_TS_CALLABLE_TYPES = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "method_definition",
+        "function_expression",
+        "generator_function",
+        "arrow_function",
+    }
+)
+_TS_FN_EXPR_TYPES = frozenset({"arrow_function", "function_expression", "generator_function"})
+
+
+class _TsAstCollector:
+    """Thu thập bảng kiểu theo scope, `line_end`, lời gọi builtin và bí danh import từ 1 lượt AST TS/JS."""
+
+    def __init__(self, source: bytes, raw: dict, parent_class: dict[str, str], root_node, rel_path: str) -> None:
+        self.source = source
+        self.raw = raw
+        self.by_line: dict[int, list[str]] = {}
+        for gid, node in raw.items():
+            line = _line(node.get("source_location"))
+            if line:
+                self.by_line.setdefault(line, []).append(gid)
+        self.out: dict[str, dict[str, str]] = {}
+        self.span_ends: dict[str, int] = {}
+        self.recovered: list[tuple[str | None, str, int]] = []
+        self.imported, self.import_aliases = _ts_imported_bindings(root_node, self._text, rel_path)
+        local_names = {_plain_name(raw, gid) for gid in raw if gid not in parent_class}
+        self.recoverable = {name for name in (*self.imported, *local_names) if name in _LANGUAGE_BUILTIN_GLOBALS}
+
+    def _text(self, node) -> str:
+        return self.source[node.start_byte:node.end_byte].decode("utf-8", "replace")
+
+    def _bare_type(self, annotation) -> str | None:
+        names = [child for child in annotation.children if child.type == "type_identifier"]
+        others = [child for child in annotation.children if child.is_named and child.type != "type_identifier"]
+        return self._text(names[0]) if len(names) == 1 and not others else None
+
+    def _bindings_for(self, node) -> dict[str, str]:
+        types: dict[str, str] = {}
+        params = node.child_by_field_name("parameters")
+        for param in params.named_children if params is not None else ():
+            pattern, annotation = param.child_by_field_name("pattern"), param.child_by_field_name("type")
+            if pattern is not None and pattern.type == "identifier" and annotation is not None:
+                type_name = self._bare_type(annotation)
+                if type_name:
+                    types[self._text(pattern)] = type_name
+        stack = list(node.children)
+        while stack:
+            child = stack.pop()
+            if child is not node and child.type in _TS_CALLABLE_TYPES:
+                continue
+            if child.type == "variable_declarator":
+                name, value = child.child_by_field_name("name"), child.child_by_field_name("value")
+                ctor = (
+                    value.child_by_field_name("constructor")
+                    if value is not None and value.type == "new_expression"
+                    else None
+                )
+                if (
+                    name is not None
+                    and name.type == "identifier"
+                    and ctor is not None
+                    and ctor.type in ("identifier", "type_identifier")
+                ):
+                    types[self._text(name)] = self._text(ctor)
+            stack.extend(child.children)
+        return types
+
+    def _record_span(self, gid: str | None, end_line: int) -> None:
+        if gid is not None:
+            self.span_ends[gid] = max(self.span_ends.get(gid, 0), end_line)
+
+    def _constructor_fields(self, body) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        for member in body.named_children:
+            member_name = member.child_by_field_name("name")
+            if member.type != "method_definition" or member_name is None or self._text(member_name) != "constructor":
+                continue
+            params = member.child_by_field_name("parameters")
+            for param in params.named_children if params is not None else ():
+                pattern, annotation = param.child_by_field_name("pattern"), param.child_by_field_name("type")
+                is_field = any(c.type in ("accessibility_modifier", "readonly") for c in param.children)
+                type_name = self._bare_type(annotation) if annotation is not None else None
+                if is_field and pattern is not None and pattern.type == "identifier" and type_name:
+                    fields[self._text(pattern)] = type_name
+        return fields
+
+    def _visit_class(self, node, enclosing_gid: str | None, decl_line: int | None) -> str | None:
+        name_node, body = node.child_by_field_name("name"), node.child_by_field_name("body")
+        cls_name = self._text(name_node) if name_node is not None else None
+        gid = _match_raw_gid(
+            self.raw, self.by_line, node.start_point[0] + 1, cls_name, want_class=True, alt_start=decl_line
+        )
+        next_enclosing = enclosing_gid
+        if gid is not None:
+            self._record_span(gid, node.end_point[0] + 1)
+            next_enclosing = gid
+        gids = [
+            g for g, raw_node in self.raw.items()
+            if raw_node.get("_callable_class") and cls_name is not None and _plain_name(self.raw, g) == cls_name
+        ]
+        if len(gids) == 1 and body is not None:
+            fields = self._constructor_fields(body)
+            if fields:
+                self.out[gids[0]] = fields
+        return next_enclosing
+
+    def _visit_function(self, node, enclosing_gid: str | None, decl_line: int | None) -> str | None:
+        name_node = node.child_by_field_name("name")
+        fn_name = self._text(name_node) if name_node is not None else None
+        gid = _match_raw_gid(
+            self.raw, self.by_line, node.start_point[0] + 1, fn_name, want_class=False, alt_start=decl_line
+        )
+        next_enclosing = enclosing_gid
+        if gid is not None:
+            self._record_span(gid, node.end_point[0] + 1)
+            next_enclosing = gid
+        target_gid = gid
+        if target_gid is None:
+            gids = self.by_line.get(node.start_point[0] + 1, [])
+            if len(gids) == 1:
+                target_gid = gids[0]
+        types = self._bindings_for(node)
+        if target_gid is not None and types:
+            self.out[target_gid] = types
+        return next_enclosing
+
+    def _extract_fn_binding(self, node):
+        ntype = node.type
+        if ntype == "variable_declarator":
+            lhs, rhs = node.child_by_field_name("name"), node.child_by_field_name("value")
+            if lhs is not None and lhs.type == "identifier" and rhs is not None and rhs.type in _TS_FN_EXPR_TYPES:
+                return self._text(lhs), rhs
+        elif ntype in ("public_field_definition", "field_definition"):
+            lhs, rhs = node.child_by_field_name("name"), node.child_by_field_name("value")
+            if lhs is not None and rhs is not None and rhs.type in _TS_FN_EXPR_TYPES:
+                return self._text(lhs), rhs
+        elif ntype == "assignment_expression":
+            lhs, rhs = node.child_by_field_name("left"), node.child_by_field_name("right")
+            if lhs is not None and lhs.type == "member_expression" and rhs is not None and rhs.type in _TS_FN_EXPR_TYPES:
+                prop = lhs.child_by_field_name("property")
+                if prop is not None:
+                    return self._text(prop), rhs
+        return None
+
+    def _visit_fn_binding(self, node, enclosing_gid: str | None, decl_line: int | None) -> str | None:
+        binding = self._extract_fn_binding(node)
+        if binding is None:
+            return enclosing_gid
+        fn_name, rhs = binding
+        gid = _match_raw_gid(
+            self.raw, self.by_line, node.start_point[0] + 1, fn_name, want_class=False, alt_start=decl_line
+        )
+        if gid is None:
+            return enclosing_gid
+        self._record_span(gid, node.end_point[0] + 1)
+        types = self._bindings_for(rhs)
+        if types:
+            self.out[gid] = types
+        return gid
+
+    def _visit_fn_expr(self, node, enclosing_gid: str | None) -> str | None:
+        gids = self.by_line.get(node.start_point[0] + 1, [])
+        types = self._bindings_for(node)
+        if len(gids) == 1 and types and gids[0] not in self.out:
+            self.out[gids[0]] = types
+        if len(gids) == 1 and not self.raw[gids[0]].get("_callable_class"):
+            self._record_span(gids[0], node.end_point[0] + 1)
+            return gids[0]
+        return enclosing_gid
+
+    def _visit_recoverable(self, node, enclosing_gid: str | None) -> None:
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            if fn is not None and fn.type == "identifier":
+                callee = self._text(fn)
+                if callee in self.recoverable:
+                    self.recovered.append((enclosing_gid, self.imported.get(callee, callee), fn.start_point[0] + 1))
+        elif node.type == "new_expression":
+            ctor = node.child_by_field_name("constructor")
+            if ctor is not None and ctor.type in ("identifier", "type_identifier"):
+                callee = self._text(ctor)
+                if callee in self.recoverable:
+                    self.recovered.append((enclosing_gid, self.imported.get(callee, callee), ctor.start_point[0] + 1))
+
+    def visit(self, node, enclosing_gid: str | None, decl_line: int | None = None) -> None:
+        ntype = node.type
+        next_enclosing = enclosing_gid
+        if ntype in ("class_declaration", "abstract_class_declaration"):
+            next_enclosing = self._visit_class(node, enclosing_gid, decl_line)
+        elif ntype in ("function_declaration", "generator_function_declaration", "method_definition"):
+            next_enclosing = self._visit_function(node, enclosing_gid, decl_line)
+        elif ntype in ("variable_declarator", "public_field_definition", "field_definition", "assignment_expression"):
+            next_enclosing = self._visit_fn_binding(node, enclosing_gid, decl_line)
+        elif ntype in _TS_FN_EXPR_TYPES:
+            next_enclosing = self._visit_fn_expr(node, enclosing_gid)
+        elif self.recoverable and ntype in ("call_expression", "new_expression"):
+            self._visit_recoverable(node, enclosing_gid)
+
+        child_decl_line = (
+            node.start_point[0] + 1
+            if ntype in ("export_statement", "lexical_declaration", "variable_declaration")
+            else None
+        )
+        for child in node.children:
+            self.visit(child, next_enclosing, child_decl_line)
 
 
 def _ts_ast_info(
@@ -545,161 +947,10 @@ def _ts_ast_info(
     except Exception:
         logger.warning("Không đọc được cây cú pháp TS/JS của %s", path, exc_info=True)
         return {}, {}, [], {}, None
-    by_line: dict[int, list[str]] = {}
-    for gid, node in raw.items():
-        line = _line(node.get("source_location"))
-        if line:
-            by_line.setdefault(line, []).append(gid)
-    out: dict[str, dict[str, str]] = {}
-    span_ends: dict[str, int] = {}
-    recovered: list[tuple[str | None, str, int]] = []
     syntax_error_line = _first_syntax_error_line(tree.root_node) if tree.root_node.has_error else None
-    callable_types = {"function_declaration", "generator_function_declaration", "method_definition",
-                      "function_expression", "generator_function", "arrow_function"}
-    fn_expr_types = {"arrow_function", "function_expression", "generator_function"}
-
-    def text(node) -> str:
-        return source[node.start_byte:node.end_byte].decode("utf-8", "replace")
-
-    imported, import_aliases = _ts_imported_bindings(tree.root_node, text, rel_path)
-    local_names = {_plain_name(raw, gid) for gid in raw if gid not in parent_class}
-    recoverable = {name for name in (*imported, *local_names) if name in _LANGUAGE_BUILTIN_GLOBALS}
-
-    def bare_type(annotation) -> str | None:
-        names = [child for child in annotation.children if child.type == "type_identifier"]
-        others = [child for child in annotation.children if child.is_named and child.type != "type_identifier"]
-        return text(names[0]) if len(names) == 1 and not others else None
-
-    def bindings_for(node) -> dict[str, str]:
-        types: dict[str, str] = {}
-        params = node.child_by_field_name("parameters")
-        for param in params.named_children if params is not None else ():
-            pattern, annotation = param.child_by_field_name("pattern"), param.child_by_field_name("type")
-            if pattern is not None and pattern.type == "identifier" and annotation is not None:
-                type_name = bare_type(annotation)
-                if type_name:
-                    types[text(pattern)] = type_name
-        stack = list(node.children)
-        while stack:
-            child = stack.pop()
-            if child is not node and child.type in callable_types:
-                continue
-            if child.type == "variable_declarator":
-                name, value = child.child_by_field_name("name"), child.child_by_field_name("value")
-                ctor = value.child_by_field_name("constructor") if value is not None and value.type == "new_expression" else None
-                if name is not None and name.type == "identifier" and ctor is not None and ctor.type in ("identifier", "type_identifier"):
-                    types[text(name)] = text(ctor)
-            stack.extend(child.children)
-        return types
-
-    def record_span(gid: str | None, end_line: int) -> None:
-        if gid is not None:
-            span_ends[gid] = max(span_ends.get(gid, 0), end_line)
-
-    def visit(node, enclosing_gid: str | None, decl_line: int | None = None) -> None:
-        ntype = node.type
-        next_enclosing = enclosing_gid
-
-        if ntype in ("class_declaration", "abstract_class_declaration"):
-            name_node, body = node.child_by_field_name("name"), node.child_by_field_name("body")
-            cls_name = text(name_node) if name_node is not None else None
-            gid = _match_raw_gid(raw, by_line, node.start_point[0] + 1, cls_name, want_class=True, alt_start=decl_line)
-            if gid is not None:
-                record_span(gid, node.end_point[0] + 1)
-                next_enclosing = gid
-            gids = [g for g, raw_node in raw.items()
-                    if raw_node.get("_callable_class") and cls_name is not None and _plain_name(raw, g) == cls_name]
-            if len(gids) == 1 and body is not None:
-                fields: dict[str, str] = {}
-                for member in body.named_children:
-                    member_name = member.child_by_field_name("name")
-                    if member.type == "method_definition" and member_name is not None and text(member_name) == "constructor":
-                        params = member.child_by_field_name("parameters")
-                        for param in params.named_children if params is not None else ():
-                            pattern, annotation = param.child_by_field_name("pattern"), param.child_by_field_name("type")
-                            is_field = any(c.type in ("accessibility_modifier", "readonly") for c in param.children)
-                            type_name = bare_type(annotation) if annotation is not None else None
-                            if is_field and pattern is not None and pattern.type == "identifier" and type_name:
-                                fields[text(pattern)] = type_name
-                if fields:
-                    out[gids[0]] = fields
-        elif ntype in ("function_declaration", "generator_function_declaration", "method_definition"):
-            name_node = node.child_by_field_name("name")
-            fn_name = text(name_node) if name_node is not None else None
-            gid = _match_raw_gid(raw, by_line, node.start_point[0] + 1, fn_name, want_class=False, alt_start=decl_line)
-            if gid is not None:
-                record_span(gid, node.end_point[0] + 1)
-                next_enclosing = gid
-            target_gid = gid
-            if target_gid is None:
-                gids = by_line.get(node.start_point[0] + 1, [])
-                if len(gids) == 1:
-                    target_gid = gids[0]
-            types = bindings_for(node)
-            if target_gid is not None and types:
-                out[target_gid] = types
-        elif ntype == "variable_declarator":
-            lhs, rhs = node.child_by_field_name("name"), node.child_by_field_name("value")
-            if lhs is not None and lhs.type == "identifier" and rhs is not None and rhs.type in fn_expr_types:
-                gid = _match_raw_gid(raw, by_line, node.start_point[0] + 1, text(lhs), want_class=False,
-                                     alt_start=decl_line)
-                if gid is not None:
-                    record_span(gid, node.end_point[0] + 1)
-                    next_enclosing = gid
-                    types = bindings_for(rhs)
-                    if types:
-                        out[gid] = types
-        elif ntype in ("public_field_definition", "field_definition"):
-            lhs, rhs = node.child_by_field_name("name"), node.child_by_field_name("value")
-            if lhs is not None and rhs is not None and rhs.type in fn_expr_types:
-                gid = _match_raw_gid(raw, by_line, node.start_point[0] + 1, text(lhs), want_class=False,
-                                     alt_start=decl_line)
-                if gid is not None:
-                    record_span(gid, node.end_point[0] + 1)
-                    next_enclosing = gid
-                    types = bindings_for(rhs)
-                    if types:
-                        out[gid] = types
-        elif ntype == "assignment_expression":
-            lhs, rhs = node.child_by_field_name("left"), node.child_by_field_name("right")
-            if lhs is not None and lhs.type == "member_expression" and rhs is not None and rhs.type in fn_expr_types:
-                prop = lhs.child_by_field_name("property")
-                if prop is not None:
-                    gid = _match_raw_gid(raw, by_line, node.start_point[0] + 1, text(prop), want_class=False,
-                                         alt_start=decl_line)
-                    if gid is not None:
-                        record_span(gid, node.end_point[0] + 1)
-                        next_enclosing = gid
-                        types = bindings_for(rhs)
-                        if types:
-                            out[gid] = types
-        elif ntype in fn_expr_types:
-            gids = by_line.get(node.start_point[0] + 1, [])
-            types = bindings_for(node)
-            if len(gids) == 1 and types and gids[0] not in out:
-                out[gids[0]] = types
-            if next_enclosing == enclosing_gid and len(gids) == 1 and not raw[gids[0]].get("_callable_class"):
-                record_span(gids[0], node.end_point[0] + 1)
-                next_enclosing = gids[0]
-        elif recoverable and ntype == "call_expression":
-            fn = node.child_by_field_name("function")
-            if fn is not None and fn.type == "identifier":
-                callee = text(fn)
-                if callee in recoverable:
-                    recovered.append((enclosing_gid, imported.get(callee, callee), fn.start_point[0] + 1))
-        elif recoverable and ntype == "new_expression":
-            ctor = node.child_by_field_name("constructor")
-            if ctor is not None and ctor.type in ("identifier", "type_identifier"):
-                callee = text(ctor)
-                if callee in recoverable:
-                    recovered.append((enclosing_gid, imported.get(callee, callee), ctor.start_point[0] + 1))
-
-        child_decl_line = node.start_point[0] + 1 if ntype in ("export_statement", "lexical_declaration", "variable_declaration") else None
-        for child in node.children:
-            visit(child, next_enclosing, child_decl_line)
-
-    visit(tree.root_node, None)
-    return out, span_ends, recovered, import_aliases, syntax_error_line
+    collector = _TsAstCollector(source, raw, parent_class, tree.root_node, rel_path)
+    collector.visit(tree.root_node, None)
+    return collector.out, collector.span_ends, collector.recovered, collector.import_aliases, syntax_error_line
 
 
 def _ts_scoped_types(path: Path, raw: dict) -> dict[str, dict[str, str]]:
@@ -881,10 +1132,10 @@ class _Scope:
 
     __slots__ = ("start", "end", "kind", "names", "parent", "depth")
 
-    def __init__(self, start: int, end: int, kind: str, parent: "_Scope | None") -> None:
+    def __init__(self, start: int, end: int, kind: str, parent: _Scope | None) -> None:
         self.start, self.end, self.kind, self.parent = start, end, kind, parent
         self.names: dict[str, int] = {}
-        self.depth = 0 if parent is None else parent.depth + 1
+        self.depth: int = 0 if parent is None else parent.depth + 1
 
     def bind(self, name: str, line: int) -> None:
         self.names[name] = min(self.names.get(name, line), line)
@@ -977,7 +1228,14 @@ def _py_shadow_scopes(
     if aliases is None:
         aliases = _py_module_aliases(source, tree=tree)
     alias_params = _alias_passed_params(tree, aliases)
-    last = max((getattr(node, "end_lineno", None) or getattr(node, "lineno", 1) for node in ast.walk(tree)), default=1)
+    last = max(
+        (
+            end_line
+            for node in ast.walk(tree)
+            if isinstance(end_line := (getattr(node, "end_lineno", None) or getattr(node, "lineno", 1)), int)
+        ),
+        default=1,
+    )
     module = _Scope(1, last, "module", None)
     scopes = [module]
     nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
@@ -1035,51 +1293,82 @@ def _py_imported_bindings(root_node, text) -> dict[str, str]:
     return out
 
 
-def _py_ast_info(
-    source: bytes, raw: dict, parent_class: dict[str, str]
-) -> tuple[dict[str, dict[str, str]], dict[str, int], list[tuple[str | None, str, int]], int | None]:
-    """Đọc 1 lượt AST Python: kiểu `self.x`, `line_end`, lời gọi builtin và dòng lỗi cú pháp."""
-    try:
-        tree = _py_ts_parser().parse(source)
-    except Exception:
-        logger.warning("Không đọc được cây cú pháp Python để lấy kiểu self.x và span", exc_info=True)
-        return {}, {}, [], None
-    syntax_error_line = _first_syntax_error_line(tree.root_node) if tree.root_node.has_error else None
-    by_line: dict[int, list[str]] = {}
-    for gid, node in raw.items():
-        line = _line(node.get("source_location"))
-        if line:
-            by_line.setdefault(line, []).append(gid)
+class _PyAstCollector:
+    """Thu thập kiểu `self.x`, `line_end` và lời gọi builtin từ 1 lượt AST Python (tree-sitter)."""
 
-    def text(node) -> str:
-        return source[node.start_byte:node.end_byte].decode("utf-8", "replace")
+    def __init__(self, source: bytes, raw: dict, parent_class: dict[str, str], root_node) -> None:
+        self.source = source
+        self.raw = raw
+        self.by_line: dict[int, list[str]] = {}
+        for gid, node in raw.items():
+            line = _line(node.get("source_location"))
+            if line:
+                self.by_line.setdefault(line, []).append(gid)
+        self.imported = _py_imported_bindings(root_node, self._text)
+        local_names = {_plain_name(raw, gid) for gid in raw if gid not in parent_class}
+        self.recoverable = {name for name in (*self.imported, *local_names) if name in _LANGUAGE_BUILTIN_GLOBALS}
+        self.out: dict[str, dict[str, str]] = {}
+        self.span_ends: dict[str, int] = {}
+        self.recovered: list[tuple[str | None, str, int]] = []
 
-    imported = _py_imported_bindings(tree.root_node, text)
-    local_names = {_plain_name(raw, gid) for gid in raw if gid not in parent_class}
-    recoverable = {name for name in (*imported, *local_names) if name in _LANGUAGE_BUILTIN_GLOBALS}
+    def _text(self, node) -> str:
+        return self.source[node.start_byte:node.end_byte].decode("utf-8", "replace")
 
-    def type_name(node) -> str | None:
+    def _type_name(self, node) -> str | None:
         """`Repo` / `mod.Repo` → `Repo`; `list[Repo]`, `Repo | None`, `None` → None (không đoán)."""
         if node is None:
             return None
         if node.type == "identifier":
-            return text(node)
+            return self._text(node)
         if node.type == "attribute":
             attr = node.child_by_field_name("attribute")
-            return text(attr) if attr is not None else None
+            return self._text(attr) if attr is not None else None
         if node.type == "type" and len(node.named_children) == 1:
-            return type_name(node.named_children[0])  # `(type (identifier))` của grammar Python
+            return self._type_name(node.named_children[0])  # `(type (identifier))` của grammar Python
         return None
 
-    def self_attr(node) -> str | None:
+    def _self_attr(self, node) -> str | None:
         if node is None or node.type != "attribute":
             return None
         obj, attr = node.child_by_field_name("object"), node.child_by_field_name("attribute")
-        if obj is not None and obj.type == "identifier" and text(obj) == "self" and attr is not None:
-            return text(attr)
+        if obj is not None and obj.type == "identifier" and self._text(obj) == "self" and attr is not None:
+            return self._text(attr)
         return None
 
-    def fields_of(body) -> dict[str, str]:
+    def _param_types(self, member) -> dict[str, str]:
+        params = member.child_by_field_name("parameters")
+        local: dict[str, str] = {}
+        for param in params.named_children if params is not None else ():
+            name = param.child_by_field_name("name")
+            if name is None and param.type == "typed_parameter":
+                name = next((c for c in param.named_children if c.type == "identifier"), None)
+            annotation = param.child_by_field_name("type")
+            if name is not None and annotation is not None and self._text(name) != "self":
+                tname = self._type_name(annotation)
+                if tname:
+                    local[self._text(name)] = tname
+        return local
+
+    def _scan_self_assignments(self, body, local: dict[str, str], add) -> None:
+        stack = [body]
+        while stack:
+            current = stack.pop()
+            if current is None:
+                continue
+            if current.type == "assignment":
+                attr = self._self_attr(current.child_by_field_name("left"))
+                if attr:
+                    annotation = current.child_by_field_name("type")
+                    right = current.child_by_field_name("right")
+                    if annotation is not None:
+                        add(attr, self._type_name(annotation))
+                    elif right is not None and right.type == "call":
+                        add(attr, self._type_name(right.child_by_field_name("function")))
+                    elif right is not None and right.type == "identifier":
+                        add(attr, local.get(self._text(right)))
+            stack.extend(current.children)
+
+    def _fields_of(self, body) -> dict[str, str]:
         fields: dict[str, str] = {}
         ambiguous: set[str] = set()
 
@@ -1092,89 +1381,72 @@ def _py_ast_info(
                 return
             fields[attr] = typ
 
-        def scan(node) -> None:
-            stack = [node]
-            while stack:
-                current = stack.pop()
-                if current is None:
-                    continue
-                if current.type == "assignment":
-                    attr = self_attr(current.child_by_field_name("left"))
-                    if attr:
-                        annotation = current.child_by_field_name("type")
-                        right = current.child_by_field_name("right")
-                        if annotation is not None:
-                            add(attr, type_name(annotation))
-                        elif right is not None and right.type == "call":
-                            add(attr, type_name(right.child_by_field_name("function")))
-                        elif right is not None and right.type == "identifier":
-                            add(attr, local.get(text(right)))
-                stack.extend(current.children)
-
         for member in body.named_children:
             if member.type == "expression_statement":
                 for stmt in member.named_children:
                     if stmt.type == "assignment" and stmt.child_by_field_name("type") is not None:
                         left = stmt.child_by_field_name("left")
                         if left is not None and left.type == "identifier":
-                            add(text(left), type_name(stmt.child_by_field_name("type")))
+                            add(self._text(left), self._type_name(stmt.child_by_field_name("type")))
                 continue
-            if member.type != "function_definition":
-                continue
-            params = member.child_by_field_name("parameters")
-            local: dict[str, str] = {}
-            for param in params.named_children if params is not None else ():
-                name = param.child_by_field_name("name")
-                if name is None and param.type == "typed_parameter":
-                    name = next((c for c in param.named_children if c.type == "identifier"), None)
-                annotation = param.child_by_field_name("type")
-                if name is not None and annotation is not None and text(name) != "self":
-                    local[text(name)] = type_name(annotation)
-            scan(member.child_by_field_name("body"))
+            if member.type == "function_definition":
+                self._scan_self_assignments(member.child_by_field_name("body"), self._param_types(member), add)
         return fields
 
-    out: dict[str, dict[str, str]] = {}
-    span_ends: dict[str, int] = {}
-    recovered: list[tuple[str | None, str, int]] = []
-
-    def visit(node, enclosing_gid: str | None, deco_line: int | None = None) -> None:
+    def visit(self, node, enclosing_gid: str | None, deco_line: int | None = None) -> None:
         ntype = node.type
         if ntype == "decorated_definition":
             definition = node.child_by_field_name("definition")
             if definition is not None:
-                visit(definition, enclosing_gid, node.start_point[0] + 1)
+                self.visit(definition, enclosing_gid, node.start_point[0] + 1)
             return
         next_enclosing = enclosing_gid
         if ntype == "class_definition":
             name, body = node.child_by_field_name("name"), node.child_by_field_name("body")
-            cls_name = text(name) if name is not None else None
-            gid = _match_raw_gid(raw, by_line, node.start_point[0] + 1, cls_name, want_class=True, alt_start=deco_line)
+            cls_name = self._text(name) if name is not None else None
+            gid = _match_raw_gid(
+                self.raw, self.by_line, node.start_point[0] + 1, cls_name, want_class=True, alt_start=deco_line
+            )
             if gid is not None:
-                span_ends[gid] = max(span_ends.get(gid, 0), node.end_point[0] + 1)
+                self.span_ends[gid] = max(self.span_ends.get(gid, 0), node.end_point[0] + 1)
                 next_enclosing = gid
                 if body is not None:
-                    fields = fields_of(body)
+                    fields = self._fields_of(body)
                     if fields:
-                        out[gid] = fields
+                        self.out[gid] = fields
         elif ntype == "function_definition":
             name = node.child_by_field_name("name")
-            fn_name = text(name) if name is not None else None
-            gid = _match_raw_gid(raw, by_line, node.start_point[0] + 1, fn_name, want_class=False, alt_start=deco_line)
+            fn_name = self._text(name) if name is not None else None
+            gid = _match_raw_gid(
+                self.raw, self.by_line, node.start_point[0] + 1, fn_name, want_class=False, alt_start=deco_line
+            )
             if gid is not None:
-                span_ends[gid] = max(span_ends.get(gid, 0), node.end_point[0] + 1)
+                self.span_ends[gid] = max(self.span_ends.get(gid, 0), node.end_point[0] + 1)
                 next_enclosing = gid
-        elif recoverable and ntype == "call":
+        elif self.recoverable and ntype == "call":
             fn = node.child_by_field_name("function")
             if fn is not None and fn.type == "identifier":
-                callee = text(fn)
-                if callee in recoverable:
-                    recovered.append((enclosing_gid, imported.get(callee, callee), fn.start_point[0] + 1))
+                callee = self._text(fn)
+                if callee in self.recoverable:
+                    self.recovered.append((enclosing_gid, self.imported.get(callee, callee), fn.start_point[0] + 1))
 
         for child in node.children:
-            visit(child, next_enclosing)
+            self.visit(child, next_enclosing)
 
-    visit(tree.root_node, None)
-    return out, span_ends, recovered, syntax_error_line
+
+def _py_ast_info(
+    source: bytes, raw: dict, parent_class: dict[str, str]
+) -> tuple[dict[str, dict[str, str]], dict[str, int], list[tuple[str | None, str, int]], int | None]:
+    """Đọc 1 lượt AST Python: kiểu `self.x`, `line_end`, lời gọi builtin và dòng lỗi cú pháp."""
+    try:
+        tree = _py_ts_parser().parse(source)
+    except Exception:
+        logger.warning("Không đọc được cây cú pháp Python để lấy kiểu self.x và span", exc_info=True)
+        return {}, {}, [], None
+    syntax_error_line = _first_syntax_error_line(tree.root_node) if tree.root_node.has_error else None
+    collector = _PyAstCollector(source, raw, parent_class, tree.root_node)
+    collector.visit(tree.root_node, None)
+    return collector.out, collector.span_ends, collector.recovered, syntax_error_line
 
 
 def _py_scoped_types(source: bytes, raw: dict) -> dict[str, dict[str, str]]:

@@ -58,20 +58,14 @@ def _ancestors(rel_path: str) -> list[str]:
     return out  # từ sâu nhất lên gốc
 
 
-def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | None = None,
-                    sources_dir: Path | None = None, keep_sources: bool = False) -> RefreshResult:
-    """`keep_sources`: không biết gốc phụ (CLI thiếu --data-dir) nên giữ nguyên các tệp `sources/` không có trong dự án."""
-    t0 = time.time()
-    root = Path(root)
-    scope = store.last_scope()
-    docs, media = store.last_doc_flags()
-    disk = {f.rel_path: f for f in discover(root, subdir=scope, exclude=store.last_exclude(),
-                                            include_docs=docs, include_media=media,
-                                            include_config=store.last_config_flag(),
-                                            include_images=store.last_image_flag(), sources_dir=sources_dir)}
-    known = real_file_records(store)
-    now = time.time()
-
+def _diff_disk_vs_known(
+    root: Path,
+    disk: dict[str, DiscoveredFile],
+    known: dict,
+    now: float,
+    *,
+    keep_sources: bool,
+) -> tuple[list[str], list[str], list[str], list[DiscoveredFile]]:
     added = sorted(p for p in disk if p not in known)
     removed = sorted(p for p in known if p not in disk
                      and not (keep_sources and p.startswith(SOURCES_PREFIX) and not os.path.lexists(root / p)))
@@ -88,6 +82,53 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
         elif (f.size, f.mtime) != (k.size, k.mtime):
             touched.append(f)
     modified.sort()
+    return added, removed, modified, touched
+
+
+def _apply_file_changes(
+    store: GraphStore,
+    run_id: int,
+    added: list[str],
+    removed: list[str],
+    modified: list[str],
+    dependents: set[str] | list[str],
+    extracted: dict[str, ExtractedFile],
+) -> None:
+    for p in removed:
+        store.remove_file(p)
+    for p in (*modified, *dependents):
+        x = extracted[p]
+        store.replace_file(run_id, x.rec, x.nodes, x.edges, x.refs, x.bindings, x.errors)
+    for p in added:
+        x = extracted[p]
+        if store.file_record(p) is not None:
+            store.replace_file(run_id, x.rec, x.nodes, x.edges, x.refs, x.bindings, x.errors)
+        else:
+            store.add_file(run_id, x.rec)
+            store.add_nodes(x.nodes)
+            store.add_edges(x.edges)
+            store.add_unresolved(x.refs)
+            store.add_bindings(x.bindings)
+            for kind, detail in x.errors:
+                store.add_file_error(p, kind, detail)
+        _link_directories(store, p)
+    _prune_directories(store, removed)
+
+
+def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | None = None,
+                    sources_dir: Path | None = None, keep_sources: bool = False) -> RefreshResult:
+    """`keep_sources`: không biết gốc phụ (CLI thiếu --data-dir) nên giữ nguyên các tệp `sources/` không có trong dự án."""
+    t0 = time.time()
+    root = Path(root)
+    scope = store.last_scope()
+    docs, media = store.last_doc_flags()
+    disk = {f.rel_path: f for f in discover(root, subdir=scope, exclude=store.last_exclude(),
+                                            include_docs=docs, include_media=media,
+                                            include_config=store.last_config_flag(),
+                                            include_images=store.last_image_flag(), sources_dir=sources_dir)}
+    known = real_file_records(store)
+    now = time.time()
+    added, removed, modified, touched = _diff_disk_vs_known(root, disk, known, now, keep_sources=keep_sources)
 
     def _touch_touched() -> None:
         for f in touched:
@@ -123,25 +164,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                 extracted[p] = extract_file(root, disk[p], transcript_dir=transcript_dir)
 
             before_flows = flows_before(store, [*removed, *modified, *dependents])
-            for p in removed:
-                store.remove_file(p)
-            for p in (*modified, *dependents):
-                x = extracted[p]
-                store.replace_file(run_id, x.rec, x.nodes, x.edges, x.refs, x.bindings, x.errors)
-            for p in added:
-                x = extracted[p]
-                if store.file_record(p) is not None:
-                    store.replace_file(run_id, x.rec, x.nodes, x.edges, x.refs, x.bindings, x.errors)
-                else:
-                    store.add_file(run_id, x.rec)
-                    store.add_nodes(x.nodes)
-                    store.add_edges(x.edges)
-                    store.add_unresolved(x.refs)
-                    store.add_bindings(x.bindings)
-                    for kind, detail in x.errors:
-                        store.add_file_error(p, kind, detail)
-                _link_directories(store, p)
-            _prune_directories(store, removed)
+            _apply_file_changes(store, run_id, added, removed, modified, dependents, extracted)
 
             store.set_run_state(run_id, "phan_giai")
             tails = ({n.label for p in (*added, *modified) for n in extracted[p].nodes} - known_labels) | old_labels

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
@@ -49,7 +49,7 @@ class PrItem(BaseModel):
 
 
 Target = Literal["docs", "images", "deep", "labels", "dedup", "pr_triage"]
-assert set(Target.__args__) == set(TARGETS)
+assert set(get_args(Target)) == set(TARGETS)
 Transport = Annotated[DirectBody | AppBody, Field(discriminator="kind")]
 
 
@@ -157,6 +157,7 @@ def semantic_start(project_id: str, body: SemanticBody, request: Request):
         if not store.has_published_graph():
             raise ApiError(409, "not_indexed", "Dự án chưa được lập chỉ mục")
         prs = [] if _needs_gh(body) else _prs(body, store, info)
+    transport: DirectTransport | LlmQueue
     if body.transport.kind == "direct":
         try:
             check_base_url(body.transport.base_url)

@@ -1,7 +1,7 @@
 import sqlite3
 import tempfile
 import threading
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from nexgraph_engine.core.schema.db import connect_sqlite, validate_db_path
@@ -17,9 +17,13 @@ class Services:
     def __init__(self, data_dir: Path | None) -> None:
         # Không có data_dir (test, chạy thử): thư mục tạm thuộc về Services, xoá khi tắt hoặc khi bị thu gom
         # nếu app bị bỏ mà lifespan không chạy (MIN-tmp-leak).
-        self._owned_dir = None if data_dir else tempfile.TemporaryDirectory(prefix="nexgraph-data-",
-                                                                            ignore_cleanup_errors=True)
-        self.data_dir = Path(data_dir) if data_dir else Path(self._owned_dir.name)
+        self._owned_dir: tempfile.TemporaryDirectory[str] | None
+        if data_dir is not None:
+            self._owned_dir = None
+            self.data_dir = Path(data_dir)
+        else:
+            self._owned_dir = tempfile.TemporaryDirectory(prefix="nexgraph-data-", ignore_cleanup_errors=True)
+            self.data_dir = Path(self._owned_dir.name)
         self.registry = ProjectRegistry(self.data_dir)
         self.bus = EventBus()
         self.locks = ProjectLocks()
@@ -56,10 +60,8 @@ class Services:
     def _checkpoint_databases(self) -> None:
         """Cắt sạch WAL của app.db, global.db và graph.db các dự án đã mở khi tắt engine (ENG-09)."""
         paths: list[Path] = []
-        try:
+        with suppress(OSError, sqlite3.Error, ValueError):
             paths.extend(info.graph_db for info in self.registry.list_projects())
-        except (OSError, sqlite3.Error, ValueError):
-            pass
         paths.append(self.data_dir / "global.db")
         paths.append(self.data_dir / "app.db")
         seen: set[Path] = set()

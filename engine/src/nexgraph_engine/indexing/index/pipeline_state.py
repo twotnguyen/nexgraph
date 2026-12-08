@@ -8,6 +8,7 @@ trước khi tiến trình con `pipeline/child.py` đặt `GRAPHIFY_OUT`; import
 from __future__ import annotations
 
 import os
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -81,23 +82,17 @@ def write_build_markers(root: Path, pipeline: str, *, compat: bool = False, out_
     if pipeline == LEGACY:
         out.mkdir(parents=True, exist_ok=True)
         legacy_marker.write_text("graph.db dựng bằng đường nhóm; refresh dùng đường nhóm.\n", encoding="utf-8")
-        try:
+        with suppress(FileNotFoundError):
             compat_marker.unlink()
-        except FileNotFoundError:
-            pass
     else:
-        try:
+        with suppress(FileNotFoundError):
             legacy_marker.unlink()
-        except FileNotFoundError:
-            pass
         if compat:
             out.mkdir(parents=True, exist_ok=True)
             compat_marker.write_text("graph.db dựng bằng chế độ Tương thích Graphify.\n", encoding="utf-8")
         else:
-            try:
+            with suppress(FileNotFoundError):
                 compat_marker.unlink()
-            except FileNotFoundError:
-                pass
 
 
 def project_code_counts(root: Path, *, exclude: list[str] | None = None) -> tuple[int, int]:

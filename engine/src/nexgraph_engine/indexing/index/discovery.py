@@ -145,7 +145,7 @@ def is_flutter_project(root: Path) -> bool:
 def is_next_static(rel_path: str) -> bool:
     """Tệp nằm trong `<…>/_next/static/` — bundle do Next.js sinh, không có cấu trúc đọc được."""
     parts = rel_path.lower().split("/")
-    return any(a == BUNDLE_DIR_NAMES[0] and b == BUNDLE_DIR_NAMES[1] for a, b in zip(parts, parts[1:]))
+    return any(a == BUNDLE_DIR_NAMES[0] and b == BUNDLE_DIR_NAMES[1] for a, b in zip(parts, parts[1:], strict=False))
 
 
 def chosen_inside_next(subdir: str | None) -> bool:
@@ -238,6 +238,77 @@ def _language(root: Path, rel: str, include_docs: bool, include_media: bool,
     return language
 
 
+def _inside_subdir(rel_dir: str, subdir: str | None) -> bool:
+    return subdir is None or rel_dir == subdir or rel_dir.startswith(subdir + "/")
+
+
+def _on_path_to_subdir(rel_dir: str, subdir: str | None) -> bool:
+    return subdir is not None and subdir.startswith(rel_dir + "/")
+
+
+def _should_enter_dir(
+    name: str,
+    rel: str,
+    rel_dir: str,
+    *,
+    subdir: str | None,
+    flutter_root: bool,
+    rules: list[Rule],
+) -> bool:
+    selected = subdir is not None and (_inside_subdir(rel, subdir) or _on_path_to_subdir(rel, subdir))
+    if name in ALWAYS_SKIP_DIRS:
+        return False
+    if not selected and (name in SKIP_DIRS or name.startswith(".")):
+        return False
+    if not selected and flutter_root and rel_dir == "" and name in FLUTTER_NATIVE_DIRS:
+        return False
+    if _ignored(rel + "/", rules):
+        return False
+    return subdir is None or selected
+
+
+def _discover_file_entry(
+    entry: os.DirEntry[str],
+    *,
+    root: Path,
+    rel: str,
+    rel_dir: str,
+    subdir: str | None,
+    rules: list[Rule],
+    include_docs: bool,
+    include_media: bool,
+    include_config: bool,
+    include_images: bool,
+    language_map: dict[str, str],
+    max_file_bytes: int,
+    unreadable: list[str] | None,
+    skip_stats: dict[str, int] | None,
+) -> DiscoveredFile | None:
+    language = _language(root, rel, include_docs, include_media, language_map, include_config, include_images)
+    if not _inside_subdir(rel_dir, subdir) or language is None or entry.name.endswith(GENERATED_SUFFIXES):
+        return None
+    if _ignored(rel, rules):
+        return None
+    chosen = chosen_inside_next(subdir)
+    if entry.name.lower().endswith(MINIFIED_SUFFIXES) or (not chosen and is_next_static(rel)):
+        if skip_stats is not None:
+            skip_stats["bundle"] = skip_stats.get("bundle", 0) + 1
+        return None
+    try:
+        st = entry.stat(follow_symlinks=False)
+    except OSError:
+        if unreadable is not None:
+            unreadable.append(rel)
+        return None
+    if is_dense_minified(Path(entry.path), st.st_size):
+        if skip_stats is not None:
+            skip_stats["dense"] = skip_stats.get("dense", 0) + 1
+        return None
+    doc = language in DOC_LANGUAGES
+    cap = MAX_MEDIA_BYTES if language in ("media", "image") else max_file_bytes
+    return DiscoveredFile(rel, language, st.st_size, int(st.st_mtime), not doc and is_test_path(rel), st.st_size > cap)
+
+
 def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None = None,
              exclude: list[str] | None = None, include_docs: bool = False,
              include_media: bool = False, language_map: dict[str, str] | None = None,
@@ -258,25 +329,14 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
     """
     root = Path(root)
     found: list[DiscoveredFile] = []
-
-    def _skip(reason: str) -> None:
-        if skip_stats is not None:
-            skip_stats[reason] = skip_stats.get(reason, 0) + 1
     # `.graphifyrc` của dự án (language.inc = php): graphify áp cùng ánh xạ này khi extract() nên hai bên khớp nhau.
     rc_map = {ext: language_of("x" + target) for ext, target in activate_language_overrides(root).items()}
-    language_map = {**{k: v for k, v in rc_map.items() if v}, **(language_map or {})}
-    # Mẫu người dùng chọn (kiểu .gitignore, tính từ gốc project) áp như một .gitignore ở gốc.
+    resolved_lang_map = {**{k: v for k, v in rc_map.items() if v}, **(language_map or {})}
     flutter_root = is_flutter_project(root)
     base_rules: list[Rule] = []
     if exclude:
         user_spec = pathspec.PathSpec.from_lines("gitignore", exclude)
         base_rules = [("", user_spec, _any_pattern(user_spec))]
-
-    def inside(rel_dir: str) -> bool:
-        return subdir is None or rel_dir == subdir or rel_dir.startswith(subdir + "/")
-
-    def on_path_to_subdir(rel_dir: str) -> bool:
-        return subdir is not None and subdir.startswith(rel_dir + "/")
 
     def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
         spec = _load_ignore(directory)
@@ -300,43 +360,17 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
                     unreadable.append(rel)
                 continue
             if is_dir:
-                selected = subdir is not None and (inside(rel) or on_path_to_subdir(rel))
-                if entry.name in ALWAYS_SKIP_DIRS:
-                    continue
-                if not selected and (entry.name in SKIP_DIRS or entry.name.startswith(".")):
-                    continue  # mặc định bỏ dist/__pycache__/.venv và thư mục ẩn, trừ nhánh người dùng đã chọn
-                if not selected and flutter_root and rel_dir == "" and entry.name in FLUTTER_NATIVE_DIRS:
-                    continue  # bỏ boilerplate runner native ở gốc dự án Flutter, trừ khi chọn rõ subdir bên trong
-                if _ignored(rel + "/", rules):
-                    continue
-                if subdir is None or selected:  # chỉ đi xuống nhánh dẫn tới thư mục con
+                if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):
                     walk(Path(entry.path), rel, rules)
             elif is_file:
-                language = _language(root, rel, include_docs, include_media, language_map, include_config,
-                                     include_images)
-                if not inside(rel_dir) or language is None or entry.name.endswith(GENERATED_SUFFIXES):
-                    continue
-                chosen = chosen_inside_next(subdir)
-                if _ignored(rel, rules):
-                    continue
-                # *.min.js/*.bundle.js luôn bị bỏ (như E3); riêng `_next/static` thì chọn rõ package là đi vào.
-                if entry.name.lower().endswith(MINIFIED_SUFFIXES) or (not chosen and is_next_static(rel)):
-                    _skip("bundle")
-                    continue
-                try:
-                    st = entry.stat(follow_symlinks=False)
-                except OSError:
-                    if unreadable is not None:
-                        unreadable.append(rel)
-                    continue
-                if is_dense_minified(Path(entry.path), st.st_size):
-                    _skip("dense")
-                    continue
-                doc = language in DOC_LANGUAGES
-                # Ảnh chỉ băm (không parse) nên dùng hạn media: ảnh chụp vài MB không bị coi là "quá lớn" (E10).
-                cap = MAX_MEDIA_BYTES if language in ("media", "image") else max_file_bytes
-                found.append(DiscoveredFile(rel, language, st.st_size, int(st.st_mtime),
-                                            not doc and is_test_path(rel), st.st_size > cap))
+                item = _discover_file_entry(
+                    entry, root=root, rel=rel, rel_dir=rel_dir, subdir=subdir, rules=rules,
+                    include_docs=include_docs, include_media=include_media, include_config=include_config,
+                    include_images=include_images, language_map=resolved_lang_map, max_file_bytes=max_file_bytes,
+                    unreadable=unreadable, skip_stats=skip_stats,
+                )
+                if item is not None:
+                    found.append(item)
 
     walk(root, "", base_rules)
     if sources_dir is not None:

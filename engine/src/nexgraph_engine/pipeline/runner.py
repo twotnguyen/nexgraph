@@ -151,7 +151,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
     """Dừng cả cây tiến trình con: vendor có thể đã sinh worker (multiprocessing)."""
     if proc.poll() is not None:
         return
-    if os.name == "nt":
+    if sys.platform == "win32":
         with suppress(OSError, subprocess.SubprocessError):
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
         with suppress(OSError):

@@ -129,7 +129,7 @@ class JobManager:
         self._bus.publish({"type": "job_progress", **snapshot})
 
     @staticmethod
-    def _job_result(indexer: "Indexer | None", result: RunResult) -> dict:
+    def _job_result(indexer: Indexer | None, result: RunResult) -> dict:
         """Số liệu một lần index cho JSON của job: tệp sinh tự động đã bỏ (mục 3) và số worker hiệu dụng (mục 4)."""
         skipped = indexer.skipped_files() if indexer is not None else {}
         return {"files_skipped": result.files_skipped, "skipped": skipped,
@@ -281,6 +281,48 @@ class JobManager:
                 except Exception:  # móc phụ không được làm hỏng job index đã xong
                     logger.warning("Móc sau khi index xong lỗi (dự án %s)", snapshot["project_id"], exc_info=True)
 
+    def _finalize_published(
+        self,
+        store: GraphStore,
+        info: ProjectInfo,
+        index_result: dict,
+        *,
+        compat_marker: bool,
+        storage_dir: Path | None,
+        pipeline_stage_dir: Path | None,
+        pipeline_out_dir: Path | None,
+    ) -> None:
+        from nexgraph_engine.pipeline.applied import mark_applied, mark_build
+        from nexgraph_engine.pipeline.job import publish_pipeline_artifacts
+        from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY
+
+        if index_result.get("pipeline") == GRAPHIFY and pipeline_stage_dir is not None and pipeline_out_dir is not None:
+            try:  # chỉ thay trang HTML/JSON/manifest SAU khi graph.db đã công bố xong (BUG-06)
+                publish_pipeline_artifacts(pipeline_stage_dir, pipeline_out_dir)
+            except OSError:
+                logger.warning("Không công bố được trang pipeline (dự án %s)", info.project_id, exc_info=True)
+        try:  # refresh sau phải đi đúng đường đã dựng graph.db (N2-E2-legacy-mix & P1)
+            mark_build(info.path, index_result.get("pipeline") or LEGACY, compat=compat_marker, out_dir=storage_dir)
+        except OSError:
+            logger.warning("Không ghi được mốc đường dựng (dự án %s)", info.project_id, exc_info=True)
+        if index_result.get("pipeline") == GRAPHIFY:
+            try:  # mốc refresh tăng dần; lỗi ở đây chỉ làm refresh sau nạp lại toàn bộ
+                mark_applied(info.path, out_dir=storage_dir)
+            except OSError:
+                logger.warning("Không ghi được manifest đã nạp (dự án %s)", info.project_id, exc_info=True)
+            return
+        # P2 & P3 + BUG-02: dựng trang Sơ đồ từ SQLite cho cả dự án `in_project` lẫn kho chỉ đọc `app_dir`.
+        from nexgraph_engine.pipeline.pages import export_project_pages
+
+        try:
+            page_warnings = export_project_pages(
+                store, info.path, info.name, storage=info.storage, out_dir=storage_dir,
+            )
+            if page_warnings:
+                index_result["page_warnings"] = page_warnings
+        except Exception:
+            logger.warning("Không dựng được trang Sơ đồ cho dự án %s", info.project_id, exc_info=True)
+
     def _run(self, job_id: str, info: ProjectInfo, cancel: threading.Event, subdir: str | None,
              exclude: list[str] | None = None, include_docs: bool | None = None,
              include_media: bool | None = None, include_config: bool | None = None,
@@ -291,8 +333,6 @@ class JobManager:
             lock.acquire()  # đợi lần refresh hiện tại của project xong
         terminal_event: ProgressEvent | None = None
         published = False
-        indexer: Indexer | None = None  # giữ lại để lấy số liệu kết quả (workers_effective, tệp bị bỏ)
-        result: RunResult | None = None
         index_result: dict | None = None
         pipeline_stage_dir: Path | None = None
         pipeline_out_dir: Path | None = None
@@ -320,16 +360,9 @@ class JobManager:
                 media = last_media if include_media is None else include_media
                 config = store.last_config_flag() if include_config is None else include_config
                 images = store.last_image_flag() if include_images is None else include_images
-                # Đường kết hợp (P1): đường nhóm mặc định cho dự án có tệp FULL_SUPPORT (TS/JS/Py/C#/Dart),
-                # Graphify cho dự án chỉ có ngôn ngữ ngoài (Go/Rust…) hoặc khi bật "Tương thích Graphify".
                 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
-                from nexgraph_engine.pipeline.job import (
-                    choose_index_pipeline,
-                    legacy_result,
-                    publish_pipeline_artifacts,
-                    run_index_pipeline,
-                )
-                from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY
+                from nexgraph_engine.pipeline.job import choose_index_pipeline, legacy_result, run_index_pipeline
+                from nexgraph_engine.pipeline.mode import GRAPHIFY
 
                 storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
                 chosen, reason, compat_marker = choose_index_pipeline(
@@ -362,7 +395,6 @@ class JobManager:
                         sources_dir=sources_root(self._registry.app_data_dir, info.project_id),
                     )
                     result = indexer.run()
-                    # (A1 F6) Thư mục/tệp không đọc được khi quét + số liệu PERF-L đi CÙNG một dict kết quả job.
                     unreadable = indexer.unreadable_paths
                     index_result = legacy_result(
                         {**self._job_result(indexer, result), "unreadable_paths": unreadable,
@@ -373,45 +405,19 @@ class JobManager:
                 if terminal_event.state != "done":
                     return
 
-                # Hủy và bắt đầu commit được phân xử bằng cùng khóa.
                 with self._lock:
                     if cancel.is_set():
                         terminal_event = ProgressEvent("cancelled", terminal_event.files_done,
                                                        terminal_event.files_total)
                         return
                     self._publishing.add(job_id)
-                # Qua `publish_stage` (không backup tay) để WAL của bản thật được cắt ngay sau khi xong (F7).
                 publish_stage(stage, live_path)
                 published = True
-                from nexgraph_engine.pipeline.applied import mark_applied, mark_build
-
-                if index_result.get("pipeline") == GRAPHIFY and pipeline_stage_dir is not None and pipeline_out_dir is not None:
-                    try:  # chỉ thay trang HTML/JSON/manifest SAU khi graph.db đã công bố xong (BUG-06)
-                        publish_pipeline_artifacts(pipeline_stage_dir, pipeline_out_dir)
-                    except OSError:
-                        logger.warning("Không công bố được trang pipeline (dự án %s)", info.project_id, exc_info=True)
-                try:  # refresh sau phải đi đúng đường đã dựng graph.db (N2-E2-legacy-mix & P1)
-                    mark_build(info.path, index_result.get("pipeline") or LEGACY, compat=compat_marker,
-                               out_dir=storage_dir)
-                except OSError:
-                    logger.warning("Không ghi được mốc đường dựng (dự án %s)", info.project_id, exc_info=True)
-                if index_result.get("pipeline") == GRAPHIFY:
-                    try:  # mốc refresh tăng dần; lỗi ở đây chỉ làm refresh sau nạp lại toàn bộ
-                        mark_applied(info.path, out_dir=storage_dir)
-                    except OSError:
-                        logger.warning("Không ghi được manifest đã nạp (dự án %s)", info.project_id, exc_info=True)
-                else:
-                    # P2 & P3 + BUG-02: dựng trang Sơ đồ từ SQLite cho cả dự án `in_project` lẫn kho chỉ đọc `app_dir`.
-                    from nexgraph_engine.pipeline.pages import export_project_pages
-
-                    try:
-                        page_warnings = export_project_pages(
-                            store, info.path, info.name, storage=info.storage, out_dir=storage_dir,
-                        )
-                        if page_warnings:
-                            index_result["page_warnings"] = page_warnings
-                    except Exception:
-                        logger.warning("Không dựng được trang Sơ đồ cho dự án %s", info.project_id, exc_info=True)
+                self._finalize_published(
+                    store, info, index_result,
+                    compat_marker=compat_marker, storage_dir=storage_dir,
+                    pipeline_stage_dir=pipeline_stage_dir, pipeline_out_dir=pipeline_out_dir,
+                )
         except Exception as exc:
             logger.exception("Lập chỉ mục thất bại (job %s, dự án %s, đã công bố: %s)",
                              job_id, info.project_id, published)

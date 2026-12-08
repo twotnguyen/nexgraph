@@ -8,9 +8,10 @@ from __future__ import annotations
 import posixpath
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import PurePosixPath
+from pathlib import Path
 
 from nexgraph_engine.adapters.graphify.extract import _file_node_id
 
@@ -36,7 +37,7 @@ def _package_name(pubspec_text: str | None) -> str | None:
 @lru_cache(maxsize=200_000)
 def _gid(rel_path: str) -> str:
     """Id tệp theo bộ trích xuất đa ngôn ngữ; hàm thuần của đường dẫn nên nhớ lại giữa các lần refresh."""
-    return _file_node_id(PurePosixPath(rel_path))
+    return _file_node_id(Path(rel_path))
 
 
 class _Index:
@@ -79,7 +80,11 @@ def _only(cands: list[Node]) -> Node | None:
     return cands[0] if len(cands) == 1 else None
 
 
-def _include_target(idx: "_Index", uri: str, src_file: str) -> str | None:
+def _only_str(cands: list[str]) -> str | None:
+    return cands[0] if len(cands) == 1 else None
+
+
+def _include_target(idx: _Index, uri: str, src_file: str) -> str | None:
     """Tệp cho `#include <a/b.h>`: khớp theo **đoạn** đường dẫn, không khớp mỗi tên tệp.
 
     Nhiều ứng viên → chọn tệp có thư mục gần tệp đang include nhất nếu phân định được duy nhất; không thì bỏ.
@@ -172,219 +177,299 @@ def _import_aliases(bindings: dict[str, dict[str, str]]) -> dict[str, dict[str, 
     return out
 
 
+class _Resolver:
+    """Phân giải 4 nhóm tham chiếu: import, kế thừa/triển khai, lời gọi và tài liệu."""
+
+    def __init__(
+        self,
+        idx: _Index,
+        bindings: dict[str, dict[str, str]],
+        import_aliases: dict[str, dict[str, tuple[str | None, str]]],
+        package_name: str | None,
+        initial_imports: Iterable[tuple[str, str, str | None]],
+    ) -> None:
+        self.idx = idx
+        self.bindings = bindings
+        self.import_aliases = import_aliases
+        self.package_name = package_name
+        self.resolved: list[int] = []
+        self.new_edges: list[Edge] = []
+        self.imports: dict[str, list[tuple[str, str | None]]] = defaultdict(list)  # tệp -> [(tệp đích, subtype)]
+        for src_file, dst_file, st in initial_imports:  # import đã phân giải ở lần trước (cập nhật tăng dần)
+            self.imports[src_file].append((dst_file, st))
+
+    def _add_edge(
+        self,
+        ref: UnresolvedRef,
+        target: Node,
+        type_: EdgeType,
+        score: float,
+        subtype: str | None = None,
+        exact: bool = False,
+    ) -> None:
+        self.new_edges.append(
+            Edge(
+                source=ref.source,
+                target=target.id,
+                type=type_,
+                subtype=subtype,
+                confidence=Confidence.EXTRACTED if exact else Confidence.INFERRED,
+                confidence_score=1.0 if exact else score,
+                origin=Origin.RESOLVER,
+                line=ref.line,
+                col=ref.col,
+            )
+        )
+
+    def _import_target(self, src_file: str, uri: str) -> str | None:
+        if uri.startswith("<") and uri.endswith(">"):  # `#include <a/b.h>`
+            # Header hệ thống không có trong dự án thì không khớp tệp nào → không cạnh, không tạo nút.
+            return _include_target(self.idx, uri[1:-1].strip(), src_file)
+        target_rel: str | None = None
+        if uri.startswith("package:"):
+            m = re.match(r"package:([^/]+)/(.+)", uri)
+            if m and self.package_name and m.group(1) == self.package_name:
+                target_rel = f"lib/{m.group(2)}"
+        elif ":" not in uri.split("/")[0]:
+            joined = posixpath.normpath(posixpath.join(posixpath.dirname(src_file), uri))
+            target_rel = joined if not joined.startswith("..") else None
+        if (not target_rel or target_rel not in self.idx.files) and not src_file.endswith(".dart"):
+            # `#include "x/y.h"` qua thư mục -I: tệp duy nhất trong dự án có đường dẫn kết thúc bằng `x/y.h`
+            by_name = self.idx.files_by_name.get(posixpath.basename(uri), [])
+            target_rel = self.idx.file_by_gid.get(uri) or _only_str(
+                [f for f in by_name if f == uri or f.endswith("/" + uri)]
+            )
+        return target_rel
+
+    def resolve_imports(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
+        for ref_id, ref in pending:
+            if ref.type != EdgeType.IMPORTS:
+                continue
+            src = self.idx.by_id.get(ref.source)
+            if src is None or not src.file:
+                continue
+            subtype: str | None = None
+            uri = ref.name
+            for prefix, st in (("export:", "export"), ("part:", "part")):
+                if uri.startswith(prefix):
+                    uri, subtype = uri[len(prefix):], st
+            target_rel = self._import_target(src.file, uri)
+            if target_rel and target_rel in self.idx.files and target_rel != src.file:
+                self._add_edge(ref, self.idx.by_id[f"{target_rel}#file"], EdgeType.IMPORTS, 1.0, subtype, exact=True)
+                self.imports[src.file].append((target_rel, subtype))
+                self.resolved.append(ref_id)
+
+    def _visible(self, file: str) -> list[str]:
+        out = [t for t, _ in self.imports.get(file, [])]
+        for t, _ in list(self.imports.get(file, [])):  # export của tệp đã import (một cấp)
+            out += [x for x, st in self.imports.get(t, []) if st == "export"]
+        return list(dict.fromkeys(out))
+
+    def _module_file(self, file: str, prefix: str) -> str | None:
+        """Tệp của mô-đun đã import khớp `prefix` (`models`, `app.models`); mơ hồ thì bỏ."""
+        if not prefix:
+            return None
+        vis = self._visible(file)
+        cands = [f for f in vis if (path := _module_path(f)) == prefix or path.endswith("." + prefix)]
+        if not cands:
+            for suffix in (".__init__", ".index"):
+                target_prefix = prefix + suffix
+                cands = [
+                    f for f in vis
+                    if (path := _module_path(f)) == target_prefix or path.endswith("." + target_prefix)
+                ]
+                if cands:
+                    break
+        return _only_str(cands)
+
+    def _module_member(self, file: str, prefix: str, name: str) -> _Hit | None:
+        """`mod.Class(...)` / `app.models.User(...)`: tìm kiểu/hàm cùng tên trong tệp mô-đun đã import."""
+        target = self._module_file(file, prefix)
+        if target is None:
+            return None
+        n = _only(self.idx.types.get(target, {}).get(name, []) + self.idx.funcs.get(target, {}).get(name, []))
+        return _Hit(n, IMPORTED) if n else None
+
+    def _resolve_alias_symbol(self, file: str, local_name: str, *, types_only: bool = False) -> _Hit | None:
+        spec = self.import_aliases.get(file, {}).get(local_name)
+        if spec is None:
+            return None
+        target_mod, orig = spec
+        if target_mod:
+            target = self._module_file(file, target_mod)
+            if target is not None:
+                cands = self.idx.types.get(target, {}).get(orig, [])
+                if not types_only:
+                    cands = cands + self.idx.funcs.get(target, {}).get(orig, [])
+                n = _only(cands)
+                if n is not None:
+                    return _Hit(n, IMPORTED)
+        vis_t = [n for f in self._visible(file) for n in self.idx.types.get(f, {}).get(orig, [])]
+        if types_only:
+            return _levels([(vis_t, IMPORTED), (self.idx.g_types.get(orig, []), GLOBAL)])
+        vis_f = [n for f in self._visible(file) for n in self.idx.funcs.get(f, {}).get(orig, [])]
+        return _levels(
+            [(vis_f + vis_t, IMPORTED), (self.idx.g_funcs.get(orig, []) + self.idx.g_types.get(orig, []), GLOBAL)]
+        )
+
+    def _find_type(self, name: str, file: str) -> _Hit | None:
+        vis = [n for f in self._visible(file) for n in self.idx.types.get(f, {}).get(name, [])]
+        hit = _levels(
+            [
+                (self.idx.types.get(file, {}).get(name, []), SAME_SCOPE),
+                (vis, IMPORTED),
+                (self.idx.g_types.get(name, []), GLOBAL),
+            ]
+        )
+        if hit is not None:
+            return hit
+        return self._resolve_alias_symbol(file, name, types_only=True)
+
+    def resolve_heritage(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
+        for ref_id, ref in pending:
+            if ref.type not in (EdgeType.INHERITS, EdgeType.IMPLEMENTS):
+                continue
+            src = self.idx.by_id.get(ref.source)
+            if src is None or not src.file:
+                continue
+            name, subtype = ref.name, None
+            for prefix in ("mixin:", "on:"):
+                if name.startswith(prefix):
+                    name, subtype = name[len(prefix):], prefix[:-1]
+            hit = self._find_type(name, src.file)
+            if hit and hit.node.id != src.id:
+                self._add_edge(ref, hit.node, ref.type, hit.score, subtype)
+                self.resolved.append(ref_id)
+
+    def _member(self, hit: _Hit, name: str) -> _Hit | None:
+        if not hit.node.file:
+            return None
+        n = _only(self.idx.members.get((hit.node.file, hit.node.qualified_name), {}).get(name, []))
+        return _Hit(n, hit.score) if n else None
+
+    def _receiver_type(self, src: Node, recv: str) -> str | None:
+        if not src.file:
+            return None
+        owner = _Index.owner_of(src)
+        owner_id = (
+            next(
+                (n.id for k in TYPE_KINDS for n in self.idx.types.get(src.file, {}).get(owner or "", []) if n.kind == k),
+                None,
+            )
+            if owner
+            else None
+        )
+        return (
+            self.bindings.get(src.id, {}).get(recv)
+            or (self.bindings.get(owner_id, {}).get(recv) if owner_id else None)
+            or self.bindings.get(f"{src.file}#file", {}).get(recv)
+        )
+
+    def _resolve_bare_call(self, file: str, owner: str | None, name: str) -> _Hit | None:
+        own = self.idx.members.get((file, owner), {}).get(name, []) if owner else []
+        hit = _levels(
+            [
+                (own, SAME_SCOPE),
+                (self.idx.funcs.get(file, {}).get(name, []) + self.idx.types.get(file, {}).get(name, []), SAME_SCOPE),
+            ]
+        )
+        if hit is None:
+            hit = self._resolve_alias_symbol(file, name)
+        if hit is None:
+            vis_f = [n for f in self._visible(file) for n in self.idx.funcs.get(f, {}).get(name, [])]
+            vis_t = [n for f in self._visible(file) for n in self.idx.types.get(f, {}).get(name, [])]
+            hit = _levels(
+                [(vis_f + vis_t, IMPORTED), (self.idx.g_funcs.get(name, []) + self.idx.g_types.get(name, []), GLOBAL)]
+            )
+        return hit
+
+    def _resolve_two_part_call(
+        self, src: Node, file: str, owner: str | None, recv: str, name: str
+    ) -> tuple[_Hit | None, str | None]:
+        if recv == "this":
+            own = self.idx.members.get((file, owner), {}).get(name, []) if owner else []
+            return _levels([(own, SAME_SCOPE)]), None
+        hit: _Hit | None = None
+        subtype: str | None = None
+        tname = recv if recv[:1].isupper() else self._receiver_type(src, recv)
+        type_hit = self._find_type(tname, file) if tname else None
+        if type_hit:
+            hit = self._member(type_hit, name)
+            if hit is None and recv[:1].isupper():  # `Type.named(...)`: constructor có tên
+                hit, subtype = type_hit, "construct"
+        if hit is None:
+            hit = self._module_member(file, recv, name)  # `models.User(...)` với `import ... as models`
+        if hit is None and recv in self.import_aliases.get(file, {}):
+            target_mod, orig = self.import_aliases[file][recv]
+            mod_spec = f"{target_mod}.{orig}" if target_mod else orig
+            hit = self._module_member(file, mod_spec, name)
+        return hit, subtype
+
+    def _resolve_call_parts(
+        self, src: Node, file: str, owner: str | None, parts: list[str]
+    ) -> tuple[_Hit | None, str | None]:
+        if len(parts) == 1:
+            return self._resolve_bare_call(file, owner, parts[0]), None
+        if len(parts) == 2:
+            return self._resolve_two_part_call(src, file, owner, parts[0], parts[1])
+        if len(parts) == 3 and parts[0] in ("self", "this"):
+            # `self.repo.save()`: kiểu của `self.repo` lấy từ bảng kiểu của lớp (gán hoặc chú thích).
+            tname = self._receiver_type(src, parts[1])
+            type_hit = self._find_type(tname, file) if tname else None
+            return (self._member(type_hit, parts[2]) if type_hit else None), None
+        if len(parts) > 2:
+            return self._module_member(file, ".".join(parts[:-1]), parts[-1]), None  # `app.models.User(...)`
+        return None, None
+
+    def resolve_calls(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
+        for ref_id, ref in pending:
+            if ref.type != EdgeType.CALLS:
+                continue
+            src = self.idx.by_id.get(ref.source)
+            if src is None or not src.file:
+                continue
+            parts = ref.name.replace("()", "").split(".")
+            hit, subtype = self._resolve_call_parts(src, src.file, _Index.owner_of(src), parts)
+            if hit is None:
+                continue
+            if hit.node.kind in TYPE_KINDS and subtype is None:
+                subtype = "construct"
+            self._add_edge(ref, hit.node, EdgeType.CALLS, hit.score, subtype)
+            self.resolved.append(ref_id)
+
+    def resolve_documents(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
+        for ref_id, ref in pending:
+            if ref.type != EdgeType.DOCUMENTS or ref.source not in self.idx.by_id:
+                continue
+            name = ref.name.replace("::", ".")
+            if "." in name:
+                owner, x = name.rsplit(".", 1)
+                cands = [n for (_, o), names in self.idx.members.items() if o == owner for n in names.get(x, [])]
+                hit = _levels([(cands + self.idx.g_types.get(name, []), IMPORTED)])
+            else:
+                hit = _levels([(self.idx.g_types.get(name, []) + self.idx.g_funcs.get(name, []), GLOBAL)])
+            if hit:
+                self._add_edge(ref, hit.node, EdgeType.DOCUMENTS, hit.score)
+                self.resolved.append(ref_id)
+
+
 def resolve_references(store: GraphStore, *, package_name: str | None, created_out: list[Edge] | None = None) -> tuple[int, int]:
     bindings = store.bindings()
     import_aliases = _import_aliases(bindings)
     pending = store.pending_refs()
     idx = _Index(list(_candidate_nodes(store, pending, bindings)))
-    resolved: list[int] = []
-    new_edges: list[Edge] = []
-    imports: dict[str, list[tuple[str, str | None]]] = defaultdict(list)  # tệp -> [(tệp đích, subtype)]
-    for src_file, dst_file, st in store.import_edges():  # import đã phân giải ở lần trước (cập nhật tăng dần)
-        imports[src_file].append((dst_file, st))
+    resolver = _Resolver(idx, bindings, import_aliases, package_name, store.import_edges())
+    resolver.resolve_imports(pending)
+    resolver.resolve_heritage(pending)
+    resolver.resolve_calls(pending)
+    resolver.resolve_documents(pending)
 
-    def edge(ref: UnresolvedRef, target: Node, type_: EdgeType, score: float, subtype: str | None = None,
-             exact: bool = False) -> None:
-        new_edges.append(Edge(source=ref.source, target=target.id, type=type_, subtype=subtype,
-                              confidence=Confidence.EXTRACTED if exact else Confidence.INFERRED,
-                              confidence_score=1.0 if exact else score, origin=Origin.RESOLVER,
-                              line=ref.line, col=ref.col))
-
-    # --- 1. import/export/part ---------------------------------------------------------------------
-    for ref_id, ref in pending:
-        if ref.type != EdgeType.IMPORTS:
-            continue
-        src = idx.by_id.get(ref.source)
-        if src is None or not src.file:
-            continue
-        subtype = None
-        uri = ref.name
-        for prefix, st in (("export:", "export"), ("part:", "part")):
-            if uri.startswith(prefix):
-                uri, subtype = uri[len(prefix):], st
-        angle = uri.startswith("<") and uri.endswith(">")  # `#include <a/b.h>`
-        if angle:
-            uri = uri[1:-1].strip()
-        target_rel: str | None = None
-        if angle:
-            # Header hệ thống không có trong dự án thì không khớp tệp nào → không cạnh, không tạo nút.
-            target_rel = _include_target(idx, uri, src.file)
-        else:
-            if uri.startswith("package:"):
-                m = re.match(r"package:([^/]+)/(.+)", uri)
-                if m and package_name and m.group(1) == package_name:
-                    target_rel = f"lib/{m.group(2)}"
-            elif ":" not in uri.split("/")[0]:
-                joined = posixpath.normpath(posixpath.join(posixpath.dirname(src.file), uri))
-                target_rel = joined if not joined.startswith("..") else None
-            if (not target_rel or target_rel not in idx.files) and not src.file.endswith(".dart"):
-                # `#include "x/y.h"` qua thư mục -I: tệp duy nhất trong dự án có đường dẫn kết thúc bằng `x/y.h`
-                target_rel = idx.file_by_gid.get(uri) or _only(
-                    [f for f in idx.files_by_name.get(posixpath.basename(uri), []) if f == uri or f.endswith("/" + uri)])
-        if target_rel and target_rel in idx.files and target_rel != src.file:
-            edge(ref, idx.by_id[f"{target_rel}#file"], EdgeType.IMPORTS, 1.0, subtype, exact=True)
-            imports[src.file].append((target_rel, subtype))
-            resolved.append(ref_id)
-
-    def visible(file: str) -> list[str]:
-        out = [t for t, _ in imports.get(file, [])]
-        for t, _ in list(imports.get(file, [])):  # export của tệp đã import (một cấp)
-            out += [x for x, st in imports.get(t, []) if st == "export"]
-        return list(dict.fromkeys(out))
-
-    def module_file(file: str, prefix: str) -> str | None:
-        """Tệp của mô-đun đã import khớp `prefix` (`models`, `app.models`); mơ hồ thì bỏ."""
-        if not prefix:
-            return None
-        vis = visible(file)
-        cands = [f for f in vis
-                 if (path := _module_path(f)) == prefix or path.endswith("." + prefix)]
-        if not cands:
-            for suffix in (".__init__", ".index"):
-                target_prefix = prefix + suffix
-                cands = [f for f in vis
-                         if (path := _module_path(f)) == target_prefix or path.endswith("." + target_prefix)]
-                if cands:
-                    break
-        return cands[0] if len(cands) == 1 else None
-
-    def module_member(file: str, prefix: str, name: str) -> _Hit | None:
-        """`mod.Class(...)` / `app.models.User(...)`: tìm kiểu/hàm cùng tên trong tệp mô-đun đã import."""
-        target = module_file(file, prefix)
-        if target is None:
-            return None
-        n = _only(idx.types.get(target, {}).get(name, []) + idx.funcs.get(target, {}).get(name, []))
-        return _Hit(n, IMPORTED) if n else None
-
-    def resolve_alias_symbol(file: str, local_name: str, *, types_only: bool = False) -> _Hit | None:
-        spec = import_aliases.get(file, {}).get(local_name)
-        if spec is None:
-            return None
-        target_mod, orig = spec
-        if target_mod:
-            target = module_file(file, target_mod)
-            if target is not None:
-                cands = idx.types.get(target, {}).get(orig, [])
-                if not types_only:
-                    cands = cands + idx.funcs.get(target, {}).get(orig, [])
-                n = _only(cands)
-                if n is not None:
-                    return _Hit(n, IMPORTED)
-        vis_t = [n for f in visible(file) for n in idx.types.get(f, {}).get(orig, [])]
-        if types_only:
-            return _levels([(vis_t, IMPORTED), (idx.g_types.get(orig, []), GLOBAL)])
-        vis_f = [n for f in visible(file) for n in idx.funcs.get(f, {}).get(orig, [])]
-        return _levels([(vis_f + vis_t, IMPORTED), (idx.g_funcs.get(orig, []) + idx.g_types.get(orig, []), GLOBAL)])
-
-    def find_type(name: str, file: str) -> _Hit | None:
-        vis = [n for f in visible(file) for n in idx.types.get(f, {}).get(name, [])]
-        hit = _levels([(idx.types.get(file, {}).get(name, []), SAME_SCOPE), (vis, IMPORTED),
-                       (idx.g_types.get(name, []), GLOBAL)])
-        if hit is not None:
-            return hit
-        return resolve_alias_symbol(file, name, types_only=True)
-
-    # --- 2. kế thừa / triển khai -----------------------------------------------------------------------
-    for ref_id, ref in pending:
-        if ref.type not in (EdgeType.INHERITS, EdgeType.IMPLEMENTS):
-            continue
-        src = idx.by_id.get(ref.source)
-        if src is None or not src.file:
-            continue
-        name, subtype = ref.name, None
-        for prefix in ("mixin:", "on:"):
-            if name.startswith(prefix):
-                name, subtype = name[len(prefix):], prefix[:-1]
-        hit = find_type(name, src.file)
-        if hit and hit.node.id != src.id:
-            edge(ref, hit.node, ref.type, hit.score, subtype)
-            resolved.append(ref_id)
-
-    # --- 3. lời gọi ---------------------------------------------------------------------------------------
-    def member(hit: _Hit, name: str) -> _Hit | None:
-        n = _only(idx.members.get((hit.node.file, hit.node.qualified_name), {}).get(name, []))
-        return _Hit(n, hit.score) if n else None
-
-    def receiver_type(src: Node, recv: str) -> str | None:
-        owner = _Index.owner_of(src)
-        owner_id = next((n.id for k in TYPE_KINDS for n in idx.types.get(src.file, {}).get(owner or "", [])
-                         if n.kind == k), None) if owner else None
-        return (bindings.get(src.id, {}).get(recv)
-                or (bindings.get(owner_id, {}).get(recv) if owner_id else None)
-                or bindings.get(f"{src.file}#file", {}).get(recv))
-
-    for ref_id, ref in pending:
-        if ref.type != EdgeType.CALLS:
-            continue
-        src = idx.by_id.get(ref.source)
-        if src is None or not src.file:
-            continue
-        parts = ref.name.replace("()", "").split(".")
-        file, owner, hit, subtype = src.file, _Index.owner_of(src), None, None
-        if len(parts) == 1:
-            x = parts[0]
-            own = idx.members.get((file, owner), {}).get(x, []) if owner else []
-            hit = _levels([(own, SAME_SCOPE),
-                           (idx.funcs.get(file, {}).get(x, []) + idx.types.get(file, {}).get(x, []), SAME_SCOPE)])
-            if hit is None:
-                hit = resolve_alias_symbol(file, x)
-            if hit is None:
-                vis_f = [n for f in visible(file) for n in idx.funcs.get(f, {}).get(x, [])]
-                vis_t = [n for f in visible(file) for n in idx.types.get(f, {}).get(x, [])]
-                hit = _levels([(vis_f + vis_t, IMPORTED), (idx.g_funcs.get(x, []) + idx.g_types.get(x, []), GLOBAL)])
-        elif len(parts) == 2 and parts[0] == "this":
-            own = idx.members.get((file, owner), {}).get(parts[1], []) if owner else []
-            hit = _levels([(own, SAME_SCOPE)])
-        elif len(parts) == 3 and parts[0] in ("self", "this"):
-            # `self.repo.save()`: kiểu của `self.repo` lấy từ bảng kiểu của lớp (gán hoặc chú thích).
-            tname = receiver_type(src, parts[1])
-            type_hit = find_type(tname, file) if tname else None
-            if type_hit:
-                hit = member(type_hit, parts[2])
-        elif len(parts) == 2:
-            recv, x = parts
-            tname = recv if recv[:1].isupper() else receiver_type(src, recv)
-            type_hit = find_type(tname, file) if tname else None
-            if type_hit:
-                hit = member(type_hit, x)
-                if hit is None and recv[:1].isupper():  # `Type.named(...)`: constructor có tên
-                    hit, subtype = type_hit, "construct"
-            if hit is None:
-                hit = module_member(file, recv, x)  # `models.User(...)` với `import ... as models`
-            if hit is None and recv in import_aliases.get(file, {}):
-                target_mod, orig = import_aliases[file][recv]
-                mod_spec = f"{target_mod}.{orig}" if target_mod else orig
-                hit = module_member(file, mod_spec, x)
-        elif len(parts) > 2:
-            hit = module_member(file, ".".join(parts[:-1]), parts[-1])  # `app.models.User(...)`
-        if hit is None:
-            continue
-        if hit.node.kind in TYPE_KINDS and subtype is None:
-            subtype = "construct"
-        edge(ref, hit.node, EdgeType.CALLS, hit.score, subtype)
-        resolved.append(ref_id)
-
-    # --- 4. tài liệu nhắc tên symbol (F10 6a): chỉ nối khi duy nhất trong cả project ---------------------
-    for ref_id, ref in pending:
-        if ref.type != EdgeType.DOCUMENTS or ref.source not in idx.by_id:
-            continue
-        name = ref.name.replace("::", ".")
-        if "." in name:
-            owner, x = name.rsplit(".", 1)
-            cands = [n for (_, o), names in idx.members.items() if o == owner for n in names.get(x, [])]
-            hit = _levels([(cands + idx.g_types.get(name, []), IMPORTED)])
-        else:
-            hit = _levels([(idx.g_types.get(name, []) + idx.g_funcs.get(name, []), GLOBAL)])
-        if hit:
-            edge(ref, hit.node, EdgeType.DOCUMENTS, hit.score)
-            resolved.append(ref_id)
-
-    inserted = store.insert_edges(new_edges)
+    inserted = store.insert_edges(resolver.new_edges)
     created = len(inserted)
     if created_out is not None:
         # Chỉ báo cáo cạnh thật sự được chèn: cạnh trùng (RB16) hoặc vi phạm RB22 đã bị bỏ qua.
         created_out.extend(inserted)
-    store.delete_refs(resolved)
+    store.delete_refs(resolver.resolved)
     remaining = store.fail_pending_refs()
     store.commit()
     return created, remaining

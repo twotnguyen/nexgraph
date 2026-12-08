@@ -1,0 +1,43 @@
+"""Nhóm tool MCP đọc mã và tệp nguồn (`read_code`, `read_file`, `grep`, `glob`)."""
+from __future__ import annotations
+
+from mcp.server.fastmcp import FastMCP
+
+from nexgraph_engine.analysis.query import project_files
+from nexgraph_engine.analysis.query.contracts import read_code as read_code_json
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.interfaces.mcp.runtime import READ_ONLY, McpRuntime
+
+
+def register_file_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def read_code(file: str, start: int | None = None, end: int | None = None) -> dict:
+        """Đọc mã của tệp đã lập chỉ mục (đường dẫn tương đối trong dự án), tối đa 2.000 dòng."""
+        return await rt.run("read_code", lambda s: read_code_json(
+            s, rt.root, file, start, end, source=SourcePolicy(rt.root, s.last_exclude()), sources_dir=rt.src(s),
+            redact_documents=True))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def read_file(path: str, start: int | None = None, end: int | None = None) -> dict:
+        """Đọc một tệp chữ trong dự án (đường dẫn tương đối, kể cả tệp chưa lập chỉ mục), tối đa 2.000 dòng
+        mỗi lần; đường dẫn là thư mục (hoặc ".") thì liệt kê thư mục. Bỏ tệp bị loại khỏi AI (.env, khoá,
+        .gitignore, mẫu loại trừ); tài liệu và cấu hình đã che secret (`redacted`)."""
+        return await rt.run_files(
+            "read_file",
+            lambda policy: project_files.read_file(rt.root, policy, path, start, end),
+            read_target=path,
+        )
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def grep(pattern: str, path: str | None = None, include: str | None = None, literal: bool = False,
+                   case_sensitive: bool = True, limit: int = 100) -> dict:
+        """Tìm biểu thức chính quy (hoặc chuỗi khi literal=true) trong nội dung tệp của dự án; trả tệp, dòng,
+        đoạn dòng khớp. `path` giới hạn thư mục/tệp, `include` lọc tên tệp theo glob (vd `*.py`). Chỉ tìm
+        trong tệp được phép đưa vào AI, trên bản đã che secret."""
+        return await rt.run_files("grep", lambda policy: project_files.grep(
+            rt.root, policy, pattern, path, include, literal, case_sensitive, limit))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def glob(pattern: str, path: str | None = None, limit: int = 200) -> dict:
+        """Liệt kê tệp khớp mẫu glob (vd `**/*.ts`, `src/*.py`), tính từ `path`. Chỉ trả tệp được phép đưa vào AI."""
+        return await rt.run_files("glob", lambda policy: project_files.glob(rt.root, policy, pattern, path, limit))
