@@ -13,6 +13,8 @@ from nexgraph_engine.indexing.index.pipeline_state import (
     PIPELINE_ENV,
     has_full_support_files,
     pipeline_mode,
+    prefers_legacy_for_auto,
+    project_code_counts,
     project_code_support,
 )
 
@@ -23,5 +25,7 @@ __all__ = [
     "PIPELINE_ENV",
     "has_full_support_files",
     "pipeline_mode",
+    "prefers_legacy_for_auto",
+    "project_code_counts",
     "project_code_support",
 ]

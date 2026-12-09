@@ -15,8 +15,10 @@ async def events(request: Request) -> StreamingResponse:
 
     async def stream():
         try:
-            while not await request.is_disconnected():
+            while not sub.closed and not await request.is_disconnected():
                 event = await asyncio.to_thread(sub.get, ping)
+                if sub.closed:
+                    break
                 yield ": ping\n\n" if event is None else f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         finally:
             sub.close()

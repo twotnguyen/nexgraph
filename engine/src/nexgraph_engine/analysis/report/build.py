@@ -85,7 +85,8 @@ def _benchmark(bg: BridgeGraph, warnings: list[str], lang: str) -> dict | None:
 
 
 def report_json(store: GraphStore, root: Path, source: SourcePolicy | None = None,
-                sources_dir: Path | None = None, *, lang: str = "en") -> dict:
+                sources_dir: Path | None = None, *, lang: str = "en",
+                out_dir: Path | None = None) -> dict:
     """`lang="en"` giữ nguyên chuỗi Graphify (hành vi cũ); `lang="vi"` dịch ở lớp NexGraph."""
     lang = check_lang(lang, "en")  # lang sai phải ném ValueError như build_tour (M3, review 23/11)
     from nexgraph_engine.adapters.graphify.analysis import suggest_questions, surprising_connections
@@ -107,7 +108,7 @@ def report_json(store: GraphStore, root: Path, source: SourcePolicy | None = Non
     return {"god_nodes": _god_nodes(store, bg), "communities": communities, "surprising": surprising,
             "questions": questions, "benchmark": _benchmark(bg, warnings, lang), "truncated": bg.truncated,
             "warnings": warnings,
-            "cycles": import_cycles(store.conn), "freshness": freshness(store, root, sources_dir), "gaps": _gaps(store)}
+            "cycles": import_cycles(store.conn), "freshness": freshness(store, root, sources_dir, out_dir=out_dir), "gaps": _gaps(store)}
 
 
 AUDIT_FILES = 50

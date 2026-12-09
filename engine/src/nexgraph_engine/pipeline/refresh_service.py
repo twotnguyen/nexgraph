@@ -99,12 +99,13 @@ class RefreshService:
                 store.abort_stale_runs()
                 from nexgraph_engine.pipeline.refresh import refresh_action, refresh_pipeline
 
-                action = refresh_action(store, info.path)
+                storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
+                action = refresh_action(store, info.path, out_dir=storage_dir)
                 if action == "pipeline_mismatch":
                     return self._skipped("pipeline_mismatch")
                 if action == "graphify":
                     # Đồ thị dựng bằng pipeline vendor: `update` tăng dần + replace_files theo manifest.
-                    result = refresh_pipeline(store, info.path)
+                    result = refresh_pipeline(store, info.path, out_dir=storage_dir)
                 else:
                     result = refresh_project(store, info.path,
                                              transcript_dir=self._registry.app_data_dir / "transcripts" / project_id,

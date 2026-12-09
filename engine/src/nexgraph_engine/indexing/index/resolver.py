@@ -142,12 +142,39 @@ def _candidate_nodes(store: GraphStore, pending: list[tuple[int, UnresolvedRef]]
         names.add(owner)
         names.add(owner.rsplit(".", 1)[0])
     for table in bindings.values():
-        names.update(table.values())
+        for val in table.values():
+            names.add(val)
+            names.update(val.split("."))
     return store.nodes_for_names(names)
+
+
+_ALIAS_PREFIX = "alias:"
+
+
+def _import_aliases(bindings: dict[str, dict[str, str]]) -> dict[str, dict[str, tuple[str | None, str]]]:
+    """Tách bí danh import (`alias:<local> -> <module>.<orig>` hoặc `<orig>`) theo tệp."""
+    out: dict[str, dict[str, tuple[str | None, str]]] = {}
+    for owner_id, table in bindings.items():
+        if not owner_id.endswith("#file"):
+            continue
+        file = owner_id[:-5]
+        for key, spec in table.items():
+            if not key.startswith(_ALIAS_PREFIX) or not spec:
+                continue
+            local = key[len(_ALIAS_PREFIX):]
+            if not local:
+                continue
+            if "." in spec:
+                mod, orig = spec.rsplit(".", 1)
+                out.setdefault(file, {})[local] = (mod or None, orig)
+            else:
+                out.setdefault(file, {})[local] = (None, spec)
+    return out
 
 
 def resolve_references(store: GraphStore, *, package_name: str | None, created_out: list[Edge] | None = None) -> tuple[int, int]:
     bindings = store.bindings()
+    import_aliases = _import_aliases(bindings)
     pending = store.pending_refs()
     idx = _Index(list(_candidate_nodes(store, pending, bindings)))
     resolved: list[int] = []
@@ -205,10 +232,57 @@ def resolve_references(store: GraphStore, *, package_name: str | None, created_o
             out += [x for x, st in imports.get(t, []) if st == "export"]
         return list(dict.fromkeys(out))
 
+    def module_file(file: str, prefix: str) -> str | None:
+        """Tệp của mô-đun đã import khớp `prefix` (`models`, `app.models`); mơ hồ thì bỏ."""
+        if not prefix:
+            return None
+        vis = visible(file)
+        cands = [f for f in vis
+                 if (path := _module_path(f)) == prefix or path.endswith("." + prefix)]
+        if not cands:
+            for suffix in (".__init__", ".index"):
+                target_prefix = prefix + suffix
+                cands = [f for f in vis
+                         if (path := _module_path(f)) == target_prefix or path.endswith("." + target_prefix)]
+                if cands:
+                    break
+        return cands[0] if len(cands) == 1 else None
+
+    def module_member(file: str, prefix: str, name: str) -> _Hit | None:
+        """`mod.Class(...)` / `app.models.User(...)`: tìm kiểu/hàm cùng tên trong tệp mô-đun đã import."""
+        target = module_file(file, prefix)
+        if target is None:
+            return None
+        n = _only(idx.types.get(target, {}).get(name, []) + idx.funcs.get(target, {}).get(name, []))
+        return _Hit(n, IMPORTED) if n else None
+
+    def resolve_alias_symbol(file: str, local_name: str, *, types_only: bool = False) -> _Hit | None:
+        spec = import_aliases.get(file, {}).get(local_name)
+        if spec is None:
+            return None
+        target_mod, orig = spec
+        if target_mod:
+            target = module_file(file, target_mod)
+            if target is not None:
+                cands = idx.types.get(target, {}).get(orig, [])
+                if not types_only:
+                    cands = cands + idx.funcs.get(target, {}).get(orig, [])
+                n = _only(cands)
+                if n is not None:
+                    return _Hit(n, IMPORTED)
+        vis_t = [n for f in visible(file) for n in idx.types.get(f, {}).get(orig, [])]
+        if types_only:
+            return _levels([(vis_t, IMPORTED), (idx.g_types.get(orig, []), GLOBAL)])
+        vis_f = [n for f in visible(file) for n in idx.funcs.get(f, {}).get(orig, [])]
+        return _levels([(vis_f + vis_t, IMPORTED), (idx.g_funcs.get(orig, []) + idx.g_types.get(orig, []), GLOBAL)])
+
     def find_type(name: str, file: str) -> _Hit | None:
         vis = [n for f in visible(file) for n in idx.types.get(f, {}).get(name, [])]
-        return _levels([(idx.types.get(file, {}).get(name, []), SAME_SCOPE), (vis, IMPORTED),
-                        (idx.g_types.get(name, []), GLOBAL)])
+        hit = _levels([(idx.types.get(file, {}).get(name, []), SAME_SCOPE), (vis, IMPORTED),
+                       (idx.g_types.get(name, []), GLOBAL)])
+        if hit is not None:
+            return hit
+        return resolve_alias_symbol(file, name, types_only=True)
 
     # --- 2. kế thừa / triển khai -----------------------------------------------------------------------
     for ref_id, ref in pending:
@@ -231,22 +305,6 @@ def resolve_references(store: GraphStore, *, package_name: str | None, created_o
         n = _only(idx.members.get((hit.node.file, hit.node.qualified_name), {}).get(name, []))
         return _Hit(n, hit.score) if n else None
 
-    def module_file(file: str, prefix: str) -> str | None:
-        """Tệp của mô-đun đã import khớp `prefix` (`models`, `app.models`); mơ hồ thì bỏ."""
-        if not prefix:
-            return None
-        cands = [f for f in visible(file)
-                 if (path := _module_path(f)) == prefix or path.endswith("." + prefix)]
-        return cands[0] if len(cands) == 1 else None
-
-    def module_member(file: str, prefix: str, name: str) -> _Hit | None:
-        """`mod.Class(...)` / `app.models.User(...)`: tìm kiểu/hàm cùng tên trong tệp mô-đun đã import."""
-        target = module_file(file, prefix)
-        if target is None:
-            return None
-        n = _only(idx.types.get(target, {}).get(name, []) + idx.funcs.get(target, {}).get(name, []))
-        return _Hit(n, IMPORTED) if n else None
-
     def receiver_type(src: Node, recv: str) -> str | None:
         owner = _Index.owner_of(src)
         owner_id = next((n.id for k in TYPE_KINDS for n in idx.types.get(src.file, {}).get(owner or "", [])
@@ -266,11 +324,14 @@ def resolve_references(store: GraphStore, *, package_name: str | None, created_o
         if len(parts) == 1:
             x = parts[0]
             own = idx.members.get((file, owner), {}).get(x, []) if owner else []
-            vis_f = [n for f in visible(file) for n in idx.funcs.get(f, {}).get(x, [])]
-            vis_t = [n for f in visible(file) for n in idx.types.get(f, {}).get(x, [])]
             hit = _levels([(own, SAME_SCOPE),
-                           (idx.funcs.get(file, {}).get(x, []) + idx.types.get(file, {}).get(x, []), SAME_SCOPE),
-                           (vis_f + vis_t, IMPORTED), (idx.g_funcs.get(x, []) + idx.g_types.get(x, []), GLOBAL)])
+                           (idx.funcs.get(file, {}).get(x, []) + idx.types.get(file, {}).get(x, []), SAME_SCOPE)])
+            if hit is None:
+                hit = resolve_alias_symbol(file, x)
+            if hit is None:
+                vis_f = [n for f in visible(file) for n in idx.funcs.get(f, {}).get(x, [])]
+                vis_t = [n for f in visible(file) for n in idx.types.get(f, {}).get(x, [])]
+                hit = _levels([(vis_f + vis_t, IMPORTED), (idx.g_funcs.get(x, []) + idx.g_types.get(x, []), GLOBAL)])
         elif len(parts) == 2 and parts[0] == "this":
             own = idx.members.get((file, owner), {}).get(parts[1], []) if owner else []
             hit = _levels([(own, SAME_SCOPE)])
@@ -290,6 +351,10 @@ def resolve_references(store: GraphStore, *, package_name: str | None, created_o
                     hit, subtype = type_hit, "construct"
             if hit is None:
                 hit = module_member(file, recv, x)  # `models.User(...)` với `import ... as models`
+            if hit is None and recv in import_aliases.get(file, {}):
+                target_mod, orig = import_aliases[file][recv]
+                mod_spec = f"{target_mod}.{orig}" if target_mod else orig
+                hit = module_member(file, mod_spec, x)
         elif len(parts) > 2:
             hit = module_member(file, ".".join(parts[:-1]), parts[-1])  # `app.models.User(...)`
         if hit is None:

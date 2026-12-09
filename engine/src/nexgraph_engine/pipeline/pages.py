@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import tempfile
 import threading
 from contextlib import closing
 from pathlib import Path
@@ -29,15 +32,38 @@ def export_project_pages(
     project_name: str,
     *,
     storage: str = "in_project",
+    out_dir: Path | None = None,
     lang: str = "vi",
 ) -> list[str]:
-    """Dựng bộ trang HTML + `graph.json` vào `<root>/.nexgraph/` cho dự án `in_project` và rebrand ADR 0025."""
+    """Dựng bộ trang HTML + `graph.json` vào thư mục staging, rebrand ADR 0025 rồi `os.replace` nguyên tử (BUG-06)."""
     if storage != "in_project":
-        return []
-    out = ensure_safe_nexgraph_path(root)
-    warnings = export_run.write_pipeline_pages(store, out, project_name, lang=lang)
-    rebrand_exported(out)
-    return warnings
+        if out_dir is None:
+            return []
+        out = Path(out_dir)
+    else:
+        out = Path(out_dir) if out_dir is not None else ensure_safe_nexgraph_path(root)
+    out.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=".pages-stage-", dir=out))
+    try:
+        warnings = export_run.write_pipeline_pages(store, stage_dir, project_name, lang=lang)
+        staged_files = [p for p in sorted(stage_dir.iterdir()) if p.is_file() and not p.is_symlink()]
+        if staged_files:
+            rebrand_exported(stage_dir)
+            staged_names = {p.name for p in staged_files}
+            staged_callflows = {name for name in staged_names if name.endswith("-callflow.html")}
+            for staged in staged_files:
+                os.replace(staged, out / staged.name)
+            if staged_callflows:
+                for stale in out.glob("*-callflow.html"):
+                    if stale.name not in staged_callflows and not stale.is_symlink():
+                        stale.unlink(missing_ok=True)
+            if "GRAPH_TREE.html" not in staged_names:
+                stale_tree = out / "GRAPH_TREE.html"
+                if not stale_tree.is_symlink():
+                    stale_tree.unlink(missing_ok=True)
+        return warnings
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 class PageRebuilder:
@@ -97,15 +123,18 @@ class PageRebuilder:
             self._running += 1
         try:
             info = self._registry.get(project_id)
-            if info is None or info.storage != "in_project" or not info.graph_db.is_file():
+            if info is None or not info.graph_db.is_file():
                 return
-            if not built_with_legacy(info.path):
+            storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
+            if not built_with_legacy(info.path, out_dir=storage_dir):
                 return
             with closing(open_graph_db(info.graph_db, read_only=True)) as conn:
                 store = GraphStore(conn)
                 if not store.has_published_graph():
                     return
-                warnings = export_project_pages(store, info.path, info.name, storage=info.storage)
+                warnings = export_project_pages(
+                    store, info.path, info.name, storage=info.storage, out_dir=storage_dir,
+                )
                 if warnings:
                     logger.warning("Cảnh báo dựng lại trang nền cho %s: %s", project_id, "; ".join(warnings))
         except Exception:

@@ -69,7 +69,8 @@ def test_map_ranges_to_nodes(project_bookstore):
     whole = map_to_nodes(store.conn, ChangeSet("last_index", None, [FileChange(path, "M", None, None)]))
     assert {n.label for n in whole} >= {"AuthService", "login"}
     assert not [n for n in whole if n.kind in (NodeKind.FILE, NodeKind.DIRECTORY)]
-    assert map_to_nodes(store.conn, ChangeSet("git_head", None, [FileChange(path, "D", None, None)])) == []
+    deleted = map_to_nodes(store.conn, ChangeSet("git_head", None, [FileChange(path, "D", None, None)]))
+    assert {n.label for n in deleted} >= {"AuthService", "login"}
 
 
 @pytest.fixture

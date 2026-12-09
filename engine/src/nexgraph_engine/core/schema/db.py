@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 GRAPH_SCHEMA_VERSION = 8
-APP_SCHEMA_VERSION = 3
+APP_SCHEMA_VERSION = 4
 GLOBAL_SCHEMA_VERSION = 1  # <data_dir>/global.db (W8)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
 
@@ -91,8 +91,8 @@ def load_sql(name: Literal["graph", "app", "global"]) -> str:
 def _migrate(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"], target: int) -> None:
     """Nâng cấp từng bậc trong một giao dịch."""
     conn.isolation_level = None
-    conn.execute("BEGIN IMMEDIATE")
     try:
+        conn.execute("BEGIN IMMEDIATE")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         for v in range(version, target):
             prefix = {"app": "migrate_app", "global": "migrate_global"}.get(sql_name, "migrate")
@@ -106,10 +106,14 @@ def _migrate(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global
                 conn.execute(stmt)
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
     finally:
-        conn.isolation_level = ""
+        try:
+            conn.isolation_level = ""
+        except sqlite3.ProgrammingError:
+            pass
 
 
 _V5_KINDS = "'route', 'document', 'concept'))"
@@ -238,26 +242,28 @@ def _open(
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = connect_sqlite(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.execute("PRAGMA foreign_keys = ON")
-    if read_only:
-        # Một truy vấn HTTP/MCP có thể đọc nhiều bảng khi graph mới được công bố.
-        conn.execute("BEGIN")
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version > current:
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA foreign_keys = ON")
+        if read_only:
+            # Một truy vấn HTTP/MCP có thể đọc nhiều bảng khi graph mới được công bố.
+            conn.execute("BEGIN")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > current:
+            raise SchemaVersionError(f"CSDL phiên bản {version}, ứng dụng chỉ hỗ trợ đến {current}")
+        if 0 < version < current:
+            if read_only and sql_name == "graph":
+                raise SchemaOutdatedError(f"CSDL phiên bản {version} cũ hơn {current}. Mở dự án bằng ứng dụng để nâng cấp")
+            if not read_only:
+                _migrate(conn, sql_name, current)
+        if version == 0 and not read_only:
+            _create_schema(conn, sql_name)
+        if wal and not read_only:
+            _enable_wal(conn)
+    except BaseException:
         conn.close()
-        raise SchemaVersionError(f"CSDL phiên bản {version}, ứng dụng chỉ hỗ trợ đến {current}")
-    if 0 < version < current:
-        if read_only and sql_name == "graph":
-            conn.close()
-            raise SchemaOutdatedError(f"CSDL phiên bản {version} cũ hơn {current}. Mở dự án bằng ứng dụng để nâng cấp")
-        if not read_only:
-            _migrate(conn, sql_name, current)
-    if version == 0 and not read_only:
-        _create_schema(conn, sql_name)
-    if wal and not read_only:
-        _enable_wal(conn)
+        raise
     return conn
 
 

@@ -20,9 +20,10 @@ def report(project_id: str, request: Request, lang: str = Query("en")) -> dict:
         raise ApiError(400, "bad_param", str(exc)) from exc
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
         payload = report_json(store, info.path, source,
                               sources_dir=sources_root(request.app.state.services.data_dir, project_id),
-                              lang=report_lang)
+                              lang=report_lang, out_dir=storage_dir)
         if source is None:
             return payload
         model = ModelGraph(store, info.path, source=source)

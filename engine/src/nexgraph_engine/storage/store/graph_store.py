@@ -230,6 +230,8 @@ class GraphStore:
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
+                self._file_pk.clear()
+                self._node_pk.clear()
                 raise
             if conn.in_transaction:
                 conn.execute("COMMIT")
@@ -238,11 +240,14 @@ class GraphStore:
             self._atomic_depth = 0
             # COMMIT ném lỗi (đĩa đầy, SQLITE_BUSY…) thì giao dịch có thể vẫn mở: rollback ngay
             # trước khi handler lỗi ghi trạng thái, tránh `set_run_state('loi')` commit lại dữ liệu dở (N3).
-            if not committed and conn.in_transaction:
-                try:
-                    conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass  # SQLite đã tự rollback hoặc CSDL hỏng: lỗi COMMIT gốc mới là thứ cần báo
+            if not committed:
+                if conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass  # SQLite đã tự rollback hoặc CSDL hỏng: lỗi COMMIT gốc mới là thứ cần báo
+                self._file_pk.clear()
+                self._node_pk.clear()
             conn.isolation_level = previous
 
     def savepoint(self, name: str) -> None:
@@ -257,6 +262,8 @@ class GraphStore:
             raise ValueError(name)
         self.conn.execute(f"ROLLBACK TO {name}")
         self.conn.execute(f"RELEASE {name}")
+        self._file_pk.clear()
+        self._node_pk.clear()
 
     def release(self, name: str) -> None:
         """Giữ các ghi từ `savepoint(name)` (gộp vào giao dịch ngoài)."""

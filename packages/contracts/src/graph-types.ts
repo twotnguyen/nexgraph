@@ -382,6 +382,7 @@ export interface IndexOptions {
   exclude?: string[]
   includeDocs?: boolean
   includeMedia?: boolean
+  includeImages?: boolean
   includeConfig?: boolean
   /** Chế độ tương thích Graphify (P1): dùng pipeline Graphify ngay cả với dự án TS/JS/Python/C#. */
   graphifyCompat?: boolean

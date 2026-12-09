@@ -76,6 +76,7 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app = FastAPI(title="NexGraph Engine", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.services = services
     app.state.sse_ping_seconds = sse_ping_seconds
+    app.state.on_shutdown = None
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError):
@@ -109,6 +110,15 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     @app.get("/v1/selftest")
     def selftest():
         return run_selftest()
+
+    @app.post("/v1/shutdown")
+    def shutdown(request: Request):
+        # Đóng mọi luồng SSE trước để uvicorn thoát êm trong < 1 s (kể cả Windows) và chạy lifespan checkpoint WAL (ENG-09).
+        request.app.state.services.bus.close()
+        on_shutdown = getattr(request.app.state, "on_shutdown", None)
+        if callable(on_shutdown):
+            on_shutdown()
+        return {"status": "shutting_down"}
 
     app.include_router(routes_projects.router)
     app.include_router(routes_graph.router)

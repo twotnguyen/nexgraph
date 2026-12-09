@@ -30,6 +30,11 @@ class Subscription:
                 self._cond.wait(timeout)
             return self._items.popleft() if self._items else None
 
+    @property
+    def closed(self) -> bool:
+        with self._cond:
+            return self._closed
+
     def close(self) -> None:
         with self._cond:
             self._closed = True
@@ -42,18 +47,32 @@ class EventBus:
     def __init__(self) -> None:
         self._subs: list[Subscription] = []
         self._lock = threading.Lock()
+        self._closed = False
 
     def subscribe(self) -> Subscription:
         sub = Subscription(self)
         with self._lock:
+            if self._closed:
+                sub._closed = True
+                return sub
             self._subs.append(sub)
         return sub
 
     def publish(self, event: dict) -> None:
         with self._lock:
+            if self._closed:
+                return
             subs = list(self._subs)
         for s in subs:
             s._offer(event)
+
+    def close(self) -> None:
+        """Đóng mọi subscriber đang nghe để các luồng SSE thoát ngay khi engine tắt (ENG-09)."""
+        with self._lock:
+            self._closed = True
+            subs = list(self._subs)
+        for s in subs:
+            s.close()
 
     def _remove(self, sub: Subscription) -> None:
         with self._lock:

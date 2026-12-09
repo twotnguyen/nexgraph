@@ -10,7 +10,7 @@ from pathlib import Path
 
 from nexgraph_engine.adapters.graphify.extract import extract
 
-from nexgraph_engine.indexing.index.generic import _cache_root, _line
+from nexgraph_engine.indexing.index.generic import _cache_root, _line, _silence_vendor_io
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, Origin
 from nexgraph_engine.storage.store.models import Edge, Node
 
@@ -28,7 +28,8 @@ def batch_cross_file_calls(root: Path, files: list[str], nodes: Iterable[Node]) 
     for n in nodes:
         if n.file:
             index.setdefault((n.file, n.line_start, _short(n.label)), n.id)
-    result = extract([root / f for f in files], cache_root=_cache_root(), root=root, parallel=False)
+    with _silence_vendor_io():
+        result = extract([root / f for f in files], cache_root=_cache_root(), root=root, parallel=False)
 
     def ours(g: dict) -> str | None:
         sf, line = g.get("source_file"), _line(g.get("source_location"))

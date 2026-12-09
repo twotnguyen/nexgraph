@@ -1,14 +1,16 @@
 """Hàm `work(ctx)` của job `semantic` cho `JobManager.start_task`.
 
-Job giữ khoá dự án (start_task) và khoá ghi `graph_writer` suốt lúc chạy. Mỗi khối được kiểm rồi ghi trong một
-transaction cùng dòng cache, sau khi đã xem cờ huỷ: huỷ giữa chừng chỉ mất các khối chưa ghi, không có khối ghi dở.
+Job giữ khoá dự án (start_task), nhưng CHỈ giữ khoá ghi `graph_writer` ngắn hạn lúc lập kế hoạch / áp cache
+và lúc ghi từng khối (vài ms), tuyệt đối không giữ khoá ghi trong khi chờ mạng LLM (BUG-04/ENG-08).
+Mỗi khối được kiểm rồi ghi trong một transaction cùng dòng cache, sau khi đã xem cờ huỷ: huỷ giữa chừng
+chỉ mất các khối chưa ghi, không có khối ghi dở.
 """
 from __future__ import annotations
 
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, replace
 
 from nexgraph_engine.adapters.graphify.llm import _LLM_JSON_MAX_BYTES
@@ -19,10 +21,14 @@ from nexgraph_engine.analysis.semantic import cache, ingest
 from nexgraph_engine.analysis.semantic.chunks import Chunk, Sources, plan
 from nexgraph_engine.analysis.semantic.transport import ChunkError, DirectTransport, LlmQueue
 from nexgraph_engine.storage.store.graph_store import GraphStore
-from nexgraph_engine.storage.store.publication import graph_writer
+from nexgraph_engine.storage.store.publication import GraphWriteBusy, graph_writer
 
 # Tổng thời gian chờ main trả lời cả lượt đường A, tính từ lúc offer; test hạ xuống nhỏ.
 LLM_QUEUE_TIMEOUT_SECONDS = 1800
+# Thời gian chờ tối đa khi xin lại khoá ghi giữa các khối (nhường luồng ngắn như `memory.remember`).
+WRITER_BUSY_TIMEOUT_SECONDS = 30.0
+WRITER_BUSY_POLL_SECONDS = 0.05
+DIRECT_CANCEL_POLL_SECONDS = 0.05
 
 
 @dataclass
@@ -68,8 +74,31 @@ def _parse(req: Request, chunk: Chunk, text: str):
         raise ChunkError(f"Không đọc được kết quả của model ({type(exc).__name__})") from None
 
 
+@contextmanager
+def _acquire_writer(graph_db, cancel: threading.Event):
+    """Mượn khoá ghi `graph_writer` ngắn hạn; thử lại nếu khoá đang bận ngắn và dừng ngay khi bị huỷ."""
+    deadline = time.monotonic() + WRITER_BUSY_TIMEOUT_SECONDS
+    while True:
+        if cancel.is_set():
+            raise TaskCancelled
+        with ExitStack() as stack:
+            try:
+                db = stack.enter_context(graph_writer(graph_db))
+            except GraphWriteBusy:
+                if cancel.is_set():
+                    raise TaskCancelled from None
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(WRITER_BUSY_POLL_SECONDS)
+                continue
+            yield db
+            return
+
+
 def _complete(transport: DirectTransport, chunk: Chunk, cancel: threading.Event) -> tuple[str, int, int]:
-    """Gọi model trong luồng riêng, xem cờ huỷ mỗi 0,5 s: huỷ thì bỏ kết quả, không chờ hết timeout HTTP."""
+    """Gọi model trong luồng riêng, xem cờ huỷ liên tục: huỷ thì bỏ kết quả, không chờ hết timeout HTTP."""
+    if cancel.is_set():
+        raise TaskCancelled
     box: dict = {}
 
     def call() -> None:
@@ -81,9 +110,11 @@ def _complete(transport: DirectTransport, chunk: Chunk, cancel: threading.Event)
     thread = threading.Thread(target=call, daemon=True, name=f"semantic-{chunk.id}")
     thread.start()
     while thread.is_alive():
-        thread.join(0.5)
+        thread.join(DIRECT_CANCEL_POLL_SECONDS)
         if cancel.is_set():
             raise TaskCancelled
+    if cancel.is_set():
+        raise TaskCancelled
     if "err" in box:
         raise box["err"]
     return box["ok"]
@@ -102,7 +133,9 @@ def make_work(*, graph_db, src: Sources, req: Request, transport: DirectTranspor
         try:
             if load_prs is not None:  # trong `try`: `gh` lỗi vẫn phải đóng hàng đợi LLM ở `finally` (REV-19)
                 req = replace(req, prs=load_prs())
-            with graph_writer(graph_db) as db, closing(open_graph_db(db)) as conn:
+
+            # Bước 1: mượn khoá ghi ngắn hạn để lập kế hoạch khối và áp các khối đã có trong cache, rồi thả khoá ngay.
+            with _acquire_writer(graph_db, ctx.cancel) as db, closing(open_graph_db(db)) as conn:
                 store = GraphStore(conn)
                 if req.target == "dedup":
                     with conn:
@@ -127,60 +160,70 @@ def make_work(*, graph_db, src: Sources, req: Request, transport: DirectTranspor
                     else:
                         spent += chunk.input_tokens + chunk.output_tokens
                         todo.append(chunk)
-                done = stats["cached"]
+
+            done = stats["cached"]
+            ctx.progress(done, len(chunks), "Đang phân tích bằng AI")
+
+            def _commit_chunk(chunk: Chunk, value) -> None:
+                # Bước 3: chỉ mở lại khoá ghi trong vài ms để ghi kết quả + cache của đúng khối này.
+                if ctx.cancel.is_set():
+                    raise TaskCancelled
+                with _acquire_writer(graph_db, ctx.cancel) as db, closing(open_graph_db(db)) as conn:
+                    if ctx.cancel.is_set():
+                        raise TaskCancelled
+                    store = GraphStore(conn)
+                    with conn:  # một transaction: kết quả + dòng cache
+                        _apply(store, req, chunk, value, result)
+                        cache.put(conn, chunk.key, value)
+
+            def handle(chunk: Chunk, text: str | None, error: str | None) -> None:
+                nonlocal done
+                try:
+                    if error is not None:
+                        raise ChunkError(error[:500])
+                    value = _parse(req, chunk, text or "")
+                    _commit_chunk(chunk, value)
+                    stats["done"] += 1
+                except ChunkError as exc:
+                    stats["failed"] += 1
+                    result["errors"].append({"chunk_id": chunk.id, "files": chunk.files, "message": str(exc)})
+                done += 1
                 ctx.progress(done, len(chunks), "Đang phân tích bằng AI")
 
-                def handle(chunk: Chunk, text: str | None, error: str | None) -> None:
-                    nonlocal done
+            # Bước 2: chờ LLM (đường A hoặc đường B) KHÔNG giữ khoá `graph_writer`.
+            if isinstance(transport, LlmQueue):
+                transport.offer(todo)
+                stats["sent"] = len(todo)
+                remaining = {c.id: c for c in todo}
+                deadline = time.monotonic() + LLM_QUEUE_TIMEOUT_SECONDS
+                if remaining:
+                    ctx.set_state("waiting_llm")
+                while remaining:
+                    if ctx.cancel.is_set():
+                        raise TaskCancelled
+                    if time.monotonic() >= deadline:
+                        for chunk in remaining.values():
+                            handle(chunk, None, f"Hết thời gian chờ trả lời từ ứng dụng (timeout "
+                                                f"{LLM_QUEUE_TIMEOUT_SECONDS:g} giây)")
+                        remaining.clear()
+                        continue
+                    answer = transport.wait(0.1)
+                    if answer is not None and answer[0] in remaining:
+                        handle(remaining.pop(answer[0]), answer[1], answer[2])
+                ctx.set_state("running")
+            else:
+                for chunk in todo:
+                    if ctx.cancel.is_set():
+                        raise TaskCancelled
+                    stats["sent"] += 1
                     try:
-                        if error is not None:
-                            raise ChunkError(error[:500])
-                        value = _parse(req, chunk, text or "")
-                        if ctx.cancel.is_set():
-                            raise TaskCancelled
-                        with conn:  # một transaction: kết quả + dòng cache
-                            _apply(store, req, chunk, value, result)
-                            cache.put(conn, chunk.key, value)
-                        stats["done"] += 1
+                        text, used_in, used_out = _complete(transport, chunk, ctx.cancel)
                     except ChunkError as exc:
-                        stats["failed"] += 1
-                        result["errors"].append({"chunk_id": chunk.id, "files": chunk.files, "message": str(exc)})
-                    done += 1
-                    ctx.progress(done, len(chunks), "Đang phân tích bằng AI")
-
-                if isinstance(transport, LlmQueue):
-                    transport.offer(todo)
-                    stats["sent"] = len(todo)
-                    remaining = {c.id: c for c in todo}
-                    deadline = time.monotonic() + LLM_QUEUE_TIMEOUT_SECONDS
-                    if remaining:
-                        ctx.set_state("waiting_llm")
-                    while remaining:
-                        if ctx.cancel.is_set():
-                            raise TaskCancelled
-                        if time.monotonic() >= deadline:
-                            for chunk in remaining.values():
-                                handle(chunk, None, f"Hết thời gian chờ trả lời từ ứng dụng (timeout "
-                                                    f"{LLM_QUEUE_TIMEOUT_SECONDS:g} giây)")
-                            remaining.clear()
-                            continue
-                        answer = transport.wait(0.1)
-                        if answer is not None and answer[0] in remaining:
-                            handle(remaining.pop(answer[0]), answer[1], answer[2])
-                    ctx.set_state("running")
-                else:
-                    for chunk in todo:
-                        if ctx.cancel.is_set():
-                            raise TaskCancelled
-                        stats["sent"] += 1
-                        try:
-                            text, used_in, used_out = _complete(transport, chunk, ctx.cancel)
-                        except ChunkError as exc:
-                            handle(chunk, None, str(exc))
-                            continue
-                        result["usage"]["input_tokens"] += used_in
-                        result["usage"]["output_tokens"] += used_out
-                        handle(chunk, text, None)
+                        handle(chunk, None, str(exc))
+                        continue
+                    result["usage"]["input_tokens"] += used_in
+                    result["usage"]["output_tokens"] += used_out
+                    handle(chunk, text, None)
         finally:
             if isinstance(transport, LlmQueue):
                 transport.close()

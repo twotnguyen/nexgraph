@@ -1,7 +1,10 @@
+import sqlite3
 import tempfile
 import threading
+from contextlib import closing
 from pathlib import Path
 
+from nexgraph_engine.core.schema.db import connect_sqlite, validate_db_path
 from nexgraph_engine.indexing.index.events import EventBus
 from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 from nexgraph_engine.pipeline.job_manager import JobManager
@@ -32,16 +35,49 @@ class Services:
 
     def _schedule_legacy_pages(self, project_id: str) -> None:
         info = self.registry.get(project_id)
-        if info is not None and info.storage == "in_project" and built_with_legacy(info.path):
+        if info is None:
+            return
+        storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
+        if built_with_legacy(info.path, out_dir=storage_dir):
             self.pages.schedule(project_id)
 
+    @staticmethod
+    def _checkpoint_wal(db_path: Path) -> None:
+        if not db_path.is_file():
+            return
+        try:
+            validate_db_path(db_path)
+            with closing(connect_sqlite(f"{db_path.resolve().as_uri()}?mode=rw", uri=True)) as conn:
+                conn.execute("PRAGMA busy_timeout = 200")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+
+    def _checkpoint_databases(self) -> None:
+        """Cắt sạch WAL của app.db, global.db và graph.db các dự án đã mở khi tắt engine (ENG-09)."""
+        paths: list[Path] = []
+        try:
+            paths.extend(info.graph_db for info in self.registry.list_projects())
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        paths.append(self.data_dir / "global.db")
+        paths.append(self.data_dir / "app.db")
+        seen: set[Path] = set()
+        for db_path in paths:
+            if db_path in seen:
+                continue
+            seen.add(db_path)
+            self._checkpoint_wal(db_path)
+
     def shutdown(self) -> None:
-        """Tắt engine: huỷ/join job nền, hẹn dựng trang và đóng mọi hàng đợi LLM còn mở (REV-19)."""
+        """Tắt engine: đóng kênh SSE, huỷ/join job nền, hẹn dựng trang, đóng hàng đợi LLM và checkpoint WAL."""
+        self.bus.close()
         self.pages.shutdown()
         self.jobs.shutdown()
         for llm_queue in list(self.llm_queues.values()):
             llm_queue.close()
         self.llm_queues.clear()
+        self._checkpoint_databases()
         if self._owned_dir is not None:
             self._owned_dir.cleanup()
 

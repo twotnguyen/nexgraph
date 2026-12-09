@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from nexgraph_engine.core.schema.db import UnsafeDatabasePathError, ensure_safe_nexgraph_path
+
 if TYPE_CHECKING:
     from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -23,8 +25,21 @@ LEGACY_BUILD = "legacy-build"
 GRAPHIFY_COMPAT = "graphify-compat"
 
 
-def _out(root: Path) -> Path:
-    return Path(root) / ".nexgraph"
+def _safe_out_path(root: Path, *parts: str, out_dir: Path | None = None) -> Path:
+    """Trả đường dẫn tệp trạng thái an toàn (chặn symlink `.nexgraph` và marker, BUG-07)."""
+    if out_dir is None:
+        return ensure_safe_nexgraph_path(root, *parts)
+    base = Path(out_dir)
+    if base.is_symlink():
+        raise UnsafeDatabasePathError(f"Từ chối thư mục đầu ra symlink không an toàn: {base}")
+    current = base
+    for part in parts:
+        if not part or part in (".", "..") or "/" in part or "\\" in part or "\x00" in part:
+            raise UnsafeDatabasePathError(f"Thành phần đường dẫn không hợp lệ: {part!r}")
+        current = current / part
+        if current.is_symlink():
+            raise UnsafeDatabasePathError(f"Từ chối tệp mốc symlink không an toàn: {current}")
+    return current
 
 
 def pipeline_mode() -> str:
@@ -42,19 +57,27 @@ def pipeline_mode() -> str:
     return AUTO
 
 
-def built_with_legacy(root: Path) -> bool:
-    return (_out(root) / LEGACY_BUILD).is_file()
+def built_with_legacy(root: Path, *, out_dir: Path | None = None) -> bool:
+    try:
+        marker = _safe_out_path(root, LEGACY_BUILD, out_dir=out_dir)
+    except UnsafeDatabasePathError:
+        return False
+    return marker.is_file()
 
 
-def is_compat_build(root: Path) -> bool:
-    return (_out(root) / GRAPHIFY_COMPAT).is_file()
+def is_compat_build(root: Path, *, out_dir: Path | None = None) -> bool:
+    try:
+        marker = _safe_out_path(root, GRAPHIFY_COMPAT, out_dir=out_dir)
+    except UnsafeDatabasePathError:
+        return False
+    return marker.is_file()
 
 
-def write_build_markers(root: Path, pipeline: str, *, compat: bool = False) -> None:
-    """Ghi/xoá mốc đường dựng trên `.nexgraph/`."""
-    out = _out(root)
-    legacy_marker = out / LEGACY_BUILD
-    compat_marker = out / GRAPHIFY_COMPAT
+def write_build_markers(root: Path, pipeline: str, *, compat: bool = False, out_dir: Path | None = None) -> None:
+    """Ghi/xoá mốc đường dựng trên thư mục lưu trữ (`.nexgraph/` hoặc `app_dir`), luôn qua kiểm symlink."""
+    out = _safe_out_path(root, out_dir=out_dir)
+    legacy_marker = _safe_out_path(root, LEGACY_BUILD, out_dir=out_dir)
+    compat_marker = _safe_out_path(root, GRAPHIFY_COMPAT, out_dir=out_dir)
     if pipeline == LEGACY:
         out.mkdir(parents=True, exist_ok=True)
         legacy_marker.write_text("graph.db dựng bằng đường nhóm; refresh dùng đường nhóm.\n", encoding="utf-8")
@@ -77,12 +100,8 @@ def write_build_markers(root: Path, pipeline: str, *, compat: bool = False) -> N
                 pass
 
 
-def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tuple[bool, bool]:
-    """Quét nhanh cây dự án để xác định `(has_full_support, has_other_code)`.
-
-    Dừng ngay khi gặp tệp `FULL_SUPPORT` đầu tiên (TS/JS/Python/C#/Dart) nên dự án thuộc 5 ngôn ngữ
-    chính chỉ tốn < 1 ms. Bỏ qua các thư mục mặc định, `.gitignore`, `exclude` và symlink giống `discover`.
-    """
+def project_code_counts(root: Path, *, exclude: list[str] | None = None) -> tuple[int, int]:
+    """Đếm số tệp `(full_support_count, other_code_count)` để tránh 1 tệp `.py`/`.js` kéo cả kho Go/Rust sang LEGACY."""
     import pathspec
 
     from nexgraph_engine.adapters.graphify.extract import activate_language_overrides
@@ -106,9 +125,9 @@ def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tup
 
     root = Path(root)
     if not root.is_dir():
-        return False, False
+        return 0, 0
     if is_dart_project(root):
-        return True, False
+        return 1, 0
 
     rc_map = {ext: language_of("x" + target) for ext, target in activate_language_overrides(root).items()}
     language_map = {k: v for k, v in rc_map.items() if v} or None
@@ -118,17 +137,18 @@ def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tup
         user_spec = pathspec.PathSpec.from_lines("gitignore", exclude)
         base_rules = [("", user_spec, _any_pattern(user_spec))]
 
-    has_other = False
+    full_count = 0
+    other_count = 0
 
-    def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> bool:
-        nonlocal has_other
+    def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
+        nonlocal full_count, other_count
         spec = _load_ignore(directory)
         if spec is not None:
             rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
         try:
             entries = sorted(os.scandir(directory), key=lambda e: e.name)
         except OSError:
-            return False
+            return
         for entry in entries:
             if entry.is_symlink() or "\\" in entry.name:
                 continue
@@ -145,25 +165,37 @@ def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tup
                     continue
                 if _ignored(rel + "/", rules):
                     continue
-                if walk(Path(entry.path), rel, rules):
-                    return True
+                walk(Path(entry.path), rel, rules)
             elif is_file:
                 if entry.name.endswith(GENERATED_SUFFIXES):
                     continue
                 if entry.name.lower().endswith(MINIFIED_SUFFIXES) or is_next_static(rel):
                     continue
-                language = language_of(rel, root, language_map)
+                # Không cần đọc đầu tệp (.h/.m đều không nằm trong FULL_SUPPORT), tránh mở hàng nghìn tệp.
+                language = language_of(rel, None, language_map)
                 if language is None or language in CONFIG_LANGUAGES:
                     continue
                 if _ignored(rel, rules):
                     continue
                 if language in FULL_SUPPORT:
-                    return True
-                has_other = True
-        return False
+                    full_count += 1
+                else:
+                    other_count += 1
 
-    has_full = walk(root, "", base_rules)
-    return has_full, has_other
+    walk(root, "", base_rules)
+    return full_count, other_count
+
+
+def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tuple[bool, bool]:
+    """Xác định `(has_full_support, has_other_code)` của cây dự án."""
+    full_count, other_count = project_code_counts(root, exclude=exclude)
+    return full_count > 0, other_count > 0
+
+
+def prefers_legacy_for_auto(root: Path, *, exclude: list[str] | None = None) -> bool:
+    """Chế độ kết hợp mặc định (`auto`): chọn LEGACY khi không có mã ngoài hoặc tệp FULL_SUPPORT chiếm đa số (≥ 50%)."""
+    full_count, other_count = project_code_counts(root, exclude=exclude)
+    return other_count == 0 or full_count >= other_count
 
 
 def has_full_support_files(root: Path, *, exclude: list[str] | None = None) -> bool:
@@ -195,31 +227,34 @@ def store_requires_legacy(store: GraphStore, root: Path) -> bool:
     )
 
 
-def built_pipeline(store: GraphStore, root: Path) -> str | None:
+def built_pipeline(store: GraphStore, root: Path, *, out_dir: Path | None = None) -> str | None:
     """Xác định đường đã dựng `graph.db` hiện tại (`legacy` / `graphify`), hoặc `None` nếu chưa lập chỉ mục."""
     if not store.has_published_graph():
         return None
-    if built_with_legacy(root):
+    if built_with_legacy(root, out_dir=out_dir):
         return LEGACY
     has_repo = store.conn.execute(
         "SELECT 1 FROM nut WHERE loai_nut = 'repository' LIMIT 1"
     ).fetchone() is not None
     if has_repo:
         return LEGACY
-    if (_out(root) / "graph.json").is_file() or is_compat_build(root):
+    try:
+        has_graph_json = _safe_out_path(root, "graph.json", out_dir=out_dir).is_file()
+    except UnsafeDatabasePathError:
+        has_graph_json = False
+    if has_graph_json or is_compat_build(root, out_dir=out_dir):
         return GRAPHIFY
     has_nodes = store.conn.execute("SELECT 1 FROM nut LIMIT 1").fetchone() is not None
     return GRAPHIFY if has_nodes else LEGACY
 
 
-def expected_pipeline(store: GraphStore, root: Path) -> str:
+def expected_pipeline(store: GraphStore, root: Path, *, out_dir: Path | None = None) -> str:
     """Đường lập chỉ mục kỳ vọng cho dự án ở chế độ hiện tại (tôn trọng `NEXGRAPH_PIPELINE` và `graphify-compat`)."""
     mode = pipeline_mode()
     if mode == LEGACY:
         return LEGACY
     if store_requires_legacy(store, root):
         return LEGACY
-    if mode == GRAPHIFY or is_compat_build(root):
+    if mode == GRAPHIFY or is_compat_build(root, out_dir=out_dir):
         return GRAPHIFY
-    has_full, has_other = project_code_support(root, exclude=store.last_exclude())
-    return GRAPHIFY if (not has_full and has_other) else LEGACY
+    return LEGACY if prefers_legacy_for_auto(root, exclude=store.last_exclude()) else GRAPHIFY

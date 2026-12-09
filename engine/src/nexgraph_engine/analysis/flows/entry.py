@@ -11,6 +11,7 @@ ROUTE_RE = re.compile(
     r"^@?\w*\.?(get|post|put|delete|patch|route|all)\b|^@(Get|Post|Put|Delete|Patch|All|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping)\b",
     re.IGNORECASE,
 )
+_MOCK_PATCH_RE = re.compile(r"^@(?:[\w.]*\.)?mock\.patch(?:\.\w+)?\b|^@patch(?:\.\w+)?\b")
 CLI_RE = re.compile(r"^@\w*\.?(command|group)\b|^@click\.")
 EVENT_RE = re.compile(
     r"^@(Subscribe|SubscribeMessage|EventPattern|MessagePattern|OnEvent|Cron|Interval|KafkaListener|\w+\.(task|on_event|middleware|exception_handler))\b"
@@ -28,21 +29,71 @@ class EntryPoint:
     detail: str | None
 
 
+def _paren_delta(line: str) -> int:
+    """Chênh lệch `(số ngoặc đóng - số ngoặc mở)` ngoài chuỗi/chú thích để gom decorator nhiều dòng ngược từ dưới lên."""
+    delta = 0
+    quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch == "#" or (ch == "/" and idx + 1 < len(line) and line[idx + 1] == "/"):
+            break
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch in (")", "]", "}"):
+            delta += 1
+        elif ch in ("(", "[", "{"):
+            delta -= 1
+    return delta
+
+
 def decorators_above(lines: list[str], line_start: int) -> list[str]:
-    """Các dòng decorator đã strip, gần hàm nhất đứng trước, tối đa 6 dòng.
-    
-    Dừng ở dòng đầu tiên không bắt đầu bằng @ và không rỗng, hoặc dòng rỗng.
+    """Các decorator ngay trên hàm (gom cả decorator nhiều dòng), gần hàm nhất đứng trước, tối đa 6 decorator.
+
+    Dừng ở dòng rỗng hoặc dòng mã thông thường không thuộc decorator.
     """
     out: list[str] = []
-    for idx in range(line_start - 2, -1, -1):
+    buf: list[str] = []
+    depth = 0
+    limit = max(-1, line_start - 2 - 30)
+    for idx in range(line_start - 2, limit, -1):
         if idx >= len(lines):
             continue
         line = lines[idx].strip()
-        if not line or not line.startswith("@"):
+        if depth == 0:
+            if not line:
+                break
+            if line.startswith("@"):
+                out.append(line)
+                if len(out) == 6:
+                    break
+                continue
+            delta = _paren_delta(line)
+            if delta > 0:
+                buf = [line]
+                depth = delta
+                continue
             break
-        out.append(line)
-        if len(out) == 6:
-            break
+        if not line or line.startswith(("#", "//")):
+            continue
+        buf.append(line)
+        depth += _paren_delta(line)
+        if depth <= 0:
+            if line.startswith("@"):
+                out.append(" ".join(reversed(buf)))
+                buf = []
+                depth = 0
+                if len(out) == 6:
+                    break
+            else:
+                break
     return out
 
 
@@ -107,8 +158,8 @@ def detect_entry_points(conn: sqlite3.Connection, root: Path, *, only_temp_pks: 
         if MAIN_NAME_RE.match(name):
             kind = "main"
             detail = None
-        # 2. route
-        elif dec := next((d for d in decs if ROUTE_RE.search(d)), None):
+        # 2. route (loại trừ @mock.patch / @patch của unittest.mock)
+        elif dec := next((d for d in decs if ROUTE_RE.search(d) and not _MOCK_PATCH_RE.search(d)), None):
             kind = "route"
             detail = dec.lstrip("@").strip()[:200]
         # 3. cli
