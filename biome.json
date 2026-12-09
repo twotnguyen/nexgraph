@@ -9,16 +9,16 @@
       "recommended": true,
       "a11y": "off",
       "correctness": {
-        "useExhaustiveDependencies": "off",
+        "useExhaustiveDependencies": "error",
         "noVoidTypeReturn": "off"
       },
       "suspicious": {
         "noAssignInExpressions": "off",
         "useIterableCallbackReturn": "off",
         "noShadowRestrictedNames": "off",
-        "noImplicitAnyLet": "off",
+        "noImplicitAnyLet": "error",
         "noControlCharactersInRegex": "off",
-        "noArrayIndexKey": "off"
+        "noArrayIndexKey": "error"
       },
       "security": {
         "noDangerouslySetInnerHtml": "error"

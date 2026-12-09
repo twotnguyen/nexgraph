@@ -82,7 +82,7 @@ it('chiều cao theo tuỳ chọn bố cục: đổi từ Cài đặt hoặc ké
   localStorage.removeItem('nexgraph.terminal.height')
   render(<TerminalPanel projectId="p1" projectPath="/project" newRequest={0} taskRequest={null} hidden={false}
     onHide={() => {}} onCloseAll={() => {}} onOpenFile={() => {}} />)
-  const height = () => document.querySelector<HTMLElement>('.terminal-panel')!.style.getPropertyValue('--terminal-height')
+  const height = () => document.querySelector<HTMLElement>('.terminal-panel')?.style.getPropertyValue('--terminal-height') ?? ''
   expect(height()).toBe('280px')
   act(() => setTerminalHeight(400))
   expect(height()).toBe('400px')

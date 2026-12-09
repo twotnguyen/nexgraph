@@ -1,0 +1,167 @@
+import {
+  consentTargetForSettings,
+  type AgentContextItem,
+  type AgentMode,
+  type AiConsentTarget,
+  type ApprovalRequest,
+  type FileApprovalRequest
+} from '@nexgraph/contracts/agent-types'
+import type { AiSettings, Citation, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import { tr, viSource } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
+import { msg, type Message } from '../../shared/lib/messages'
+import type { AgentInspection } from './useAgentWorkbench'
+
+export interface AgentPanelProps {
+  id?: string
+  projectId: string
+  projectName?: string
+  hidden?: boolean
+  activeFile?: FileContext
+  getEditorContext?: () => AgentContextItem | null
+  graphContext?: AgentContextItem
+  beforePrompt?: () => Promise<void>
+  onInspect?: (inspection: AgentInspection) => void
+  onCloseInspect?: (id: string) => void
+  onClose?: () => void
+  onConnectOpenCode?: () => void
+  onOpenCode: (file: string, line: number, lineEnd?: number) => void
+  onHighlight: (nodes: GraphNode[], edges: GraphEdge[], notice: string | null) => void
+  onOpenSettings: () => void
+  /** Khung đang nằm bên nào; có thì menu ⋯ hiện mục chuyển sang bên kia. */
+  dock?: 'left' | 'right'
+  onToggleDock?: () => void
+  /** NG-ACT-1: câu hỏi điền sẵn từ "Hỏi Nex" (nonce đổi mỗi lần bấm). Không tự gửi. */
+  ask?: { text: string; nonce: number } | null
+  /** GUI-06: trì hoãn gọi IPC khởi động sidecar AI cho tới khi người dùng tương tác với khung AI. */
+  lazy?: boolean
+}
+
+export type AgentViewMode = 'chat' | 'history' | 'settings'
+export type FileContext = { file: string; line: number; lineEnd?: number }
+export type AgentMsg =
+  | { id: number | string; role: 'user'; content: string; context?: FileContext }
+  | { id: number | string; role: 'assistant'; content: string; citations: Citation[]; tools: string[]; error?: boolean }
+export type ImageAttachment = { id: number; name: string; mimeType: string; dataUrl: string }
+export type ComposerDraft = { text: string; context?: FileContext; attachments: AgentContextItem[]; images: ImageAttachment[] }
+export type QueuedPrompt = ComposerDraft & { id: number; target: AiConsentTarget; model: string; sessionId: string | null }
+export type PendingConsent = {
+  question: string
+  target: AiConsentTarget
+  model: string
+  context?: FileContext
+  attachments?: AgentContextItem[]
+  images?: ImageAttachment[]
+  queued?: QueuedPrompt
+}
+
+export const NO_CITATIONS: Citation[] = []
+
+export function slashCommands() {
+  return [
+    { name: 'new', detail: tr('Tạo phiên mới') },
+    { name: 'model', detail: tr('Chọn model') },
+    { name: 'resume', detail: tr('Mở lịch sử trò chuyện') },
+    { name: 'clear', detail: tr('Bắt đầu phiên mới') },
+    { name: 'stop', detail: tr('Dừng trợ lý') },
+    { name: 'login', detail: tr('Kết nối AI') },
+    { name: 'settings', detail: tr('Mở cài đặt') },
+    { name: 'files', detail: tr('Mở cây tệp') },
+    { name: 'terminal', detail: tr('Mở terminal') },
+    { name: 'diff', detail: tr('Mở thay đổi') },
+    { name: 'saved', detail: tr('Tin nhắn đã lưu') }
+  ]
+}
+
+/** Câu hỏi của lượt mà câu trả lời thứ `i` thuộc về. */
+export function questionBefore(msgs: AgentMsg[], i: number): string {
+  for (let j = i - 1; j >= 0; j--) if (msgs[j].role === 'user') return msgs[j].content
+  return ''
+}
+
+export function fileReference(context: FileContext): string {
+  const { file, line, lineEnd } = context
+  if (lineEnd && lineEnd > line) return `${file}:${line}-${lineEnd}`
+  return line > 1 ? `${file}:${line}` : file
+}
+
+export function targetOf(settings: AiSettings): AiConsentTarget | null {
+  return consentTargetForSettings(settings)
+}
+
+export function connectionLabel(settings: AiSettings | null): string {
+  const runtime = settings?.runtime === 'nex' ? 'Nex · ' : ''
+  return runtime + (settings?.freeTier ? tr('OpenCode · Miễn phí')
+    : settings?.provider === 'opencode' ? 'OpenCode Console'
+    : settings?.provider === 'opencode-go' ? 'OpenCode Go'
+    : settings?.provider === 'google' ? 'Gemini · API key'
+    : settings?.provider === 'ollama-local' || settings?.provider === 'ollama' ? tr('Ollama · Trên máy')
+    : settings?.provider === 'openai' ? 'ChatGPT / OpenAI'
+    : settings?.provider === 'openai-codex' ? 'Codex · ChatGPT'
+    : settings?.provider === 'anthropic' ? 'Claude · API key'
+    : settings?.provider === 'openrouter' ? 'OpenRouter · API key'
+    : settings?.provider ?? tr('Chưa có kết nối'))
+}
+
+export function errorCode(e: unknown): string {
+  return e && typeof e === 'object' && 'code' in e ? String(e.code) : ''
+}
+
+export function errorMessage(e: unknown): Message {
+  // Mã cũ có câu riêng trong `chat.errors`; mã mới (conflict, bad_param, …) dịch câu Việt của main qua `errorMsg`
+  // để không lọt tiếng Việt khi giao diện English (review #47 Minor 6). Khoá VI giữ trong `Msg`, dịch lúc render (I1).
+  const key = viSource.chat.errors[errorCode(e)]
+  return key ? msg(key) : errorMsg(e)
+}
+
+export function isFileApproval(value: unknown): value is FileApprovalRequest {
+  if (!value || typeof value !== 'object') return false
+  const request = value as Partial<FileApprovalRequest>
+  return (request.tool === 'edit' || request.tool === 'write')
+    && typeof request.id === 'string' && request.id.trim() !== ''
+    && typeof request.path === 'string' && request.path.trim() !== ''
+    && typeof request.before === 'string' && typeof request.after === 'string'
+}
+
+export function isApproval(value: unknown): value is ApprovalRequest {
+  if (isFileApproval(value)) return true
+  const web = value as Partial<Extract<ApprovalRequest, { tool: 'webfetch' | 'websearch' }>> | null
+  if (web && (web.tool === 'webfetch' || web.tool === 'websearch')) {
+    return typeof web.id === 'string' && !!web.id && typeof web.target === 'string' && web.target.trim() !== ''
+  }
+  const request = value as Partial<Extract<ApprovalRequest, { tool: 'command' }>> | null
+  return !!request && request.tool === 'command' && typeof request.id === 'string' && !!request.id
+    && typeof request.executable === 'string' && Array.isArray(request.args) && request.args.every((arg) => typeof arg === 'string')
+    && typeof request.cwd === 'string' && Number.isFinite(request.timeoutMs)
+}
+
+export const contextLabel = (item: AgentContextItem): string => item.kind === 'file'
+  ? `${item.file}${item.start ? `:${item.start}${item.end && item.end !== item.start ? `-${item.end}` : ''}` : ''}${item.dirty ? ` · ${tr('bản nháp')}` : ''}`
+  : item.label ?? (item.kind === 'node' ? item.nodeId : item.kind === 'flow' ? tr('Luồng {id}', { id: item.flowId }) : item.blockId)
+
+export function readImageFiles(files: File[], nextId: () => number): Promise<ImageAttachment[]> {
+  return Promise.all(files.map((file) => new Promise<ImageAttachment>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => typeof reader.result === 'string'
+      ? resolve({ id: nextId(), name: file.name || tr('Ảnh'), mimeType: file.type, dataUrl: reader.result })
+      : reject(new Error(tr('Không đọc được ảnh.')))
+    reader.onerror = () => reject(new Error(tr('Không đọc được {name}.', { name: file.name })))
+    reader.onabort = () => reject(new Error(tr('Đã hủy đọc {name}.', { name: file.name })))
+    reader.readAsDataURL(file)
+  })))
+}
+
+export type ActiveTurn = {
+  id: number
+  q: string
+  context?: FileContext
+  attachments: AgentContextItem[]
+  images: ImageAttachment[]
+  target: AiConsentTarget
+  model: string
+  sessionId: string | null
+  tools: string[]
+  mode: AgentMode
+  cancelled?: boolean
+  completed?: boolean
+}

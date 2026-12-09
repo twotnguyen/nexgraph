@@ -70,7 +70,7 @@
 }
 
 :root,
-.hosted body {
+:where(.hosted) body {
   --color-fg: var(--color-text);
   --color-map-blue: var(--blue);
   --focus-ring: var(--blue);
@@ -396,9 +396,99 @@
 body {
   margin: 0;
   font-family: var(--font-sans);
+  font-size: 13px;
   color: var(--color-text);
   background: var(--color-bg);
+  -webkit-font-smoothing: antialiased;
 }
+
+h1 {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+button {
+  font: inherit;
+  padding: 6px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+  transition: background-color 130ms, border-color 130ms, color 130ms;
+}
+
+button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--color-border));
+}
+
+button.primary {
+  background: var(--button-primary);
+  border-color: transparent;
+  color: var(--on-primary);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+button.primary:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--button-primary-hover);
+  box-shadow: none;
+}
+
+button.danger { color: var(--color-error-red); background: var(--error-soft); }
+button.danger:hover:not(:disabled) { border-color: var(--color-error-red); }
+
+button.link {
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  color: var(--blue);
+  font-weight: 500;
+}
+
+button.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+input, select, textarea { max-width: 100%; }
+
+input:not([type='checkbox'], [type='radio'], [type='range']),
+select,
+textarea {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  min-width: 0;
+}
+
+::placeholder { color: var(--color-muted); }
+:where(input[type='checkbox'], input[type='radio'], input[type='range']) { accent-color: var(--button-primary); }
 
 .app {
   display: flex;
@@ -441,26 +531,6 @@ body {
 
 .error {
   color: var(--color-error-red);
-}
-
-button {
-  font: inherit;
-  padding: 6px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
-  cursor: pointer;
-}
-
-button.primary {
-  background: var(--color-map-blue);
-  border-color: var(--color-map-blue);
-  color: var(--on-primary);
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .recent {
@@ -1145,8 +1215,8 @@ button:disabled {
   font-size: 13px;
 }
 
-.graph-canvas + .path-notice,
-.path-notice {
+.path-notice,
+.graph-canvas + .path-notice {
   position: absolute;
   z-index: 5;
   bottom: 16px;
@@ -2213,70 +2283,6 @@ button.card:hover:not(:disabled) {
 }
 
 /* ============ Diện mạo 2026-11-14: khung chàm đêm, màu theo thẻ xem ============ */
-body {
-  font-size: 14px;
-  -webkit-font-smoothing: antialiased;
-}
-
-h1 {
-  font-size: 30px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  margin: 0;
-}
-
-h2 {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-button {
-  color: var(--color-text);
-  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s, transform 0.12s;
-}
-
-button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--blue) 45%, var(--color-border));
-}
-
-button:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
-
-button.primary {
-  background: var(--button-primary);
-  border-color: transparent;
-  font-weight: 600;
-  box-shadow: 0 6px 16px -8px var(--blue);
-}
-
-button.primary:hover:not(:disabled) {
-  border-color: transparent;
-  box-shadow: 0 8px 20px -8px var(--violet);
-}
-
-button.link {
-  border: 0;
-  background: transparent;
-  padding: 4px 6px;
-  color: var(--blue);
-  font-weight: 500;
-}
-
-button.link:hover:not(:disabled) {
-  text-decoration: underline;
-}
-
-input,
-textarea {
-  color: var(--color-text);
-  background: var(--color-surface);
-}
-
 .screen > h2 {
   margin: 28px 0 10px;
 }
@@ -2604,16 +2610,6 @@ button.card:hover:not(:disabled) .card-icon {
   min-width: 0;
 }
 
-/* Ô nhập dùng chung (Cài đặt, hộp thoại) */
-input:not([type='checkbox'], [type='radio'], [type='range']),
-select,
-textarea {
-  font: inherit;
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-}
-
 .settings .field {
   margin-top: 14px;
 }
@@ -2681,7 +2677,8 @@ textarea {
 .dot-graph.show-edge-labels .react-flow__edge-textwrapper { opacity: 1; }
 .dot-graph .react-flow__edge-text { font-size: 10px; fill: var(--color-muted); }
 .dot-graph .react-flow__edge-textbg { fill: var(--color-bg); }
-.dot-graph .react-flow__edge:hover .react-flow__edge-path { opacity: 1 !important; stroke-width: 2.2; }
+.dot-graph .react-flow__edge-path { opacity: var(--edge-opacity, 0.8); }
+.dot-graph .react-flow__edge:hover .react-flow__edge-path { opacity: 1; stroke-width: 2.2; }
 
 /* Ô chữ nhật cho sơ đồ khối (Kiến trúc) và chuỗi bước (Luồng, đường đi): tên nằm trong ô. */
 .box-node {
@@ -2710,7 +2707,7 @@ textarea {
 /* Rê chuột vào một nút: phần không liên quan mờ đi, cạnh nối với nút đó đậm lên. */
 .dot-graph .react-flow__node.dim { opacity: 0.22; }
 .dot-graph .react-flow__edge.dim { opacity: 0.1; }
-.dot-graph .react-flow__edge.lit .react-flow__edge-path { opacity: 1 !important; stroke-width: 2; }
+.dot-graph .react-flow__edge.lit .react-flow__edge-path { opacity: 1; stroke-width: 2; }
 .dot-graph .react-flow__edge.lit .react-flow__edge-textwrapper { opacity: 1; }
 .dot-graph .react-flow__node, .dot-graph .react-flow__edge { transition: opacity 0.12s; }
 
@@ -2729,7 +2726,7 @@ textarea {
   padding: 10px;
 }
 .arch-canvas .relations::before { content: attr(aria-label); font-weight: 600; font-size: 12px; color: var(--color-muted); padding: 0 2px 4px; }
-.arch-canvas:has(.relations) .react-flow { width: calc(100% - 232px) !important; } /* React Flow đặt width inline */
+.arch-canvas:has(.relations) .react-flow { max-width: calc(100% - 232px); } /* Ràng buộc max-width thay vì ghi đè inline width của React Flow */
 .arch-canvas:has(.relations) .evidence-popover { right: 248px; }
 
 /* Nút đóng bảng công cụ (chỉ có khi chạy trong nền, nơi không còn dải icon để bật/tắt). */
@@ -2752,8 +2749,6 @@ textarea {
 .panel-close:hover { background: var(--track); color: var(--color-text); }
 
 /* Khung ứng dụng, trạng thái và biểu mẫu dùng chung. */
-body { font-size: 13px; }
-
 .workbench-bar {
   display: flex;
   align-items: center;
@@ -2792,42 +2787,6 @@ body { font-size: 13px; }
 .theme-toggle { gap: 6px; height: 24px; padding: 0 8px; color: var(--color-muted); border: 0; border-radius: 6px; background: transparent; font-size: 12px; }
 .theme-toggle:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 7%, transparent); }
 .icon-button { min-width: 30px; padding: 5px; }
-
-button {
-  color: var(--color-text);
-  border-radius: 5px;
-  transition: background-color 130ms, border-color 130ms, color 130ms;
-}
-
-button.primary {
-  background: var(--button-primary);
-  border-color: transparent;
-  color: var(--on-primary);
-  box-shadow: none;
-}
-
-button.primary:hover:not(:disabled) {
-  background: var(--button-primary-hover);
-  box-shadow: none;
-}
-
-button.danger { color: var(--color-error-red); background: var(--error-soft); }
-button.danger:hover:not(:disabled) { border-color: var(--color-error-red); }
-
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline-color: var(--focus-ring);
-}
-
-select, textarea, input:not([type='checkbox'], [type='radio'], [type='range']) {
-  color: var(--color-text);
-  background: var(--color-surface);
-  min-width: 0;
-  border-radius: 5px;
-}
-
-input, select, textarea { max-width: 100%; }
-::placeholder { color: var(--color-muted); }
-:where(input[type='checkbox'], input[type='radio'], input[type='range']) { accent-color: var(--button-primary); }
 
 /* backwards, không both: animation transform giữ sau khi chạy làm .screen thành khung chứa của position:fixed (hộp thoại bị cuộn theo trang). */
 .app > .screen { animation: screen-enter 150ms ease-out backwards; }
@@ -2994,9 +2953,13 @@ dialog.modal::backdrop { background: var(--overlay); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi transition/animation. */
     animation-duration: .01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi animation-iteration-count. */
     animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần thắng mọi transition-duration. */
     transition-duration: .01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: chuẩn giảm chuyển động toàn ứng dụng cần tắt smooth scroll. */
     scroll-behavior: auto !important;
   }
   /* Monaco đo kích thước widget tràn bằng getBoundingClientRect() ngay trong task đặt lại kích thước:
@@ -3008,7 +2971,9 @@ dialog.modal::backdrop { background: var(--overlay); }
   .monaco-editor *,
   .monaco-editor *::before,
   .monaco-editor *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: bắt buộc 0s để ghi đè 0.01ms ở trên khi Monaco đo kích thước hover widget. */
     transition-duration: 0s !important;
+    /* biome-ignore lint/complexity/noImportantStyles: bắt buộc 0s để ghi đè 0.01ms ở trên khi Monaco đo kích thước hover widget. */
     animation-duration: 0s !important;
   }
 }
@@ -3133,7 +3098,8 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 
 /* 1. Graph: ẩn nhãn cạnh hàng loạt khi rê nút trung tâm (god node > 12 cạnh), chỉ hiện nhãn cạnh đang rê trực tiếp. */
 .dot-graph[data-dense] .react-flow__edge.lit .react-flow__edge-textwrapper { opacity: 0; }
-.dot-graph .react-flow__edge:hover .react-flow__edge-textwrapper { opacity: 1 !important; }
+.dot-graph[data-dense] .react-flow__edge.lit:hover .react-flow__edge-textwrapper,
+.dot-graph .react-flow__edge:hover .react-flow__edge-textwrapper { opacity: 1; }
 
 /* Dòng năng lượng mượt dọc cạnh nổi bật (Luồng, đường đi, AI tô sáng) + vòng nhịp nhẹ trên nút đang chọn. */
 .dot-graph .react-flow__edge.animated .react-flow__edge-path {
@@ -3373,7 +3339,7 @@ dialog.modal > footer { margin: 12px -12px -12px; }
   :is(.modal-backdrop > .modal, dialog.modal),
   .player-progress > span,
   .tour-progress > span {
-    animation: none !important;
-    transition: none !important;
+    animation: none;
+    transition: none;
   }
 }

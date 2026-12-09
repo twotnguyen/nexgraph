@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { installExtension, removeExtension, useExtensions } from '../extensions/extensions'
-import { errorText } from '../../shared/lib/errorText'
 import { tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'

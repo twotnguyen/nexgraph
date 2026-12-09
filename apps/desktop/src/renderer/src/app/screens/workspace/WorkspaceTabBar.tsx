@@ -87,11 +87,19 @@ export function WorkspaceTabBar({
 
   // Vạch trượt dưới thanh tab + phát hiện tràn ngang để bật nút cuộn trái/phải.
   useLayoutEffect(() => {
+    void tab
+    void hasPages
+    void prsAvailable
+    void orderedFiles
+    void previews
+    void diffs
+    void inspections
+    void multiBuffers
     const list = tabList.current
     if (!list) return
     const position = () => {
       const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      if (active && active.getBoundingClientRect && list.getBoundingClientRect) {
+      if (active?.getBoundingClientRect && list.getBoundingClientRect) {
         const base = list.getBoundingClientRect()
         const item = active.getBoundingClientRect()
         const tone = active.dataset.tone
@@ -115,6 +123,9 @@ export function WorkspaceTabBar({
   }, [tab, hasPages, prsAvailable, orderedFiles, previews, diffs, inspections, multiBuffers])
 
   useEffect(() => {
+    void tab
+    void orderedFiles.length
+    void previews.length
     const active = tabList.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
     active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [tab, orderedFiles.length, previews.length])
@@ -135,6 +146,7 @@ export function WorkspaceTabBar({
   }
 
   useEffect(() => {
+    void tab
     if (!focusTabAfterClose.current) return
     focusTabAfterClose.current = false
     tabList.current?.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]')?.focus()

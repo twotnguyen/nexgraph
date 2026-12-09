@@ -41,8 +41,8 @@ export function SplitEditor({ projectId, file, locked = false, onClose }: { proj
     }
   }, [file, projectId])
 
-  useEffect(() => { mirror.current?.setVim(vim ? vimNode : null) }, [vim, vimNode, missing])
-  useEffect(() => { mirror.current?.setReadOnly(locked) }, [locked, missing])
+  useEffect(() => { void missing; mirror.current?.setVim(vim ? vimNode : null) }, [vim, vimNode, missing])
+  useEffect(() => { void missing; mirror.current?.setReadOnly(locked) }, [locked, missing])
 
   return (
     <div className="code-viewer editor-tab editor-side" data-mirror-file={file}>

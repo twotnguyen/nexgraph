@@ -1,0 +1,733 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  sameConsentTarget,
+  type AgentContextItem,
+  type AgentMode,
+  type AiConsentTarget,
+  type ApprovalRequest,
+  type ModelInfo
+} from '@nexgraph/contracts/agent-types'
+import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
+import { tr, vi } from '../../i18n/strings'
+import { runCommand } from '../../shared/lib/commands'
+import { errorMsg } from '../../shared/lib/errorText'
+import { msg, msgError, msgText, type Message } from '../../shared/lib/messages'
+import { confirmAction } from '../../shared/ui/ConfirmDialog'
+import { announceAgent } from './agentNotify'
+import {
+  errorCode,
+  errorMessage,
+  fileReference,
+  isApproval,
+  slashCommands,
+  targetOf,
+  type ActiveTurn,
+  type AgentMsg,
+  type AgentPanelProps,
+  type AgentViewMode,
+  type ComposerDraft,
+  type FileContext,
+  type ImageAttachment,
+  type PendingConsent,
+  type QueuedPrompt
+} from './agentPanelModel'
+import { matchProfile, useAgentProfiles, type AgentProfile } from './agentProfiles'
+import { removeQueued, replaceQueued, takeQueued } from './composer'
+import { highlightFlow } from './highlightFlow'
+import { useAgentWorkbench } from './useAgentWorkbench'
+
+/** Bộ điều phối phiên, lượt chạy, hàng đợi, duyệt thao tác và đồng bộ IPC cho AgentPanel. */
+export function useAgentController({
+  projectId,
+  projectName = projectId,
+  hidden,
+  lazy = false,
+  activeFile,
+  getEditorContext,
+  beforePrompt,
+  onCloseInspect,
+  onHighlight,
+  onOpenSettings,
+  ask
+}: AgentPanelProps) {
+  const [activated, setActivated] = useState(!lazy || !!ask)
+  const dormant = !activated
+  const [view, setView] = useState<AgentViewMode>('chat')
+  const [cfg, setCfg] = useState<AiSettings | null>(null)
+  const [msgs, setMsgs] = useState<AgentMsg[]>([])
+  const [text, setText] = useState('')
+  const [fileContext, setFileContext] = useState<FileContext>()
+  const [attachments, setAttachments] = useState<AgentContextItem[]>([])
+  const [images, setImages] = useState<ImageAttachment[]>([])
+  const [queue, setQueue] = useState<QueuedPrompt[]>([])
+  const [editingQueue, setEditingQueue] = useState<{ id: number; draft: ComposerDraft } | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const [stagingImages, setStagingImages] = useState(false)
+  const [cursor, setCursor] = useState(0)
+  const [queueWake, setQueueWake] = useState(0)
+  const [connect, setConnect] = useState(false)
+  const [savedOpen, setSavedOpen] = useState(false)
+  const [models, setModels] = useState<ModelInfo[]>([])
+  const [busy, setBusy] = useState(false)
+  const [tool, setTool] = useState<string | null>(null)
+  const [error, setError] = useState<Message | null>(null)
+  const [consent, setConsent] = useState<PendingConsent | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [openTools, setOpenTools] = useState<number | string | null>(null)
+  const [draft, setDraft] = useState('')
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
+  const [mode, setMode] = useState<AgentMode | null>(null)
+  const [changingMode, setChangingMode] = useState(!lazy || !!ask)
+  const profiles = useAgentProfiles()
+  const [disabledTools, setDisabledToolsState] = useState<string[]>([])
+
+  const pendingSubmit = useRef(false)
+  const modeRef = useRef<AgentMode | null>(null)
+  const modePending = useRef(!lazy || !!ask)
+  const turn = useRef<ActiveTurn | null>(null)
+  const turnSeq = useRef(0)
+  const queueSeq = useRef(0)
+  const queueRef = useRef<QueuedPrompt[]>([])
+  const queueReady = useRef(false)
+  const activeRun = useRef<Promise<void> | null>(null)
+  const composerRef = useRef<ComposerDraft>({ text: '', attachments: [], images: [] })
+  composerRef.current = { text, context: fileContext, attachments, images }
+  const failedTurns = useRef(new Set<number>())
+  const editWarned = useRef(false)
+  const mounted = useRef(true)
+  const projectGeneration = useRef(0)
+  const visible = useRef(!hidden)
+  visible.current = !hidden
+  const alertTitle = useRef(projectName)
+  const scope = useRef<AiConsentTarget | null>(null)
+  const operation = useRef<number | null>(null)
+  const operationSeq = useRef(0)
+  const refreshWanted = useRef(false)
+  const refreshNow = useRef<() => void>(() => {})
+  const messagesRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const modelSelectRef = useRef<HTMLSelectElement>(null)
+  const followMessages = useRef(true)
+  const lastAskNonce = useRef<number | null>(null)
+  const editingQueueRef = useRef(editingQueue)
+  editingQueueRef.current = editingQueue
+  const consentRef = useRef(consent)
+  consentRef.current = consent
+
+  const activate = useCallback(() => {
+    setActivated((cur) => {
+      if (cur) return cur
+      modePending.current = true
+      setChangingMode(true)
+      return true
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!activated) return
+    let live = true
+    window.nexgraph.agent.getDisabledTools?.(projectId).then((tools) => { if (live) setDisabledToolsState(tools) }).catch(() => {})
+    return () => { live = false }
+  }, [projectId, activated])
+
+  const work = useAgentWorkbench(projectId, (snapshot) => {
+    if (turn.current || operation.current !== null) return
+    setMsgs(snapshot.messages.map((message) => message.role === 'user'
+      ? { id: message.id, role: 'user', content: message.text }
+      : { id: message.id, role: 'assistant', content: message.text, citations: message.citations, tools: message.tools.map((item) => item.name) }))
+    setApprovals([])
+    setOpenTools(null)
+    modeRef.current = snapshot.mode
+    setMode(snapshot.mode)
+    if (snapshot.mode === 'edit') editWarned.current = true
+  }, activated)
+
+  const workRef = useRef(work)
+  workRef.current = work
+  const sessionIdRef = useRef(work.sessionId)
+  const activeTarget = targetOf(cfg ?? { baseUrl: '', model: '', hasKey: false })
+  const sessionQueue = queue.filter((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, activeTarget))
+  useEffect(() => { sessionIdRef.current = work.sessionId }, [work.sessionId])
+
+  const setComposer = useCallback((value: ComposerDraft) => {
+    composerRef.current = value
+    setText(value.text)
+    setFileContext(value.context)
+    setAttachments(value.attachments)
+    setImages(value.images)
+    setCursor(value.text.length)
+  }, [])
+
+  // NG-ACT-1: "Hỏi Nex" từ trang đồ thị điền câu hỏi + ngữ cảnh vào ô soạn, focus, không tự gửi.
+  useEffect(() => {
+    if (!ask || lastAskNonce.current === ask.nonce) return
+    lastAskNonce.current = ask.nonce
+    activate()
+    setView('chat')
+    setComposer({ text: ask.text, attachments: [], images: [] })
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }, [ask, activate, setComposer])
+
+  const updateQueue = useCallback((update: (current: QueuedPrompt[]) => QueuedPrompt[]) => {
+    queueRef.current = update(queueRef.current)
+    setQueue(queueRef.current)
+  }, [])
+
+  const queuePrompt = useCallback((value: ComposerDraft, target: AiConsentTarget, model: string, sessionId: string | null): QueuedPrompt =>
+    ({ ...value, id: ++queueSeq.current, target, model, sessionId }), [])
+
+  useEffect(() => {
+    void msgs
+    void draft
+    void busy
+    if (hidden || !followMessages.current || !messagesRef.current) return
+    messagesRef.current.scrollTop = messagesRef.current.scrollHeight
+  }, [hidden, msgs, draft, busy])
+
+  const applySettings = useCallback((settings: AiSettings) => {
+    const target = targetOf(settings)
+    if (scope.current && !sameConsentTarget(scope.current, target)) {
+      const currentEdit = editingQueueRef.current
+      if (currentEdit) { setComposer(currentEdit.draft); setEditingQueue(null) }
+      queueReady.current = false
+      workRef.current.invalidate()
+      setMsgs([])
+      setApprovals([])
+      setOpenTools(null)
+      failedTurns.current.clear()
+      void workRef.current.restore().catch((e) => { if (mounted.current) setError(errorMessage(e)) })
+    }
+    scope.current = target
+    setCfg(settings)
+    return target
+  }, [setComposer])
+
+  const end = useCallback(() => {
+    turn.current = null
+    setApprovals([])
+    setBusy(false)
+    setTool(null)
+    setDraft('')
+    if (refreshWanted.current) refreshNow.current()
+  }, [])
+
+  const fail = useCallback((q: string, message: Message) => {
+    const current = turn.current
+    const id = current?.id ?? ++turnSeq.current
+    if (failedTurns.current.has(id)) return
+    failedTurns.current.add(id)
+    const continueQueue = !!current && sameConsentTarget(scope.current, current.target) && !!queueRef.current.some((item) => item.sessionId === current.sessionId && sameConsentTarget(item.target, current.target))
+    if (current) current.completed = continueQueue
+    // Tin lỗi là một bubble riêng: không đánh giá/trích dẫn, và câu lỗi chỉ hiện một lần (A1 F5).
+    setMsgs((cur) => [...cur, { id, role: 'assistant', content: msgText(message), citations: [], tools: [], error: true }])
+    if (current) {
+      const failed = { text: q, context: current.context, attachments: current.attachments, images: current.images }
+      const composing = composerRef.current
+      if (continueQueue && !composing.text.trim() && !composing.context && !composing.attachments.length && !composing.images.length) setComposer(failed)
+      else if (continueQueue || composing.text.trim() || composing.context || composing.attachments.length || composing.images.length)
+        updateQueue((items) => [...items, queuePrompt(failed, current.target, current.model, current.sessionId)])
+      else setComposer(failed)
+    }
+    end()
+  }, [end, queuePrompt, setComposer, updateQueue])
+
+  useEffect(() => {
+    projectGeneration.current++
+    mounted.current = true
+    if (!activated) return () => { mounted.current = false }
+    let alive = true
+    let read = 0
+    const refresh = () => {
+      if (operation.current !== null || turn.current) { refreshWanted.current = true; return }
+      refreshWanted.current = false
+      const which = ++read
+      const beforeSubmit = operationSeq.current
+      const stillCurrent = () => alive && which === read && beforeSubmit === operationSeq.current && !turn.current
+      void window.nexgraph.ai.getSettings().then((s) => {
+        if (stillCurrent()) applySettings(s)
+      }).catch((e) => {
+        if (!stillCurrent()) return
+        applySettings({ baseUrl: '', model: '', hasKey: false })
+        setError(errorMessage(e))
+      })
+      void window.nexgraph.auth.models().then((items) => {
+        if (alive && which === read) setModels(items)
+      }).catch(() => {})
+    }
+    refreshNow.current = refresh
+    refresh()
+    window.addEventListener('focus', refresh)
+    const offModels = window.nexgraph.auth.onModelsChanged(() => refresh())
+    window.nexgraph.agent.getMode(projectId).then((m) => {
+      if (!alive) return
+      if (m === 'edit') editWarned.current = true
+      modeRef.current = m
+      setMode(m)
+    }).catch(() => {
+      if (alive) setError(msg('Không cập nhật được chế độ trợ lý. Hãy chọn lại chế độ.'))
+    }).finally(() => {
+      if (!alive) return
+      modePending.current = false
+      setChangingMode(false)
+    })
+    const off = window.nexgraph.agent.onEvent((pid, e) => {
+      const t = turn.current
+      if (!mounted.current || pid !== projectId) return
+      if (e.type === 'approval') {
+        const { request } = e
+        if (!t || !isApproval(request)) return
+        const web = request.tool === 'webfetch' || request.tool === 'websearch'
+        if (!web && (t.mode !== 'edit' || modeRef.current !== 'edit' || modePending.current)) return
+        setApprovals((cur) => (cur.some((a) => a.id === request.id) ? cur : [...cur, request]))
+        announceAgent('approval', alertTitle.current)
+        return
+      }
+      if (e.type === 'approval_closed') {
+        setApprovals((cur) => cur.filter((a) => a.id !== e.id))
+        return
+      }
+      if (e.type === 'session' && t && t.sessionId === null) {
+        t.sessionId = e.sessionId
+        sessionIdRef.current = e.sessionId
+        updateQueue((items) => items.map((item) => item.sessionId === null && sameConsentTarget(item.target, t.target) ? { ...item, sessionId: e.sessionId } : item))
+        return
+      }
+      if (!t) return
+      if (t.cancelled) {
+        if (e.type === 'done' || e.type === 'error') end()
+        return
+      }
+      if (e.type === 'write_conflict') {
+        if (t.mode === 'edit') setError(errorMsg(e))
+        return
+      }
+      if (e.type === 'tool' && e.status === 'start') {
+        t.tools.push(e.name)
+        setTool(e.name)
+      } else if (e.type === 'text') setDraft((d) => d + e.delta)
+      else if (e.type === 'done') {
+        t.completed = true
+        setMsgs((cur) => [...cur, { id: t.id, role: 'assistant', content: e.text, citations: e.citations, tools: t.tools }])
+        end()
+        announceAgent('done', alertTitle.current)
+      } else if (e.type === 'error') {
+        if (e.code !== 'ai_cancelled') announceAgent('error', alertTitle.current)
+        const textMsg = msgText(errorMessage({ code: e.code, message: e.message }))
+        fail(t.q, `${textMsg}${e.detail ? ` — ${e.detail}` : ''}`)
+      }
+    })
+    return () => {
+      alive = false
+      projectGeneration.current++
+      mounted.current = false
+      operation.current = null
+      refreshNow.current = () => {}
+      if (turn.current) void window.nexgraph.agent.abort(projectId)
+      turn.current = null
+      window.removeEventListener('focus', refresh)
+      offModels()
+      off()
+    }
+  }, [projectId, activated, applySettings, end, fail, updateQueue])
+
+  useEffect(() => {
+    if (!hidden) return
+    const queued = consentRef.current?.queued
+    if (queued) updateQueue((items) => [queued, ...items])
+    operation.current = null
+    setConsent(null)
+    setChecking(false)
+  }, [hidden, updateQueue])
+
+  const configured = !!cfg && !!targetOf(cfg)
+  const availableModels = models.filter((model) => model.provider === cfg?.provider)
+  const toolsUnavailable = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)?.supportsTools === false
+
+  const isCurrent = (opId: number) => mounted.current && visible.current && operation.current === opId
+  const begin = () => {
+    if (!visible.current || operation.current !== null || turn.current || activeRun.current || modePending.current || !modeRef.current || work.pending || work.loading || (modeRef.current === 'edit' && toolsUnavailable)) return null
+    const opId = ++operationSeq.current
+    work.invalidate()
+    operation.current = opId
+    setChecking(true)
+    setError(null)
+    return opId
+  }
+
+  const finish = (opId: number) => {
+    if (!isCurrent(opId)) return
+    operation.current = null
+    setChecking(false)
+    if (refreshWanted.current) refreshNow.current()
+  }
+
+  const pickMode = async (m: AgentMode) => {
+    if (m === modeRef.current || modePending.current || operation.current !== null || consent || !visible.current || work.pending || work.loading) return
+    if (m === 'edit' && turn.current) return
+    if (m === 'edit' && !editWarned.current) {
+      if (!(await confirmAction({ message: vi.agent.editWarn, confirmLabel: tr('Chuyển sang Sửa') }))) return
+      editWarned.current = true
+    }
+    modePending.current = true
+    setChangingMode(true)
+    setError(null)
+    try {
+      await window.nexgraph.agent.setMode(projectId, m)
+      if (!mounted.current) return
+      modeRef.current = m
+      setMode(m)
+      if (m !== 'edit') setApprovals([])
+    } catch {
+      if (!mounted.current) return
+      modeRef.current = null
+      setMode(null)
+      setApprovals([])
+      setError(msg('Không cập nhật được chế độ trợ lý. Hãy chọn lại chế độ.'))
+    } finally {
+      modePending.current = false
+      if (mounted.current) setChangingMode(false)
+    }
+  }
+
+  const activeProfile = matchProfile(profiles, mode, disabledTools)
+  const applyTools = async (tools: string[]) => {
+    if (!window.nexgraph.agent.setDisabledTools || (tools.length === 0 && disabledTools.length === 0)) return
+    await window.nexgraph.agent.setDisabledTools(projectId, tools)
+    if (mounted.current) setDisabledToolsState(tools)
+  }
+  const pickProfile = async (profile: AgentProfile | null, m: AgentMode) => {
+    try {
+      await applyTools(profile?.disabledTools ?? [])
+    } catch {
+      setError(msg('Không cập nhật được chế độ trợ lý. Hãy chọn lại chế độ.'))
+      return
+    }
+    await pickMode(m)
+  }
+
+  const run = (value: ComposerDraft, target: AiConsentTarget, model: string, clearComposer: boolean) => {
+    const activeMode = modeRef.current
+    if (!activeMode) return
+    const question = value.text.trim() || (value.images.length ? tr('Hãy xem hình ảnh đính kèm.') : tr('Hãy xem ngữ cảnh đính kèm.'))
+    const turnId = ++turnSeq.current
+    const current: ActiveTurn = { id: turnId, q: question, context: value.context, attachments: value.attachments, images: value.images, target, model, sessionId: work.sessionId, tools: [], mode: activeMode, cancelled: false, completed: false }
+    turn.current = current
+    followMessages.current = true
+    setMsgs((cur) => [...cur, { id: turnId, role: 'user', content: question, context: value.context }])
+    if (clearComposer) setComposer({ text: '', attachments: [], images: [] })
+    setError(null)
+    setBusy(true)
+    setTool(null)
+    setDraft('')
+    const task = (async () => {
+      try {
+        await beforePrompt?.()
+        if (!mounted.current || turn.current !== current || current.cancelled) return
+        const prompt = value.context ? `${question}\n\n${vi.chat.filePrompt(fileReference(value.context))}` : question
+        const imagePayload = value.images.map((image) => ({ mimeType: image.mimeType, data: image.dataUrl.slice(image.dataUrl.indexOf(',') + 1) }))
+        if (value.attachments.length || imagePayload.length) await window.nexgraph.agent.prompt(projectId, prompt, target, {
+          ...(value.attachments.length ? { context: value.attachments } : {}),
+          ...(imagePayload.length ? { images: imagePayload } : {})
+        })
+        else await window.nexgraph.agent.prompt(projectId, prompt, target)
+      } catch (e) {
+        if (!mounted.current || turn.current !== current || current.cancelled) return
+        if (errorCode(e) === 'ai_provider_changed') setMsgs((cur) => cur.filter((m) => m.id !== turnId))
+        fail(question, errorMessage(e))
+      }
+    })()
+    activeRun.current = task
+    void task.finally(() => {
+      if (activeRun.current !== task) return
+      activeRun.current = null
+      if (!mounted.current) return
+      if (turn.current === current && current.cancelled) end()
+      if (current.completed && !current.cancelled) queueReady.current = true
+      setQueueWake((count) => count + 1)
+    })
+  }
+
+  const sendDraft = async (value: ComposerDraft, queued?: QueuedPrompt) => {
+    const opId = begin()
+    if (opId === null) {
+      if (queued) updateQueue((items) => [queued, ...items])
+      return
+    }
+    try {
+      const settings = await window.nexgraph.ai.getSettings()
+      if (!isCurrent(opId)) {
+        if (queued && mounted.current) updateQueue((items) => [queued, ...items])
+        return
+      }
+      const selected = targetOf(settings)
+      if (queued && (!sameConsentTarget(selected, queued.target) || settings.model !== queued.model || queued.sessionId !== sessionIdRef.current))
+        throw new Error(tr('Phiên hoặc model đã thay đổi. Hãy kiểm tra tin trong hàng đợi trước khi gửi.'))
+      const target = applySettings(settings)
+      if (!target) throw msgError('Chưa cấu hình trợ lý AI. Mọi tính năng khác vẫn dùng được.')
+      const allowed = await window.nexgraph.ai.hasConsent(projectId, target)
+      if (!isCurrent(opId)) {
+        if (queued && mounted.current) updateQueue((items) => [queued, ...items])
+        return
+      }
+      if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra tin trong hàng đợi trước khi gửi.'))
+      if (allowed) run(value, target, settings.model, !queued)
+      else setConsent({ question: value.text, target, model: settings.model, context: value.context, attachments: value.attachments, images: value.images, queued })
+    } catch (e) {
+      if (isCurrent(opId)) {
+        if (queued) updateQueue((items) => [queued, ...items])
+        setError(errorMessage(e))
+      }
+    } finally {
+      finish(opId)
+    }
+  }
+
+  const stop = () => {
+    queueReady.current = false
+    const current = turn.current
+    const running = activeRun.current
+    if (current) current.cancelled = true
+    setStopping(true)
+    void window.nexgraph.agent.abort(projectId).catch((e) => { if (mounted.current) setError(errorMessage(e)) }).finally(() => {
+      if (!mounted.current) return
+      if (turn.current === current) end()
+      if (activeRun.current === running) activeRun.current = null
+      setStopping(false)
+    })
+  }
+
+  const executeSlash = (name: string, erase = true) => {
+    if (['new', 'clear', 'model', 'resume', 'login'].includes(name) && (busy || !!activeRun.current || checking || work.pending || work.loading)) {
+      setError(msg('Dừng trợ lý trước khi đổi phiên hoặc model.'))
+      return false
+    }
+    if (erase) setComposer({ ...composerRef.current, text: '' })
+    if (name === 'new' || name === 'clear') { void work.create(); setView('chat') }
+    else if (name === 'resume') { setView('history'); void work.refresh().catch((e) => setError(errorMessage(e))) }
+    else if (name === 'model') {
+      if (!modelSelectRef.current) setError(msg('Chưa có danh sách model. Hãy kết nối AI trước.'))
+      else { modelSelectRef.current.focus(); modelSelectRef.current.showPicker?.() }
+    } else if (name === 'stop') stop()
+    else if (name === 'login') setConnect(true)
+    else if (name === 'settings') onOpenSettings()
+    else if (name === 'files') runCommand('explorer.toggle')
+    else if (name === 'terminal') runCommand('terminal.toggle')
+    else if (name === 'diff') runCommand('changes.toggle')
+    else if (name === 'saved') setSavedOpen(true)
+    return true
+  }
+
+  const submit = async () => {
+    const value = composerRef.current
+    if (consent || operation.current !== null || !visible.current || stopping || stagingImages) return
+    if (!value.text.trim() && !value.context && !value.attachments.length && !value.images.length) return
+    if (editingQueue) {
+      const existingItem = queueRef.current.find((item) => item.id === editingQueue.id)
+      if (existingItem) updateQueue((items) => replaceQueued(items, editingQueue.id, { ...existingItem, ...value, id: editingQueue.id }))
+      setComposer(editingQueue.draft)
+      setEditingQueue(null)
+      setQueueWake((count) => count + 1)
+      return
+    }
+    const command = value.text.trim().match(/^\/([\w-]+)$/)?.[1]
+    if (!value.attachments.length && !value.images.length && !value.context && command && slashCommands().some((item) => item.name === command)) {
+      executeSlash(command)
+      return
+    }
+    if (!activated || modePending.current || !modeRef.current || work.loading) {
+      pendingSubmit.current = true
+      activate()
+      return
+    }
+    const selectedModel = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)
+    if (value.images.length && selectedModel?.supportsImages === false) { setError(msg('Model hiện tại không nhận ảnh. Hãy đổi sang model hỗ trợ hình ảnh.')); return }
+    if (busy || activeRun.current || queueRef.current.some((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, scope.current))) {
+      const target = scope.current
+      if (!target || !cfg?.model) { setError(msg('Chưa cấu hình trợ lý AI. Mọi tính năng khác vẫn dùng được.')); return }
+      updateQueue((items) => [...items, queuePrompt(value, target, cfg.model, turn.current?.sessionId ?? sessionIdRef.current)])
+      setComposer({ text: '', attachments: [], images: [] })
+      if (!busy && !activeRun.current) { queueReady.current = true; setQueueWake((count) => count + 1) }
+      return
+    }
+    await sendDraft(value)
+  }
+
+  const confirmConsent = async (pending: PendingConsent) => {
+    const opId = begin()
+    if (opId === null) return
+    setConsent(null)
+    const queued = pending.queued
+    try {
+      const settings = await window.nexgraph.ai.getSettings()
+      if (!isCurrent(opId)) { if (queued && mounted.current) updateQueue((items) => [queued, ...items]); return }
+      const current = applySettings(settings)
+      if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra lại tin trong hàng đợi.'))
+      if (!sameConsentTarget(current, pending.target) || settings.model !== pending.model)
+        throw msgError('Nhà cung cấp hoặc model AI đã thay đổi. Hãy kiểm tra lại rồi gửi câu hỏi.')
+      await window.nexgraph.ai.grantConsent(projectId, pending.target)
+      if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra lại tin trong hàng đợi.'))
+      if (isCurrent(opId)) run({ text: pending.question, context: pending.context, attachments: pending.attachments ?? [], images: pending.images ?? [] }, pending.target, pending.model, !queued)
+      else if (queued && mounted.current) updateQueue((items) => [queued, ...items])
+    } catch (e) {
+      if (isCurrent(opId)) {
+        if (queued) updateQueue((items) => [queued, ...items])
+        setError(errorMessage(e))
+      }
+    } finally {
+      finish(opId)
+    }
+  }
+
+  const sendDraftRef = useRef(sendDraft)
+  sendDraftRef.current = sendDraft
+  const submitRef = useRef(submit)
+  submitRef.current = submit
+
+  useEffect(() => {
+    if (!editingQueue) return
+    const item = queueRef.current.find((entry) => entry.id === editingQueue.id)
+    if (item && (item.sessionId !== work.sessionId || !sameConsentTarget(item.target, activeTarget))) {
+      setComposer(editingQueue.draft)
+      setEditingQueue(null)
+    }
+  }, [editingQueue, work.sessionId, activeTarget, setComposer])
+
+  useEffect(() => {
+    void queueWake
+    if (!queueReady.current || busy || activeRun.current || operation.current !== null || checking || stopping || consent || hidden || work.pending || work.loading) return
+    const next = takeQueued(queue.filter((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, scope.current)), editingQueue?.id)
+    if (!next) { queueReady.current = false; return }
+    queueReady.current = false
+    updateQueue((items) => removeQueued(items, next.item.id))
+    void sendDraftRef.current(next.item, next.item)
+  }, [queue, queueWake, busy, checking, stopping, consent, hidden, work.pending, work.loading, work.sessionId, editingQueue, updateQueue])
+
+  useEffect(() => {
+    if (!pendingSubmit.current || !activated || changingMode || work.loading || !mode) return
+    pendingSubmit.current = false
+    void submitRef.current()
+  }, [activated, changingMode, work.loading, mode])
+
+  const highlight = async (citations: Citation[]) => {
+    try {
+      const result = await highlightFlow(projectId, citations, {
+        locate: (pid, file, line) => window.nexgraph.graph.locate(pid, file, line),
+        paths: (pid, ids) => window.nexgraph.graph.paths(pid, ids)
+      })
+      onHighlight(result.nodes, result.edges, result.note)
+    } catch (e) {
+      onHighlight([], [], e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e))
+    }
+  }
+
+  const decide = (approvalId: string, allow: boolean) => {
+    const request = approvals.find((a) => a.id === approvalId)
+    const web = request?.tool === 'webfetch' || request?.tool === 'websearch'
+    const modeOk = () => web || (modeRef.current === 'edit' && turn.current?.mode === 'edit')
+    if (!visible.current || modePending.current || !modeOk()) return
+    const current = turn.current
+    void (async () => {
+      if (allow && !web) await beforePrompt?.()
+      if (!mounted.current || !visible.current || modePending.current || !modeOk() || turn.current !== current || current?.cancelled) return
+      await window.nexgraph.agent.approve(projectId, approvalId, allow)
+      if (!allow) onCloseInspect?.(approvalId)
+    })().catch((e) => {
+      if (mounted.current) setError(errorMessage(e))
+    })
+  }
+
+  const changeModel = async (key: string) => {
+    if (busy || checking) return
+    setChecking(true)
+    try {
+      const selected = models.find((model) => `${model.provider}\n${model.id}` === key)
+      if (!selected) return
+      await window.nexgraph.auth.selectModel(selected.provider, selected.id)
+      applySettings(await window.nexgraph.ai.getSettings())
+      await work.restore()
+    } catch (e) { setError(errorMessage(e)) }
+    finally { setChecking(false) }
+  }
+
+  const attachEditor = () => {
+    const item = getEditorContext?.()
+    if (item) {
+      setAttachments((current) => [...current.filter((attachment) => attachment.kind !== 'file' || item.kind !== 'file' || attachment.file !== item.file), { ...item }])
+      setFileContext(undefined)
+    } else setFileContext(activeFile)
+    inputRef.current?.focus()
+  }
+
+  const sendNow = async (item: QueuedPrompt) => {
+    let targetItem = item
+    updateQueue((items) => removeQueued(items, targetItem.id))
+    queueReady.current = false
+    const current = turn.current
+    const running = activeRun.current
+    if (current) current.cancelled = true
+    const generation = projectGeneration.current
+    setStopping(true)
+    try {
+      if (current || running) await window.nexgraph.agent.abort(projectId)
+      if (running) await running
+      if (!mounted.current || generation !== projectGeneration.current) return
+      if (activeRun.current === running) activeRun.current = null
+      if (turn.current === current && current) end()
+      if (targetItem.sessionId === null && current?.sessionId) targetItem = { ...targetItem, sessionId: current.sessionId }
+      if (!visible.current) { updateQueue((items) => [targetItem, ...items]); return }
+      await sendDraft(targetItem, targetItem)
+    } catch (e) {
+      if (mounted.current && generation === projectGeneration.current) { updateQueue((items) => [targetItem, ...items]); setError(errorMessage(e)) }
+    } finally {
+      if (mounted.current && generation === projectGeneration.current) setStopping(false)
+    }
+  }
+
+  const onConnected = () => {
+    setConnect(false)
+    void Promise.all([window.nexgraph.ai.getSettings(), window.nexgraph.auth.models()])
+      .then(async ([settings, available]) => { if (!mounted.current) return; applySettings(settings); setModels(available); await work.restore() })
+      .catch((e) => setError(errorMessage(e)))
+  }
+
+  const cancelConsent = () => {
+    const queued = consent?.queued
+    if (queued) updateQueue((items) => [queued, ...items])
+    setConsent(null)
+  }
+
+  const editQueued = (item: QueuedPrompt) => {
+    const savedDraft = editingQueue?.draft ?? composerRef.current
+    setEditingQueue({ id: item.id, draft: savedDraft })
+    setComposer(item)
+    inputRef.current?.focus()
+  }
+
+  const cancelEditQueue = () => {
+    if (!editingQueue) return
+    setComposer(editingQueue.draft)
+    setEditingQueue(null)
+    setQueueWake((count) => count + 1)
+  }
+
+  const bootstrapping = lazy && activated && mode === null && !error
+  const modeLocked = changingMode || checking || !!consent || work.pending || work.loading
+  const composerLocked = dormant || bootstrapping ? false : (!configured || !mode || modeLocked || stopping || (mode === 'edit' && toolsUnavailable))
+  const workLocked = busy || checking || work.pending || work.loading
+  const sessionTitle = work.sessions.find((session) => session.id === work.sessionId)?.title
+  alertTitle.current = sessionTitle ?? projectName
+  const modeHint = mode === 'edit' ? (work.execution.policy === 'auto' ? tr('Tự động sửa mã trong phạm vi đã cấp quyền.') : vi.agent.editHint) : mode === 'plan' ? tr('Phân tích đồ thị và lập kế hoạch triển khai, chỉ đọc.') : vi.agent.askHint
+  const attachedFile = attachments.find((item) => item.kind === 'file')
+
+  return {
+    dormant, activate, view, setView, cfg, configured, msgs, text, setText, cursor, setCursor,
+    fileContext, setFileContext, attachments, setAttachments, images, setImages, stagingImages, setStagingImages,
+    sessionQueue, editingQueue, editQueued, cancelEditQueue, removeQueuedItem: (itemId: number) => updateQueue((items) => removeQueued(items, itemId)),
+    stopping, connect, setConnect, savedOpen, setSavedOpen, availableModels, toolsUnavailable,
+    busy, tool, error, setError, consent, cancelConsent, confirmConsent, checking, openTools, setOpenTools,
+    draft, approvals, mode, changingMode, modeLocked, composerLocked, workLocked, bootstrapping,
+    profiles, activeProfile, disabledTools, work, sessionTitle, modeHint, attachedFile,
+    messagesRef, inputRef, modelSelectRef, followMessages,
+    pickProfile, attachEditor, changeModel, stop, sendNow, executeSlash, submit, highlight, decide, onConnected
+  }
+}

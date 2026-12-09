@@ -59,6 +59,7 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
   const loading = !!draft && !shown
 
   useEffect(() => {
+    void retry
     let alive = true
     setResponse(null)
     if (!query) {
@@ -112,6 +113,8 @@ function AskGraph({ projectId, revision, onOpen, onShowSubgraph, onOpenFlow }: P
   const requestId = useRef(0)
 
   useEffect(() => {
+    void projectId
+    void revision
     setBusy(false)
     setResult(null)
     setError(null)

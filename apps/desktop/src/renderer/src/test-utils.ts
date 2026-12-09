@@ -118,3 +118,9 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
 
 export const progress = (state: JobState, done: number, total: number, extra: Partial<Job> = {}): Extract<EngineEvent, { type: 'job_progress' }> =>
   ({ type: 'job_progress', job_id: 'j1', project_id: 'p1', state, files_done: done, files_total: total, message: null, ...extra })
+
+/** Thu hẹp giá trị khác null/undefined trong test thay cho toán tử `!`. */
+export function must<T>(value: T | null | undefined, label = 'value'): T {
+  if (value === null || value === undefined) throw new Error(`Expected ${label} to be defined`)
+  return value
+}

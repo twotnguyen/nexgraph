@@ -112,7 +112,7 @@
 .agent-history-row:is(:hover, :focus-within) time { visibility: hidden; }
 .agent-history-actions .agent-icon-button { width: 22px; height: 22px; border-radius: 6px; }
 .agent-session-rename { display: flex; flex: 1; gap: 4px; padding: 3px; }
-.agent-session-rename input { flex: 1; min-width: 0; padding: 3px 6px; font-size: 12px; }
+.agent-panel .agent-session-rename input { flex: 1; min-width: 0; padding: 3px 6px; font-size: 12px; }
 .agent-session-rename button { padding: 3px 6px; font-size: 11px; }
 .agent-history-empty {
   display: grid;
@@ -361,7 +361,7 @@
 .agent-subpanel form { display: grid; gap: 7px; }
 .agent-subpanel > button, .agent-subpanel form > button { justify-self: start; border-radius: 7px; }
 .agent-limits { display: grid; gap: 6px; }
-.agent-limits input { width: 100px; min-width: 0; padding: 3px 5px; }
+.agent-panel .agent-limits input { width: 100px; min-width: 0; padding: 3px 5px; }
 .agent-task-status { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: 0 12px 6px; padding: 6px 10px; border-radius: 10px; background: var(--agent-wash); font-size: 11px; }
 .agent-task-status span { flex: 1; }
 .agent-task-status button { padding: 3px 7px; border-radius: 6px; font-size: 11px; }
@@ -380,7 +380,7 @@
 .agent-command-suggestions button { padding: 4px 8px; border-radius: 7px; font-size: 11px; }
 .answer-rating { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: auto; }
 .answer-correction { display: flex; gap: 6px; align-items: flex-start; flex-basis: 100%; }
-.answer-correction textarea { flex: 1; font: inherit; font-size: 12px; }
+.agent-panel .answer-correction textarea { flex: 1; font: inherit; font-size: 12px; }
 
 .agent-queue { display: grid; gap: 2px; max-height: 180px; overflow-y: auto; padding: 4px; border-radius: 10px; background: var(--agent-composer); }
 .agent-queue-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 36px; padding: 2px 4px; border-radius: 8px; font-size: 12px; }
@@ -405,7 +405,7 @@
 .agent-saved-wrap { display: contents; }
 .agent-saved { position: absolute; z-index: 10; bottom: calc(100% + 6px); left: 0; right: 0; display: grid; gap: 4px; max-height: 310px; overflow-y: auto; padding: 6px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); box-shadow: 0 6px 18px rgb(0 0 0 / 16%); }
 .agent-saved-form { display: flex; gap: 6px; }
-.agent-saved-form input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--color-border); border-radius: 7px; background: transparent; color: var(--color-text); font-size: 12px; }
+.agent-panel .agent-saved-form input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--color-border); border-radius: 7px; background: transparent; color: var(--color-text); font-size: 12px; }
 .agent-saved-form button { flex: none; padding: 4px 10px; border: 0; border-radius: 7px; background: var(--agent-selected); color: var(--color-text); font-size: 12px; }
 .agent-saved-form button:hover { background: var(--agent-hover); }
 .agent-saved-hint, .agent-saved-error { margin: 0; padding: 2px 4px; font-size: 12px; }
@@ -415,7 +415,7 @@
 .agent-saved-row { display: flex; align-items: center; gap: 2px; border-radius: 7px; }
 .agent-saved-row:hover { background: var(--agent-hover); }
 .agent-saved-pick { display: flex; flex: 1; align-items: baseline; gap: 8px; min-width: 0; padding: 6px 8px; border: 0; background: transparent; color: var(--color-text); text-align: left; font-size: 13px; }
-.agent-saved-pick b { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.agent-panel .agent-saved-pick b { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .agent-saved-pick span { flex: 1; min-width: 0; overflow: hidden; color: var(--color-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .agent-saved-row .agent-icon-button { flex: none; }
 

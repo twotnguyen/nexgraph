@@ -35,7 +35,7 @@ const keyOf = (file: string, start: number, end: number): string => `${file}\u00
  * của câu (“Theo flow app/x.py”) khi engine xác nhận tệp, nên cùng một trích dẫn có thể có `raw`
  * dài ngắn khác nhau giữa lúc đếm và lúc renderer thấy text node.
  */
-function resolve(scanned: ScannedCitation, citations: Citation[], byKey: Map<string, number>): { index: number; keep: number } | null {
+function resolve(scanned: ScannedCitation, _citations: Citation[], byKey: Map<string, number>): { index: number; keep: number } | null {
   const direct = byKey.get(keyOf(scanned.file, scanned.start, scanned.end))
   if (direct !== undefined) return { index: direct, keep: 0 }
   const parts = scanned.file.split(' ')
@@ -118,26 +118,32 @@ function citationPlugin(citations: Citation[], blockLabel: string) {
 
 export function CitationText({ text, citations, onOpen }: Props) {
   const locale = useLocale()
-  const plugin = useMemo(() => citationPlugin(citations, tr('Trích dẫn trong khối mã:')), [citations, locale])
+  const plugin = useMemo(() => {
+    void locale
+    return citationPlugin(citations, tr('Trích dẫn trong khối mã:'))
+  }, [citations, locale])
   const open = useRef(onOpen)
   open.current = onOpen
   // Giữ nguyên danh tính component giữa các lần vẽ: hàm mới mỗi lần làm React dựng lại chip, nên bấm trượt khi cha vẽ lại giữa mousedown và mouseup.
-  const components = useMemo<Components>(() => ({
-    a: ({ children, href, node }) => {
-      const index = node?.properties.dataNexgraphCitation
-      const citation = typeof index === 'string' ? citations[Number(index)] : undefined
-      if (citation) return citation.valid ? (
-        <button type="button" className="cite" onClick={() => open.current(citation.file, citation.start, citation.end)}>{label(citation)}</button>
-      ) : (
-        <button type="button" className="cite bad" disabled title={citation.reason ? vi.chat.reason[citation.reason] : undefined}
-          aria-label={`${label(citation)} ${vi.chat.unverified}`}>{label(citation)}</button>
-      )
-      const safe = externalUrl(href)
-      return safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>
-    },
-    img: ({ alt }) => <span className="markdown-image">{alt ? tr('Hình ảnh · {alt}', { alt }) : tr('Hình ảnh')}</span>,
-    table: ({ children }) => <div className="markdown-table"><table>{children}</table></div>
-  }), [citations, locale])
+  const components = useMemo<Components>(() => {
+    void locale
+    return {
+      a: ({ children, href, node }) => {
+        const index = node?.properties.dataNexgraphCitation
+        const citation = typeof index === 'string' ? citations[Number(index)] : undefined
+        if (citation) return citation.valid ? (
+          <button type="button" className="cite" onClick={() => open.current(citation.file, citation.start, citation.end)}>{label(citation)}</button>
+        ) : (
+          <button type="button" className="cite bad" disabled title={citation.reason ? vi.chat.reason[citation.reason] : undefined}
+            aria-label={`${label(citation)} ${vi.chat.unverified}`}>{label(citation)}</button>
+        )
+        const safe = externalUrl(href)
+        return safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>
+      },
+      img: ({ alt }) => <span className="markdown-image">{alt ? tr('Hình ảnh · {alt}', { alt }) : tr('Hình ảnh')}</span>,
+      table: ({ children }) => <div className="markdown-table"><table>{children}</table></div>
+    }
+  }, [citations, locale])
   return (
     <div className="chat-text markdown-body">
       <ReactMarkdown remarkPlugins={[remarkGfm, plugin]} skipHtml

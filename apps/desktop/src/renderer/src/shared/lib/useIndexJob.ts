@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { IndexOptions, Job, JobState } from '@nexgraph/contracts/graph-types'
 import { tr } from '../../i18n/strings'
-import { errorMsg, errorText } from './errorText'
+import { errorMsg } from './errorText'
 import { msg, type Message } from './messages'
 
 const POLL_INTERVAL_MS = 1_000
@@ -45,8 +45,11 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
     ...(options?.sources ? { sources: options.sources } : {})
   }
   const key = JSON.stringify([projectId, opts])
+  const requestRef = useRef({ projectId, opts })
+  requestRef.current = { projectId, opts }
 
   useEffect(() => {
+    const { projectId: activeProjectId, opts: activeOpts } = requestRef.current
     setJob(null)
     setError(null)
     const api = window.nexgraph.index
@@ -73,7 +76,7 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
       try {
         const next = await withTimeout(api.status(jobId), REQUEST_TIMEOUT_MS, tr('Engine không trả trạng thái lập chỉ mục kịp thời'))
         if (!alive) return
-        if (next.job_id !== jobId || next.project_id !== projectId) throw new Error(tr('Engine trả trạng thái công việc khác'))
+        if (next.job_id !== jobId || next.project_id !== activeProjectId) throw new Error(tr('Engine trả trạng thái công việc khác'))
         publish(next)
         failures = 0
       } catch (err) {
@@ -96,7 +99,7 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
     }
 
     const off = api.onEvent((event) => {
-      if (!alive || event.type !== 'job_progress' || event.project_id !== projectId) return
+      if (!alive || event.type !== 'job_progress' || event.project_id !== activeProjectId) return
       if (!jobId) {
         if (canApply(pendingEvents.get(event.job_id), event)) pendingEvents.set(event.job_id, event)
       } else if (event.job_id === jobId && publish(event)) {
@@ -109,7 +112,7 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
     if (startRequest.current?.key !== key) {
       startRequest.current = {
         key,
-        result: withTimeout(Object.keys(opts).length ? api.start(projectId, opts) : api.start(projectId),
+        result: withTimeout(Object.keys(activeOpts).length ? api.start(activeProjectId, activeOpts) : api.start(activeProjectId),
           START_TIMEOUT_MS, tr('Engine không phản hồi yêu cầu lập chỉ mục. Hãy quay lại và mở dự án.'))
       }
     }
@@ -136,7 +139,7 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
       clearTimeout(timer)
       off()
     }
-  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key])
 
   return { job, error, cancel: () => cancelCurrent.current?.() }
 }

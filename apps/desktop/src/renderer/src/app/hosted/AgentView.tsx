@@ -15,19 +15,22 @@ import '../../styles.css'
 
 function AgentView() {
   useLocale()
-  const host = window.nexgraph.host!
-  const [folder, setFolder] = useState(host.folder)
+  const host = window.nexgraph.host
+  const [folder, setFolder] = useState(host?.folder ?? null)
   const [hidden, setHidden] = useState(false)
   const [opened, setOpened] = useState<{ folder: string; project: ProjectSummary } | null>(null)
   const [error, setError] = useState<Message | null>(null)
 
-  useEffect(() => host.onCommand((name, arg) => {
-    if (name === 'agent:visibility' && typeof arg === 'boolean') setHidden(!arg)
-    if (name === 'agent:folder' && (typeof arg === 'string' || arg === null)) {
-      setError(null)
-      setFolder(arg)
-    }
-  }), [host])
+  useEffect(() => {
+    if (!host) return
+    return host.onCommand((name, arg) => {
+      if (name === 'agent:visibility' && typeof arg === 'boolean') setHidden(!arg)
+      if (name === 'agent:folder' && (typeof arg === 'string' || arg === null)) {
+        setError(null)
+        setFolder(arg)
+      }
+    })
+  }, [host])
 
   // Mở dự án ngay khi engine sẵn sàng (mở lại một dự án đã mở là vô hại).
   useEffect(() => {
@@ -35,7 +38,11 @@ function AgentView() {
     let alive = true
     const open = (): void => {
       window.nexgraph.project.open(folder)
-        .then((project) => alive && (setOpened({ folder, project }), setError(null)))
+        .then((project) => {
+          if (!alive) return
+          setOpened({ folder, project })
+          setError(null)
+        })
         .catch((e) => alive && setError(errorMsg(e)))
     }
     void window.nexgraph.engine.status().then((s) => s.state === 'ready' && open())
@@ -48,11 +55,12 @@ function AgentView() {
   const { project } = opened
   return (
     <AgentPanel projectId={project.project_id} projectName={project.name} hidden={hidden}
-      onOpenCode={(file, line, lineEnd) => void host.openFile(file, line, lineEnd)}
-      onHighlight={(nodes, edges, note) => void host.emit('highlight', { nodes, edges, note })}
-      onOpenSettings={() => void host.emit('settings')} />
+      onOpenCode={(file, line, lineEnd) => { void host?.openFile(file, line, lineEnd) }}
+      onHighlight={(nodes, edges, note) => { void host?.emit('highlight', { nodes, edges, note }) }}
+      onOpenSettings={() => { void host?.emit('settings') }} />
   )
 }
 
 document.documentElement.classList.add('agent-view')
-createRoot(document.getElementById('root')!).render(<AgentView />)
+const rootEl = document.getElementById('root')
+if (rootEl) createRoot(rootEl).render(<AgentView />)

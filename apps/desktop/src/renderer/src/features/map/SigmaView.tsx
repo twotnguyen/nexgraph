@@ -146,10 +146,13 @@ export function SigmaView({ nodes, edges, visibleEdges = edges, dimmed, onNodeCl
   }, [nodes, edges])
 
   useEffect(() => {
+    void dimmed
+    void edgeWeights
     sigmaRef.current?.refresh()
   }, [dimmed, edgeWeights])
 
   useEffect(() => {
+    void theme
     if (!box.current) return
     const colors = colorsFor(box.current)
     colorsRef.current = colors

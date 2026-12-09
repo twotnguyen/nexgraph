@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { GraphNode, NodeKind } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -55,6 +55,8 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   const list = compact && !window.nexgraph.host ? fs.list : undefined
   const canEdit = Boolean(list && fs.createFile)
   const [loaded, setLoaded] = useState<Map<string, Loaded>>(new Map())
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
   const [expanded, setExpanded] = useState<Set<string>>(new Set([ROOT]))
   const [focused, setFocused] = useState<string | null>(null)
   const [errors, setErrors] = useState<Map<string, Message>>(new Map())
@@ -96,9 +98,9 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     tooltipTimer.current = window.setTimeout(() => setTooltip({ path, x, y }), 1500)
   }
 
-  const load = (id: string, refresh = false) => {
+  const load = useCallback((id: string, refresh = false) => {
     const pending = requests.current
-    if ((!refresh && loaded.has(id)) || pending.has(id)) return
+    if ((!refresh && loadedRef.current.has(id)) || pending.has(id)) return
     pending.add(id)
     setErrors((current) => {
       if (!current.has(id)) return current
@@ -128,7 +130,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
         } else setErrors((current) => new Map(current).set(id, errorMsg(e)))
       })
       .finally(() => pending.delete(id))
-  }
+  }, [projectId, list])
 
   useEffect(() => {
     reload.current = () => {
@@ -154,8 +156,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
       requests.current = new Set()
       reload.current = () => {}
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, list])
+  }, [projectId, load])
 
   useEffect(() => {
     if (lastRevision.current === revision) return
@@ -168,9 +169,9 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     const ids = parts.map((_, i) => `${parts.slice(0, i + 1).join('/')}#directory`)
     setExpanded((current) => new Set([...current, ...ids]))
     for (const id of ids) load(id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFile])
+  }, [activeFile, load])
   useEffect(() => {
+    void loaded
     if (!activeFile) return
     refs.current.get(`${activeFile}#file`)?.scrollIntoView?.({ block: 'nearest' })
   }, [activeFile, loaded])
@@ -196,6 +197,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   const items = rows.filter((r): r is Row => 'node' in r)
   visibleExpanded.current = [ROOT, ...items.filter(({ node }) => expanded.has(node.id)).map(({ node }) => node.id)]
   useEffect(() => {
+    void expanded
     if (!refreshedExpanded.current) return
     visibleExpanded.current = refreshedExpanded.current
     refreshedExpanded.current = null
@@ -203,6 +205,7 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   }, [expanded])
 
   useEffect(() => {
+    void rows
     if (!edit && focused && tree.current?.contains(document.activeElement)) refs.current.get(focused)?.focus()
   }, [focused, rows, edit])
 
@@ -339,9 +342,10 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   }
   const duplicate = (node: TreeNode) => {
     const path = entryPath(node)
-    if (!path || !fs.copy) return
+    const copyFn = fs.copy
+    if (!path || !copyFn) return
     void run(async () => {
-      const copied = await fs.copy!(projectId, path, parentOf(path))
+      const copied = await copyFn(projectId, path, parentOf(path))
       refreshAfter()
       if (node.kind === 'file') onOpenCode(copied)
     })
@@ -351,18 +355,20 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     let directory = directoryFor(node)
     if (directory === clipboard.path) directory = parentOf(directory)
     if (clipboard.cut) {
-      if (parentOf(clipboard.path) === directory || !fs.rename || !allowRename(clipboard.path)) return
+      const renameFn = fs.rename
+      if (parentOf(clipboard.path) === directory || !renameFn || !allowRename(clipboard.path)) return
       const from = clipboard.path
       const target = childPath(directory, from.slice(from.lastIndexOf('/') + 1))
       void run(async () => {
-        await fs.rename!(projectId, from, target)
+        await renameFn(projectId, from, target)
         onRename?.(from, target)
         updateClipboard({ ...clipboard, path: target, cut: false })
         refreshAfter(from, target, directory)
       })
     } else if (fs.copy) {
+      const copyFn = fs.copy
       void run(async () => {
-        const copied = await fs.copy!(projectId, clipboard.path, directory)
+        const copied = await copyFn(projectId, clipboard.path, directory)
         refreshAfter(undefined, undefined, directory)
         if (clipboard.kind === 'file') onOpenCode(copied)
       })
@@ -370,11 +376,12 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   }
   const trash = (node: TreeNode) => {
     const path = entryPath(node)
-    if (!path || !fs.trash) return
+    const trashFn = fs.trash
+    if (!path || !trashFn) return
     if (hasDirty(path)) { setOperationError(msg('Hãy lưu các tệp đang sửa trước khi chuyển vào Thùng rác.')); return }
     runConfirmed({ message: tr('Chuyển “{name}” vào Thùng rác?', { name: node.label }), confirmLabel: tr('Chuyển vào Thùng rác'), danger: true }, () => {
       void run(async () => {
-        await fs.trash!(projectId, path)
+        await trashFn(projectId, path)
         onTrash?.(path)
         if (clipboard && insidePath(clipboard.path, path)) updateClipboard()
         refreshAfter(path)
@@ -383,7 +390,8 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   }
   const reveal = (node: TreeNode | null) => {
     const path = entryPath(node) ?? '.'
-    if (fs.reveal) void run(() => fs.reveal!(projectId, path))
+    const revealFn = fs.reveal
+    if (revealFn) void run(() => revealFn(projectId, path))
   }
   const copyPath = (node: TreeNode | null, relative: boolean) => {
     const path = entryPath(node) ?? '.'

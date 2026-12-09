@@ -53,11 +53,13 @@ export function ExportDialog({ projectId, projectName, scope: initialScope, scop
   // khác vẫn xuất cộng đồng cũ (review #63, Important 2). So theo khoá chứ không theo identity object
   // (ProjectOverviewScreen truyền object mới mỗi lần vẽ).
   const scopeKey = scopeKeyOf(initialScope)
+  const initialScopeRef = useRef(initialScope)
+  initialScopeRef.current = initialScope
   useEffect(() => {
-    setScope(initialScope)
+    void scopeKey
+    setScope(initialScopeRef.current)
     setDone(null)
     setError(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- chỉ đồng bộ khi phạm vi đổi
   }, [scopeKey])
 
   // Modal đúng nghĩa: đưa focus vào trong, giữ Tab trong hộp thoại, Escape đóng và trả focus về nút đã mở.

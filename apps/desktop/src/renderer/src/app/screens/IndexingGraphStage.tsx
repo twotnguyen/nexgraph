@@ -149,7 +149,7 @@ export function IndexingGraphStage({ state, progress, caption }: Props) {
             const highlight = state === 'resolve' || state === 'done'
             return (
               <line
-                key={idx}
+                key={`${edge.from}-${edge.to}`}
                 x1={a.x}
                 y1={a.y}
                 x2={b.x}

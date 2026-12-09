@@ -77,7 +77,8 @@ describe('PopoverMenu bàn phím và ARIA', () => {
     render(<PopoverMenu label="Tệp" trigger={<span>Tệp</span>} items={items} />)
     await user.click(screen.getByRole('button', { name: 'Tệp' }))
     // Mở menu con bằng hover/click hàng cha rồi bấm mục con.
-    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: /Tuỳ chọn/ }).parentElement!)
+    const parent = screen.getByRole('menuitem', { name: /Tuỳ chọn/ }).parentElement
+  if (parent) fireEvent.mouseEnter(parent)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Phím tắt' }))
     expect(sub).toHaveBeenCalledWith('keys')
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()

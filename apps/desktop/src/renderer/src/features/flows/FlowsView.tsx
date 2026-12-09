@@ -53,11 +53,14 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
   }, [listKey])
 
   useEffect(() => {
+    void openRequest
     setSelectedId(initialFlowId ?? null)
   }, [initialFlowId, openRequest])
 
   // Tải danh sách luồng
   useEffect(() => {
+    void revision
+    void listRetry
     let alive = true
     const request = ++listRequest.current
     const opts = { q: filter || undefined, kind, limit: 50, ...(offset > 0 ? { offset } : {}) }
@@ -90,6 +93,8 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
 
   // Tải chi tiết luồng khi chọn
   useEffect(() => {
+    void revision
+    void detailRetry
     setDetail(null)
     setCodeSlice(null)
     setDetailError(null)
@@ -128,9 +133,11 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
     const start = Math.max(1, node.line_start - 2)
     const end = Math.min(start + 40, node.line_end ?? start + 20)
     const leadLines = node.line_start - start
+    const file = node.file
+    if (!file) return
     ;(async () => {
       try {
-        const slice = await window.nexgraph.graph.code(projectId, node.file!, start, end)
+        const slice = await window.nexgraph.graph.code(projectId, file, start, end)
         if (!alive) return
         // Loại các dòng trống / dấu ngoặc đóng thừa (`}`, `);`) từ hàm liền trước ở vùng đệm trên `line_start`.
         const lines = slice.text.split('\n')

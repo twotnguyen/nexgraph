@@ -4,7 +4,7 @@ import { StrictMode, type ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphNode, Neighborhood } from '@nexgraph/contracts/graph-types'
-import { emptyChanges, installNexgraph, project } from '../../test-utils'
+import { emptyChanges, installNexgraph, must, project } from '../../test-utils'
 import { buildExcerpts, consumePendingMultiBuffer, requestMultiBuffer } from '../../features/editor/multiBuffer'
 import { toggleBookmark } from '../../features/editor/bookmarks'
 import { recordNavigation } from '../../features/editor/navigationHistory'
@@ -59,7 +59,7 @@ function LocaleHost({ render }: { render: () => ReactNode }) {
 beforeAll(() => {
   class RO { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal('ResizeObserver', RO)
-  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor() {} })
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
 })
 // Các test cũ mô tả kiểu 2 (khung chat bên phải, mở sẵn); test kiểu Wu tự xoá khoá này.
 beforeEach(() => localStorage.setItem('nexgraph.chat.dock', 'right'))
@@ -192,7 +192,7 @@ describe('WorkspaceScreen', () => {
     // Đã lưu 'left' thì tôn trọng kiểu Wu: khung chat đóng sẵn, nhường chỗ cây tệp.
     localStorage.setItem('nexgraph.chat.dock', 'left')
     setup()
-    expect(document.querySelector<HTMLElement>('.workspace-shell')!.dataset.chatDock).toBe('left')
+    expect(document.querySelector<HTMLElement>('.workspace-shell')?.dataset.chatDock).toBe('left')
     expect(localStorage.getItem('nexgraph.chat.dock')).toBe('left')
     expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Graph', selected: false })).toBeInTheDocument()
@@ -212,7 +212,7 @@ describe('WorkspaceScreen', () => {
   it('lần đầu vào workspace chưa có tuỳ chọn: trợ lý AI mở sẵn bên phải và không ghi vào localStorage', () => {
     localStorage.removeItem('nexgraph.chat.dock')
     setup()
-    expect(document.querySelector<HTMLElement>('.workspace-shell')!.dataset.chatDock).toBe('right')
+    expect(document.querySelector<HTMLElement>('.workspace-shell')?.dataset.chatDock).toBe('right')
     expect(screen.getByRole('complementary', { name: 'Trợ lý AI' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Ẩn/hiện trợ lý AI' })).toHaveAttribute('aria-pressed', 'true')
     expect(localStorage.getItem('nexgraph.chat.dock')).toBeNull()
@@ -904,7 +904,7 @@ describe('WorkspaceScreen: multibuffer', () => {
     const pane = screen.getByRole('tabpanel', { name: 'Hai đoạn' })
     expect(within(pane).getByLabelText('lib/a.dart:1-4')).toBeInTheDocument()
     expect(within(pane).getByLabelText('lib/b.dart:3-7')).toBeInTheDocument()
-    const multi = pane.querySelector<HTMLElement>('.multi-buffer')!
+    const multi = must(pane.querySelector<HTMLElement>('.multi-buffer'))
     expect(await within(multi).findAllByLabelText('editor')).toHaveLength(2)
 
     await userEvent.click(screen.getByRole('button', { name: 'Đóng Hai đoạn' }))
@@ -986,7 +986,7 @@ describe('WorkspaceScreen: multibuffer', () => {
     run('editor.view_bookmarks')
     expect(await screen.findByRole('tab', { name: 'Dấu trang', selected: true })).toBeInTheDocument()
     const pane = screen.getByRole('tabpanel', { name: 'Dấu trang' })
-    const marks = within(pane).getByLabelText('lib/a.dart:1-4').closest<HTMLElement>('.multi-buffer')!
+    const marks = must(within(pane).getByLabelText('lib/a.dart:1-4').closest<HTMLElement>('.multi-buffer'))
     expect(within(marks).getByLabelText('lib/b.dart:3-7')).toBeInTheDocument()
     expect(await within(marks).findAllByLabelText('editor')).toHaveLength(2)
   })
@@ -1323,14 +1323,14 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     for (const entry of WORKBENCH_PANELS.filter((panel) => panel.group !== 'dock' && panel.id !== 'diagnostics')) {
       expect(within(rail).getByRole('button', { name: entry.title() })).toBeInTheDocument()
     }
-    const explorer = getWorkbenchPanel('explorer')!
+    const explorer = must(getWorkbenchPanel('explorer'))
     expect(screen.getByRole('complementary', { name: explorer.title() })).toBeInTheDocument()
     await userEvent.click(within(rail).getByRole('button', { name: explorer.title() }))
     expect(screen.queryByRole('complementary', { name: explorer.title() })).not.toBeInTheDocument()
     await userEvent.click(within(rail).getByRole('button', { name: explorer.title() }))
     expect(screen.getByRole('complementary', { name: explorer.title() })).toBeInTheDocument()
     for (const id of ['find', 'git', 'debug', 'search', 'changes']) {
-      const entry = getWorkbenchPanel(id)!
+      const entry = must(getWorkbenchPanel(id))
       await userEvent.click(within(rail).getByRole('button', { name: entry.title() }))
       expect(screen.getByRole('complementary', { name: entry.title() })).toBeInTheDocument()
     }

@@ -46,8 +46,9 @@ export function initializeTheme(): void {
   } catch {
     // App vẫn dùng được khi môi trường không cho lưu cài đặt.
   }
-  previewTheme(THEMES.some((t) => t.id === saved) ? saved!
-    : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  const matched = saved ? THEMES.find((t) => t.id === saved)?.id : undefined
+  previewTheme(matched
+    ?? (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'))
 }
 
 export function setTheme(id: string): void {

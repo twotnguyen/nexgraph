@@ -15,7 +15,7 @@ import { setChatDock, setChatWidth, setExplorerOpen } from '../../shared/lib/lay
 beforeAll(() => {
   class RO { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal('ResizeObserver', RO)
-  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor() {} })
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
 })
 beforeEach(() => localStorage.clear())
 afterEach(cleanup)
@@ -36,7 +36,11 @@ it('đổi vị trí và độ rộng khung chat khi workspace đang mở (bị 
   localStorage.setItem('nexgraph.chat.dock', 'right')
   installNexgraph()
   const { container } = render(<WorkspaceScreen project={project()} />)
-  const shell = () => container.querySelector<HTMLElement>('.workspace-shell')!
+  const shell = () => {
+    const el = container.querySelector<HTMLElement>('.workspace-shell')
+    if (!el) throw new Error('missing .workspace-shell')
+    return el
+  }
   expect(shell().dataset.chatDock).toBe('right')
   act(() => { setChatDock('left'); setChatWidth(500) })
   expect(shell().dataset.chatDock).toBe('left')

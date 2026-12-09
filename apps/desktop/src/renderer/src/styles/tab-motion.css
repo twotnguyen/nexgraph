@@ -50,6 +50,14 @@
    (chứa .monaco-editor). Animation transform/opacity trên tổ tiên đúng lớp rủi ro BUG-B (#42c):
    Monaco đo widget trong lúc ancestor còn đang chuyển động. Bỏ hẳn phần này. */
 
+/* Các segmented (Biểu tượng/Hỏi, ...) dùng chung. */
+.segmented button {
+  transition: background-color .2s ease, color .2s ease, transform .2s var(--tab-ease);
+}
+.segmented button:active {
+  transform: scale(.94);
+}
+
 /* Chế độ Hỏi / Kế hoạch / Sửa của assistant. */
 .agent-panel .agent-composer-foot .mode button {
   transition: background-color .22s ease, color .22s ease, transform .22s var(--tab-ease), box-shadow .22s ease;
@@ -74,22 +82,16 @@
   background: color-mix(in srgb, var(--blue) 14%, transparent);
 }
 
-/* Các segmented (Biểu tượng/Hỏi, ...) dùng chung. */
-.segmented button {
-  transition: background-color .2s ease, color .2s ease, transform .2s var(--tab-ease);
-}
-.segmented button:active {
-  transform: scale(.94);
-}
-
 @media (prefers-reduced-motion: reduce) {
+  .segmented button,
+  .settings-nav-item,
   .workspace-shell .ws-tabs::after,
   .workspace-shell .ws-tabs .tab,
   .workspace-shell .ws-tabs .file-tab,
-  .agent-panel .agent-composer-foot .mode button,
-  .settings-nav-item,
-  .segmented button {
+  .agent-panel .agent-composer-foot .mode button {
+    /* biome-ignore lint/complexity/noImportantStyles: ghi đè cứng chuyển động cho prefers-reduced-motion: reduce (kiểm bởi tab-motion.test.ts). */
     animation: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: ghi đè cứng chuyển động cho prefers-reduced-motion: reduce (kiểm bởi tab-motion.test.ts). */
     transition: none !important;
   }
 }

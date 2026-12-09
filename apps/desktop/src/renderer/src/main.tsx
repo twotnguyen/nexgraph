@@ -13,8 +13,11 @@ import './styles.css'
 import './styles/tab-motion.css'
 
 initializeTheme()
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>
-)
+const rootEl = document.getElementById('root')
+if (rootEl) {
+  createRoot(rootEl).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  )
+}

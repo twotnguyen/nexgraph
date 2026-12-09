@@ -58,7 +58,7 @@ import { runCommand } from '../../../shared/lib/commands'
 beforeAll(() => {
   class RO { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal('ResizeObserver', RO)
-  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor() {} })
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
 })
 
 beforeEach(() => {

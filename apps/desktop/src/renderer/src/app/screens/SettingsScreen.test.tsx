@@ -2,7 +2,7 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installNexgraph } from '../../test-utils'
+import { installNexgraph, must } from '../../test-utils'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ModelInfo } from '@nexgraph/contracts/agent-types'
 import { SettingsScreen } from './SettingsScreen'
@@ -35,11 +35,11 @@ describe('SettingsScreen', () => {
     act(() => { ids.forEach((id) => setStatusItemHidden(id, true)) })
     render(<SettingsScreen onBack={() => {}} />)
     expect(screen.getByRole('heading', { name: 'Mục thanh trạng thái' })).toBeInTheDocument()
-    const switches = ids.map((id) => document.getElementById(`settings-status-${id}`)!)
+    const switches = ids.map((id) => must(document.getElementById(`settings-status-${id}`)))
     expect(switches).toHaveLength(STATUS_BAR_ITEMS.length - 1)
     expect(document.getElementById('settings-status-engine')).toBeNull()
     for (const sw of switches) expect(sw).toHaveAttribute('aria-checked', 'false')
-    const cursorSwitch = document.getElementById('settings-status-cursor')!
+    const cursorSwitch = must(document.getElementById('settings-status-cursor'))
     await userEvent.click(cursorSwitch)
     expect(cursorSwitch).toHaveAttribute('aria-checked', 'true')
     expect(isStatusItemHidden('cursor')).toBe(false)

@@ -37,7 +37,7 @@ afterEach(() => { Reflect.deleteProperty(window, 'nexgraph') })
 describe('appMenuBridge', () => {
   it('mục lệnh thường chạy đúng id lệnh', () => {
     const off = install()
-    handler!({ id: 'file.save_all' })
+    handler?.({ id: 'file.save_all' })
     expect(h.run).toHaveBeenCalledWith('file.save_all')
     off()
     expect(handler).toBeNull()
@@ -45,11 +45,11 @@ describe('appMenuBridge', () => {
 
   it('Auto Save bật/tắt prefs và báo trạng thái, không chạy lệnh', () => {
     install()
-    handler!({ id: 'app-menu:auto-save' })
+    handler?.({ id: 'app-menu:auto-save' })
     expect(h.prefs.autoSave).toBe('afterDelay')
     expect(h.notify).toHaveBeenLastCalledWith('Đã bật tự lưu')
     expect(h.run).not.toHaveBeenCalled()
-    handler!({ id: 'app-menu:auto-save' })
+    handler?.({ id: 'app-menu:auto-save' })
     expect(h.prefs.autoSave).toBe('off')
     expect(h.notify).toHaveBeenLastCalledWith('Đã tắt tự lưu')
   })

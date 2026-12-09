@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { SourceItem } from '@nexgraph/contracts/graph-types'
 import { waitJob } from '../../shared/lib/waitJob'
 import { vi } from '../../i18n/strings'
@@ -12,8 +12,11 @@ export function SourcesPanel({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Message | null>(null)
 
-  const load = () => window.nexgraph.sources.list(projectId).then(setItems, (e) => setError(errorMsg(e)))
-  useEffect(() => { void load() }, [projectId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const load = useCallback(
+    () => window.nexgraph.sources.list(projectId).then(setItems, (e) => setError(errorMsg(e))),
+    [projectId]
+  )
+  useEffect(() => { void load() }, [load])
 
   const run = async (action: () => Promise<unknown>) => {
     if (busy) return

@@ -94,5 +94,5 @@
 .projects-clone { display: grid; gap: 8px; margin: 8px 6px 0; }
 .projects-clone label { display: grid; gap: 6px; font-size: 13px; }
 .projects-clone p { margin: 0; font-size: 12px; }
-.projects-clone input { height: 32px; padding: 0 10px; border-radius: 6px; }
+.projects-wu .projects-clone input { height: 32px; padding: 0 10px; border-radius: 6px; }
 .projects-clone button { min-height: 28px; border-radius: 6px; }

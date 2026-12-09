@@ -44,12 +44,16 @@ export async function loadExtensions(): Promise<void> {
 }
 
 export async function installExtension(): Promise<ExtensionInfo | null> {
-  const installed = await window.nexgraph.extensions!.install()
+  const api = window.nexgraph.extensions
+  if (!api) return null
+  const installed = await api.install()
   if (installed) await loadExtensions()
   return installed
 }
 
 export async function removeExtension(id: string): Promise<void> {
-  await window.nexgraph.extensions!.remove(id)
+  const api = window.nexgraph.extensions
+  if (!api) return
+  await api.remove(id)
   await loadExtensions()
 }

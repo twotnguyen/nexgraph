@@ -1074,9 +1074,8 @@ THIS SOFTWARE.
 ## Mermaid
 
 - Nguồn: https://github.com/mermaid-js/mermaid
-- Phiên bản: 12.3.0 (gói npm `mermaid`, dùng qua API công khai, không chép mã) cho xem trước Markdown trong editor; 11.17.2 (`mermaid-11.min.js`, tải từ `cdn.jsdelivr.net/npm/mermaid@11`) cho các sơ đồ trong trang Luồng gọi của đồ thị. Cả hai dùng MIT, Knut Sveidqvist.
-- Phụ thuộc kéo theo của bản 12.3.0: 122 gói, phần lớn MIT hoặc ISC; còn lại BSD-3-Clause, Apache-2.0 (Chevrotain), Unlicense (robust-predicates), DOMPurify (MPL-2.0 hoặc Apache-2.0, dùng theo Apache-2.0) và elkjs (EPL-2.0 hoặc GPL-3.0-or-later, dùng theo EPL-2.0). Mỗi gói giữ giấy phép riêng trong gói npm của nó.
-- Dùng ở: `apps/desktop/src/renderer/src/features/viewers/MermaidBlock.tsx` — vẽ khối mã `mermaid` trong xem trước Markdown thành SVG (`securityLevel: 'strict'`). Vite gói thành các chunk chỉ nạp khi gặp khối đầu tiên. Bản 11.17.2 nằm ở `apps/desktop/resources/graph-pages/mermaid-11.min.js` cho các trang `*-callflow.html` phục vụ ngoại tuyến qua `nxpage://`.
+- Phiên bản: 11.17.2 (`apps/desktop/resources/graph-pages/mermaid-11.min.js`, tải từ `cdn.jsdelivr.net/npm/mermaid@11`), giấy phép MIT (Knut Sveidqvist). Dùng chung một bản duy nhất cho cả xem trước Markdown và trang Luồng gọi (đã loại bỏ bản npm trùng lặp 12.3.0 để giảm dung lượng bộ cài).
+- Dùng ở: `apps/desktop/resources/graph-pages/mermaid-11.min.js` — nạp ngoại tuyến bởi `apps/desktop/src/renderer/src/features/viewers/MermaidBlock.tsx` (`mermaidLoader.ts`, `securityLevel: 'strict'`) cho xem trước Markdown trong editor và phục vụ ngoại tuyến qua `nxpage://` cho các trang `*-callflow.html`.
 
 The MIT License (MIT)
 

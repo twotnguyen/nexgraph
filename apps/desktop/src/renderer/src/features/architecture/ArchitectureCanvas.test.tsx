@@ -18,7 +18,7 @@ import { ArchitectureCanvas } from './ArchitectureCanvas'
 beforeAll(() => {
   class RO { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal('ResizeObserver', RO)
-  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor() {} })
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
 })
 
 const block = (id: string, label: string, kind: ArchView['blocks'][number]['kind'] = 'directory', size = 3) =>
@@ -30,7 +30,7 @@ const ROOT: ArchView = {
   links: [{ from: 'dir:test', to: 'dir:lib', count: 3, types: { CALLS: 2, IMPORTS: 1 } },
           { from: 'dir:lib', to: 'file:lib/a.dart', count: 1, types: { IMPORTS: 1 } }]
 }
-const CHILD = (id: string): ArchView => ({ parent: { id, label: id.split('/').pop()! }, blocks: [block('file:lib/x.dart', 'x.dart', 'file', 1)], links: [] })
+const CHILD = (id: string): ArchView => ({ parent: { id, label: id.split('/').pop() ?? id }, blocks: [block('file:lib/x.dart', 'x.dart', 'file', 1)], links: [] })
 const ev = (line: number): ArchEvidence => ({ file: 'lib/a.dart', line, edge: { id: line, source: 'lib/a.dart::A.run#method', target: 'lib/b.dart#file',
   type: 'CALLS', subtype: null, confidence: 'INFERRED', confidence_score: 0.9, origin: 'resolver', evidence: { file: 'lib/a.dart', line, col: 0 } } })
 

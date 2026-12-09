@@ -1,14 +1,29 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launchApp, openAndIndexProject } from './helpers'
+import { DEFAULT_FIXTURE, launchApp, openAndIndexProject } from './helpers'
 
 /**
- * E2E Editor, tab xem trước (GUI-01), giữ tab qua Tổng quan (GUI-06) và Vùng ảnh hưởng.
+ * E2E Editor, tab xem trước (GUI-01), giữ tab qua Tổng quan (GUI-06), Vùng ảnh hưởng
+ * và Markdown Preview render Mermaid offline từ gói dùng chung.
  */
 // biome-ignore lint/correctness/noEmptyPattern: Playwright yêu cầu destructuring ở tham số đầu.
-test('Editor: không nhân đôi tab Xem trước, đính kèm AI, lưu cập nhật Vùng ảnh hưởng, giữ tab khi quay lại Tổng quan', async ({}) => {
-  const session = await launchApp({ projectName: 'ng-e2e-editor' })
+test('Editor: không nhân đôi tab Xem trước, đính kèm AI, lưu cập nhật Vùng ảnh hưởng, giữ tab và render Mermaid Markdown', async ({}) => {
+  const session = await launchApp({
+    projectName: 'ng-e2e-editor',
+    fixture: {
+      ...DEFAULT_FIXTURE,
+      'diagram.md': [
+        '# Sơ đồ luồng',
+        '',
+        '```mermaid',
+        'graph TD',
+        '  Start[Bắt đầu] --> Done[Hoàn tất]',
+        '```',
+        ''
+      ].join('\n')
+    }
+  })
   try {
     await openAndIndexProject(session)
     const { page, projectDir } = session
@@ -77,6 +92,18 @@ test('Editor: không nhân đôi tab Xem trước, đính kèm AI, lưu cập nh
     await page.locator('.view-cards button.card', { hasText: 'Kiến trúc' }).click()
     await expect(page.getByRole('tablist', { name: 'Các thẻ không gian làm việc' })).toBeVisible()
     await expect(page.locator('.tabs .tab-name[title="service.py"]')).toHaveCount(1)
+
+    // 6. Mở diagram.md trong Markdown Preview: khối ```mermaid phải dựng thành SVG offline (không lỗi CSP/loader).
+    if (!(await page.locator('.ws-tools-explorer').isVisible())) {
+      await page.locator('.activity-bar button[aria-label="Duyệt tệp"]').click()
+    }
+    const diagramRow = page.locator('.ws-tools-explorer .tree-row[aria-label="diagram.md"]')
+    await expect(diagramRow).toBeVisible()
+    await diagramRow.click()
+    const mdPreview = page.locator('.markdown-preview >> visible=true').first()
+    await expect(mdPreview).toBeVisible()
+    await expect(mdPreview.locator('.md-mermaid svg')).toBeVisible({ timeout: 30_000 })
+    await expect(mdPreview.locator('.md-mermaid-error')).toHaveCount(0)
   } finally {
     await session.close()
   }

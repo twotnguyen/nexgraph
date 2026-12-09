@@ -36,9 +36,10 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
   const debounced = useDebounced(query, 250)
   const api = window.nexgraph.fs
 
-  useEffect(() => { input.current?.focus(); input.current?.select() }, [focusRequest])
+  useEffect(() => { void focusRequest; input.current?.focus(); input.current?.select() }, [focusRequest])
 
   useEffect(() => {
+    void runs
     if (!debounced.query || !api.searchText) { setResult(null); setError(null); setBusy(false); return }
     let live = true
     setBusy(true)

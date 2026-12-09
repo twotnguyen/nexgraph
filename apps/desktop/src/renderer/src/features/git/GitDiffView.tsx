@@ -38,9 +38,17 @@ export function GitDiffView({ projectId, file, staged, rev, from, onClose, onOpe
     return () => { off(); window.removeEventListener('nexgraph:git-changed', onGitChange) }
   }, [projectId, rev])
 
-  useEffect(() => { setActionError(null) }, [projectId, file, staged, rev, from])
+  useEffect(() => {
+    void projectId
+    void file
+    void staged
+    void rev
+    void from
+    setActionError(null)
+  }, [projectId, file, staged, rev, from])
 
   useEffect(() => {
+    void revision
     let live = true
     let handle: { dispose(): void } | null = null
     setHunks([])

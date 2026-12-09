@@ -114,7 +114,7 @@
   font-weight: 650;
 }
 
-.ws-project-root svg { flex: none; color: var(--blue); }
+.workspace-shell .ws-project-root svg { flex: none; color: var(--blue); }
 .ws-project-root span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ws-icon-button {
@@ -277,6 +277,21 @@
   background: var(--color-surface);
 }
 
+.workspace-shell .ws-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 3px;
+  min-height: 32px;
+  padding: 0 4px;
+  border-bottom: 0;
+  background: var(--color-surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-inline: contain;
+}
+.workspace-shell .ws-tabs::-webkit-scrollbar { display: none; }
+
 .workspace-shell .ws-tabs-wrap[data-overflow-left='true'] .ws-tabs {
   mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
 }
@@ -306,21 +321,6 @@
 }
 .workspace-shell .ws-tab-scroll-left { border-right: 1px solid var(--color-border); }
 .workspace-shell .ws-tab-scroll-right { border-left: 1px solid var(--color-border); }
-
-.workspace-shell .ws-tabs {
-  flex: 1 1 auto;
-  min-width: 0;
-  align-items: center;
-  gap: 3px;
-  min-height: 32px;
-  padding: 0 4px;
-  border-bottom: 0;
-  background: var(--color-surface);
-  overflow-x: auto;
-  scrollbar-width: none;
-  overscroll-behavior-inline: contain;
-}
-.workspace-shell .ws-tabs::-webkit-scrollbar { display: none; }
 
 .workspace-shell .ws-tabs .tab {
   display: inline-flex;
@@ -364,14 +364,14 @@
   color: inherit;
 }
 
-.workspace-shell .ws-tabs .file-tab.is-preview .tab-name > span:first-of-type {
-  font-style: italic;
-}
-
 .workspace-shell .ws-tabs .tab-name > span:first-of-type {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspace-shell .ws-tabs .file-tab.is-preview .tab-name > span:first-of-type {
+  font-style: italic;
 }
 
 .workspace-shell .ws-tabs .tab-name svg { flex: none; color: var(--teal); }
@@ -537,7 +537,7 @@
   max-width: calc(100% - 298px);
 }
 .workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow {
-  width: calc(100% - 296px) !important;
+  max-width: calc(100% - 296px);
 }
 
 .workspace-shell .path-notice { max-width: calc(100% - 32px); text-align: center; }
@@ -568,9 +568,9 @@
   text-align: center;
 }
 
-.canvas-state-content p { margin: 0; overflow-wrap: anywhere; }
-.canvas-state-content button { pointer-events: auto; white-space: nowrap; }
-.canvas-state[data-state='error'] p { color: var(--color-error-red); }
+.workspace-shell .canvas-state-content p { margin: 0; overflow-wrap: anywhere; }
+.workspace-shell .canvas-state-content button { pointer-events: auto; white-space: nowrap; }
+.workspace-shell .canvas-state[data-state='error'] p { color: var(--color-error-red); }
 .canvas-spinner {
   width: 13px;
   height: 13px;
@@ -706,9 +706,9 @@
 }
 
 @media (max-width: 1120px) {
-  .workspace-shell .arch-canvas:has(.relations) .react-flow { width: 100% !important; }
+  .workspace-shell .arch-canvas:has(.relations) .react-flow { max-width: 100%; }
   .workspace-shell .arch-canvas:has(.relations) .legend { right: 92px; max-width: calc(100% - 146px); }
-  .workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow { width: 100% !important; }
+  .workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow { max-width: 100%; }
   .workspace-shell .arch-canvas .relations { inset: auto 10px 10px; width: auto; max-height: 30%; }
   .workspace-shell .arch-canvas:has(.relations) .evidence-popover { right: 10px; }
 }
@@ -741,7 +741,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .workspace-shell :is(.ws-feedback, .ws-tools, .chat, .canvas-spinner, .react-flow__edge-path, .editor-hit) { animation: none !important; }
+  .workspace-shell :is(.ws-feedback, .ws-tools, .chat, .canvas-spinner, .react-flow__edge-path, .editor-hit) { animation: none; }
 }
 /* Chia đôi theo hướng: mặc định sang phải; các hướng khác đổi cạnh ngăn của cùng bộ editor. */
 .workspace-shell .canvas-wrap[data-split='left'] > .code-viewer.editor-tab:not(.editor-side) { right: 0; left: 50%; }

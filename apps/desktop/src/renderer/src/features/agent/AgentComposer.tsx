@@ -1,0 +1,389 @@
+import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react'
+import type { AgentContextItem, AgentMode, ModelInfo } from '@nexgraph/contracts/agent-types'
+import type { AiSettings } from '@nexgraph/contracts/graph-types'
+import { tr, vi } from '../../i18n/strings'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
+import { rankFiles } from '../../shared/ui/FileFinder'
+import { Icon } from '../../shared/ui/icons'
+import type { AgentProfile } from './agentProfiles'
+import {
+  connectionLabel,
+  contextLabel,
+  errorMessage,
+  fileReference,
+  readImageFiles,
+  slashCommands,
+  type ComposerDraft,
+  type FileContext,
+  type ImageAttachment,
+  type QueuedPrompt
+} from './agentPanelModel'
+import { completionToken, filterSlashCommands, imageError } from './composer'
+import { ContextRing } from './ContextRing'
+import { SavedPrompts } from './SavedPrompts'
+import type { AgentWorkbench } from './useAgentWorkbench'
+
+export interface AgentComposerProps {
+  projectId: string
+  cfg: AiSettings | null
+  configured: boolean
+  dormant: boolean
+  bootstrapping: boolean
+  busy: boolean
+  checking: boolean
+  stopping: boolean
+  consentOpen: boolean
+  mode: AgentMode | null
+  modeLocked: boolean
+  composerLocked: boolean
+  toolsUnavailable: boolean
+  modeHint: string
+  disabledTools: string[]
+  profiles: AgentProfile[]
+  activeProfile: AgentProfile | null
+  availableModels: ModelInfo[]
+  usage: string | null
+  context: AgentWorkbench['context']
+  workPending: boolean
+  workLoading: boolean
+  activeFile?: FileContext
+  getEditorContext?: () => AgentContextItem | null
+  graphContext?: AgentContextItem
+  text: string
+  cursor: number
+  fileContext?: FileContext
+  attachments: AgentContextItem[]
+  images: ImageAttachment[]
+  stagingImages: boolean
+  sessionQueue: QueuedPrompt[]
+  editingQueue: { id: number; draft: ComposerDraft } | null
+  savedOpen: boolean
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  modelSelectRef: RefObject<HTMLSelectElement | null>
+  onTextChange: (text: string, cursor: number) => void
+  onCursorChange: (cursor: number) => void
+  onFileContextChange: (next?: FileContext) => void
+  onAttachmentsChange: Dispatch<SetStateAction<AgentContextItem[]>>
+  onImagesChange: Dispatch<SetStateAction<ImageAttachment[]>>
+  onStagingImagesChange: (staging: boolean) => void
+  onSavedOpenChange: (open: boolean) => void
+  onError: (error: Message | null) => void
+  onAttachEditor: () => void
+  onChangeModel: (key: string) => void
+  onPickProfile: (profile: AgentProfile | null, mode: AgentMode) => void
+  onSubmit: () => void
+  onStop: () => void
+  onExecuteSlash: (name: string, erase?: boolean) => boolean
+  onCancelEditQueue: () => void
+  onRemoveQueued: (id: number) => void
+  onEditQueued: (item: QueuedPrompt) => void
+  onSendNow: (item: QueuedPrompt) => void
+}
+
+function keyedAttachments(items: AgentContextItem[]): { key: string; item: AgentContextItem; index: number }[] {
+  const counts = new Map<string, number>()
+  return items.map((item, index) => {
+    const base = `${item.kind}:${contextLabel(item)}`
+    const seq = (counts.get(base) ?? 0) + 1
+    counts.set(base, seq)
+    return { key: `${base}#${seq}`, item, index }
+  })
+}
+
+/** Vùng soạn tin của Trợ lý AI: hàng đợi, gợi ý `/lệnh` và `@tệp`, tệp/ảnh đính kèm, chọn model và chế độ. */
+export function AgentComposer({
+  projectId,
+  cfg,
+  configured,
+  dormant,
+  bootstrapping,
+  busy,
+  checking,
+  stopping,
+  consentOpen,
+  mode,
+  modeLocked,
+  composerLocked,
+  toolsUnavailable,
+  modeHint,
+  disabledTools,
+  profiles,
+  activeProfile,
+  availableModels,
+  usage,
+  context,
+  workPending,
+  workLoading,
+  activeFile,
+  getEditorContext,
+  graphContext,
+  text,
+  cursor,
+  fileContext,
+  attachments,
+  images,
+  stagingImages,
+  sessionQueue,
+  editingQueue,
+  savedOpen,
+  inputRef,
+  modelSelectRef,
+  onTextChange,
+  onCursorChange,
+  onFileContextChange,
+  onAttachmentsChange,
+  onImagesChange,
+  onStagingImagesChange,
+  onSavedOpenChange,
+  onError,
+  onAttachEditor,
+  onChangeModel,
+  onPickProfile,
+  onSubmit,
+  onStop,
+  onExecuteSlash,
+  onCancelEditQueue,
+  onRemoveQueued,
+  onEditQueued,
+  onSendNow
+}: AgentComposerProps) {
+  const [focused, setFocused] = useState(false)
+  const [dismissedCompletion, setDismissedCompletion] = useState('')
+  const [completionIndex, setCompletionIndex] = useState(0)
+  const [projectFiles, setProjectFiles] = useState<string[] | null>(null)
+  const [fileListError, setFileListError] = useState<Message>('')
+  const imageInput = useRef<HTMLInputElement>(null)
+  const imageSeq = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  const token = focused ? completionToken(text, cursor) : null
+  const tokenKey = token ? `${token.kind}:${token.start}:${token.query}` : ''
+  const completion = token && tokenKey !== dismissedCompletion ? token : null
+
+  useEffect(() => {
+    if (completion?.kind !== 'mention' || projectFiles !== null || fileListError) return
+    let live = true
+    const load = window.nexgraph.fs.files
+    if (!load) { setFileListError(msg('Không liệt kê được tệp ở chế độ này.')); return }
+    void load(projectId).then(({ files }) => { if (live) setProjectFiles(files) }).catch((e) => { if (live) setFileListError(errorMessage(e)) })
+    return () => { live = false }
+  }, [completion?.kind, projectFiles, fileListError, projectId])
+
+  const commandRows = completion?.kind === 'command' ? filterSlashCommands(slashCommands(), completion.query) : []
+  const fileRows = completion?.kind === 'mention' ? rankFiles(projectFiles ?? [], completion.query).slice(0, 50).map((row) => row.item) : []
+  const completionCount = completion?.kind === 'command' ? commandRows.length : fileRows.length
+  const selectedCompletion = completionCount ? completionIndex % completionCount : 0
+
+  const acceptCompletion = (index: number) => {
+    if (!completion) return
+    if (completion.kind === 'command') {
+      const command = commandRows[index]
+      if (!command || !onExecuteSlash(command.name, false)) return
+    } else {
+      const file = fileRows[index]
+      if (!file) return
+      if (!attachments.some((item) => item.kind === 'file' && item.file === file)) {
+        if (attachments.length >= 12) { onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')); return }
+        onAttachmentsChange((current) => [...current, { kind: 'file', file }])
+      }
+    }
+    const next = text.slice(0, completion.start) + text.slice(completion.end)
+    onTextChange(next, completion.start)
+    setDismissedCompletion('')
+    requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(completion.start, completion.start) })
+  }
+
+  const insertSaved = (saved: string) => {
+    const at = Math.min(cursor, text.length)
+    onTextChange(text.slice(0, at) + saved + text.slice(at), at + saved.length)
+    setDismissedCompletion('')
+    requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(at + saved.length, at + saved.length) })
+  }
+
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (completion) {
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && completionCount) {
+        event.preventDefault()
+        setCompletionIndex((selectedCompletion + (event.key === 'ArrowDown' ? 1 : completionCount - 1)) % completionCount)
+        return
+      }
+      if (event.key === 'Escape') { event.preventDefault(); setDismissedCompletion(tokenKey); return }
+      if ((event.key === 'Enter' || event.key === 'Tab') && completionCount && !event.shiftKey) {
+        event.preventDefault(); acceptCompletion(selectedCompletion); return
+      }
+    }
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit() }
+  }
+
+  const addImages = async (files: File[]) => {
+    if (stagingImages || !files.length) return
+    const problems = files.map(imageError).filter((problem): problem is string => !!problem)
+    if (problems.length) onError(problems.join(' '))
+    const valid = files.filter((file) => !imageError(file))
+    if (!valid.length) return
+    onStagingImagesChange(true)
+    try {
+      const added = await readImageFiles(valid, () => ++imageSeq.current)
+      if (mounted.current) onImagesChange((current) => [...current, ...added])
+    } catch (e) { if (mounted.current) onError(errorMessage(e)) }
+    finally { if (mounted.current) onStagingImagesChange(false) }
+  }
+
+  return (
+    <div className="compose">
+      {sessionQueue.length > 0 && (
+        <div className="agent-queue" aria-label={tr('Hàng đợi tin nhắn')}>
+          {sessionQueue.map((item) => (
+            <div className="agent-queue-row" key={item.id}>
+              {editingQueue?.id === item.id ? (
+                <>
+                  <span>{tr('Đang sửa trong ô soạn tin')}</span>
+                  <button type="button" disabled={stagingImages} onClick={onSubmit}>{tr('Lưu')}</button>
+                  <button type="button" disabled={stagingImages} onClick={onCancelEditQueue}>{tr('Hủy')}</button>
+                </>
+              ) : (
+                <>
+                  {item.images[0] && <img src={item.images[0].dataUrl} alt="" />}
+                  <span title={item.text}>{item.text.trim() || (item.images.length ? tr('Hình ảnh') : tr('Ngữ cảnh đính kèm'))}</span>
+                  <button type="button" className="agent-icon-button" aria-label={tr('Gỡ tin khỏi hàng đợi')} title={tr('Gỡ')} disabled={stopping || stagingImages || !!editingQueue} onClick={() => onRemoveQueued(item.id)}><Icon name="trash" size={13} /></button>
+                  <button type="button" className="agent-icon-button" aria-label={tr('Sửa tin trong hàng đợi')} title={tr('Sửa')} disabled={stopping || stagingImages} onClick={() => onEditQueued(item)}><Icon name="pencil" size={13} /></button>
+                  <button type="button" title={tr('Dừng trợ lý và gửi ngay tin này')} disabled={stopping || stagingImages || !!editingQueue || checking || workPending || workLoading || consentOpen} onClick={() => onSendNow(item)}>{tr('Gửi ngay')}</button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      <div
+        className="agent-composer"
+        onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
+        onDrop={(event) => { if (event.dataTransfer.files.length) { event.preventDefault(); void addImages(Array.from(event.dataTransfer.files)) } }}
+      >
+        {completion && (
+          <div id="agent-completions" className="agent-completions" role="listbox" aria-label={completion.kind === 'command' ? tr('Lệnh') : tr('Tệp trong dự án')}>
+            {completion.kind === 'command'
+              ? commandRows.map((command, index) => (
+                <button type="button" role="option" aria-selected={index === selectedCompletion} id={`agent-completion-${index}`} key={command.name} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptCompletion(index)}>
+                  <b>/{command.name}</b>
+                  <span>{command.detail}</span>
+                </button>
+              ))
+              : fileRows.map((file, index) => (
+                <button type="button" role="option" aria-selected={index === selectedCompletion} id={`agent-completion-${index}`} key={file} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptCompletion(index)}>
+                  <FileTypeIcon name={file} />
+                  <b>{file.slice(file.lastIndexOf('/') + 1)}</b>
+                  <span>{file.slice(0, file.lastIndexOf('/') + 1)}</span>
+                </button>
+              ))}
+            {!completionCount && (
+              <div className="agent-completion-empty">
+                {completion.kind === 'command' ? tr('Không có lệnh khớp') : msgText(fileListError) || (projectFiles ? tr('Không có tệp khớp') : tr('Đang liệt kê tệp…'))}
+              </div>
+            )}
+          </div>
+        )}
+        {(attachments.length > 0 || fileContext || images.length > 0 || stagingImages) && (
+          <div className="agent-attachments">
+            {keyedAttachments(attachments).map(({ key, item, index }) => (
+              <div className="agent-attachment" key={key}>
+                <span className="mono" title={contextLabel(item)}>{item.kind === 'file' ? '@' : ''}{contextLabel(item)}</span>
+                <button type="button" className="agent-icon-button" disabled={checking || stopping} aria-label={tr('Gỡ {name}', { name: contextLabel(item) })} onClick={() => onAttachmentsChange((current) => current.filter((_, at) => at !== index))}>
+                  <Icon name="close" size={11} />
+                </button>
+              </div>
+            ))}
+            {fileContext && (
+              <div className="agent-attachment">
+                <span className="mono" title={fileReference(fileContext)}>{fileReference(fileContext)}</span>
+                <button type="button" className="agent-icon-button" disabled={composerLocked} aria-label={vi.chat.removeFile} onClick={() => onFileContextChange(undefined)}>
+                  <Icon name="close" size={11} />
+                </button>
+              </div>
+            )}
+            {images.map((image) => (
+              <div className="agent-image" key={image.id}>
+                <img src={image.dataUrl} alt={image.name} />
+                <button type="button" className="agent-icon-button" aria-label={tr('Gỡ ảnh {name}', { name: image.name })} title={tr('Gỡ ảnh')} onClick={() => onImagesChange((current) => current.filter((item) => item.id !== image.id))}>
+                  <Icon name="close" size={11} />
+                </button>
+              </div>
+            ))}
+            {stagingImages && <span className="agent-image-loading">{tr('Đang chuẩn bị ảnh…')}</span>}
+          </div>
+        )}
+        <textarea
+          ref={inputRef}
+          value={text}
+          aria-label={vi.chat.message}
+          placeholder={vi.chat.placeholder}
+          rows={3}
+          disabled={(modeLocked && !dormant && !bootstrapping) || stopping}
+          aria-autocomplete="list"
+          aria-expanded={!!completion}
+          aria-controls={completion ? 'agent-completions' : undefined}
+          aria-activedescendant={completionCount ? `agent-completion-${selectedCompletion}` : undefined}
+          onFocus={(event) => { setFocused(true); onCursorChange(event.currentTarget.selectionStart) }}
+          onBlur={() => setFocused(false)}
+          onSelect={(event) => onCursorChange(event.currentTarget.selectionStart)}
+          onChange={(event) => { onTextChange(event.target.value, event.currentTarget.selectionStart); setCompletionIndex(0); setDismissedCompletion('') }}
+          onKeyDown={onKey}
+          onPaste={(event) => {
+            const files = Array.from(event.clipboardData.items).filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter((file): file is File => !!file)
+            if (files.length) { event.preventDefault(); void addImages(files) }
+          }}
+        />
+        <div className="agent-composer-actions">
+          <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => { void addImages(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
+          <button type="button" className="agent-round" aria-label={tr('Đính kèm ảnh')} title={tr('Đính kèm ảnh')} disabled={composerLocked || stagingImages} onClick={() => imageInput.current?.click()}><Icon name="plus" size={17} /></button>
+          <button type="button" className="agent-round" aria-label={vi.chat.attachFile} disabled={composerLocked || !activeFile || (!getEditorContext && fileReference(activeFile) === (fileContext && fileReference(fileContext)))}
+            title={activeFile ? `${vi.chat.attachFile}: ${fileReference(activeFile)}` : vi.chat.noActiveFile} onClick={onAttachEditor}><Icon name="folder" size={15} /></button>
+          <SavedPrompts open={savedOpen} onOpenChange={onSavedOpenChange} composerText={text} onInsert={insertSaved} />
+          {graphContext && (
+            <button type="button" className="agent-chip" disabled={composerLocked || attachments.some((item) => item.kind === graphContext.kind && contextLabel(item) === contextLabel(graphContext))} title={tr('Đính kèm {name}', { name: contextLabel(graphContext) })} aria-label={tr('Đính kèm đồ thị')} onClick={() => onAttachmentsChange((current) => [...current, { ...graphContext }])}>
+              <Icon name="graph" size={14} />{tr('Đồ thị')}
+            </button>
+          )}
+          {availableModels.length > 0 && configured ? (
+            <select ref={modelSelectRef} className="agent-model-select" aria-label={tr('Mô hình AI')}
+              title={availableModels.find((m) => m.provider === cfg?.provider && m.id === cfg?.model)?.label ?? cfg?.model}
+              value={`${cfg?.provider}\n${cfg?.model}`} disabled={busy || modeLocked} onChange={(event) => onChangeModel(event.target.value)}>
+              {!availableModels.some((model) => model.provider === cfg?.provider && model.id === cfg?.model) && <option value={`${cfg?.provider}\n${cfg?.model}`}>{cfg?.model === 'auto' ? tr('Tự động') : cfg?.model}</option>}
+              {availableModels.map((model) => <option key={`${model.provider}/${model.id}`} value={`${model.provider}\n${model.id}`}>{model.id === 'auto' ? tr('Tự động') : model.label}</option>)}
+            </select>
+          ) : (
+            <span className="agent-model" title={configured ? `${connectionLabel(cfg)} · ${cfg?.model}` : undefined}>
+              {dormant ? 'Nex' : configured ? (cfg?.model === 'auto' ? tr('Tự động') : cfg?.model) : tr('Chưa chọn model')}
+            </span>
+          )}
+          {busy && !text.trim() && !attachments.length && !fileContext && !images.length && !editingQueue ? (
+            <button type="button" className="agent-send" aria-label={vi.chat.stop} title={vi.chat.stop} disabled={stopping} onClick={onStop}><span className="agent-stop-square" /></button>
+          ) : (
+            <button type="button" className="agent-send" aria-label={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} title={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} disabled={(text.trim() !== '/login' && composerLocked) || stagingImages || (!text.trim() && !attachments.length && !fileContext && !images.length)} onClick={onSubmit}><Icon name="send" size={15} /></button>
+          )}
+        </div>
+      </div>
+      <div className="agent-composer-foot">
+        <span className="mode" role="group" aria-label={vi.agent.modeTitle} title={mode ? modeHint : undefined}>
+          <button type="button" disabled={modeLocked || (busy && disabledTools.length > 0)} aria-pressed={mode === 'ask' && !activeProfile} onClick={() => onPickProfile(null, 'ask')}>{vi.agent.ask}</button>
+          <button type="button" disabled={modeLocked || busy} aria-pressed={mode === 'plan' && !activeProfile} onClick={() => onPickProfile(null, 'plan')}>{tr('Kế hoạch')}</button>
+          <button type="button" disabled={modeLocked || busy || toolsUnavailable} aria-pressed={mode === 'edit' && !activeProfile} onClick={() => onPickProfile(null, 'edit')}>{vi.agent.edit}</button>
+          {profiles.map((profile) => (
+            <button key={profile.id} type="button" disabled={modeLocked || busy || (profile.mode === 'edit' && toolsUnavailable)} aria-pressed={activeProfile?.id === profile.id}
+              title={tr('Hồ sơ tự tạo: {mode}, tắt {count} tool', { mode: profile.mode === 'edit' ? vi.agent.edit : profile.mode === 'plan' ? tr('Kế hoạch') : vi.agent.ask, count: profile.disabledTools.length })}
+              onClick={() => onPickProfile(profile, profile.mode)}>{profile.name}</button>
+          ))}
+        </span>
+        {configured && <span className="agent-connection-label" data-runtime={cfg?.runtime} title={connectionLabel(cfg)}><Icon name="plug" size={11} />{connectionLabel(cfg)}</span>}
+        {usage && <span className="agent-usage" title={tr('Token tích lũy của phiên; chi phí ước tính khi nhà cung cấp có bảng giá')}>{usage}</span>}
+        <ContextRing context={context} />
+      </div>
+      {mode && <p className="mode-description">{modeHint}</p>}
+    </div>
+  )
+}

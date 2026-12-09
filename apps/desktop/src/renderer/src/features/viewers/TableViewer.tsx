@@ -40,13 +40,20 @@ export function TableViewer({ projectId, file, active = true, loadError, onViewS
         <table aria-label={file}>
           <thead><tr>
             <th scope="col" title={tr('Dòng trong tệp nguồn')}>#</th>
-            {Array.from({ length: table.columns }, (_, column) => <th key={column} scope="col" title={header[column]}>{header[column] || tr('Cột {name}', { name: column + 1 })}</th>)}
+            {Array.from({ length: table.columns }, (_, column) => column).map((column) => (
+              <th key={`col-${column}`} scope="col" title={header[column]}>{header[column] || tr('Cột {name}', { name: column + 1 })}</th>
+            ))}
           </tr></thead>
           <tbody>
-            {rows.map((row, index) => <tr key={index}>
-              <th scope="row">{table.lines[index + 1]}</th>
-              {Array.from({ length: table.columns }, (_, column) => <td key={column} title={row[column]}>{row[column]}</td>)}
-            </tr>)}
+            {rows.map((row, index) => {
+              const lineNo = table.lines[index + 1]
+              return <tr key={`row-${lineNo}`}>
+                <th scope="row">{lineNo}</th>
+                {Array.from({ length: table.columns }, (_, column) => column).map((column) => (
+                  <td key={`cell-${lineNo}-${column}`} title={row[column]}>{row[column]}</td>
+                ))}
+              </tr>
+            })}
           </tbody>
         </table>}
     </div>

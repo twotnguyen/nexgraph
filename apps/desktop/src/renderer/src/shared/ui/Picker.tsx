@@ -6,7 +6,8 @@ import './picker.css'
 export function Highlight({ text, positions, offset = 0 }: { text: string; positions: readonly number[]; offset?: number }) {
   if (positions.length === 0) return <>{text}</>
   const hit = new Set(positions.map((p) => p - offset))
-  return <>{Array.from(text).map((ch, i) => (hit.has(i) ? <mark key={i}>{ch}</mark> : ch))}</>
+  const chars = Array.from(text).map((ch, pos) => ({ ch, pos }))
+  return <>{chars.map(({ ch, pos }) => (hit.has(pos) ? <mark key={`ch-${pos}`}>{ch}</mark> : ch))}</>
 }
 
 interface PickerProps<T> {

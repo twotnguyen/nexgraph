@@ -1,5 +1,5 @@
 import { tr } from '../../i18n/strings'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DebugConfigInfo, DebugVariable } from '@nexgraph/contracts/api'
 import { Icon } from '../../shared/ui/icons'
 import { addWatch, attachDebugging, clearAllBreakpoints, debugStep, evaluateConsole, pauseDebugging, removeWatch, restartDebugging, selectDebugConfig, selectFrame, setBreakpoint, setDebugError, startDebugging, stopDebugging, toggleBreakpoint, useDebugLayout, useDebugState, type ConfigRef, type DebugKind, type DebugLayoutSection } from './debugState'
@@ -21,7 +21,7 @@ function VariableRow({ variable, depth }: { variable: DebugVariable; depth: numb
   const open = children !== null
   const toggle = async () => {
     if (open) return setChildren(null)
-    setChildren(await window.nexgraph.debug!.variables(variable.variablesReference).catch(() => []))
+    setChildren(await window.nexgraph.debug?.variables(variable.variablesReference).catch(() => []) ?? [])
   }
   return (
     <li>
@@ -54,18 +54,24 @@ export function DebugPanel({ projectId, target, onOpenFile }: { projectId: strin
   const [attachKind, setAttachKind] = useState<DebugKind>('node')
   const [attachHost, setAttachHost] = useState('')
   const [attachPort, setAttachPort] = useState('')
-  const loadConfigs = () => api?.configs(projectId).then((list) => { setConfigs(list); setConfigError(null) }, (e: unknown) => setConfigError(errorMsg(e)))
+  const loadConfigs = useCallback(
+    () => api?.configs(projectId).then((list) => { setConfigs(list); setConfigError(null) }, (e: unknown) => setConfigError(errorMsg(e))),
+    [api, projectId]
+  )
   const output = useRef<HTMLPreElement>(null)
   const kind = debugKindOf(target)
   const layout = useDebugLayout(kind ?? 'node')
   useEffect(() => { void api?.adapterStatus().then(setInstalled).catch(() => {}) }, [api])
-  useEffect(() => { if (output.current) output.current.scrollTop = output.current.scrollHeight }, [debug.output, layout.collapsed.console])
-  useEffect(() => { void loadConfigs() }, [api, projectId]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    void debug.output
+    if (!layout.collapsed.console && output.current) output.current.scrollTop = output.current.scrollHeight
+  }, [debug.output, layout.collapsed.console])
+  useEffect(() => { void loadConfigs() }, [loadConfigs])
   // Cấu hình đã chọn không còn trong tệp (đổi tên, xoá): bỏ chọn để F5 không chạy cấu hình không tồn tại.
   useEffect(() => {
     const chosen = debug.config
     if (configs && chosen && !configs.some((item) => configKey(item) === configKey(chosen))) selectDebugConfig(null)
-  }, [configs]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [configs, debug.config])
 
   if (!api) return <p className="dbg-empty muted">{tr('Gỡ lỗi không dùng được ở chế độ này.')}</p>
   const { status } = debug

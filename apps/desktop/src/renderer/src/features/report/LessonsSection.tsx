@@ -6,6 +6,7 @@ import { vi } from '../../i18n/strings'
 export function LessonsSection({ projectId, revision = 0, onOpenNode }: { projectId: string; revision?: number; onOpenNode: (id: string) => void }) {
   const [data, setData] = useState<Lessons | null>(null)
   useEffect(() => {
+    void revision
     let alive = true
     window.nexgraph.memory.lessons(projectId).then((r) => alive && setData(r)).catch(() => alive && setData(null))
     return () => { alive = false }

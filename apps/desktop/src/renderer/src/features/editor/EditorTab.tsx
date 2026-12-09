@@ -125,6 +125,8 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   const [reloading, setReloading] = useState(false)
   const [ready, setReady] = useState(false)
   useEffect(() => {
+    void ready
+    void file
     editor.current?.setReadOnly(locked === true || !!readOnly)
   }, [locked, readOnly, ready, file])
   const [format, setFormat] = useState<EditorFormat | null>(null)
@@ -182,14 +184,20 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
   useCommand('editor.select_line_ending', () => { if (active && ready) setPicker('eol') }, active && ready)
   useCommand('editor.select_language', () => { if (active && ready) setPicker('language') }, active && ready)
 
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  onDirtyChangeRef.current = onDirtyChange
+  const initialPositionRef = useRef({ line, column, lineEnd })
+  initialPositionRef.current = { line, column, lineEnd }
+
   const setDirty = useCallback((d: boolean) => {
     if (dirty.current === d) return
     dirty.current = d
     setModified(d)
-    onDirtyChange(file, d)
-  }, [file, onDirtyChange])
+    onDirtyChangeRef.current(file, d)
+  }, [file])
 
   useEffect(() => {
+    void loadAttempt
     const fs = window.nexgraph.fs
     let alive = true
     let lspTimer: ReturnType<typeof setTimeout> | undefined
@@ -476,8 +484,9 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
       ed.onCursor?.((line, column) => setCursor({ line, column }))
       ed.onSelection?.(refreshSelection)
       ed.onGutterClick?.((at) => toggleBreakpoint(file, at))
-      if (column !== undefined && ed.revealPosition) ed.revealPosition(line, column)
-      else ed.revealLines(line, lineEnd)
+      const initial = initialPositionRef.current
+      if (initial.column !== undefined && ed.revealPosition) ed.revealPosition(initial.line, initial.column)
+      else ed.revealLines(initial.line, initial.lineEnd)
       refreshSelection()
       setReadOnly(c.readOnly ? (c.reason ?? true) : false)
       updateFormat(c)
@@ -509,10 +518,10 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
       setDirty(false)
     }
     // line/lineEnd chỉ dùng cho lần mở; đổi dòng được xử lý ở hiệu ứng dưới.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, file, loadAttempt])
+  }, [projectId, file, loadAttempt, setDirty])
 
   useEffect(() => {
+    void revealRequest
     if (ready) {
       if (column !== undefined && editor.current?.revealPosition) editor.current.revealPosition(line, column)
       else editor.current?.revealLines(line, lineEnd)
@@ -525,6 +534,7 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
 
   // Inline blame kiểu Wu: lấy lại sau mỗi lần lưu; chỉ hiện khi bộ đệm khớp đĩa để số dòng đúng.
   useEffect(() => {
+    void saveState
     if (!ready || !blameOn || !window.nexgraph.git) return setBlameLines(null)
     let live = true
     window.nexgraph.git.blame(projectId, file)
@@ -597,14 +607,14 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
       <header className="code-head">
         {breadcrumbs && <ol className="editor-path mono" aria-label={tr('Đường dẫn tệp {file}', { file })} title={file}>
           {visiblePath.map((segment, index) => (
-            <li key={`path-${index}`} aria-current={!trail.length && index === visiblePath.length - 1 ? 'true' : undefined}>
+            <li key={`${visiblePath.slice(0, index + 1).join('/')}`} aria-current={!trail.length && index === visiblePath.length - 1 ? 'true' : undefined}>
               {index > 0 && <Icon name="chevron" size={12} />}
               {index === visiblePath.length - 1 && <FileTypeIcon name={file} size={14} />}
               <span>{segment}</span>
             </li>
           ))}
           {trail.map((symbol, index) => (
-            <li key={`symbol-${index}`} aria-current={index === trail.length - 1 ? 'true' : undefined}>
+            <li key={`${symbol.name}:${symbol.range.start.line}:${symbol.range.start.character}`} aria-current={index === trail.length - 1 ? 'true' : undefined}>
               <Icon name="chevron" size={12} />
               <span>{symbolLabel(symbol)}</span>
             </li>

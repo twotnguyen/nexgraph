@@ -360,15 +360,17 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
   const drag = useRef<{ y: number; height: number } | null>(null)
   const folder = projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || projectPath || tr('Dự án')
   const titleOf = (tab: Tab) => tab.customTitle || (tab.task ? tab.task.label : tab.command ? tab.command : `${folder} — ${tab.shell}`)
-  const add = (task?: TaskDefinition, split = false, direction: TerminalSplitDirection = 'right', command?: string) => {
+  const add = useCallback((task?: TaskDefinition, split = false, direction: TerminalSplitDirection = 'right', command?: string) => {
     dispatch({ type: 'add', split, direction, tab: { key: next.current++, shell: 'Terminal', cwd: projectPath, task, command, taskState: task ? { type: 'running' } : undefined } })
-  }
+  }, [projectPath])
   const newTerminal = () => { add(); onNewTerminal?.() }
-  const splitTerminal = (direction: TerminalSplitDirection) => {
+  const onSplitTerminalRef = useRef(onSplitTerminal)
+  onSplitTerminalRef.current = onSplitTerminal
+  const splitTerminal = useCallback((direction: TerminalSplitDirection) => {
     if (state.visible.length >= 2) return
     add(undefined, true, direction)
-    onSplitTerminal?.(direction)
-  }
+    onSplitTerminalRef.current?.(direction)
+  }, [state.visible.length, add])
   const rerunTask = (tab: Tab) => { if (tab.task) { add(tab.task); onRerunTask?.(tab.task) } }
   const closeTab = (tab: Tab) => {
     const running = tab.taskState?.type === 'running'
@@ -401,13 +403,13 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
     if (newRequest === seenNew.current) return
     seenNew.current = newRequest
     add()
-  }, [newRequest]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [newRequest, add])
   const seenTask = useRef<number | null>(taskRequest?.seq ?? null)
   useEffect(() => {
     if (!taskRequest || taskRequest.seq === seenTask.current) return
     seenTask.current = taskRequest.seq
     add(taskRequest.task, false, 'right', taskRequest.command)
-  }, [taskRequest]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [taskRequest, add])
   useEffect(() => { if (!state.tabs.length) onCloseAll() }, [state.tabs.length, onCloseAll])
   useEffect(() => { savedTabs.set(projectId, state.tabs.map(({ cwd, customTitle }) => ({ cwd, customTitle }))) }, [projectId, state.tabs])
   useEffect(() => { onTabCountChange?.(state.tabs.length) }, [state.tabs.length, onTabCountChange])
@@ -420,15 +422,18 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape) }
   }, [tabMenu])
 
-  const activeControls = () => state.active === null ? undefined : controls.current.get(state.active)
-  const openSearch = (seedSelection: boolean) => {
+  const activeControls = useCallback(
+    () => (state.active === null ? undefined : controls.current.get(state.active)),
+    [state.active]
+  )
+  const openSearch = useCallback((seedSelection: boolean) => {
     const selected = seedSelection ? activeControls()?.selection() : ''
     if (selected) {
       setQuery(selected)
     }
     setShowSearch(true)
     searchInput.current?.focus()
-  }
+  }, [activeControls])
   const closeSearch = () => {
     activeControls()?.clearSearch()
     setShowSearch(false)
@@ -440,7 +445,7 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
       searchInput.current?.focus()
       activeControls()?.search(query, false, true)
     }
-  }, [showSearch, state.active, query]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showSearch, activeControls, query])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -470,7 +475,7 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [hidden, state.active, state.visible.length, toggleMaximize]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hidden, toggleMaximize, splitTerminal, openSearch, activeControls])
 
   // Kho tuỳ chọn tự áp giới hạn dưới và làm tròn; ở đây chỉ chặn để panel không ăn hết cửa sổ.
   const resize = (value: number) => setTerminalHeight(Math.min(window.innerHeight - 200, value))

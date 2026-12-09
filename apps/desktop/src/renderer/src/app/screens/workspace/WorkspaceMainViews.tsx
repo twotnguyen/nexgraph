@@ -150,11 +150,14 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           active={!p.hidden && p.tab === `multi:${request.id}`} onClose={() => p.onCloseMulti(request)} onDirtyChange={p.onDirtyChange}
           lockedFiles={p.lockedFiles} onOpenFile={(file, line) => p.onOpenCode(file, line)} />
       ))}
-      {p.previewFile && isMarkdownFile(p.previewFile) && (
-        <MarkdownPreview key={p.previewFile} projectId={p.projectId} file={p.previewFile} active={!p.hidden}
-          loadError={p.viewerErrors[p.previewFile]} readOnly={p.readOnlyFiles[p.previewFile] !== false}
-          onClose={() => p.onClosePreview(p.previewFile!)} onOpenFile={p.onOpenCode} />
-      )}
+      {p.previewFile && isMarkdownFile(p.previewFile) && (() => {
+        const previewPath = p.previewFile
+        return (
+          <MarkdownPreview key={previewPath} projectId={p.projectId} file={previewPath} active={!p.hidden}
+            loadError={p.viewerErrors[previewPath]} readOnly={p.readOnlyFiles[previewPath] !== false}
+            onClose={() => p.onClosePreview(previewPath)} onOpenFile={p.onOpenCode} />
+        )
+      })()}
       {p.previewSideShown && p.previewSide && isMarkdownFile(p.previewSide) && (
         <MarkdownPreview key={`side:${p.previewSide}`} projectId={p.projectId} file={p.previewSide} active={!p.hidden}
           loadError={p.viewerErrors[p.previewSide]} readOnly={p.readOnlyFiles[p.previewSide] !== false}

@@ -89,7 +89,7 @@ describe('THIRD_PARTY_LICENSES.md (LIC-1)', () => {
     expect(d3).toContain('Permission to use, copy, modify, and/or distribute this software for any purpose')
   })
 
-  it('mermaid 11.17.2: MIT (bản trang đồ thị) và bản 12.3.0 của editor', () => {
+  it('mermaid 11.17.2: MIT dùng chung cho cả trang đồ thị và xem trước Markdown', () => {
     const mermaid = section(text, 'Mermaid')
     expect(mermaid).toContain('11.17.2')
     expect(mermaid).toContain('Copyright (c) 2014 - 2022 Knut Sveidqvist')

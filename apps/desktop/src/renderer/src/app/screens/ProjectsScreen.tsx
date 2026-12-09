@@ -81,6 +81,7 @@ export function ProjectsScreen({ engineReady, onOpened, onOpenSettings, onOpenGl
   }, [])
 
   useEffect(() => {
+    void refresh
     if (!engineReady) return
     let alive = true
     setLoading(true)
@@ -93,6 +94,8 @@ export function ProjectsScreen({ engineReady, onOpened, onOpenSettings, onOpenGl
   }, [engineReady, refresh])
 
   useEffect(() => {
+    void refresh
+    void membersVersion
     if (!engineReady) return
     let alive = true
     void window.nexgraph.globalGraph.list().then((list) => { if (alive) setMembers(list) }, () => {})

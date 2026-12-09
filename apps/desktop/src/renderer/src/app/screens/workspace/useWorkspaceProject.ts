@@ -38,6 +38,7 @@ export function useWorkspaceProject({
 
   // Theo dõi thư mục khi đang xem project; tắt khi rời đi để không giữ tay cầm tệp. Rời đi cũng đóng phiên agent.
   useEffect(() => {
+    void project.path
     let current = true
     // M3 (review #51): giữ dữ liệu lỗi (chi tiết), không giữ câu đã dịch — đổi ngôn ngữ giữa lỗi và
     // lúc khôi phục vẫn so/thu hồi đúng.
@@ -85,6 +86,7 @@ export function useWorkspaceProject({
   // Trang Đồ thị/Cây/Luồng gọi trong <root>/.nexgraph/: có tệp mới hiện thẻ, không có thì giữ
   // nguyên giao diện cũ (R-N3). Dò lại khi đồ thị cập nhật vì pipeline có thể vừa ghi thêm trang.
   useEffect(() => {
+    void revision
     let alive = true
     const api = window.nexgraph.graphPages
     if (!api) {

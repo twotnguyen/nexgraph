@@ -120,6 +120,7 @@ describe('quét tên nguồn trong chuỗi hiển thị (LIC-3)', () => {
     expect(scan("'Override the language of a file extension with .graphifyrc at the project root, for example language.inc = php'")).toEqual([])
     expect(scan("'Tạo .graphifyrc.'")).toEqual([])
     expect(scan("'Tạo (.graphifyrc), rồi index lại'")).toEqual([])
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: chuỗi mẫu kiểm thử bộ quét tên nguồn trong template literal.
     expect(scan('`${root}/.graphifyrc`')).toEqual([])
     // Tên nguồn đứng riêng vẫn báo, kể cả khi cùng chuỗi có đúng token tên tệp.
     expect(scan("'Graphify'")).toHaveLength(1)

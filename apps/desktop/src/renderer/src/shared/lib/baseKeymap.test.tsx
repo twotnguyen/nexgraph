@@ -162,7 +162,11 @@ describe('đổi base keymap', () => {
 
   it('trang Phím tắt: chọn base ở đầu trang, bảng và cột Nguồn đổi ngay; ghi phím mới thành Người dùng, Đặt lại về Base', () => {
     render(<KeymapEditor />)
-    const row = () => document.querySelector<HTMLElement>('tr[data-command-id="editor.implementation"]')!
+    const row = () => {
+      const el = document.querySelector<HTMLElement>('tr[data-command-id="editor.implementation"]')
+      if (!el) throw new Error('missing editor.implementation row')
+      return el
+    }
     expect(within(row()).getByText('Shift+F12')).toBeInTheDocument()
     expect(row().querySelector('.keymap-source')).toHaveTextContent('Mặc định')
 

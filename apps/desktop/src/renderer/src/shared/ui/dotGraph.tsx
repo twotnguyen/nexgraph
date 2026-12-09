@@ -163,6 +163,6 @@ export const dotEdge = (e: { id: string; source: string; target: string; label?:
     id: e.id, source: e.source, target: e.target, type: e.points ? 'routed' : 'dot', data: { points: e.points }, label: e.label, animated: e.strong,
     // userSpaceOnUse: đầu mũi tên giữ cỡ cố định, không phình theo độ dày cạnh.
     markerEnd: { type: MarkerType.ArrowClosed, markerUnits: 'userSpaceOnUse', width: 11, height: 11, color: e.strong ? '#e23d94' : EDGE_COLOR },
-    style: { stroke: color, strokeWidth: e.width ?? (e.strong ? 2 : 1.2), opacity: e.strong ? 1 : 0.8 }
+    style: { stroke: color, strokeWidth: e.width ?? (e.strong ? 2 : 1.2), '--edge-opacity': e.strong ? 1 : 0.8 } as CSSProperties
   }
 }

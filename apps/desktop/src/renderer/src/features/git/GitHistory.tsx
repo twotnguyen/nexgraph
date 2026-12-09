@@ -44,10 +44,15 @@ function HistoryGraph({ row, width }: { row: GraphRow; width: number }) {
           d={`M ${laneX(from)} 0 C ${laneX(from)} 22 ${laneX(to)} 22 ${laneX(to)} 44`} />
       ))}
       {row.incoming && <path className={`git-history-lane git-history-lane-${row.lane % 6}`} fill="none" stroke="currentColor" strokeWidth="1.5" d={`M ${x} 0 V 22`} />}
-      {row.parents.map((to, index) => (
-        <path key={`${to}:${index}`} className={`git-history-lane git-history-lane-${to % 6}`} fill="none" stroke="currentColor" strokeWidth="1.5"
-          d={`M ${x} 22 C ${x} 33 ${laneX(to)} 33 ${laneX(to)} 44`} />
-      ))}
+      {(() => {
+        const seen = new Map<number, number>()
+        return row.parents.map((to) => {
+          const seq = (seen.get(to) ?? 0) + 1
+          seen.set(to, seq)
+          return <path key={`${to}:${seq}`} className={`git-history-lane git-history-lane-${to % 6}`} fill="none" stroke="currentColor" strokeWidth="1.5"
+            d={`M ${x} 22 C ${x} 33 ${laneX(to)} 33 ${laneX(to)} 44`} />
+        })
+      })()}
       <circle className={`git-history-node git-history-lane-${row.lane % 6}`} cx={x} cy={22} r={3.5} fill="currentColor" />
     </svg>
   )
@@ -68,6 +73,7 @@ export function GitHistory({ projectId, onOpenDiff }: Props) {
   const graphWidth = Math.max(1, ...rows.map((row) => row.width)) * 14 + 4
 
   useEffect(() => {
+    void refresh
     if (!api) return
     let live = true
     setHistory({ projectId, graph, commits: null, error: null })
@@ -130,7 +136,7 @@ export function GitHistory({ projectId, onOpenDiff }: Props) {
               {isOpen && <div className="git-history-expanded" style={{ position: 'relative', paddingLeft: graph ? graphWidth : undefined }}>
                 {graph && row && <svg className="git-history-continuation" width={graphWidth} height="100%" aria-hidden="true"
                   style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }}>
-                  {Array.from({ length: row.outgoing }, (_, lane) => <line key={lane} className={`git-history-lane git-history-lane-${lane % 6}`}
+                  {Array.from({ length: row.outgoing }, (_, lane) => lane).map((lane) => <line key={`lane-${lane}`} className={`git-history-lane git-history-lane-${lane % 6}`}
                     x1={laneX(lane)} x2={laneX(lane)} y1="0" y2="100%" stroke="currentColor" strokeWidth="1.5" />)}
                 </svg>}
                 {files?.error && <p className="git-history-error" role="alert">{msgText(files.error)}</p>}

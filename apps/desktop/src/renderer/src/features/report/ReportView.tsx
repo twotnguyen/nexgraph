@@ -21,7 +21,7 @@ interface Props {
 
 /** Chèn điểm ngắt sau dấu `/` để đường dẫn dài xuống dòng theo đoạn, không bẻ giữa tên tệp. */
 const breakablePath = (file: string) =>
-  file.split('/').flatMap((part, index, parts) => index < parts.length - 1 ? [`${part}/`, <wbr key={index} />] : [part])
+  file.split('/').flatMap((part, index, parts) => index < parts.length - 1 ? [`${part}/`, <wbr key={parts.slice(0, index + 1).join('/')} />] : [part])
 
 const COMMUNITIES_PREVIEW_LIMIT = 10
 
@@ -40,7 +40,12 @@ const formatReportFile = (file: string): string =>
 export function renderInlineCode(text: string): ReactNode {
   if (!text.includes('`')) return text
   const parts = text.split(/`([^`]+)`/g)
-  return parts.map((part, index) => (index % 2 === 1 ? <code key={index} className="mono">{part}</code> : part))
+  let offset = 0
+  return parts.map((part, index) => {
+    const start = offset
+    offset += part.length + 1
+    return index % 2 === 1 ? <code key={`${start}:${part}`} className="mono">{part}</code> : part
+  })
 }
 
 const RELATION_LABELS: Record<string, { vi: string; en: string }> = {
@@ -75,10 +80,14 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
   const locale = useLocale()
 
   useEffect(() => {
+    void projectId
+    void revision
     setShowAllCommunities(false)
   }, [projectId, revision])
 
   useEffect(() => {
+    void revision
+    void retry
     let alive = true
     setReport(null)
     setError(null)
@@ -192,8 +201,8 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
         <section>
           <h3>{vi.report.surprising}</h3>
           <ul className="report-list">
-            {report.surprising.map((s, i) => (
-              <li key={i}>
+            {report.surprising.map((s) => (
+              <li key={`${s.source}->${s.target}:${s.relation ?? ''}:${s.source_files.join(',')}`}>
                 <b className="mono">{`${s.source} → ${s.target}`}</b>
                 {s.relation && <span className="kind" title={s.relation}>{formatRelation(s.relation, locale)}</span>}
                 {s.why && <span className="muted">{renderInlineCode(formatWhyConfidence(s.why, locale))}</span>}

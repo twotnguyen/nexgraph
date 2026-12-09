@@ -8,7 +8,7 @@ interface Props {
 }
 
 const breakable = (file: string) =>
-  file.split('/').flatMap((part, idx, arr) => (idx < arr.length - 1 ? [`${part}/`, <wbr key={idx} />] : [part]))
+  file.split('/').flatMap((part, idx, arr) => (idx < arr.length - 1 ? [`${part}/`, <wbr key={arr.slice(0, idx + 1).join('/')} />] : [part]))
 
 export function CyclesPopover({ data, active, onPick }: Props) {
   return (
