@@ -2,162 +2,244 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Sơ đồ tuần tự chế độ Sửa có duyệt NexGraph</title>
+  <title>Sơ đồ tuần tự chế độ Sửa có duyệt NexGraph (UML 2.5.1)</title>
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="860" viewBox="0 0 1140 860" role="img" aria-labelledby="seq-title seq-desc">
-  <title id="seq-title">Sơ đồ tuần tự chế độ Sửa có duyệt và bảo toàn CRLF của NexGraph (UC15)</title>
-  <desc id="seq-desc">Sơ đồ tuần tự tuân thủ ranh giới Electron sandbox (Người dùng ↔ Renderer ↔ Main ↔ Nex Sidecar ↔ Engine Python &amp; Đĩa), kiểm tra resolveInside/isProtectedRel, ApprovalGate, CheckpointStore, bảo toàn LF/CRLF và cập nhật Vùng ảnh hưởng.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="960" viewBox="0 0 1180 960" role="img" aria-labelledby="seq-title seq-desc">
+  <title id="seq-title">Sơ đồ tuần tự chế độ Sửa có duyệt chuẩn UML 2.5.1 — UC15</title>
+  <desc id="seq-desc">Sơ đồ tuần tự chuẩn UML 2.5.1 có đầy đủ thanh kích hoạt (activation bar) trên cả 5 đường đời, đặt nhánh chặn tệp nhạy cảm/ngoài dự án/symlink TRƯỚC khi mở thẻ duyệt, bổ sung xác minh SHA-256/mtime chống TOCTOU, lưu điểm kiểm tra hoàn tác và cập nhật Vùng ảnh hưởng.</desc>
   <defs>
-    <marker id="seq-arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#475569"/>
+    <marker id="seq-sync" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#1b2a3a"/>
     </marker>
-    <marker id="seq-arr-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#2546d8"/>
-    </marker>
-    <marker id="seq-arr-teal" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
+    <marker id="seq-ret" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polyline points="1 1, 8 3.5, 1 6" fill="none" stroke="#1b2a3a" stroke-width="1.25"/>
     </marker>
   </defs>
-  <rect x="0" y="0" width="1140" height="860" fill="#ffffff"/>
-  <text x="32" y="36" fill="#1a2142" font-size="18" font-weight="700" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sơ đồ tuần tự: Chế độ Sửa có duyệt — UC15 (tuân thủ ranh giới Electron sandbox)</text>
-  <text x="32" y="56" fill="#475569" font-size="11.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Mọi tương tác đi qua Renderer ↔ IPC ↔ Main (resolveInside · isProtectedRel · ApprovalGate · CheckpointStore · nexgraph-shell-env.js)</text>
-  <line x1="32" y1="68" x2="1108" y2="68" stroke="#e2e8f0" stroke-width="1"/>
 
-  <!-- ALT block -->
-  <rect x="44" y="424" width="1052" height="278" rx="8" fill="#f8fafc" stroke="#2546d8" stroke-width="1.2"/>
-  <text x="58" y="444" fill="#2546d8" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.06em">ALT [NGƯỜI DÙNG CHỌN DUYỆT THAY ĐỔI]</text>
-  <line x1="44" y1="596" x2="1096" y2="596" stroke="#b45309" stroke-width="1.2" stroke-dasharray="6,4"/>
-  <text x="58" y="614" fill="#b45309" font-size="10" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.05em">[NGƯỜI DÙNG TỪ CHỐI HOẶC TỆP BỊ CHẶN (.ENV / .GIT/HOOKS / DANGLING SYMLINK)]</text>
+  <style>
+    .ttl { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 18px; font-weight: 700; fill: #1b2a3a; }
+    .sub { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 11.5px; fill: #3d4b5c; }
+    .hdr { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.35; }
+    .hdr-hi { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.5; }
+    .ht { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 12px; font-weight: 700; fill: #1b2a3a; text-anchor: middle; }
+    .hs { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 9.8px; fill: #3d4b5c; text-anchor: middle; }
+    .life { stroke: #64748b; stroke-width: 1.2; stroke-dasharray: 5 5; }
+    .actbar { fill: #ffffff; stroke: #1b2a3a; stroke-width: 1.25; }
+    .actbar-hi { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.25; }
+    .frag { fill: none; stroke: #1b2a3a; stroke-width: 1.25; }
+    .frag-in { fill: #f9fafb; stroke: #1b2a3a; stroke-width: 1.15; }
+    .frag-tab { fill: #e8ecf1; stroke: #1b2a3a; stroke-width: 1.2; }
+    .frag-op { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9.5px; font-weight: 700; fill: #1b2a3a; }
+    .frag-g { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 9px; font-weight: 600; fill: #1b2a3a; }
+    .frag-div { stroke: #1b2a3a; stroke-width: 1.1; stroke-dasharray: 6 4; }
+    .msg { fill: none; stroke: #1b2a3a; stroke-width: 1.3; }
+    .ret { fill: none; stroke: #1b2a3a; stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .ml-bg { fill: #ffffff; }
+    .ml { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 8.5px; font-weight: 600; fill: #1b2a3a; text-anchor: middle; }
+    .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
+  </style>
 
-  <!-- Lifelines: x = 112, 330, 570, 810, 1020 -->
-  <line x1="112" y1="156" x2="112" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="330" y1="156" x2="330" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="570" y1="156" x2="570" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="810" y1="156" x2="810" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
-  <line x1="1020" y1="156" x2="1020" y2="788" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <rect x="0" y="0" width="1180" height="960" fill="#ffffff"/>
+  <text x="28" y="34" class="ttl">Sơ đồ tuần tự: Chế độ Sửa có phê duyệt — UC15 (chuẩn UML 2.5.1)</text>
+  <text x="28" y="54" class="sub">Đầy đủ thanh kích hoạt (activation bar); chặn tệp nhạy cảm/ngoài dự án TRƯỚC khi mở thẻ duyệt; chống TOCTOU bằng SHA-256 và mtime</text>
+  <line x1="28" y1="64" x2="1152" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
 
+  <!-- Lifelines at x = 114, 344, 596, 846, 1068 -->
+  <line x1="114" y1="146" x2="114" y2="896" class="life"/>
+  <line x1="344" y1="146" x2="344" y2="896" class="life"/>
+  <line x1="596" y1="146" x2="596" y2="896" class="life"/>
+  <line x1="846" y1="146" x2="846" y2="896" class="life"/>
+  <line x1="1068" y1="146" x2="1068" y2="896" class="life"/>
+
+  <!-- OUTER ALT FRAGMENT: Sensitive-file / symlink block BEFORE approval card! -->
+  <rect x="34" y="366" width="1112" height="422" class="frag"/>
+  <polygon points="34,366 82,366 82,380 74,386 34,386" class="frag-tab"/>
+  <text x="44" y="380" class="frag-op">alt</text>
+  <rect x="88" y="369" width="466" height="14" class="ml-bg"/>
+  <text x="92" y="380" class="frag-g">[Tệp nhạy cảm / ngoài dự án / symlink (.env, .ssh, .git/hooks, dangling symlink)]</text>
+
+  <line x1="34" y1="454" x2="1146" y2="454" class="frag-div"/>
+  <rect x="44" y="459" width="388" height="14" class="ml-bg"/>
+  <text x="48" y="470" class="frag-g">[Tệp hợp lệ trong phạm vi dự án — dựng diff &amp; mở thẻ phê duyệt]</text>
+
+  <!-- INNER ALT FRAGMENT: Approve vs Reject -->
+  <rect x="52" y="550" width="1076" height="224" class="frag-in"/>
+  <polygon points="52,550 100,550 100,564 92,570 52,570" class="frag-tab"/>
+  <text x="62" y="564" class="frag-op">alt</text>
+  <rect x="106" y="553" width="204" height="14" fill="#f9fafb"/>
+  <text x="110" y="564" class="frag-g">[Người dùng chọn Duyệt thay đổi]</text>
+
+  <line x1="52" y1="686" x2="1128" y2="686" class="frag-div"/>
+  <rect x="62" y="691" width="166" height="14" fill="#f9fafb"/>
+  <text x="66" y="702" class="frag-g">[Người dùng chọn Từ chối]</text>
+
+  <!-- ==================== UML 2.5.1 ACTIVATION BARS ==================== -->
+  <!-- User lifeline (x=114) -->
+  <rect x="108" y="170" width="12" height="24" class="actbar"/>
+  <rect x="108" y="584" width="12" height="20" class="actbar"/>
+  <rect x="108" y="712" width="12" height="20" class="actbar"/>
+  <rect x="108" y="862" width="12" height="22" class="actbar"/>
+
+  <!-- Renderer lifeline (x=344) -->
+  <rect x="338" y="174" width="12" height="46" class="actbar"/>
+  <rect x="338" y="422" width="12" height="22" class="actbar"/>
+  <rect x="338" y="522" width="12" height="106" class="actbar"/>
+  <rect x="338" y="714" width="12" height="36" class="actbar"/>
+  <rect x="338" y="838" width="12" height="44" class="actbar"/>
+
+  <!-- Main lifeline (x=596) -->
+  <rect x="590" y="204" width="12" height="656" class="actbar-hi"/>
+
+  <!-- Sidecar Nex lifeline (x=846) -->
+  <rect x="840" y="236" width="12" height="90" class="actbar"/>
+  <rect x="840" y="400" width="12" height="24" class="actbar"/>
+  <rect x="840" y="656" width="12" height="24" class="actbar"/>
+  <rect x="840" y="750" width="12" height="72" class="actbar"/>
+
+  <!-- Engine & Disk lifeline (x=1068) -->
+  <rect x="1062" y="266" width="12" height="34" class="actbar"/>
+  <rect x="1062" y="628" width="12" height="34" class="actbar"/>
+
+  <!-- ==================== MESSAGES ==================== -->
   <!-- 1. User -> Renderer -->
-  <path d="M 112,186 L 330,186" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
-  <rect x="136" y="168" width="170" height="12" rx="2" fill="#ffffff"/>
-  <text x="221" y="177" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">1. NHẬP YÊU CẦU (CHẾ ĐỘ SỬA)</text>
+  <path d="M 120,178 L 338,178" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="136" y="162" width="186" height="12" class="ml-bg"/>
+  <text x="229" y="171" class="ml">1. Nhập yêu cầu (chế độ Sửa)</text>
 
-  <!-- 2. Renderer -> Main (IPC) -->
-  <path d="M 330,218 L 570,218" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
-  <rect x="352" y="200" width="196" height="12" rx="2" fill="#ffffff"/>
-  <text x="450" y="209" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">2. IPC agent:prompt (KIỂM CONSENT)</text>
+  <!-- 2. Renderer -> Main -->
+  <path d="M 350,208 L 590,208" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="366" y="192" width="208" height="12" class="ml-bg"/>
+  <text x="470" y="201" class="ml">2. IPC agent:prompt (kiểm consent)</text>
 
-  <!-- 3. Main -> Nex -->
-  <path d="M 570,250 L 810,250" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#seq-arr-teal)"/>
-  <rect x="584" y="232" width="212" height="12" rx="2" fill="#ffffff"/>
-  <text x="690" y="241" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">3. waitForMcpReady() &amp; POST /prompt</text>
+  <!-- 3. Main -> Sidecar Nex -->
+  <path d="M 602,240 L 840,240" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="614" y="224" width="214" height="12" class="ml-bg"/>
+  <text x="721" y="233" class="ml">3. waitForMcpReady() &amp; POST /prompt</text>
 
-  <!-- 4. Nex -> Engine -->
-  <path d="M 810,282 L 1020,282" fill="none" stroke="#0f766e" stroke-width="1.4" marker-end="url(#seq-arr-teal)"/>
-  <rect x="828" y="264" width="174" height="12" rx="2" fill="#ffffff"/>
-  <text x="915" y="273" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">4. MCP nexgraph_* (SourcePolicy)</text>
+  <!-- 4. Sidecar Nex -> Engine -->
+  <path d="M 852,272 L 1062,272" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="866" y="256" width="182" height="12" class="ml-bg"/>
+  <text x="957" y="265" class="ml">4. MCP nexgraph_* (SourcePolicy)</text>
 
-  <!-- 5. Nex -> Main (permission.asked) -->
-  <path d="M 810,318 L 570,318" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
-  <rect x="590" y="300" width="200" height="12" rx="2" fill="#ffffff"/>
-  <text x="690" y="309" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">5. SSE permission.asked (edit/write)</text>
+  <!-- 5. Sidecar Nex -> Main (SSE permission.asked) -->
+  <path d="M 840,308 L 602,308" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="618" y="292" width="206" height="12" class="ml-bg"/>
+  <text x="721" y="301" class="ml">5. SSE permission.asked (edit/write)</text>
 
-  <!-- 6. Main self-check: resolveInside & isProtectedRel -->
-  <path d="M 570,340 L 620,340 L 620,362 L 570,362" fill="none" stroke="#2546d8" stroke-width="1.4" marker-end="url(#seq-arr-acc)"/>
-  <rect x="626" y="344" width="270" height="14" rx="2" fill="#eef2ff" stroke="#c7d2fe" stroke-width="0.8"/>
-  <text x="761" y="354" fill="#1a2142" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">6. resolveInside + isProtectedRel (chặn .env/symlink)</text>
+  <!-- 6. Main self-check: resolveInside + isProtectedRel + lstatSync -->
+  <path d="M 602,326 L 642,326 L 642,348 L 602,348" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="648" y="328" width="328" height="16" fill="#e8ecf1" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="812" y="339" class="ml">6. resolveInside + isProtectedRel + lstatSync (chặn symlink)</text>
 
-  <!-- 7. Main -> Renderer (ApprovalCard + diff) -->
-  <path d="M 570,396 L 330,396" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
-  <rect x="348" y="378" width="204" height="12" rx="2" fill="#ffffff"/>
-  <text x="450" y="387" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">7. MỞ THẺ DUYỆT + DIFF TRƯỚC/SAU</text>
+  <!-- OUTER ALT BRANCH 1: Sensitive file blocked IMMEDIATELY (before approval card!) -->
+  <!-- 7A. Main -> Sidecar Nex: immediate reject -->
+  <path d="M 602,404 L 840,404" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="614" y="388" width="214" height="12" class="ml-bg"/>
+  <text x="721" y="397" class="ml">7A. POST /permission/reply (reject)</text>
 
-  <!-- Branch A: Approved -->
-  <!-- 8A. User -> Renderer -->
-  <path d="M 112,474 L 330,474" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
-  <rect x="150" y="456" width="142" height="12" rx="2" fill="#ffffff"/>
-  <text x="221" y="465" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">8A. BẤM DUYỆT THAY ĐỔI</text>
+  <!-- 8A. Main -> Renderer: blocked notice -->
+  <path d="M 590,432 L 350,432" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="358" y="416" width="224" height="12" class="ml-bg"/>
+  <text x="470" y="425" class="ml">8A. Báo chặn tệp bảo vệ (không mở duyệt)</text>
 
-  <!-- 9A. Renderer -> Main -->
-  <path d="M 330,504 L 570,504" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
-  <rect x="372" y="486" width="156" height="12" rx="2" fill="#ffffff"/>
-  <text x="450" y="495" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">9A. IPC XÁC NHẬN PHÊ DUYỆT</text>
+  <!-- OUTER ALT BRANCH 2: Valid project file -->
+  <!-- 7B. Main self-call: diff preview + SHA-256 + mtimeMs snapshot (anti-TOCTOU) -->
+  <path d="M 602,480 L 642,480 L 642,502 L 602,502" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="648" y="482" width="318" height="16" fill="#e8ecf1" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="807" y="493" class="ml">7B. Dựng diff trước/sau &amp; chụp SHA-256 + mtimeMs (TOCTOU)</text>
 
-  <!-- 10A. Main -> Engine & Disk -->
-  <path d="M 570,536 L 1020,536" fill="none" stroke="#2546d8" stroke-width="1.5" marker-end="url(#seq-arr-acc)"/>
-  <rect x="658" y="518" width="274" height="12" rx="2" fill="#ffffff"/>
-  <text x="795" y="527" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">10A. CHECKPOINT + GHI CRLF (O_NOFOLLOW) + REFRESH</text>
+  <!-- 8B. Main -> Renderer: open ApprovalCard -->
+  <path d="M 590,528 L 350,528" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="366" y="512" width="208" height="12" class="ml-bg"/>
+  <text x="470" y="521" class="ml">8B. Mở thẻ phê duyệt + bản xem diff</text>
 
-  <!-- 11A. Main -> Nex -->
-  <path d="M 570,570 L 810,570" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
-  <rect x="600" y="552" width="180" height="12" rx="2" fill="#ffffff"/>
-  <text x="690" y="561" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">11A. POST /permission/reply (once)</text>
+  <!-- INNER ALT BRANCH 1: Approved -->
+  <!-- 9a. User -> Renderer -->
+  <path d="M 120,592 L 338,592" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="150" y="576" width="158" height="12" class="ml-bg"/>
+  <text x="229" y="585" class="ml">9a. Chọn "Duyệt thay đổi"</text>
 
-  <!-- Branch B: Rejected (strictly User -> Renderer -> Main -> Nex) -->
-  <!-- 8B. User -> Renderer -->
-  <path d="M 112,644 L 330,644" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
-  <rect x="166" y="626" width="110" height="12" rx="2" fill="#ffffff"/>
-  <text x="221" y="635" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">8B. BẤM TỪ CHỐI</text>
+  <!-- 10a. Renderer -> Main -->
+  <path d="M 350,616 L 590,616" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="372" y="600" width="196" height="12" class="ml-bg"/>
+  <text x="470" y="609" class="ml">10a. IPC xác nhận phê duyệt (id)</text>
 
-  <!-- 9B. Renderer -> Main -->
-  <path d="M 330,666 L 570,666" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
-  <rect x="358" y="648" width="184" height="12" rx="2" fill="#ffffff"/>
-  <text x="450" y="657" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">9B. IPC TỪ CHỐI (GIỮ NGUYÊN TỆP)</text>
+  <!-- 11a. Main -> Engine & Disk -->
+  <path d="M 602,640 L 1062,640" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="650" y="624" width="364" height="12" class="ml-bg"/>
+  <text x="832" y="633" class="ml">11a. So SHA-256/mtime + Checkpoint + ghi CRLF (O_NOFOLLOW) + /refresh</text>
 
-  <!-- 10B. Main -> Nex -->
-  <path d="M 570,688 L 810,688" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#seq-arr)"/>
-  <rect x="594" y="670" width="192" height="12" rx="2" fill="#ffffff"/>
-  <text x="690" y="679" fill="#475569" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">10B. POST /permission/reply (reject)</text>
+  <!-- 12a. Main -> Sidecar Nex -->
+  <path d="M 602,668 L 840,668" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="618" y="652" width="206" height="12" class="ml-bg"/>
+  <text x="721" y="661" class="ml">12a. POST /permission/reply (once)</text>
 
-  <!-- Final response strictly Nex -> Main -> Renderer -> User -->
-  <!-- 12. Nex -> Main -->
-  <path d="M 810,726 L 570,726" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
-  <rect x="594" y="708" width="192" height="12" rx="2" fill="#ffffff"/>
-  <text x="690" y="717" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">12. SSE step.ended (tokens) &amp; ĐÁP</text>
+  <!-- INNER ALT BRANCH 2: Rejected -->
+  <!-- 9b. User -> Renderer -->
+  <path d="M 120,722 L 338,722" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="166" y="706" width="126" height="12" class="ml-bg"/>
+  <text x="229" y="715" class="ml">9b. Chọn "Từ chối"</text>
 
-  <!-- 13. Main -> Renderer -->
-  <path d="M 570,754 L 330,754" fill="none" stroke="#2546d8" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#seq-arr-acc)"/>
-  <rect x="342" y="736" width="216" height="12" rx="2" fill="#ffffff"/>
-  <text x="450" y="745" fill="#2546d8" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">13. verifyCitations + JSONL + IMPACT</text>
+  <!-- 10b. Renderer -> Main -->
+  <path d="M 350,742 L 590,742" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="366" y="726" width="208" height="12" class="ml-bg"/>
+  <text x="470" y="735" class="ml">10b. IPC từ chối (giữ nguyên đĩa)</text>
 
-  <!-- 14. Renderer -> User -->
-  <path d="M 330,780 L 112,780" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#seq-arr-teal)"/>
-  <rect x="130" y="762" width="182" height="12" rx="2" fill="#ffffff"/>
-  <text x="221" y="771" fill="#0f766e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">14. HIỆN TRÍCH DẪN &amp; CONTEXTRING</text>
+  <!-- 11b. Main -> Sidecar Nex -->
+  <path d="M 602,760 L 840,760" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="614" y="744" width="214" height="12" class="ml-bg"/>
+  <text x="721" y="753" class="ml">11b. POST /permission/reply (reject)</text>
 
-  <!-- Lifeline Headers -->
-  <rect x="44" y="92" width="136" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="112" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Lập trình viên</text>
-  <text x="112" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Tác nhân</text>
+  <!-- Post-alt return -->
+  <!-- 13. Sidecar Nex -> Main -->
+  <path d="M 840,814 L 602,814" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="618" y="798" width="206" height="12" class="ml-bg"/>
+  <text x="721" y="807" class="ml">13. SSE hoàn tất lượt &amp; câu trả lời</text>
 
-  <rect x="234" y="92" width="192" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="330" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Renderer (Sandbox)</text>
-  <text x="330" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Monaco · Diff · AgentPanel</text>
+  <!-- 14. Main -> Renderer -->
+  <path d="M 590,844 L 350,844" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="356" y="828" width="228" height="12" class="ml-bg"/>
+  <text x="470" y="837" class="ml">14. Kiểm chứng trích dẫn + JSONL + Impact</text>
 
-  <rect x="466" y="92" width="208" height="64" rx="6" fill="#eef2ff" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="570" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Electron Main</text>
-  <text x="570" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">ApprovalGate · project-fs · CP</text>
+  <!-- 15. Renderer -> User -->
+  <path d="M 338,872 L 120,872" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="132" y="856" width="194" height="12" class="ml-bg"/>
+  <text x="229" y="865" class="ml">15. Hiện trích dẫn &amp; nút Hoàn tác</text>
 
-  <rect x="716" y="92" width="188" height="64" rx="6" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
-  <text x="810" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Sidecar Nex</text>
-  <text x="810" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">OpenCode 2.4.1 (shell-env)</text>
+  <!-- ==================== LIFELINE HEADERS ==================== -->
+  <rect x="44" y="84" width="140" height="62" class="hdr"/>
+  <text x="114" y="110" class="ht">Lập trình viên</text>
+  <text x="114" y="128" class="hs">: Tác nhân</text>
 
-  <rect x="944" y="92" width="152" height="64" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.2"/>
-  <text x="1020" y="118" fill="#1a2142" font-size="12.5" font-weight="600" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Engine &amp; Đĩa</text>
-  <text x="1020" y="136" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">MCP · SQLite · Tệp</text>
+  <rect x="242" y="84" width="204" height="62" class="hdr"/>
+  <text x="344" y="110" class="ht">Giao diện (Sandbox)</text>
+  <text x="344" y="128" class="hs">Trình soạn thảo · Diff · Trợ lý</text>
+
+  <rect x="488" y="84" width="216" height="62" class="hdr-hi"/>
+  <text x="596" y="110" class="ht">Tiến trình chính (Main)</text>
+  <text x="596" y="128" class="hs">ApprovalGate · project-fs · CP</text>
+
+  <rect x="748" y="84" width="196" height="62" class="hdr"/>
+  <text x="846" y="110" class="ht">Sidecar Trợ lý AI (Nex)</text>
+  <text x="846" y="128" class="hs">Cô lập env · allowCommands=off</text>
+
+  <rect x="988" y="84" width="160" height="62" class="hdr"/>
+  <text x="1068" y="110" class="ht">Engine &amp; Đĩa</text>
+  <text x="1068" y="128" class="hs">MCP · SQLite · Tệp nguồn</text>
 
   <!-- Legend -->
-  <line x1="32" y1="810" x2="1108" y2="810" stroke="#e2e8f0" stroke-width="1"/>
-  <text x="32" y="834" fill="#64748b" font-size="9" font-weight="600" font-family="'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.1em">CHÚ GIẢI</text>
-  <rect x="124" y="824" width="16" height="12" rx="2" fill="#eef2ff" stroke="#2546d8" stroke-width="1.3"/>
-  <text x="148" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Kiểm soát ghi tệp &amp; duyệt (Main)</text>
-  <rect x="378" y="824" width="16" height="12" rx="2" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.3"/>
-  <text x="402" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Sidecar Nex &amp; MCP (allowCommands tắt mặc định)</text>
-  <line x1="726" y1="830" x2="744" y2="830" stroke="#2546d8" stroke-width="1.5"/>
-  <text x="750" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Yêu cầu đồng bộ</text>
-  <line x1="882" y1="830" x2="900" y2="830" stroke="#0f766e" stroke-width="1.3" stroke-dasharray="4,3"/>
-  <text x="906" y="834" fill="#475569" font-size="10.5" font-family="'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif">Phản hồi / SSE</text>
+  <line x1="28" y1="912" x2="1152" y2="912" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="28" y="938" class="frag-op">CHÚ GIẢI UML 2.5.1:</text>
+  <rect x="182" y="926" width="10" height="18" class="actbar-hi"/>
+  <text x="200" y="938" class="lgd">Thanh kích hoạt (Activation Bar)</text>
+  <line x1="422" y1="934" x2="466" y2="934" class="msg" marker-end="url(#seq-sync)"/>
+  <text x="474" y="938" class="lgd">Thông điệp gọi đồng bộ</text>
+  <line x1="654" y1="934" x2="698" y2="934" class="ret" marker-end="url(#seq-ret)"/>
+  <text x="706" y="938" class="lgd">Phản hồi / sự kiện bất đồng bộ</text>
+  <rect x="920" y="926" width="28" height="16" class="frag"/>
+  <text x="956" y="938" class="lgd">Khung rẽ nhánh alt lồng nhau</text>
 </svg>
 </body>
 </html>

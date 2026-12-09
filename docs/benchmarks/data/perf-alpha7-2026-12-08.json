@@ -1,0 +1,1072 @@
+{
+  "_metadata": {
+    "dataset": "E5 Official Packaged NFR Benchmark — v0.2.0-alpha.7",
+    "release_tag": "v0.2.0-alpha.7",
+    "commit": "e026110ea00e15575f42b33723c9fe211da46c75",
+    "measurement_context": "Packaged PyInstaller binary (NexGraph.app/Contents/Resources/engine/nexgraph-engine) with 4 P2/P3 HTML/JSON pages built during index",
+    "comparison_note": "Differs from earlier dev uv-run measurement on PR #169 (commit 6adaf36: TS-L index 87.97s, refresh 550ms, peak RAM 1.46GB) because alpha.7 runs the packaged PyInstaller binary on e026110 (TS-L index 93.65s, refresh 586.2ms, peak RAM 1.19GB). Superseded by perf-alpha8-2026-12.json once v0.2.0-alpha.8 is benchmarked.",
+    "synced_from": "evidence/tuan-10/e5-bo-cai-alpha7/e5-nfr-alpha7.json"
+  },
+  "date": "2026-12-08",
+  "timestamp_utc": "2026-12-08T08:58:29.492645+00:00",
+  "release": {
+    "tag": "v0.2.0-alpha.7",
+    "commit": "e026110ea00e15575f42b33723c9fe211da46c75",
+    "workflow_run": "https://github.com/twotnguyen/nexgraph/actions/runs/48018127761/attempts/1",
+    "macos_arm64_dmg": {
+      "filename": "NexGraph-0.2.0-alpha.7-macos-arm64.dmg",
+      "bytes": 351671631,
+      "mib": 335.4,
+      "decimal_mb": 351.7,
+      "sha256": "27acb0362633dc1c56898a8f2e7af10aa781cdcb3ef116fcd2dba53cf5b35db7"
+    },
+    "windows_x64_exe": {
+      "filename": "NexGraph-0.2.0-alpha.7-windows-x64.exe",
+      "bytes": 336260702,
+      "mib": 320.7,
+      "decimal_mb": 336.3,
+      "sha256": "401f94bd490c913467bcde22cf8329b972fa526dd9cbf2df9d2ec293734a81e4"
+    }
+  },
+  "bundled_binaries": {
+    "engine_relpath": "NexGraph.app/Contents/Resources/engine/nexgraph-engine",
+    "engine_bytes": 30065488,
+    "engine_version": "",
+    "opencode_relpath": "NexGraph.app/Contents/Resources/opencode/opencode",
+    "opencode_bytes": 240032544,
+    "opencode_version": "opencode v2.4.1"
+  },
+  "env_nexgraph_pipeline": null,
+  "measurement_mode": "packaged_pyinstaller_binary_http_serve",
+  "machine": {
+    "cpu": "Apple M3 Pro",
+    "cores": 12,
+    "ram_gb": 18,
+    "os": "macOS 15.7.3 (arm64, Darwin 24.6.0)"
+  },
+  "projects": {
+    "TS-S": {
+      "label": "TS-S",
+      "tier": "S",
+      "project": "ecommerce-backend-nestjs",
+      "project_commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
+      "engine_version": "",
+      "pipeline_used": "legacy",
+      "fallback_reason": null,
+      "job_result": {
+        "files_skipped": 0,
+        "skipped": {},
+        "workers_effective": 8,
+        "fallback_serial": false,
+        "parallel_files": 280,
+        "serial_files": 0,
+        "unreadable_paths": [],
+        "unreadable_count": 0,
+        "pipeline": "legacy",
+        "fallback_reason": null
+      },
+      "index_s": {
+        "median": 2.13,
+        "min": 2.02,
+        "max": 2.21,
+        "runs": [
+          2.21,
+          2.02,
+          2.13
+        ],
+        "n": 3
+      },
+      "index_runs_s": [
+        2.21,
+        2.02,
+        2.13
+      ],
+      "ram_during_index_peak": {
+        "tree_rss_peak_mb": 738.1,
+        "parent_rss_peak_mb": 140.0,
+        "children_rss_sum_peak_mb": 639.9,
+        "biggest_child_rss_peak_mb": 76.5,
+        "max_concurrent_children": 9,
+        "samples": 9,
+        "sample_interval_s": 0.25
+      },
+      "ram_during_index_runs": [
+        {
+          "tree_rss_peak_mb": 737.9,
+          "parent_rss_peak_mb": 139.1,
+          "children_rss_sum_peak_mb": 641.4,
+          "biggest_child_rss_peak_mb": 76.7,
+          "max_concurrent_children": 9,
+          "samples": 10,
+          "sample_interval_s": 0.25
+        },
+        {
+          "tree_rss_peak_mb": 736.3,
+          "parent_rss_peak_mb": 146.9,
+          "children_rss_sum_peak_mb": 638.5,
+          "biggest_child_rss_peak_mb": 76.8,
+          "max_concurrent_children": 9,
+          "samples": 9,
+          "sample_interval_s": 0.25
+        },
+        {
+          "tree_rss_peak_mb": 738.1,
+          "parent_rss_peak_mb": 140.0,
+          "children_rss_sum_peak_mb": 639.9,
+          "biggest_child_rss_peak_mb": 76.5,
+          "max_concurrent_children": 9,
+          "samples": 9,
+          "sample_interval_s": 0.25
+        }
+      ],
+      "ram_during_refresh": {
+        "tree_rss_peak_mb": 98.2,
+        "parent_rss_peak_mb": 98.2,
+        "children_rss_sum_peak_mb": 0.0,
+        "biggest_child_rss_peak_mb": 0.0,
+        "max_concurrent_children": 0,
+        "samples": 2,
+        "sample_interval_s": 0.25
+      },
+      "ram_during_debounced_page_rebuild": null,
+      "reopen_api_ms": {
+        "median": 30.49,
+        "min": 29.39,
+        "max": 30.56,
+        "runs": [
+          30.56,
+          29.39,
+          30.49
+        ],
+        "n": 3
+      },
+      "reopen_engine_startup_ms": {
+        "median": 362.53,
+        "min": 356.79,
+        "max": 393.9,
+        "runs": [
+          356.79,
+          362.53,
+          393.9
+        ],
+        "n": 3
+      },
+      "reopen_total_cold_ms": {
+        "median": 392.28,
+        "min": 387.56,
+        "max": 424.76,
+        "runs": [
+          387.56,
+          392.28,
+          424.76
+        ],
+        "n": 3
+      },
+      "refresh_noop_ms": 17.97,
+      "refresh_noop_payload": {
+        "status": "ok",
+        "reason": null,
+        "added": 0,
+        "changed": 0,
+        "removed": 0,
+        "seconds": 0.013,
+        "pipeline": "legacy",
+        "replaced_files": 0
+      },
+      "refresh_1_file_ms": {
+        "median": 35.22,
+        "min": 34.96,
+        "max": 38.92,
+        "runs": [
+          38.92,
+          34.96,
+          35.22
+        ],
+        "n": 3
+      },
+      "refresh_1_file_payloads": [
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.033,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        },
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.03,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        },
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.03,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        }
+      ],
+      "refresh_file": "src/apps/app.controller.spec.ts",
+      "flows_ms": {
+        "median": 2.51,
+        "min": 2.16,
+        "max": 9.51,
+        "runs": [
+          9.51,
+          2.7,
+          2.51,
+          2.41,
+          2.16
+        ],
+        "n": 5
+      },
+      "map_ms": {
+        "median": 7.92,
+        "min": 7.6,
+        "max": 21.06,
+        "runs": [
+          9.04,
+          7.6,
+          21.06,
+          7.92,
+          7.84
+        ],
+        "n": 5
+      },
+      "search_ms": {
+        "median": 1.77,
+        "min": 1.7,
+        "max": 2.54,
+        "runs": [
+          2.54,
+          1.77,
+          1.7,
+          1.77,
+          1.7
+        ],
+        "n": 5
+      },
+      "changes_ms": {
+        "median": 25.45,
+        "min": 25.3,
+        "max": 27.35,
+        "runs": [
+          27.35,
+          25.45,
+          25.3,
+          25.32,
+          25.86
+        ],
+        "n": 5
+      },
+      "graph_db_mb": 1.67,
+      "stats_after_index": {
+        "files": 280,
+        "languages": {
+          "javascript": 2,
+          "powershell": 1,
+          "sql": 11,
+          "typescript": 266
+        },
+        "stale": false,
+        "changed_files": 0,
+        "pipeline_mismatch": false
+      },
+      "stale_after_noop_refresh": {
+        "stale": false,
+        "changed_files": 0
+      },
+      "stale_after_edit_refresh": {
+        "stale": false,
+        "changed_files": 0
+      },
+      "generated_pages_after_index": {
+        "GRAPH_TREE.html": {
+          "bytes": 87441,
+          "mb": 0.087,
+          "mtime": 1796720161.464
+        },
+        "ecommerce-backend-nestjs-callflow.html": {
+          "bytes": 274096,
+          "mb": 0.274,
+          "mtime": 1796720161.447
+        },
+        "graph.html": {
+          "bytes": 1226075,
+          "mb": 1.226,
+          "mtime": 1796720160.841
+        },
+        "graph.json": {
+          "bytes": 1232652,
+          "mb": 1.233,
+          "mtime": 1796720160.829
+        }
+      },
+      "generated_pages_after_refresh_debounce": {
+        "GRAPH_TREE.html": {
+          "bytes": 87602,
+          "mb": 0.088,
+          "mtime": 1796720166.611
+        },
+        "ecommerce-backend-nestjs-callflow.html": {
+          "bytes": 273782,
+          "mb": 0.274,
+          "mtime": 1796720166.593
+        },
+        "graph.html": {
+          "bytes": 1228107,
+          "mb": 1.228,
+          "mtime": 1796720165.997
+        },
+        "graph.json": {
+          "bytes": 1234456,
+          "mb": 1.234,
+          "mtime": 1796720165.985
+        }
+      },
+      "db": {
+        "db_path_rel": "graph.db",
+        "tep_rows_total": 280,
+        "nodes_total": 1253,
+        "edges_total": 2986,
+        "communities": 10,
+        "community_size_median": 103.5,
+        "community_size_max": 180,
+        "unresolved_refs": 2745,
+        "nodes_by_kind": {
+          "class": 279,
+          "directory": 128,
+          "file": 280,
+          "function": 20,
+          "method": 506,
+          "repository": 1,
+          "table": 39
+        },
+        "edges_by_type": {
+          "CALLS": 704,
+          "CONTAINS": 408,
+          "DEFINES": 844,
+          "IMPLEMENTS": 8,
+          "IMPORTS": 859,
+          "INHERITS": 34,
+          "REFERENCES": 17,
+          "TESTED_BY": 112
+        }
+      }
+    },
+    "PY-S": {
+      "label": "PY-S",
+      "tier": "S",
+      "project": "Bot_Albion_TNC",
+      "project_commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
+      "engine_version": "",
+      "pipeline_used": "legacy",
+      "fallback_reason": null,
+      "job_result": {
+        "files_skipped": 0,
+        "skipped": {},
+        "workers_effective": 1,
+        "fallback_serial": false,
+        "parallel_files": 0,
+        "serial_files": 0,
+        "unreadable_paths": [],
+        "unreadable_count": 0,
+        "pipeline": "legacy",
+        "fallback_reason": null
+      },
+      "index_s": {
+        "median": 4.02,
+        "min": 3.97,
+        "max": 4.56,
+        "runs": [
+          3.97,
+          4.02,
+          4.56
+        ],
+        "n": 3
+      },
+      "index_runs_s": [
+        3.97,
+        4.02,
+        4.56
+      ],
+      "ram_during_index_peak": {
+        "tree_rss_peak_mb": 140.8,
+        "parent_rss_peak_mb": 140.8,
+        "children_rss_sum_peak_mb": 0.0,
+        "biggest_child_rss_peak_mb": 0.0,
+        "max_concurrent_children": 0,
+        "samples": 16,
+        "sample_interval_s": 0.25
+      },
+      "ram_during_index_runs": [
+        {
+          "tree_rss_peak_mb": 140.0,
+          "parent_rss_peak_mb": 140.0,
+          "children_rss_sum_peak_mb": 0.0,
+          "biggest_child_rss_peak_mb": 0.0,
+          "max_concurrent_children": 0,
+          "samples": 16,
+          "sample_interval_s": 0.25
+        },
+        {
+          "tree_rss_peak_mb": 140.8,
+          "parent_rss_peak_mb": 140.8,
+          "children_rss_sum_peak_mb": 0.0,
+          "biggest_child_rss_peak_mb": 0.0,
+          "max_concurrent_children": 0,
+          "samples": 16,
+          "sample_interval_s": 0.25
+        },
+        {
+          "tree_rss_peak_mb": 135.1,
+          "parent_rss_peak_mb": 135.1,
+          "children_rss_sum_peak_mb": 0.0,
+          "biggest_child_rss_peak_mb": 0.0,
+          "max_concurrent_children": 0,
+          "samples": 18,
+          "sample_interval_s": 0.25
+        }
+      ],
+      "ram_during_refresh": {
+        "tree_rss_peak_mb": 94.5,
+        "parent_rss_peak_mb": 94.5,
+        "children_rss_sum_peak_mb": 0.0,
+        "biggest_child_rss_peak_mb": 0.0,
+        "max_concurrent_children": 0,
+        "samples": 2,
+        "sample_interval_s": 0.25
+      },
+      "ram_during_debounced_page_rebuild": null,
+      "reopen_api_ms": {
+        "median": 27.59,
+        "min": 26.66,
+        "max": 28.53,
+        "runs": [
+          28.53,
+          27.59,
+          26.66
+        ],
+        "n": 3
+      },
+      "reopen_engine_startup_ms": {
+        "median": 366.34,
+        "min": 366.04,
+        "max": 396.48,
+        "runs": [
+          366.04,
+          366.34,
+          396.48
+        ],
+        "n": 3
+      },
+      "reopen_total_cold_ms": {
+        "median": 394.85,
+        "min": 394.38,
+        "max": 423.69,
+        "runs": [
+          394.85,
+          394.38,
+          423.69
+        ],
+        "n": 3
+      },
+      "refresh_noop_ms": 13.59,
+      "refresh_noop_payload": {
+        "status": "ok",
+        "reason": null,
+        "added": 0,
+        "changed": 0,
+        "removed": 0,
+        "seconds": 0.009,
+        "pipeline": "legacy",
+        "replaced_files": 0
+      },
+      "refresh_1_file_ms": {
+        "median": 35.37,
+        "min": 34.5,
+        "max": 61.79,
+        "runs": [
+          61.79,
+          35.37,
+          34.5
+        ],
+        "n": 3
+      },
+      "refresh_1_file_payloads": [
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.056,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        },
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.03,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        },
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.03,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        }
+      ],
+      "refresh_file": "bot/cogs/about.py",
+      "flows_ms": {
+        "median": 2.46,
+        "min": 2.23,
+        "max": 9.46,
+        "runs": [
+          9.46,
+          2.37,
+          2.53,
+          2.46,
+          2.23
+        ],
+        "n": 5
+      },
+      "map_ms": {
+        "median": 3.74,
+        "min": 3.54,
+        "max": 4.95,
+        "runs": [
+          4.95,
+          3.59,
+          3.54,
+          3.74,
+          3.82
+        ],
+        "n": 5
+      },
+      "search_ms": {
+        "median": 1.64,
+        "min": 1.62,
+        "max": 2.49,
+        "runs": [
+          2.49,
+          2.01,
+          1.62,
+          1.64,
+          1.63
+        ],
+        "n": 5
+      },
+      "changes_ms": {
+        "median": 27.81,
+        "min": 27.28,
+        "max": 30.95,
+        "runs": [
+          30.95,
+          27.81,
+          27.28,
+          27.44,
+          28.02
+        ],
+        "n": 5
+      },
+      "graph_db_mb": 1.32,
+      "stats_after_index": {
+        "files": 125,
+        "languages": {
+          "javascript": 3,
+          "python": 77,
+          "sql": 9,
+          "typescript": 36
+        },
+        "stale": false,
+        "changed_files": 0,
+        "pipeline_mismatch": false
+      },
+      "stale_after_noop_refresh": {
+        "stale": false,
+        "changed_files": 0
+      },
+      "stale_after_edit_refresh": {
+        "stale": false,
+        "changed_files": 0
+      },
+      "generated_pages_after_index": {
+        "Bot_Albion_TNC-callflow.html": {
+          "bytes": 203485,
+          "mb": 0.203,
+          "mtime": 1796720183.394
+        },
+        "GRAPH_TREE.html": {
+          "bytes": 68158,
+          "mb": 0.068,
+          "mtime": 1796720183.404
+        },
+        "graph.html": {
+          "bytes": 788750,
+          "mb": 0.789,
+          "mtime": 1796720182.949
+        },
+        "graph.json": {
+          "bytes": 737900,
+          "mb": 0.738,
+          "mtime": 1796720182.941
+        }
+      },
+      "generated_pages_after_refresh_debounce": {
+        "Bot_Albion_TNC-callflow.html": {
+          "bytes": 203481,
+          "mb": 0.203,
+          "mtime": 1796720188.374
+        },
+        "GRAPH_TREE.html": {
+          "bytes": 68326,
+          "mb": 0.068,
+          "mtime": 1796720188.385
+        },
+        "graph.html": {
+          "bytes": 790622,
+          "mb": 0.791,
+          "mtime": 1796720187.934
+        },
+        "graph.json": {
+          "bytes": 739535,
+          "mb": 0.74,
+          "mtime": 1796720187.924
+        }
+      },
+      "db": {
+        "db_path_rel": "graph.db",
+        "tep_rows_total": 125,
+        "nodes_total": 925,
+        "edges_total": 1736,
+        "communities": 8,
+        "community_size_median": 47.0,
+        "community_size_max": 259,
+        "unresolved_refs": 4291,
+        "nodes_by_kind": {
+          "class": 56,
+          "directory": 37,
+          "file": 125,
+          "function": 402,
+          "method": 233,
+          "repository": 1,
+          "table": 71
+        },
+        "edges_by_type": {
+          "CALLS": 629,
+          "CONTAINS": 162,
+          "DEFINES": 762,
+          "IMPORTS": 109,
+          "TESTED_BY": 74
+        }
+      }
+    },
+    "TS-L": {
+      "label": "TS-L",
+      "tier": "L",
+      "project": "open-design",
+      "project_commit": "b4ec310921f49ae512de1f0a1f3a4e7ce3d05f2f",
+      "engine_version": "",
+      "pipeline_used": "legacy",
+      "fallback_reason": null,
+      "job_result": {
+        "files_skipped": 34,
+        "skipped": {
+          "bundle": 33,
+          "dense": 1
+        },
+        "workers_effective": 8,
+        "fallback_serial": false,
+        "parallel_files": 5644,
+        "serial_files": 0,
+        "unreadable_paths": [],
+        "unreadable_count": 0,
+        "pipeline": "legacy",
+        "fallback_reason": null
+      },
+      "index_s": 93.65,
+      "index_runs_s": [
+        93.65
+      ],
+      "ram_during_index_peak": {
+        "tree_rss_peak_mb": 1217.4,
+        "parent_rss_peak_mb": 437.8,
+        "children_rss_sum_peak_mb": 1142.9,
+        "biggest_child_rss_peak_mb": 157.2,
+        "max_concurrent_children": 9,
+        "samples": 338,
+        "sample_interval_s": 0.25
+      },
+      "ram_during_index_runs": [
+        {
+          "tree_rss_peak_mb": 1217.4,
+          "parent_rss_peak_mb": 437.8,
+          "children_rss_sum_peak_mb": 1142.9,
+          "biggest_child_rss_peak_mb": 157.2,
+          "max_concurrent_children": 9,
+          "samples": 338,
+          "sample_interval_s": 0.25
+        }
+      ],
+      "ram_during_refresh": {
+        "tree_rss_peak_mb": 144.1,
+        "parent_rss_peak_mb": 144.1,
+        "children_rss_sum_peak_mb": 0.0,
+        "biggest_child_rss_peak_mb": 0.0,
+        "max_concurrent_children": 0,
+        "samples": 8,
+        "sample_interval_s": 0.25
+      },
+      "ram_during_debounced_page_rebuild": {
+        "tree_rss_peak_mb": 327.1,
+        "parent_rss_peak_mb": 327.1,
+        "children_rss_sum_peak_mb": 0.0,
+        "biggest_child_rss_peak_mb": 0.0,
+        "max_concurrent_children": 0,
+        "samples": 17,
+        "sample_interval_s": 0.25
+      },
+      "reopen_api_ms": {
+        "median": 259.46,
+        "min": 242.25,
+        "max": 267.81,
+        "runs": [
+          267.81,
+          242.25,
+          259.46
+        ],
+        "n": 3
+      },
+      "reopen_engine_startup_ms": {
+        "median": 378.89,
+        "min": 378.63,
+        "max": 389.18,
+        "runs": [
+          378.63,
+          389.18,
+          378.89
+        ],
+        "n": 3
+      },
+      "reopen_total_cold_ms": {
+        "median": 638.86,
+        "min": 631.84,
+        "max": 646.71,
+        "runs": [
+          646.71,
+          631.84,
+          638.86
+        ],
+        "n": 3
+      },
+      "refresh_noop_ms": 193.45,
+      "refresh_noop_payload": {
+        "status": "ok",
+        "reason": null,
+        "added": 0,
+        "changed": 0,
+        "removed": 0,
+        "seconds": 0.187,
+        "pipeline": "legacy",
+        "replaced_files": 0
+      },
+      "refresh_1_file_ms": {
+        "median": 586.16,
+        "min": 560.34,
+        "max": 615.62,
+        "runs": [
+          615.62,
+          586.16,
+          560.34
+        ],
+        "n": 3
+      },
+      "refresh_1_file_payloads": [
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.607,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        },
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.579,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        },
+        {
+          "status": "ok",
+          "reason": null,
+          "added": 0,
+          "changed": 1,
+          "removed": 0,
+          "seconds": 0.552,
+          "pipeline": "legacy",
+          "replaced_files": 0
+        }
+      ],
+      "refresh_file": "packages/launcher/esbuild.config.ts",
+      "flows_ms": {
+        "median": 2.86,
+        "min": 2.54,
+        "max": 9.11,
+        "runs": [
+          9.11,
+          2.97,
+          2.86,
+          2.7,
+          2.54
+        ],
+        "n": 5
+      },
+      "map_ms": {
+        "median": 165.63,
+        "min": 164.96,
+        "max": 168.45,
+        "runs": [
+          168.45,
+          165.63,
+          165.28,
+          166.59,
+          164.96
+        ],
+        "n": 5
+      },
+      "search_ms": {
+        "median": 2.6,
+        "min": 2.51,
+        "max": 3.65,
+        "runs": [
+          3.65,
+          2.62,
+          2.51,
+          2.57,
+          2.6
+        ],
+        "n": 5
+      },
+      "changes_ms": {
+        "median": 75.96,
+        "min": 72.98,
+        "max": 80.39,
+        "runs": [
+          80.39,
+          72.98,
+          77.88,
+          74.05,
+          75.96
+        ],
+        "n": 5
+      },
+      "graph_db_mb": 88.85,
+      "stats_after_index": {
+        "files": 5644,
+        "languages": {
+          "bash": 42,
+          "javascript": 140,
+          "powershell": 7,
+          "python": 100,
+          "typescript": 5355
+        },
+        "stale": false,
+        "changed_files": 0,
+        "pipeline_mismatch": false
+      },
+      "stale_after_noop_refresh": {
+        "stale": false,
+        "changed_files": 0
+      },
+      "stale_after_edit_refresh": {
+        "stale": false,
+        "changed_files": 0
+      },
+      "generated_pages_after_index": {
+        "GRAPH_TREE.html": {
+          "bytes": 337302,
+          "mb": 0.337,
+          "mtime": 1796720296.835
+        },
+        "graph.html": {
+          "bytes": 8594896,
+          "mb": 8.595,
+          "mtime": 1796720295.244
+        },
+        "graph.json": {
+          "bytes": 9677215,
+          "mb": 9.677,
+          "mtime": 1796720295.122
+        },
+        "open-design-callflow.html": {
+          "bytes": 444643,
+          "mb": 0.445,
+          "mtime": 1796720296.658
+        }
+      },
+      "generated_pages_after_refresh_debounce": {
+        "GRAPH_TREE.html": {
+          "bytes": 337302,
+          "mb": 0.337,
+          "mtime": 1796720307.887
+        },
+        "graph.html": {
+          "bytes": 8594896,
+          "mb": 8.595,
+          "mtime": 1796720306.368
+        },
+        "graph.json": {
+          "bytes": 9677215,
+          "mb": 9.677,
+          "mtime": 1796720306.255
+        },
+        "open-design-callflow.html": {
+          "bytes": 444628,
+          "mb": 0.445,
+          "mtime": 1796720307.718
+        }
+      },
+      "db": {
+        "db_path_rel": "graph.db",
+        "tep_rows_total": 5644,
+        "nodes_total": 45580,
+        "edges_total": 167418,
+        "communities": 67,
+        "community_size_median": 55,
+        "community_size_max": 7500,
+        "unresolved_refs": 408940,
+        "nodes_by_kind": {
+          "class": 8687,
+          "directory": 448,
+          "file": 5644,
+          "function": 28449,
+          "method": 2347,
+          "repository": 1,
+          "variable": 4
+        },
+        "edges_by_type": {
+          "CALLS": 92891,
+          "CONTAINS": 6092,
+          "DEFINES": 39457,
+          "IMPLEMENTS": 14,
+          "IMPORTS": 16223,
+          "INHERITS": 237,
+          "TESTED_BY": 12504
+        }
+      }
+    }
+  },
+  "nfr_checks": {
+    "installer_macos_lt_500mb": {
+      "value_mib": 335.4,
+      "value_decimal_mb": 351.7,
+      "threshold_mb": 500,
+      "pass": true
+    },
+    "installer_windows_lt_500mb": {
+      "value_mib": 320.7,
+      "value_decimal_mb": 336.3,
+      "threshold_mb": 500,
+      "pass": true
+    },
+    "tier_S_TS_index_lt_60s": {
+      "value_s": 2.13,
+      "threshold_s": 60,
+      "pass": true
+    },
+    "tier_S_TS_reopen_api_lt_3s": {
+      "value_ms": 30.49,
+      "value_total_cold_ms": 392.28,
+      "threshold_ms": 3000,
+      "pass": true
+    },
+    "tier_S_TS_refresh_lt_2s": {
+      "value_ms": 35.22,
+      "threshold_ms": 2000,
+      "pass": true
+    },
+    "tier_S_PY_index_lt_60s": {
+      "value_s": 4.02,
+      "threshold_s": 60,
+      "pass": true
+    },
+    "tier_S_PY_reopen_api_lt_3s": {
+      "value_ms": 27.59,
+      "value_total_cold_ms": 394.85,
+      "threshold_ms": 3000,
+      "pass": true
+    },
+    "tier_S_PY_refresh_lt_2s": {
+      "value_ms": 35.37,
+      "threshold_ms": 2000,
+      "pass": true
+    },
+    "tier_L_TS_index_le_600s": {
+      "value_s": 93.65,
+      "threshold_s": 600,
+      "pass": true
+    },
+    "tier_L_TS_reopen_api_lt_5s": {
+      "value_ms": 259.46,
+      "value_total_cold_ms": 638.86,
+      "threshold_ms": 5000,
+      "pass": true
+    },
+    "tier_L_TS_refresh_lt_2s": {
+      "value_ms": 586.16,
+      "threshold_ms": 2000,
+      "pass": true
+    },
+    "tier_L_TS_ram_index_lt_2gb": {
+      "value_mb": 1217.4,
+      "threshold_mb": 2048,
+      "pass": true
+    },
+    "tier_L_TS_ram_refresh_lt_2gb": {
+      "value_mb": 144.1,
+      "threshold_mb": 2048,
+      "pass": true
+    },
+    "tier_L_TS_all_4_pages_generated": {
+      "pages": [
+        "GRAPH_TREE.html",
+        "graph.html",
+        "graph.json",
+        "open-design-callflow.html"
+      ],
+      "pass": true
+    },
+    "all_stale_false": {
+      "TS-S": false,
+      "PY-S": false,
+      "TS-L": false,
+      "pass": true
+    }
+  },
+  "all_nfr_passed": true
+}

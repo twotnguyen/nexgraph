@@ -1,0 +1,964 @@
+{
+  "schema_version": "e3-impact-v1",
+  "title": "Bộ đề và đáp án nháp thực nghiệm E3 — Đo độ đúng Vùng ảnh hưởng",
+  "created_date": "2026-12-08",
+  "reviewer_status": "approved",
+  "reviewed_by": "Nguyễn Ngọc Tình",
+  "reviewed_date": "2026-12-08",
+  "review_note": "Nguyễn Ngọc Tình duyệt giữ nguyên 10/10 ca đáp án nháp lập độc lập (không sửa ngược theo kết quả đo) ngày 2026-12-08.",
+  "academic_integrity_note": "Đáp án nháp được lập hoàn toàn độc lập bằng đọc mã nguồn tĩnh (git show / git grep / Python AST) TRƯỚC KHI chạy bất kỳ lệnh nào của bộ phân tích NexGraph trên 3 dự án đo. Tuyệt đối không chỉnh sửa ngược đáp án theo kết quả bộ phân tích. Cần Nguyễn Ngọc Tình duyệt độc lập (và cập nhật reviewer_status) trước khi đưa số liệu chính thức vào Chương 3 báo cáo cuối kỳ.",
+  "ground_truth_rubric": {
+    "changed_nodes": "Mọi nút ký hiệu (class, function, method) trong tệp sửa có khoảng dòng [line_start, line_end] chứa dòng thay đổi (sửa trong thân phương thức của lớp làm thay đổi cả lớp bao ngoài lẫn phương thức, theo đặc tả §5.6).",
+    "impacted_symbols": "Mọi nút ký hiệu phi kiểm thử (is_test = false, loại trừ chính changed_nodes) bị ảnh hưởng ở độ sâu ≤ 2 theo cạnh CALLS (kể cả gọi qua hàm bọc luồng như asyncio.to_thread, được đánh dấu call_kind='indirect_callback'), INHERITS hoặc IMPLEMENTS.",
+    "impacted_files": "Mọi tệp mã nguồn phi kiểm thử nhập trực tiếp tệp bị sửa (quan hệ IMPORTS 1-hop, trọng số 0,5 ≥ MIN_SCORE 0,2; 2-hop IMPORTS→IMPORTS = 0,15 < 0,2 bị cắt theo đặc tả §5.6).",
+    "test_files": "Các tệp kiểm thử kiểm tra trực tiếp nút đổi (hoặc lớp chứa nút đổi) hoặc gọi trực tiếp caller ở độ sâu ≤ 2 của nút đổi (theo đặc tả §5.6). Trường hợp tệp kiểm thử chỉ import tệp nguồn để thử hàm khác không liên quan (không gọi nút đổi hay caller ≤ 2 hop) KHÔNG tính vào đáp án.",
+    "test_gaps": "Các nút hàm/phương thức bị sửa (loại function/method, không tính class, không phải is_test) có tập test_files rỗng."
+  },
+  "repositories": {
+    "ecommerce-backend-nestjs": {
+      "report_alias": "TS-S",
+      "repo_path": "/Users/twot/.gemini/antigravity/brain/02f235e2-1954-4c6a-975d-0b1ba1a24275/scratch/ecommerce-backend-nestjs",
+      "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
+      "languages": ["typescript"]
+    },
+    "Bot_Albion_TNC": {
+      "report_alias": "PY-S",
+      "repo_path": "/Users/twot/Documents/CODE/Bot_Albion_TNC",
+      "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
+      "languages": ["python", "typescript"]
+    },
+    "staruml-plantuml-importer": {
+      "report_alias": "JS-S",
+      "repo_path": "/Users/twot/Documents/CODE/staruml-plantuml-importer",
+      "commit": "760b83303b8747a34e7998ee0a0eb74dc1b0cae0",
+      "languages": ["javascript"]
+    }
+  },
+  "cases": [
+    {
+      "id": "E3-01",
+      "repo": "ecommerce-backend-nestjs",
+      "report_alias": "TS-S",
+      "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
+      "language": "typescript",
+      "category": "leaf_method_builtin_name_di_multi_hop_covered",
+      "summary": "Sửa thân phương thức lá trùng tên builtin Python (`hash`) trong lớp dịch vụ DI `StringUtilService`; nhiều caller 1-hop/2-hop, có kiểm thử liên quan.",
+      "file": "src/common/utils/string-util/string-util.service.ts",
+      "edit": {
+        "line": 10,
+        "old_text": "    const salt = await bcrypt.genSalt();",
+        "new_text": "    const salt = await bcrypt.genSalt(10);",
+        "description": "Truyền rõ số vòng salt (10) bên trong thân phương thức lá StringUtilService.hash (dòng 9–12)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "src/common/utils/string-util/string-util.service.ts::StringUtilService#class",
+          "file": "src/common/utils/string-util/string-util.service.ts",
+          "qualified_name": "StringUtilService",
+          "kind": "class",
+          "lines": [8, 38]
+        },
+        {
+          "id": "src/common/utils/string-util/string-util.service.ts::StringUtilService.hash#method",
+          "file": "src/common/utils/string-util/string-util.service.ts",
+          "qualified_name": "StringUtilService.hash",
+          "kind": "method",
+          "lines": [9, 12]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "src/apps/auth/auth.service.ts::AuthService.resetPassword#method",
+          "file": "src/apps/auth/auth.service.ts",
+          "qualified_name": "AuthService.resetPassword",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 198,
+          "reason": "Gọi this.stringUtilService.hash(password)"
+        },
+        {
+          "id": "src/apps/users/users.service.ts::UsersService.createUser#method",
+          "file": "src/apps/users/users.service.ts",
+          "qualified_name": "UsersService.createUser",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 166,
+          "reason": "Gọi this.stringUtilServive.hash(createUserDto.password)"
+        },
+        {
+          "id": "src/apps/users/users.service.ts::UsersService.updateUser#method",
+          "file": "src/apps/users/users.service.ts",
+          "qualified_name": "UsersService.updateUser",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 181,
+          "reason": "Gọi this.stringUtilServive.hash(dataUpdate.password)"
+        },
+        {
+          "id": "src/apps/users/users.service.ts::UsersService.updateUserProfile#method",
+          "file": "src/apps/users/users.service.ts",
+          "qualified_name": "UsersService.updateUserProfile",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 195,
+          "reason": "Gọi this.stringUtilServive.hash(dataUpdate.password)"
+        },
+        {
+          "id": "src/apps/users/users.service.ts::UsersService.importUsers#method",
+          "file": "src/apps/users/users.service.ts",
+          "qualified_name": "UsersService.importUsers",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 260,
+          "reason": "Gọi this.stringUtilServive.hash(item.password) trong callback map"
+        },
+        {
+          "id": "src/apps/auth/auth.controller.ts::AuthController.resetPassword#method",
+          "file": "src/apps/auth/auth.controller.ts",
+          "qualified_name": "AuthController.resetPassword",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 78,
+          "reason": "Gọi this.authService.resetPassword (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/auth/auth.service.ts::AuthService.signUp#method",
+          "file": "src/apps/auth/auth.service.ts",
+          "qualified_name": "AuthService.signUp",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 101,
+          "reason": "Gọi this.userService.createUser (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/users/users.controller.ts::UsersController.createUser#method",
+          "file": "src/apps/users/users.controller.ts",
+          "qualified_name": "UsersController.createUser",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 34,
+          "reason": "Gọi this.usersService.createUser (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/users/users.controller.ts::UsersController.updateUser#method",
+          "file": "src/apps/users/users.controller.ts",
+          "qualified_name": "UsersController.updateUser",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 70,
+          "reason": "Gọi this.usersService.updateUser (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/users/users.controller.ts::UsersController.importUsers#method",
+          "file": "src/apps/users/users.controller.ts",
+          "qualified_name": "UsersController.importUsers",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 49,
+          "reason": "Gọi this.usersService.importUsers (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/users/user-profile.controller.ts::UserProfileController.updateUserProfile#method",
+          "file": "src/apps/users/user-profile.controller.ts",
+          "qualified_name": "UserProfileController.updateUserProfile",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 21,
+          "reason": "Gọi this.usersService.updateUserProfile (caller 1-hop)"
+        }
+      ],
+      "expected_impacted_files": [
+        "src/apps/auth/auth.module.ts",
+        "src/apps/auth/auth.service.ts",
+        "src/apps/orders/orders.module.ts",
+        "src/apps/orders/orders.service.ts",
+        "src/apps/product-variants/product-variants.module.ts",
+        "src/apps/products/products.module.ts",
+        "src/apps/products/products.service.ts",
+        "src/apps/users/users.module.ts",
+        "src/apps/users/users.service.ts",
+        "src/apps/vendors/vendors.module.ts",
+        "src/common/prisma/prisma.service.ts",
+        "src/common/utils/file-util/file-util.module.ts",
+        "src/common/utils/string-util/string-util.module.ts"
+      ],
+      "expected_test_files": [
+        "src/common/utils/string-util/string-util.service.spec.ts",
+        "src/apps/users/users.service.spec.ts"
+      ],
+      "expected_test_symbols": [],
+      "expected_test_gaps": [],
+      "reviewer_status": "approved",
+      "notes": "Kiểm chứng đồng thời bản vá line_end cho hàm lá và bản vá lọc builtin 'hash' ở Luồng P. Lưu ý: order.service.spec.ts có import StringUtilService nhưng chỉ mock .random(), không thử .hash(); các tệp spec khác import UsersService chỉ mock invalidatePermissionCache/client.findMany, không gọi createUser/updateUser/importUsers nên không đưa vào expected_test_files."
+    },
+    {
+      "id": "E3-02",
+      "repo": "ecommerce-backend-nestjs",
+      "report_alias": "TS-S",
+      "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
+      "language": "typescript",
+      "category": "leaf_top_level_function_multi_hop_test_gap",
+      "summary": "Sửa thân hàm lá mức tệp `sortObject` trong tiện ích VNPay; có caller 1-hop và 2-hop cả cùng tệp lẫn khác tệp, chưa có ca kiểm thử (test gap).",
+      "file": "src/apps/payments/utils/vnpay.util.ts",
+      "edit": {
+        "line": 7,
+        "old_text": "  keys.sort();",
+        "new_text": "  keys.sort((a, b) => a.localeCompare(b));",
+        "description": "Đổi hàm so sánh sắp xếp khoá bên trong thân hàm lá top-level sortObject (dòng 4–12)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "src/apps/payments/utils/vnpay.util.ts::sortObject#function",
+          "file": "src/apps/payments/utils/vnpay.util.ts",
+          "qualified_name": "sortObject",
+          "kind": "function",
+          "lines": [4, 12]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "src/apps/payments/utils/vnpay.util.ts::createVNPaySignature#function",
+          "file": "src/apps/payments/utils/vnpay.util.ts",
+          "qualified_name": "createVNPaySignature",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 26,
+          "reason": "Gọi sortObject(params) cùng tệp"
+        },
+        {
+          "id": "src/apps/payments/services/vnpay.service.ts::VNPayService.handleCallback#method",
+          "file": "src/apps/payments/services/vnpay.service.ts",
+          "qualified_name": "VNPayService.handleCallback",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 107,
+          "reason": "Gọi sortObject(paramsWithoutHash) khác tệp"
+        },
+        {
+          "id": "src/apps/payments/utils/vnpay.util.ts::verifyVNPaySignature#function",
+          "file": "src/apps/payments/utils/vnpay.util.ts",
+          "qualified_name": "verifyVNPaySignature",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 40,
+          "reason": "Gọi createVNPaySignature (caller 1-hop cùng tệp)"
+        },
+        {
+          "id": "src/apps/payments/services/vnpay.service.ts::VNPayService.createPaymentUrl#method",
+          "file": "src/apps/payments/services/vnpay.service.ts",
+          "qualified_name": "VNPayService.createPaymentUrl",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 76,
+          "reason": "Gọi createVNPaySignature (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/payments/payments.controller.ts::PaymentsController.vnpayReturn#method",
+          "file": "src/apps/payments/payments.controller.ts",
+          "qualified_name": "PaymentsController.vnpayReturn",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 65,
+          "reason": "Gọi this.vnpayService.handleCallback (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/payments/payments.controller.ts::PaymentsController.vnpayIpn#method",
+          "file": "src/apps/payments/payments.controller.ts",
+          "qualified_name": "PaymentsController.vnpayIpn",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 84,
+          "reason": "Gọi this.vnpayService.handleCallback (caller 1-hop)"
+        }
+      ],
+      "expected_impacted_files": [
+        "src/apps/payments/services/vnpay.service.ts"
+      ],
+      "expected_test_files": [],
+      "expected_test_symbols": [],
+      "expected_test_gaps": [
+        "src/apps/payments/utils/vnpay.util.ts::sortObject#function"
+      ],
+      "reviewer_status": "approved",
+      "notes": "Phân hệ payments chưa có bất kỳ tệp *.spec.ts nào; ca mẫu chuẩn cho hàm lá top-level TS có cả lan truyền 1-hop/2-hop nội tệp & liên tệp và cờ Hàm chưa có kiểm thử (test gap)."
+    },
+    {
+      "id": "E3-03",
+      "repo": "ecommerce-backend-nestjs",
+      "report_alias": "TS-S",
+      "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
+      "language": "typescript",
+      "category": "leaf_cross_file_util_indirect_test",
+      "summary": "Sửa thân hàm tiện ích lá `parseAttributes` import chéo tệp theo `baseUrl` (`src/...`); 1 caller 1-hop, 2 controller 2-hop, kiểm thử gián tiếp ở caller 1-hop.",
+      "file": "src/common/utils/data-format/data-fomat.util.ts",
+      "edit": {
+        "line": 11,
+        "old_text": "      const [key, value] = pair.split(':').map((s) => s.trim());",
+        "new_text": "      const [key, value] = pair.split(':').map((s) => s.trim().toLowerCase());",
+        "description": "Chuẩn hoá chữ thường bên trong thân hàm lá parseAttributes (dòng 6–17)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "src/common/utils/data-format/data-fomat.util.ts::parseAttributes#function",
+          "file": "src/common/utils/data-format/data-fomat.util.ts",
+          "qualified_name": "parseAttributes",
+          "kind": "function",
+          "lines": [6, 17]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "src/apps/product-variants/product-variants.service.ts::ProductVariantsService.importProductVariants#method",
+          "file": "src/apps/product-variants/product-variants.service.ts",
+          "qualified_name": "ProductVariantsService.importProductVariants",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 218,
+          "reason": "Gọi parseAttributes(attributes) tại dòng 218 và 239"
+        },
+        {
+          "id": "src/apps/product-variants/product-variants.controller.ts::ProductVariantsController.importProductVariants#method",
+          "file": "src/apps/product-variants/product-variants.controller.ts",
+          "qualified_name": "ProductVariantsController.importProductVariants",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 79,
+          "reason": "Gọi this.productVariantsService.importProductVariants (caller 1-hop)"
+        },
+        {
+          "id": "src/apps/product-variants/vendor-product-variants.controller.ts::VendorProductVariantsController.importProductVariants#method",
+          "file": "src/apps/product-variants/vendor-product-variants.controller.ts",
+          "qualified_name": "VendorProductVariantsController.importProductVariants",
+          "kind": "method",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 65,
+          "reason": "Gọi this.productVariantsService.importProductVariants (caller 1-hop)"
+        }
+      ],
+      "expected_impacted_files": [
+        "src/apps/product-variants/product-variants.service.ts",
+        "src/apps/users/users.service.ts"
+      ],
+      "expected_test_files": [
+        "src/apps/product-variants/product-variants.service.spec.ts"
+      ],
+      "expected_test_symbols": [],
+      "expected_test_gaps": [],
+      "reviewer_status": "approved",
+      "notes": "users.service.ts import hàm khác (normalizeRoute) từ cùng tệp data-fomat.util.ts nên nằm trong expected_impacted_files (IMPORTS mức tệp), không nằm trong expected_impacted_symbols. product-images.service.spec.ts có import ProductVariantsService nhưng không thử importProductVariants."
+    },
+    {
+      "id": "E3-04",
+      "repo": "Bot_Albion_TNC",
+      "report_alias": "PY-S",
+      "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
+      "language": "typescript",
+      "category": "leaf_ts_path_alias_cross_file_test_gap",
+      "summary": "Sửa thân hàm async lá `reloadBots` trong phân hệ web Next.js TS, được 4 route handler API gọi chéo tệp qua path alias `@/lib/reloadBots`; chưa có kiểm thử.",
+      "file": "web_dashboard/src/lib/reloadBots.ts",
+      "edit": {
+        "line": 9,
+        "old_text": "    return { ok: false, error: \"Thiếu WEBHOOK_SECRET nên bot chưa tải lại cấu hình.\" };",
+        "new_text": "    return { ok: false, error: \"Thiếu WEBHOOK_SECRET trong môi trường nên bot chưa tải lại cấu hình.\" };",
+        "description": "Đổi chuỗi thông báo lỗi trong thân hàm lá reloadBots (dòng 6–54)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "web_dashboard/src/lib/reloadBots.ts::reloadBots#function",
+          "file": "web_dashboard/src/lib/reloadBots.ts",
+          "qualified_name": "reloadBots",
+          "kind": "function",
+          "lines": [6, 54]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "web_dashboard/src/app/api/ai-config/route.ts::PATCH#function",
+          "file": "web_dashboard/src/app/api/ai-config/route.ts",
+          "qualified_name": "PATCH",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 91,
+          "reason": "Gọi await reloadBots() qua import '@/lib/reloadBots'"
+        },
+        {
+          "id": "web_dashboard/src/app/api/config/route.ts::PATCH#function",
+          "file": "web_dashboard/src/app/api/config/route.ts",
+          "qualified_name": "PATCH",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 91,
+          "reason": "Gọi await reloadBots() qua import '@/lib/reloadBots'"
+        },
+        {
+          "id": "web_dashboard/src/app/api/corebank/route.ts::PATCH#function",
+          "file": "web_dashboard/src/app/api/corebank/route.ts",
+          "qualified_name": "PATCH",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 135,
+          "reason": "Gọi await reloadBots() qua import '@/lib/reloadBots'"
+        },
+        {
+          "id": "web_dashboard/src/app/api/modules/route.ts::PATCH#function",
+          "file": "web_dashboard/src/app/api/modules/route.ts",
+          "qualified_name": "PATCH",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 89,
+          "reason": "Gọi await reloadBots() qua import '@/lib/reloadBots'"
+        }
+      ],
+      "expected_impacted_files": [
+        "web_dashboard/src/app/api/ai-config/route.ts",
+        "web_dashboard/src/app/api/config/route.ts",
+        "web_dashboard/src/app/api/corebank/route.ts",
+        "web_dashboard/src/app/api/modules/route.ts"
+      ],
+      "expected_test_files": [],
+      "expected_test_symbols": [],
+      "expected_test_gaps": [
+        "web_dashboard/src/lib/reloadBots.ts::reloadBots#function"
+      ],
+      "reviewer_status": "approved",
+      "notes": "Kiểm tra phân giải import path alias TypeScript (`@/lib/reloadBots` khai báo trong `web_dashboard/tsconfig.json`, nằm trong thư mục con của dự án đa ngôn ngữ) và phát hiện Hàm chưa có kiểm thử (phân hệ web_dashboard không có test)."
+    },
+    {
+      "id": "E3-05",
+      "repo": "staruml-plantuml-importer",
+      "report_alias": "JS-S",
+      "commit": "760b83303b8747a34e7998ee0a0eb74dc1b0cae0",
+      "language": "javascript",
+      "category": "leaf_js_commonjs_multi_hop_covered",
+      "summary": "Sửa thân hàm lá CommonJS nội bộ `countCharacters` trong `utils/input-guard.js`; caller 1-hop cùng tệp (`validateInput`) → 2-hop khác tệp (`main.js`, `utils/preview-helper.js`), có kiểm thử liên quan.",
+      "file": "utils/input-guard.js",
+      "edit": {
+        "line": 19,
+        "old_text": "    if (text.charAt(index) === character) count += 1;",
+        "new_text": "    if (text.charAt(index) === character) count = count + 1;",
+        "description": "Đổi phép cộng dồn trong thân hàm lá countCharacters (dòng 16–22)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "utils/input-guard.js::countCharacters#function",
+          "file": "utils/input-guard.js",
+          "qualified_name": "countCharacters",
+          "kind": "function",
+          "lines": [16, 22]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "utils/input-guard.js::validateInput#function",
+          "file": "utils/input-guard.js",
+          "qualified_name": "validateInput",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 122,
+          "reason": "Gọi countCharacters(structuralLine, '{') và countCharacters(structuralLine, '}') tại dòng 122–123"
+        },
+        {
+          "id": "main.js::handleImportAuto#function",
+          "file": "main.js",
+          "qualified_name": "handleImportAuto",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 192,
+          "reason": "Gọi inputGuard.validateInput(code) trong callback .then của handleImportAuto"
+        },
+        {
+          "id": "utils/preview-helper.js::preparePreview#function",
+          "file": "utils/preview-helper.js",
+          "qualified_name": "preparePreview",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 89,
+          "reason": "Gọi validateInput(code) sau khi gán var validateInput = dependencies.validateInput || require('./input-guard').validateInput"
+        }
+      ],
+      "expected_impacted_files": [
+        "main.js",
+        "utils/preview-helper.js"
+      ],
+      "expected_test_files": [
+        "test/run_input_guard_test.js",
+        "test/run_import_guard_integration_test.js",
+        "test/run_import_warning_integration_test.js",
+        "test/run_preview_security_test.js",
+        "test/run_regression_tests.js"
+      ],
+      "expected_test_symbols": [],
+      "expected_test_gaps": [],
+      "reviewer_status": "approved",
+      "notes": "Kiểm tra JavaScript CommonJS: lan truyền 1-hop nội tệp (countCharacters → validateInput) và 2-hop liên tệp qua require() (validateInput → handleImportAuto, preparePreview), cùng 5 tệp kiểm thử chạy 1-hop/2-hop caller."
+    },
+    {
+      "id": "E3-06",
+      "repo": "staruml-plantuml-importer",
+      "report_alias": "JS-S",
+      "commit": "760b83303b8747a34e7998ee0a0eb74dc1b0cae0",
+      "language": "javascript",
+      "category": "leaf_js_commonjs_internal_chain_test_gap",
+      "summary": "Sửa thân hàm lá CommonJS `encode6bit` trong `utils/dialog-helper.js`; chuỗi gọi nội tệp 1-hop (`append3bytes`) → 2-hop (`encodePlantUML`); chưa có kiểm thử dù tệp mẹ được require ở 4 tệp kiểm thử khác.",
+      "file": "utils/dialog-helper.js",
+      "edit": {
+        "line": 9,
+        "old_text": "  if (b < 10) return String.fromCharCode(48 + b); // '0'-'9'",
+        "new_text": "  if (b >= 0 && b < 10) return String.fromCharCode(48 + b); // '0'-'9'",
+        "description": "Thêm kiểm tra biên b >= 0 trong thân hàm lá encode6bit (dòng 8–18)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "utils/dialog-helper.js::encode6bit#function",
+          "file": "utils/dialog-helper.js",
+          "qualified_name": "encode6bit",
+          "kind": "function",
+          "lines": [8, 18]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "utils/dialog-helper.js::append3bytes#function",
+          "file": "utils/dialog-helper.js",
+          "qualified_name": "append3bytes",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 26,
+          "reason": "Gọi encode6bit bốn lần tại dòng 26–29"
+        },
+        {
+          "id": "utils/dialog-helper.js::encodePlantUML#function",
+          "file": "utils/dialog-helper.js",
+          "qualified_name": "encodePlantUML",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 39,
+          "reason": "Gọi append3bytes tại dòng 39, 41, 43"
+        }
+      ],
+      "expected_impacted_files": [
+        "main.js"
+      ],
+      "expected_test_files": [],
+      "expected_test_symbols": [],
+      "expected_test_gaps": [
+        "utils/dialog-helper.js::encode6bit#function"
+      ],
+      "reviewer_status": "approved",
+      "notes": "Ca kiểm chứng độ chính xác (precision) của liên kết TESTED_BY và test_gaps: bốn tệp test (run_import_guard_integration_test.js, run_import_warning_integration_test.js, run_preview_security_test.js, run_regression_tests.js) đều require('../utils/dialog-helper') nhưng chỉ gọi showImportDialog/closeImportDialog/openExternalSafely, không gọi encode6bit/append3bytes/encodePlantUML."
+    },
+    {
+      "id": "E3-07",
+      "repo": "Bot_Albion_TNC",
+      "report_alias": "PY-S",
+      "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
+      "language": "python",
+      "category": "leaf_python_high_fanin_syspath_imports",
+      "summary": "Sửa thân hàm lá Python `is_officer` trong `bot/core/permissions.py`; được 8 cog import theo gốc `sys.path` (`bot/`), 25 caller 1-hop và 9 caller 2-hop.",
+      "file": "bot/core/permissions.py",
+      "edit": {
+        "line": 4,
+        "old_text": "    valid_roles = [\"officer\", \"guild master\", \"admin\", \"phó hội\", \"chủ hội\", \"bot\"]",
+        "new_text": "    valid_roles = [\"officer\", \"guild master\", \"admin\", \"phó hội\", \"chủ hội\", \"bot\", \"moderator\"]",
+        "description": "Thêm vai trò 'moderator' vào danh sách valid_roles trong thân hàm lá is_officer (dòng 1–5)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "bot/core/permissions.py::is_officer#function",
+          "file": "bot/core/permissions.py",
+          "qualified_name": "is_officer",
+          "kind": "function",
+          "lines": [1, 5]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {"id": "bot/cogs/alo_tts.py::AloTtsCog.aloconfig_cmd#method", "file": "bot/cogs/alo_tts.py", "qualified_name": "AloTtsCog.aloconfig_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 364, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/blacklist.py::BlacklistCog.blacklist_add#method", "file": "bot/cogs/blacklist.py", "qualified_name": "BlacklistCog.blacklist_add", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 100, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/blacklist.py::BlacklistCog.blacklist_remove#method", "file": "bot/cogs/blacklist.py", "qualified_name": "BlacklistCog.blacklist_remove", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 136, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/blacklist.py::BlacklistCog.blacklist_view#method", "file": "bot/cogs/blacklist.py", "qualified_name": "BlacklistCog.blacklist_view", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 150, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/corebank.py::CoreBankCog.coresetup_cmd#method", "file": "bot/cogs/corebank.py", "qualified_name": "CoreBankCog.coresetup_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 229, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/corebank.py::CoreBankCog.coreadd_cmd#method", "file": "bot/cogs/corebank.py", "qualified_name": "CoreBankCog.coreadd_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 257, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/corebank.py::CoreBankCog.coreremove_cmd#method", "file": "bot/cogs/corebank.py", "qualified_name": "CoreBankCog.coreremove_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 323, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/corebank.py::CoreBankCog.coreautoreact_cmd#method", "file": "bot/cogs/corebank.py", "qualified_name": "CoreBankCog.coreautoreact_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 350, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/corebank.py::CoreBankCog._reaction_context#method", "file": "bot/cogs/corebank.py", "qualified_name": "CoreBankCog._reaction_context", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 413, "reason": "Gọi is_officer(reactor)"},
+        {"id": "bot/cogs/guildcheck.py::GuildCheckCog.guildconfig_cmd#method", "file": "bot/cogs/guildcheck.py", "qualified_name": "GuildCheckCog.guildconfig_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 223, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/guildcheck.py::GuildCheckCog.guildaudit_cmd#method", "file": "bot/cogs/guildcheck.py", "qualified_name": "GuildCheckCog.guildaudit_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 385, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/massing.py::can_manage#function", "file": "bot/cogs/massing.py", "qualified_name": "can_manage", "kind": "function", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 193, "reason": "Gọi is_officer(member)"},
+        {"id": "bot/cogs/massing.py::MassingCog.masstemplatedelete_cmd#method", "file": "bot/cogs/massing.py", "qualified_name": "MassingCog.masstemplatedelete_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 948, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/onboarding.py::OfficerApprovalView.approve#method", "file": "bot/cogs/onboarding.py", "qualified_name": "OfficerApprovalView.approve", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 227, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/onboarding.py::OfficerApprovalView.rename_member#method", "file": "bot/cogs/onboarding.py", "qualified_name": "OfficerApprovalView.rename_member", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 292, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/onboarding.py::OfficerApprovalView.reject#method", "file": "bot/cogs/onboarding.py", "qualified_name": "OfficerApprovalView.reject", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 318, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/onboarding.py::Onboarding.onboard_toggle#method", "file": "bot/cogs/onboarding.py", "qualified_name": "Onboarding.onboard_toggle", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 589, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/onboarding.py::Onboarding.onboard_set_apply_channel#method", "file": "bot/cogs/onboarding.py", "qualified_name": "Onboarding.onboard_set_apply_channel", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 601, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/onboarding.py::Onboarding.onboard_setup_channels#method", "file": "bot/cogs/onboarding.py", "qualified_name": "Onboarding.onboard_setup_channels", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 624, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/onboarding.py::Onboarding.onboard_setup_roles#method", "file": "bot/cogs/onboarding.py", "qualified_name": "Onboarding.onboard_setup_roles", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 648, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/siphoned.py::SiphonedCog.splog#method", "file": "bot/cogs/siphoned.py", "qualified_name": "SiphonedCog.splog", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 328, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/siphoned.py::SiphonedCog.spexport#method", "file": "bot/cogs/siphoned.py", "qualified_name": "SiphonedCog.spexport", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 364, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/siphoned.py::SiphonedCog.addsp#method", "file": "bot/cogs/siphoned.py", "qualified_name": "SiphonedCog.addsp", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 393, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/siphoned.py::SiphonedCog.removesp#method", "file": "bot/cogs/siphoned.py", "qualified_name": "SiphonedCog.removesp", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 417, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/siphoned.py::SiphonedCog.removesprole#method", "file": "bot/cogs/siphoned.py", "qualified_name": "SiphonedCog.removesprole", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 454, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/siphoned.py::SiphonedCog.resetsp#method", "file": "bot/cogs/siphoned.py", "qualified_name": "SiphonedCog.resetsp", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 481, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/update_translator.py::UpdateTranslatorCog.utconfig_cmd#method", "file": "bot/cogs/update_translator.py", "qualified_name": "UpdateTranslatorCog.utconfig_cmd", "kind": "method", "hops": 1, "relation": "CALLS", "call_kind": "direct", "evidence_line": 369, "reason": "Gọi is_officer(interaction.user)"},
+        {"id": "bot/cogs/corebank.py::CoreBankCog.on_raw_reaction_add#method", "file": "bot/cogs/corebank.py", "qualified_name": "CoreBankCog.on_raw_reaction_add", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 419, "reason": "Gọi self._reaction_context(payload)"},
+        {"id": "bot/cogs/corebank.py::CoreBankCog.on_raw_reaction_remove#method", "file": "bot/cogs/corebank.py", "qualified_name": "CoreBankCog.on_raw_reaction_remove", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 537, "reason": "Gọi self._reaction_context(payload)"},
+        {"id": "bot/cogs/massing.py::PartyView.add_callback#method", "file": "bot/cogs/massing.py", "qualified_name": "PartyView.add_callback", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 545, "reason": "Gọi can_manage(party, interaction.user)"},
+        {"id": "bot/cogs/massing.py::PartyView.move_callback#method", "file": "bot/cogs/massing.py", "qualified_name": "PartyView.move_callback", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 555, "reason": "Gọi can_manage(party, interaction.user)"},
+        {"id": "bot/cogs/massing.py::PartyView.kick_callback#method", "file": "bot/cogs/massing.py", "qualified_name": "PartyView.kick_callback", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 563, "reason": "Gọi can_manage(party, interaction.user)"},
+        {"id": "bot/cogs/massing.py::PartyView.note_callback#method", "file": "bot/cogs/massing.py", "qualified_name": "PartyView.note_callback", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 571, "reason": "Gọi can_manage(party, interaction.user)"},
+        {"id": "bot/cogs/massing.py::PartyView.delete_callback#method", "file": "bot/cogs/massing.py", "qualified_name": "PartyView.delete_callback", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 579, "reason": "Gọi can_manage(party, interaction.user) tại dòng 579 và trong closure mutate dòng 583"},
+        {"id": "bot/cogs/massing.py::PartyView.save_template_callback#method", "file": "bot/cogs/massing.py", "qualified_name": "PartyView.save_template_callback", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 614, "reason": "Gọi can_manage(party, interaction.user)"},
+        {"id": "bot/cogs/massing.py::PartyView.ping_callback#method", "file": "bot/cogs/massing.py", "qualified_name": "PartyView.ping_callback", "kind": "method", "hops": 2, "relation": "CALLS", "call_kind": "direct", "evidence_line": 624, "reason": "Gọi can_manage(party, interaction.user)"}
+      ],
+      "expected_impacted_files": [
+        "bot/cogs/alo_tts.py",
+        "bot/cogs/blacklist.py",
+        "bot/cogs/corebank.py",
+        "bot/cogs/guildcheck.py",
+        "bot/cogs/massing.py",
+        "bot/cogs/onboarding.py",
+        "bot/cogs/siphoned.py",
+        "bot/cogs/update_translator.py"
+      ],
+      "expected_test_files": [
+        "bot/tests/test_config_concurrency.py",
+        "bot/tests/test_discord_workflows.py",
+        "bot/tests/test_financial_invariants.py"
+      ],
+      "expected_test_symbols": [
+        "bot/tests/test_config_concurrency.py::test_tts_independent_name_and_rejoin_edits_survive_overlap#function",
+        "bot/tests/test_config_concurrency.py::test_guild_id_and_region_edits_survive_overlap#function",
+        "bot/tests/test_discord_workflows.py::test_guildconfig_acknowledges_before_storage_read_and_write#function",
+        "bot/tests/test_discord_workflows.py::test_utconfig_acknowledges_before_storage_read_and_write#function",
+        "bot/tests/test_financial_invariants.py::test_core_unknown_bank_result_is_claimed_once_and_not_retried#function",
+        "bot/tests/test_financial_invariants.py::test_refund_uses_credited_ledger_snapshot_after_emoji_removed#function",
+        "bot/tests/test_financial_invariants.py::test_core_credit_without_token_never_claims_or_calls_provider#function",
+        "bot/tests/test_financial_invariants.py::test_core_setup_acknowledges_before_config_persistence#function"
+      ],
+      "expected_test_gaps": [],
+      "reviewer_status": "approved",
+      "notes": "Có 27 caller 1-hop trên 8 cog và 9 caller 2-hop (tổng 36 ký hiệu). Lưu ý để Tình duyệt: cả 3 tệp test trên đều gọi các caller 1-hop/2-hop (qua .callback(...) của slash command hoặc on_raw_reaction_*) nhưng đều monkeypatch is_officer thành True nên thực chất chưa có unit test trực tiếp cho logic vai trò trong is_officer; theo quy tắc tĩnh §5.6 vẫn tính vào expected_test_files."
+    },
+    {
+      "id": "E3-08",
+      "repo": "Bot_Albion_TNC",
+      "report_alias": "PY-S",
+      "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
+      "language": "python",
+      "category": "non_leaf_python_core_direct_and_indirect_callback",
+      "summary": "Sửa thân hàm lõi Python `save_json` (không phải hàm lá, gọi `safe_upsert`); gồm cả caller trực tiếp (`_backup_chatbot/*`) lẫn caller gián tiếp qua `asyncio.to_thread(save_json, ...)` (`save_json_async` → 5 caller 2-hop) và kiểm thử liên quan.",
+      "file": "bot/core/storage.py",
+      "edit": {
+        "line": 37,
+        "old_text": "        raise TypeError(f\"{filename}: data phải là dict/list\")",
+        "new_text": "        raise TypeError(f\"{filename}: data phải là dict hoặc list\")",
+        "description": "Đổi thông điệp ngoại lệ TypeError trong thân hàm lõi save_json (dòng 33–43)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "bot/core/storage.py::save_json#function",
+          "file": "bot/core/storage.py",
+          "qualified_name": "save_json",
+          "kind": "function",
+          "lines": [33, 43]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "bot/core/storage.py::save_json_async#function",
+          "file": "bot/core/storage.py",
+          "qualified_name": "save_json_async",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "indirect_callback",
+          "evidence_line": 52,
+          "reason": "Gọi gián tiếp qua asyncio.to_thread(save_json, snapshot, path)"
+        },
+        {
+          "id": "_backup_chatbot/build_albion_item_db.py::main#function",
+          "file": "_backup_chatbot/build_albion_item_db.py",
+          "qualified_name": "main",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 375,
+          "reason": "Gọi trực tiếp save_json(payload, STORAGE_KEY) sau from core.storage import load_json, save_json"
+        },
+        {
+          "id": "_backup_chatbot/translate_albion_v1.py::main._checkpoint#function",
+          "file": "_backup_chatbot/translate_albion_v1.py",
+          "qualified_name": "main._checkpoint",
+          "kind": "function",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 349,
+          "reason": "Hàm lồng _checkpoint trong main gọi trực tiếp save_json(final, TRANSLATION_KEY)"
+        },
+        {
+          "id": "_backup_chatbot/translate_albion_v1.py::main#function",
+          "file": "_backup_chatbot/translate_albion_v1.py",
+          "qualified_name": "main",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 364,
+          "reason": "Gọi hàm lồng _checkpoint()"
+        },
+        {
+          "id": "bot/core/heartbeat.py::_heartbeat#function",
+          "file": "bot/core/heartbeat.py",
+          "qualified_name": "_heartbeat",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 42,
+          "reason": "Gọi await save_json_async(payload, STATUS_FILE)"
+        },
+        {
+          "id": "bot/cogs/guildcheck.py::save_guildcheck_config#function",
+          "file": "bot/cogs/guildcheck.py",
+          "qualified_name": "save_guildcheck_config",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 32,
+          "reason": "Gọi await save_json_async(data, GUILDCHECK_CONFIG_FILE)"
+        },
+        {
+          "id": "bot/cogs/massing.py::save_massing#function",
+          "file": "bot/cogs/massing.py",
+          "qualified_name": "save_massing",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 36,
+          "reason": "Gọi await save_json_async(active_parties, MASSING_FILE)"
+        },
+        {
+          "id": "bot/cogs/massing.py::save_templates#function",
+          "file": "bot/cogs/massing.py",
+          "qualified_name": "save_templates",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 52,
+          "reason": "Gọi await save_json_async(data, TEMPLATES_FILE)"
+        },
+        {
+          "id": "bot/cogs/update_translator.py::save_config#function",
+          "file": "bot/cogs/update_translator.py",
+          "qualified_name": "save_config",
+          "kind": "function",
+          "hops": 2,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 32,
+          "reason": "Gọi await save_json_async(data, CONFIG_FILE)"
+        }
+      ],
+      "expected_impacted_files": [
+        "_backup_chatbot/build_albion_item_db.py",
+        "_backup_chatbot/translate_albion_v1.py",
+        "bot/cogs/guildcheck.py",
+        "bot/cogs/massing.py",
+        "bot/cogs/update_translator.py",
+        "bot/core/heartbeat.py"
+      ],
+      "expected_test_files": [
+        "bot/tests/test_storage_consistency.py",
+        "bot/tests/test_discord_workflows.py",
+        "bot/tests/test_webhook_heartbeat.py"
+      ],
+      "expected_test_symbols": [
+        "bot/tests/test_storage_consistency.py::test_async_blob_write_preserves_snapshot_during_concurrent_edits#function",
+        "bot/tests/test_discord_workflows.py::test_massing_failed_restore_preserves_state_and_blocks_overwrite#function",
+        "bot/tests/test_discord_workflows.py::test_massing_failed_template_restore_preserves_templates_and_blocks_overwrite#function",
+        "bot/tests/test_webhook_heartbeat.py::test_heartbeat_reports_disconnect_and_recovery#function"
+      ],
+      "expected_test_gaps": [],
+      "reviewer_status": "approved",
+      "notes": "Ca thực tế rất quan trọng để đo giới hạn phân tích tĩnh: save_json_async truyền save_json làm tham số callback vào asyncio.to_thread(save_json, snapshot, path) thay vì gọi trực tiếp save_json(...), đồng thời _backup_chatbot/* import qua sys.path gốc bot/. test_storage_consistency.py chạy save_json thật qua save_json_async."
+    },
+    {
+      "id": "E3-09",
+      "repo": "Bot_Albion_TNC",
+      "report_alias": "PY-S",
+      "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
+      "language": "python",
+      "category": "leaf_python_direct_unit_tests",
+      "summary": "Sửa thân hàm lá Python `parse_emoji_input` trong `bot/cogs/corebank.py`; có 2 caller phương thức cùng tệp và 3 hàm kiểm thử đơn vị trực tiếp.",
+      "file": "bot/cogs/corebank.py",
+      "edit": {
+        "line": 24,
+        "old_text": "    match = re.match(r'<a?:(\\w+):(\\d+)>', emoji_str)",
+        "new_text": "    match = re.match(r'^<a?:(\\w+):(\\d+)>$', emoji_str)",
+        "description": "Neo biểu thức chính quy ở đầu/cuối chuỗi trong thân hàm lá parse_emoji_input (dòng 17–28)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "bot/cogs/corebank.py::parse_emoji_input#function",
+          "file": "bot/cogs/corebank.py",
+          "qualified_name": "parse_emoji_input",
+          "kind": "function",
+          "lines": [17, 28]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "bot/cogs/corebank.py::CoreBankCog.coreadd_cmd#method",
+          "file": "bot/cogs/corebank.py",
+          "qualified_name": "CoreBankCog.coreadd_cmd",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 280,
+          "reason": "Gọi parse_emoji_input(emojis[i]) cùng tệp"
+        },
+        {
+          "id": "bot/cogs/corebank.py::CoreBankCog.coreremove_cmd#method",
+          "file": "bot/cogs/corebank.py",
+          "qualified_name": "CoreBankCog.coreremove_cmd",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 325,
+          "reason": "Gọi parse_emoji_input(emoji) cùng tệp"
+        }
+      ],
+      "expected_impacted_files": [],
+      "expected_test_files": [
+        "bot/tests/test_corebank_logic.py"
+      ],
+      "expected_test_symbols": [
+        "bot/tests/test_corebank_logic.py::test_parse_emoji_input_custom#function",
+        "bot/tests/test_corebank_logic.py::test_parse_emoji_input_unicode#function",
+        "bot/tests/test_corebank_logic.py::test_parse_emoji_input_non_custom_string#function"
+      ],
+      "expected_test_gaps": [],
+      "reviewer_status": "approved",
+      "notes": "Hàm lá thuần với 3 ca pytest gọi trực tiếp (local import bên trong từng hàm test `from cogs.corebank import parse_emoji_input`). bot/main.py nạp cog động bằng chuỗi 'cogs.corebank' nên không có cạnh IMPORTS tĩnh phi kiểm thử."
+    },
+    {
+      "id": "E3-10",
+      "repo": "Bot_Albion_TNC",
+      "report_alias": "PY-S",
+      "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
+      "language": "python",
+      "category": "leaf_python_classmethod_test_gap",
+      "summary": "Sửa thân phương thức lớp `@classmethod` lá `SystemLogger.add_log` trong `bot/core/system_logger.py`; 1 caller cùng tệp (`SupabaseLogInterceptor.write`), 1 tệp import (`bot/main.py`), chưa có kiểm thử (test gap).",
+      "file": "bot/core/system_logger.py",
+      "edit": {
+        "line": 45,
+        "old_text": "        if \"Traceback (most recent call last)\" in message or \"Exception:\" in message or \"Error:\" in message:",
+        "new_text": "        if \"Traceback (most recent call last)\" in message or \"Exception:\" in message or \"Error:\" in message or \"CRITICAL\" in message:",
+        "description": "Bổ sung điều kiện nâng mức ERROR cho chuỗi 'CRITICAL' trong thân phương thức lớp lá SystemLogger.add_log (dòng 43–53)."
+      },
+      "expected_changed_nodes": [
+        {
+          "id": "bot/core/system_logger.py::SystemLogger#class",
+          "file": "bot/core/system_logger.py",
+          "qualified_name": "SystemLogger",
+          "kind": "class",
+          "lines": [37, 100]
+        },
+        {
+          "id": "bot/core/system_logger.py::SystemLogger.add_log#method",
+          "file": "bot/core/system_logger.py",
+          "qualified_name": "SystemLogger.add_log",
+          "kind": "method",
+          "lines": [43, 53]
+        }
+      ],
+      "expected_impacted_symbols": [
+        {
+          "id": "bot/core/system_logger.py::SupabaseLogInterceptor.write#method",
+          "file": "bot/core/system_logger.py",
+          "qualified_name": "SupabaseLogInterceptor.write",
+          "kind": "method",
+          "hops": 1,
+          "relation": "CALLS",
+          "call_kind": "direct",
+          "evidence_line": 31,
+          "reason": "Gọi SystemLogger.add_log(self.level, 'system', line)"
+        }
+      ],
+      "expected_impacted_files": [
+        "bot/main.py"
+      ],
+      "expected_test_files": [],
+      "expected_test_symbols": [],
+      "expected_test_gaps": [
+        "bot/core/system_logger.py::SystemLogger.add_log#method"
+      ],
+      "reviewer_status": "approved",
+      "notes": "bot/main.py import SystemLogger và gọi SystemLogger.start(self) (không gọi add_log), nên bot/main.py thuộc expected_impacted_files (IMPORTS mức tệp) còn TNCBot.setup_hook không thuộc expected_impacted_symbols của add_log. Toàn bộ module system_logger không có test nào."
+    }
+  ]
+}
