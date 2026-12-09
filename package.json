@@ -14,8 +14,8 @@
     "lint": "pnpm lint:engine && pnpm lint:desktop",
     "rules:report": "node tools/ci/module-rules.mjs",
     "rules:strict": "node tools/ci/module-rules.mjs --strict",
-    "lint:engine": "uvx ruff@0.14.0 check --select E4,E7,E9,F --ignore E741 engine/src/nexgraph_engine engine/tests",
-    "lint:desktop": "npx --yes @biomejs/biome@2.3.0 lint --diagnostic-level=error apps/desktop/src apps/desktop/e2e packages/contracts/src"
+    "lint:engine": "uvx ruff@0.14.0 check --config engine/pyproject.toml engine/src/nexgraph_engine engine/tests && uvx mypy --config-file engine/pyproject.toml engine/src/nexgraph_engine",
+    "lint:desktop": "npx --yes @biomejs/biome@2.3.0 lint --error-on-warnings apps/desktop/src apps/desktop/e2e apps/desktop/scripts packages/contracts/src"
   },
   "packageManager": "pnpm@11.24.0"
 }

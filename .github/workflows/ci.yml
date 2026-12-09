@@ -74,8 +74,8 @@ jobs:
         run: uvx mypy --config-file engine/pyproject.toml engine/src/nexgraph_engine
       - name: Biome (desktop)
         run: >-
-          npx --yes @biomejs/biome@2.3.0 lint --diagnostic-level=error
-          apps/desktop/src apps/desktop/e2e packages/contracts/src
+          npx --yes @biomejs/biome@2.3.0 lint --error-on-warnings
+          apps/desktop/src apps/desktop/e2e apps/desktop/scripts packages/contracts/src
       # C-01: chặn phụ thuộc runtime mang giấy phép copyleft mạnh (AGPL/GPL không có linking exception/SSPL/PolyForm).
       - name: Kiểm tra giấy phép phụ thuộc (C-01)
         run: |
