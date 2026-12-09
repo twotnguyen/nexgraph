@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import threading
 import time
 from pathlib import Path
 
@@ -101,22 +100,44 @@ def test_p2_p3_debounced_rebuilder_coalesces_bursts_and_updates_pages(api, tmp_p
     assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
 
     from nexgraph_engine.analysis.export import run as export_run
+    from nexgraph_engine.pipeline import pages as pages_mod
 
     real_write = export_run.write_pipeline_pages
-    rebuilt = threading.Event()
     rebuild_count = 0
 
     def tracked_write(*args, **kwargs):
         nonlocal rebuild_count
         rebuild_count += 1
-        res = real_write(*args, **kwargs)
-        rebuilt.set()
-        return res
+        return real_write(*args, **kwargs)
+
+    # Dùng timer giả tất định thay vì đua đồng hồ 0,2 s trên runner Windows tải cao ([FLAKY-debounced-rebuilder-win]).
+    created_timers: list[object] = []
+
+    class _ManualTimer:
+        def __init__(self, interval: float, fn, args=()):
+            self.interval = interval
+            self.fn = fn
+            self.args = args
+            self.daemon = False
+            self.name = ""
+            self.cancelled = False
+            self.started = False
+            created_timers.append(self)
+
+        def start(self) -> None:
+            self.started = True
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def fire(self) -> None:
+            if not self.cancelled:
+                self.fn(*self.args)
 
     monkeypatch.setattr(export_run, "write_pipeline_pages", tracked_write)
-    api.app.state.services.pages.debounce_seconds = 0.2
+    monkeypatch.setattr(pages_mod.threading, "Timer", _ManualTimer)
 
-    # Hai lần sửa + refresh liên tiếp trong cửa sổ debounce phải được gộp lại thành một lần dựng trang.
+    # Hai lần sửa + refresh liên tiếp trong cửa sổ debounce phải hủy hẹn cũ và gộp thành một lần dựng trang.
     app_py = root / "app.py"
     base = app_py.read_text(encoding="utf-8")
     app_py.write_text(base + "\n\ndef burst_one():\n    return 1\n", encoding="utf-8")
@@ -124,9 +145,13 @@ def test_p2_p3_debounced_rebuilder_coalesces_bursts_and_updates_pages(api, tmp_p
     app_py.write_text(base + "\n\ndef burst_one():\n    return 1\n\ndef brand_new_debounced_fn():\n    return 2\n", encoding="utf-8")
     assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
 
-    assert rebuilt.wait(timeout=5.0), "debounce rebuilder không chạy sau khi refresh"
-    # Đợi thêm ngắn để chắc chắn không chạy thừa.
-    time.sleep(0.15)
+    assert len(created_timers) == 2
+    first_timer, second_timer = created_timers
+    assert isinstance(first_timer, _ManualTimer) and first_timer.cancelled is True
+    assert isinstance(second_timer, _ManualTimer) and second_timer.started is True and second_timer.cancelled is False
+
+    first_timer.fire()
+    second_timer.fire()
     assert rebuild_count == 1, f"hai refresh sát nhau phải gộp thành 1 lần dựng trang, thực tế: {rebuild_count}"
 
     data = json.loads((root / ".nexgraph" / "graph.json").read_text(encoding="utf-8"))
