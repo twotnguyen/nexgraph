@@ -4,7 +4,14 @@ import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 
 if (process.argv.includes('--worker')) {
-  const server = http.createServer((_request, response) => response.end('ready'))
+  const server = http.createServer((request, response) => {
+    if (request.url === '/v1/shutdown') {
+      response.statusCode = 404
+      response.end('not found')
+      return
+    }
+    response.end('ready')
+  })
   server.listen(0, '127.0.0.1', () => {
     console.log(JSON.stringify({ event: 'ready', port: server.address().port, pid: process.pid }))
   })

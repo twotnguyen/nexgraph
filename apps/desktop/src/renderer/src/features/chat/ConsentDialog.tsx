@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import type { AiConsentTarget } from '@nexgraph/contracts/agent-types'
 import { tr, vi } from '../../i18n/strings'
 
@@ -8,8 +10,15 @@ export function ConsentDialog({ project, target, model, onOk, onCancel }: {
   project: string; target: AiConsentTarget; model: string; onOk: () => void; onCancel: () => void
 }) {
   const freeTier = isFreeOpencodeTarget(target)
-  return (
-    <div className="modal-backdrop">
+
+  // GUI-08: gắn cờ trên body để che phủ và vô hiệu hoá tương tác `<webview>` phía sau hộp thoại đồng ý AI.
+  useEffect(() => {
+    document.body.dataset.modalOpen = 'true'
+    return () => { delete document.body.dataset.modalOpen }
+  }, [])
+
+  const modal = (
+    <div className="modal-backdrop modal-backdrop--elevated">
       <div role="dialog" aria-modal="true" aria-label={vi.chat.consentTitle} className="modal">
         <h2>{vi.chat.consentTitle}</h2>
         {freeTier ? (
@@ -29,4 +38,6 @@ export function ConsentDialog({ project, target, model, onOk, onCancel }: {
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' && document.body ? createPortal(modal, document.body) : modal
 }

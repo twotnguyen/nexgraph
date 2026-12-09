@@ -53,14 +53,17 @@ vi.mock('../src/main/features/agent/accounts', () => ({ AccountService: {
     grantConsent: (...args: unknown[]) => h.piGrant(...(args as []))
   })
 } }))
-vi.mock('../src/main/features/agent/session', () => ({
-  AgentError: class extends Error { constructor(public code: string, message: string) { super(message) } },
-  AgentService: class {
-    selectionChanged() { h.selectionChanged() }
-    snapshot() { return { runtime: 'nex' } }
-    hasActiveTurn() { return false }
+vi.mock('../src/main/features/agent/session', async () => {
+  const { UserError } = await import('../src/main/platform/user-error')
+  return {
+    AgentError: class extends UserError {},
+    AgentService: class {
+      selectionChanged() { h.selectionChanged() }
+      snapshot() { return { runtime: 'nex' } }
+      hasActiveTurn() { return false }
+    }
   }
-}))
+})
 
 import { registerIpc } from '../src/main/ipc'
 

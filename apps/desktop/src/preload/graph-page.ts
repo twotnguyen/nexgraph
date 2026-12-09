@@ -118,6 +118,102 @@ html.nx-light .mermaid-toolbar button { background:#f1f5f9 !important; color:#11
 .mermaid .nodeLabel, .mermaid foreignObject { overflow: visible !important; }
 `
 
+// GUI-04: ẩn mã nguồn Mermaid thô cho tới khi dựng xong SVG + hiện trạng thái đang dựng mượt.
+const CALLFLOW_UX_CSS = `
+:root { --nx-mermaid-loading: "Đang dựng sơ đồ…"; }
+.mermaid:not(.is-enhanced):not(.nx-mermaid-fallback) {
+  color: transparent !important;
+  font-size: 0 !important;
+  line-height: 0 !important;
+  min-height: 220px !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  overflow: hidden !important;
+}
+.mermaid:not(.is-enhanced):not(.nx-mermaid-fallback)::before {
+  content: var(--nx-mermaid-loading);
+  color: var(--muted, #94a3b8);
+  font-size: 13px;
+  line-height: 1.5;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+.mermaid.is-enhanced .mermaid-viewport svg {
+  max-width: 100%;
+}
+`
+
+function ensureCallflowUxStyle(): void {
+  if (KIND !== 'callflow') return
+  if (document.getElementById('nx-callflow-ux')) return
+  const host = document.head ?? document.documentElement
+  if (!host) return
+  const style = document.createElement('style')
+  style.id = 'nx-callflow-ux'
+  style.textContent = CALLFLOW_UX_CSS
+  host.appendChild(style)
+}
+
+// Chèn ngay lúc preload nạp để tránh chớp mã nguồn Mermaid thô trước DOMContentLoaded.
+ensureCallflowUxStyle()
+
+let callflowObserverInstalled = false
+
+function fitCallflowDiagrams(): void {
+  if (KIND !== 'callflow') return
+  document.querySelectorAll<HTMLElement>('.mermaid.is-enhanced').forEach((container) => {
+    if (container.dataset.nxAutoFit === '1') return
+    const fitBtn = container.querySelector<HTMLButtonElement>('.mermaid-toolbar button[data-action="fit"]')
+    if (!fitBtn) return
+    container.dataset.nxAutoFit = '1'
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        fitBtn.click()
+      })
+    })
+  })
+}
+
+function installCallflowUx(): void {
+  if (KIND !== 'callflow') return
+  ensureCallflowUxStyle()
+  fitCallflowDiagrams()
+  if (callflowObserverInstalled || typeof MutationObserver === 'undefined' || !document.body) return
+  callflowObserverInstalled = true
+  const observer = new MutationObserver(() => {
+    fitCallflowDiagrams()
+    if (pendingLocale !== null) applyCallflowLocale(pendingLocale !== 'en')
+  })
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+  // An toàn: nếu Mermaid lỗi không dựng được sau 8 giây, hiện lại nội dung để không kẹt mãi.
+  window.setTimeout(() => {
+    document.querySelectorAll<HTMLElement>('.mermaid:not(.is-enhanced)').forEach((el) => {
+      if (!el.querySelector('svg')) el.classList.add('nx-mermaid-fallback')
+    })
+  }, 8000)
+}
+
+function applyCallflowLocale(vi: boolean): void {
+  if (KIND !== 'callflow') return
+  document.documentElement.style.setProperty('--nx-mermaid-loading', JSON.stringify(vi ? 'Đang dựng sơ đồ…' : 'Rendering diagram…'))
+  const labels: Record<string, [string, string]> = {
+    fit: ['Vừa', 'Fit'],
+    reset: ['Đặt lại', 'Reset']
+  }
+  const titles: Record<string, [string, string]> = {
+    'zoom-out': ['Thu nhỏ', 'Zoom out'],
+    'zoom-in': ['Phóng to', 'Zoom in'],
+    fit: ['Vừa khung nhìn', 'Fit width'],
+    reset: ['Đặt lại 100%', 'Reset view']
+  }
+  document.querySelectorAll<HTMLButtonElement>('.mermaid-toolbar button[data-action]').forEach((btn) => {
+    const action = btn.dataset.action ?? ''
+    if (labels[action]) btn.textContent = vi ? labels[action][0] : labels[action][1]
+    if (titles[action]) btn.title = vi ? titles[action][0] : titles[action][1]
+  })
+}
+
 let pendingLocale: unknown = null
 let applyingLocale = false
 let observerInstalled = false
@@ -260,6 +356,10 @@ function applyLocale(raw: unknown): void {
       localizeTreeDom(vi)
       return
     }
+    if (KIND === 'callflow') {
+      applyCallflowLocale(vi)
+      return
+    }
     const themeLabels: Record<string, string> = vi
       ? { light: 'Sáng', dark: 'Tối', system: 'Hệ thống' }
       : { light: 'Light', dark: 'Dark', system: 'System' }
@@ -357,8 +457,10 @@ ipcRenderer.on(PAGE_LOCALE_CHANNEL, (_event, locale: unknown) => {
 })
 
 window.addEventListener('DOMContentLoaded', () => {
+  ensureCallflowUxStyle()
   installLocaleObserver()
   wireTreeControls()
+  installCallflowUx()
   if (pendingLocale !== null) applyLocale(pendingLocale)
   if (KIND === 'graph') {
     void installBridge().then((ok) => {
@@ -371,8 +473,10 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 })
 window.addEventListener('load', () => {
+  ensureCallflowUxStyle()
   installLocaleObserver()
   wireTreeControls()
+  installCallflowUx()
   if (pendingLocale !== null) applyLocale(pendingLocale)
   scheduleTreeFit(true)
 })

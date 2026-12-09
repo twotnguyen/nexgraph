@@ -13,6 +13,7 @@ import {
   type AgentCheckpointInfo, type AgentRollbackResult
 } from '@nexgraph/contracts/agent-types'
 import { FsError, resolveInside } from '../../platform/project-fs'
+import { UserError } from '../../platform/user-error'
 import { verifyCitations } from './citations'
 import type { EngineApi } from '../../platform/engine/api'
 import { createApprovalGate, toProjectRelative, type ApprovalGate } from './approval'
@@ -27,10 +28,10 @@ import { prepareAgentContext } from './context'
 import { contextTooSmall, smallContextMessage } from './context-window'
 import type { NexProvider } from './nex/config'
 
-/** Lỗi có mã mà toIpcResult chuyển nguyên về renderer. */
-export class AgentError extends Error {
-  constructor(public readonly code: string, message: string) {
-    super(message)
+/** Lỗi có mã kế thừa `UserError` để `toIpcResult` chuyển nguyên về renderer mà tầng platform không cần import `features/`. */
+export class AgentError extends UserError {
+  constructor(code: string, message: string) {
+    super(code, message)
     this.name = 'AgentError'
   }
 }
@@ -287,6 +288,7 @@ export class AgentService {
   private readonly generations = new Map<string, number>()
   private readonly rollbacks = new Set<string>()
   private readonly forking = new Set<string>()
+  private readonly pendingFork = new Map<string, string>()
   private readonly disposing = new Set<Promise<void>>()
   private readonly store: SessionStore
 
@@ -301,6 +303,7 @@ export class AgentService {
   private invalidate(projectId: string): void {
     this.generations.set(projectId, (this.generations.get(projectId) ?? 0) + 1)
     this.starting.delete(projectId)
+    this.pendingFork.delete(projectId)
   }
 
   getMode(projectId: string): AgentMode { return this.modes.get(projectId) ?? 'ask' }
@@ -409,14 +412,26 @@ export class AgentService {
     }
     if (!recipient) return { ...defaults, session: null, messages: [], task: null, usage: emptyUsage() }
     const generation = this.generations.get(projectId) ?? 0
-    const entry = await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation))
-    if (!entry || !recipient.isCurrent()) throw providerChanged()
-    const { file: _file, task: _task, ...info } = entry.stored.record
-    entry.windowKnown = recipient.windowKnown
-    const context = contextOf(entry, recipient.model)
+    const existing = this.entries.get(projectId)
+    if (existing && !existing.failed && existing.isCurrent() && sameConsentTarget(existing.target, recipient.target)) {
+      if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+      const { file: _file, task: _task, ...info } = existing.stored.record
+      existing.windowKnown = recipient.windowKnown
+      const context = contextOf(existing, recipient.model)
+      return {
+        ...defaults, session: info, messages: transcript(existing.stored, cleanAgentText), task: existing.task ?? existing.stored.record.task ?? null,
+        usage: transcriptUsage(existing.stored), ...(context ? { context } : {})
+      }
+    }
+    // GUI-06: đọc lịch sử cục bộ trên đĩa mà KHÔNG khởi động sidecar `opencode serve` cho tới khi gửi prompt thật.
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    const stored = await this.store.open(this.scope(projectId, root, recipient), recipient.model.id)
+    if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    const { file: _file, task: _task, ...info } = stored.record
     return {
-      ...defaults, session: info, messages: transcript(entry.stored, cleanAgentText), task: entry.task ?? entry.stored.record.task ?? null,
-      usage: transcriptUsage(entry.stored), ...(context ? { context } : {})
+      ...defaults, session: info, messages: transcript(stored, cleanAgentText), task: stored.record.task ?? null,
+      usage: transcriptUsage(stored)
     }
   }
 
@@ -426,7 +441,11 @@ export class AgentService {
     if (!recipient) throw new AgentError('ai_not_configured', 'Chọn mô hình trước khi tạo hội thoại')
     await this.release(projectId)
     const generation = this.generations.get(projectId) ?? 0
-    await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation), undefined, true)
+    const root = realpathSync.native(await this.deps.rootOf(projectId))
+    if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    const stored = await this.store.open(this.scope(projectId, root, recipient), recipient.model.id, undefined, true)
+    if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
     return this.snapshot(projectId)
   }
 
@@ -460,7 +479,8 @@ export class AgentService {
       const currentRoot = realpathSync.native(await this.deps.rootOf(projectId))
       if (!this.active(projectId, generation) || !recipient.isCurrent() || currentRoot !== root) throw providerChanged()
       this.executionSettings.delete(projectId)
-      await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation), fork.record.id, false, true, fork.forkFromOcId)
+      if (fork.forkFromOcId) this.pendingFork.set(projectId, fork.forkFromOcId)
+      this.deps.emit(projectId, { type: 'session', sessionId: fork.record.id })
       return await this.snapshot(projectId)
     } finally {
       this.forking.delete(projectId)
@@ -472,12 +492,16 @@ export class AgentService {
     const recipient = await this.recipient()
     if (!recipient) throw new AgentError('ai_not_configured', 'Chọn mô hình trước khi mở hội thoại')
     const root = realpathSync.native(await this.deps.rootOf(projectId))
-    if (!this.store.list(this.scope(projectId, root, recipient)).some((item) => item.id === id)) {
+    const scope = this.scope(projectId, root, recipient)
+    if (!this.store.list(scope).some((item) => item.id === id)) {
       throw new AgentError('session_not_found', 'Hội thoại không thuộc tài khoản và dự án đang chọn')
     }
     await this.release(projectId)
     const generation = this.generations.get(projectId) ?? 0
-    await this.ensureEntry(projectId, recipient, () => this.active(projectId, generation), id)
+    if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    const stored = await this.store.open(scope, recipient.model.id, id)
+    if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
     return this.snapshot(projectId)
   }
 
@@ -596,7 +620,9 @@ export class AgentService {
       // Mở phiên có thể thông báo `session`: hoãn thông báo của đường prompt tới sau khi chủ
       // phiên đổi ở `onAccepted`, để cửa sổ khởi tạo nhận đúng sessionId của phiên vừa mở.
       const previous = this.entries.get(projectId)
-      const entry = await this.ensureEntry(projectId, recipient, active, undefined, false, false)
+      const forkFromOcId = this.pendingFork.get(projectId)
+      this.pendingFork.delete(projectId)
+      const entry = await this.ensureEntry(projectId, recipient, active, undefined, false, false, forkFromOcId)
       if (!entry || !active()) return
       if (entry.stored.readOnly) {
         throw new AgentError('session_readonly', 'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.')

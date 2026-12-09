@@ -93,4 +93,38 @@ describe('NexAccountsPane', () => {
     render(<NexAccountsPane onConnected={vi.fn()} onClose={vi.fn()} onBusyChange={vi.fn()} />)
     expect(await screen.findByText('Chưa tìm thấy runtime Nex trên máy này.')).toBeInTheDocument()
   })
+
+  it('B05: chọn option rỗng bỏ chọn model mặc định sạch và đăng xuất được trên nhà cung cấp tuỳ chỉnh', async () => {
+    const customView: NexAccountsView = {
+      available: true,
+      selected: { provider: 'custom-proxy', id: 'proxy-m1' },
+      providers: [
+        {
+          id: 'custom-proxy',
+          name: 'Proxy nội bộ',
+          connected: true,
+          connections: [{ id: 'custom-proxy', label: 'API key', method: 'key' }],
+          methods: [{ id: 'key', type: 'key', label: 'API key' }],
+          models: [{ id: 'proxy-m1', label: 'proxy-m1' }]
+        }
+      ]
+    }
+    const { api } = installNexgraph({
+      nex: {
+        accounts: vi.fn(async () => customView),
+        selectModel: vi.fn(async () => {}),
+        logout: vi.fn(async () => {})
+      }
+    })
+    render(<NexAccountsPane onConnected={vi.fn()} onClose={vi.fn()} onBusyChange={vi.fn()} />)
+    const select = await screen.findByRole('combobox', { name: 'Model mặc định Proxy nội bộ' })
+    expect(select).toHaveValue('proxy-m1')
+    await userEvent.selectOptions(select, '')
+    expect(api.nex.selectModel).toHaveBeenCalledWith('custom-proxy', '')
+    expect(await screen.findByRole('status')).toHaveTextContent('Đã bỏ model mặc định của Proxy nội bộ')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Đăng xuất Proxy nội bộ' }))
+    expect(api.nex.logout).toHaveBeenCalledWith('custom-proxy')
+    expect(await screen.findByRole('status')).toHaveTextContent('Đã đăng xuất Proxy nội bộ')
+  })
 })

@@ -25,6 +25,7 @@ import { SettingsScreen } from './app/screens/SettingsScreen'
 import { LicensesScreen } from './app/screens/LicensesScreen'
 import { ProjectsScreen } from './app/screens/ProjectsScreen'
 import { WorkspaceScreen } from './app/screens/WorkspaceScreen'
+import { WorkspaceTabsProvider } from './app/screens/workspace/workspaceTabsStore'
 import { GlobalViewScreen } from './app/screens/GlobalViewScreen'
 import { errorMsg } from './shared/lib/errorText'
 import { msgText, type Message } from './shared/lib/messages'
@@ -229,6 +230,7 @@ export default function App() {
   useCommand('git.blame', () => setBlame(!blameOn))
 
   return (
+    <WorkspaceTabsProvider>
     <div className="app">
       {!window.nexgraph?.host && <WorkbenchBar project={'project' in screen ? screen.project : null} />}
       {hostError && screen.name === 'projects' && <p role="alert" className="inline-message error">{msgText(hostError)}</p>}
@@ -297,5 +299,6 @@ export default function App() {
       {!window.nexgraph?.host && <CommandPaletteHost />}
       <ConfirmDialogHost />
     </div>
+    </WorkspaceTabsProvider>
   )
 }

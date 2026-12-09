@@ -610,7 +610,7 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
               : <button type="button" disabled={busy || !!p.oauthStorageIssue} onClick={() => login(p.id)}>{vi.accounts.oauthLogin}</button>}
             {p.id === 'openai' && !p.loggedIn && <button type="button" disabled={busy} onClick={() => void run(async () => {
               await window.nexgraph.auth.forgetRegistration()
-            }, tr('Đã bỏ đăng ký ChatGPT đã lưu. Lần đăng nhập tiếp theo có thể chọn tài khoản hoặc workspace khác.'))}>{tr('Dùng tài khoản hoặc workspace khác')}</button>}
+            }, tr('Đã xoá đồng ý gửi mã cho OpenAI. Lần gửi tiếp theo sẽ hỏi xác nhận lại.'))}>{tr('Xoá đồng ý gửi mã OpenAI')}</button>}
           </div>
         ))}
       </section>}

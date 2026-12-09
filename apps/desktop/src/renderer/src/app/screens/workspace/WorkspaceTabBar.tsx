@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type WheelEvent as ReactWheelEvent } from 'react'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
 import type { MultiBufferRequest } from '../../../features/editor/multiBuffer'
 import { leaveSession, type CollabState } from '../../../features/collab/collab'
@@ -16,6 +16,7 @@ interface WorkspaceTabBarProps {
   prsAvailable: boolean
   orderedFiles: OpenFile[]
   previews: string[]
+  ephemeralPreview: string | null
   inspections: AgentInspection[]
   diffs: DiffTab[]
   multiBuffers: MultiBufferRequest[]
@@ -37,6 +38,7 @@ interface WorkspaceTabBarProps {
   onCloseFiles: (files: string[]) => void
   onToggleLocked: (file: string) => void
   onTogglePinned: (file: string) => void
+  onPinPreview: (file: string) => void
   onClosePreview: (file: string) => void
   onCloseInspect: (id: string) => void
   onCloseDiff: (diff: DiffTab) => void
@@ -52,6 +54,7 @@ export function WorkspaceTabBar({
   prsAvailable,
   orderedFiles,
   previews,
+  ephemeralPreview,
   inspections,
   diffs,
   multiBuffers,
@@ -73,26 +76,32 @@ export function WorkspaceTabBar({
   onCloseFiles,
   onToggleLocked,
   onTogglePinned,
+  onPinPreview,
   onClosePreview,
   onCloseInspect,
   onCloseDiff,
   onCloseMulti
 }: WorkspaceTabBarProps) {
   const tabList = useRef<HTMLDivElement>(null)
+  const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
 
-  // Vạch trượt dưới thanh tab: đo bằng rect nên chạy đúng cả tab tệp và khi thanh tab cuộn ngang.
+  // Vạch trượt dưới thanh tab + phát hiện tràn ngang để bật nút cuộn trái/phải.
   useLayoutEffect(() => {
     const list = tabList.current
     if (!list) return
     const position = () => {
       const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      if (!active || !active.getBoundingClientRect || !list.getBoundingClientRect) return
-      const base = list.getBoundingClientRect()
-      const item = active.getBoundingClientRect()
-      const tone = active.dataset.tone
-      list.style.setProperty('--tab-x', `${item.left - base.left + list.scrollLeft}px`)
-      list.style.setProperty('--tab-w', `${item.width}px`)
-      list.style.setProperty('--tab-tone', tone ? `var(--${tone})` : 'var(--teal)')
+      if (active && active.getBoundingClientRect && list.getBoundingClientRect) {
+        const base = list.getBoundingClientRect()
+        const item = active.getBoundingClientRect()
+        const tone = active.dataset.tone
+        list.style.setProperty('--tab-x', `${item.left - base.left + list.scrollLeft}px`)
+        list.style.setProperty('--tab-w', `${item.width}px`)
+        list.style.setProperty('--tab-tone', tone ? `var(--${tone})` : 'var(--teal)')
+      }
+      const left = list.scrollLeft > 1
+      const right = list.scrollWidth - list.clientWidth - list.scrollLeft > 1
+      setOverflow((cur) => (cur.left === left && cur.right === right ? cur : { left, right }))
     }
     position()
     if (typeof ResizeObserver === 'undefined') return
@@ -103,7 +112,27 @@ export function WorkspaceTabBar({
       observer.disconnect()
       list.removeEventListener('scroll', position)
     }
-  }, [tab, hasPages, prsAvailable, orderedFiles])
+  }, [tab, hasPages, prsAvailable, orderedFiles, previews, diffs, inspections, multiBuffers])
+
+  useEffect(() => {
+    const active = tabList.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [tab, orderedFiles.length, previews.length])
+
+  const scrollTabs = (delta: number) => {
+    const list = tabList.current
+    if (!list) return
+    if (typeof list.scrollBy === 'function') list.scrollBy({ left: delta, behavior: 'smooth' })
+    else list.scrollLeft += delta
+  }
+
+  const onTabWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    const list = tabList.current
+    if (!list || list.scrollWidth <= list.clientWidth) return
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      list.scrollLeft += event.deltaY
+    }
+  }
 
   useEffect(() => {
     if (!focusTabAfterClose.current) return
@@ -127,9 +156,18 @@ export function WorkspaceTabBar({
     buttons[next]?.click()
   }
 
+  // Nếu tệp Markdown đang ở chế độ xem trước tạm (bấm 1 lần từ cây tệp), ẩn thẻ tệp trùng để chỉ hiện 1 thẻ Xem trước.
+  const visibleOrderedFiles = orderedFiles.filter((f) => !(f.file === ephemeralPreview && previews.includes(f.file)))
+
   return (
     <>
-      <div className="tabs ws-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={tabList} onKeyDown={onTabKeys}>
+      <div className="ws-tabs-wrap" data-overflow-left={overflow.left || undefined} data-overflow-right={overflow.right || undefined}>
+        {overflow.left && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} onClick={() => scrollTabs(-180)}>
+            ‹
+          </button>
+        )}
+      <div className="tabs ws-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={tabList} onKeyDown={onTabKeys} onWheel={onTabWheel}>
         {MAIN_TABS.filter((t) => t !== 'pages' || hasPages).map((t) => (
           <button key={t} id={tabId(t)} type="button" role="tab" aria-selected={tab === t} aria-controls={viewId} tabIndex={tab === t ? 0 : -1}
             data-tone={VIEW_TONE[t]} className={`tab${tab === t ? ' active' : ''}`} onClick={() => onSelectView(t)}>
@@ -142,10 +180,13 @@ export function WorkspaceTabBar({
             <Icon name="pr" size={16} /><span>{vi.prs.tab}</span>
           </button>
         )}
-        {orderedFiles.map((f) => {
+        {visibleOrderedFiles.map((f) => {
           const locked = lockedFiles.has(f.file)
+          const isPreview = ephemeralPreview === f.file
           return (
-            <span key={f.file} className={`tab file-tab${tab === `file:${f.file}` ? ' active' : ''}`}
+            <span key={f.file} className={`tab file-tab${tab === `file:${f.file}` ? ' active' : ''}${isPreview ? ' is-preview' : ''}`}
+              data-preview={isPreview ? 'true' : undefined}
+              title={isPreview ? tr('Xem trước (nhấp đúp để giữ mở)') : undefined}
               style={dropTarget === f.file ? { outline: '2px solid var(--teal)', outlineOffset: -2 } : undefined}
               draggable
               onDragStart={(event) => { draggedTab.current = f.file; if (event.dataTransfer) { event.dataTransfer.setData('text/plain', f.file); event.dataTransfer.effectAllowed = 'move' } }}
@@ -157,7 +198,9 @@ export function WorkspaceTabBar({
               onContextMenu={(event) => { event.preventDefault(); setTabMenu({ file: f.file, x: event.clientX, y: event.clientY }) }}>
               <button id={tabId(`file:${f.file}`)} type="button" role="tab" aria-selected={tab === `file:${f.file}`} aria-controls={viewId}
                 aria-label={baseName(f.file)} tabIndex={tab === `file:${f.file}` ? 0 : -1}
-                title={f.file} className="tab-name" onClick={() => { tabCycle.current = null; onSelectTab(`file:${f.file}`) }}>
+                title={f.file} className="tab-name"
+                onClick={() => { tabCycle.current = null; onSelectTab(`file:${f.file}`) }}
+                onDoubleClick={() => { if (isPreview) onPinPreview(f.file) }}>
                 <FileTypeIcon name={f.file} /><span>{baseName(f.file)}</span>
                 {dirtyFiles.has(f.file) && <span className="dirty-dot" aria-hidden="true"> ●</span>}
               </button>
@@ -179,15 +222,21 @@ export function WorkspaceTabBar({
             </span>
           )
         })}
-        {previews.map((file) => (
-          <span key={`preview:${file}`} className={`tab file-tab${tab === `preview:${file}` ? ' active' : ''}`}>
+        {previews.map((file) => {
+          const isEphemeral = ephemeralPreview === file
+          return (
+          <span key={`preview:${file}`} className={`tab file-tab${tab === `preview:${file}` ? ' active' : ''}${isEphemeral ? ' is-preview' : ''}`}
+            data-preview={isEphemeral ? 'true' : undefined}>
             <button id={tabId(`preview:${file}`)} type="button" role="tab" aria-selected={tab === `preview:${file}`} aria-controls={viewId}
-              tabIndex={tab === `preview:${file}` ? 0 : -1} title={file} className="tab-name" onClick={() => onSelectTab(`preview:${file}`)}>
+              tabIndex={tab === `preview:${file}` ? 0 : -1} title={file} className="tab-name"
+              onClick={() => onSelectTab(`preview:${file}`)}
+              onDoubleClick={() => { if (isEphemeral) onPinPreview(file) }}>
               <FileTypeIcon name={file} /><span>{tr('Xem trước {name}', { name: baseName(file) })}</span>
             </button>
             <button type="button" className="tab-close" aria-label={tr('Đóng xem trước {name}', { name: baseName(file) })} onClick={() => onClosePreview(file)}><Icon name="close" size={12} /></button>
           </span>
-        ))}
+          )
+        })}
         {inspections.map((inspection) => (
           <span key={inspection.id} className={`tab file-tab${tab === `task:${inspection.id}` ? ' active' : ''}`}>
             <button id={tabId(`task:${inspection.id}`)} type="button" role="tab" aria-selected={tab === `task:${inspection.id}`} aria-controls={viewId}
@@ -220,6 +269,12 @@ export function WorkspaceTabBar({
             <button type="button" className="tab-close" aria-label={tr('Đóng {name}', { name: msgText(request.title) })} onClick={() => onCloseMulti(request)}><Icon name="close" size={12} /></button>
           </span>
         ))}
+      </div>
+        {overflow.right && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} onClick={() => scrollTabs(180)}>
+            ›
+          </button>
+        )}
       </div>
       {tabMenu && (
         <>

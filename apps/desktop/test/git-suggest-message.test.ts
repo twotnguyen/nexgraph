@@ -51,13 +51,16 @@ vi.mock('../src/main/features/agent/accounts', () => ({
     })
   }
 }))
-vi.mock('../src/main/features/agent/session', () => ({
-  AgentError: class extends Error { constructor(public code: string, message: string) { super(message) } },
-  AgentService: class {
-    selectionChanged() {}
-    hasActiveTurn() { return false }
+vi.mock('../src/main/features/agent/session', async () => {
+  const { UserError } = await import('../src/main/platform/user-error')
+  return {
+    AgentError: class extends UserError {},
+    AgentService: class {
+      selectionChanged() {}
+      hasActiveTurn() { return false }
+    }
   }
-}))
+})
 
 import { registerIpc } from '../src/main/ipc'
 

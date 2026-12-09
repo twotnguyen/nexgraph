@@ -92,7 +92,7 @@ export function FlowList({
               >
                 <span className="flow-card-title">
                   <span className="flow-card-name" title={f.name}>{f.name}</span>
-                  <span className="flow-card-kind">{f.kind}</span>
+                  <span className="flow-card-kind">{vi.flows.kinds[f.kind] ?? f.kind}</span>
                 </span>
                 {f.detail && <span className="flow-card-detail" title={f.detail}>{f.detail}</span>}
                 {/* hai controller có thể cùng tên phương thức: tệp của điểm vào là thứ phân biệt chúng */}

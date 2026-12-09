@@ -77,6 +77,9 @@ describe('chế độ xem trang đồ thị', () => {
     const panel = screen.getByRole('status', { name: 'Nút đã chọn' })
     expect(panel.textContent).toContain('run()')
     expect(panel.textContent).toContain('src/a.ts:12')
+    // GUI-08: không lộ chuỗi debug 'Chọn qua showInfo'.
+    expect(panel.textContent).not.toContain('Chọn qua')
+    expect(panel.textContent).not.toContain('showInfo')
     act(() => { screen.getByRole('button', { name: 'Đóng nút đã chọn' }).click() })
     expect(screen.queryByRole('status', { name: 'Nút đã chọn' })).toBeNull()
   })

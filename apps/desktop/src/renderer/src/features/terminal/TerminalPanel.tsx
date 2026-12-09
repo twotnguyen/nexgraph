@@ -1,5 +1,5 @@
 import { tr } from '../../i18n/strings'
-import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from 'react'
 import { Terminal, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
@@ -386,11 +386,16 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
     dispatch({ type: 'rename', key, title })
     onRenameTerminal?.(title)
   }
-  const toggleMaximize = () => {
-    const maximizedNext = !maximized
+  const maximizedRef = useRef(maximized)
+  maximizedRef.current = maximized
+  const onZoomChangeRef = useRef(onZoomChange)
+  onZoomChangeRef.current = onZoomChange
+  const toggleMaximize = useCallback(() => {
+    const maximizedNext = !maximizedRef.current
+    maximizedRef.current = maximizedNext
     setMaximized(maximizedNext)
-    onZoomChange?.(maximizedNext)
-  }
+    onZoomChangeRef.current?.(maximizedNext)
+  }, [])
   const seenNew = useRef(newRequest)
   useEffect(() => {
     if (newRequest === seenNew.current) return
@@ -465,7 +470,7 @@ export function TerminalPanel({ projectId, projectPath, newRequest, taskRequest,
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [hidden, state.active, state.visible.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hidden, state.active, state.visible.length, toggleMaximize]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Kho tuỳ chọn tự áp giới hạn dưới và làm tròn; ở đây chỉ chặn để panel không ăn hết cửa sổ.
   const resize = (value: number) => setTerminalHeight(Math.min(window.innerHeight - 200, value))

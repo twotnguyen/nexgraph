@@ -46,16 +46,19 @@ vi.mock('../src/main/features/agent/accounts', () => ({ AccountService: {
     refreshCatalog: vi.fn(async () => {})
   })
 } }))
-vi.mock('../src/main/features/agent/session', () => ({
-  AgentError: class extends Error { constructor(public code: string, message: string) { super(message) } },
-  AgentService: class {
-    selectionChanged() { h.nexChanged() }
-    prompt(...args: unknown[]) { return h.nexPrompt(...args) }
-    forkSession(...args: unknown[]) { return h.nexFork(...args) }
-    snapshot() { return { runtime: 'nex' } }
-    hasActiveTurn() { return h.nexBusy }
+vi.mock('../src/main/features/agent/session', async () => {
+  const { UserError } = await import('../src/main/platform/user-error')
+  return {
+    AgentError: class extends UserError {},
+    AgentService: class {
+      selectionChanged() { h.nexChanged() }
+      prompt(...args: unknown[]) { return h.nexPrompt(...args) }
+      forkSession(...args: unknown[]) { return h.nexFork(...args) }
+      snapshot() { return { runtime: 'nex' } }
+      hasActiveTurn() { return h.nexBusy }
+    }
   }
-}))
+})
 
 import { registerIpc } from '../src/main/ipc'
 

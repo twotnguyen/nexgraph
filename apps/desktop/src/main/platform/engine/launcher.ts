@@ -20,6 +20,7 @@ export interface EngineHandle {
 
 const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 3000
+const GRACEFUL_SHUTDOWN_MS = 1500
 
 /** Biến của tiến trình cha đổi cách Python tìm gói; engine phải chạy bằng môi trường của chính nó. */
 const PYTHON_ISOLATION = ['PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP']
@@ -103,9 +104,35 @@ export function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): 
   return Promise.resolve()
 }
 
+/** ENG-09: Yêu cầu engine tắt êm qua HTTP có Bearer token để đóng SSE & checkpoint SQLite WAL trước khi diệt tiến trình. */
+export async function requestGracefulShutdown(
+  baseUrl: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = GRACEFUL_SHUTDOWN_MS
+): Promise<boolean> {
+  try {
+    const res = await fetchImpl(`${baseUrl}/v1/shutdown`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 export function startEngine(
   cmd: EngineCommand,
-  opts: { dataDir: string; readyTimeoutMs?: number; env?: NodeJS.ProcessEnv; isPackaged?: boolean }
+  opts: {
+    dataDir: string
+    readyTimeoutMs?: number
+    gracefulShutdownMs?: number
+    fetchImpl?: typeof fetch
+    env?: NodeJS.ProcessEnv
+    isPackaged?: boolean
+  }
 ): Promise<EngineHandle> {
   const token = randomBytes(32).toString('hex')
   const isWin = process.platform === 'win32'
@@ -141,11 +168,31 @@ export function startEngine(
     child.once('close', () => resolve())
   })
 
+  let readyBaseUrl: string | null = null
   let stopping: Promise<void> | undefined
   const stop = (): Promise<void> => {
     // Spawn thất bại không có PID và có thể không phát sự kiện exit.
     if (pid < 0) return Promise.resolve()
     stopping ??= (async () => {
+      // ENG-09: gọi tắt êm có xác thực Bearer (đóng SSE & checkpoint SQLite WAL) trước khi rơi về SIGTERM / taskkill /F.
+      if (readyBaseUrl && child.exitCode === null && child.signalCode === null) {
+        const graceMs = opts.gracefulShutdownMs ?? GRACEFUL_SHUTDOWN_MS
+        const accepted = await requestGracefulShutdown(readyBaseUrl, token, opts.fetchImpl, graceMs)
+        if (accepted) {
+          try { child.stdin?.end() } catch { /* pipe đã đóng */ }
+          let graceTimer: ReturnType<typeof setTimeout> | undefined
+          const gracefulDone = await Promise.race([
+            closePromise.then(() => true),
+            new Promise<false>((resolve) => { graceTimer = setTimeout(() => resolve(false), graceMs) })
+          ]).finally(() => { if (graceTimer) clearTimeout(graceTimer) })
+          if (gracefulDone) {
+            if (!isWin) {
+              try { process.kill(-pid, 'SIGKILL') } catch { /* nhóm đã trống */ }
+            }
+            return
+          }
+        }
+      }
       let forced: Promise<void> | undefined
       const timer = setTimeout(() => { forced = signalProcessTree(child, 'SIGKILL') }, KILL_GRACE_MS)
       try {
@@ -200,8 +247,9 @@ export function startEngine(
       if (msg.event !== 'ready' || typeof msg.port !== 'number') return
       settled = true
       clearTimeout(timeout)
+      readyBaseUrl = `http://127.0.0.1:${msg.port}`
       resolve({
-        baseUrl: `http://127.0.0.1:${msg.port}`,
+        baseUrl: readyBaseUrl,
         token,
         pid,
         stop,

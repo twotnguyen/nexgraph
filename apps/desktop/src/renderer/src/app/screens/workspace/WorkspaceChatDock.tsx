@@ -65,7 +65,7 @@ export function WorkspaceChatDock({
   return (
     <ChatDock side={chatDock} hidden={!chatOpen}>
       <ErrorBoundary name={vi.chat.title} resetKey={projectId} className="chat">
-        <AgentPanel id={chatId} hidden={!chatOpen} projectId={projectId} projectName={projectName}
+        <AgentPanel id={chatId} hidden={!chatOpen} lazy projectId={projectId} projectName={projectName}
           activeFile={chatFile} onClose={onClose} onConnectOpenCode={onConnectOpenCode}
           getEditorContext={() => activeFile ? editorContexts.current.get(activeFile)?.() ?? null : null}
           graphContext={graphContext} beforePrompt={beforePrompt} onInspect={onInspect}

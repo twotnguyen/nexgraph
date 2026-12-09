@@ -2,16 +2,9 @@
  * Đường A của phân tích ngữ nghĩa (W9): main kéo từng khối từ engine, gọi model bằng tài khoản app (không bật tool)
  * rồi gửi kết quả về. Engine giữ chia khối, prompt, kiểm và ghi; key không bao giờ xuống engine ở đường này.
  */
+import type { LlmChunk } from '../../platform/engine/api'
 
-/** Khối do `GET /v1/jobs/{id}/llm/next` trả về. */
-export interface LlmChunk {
-  chunk_id: string
-  system: string
-  user: string
-  images?: string[]
-  image_types?: string[]
-  max_output_tokens: number
-}
+export type { LlmChunk }
 
 export interface SemanticEngine {
   jobState(jobId: string): Promise<string>
@@ -44,8 +37,11 @@ export async function runSemanticJob(jobId: string, engine: SemanticEngine, comp
     let body: { text: string } | { error: string }
     try {
       const r = await complete(chunk, o.signal)
-      out.tokens += r.inputTokens + r.outputTokens
-      o.onUsage?.({ inputTokens: r.inputTokens, outputTokens: r.outputTokens })
+      // B02: dự phòng nếu provider trả usage = 0 để bộ đếm ngân sách token vẫn hoạt động bảo thủ.
+      const inputTokens = r.inputTokens > 0 ? r.inputTokens : Math.ceil((chunk.system.length + chunk.user.length) / 4)
+      const outputTokens = r.outputTokens > 0 ? r.outputTokens : Math.ceil(r.text.length / 4)
+      out.tokens += inputTokens + outputTokens
+      o.onUsage?.({ inputTokens, outputTokens })
       body = { text: r.text }
     } catch (e) {
       if (o.signal.aborted) return out

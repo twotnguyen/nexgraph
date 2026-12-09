@@ -22,14 +22,14 @@ const writePins = (projectId: string, ids: string[]): boolean => {
 }
 
 /** Telemetry and durable history are separate from the in-flight composer draft. */
-export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: AgentSessionSnapshot) => void) {
+export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: AgentSessionSnapshot) => void, enabled = true) {
   const alive = useRef(true)
   const activeProject = useRef(projectId)
   activeProject.current = projectId
   const readSeq = useRef(0)
   const mutationSeq = useRef(0)
   const loadingSeq = useRef(0)
-  const loadingRef = useRef(true)
+  const loadingRef = useRef(enabled)
   const mutating = useRef(false)
   const receive = useRef(onSnapshot)
   receive.current = onSnapshot
@@ -47,7 +47,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
   const [noticeDetail, setNoticeDetail] = useState('')
   const [error, setError] = useState<Message>('')
   const [pending, setPending] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(enabled)
   const apply = (snapshot: AgentSessionSnapshot) => {
     if (!alive.current) return
     setSessionId(snapshot.session?.id ?? null)
@@ -87,6 +87,11 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     mutating.current = false
     setPins({ projectId, ids: readPins(projectId) })
     setPending(false); setError('')
+    if (!enabled) {
+      loadingRef.current = false
+      setLoading(false)
+      return () => { alive.current = false }
+    }
     void restore().catch((e) => { if (alive.current && generation === mutationSeq.current) setError(errorMsg(e)) })
     const off = window.nexgraph.agent.onEvent((pid, event) => {
       if (pid !== projectId || !alive.current) return
@@ -107,7 +112,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       if (event.type === 'done' || event.type === 'error') { setNotice(''); setNoticeDetail(''); void refresh().catch(() => {}) }
     })
     return () => { alive.current = false; readSeq.current++; mutationSeq.current++; loadingSeq.current++; off() }
-  }, [projectId])
+  }, [projectId, enabled])
   const mutate = async <T,>(fn: () => Promise<T>, update?: (value: T) => void, onApplied?: () => void) => {
     if (mutating.current || loadingRef.current) return
     mutating.current = true

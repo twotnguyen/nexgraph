@@ -101,7 +101,9 @@ export class CollabHub {
     }
     const acceptPeer = (socket: WebSocket): void => {
       this.peers.add(socket)
-      socket.send(JSON.stringify(hello))
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify(hello), () => {})
+      }
       this.emit({ type: 'peers', count: this.peers.size })
       // Người mới cần toàn bộ trạng thái hiện tại: renderer bên chia sẻ gửi lại.
       this.emit({ type: 'joined' })
@@ -109,9 +111,13 @@ export class CollabHub {
         if (!isBinary) return
         const message = asBuffer(data)
         this.emit({ type: 'message', data: new Uint8Array(message) })
-        for (const other of this.peers) if (other !== socket && other.readyState === WebSocket.OPEN) other.send(message)
+        for (const other of this.peers) {
+          if (other !== socket && other.readyState === WebSocket.OPEN) other.send(message, () => {})
+        }
       })
-      socket.on('close', () => { this.peers.delete(socket); this.emit({ type: 'peers', count: this.peers.size }) })
+      socket.on('close', () => {
+        if (this.peers.delete(socket)) this.emit({ type: 'peers', count: this.peers.size })
+      })
     }
     const server = new WebSocketServer({ host: bind, port, maxPayload: MAX_MESSAGE, verifyClient: ({ req }, done) => {
       // SEC-06 / M-02: chống CSWSH — client NexGraph chạy ở main process không gửi header `Origin`;
@@ -137,9 +143,22 @@ export class CollabHub {
       done(true)
     } })
     await new Promise<void>((ok, err) => { server.once('listening', ok); server.once('error', err) })
+    // B01: giữ listener error sau khi lắng nghe để lỗi tầng socket không ném uncaught vào main process.
+    server.on('error', () => {})
     this.server = server
     this.hello = hello
     server.on('connection', (socket, req) => {
+      // B01: gắn listener error bền vững ngay khi nhận kết nối (cả giai đoạn pendingAuth lẫn sau acceptPeer)
+      // để ECONNRESET/EPIPE từ peer LAN không bao giờ làm sập tiến trình main của Electron.
+      socket.on('error', () => {
+        const pendingTimer = this.pendingAuth.get(socket)
+        if (pendingTimer) {
+          clearTimeout(pendingTimer)
+          this.pendingAuth.delete(socket)
+        }
+        if (this.peers.delete(socket)) this.emit({ type: 'peers', count: this.peers.size })
+        socket.terminate()
+      })
       if (authenticatedReqs.has(req)) {
         acceptPeer(socket)
         return
@@ -194,12 +213,21 @@ export class CollabHub {
       handshakeTimeout: 8_000
     })
     this.client = socket
+    // B01: giữ duy nhất một listener `error` bền vững xuyên suốt vòng đời socket (không gỡ khi cleanup),
+    // uỷ quyền qua callback đổi pha handshake → runtime để không có cửa sổ nào ném uncaught ECONNRESET.
+    let onSocketError: (e: Error) => void = () => {}
+    socket.on('error', (e) => onSocketError(e))
     const hello = await new Promise<CollabHello>((ok, err) => {
       const cleanup = () => {
         socket.removeAllListeners('message')
-        socket.removeAllListeners('error')
         socket.removeAllListeners('unexpected-response')
         socket.removeAllListeners('close')
+        onSocketError = () => {}
+      }
+      onSocketError = (e) => {
+        cleanup()
+        if (this.client === socket) this.client = null
+        err(fail('connect_failed', `Không nối được ${normalized}: ${e.message}`))
       }
       socket.once('message', (data, isBinary) => {
         cleanup()
@@ -213,11 +241,6 @@ export class CollabHub {
           err(fail('bad_peer', 'Máy chia sẻ trả lời không hợp lệ'))
         }
       })
-      socket.once('error', (e) => {
-        cleanup()
-        if (this.client === socket) this.client = null
-        err(fail('connect_failed', `Không nối được ${normalized}: ${e.message}`))
-      })
       socket.once('unexpected-response', (_req, res) => {
         cleanup()
         if (this.client === socket) this.client = null
@@ -229,16 +252,26 @@ export class CollabHub {
         err(fail('connect_failed', 'Sai mã mời hoặc phiên đã đóng'))
       })
     })
+    const closeClient = () => {
+      if (this.client === socket) {
+        this.client = null
+        this.emit({ type: 'closed' })
+      }
+    }
+    onSocketError = () => {
+      closeClient()
+      socket.terminate()
+    }
     socket.on('message', (data, isBinary) => { if (isBinary) this.emit({ type: 'message', data: new Uint8Array(asBuffer(data)) }) })
-    socket.on('close', () => { if (this.client === socket) { this.client = null; this.emit({ type: 'closed' }) } })
+    socket.on('close', closeClient)
     return hello
   }
 
   /** Gói từ renderer: bên chia sẻ gửi mọi người, bên tham gia gửi về máy chia sẻ. */
   send(data: Uint8Array): void {
     if (data.byteLength > MAX_MESSAGE) return
-    if (this.client?.readyState === WebSocket.OPEN) this.client.send(data)
-    for (const peer of this.peers) if (peer.readyState === WebSocket.OPEN) peer.send(data)
+    if (this.client?.readyState === WebSocket.OPEN) this.client.send(data, () => {})
+    for (const peer of this.peers) if (peer.readyState === WebSocket.OPEN) peer.send(data, () => {})
   }
 
   stop(): void {

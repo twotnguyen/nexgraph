@@ -102,6 +102,10 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
             {item.label}
           </button>
         ))}
+        <span className="graph-pages-scope-note muted"
+          title={tr('Sơ đồ chỉ gồm nút mã nguồn và tài liệu tham gia phân tích (không gồm kho mã và thư mục), nên số nút có thể nhỏ hơn tổng CSDL ở Tổng quan.')}>
+          {tr('Chỉ gồm nút mã & tài liệu')}
+        </span>
       </div>
       {community && (
         <div className="graph-pages-community-bar">
@@ -160,7 +164,6 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
                 </button>
               )}
             </div>
-            {selection.via && <p className="muted">{tr('Chọn qua {via}', { via: selection.via })}</p>}
           </aside>
         )}
       </div>

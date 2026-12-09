@@ -16,6 +16,7 @@ import {
   baseName,
   containsPath,
   diffKey,
+  isMarkdownFile,
   readRecentFiles,
   type DiffTab,
   type InitialTab,
@@ -23,6 +24,7 @@ import {
   type SplitSide,
   type Tab
 } from './types'
+import { useWorkspaceTabsStore } from './workspaceTabsStore'
 
 interface UseWorkspaceEditorTabsOptions {
   projectId: string
@@ -36,9 +38,13 @@ interface UseWorkspaceEditorTabsOptions {
  * trình soạn thảo chia đôi, trạng thái bẩn (dirty), lịch sử MRU/gần đây và ngữ cảnh gửi trợ lý AI.
  */
 export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedback }: UseWorkspaceEditorTabsOptions) {
-  const resolvedInitialTab: Tab = initialTab && initialTab !== 'tree' ? initialTab : 'arch'
+  const tabsStore = useWorkspaceTabsStore()
+  const initialSaved = tabsStore?.get(projectId)
+  const resolvedInitialTab: Tab = initialTab && initialTab !== 'tree'
+    ? initialTab
+    : (!initialTab && initialSaved?.lastFileTab ? initialSaved.lastFileTab : 'arch')
   const [tab, setTab] = useState<Tab>(resolvedInitialTab)
-  const [lastMain, setLastMain] = useState<Tab>(resolvedInitialTab)
+  const [lastMain, setLastMain] = useState<Tab>(initialTab && initialTab !== 'tree' ? initialTab : 'arch')
   const activeFile = tab.startsWith('file:') ? tab.slice('file:'.length) : undefined
   const previewFile = tab.startsWith('preview:') ? tab.slice('preview:'.length) : undefined
 
@@ -48,32 +54,41 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
   const fileMru = useRef<string[]>([])
   const tabCycle = useRef<{ order: string[]; index: number } | null>(null)
   const draggedTab = useRef<string | null>(null)
-  const openSeqRef = useRef(0)
+  const openSeqRef = useRef(initialSaved?.files.reduce((max, item) => Math.max(max, item.seq), 0) ?? 0)
 
-  const [openSeq, setOpenSeq] = useState(0)
+  const [openSeq, setOpenSeq] = useState(openSeqRef.current)
   const nextOpenSeq = useCallback(() => {
     const seq = ++openSeqRef.current
     setOpenSeq(seq)
     return seq
   }, [])
 
-  const [files, setFiles] = useState<OpenFile[]>([])
-  const [previews, setPreviews] = useState<string[]>([])
+  const [files, setFiles] = useState<OpenFile[]>(() => initialSaved?.files ?? [])
+  const [previews, setPreviews] = useState<string[]>(() => initialSaved?.previews ?? [])
+  const [ephemeralPreview, setEphemeralPreview] = useState<string | null>(() => initialSaved?.ephemeralPreview ?? null)
   const [readOnlyFiles, setReadOnlyFiles] = useState<Record<string, boolean>>({})
-  const [lockedFiles, setLockedFiles] = useState<Set<string>>(new Set())
+  const [lockedFiles, setLockedFiles] = useState<Set<string>>(() => new Set(initialSaved?.lockedFiles ?? []))
   const [viewerErrors, setViewerErrors] = useState<Record<string, string | null>>({})
-  const [pinned, setPinned] = useState<Set<string>>(new Set())
+  const [pinned, setPinned] = useState<Set<string>>(() => new Set(initialSaved?.pinned ?? []))
   const [tabMenu, setTabMenu] = useState<{ file: string; x: number; y: number } | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [dirtyFiles, setDirtyFiles] = useState<Set<string>>(new Set())
-  const [side, setSide] = useState<string | null>(null)
-  const [previewSide, setPreviewSide] = useState<string | null>(null)
-  const [splitSide, setSplitSide] = useState<SplitSide>('right')
+  const [side, setSide] = useState<string | null>(() => initialSaved?.side ?? null)
+  const [previewSide, setPreviewSide] = useState<string | null>(() => initialSaved?.previewSide ?? null)
+  const [splitSide, setSplitSide] = useState<SplitSide>(() => initialSaved?.splitSide ?? 'right')
   const [diffs, setDiffs] = useState<DiffTab[]>([])
   const [multiBuffers, setMultiBuffers] = useState<MultiBufferRequest[]>([])
   const [inspections, setInspections] = useState<AgentInspection[]>([])
   const [recentStore, setRecentStore] = useState(() => ({ projectId, paths: readRecentFiles(projectId) }))
   const recentFiles = recentStore.projectId === projectId ? recentStore.paths : []
+  const filesRef = useRef(files)
+  filesRef.current = files
+  const ephemeralRef = useRef(ephemeralPreview)
+  ephemeralRef.current = ephemeralPreview
+  const dirtyRef = useRef(dirtyFiles)
+  dirtyRef.current = dirtyFiles
+  const pinnedRef = useRef(pinned)
+  pinnedRef.current = pinned
 
   const activeEditor = useActiveEditor()
   const documentSymbols = useDocumentSymbols(projectId, hidden ? null : activeEditor)
@@ -128,6 +143,22 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     closedFiles.current = []
     tabCycle.current = null
   }, [projectId])
+
+  useEffect(() => {
+    if (!tabsStore) return
+    const lastFileTab = tab.startsWith('file:') || tab.startsWith('preview:') ? tab : undefined
+    tabsStore.set(projectId, {
+      files,
+      previews,
+      ephemeralPreview,
+      pinned: [...pinned],
+      lockedFiles: [...lockedFiles],
+      side,
+      previewSide,
+      splitSide,
+      lastFileTab
+    })
+  }, [tabsStore, projectId, files, previews, ephemeralPreview, pinned, lockedFiles, side, previewSide, splitSide, tab])
 
   useEffect(() => {
     const file = activeFile ?? previewFile
@@ -194,6 +225,7 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
       return
     }
     const seq = nextOpenSeq()
+    setEphemeralPreview((cur) => (cur === file ? null : cur))
     setFiles((cur) => (cur.some((f) => f.file === file)
       ? cur.map((f) => (f.file === file ? { file, line, lineEnd, column, seq } : f))
       : [...cur, { file, line, lineEnd, column, seq }]))
@@ -201,17 +233,50 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
   }, [projectId, setFeedback, nextOpenSeq])
 
   const previewCode = useCallback((file: string, line = 1) => {
-    openCode(file, line)
-    setPreviews((cur) => cur.includes(file) ? cur : [...cur, file])
-    setTab(`preview:${file}`)
-  }, [openCode])
+    if (isVirtualSource(file)) { setFeedback(msg('Nguồn ảo — chọn node trên đồ thị để xem chi tiết.')); return }
+    if (window.nexgraph.host) {
+      openCode(file, line)
+      return
+    }
+    recordNavigation(projectId, { file, line, column: 1 })
+    const seq = nextOpenSeq()
+    const currentEphemeral = ephemeralRef.current
+    const alreadyRegular = filesRef.current.some((f) => f.file === file) && currentEphemeral !== file
+    if (alreadyRegular) {
+      setFiles((cur) => cur.map((f) => (f.file === file ? { ...f, line, seq } : f)))
+      setTab(`file:${file}`)
+      return
+    }
+    const replaceable = currentEphemeral && currentEphemeral !== file && !dirtyRef.current.has(currentEphemeral) && !pinnedRef.current.has(currentEphemeral)
+      ? currentEphemeral
+      : null
+    setFiles((cur) => {
+      const next = replaceable ? cur.filter((f) => f.file !== replaceable) : cur
+      return next.some((f) => f.file === file)
+        ? next.map((f) => (f.file === file ? { file, line, seq } : f))
+        : [...next, { file, line, seq }]
+    })
+    setEphemeralPreview(file)
+    if (isMarkdownFile(file)) {
+      setPreviews((cur) => {
+        const cleaned = replaceable ? cur.filter((item) => item !== replaceable) : cur
+        return cleaned.includes(file) ? cleaned : [...cleaned, file]
+      })
+      setTab(`preview:${file}`)
+    } else {
+      if (replaceable) setPreviews((cur) => cur.filter((item) => item !== replaceable))
+      setTab(`file:${file}`)
+    }
+  }, [openCode, projectId, setFeedback, nextOpenSeq])
 
   const pinFile = useCallback((file: string, line?: number) => {
+    setEphemeralPreview((cur) => (cur === file ? null : cur))
     setPreviews((cur) => cur.filter((item) => item !== file))
     openCode(file, line ?? 1)
   }, [openCode])
 
   const onDirtyChange = useCallback((file: string, dirty: boolean) => {
+    if (dirty) setEphemeralPreview((cur) => (cur === file ? null : cur))
     setDirtyFiles((cur) => {
       if (cur.has(file) === dirty) return cur
       const next = new Set(cur)
@@ -246,12 +311,15 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     return next
   })
 
-  const togglePinned = (file: string) => setPinned((current) => {
-    const next = new Set(current)
-    if (next.has(file)) next.delete(file)
-    else next.add(file)
-    return next
-  })
+  const togglePinned = (file: string) => {
+    setEphemeralPreview((cur) => (cur === file ? null : cur))
+    setPinned((current) => {
+      const next = new Set(current)
+      if (next.has(file)) next.delete(file)
+      else next.add(file)
+      return next
+    })
+  }
 
   const applyCloseFiles = (selectedFiles: OpenFile[]) => {
     const closing = new Set(selectedFiles.map((item) => item.file))
@@ -269,6 +337,7 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     }
     setFiles((cur) => cur.filter((item) => !closing.has(item.file)))
     setPreviews((cur) => cur.filter((item) => !closing.has(item)))
+    setEphemeralPreview((cur) => (cur && closing.has(cur) ? null : cur))
     setReadOnlyFiles((cur) => Object.fromEntries(Object.entries(cur).filter(([file]) => !closing.has(file))))
     setViewerErrors((cur) => Object.fromEntries(Object.entries(cur).filter(([file]) => !closing.has(file))))
     setPinned((cur) => new Set([...cur].filter((item) => !closing.has(item))))
@@ -299,6 +368,7 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     const remap = (path: string) => containsPath(from, path) ? to + path.slice(from.length) : path
     setFiles((cur) => cur.map((item) => ({ ...item, file: remap(item.file) })))
     setPreviews((cur) => cur.map(remap))
+    setEphemeralPreview((cur) => (cur ? remap(cur) : cur))
     setReadOnlyFiles((cur) => Object.fromEntries(Object.entries(cur).map(([file, value]) => [remap(file), value])))
     setViewerErrors((cur) => Object.fromEntries(Object.entries(cur).map(([file, value]) => [remap(file), value])))
     setPinned((cur) => new Set([...cur].map(remap)))
@@ -320,6 +390,7 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     const closing = new Set(files.filter((item) => containsPath(path, item.file)).map((item) => item.file))
     setFiles((cur) => cur.filter((item) => !closing.has(item.file)))
     setPreviews((cur) => cur.filter((item) => !containsPath(path, item)))
+    setEphemeralPreview((cur) => (cur && containsPath(path, cur) ? null : cur))
     setReadOnlyFiles((cur) => Object.fromEntries(Object.entries(cur).filter(([file]) => !containsPath(path, file))))
     setViewerErrors((cur) => Object.fromEntries(Object.entries(cur).filter(([file]) => !containsPath(path, file))))
     setPinned((cur) => new Set([...cur].filter((item) => !containsPath(path, item))))
@@ -334,6 +405,10 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
   }
 
   const closePreview = (file: string) => {
+    if (ephemeralRef.current === file) {
+      closeFiles([file])
+      return
+    }
     setPreviews((cur) => cur.filter((item) => item !== file))
     if (tab === `preview:${file}`) setTab(`file:${file}`)
   }
@@ -400,12 +475,12 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
       else setSplitSide(direction)
       return
     }
-    // Thẻ xem trước (`preview:`) không có `activeFile`; chia đôi phải dùng tệp đang xem.
+    // Thẻ xem trước (`preview:` hoặc thẻ xem trước tạm từ cây tệp): chia đôi sẽ thăng cấp thành tab thường.
     const current = activeFile ?? previewFile
     if (current) {
       setSplitSide(direction)
       setSide(current)
-      // MIN-43 M1: chia đôi một thẻ xem trước thì nó thành tab thường (như VS Code), không bị thay khi bấm tệp khác.
+      setEphemeralPreview((cur) => (cur === current ? null : cur))
       if (!activeFile && previewFile) {
         setPreviews((cur) => cur.filter((file) => file !== previewFile))
         setTab(`file:${previewFile}`)
@@ -416,7 +491,8 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
   const previewSideShown = !!activeFile && previewSide === activeFile
   // Thẻ xem trước (`preview:`) không có `activeFile` nhưng vẫn là một tệp đang xem — chia đôi phải hiện.
   const sideShown = previewSideShown || (side !== null && (activeFile ?? previewFile) !== undefined && files.some((f) => f.file === side))
-  const chatFile = files.find(({ file }) => file === activeFile)
+  const currentFile = activeFile ?? previewFile
+  const chatFile = files.find(({ file }) => file === currentFile)
 
   const onReadOnlyChange = useCallback((file: string, readOnly: boolean) => {
     setReadOnlyFiles((cur) => cur[file] === readOnly ? cur : { ...cur, [file]: readOnly })
@@ -448,6 +524,7 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
     files,
     orderedFiles,
     previews,
+    ephemeralPreview,
     setPreviews,
     readOnlyFiles,
     lockedFiles,

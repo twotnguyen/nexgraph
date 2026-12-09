@@ -45,14 +45,14 @@ it('liệt kê cấu hình, Start chạy cấu hình đã chọn, F5 mặc đị
   act(() => emit({ type: 'state', state: 'terminated' }))
 
   // Attach: ô trống dùng mặc định của từng loại; điền thì gửi đúng host và cổng dạng số.
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Attach' })).toBeEnabled())
-  fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Gắn vào' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Gắn vào' }))
   await waitFor(() => expect(attach).toHaveBeenLastCalledWith('config-test', 'node', 'localhost', 9229, {}))
   act(() => emit({ type: 'state', state: 'terminated' }))
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Loại tiến trình' }), 'Python')
   fireEvent.change(screen.getByRole('textbox', { name: 'Địa chỉ' }), { target: { value: ' 10.0.0.5 ' } })
   fireEvent.change(screen.getByRole('textbox', { name: 'Cổng' }), { target: { value: '7000' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Gắn vào' }))
   await waitFor(() => expect(attach).toHaveBeenLastCalledWith('config-test', 'python', '10.0.0.5', 7000, {}))
   act(() => emit({ type: 'state', state: 'terminated' }))
 

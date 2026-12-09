@@ -191,3 +191,20 @@ it('hướng chia đặt axis đúng và reset horizontal khi còn một termina
   fireEvent.click(screen.getByRole('menuitem', { name: 'Chia sang phải' }))
   expect(body()).toHaveAttribute('data-axis', 'horizontal')
 })
+
+it('phím Shift+Escape phóng to rồi thu nhỏ lại sạch (không kẹt stale closure)', () => {
+  setupTerminalApi()
+  const onZoomChange = vi.fn()
+  render(<TerminalPanel {...baseProps} projectId="p-zoom" onZoomChange={onZoomChange} />)
+  const panel = screen.getByLabelText('Terminal')
+  const tab = screen.getAllByRole('tab')[0]
+
+  expect(panel).not.toHaveAttribute('data-maximized')
+  fireEvent.keyDown(tab, { key: 'Escape', shiftKey: true })
+  expect(panel).toHaveAttribute('data-maximized', 'true')
+  expect(onZoomChange).toHaveBeenLastCalledWith(true)
+
+  fireEvent.keyDown(tab, { key: 'Escape', shiftKey: true })
+  expect(panel).not.toHaveAttribute('data-maximized')
+  expect(onZoomChange).toHaveBeenLastCalledWith(false)
+})

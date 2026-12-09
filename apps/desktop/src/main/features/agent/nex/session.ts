@@ -367,11 +367,11 @@ export class NexSession implements AgentSession {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private consecutiveRetries = 0
   /**
-   * [MIN-crlf-mixed] Tệp CRLF đã duyệt sửa: đường dẫn tương đối trong dự án → nội dung CRLF đúng như bản xem trước.
+   * [MIN-crlf-mixed] & BUG-10: Tệp CRLF đã duyệt sửa theo từng `callId` (không clear toàn bộ khi một tool khác lỗi).
    */
-  private crlfFixups = new Map<string, string>()
-  /** Bản trước sửa (chụp thật từ đĩa ngay trước `replyPermission('once')`) chờ ghi checkpoint khi tool xong. */
-  private pendingEdits = new Map<string, FileContent | null>()
+  private crlfFixupsByCall = new Map<string, Map<string, string>>()
+  /** BUG-10: Bản trước sửa (chụp thật từ đĩa ngay trước `replyPermission('once')`) tách theo `callId` chờ ghi checkpoint. */
+  private pendingEditsByCall = new Map<string, Map<string, FileContent | null>>()
   /** Checkpoint trước lệnh shell đang chạy (bắt đầu bằng `beginCommand`, chốt bằng `finishCommand`). */
   private pendingCommandCheckpoint: { finishCommand: CheckpointStore['finishCommand'] } | null = null
   /** Các tác vụ ghi CRLF + checkpoint đang chạy bất đồng bộ: phải chờ xong trước khi `prompt()` hoàn tất. */
@@ -562,7 +562,8 @@ export class NexSession implements AgentSession {
     this.stepTurnCounted = false
     this.waitingPermission = 0
     this.consecutiveRetries = 0
-    this.pendingEdits.clear()
+    this.crlfFixupsByCall.clear()
+    this.pendingEditsByCall.clear()
     this.synthetic.push({ role: 'user' })
     const done = new Promise<void>((resolve, reject) => { this.pending = { resolve, reject, stopReason: 'stop' } })
     done.catch(() => {})
@@ -597,7 +598,8 @@ export class NexSession implements AgentSession {
       if (this.pending?.stopReason === 'error') throw new Error(this.pending.error ?? 'Nex trả lỗi')
     } finally {
       this.clearIdleTimer()
-      this.pendingEdits.clear()
+      this.crlfFixupsByCall.clear()
+      this.pendingEditsByCall.clear()
       await this.flushCheckpoints()
       this.busy = false
       this.pending = null
@@ -725,7 +727,7 @@ export class NexSession implements AgentSession {
         const id = asString(data.id)
         const name = this.toolNames.get(id) ?? ''
         if (!name || /edit|write|patch/i.test(name)) {
-          this.finalizeApprovedEdits()
+          this.finalizeApprovedEdits(id || undefined)
         }
         if (!name || /shell|bash|command/i.test(name)) {
           this.finalizeApprovedCommand()
@@ -740,8 +742,8 @@ export class NexSession implements AgentSession {
         const id = asString(data.id)
         const name = this.toolNames.get(id) ?? ''
         if (!name || /edit|write|patch/i.test(name)) {
-          this.crlfFixups.clear()
-          this.pendingEdits.clear()
+          // BUG-10: chỉ xoá trạng thái của đúng `callId` thất bại, không làm mất checkpoint/CRLF của tool song song khác.
+          this.discardPendingEditsForCall(id || undefined)
         }
         if (!name || /shell|bash|command/i.test(name)) {
           this.finalizeApprovedCommand()
@@ -859,13 +861,43 @@ export class NexSession implements AgentSession {
     }
   }
 
-  /** Chạy tuần tự: khôi phục CRLF an toàn qua `writeProjectFile`, rồi ghi checkpoint bản sau sửa. */
-  private finalizeApprovedEdits(): void {
-    if (this.crlfFixups.size === 0 && this.pendingEdits.size === 0) return
-    const fixups = [...this.crlfFixups]
-    this.crlfFixups.clear()
-    const entries = [...this.pendingEdits]
-    this.pendingEdits.clear()
+  private static readonly UNSCOPED_CALL_ID = '__unscoped__'
+
+  /** BUG-10: chỉ bỏ bản chụp/CRLF của đúng `callId` lỗi (hoặc bucket không gắn callId nếu là payload cũ). */
+  private discardPendingEditsForCall(callId?: string): void {
+    if (callId && (this.crlfFixupsByCall.has(callId) || this.pendingEditsByCall.has(callId))) {
+      this.crlfFixupsByCall.delete(callId)
+      this.pendingEditsByCall.delete(callId)
+      return
+    }
+    this.crlfFixupsByCall.delete(NexSession.UNSCOPED_CALL_ID)
+    this.pendingEditsByCall.delete(NexSession.UNSCOPED_CALL_ID)
+  }
+
+  /** Chạy tuần tự: khôi phục CRLF an toàn qua `writeProjectFile`, rồi ghi checkpoint bản sau sửa (tách theo `callId` nếu có). */
+  private finalizeApprovedEdits(callId?: string): void {
+    const takeBucket = <T>(store: Map<string, Map<string, T>>): [string, T][] => {
+      if (callId) {
+        const exact = store.get(callId)
+        if (exact) {
+          store.delete(callId)
+          return [...exact]
+        }
+        const unscoped = store.get(NexSession.UNSCOPED_CALL_ID)
+        if (unscoped) {
+          store.delete(NexSession.UNSCOPED_CALL_ID)
+          return [...unscoped]
+        }
+        return []
+      }
+      const all: [string, T][] = []
+      for (const bucket of store.values()) all.push(...bucket)
+      store.clear()
+      return all
+    }
+    const fixups = takeBucket(this.crlfFixupsByCall)
+    const entries = takeBucket(this.pendingEditsByCall)
+    if (fixups.length === 0 && entries.length === 0) return
     const checkpoints = this.o.getCheckpoints?.()
     const job = (async () => {
       for (const [relPath, approved] of fixups) {
@@ -928,8 +960,8 @@ export class NexSession implements AgentSession {
 
   private finish(stopReason: StopReason, error?: string): void {
     this.clearIdleTimer()
-    this.crlfFixups.clear()
-    this.pendingEdits.clear()
+    this.crlfFixupsByCall.clear()
+    this.pendingEditsByCall.clear()
     this.finalizeApprovedCommand()
     if (!this.pending || this.pending.settled) return
     const pending = this.pending
@@ -1093,12 +1125,18 @@ export class NexSession implements AgentSession {
         }
       }
       if (decision.allow) {
+        const source = isObject(data.source) ? data.source : null
+        const callKey = (source && asString(source.id)) || asString(data.callID) || asString(data.toolCallId) || NexSession.UNSCOPED_CALL_ID
+        const fixups = this.crlfFixupsByCall.get(callKey) ?? new Map<string, string>()
+        const edits = this.pendingEditsByCall.get(callKey) ?? new Map<string, FileContent | null>()
         for (const { request } of fileEntries) {
-          if (request.before.includes('\r\n')) this.crlfFixups.set(request.path, request.after)
-          if (this.o.getCheckpoints && !this.pendingEdits.has(request.path)) {
-            this.pendingEdits.set(request.path, await this.readSnapshot(request.path))
+          if (request.before.includes('\r\n')) fixups.set(request.path, request.after)
+          if (this.o.getCheckpoints && !edits.has(request.path)) {
+            edits.set(request.path, await this.readSnapshot(request.path))
           }
         }
+        if (fixups.size > 0) this.crlfFixupsByCall.set(callKey, fixups)
+        if (edits.size > 0) this.pendingEditsByCall.set(callKey, edits)
       }
       if (!decision.allow && decision.reason === USER_DECLINED) {
         this.rejected = true

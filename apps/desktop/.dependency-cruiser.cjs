@@ -21,6 +21,13 @@ module.exports = {
       to: { path: '^src/renderer/' },
     },
     {
+      name: 'main-platform-khong-import-features',
+      comment: 'Tầng nền tảng (main/platform) không được phụ thuộc tính năng (main/features); kiểu và lỗi dùng chung đặt ở main/platform hoặc @nexgraph/contracts.',
+      severity: 'error',
+      from: { path: '^src/main/platform/', pathNot: TEST },
+      to: { path: '^src/main/features/' },
+    },
+    {
       name: 'preload-chi-dung-shared',
       comment: 'Preload là cầu nối mỏng: chỉ dùng @nexgraph/contracts.',
       severity: 'error',

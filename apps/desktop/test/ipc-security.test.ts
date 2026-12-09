@@ -369,7 +369,7 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
 
   it('[NEX-auth-nonblock] kênh nex:* từ chối tham số sai kiểu trước khi chạm sidecar', async () => {
     const bad: [string, unknown[]][] = [
-      ['nex:select-model', [1, 'm']], ['nex:select-model', ['p', '']],
+      ['nex:select-model', [1, 'm']], ['nex:select-model', ['p', 123]], ['nex:select-model', ['p', 'm'.repeat(1025)]],
       ['nex:auth-start', ['openai', 'oauth', ['mảng']]], ['nex:auth-start', [{}, 'oauth']],
       ['nex:auth-status', ['x', 'openai', 'a1']], ['nex:auth-status', ['oauth', 'openai', 7]],
       ['nex:auth-cancel', ['oauth', 'o'.repeat(600), 'a1']], ['nex:auth-logout', [null]],

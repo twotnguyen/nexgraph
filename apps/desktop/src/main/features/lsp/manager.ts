@@ -87,13 +87,20 @@ export class LspManager {
   private readonly epochs = new Map<string, number>()
   private readonly versions = new Map<string, number>()
   private readonly closed = new Set<string>()
+  private readonly initTimeoutMs: number
+  private readonly launchImpl: (kind: ServerKind) => ChildProcess
   onDiagnostics: (root: string, file: string, diagnostics: LspDiagnostic[]) => void = () => {}
+
+  constructor(opts: { initTimeoutMs?: number; launchImpl?: (kind: ServerKind) => ChildProcess } = {}) {
+    this.initTimeoutMs = opts.initTimeoutMs ?? 60_000
+    this.launchImpl = opts.launchImpl ?? launch
+  }
 
   private server(root: string, kind: ServerKind): Server {
     const key = `${root}\0${kind}`
     const existing = this.servers.get(key)
     if (existing && existing.process.exitCode === null) return existing
-    const child = launch(kind)
+    const child = this.launchImpl(kind)
     const rpc = new LspConnection(child.stdout!, child.stdin!)
     child.stdin!.on('error', () => {})
     rpc.onRequest = (method, params) => {
@@ -103,6 +110,15 @@ export class LspManager {
       return items.map(() => null)
     }
     const server: Server = { process: child, rpc, versions: new Map(), diagnostics: new Map(), resolveCodeActions: false, callHierarchy: false, declaration: false, ready: Promise.resolve() }
+    const evict = (reason: string, killChild: boolean) => {
+      rpc.close(reason)
+      if (this.servers.get(key) === server) {
+        this.servers.delete(key)
+        for (const file of server.diagnostics.keys()) this.onDiagnostics(root, file, [])
+        server.diagnostics.clear()
+      }
+      if (killChild && child.exitCode === null && child.signalCode === null) child.kill()
+    }
     rpc.onNotification = (method, params) => {
       if (method !== 'textDocument/publishDiagnostics' || this.servers.get(key) !== server) return
       const event = normalizeDiagnostics(root, params)
@@ -114,13 +130,9 @@ export class LspManager {
       else server.diagnostics.delete(event.file)
       this.onDiagnostics(root, event.file, event.diagnostics)
     }
-    child.once('exit', () => {
-      rpc.close('Language server đã dừng')
-      if (this.servers.get(key) !== server) return
-      this.servers.delete(key)
-      for (const file of server.diagnostics.keys()) this.onDiagnostics(root, file, [])
-      server.diagnostics.clear()
-    })
+    child.once('exit', () => evict('Language server đã dừng', false))
+    // BUG-09: bắt lỗi spawn/process và dọn khỏi cache để không rò tiến trình hay giữ Promise reject mãi.
+    child.once('error', () => evict('Language server gặp lỗi khi chạy', true))
     // Cùng dạng đường dẫn thật với uri tài liệu (resolveInside realpath hoá), nếu không tsserver coi tệp nằm ngoài dự án.
     const rootUri = pathToFileURL(realpathSync.native(root)).href
     server.ready = rpc.request('initialize', {
@@ -147,14 +159,20 @@ export class LspManager {
         workspace: { workspaceFolders: true, workspaceEdit: { documentChanges: true }, symbol: {} }
       },
       initializationOptions: kind === 'ts' ? { tsserver: { path: join(pkgDir('typescript'), 'lib', 'tsserver.js') } } : {}
-    }, 60_000).then((result) => {
+    }, this.initTimeoutMs).then((result) => {
       const caps = (result as { capabilities?: { codeActionProvider?: { resolveProvider?: boolean } | boolean; callHierarchyProvider?: unknown; declarationProvider?: unknown } | null })?.capabilities
       const provider = caps?.codeActionProvider
       server.resolveCodeActions = typeof provider === 'object' && provider !== null && provider.resolveProvider === true
       rpc.notify('initialized', {})
       server.callHierarchy = !!caps?.callHierarchyProvider
       server.declaration = !!caps?.declarationProvider
+    }).catch((error) => {
+      // BUG-09: initialize timeout/lỗi → kill tiến trình con và xoá khỏi cache `servers` để lần sau khởi động lại sạch.
+      evict('Language server khởi tạo thất bại', true)
+      throw error
     })
+    // Tránh UnhandledPromiseRejection nếu server bị dừng/lỗi trước khi caller kịp await `server.ready`.
+    server.ready.catch(() => {})
     this.servers.set(key, server)
     return server
   }

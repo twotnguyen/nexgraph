@@ -329,6 +329,14 @@ describe('SettingsScreen', () => {
     act(() => emitModelsChanged({ providerId: 'opencode-go' }))
     expect(api.auth.models).toHaveBeenCalledTimes(2)
   })
+
+  it('nút forgetRegistration hiển thị đúng thông báo xoá đồng ý gửi mã cho OpenAI', async () => {
+    const { api } = installNexgraph({ auth: { list: vi.fn(async () => [provider('openai', { oauth: true, loggedIn: false })]) } })
+    render(<SettingsScreen onBack={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Xoá đồng ý gửi mã OpenAI' }))
+    expect(api.auth.forgetRegistration).toHaveBeenCalledOnce()
+    expect(await screen.findByRole('status')).toHaveTextContent('Đã xoá đồng ý gửi mã cho OpenAI. Lần gửi tiếp theo sẽ hỏi xác nhận lại.')
+  })
 })
 
 const model = (id: string, provider = 'opencode-go'): ModelInfo =>

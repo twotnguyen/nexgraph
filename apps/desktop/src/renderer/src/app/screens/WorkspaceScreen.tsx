@@ -263,14 +263,14 @@ export function WorkspaceScreen({
           <WorkspaceTabBar
             tab={editorTabs.tab} viewId={viewId} tabId={tabId} hasPages={projectState.hasPages}
             prsAvailable={projectState.prsAvailable} orderedFiles={editorTabs.orderedFiles}
-            previews={editorTabs.previews} inspections={editorTabs.inspections} diffs={editorTabs.diffs}
+            previews={editorTabs.previews} ephemeralPreview={editorTabs.ephemeralPreview} inspections={editorTabs.inspections} diffs={editorTabs.diffs}
             multiBuffers={editorTabs.multiBuffers} collab={dockAndTasks.collab} dirtyFiles={editorTabs.dirtyFiles}
             lockedFiles={editorTabs.lockedFiles} pinned={editorTabs.pinned} dropTarget={editorTabs.dropTarget}
             setDropTarget={editorTabs.setDropTarget} draggedTab={editorTabs.draggedTab} tabCycle={editorTabs.tabCycle}
             focusTabAfterClose={editorTabs.focusTabAfterClose} tabMenu={editorTabs.tabMenu} setTabMenu={editorTabs.setTabMenu}
             onSelectView={selectView} onSelectTab={editorTabs.setTab} onMoveTab={editorTabs.moveTab}
             onCloseFile={editorTabs.closeFile} onCloseFiles={editorTabs.closeFiles} onToggleLocked={editorTabs.toggleLocked}
-            onTogglePinned={editorTabs.togglePinned} onClosePreview={editorTabs.closePreview} onCloseInspect={editorTabs.closeInspect}
+            onTogglePinned={editorTabs.togglePinned} onPinPreview={editorTabs.pinFile} onClosePreview={editorTabs.closePreview} onCloseInspect={editorTabs.closeInspect}
             onCloseDiff={editorTabs.closeDiff} onCloseMulti={editorTabs.closeMulti} />
           <div data-split={editorTabs.sideShown ? editorTabs.splitSide : undefined}
             className={`canvas-wrap${editorTabs.sideShown ? ' split' : ''}`} id={viewId} role="tabpanel"
@@ -319,7 +319,7 @@ export function WorkspaceScreen({
         <WorkspaceChatDock
           chatId={chatId} projectId={project.project_id} projectName={project.name}
           chatDock={dockAndTasks.chatDock} chatOpen={dockAndTasks.chatOpen} chatWidth={dockAndTasks.chatWidth}
-          chatFile={editorTabs.chatFile} activeFile={editorTabs.activeFile} editorContexts={editorTabs.editorContexts}
+          chatFile={editorTabs.chatFile} activeFile={editorTabs.activeFile ?? editorTabs.previewFile} editorContexts={editorTabs.editorContexts}
           resize={dockAndTasks.resize} graphContext={graph.graphContext} ask={dockAndTasks.ask}
           beforePrompt={editorTabs.flushEditorState} onClose={() => dockAndTasks.setChatOpen(false)}
           onConnectOpenCode={() => dockAndTasks.setConnectOpenCode(true)} onInspect={editorTabs.inspect}

@@ -60,6 +60,11 @@ export function buildOneShotPrompt(system: string | undefined, user: string, noT
   return parts.join('\n\n')
 }
 
+/** B02: Ước lượng bảo thủ số token theo độ dài văn bản khi endpoint không trả trường usage/tokens thật. */
+export function estimateTokens(text: string): number {
+  return text.length > 0 ? Math.ceil(text.length / 4) : 0
+}
+
 export type NexGenerateClient = Pick<
   NexClient,
   'models' | 'generateText' | 'createSession' | 'sessionGenerate' | 'deleteSession' | 'prompt' | 'replyPermission' | 'interrupt' | 'subscribe'
@@ -94,7 +99,13 @@ export async function nexGenerateText(client: NexGenerateClient, req: NexGenerat
   for (let attempt = 0; ; attempt++) {
     try {
       const res = await client.generateText(payload, req.signal)
-      return { text: res.text, inputTokens: 0, outputTokens: 0 }
+      const rawIn = (res.tokens?.input ?? 0) + (res.tokens?.cache?.read ?? 0) + (res.tokens?.cache?.write ?? 0)
+      const rawOut = (res.tokens?.output ?? 0) + (res.tokens?.reasoning ?? 0)
+      return {
+        text: res.text,
+        inputTokens: rawIn > 0 ? rawIn : estimateTokens(prompt),
+        outputTokens: rawOut > 0 ? rawOut : estimateTokens(res.text)
+      }
     } catch (error) {
       if (!(error instanceof NexHttpError && error.status === 404) || attempt >= retryDelays.length) {
         throw error
@@ -141,9 +152,13 @@ async function generateWithTempSession(client: NexGenerateClient, req: NexGenera
         throw error
       }
     }
-    const input = (result.tokens?.input ?? 0) + (result.tokens?.cache?.read ?? 0) + (result.tokens?.cache?.write ?? 0)
-    const output = (result.tokens?.output ?? 0) + (result.tokens?.reasoning ?? 0)
-    return { text: result.text, inputTokens: input, outputTokens: output }
+    const rawInput = (result.tokens?.input ?? 0) + (result.tokens?.cache?.read ?? 0) + (result.tokens?.cache?.write ?? 0)
+    const rawOutput = (result.tokens?.output ?? 0) + (result.tokens?.reasoning ?? 0)
+    return {
+      text: result.text,
+      inputTokens: rawInput > 0 ? rawInput : estimateTokens(prompt),
+      outputTokens: rawOutput > 0 ? rawOutput : estimateTokens(result.text)
+    }
   } finally {
     await client.deleteSession(created.id).catch(() => {})
   }
@@ -202,7 +217,11 @@ async function generateWithTempPrompt(client: NexGenerateClient, req: NexGenerat
     const prompt = buildOneShotPrompt(req.system, req.user, true)
     await client.prompt(created.id, prompt, files)
     await done
-    return { text, inputTokens, outputTokens }
+    return {
+      text,
+      inputTokens: inputTokens > 0 ? inputTokens : estimateTokens(prompt),
+      outputTokens: outputTokens > 0 ? outputTokens : estimateTokens(text)
+    }
   } finally {
     req.signal?.removeEventListener('abort', onAbort)
     unsubscribe()

@@ -109,7 +109,7 @@ describe('SearchPanel', () => {
     await user.type(screen.getByLabelText('Tìm trong đồ thị'), 'login')
     await tick(250)
     const btn = await screen.findByRole('button', { name: /login/ })
-    expect(btn).toHaveTextContent('method')
+    expect(btn).toHaveTextContent('Phương thức')
     expect(btn).toHaveTextContent('lib/a.dart:12')
     await user.click(btn)
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'lib/a.dart::AuthService.login#method' }))

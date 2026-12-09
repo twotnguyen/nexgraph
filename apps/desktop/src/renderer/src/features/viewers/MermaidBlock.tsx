@@ -23,7 +23,7 @@ function scratchArea(): HTMLElement {
   return area
 }
 
-/** Vẽ khối ```mermaid thành SVG. Đang vẽ hoặc vẽ lỗi thì giữ mã nguồn (`children`), lỗi kèm thông báo. */
+/** Vẽ khối ```mermaid thành SVG. Đang vẽ thì hiện trạng thái tải (không lộ cú pháp thô); vẽ lỗi mới giữ mã nguồn (`children`) kèm thông báo. */
 export function MermaidBlock({ code, children }: { code: string; children: ReactNode }) {
   const theme = useTheme()
   // Gõ liên tục trong khung bên cạnh: chỉ vẽ khi nội dung đứng yên, lần đầu vẽ ngay.
@@ -31,6 +31,7 @@ export function MermaidBlock({ code, children }: { code: string; children: React
   const [result, setResult] = useState<{ svg?: string; error?: Message }>({})
   useEffect(() => {
     let live = true
+    setResult({})
     loading ??= import('mermaid').then((module) => module.default)
     void loading.then((mermaid) => {
       mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: theme === 'dark' ? 'dark' : 'default' })
@@ -40,8 +41,9 @@ export function MermaidBlock({ code, children }: { code: string; children: React
   }, [source, theme])
   // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG do mermaid render với securityLevel 'strict' (đã sanitize bằng DOMPurify), không chèn HTML thô từ nguồn ngoài.
   if (result.svg) return <div className="md-mermaid" dangerouslySetInnerHTML={{ __html: result.svg }} />
+  if (!result.error) return <p role="status" className="muted md-mermaid-loading">{tr('Đang dựng sơ đồ…')}</p>
   return <>
-    {result.error && <p role="alert" className="md-mermaid-error">{tr('Không vẽ được sơ đồ: {error}', { error: msgText(result.error) })}</p>}
+    <p role="alert" className="md-mermaid-error">{tr('Không vẽ được sơ đồ: {error}', { error: msgText(result.error) })}</p>
     <pre>{children}</pre>
   </>
 }

@@ -46,6 +46,7 @@ vi.mock('../../features/editor/monaco', () => ({
 }))
 
 import { WorkspaceScreen } from './WorkspaceScreen'
+import { WorkspaceTabsProvider } from './workspace/workspaceTabsStore'
 import { installKeymap, runCommand } from '../../shared/lib/commands'
 import { setLocale, useLocale } from '../../shared/lib/locale'
 
@@ -272,40 +273,61 @@ describe('WorkspaceScreen', () => {
     expect(screen.queryByRole('tab', { name: 'Cây' })).not.toBeInTheDocument()
     await userEvent.click(await within(sidebar).findByText('lib'))
     await userEvent.click(await within(sidebar).findByText('a.dart'))
-    const editor = await within(screen.getByRole('tabpanel', { name: 'Xem trước a.dart' })).findByLabelText('editor')
+    const editor = await within(screen.getByRole('tabpanel', { name: 'a.dart' })).findByLabelText('editor')
     expect(within(sidebar).getByRole('treeitem', { name: 'a.dart', selected: true })).toBeVisible()
+    // GUI-01: chỉ 1 thẻ duy nhất (chế độ xem trước, không sinh trùng 'Xem trước a.dart').
+    expect(screen.queryByRole('tab', { name: 'Xem trước a.dart' })).not.toBeInTheDocument()
+    const tab = screen.getByRole('tab', { name: 'a.dart', selected: true })
+    expect(tab.closest('.file-tab')).toHaveAttribute('data-preview', 'true')
     await userEvent.type(editor, 'nháp')
     expect(editor).toBeVisible()
-    expect(screen.getByRole('tab', { name: 'Xem trước a.dart', selected: true })).toBeInTheDocument()
+    // Sửa nội dung tự thăng cấp thẻ xem trước thành thẻ thường.
+    expect(tab.closest('.file-tab')).not.toHaveAttribute('data-preview')
     expect(within(sidebar).getByRole('treeitem', { name: 'lib', expanded: true })).toBeVisible()
     expect(editor).toHaveValue('nháp')
-
-    await userEvent.click(screen.getByRole('button', { name: 'Đóng xem trước a.dart' }))
-    expect(screen.getByRole('tab', { name: 'a.dart', selected: true })).toBeInTheDocument()
-    expect(screen.getByRole('tabpanel', { name: 'a.dart' })).toContainHTML('textarea')
     expect(screen.getByRole('complementary', { name: 'Duyệt tệp' })).toBeVisible()
   })
 
-  it('xem trước markdown chỉ active một code-viewer', async () => {
+  it('xem trước markdown chỉ active một code-viewer và không sinh trùng thẻ README.md', async () => {
     const entries = [{ path: 'README.md', name: 'README.md', kind: 'file' as const }]
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
     await userEvent.click(await screen.findByRole('treeitem', { name: 'README.md' }))
     expect(await screen.findByRole('tab', { name: 'Xem trước README.md', selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'README.md' })).not.toBeInTheDocument()
     expect(activeViewers()).toHaveLength(1)
     expect(activeViewers()[0]).toHaveClass('markdown-preview')
   })
 
-  it('xem trước tệp mã vẫn chỉ active một code-viewer', async () => {
-    const entries = [{ path: 'a.dart', name: 'a.dart', kind: 'file' as const }]
+  it('GUI-01: bấm 1 lần thay thế 1 thẻ xem trước duy nhất, bấm đúp ghim thành thẻ thường, bật Thêm tệp đang mở', async () => {
+    const entries = [
+      { path: 'a.dart', name: 'a.dart', kind: 'file' as const },
+      { path: 'b.dart', name: 'b.dart', kind: 'file' as const }
+    ]
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
     await userEvent.click(await screen.findByRole('treeitem', { name: 'a.dart' }))
-    expect(await screen.findByRole('tab', { name: 'Xem trước a.dart', selected: true })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'a.dart', selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Xem trước a.dart' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'a.dart' }).closest('.file-tab')).toHaveAttribute('data-preview', 'true')
+    // Nút Thêm tệp đang mở hoạt động ngay trên thẻ đang xem trước.
+    expect(screen.getByRole('button', { name: 'Thêm tệp đang mở' })).toBeEnabled()
     const viewers = activeViewers()
     expect(viewers).toHaveLength(1)
     expect(viewers[0]).not.toHaveClass('markdown-preview')
     expect(within(viewers[0]).getByLabelText('editor')).toBeInTheDocument()
+
+    // Bấm 1 lần tệp khác thay thế thẻ xem trước cũ — không chồng chất thẻ.
+    await userEvent.click(screen.getByRole('treeitem', { name: 'b.dart' }))
+    expect(screen.getByRole('tab', { name: 'b.dart', selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'a.dart' })).not.toBeInTheDocument()
+
+    // Bấm đúp ghim thành thẻ thường, sau đó bấm 1 lần a.dart sẽ giữ cả 2 thẻ.
+    await userEvent.dblClick(screen.getByRole('treeitem', { name: 'b.dart' }))
+    expect(screen.getByRole('tab', { name: 'b.dart' }).closest('.file-tab')).not.toHaveAttribute('data-preview')
+    await userEvent.click(screen.getByRole('treeitem', { name: 'a.dart' }))
+    expect(screen.getByRole('tab', { name: 'b.dart' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'a.dart', selected: true })).toBeInTheDocument()
   })
 
   it('double-click file trong cây bỏ thẻ xem trước zombie', async () => {
@@ -456,7 +478,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     const entries = ['a.ts', 'b.ts', 'c.ts'].map((name) => ({ path: name, name, kind: 'file' as const }))
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
-    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.click(await screen.findByRole('treeitem', { name }))
+    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.dblClick(await screen.findByRole('treeitem', { name }))
     fireEvent.keyDown(document, { key: 'Tab', ctrlKey: true })
     expect(screen.getByRole('tab', { name: 'b.ts', selected: true })).toBeInTheDocument()
     fireEvent.keyUp(window, { key: 'Control' })
@@ -474,7 +496,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     const entries = ['a.ts', 'b.ts', 'c.ts'].map((name) => ({ path: name, name, kind: 'file' as const }))
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
-    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.click(await screen.findByRole('treeitem', { name }))
+    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.dblClick(await screen.findByRole('treeitem', { name }))
     fireEvent.keyDown(document, { key: '1', code: 'Digit1', ctrlKey: true })
     expect(screen.getByRole('tab', { name: 'a.ts', selected: true })).toBeInTheDocument()
     fireEvent.keyDown(document, { key: '0', code: 'Digit0', ctrlKey: true })
@@ -484,7 +506,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     const entries = ['a.ts', 'b.ts', 'c.ts'].map((name) => ({ path: name, name, kind: 'file' as const }))
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
-    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.click(await screen.findByRole('treeitem', { name }))
+    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.dblClick(await screen.findByRole('treeitem', { name }))
     const tabNames = () => Array.from(document.querySelectorAll<HTMLElement>('.ws-tabs .file-tab .tab-name')).map((node) => node.textContent?.trim() ?? '').filter((name) => !name.startsWith('Xem trước'))
     expect(tabNames()).toEqual(['a.ts', 'b.ts', 'c.ts'])
     const data: Record<string, string> = {}
@@ -501,7 +523,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     const entries = ['a.ts', 'b.ts', 'c.ts'].map((name) => ({ path: name, name, kind: 'file' as const }))
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
-    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.click(await screen.findByRole('treeitem', { name }))
+    for (const name of ['a.ts', 'b.ts', 'c.ts']) await userEvent.dblClick(await screen.findByRole('treeitem', { name }))
     fireEvent(screen.getByRole('tab', { name: 'b.ts' }), new MouseEvent('auxclick', { bubbles: true, button: 1 }))
     expect(screen.queryByRole('tab', { name: 'b.ts' })).toBeNull()
     expect(screen.getByRole('tab', { name: 'a.ts' })).toBeInTheDocument()
@@ -580,11 +602,11 @@ describe('WorkspaceScreen: editor tabs', () => {
     const input = screen.getByRole('textbox', { name: 'Đổi tên' })
     fireEvent.change(input, { target: { value: 'new.ts' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(await screen.findByRole('tab', { name: 'Xem trước new.ts', selected: true })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'new.ts', selected: true })).toBeInTheDocument()
     const renamed = await screen.findByRole('treeitem', { name: 'new.ts' })
     renamed.focus()
     fireEvent.keyDown(renamed, { key: 'Delete' })
-    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Xem trước new.ts' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'new.ts' })).toBeNull())
     confirm.mockRestore()
   })
 
@@ -1136,8 +1158,9 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
     render(<WorkspaceScreen project={project()} />)
     await userEvent.click(await screen.findByRole('treeitem', { name: 'a.ts' }))
-    // Bấm cây mở thẻ xem trước; lệnh chia đôi phải chạy ngay, không cần bấm thêm vào thẻ.
-    expect(screen.getByRole('tab', { name: 'Xem trước a.ts' })).toHaveAttribute('aria-selected', 'true')
+    // Bấm cây mở thẻ xem trước (1 thẻ duy nhất có data-preview); lệnh chia đôi phải chạy ngay.
+    expect(screen.getByRole('tab', { name: 'a.ts' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'a.ts' }).closest('.file-tab')).toHaveAttribute('data-preview', 'true')
     const canvas = () => document.querySelector('.canvas-wrap') as HTMLElement
     expect(canvas().getAttribute('data-split')).toBeNull()
 
@@ -1146,7 +1169,7 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     expect(canvas().querySelectorAll('.editor-side')).toHaveLength(1)
     // MIN-43 M1: thẻ xem trước được thăng cấp thành tab thường sau khi chia đôi (như VS Code).
     expect(screen.getByRole('tab', { name: 'a.ts' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.queryByRole('tab', { name: 'Xem trước a.ts' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'a.ts' }).closest('.file-tab')).not.toHaveAttribute('data-preview')
     // Bấm lại đúng hướng đang chia thì bỏ chia đôi.
     act(() => { expect(runCommand('editor.split_up')).toBe(true) })
     expect(canvas().getAttribute('data-split')).toBeNull()
@@ -1221,7 +1244,7 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     })
     installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })), read, write } })
     render(<WorkspaceScreen project={project()} />)
-    for (const name of ['a.ts', 'b.ts']) await userEvent.click(await screen.findByRole('treeitem', { name }))
+    for (const name of ['a.ts', 'b.ts']) await userEvent.dblClick(await screen.findByRole('treeitem', { name }))
     const editors = await screen.findAllByLabelText('editor')
     expect(editors).toHaveLength(2)
     fireEvent.input(editors[0], { target: { value: 'one\nx' } })
@@ -1231,6 +1254,44 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     await waitFor(() => expect(write).toHaveBeenCalledTimes(2))
     expect(write).toHaveBeenCalledWith('p1', 'a.ts', 'one\nx', expect.objectContaining({ expectedVersion: 'v1' }))
     expect(write).toHaveBeenCalledWith('p1', 'b.ts', 'one\ny', expect.objectContaining({ expectedVersion: 'v1' }))
+  })
+
+  it('GUI-06: không gọi ai.getSettings/agent.snapshot khi mới mở Workspace cho tới khi tương tác AI', async () => {
+    const { api } = installNexgraph()
+    render(<WorkspaceScreen project={project()} />)
+    expect(screen.getByRole('complementary', { name: 'Trợ lý AI' })).toBeVisible()
+    expect(api.ai.getSettings).not.toHaveBeenCalled()
+    expect(api.agent.snapshot).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByPlaceholderText(/Hỏi về dự án/))
+    await waitFor(() => expect(api.ai.getSettings).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(api.agent.snapshot).toHaveBeenCalledWith('p1'))
+  })
+
+  it('GUI-06: giữ nguyên danh sách thẻ Monaco đang mở theo projectId khi rời Workspace sang Tổng quan rồi quay lại', async () => {
+    const entries = [
+      { path: 'a.ts', name: 'a.ts', kind: 'file' as const },
+      { path: 'b.ts', name: 'b.ts', kind: 'file' as const }
+    ]
+    installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
+    const { rerender } = render(
+      <WorkspaceTabsProvider>
+        <WorkspaceScreen project={project()} />
+      </WorkspaceTabsProvider>
+    )
+    await userEvent.dblClick(await screen.findByRole('treeitem', { name: 'a.ts' }))
+    await userEvent.dblClick(screen.getByRole('treeitem', { name: 'b.ts' }))
+    expect(screen.getByRole('tab', { name: 'a.ts' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'b.ts', selected: true })).toBeInTheDocument()
+    // Giả lập bấm ← Tổng quan (unmount WorkspaceScreen) rồi quay lại Workspace.
+    rerender(<WorkspaceTabsProvider><div data-testid="overview">Tổng quan</div></WorkspaceTabsProvider>)
+    expect(screen.getByTestId('overview')).toBeInTheDocument()
+    rerender(
+      <WorkspaceTabsProvider>
+        <WorkspaceScreen project={project()} initialTab="arch" />
+      </WorkspaceTabsProvider>
+    )
+    expect(screen.getByRole('tab', { name: 'a.ts' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'b.ts' })).toBeInTheDocument()
   })
 
   it('file.save_as lưu bản mới, mở thẻ path mới và đóng thẻ cũ', async () => {

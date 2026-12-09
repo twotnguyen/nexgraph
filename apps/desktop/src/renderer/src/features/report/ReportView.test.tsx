@@ -122,4 +122,18 @@ describe('ReportView', () => {
     render(<ReportView {...props()} />)
     expect(await screen.findByText(/Không chạy được benchmark của báo cáo/)).toBeInTheDocument()
   })
+
+  it('GUI-07: định dạng dấu backtick thành thẻ code, Việt hóa loại cạnh và hiện chú thích phân biệt số nút', async () => {
+    installNexgraph({ graph: { report: vi.fn(async () => report({
+      surprising: [{ source: 'login', target: 'login_user', source_files: ['app.py', 'service.py'], relation: 'calls', why: 'nút ngoại vi `login` bất ngờ chạm tới hub `login_user`' }],
+      questions: [{ question: 'Vì sao `login` gọi `login_user`?', why: '`login` có 1 cạnh INFERRED' }]
+    })) } })
+    render(<ReportView {...props()} />)
+    const note = await screen.findByRole('note')
+    expect(note.textContent).toContain('Tổng quan')
+    const view = document.querySelector('.report-view') as HTMLElement
+    expect(view.textContent).not.toContain('`')
+    expect([...view.querySelectorAll('code')].map((el) => el.textContent)).toContain('login_user')
+    expect(screen.getByText('gọi')).toBeInTheDocument()
+  })
 })

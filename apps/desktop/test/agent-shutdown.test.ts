@@ -58,7 +58,7 @@ describe('AgentService.closeAll & createNexSession shutdown', () => {
       emit: () => {},
       createSession: async () => makeFakeSession(disposeGate.promise, () => { disposed = true })
     })
-    await svc.snapshot('p1')
+    await svc.prompt('p1', 'hello', TARGET)
     let settled = false
     const closing = svc.closeAll().then(() => { settled = true })
     await Promise.resolve()
@@ -126,15 +126,44 @@ describe('AgentService.closeAll & createNexSession shutdown', () => {
         return createGate.promise
       }
     })
-    await svc.snapshot('p1')
-    expect(capturedSignal?.aborted).toBe(false)
+    const pendingPrompt = svc.prompt('p1', 'hello', TARGET).catch(() => null)
+    await vi.waitFor(() => expect(capturedSignal?.aborted).toBe(false))
     let closed = false
     const closing = svc.closeAll().then(() => { closed = true })
     expect(capturedSignal?.aborted).toBe(true)
     expect(closed).toBe(false)
     createGate.reject(new Error('aborted'))
     await closing
+    await pendingPrompt
     expect(closed).toBe(true)
+  })
+
+  it('GUI-06: snapshot(), newSession() không khởi chạy sidecar (createSession) cho tới khi người dùng gửi prompt', async () => {
+    const base = makeTmp('ng-lazy-')
+    const root = join(base, 'proj')
+    mkdirSync(root)
+    const createSession = vi.fn(async () => makeFakeSession(Promise.resolve(), () => {}))
+    const model = { ...TARGET, id: 'm1' }
+    const svc = new AgentService({
+      api: {} as EngineApi,
+      dataDir: join(base, 'data'),
+      accounts: async () => ({
+        modelRuntime: { getModel: () => model } as never,
+        getSelectedModel: () => model,
+        hasConsent: async () => true
+      }),
+      rootOf: async () => root,
+      emit: () => {},
+      createSession
+    })
+    const snap = await svc.snapshot('p1')
+    expect(snap.session).not.toBeNull()
+    expect(createSession).not.toHaveBeenCalled()
+    await svc.newSession('p1')
+    expect(createSession).not.toHaveBeenCalled()
+    await svc.prompt('p1', 'xin chào', TARGET)
+    expect(createSession).toHaveBeenCalledTimes(1)
+    await svc.closeAll()
   })
 
   it('createNexSession dừng sidecar tức thì khi AbortSignal bị hủy trong lúc đang khởi động', async () => {

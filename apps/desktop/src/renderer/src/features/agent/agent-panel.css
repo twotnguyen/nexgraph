@@ -288,7 +288,7 @@
 .agent-attachment .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-attachment .agent-icon-button { width: 20px; height: 20px; border-radius: 6px; }
 
-.agent-composer-actions { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 2px 10px 8px; }
+.agent-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 42px; padding: 2px 8px 8px; }
 .agent-round, .agent-send {
   display: inline-grid;
   flex: none;
@@ -325,7 +325,7 @@
 .agent-chip svg { color: var(--violet); }
 .agent-chip:hover:not(:disabled), .agent-model-select:hover:not(:disabled) { background: var(--agent-hover); color: var(--color-text); }
 .agent-chip:disabled { opacity: .4; }
-.agent-model-select { max-width: 248px; cursor: pointer; text-overflow: ellipsis; }
+.agent-model-select { flex: 1 1 112px; min-width: 112px; max-width: 248px; cursor: pointer; text-overflow: ellipsis; }
 .agent-model { overflow: hidden; color: var(--color-muted); text-overflow: clip; white-space: normal; height: auto; min-height: 28px; line-height: 1.2; }
 
 .agent-composer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 24px; padding: 0 6px; color: color-mix(in srgb, var(--color-muted) 80%, transparent); font-size: 11px; }

@@ -161,7 +161,7 @@ describe('Hoàn thiện UI/UX P1 & P2', () => {
     expect(within(footer as HTMLElement).getByRole('button', { name: 'Ghi các tệp này' })).toBeInTheDocument()
     unmount()
 
-    const { container: c2 } = render(
+    const { unmount: unmountConsent } = render(
       <ConsentDialog
         project="demo"
         target={{ runtime: 'nex', provider: 'openai', baseUrl: 'https://api.example.com' }}
@@ -170,10 +170,15 @@ describe('Hoàn thiện UI/UX P1 & P2', () => {
         onCancel={() => {}}
       />
     )
-    const consentFooter = c2.querySelector('.modal > footer')
+    const consentDialog = screen.getByRole('dialog')
+    const consentFooter = consentDialog.querySelector('footer')
     expect(consentFooter).not.toBeNull()
+    expect(consentDialog.closest('.modal-backdrop')).toHaveClass('modal-backdrop--elevated')
+    expect(document.body.dataset.modalOpen).toBe('true')
     expect(within(consentFooter as HTMLElement).getByRole('button', { name: 'Hủy' })).toBeInTheDocument()
     expect(within(consentFooter as HTMLElement).getByRole('button', { name: 'Đồng ý và gửi' })).toBeInTheDocument()
+    unmountConsent()
+    expect(document.body.dataset.modalOpen).toBeUndefined()
   })
 
   it('IndexingStepper không tô active khi lập chỉ mục đã hủy/lỗi', () => {

@@ -9,8 +9,17 @@ import type {
 import type { AnswerRating, Lessons, MemoryKind, MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import type { PrAvailability, PrDetail, PrList } from '@nexgraph/contracts/graph-types'
-import type { LlmChunk } from '../../features/semantic/semantic-runner'
 import type { EngineHandle } from './launcher'
+
+/** Khối do `GET /v1/jobs/{id}/llm/next` trả về (đặt ở tầng platform để tránh đảo tầng sang features). */
+export interface LlmChunk {
+  chunk_id: string
+  system: string
+  user: string
+  images?: string[]
+  image_types?: string[]
+  max_output_tokens: number
+}
 
 export class EngineApiError extends Error {
   constructor(
@@ -85,6 +94,7 @@ export class EngineApi {
       // Không gửi cờ = engine giữ tuỳ chọn lần trước; false là tắt tường minh.
       ...(o?.includeDocs !== undefined ? { include_docs: o.includeDocs } : {}),
       ...(o?.includeMedia !== undefined ? { include_media: o.includeMedia } : {}),
+      ...(o?.includeImages !== undefined ? { include_images: o.includeImages } : {}),
       ...(o?.includeConfig !== undefined ? { include_config: o.includeConfig } : {}),
       ...(o?.graphifyCompat !== undefined ? { graphify_compat: o.graphifyCompat } : {}),
       ...(o?.workers ? { workers: o.workers } : {}), ...(o?.force ? { force: true } : {}),

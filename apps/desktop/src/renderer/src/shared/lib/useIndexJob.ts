@@ -38,6 +38,7 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
     ...(subdir ? { subdir } : {}), ...(options?.exclude?.length ? { exclude: options.exclude } : {}),
     ...(options?.includeDocs !== undefined ? { includeDocs: options.includeDocs } : {}),
     ...(options?.includeMedia !== undefined ? { includeMedia: options.includeMedia } : {}),
+    ...(options?.includeImages !== undefined ? { includeImages: options.includeImages } : {}),
     ...(options?.includeConfig !== undefined ? { includeConfig: options.includeConfig } : {}),
     ...(options?.graphifyCompat !== undefined ? { graphifyCompat: options.graphifyCompat } : {}),
     ...(options?.workers ? { workers: options.workers } : {}), ...(options?.force ? { force: true } : {}),

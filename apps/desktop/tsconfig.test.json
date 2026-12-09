@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.web.json",
+  "compilerOptions": {
+    "types": ["node", "vitest/globals", "@testing-library/jest-dom/vitest"]
+  },
+  "include": [
+    "src/renderer/src/**/*.test.ts",
+    "src/renderer/src/**/*.test.tsx",
+    "src/renderer/src/**/*.spec.ts",
+    "src/renderer/src/**/*.spec.tsx",
+    "src/renderer/src/test-utils.ts",
+    "src/renderer/src/i18n/scanPaths.ts",
+    "../../packages/contracts/src/**/*",
+    "src/preload/index.d.ts"
+  ],
+  "exclude": []
+}

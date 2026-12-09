@@ -7,7 +7,7 @@ import { Icon } from '../../shared/ui/icons'
 
 interface Props {
   projectId: string
-  onSubmit: (opts: Required<Pick<IndexOptions, 'exclude' | 'includeDocs' | 'includeMedia' | 'includeConfig' | 'graphifyCompat' | 'force'>>
+  onSubmit: (opts: Required<Pick<IndexOptions, 'exclude' | 'includeDocs' | 'includeMedia' | 'includeImages' | 'includeConfig' | 'graphifyCompat' | 'force'>>
     & Pick<IndexOptions, 'workers' | 'sources'>) => void
   onClose: () => void
 }
@@ -32,6 +32,7 @@ export function IndexOptionsDialog({ projectId, onSubmit, onClose }: Props) {
   const [text, setText] = useState('')
   const [includeDocs, setDocs] = useState(false)
   const [includeMedia, setMedia] = useState(false)
+  const [includeImages, setImages] = useState(false)
   const [includeConfig, setConfig] = useState(false)
   const [graphifyCompat, setGraphifyCompat] = useState(false)
   const [force, setForce] = useState(false)
@@ -60,7 +61,7 @@ export function IndexOptionsDialog({ projectId, onSubmit, onClose }: Props) {
       if (!live || !o) return
       // Tệp nhớ có thể hỏng tay: sai kiểu thì bỏ trường đó, đừng để ném và mất cả lựa chọn đúng (review-50 M2).
       setText((Array.isArray(o.exclude) ? o.exclude : []).join('\n')); setDocs(o.includeDocs === true)
-      setMedia(o.includeMedia === true); setConfig(o.includeConfig === true)
+      setMedia(o.includeMedia === true); setImages(o.includeImages === true); setConfig(o.includeConfig === true)
       setGraphifyCompat(o.graphifyCompat === true)
       setWorkers(Number.isInteger(o.workers) ? String(o.workers) : '')
     }).catch(() => {})
@@ -97,7 +98,7 @@ export function IndexOptionsDialog({ projectId, onSubmit, onClose }: Props) {
         return
       }
     }
-    onSubmit({ exclude, includeDocs, includeMedia, includeConfig, graphifyCompat, force,
+    onSubmit({ exclude, includeDocs, includeMedia, includeImages, includeConfig, graphifyCompat, force,
       ...(workers >= 1 && workers <= 64 ? { workers } : {}), ...sources })
   }
   const forgetDsn = (): void => {
@@ -124,6 +125,7 @@ export function IndexOptionsDialog({ projectId, onSubmit, onClose }: Props) {
         <label><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> {vi.overview.force}</label>
         <label><input type="checkbox" checked={graphifyCompat} onChange={(e) => setGraphifyCompat(e.target.checked)} /> {vi.overview.graphifyCompat}</label>
         <label><input type="checkbox" checked={includeConfig} onChange={(e) => setConfig(e.target.checked)} /> {vi.overview.includeConfig}</label>
+        <label><input type="checkbox" checked={includeImages} onChange={(e) => setImages(e.target.checked)} /> {vi.overview.includeImages}</label>
         <label><input type="checkbox" checked={includeDocs}
           onChange={(e) => { setDocs(e.target.checked); if (!e.target.checked) setMedia(false) }} /> {vi.overview.includeDocs}</label>
         <label className={includeDocs && !whisperMissing ? undefined : 'muted'}><input type="checkbox" checked={includeMedia}
