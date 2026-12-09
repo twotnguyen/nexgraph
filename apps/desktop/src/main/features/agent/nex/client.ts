@@ -184,8 +184,8 @@ export class NexClient {
     })
   }
 
-  async interrupt(sessionId: string): Promise<void> {
-    await this.request(`/api/session/${encodeURIComponent(sessionId)}/interrupt`, { method: 'POST' })
+  async interrupt(sessionId: string): Promise<unknown> {
+    return this.request<{ interrupted?: boolean } | undefined>(`/api/session/${encodeURIComponent(sessionId)}/interrupt`, { method: 'POST' })
   }
 
   async setModel(sessionId: string, model: { providerID: string; id: string }): Promise<void> {

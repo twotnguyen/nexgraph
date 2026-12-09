@@ -27,7 +27,7 @@ export type NexSessionClient = {
   messages?(sessionId: string, query?: { limit?: number; order?: 'asc' | 'desc'; type?: string; cursor?: string }): Promise<unknown[]>
   mcpServers?(directory?: string): Promise<NexMcpServer[]>
   prompt(sessionId: string, text: string, files?: NexPromptFile[]): Promise<void>
-  interrupt(sessionId: string): Promise<void>
+  interrupt(sessionId: string): Promise<unknown>
   setModel(sessionId: string, model: { providerID: string; id: string }): Promise<void>
   /** `message` kèm `reject` được OpenCode chuyển cho model thành phản hồi (Permission.CorrectedError). */
   replyPermission(sessionId: string, requestId: string, decision: 'once' | 'reject', message?: string): Promise<void>
@@ -67,6 +67,8 @@ export type NexSessionOptions = {
   onTurn?: () => void
   /** Thời gian im lặng tối đa (ms) giữa các sự kiện SSE trước khi coi luồng bị treo (mặc định 90 s; tạm dừng khi chờ duyệt). */
   idleTimeoutMs?: number
+  /** Thời gian chờ tối đa (ms) cho sự kiện kết thúc SSE của lượt vừa bị ngắt trước khi xả trạng thái mồ côi (mặc định 3 s). */
+  settleTimeoutMs?: number
   /** Số lần thử lại liên tiếp tối đa khi provider lỗi mạng/tạm thời trước khi cắt phiên (mặc định 2). */
   maxRetries?: number
   /** Kho checkpoint của tác vụ đang chạy để ghi lại tệp đã duyệt sửa / lệnh đã chạy bởi Nex. */
@@ -366,6 +368,14 @@ export class NexSession implements AgentSession {
   private waitingPermission = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private consecutiveRetries = 0
+  /** Server đã phát `session.execution.started` nhưng chưa phát sự kiện kết thúc (`succeeded`/`failed`/`interrupted`). */
+  private serverExecutionActive = false
+  /** Bộ đếm đơn điệu mọi sự kiện kết thúc execution nhận từ SSE, dùng để phân biệt đã nhận trong lúc `await interrupt()`. */
+  private terminalSeq = 0
+  /** Số lượt thực thi đã bị ngắt sớm phía client nhưng sự kiện kết thúc từ SSE chưa tới. */
+  private orphanExecutions = 0
+  /** Các lời chờ lượt mồ côi kết thúc trên SSE (giải phóng khi `orphanExecutions === 0`, hết giờ an toàn, hoặc đóng phiên). */
+  private orphanWaiters = new Set<() => void>()
   /**
    * [MIN-crlf-mixed] & BUG-10: Tệp CRLF đã duyệt sửa theo từng `callId` (không clear toàn bộ khi một tool khác lỗi).
    */
@@ -442,6 +452,7 @@ export class NexSession implements AgentSession {
       try {
         const forked = await this.o.client.forkSession(sourceOcId)
         this.ocId = forked.id
+        this.resetExecutionTracking()
         this.verifiedOcId = true
         this.o.onOcId?.(forked.id)
         await this.hydrateContextUsage(forked.id)
@@ -468,6 +479,7 @@ export class NexSession implements AgentSession {
       } catch (error) {
         if (isHttpStatus(error, 404)) {
           this.ocId = null
+          this.resetExecutionTracking()
         } else {
           throw error
         }
@@ -480,6 +492,7 @@ export class NexSession implements AgentSession {
         ...(this.hasExplicitTools ? { permissions: permissionRulesForTools(this.activeToolNames) } : {})
       })
       this.ocId = created.id
+      this.resetExecutionTracking()
       this.verifiedOcId = true
       this.o.onOcId?.(created.id)
       return { createdFresh: true, ocId: created.id }
@@ -573,6 +586,8 @@ export class NexSession implements AgentSession {
       const { createdFresh, ocId } = await this.ensureOcSession(text)
       await this.waitForMcpReady()
       if (this.pendingPermissionsPatch) await this.pendingPermissionsPatch
+      if (this.orphanExecutions > 0) await Promise.race([this.waitForOrphanSettlement(), done])
+      if (this.aborted || this.disposed || this.pending?.settled) return
       let payloadText = this.buildPromptText(text, createdFresh)
       this.armIdleTimer()
       try {
@@ -580,6 +595,7 @@ export class NexSession implements AgentSession {
       } catch (error) {
         if (isHttpStatus(error, 404)) {
           this.ocId = null
+          this.resetExecutionTracking()
           this.verifiedOcId = false
           const retry = await this.ensureOcSession(text)
           payloadText = this.buildPromptText(text, retry.createdFresh)
@@ -593,6 +609,10 @@ export class NexSession implements AgentSession {
           }
           if (!this.pending || this.pending.stopReason === 'stop') throw error
         }
+      }
+      if (this.aborted && this.orphanExecutions === 0 && !this.disposed) {
+        // Phòng trường hợp `abort()` chạy song song lúc `POST /prompt` chưa kịp mở execution trên server.
+        this.interruptCurrentOnServer()
       }
       await done
       await this.flushCheckpoints()
@@ -610,8 +630,23 @@ export class NexSession implements AgentSession {
   async abort(): Promise<void> {
     if (!this.busy || !this.ocId) return
     this.aborted = true
-    try { await this.o.client.interrupt(this.ocId) } catch { /* phiên đã kết thúc */ }
+    const ocId = this.ocId
+    if (this.orphanExecutions === 0) {
+      const wasActiveOnServer = this.serverExecutionActive
+      const terminalBefore = this.terminalSeq
+      let interruptedOnServer = false
+      try {
+        const res = await this.o.client.interrupt(ocId)
+        interruptedOnServer = isObject(res) && res.interrupted === true
+      } catch { /* phiên đã kết thúc */ }
+      if (this.terminalSeq === terminalBefore && (wasActiveOnServer || interruptedOnServer)) {
+        this.orphanExecutions++
+      }
+    }
     this.finish('aborted')
+    if (this.orphanExecutions > 0 && !this.disposed) {
+      await this.waitForOrphanSettlement()
+    }
   }
 
   async setModel(model: { provider: string; id: string; contextWindow?: number }): Promise<void> {
@@ -635,6 +670,7 @@ export class NexSession implements AgentSession {
     if (this.disposed) return
     this.disposed = true
     this.clearIdleTimer()
+    this.resetExecutionTracking()
     this.unwatch?.()
     this.unwatch = null
     this.unsubscribe?.()
@@ -650,10 +686,65 @@ export class NexSession implements AgentSession {
     this.mcpReady = false
     this.lastMcpServer = null
     this.toolNames.clear()
+    this.resetExecutionTracking()
     if (!this.pending) return
     const message = 'Runtime Nex đã khởi động lại. Hãy gửi lại câu hỏi.'
     this.o.onProviderFailure?.({ code: 'ai_runtime_restarted', message })
     this.finish('error', message)
+  }
+
+  private resetExecutionTracking(): void {
+    this.serverExecutionActive = false
+    this.orphanExecutions = 0
+    this.notifyOrphanWaiters()
+  }
+
+  private notifyOrphanWaiters(): void {
+    const waiters = [...this.orphanWaiters]
+    this.orphanWaiters.clear()
+    for (const resolve of waiters) resolve()
+  }
+
+  /**
+   * OpenCode 2.4.1 xử lý `POST /interrupt` theo kiểu fire-and-forget (`fork(Fiber.interrupt)`):
+   * phản hồi HTTP trả về trước khi execution dọn xong và phát `session.execution.interrupted` qua SSE.
+   * Chờ sự kiện kết thúc cũ xả xong (có trần thời gian an toàn) để không huỷ nhầm lượt kế tiếp.
+   */
+  private async waitForOrphanSettlement(): Promise<void> {
+    if (this.orphanExecutions <= 0 || this.disposed) return
+    const timeoutMs = this.o.settleTimeoutMs ?? 3_000
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const done = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        this.orphanWaiters.delete(done)
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        // Trần an toàn khi SSE bị đứt giữa chừng: xả trạng thái mồ côi để phiên không bị treo vĩnh viễn.
+        this.serverExecutionActive = false
+        this.orphanExecutions = 0
+        this.notifyOrphanWaiters()
+        done()
+      }, timeoutMs)
+      this.orphanWaiters.add(done)
+    })
+  }
+
+  private interruptCurrentOnServer(): void {
+    const ocId = this.ocId
+    if (!ocId || this.orphanExecutions > 0) return
+    const wasActiveOnServer = this.serverExecutionActive
+    const terminalBefore = this.terminalSeq
+    if (wasActiveOnServer) this.orphanExecutions++
+    void this.o.client.interrupt(ocId).then((res) => {
+      const interruptedOnServer = isObject(res) && res.interrupted === true
+      if (!wasActiveOnServer && interruptedOnServer && this.terminalSeq === terminalBefore && this.ocId === ocId && !this.disposed) {
+        this.orphanExecutions++
+      }
+    }).catch(() => { /* phiên đã kết thúc */ })
   }
 
   private clearIdleTimer(): void {
@@ -672,7 +763,7 @@ export class NexSession implements AgentSession {
       this.idleTimer = null
       if (this.disposed || !this.pending || this.pending.settled || this.waitingPermission > 0) return
       const message = 'Không nhận được phản hồi tiếp từ nhà cung cấp AI (luồng bị gián đoạn hoặc quá thời gian chờ). Hãy thử gửi lại.'
-      if (this.ocId) void this.o.client.interrupt(this.ocId).catch(() => {})
+      this.interruptCurrentOnServer()
       this.o.onProviderFailure?.({ code: 'ai_connection_error', message })
       this.finish('error', message)
     }, ms)
@@ -686,7 +777,7 @@ export class NexSession implements AgentSession {
       return true
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      if (this.ocId) void this.o.client.interrupt(this.ocId).catch(() => {})
+      this.interruptCurrentOnServer()
       this.finish('error', message)
       return false
     }
@@ -696,9 +787,32 @@ export class NexSession implements AgentSession {
   private onEvent(event: { type: string; data?: Record<string, unknown> }): void {
     if (this.disposed) return
     const data = isObject(event.data) ? event.data : {}
-    if (event.type === 'permission.asked') { void this.onPermission(data); return }
     const sessionId = asString(data.sessionID)
     if (!this.ocId || sessionId !== this.ocId) return
+    if (event.type === 'session.execution.started') {
+      this.serverExecutionActive = true
+      return
+    }
+    const isExecutionTerminal = event.type === 'session.execution.succeeded'
+      || event.type === 'session.execution.failed'
+      || event.type === 'session.execution.interrupted'
+    if (isExecutionTerminal) {
+      this.terminalSeq++
+      this.serverExecutionActive = false
+      if (this.orphanExecutions > 0) {
+        this.orphanExecutions--
+        if (this.orphanExecutions === 0) this.notifyOrphanWaiters()
+        return
+      }
+    }
+    if (this.orphanExecutions > 0) {
+      if (event.type === 'permission.asked') {
+        const requestId = asString(data.id)
+        if (requestId) void this.o.client.replyPermission(sessionId, requestId, 'reject').catch(() => {})
+      }
+      return
+    }
+    if (event.type === 'permission.asked') { void this.onPermission(data); return }
     const isRetryEvent = event.type === 'session.retry' || event.type === 'session.retrying' || event.type === 'session.retry.scheduled'
       || (event.type === 'session.status' && isObject(data.status) && data.status.type === 'retry')
     if (!isRetryEvent) this.armIdleTimer()
@@ -834,7 +948,7 @@ export class NexSession implements AgentSession {
     const exceeded = this.consecutiveRetries > maxRetries || (info.scheduled && info.attempt > maxRetries + 1)
     if (exceeded) {
       const detail = info.errorMessage || 'Không kết nối được tới nhà cung cấp AI.'
-      if (this.ocId) void this.o.client.interrupt(this.ocId).catch(() => {})
+      this.interruptCurrentOnServer()
       this.finish('error', detail)
       return
     }
@@ -1160,7 +1274,10 @@ export class NexSession implements AgentSession {
       }
     }
 
-    const message = !decision.allow && decision.reason && decision.reason !== USER_DECLINED ? decision.reason : undefined
+    const abortedDecision = this.aborted || this.orphanExecutions > 0 || (!decision.allow && decision.reason === 'Đã dừng')
+    const message = !decision.allow && !abortedDecision && decision.reason && decision.reason !== USER_DECLINED
+      ? decision.reason
+      : undefined
     try { await this.o.client.replyPermission(sessionId, requestId, decision.allow ? 'once' : 'reject', message) } catch { /* phiên đã đóng */ }
   }
 

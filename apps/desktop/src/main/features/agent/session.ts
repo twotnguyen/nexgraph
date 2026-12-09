@@ -791,7 +791,7 @@ export class AgentService {
       this.persistTask(projectId, entry)
     }
     try { await (await entry.session).abort() } catch { /* Session creation may already have failed. */ }
-    entry.gate.denyAll('Đã dừng')
+    if (entry.stopped) entry.gate.denyAll('Đã dừng')
   }
 
   close(projectId: string): Promise<void> {

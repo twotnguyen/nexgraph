@@ -759,4 +759,217 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     expect(saved).toEqual(['ses_forked_1'])
     expect(prompts).toEqual([{ sid: 'ses_forked_1', text: 'Tiếp tục nhánh mới' }])
   })
+
+  it('[FLAKY-smoke-edit-stop-mac] sự kiện session.execution.interrupted đến muộn sau abort không huỷ nhầm lượt prompt kế tiếp', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const calls = { prompt: [] as string[], interrupt: 0, replies: [] as { id: string; decision: string; message?: string }[] }
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_race' } },
+      async prompt(_sid, text) { calls.prompt.push(text) },
+      async interrupt() { calls.interrupt++; return { interrupted: true } },
+      async setModel() {},
+      async replyPermission(_sid, id, decision, message) { calls.replies.push({ id, decision, ...(message ? { message } : {}) }) },
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const gateRequest = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
+    const session = sessionOf(client, { gate: { request: gateRequest }, settleTimeoutMs: 2_000 })
+    const deltas: string[] = []
+    session.subscribe((event) => {
+      if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
+        deltas.push(event.assistantMessageEvent.delta)
+      }
+    })
+
+    const turn1 = session.prompt('lượt 1 bị dừng')
+    await flush()
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_race' } })
+
+    // abort() gọi POST /interrupt (fire-and-forget trên OpenCode 2.4.1) và kết thúc turn1 ngay,
+    // nhưng chờ sự kiện kết thúc SSE của turn1 trước khi kết thúc hẳn.
+    let abortDone = false
+    const aborting = session.abort().then(() => { abortDone = true })
+    await turn1
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'aborted' })
+    expect(abortDone).toBe(false)
+
+    // Ngay cả khi lượt 2 được gửi lập tức trước khi turn1 phát interrupted, lượt 2 phải chờ turn1 xả xong.
+    const turn2 = session.prompt('lượt 2 tiếp nối')
+    await flush()
+    expect(calls.prompt).toEqual(['lượt 1 bị dừng'])
+
+    // Mọi sự kiện sót của turn1 (text delta, permission.asked) bị xả sạch, không rò sang turn2.
+    emit({ type: 'session.text.delta', data: { sessionID: 'ses_race', delta: 'rác-lượt-1' } })
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_race', id: 'per_stale', action: 'edit', resources: ['a.ts'], metadata: {} } })
+    await flush()
+    expect(gateRequest).not.toHaveBeenCalled()
+    expect(calls.replies).toEqual([{ id: 'per_stale', decision: 'reject' }])
+    expect(deltas).toEqual([])
+
+    // Khi turn1 cuối cùng phát session.execution.interrupted: cả abort() lẫn lượt 2 đều được mở khoá cleanly.
+    emit({ type: 'session.execution.interrupted', data: { sessionID: 'ses_race', reason: 'user' } })
+    await aborting
+    await flush()
+    expect(abortDone).toBe(true)
+    expect(calls.prompt).toEqual(['lượt 1 bị dừng', 'lượt 2 tiếp nối'])
+
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_race' } })
+    emit({ type: 'session.text.delta', data: { sessionID: 'ses_race', delta: 'OK_LUOT_2' } })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_race' } })
+    await turn2
+    expect(deltas).toEqual(['OK_LUOT_2'])
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'stop' })
+  })
+
+  it('nếu session.execution.interrupted đã tới trong lúc await interrupt(), không tăng bộ đếm mồ côi và không nuốt sự kiện lượt kế tiếp', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const calls = { prompt: [] as string[] }
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_fast' } },
+      async prompt(_sid, text) { calls.prompt.push(text) },
+      async interrupt() {
+        emit({ type: 'session.execution.interrupted', data: { sessionID: 'ses_fast', reason: 'user' } })
+        return { interrupted: true }
+      },
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const session = sessionOf(client, { settleTimeoutMs: 5_000 })
+    session.subscribe(() => {})
+
+    const turn1 = session.prompt('lượt 1')
+    await flush()
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_fast' } })
+    await session.abort()
+    await turn1
+
+    const turn2 = session.prompt('lượt 2')
+    await flush()
+    expect(calls.prompt).toEqual(['lượt 1', 'lượt 2'])
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_fast' } })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_fast' } })
+    await turn2
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'stop' })
+  })
+
+  it('khi abort đóng hộp duyệt với lý do "Đã dừng", replyPermission không gửi message để tránh vòng lặp CorrectedError', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nex-stop-perm-'))
+    writeFileSync(join(root, 'note.txt'), 'old\n')
+    const { client, calls, emit } = fakeClient()
+    let resolveGate!: (d: ApprovalDecision) => void
+    const gate = { request: vi.fn(() => new Promise<ApprovalDecision>((r) => { resolveGate = r })) }
+    const session = sessionOf(client, { root, gate })
+    session.subscribe(() => {})
+
+    const running = session.prompt('sửa tệp')
+    await flush()
+    const diff = '--- a/note.txt\n+++ b/note.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n'
+    emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id: 'per_stop', action: 'edit', resources: ['note.txt'], metadata: { filepath: 'note.txt', diff } } })
+    await flush()
+    resolveGate({ allow: false, reason: 'Đã dừng' })
+    await session.abort()
+    await running
+    await flush()
+    expect(calls.replies).toEqual([{ id: 'per_stop', decision: 'reject' }])
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('ngắt do vượt giới hạn onTurn vẫn xả session.execution.interrupted cũ trước khi gửi lượt kế tiếp', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const calls = { prompt: [] as string[], interrupt: 0 }
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_limit' } },
+      async prompt(_sid, text) { calls.prompt.push(text) },
+      async interrupt() { calls.interrupt++; return { interrupted: true } },
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    let failFirst = true
+    const session = sessionOf(client, {
+      settleTimeoutMs: 2_000,
+      onTurn: () => {
+        if (failFirst) { failFirst = false; throw new Error('Đã chạm giới hạn lượt') }
+      }
+    })
+    session.subscribe(() => {})
+
+    const turn1 = session.prompt('lượt vượt giới hạn')
+    await flush()
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_limit' } })
+    emit({ type: 'session.step.started', data: { sessionID: 'ses_limit' } })
+    await expect(turn1).rejects.toThrow('Đã chạm giới hạn lượt')
+    expect(calls.interrupt).toBe(1)
+
+    const turn2 = session.prompt('lượt sau giới hạn')
+    await flush()
+    expect(calls.prompt).toEqual(['lượt vượt giới hạn'])
+    emit({ type: 'session.execution.interrupted', data: { sessionID: 'ses_limit', reason: 'user' } })
+    await flush()
+    expect(calls.prompt).toEqual(['lượt vượt giới hạn', 'lượt sau giới hạn'])
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_limit' } })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_limit' } })
+    await turn2
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'stop' })
+  })
+
+  it('trần thời gian settleTimeoutMs giải phóng phiên nếu SSE mất sự kiện kết thúc của lượt bị ngắt', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const calls = { prompt: [] as string[] }
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_cap' } },
+      async prompt(_sid, text) { calls.prompt.push(text) },
+      async interrupt() { return { interrupted: true } },
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const session = sessionOf(client, { settleTimeoutMs: 40 })
+    session.subscribe(() => {})
+
+    const turn1 = session.prompt('lượt 1')
+    await flush()
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_cap' } })
+    await session.abort()
+    await turn1
+
+    const turn2 = session.prompt('lượt 2')
+    await flush()
+    expect(calls.prompt).toEqual(['lượt 1', 'lượt 2'])
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_cap' } })
+    await turn2
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'stop' })
+  })
+
+  it('abort lượt 2 khi đang chờ xả lượt 1 dừng ngay và không gửi POST /prompt thừa', async () => {
+    let emit: (event: { type: string; data?: Record<string, unknown> }) => void = () => {}
+    const calls = { prompt: [] as string[], interrupt: 0 }
+    const client: NexSessionClient = {
+      async createSession() { return { id: 'ses_double_abort' } },
+      async prompt(_sid, text) { calls.prompt.push(text) },
+      async interrupt() { calls.interrupt++; return { interrupted: true } },
+      async setModel() {},
+      async replyPermission() {},
+      subscribe(fn) { emit = fn; return () => { emit = () => {} } }
+    }
+    const session = sessionOf(client, { settleTimeoutMs: 2_000 })
+    session.subscribe(() => {})
+
+    const turn1 = session.prompt('lượt 1')
+    await flush()
+    emit({ type: 'session.execution.started', data: { sessionID: 'ses_double_abort' } })
+    const abort1 = session.abort()
+    await turn1
+
+    const turn2 = session.prompt('lượt 2 bị huỷ khi đang chờ')
+    await flush()
+    expect(calls.prompt).toEqual(['lượt 1'])
+    const abort2 = session.abort()
+    await turn2
+    expect(calls.prompt).toEqual(['lượt 1'])
+    expect(calls.interrupt).toBe(1)
+
+    emit({ type: 'session.execution.interrupted', data: { sessionID: 'ses_double_abort', reason: 'user' } })
+    await Promise.all([abort1, abort2])
+  })
 })
