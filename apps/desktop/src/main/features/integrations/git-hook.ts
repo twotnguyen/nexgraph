@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path'
 import type { EngineCommand } from '../../platform/engine/launcher'
+import { safeProcessEnv } from '../../platform/process-env'
 
 export const BEGIN = '# >>> nexgraph >>>'
 export const END = '# <<< nexgraph <<<'
@@ -30,6 +31,42 @@ const isWithin = (child: string, parent: string): boolean => {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
+/** Chuẩn hoá đường dẫn thật cho thư mục có thể chưa tồn tại, chặn symlink (kể cả dangling symlink). */
+function canonicalizeDir(target: string): string {
+  const tail: string[] = []
+  let cur = resolve(target)
+  for (;;) {
+    try {
+      return join(realpathSync.native(cur), ...tail.reverse())
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+      let st: ReturnType<typeof lstatSync> | undefined
+      try { st = lstatSync(cur) } catch { /* thành phần chưa có trên đĩa */ }
+      if (st?.isSymbolicLink()) {
+        throw fail('unsupported_hook_path', `Thư mục hook chứa liên kết tượng trưng treo (${cur}), NexGraph không ghi vào đó`)
+      }
+      const parent = dirname(cur)
+      if (parent === cur) throw e
+      tail.push(basename(cur))
+      cur = parent
+    }
+  }
+}
+
+/** Kiểm tra tệp hook bằng `lstatSync` trực tiếp (không dùng `existsSync` trước) để bắt cả dangling symlink (SEC-04/H-02). */
+function inspectHookFile(file: string, h: HookName): 'missing' | 'file' {
+  let st: ReturnType<typeof lstatSync>
+  try {
+    st = lstatSync(file)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    throw e
+  }
+  if (st.isSymbolicLink()) throw fail('unsupported_hook', `Hook ${h} là liên kết tượng trưng`)
+  if (!st.isFile()) throw fail('unsupported_hook', `Hook ${h} không phải tệp thường`)
+  return 'file'
+}
+
 type HooksDir = { dir: string; husky: boolean }
 
 /**
@@ -42,18 +79,23 @@ function hooksDir(projectPath: string): HooksDir | null {
   try {
     // native: Windows mở rộng tên 8.3 (RUNNER~1) để so được với đường dẫn dài mà git trả về.
     root = realpathSync.native(projectPath)
-    out = execFileSync('git', ['-C', root, 'rev-parse', '--show-toplevel', '--git-common-dir', '--git-path', 'hooks'], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+    out = execFileSync('git', ['-C', root, '-c', 'core.fsmonitor=', 'rev-parse', '--show-toplevel', '--git-common-dir', '--git-path', 'hooks'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: safeProcessEnv(process.env)
     })
   } catch {
     return null
   }
   const [top, common, hooks] = out.trim().split(/\r?\n/)
   if (!top || !common || !hooks) return null
-  let dir = resolve(root, hooks)
-  const husky = basename(dir) === '_'
-  if (husky) dir = dirname(dir)
-  if (!isWithin(dir, resolve(top)) && dir !== resolve(root, common, 'hooks')) {
+  let rawDir = resolve(root, hooks)
+  const husky = basename(rawDir) === '_'
+  if (husky) rawDir = dirname(rawDir)
+  const realTop = realpathSync.native(resolve(top))
+  const realCommon = realpathSync.native(resolve(root, common))
+  const dir = canonicalizeDir(rawDir)
+  const commonHooks = canonicalizeDir(resolve(root, common, 'hooks'))
+  const insideCommonHooks = dir === commonHooks && isWithin(commonHooks, realCommon)
+  if (!isWithin(dir, realTop) && !insideCommonHooks) {
     throw fail('unsupported_hook_path', `core.hooksPath trỏ ra ngoài kho (${dir}), NexGraph không ghi vào đó`)
   }
   return { dir, husky }
@@ -68,8 +110,8 @@ const needDir = (projectPath: string): HooksDir => {
 /** Nhánh đang checkout để hiện trên thanh tiêu đề; `null` khi không phải kho git, HEAD tách rời hoặc git lỗi. */
 export function gitBranch(projectPath: string): string | null {
   try {
-    return execFileSync('git', ['-C', projectPath, 'branch', '--show-current'], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+    return execFileSync('git', ['-C', projectPath, '-c', 'core.fsmonitor=', 'branch', '--show-current'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: safeProcessEnv(process.env)
     }).trim() || null
   } catch {
     return null
@@ -106,7 +148,16 @@ export function hookPreview(projectPath: string, cmd: EngineCommand, dataDir: st
   return HOOKS.map((h) => `${join(dir, h)}\n${hookBlock(cmd, projectPath, dataDir, h)}`).join('\n')
 }
 
-const readHook = (file: string): string | null => (existsSync(file) ? readFileSync(file, 'utf8') : null)
+const readHook = (file: string): string | null => {
+  try {
+    const st = lstatSync(file)
+    if (st.isSymbolicLink() || !st.isFile()) return null
+    return readFileSync(file, 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+    return null
+  }
+}
 /** Khối của đúng dự án này (thư mục hook có thể dùng chung giữa worktree, thư mục con); khối cũ không ghi --project coi là của mình. */
 const ownBlock = (text: string | null, projectPath: string): string | undefined => {
   const blocks = text?.match(BLOCKS_RE) ?? []
@@ -132,9 +183,9 @@ export function installHook(projectPath: string, cmd: EngineCommand, dataDir: st
   const { dir, husky } = needDir(projectPath)
   const texts = HOOKS.map((h) => {
     const file = join(dir, h)
-    // Tệp hook là symlink (commit sẵn trong repo) có thể trỏ ra ngoài kho: không ghi xuyên qua.
-    if (existsSync(file) && lstatSync(file).isSymbolicLink()) throw fail('unsupported_hook', `Hook ${h} là liên kết tượng trưng`)
-    const text = readHook(file)
+    // SEC-04/H-02: dùng lstatSync trực tiếp, không gọi existsSync trước để chặn cả dangling symlink.
+    const kind = inspectHookFile(file, h)
+    const text = kind === 'file' ? readFileSync(file, 'utf8') : null
     // Husky chạy tệp người dùng bằng `sh -e`, nên tệp không có shebang vẫn là shell.
     if (text !== null && !isShellHook(text) && !(husky && !text.startsWith('#!'))) throw fail('unsupported_hook', `Hook ${h} hiện có không dùng shell tương thích`)
     return text ?? '#!/bin/sh\n'
@@ -147,6 +198,7 @@ export function installHook(projectPath: string, cmd: EngineCommand, dataDir: st
     if (own) text = text.replace(own, () => block)
     else text = `${text.endsWith('\n') ? text : `${text}\n`}${block}`
     const file = join(dir, h)
+    inspectHookFile(file, h)
     writeFileSync(file, text)
     chmodSync(file, 0o755)
   })
@@ -157,10 +209,13 @@ export function uninstallHook(projectPath: string): void {
   if (!found) return
   for (const h of HOOKS) {
     const file = join(found.dir, h)
-    const text = readHook(file)
+    // SEC-04/H-02: kiểm tra symlink (kể cả dangling symlink) trước khi gỡ để không ghi/xoá qua symlink.
+    const kind = inspectHookFile(file, h)
+    if (kind === 'missing') continue
+    const text = readFileSync(file, 'utf8')
     // Thư mục hook dùng chung giữa các worktree: chỉ gỡ khối của chính dự án này.
     const own = ownBlock(text, projectPath)
-    if (text === null || !own) continue
+    if (!own) continue
     const rest = text.replace(own, '')
     if (rest.trim() === '' || rest.trim() === '#!/bin/sh') unlinkSync(file)
     else writeFileSync(file, rest)

@@ -22,17 +22,21 @@ export type ScopedEntry = {
 export class AgentFileScope {
   private readonly root: string
   private readonly inputRoot: string
+  private readonly caseInsensitive: boolean
   private readonly exclude: Ignore
   private readonly gitignore = new Map<string, Ignore | undefined>()
 
-  constructor(root: string, exclude: string[]) {
+  constructor(root: string, exclude: string[], opts: { caseInsensitive?: boolean } = {}) {
     this.inputRoot = root
     this.root = realpathSync.native(root)
-    this.exclude = ignore({ ignorecase: false }).add(exclude)
+    // SEC-03: trên hệ tệp không phân biệt hoa/thường (macOS APFS, Windows NTFS), mẫu loại trừ/.gitignore phải đối khớp không phân biệt hoa/thường.
+    this.caseInsensitive = opts.caseInsensitive ?? (process.platform === 'darwin' || process.platform === 'win32')
+    this.exclude = ignore({ ignorecase: this.caseInsensitive }).add(exclude)
   }
 
   private rules(directory: string): Ignore | undefined {
-    if (!this.gitignore.has(directory)) {
+    const key = this.caseInsensitive ? directory.toLowerCase() : directory
+    if (!this.gitignore.has(key)) {
       let rules
       const path = join(directory, '.gitignore')
       // Git không áp dụng .gitignore qua symlink.
@@ -40,14 +44,14 @@ export class AgentFileScope {
         if (lstatSync(join(this.root, path)).isFile()) {
           const bytes = readProjectFileBytes(this.root, path, MAX_IGNORE_BYTES)
           const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-          rules = ignore({ ignorecase: false }).add(text)
+          rules = ignore({ ignorecase: this.caseInsensitive }).add(text)
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw blocked()
       }
-      this.gitignore.set(directory, rules)
+      this.gitignore.set(key, rules)
     }
-    return this.gitignore.get(directory)
+    return this.gitignore.get(key)
   }
 
   private ignored(path: string, directory: boolean): boolean {

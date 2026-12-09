@@ -190,9 +190,21 @@ function skillPart(dir: string): Part {
 }
 
 // ---- Hook nhắc dùng graph ---------------------------------------------------------------------------------
-// Bọc "..." (sh, Git Bash, cmd đều hiểu). POSIX: escape $ ` " \ để đường dẫn không bị shell diễn giải; Windows giữ \ của đường dẫn.
-const sh = (s: string): string => !/[\s"'$`\\&|;<>()*?]/.test(s) ? s
-  : `"${process.platform === 'win32' ? s : s.replace(/[$`"\\]/g, '\\$&')}"`
+// SEC-10: Bọc "..." an toàn cho POSIX (`$`, `` ` ``, `"`, `\`) và Windows (escape `\"`, gấp đôi `\` trước `"`,
+// và phá mở rộng `%VAR%` của cmd.exe bằng `"^%"`).
+export function quoteHookArg(s: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    if (s !== '' && !/[\s"'$`\\&|;<>()*?%^!]/.test(s)) return s
+    const escaped = s
+      .replace(/(\\*)"/g, '$1$1\\"')
+      .replace(/(\\+)$/, '$1$1')
+      .replace(/%/g, '"^%"')
+    return `"${escaped}"`
+  }
+  if (s !== '' && !/[\s"'$`\\&|;<>()*?]/.test(s)) return s
+  return `"${s.replace(/[$`"\\]/g, '\\$&')}"`
+}
+const sh = (s: string): string => quoteHookArg(s)
 const guardCommand = (c: Ctx, kind: string, strict: boolean): string =>
   [c.cmd.command, ...c.cmd.args, 'hook-guard', kind, '--project', c.root, '--data-dir', c.dataDir].map(sh).join(' ') + (strict ? ' --strict' : '')
 /** Lệnh của NexGraph: hook-guard có --project (lệnh của công cụ khác không có). */

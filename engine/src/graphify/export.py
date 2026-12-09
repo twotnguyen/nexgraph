@@ -1,3 +1,4 @@
+# Modified by NexGraph contributors, 2026
 # write graph to HTML, JSON, SVG, GraphML, Obsidian vault, and Neo4j Cypher
 from __future__ import annotations
 import hashlib
@@ -240,11 +241,16 @@ def _git_head(cwd: "str | Path | None" = None) -> str | None:
     describes, so callers pass the graph's own location.
     """
     import subprocess as _sp
+    _sensitive = {"NEXGRAPH_TOKEN", "NEXGRAPH_MCP_KEY", "GH_TOKEN", "GITHUB_TOKEN"}
+    _env = {k: v for k, v in os.environ.items() if k not in _sensitive}
+    _env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
         r = _sp.run(
-            ["git", "rev-parse", "HEAD"], stdin=_sp.DEVNULL,
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+             "rev-parse", "HEAD"], stdin=_sp.DEVNULL,
             capture_output=True, text=True, timeout=3,
             cwd=str(cwd) if cwd is not None else None,
+            env=_env,
         )
         return r.stdout.strip() if r.returncode == 0 else None
     except Exception:

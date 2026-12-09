@@ -12,7 +12,7 @@ from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.indexing.index.extra_sources import is_source_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import FileRec
-from nexgraph_engine.core.subprocesses import run_captured
+from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
 
 RACY_SECONDS = 2  # mtime gần hiện tại hơn mức này thì luôn băm lại (hai lần sửa trong cùng một giây)
 
@@ -21,7 +21,7 @@ def _git_head(root: Path) -> str | None:
     if not (root / ".git").exists():
         return None
     try:
-        out = run_captured(["git", "rev-parse", "HEAD"], cwd=root, timeout=10)
+        out = run_captured(safe_git_cmd("rev-parse", "HEAD"), cwd=root, env=safe_git_env(), timeout=10)
         sha = out.stdout.decode("ascii", "replace").strip()
         return sha if out.returncode == 0 and 40 <= len(sha) <= 64 else None
     except (OSError, subprocess.SubprocessError):

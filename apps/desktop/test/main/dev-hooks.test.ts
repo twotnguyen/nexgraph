@@ -30,9 +30,9 @@ describe('khoá cờ QA/dev khi bản đã đóng gói [M-05]', () => {
     expect(nexAuthNoOpenAllowed(false, {})).toBe(false)
   })
 
-  it('devHttpAllowed tắt ở bản đóng gói thường, nhưng vẫn cho phép trong smoke CI (NEXGRAPH_SMOKE=1) và dev', async () => {
+  it('[SEC-09] devHttpAllowed luôn tắt ở bản đóng gói kể cả khi đặt NEXGRAPH_SMOKE=1; chỉ bật ở dev', async () => {
     expect(devHttpAllowed(true, { NEXGRAPH_ALLOW_HTTP_PROVIDER: '1' })).toBe(false)
-    expect(devHttpAllowed(true, { NEXGRAPH_ALLOW_HTTP_PROVIDER: '1', NEXGRAPH_SMOKE: '1' })).toBe(true)
+    expect(devHttpAllowed(true, { NEXGRAPH_ALLOW_HTTP_PROVIDER: '1', NEXGRAPH_SMOKE: '1' })).toBe(false)
     expect(devHttpAllowed(false, { NEXGRAPH_ALLOW_HTTP_PROVIDER: '1' })).toBe(true)
     expect(devHttpAllowed(false, {})).toBe(false)
 

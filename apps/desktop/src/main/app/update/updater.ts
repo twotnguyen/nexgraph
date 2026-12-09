@@ -145,7 +145,8 @@ export class Updater {
    * chỉ chạy khi không còn tiến trình nào giữ tệp trong thư mục cài (Windows khoá tệp đang mở).
    */
   quitOrInstall(): void {
-    if (this.installOnQuit && this.windowsUpdater) {
+    // SEC-07/M-01: chỉ cho phép chạy bộ cài tự động trên bản đã ký Authenticode (`isSigned === true`).
+    if (this.installOnQuit && this.windowsUpdater && this.env.isSigned === true) {
       this.windowsUpdater.quitAndInstall(true, true)
       return
     }
@@ -161,6 +162,12 @@ export class Updater {
       return
     }
     const next = result.updateInfo.version
+    // SEC-07/M-01: trên Windows bản chưa ký Authenticode, nút mặc định [0] mở trang phát hành thay vì tải/chạy quitAndInstall().
+    if (this.env.isSigned !== true) {
+      const choice = await this.ask(t.available(next, this.env.version), t.winUnsignedDetail, [t.openRelease, t.later])
+      if (choice === 0) await this.env.openExternal(releasePage(next))
+      return
+    }
     const choice = await this.ask(t.available(next, this.env.version), t.winDetail, [t.update, t.notes, t.later])
     if (choice === 1) return void (await this.env.openExternal(releasePage(next)))
     if (choice !== 0) return
@@ -178,8 +185,7 @@ export class Updater {
       updater.removeListener('download-progress', progress)
       win?.setProgressBar(-1)
     }
-    const detail = this.env.isSigned === true ? t.downloadedDetail : t.downloadedDetailManual
-    const restart = await this.ask(t.downloaded(next), detail, [t.restart, t.later])
+    const restart = await this.ask(t.downloaded(next), t.downloadedDetail, [t.restart, t.later])
     if (restart !== 0) return
     this.installOnQuit = true
     // Đi qua đường thoát thường: hỏi tệp chưa lưu, dừng engine, rồi `quitOrInstall` mới chạy bộ cài.

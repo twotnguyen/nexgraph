@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
+import { lstatSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { FileContent } from '@nexgraph/contracts/api'
 import type {
@@ -82,6 +85,8 @@ export type NexSessionOptions = {
   replayHistory?: () => { role: 'user' | 'assistant'; text: string }[]
   /** true khi cấu hình sidecar có khai báo MCP server `nexgraph` (chờ xuất hiện rồi rời `pending`). */
   expectMcp?: boolean
+  /** Tuỳ chọn cho test: thay DNS lookup khi kiểm chống SSRF cho `webfetch`. */
+  lookupHost?: (hostname: string) => Promise<{ address: string }[]>
 }
 
 /** Lý do ApprovalGate trả khi người dùng bấm Từ chối: giữ DeclinedError của OpenCode, không gửi phản hồi. */
@@ -103,6 +108,83 @@ const errorText = (value: unknown): string => {
   return String(value ?? '')
 }
 
+function isPrivateOrReservedIp(raw: string): boolean {
+  const addr = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
+  if (addr.startsWith('::ffff:')) {
+    const tail = addr.slice(7)
+    if (tail.includes('.')) return isPrivateOrReservedIp(tail)
+    const hex = tail.split(':')
+    if (hex.length === 2) {
+      const hi = Number.parseInt(hex[0], 16)
+      const lo = Number.parseInt(hex[1], 16)
+      if (Number.isInteger(hi) && Number.isInteger(lo) && hi >= 0 && hi <= 0xffff && lo >= 0 && lo <= 0xffff) {
+        return isPrivateOrReservedIp(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
+      }
+    }
+    return true
+  }
+  if (addr.includes(':')) {
+    if (addr === '::' || addr === '::1') return true
+    const first = addr.split(':')[0]
+    if (/^f[cd][0-9a-f]{2}$/.test(first)) return true // fc00::/7 ULA
+    if (/^fe[89ab][0-9a-f]$/.test(first)) return true // fe80::/10 link-local
+    if (/^ff[0-9a-f]{2}$/.test(first)) return true // ff00::/8 multicast
+    if (addr.startsWith('0:') || addr.startsWith('::0')) return true
+    return false
+  }
+  const parts = addr.split('.')
+  if (parts.length !== 4) return false
+  const v4 = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1))
+  if (v4.some((n) => n < 0 || n > 255)) return true
+  const [a, b] = v4
+  return a === 0 || a === 10 || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || a >= 224
+}
+
+/** M-04: Chặn SSRF nội bộ / loopback / cloud metadata trước khi hiện hộp duyệt `webfetch`. */
+export async function checkWebfetchUrl(
+  raw: string,
+  lookupImpl: (hostname: string) => Promise<{ address: string }[]> = (host) => lookup(host, { all: true })
+): Promise<{ ok: true; url: string } | { ok: false; reason: string }> {
+  let url: URL
+  try {
+    url = new URL(raw.trim())
+  } catch {
+    return { ok: false, reason: 'URL không hợp lệ.' }
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return { ok: false, reason: 'Chỉ cho phép truy cập URL http:// hoặc https://.' }
+  }
+  if (url.username || url.password) {
+    return { ok: false, reason: 'URL không được chứa thông tin đăng nhập.' }
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (!host) return { ok: false, reason: 'URL thiếu tên máy chủ.' }
+  if (
+    host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')
+    || host === 'metadata' || host === 'metadata.google.internal' || host === 'instance-data'
+    || isPrivateOrReservedIp(host)
+  ) {
+    return { ok: false, reason: `Từ chối truy cập địa chỉ nội bộ / loopback / metadata (${host}) để chống SSRF.` }
+  }
+  try {
+    const addrs = await lookupImpl(host)
+    if (addrs.some((entry) => isPrivateOrReservedIp(entry.address))) {
+      return { ok: false, reason: `Tên miền ${host} phân giải tới địa chỉ IP nội bộ/loopback nên bị chặn chống SSRF.` }
+    }
+  } catch {
+    // Môi trường offline hoặc tên miền chưa phân giải được: vẫn hỏi người dùng duyệt tường minh.
+  }
+  return { ok: true, url: url.href }
+}
+
+type EditFingerprint = { exists: boolean; sha256: string | null; mtimeMs: number | null }
+type FileApprovalEntry = { request: FileApprovalRequest; fingerprint: EditFingerprint }
+
 /** Shell hiển thị trên hộp duyệt phù hợp với hệ điều hành (không viết cứng `/bin/sh` trên Windows — H-01). */
 export function shellInvocation(command: string, platform: NodeJS.Platform = process.platform): { executable: string; args: string[] } {
   if (platform === 'win32') {
@@ -121,6 +203,8 @@ export function permissionRulesForTools(toolNames: readonly string[]): NexPermis
   const rules = nexBasePermissionRules()
   if (!enabled.has('edit') && !enabled.has('write')) {
     rules.push({ action: 'edit', resource: '*', effect: 'deny' })
+    // SEC-05 / H-05: chế độ chỉ đọc (Hỏi / Kế hoạch) chặn luôn ghi bộ nhớ `ky_uc`.
+    rules.push({ action: 'nexgraph_remember', resource: '*', effect: 'deny' })
   }
   if (!enabled.has('grep')) {
     rules.push({ action: 'nexgraph_grep', resource: '*', effect: 'deny' })
@@ -865,7 +949,8 @@ export class NexSession implements AgentSession {
     const resources = Array.isArray(data.resources) ? data.resources.map(asString) : []
     const metadata = isObject(data.metadata) ? data.metadata : {}
     let webRequest: WebApprovalRequest | null = null
-    let fileRequests: FileApprovalRequest[] = []
+    let rememberRequest: FileApprovalRequest | null = null
+    let fileEntries: FileApprovalEntry[] = []
     let shellCommand: string | null = null
     let unshown = 'Không hiển thị được yêu cầu duyệt cho thao tác này.'
     const writable = this.o.isEdit?.() !== false
@@ -873,14 +958,27 @@ export class NexSession implements AgentSession {
     if (action === 'edit' && writable) {
       const built = this.editRequests(requestId, metadata, resources)
       if (typeof built === 'string') unshown = built
-      else fileRequests = built
+      else fileEntries = built
     } else if (action === 'shell' && writable) {
       // R0 câu 8: OpenCode 2.4.1 truyền lệnh shell ở `resources[0]` (metadata thường trống).
       const command = asString(metadata.command) || resources[0] || ''
       if (command) shellCommand = command
+    } else if (action === 'nexgraph_remember') {
+      if (!writable) {
+        unshown = 'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không ghi vào bộ nhớ dự án (nexgraph_remember).'
+      } else {
+        const summary = JSON.stringify(Object.keys(metadata).length ? metadata : resources, null, 2)
+        rememberRequest = { id: requestId, tool: 'write', path: '.nexgraph/memory', before: '', after: summary }
+      }
     } else if (action === 'webfetch' || action === 'websearch') {
       const target = asString(action === 'webfetch' ? metadata.url : metadata.query) || resources[0] || ''
-      if (target) webRequest = { id: requestId, tool: action, target }
+      if (action === 'webfetch' && target) {
+        const checked = await checkWebfetchUrl(target, this.o.lookupHost)
+        if (!checked.ok) unshown = checked.reason
+        else webRequest = { id: requestId, tool: action, target }
+      } else if (target) {
+        webRequest = { id: requestId, tool: action, target }
+      }
     } else if ((action === 'edit' || action === 'shell') && !writable) {
       unshown = 'Chế độ Hỏi và Lập kế hoạch chỉ đọc: không sửa tệp, không chạy lệnh. Hãy đề xuất thay đổi bằng lời.'
     }
@@ -930,16 +1028,35 @@ export class NexSession implements AgentSession {
         this.rejected = true
         this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
       }
-    } else if (fileRequests.length > 0) {
-      const autoApprove = this.o.getPolicy?.() === 'auto' && fileRequests.every((item) => !needsExplicitApproval(item.path))
+    } else if (rememberRequest) {
+      if (this.o.gate) {
+        this.waitingPermission++
+        this.clearIdleTimer()
+        try {
+          decision = await this.o.gate.request(rememberRequest)
+        } catch {
+          decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt ghi bộ nhớ' }
+        } finally {
+          this.waitingPermission = Math.max(0, this.waitingPermission - 1)
+          this.armIdleTimer()
+        }
+      } else {
+        decision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt ghi bộ nhớ dự án.' }
+      }
+      if (!decision.allow && decision.reason === USER_DECLINED) {
+        this.rejected = true
+        this.o.onProviderFailure?.({ code: 'ai_tool_rejected', message: 'Đã từ chối thao tác.' })
+      }
+    } else if (fileEntries.length > 0) {
+      const autoApprove = this.o.getPolicy?.() === 'auto' && fileEntries.every(({ request }) => !needsExplicitApproval(request.path))
       if (autoApprove) {
         decision = { allow: true }
       } else if (this.o.gate) {
         this.waitingPermission++
         this.clearIdleTimer()
         try {
-          for (const item of fileRequests) {
-            try { decision = await this.o.gate.request(item) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
+          for (const { request } of fileEntries) {
+            try { decision = await this.o.gate.request(request) } catch { decision = { allow: false, reason: 'Không gửi được yêu cầu duyệt' } }
             if (!decision.allow) break
           }
         } finally {
@@ -950,11 +1067,25 @@ export class NexSession implements AgentSession {
         decision = { allow: false, reason: 'Không hiển thị được yêu cầu duyệt cho thao tác này.' }
       }
       if (decision.allow) {
-        for (const item of fileRequests) {
+        for (const { request, fingerprint } of fileEntries) {
           try {
             // H-02: kiểm tra lại `resolveInside` ngay trước khi cho ghi (chặn symlink/bảo vệ đổi giữa chừng).
-            resolveInside(this.o.root, item.path)
-            this.o.assertEditable?.(item.path)
+            resolveInside(this.o.root, request.path)
+            this.o.assertEditable?.(request.path)
+            // SEC-05 / H-05: chống TOCTOU — xác minh SHA-256 + mtime tệp không đổi từ lúc dựng bản xem trước.
+            const latest = this.captureEditFingerprint(request.path)
+            if (
+              !latest
+              || latest.exists !== fingerprint.exists
+              || latest.sha256 !== fingerprint.sha256
+              || latest.mtimeMs !== fingerprint.mtimeMs
+            ) {
+              decision = {
+                allow: false,
+                reason: `Tệp ${request.path} đã thay đổi trên đĩa sau khi dựng bản xem trước. Hãy đọc lại tệp và tải lại diff.`
+              }
+              break
+            }
           } catch (error) {
             decision = { allow: false, reason: error instanceof Error ? error.message : String(error) }
             break
@@ -962,10 +1093,10 @@ export class NexSession implements AgentSession {
         }
       }
       if (decision.allow) {
-        for (const item of fileRequests) {
-          if (item.before.includes('\r\n')) this.crlfFixups.set(item.path, item.after)
-          if (this.o.getCheckpoints && !this.pendingEdits.has(item.path)) {
-            this.pendingEdits.set(item.path, await this.readSnapshot(item.path))
+        for (const { request } of fileEntries) {
+          if (request.before.includes('\r\n')) this.crlfFixups.set(request.path, request.after)
+          if (this.o.getCheckpoints && !this.pendingEdits.has(request.path)) {
+            this.pendingEdits.set(request.path, await this.readSnapshot(request.path))
           }
         }
       }
@@ -998,12 +1129,12 @@ export class NexSession implements AgentSession {
    * Hộp duyệt cho quyền `edit` (H-02): chuẩn hoá đường dẫn + kiểm `resolveInside` (chặn `.env`, `.git/hooks`,
    * symlink trỏ ra ngoài và **dangling symlink**), rồi đọc tệp an toàn qua `readProjectFileBytes` (`O_NOFOLLOW`).
    */
-  private editRequests(id: string, metadata: Record<string, unknown>, resources: string[]): FileApprovalRequest[] | string {
+  private editRequests(id: string, metadata: Record<string, unknown>, resources: string[]): FileApprovalEntry[] | string {
     const entries = Array.isArray(metadata.files)
       ? metadata.files.map((item) => isObject(item) ? { target: asString(item.file), diff: asString(item.patch) } : { target: '', diff: '' })
       : [{ target: asString(metadata.filepath) || resources[0] || '', diff: asString(metadata.diff) }]
     if (entries.length === 0) return 'Yêu cầu sửa không kèm tệp nào.'
-    const requests: FileApprovalRequest[] = []
+    const requests: FileApprovalEntry[] = []
     for (const [index, entry] of entries.entries()) {
       const path = this.projectRelative(entry.target)
       if (!path) return `Không sửa được ${entry.target || '(không rõ tệp)'}: đường dẫn nằm ngoài dự án.`
@@ -1019,16 +1150,59 @@ export class NexSession implements AgentSession {
           return error instanceof Error ? error.message : String(error)
         }
       }
-      const before = this.readProjectFile(path)
-      if (before === null) return `Không đọc được ${path} an toàn (symlink ra ngoài dự án hoặc lỗi quyền), nên không sửa.`
-      const after = applyUnifiedPatch(before, entry.diff)
+      const loaded = this.readProjectFileWithFingerprint(path)
+      if (loaded === null) return `Không đọc được ${path} an toàn (symlink ra ngoài dự án hoặc lỗi quyền), nên không sửa.`
+      const after = applyUnifiedPatch(loaded.text, entry.diff)
       if (after === null) {
         return `Không dựng được bản xem trước cho ${path}: đoạn cần thay không khớp nội dung hiện tại của tệp. ` +
           'Đọc lại tệp rồi gửi oldString khớp nguyên văn (xuống dòng thật, không viết \\n dạng chữ).'
       }
-      requests.push({ id: entries.length === 1 ? id : `${id}#${index + 1}`, tool: 'write', path, before, after })
+      requests.push({
+        request: { id: entries.length === 1 ? id : `${id}#${index + 1}`, tool: 'write', path, before: loaded.text, after },
+        fingerprint: loaded.fingerprint
+      })
     }
     return requests
+  }
+
+  private captureEditFingerprint(relPath: string): EditFingerprint | null {
+    return this.readProjectFileWithFingerprint(relPath)?.fingerprint ?? null
+  }
+
+  /** Đọc nội dung tệp kèm dấu vết SHA-256 + mtimeMs để kiểm tra chống TOCTOU ngay trước khi duyệt ghi. */
+  private readProjectFileWithFingerprint(relPath: string): { text: string; fingerprint: EditFingerprint } | null {
+    if (this.o.readFile) {
+      try {
+        const abs = resolveInside(this.o.root, relPath)
+        const text = this.o.readFile(abs)
+        let mtimeMs: number | null = null
+        try { mtimeMs = lstatSync(abs).mtimeMs } catch { /* mock readFile không gắn tệp thật */ }
+        return {
+          text,
+          fingerprint: { exists: true, sha256: createHash('sha256').update(text, 'utf8').digest('hex'), mtimeMs }
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return { text: '', fingerprint: { exists: false, sha256: null, mtimeMs: null } }
+        }
+        return null
+      }
+    }
+    try {
+      const abs = resolveInside(this.o.root, relPath)
+      const bytes = readProjectFileBytes(this.o.root, relPath)
+      const stat = lstatSync(abs)
+      if (stat.isSymbolicLink() || !stat.isFile()) return null
+      return {
+        text: bytes.toString('utf8'),
+        fingerprint: { exists: true, sha256: createHash('sha256').update(bytes).digest('hex'), mtimeMs: stat.mtimeMs }
+      }
+    } catch (error) {
+      if (error instanceof FsError && error.code === 'file_not_found') {
+        return { text: '', fingerprint: { exists: false, sha256: null, mtimeMs: null } }
+      }
+      return null
+    }
   }
 
   private projectRelative(path: string): string | null {
@@ -1049,20 +1223,6 @@ export class NexSession implements AgentSession {
 
   /** null khi không đọc được an toàn; tệp chưa có (`file_not_found`) trả '' cho bản xem trước tệp mới. */
   private readProjectFile(relPath: string): string | null {
-    if (this.o.readFile) {
-      try {
-        const abs = resolveInside(this.o.root, relPath)
-        return this.o.readFile(abs)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
-        return null
-      }
-    }
-    try {
-      return readProjectFileBytes(this.o.root, relPath).toString('utf8')
-    } catch (error) {
-      if (error instanceof FsError && error.code === 'file_not_found') return ''
-      return null
-    }
+    return this.readProjectFileWithFingerprint(relPath)?.text ?? null
   }
 }

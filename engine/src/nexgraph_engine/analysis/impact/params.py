@@ -1,3 +1,9 @@
+# Impact propagation weights and decay constants adapted from code-review-graph
+# (https://github.com/tirth8205/code-review-graph, `code_review_graph/constants.py`,
+# commit 29d8bd94312a02dc85b2f4e3e6c97ebe7e768fb8, MIT License, Copyright (c) 2026 Tirth Kanani;
+# see `engine/third_party/code-review-graph/LICENSE` and `NOTICE`).
+# Modified by NexGraph contributors, 2026.
+
 """Tham số lan truyền ảnh hưởng (spec §5.6). Tinh chỉnh bằng dữ liệu ở kế hoạch con 7; đây là nơi duy nhất chứa trọng số."""
 
 WEIGHTS: dict[str, float] = {

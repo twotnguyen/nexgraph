@@ -3,7 +3,10 @@ import type { EngineCommand } from '../../../platform/engine/launcher'
 import { PYTHON_ENV_GUARD } from '../../../platform/engine/python-env'
 import { NEX_INSTRUCTIONS_FILE, nexInstructions } from './instructions'
 import { NEX_READ_ALIAS_PLUGIN, NEX_READ_ALIAS_PLUGIN_FILE } from './read-alias-plugin'
-import { NEX_SHELL_ENV_PLUGIN, NEX_SHELL_ENV_PLUGIN_FILE } from './shell-env-plugin'
+import {
+  NEX_DENY_ALL_TOOLS_PLUGIN, NEX_DENY_ALL_TOOLS_PLUGIN_FILE,
+  NEX_SHELL_ENV_PLUGIN, NEX_SHELL_ENV_PLUGIN_FILE
+} from './shell-env-plugin'
 import type { NexPermissionRule } from './client'
 
 /** Mã provider bên trong tiến trình Nex; không dùng id nhà cung cấp của app để không lộ cấu hình nội bộ. */
@@ -144,10 +147,30 @@ export function nexConfigFiles(): Record<string, string> {
   }
 }
 
+/** Các tệp sidecar ghi vào thư mục cấu hình cạnh `opencode.json` cho sidecar không phải phiên chat (SEC-01). */
+export function nexNonChatConfigFiles(): Record<string, string> {
+  return {
+    [NEX_READ_ALIAS_PLUGIN_FILE]: NEX_READ_ALIAS_PLUGIN,
+    [NEX_SHELL_ENV_PLUGIN_FILE]: NEX_SHELL_ENV_PLUGIN,
+    [NEX_DENY_ALL_TOOLS_PLUGIN_FILE]: NEX_DENY_ALL_TOOLS_PLUGIN
+  }
+}
+
+/** Cấu hình gia cố cho sidecar quản lý tài khoản / generate một lượt (SEC-01): gỡ plugin tool và cấm mọi quyền. */
+export function nexAccountsSidecarConfig(): Record<string, unknown> {
+  return {
+    $schema: 'https://opencode.ai/config.json',
+    plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
+    permissions: [{ action: '*', resource: '*', effect: 'deny' }]
+  }
+}
+
 /** Bộ luật quyền nền của Nex (dùng chung cho cấu hình khởi tạo và `PATCH /api/session/:id` khi đổi tool). */
 export function nexBasePermissionRules(): NexPermissionRule[] {
   return [
     { action: 'nexgraph_*', resource: '*', effect: 'allow' },
+    // SEC-05 / H-05: `remember` ghi bền vào bảng `ky_uc`, phải hỏi duyệt tường minh (và bị chặn ở Ask/Plan).
+    { action: 'nexgraph_remember', resource: '*', effect: 'ask' },
     // Chỉ server `nexgraph`; resource của server khác rơi vào hỏi quyền, onPermission từ chối.
     { action: 'opencode_list_mcp_resources', resource: 'nexgraph', effect: 'allow' },
     { action: 'opencode_read_mcp_resource', resource: 'nexgraph:*', effect: 'allow' },
@@ -236,6 +259,7 @@ export function nexGenerateConfig(provider: Pick<NexProvider, 'label' | 'model' 
         }
       }
     },
+    plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
     permissions: [{ action: '*', resource: '*', effect: 'deny' }]
   }
 }

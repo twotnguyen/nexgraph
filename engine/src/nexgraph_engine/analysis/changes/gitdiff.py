@@ -4,7 +4,6 @@ Chỉ dùng rev-parse, diff, ls-files, luôn kèm `--no-optional-locks` và `GIT
 """
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -12,7 +11,7 @@ from pathlib import Path
 from nexgraph_engine.analysis.changes.model import MAX_FILES as _MAX_FILES_DEFAULT  # noqa: F401  (đọc lại ở lúc gọi)
 from nexgraph_engine.analysis.changes.model import ChangeSet, FileChange
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, GENERATED_SUFFIXES, SKIP_DIRS, language_of
-from nexgraph_engine.core.subprocesses import run_captured
+from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
 
 MAX_FILES = _MAX_FILES_DEFAULT
 TIMEOUT = 15
@@ -26,9 +25,9 @@ class _GitError(Exception):
 
 
 def _git(root: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    env = safe_git_env()
     try:
-        out = run_captured(["git", "--no-optional-locks", "-c", "core.quotepath=off", *args],
+        out = run_captured(safe_git_cmd(*args, config=("core.quotepath=off",)),
                            cwd=root, env=env, timeout=TIMEOUT)
     except FileNotFoundError:
         raise _GitError("no_git") from None

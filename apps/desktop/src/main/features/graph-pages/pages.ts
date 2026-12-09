@@ -61,6 +61,9 @@ export const PAGE_CSP = [
   "form-action 'none'"
 ].join('; ')
 
+/** SEC-10: CSP chặt cho tệp `.svg` trên `nxpage://` — tắt hoàn toàn script/tương tác bên trong SVG. */
+export const SVG_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -298,11 +301,15 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
   }
   const file = await resolveGraphPage(root, name)
   if (!file) return text('not found', 404)
-  if (extname(file).toLowerCase() === '.html') {
+  const ext = extname(file).toLowerCase()
+  if (ext === '.html') {
     const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(await readFile(file, 'utf8'))))
     return new Response(html, { status: 200, headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP } })
   }
-  return fileResponse(file, {})
+  if (ext === '.svg') {
+    return fileResponse(file, { 'content-security-policy': SVG_CSP, 'x-content-type-options': 'nosniff' })
+  }
+  return fileResponse(file, { 'x-content-type-options': 'nosniff' })
 }
 
 /** Mọi request https/http của partition đều bị chặn: thư viện đã phục vụ cục bộ qua `nxpage://<pid>/_libs/`. */

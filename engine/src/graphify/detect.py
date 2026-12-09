@@ -1,3 +1,4 @@
+# Modified by NexGraph contributors, 2026
 # file discovery, type classification, and corpus health checks
 from __future__ import annotations
 import fnmatch
@@ -1397,6 +1398,16 @@ def _path_identity(path: Path) -> str:
     return _nfc(os.path.normcase(os.path.abspath(os.fspath(path))))
 
 
+_GIT_SENSITIVE_ENV = frozenset({"NEXGRAPH_TOKEN", "NEXGRAPH_MCP_KEY", "GH_TOKEN", "GITHUB_TOKEN"})
+
+
+def _safe_git_env() -> dict[str, str]:
+    """Environment for read-only git calls: strip host tokens and disable optional locks."""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_SENSITIVE_ENV}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return env
+
+
 def _git_tracked_path_keys(root: Path) -> tuple[set[str], set[str]]:
     """Return tracked-file keys and their ancestor-directory keys under *root*.
 
@@ -1412,13 +1423,17 @@ def _git_tracked_path_keys(root: Path) -> tuple[set[str], set[str]]:
         return set(), set()
     try:
         proc = subprocess.run(
-            ["git", "-C", str(vcs_root), "ls-files", "-z", "--cached"],
+            [
+                "git", "-C", str(vcs_root), "--no-optional-locks",
+                "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+                "ls-files", "-z", "--cached",
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=False,
             timeout=30,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env=_safe_git_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return set(), set()
@@ -1582,26 +1597,36 @@ def _git_global_excludes(vcs_root: Path) -> Path | None:
     configured = ""
     try:
         proc = subprocess.run(
-            ["git", "-C", str(vcs_root), "config", "--path", "--get", "core.excludesFile"],
+            [
+                "git", "-C", str(vcs_root), "--no-optional-locks",
+                "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+                "config", "--path", "--get", "core.excludesFile",
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=False,
             timeout=10,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env=_safe_git_env(),
         )
         if proc.returncode == 0:
             configured = proc.stdout.decode("utf-8", errors="replace").strip()
     except (OSError, subprocess.SubprocessError):
         pass
     if configured:
+        if _is_unc_path(Path(configured)):
+            return None
         path = Path(configured).expanduser()
         if not path.is_absolute():
             path = vcs_root / path
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg and _is_unc_path(Path(xdg)):
+            return None
         base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".config"
         path = base / "git" / "ignore"
+    if _is_unc_path(path):
+        return None
     return path if path.is_file() else None
 
 

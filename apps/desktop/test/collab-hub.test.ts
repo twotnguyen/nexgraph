@@ -76,14 +76,25 @@ it('một IP sai 5 lần thì bị khoá tới hết phiên dù sau đó nhập 
   expect(host.hub.hosting).toEqual({ file: 'src/app.ts', host: 'Máy A' })
 })
 
-it('20 lần nhập sai trong một phiên thì phiên dừng và phát sự kiện đóng', async () => {
+it('[SEC-06/M-02] một IP sai lặp lại chỉ bị khoá riêng IP đó, không đánh sập phiên của người khác; từ chối Origin lạ (CSWSH)', async () => {
   const host = make()
   const { port, code } = await host.hub.host({ file: 'src/app.ts', host: 'Máy A' }, 0, '127.0.0.1')
+  // CSWSH: trình duyệt gửi header Origin bị chặn 403 ngay và không cộng lỗi phiên.
+  const originStatus = await new Promise<number>((resolve, reject) => {
+    const ws = rawWs(`ws://127.0.0.1:${port}/`, { headers: { Origin: 'https://evil.example', Authorization: `Bearer ${code}` } })
+    ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0))
+    ws.once('open', () => resolve(101))
+    ws.once('error', reject)
+  })
+  expect(originStatus).toBe(403)
+  expect(host.hub.hosting).toEqual({ file: 'src/app.ts', host: 'Máy A' })
+
+  // 20 lần sai từ cùng một IP chỉ khoá riêng IP đó, không làm đóng phiên của chủ nhà.
   for (let i = 0; i < 20; i++) {
     await expect(make().hub.join(`127.0.0.1:${port}`, wrongToken(code))).rejects.toMatchObject({ code: 'connect_failed' })
   }
-  await vi.waitFor(() => expect(host.events).toContainEqual({ type: 'closed', reason: 'too_many_failures' }))
-  expect(host.hub.hosting).toBeNull()
+  expect(host.events).not.toContainEqual({ type: 'closed', reason: 'too_many_failures' })
+  expect(host.hub.hosting).toEqual({ file: 'src/app.ts', host: 'Máy A' })
 })
 
 it('join từ chối định dạng mã 6 số cũ và từ chối địa chỉ chứa ?token=', async () => {

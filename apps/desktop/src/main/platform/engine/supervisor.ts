@@ -40,7 +40,8 @@ export class EngineSupervisor {
     private readonly dataDir: string,
     private readonly onChange: (s: EngineStatus) => void,
     private readonly start: Start = startEngine,
-    retry: Partial<RetryPolicy> = {}
+    retry: Partial<RetryPolicy> = {},
+    private readonly isPackaged = false
   ) {
     this.retry = { ...DEFAULT_RETRY, ...retry }
   }
@@ -61,7 +62,7 @@ export class EngineSupervisor {
     // Giữ handle ngoài try để catch còn dừng được engine đã spawn (M3).
     let h: EngineHandle | null = null
     try {
-      h = await this.start(this.command(), { dataDir: this.dataDir })
+      h = await this.start(this.command(), { dataDir: this.dataDir, ...(this.isPackaged ? { isPackaged: true } : {}) })
       if (gen !== this.generation) {
         await h.stop()
         return

@@ -1,3 +1,4 @@
+# Modified by NexGraph contributors, 2026
 """Fortran extractor. Moved verbatim from graphify/extract.py."""
 from __future__ import annotations
 
@@ -36,38 +37,13 @@ def _strip_include_directives(source: bytes) -> bytes:
     )
 
 
+# H-03: Never spawn the external `cpp` binary on untrusted Fortran sources.
+# Regex stripping of `#include` can be bypassed via backslash-newline continuations,
+# digraphs (`%:include`), `#include_next`, or C23 `#embed`. Parsing source bytes
+# directly with tree-sitter-fortran eliminates the entire preprocessor file-read vector.
 def _cpp_preprocess(path: Path) -> bytes:
-    """Run cpp -w -P on a capital-F Fortran file and return preprocessed bytes.
-
-    Falls back to (include-stripped) raw file bytes if cpp is not available.
-    Capital-F extensions conventionally require C preprocessor expansion
-    (#ifdef MPI, #define REAL8, etc.) before parsing.
-
-    Security (GHSA-pcc4-rvhr-2pr8): every `#include` directive is stripped before
-    preprocessing (see `_strip_include_directives`) and the sanitized source is
-    fed to cpp on stdin, so cpp never opens the source file's directory or any
-    absolute/traversing include path — closing the corpus-side arbitrary
-    file-read/exfiltration vector that `-nostdinc -I /dev/null` alone left open.
-    Feeding stdin (rather than a file path) also removes the `-I/etc/x.F90`
-    argument-injection edge case entirely.
-    """
-    import shutil
-    import subprocess
-    safe = _strip_include_directives(_read_source_bytes(path))
-    if not shutil.which("cpp"):
-        return safe
-    try:
-        result = subprocess.run(
-            ["cpp", "-w", "-P", "-nostdinc", "-I", "/dev/null"],
-            input=safe,
-            capture_output=True,
-            timeout=30,
-        )
-        if result.returncode == 0 and result.stdout:
-            return result.stdout
-    except Exception:
-        pass
-    return safe
+    """Return raw Fortran source bytes without invoking an external C preprocessor."""
+    return _strip_include_directives(_read_source_bytes(path))
 
 def extract_fortran(path: Path) -> dict:
     """Extract programs, modules, subroutines, functions, use statements, and calls from Fortran files.

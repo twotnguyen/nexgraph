@@ -1,3 +1,4 @@
+# Modified by NexGraph contributors, 2026
 """tree_html — emit a D3 v7 collapsible-tree HTML view of a graph.
 
 A self-contained printable / browseable tree-of-modules view
@@ -395,9 +396,21 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     <svg id="tree-svg" width="{svg_width}" height="{svg_height}"></svg>
   </div>
 
-  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <script src="/_libs/d3.v7.min.js"></script>
   <script>
     const initialJsonData = {data_json};
+    if (typeof d3 === "undefined") {{
+      window.expandAll = function() {{}};
+      window.collapseAll = function() {{}};
+      window.resetView = function() {{}};
+      const container = document.getElementById("tree-container");
+      if (container) {{
+        const msg = document.createElement("p");
+        msg.style.cssText = "padding:16px;color:#555;font-family:sans-serif";
+        msg.textContent = "Chế độ ngoại tuyến: hãy mở GRAPH_TREE.html trong ứng dụng NexGraph (cần /_libs/d3.v7.min.js cục bộ; không tải script từ CDN ngoài).";
+        container.replaceChildren(msg);
+      }}
+    }} else {{
 
     function transformData(jsonData) {{
         // Helper function to recursively build the children structure
@@ -669,6 +682,10 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
                 }}
             }}
         }});
+    }}
+    window.expandAll = expandAll;
+    window.collapseAll = collapseAll;
+    window.resetView = resetView;
     }}
   </script>
 </body>

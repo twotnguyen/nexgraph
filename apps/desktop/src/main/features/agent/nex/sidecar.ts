@@ -1,10 +1,11 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { signalProcessTree } from '../../../platform/engine/launcher'
 import { safeProcessEnv } from '../../../platform/process-env'
+import { NEX_SHELL_ISOLATED_HOME_ENV } from './shell-env-plugin'
 
 /** Biến môi trường trỏ tới binary Nex bản dev/QA (thay cho binary đóng gói). */
 export const NEX_BIN_ENV = 'NEX_OPENCODE_BIN'
@@ -155,6 +156,7 @@ export class NexSidecar {
   private restartTimer: NodeJS.Timeout | null = null
   private exitListeners = new Set<(code: number | null) => void>()
   private _status: NexSidecarStatus = 'stopped'
+  private isolatedShellHome: string | null = null
 
   constructor(private readonly o: NexSidecarOptions) {}
 
@@ -192,14 +194,51 @@ export class NexSidecar {
     return run
   }
 
+  private hardenPosixPermissions(home: string, configDir: string): void {
+    if (process.platform === 'win32') return
+    const dbDir = join(home, '.local', 'share', 'opencode')
+    for (const dir of [this.o.dataDir, home, join(home, '.local'), join(home, '.local', 'share'), dbDir, configDir]) {
+      try {
+        mkdirSync(dir, { recursive: true, mode: 0o700 })
+        chmodSync(dir, 0o700)
+      } catch { /* bỏ qua nếu hệ tệp không hỗ trợ chmod */ }
+    }
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      const dbFile = join(dbDir, `opencode.db${suffix}`)
+      if (existsSync(dbFile)) {
+        try { chmodSync(dbFile, 0o600) } catch { /* bỏ qua */ }
+      }
+    }
+  }
+
+  private ensureIsolatedShellHome(): string {
+    if (this.isolatedShellHome && existsSync(this.isolatedShellHome)) return this.isolatedShellHome
+    const dir = mkdtempSync(join(tmpdir(), 'nexgraph-shell-'))
+    if (process.platform !== 'win32') {
+      try { chmodSync(dir, 0o700) } catch { /* bỏ qua */ }
+    }
+    this.isolatedShellHome = dir
+    return dir
+  }
+
+  private cleanupIsolatedShellHome(): void {
+    const dir = this.isolatedShellHome
+    this.isolatedShellHome = null
+    if (dir) {
+      try { rmSync(dir, { recursive: true, force: true }) } catch { /* bỏ qua */ }
+    }
+  }
+
   private async spawnOnce(): Promise<{ baseUrl: string; password: string }> {
     if (this.stopped) throw new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)
     const home = this.home
     const configDir = this.configDir
-    mkdirSync(configDir, { recursive: true })
+    mkdirSync(configDir, { recursive: true, mode: 0o700 })
+    this.hardenPosixPermissions(home, configDir)
+    const isolatedShellHome = this.ensureIsolatedShellHome()
     for (const [name, content] of Object.entries(this.o.files?.() ?? {})) {
       if (!SAFE_FILE_NAME.test(name)) throw new NexStartError(`Tên tệp cấu hình Nex không hợp lệ: ${name}`, '')
-      if (name.includes('/')) mkdirSync(join(configDir, name.slice(0, name.indexOf('/'))), { recursive: true })
+      if (name.includes('/')) mkdirSync(join(configDir, name.slice(0, name.indexOf('/'))), { recursive: true, mode: 0o700 })
       writeFileSync(join(configDir, name), content, { mode: 0o600 })
     }
     writeFileSync(join(configDir, 'opencode.json'), `${JSON.stringify(this.o.config(), null, 2)}\n`, { mode: 0o600 })
@@ -215,6 +254,7 @@ export class NexSidecar {
       OPENCODE_DISABLE_PROJECT_CONFIG: '1',
       OPENCODE_DISABLE_CLAUDE_CODE: '1',
       OPENCODE_DISABLE_AUTOUPDATE: '1',
+      [NEX_SHELL_ISOLATED_HOME_ENV]: isolatedShellHome,
       ...(this.o.env ?? {})
     })
     const spawnImpl = this.o.spawnImpl ?? spawn
@@ -265,6 +305,7 @@ export class NexSidecar {
         try {
           const response = await fetchImpl(`${baseUrl}/api/info`, { headers: { Authorization: basicAuth(password) }, signal: AbortSignal.timeout(2_000) })
           if (response.ok) {
+            this.hardenPosixPermissions(home, configDir)
             this.baseUrl = baseUrl
             this._status = 'running'
             this.startup = null
@@ -394,5 +435,6 @@ export class NexSidecar {
       this.stopping = pending
     }
     if (this.stopping) await this.stopping
+    this.cleanupIsolatedShellHome()
   }
 }

@@ -155,7 +155,11 @@ describe('R2e TDD — H-01: shell allowCommands & lọc env sidecar', () => {
     expect(event.env.GOOGLE_API_KEY).toBeUndefined()
     expect(event.env.OPENCODE_API_KEY).toBeUndefined()
     expect(event.env.PATH).toBe('/usr/bin:/bin')
-    expect(event.env.HOME).toBe('/tmp/home')
+    // H-04: HOME & XDG_DATA_HOME phải được cô lập sang thư mục tạm rỗng (không còn trỏ về /tmp/home chứa opencode.db).
+    expect(event.env.HOME).toBeTruthy()
+    expect(event.env.HOME).not.toBe('/tmp/home')
+    expect(event.env.XDG_DATA_HOME).toContain(event.env.HOME as string)
+    expect(event.env.OPENCODE_CONFIG_DIR).toBeUndefined()
   })
 })
 

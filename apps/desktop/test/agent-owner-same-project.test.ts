@@ -66,17 +66,21 @@ type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: s
 const invokeAs = (event: unknown, channel: string, ...args: unknown[]): Promise<Result> => {
   const fn = h.handlers.get(channel)
   if (!fn) throw new Error(`Thiếu handler ${channel}`)
-  return fn(event, ...args) as Promise<Result>
+  const e = event as { sender?: FakeContents; senderFrame?: unknown }
+  const trusted = e?.sender && e.senderFrame === undefined ? { ...e, senderFrame: e.sender.mainFrame } : event
+  return fn(trusted, ...args) as Promise<Result>
 }
 
 type FakeContents = {
   tag: string
+  mainFrame: object
   sent: [string, unknown][]
   send(channel: string, payload: unknown): void
   isDestroyed(): boolean
 }
 const contents = (tag: string): FakeContents => ({
   tag,
+  mainFrame: {},
   sent: [],
   send(channel: string, payload: unknown) { this.sent.push([channel, payload]) },
   isDestroyed: () => false

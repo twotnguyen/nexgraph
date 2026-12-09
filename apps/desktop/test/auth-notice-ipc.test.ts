@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: { getPath: () => h.userData },
   ipcMain: { handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => Promise<unknown>) => h.handlers.set(channel, fn) },
+  BrowserWindow: { fromWebContents: () => ({}) },
   dialog: {}, shell: {},
   safeStorage: { isEncryptionAvailable: () => false }
 }))
@@ -30,7 +31,9 @@ vi.mock('../src/main/features/agent/session', () => ({
 import { registerIpc } from '../src/main/ipc'
 
 type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } }
-const invoke = <T = unknown,>(channel: string, ...args: unknown[]) => h.handlers.get(channel)!({}, ...args) as Promise<Result<T>>
+const mainFrame = {}
+const appEvent = { sender: { mainFrame }, senderFrame: mainFrame }
+const invoke = <T = unknown,>(channel: string, ...args: unknown[]) => h.handlers.get(channel)!(appEvent, ...args) as Promise<Result<T>>
 
 beforeEach(() => {
   vi.resetAllMocks()

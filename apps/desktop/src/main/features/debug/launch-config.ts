@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, isAbsolute, relative } from 'node:path'
 import type { DebugConfigInfo } from '@nexgraph/contracts/api'
+import { safeProcessEnv } from '../../platform/process-env'
 import { FsError, readProjectFile, resolveInside, writeProjectFile } from '../../platform/project-fs'
 import { parseJsonc } from '../terminal/tasks'
 import { UserError } from '../../platform/user-error'
@@ -37,10 +38,20 @@ export function launchSpec(kind: DebugKind, o: { program: string; cwd: string; a
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+export function isLoopbackAttachHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase()
+  return LOOPBACK_HOSTS.has(normalized) || normalized.endsWith('.localhost')
+}
+
 /** Node: js-debug nối vào cổng inspector. Python: nối TCP thẳng vào adapter mà `debugpy.listen` của tiến trình đích đã tự chạy. */
-export function attachSpec(kind: DebugKind, host: unknown, port: unknown): DebugSpec {
+export function attachSpec(kind: DebugKind, host: unknown, port: unknown, opts: { allowRemote?: boolean } = {}): DebugSpec {
   if (typeof host !== 'string' || !/^[\w.:-]{1,253}$/.test(host) || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw bad('Địa chỉ hoặc cổng attach không hợp lệ')
+  }
+  if (!opts.allowRemote && !isLoopbackAttachHost(host)) {
+    throw bad(`Attach mặc định chỉ cho phép địa chỉ loopback (127.0.0.1 / localhost / ::1), không nối tới "${host}".`)
   }
   return {
     kind,
@@ -58,20 +69,45 @@ const VARIABLE = /\$\{env:([^}]*)\}|\$\{(workspaceFolder|file|fileDirname|ZED_WO
 /** Thay `${workspaceFolder}`, `${file}`, `${fileDirname}`, `${env:TÊN}` và các biến `$ZED_*` tương đương của debug.json (Zed/Wu); biến lạ giữ nguyên. */
 function expander(root: string, file?: string): (text: string) => string {
   const dir = file === undefined ? undefined : dirname(file)
+  const safeEnv = safeProcessEnv(process.env)
   const values: Record<string, string | undefined> = { workspaceFolder: root, ZED_WORKTREE_ROOT: root, file, ZED_FILE: file, fileDirname: dir, ZED_DIRNAME: dir }
   return (text) => text.replace(VARIABLE, (match, env?: string, braced?: string, bare?: string) => {
-    if (env !== undefined) return process.env[env] ?? ''
+    // H-06 / SEC-08: không đọc raw process.env (tránh lộ OPENAI_API_KEY / GH_TOKEN / AWS_* từ main process).
+    if (env !== undefined) return safeEnv[env] ?? ''
     const value = values[(braced ?? bare)!]
     if (value === undefined) throw bad(`${match} cần một tệp đang mở, nhưng chưa có tệp .js/.py nào được chọn`)
     return value
   })
 }
 
+/** Chuyển đường dẫn cấu hình (tương đối hoặc tuyệt đối trong dự án) sang đường dẫn thật đã kiểm `resolveInside`. */
+function resolveConfigPath(root: string, candidate: string, label: string): string {
+  let rel = candidate
+  if (isAbsolute(candidate)) {
+    const realRoot = realpathSync.native(root)
+    let matched: string | null = null
+    for (const base of [root, realRoot]) {
+      const r = relative(base, candidate)
+      if (r !== '..' && !r.startsWith('../') && !r.startsWith('..\\') && !isAbsolute(r)) {
+        matched = r || '.'
+        break
+      }
+    }
+    if (matched === null) throw bad(`Trường "${label}" nằm ngoài thư mục dự án: ${candidate}`)
+    rel = matched
+  }
+  try {
+    return resolveInside(root, rel)
+  } catch (error) {
+    throw bad(error instanceof Error ? error.message : `Trường "${label}" không hợp lệ: ${candidate}`)
+  }
+}
+
 /**
  * Đổi một cấu hình đã đọc thành tham số adapter. `root` là đường dẫn thật của dự án, `file` là đường dẫn tuyệt đối của tệp đang mở.
  * Chỉ lấy các trường adapter có sẵn xử lý được (launch: program, args, cwd, env, stopOnEntry; attach: host/port).
  */
-export function toSpec(config: DebugConfig, root: string, file?: string): DebugSpec {
+export function toSpec(config: DebugConfig, root: string, file?: string, opts: { allowRemote?: boolean } = {}): DebugSpec {
   const { raw, kind, request, name } = config
   const expand = expander(root, file)
   const text = (value: unknown): string | undefined => (typeof value === 'string' ? expand(value) : undefined)
@@ -79,10 +115,13 @@ export function toSpec(config: DebugConfig, root: string, file?: string): DebugS
     // Python: `connect: { host, port }` hoặc host/port ở cấp ngoài; Node: `address`/`port`. Mặc định như Wu: Node localhost:9229, Python 127.0.0.1:5678.
     const target = record(raw.connect) ? raw.connect : raw
     const port = Number(expand(String(target.port ?? (kind === 'node' ? 9229 : 5678))))
-    return attachSpec(kind, text(target.host ?? target.address) ?? (kind === 'node' ? 'localhost' : '127.0.0.1'), port)
+    return attachSpec(kind, text(target.host ?? target.address) ?? (kind === 'node' ? 'localhost' : '127.0.0.1'), port, opts)
   }
-  const program = text(raw.program)
-  if (!program) throw bad(`Cấu hình "${name}" thiếu "program"`)
+  const rawProgram = text(raw.program)
+  if (!rawProgram) throw bad(`Cấu hình "${name}" thiếu "program"`)
+  const program = resolveConfigPath(root, rawProgram, 'program')
+  const rawCwd = text(raw.cwd)
+  const cwd = rawCwd ? resolveConfigPath(root, rawCwd, 'cwd') : resolveInside(root, '.')
   const { args } = raw
   if (args !== undefined && !(Array.isArray(args) && args.every((arg) => typeof arg === 'string'))) throw bad(`Cấu hình "${name}": "args" phải là mảng chuỗi`)
   const env = record(raw.env)
@@ -90,7 +129,7 @@ export function toSpec(config: DebugConfig, root: string, file?: string): DebugS
     : undefined
   return launchSpec(kind, {
     program,
-    cwd: resolve(root, text(raw.cwd) ?? ''),
+    cwd,
     args: Array.isArray(args) ? args.map((arg: string) => expand(arg)) : undefined,
     env,
     stopOnEntry: raw.stopOnEntry === true

@@ -1,3 +1,17 @@
+# Copyright 2026 Safi Shamsi and the Graphify contributors (original callflow HTML structure in graphify/callflow_html.py)
+# Copyright 2026 Nguyễn Ngọc Tình, Nguyễn Hoàng Tùng, Võ Thành Đông (NexGraph modifications)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+#
+# Notice of modification (Apache-2.0 §4(b)):
+# This file adapts callflow HTML flow-chain rendering from Graphify
+# (`graphify/callflow_html.py`, v0.9.120, Apache-2.0; see
+# `engine/third_party/graphify/NOTICE` and `NOTICE`), modified by the NexGraph
+# authors to emit only graph-backed directed call chains and remove synthetic
+# dotted fallback arrows.
+
 """Luồng gọi giữa các mục của HTML callflow — chỉ in quan hệ có thật trong đồ thị (E9b-1, review-62).
 
 Mã vendored `graphify/callflow_html.py` suy mục lục thành luồng bằng hai fallback:

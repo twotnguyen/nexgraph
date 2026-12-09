@@ -33,6 +33,8 @@ const PYTHON_ISOLATION = ['PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP']
 const ENGINE_PASSTHROUGH = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME']
 /** NEXGRAPH_* là cấu hình nội bộ của engine (token, chế độ hook, số worker…). */
 const ENGINE_PREFIX = /^NEXGRAPH_/i
+/** SEC-09: cờ chỉ dành cho phát triển/kiểm thử — tuyệt đối không chuyển tiếp sang engine ở bản đóng gói. */
+const PACKAGED_BLOCKED_ENGINE_ENV = new Set(['NEXGRAPH_ALLOW_HTTP_PROVIDER', 'NEXGRAPH_SMOKE'])
 
 /**
  * Env cho engine: chỉ biến hệ thống trong `safeProcessEnv` (REV-14) + `ENGINE_PASSTHROUGH` +
@@ -41,16 +43,23 @@ const ENGINE_PREFIX = /^NEXGRAPH_/i
  * (`ImportError: cannot import name 'ArgsKwargs' from 'pydantic_core._pydantic_core'`).
  * Engine parse mã của dự án (không tin được) nên không được nhận AWS_*, token npm, SSH agent…
  */
-export function engineEnv(source: NodeJS.ProcessEnv = process.env, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+export function engineEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  extra: NodeJS.ProcessEnv = {},
+  isPackaged = false
+): NodeJS.ProcessEnv {
   const passthrough: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(source)) {
-    if (value !== undefined && (ENGINE_PREFIX.test(key) || ENGINE_PASSTHROUGH.includes(key.toUpperCase()))) {
+    const upper = key.toUpperCase()
+    if (isPackaged && PACKAGED_BLOCKED_ENGINE_ENV.has(upper)) continue
+    if (value !== undefined && (ENGINE_PREFIX.test(key) || ENGINE_PASSTHROUGH.includes(upper))) {
       passthrough[key] = value
     }
   }
   const env: NodeJS.ProcessEnv = safeProcessEnv(source, { ...passthrough, ...extra })
   for (const key of Object.keys(env)) {
-    if (PYTHON_ISOLATION.includes(key.toUpperCase())) delete env[key]
+    const upper = key.toUpperCase()
+    if (PYTHON_ISOLATION.includes(upper) || (isPackaged && PACKAGED_BLOCKED_ENGINE_ENV.has(upper))) delete env[key]
   }
   return { ...env, PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' }
 }
@@ -96,7 +105,7 @@ export function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): 
 
 export function startEngine(
   cmd: EngineCommand,
-  opts: { dataDir: string; readyTimeoutMs?: number; env?: NodeJS.ProcessEnv }
+  opts: { dataDir: string; readyTimeoutMs?: number; env?: NodeJS.ProcessEnv; isPackaged?: boolean }
 ): Promise<EngineHandle> {
   const token = randomBytes(32).toString('hex')
   const isWin = process.platform === 'win32'
@@ -104,7 +113,7 @@ export function startEngine(
     cwd: cmd.cwd,
     // Token chỉ đi qua biến môi trường, không bao giờ qua argv. `opts.env` là biến main đặt thêm
     // (test hook), không phải env kế thừa từ shell — env kế thừa đi qua allowlist của `engineEnv`.
-    env: engineEnv(process.env, { ...opts.env, NEXGRAPH_TOKEN: token }),
+    env: engineEnv(process.env, { ...opts.env, NEXGRAPH_TOKEN: token }, opts.isPackaged === true),
     windowsHide: true,
     // Nơi khác Windows: tạo nhóm tiến trình riêng để diệt được cả cây (ví dụ `uv run` -> python).
     detached: !isWin,

@@ -11,7 +11,9 @@ import { allToolNames, getDisabledTools, setDisabledTools } from './tool-profile
 import { validatePromptImages } from './images'
 import { NexAccountManager, checkNexAuthUrl, nexAuthNoOpenAllowed, withAppKeys, withCustomProviders } from './nex/accounts'
 import { NexClient } from './nex/client'
-import { nexGenerateConfig, nexProjectKey, nexProviderEnv, type NexProvider } from './nex/config'
+import {
+  nexAccountsSidecarConfig, nexGenerateConfig, nexNonChatConfigFiles, nexProjectKey, nexProviderEnv, type NexProvider
+} from './nex/config'
 import { NexConsentStore, nexAgentAccounts, nexDestination, nexReady } from './nex/destination'
 import { nexGenerateText } from './nex/generate'
 import { createNexSession, nexAvailable } from './nex/runtime'
@@ -26,7 +28,7 @@ import { externalWebUrl } from '../../platform/external-links'
 import { resolveInside } from '../../platform/project-fs'
 import { git } from '../git/repo'
 import { toIpcResult } from '../../platform/ipc-result'
-import { type IpcContext, sendOwned } from '../../platform/ipc-context'
+import { assertTrustedSender, type IpcContext, sendOwned } from '../../platform/ipc-context'
 import { prefsFile, readJson, secretBox } from '../../platform/prefs'
 import { UserError } from '../../platform/user-error'
 import { WindowOwners } from './window-owners'
@@ -76,7 +78,7 @@ export const stopNexAccounts = async (): Promise<void> => {
   ])
 }
 
-/** Sidecar riêng cho màn tài khoản: HOME dùng chung với phiên chat, config riêng; nhận API key built-in qua env. */
+/** Sidecar riêng cho màn tài khoản: HOME dùng chung với phiên chat, config riêng; gia cố chống chạy tool (SEC-01). */
 const startNexAccountsSidecar = (dataDir: string): Promise<{ baseUrl: string; password: string }> => {
   if (!nexAccountsSidecar) {
     const bin = resolveNexBinary({ env: process.env, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
@@ -90,7 +92,8 @@ const startNexAccountsSidecar = (dataDir: string): Promise<{ baseUrl: string; pa
       homeDir: join(nexRoot, 'home'),
       configDir: join(nexRoot, 'accounts', 'config'),
       cwd: dataDir,
-      config: () => ({ $schema: 'https://opencode.ai/config.json' }),
+      config: () => nexAccountsSidecarConfig(),
+      files: nexNonChatConfigFiles,
       env: accountsInstance?.builtinProviderEnv?.() ?? {},
       envSource: process.env
     })
@@ -117,6 +120,7 @@ const startCustomGenerateClient = async (dataDir: string, provider: NexProvider)
       configDir,
       cwd: dataDir,
       config: () => nexGenerateConfig(provider),
+      files: nexNonChatConfigFiles,
       env: nexProviderEnv(provider),
       envSource: process.env
     })
@@ -274,6 +278,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
 
   const agentOn = <A extends unknown[], R>(channel: string, fn: (...args: A) => Promise<R>, mode: 'claim' | 'owner' = 'claim'): void =>
     ipcMain.handle(channel, (event, ...args) => toIpcResult(async () => {
+      assertTrustedSender(event)
       const pid = args[0]
       const sender = event?.sender as WebContents | undefined
       if (typeof pid === 'string' && sender) {
@@ -288,6 +293,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
 
   const agentPrompt = (channel: string, fn: (pid: string, text: string, target: AiConsentTarget, options: AgentPromptOptions | undefined, accepted: () => void) => Promise<unknown>): void =>
     ipcMain.handle(channel, (event, ...args) => toIpcResult(async () => {
+      assertTrustedSender(event)
       const [pid, text, target, options] = args as [string, string, AiConsentTarget, AgentPromptOptions | undefined]
       const sender = event?.sender as WebContents | undefined
       const accepted = (): void => { if (typeof pid === 'string' && sender && !sender.isDestroyed()) agentOwners.assign(pid, sender) }
@@ -601,6 +607,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
 
   const agentClose = (channel: string, fn: (pid: string) => Promise<unknown>): void =>
     ipcMain.handle(channel, (event, ...args) => toIpcResult(async () => {
+      assertTrustedSender(event)
       const pid = args[0]
       const sender = event?.sender as WebContents | undefined
       if (typeof pid !== 'string' || !sender) return fn(pid)

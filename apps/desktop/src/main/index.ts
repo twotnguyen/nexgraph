@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import * as electron from 'electron'
 import type { EngineHandle } from './platform/engine/launcher'
 import { subscribeEvents } from './platform/engine/events'
-import { closeAllAgents, closeWindowResources, registerIpc, stopAllMcpHttp, stopAllWatchers, stopEditorProcesses, stopNexAccounts } from './ipc'
+import { closeAllAgents, closeWindowResources, registerIpc, registerSmokeLoopbackOrigin, stopAllMcpHttp, stopAllWatchers, stopEditorProcesses, stopNexAccounts } from './ipc'
 import { closesAgents, confirmUnload } from './app/unload-guard'
 import { basename, join } from 'node:path'
 import { resolveEngineCommand } from './platform/engine/resolve-command'
@@ -74,7 +74,10 @@ const supervisor = new EngineSupervisor(
   (status) => {
     broadcast('engine:status-changed', status)
     followEvents(status.state === 'ready' ? supervisor.getHandle() : null)
-  }
+  },
+  undefined,
+  {},
+  app.isPackaged
 )
 
 async function createWindow(show = true): Promise<void> {
@@ -141,7 +144,7 @@ const focusedOrMainWindow = (): BrowserWindow | null => BrowserWindow.getFocused
 // Cập nhật từ GitHub Releases: kiểm khi mở app + mục menu; cài bản mới ở bước cuối của before-quit.
 const updater = new Updater(electronUpdateEnv(focusedOrMainWindow, getMenuLocale))
 setCheckUpdatesHandler(() => { void updater.check(true) })
-registerIpc(() => supervisor.getHandle(), focusedOrMainWindow, engineCommand, dataDir, accountDevHooks(app.isPackaged), () => { void createWindow() }, (locale) => installAppMenu(mainWindowRef, locale))
+const ipc = registerIpc(() => supervisor.getHandle(), focusedOrMainWindow, engineCommand, dataDir, accountDevHooks(app.isPackaged), () => { void createWindow() }, (locale) => installAppMenu(mainWindowRef, locale))
 ipcMain.handle('engine:status', () => supervisor.getStatus())
 ipcMain.handle('engine:restart', () => supervisor.restart())
 
@@ -164,9 +167,11 @@ async function smoke(): Promise<void> {
     const result = await runWithSmokeCleanup(
       async () => {
         root = mkdtempSync(join(process.env.NEXGRAPH_SMOKE_SOURCE_PARENT ?? tmpdir(), 'nexgraph-smoke-Đồ án-'))
+        ipc.approveProjectPath(root)
         await getHealth(handle)
         const engine = await runSmoke(handle)
         const url = process.env.NEXGRAPH_SMOKE_LLM_URL
+        registerSmokeLoopbackOrigin(url ?? null)
         let desktop = ''
         if (url) {
           await createWindow(false)
@@ -180,6 +185,7 @@ async function smoke(): Promise<void> {
         return `${engine}${desktop ? ` ${desktop}` : ''}`
       },
       async () => {
+        registerSmokeLoopbackOrigin(null)
         for (const win of appWindows.all()) if (!win.isDestroyed()) win.destroy()
         stopAllWatchers()
         stopEditorProcesses()

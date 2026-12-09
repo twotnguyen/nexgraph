@@ -84,7 +84,13 @@ def recall(project_id: str, request: Request, node: str | None = Query(None, max
 
 @router.post("/memory")
 def add_memory(project_id: str, body: MemoryBody, request: Request) -> dict:
-    return _write(request, project_id, lambda conn: memory.remember(conn, body.kind, body.text, body.node_ids, "nguoi_dung"))
+    info = request.app.state.services.registry.get(project_id)
+
+    def _run(conn: sqlite3.Connection) -> dict:
+        allows = _ai_filter(request, GraphStore(conn), info) if info is not None else None
+        return memory.remember(conn, body.kind, body.text, body.node_ids, "nguoi_dung", allows=allows)
+
+    return _write(request, project_id, _run)
 
 
 @router.post("/memory/ratings")

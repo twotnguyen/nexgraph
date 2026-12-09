@@ -26,7 +26,12 @@ vi.mock('electron', () => ({
   app: { getPath: (name: string) => (name === 'userData' ? h.userData : '/tmp') },
   ipcMain: { handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => Promise<unknown>) => { h.handlers.set(channel, fn) } },
   contextBridge: { exposeInMainWorld: (name: string, api: unknown) => { h.exposed = [name, api] } },
-  ipcRenderer: { invoke: (channel: string, ...args: unknown[]) => h.handlers.get(channel)!({}, ...args) },
+  ipcRenderer: {
+    invoke: (channel: string, ...args: unknown[]) => {
+      const frame = {}
+      return h.handlers.get(channel)!({ sender: { mainFrame: frame }, senderFrame: frame }, ...args)
+    }
+  },
   dialog: { showOpenDialog: h.showOpenDialog, showSaveDialog: h.showSaveDialog },
   BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
   Menu: { getApplicationMenu: () => null },
@@ -81,15 +86,14 @@ import { registerIpc } from '../src/main/ipc'
 import '../src/preload/index'
 
 type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } }
+const mainFrame = {}
+const appEvent = { sender: { mainFrame }, senderFrame: mainFrame }
 const invoke = (channel: string, ...args: unknown[]): Promise<Result> => {
   const fn = h.handlers.get(channel)
   if (!fn) throw new Error(`Thiếu handler ${channel}`)
-  return fn({}, ...args) as Promise<Result>
+  return fn(appEvent, ...args) as Promise<Result>
 }
 const dataOf = <T,>(r: Result): T => (r as { ok: true; data: T }).data
-/** Kênh mới kiểm khung gửi: event giả của khung chính một cửa sổ app. */
-const mainFrame = {}
-const appEvent = { sender: { mainFrame }, senderFrame: mainFrame }
 const invokeAs = (event: unknown, channel: string, ...args: unknown[]): Promise<Result> => {
   const fn = h.handlers.get(channel)
   if (!fn) throw new Error(`Thiếu handler ${channel}`)

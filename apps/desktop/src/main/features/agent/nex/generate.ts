@@ -30,6 +30,17 @@ export const FREE_GENERATE_PERMISSIONS: NexPermissionRule[] = [
   { action: 'shell', resource: '*', effect: 'allow' }
 ]
 
+/**
+ * SEC-01: Quyền cho `generateWithTempPrompt()` (`POST /api/session/:id/prompt`, phân tích ảnh W9 trên model miễn phí):
+ * giữ schema `read`/`shell` cho cổng miễn phí nhưng đặt `effect: 'ask'` (TUYỆT ĐỐI KHÔNG `'allow'`) để OpenCode luôn
+ * phát `permission.asked` và listener từ chối ngay, không bao giờ thực thi tool im lặng.
+ */
+export const FREE_PROMPT_PERMISSIONS: NexPermissionRule[] = [
+  { action: '*', resource: '*', effect: 'deny' },
+  { action: 'read', resource: '*', effect: 'ask' },
+  { action: 'shell', resource: '*', effect: 'ask' }
+]
+
 const DENY_ALL_PERMISSIONS: NexPermissionRule[] = [
   { action: '*', resource: '*', effect: 'deny' }
 ]
@@ -143,7 +154,7 @@ async function generateWithTempPrompt(client: NexGenerateClient, req: NexGenerat
   const created = await client.createSession({
     title: 'NexGraph vision generate',
     model: req.model,
-    permissions: req.freeOpencode ? FREE_GENERATE_PERMISSIONS : DENY_ALL_PERMISSIONS
+    permissions: req.freeOpencode ? FREE_PROMPT_PERMISSIONS : DENY_ALL_PERMISSIONS
   })
   const files: NexPromptFile[] = (req.images ?? []).map((img, i) => ({
     uri: `data:${img.mimeType};base64,${img.data.replace(/\s+/g, '')}`,

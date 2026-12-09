@@ -155,3 +155,11 @@ def test_audit_job_reports_without_blocking():
     runs = "\n".join(s.get("run", "") for s in job["steps"])
     assert "pnpm --dir apps/desktop audit --prod" in runs
     assert "pip-audit" in runs
+
+
+def test_lint_job_checks_dependency_licenses():
+    """C-01: job lint (chặn merge & release) phải chạy tools/ci/check-licenses.mjs."""
+    lint = _jobs()["lint"]
+    runs = "\n".join(s.get("run", "") for s in lint["steps"])
+    assert "node tools/ci/check-licenses.mjs" in runs
+    assert (WORKFLOW.parents[2] / "tools" / "ci" / "check-licenses.mjs").is_file()

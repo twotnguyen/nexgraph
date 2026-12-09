@@ -1,9 +1,22 @@
+# Copyright 2026 Safi Shamsi and the Graphify contributors (original hook-guard logic in graphify/cli.py)
+# Copyright 2026 Nguyễn Ngọc Tình, Nguyễn Hoàng Tùng, Võ Thành Đông (NexGraph modifications)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+#
+# Notice of modification (Apache-2.0 §4(b)):
+# This file contains logic adapted from Graphify (`graphify/cli.py:1131-1290`,
+# v0.9.112+, Apache-2.0; see `engine/third_party/graphify/NOTICE` and `NOTICE`),
+# modified by the NexGraph authors for SQLite-backed freshness checks,
+# per-project stamp paths, and NexGraph MCP/CLI hooks.
+
 """Nhắc trợ lý AI hỏi đồ thị NexGraph trước khi đọc/tìm tệp thô (tương đương ``graphify hook-guard``).
 
 Hook PreToolUse (Claude Code, CodeBuddy) và BeforeTool (Gemini CLI) gọi
 ``nexgraph-engine hook-guard read|search|gemini --project P --data-dir D [--strict]``.
 Luôn fail-open: mọi lỗi đều không in gì, lệnh thoát 0, không bao giờ chặn nhầm một lần gọi tool.
-Cách đánh dấu chặn một lần mỗi phiên (O_EXCL) và TTL 30 phút theo graphify ``cli.py:1131-1290`` (0.9.112, MIT).
+Cách đánh dấu chặn một lần mỗi phiên (O_EXCL) và TTL 30 phút theo graphify ``cli.py:1131-1290`` (0.9.112+, Apache-2.0).
 """
 from __future__ import annotations
 
@@ -50,9 +63,9 @@ def touch_query_stamp(data_dir: Path | None, project_id: str | None) -> None:
 def _git_head(root: Path) -> str | None:
     if not (root / ".git").exists():
         return None
-    from nexgraph_engine.core.subprocesses import run_captured
+    from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
     try:
-        out = run_captured(["git", "rev-parse", "HEAD"], cwd=root, timeout=5)
+        out = run_captured(safe_git_cmd("rev-parse", "HEAD"), cwd=root, env=safe_git_env(), timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
     sha = out.stdout.decode("ascii", "replace").strip()

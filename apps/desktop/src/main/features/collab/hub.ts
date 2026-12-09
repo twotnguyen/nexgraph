@@ -87,12 +87,12 @@ export class CollabHub {
     const matches = (given: string) => { const got = Buffer.from(given); return got.length === expected.length && timingSafeEqual(got, expected) }
     const authenticatedReqs = new WeakSet<IncomingMessage>()
     const recordFailure = (ip: string): void => {
-      if (!this.locked.has(ip)) {
-        const count = (this.failures.get(ip) ?? 0) + 1
-        this.failures.set(ip, count)
-        if (count >= MAX_FAILURES_PER_IP) this.locked.add(ip)
-      }
-      // IP đã bị khoá vẫn tính vào tổng: 20 lần sai trong một phiên là dừng hẳn, kể cả từ một máy.
+      // SEC-06 / M-02: cô lập giới hạn lỗi theo IP — một IP đã bị khoá không được tiếp tục cộng vào tổng lỗi
+      // để đánh sập (DoS) phiên cộng tác của người khác.
+      if (this.locked.has(ip)) return
+      const count = (this.failures.get(ip) ?? 0) + 1
+      this.failures.set(ip, count)
+      if (count >= MAX_FAILURES_PER_IP) this.locked.add(ip)
       this.failed += 1
       if (this.failed >= MAX_FAILURES_PER_SESSION) {
         this.stop()
@@ -114,8 +114,11 @@ export class CollabHub {
       socket.on('close', () => { this.peers.delete(socket); this.emit({ type: 'peers', count: this.peers.size }) })
     }
     const server = new WebSocketServer({ host: bind, port, maxPayload: MAX_MESSAGE, verifyClient: ({ req }, done) => {
+      // SEC-06 / M-02: chống CSWSH — client NexGraph chạy ở main process không gửi header `Origin`;
+      // mọi kết nối mang `Origin` từ trình duyệt bị từ chối 403 ngay và không tính vào giới hạn lỗi phiên.
+      if (req.headers.origin !== undefined) return done(false, 403)
       const ip = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
-      if (this.locked.has(ip)) { recordFailure(ip); return done(false, 401) }
+      if (this.locked.has(ip)) return done(false, 401)
       // M-07: từ chối mọi kết nối đặt token trên query URL để không lọt vào log/lịch sử URL.
       const parsedUrl = new URL(req.url ?? '/', 'ws://x')
       if (parsedUrl.searchParams.has('token')) { recordFailure(ip); return done(false, 401) }

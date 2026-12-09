@@ -111,10 +111,16 @@ def _existing(conn: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
         "SELECT id_nut, nhan FROM nut WHERE id_nut IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}
 
 
-def _nodes(conn: sqlite3.Connection, node_ids: list[str]) -> list[str]:
+def _nodes(conn: sqlite3.Connection, node_ids: list[str],
+           allows: Callable[[str], bool] | None = None) -> list[str]:
     if len(node_ids) > MAX_NODES:
         raise ValueError(f"Tối đa {MAX_NODES} nút")
     nodes = sorted(set(node_ids))
+    # SEC-05: kiểm chính sách nguồn TRƯỚC khi tra sự tồn tại để tránh lộ oracle nút bị loại trừ.
+    if allows is not None:
+        for nid in nodes:
+            if not allows(nid):
+                raise protected_source()
     missing = [n for n in nodes if n not in _existing(conn, nodes)]
     if missing:
         raise ValueError(f"Không có nút {missing[0]}")
@@ -131,13 +137,14 @@ def _text(text: str, limit: int = MAX_TEXT) -> str:
 
 
 def remember(conn: sqlite3.Connection, kind: str, text: str, node_ids: list[str], source: str,
-             now: datetime | None = None) -> dict:
-    """Thêm Lesson/Decision/Incident/Owner. Trùng (cùng loại, chữ chuẩn hoá, tập node) thì trả bản cũ."""
+             now: datetime | None = None, allows: Callable[[str], bool] | None = None) -> dict:
+    """Thêm Lesson/Decision/Incident/Owner. Trùng (cùng loại, chữ chuẩn hoá, tập node) thì trả bản cũ.
+    `allows` (cho AI/MCP): từ chối bằng `protected_source` nếu bất kỳ nút nào thuộc nguồn bị loại khỏi AI."""
     if kind not in KINDS:
         raise ValueError(f"kind phải là một trong {', '.join(KINDS)}")
     if source not in SOURCES:
         raise ValueError(f"Nguồn không hợp lệ: {source}")
-    text, nodes = _text(text), _nodes(conn, node_ids)
+    text, nodes = _text(text), _nodes(conn, node_ids, allows=allows)
     key = normalize(text)
     for row in conn.execute("SELECT id, noi_dung, node_ids_json FROM ky_uc WHERE loai = ?", (kind,)):
         if normalize(row[1]) == key and sorted(json.loads(row[2])) == nodes:

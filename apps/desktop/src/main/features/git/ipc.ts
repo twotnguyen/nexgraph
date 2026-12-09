@@ -28,8 +28,16 @@ export function registerGitIpc(ctx: IpcContext): void {
   on('git:stashes', async (pid: string) => gitStashes(await rootOf(pid)))
   on('git:stash-save', async (pid: string, message: string) => gitStashSave(await rootOf(pid), message))
   on('git:stash-action', async (pid: string, ref: string, action: 'apply' | 'pop' | 'drop') => gitStashAction(await rootOf(pid), ref, action))
-  on('git:worktrees', async (pid: string) => gitWorktrees(await rootOf(pid)))
-  on('git:worktree-add', async (pid: string, branch: string, existing: boolean) => gitWorktreeAdd(await rootOf(pid), branch, existing === true))
+  on('git:worktrees', async (pid: string) => {
+    const list = await gitWorktrees(await rootOf(pid))
+    for (const wt of list) ctx.approveProjectPath(wt.path)
+    return list
+  })
+  on('git:worktree-add', async (pid: string, branch: string, existing: boolean) => {
+    const wtPath = await gitWorktreeAdd(await rootOf(pid), branch, existing === true)
+    ctx.approveProjectPath(wtPath)
+    return wtPath
+  })
   on('git:worktree-remove', async (pid: string, path: string) => gitWorktreeRemove(await rootOf(pid), path))
   on('git:permalink', async (pid: string, file: string, start?: number, end?: number, text?: string) => gitPermalink(await rootOf(pid), file, start, end, text))
 }

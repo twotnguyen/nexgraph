@@ -67,25 +67,51 @@ describe('đọc cấu hình', () => {
 })
 
 describe('đổi cấu hình thành tham số adapter', () => {
-  const project = join(root, 'proj')
-  const file = join(project, 'src', 'main.py')
-  afterEach(() => vi.unstubAllEnvs())
+  let project: string
+  let file: string
+  beforeEach(() => {
+    project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ng-dbg-tospec-')))
+    mkdirSync(join(project, 'src'), { recursive: true })
+    mkdirSync(join(project, 'sub'), { recursive: true })
+    file = join(project, 'src', 'main.py')
+    writeFileSync(file, 'print(1)\n')
+    writeFileSync(join(project, 'app.py'), 'print(2)\n')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    rmSync(project, { recursive: true, force: true })
+  })
 
-  it('launch: thay ${workspaceFolder}, ${fileDirname}, ${env:X} và giữ args/env/cwd/stopOnEntry', () => {
+  it('launch: thay ${workspaceFolder}, ${fileDirname}, chỉ đọc biến an toàn qua safeProcessEnv và kiểm resolveInside', () => {
+    vi.stubEnv('OPENAI_API_KEY', 'sk-secret-do-not-leak')
     vi.stubEnv('NG_TEST_N', '7')
+    vi.stubEnv('LANG', 'en_US.UTF-8')
     const spec = toSpec(find(parseConfigs('.vscode/launch.json', LAUNCH_JSON), 'Python: app'), project, file)
     expect(spec).toEqual({
       kind: 'python',
       request: 'launch',
       args: {
         type: 'python', request: 'launch', console: 'internalConsole', justMyCode: true, stopOnEntry: true,
-        program: `${project}/app.py`,
+        program: join(project, 'app.py'),
         cwd: join(project, 'sub'),
-        // ${fileBasename} nằm ngoài danh sách biến hỗ trợ: giữ nguyên thay vì đoán.
-        args: ['--n', '7', '${fileBasename}'],
+        // H-06 / SEC-08: NG_TEST_N nằm ngoài safeProcessEnv nên trả rỗng; ${fileBasename} không hỗ trợ nên giữ nguyên.
+        args: ['--n', '', '${fileBasename}'],
         env: { MODE: 'dev', DIR: join(project, 'src'), URL: 'http://x//y' }
       }
     })
+    // Kiểm tra chắc chắn bí mật main process (OPENAI_API_KEY) bị chặn còn biến an toàn (LANG) vẫn dùng được.
+    const [envCfg] = parseConfigs('x.json', '[{"name":"e","type":"node","request":"launch","program":"${file}","env":{"SECRET":"${env:OPENAI_API_KEY}","SAFE":"${env:LANG}"}}]')
+    const envSpec = toSpec(envCfg, project, file)
+    expect(envSpec.args.env).toEqual({ SECRET: '', SAFE: 'en_US.UTF-8' })
+  })
+
+  it('[H-06/SEC-08] launch từ chối program hoặc cwd trỏ ra ngoài dự án hoặc tệp được bảo vệ', () => {
+    const [outProg] = parseConfigs('x.json', '[{"name":"o","type":"node","request":"launch","program":"../escape.js"}]')
+    expect(() => toSpec(outProg, project, file)).toThrow(expect.objectContaining({ code: 'bad_debug_config' }))
+    const [outCwd] = parseConfigs('x.json', '[{"name":"c","type":"node","request":"launch","program":"app.py","cwd":"../../etc"}]')
+    expect(() => toSpec(outCwd, project, file)).toThrow(expect.objectContaining({ code: 'bad_debug_config' }))
+    const [protProg] = parseConfigs('x.json', '[{"name":"p","type":"node","request":"launch","program":".env"}]')
+    expect(() => toSpec(protProg, project, file)).toThrow(expect.objectContaining({ code: 'bad_debug_config' }))
   })
 
   it('launch: biến $ZED_* của debug.json, không cắt nhầm $ZED_FILENAME; node dùng pwa-node', () => {
@@ -112,27 +138,28 @@ describe('đổi cấu hình thành tham số adapter', () => {
     expect(launchSpec('node', { program: '/p/a.js', cwd: '/p' }).args).toEqual({ type: 'pwa-node', request: 'launch', program: '/p/a.js', cwd: '/p', console: 'internalConsole', outputCapture: 'std' })
   })
 
-  it('attach Node: cổng inspector, mặc định localhost:9229', () => {
+  it('attach Node: mặc định chỉ cho phép loopback, từ chối host từ xa nếu không cho phép tường minh', () => {
     expect(toSpec(find(parseConfigs('.vscode/launch.json', LAUNCH_JSON), 'Node attach'), project)).toEqual({
       kind: 'node', request: 'attach', host: 'localhost', port: 9229, args: { type: 'pwa-node', request: 'attach', address: 'localhost', port: 9229 }
     })
     const [custom] = parseConfigs('x.json', '[{"name":"n","type":"pwa-node","request":"attach","address":"10.1.1.1","port":9230}]')
-    expect(toSpec(custom, project).args).toMatchObject({ address: '10.1.1.1', port: 9230 })
+    expect(() => toSpec(custom, project)).toThrow(expect.objectContaining({ code: 'bad_debug_config' }))
+    expect(toSpec(custom, project, undefined, { allowRemote: true }).args).toMatchObject({ address: '10.1.1.1', port: 9230 })
   })
 
-  it('attach Python: connect {host, port} hoặc host/port ở ngoài, mặc định 127.0.0.1:5678', () => {
+  it('attach Python: connect {host, port} mặc định loopback 127.0.0.1:5678, chặn host từ xa khi chưa bật allowRemote', () => {
     const [connect] = parseConfigs('.zed/debug.json', ZED_JSON).slice(2)
-    expect(toSpec(connect, project)).toEqual({
+    expect(() => toSpec(connect, project)).toThrow(expect.objectContaining({ code: 'bad_debug_config' }))
+    expect(toSpec(connect, project, undefined, { allowRemote: true })).toEqual({
       kind: 'python', request: 'attach', host: '10.0.0.5', port: 7000, args: { type: 'python', request: 'attach', connect: { host: '10.0.0.5', port: 7000 }, justMyCode: true }
     })
-    const [flat, bare] = parseConfigs('x.json', '[{"name":"f","type":"python","request":"attach","host":"h.local","port":"${env:NG_TEST_PORT}"},{"name":"b","type":"debugpy","request":"attach"}]')
-    vi.stubEnv('NG_TEST_PORT', '6001')
-    expect(toSpec(flat, project).args).toMatchObject({ connect: { host: 'h.local', port: 6001 } })
+    const [flat, bare] = parseConfigs('x.json', '[{"name":"f","type":"python","request":"attach","host":"127.0.0.1","port":6001},{"name":"b","type":"debugpy","request":"attach"}]')
+    expect(toSpec(flat, project).args).toMatchObject({ connect: { host: '127.0.0.1', port: 6001 } })
     expect(toSpec(bare, project).args).toMatchObject({ connect: { host: '127.0.0.1', port: 5678 } })
   })
 
   it('attach: từ chối cổng ngoài khoảng, không phải số hoặc địa chỉ lạ', () => {
-    for (const [host, port] of [['localhost', 0], ['localhost', 70000], ['localhost', 1.5], ['localhost', Number('abc')], ['localhost', '9229'], ['a b', 9229], ['', 9229], ['x;rm', 9229]] as const) {
+    for (const [host, port] of [['localhost', 0], ['localhost', 70000], ['localhost', 1.5], ['localhost', Number('abc')], ['localhost', '9229'], ['a b', 9229], ['', 9229], ['x;rm', 9229], ['192.168.1.9', 9229]] as const) {
       expect(() => attachSpec('node', host, port)).toThrow(expect.objectContaining({ code: 'bad_debug_config' }))
     }
     expect(attachSpec('python', '::1', 5678).args).toMatchObject({ connect: { host: '::1', port: 5678 } })

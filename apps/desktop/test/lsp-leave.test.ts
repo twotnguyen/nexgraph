@@ -46,19 +46,21 @@ describe('dọn LSP khi rời dự án', () => {
     registerIndexingIpc(ctx)
     registerLspIpc(ctx)
 
-    await h.handlers.get('lsp:open')!({}, 'p1', 'src/a.ts', 'export const a = 1\n')
-    await h.handlers.get('lsp:open')!({}, 'p2', 'src/b.ts', 'export const b = 2\n')
+    const mainFrame = {}
+    const appEvent = { sender: { mainFrame }, senderFrame: mainFrame }
+    await h.handlers.get('lsp:open')!(appEvent, 'p1', 'src/a.ts', 'export const a = 1\n')
+    await h.handlers.get('lsp:open')!(appEvent, 'p2', 'src/b.ts', 'export const b = 2\n')
     expect(h.opened).toEqual([['/tmp/proj-a', 'src/a.ts'], ['/tmp/proj-b', 'src/b.ts']])
 
-    await h.handlers.get('watch:stop')!({}, 'p1')
+    await h.handlers.get('watch:stop')!(appEvent, 'p1')
     expect(h.stoppedRoots).toEqual(['/tmp/proj-a'])
 
     // Rời p1 lần nữa không gọi stop lặp lại.
-    await h.handlers.get('watch:stop')!({}, 'p1')
+    await h.handlers.get('watch:stop')!(appEvent, 'p1')
     expect(h.stoppedRoots).toEqual(['/tmp/proj-a'])
 
     // Rời p2 mới dừng p2.
-    await h.handlers.get('watch:stop')!({}, 'p2')
+    await h.handlers.get('watch:stop')!(appEvent, 'p2')
     expect(h.stoppedRoots).toEqual(['/tmp/proj-a', '/tmp/proj-b'])
   })
 })

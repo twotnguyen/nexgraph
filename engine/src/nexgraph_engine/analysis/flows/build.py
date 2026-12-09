@@ -1,3 +1,9 @@
+# BFS execution-flow tracing, criticality scoring formula, and SECURITY_KEYWORDS adapted from
+# code-review-graph (https://github.com/tirth8205/code-review-graph, `code_review_graph/flows.py`,
+# commit 29d8bd94312a02dc85b2f4e3e6c97ebe7e768fb8, MIT License, Copyright (c) 2026 Tirth Kanani;
+# see `engine/third_party/code-review-graph/LICENSE` and `NOTICE`).
+# Modified by NexGraph contributors, 2026 (dropped external calls factor, reweighted for SQLite v5+ schema).
+
 """Dựng, chấm điểm và lưu luồng thực thi (F11).
 
 Ported from code-review-graph (commit 29d8bd94312a02dc85b2f4e3e6c97ebe7e768fb8, MIT License)

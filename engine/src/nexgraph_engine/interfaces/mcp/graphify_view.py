@@ -426,6 +426,7 @@ def tool_get_community(view: LoadedGraph, arguments: dict) -> str:
 def tool_god_nodes(view: LoadedGraph, arguments: dict) -> str:
     """graphify/serve.py:3271–3280 ``_tool_god_nodes``."""
     from nexgraph_engine.adapters.graphify.analysis import god_nodes as _god_nodes
+    from nexgraph_engine.adapters.graphify.security import sanitize_label
 
     _pct = arguments.get("exclude_hubs_percentile")
     nodes = _god_nodes(
@@ -433,7 +434,7 @@ def tool_god_nodes(view: LoadedGraph, arguments: dict) -> str:
         exclude_hubs_percentile=float(_pct) if _pct is not None else None,
     )
     lines = ["God nodes (most connected):"]
-    lines += [f"  {i}. {n['label']} - {n['degree']} edges" for i, n in enumerate(nodes, 1)]
+    lines += [f"  {i}. {sanitize_label(n['label'])} - {n['degree']} edges" for i, n in enumerate(nodes, 1)]
     return "\n".join(lines)
 
 

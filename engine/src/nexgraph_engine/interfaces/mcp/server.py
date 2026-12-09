@@ -662,7 +662,11 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
         def work() -> dict:
             try:
                 with memory.writer(graph_db) as conn:
-                    return memory.remember(conn, kind, text, node_ids or [], "mcp")
+                    store = GraphStore(conn)
+                    allows = memory.source_filter(SourcePolicy(root, store.last_exclude()), conn)
+                    return memory.remember(conn, kind, text, node_ids or [], "mcp", allows=allows)
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
             except (memory.MemoryBusy, ValueError) as exc:
                 raise ToolError(str(exc)) from exc
             except (sqlite3.Error, OSError) as exc:  # không đưa câu lỗi SQLite cho agent
