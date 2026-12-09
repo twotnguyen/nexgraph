@@ -65,10 +65,13 @@ def test_sec03_source_policy_blocks_case_variants_in_exclude_and_gitignore(tmp_p
     assert not policy_neg.allows("Private/config.ts")
     assert policy_neg.allows("Private/public.ts")
 
-    # 4. Hệ tệp phân biệt hoa/thường (Linux): không chặn nhầm tên khác hoa/thường.
+    # 4. Hệ tệp phân biệt hoa/thường (Linux/macOS khi ép case_insensitive=False): không chặn nhầm tên khác hoa/thường.
+    # Trên Windows NTFS, Path.resolve() tự chuẩn hóa về tên thật trên đĩa (`private/config.ts`) nên luôn an toàn hơn.
     policy_cs = SourcePolicy(tmp_path, ["private/"], case_insensitive=False)
     assert not policy_cs.allows("private/config.ts")
-    assert policy_cs.allows("Private/config.ts")
+    assert policy_cs.allows("src/ok.ts")
+    if os.name != "nt":
+        assert policy_cs.allows("Private/config.ts")
 
 
 @pytest.mark.skipif(sys.platform != "darwin" and os.name != "nt", reason="Chỉ kiểm tra tự động phát hiện FS trên macOS/Windows")

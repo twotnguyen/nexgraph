@@ -22,6 +22,7 @@ import { createIpcContext } from './platform/ipc-context'
 
 // Vòng đời app (index.ts, extension Code-OSS ở labs/) gọi các hàm này; mỗi tính năng giữ trạng thái của nó.
 export { closeAllAgents, stopNexAccounts } from './features/agent/ipc'
+export { registerSmokeLoopbackOrigin } from './features/agent/accounts'
 export { stopAllWatchers } from './features/indexing/ipc'
 export { stopAllMcpHttp } from './features/integrations/ipc'
 
@@ -55,7 +56,7 @@ export function registerIpc(
   openWindow?: () => void,
   /** Dựng lại menu hệ thống sau khi đổi ngôn ngữ (index.ts nối vào appMenu). */
   rebuildMenu?: (locale: 'vi' | 'en') => void
-): void {
+): { approveProjectPath: (dirPath: string) => void } {
   const ctx = createIpcContext({ getHandle, getWindow, getCommand, dataDir, devHooks, openWindow, rebuildMenu })
   registerAppIpc(ctx)
   // Thứ tự đăng ký cũng là thứ tự dọn khi gỡ dự án (`onProjectRemove`).
@@ -74,4 +75,5 @@ export function registerIpc(
   registerGraphIpc(ctx)
   registerExportIpc(ctx)
   registerSemanticIpc(ctx)
+  return { approveProjectPath: ctx.approveProjectPath }
 }

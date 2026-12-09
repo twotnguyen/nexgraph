@@ -267,6 +267,20 @@ export function devHttpAllowed(isPackaged = false, env: NodeJS.ProcessEnv = proc
   if (isPackaged) return false
   return /^(1|true)$/i.test(env.NEXGRAPH_ALLOW_HTTP_PROVIDER ?? '')
 }
+let smokeLoopbackOrigin: string | null = null
+/** Chỉ dùng nội bộ cho harness `smoke()` trong `main/index.ts`: cấp phép đúng 1 origin `http://127.0.0.1:<port>` của máy chủ giả lập. */
+export function registerSmokeLoopbackOrigin(rawUrl: string | null): void {
+  if (!rawUrl) {
+    smokeLoopbackOrigin = null
+    return
+  }
+  try {
+    const parsed = new URL(rawUrl.trim())
+    smokeLoopbackOrigin = parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' ? parsed.origin : null
+  } catch {
+    smokeLoopbackOrigin = null
+  }
+}
 const badUrl = (message: string): AgentError => new AgentError('bad_param', message)
 
 const isLocalHost = (host: string): boolean => {
@@ -294,7 +308,8 @@ export async function validateBaseUrl(raw: string, isPackaged = false): Promise<
   try { url = new URL(raw.trim()) } catch { throw badUrl('Base URL không hợp lệ') }
   if (url.username || url.password) throw badUrl('Base URL không được chứa thông tin đăng nhập')
   const local = isLocalHost(url.hostname)
-  const allowHttp = devHttpAllowed(isPackaged)
+  const smokeExact = url.protocol === 'http:' && smokeLoopbackOrigin !== null && url.origin === smokeLoopbackOrigin
+  const allowHttp = devHttpAllowed(isPackaged) || smokeExact
   if (url.protocol === 'http:') {
     if (!allowHttp || !local) throw badUrl('Base URL phải dùng HTTPS (HTTP chỉ cho localhost khi bật cờ dev)')
   } else if (url.protocol !== 'https:') throw badUrl('Base URL phải bắt đầu bằng https://')

@@ -125,19 +125,21 @@ export function sanitizeTaskEnv(env: Record<string, string> | undefined): Record
   return cleaned
 }
 
-const SHELL_UNSAFE = /[\s"'$`\\&|;<>()*?[\]{}!~#%]/
+const SHELL_UNSAFE_POSIX = /[\s"'$`\\&|;<>()*?[\]{}!~#%]/
+// Trên Windows, `\` là dấu phân cách đường dẫn hợp lệ (không phải ký tự thoát shell); vẫn bọc nháy với khoảng trắng, `^`, `%`, `&`, `|`, `;`…
+const SHELL_UNSAFE_WIN = /[\s"'$`^&|;<>()*?[\]{}!~#%]/
 
 function quoteShellExpansion(value: string, quoteContext: '"' | "'" | null): string {
   if (process.platform === 'win32') {
     if (quoteContext === '"') return value.replace(/(\\*)"/g, '$1$1\\"').replace(/%/g, '"^%"')
     if (quoteContext === "'") return value.replace(/'/g, "''")
-    return SHELL_UNSAFE.test(value)
+    return SHELL_UNSAFE_WIN.test(value)
       ? `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"^%"')}"`
       : value
   }
   if (quoteContext === "'") return value.replace(/'/g, `'\\''`)
   if (quoteContext === '"') return value.replace(/[$`"\\]/g, '\\$&')
-  return SHELL_UNSAFE.test(value) ? `'${value.replace(/'/g, `'\\''`)}'` : value
+  return SHELL_UNSAFE_POSIX.test(value) ? `'${value.replace(/'/g, `'\\''`)}'` : value
 }
 
 /** Xác định trạng thái dấu nháy đơn/kép bao quanh vị trí `offset` trong chuỗi lệnh shell. */
