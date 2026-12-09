@@ -98,9 +98,11 @@ def test_semantic_path_a_releases_graph_writer_while_waiting_llm(api, copy_fixtu
         assert rec["created"] is True
 
     # Trả lời các khối và xác nhận job hoàn tất sạch.
+    answered = 0
     while True:
         nxt = api.get(f"/v1/jobs/{job_id}/llm/next")
-        if nxt.status_code == 204:
+        # Sau khi trả lời khối cuối, luồng job có thể đã đóng & gỡ hàng đợi (404) trước khi vòng lặp hỏi tiếp (204).
+        if nxt.status_code == 204 or (answered > 0 and nxt.status_code == 404):
             break
         assert nxt.status_code == 200
         chunk = nxt.json()
@@ -111,6 +113,8 @@ def test_semantic_path_a_releases_graph_writer_while_waiting_llm(api, copy_fixtu
         })
         ans = api.post(f"/v1/jobs/{job_id}/llm/{chunk['chunk_id']}", json={"text": reply})
         assert ans.status_code == 200
+        answered += 1
+    assert answered >= 1
 
     deadline = time.time() + 15
     while time.time() < deadline:

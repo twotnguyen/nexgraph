@@ -146,8 +146,8 @@ def test_app_sql_design_and_engine_are_byte_identical_and_v4():
 
 def test_design_kiem_thu_script_passes_all_checks():
     script = REPO_ROOT / "design" / "database" / "kiem_thu.py"
-    proc = subprocess.run([sys.executable, "-X", "utf8", str(script)], capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+    proc = subprocess.run([sys.executable, "-X", "utf8", str(script)], capture_output=True, encoding="utf-8", check=False)
+    assert proc.returncode == 0, (proc.stdout or "") + "\n" + (proc.stderr or "")
     assert "lỗi 0." in proc.stdout
     assert "== Graph chung ==" in proc.stdout
 
