@@ -35,9 +35,14 @@ function highlightString(text: string, query: string): ReactNode {
   if (!query) return text
   const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const parts = text.split(new RegExp(`(${escaped})`, 'gi'))
-  return parts.map((part, index) => part.toLocaleLowerCase('vi') === query.toLocaleLowerCase('vi')
-    ? <mark key={index}>{part}</mark>
-    : part)
+  let offset = 0
+  return parts.map((part) => {
+    const start = offset
+    offset += part.length
+    return part.toLocaleLowerCase('vi') === query.toLocaleLowerCase('vi')
+      ? <mark key={`${start}:${part}`}>{part}</mark>
+      : part
+  })
 }
 
 /** Tô sáng đệ quy trên mọi nút văn bản trong cây Markdown đã dựng. */

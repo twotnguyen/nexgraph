@@ -393,7 +393,7 @@ def test_v7_semantic_and_memory_tables(tmp_path):
     c = open_graph_db(tmp_path / "g.db")
     assert c.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 8
     tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert V7_TABLES <= tables
+    assert tables >= V7_TABLES
     c.execute("INSERT INTO nhan_cum VALUES ('3', 'Thanh toán', ?, 'llm', 0)", ("a" * 64,))
     c.execute("INSERT INTO ky_uc (loai, noi_dung, node_ids_json, ket_qua, tao_luc, nguon)"
               " VALUES ('danh_gia', 'q/a', '[\"a.py::f#function\"]', 'huu_ich', 0, 'nguoi_dung')")

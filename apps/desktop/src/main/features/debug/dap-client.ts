@@ -42,8 +42,9 @@ export class DapClient {
       } else if (message.type === 'event' && message.event) {
         this.onEvent({ event: message.event, body: message.body })
       } else if (message.type === 'request' && message.command) {
-        const reply = (success: boolean, extra: object) => this.send({ type: 'response', request_seq: message.seq, command: message.command, success, ...extra })
-        Promise.resolve().then(() => this.onRequest(message.command!, message.arguments ?? {}))
+        const command = message.command
+        const reply = (success: boolean, extra: object) => this.send({ type: 'response', request_seq: message.seq, command, success, ...extra })
+        Promise.resolve().then(() => this.onRequest(command, message.arguments ?? {}))
           .then((result) => reply(true, { body: result ?? {} }), (error: unknown) => reply(false, { message: error instanceof Error ? error.message : String(error) }))
       }
     }

@@ -74,11 +74,14 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const box = useRef<HTMLDivElement>(null)
-  /** Khung cao hơn rộng (thẻ Luồng ba cột): xếp chuỗi bước từ trên xuống để ô đủ to mà đọc. */
-  const tall = (): boolean => !!box.current && box.current.clientHeight > box.current.clientWidth
   const [hover, setHover] = useState<string | null>(null) // nút đang rê chuột: làm nổi nó và láng giềng
+  const focusNodeRef = useRef(focusNodeId)
+  focusNodeRef.current = focusNodeId
 
-  useEffect(() => setCenter(focusNodeId ?? startNodeId), [startNodeId, projectId])
+  useEffect(() => {
+    void projectId
+    setCenter(focusNodeRef.current ?? startNodeId)
+  }, [startNodeId, projectId])
   useEffect(() => {
     if (focusNodeId) setCenter(focusNodeId)
   }, [focusNodeId])
@@ -86,14 +89,16 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
   const hoodCenter = overlay ? null : center
 
   useEffect(() => {
+    void revision
+    void retry
     let alive = true
     setView(null)
     setError(null)
     setHover(null)
     ;(async () => {
-      let hood
+      let hood: Neighborhood | { nodes: GraphNode[]; edges: GraphEdge[] }
       try {
-        hood = overlay ?? (await window.nexgraph.graph.neighbors(projectId, { node: hoodCenter!, depth: 1, limit: LIMIT }))
+        hood = overlay ?? (await window.nexgraph.graph.neighbors(projectId, { node: hoodCenter ?? '', depth: 1, limit: LIMIT }))
       } catch (err) {
         // Đồ thị nhập từ Graphify không có nút gốc `.#repository`: lấy nút trung tâm nhất (ưu tiên nút mã) làm tâm.
         if (overlay || hoodCenter !== startNodeId || (err as { code?: string } | null)?.code !== 'unknown_node') throw err
@@ -107,16 +112,18 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
       let pos: Record<string, { x: number; y: number }>
       let routes: Record<string, { x: number; y: number }[]> = {}
       if (boxes) {
-        // Chuỗi bước/đường đi: ô chữ nhật xếp lớp, cạnh đi vuông góc.
+        // Chuỗi bước/đường đi: ô chữ nhật xếp lớp, cạnh đi vuông góc. Khung cao hơn rộng thì xếp từ trên xuống.
+        const isTall = !!box.current && box.current.clientHeight > box.current.clientWidth
         ;({ pos, routes } = await layoutDiagram(
           hood.nodes.map((n) => ({ id: n.id, width: BOX_W, height: BOX_H })),
           hood.edges.map((e) => ({ id: String(e.id), source: e.source, target: e.target })),
-          tall() ? 'layered-down' : 'layered'
+          isTall ? 'layered-down' : 'layered'
         ))
       } else {
         // Mạng láng giềng: nút tâm ở giữa, láng giềng cách đều trên vòng tròn; cùng loại đứng cạnh nhau.
         const order = [...hood.nodes].sort((a, b) => a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label)).map((n) => n.id)
-        const at = radialLayout(order, hood.nodes.some((n) => n.id === hoodCenter) ? hoodCenter! : order[0])
+        const rootNode = hoodCenter && hood.nodes.some((n) => n.id === hoodCenter) ? hoodCenter : order[0]
+        const at = radialLayout(order, rootNode)
         pos = Object.fromEntries(order.map((id) => [id, { x: at[id].x - size[id] / 2, y: at[id].y - size[id] / 2 }]))
       }
       if (!alive) return
@@ -133,7 +140,7 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
     return () => {
       alive = false
     }
-  }, [projectId, hoodCenter, overlay, revision, retry])
+  }, [projectId, hoodCenter, startNodeId, overlay, revision, retry])
 
   const onNodeClick = useCallback(
     (_: unknown, n: Node) => {
@@ -164,6 +171,7 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
   }, [hover, view])
   const nodes = useMemo<Node<DotData>[]>(
     () => {
+      void locale
       if (!view) return []
       const stepping = !!highlights && Object.values(highlights).some((v) => v === 'current' || v === 'visited')
       return [...view.raw.values()].map((n) => {
@@ -206,6 +214,7 @@ export function GraphCanvas({ projectId, revision = 0, startNodeId, focusNodeId,
   }, [view, hover])
   const toolbar = useMemo(
     () => {
+      void locale
       const showBack = !hideBackToRoot && !(overlay && !onClearOverlay && !onBackToRoot)
       const showClear = Boolean(overlay && onClearOverlay)
       if (!showBack && !showClear) return null

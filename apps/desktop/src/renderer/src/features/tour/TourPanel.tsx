@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TourStep } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
@@ -22,8 +22,22 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
   const [retry, setRetry] = useState(0)
   const started = useRef<string | null>(null)
   const locale = useLocale()
+  const handlersRef = useRef({ onOpenFlow, onOpenNode, onOpenArch })
+  handlersRef.current = { onOpenFlow, onOpenNode, onOpenArch }
+
+  // flow_id -> thẻ Luồng; block_id -> thẻ Kiến trúc; còn lại -> thẻ Graph ở nút của bước.
+  const go = useCallback((list: TourStep[], i: number): void => {
+    const s = list[i]
+    if (!s) return
+    setIndex(i)
+    if (s.flow_id != null) handlersRef.current.onOpenFlow(s.flow_id)
+    else if (s.block_id) handlersRef.current.onOpenArch(s.block_id)
+    else if (s.node) handlersRef.current.onOpenNode(s.node.id)
+  }, [])
 
   useEffect(() => {
+    void revision
+    void retry
     let alive = true
     setSteps(null)
     setError(null)
@@ -36,17 +50,7 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
       } else setIndex((current) => Math.min(current, Math.max(0, t.steps.length - 1)))
     }).catch((e) => alive && setError(errorMsg(e)))
     return () => { alive = false }
-  }, [projectId, revision, retry, locale]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // flow_id -> thẻ Luồng; block_id -> thẻ Kiến trúc; còn lại -> thẻ Graph ở nút của bước.
-  function go(list: TourStep[], i: number): void {
-    const s = list[i]
-    if (!s) return
-    setIndex(i)
-    if (s.flow_id != null) onOpenFlow(s.flow_id)
-    else if (s.block_id) onOpenArch(s.block_id)
-    else if (s.node) onOpenNode(s.node.id)
-  }
+  }, [projectId, revision, retry, locale, go])
 
   if (error) return <div className="panel-error"><p role="alert" className="error">{msgText(error)}</p>
     <button type="button" onClick={() => setRetry((n) => n + 1)}>{tr('Thử lại')}</button></div>

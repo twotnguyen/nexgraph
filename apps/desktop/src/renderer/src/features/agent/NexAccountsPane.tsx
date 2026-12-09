@@ -76,10 +76,10 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
     if (alive.current) setView(next)
   }, [])
 
-  const nameOfId = (id: string): string => {
+  const nameOfId = useCallback((id: string): string => {
     const provider = view?.providers.find((item) => item.id === id)
     return provider ? displayName(provider) : id
-  }
+  }, [view])
 
   useEffect(() => { void load().catch((e) => { if (alive.current) setError(errorMsg(e)) }) }, [load])
 
@@ -120,7 +120,7 @@ export function NexAccountsPane({ onConnected, onClose, onBusyChange }: {
       })
     }, 1_200)
     return () => { active = false; clearInterval(timer) }
-  }, [attempt, load, view])
+  }, [attempt, load, nameOfId])
 
   /** Trường form hiển thị theo điều kiện `when` (ví dụ GitHub Enterprise URL chỉ khi chọn enterprise). */
   const fieldsFor = (provider: NexAccountProvider, method: NexAccountMethod) =>

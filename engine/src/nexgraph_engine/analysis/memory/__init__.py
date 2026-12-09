@@ -12,7 +12,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from nexgraph_engine.adapters.graphify.serve import aggregate_lessons
@@ -102,7 +102,7 @@ def source_filter(source: SourcePolicy, conn: sqlite3.Connection | None = None) 
 
 
 def _now(now: datetime | None) -> int:
-    return int((now or datetime.now(timezone.utc)).timestamp())
+    return int((now or datetime.now(UTC)).timestamp())
 
 
 def _existing(conn: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
@@ -188,7 +188,7 @@ def lessons(conn: sqlite3.Connection, now: datetime | None = None, allows: Calla
         if allows and not all(allows(n) for n in json.loads(nodes)):
             continue
         body = _rating_body(noi_dung)
-        docs.append({"date": datetime.fromtimestamp(ts, timezone.utc).isoformat(), "outcome": OUTCOMES[ket_qua],
+        docs.append({"date": datetime.fromtimestamp(ts, UTC).isoformat(), "outcome": OUTCOMES[ket_qua],
                      "question": str(body.get("question", "")), "correction": str(body.get("correction") or ""),
                      "source_nodes": json.loads(nodes)})
     labels = _existing(conn, sorted({n for d in docs for n in d["source_nodes"]}))

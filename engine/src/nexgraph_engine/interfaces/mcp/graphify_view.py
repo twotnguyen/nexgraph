@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -63,7 +64,7 @@ class VendorToolError(Exception):
 class LoadedGraph:
     """Đồ thị vendor đã nạp cho một ``graph.json``, kèm cộng đồng dựng từ thuộc tính nút."""
 
-    G: "nx.Graph"
+    G: nx.Graph
     communities: dict[int, list[str]]
     graph_path: Path
     root: Path
@@ -157,10 +158,8 @@ class GraphView:
             # _load_graph gọi sys.exit(1) khi tệp hỏng/thiếu: MCP không được chết theo.
             self._drop_locked()
             return None
-        try:
+        with suppress(Exception):  # pragma: no cover - chỉ mục là tối ưu, không phải điều kiện đúng
             vendor_serve._get_trigram_index(G)  # vendor làm nóng chỉ mục ngay sau khi nạp
-        except Exception:  # pragma: no cover - chỉ mục là tối ưu, không phải điều kiện đúng
-            pass
         self.loads += 1
         resolved = self.graph_path.resolve()
         return LoadedGraph(G=G, communities=vendor_serve._communities_from_graph(G),
@@ -314,8 +313,8 @@ def tool_get_node(view: LoadedGraph, arguments: dict) -> str:
         return "Provide a node label or id (accepted keys: label, node_id, id)."
     label = raw
     nid, err = _resolve_single_node(G, label)
-    if err:
-        return err
+    if err or nid is None:
+        return err or f"Node '{label}' not found."
     d = G.nodes[nid]
     attrs = d.get("attributes")
     attrs_line = []
@@ -388,8 +387,8 @@ def tool_get_neighbors(view: LoadedGraph, arguments: dict) -> str:
     label = raw
     rel_filter = (arguments.get("relation_filter") or "").lower()
     nid, err = _resolve_single_node(G, label)
-    if err:
-        return err
+    if err or nid is None:
+        return err or f"Node '{label}' not found."
     lines = [f"Neighbors of {sanitize_label(G.nodes[nid].get('label', nid))}:"]
     lines.extend(_neighbor_lines(G, nid, rel_filter))
     budget = int(arguments.get("token_budget", 2000))

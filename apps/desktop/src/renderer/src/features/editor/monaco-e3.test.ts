@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { must } from '../../test-utils'
 
 type FakeModel = {
   uri: { toString(): string }
@@ -239,7 +240,7 @@ describe('E3 editor handles', () => {
   it('draws bookmarks in a separate glyph margin collection and replaces them on the next call', () => {
     const handle = createEditor(el(), opts())
     const breakpoints = fake.collections[2]
-    const bookmarks = fake.collections.at(-1)!
+    const bookmarks = must(fake.collections.at(-1))
     handle.setBreakpoints?.([{ line: 3, enabled: true }])
     handle.setBookmarks?.([2, 5])
     expect(bookmarks.set).toHaveBeenCalledWith([
@@ -266,7 +267,7 @@ describe('E3 editor handles', () => {
   it('selects and reveals a 1-based range without shifting coordinates', () => {
     const handle = createEditor(el(), opts())
     handle.selectRange?.({ startLine: 3, startColumn: 4, endLine: 5, endColumn: 6 })
-    const editor = fake.editors.at(-1)!
+    const editor = must(fake.editors.at(-1))
     const range = editor.setSelection.mock.calls[0][0]
     expect(range).toMatchObject({ startLineNumber: 3, startColumn: 4, endLineNumber: 5, endColumn: 6 })
     expect(editor.revealRangeInCenter).toHaveBeenCalledWith(range)
@@ -275,7 +276,7 @@ describe('E3 editor handles', () => {
   it('revealLines đặt con trỏ ở dòng đầu và tô cả khoảng ở giữa khung nhìn (A1 F4)', () => {
     const handle = createEditor(el(), opts())
     handle.revealLines(872, 875)
-    const editor = fake.editors.at(-1)!
+    const editor = must(fake.editors.at(-1))
     // Con trỏ phải ở dòng đầu của trích dẫn, không chỉ cuộn tới.
     expect(editor.setPosition).toHaveBeenCalledWith({ lineNumber: 872, column: 1 })
     const range = editor.revealRangeInCenter.mock.calls[0][0]
@@ -292,7 +293,7 @@ describe('E3 editor handles', () => {
     first.setValue?.('chưa lưu')
     const second = createEditor(el(), opts('src/a.ts'))
     expect(fake.createModel).toHaveBeenCalledTimes(1)
-    const model = fake.editors[0].getModel()!
+    const model = must(fake.editors[0].getModel())
     expect(fake.editors[1].getModel()).toBe(model)
     expect(fake.editors[1].getValue()).toBe('chưa lưu')
 
@@ -307,7 +308,7 @@ describe('E3 editor handles', () => {
   it('keeps the shared model alive while a split mirror is open', () => {
     const handle = createEditor(el(), opts('src/b.ts'))
     const mirror = createMirror(el(), 'src/b.ts', 'p1')
-    const model = fake.editors[0].getModel()!
+    const model = must(fake.editors[0].getModel())
     handle.dispose()
     expect(model.dispose).not.toHaveBeenCalled()
     mirror?.dispose()
@@ -316,10 +317,10 @@ describe('E3 editor handles', () => {
   })
   it('creates a locked split mirror readOnly and can unlock it', () => {
     const handle = createEditor(el(), opts('src/c.ts'))
-    const mirror = createMirror(el(), 'src/c.ts', 'p1', true)!
+    const mirror = must(createMirror(el(), 'src/c.ts', 'p1', true))
     expect(fake.createEditorMock.mock.calls.at(-1)?.[0]).toMatchObject({ readOnly: true })
     mirror.setReadOnly(false)
-    expect(fake.editors.at(-1)!.updateOptions).toHaveBeenCalledWith({ readOnly: false })
+    expect(must(fake.editors.at(-1)).updateOptions).toHaveBeenCalledWith({ readOnly: false })
     handle.dispose()
     mirror.dispose()
   })
@@ -335,7 +336,7 @@ describe('E3 editor handles', () => {
     expect(host.className).toContain('monaco-editor')
 
     const mirrorEl = el()
-    const mirror = createMirror(mirrorEl, 'src/d.ts', 'p1')!
+    const mirror = must(createMirror(mirrorEl, 'src/d.ts', 'p1'))
     const mirrorOptions = fake.createEditorMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
     expect(mirrorOptions.overflowWidgetsDomNode).toBeInstanceOf(HTMLElement)
     expect((mirrorOptions.overflowWidgetsDomNode as HTMLElement).parentElement).toBe(mirrorEl)
@@ -411,7 +412,7 @@ describe('Enter continuations', () => {
 
   it('uses the model language at Enter time, after a status-bar switch', () => {
     const handle = createEditor(el(), opts('a.ts'))
-    const editor = fake.editors.at(-1)!
+    const editor = must(fake.editors.at(-1))
     handle.setValue('- item')
     editor.setPosition({ lineNumber: 1, column: 7 })
     handle.setLanguage?.('markdown')
@@ -422,7 +423,7 @@ describe('Enter continuations', () => {
     }])
 
     const other = createEditor(el(), opts('b.md', 'markdown'))
-    const otherEditor = fake.editors.at(-1)!
+    const otherEditor = must(fake.editors.at(-1))
     other.setValue('- item')
     otherEditor.setPosition({ lineNumber: 1, column: 7 })
     other.setLanguage?.('typescript')
@@ -432,7 +433,7 @@ describe('Enter continuations', () => {
 
   it('edits the real model with executeEdits when Enter is pressed on a comment', () => {
     const handle = createEditor(el(), opts('a.ts'))
-    const editor = fake.editors.at(-1)!
+    const editor = must(fake.editors.at(-1))
     handle.setValue('// hello')
     editor.setPosition({ lineNumber: 1, column: 9 })
     editor.fireKey(3)
@@ -445,7 +446,7 @@ describe('Enter continuations', () => {
 
   it('deletes the whole marker range when Enter is pressed on an empty list item', () => {
     const handle = createEditor(el(), opts('a.md', 'markdown'))
-    const editor = fake.editors.at(-1)!
+    const editor = must(fake.editors.at(-1))
     handle.setValue('  - ')
     editor.setPosition({ lineNumber: 1, column: 5 })
     editor.fireKey(3)
@@ -468,7 +469,7 @@ describe('LSP navigation providers', () => {
   it('maps definition, declaration and type-definition responses to Monaco locations', async () => {
     vi.stubGlobal('nexgraph', { lsp: api })
     createEditor(el(), opts('src/a.ts'))
-    const model = fake.editors.at(-1)!.getModel()!
+    const model = must(must(fake.editors.at(-1)).getModel())
     const position = { lineNumber: 4, column: 5 }
     const expected = [{
       uri: expect.objectContaining({ scheme: 'nexgraph', authority: 'p1', path: '/src/target.ts' }),
@@ -479,7 +480,7 @@ describe('LSP navigation providers', () => {
       ['registerDeclarationProvider', 'provideDeclaration', 'declaration'],
       ['registerTypeDefinitionProvider', 'provideTypeDefinition', 'typeDefinition']
     ] as const) {
-      const provider = fake.providers.find((item) => item.name === register && item.language === 'typescript')!.provider
+      const provider = must(fake.providers.find((item) => item.name === register && item.language === 'typescript')).provider
       expect(await provider[method](model, position)).toEqual(expected)
       expect(api[apiMethod]).toHaveBeenCalledWith('p1', 'src/a.ts', 'disk', 4, 5)
     }

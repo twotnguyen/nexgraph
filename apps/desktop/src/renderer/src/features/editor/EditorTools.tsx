@@ -149,7 +149,7 @@ export function EditorTools({ projectId, editor, symbols, symbolsError, onOpen, 
     setMode(null)
     if (restore) { const target = origin.current; window.setTimeout(() => { if (target?.isConnected) target.focus() }, 0) }
   }
-  useEffect(() => { syntaxState.current = null }, [editor, symbols])
+  useEffect(() => { void editor; void symbols; syntaxState.current = null }, [editor, symbols])
   useEffect(() => editor?.handle.watchChanges?.(() => { syntaxState.current = null }), [editor])
   const syntax = (kind: 'larger' | 'smaller' | 'next' | 'previous') => {
     if (!editor || !symbols.length || !editor.handle.selectRange) return

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from typing import Any
 
 from nexgraph_engine.adapters.graphify.llm import _LABEL_FENCE_RE, _parse_label_response, _parse_llm_json
 from nexgraph_engine.adapters.graphify.llm import validate_extraction
@@ -50,7 +51,9 @@ def parse_triage(text: str, numbers: list[int]) -> list[dict]:
     items = data.get("triage") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise ChunkError("Model không trả JSON triage hợp lệ")
-    allowed, out, seen = set(numbers), [], set()
+    allowed = set(numbers)
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -155,7 +158,7 @@ def write_labels(store: GraphStore, meta: dict, names: dict[str, str]) -> dict[i
     renamed = {meta[o][0]: name.strip()[:200] for o, name in names.items() if o in meta and name.strip()}
     others = {r[1].lower() for r in conn.execute("SELECT ma_khoi, ten FROM khoi_kien_truc") if r[0] not in renamed}
     written: dict[int, str] = {}
-    for ordinal, (community_id, sig) in sorted(meta.items(), key=lambda kv: int(kv[0])):
+    for _ordinal, (community_id, sig) in sorted(meta.items(), key=lambda kv: int(kv[0])):
         name = renamed.get(community_id)
         if not name or _PLACEHOLDER.match(name) or name.lower() in others:
             continue

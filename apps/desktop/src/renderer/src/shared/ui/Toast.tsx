@@ -4,6 +4,7 @@ import { Icon } from './icons'
 
 export function Toast({ message, onDismiss }: { message: string; onDismiss: () => void }) {
   useEffect(() => {
+    void message
     const timer = window.setTimeout(onDismiss, 6000)
     return () => window.clearTimeout(timer)
   }, [message, onDismiss])

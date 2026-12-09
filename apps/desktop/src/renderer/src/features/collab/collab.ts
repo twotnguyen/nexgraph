@@ -45,7 +45,8 @@ function paintRemote(awareness: Awareness, style: HTMLStyleElement) {
   awareness.getStates().forEach((value, clientId) => {
     if (clientId === awareness.clientID) return
     const user = (value as { user?: { name?: string; color?: string } }).user
-    const color = /^#[0-9a-f]{6}$/i.test(user?.color ?? '') ? user!.color! : '#888888'
+    const rawColor = user?.color ?? ''
+    const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#888888'
     const name = (user?.name ?? tr('Khách')).replace(/["\\\n]/g, '')
     remote.push({ name, color })
     rules.push(`.yRemoteSelection-${clientId}{background:${color}33}`,

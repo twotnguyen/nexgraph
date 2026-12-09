@@ -1,7 +1,7 @@
 """`gh` giả cho test W7: trả fixture theo tiền tố argv, ghi lại mọi lời gọi. Không gọi mạng."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from nexgraph_engine.analysis.prs import gh
@@ -10,7 +10,7 @@ FIX = Path(__file__).parent / "fixtures" / "gh"
 
 
 def recent() -> str:
-    return (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def fixture(name: str) -> str:

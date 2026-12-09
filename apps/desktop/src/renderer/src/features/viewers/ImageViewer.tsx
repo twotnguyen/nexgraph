@@ -50,6 +50,8 @@ export function ImageViewer({ projectId, file, active, onClose, onViewSource, so
   const ready = !!dimensions && !error
 
   useEffect(() => {
+    void projectId
+    void file
     setView({ zoom: 1, x: 0, y: 0, fit: true })
   }, [projectId, file])
 

@@ -20,10 +20,12 @@ NO_MATCH_SUGGESTION = (
 # Dạng đã bỏ dấu; chỉ áp cho câu có ký tự tiếng Việt để không đụng từ dừng tiếng Anh của Graphify.
 # Chỉ hư từ/từ hỏi thật sự. Từ có nghĩa KHÔNG nằm ở đây: `nguoi`/`dung`/`bang` còn là tên lớp/hàm/tệp
 # tiếng Việt phổ biến, bỏ nhầm chúng làm câu hỏi như "người dùng" rỗng hạt giống (I2, review 23/11).
-VI_STOPWORDS = frozenset("""
-la lam sao the nao gi cua cho voi trong mot cac nhung va thi ma o ra vao toi tu den khi nhu de co
-khong duoc bi boi tai hay hoac neu vay nay do day roi cung rat cai ai dau bao nhi oi a u
-""".split())
+VI_STOPWORDS = frozenset({
+    "la", "lam", "sao", "the", "nao", "gi", "cua", "cho", "voi", "trong", "mot", "cac", "nhung",
+    "va", "thi", "ma", "o", "ra", "vao", "toi", "tu", "den", "khi", "nhu", "de", "co",
+    "khong", "duoc", "bi", "boi", "tai", "hay", "hoac", "neu", "vay", "nay", "do", "day", "roi",
+    "cung", "rat", "cai", "ai", "dau", "bao", "nhi", "oi", "a", "u",
+})
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 

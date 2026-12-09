@@ -25,7 +25,7 @@ vi.mock('./modelBuffer', () => ({
   }
 }))
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }))
-vi.mock('mermaid', () => ({ default: mermaid }))
+vi.mock('./mermaidLoader', () => ({ loadMermaid: () => Promise.resolve(mermaid) }))
 
 describe('MarkdownPreview', () => {
   beforeEach(() => { installNexgraph(); buffer.text = '# Ban đầu\n\n- [ ] Một\n  - [x] Hai'; buffer.notify = null })

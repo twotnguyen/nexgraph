@@ -59,7 +59,7 @@ test('Git panel hiện tệp thay đổi, Terminal mở phiên PTY và Debug ATT
     await expect(hostInput).toBeVisible()
     const box = await hostInput.boundingBox()
     expect(box).not.toBeNull()
-    expect(box!.width).toBeGreaterThanOrEqual(80)
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(80)
   } finally {
     await session.close()
   }

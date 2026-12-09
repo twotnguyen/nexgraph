@@ -13,8 +13,8 @@ export function AuthLinks({ event }: { event: AuthEventView | null }) {
   const links = event?.type === 'auth_url' ? [{ url: event.url }]
     : event?.type === 'device_code' ? [{ url: event.verificationUri }]
       : event?.type === 'info' ? event.links ?? [] : []
-  return <>{links.map((link, index) => {
+  return <>{links.map((link) => {
     const url = safeUrl(link.url)
-    return url ? <p key={index}><a href={url} target="_blank" rel="noopener noreferrer">{tr('Mở lại trang xác nhận')}</a></p> : null
+    return url ? <p key={url}><a href={url} target="_blank" rel="noopener noreferrer">{tr('Mở lại trang xác nhận')}</a></p> : null
   })}</>
 }

@@ -53,7 +53,7 @@ export function ChangesPanel({ changes, loading, error, onReload, onOpenNode, on
       {loading && <p role="status" className="muted">{vi.changes.loading}</p>}
       {error && <p role="alert" className="error">{msgText(error)}</p>}
       {nothing && <p className="muted">{vi.changes.none}</p>}
-      {changes && changes.truncated && <p className="muted">{vi.changes.truncated}</p>}
+      {changes?.truncated && <p className="muted">{vi.changes.truncated}</p>}
       {changes && hasFiles && (
         <section aria-label={vi.changes.changedFiles}>
           <h4>{vi.changes.changedFiles}</h4>

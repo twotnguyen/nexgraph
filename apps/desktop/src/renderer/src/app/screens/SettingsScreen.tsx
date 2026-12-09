@@ -268,12 +268,12 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
   const pages = PAGES().filter((page) => page.sections.some(shows))
   // Bấm danh mục thì giữ mục đó sáng dù trang cuối quá ngắn để cuộn tới đỉnh.
   const jumped = useRef(0)
-  const goTo = (id: string) => {
+  const goTo = useCallback((id: string) => {
     setActivePage(id)
     jumped.current = Date.now()
     document.getElementById(`settings-${id}`)?.scrollIntoView?.({ block: 'start' })
-  }
-  useEffect(() => { if (initialPage) goTo(initialPage) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => { if (initialPage) goTo(initialPage) }, [initialPage, goTo])
   // Đánh dấu trang đang đọc theo vị trí cuộn, như thanh trái của Wu.
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     if (Date.now() - jumped.current < 400) return

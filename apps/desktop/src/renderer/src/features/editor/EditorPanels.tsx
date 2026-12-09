@@ -116,6 +116,8 @@ export function OutlinePanel({ editor, symbols, error }: { editor: ActiveEditor 
   }, [activeSymbol, shown.symbols])
 
   useEffect(() => {
+    void shown.symbols
+    void collapsed
     if (!activeSymbol) return
     const node = rows.current.get(symbolKey(activeSymbol))
     if (typeof node?.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })

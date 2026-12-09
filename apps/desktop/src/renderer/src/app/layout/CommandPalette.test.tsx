@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { must } from '../../test-utils'
 import { bindingFor, formatKey, installKeymap, registerHandler, runCommand, setBinding } from '../../shared/lib/commands'
 import { CommandPaletteHost } from './CommandPalette'
 
@@ -32,7 +33,7 @@ describe('CommandPalette recorder', () => {
 
   it('reflects the selected command and records a two-stroke binding without running it', () => {
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
-    fireEvent.mouseMove(screen.getAllByRole('option').find((row) => row.dataset.commandId === 'graph.export')!)
+    fireEvent.mouseMove(must(screen.getAllByRole('option').find((row) => row.dataset.commandId === 'graph.export')))
     expect(screen.getByRole('button', { name: /Thêm phím tắt/ })).toBeInTheDocument()
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', ctrlKey: true })
     const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })
@@ -42,7 +43,7 @@ describe('CommandPalette recorder', () => {
     fireEvent.keyDown(recorder, { key: 'e', code: 'KeyE', ctrlKey: true })
     fireEvent.keyDown(recorder, { key: 'Enter', code: 'Enter' })
     expect(bindingFor('graph.export')).toBe('mod+k mod+e')
-    expect(JSON.parse(localStorage.getItem('nexgraph.keybindings')!)['graph.export']).toBe('mod+k mod+e')
+    expect(JSON.parse(localStorage.getItem('nexgraph.keybindings') ?? 'null')['graph.export']).toBe('mod+k mod+e')
     expect(screen.getByRole('button', { name: /Đổi phím tắt.*⌘↵/ })).toBeInTheDocument()
     expect(input).toHaveFocus()
     expect(exported).not.toHaveBeenCalled()
@@ -53,9 +54,9 @@ describe('CommandPalette recorder', () => {
     act(() => setBinding('settings.open', ''))
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
     const rows = screen.getAllByRole('option')
-    fireEvent.mouseMove(rows.find((row) => row.dataset.commandId === 'graph.export')!)
+    fireEvent.mouseMove(must(rows.find((row) => row.dataset.commandId === 'graph.export')))
     expect(screen.getByRole('button', { name: /Đổi phím tắt/ })).toBeInTheDocument()
-    fireEvent.mouseMove(rows.find((row) => row.dataset.commandId === 'settings.open')!)
+    fireEvent.mouseMove(must(rows.find((row) => row.dataset.commandId === 'settings.open')))
     expect(screen.getByRole('button', { name: /Thêm phím tắt/ })).toBeInTheDocument()
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', metaKey: true })
     expect(screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })).toHaveFocus()
@@ -80,7 +81,7 @@ describe('CommandPalette recorder', () => {
   it('allows the footer to cancel recording and run the selected command', () => {
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
     const rows = screen.getAllByRole('option')
-    fireEvent.mouseMove(rows.find((row) => row.dataset.commandId === 'graph.export')!)
+    fireEvent.mouseMove(must(rows.find((row) => row.dataset.commandId === 'graph.export')))
     fireEvent.click(screen.getByRole('button', { name: /Thêm phím tắt/ }))
     const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })
     fireEvent.keyDown(recorder, { key: 'j', code: 'KeyJ', ctrlKey: true })
@@ -113,16 +114,16 @@ describe('CommandPalette chrome', () => {
       expect(row.querySelector('kbd')).not.toBeNull()
       expect(row.textContent).not.toMatch(/undefined/)
     }
-    const exportRow = rows.find((row) => row.dataset.commandId === 'graph.export')!
+    const exportRow = must(rows.find((row) => row.dataset.commandId === 'graph.export'))
     expect(exportRow.querySelector('kbd')).toHaveTextContent('—')
-    const settingsRow = rows.find((row) => row.dataset.commandId === 'settings.open')!
+    const settingsRow = must(rows.find((row) => row.dataset.commandId === 'settings.open'))
     expect(settingsRow.querySelector('kbd')).toHaveTextContent(formatKey(bindingFor('settings.open')))
   })
 
   it('offers add, change and run footer actions backed by real handlers', () => {
     vi.useFakeTimers()
     const input = screen.getByRole('combobox', { name: 'Bảng lệnh' })
-    const exportRow = screen.getAllByRole('option').find((row) => row.dataset.commandId === 'graph.export')!
+    const exportRow = must(screen.getAllByRole('option').find((row) => row.dataset.commandId === 'graph.export'))
     fireEvent.mouseMove(exportRow)
     fireEvent.click(screen.getByRole('button', { name: /Thêm phím tắt/ }))
     const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })

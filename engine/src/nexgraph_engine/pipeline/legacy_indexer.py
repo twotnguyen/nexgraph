@@ -231,6 +231,7 @@ def extract_file(root: Path, f: DiscoveredFile, *, transcript_dir: Path | None =
             # Che secret ngay khi vào đồ thị: tiêu đề/mục chép vào nhãn nút, và cùng chữ này được gửi LLM (GFY-08).
             x: FileExtraction = extract_document(f.rel_path, redact_doc_secrets(text), file_id=file_node.id)
         elif f.language == "dart":
+            assert source is not None
             x = extract_dart(f.rel_path, source, is_test=f.is_test)
         else:
             x = extract_generic(root, f.rel_path, f.language, is_test=f.is_test)
@@ -366,6 +367,246 @@ class Indexer:
         """Số tệp discovery đã bỏ theo lý do (`bundle`, `dense`) — vào kết quả job (PERF-L mục 3)."""
         return dict(self._skip_stats)
 
+    def _drain_completed_futures(
+        self,
+        futures: dict[int, Any],
+        batches: list[list[int]],
+        files: list[DiscoveredFile],
+        consume: Callable[[DiscoveredFile, ExtractedFile], None],
+    ) -> tuple[bool, int]:
+        """Nhặt kết quả các lô đã xong trong pool vừa bỏ; trả `(cancelled, drained_file_count)`."""
+        drained = 0
+        for b in list(futures):
+            finished = futures[b]
+            if not finished.done() or finished.cancelled():
+                continue
+            try:
+                extracted_batch = finished.result()
+            except (BrokenProcessPool, OSError, RuntimeError):
+                continue  # pool hỏng: lô này không có kết quả, gửi lại vòng sau
+            for k, extracted in enumerate(extracted_batch):
+                if self.cancel.is_set():
+                    return True, drained
+                consume(files[batches[b][k]], extracted)
+            del futures[b]
+            drained += len(batches[b])
+        return False, drained
+
+    def _run_pool_epoch(
+        self,
+        executor: ProcessPoolExecutor,
+        pending: list[int],
+        batches: list[list[int]],
+        files: list[DiscoveredFile],
+        workers: int,
+        consume: Callable[[DiscoveredFile, ExtractedFile], None],
+        consumed_ref: Callable[[], int],
+        total: int,
+        suspects: list[int],
+    ) -> tuple[bool, int, bool, bool, int, dict[int, Any]]:
+        """Chạy một vòng đời pool: trả `(cancelled, batch_files, crashed, submit_failed, abandoned, futures)`."""
+        futures: dict[int, Any] = {}
+        started: dict[int, float] = {}
+        crashed = submit_failed = False
+        abandoned = batch_files = 0
+        while (pending or futures) and not self.cancel.is_set():
+            try:
+                while pending and len(futures) < workers:
+                    b = pending.pop(0)
+                    try:
+                        futures[b] = executor.submit(
+                            _extract_batch, self.root, [files[i] for i in batches[b]], self.transcript_dir
+                        )
+                    except (BrokenProcessPool, OSError, RuntimeError):
+                        pending.insert(0, b)
+                        raise
+                    started[b] = time.monotonic()
+            except (BrokenProcessPool, OSError, RuntimeError):
+                submit_failed = True
+                break
+            wait(list(futures.values()), timeout=0.2)
+            for b in list(futures):
+                future = futures[b]
+                if future.done():
+                    try:
+                        extracted_batch = future.result()
+                    except (BrokenProcessPool, OSError, RuntimeError):
+                        if self.cancel.is_set():
+                            return True, batch_files, crashed, submit_failed, abandoned, futures
+                        self.on_progress(ProgressEvent(
+                            "structure", consumed_ref(), total,
+                            "Không dùng được tiến trình trích xuất; đang làm lại pool cho phần còn lại."))
+                        suspects.extend(batches[b])
+                        del futures[b]
+                        crashed = True
+                        break
+                    for k, extracted in enumerate(extracted_batch):
+                        if self.cancel.is_set():
+                            return True, batch_files, crashed, submit_failed, abandoned, futures
+                        consume(files[batches[b][k]], extracted)
+                    del futures[b]
+                    batch_files += len(batches[b])
+                elif time.monotonic() - started[b] >= batch_timeout_seconds([files[i] for i in batches[b]]):
+                    suspects.extend(batches[b])
+                    del futures[b]
+                    abandoned += 1
+            if crashed or submit_failed or abandoned >= workers:
+                break
+        return False, batch_files, crashed, submit_failed, abandoned, futures
+
+    def _run_parallel_batches(
+        self,
+        files: list[DiscoveredFile],
+        batches: list[list[int]],
+        workers: int,
+        consume: Callable[[DiscoveredFile, ExtractedFile], None],
+        consumed_ref: Callable[[], int],
+        total: int,
+    ) -> tuple[bool, list[int], list[int], int, bool]:
+        """Chạy pool song song; trả `(cancelled, pending, suspects, batch_files, gave_up)`."""
+        pending = list(range(len(batches)))
+        suspects: list[int] = []
+        pool_failures = 0
+        gave_up = False
+        batch_files = 0
+        if workers <= 1:
+            return False, pending, suspects, batch_files, gave_up
+
+        while pending and not self.cancel.is_set():
+            pool_executor: ProcessPoolExecutor | None = None
+            try:
+                pool_executor = ProcessPoolExecutor(max_workers=workers)
+            except (BrokenProcessPool, OSError, RuntimeError):
+                logger.warning("Bộ trích xuất song song gián đoạn; thử lại rồi đọc từng tệp", exc_info=True)
+                if pool_executor is not None:
+                    _kill_pool(pool_executor)
+                pool_failures += 1
+                if pool_failures >= 2:
+                    gave_up = True
+                    break
+                continue
+
+            crashed = submit_failed = False
+            abandoned = 0
+            futures: dict[int, Any] = {}
+            try:
+                cancelled, added_files, crashed, submit_failed, abandoned, futures = self._run_pool_epoch(
+                    pool_executor, pending, batches, files, workers, consume, consumed_ref, total, suspects
+                )
+                batch_files += added_files
+                if cancelled:
+                    return True, pending, suspects, batch_files, gave_up
+                if not submit_failed:
+                    pool_failures = 0
+            finally:
+                if crashed or submit_failed or abandoned:
+                    _kill_pool(pool_executor)
+                else:
+                    pool_executor.shutdown(wait=False, cancel_futures=True)
+
+            if crashed or submit_failed or abandoned:
+                cancelled, drained = self._drain_completed_futures(futures, batches, files, consume)
+                batch_files += drained
+                if cancelled:
+                    return True, pending, suspects, batch_files, gave_up
+                pending = sorted(futures) + pending
+                futures.clear()
+            if submit_failed:
+                pool_failures += 1
+                if pool_failures >= 2:
+                    gave_up = True
+                    break
+
+        if gave_up and pending:
+            for b in list(pending):
+                suspects.extend(batches[b])
+                pending.remove(b)
+        return False, pending, suspects, batch_files, gave_up
+
+    def _extract_in_isolated_worker(
+        self,
+        pool: ProcessPoolExecutor,
+        f: DiscoveredFile,
+        consumed_ref: Callable[[], int],
+        total: int,
+    ) -> tuple[str, ExtractedFile | None]:
+        """Chạy 1 tệp trong tiến trình con riêng; trả `('ok', x) | ('fallback', None) | ('timeout', None) | ('cancelled', None)`."""
+        try:
+            future = pool.submit(_extract_one, self.root, f, self.transcript_dir)
+        except (BrokenProcessPool, OSError, RuntimeError):
+            _kill_pool(pool)
+            self.on_progress(ProgressEvent(
+                "structure", consumed_ref(), total,
+                "Không dùng được tiến trình trích xuất; đang đọc trong tiến trình chính."))
+            return "fallback", None
+        deadline = time.monotonic() + FILE_EXTRACT_TIMEOUT_SECONDS
+        while not future.done() and not self.cancel.is_set() and time.monotonic() < deadline:
+            wait((future,), timeout=0.1)
+        if future.done():
+            try:
+                return "ok", future.result()
+            except (BrokenProcessPool, OSError, RuntimeError):
+                _kill_pool(pool)
+                self.on_progress(ProgressEvent(
+                    "structure", consumed_ref(), total,
+                    "Không dùng được tiến trình trích xuất; đang đọc trong tiến trình chính."))
+                return "fallback", None
+        _kill_pool(pool)
+        if self.cancel.is_set():
+            return "cancelled", None
+        return "timeout", None
+
+    def _run_serial_files(
+        self,
+        files: list[DiscoveredFile],
+        todo: list[int],
+        workers: int,
+        consume: Callable[[DiscoveredFile, ExtractedFile], None],
+        consumed_box: list[int],
+        total: int,
+    ) -> tuple[bool, int]:
+        """Đọc từng tệp còn lại (cô lập bằng tiến trình con khi workers > 1); trả `(cancelled, serial_files)`."""
+        serial_executor: ProcessPoolExecutor | None = None
+        isolated = workers > 1
+        serial_files = 0
+        try:
+            for i in todo:
+                if self.cancel.is_set():
+                    return True, serial_files
+                f = files[i]
+                x: ExtractedFile | None = None
+                if isolated and serial_executor is None:
+                    try:
+                        serial_executor = ProcessPoolExecutor(max_workers=1)
+                    except (BrokenProcessPool, OSError):
+                        isolated = False
+                        self.on_progress(ProgressEvent(
+                            "structure", consumed_box[0], total,
+                            "Không tạo được tiến trình trích xuất; đang đọc trong tiến trình chính."))
+                if serial_executor is not None:
+                    status, x = self._extract_in_isolated_worker(serial_executor, f, lambda: consumed_box[0], total)
+                    if status == "cancelled":
+                        serial_executor = None
+                        return True, serial_files
+                    if status == "fallback":
+                        serial_executor, isolated = None, False
+                    elif status == "timeout":
+                        serial_executor = None
+                        consumed_box[0] += 1
+                        self.on_progress(ProgressEvent(
+                            "structure", consumed_box[0], total,
+                            f"Bỏ qua {f.rel_path}: trích xuất quá {FILE_EXTRACT_TIMEOUT_SECONDS:g} giây"))
+                        continue
+                if x is None:
+                    x = extract_file(self.root, f, transcript_dir=self.transcript_dir, cancel=self.cancel)
+                if workers > 1:
+                    serial_files += 1
+                consume(f, x)
+        finally:
+            if serial_executor is not None:
+                serial_executor.shutdown(wait=False, cancel_futures=True)
+        return False, serial_files
+
     def _structure(self, run_id: int, files: list[DiscoveredFile]) -> bool:
         store, root = self.store, self.root
         total = len(files)
@@ -378,10 +619,9 @@ class Indexer:
         if IS_WINDOWS:
             workers = min(workers, 61)  # giới hạn ProcessPoolExecutor trên Windows
 
-        consumed = 0
+        consumed_box = [0]
 
         def _consume(f: DiscoveredFile, x: ExtractedFile) -> None:
-            nonlocal consumed
             store.add_file(run_id, x.rec)
             store.add_nodes(x.nodes)
             store.add_edges(x.edges)
@@ -402,214 +642,33 @@ class Indexer:
                                       label=parent.rsplit("/", 1)[-1], qualified_name=parent)])
                 contains.append((directory_node_id(grand) if grand else REPOSITORY_ID, directory_node_id(parent)))
                 parent = grand
-            consumed += 1
-            if consumed % COMMIT_EVERY == 0:
+            consumed_box[0] += 1
+            if consumed_box[0] % COMMIT_EVERY == 0:
                 store.commit()
-            self.on_progress(ProgressEvent("structure", consumed, total))
+            self.on_progress(ProgressEvent("structure", consumed_box[0], total))
 
-        # Lô quá hạn/pool hỏng KHÔNG hạ cả dự án xuống một worker (hồi quy PERF-L: một tệp 846 KB vượt hạn
-        # 20 s làm 87,5 % tệp của open-design chạy từng tệp, 534 s thay vì 177 s). Chỉ tệp của lô quá hạn đi
-        # đường từng-tệp có hạn riêng; phần còn lại chạy lại bằng pool MỚI cùng số worker.
         batches = extraction_batches(files)  # LPT: tệp lớn nhất trước (PERF-L mục 4)
-        pending = list(range(len(batches)))
-        suspects: list[int] = []
-        # `gave_up` chỉ dành cho lỗi HỆ THỐNG: tạo/gửi pool thất bại 2 lần liên tiếp (không spawn được
-        # tiến trình con, fd cạn, chính sách chặn). Lỗi của MỘT lô cụ thể không bao giờ đặt cờ này —
-        # nếu đặt, cả dự án rơi xuống 1 worker, đúng hồi quy PERF-L mà PR này diệt (review-53 I2/I4).
-        pool_failures = 0
-        gave_up = False
-        batch_files = 0
-        if workers > 1:
-            while pending and not self.cancel.is_set():
-                executor: ProcessPoolExecutor | None = None
-                try:
-                    executor = ProcessPoolExecutor(max_workers=workers)
-                except (BrokenProcessPool, OSError, RuntimeError):
-                    # Worker có thể không khởi động được hoặc bị hệ điều hành chặn.
-                    logger.warning("Bộ trích xuất song song gián đoạn; thử lại rồi đọc từng tệp", exc_info=True)
-                    if executor is not None:
-                        _kill_pool(executor)
-                    pool_failures += 1
-                    if pool_failures >= 2:
-                        gave_up = True
-                        break
-                    continue
-                futures: dict[int, Any] = {}
-                started: dict[int, float] = {}
-                crashed = submit_failed = False
-                abandoned = 0
-                try:
-                    while (pending or futures) and not self.cancel.is_set():
-                        # CHỈ nạp tối đa `workers` lô một lúc: một lô treo/crash chỉ làm mất phần đang chạy,
-                        # không phải cả hàng đợi phải gửi lại (review-53 Minor 1: 5 treo từng đọc lại 3,0×).
-                        try:
-                            while pending and len(futures) < workers:
-                                b = pending.pop(0)
-                                try:
-                                    futures[b] = executor.submit(_extract_batch, self.root,
-                                                                 [files[i] for i in batches[b]],
-                                                                 self.transcript_dir)
-                                except (BrokenProcessPool, OSError, RuntimeError):
-                                    pending.insert(0, b)
-                                    raise
-                                started[b] = time.monotonic()
-                        except (BrokenProcessPool, OSError, RuntimeError):
-                            submit_failed = True
-                            break
-                        pool_failures = 0  # gửi được lô: lỗi trước đó không phải lỗi hệ thống lặp lại
-                        wait(list(futures.values()), timeout=0.2)
-                        for b in list(futures):
-                            future = futures[b]
-                            if future.done():
-                                try:
-                                    extracted_batch = future.result()
-                                except (BrokenProcessPool, OSError, RuntimeError):
-                                    # Chỉ lỗi của pool bị bắt ở đây; lỗi trong `_consume`/`on_progress`
-                                    # phải nổi lên (Minor #27 N2).
-                                    if self.cancel.is_set():
-                                        return False
-                                    self.on_progress(ProgressEvent(
-                                        "structure", consumed, total,
-                                        "Không dùng được tiến trình trích xuất; đang làm lại pool cho phần còn lại."))
-                                    # Lô làm chết worker/pool hỏng: chỉ TỆP CỦA LÔ NÀY sang đường từng-tệp
-                                    # (review-53 I2). Các lô đang chạy dở chưa có kết quả: gửi lại sau.
-                                    suspects.extend(batches[b])
-                                    del futures[b]
-                                    crashed = True
-                                    break
-                                # Ngoài `try` của pool: lỗi của callback/ghi CSDL không được nuốt.
-                                for k, extracted in enumerate(extracted_batch):
-                                    if self.cancel.is_set():
-                                        return False
-                                    _consume(files[batches[b][k]], extracted)
-                                del futures[b]
-                                batch_files += len(batches[b])
-                            elif time.monotonic() - started[b] >= batch_timeout_seconds(
-                                    [files[i] for i in batches[b]]):
-                                # Quá hạn: tệp của lô này đi đường từng-tệp. KHÔNG cắt các lô đang chạy —
-                                # chúng vẫn xong trong pool này và được dùng lại (review-53 Minor 1).
-                                suspects.extend(batches[b])
-                                del futures[b]
-                                abandoned += 1
-                        if crashed or submit_failed:
-                            break
-                        if abandoned >= workers:
-                            # Mọi worker đều đang treo: giữ pool chỉ làm các lô sau quá hạn oan.
-                            break
-                finally:
-                    if crashed or submit_failed or abandoned:
-                        _kill_pool(executor)  # dừng tiến trình con đang treo trước khi làm pool mới
-                    else:
-                        executor.shutdown(wait=False, cancel_futures=True)
-                if crashed or submit_failed or abandoned:
-                    # Nhặt kết quả các lô ĐÃ XONG trong pool vừa bỏ; chỉ lô chưa có kết quả mới gửi lại.
-                    for b in list(futures):
-                        finished = futures[b]
-                        if not finished.done() or finished.cancelled():
-                            continue
-                        try:
-                            extracted_batch = finished.result()
-                        except (BrokenProcessPool, OSError, RuntimeError):
-                            continue  # pool hỏng: lô này không có kết quả, gửi lại vòng sau
-                        for k, extracted in enumerate(extracted_batch):
-                            if self.cancel.is_set():
-                                return False
-                            _consume(files[batches[b][k]], extracted)
-                        del futures[b]
-                        batch_files += len(batches[b])
-                    pending = sorted(futures) + pending
-                    futures.clear()
-                if submit_failed:
-                    pool_failures += 1
-                    if pool_failures >= 2:
-                        gave_up = True
-                        break
-            if gave_up and pending:
-                # Lỗi hệ thống lặp lại (không tạo/gửi được pool): phần còn lại đi đường từng-tệp.
-                for b in list(pending):
-                    suspects.extend(batches[b])
-                    pending.remove(b)
+        cancelled, pending, suspects, batch_files, gave_up = self._run_parallel_batches(
+            files, batches, workers, _consume, lambda: consumed_box[0], total
+        )
+        if cancelled:
+            return False
 
         remaining = [i for b in pending for i in batches[b]]
         todo = suspects + remaining
-        # Chỉ báo "gián đoạn" khi thật sự có lớp song song bị mất. `workers == 1` (mọi dự án < 200 tệp,
-        # mặc định trên Windows) chưa từng có pool song song nên đây không phải gián đoạn — bản trước
-        # phát câu này ngay 0/N ở mọi lần index một worker (review-53 I3).
-        # E10 mục 2: phần từng-tệp nhỏ (ví dụ 16/5.644 tệp) chỉ ghi log + telemetry, không hiện banner.
         if workers > 1 and todo and not self.cancel.is_set():
             noticeable = serial_fallback_is_noticeable(len(todo), total, pool_broken=gave_up)
             logger.log(logging.WARNING if noticeable else logging.INFO,
                        "Đọc từng-tệp %d/%d tệp sau sự cố trích xuất song song (workers=%d, pool hỏng=%s,"
                        " báo người dùng=%s)", len(todo), total, workers, gave_up, noticeable)
             if noticeable:
-                self.on_progress(ProgressEvent("structure", consumed, total,
+                self.on_progress(ProgressEvent("structure", consumed_box[0], total,
                                                "Bộ trích xuất song song gián đoạn. Đang đọc tiếp các tệp còn lại."))
 
-        # Mỗi tệp còn lại chạy trong tiến trình con để tệp treo không treo cả engine; chỉ khi không dùng được
-        # tiến trình con mới đọc trong tiến trình chính.
-        executor: ProcessPoolExecutor | None = None
-        isolated = workers > 1
-        serial_files = 0
-        try:
-            for i in todo:
-                if self.cancel.is_set():
-                    return False
-                f = files[i]
-                x = None
-                pool = executor
-                if isolated and pool is None:
-                    try:
-                        pool = executor = ProcessPoolExecutor(max_workers=1)
-                    except (BrokenProcessPool, OSError):
-                        isolated = False
-                        self.on_progress(ProgressEvent(
-                            "structure", consumed, total,
-                            "Không tạo được tiến trình trích xuất; đang đọc trong tiến trình chính."))
-                if pool is not None:
-                    try:
-                        future = pool.submit(_extract_one, self.root, f, self.transcript_dir)
-                    except (BrokenProcessPool, OSError, RuntimeError):
-                        # Hết fd/process hay bị chính sách chặn (OSError), pool đã hỏng hoặc đã đóng
-                        # (BrokenProcessPool/RuntimeError): bỏ pool và đọc tệp này ngay trong tiến trình chính.
-                        _kill_pool(pool)
-                        executor, isolated = None, False
-                        self.on_progress(ProgressEvent(
-                            "structure", consumed, total,
-                            "Không dùng được tiến trình trích xuất; đang đọc trong tiến trình chính."))
-                    else:
-                        deadline = time.monotonic() + FILE_EXTRACT_TIMEOUT_SECONDS
-                        while not future.done() and not self.cancel.is_set() and time.monotonic() < deadline:
-                            wait((future,), timeout=0.1)
-                        if future.done():
-                            try:
-                                x = future.result()
-                            except (BrokenProcessPool, OSError, RuntimeError):
-                                _kill_pool(pool)
-                                executor, isolated = None, False
-                                self.on_progress(ProgressEvent(
-                                    "structure", consumed, total,
-                                    "Không dùng được tiến trình trích xuất; đang đọc trong tiến trình chính."))
-                        else:  # quá hạn hoặc bị huỷ: dừng tiến trình con, bỏ qua tệp và đi tiếp
-                            _kill_pool(pool)
-                            executor = None
-                            if self.cancel.is_set():
-                                return False
-                            consumed += 1
-                            self.on_progress(ProgressEvent(
-                                "structure", consumed, total,
-                                f"Bỏ qua {f.rel_path}: trích xuất quá {FILE_EXTRACT_TIMEOUT_SECONDS:g} giây"))
-                            continue
-                if x is None:
-                    x = extract_file(self.root, f, transcript_dir=self.transcript_dir, cancel=self.cancel)
-                if workers > 1:  # chỉ đếm là "phải đọc từng-tệp vì sự cố" khi đáng lẽ chạy song song
-                    serial_files += 1
-                _consume(f, x)
-        finally:
-            if executor is not None:
-                executor.shutdown(wait=False, cancel_futures=True)
+        cancelled, serial_files = self._run_serial_files(files, todo, workers, _consume, consumed_box, total)
+        if cancelled:
+            return False
 
-        # Số worker THẬT SỰ xử lý phần lớn tệp (bảng NFR cần số này, không phải số cấu hình), và cờ cho
-        # biết đã có tệp phải đi đường từng-tệp vì lô quá hạn/pool hỏng (PERF-L mục 4).
         self._workers_effective = workers if workers > 1 and batch_files >= serial_files else 1
         self._fallback_serial = workers > 1 and (bool(suspects) or serial_files > 0)
         self._parallel_files, self._serial_files = batch_files, serial_files

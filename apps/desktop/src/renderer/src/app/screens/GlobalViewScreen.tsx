@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GlobalGraph, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import { GraphCanvas } from '../../features/graph/GraphCanvas'
 import { kindLabel } from '../../features/graph/kindStyle'
@@ -25,16 +25,19 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
   const [notice, setNotice] = useState<Message | null>(null)
   const [exporting, setExporting] = useState(false)
   const key = projectIds.join(',')
+  const projectIdsRef = useRef(projectIds)
+  projectIdsRef.current = projectIds
 
   useEffect(() => {
+    void key
     let alive = true
     setGraph(null)
     setError(null)
-    window.nexgraph.globalGraph.graph(projectIds, LIMIT).then(
+    window.nexgraph.globalGraph.graph(projectIdsRef.current, LIMIT).then(
       (g) => { if (alive) setGraph(g) },
       (err: unknown) => { if (alive) setError(errorMsg(err)) })
     return () => { alive = false }
-  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key])
 
   async function search() {
     if (!q.trim()) return

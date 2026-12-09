@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { must } from '../../test-utils'
 import { CommandPaletteHost } from '../../app/layout/CommandPalette'
 import { rankFiles } from '../ui/FileFinder'
 import { KeymapEditor } from '../../features/settings/KeymapEditor'
@@ -75,8 +76,8 @@ describe('bảng lệnh và phím tắt', () => {
   it('ghi phím mới ở trang Phím tắt thì phím đó chạy lệnh; phím cũ bị gỡ khỏi lệnh khác', () => {
     const exported = vi.fn()
     render(<><Probe onExport={exported} /><KeymapEditor /></>)
-    const row = document.querySelector('tr[data-command-id="graph.export"]')!
-    fireEvent.click(row.querySelector('button')!)
+    const row = must(document.querySelector('tr[data-command-id="graph.export"]'))
+    fireEvent.click(must(row.querySelector('button')))
     const recorder = screen.getByRole('textbox', { name: 'Nhấn tổ hợp phím mới' })
     fireEvent.keyDown(recorder, { key: ',', code: 'Comma', ctrlKey: true })
     fireEvent.keyDown(recorder, { key: 'Enter' })
@@ -84,7 +85,7 @@ describe('bảng lệnh và phím tắt', () => {
     expect(bindingFor('settings.open')).toBe('') // trước đó giữ mod+,
     press({ key: ',', code: 'Comma', ctrlKey: true })
     expect(exported).toHaveBeenCalledOnce()
-    expect(JSON.parse(localStorage.getItem('nexgraph.keybindings')!)).toEqual({ 'graph.export': 'mod+,', 'settings.open': '' })
+    expect(JSON.parse(localStorage.getItem('nexgraph.keybindings') ?? 'null')).toEqual({ 'graph.export': 'mod+,', 'settings.open': '' })
   })
 
   it('hợp âm hai bước chỉ chạy khi bấm đủ hai phím', () => {
@@ -113,7 +114,7 @@ describe('khớp mờ', () => {
   it('khớp dãy con không dấu và ưu tiên đầu từ', () => {
     expect(fuzzyMatch('cd', 'Mở cài đặt')?.positions).toEqual([3, 7])
     expect(fuzzyMatch('xyz', 'Mở cài đặt')).toBeNull()
-    expect(fuzzyMatch('ws', 'WorkspaceScreen')!.score).toBeGreaterThan(fuzzyMatch('ws', 'blowsup')!.score)
+    expect(must(fuzzyMatch('ws', 'WorkspaceScreen')).score).toBeGreaterThan(must(fuzzyMatch('ws', 'blowsup')).score)
   })
 
   it('tìm tệp ưu tiên khớp tên tệp hơn khớp thư mục', () => {

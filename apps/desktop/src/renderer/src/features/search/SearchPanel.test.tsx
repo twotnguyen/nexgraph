@@ -7,7 +7,7 @@ import { installNexgraph } from '../../test-utils'
 import { SearchPanel } from './SearchPanel'
 
 const gnode = (id: string, over: Partial<GraphNode> = {}): GraphNode => ({
-  id, kind: 'method', label: id.split('::').pop()!.split('#')[0].split('.').pop()!, qualified_name: id, language: 'dart', file: 'lib/a.dart',
+  id, kind: 'method', label: (id.split('::').pop() ?? id).split('#')[0].split('.').pop() ?? id, qualified_name: id, language: 'dart', file: 'lib/a.dart',
   line_start: 12, line_end: 20, is_test: false, origin: 'ast', signature: null, community: null, ...over
 })
 const hit = (id: string, score = 1, over: Partial<GraphNode> = {}): SearchHit => ({ node: gnode(id, over), score })

@@ -44,7 +44,7 @@ describe('ApprovalCard', () => {
     expect(mocks.create).toHaveBeenCalledWith(expect.anything(), { before: 'old', after: 'new', language: 'typescript', compact: true })
     await userEvent.click(screen.getByRole('button', { name: 'Xem diff ở giữa' }))
     expect(inspect).toHaveBeenCalledWith(request)
-    const editor = mocks.create.mock.results.at(-1)!.value
+    const editor = mocks.create.mock.results.at(-1)?.value
     unmount()
     expect(editor.dispose).toHaveBeenCalledOnce()
   })

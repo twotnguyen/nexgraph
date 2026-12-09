@@ -62,7 +62,7 @@ export function IndexingStepper({ activeIndex, completed, halted = false }: { ac
           : idx === activeIndex ? 'active'
           : 'pending'
         return (
-          <li key={idx} className="idx-step" data-status={status}>
+          <li key={label} className="idx-step" data-status={status}>
             <span className="idx-step-badge" aria-hidden="true">
               {status === 'done' ? <Icon name="check" size={10} /> : idx + 1}
             </span>

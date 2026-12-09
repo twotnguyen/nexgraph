@@ -77,7 +77,7 @@ export function detectProjectCommands(root: string): ProjectCommands {
     if (scripts && typeof scripts === 'object' && !Array.isArray(scripts)) {
       for (const [name, command] of Object.entries(scripts)) {
         if (typeof command !== 'string' || !/^(test(?::[\w.-]+)?|typecheck|check|lint|build)$/.test(name)) continue
-        commands.push({ id: 'script:' + name, label: name, executable: packageManager ?? 'npm', args: ['run', name], cwd: '.', timeoutMs: DEFAULT_TIMEOUT })
+        commands.push({ id: `script:${name}`, label: name, executable: packageManager ?? 'npm', args: ['run', name], cwd: '.', timeoutMs: DEFAULT_TIMEOUT })
       }
     }
   }
@@ -141,9 +141,9 @@ function resolveExecutable(executable: string): { executable: string; prefix: st
   const paths = isAbsolute(executable) || /[\\/]/.test(executable)
     ? [resolve(executable)] : (process.env.Path ?? process.env.PATH ?? '').split(delimiter).map((p) => join(p, executable))
   for (const path of paths) {
-    const native = [path, path + '.exe'].find((file) => existsSync(file) && !/\.(cmd|bat)$/i.test(file))
+    const native = [path, `${path}.exe`].find((file) => existsSync(file) && !/\.(cmd|bat)$/i.test(file))
     if (native) return { executable: native, prefix: [] }
-    const batch = /\.(cmd|bat)$/i.test(path) ? path : path + '.cmd'
+    const batch = /\.(cmd|bat)$/i.test(path) ? path : `${path}.cmd`
     if (!existsSync(batch)) continue
     const base = dirname(batch)
     const entry = name === 'pnpm' ? [join(base, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'), join(base, 'node_modules', 'corepack', 'dist', 'pnpm.js')]
@@ -340,7 +340,7 @@ export class TaskExecution {
       child.once('error', (error) => {
         clearTimeout(timer)
         this.signal.removeEventListener('abort', abort)
-        reject(new Error('Không chạy được lệnh ' + command.executable + ': ' + error.message))
+        reject(new Error(`Không chạy được lệnh ${command.executable}: ${error.message}`))
       })
       child.once('close', async (exitCode) => {
         clearTimeout(timer)

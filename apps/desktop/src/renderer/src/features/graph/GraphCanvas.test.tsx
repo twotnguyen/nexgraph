@@ -27,7 +27,7 @@ beforeAll(() => {
   // React Flow cần các API của trình duyệt mà jsdom không có.
   class RO { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal('ResizeObserver', RO)
-  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; constructor() {} })
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
 })
 
 const gnode = (id: string, over: Partial<GraphNode> = {}): GraphNode => ({

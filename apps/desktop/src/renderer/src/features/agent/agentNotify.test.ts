@@ -47,7 +47,7 @@ describe('cài đặt thông báo', () => {
     setNotifyPrefs({ sound: true })
     setNotifyPrefs({ notify: false })
     expect(getNotifyPrefs()).toEqual({ notify: false, sound: true })
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ notify: false, sound: true })
+    expect(JSON.parse(localStorage.getItem(KEY) ?? 'null')).toEqual({ notify: false, sound: true })
     vi.resetModules() // nạp lại module = khởi động lại app: nó phải đọc lại từ localStorage
     const reopened = await import('./agentNotify')
     expect(reopened.getNotifyPrefs()).toEqual({ notify: false, sound: true })

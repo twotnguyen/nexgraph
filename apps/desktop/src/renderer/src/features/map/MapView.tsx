@@ -53,6 +53,8 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
   const parent = crumbs[crumbs.length - 1].id
 
   useEffect(() => {
+    void revision
+    void retry
     let alive = true
     setData(null)
     setError(null)
@@ -69,6 +71,7 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
   }, [projectId, parent, revision, retry])
 
   useEffect(() => {
+    void revision
     let alive = true
     window.nexgraph.graph.cycles(projectId, 20).then((c) => alive && setCycles(c)).catch(() => {})
     return () => { alive = false }

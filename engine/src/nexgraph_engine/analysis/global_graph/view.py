@@ -1,6 +1,7 @@
 """Đọc graph chung (W8): tìm kiếm gộp, graph gộp chỉ đọc cho "Xem chung", xuất graph.json gộp như `merge-graphs`."""
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 
 from nexgraph_engine.analysis.bridge.to_nx import _top_by_degree, build_nx
@@ -43,10 +44,8 @@ def graph_global(members: list[Member], cross: list[dict], limit: int) -> dict:
         forced += [e["id_nut_dich"] for e in cross if e["du_an_dich"] == m.project_id]
         forced_pks = []
         for node_id in dict.fromkeys(forced):
-            try:
+            with suppress(KeyError):  # cạnh cũ trỏ tới nút đã mất sau lần index mới: bỏ, lần relink sau sẽ dọn
                 forced_pks.append(store.pk_of(node_id))
-            except KeyError:  # cạnh cũ trỏ tới nút đã mất sau lần index mới: bỏ, lần relink sau sẽ dọn
-                pass
         truncated |= len(forced_pks) > budget
         forced_pks = forced_pks[:max(0, budget)]
         budget -= len(forced_pks)

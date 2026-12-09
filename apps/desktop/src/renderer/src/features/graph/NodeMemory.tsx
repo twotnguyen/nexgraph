@@ -14,13 +14,19 @@ export function NodeMemory({ projectId, nodeId }: { projectId: string; nodeId: s
   const [reload, setReload] = useState(0)
 
   useEffect(() => {
+    void reload
     let alive = true
     window.nexgraph.memory.recall(projectId, { node: nodeId })
       .then((r) => alive && setData(r))
       .catch(() => alive && setData({ memories: [] }))
     return () => { alive = false }
   }, [projectId, nodeId, reload])
-  useEffect(() => { setNote(null); setText('') }, [projectId, nodeId])
+  useEffect(() => {
+    void projectId
+    void nodeId
+    setNote(null)
+    setText('')
+  }, [projectId, nodeId])
 
   const add = async (e: FormEvent) => {
     e.preventDefault()

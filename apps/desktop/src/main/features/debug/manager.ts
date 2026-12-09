@@ -171,8 +171,9 @@ export class DebugManager {
         cwd: root, env: debugEnv({ PYTHONPATH: adapterDir(this.adaptersBase, 'python') }), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true
       })
       adapter.on('error', () => {})
-      client = new DapClient(adapter.stdout!, adapter.stdin!)
-      adapter.stdin!.on('error', () => {})
+      if (!adapter.stdout || !adapter.stdin) throw fail('adapter_exit', 'debugpy.adapter không mở được stdio')
+      client = new DapClient(adapter.stdout, adapter.stdin)
+      adapter.stdin.on('error', () => {})
     }
     const session: Session = { spec, root, supportsRestart: false, supportsModules: false, supportsLoadedSources: false, state: 'starting', adapter, control: client, clients: [client], sockets, breakpoints, threadWaiters: new Set() }
     this.session = session
@@ -218,7 +219,8 @@ export class DebugManager {
         const onExit = () => { cleanup(); reject(fail('adapter_exit', 'js-debug đã dừng')) }
         const onError = () => { cleanup(); reject(fail('adapter_exit', 'js-debug đã dừng')) }
         const timer = setTimeout(() => { cleanup(); reject(fail('adapter_timeout', 'js-debug không khởi động')) }, this.adapterTimeoutMs)
-        adapter.stdout!.on('data', onData)
+        if (!adapter.stdout) { cleanup(); reject(fail('adapter_exit', 'js-debug không mở được stdout')); return }
+        adapter.stdout.on('data', onData)
         adapter.once('exit', onExit)
         adapter.once('error', onError)
       })

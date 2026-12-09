@@ -31,7 +31,8 @@ const enabledButton = async (name: string) => {
   return button
 }
 const clickAction = (button: HTMLElement) => {
-  fireEvent.mouseOver(button.closest('li')!)
+  const row = button.closest('li')
+  if (row) fireEvent.mouseOver(row)
   fireEvent.click(button)
 }
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })

@@ -47,7 +47,7 @@ it('stage tất cả bỏ qua xung đột và mở tệp xung đột trong edito
 })
 
 it('giữ tuỳ chọn Amend tắt khi commit cuối đã biết trên remote', async () => {
-  const { git } = setup({ ...status, conflicts: [], lastCommit: { ...status.lastCommit!, pushed: true } })
+  const { git } = setup({ ...status, conflicts: [], lastCommit: status.lastCommit ? { ...status.lastCommit, pushed: true } : null })
   await screen.findByText('staged.txt')
   fireEvent.click(screen.getByRole('button', { name: 'Tuỳ chọn commit' }))
   expect(screen.getByRole('menuitem', { name: 'Sửa commit cuối' })).toBeDisabled()
@@ -127,7 +127,7 @@ it('giữ tuỳ chọn hiển thị qua localStorage khi reload panel', async ()
     fireEvent.click(screen.getByRole('button', { name: 'Tuỳ chọn hiển thị' }))
     fireEvent.click(screen.getByRole('menuitem', { name }))
   }
-  expect(JSON.parse(localStorage.getItem('nexgraph.git.view:p1')!)).toEqual({ layout: 'list', sort: 'name', group: 'directory' })
+  expect(JSON.parse(localStorage.getItem('nexgraph.git.view:p1') ?? 'null')).toEqual({ layout: 'list', sort: 'name', group: 'directory' })
   unmount()
   setup()
   await screen.findByText('staged.txt')

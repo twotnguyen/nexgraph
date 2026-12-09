@@ -125,7 +125,7 @@ def propagate(conn: sqlite3.Connection, seeds: list[str]) -> tuple[list[Impacted
         frontier = {pk: sc for pk, sc in nxt.items() if best[pk] == (sc, depth)}
     ordered = sorted(best.items(), key=lambda kv: (-kv[1][0], kv[1][1], kv[0]))
     pks = [pk for pk, _ in ordered]
-    by_pk = dict(zip(pks, _nodes(conn, pks))) if pks else {}
+    by_pk = dict(zip(pks, _nodes(conn, pks), strict=True)) if pks else {}
     items = [Impacted(by_pk[pk], round(sc, 6), d) for pk, (sc, d) in ordered]
     items.sort(key=lambda i: (-i.score, i.hops, i.node.id))
     return items, truncated

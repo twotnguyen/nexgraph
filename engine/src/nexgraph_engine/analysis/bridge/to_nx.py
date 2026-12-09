@@ -104,8 +104,11 @@ def _top_by_degree(store: GraphStore, pks: list[int], limit: int) -> list[int]:
     return sorted(pks, key=lambda pk: (-degree[pk], pk))[:limit]
 
 
-def build_nx(store: GraphStore, scope: Scope = Scope(), keep_file: Callable[[str], bool] | None = None) -> BridgeGraph:
+def build_nx(store: GraphStore, scope: Scope | None = None,
+             keep_file: Callable[[str], bool] | None = None) -> BridgeGraph:
     """`keep_file`: bỏ nút của tệp bị chặn với AI (resource MCP); cộng đồng có nút bị bỏ mất nhãn để tên không lộ."""
+    if scope is None:
+        scope = Scope()
     conn = store.conn
     pks = _candidate_pks(store, scope)
     truncated = len(pks) > scope.limit

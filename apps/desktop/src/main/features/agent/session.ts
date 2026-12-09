@@ -185,7 +185,10 @@ const activeSecrets = new Set<string>()
 export const rememberSecret = (key?: string | null): void => {
   if (!key || key.length < 6) return
   activeSecrets.add(key)
-  if (activeSecrets.size > 32) activeSecrets.delete(activeSecrets.values().next().value!)
+  if (activeSecrets.size > 32) {
+    const oldest = activeSecrets.values().next().value
+    if (oldest !== undefined) activeSecrets.delete(oldest)
+  }
 }
 
 /**
@@ -197,7 +200,7 @@ export const cleanAgentText = (raw: string, limit = 32_000): string => {
   for (const secret of activeSecrets) s = s.split(secret).join('***')
   return s
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '***')
-    .replace(/\b(sk-|gsk_|AIza|xoxb-|ghp_)[A-Za-z0-9_\-]{6,}/gi, '$1***')
+    .replace(/\b(sk-|gsk_|AIza|xoxb-|ghp_)[A-Za-z0-9_-]{6,}/gi, '$1***')
     .replace(/\bBearer\s+\S+/gi, 'Bearer ***')
     .slice(0, limit)
 }
@@ -556,7 +559,7 @@ export class AgentService {
     const root = realpathSync.native(await this.deps.rootOf(projectId))
     const scope = this.scope(projectId, root, recipient)
     const directory = this.store.directory(scope)
-    const manifest = join(directory, 'tasks', taskId + '.json')
+    const manifest = join(directory, 'tasks', `${taskId}.json`)
     if (!existsSync(manifest)) throw new AgentError('task_not_found', 'Tác vụ không thuộc hội thoại của tài khoản và dự án hiện tại')
     const task = JSON.parse(readFileSync(manifest, 'utf8')) as AgentTask
     if (task.id !== taskId || !this.store.list(this.scope(projectId, root, recipient)).some((item) => item.id === task.sessionId)) {
@@ -672,8 +675,8 @@ export class AgentService {
         entry.stored.manager.appendCustomEntry('nexgraph_input', { text: cleanAgentText(text, 200_000), context: context.items })
         this.store.touch(entry.stored, recipient.model.id, cleanAgentText(text, 200_000))
         const planning = modeInstruction(this.getMode(projectId))
-        const planningNote = planning ? '\n\n' + planning : ''
-        const result = await this.run(projectId, entry, recipient.model, text + planningNote + (context.prompt ? '\n\n' + context.prompt : ''), active, images)
+        const planningNote = planning ? `\n\n${planning}` : ''
+        const result = await this.run(projectId, entry, recipient.model, `${text}${planningNote}${context.prompt ? `\n\n${context.prompt}` : ''}`, active, images)
         if (active()) {
           const completed = result.type === 'done'
           const error = result.type === 'error' ? result.message : undefined
@@ -908,15 +911,16 @@ export class AgentService {
       modelRuntime: recipient.modelRuntime, model: recipient.model,
       beforeModelTurn: () => {
         this.assertTaskCurrent(projectId, entry)
-        const task = entry.task!
+        const task = entry.task
+        if (!task) throw new AgentError('ai_cancelled', 'Đã dừng')
         const tokens = entry.taskUsage.inputTokens + entry.taskUsage.outputTokens + entry.taskUsage.cacheReadTokens + entry.taskUsage.cacheWriteTokens
         if (tokens >= task.limits.maxTokens) {
           this.limit(projectId, entry, 'Đã đạt ngân sách token của tác vụ')
-          throw new AgentError('agent_limit', entry.limitError!)
+          throw new AgentError('agent_limit', entry.limitError ?? 'Đã đạt ngân sách token của tác vụ')
         }
         if (task.turns >= task.limits.maxTurns) {
           this.limit(projectId, entry, 'Đã đạt giới hạn số lượt gọi mô hình của tác vụ')
-          throw new AgentError('agent_limit', entry.limitError!)
+          throw new AgentError('agent_limit', entry.limitError ?? 'Đã đạt giới hạn số lượt gọi mô hình của tác vụ')
         }
         task.turns++
         this.persistTask(projectId, entry)

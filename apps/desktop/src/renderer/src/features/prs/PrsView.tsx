@@ -104,6 +104,7 @@ export function PrsView({ projectId, onOpenNode }: Props) {
   const [triage, setTriage] = useState(false)
 
   useEffect(() => {
+    void retry
     let alive = true
     setList(null)
     setError(null)

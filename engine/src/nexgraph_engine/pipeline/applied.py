@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import suppress
 from pathlib import Path
 
 from nexgraph_engine.core.schema.db import UnsafeDatabasePathError, ensure_safe_nexgraph_path
@@ -53,10 +54,8 @@ def read_manifest(path: Path) -> dict | None:
 
 def forget_applied(root: Path, *, out_dir: Path | None = None) -> None:
     """Graph.db sắp không còn khớp manifest nào đã biết (job đầy đủ bắt đầu)."""
-    try:
+    with suppress(FileNotFoundError):
         _out_path(root, APPLIED_MANIFEST, out_dir=out_dir).unlink()
-    except FileNotFoundError:
-        pass
 
 
 def mark_applied(root: Path, manifest: dict | None = None, *, out_dir: Path | None = None) -> None:

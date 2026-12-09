@@ -9,10 +9,10 @@ import { GENERATED_DIRS, replaceText, searchText } from './text-search'
 /** Cây tệp, đọc/ghi, thao tác tệp, tìm tệp (⌘P) và tìm/thay văn bản trong dự án. */
 export function registerFilesIpc(ctx: IpcContext): void {
   const { on, listProjects, rootOf } = ctx
-  const fsh = fsHandlers(listProjects)
+  const fsh = fsHandlers(listProjects, rootOf)
   on('fs:list', fsh.list)
   on('fs:read', fsh.read)
-  const fsOps = projectOperations(listProjects, shell)
+  const fsOps = projectOperations(listProjects, shell, rootOf)
   on('fs:create-file', fsOps.createFile)
   on('fs:create-dir', fsOps.createDir)
   on('fs:rename', fsOps.rename)

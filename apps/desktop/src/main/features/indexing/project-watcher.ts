@@ -3,8 +3,8 @@ import { shouldIgnore } from '../../platform/ignore'
 
 export interface WatcherOptions {
   root: string
-  /** Gọi sau khi các sự kiện đã được gộp; thường là `EngineApi.refresh`. */
-  onFlush: () => Promise<void | 'retry'>
+  /** Gọi sau khi các sự kiện đã được gộp; trả `'retry'` để hẹn chạy lại, thường là `EngineApi.refresh`. */
+  onFlush: () => Promise<unknown>
   onError?: (e: Error) => void
   debounceMs?: number
   maxWaitMs?: number

@@ -86,20 +86,24 @@ function editorFixture(initial: string, initiallyReadOnly = false) {
 }
 
 const conflict = '<<<<<<< HEAD\nmình\n=======\nhọ\n>>>>>>> branch\n'
-const button = (host: HTMLElement, label: string) => Array.from(host.querySelectorAll('button')).find((item) => item.textContent === label)!
+const button = (host: HTMLElement, label: string) => {
+  const found = Array.from(host.querySelectorAll('button')).find((item) => item.textContent === label)
+  if (!found) throw new Error(`missing button ${label}`)
+  return found
+}
 
 afterEach(() => { document.body.replaceChildren() })
 
 describe('conflict editor widgets', () => {
   it('exposes labeled buttons above each block and applies one isolated edit', () => {
-    const f = editorFixture(conflict + 'giữa\n' + conflict)
+    const f = editorFixture(`${conflict}giữa\n${conflict}`)
     const dispose = attachConflictWidgets(f.editor)
     expect(f.host.querySelectorAll('[role="group"]')).toHaveLength(2)
     expect(f.host.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe('Giải quyết xung đột ở dòng 1')
     expect(Array.from(f.zones.values(), (zone) => zone.afterLineNumber)).toEqual([0, 6])
     const second = f.host.querySelectorAll('[role="group"]')[1] as HTMLElement
     button(second, 'Dùng bản kia').click()
-    expect(f.getText()).toBe(conflict + 'giữa\nhọ\n')
+    expect(f.getText()).toBe(`${conflict}giữa\nhọ\n`)
     expect(f.stats).toEqual({ edits: 1, stops: 2 })
     expect(f.host.querySelectorAll('[role="group"]')).toHaveLength(1)
     dispose()
@@ -109,9 +113,9 @@ describe('conflict editor widgets', () => {
     const f = editorFixture(conflict)
     const dispose = attachConflictWidgets(f.editor)
     const stale = button(f.host, 'Dùng bản của mình')
-    f.setText('đầu\n' + conflict)
+    f.setText(`đầu\n${conflict}`)
     stale.click()
-    expect(f.getText()).toBe('đầu\n' + conflict)
+    expect(f.getText()).toBe(`đầu\n${conflict}`)
     button(f.host, 'Dùng cả hai').click()
     expect(f.getText()).toBe('đầu\nmình\nhọ\n')
     dispose()
@@ -138,7 +142,7 @@ describe('conflict editor widgets', () => {
     firstDispose()
     expect(f.host.querySelectorAll('button')).toHaveLength(3)
     expect(f.zones.size).toBe(1)
-    f.setText('đầu\n' + conflict)
+    f.setText(`đầu\n${conflict}`)
     expect(f.host.querySelectorAll('button')).toHaveLength(3)
     dispose()
     expect(f.host.querySelectorAll('button')).toHaveLength(0)

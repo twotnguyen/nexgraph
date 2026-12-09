@@ -6,6 +6,7 @@ tìm trên bản đã che nên không dò được giá trị secret.
 """
 import os
 import time
+from contextlib import suppress
 
 import pytest
 
@@ -48,10 +49,8 @@ def project(api, tmp_path):
     (root / "blob.bin").write_bytes(b"\x00\x01login\x00")
     outside = tmp_path / "ngoai.py"
     outside.write_text(f"X = '{ENV_VALUE}'\n", encoding="utf-8")
-    try:
+    with suppress(OSError, NotImplementedError):  # Windows không có quyền tạo symlink
         os.symlink(outside, root / "link.py")
-    except (OSError, NotImplementedError):  # Windows không có quyền tạo symlink
-        pass
     _index(api, root, ["private"])
     return build_server(root, tmp_path / "appdata"), root
 

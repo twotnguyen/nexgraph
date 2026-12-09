@@ -48,7 +48,7 @@ describe('chế độ xem trang đồ thị', () => {
 
     const { container } = render(<GraphPagesView projectId="pid-1" status={status()} revision={0} />)
     expect(container.querySelectorAll('webview')).toHaveLength(1)
-    await act(async () => { within(container).getAllByRole('tab').find((el) => el.textContent === 'Luồng gọi')!.click() })
+    await act(async () => { within(container).getAllByRole('tab').find((el) => el.textContent === 'Luồng gọi')?.click() })
     expect(container.querySelectorAll('webview')).toHaveLength(1)
     expect(container.querySelector('webview')?.getAttribute('src')).toBe('nxpage://pid-1/demo-callflow.html')
   })

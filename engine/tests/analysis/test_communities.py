@@ -16,7 +16,7 @@ def write(root: Path, rel: str, text: str) -> None:
 
 def clique(root: Path, folder: str, names=("a", "b", "c")) -> None:
     """Ba tệp import chặt lẫn nhau trong một thư mục."""
-    for i, n in enumerate(names):
+    for n in names:
         others = [m for m in names if m != n]
         write(root, f"{folder}/{n}.dart", "".join(f"import '{m}.dart';\n" for m in others) + f"class C{folder.replace('/', '_')}{n.upper()} {{}}\n")
 

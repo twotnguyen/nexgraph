@@ -174,20 +174,14 @@ def load_graph_json(graph_json_path: Path) -> dict:
     return data
 
 
-def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None = None,
-                sourceless: str = "external") -> ParsedGraph:
-    """Ánh xạ graph.json → các hàng chờ ghi. Hàm thuần, không mở CSDL."""
-    data = load_graph_json(graph_json_path)
-    raw_nodes: list[dict] = data["nodes"]
-    raw_links: list[dict] = data["links"]
-    root = Path(root).resolve()
-
-    # ---- tệp ---------------------------------------------------------------------
+def _collect_graph_files(
+    raw_nodes: list[dict], raw_links: list[dict], root: Path, sourceless: str
+) -> tuple[set[str], dict[int, str], set[str]]:
     files: set[str] = set()
     node_file: dict[int, str] = {}
     rejected: set[str] = set()
     need_external = False
-    path_cache: dict[str, str] = {}  # chỉ sống trong lần parse này (QA vòng 2.3)
+    path_cache: dict[str, str] = {}
     for index, node in enumerate(raw_nodes):
         raw = node.get("source_file")
         rel = normalise_rel_path(raw, root, cache=path_cache)
@@ -208,46 +202,72 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
             rejected.add(report_path(raw.strip()))
     if need_external:
         files.add(EXTERNAL_FILE)
+    return files, node_file, rejected
 
-    # ---- cộng đồng ----------------------------------------------------------------
-    cohesion, analysis_community = _load_analysis(analysis_path)
 
-    def community_of(node: dict) -> int | None:
-        raw_cid = node.get("community")
-        if raw_cid is not None:
-            return int(raw_cid)
-        return analysis_community.get(str(node.get("id") or ""))
+def _community_of(node: dict, analysis_community: dict[str, int]) -> int | None:
+    raw_cid = node.get("community")
+    if raw_cid is not None:
+        return int(raw_cid)
+    return analysis_community.get(str(node.get("id") or ""))
 
+
+def _collect_communities(
+    raw_nodes: list[dict], cohesion: dict[str, float], analysis_community: dict[str, int]
+) -> list[CommunityRow]:
     names: dict[int, str] = {}
     found_cids: set[int] = set()
     for node in raw_nodes:
-        cid = community_of(node)
+        cid = _community_of(node, analysis_community)
         if cid is not None:
             found_cids.add(cid)
             name = node.get("community_name")
             if name and cid not in names:
                 names[cid] = str(name)[:200]
-    community_ids = sorted(found_cids)
-    communities = [CommunityRow(key=cid, name=names.get(cid, f"Community {cid}"),
-                               cohesion=cohesion.get(str(cid))) for cid in community_ids]
+    return [CommunityRow(key=cid, name=names.get(cid, f"Community {cid}"), cohesion=cohesion.get(str(cid)))
+            for cid in sorted(found_cids)]
 
-    # ---- nút -----------------------------------------------------------------------
-    file_node_gid: dict[str, str] = {}
-    for index, node in enumerate(raw_nodes):
-        rel = node_file[index]
-        if rel and (node.get("label") == rel.rsplit("/", 1)[-1] or node.get("label") == rel):
-            file_node_gid[str(node.get("id"))] = rel
+
+def _classify_node_kind(node: dict, gid: str, file_node_gid: dict[str, str], method_targets: set[str]) -> NodeKind:
+    file_type = str(node.get("file_type") or "code").lower()
+    if gid in file_node_gid:
+        return NodeKind.FILE
+    if file_type in ("rationale", "document"):
+        return NodeKind.DOCUMENT
+    if file_type == "concept":
+        return NodeKind.CONCEPT
+    if node.get("_callable_class"):
+        return NodeKind.CLASS
+    if gid in method_targets:
+        return NodeKind.METHOD
+    if node.get("_callable"):
+        return NodeKind.FUNCTION
+    return NodeKind.VARIABLE
+
+
+def _parse_nodes(
+    raw_nodes: list[dict],
+    raw_links: list[dict],
+    node_file: dict[int, str],
+    analysis_community: dict[str, int],
+    sourceless: str,
+) -> tuple[list[NodeRow], dict[str, int], int, int]:
+    file_node_gid = {
+        str(node.get("id")): node_file[index]
+        for index, node in enumerate(raw_nodes)
+        if node_file[index] and node.get("label") in (node_file[index].rsplit("/", 1)[-1], node_file[index])
+    }
     method_targets = {str(link.get("target")) for link in raw_links if link.get("relation") == "method"}
     max_evidence: dict[str, int] = {}
     for link in raw_links:
         line = parse_location(link.get("source_location"))
-        source = str(link.get("source"))
-        if line is not None and max_evidence.get(source, 0) < line:
-            max_evidence[source] = line
+        src_key = str(link.get("source"))
+        if line is not None and max_evidence.get(src_key, 0) < line:
+            max_evidence[src_key] = line
 
     nodes: list[NodeRow] = []
     seen_ids: set[str] = set()
-    kinds: Counter = Counter()
+    kinds: Counter[str] = Counter()
     degraded = skipped = 0
     for index, node in enumerate(raw_nodes):
         gid = str(node.get("id") or "")
@@ -257,32 +277,14 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
             continue
         raw_label = node.get("label") or "?"
         file_type = str(node.get("file_type") or "code").lower()
-        if gid in file_node_gid:
-            kind = NodeKind.FILE
-        elif file_type in ("rationale", "document"):
-            kind = NodeKind.DOCUMENT
-        elif file_type == "concept":
-            kind = NodeKind.CONCEPT
-        elif node.get("_callable_class"):
-            kind = NodeKind.CLASS
-        elif gid in method_targets:
-            kind = NodeKind.METHOD
-        elif node.get("_callable"):
-            kind = NodeKind.FUNCTION
-        else:
-            kind = NodeKind.VARIABLE
-
+        kind = _classify_node_kind(node, gid, file_node_gid, method_targets)
         start = parse_location(node.get("source_location"))
         if kind in _CODE_KINDS and start is None:
             degraded += 1
-            kind = NodeKind.VARIABLE  # RB10: class/function/method bắt buộc có khoảng dòng
-        end = start
-        if start is not None and kind in (*_CODE_KINDS, NodeKind.VARIABLE):
-            end = max(start, max_evidence.get(gid, start))
+            kind = NodeKind.VARIABLE
+        end = max(start, max_evidence.get(gid, start)) if start is not None and kind in (*_CODE_KINDS, NodeKind.VARIABLE) else start
         if kind in (NodeKind.FILE, NodeKind.DOCUMENT, NodeKind.CONCEPT):
             start = end = None if kind is NodeKind.FILE else start
-
-        # Nút không có source_file: gắn vào tệp tổng hợp (RB11 chỉ cho repository/directory không tệp).
         file_ref = rel or (EXTERNAL_FILE if sourceless == "external" else "")
         if not file_ref:
             skipped += 1
@@ -300,15 +302,13 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
         seen_ids.add(node_id)
         label = str(raw_label).strip()[:255] or "?"
         doc = str(raw_label) if file_type in ("rationale", "document") else None
-        cid = community_of(node)
         nodes.append(NodeRow(
             gid=gid, node_id=node_id, kind=kind, label=label, qualified_name=qualified,
             file=file_ref, line_start=start, line_end=end, origin=origin_of(node.get("_origin")),
-            doc=doc, community=cid,
+            doc=doc, community=_community_of(node, analysis_community),
         ))
         kinds[kind.value] += 1
 
-    # Nếu nút `file` chưa có cộng đồng trực tiếp, suy theo phiếu đa số các ký hiệu nằm trong cùng tệp.
     file_votes: dict[str, Counter[int]] = {}
     for row in nodes:
         if row.community is not None and row.kind is not NodeKind.FILE:
@@ -325,20 +325,23 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
             else row
             for row in nodes
         ]
+    return nodes, dict(kinds), degraded, skipped
 
-    # ---- cạnh ---------------------------------------------------------------------
+
+def _parse_edges(raw_links: list[dict], nodes: list[NodeRow]) -> tuple[list[EdgeRow], int]:
     by_gid = {row.gid: row for row in nodes}
     ranges = {row.gid: (row.line_start, row.line_end) for row in nodes}
     edges: list[EdgeRow] = []
     skipped_edges = 0
     for link in raw_links:
-        source, target = by_gid.get(str(link.get("source"))), by_gid.get(str(link.get("target")))
-        if source is None or target is None or source.node_id == target.node_id:
+        src_row = by_gid.get(str(link.get("source")))
+        dst_row = by_gid.get(str(link.get("target")))
+        if src_row is None or dst_row is None or src_row.node_id == dst_row.node_id:
             skipped_edges += 1
             continue
         edge_type, subtype = relation_to_edge(str(link.get("relation") or "")[:50])
         line = parse_location(link.get("source_location"))
-        first, last = ranges.get(source.gid, (None, None))
+        first, last = ranges.get(src_row.gid, (None, None))
         if line is not None and first is not None and not (first <= line <= (last or first)):
             line = first if edge_type.value in NEEDS_EVIDENCE else None
         if line is None and edge_type.value in NEEDS_EVIDENCE:
@@ -348,14 +351,30 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
             line = first
         confidence = _confidence(link.get("confidence"))
         edges.append(EdgeRow(
-            source=source.node_id, target=target.node_id, type=edge_type, subtype=subtype,
+            source=src_row.node_id, target=dst_row.node_id, type=edge_type, subtype=subtype,
             confidence=confidence, score=_score(link.get("confidence_score"), confidence),
             origin=origin_of(link.get("_origin")), line=line,
         ))
+    return edges, skipped_edges
+
+
+def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None = None,
+                sourceless: str = "external") -> ParsedGraph:
+    """Ánh xạ graph.json → các hàng chờ ghi. Hàm thuần, không mở CSDL."""
+    data = load_graph_json(graph_json_path)
+    raw_nodes: list[dict] = data["nodes"]
+    raw_links: list[dict] = data["links"]
+    root = Path(root).resolve()
+
+    files, node_file, rejected = _collect_graph_files(raw_nodes, raw_links, root, sourceless)
+    cohesion, analysis_community = _load_analysis(analysis_path)
+    communities = _collect_communities(raw_nodes, cohesion, analysis_community)
+    nodes, kinds, degraded, skipped = _parse_nodes(raw_nodes, raw_links, node_file, analysis_community, sourceless)
+    edges, skipped_edges = _parse_edges(raw_links, nodes)
 
     commit = data.get("built_at_commit")
     return ParsedGraph(
-        files=sorted(files), communities=communities, nodes=nodes, edges=edges, kinds=dict(kinds),
+        files=sorted(files), communities=communities, nodes=nodes, edges=edges, kinds=kinds,
         built_at_commit=commit if isinstance(commit, str) and 40 <= len(commit) <= 64 else None,
         degraded_no_line=degraded, skipped_nodes=skipped, skipped_edges=skipped_edges,
         rejected_paths=sorted(rejected),
@@ -436,42 +455,12 @@ def snapshot_communities(store: GraphStore) -> dict[int, PriorCommunity]:
             for row in conn.execute("SELECT ma_khoi, ten FROM khoi_kien_truc")}
 
 
-def sync_communities(store: GraphStore, parsed: ParsedGraph, prior: dict[int, PriorCommunity]) -> int:
-    """Đồng bộ bảng cộng đồng + quan hệ thành viên toàn bộ theo `graph.json` (QA #67.1, vòng 2.2, 3.2, 3.3).
-
-    Nạp đầy đủ và nạp tăng dần dùng chung bước này. `prior` là ảnh chụp cộng đồng TRƯỚC lần nạp
-    (`snapshot_communities`). Cộng đồng có tập thành viên không đổi giữ nguyên `ma_khoi` (id ổn định);
-    tập đổi nhận `ma_khoi` cũ nếu Jaccard ≥ 0.8 với đúng một cộng đồng cũ (tính trên tập cũ ĐẦY ĐỦ,
-    kể cả thành viên bị xoá trong lần nạp này). Tên theo thứ tự:
-
-    a) tên AI/người dùng đặt (override): giữ khi cộng đồng khớp như trên;
-    b) không có override: luôn tên HIỆN TẠI trong graph.json (tên vendor cũ không bị ghim lại);
-    c) không có cả hai: tên mặc định `Community <id vendor>`.
-    """
-    conn = store.conn
-
-    # `id_nut` thật trong CSDL cho từng nút parse (bước enrich có thể đã đổi `#kind`).
-    db_ids = {row[0] for row in conn.execute("SELECT id_nut FROM nut")}
-    by_gid: dict[str, list[str]] = {}
-    for node_id in db_ids:
-        by_gid.setdefault(node_id.rpartition("#")[0], []).append(node_id)
-
-    def db_id(row: NodeRow) -> str:
-        if row.node_id in db_ids:
-            return row.node_id
-        candidates = by_gid.get(row.gid) or []
-        return candidates[0] if len(candidates) == 1 else row.node_id
-
-    member_sets: dict[int, set[str]] = {}  # khoá cộng đồng graph.json → `member_key` của nút có trong CSDL
-    for row in parsed.nodes:
-        node_id = db_id(row)
-        if row.community is not None and node_id in db_ids:
-            member_sets.setdefault(row.community, set()).add(member_key(node_id))
-    meta = {row.key: row for row in parsed.communities}
-    keys = sorted(set(meta) | set(member_sets))
-
+def _match_prior_communities(
+    keys: list[int],
+    member_sets: dict[int, set[str]],
+    prior: dict[int, PriorCommunity],
+) -> dict[int, tuple[int, str | None]]:
     used_old: set[int] = set()
-    # khoá cộng đồng graph.json → (ma_khoi cũ được giữ, tên override cần giữ; None = lấy tên từ graph.json)
     assigned: dict[int, tuple[int, str | None]] = {}
 
     def kept_name(old_id: int) -> str | None:
@@ -506,29 +495,54 @@ def sync_communities(store: GraphStore, parsed: ParsedGraph, prior: dict[int, Pr
         if best is not None and best_score >= _KEEP_NAME_JACCARD and not tie:
             used_old.add(best)
             assigned[key] = (best, kept_name(best))
+    return assigned
 
+
+def sync_communities(store: GraphStore, parsed: ParsedGraph, prior: dict[int, PriorCommunity]) -> int:
+    """Đồng bộ bảng cộng đồng + quan hệ thành viên toàn bộ theo `graph.json` (QA #67.1, vòng 2.2, 3.2, 3.3)."""
+    conn = store.conn
+    db_ids = {row[0] for row in conn.execute("SELECT id_nut FROM nut")}
+    by_gid: dict[str, list[str]] = {}
+    for node_id in db_ids:
+        by_gid.setdefault(node_id.rpartition("#")[0], []).append(node_id)
+
+    def db_id(row: NodeRow) -> str:
+        if row.node_id in db_ids:
+            return row.node_id
+        candidates = by_gid.get(row.gid) or []
+        return candidates[0] if len(candidates) == 1 else row.node_id
+
+    member_sets: dict[int, set[str]] = {}
+    for row in parsed.nodes:
+        node_id = db_id(row)
+        if row.community is not None and node_id in db_ids:
+            member_sets.setdefault(row.community, set()).add(member_key(node_id))
+    meta = {row.key: row for row in parsed.communities}
+    keys = sorted(set(meta) | set(member_sets))
+
+    assigned = _match_prior_communities(keys, member_sets, prior)
     used_ids = {old_id for old_id, _ in assigned.values()}
     next_id = 1
     final: dict[int, tuple[int, str, float | None]] = {}
-    for key in keys:  # 3) id còn lại: id trống nhỏ nhất; tên: override đã giữ > tên hiện tại graph.json > mặc định
-        old_id, override_name = assigned.get(key, (None, None))
-        if old_id is None:
+    for key in keys:
+        matched_id: int | None
+        override_name: str | None
+        matched_id, override_name = assigned.get(key, (None, None))
+        if matched_id is None:
             while next_id in used_ids:
                 next_id += 1
-            old_id = next_id
-            used_ids.add(old_id)
+            matched_id = next_id
+            used_ids.add(matched_id)
         name = override_name or (meta[key].name if key in meta else f"Community {key}")
-        final[key] = (old_id, name, meta[key].cohesion if key in meta else None)
+        final[key] = (matched_id, name, meta[key].cohesion if key in meta else None)
 
     conn.execute("UPDATE nut SET ma_khoi = NULL")
     conn.execute("DELETE FROM khoi_kien_truc")
     if final:
         conn.executemany("INSERT INTO khoi_kien_truc (ma_khoi, ten, do_gan_ket) VALUES (?, ?, ?)",
-                         [(old_id, name, cohesion) for old_id, name, cohesion in final.values()])
-    member_map: dict[str, int] = {}
-    for row in parsed.nodes:
-        if row.community is not None and row.community in final:
-            member_map[db_id(row)] = final[row.community][0]
+                         [(cid, name, cohesion) for cid, name, cohesion in final.values()])
+    member_map = {db_id(row): final[row.community][0] for row in parsed.nodes
+                  if row.community is not None and row.community in final}
     if member_map:
         conn.execute("CREATE TEMP TABLE _thanh_vien_cong_dong (id TEXT PRIMARY KEY, ma_khoi INTEGER)")
         conn.executemany("INSERT OR REPLACE INTO temp._thanh_vien_cong_dong (id, ma_khoi) VALUES (?, ?)",

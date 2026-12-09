@@ -99,9 +99,12 @@ def test_refresh_linked_worktree_reads_its_own_git_dir(api, copy_fixture, tmp_pa
 
 def test_refresh_timeout_exits_124_and_logs(api, copy_fixture, tmp_path):
     root, appdata = _indexed_repo(api, copy_fixture), tmp_path / "appdata"
-    code = ("import time, nexgraph_engine.pipeline.legacy_refresh as r; r.refresh_project = lambda *a, **k: time.sleep(30); "
-            "from nexgraph_engine.interfaces.cli import main; raise SystemExit(main(['refresh', '--project', %r, '--data-dir', %r]))"
-            % (str(root), str(appdata)))
+    code = (
+        "import time, nexgraph_engine.pipeline.legacy_refresh as r; "
+        "r.refresh_project = lambda *a, **k: time.sleep(30); "
+        "from nexgraph_engine.interfaces.cli import main; "
+        f"raise SystemExit(main(['refresh', '--project', {str(root)!r}, '--data-dir', {str(appdata)!r}]))"
+    )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20,
                        env={**os.environ, "NEXGRAPH_REFRESH_TIMEOUT": "1"})
     assert r.returncode == 124

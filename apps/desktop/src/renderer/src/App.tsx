@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { vi, tr } from './i18n/strings'
 import { useLocale } from './shared/lib/locale'
 import type { HostCommand } from '@nexgraph/contracts/api'
@@ -43,18 +43,20 @@ type Screen =
 
 /** Kiểm tra kích thước trước khi lập chỉ mục. Lỗi khi quét không chặn: coi như dự án không lớn. */
 function ScanStep({ project, onDone }: { project: ProjectSummary; onDone: (scan: ScanInfo | null) => void }) {
+  const onDoneRef = useRef(onDone)
+  onDoneRef.current = onDone
   useEffect(() => {
     const api = window.nexgraph
     if (!api) return
     let alive = true
     api.index
       .scan(project.project_id)
-      .then((s) => alive && onDone(s))
-      .catch(() => alive && onDone(null))
+      .then((s) => alive && onDoneRef.current(s))
+      .catch(() => alive && onDoneRef.current(null))
     return () => {
       alive = false
     }
-  }, [project.project_id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project.project_id])
   return (
     <main className="screen task-screen welcome-page indexing-wu" aria-busy="true">
       <div className="welcome welcome-indexing">
@@ -115,9 +117,11 @@ export default function App() {
     setScreen({ name: 'settings', back: { name: 'projects' } })
   }, [hostFolder])
 
+  const screenNameRef = useRef(screen.name)
+  screenNameRef.current = screen.name
   useEffect(() => {
     const api = window.nexgraph
-    if (!api || !hostFolder || status.state !== 'ready' || screen.name !== 'projects') return
+    if (!api || !hostFolder || status.state !== 'ready' || screenNameRef.current !== 'projects') return
     let alive = true
     api.project.open(hostFolder)
       .then((project) => {
@@ -140,7 +144,7 @@ export default function App() {
       })
       .catch((error: unknown) => { if (alive) setHostError(errorMsg(error)) })
     return () => { alive = false }
-  }, [hostFolder, status.state]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hostFolder, status.state])
 
   // Lệnh chọn thẻ từ nền khi đang ở màn Tổng quan: vào không gian làm việc đúng thẻ đó.
   // Lệnh từ nền khi không ở không gian làm việc (màn đó tự xử lý lệnh của nó): chọn thẻ, mở Cài đặt, về Tổng quan.
@@ -179,10 +183,10 @@ export default function App() {
   }
 
   // Vào một dự án vừa đăng ký (chọn ở danh sách hoặc mở worktree): đã lập chỉ mục thì vào thẳng không gian làm việc, chưa thì quét trước.
-  const enterProject = (project: ProjectSummary) => {
+  const enterProject = useCallback((project: ProjectSummary) => {
     setHostError(null)
     setScreen(project.last_indexed_at != null ? { name: 'workspace', project } : { name: 'scan', project })
-  }
+  }, [])
 
   useEffect(() => installAppMenuBridge(), [])
   // Nhãn menu hệ thống do main dựng: gửi ngôn ngữ UI mỗi lần đổi để main dựng lại thanh menu.
@@ -195,7 +199,7 @@ export default function App() {
   useEffect(() => { if (!window.nexgraph?.host) void loadExtensions() }, [])
   useEffect(() => registerFileMenuActions({
     openProject: (path) => { void window.nexgraph.project.open(path).then(enterProject).catch((e) => notify(errorText(e))) }
-  }), [])
+  }), [enterProject])
 
   // Menu File: các lệnh cần hộp thoại/cửa sổ thuộc tầng App, không phụ thuộc màn đang mở.
   const desktop = !window.nexgraph?.host

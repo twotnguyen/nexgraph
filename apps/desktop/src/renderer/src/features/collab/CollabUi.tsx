@@ -17,7 +17,7 @@ export function CollabBar() {
       {collab.error && !collab.role && <><span className="collab-error">{msgText(collab.error)}</span><button type="button" onClick={clearCollabError}>{tr('Đóng')}</button></>}
       {collab.role === 'host' && collab.share && <>
         <Icon name="share" size={13} /><span>{tr('Đang chia sẻ')} <b>{collab.file}</b></span>
-        <span className="muted">{tr('Địa chỉ')}</span><code>{collab.share.url ?? (collab.share.addresses.map((a) => `ws://${a}:${collab.share!.port}`).join(' · ') || `ws://localhost:${collab.share.port}`)}</code>
+        <span className="muted">{tr('Địa chỉ')}</span><code>{collab.share.url ?? (collab.share.addresses.map((a) => `ws://${a}:${collab.share?.port ?? ''}`).join(' · ') || `ws://localhost:${collab.share.port}`)}</code>
         <span className="muted">{tr('Mã mời')}</span><code>{collab.share.code}</code>
         <span className="muted">{tr('{count} người tham gia', { count: collab.peers })}</span>
         <span className="collab-warning">{tr('Chỉ dùng trong mạng tin cậy (LAN) — kết nối WebSocket nội bộ không mã hoá TLS.')}</span>

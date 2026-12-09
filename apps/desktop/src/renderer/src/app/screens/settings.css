@@ -105,6 +105,9 @@
   font-size: 12px;
   font-weight: 500;
 }
+/* Điều khiển: ô chọn và nút cao 28px, ô nhập 32px, bo 6. */
+.settings-wu select { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+.settings-wu input:not([type='checkbox'], [type='radio'], [type='search']) { height: 32px; padding: 0 10px; border-radius: 6px; font-size: 13px; }
 .settings-wu .settings-section p { margin: 8px 0; line-height: 1.55; }
 .settings-wu .settings-section .muted { font-size: 12px; }
 
@@ -112,20 +115,16 @@
 .settings-row + .settings-row { border-top: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent); }
 .settings-row > div:first-child { max-width: 66%; }
 .settings-row :is(label, .settings-label) { display: block; color: var(--color-text); font-size: 14px; }
-.settings-row p { margin: 2px 0 0 !important; color: var(--color-muted); font-size: 12px; }
-.settings-row .row { margin: 0 !important; }
+.settings-wu .settings-section .settings-row p { margin: 2px 0 0; color: var(--color-muted); font-size: 12px; }
+.settings-row .row { margin: 0; flex-wrap: nowrap; gap: 8px; }
 
 .settings-row > :last-child { flex: none; }
 .settings-wu .settings-row select { width: 220px; }
-.settings-row .row { flex-wrap: nowrap; gap: 8px; }
 .settings-wu .settings-section .settings-oauth-row { margin: 0; padding: 8px 0; flex-wrap: nowrap; }
 .settings-wu .settings-section .settings-oauth-row + .settings-oauth-row { border-top: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent); }
 .settings-oauth-name { flex: 1; min-width: 0; font-size: 14px; }
 /* Chừa chỗ cuối để trang ngắn cuối cùng vẫn cuộn được lên đỉnh khi bấm danh mục. */
 .settings-content::after { content: ''; display: block; height: 60vh; }
-/* Điều khiển: ô chọn và nút cao 28px, ô nhập 32px, bo 6. */
-.settings-wu select { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
-.settings-wu input:not([type='checkbox'], [type='radio'], [type='search']) { height: 32px; padding: 0 10px; border-radius: 6px; font-size: 13px; }
 .settings-wu .settings-section button:not(.switch, .link) { min-height: 28px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
 .settings-wu .settings-section button.link { min-height: 0; padding: 0 4px; }
 .settings-wu .field { display: grid; gap: 6px; margin-top: 12px; }
@@ -133,7 +132,7 @@
 
 .settings-empty { display: grid; justify-items: center; gap: 4px; margin: 80px auto; text-align: center; }
 .settings-empty strong { font-size: 14px; font-weight: 600; }
-.settings-empty .muted { font-size: 12px; }
+.settings-wu .settings-content .settings-empty .muted { font-size: 12px; }
 
 @media (max-width: 720px) {
   .settings-nav { flex-basis: 170px; }
@@ -145,7 +144,7 @@
 /* Trang Phím tắt kiểu keymap editor của Wu: ô tìm, bảng hàng 28px, phím chữ mờ, nút ma hiện khi rê. */
 .keymap { display: grid; gap: 8px; }
 .keymap > .settings-row { padding: 0 0 8px; }
-.keymap > input { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+.settings-wu .keymap > input { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
 .keymap table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .keymap th { padding: 4px 6px; color: var(--color-muted); font-size: 11px; font-weight: 500; text-align: left; border-bottom: 1px solid var(--color-border); }
 .keymap td { height: 28px; padding: 0 6px; border-bottom: 1px solid color-mix(in srgb, var(--color-border) 50%, transparent); }
@@ -171,7 +170,7 @@
 .profile-form button { height: 28px; min-height: 0; padding: 0 12px; border-radius: 6px; font-size: 12px; }
 .profile-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 2px 12px; margin: 0; padding: 8px; border: 1px solid var(--color-border); border-radius: 6px; font-size: 13px; }
 .profile-tools legend { padding: 0 4px; color: var(--color-muted); font-size: 12px; }
-.profile-tools label { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.settings-wu .profile-tools label { display: flex; align-items: center; gap: 6px; min-height: 24px; }
 .profile-tools code { font-size: 11px; }
 
 /* Extension: hàng tên + phiên bản, mô tả mờ, nút Gỡ bên phải. */
@@ -181,4 +180,4 @@
 .extension-list ul { margin: 0; padding: 0; list-style: none; }
 .extension-list li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, var(--color-border) 50%, transparent); font-size: 13px; }
 .extension-list li > div { flex: 1; min-width: 0; }
-.extension-list li p { margin: 2px 0 0; font-size: 12px; }
+.settings-wu .extension-list li p { margin: 2px 0 0; font-size: 12px; }

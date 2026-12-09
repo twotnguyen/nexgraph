@@ -40,7 +40,7 @@ describe('editor preferences', () => {
     })
     setEditorPrefs(toggled)
     expect(getEditorPrefs()).toMatchObject(toggled)
-    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences')!)).toMatchObject(toggled)
+    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences') ?? 'null')).toMatchObject(toggled)
   })
   it('keeps saved legacy fields when view fields are missing', () => {
     expect(parseEditorPrefs('{"fontSize":18,"terminalFontSize":14,"tabSize":2,"wordWrap":"on","formatOnSave":true,"autoSave":"afterDelay","autoSaveDelay":250,"iconTheme":"mono","blameDelay":120,"blameSummary":false}')).toEqual({
@@ -66,7 +66,7 @@ describe('editor preferences', () => {
       const before = getEditorPrefs().lineNumbers
       setEditorPrefs({ lineNumbers: !before })
       expect(getEditorPrefs().lineNumbers).toBe(!before)
-      expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences')!)).toMatchObject({ lineNumbers: !before })
+      expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences') ?? 'null')).toMatchObject({ lineNumbers: !before })
       expect(changed).toHaveBeenCalledTimes(1)
       expect(changed.mock.calls[0][0]).toBeInstanceOf(Event)
     } finally { window.removeEventListener('nexgraph:editor-prefs', changed) }
@@ -75,7 +75,7 @@ describe('editor preferences', () => {
   it('persists sanitized settings and keeps the snapshot stable between changes', () => {
     setEditorPrefs({ fontSize: 99, tabSize: 8, autoSave: 'onFocusChange' })
     expect(getEditorPrefs()).toMatchObject({ fontSize: 32, tabSize: 8, autoSave: 'onFocusChange' })
-    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences')!)).toEqual(getEditorPrefs())
+    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences') ?? 'null')).toEqual(getEditorPrefs())
     expect(getEditorPrefs()).toBe(getEditorPrefs())
   })
 
@@ -106,6 +106,6 @@ describe('editor preferences', () => {
     })
     setEditorPrefs(saved)
     expect(getEditorPrefs()).toMatchObject(saved)
-    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences')!)).toMatchObject(saved)
+    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences') ?? 'null')).toMatchObject(saved)
   })
 })

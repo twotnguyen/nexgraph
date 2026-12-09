@@ -28,7 +28,7 @@ const BARE_PATH = '[A-Za-z0-9_./\\\\~#%@+&=-]'
 const BRACKETED = String.raw`\[\[\s*([^\[\]\n]+?)\s*[:：]\s*(\d{1,7})(?:\s*[-–—]\s*(\d{1,7}))?\s*\]\]`
 // Dấu cách được phép trong đường dẫn không ngoặc (thư mục/tệp có dấu cách); verifyCitations
 // bỏ dần từ đầu khi engine báo không có tệp, nên chữ của câu đứng trước không bị coi là đường dẫn.
-const BARE = String.raw`(?<![\w./\\:\]-])(` + BARE_PATH + String.raw`+(?: ` + BARE_PATH + String.raw`+)*)[:：](\d{1,7})(?:[-–—](\d{1,7}))?(?![\d\w])`
+const BARE = String.raw`(?<![\w./\\:\]-])(${BARE_PATH}+(?: ${BARE_PATH}+)*)[:：](\d{1,7})(?:[-–—](\d{1,7}))?(?![\d\w])`
 
 /** Nguồn regex chung; renderer dùng để tách text node thành chip. */
 export const CITATION_SOURCE = `(?:${BRACKETED}|${BARE})`

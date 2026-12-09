@@ -285,7 +285,7 @@
   .idx-node-halo,
   .idx-stage-dot,
   .idx-stat-card {
-    animation: none !important;
-    transition: none !important;
+    animation: none;
+    transition: none;
   }
 }

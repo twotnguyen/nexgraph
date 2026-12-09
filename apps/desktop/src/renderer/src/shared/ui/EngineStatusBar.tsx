@@ -1,7 +1,7 @@
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { EngineStatus } from '@nexgraph/contracts/engine-status'
-import { isStatusItemHidden, setStatusItemHidden, useHiddenStatusItems, useStatusBar } from '../lib/layoutPrefs'
+import { setStatusItemHidden, useHiddenStatusItems, useStatusBar } from '../lib/layoutPrefs'
 import { runCommand, useCommandAvailable } from '../lib/commands'
 import { getStatusBarItem } from '../lib/statusBarRegistry'
 import { tr } from '../../i18n/strings'
@@ -43,8 +43,8 @@ export function EngineStatusBar({ status, onRestart }: Props) {
         <button type="button" className="status-item status-engine-restart" onClick={onRestart}>{tr('Khởi động lại engine')}</button>
       )}
       <StatusBarItems>
-        {gitAvailable && <button type="button" data-status-id="git" className="status-item">{tr(getStatusBarItem('git')!.labelKey)}</button>}
-        {notificationsAvailable && <button type="button" data-status-id="notifications" className="status-item">{tr(getStatusBarItem('notifications')!.labelKey)}</button>}
+        {gitAvailable && <button type="button" data-status-id="git" className="status-item">{tr(getStatusBarItem('git')?.labelKey ?? 'Git')}</button>}
+        {notificationsAvailable && <button type="button" data-status-id="notifications" className="status-item">{tr(getStatusBarItem('notifications')?.labelKey ?? 'Thông báo')}</button>}
       </StatusBarItems>
       <div id={RIGHT_SLOT} className="status-right" />
     </footer>

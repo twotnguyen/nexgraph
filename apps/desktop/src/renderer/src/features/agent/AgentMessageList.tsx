@@ -1,0 +1,162 @@
+import type { RefObject } from 'react'
+import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
+import { tr, vi } from '../../i18n/strings'
+import { Icon } from '../../shared/ui/icons'
+import { CitationText } from '../chat/CitationText'
+import { AnswerRating } from './AnswerRating'
+import { fileReference, NO_CITATIONS, questionBefore, type AgentMsg } from './agentPanelModel'
+
+export interface AgentMessageListProps {
+  projectId: string
+  projectName: string
+  cfg: AiSettings | null
+  dormant: boolean
+  configured: boolean
+  modeLocked: boolean
+  msgs: AgentMsg[]
+  busy: boolean
+  draft: string
+  tool: string | null
+  openTools: number | string | null
+  listRef: RefObject<HTMLDivElement | null>
+  onScrollFollow: (follow: boolean) => void
+  onPickStarter: (suggestion: string) => void
+  onOpenConnect: () => void
+  onOpenCode: (file: string, line: number, lineEnd?: number) => void
+  onHighlight: (citations: Citation[]) => void
+  onToggleTools: (id: number | string) => void
+}
+
+function keyedTools(messageId: number | string, tools: string[]): { key: string; name: string }[] {
+  const counts = new Map<string, number>()
+  return tools.map((name) => {
+    const seq = (counts.get(name) ?? 0) + 1
+    counts.set(name, seq)
+    return { key: `${messageId}-${name}-${seq}`, name }
+  })
+}
+
+/** Danh sách tin nhắn của Trợ lý AI: trạng thái chào mừng, câu hỏi/trả lời, trích dẫn, công cụ và luồng chữ đang chảy. */
+export function AgentMessageList({
+  projectId,
+  projectName,
+  cfg,
+  dormant,
+  configured,
+  modeLocked,
+  msgs,
+  busy,
+  draft,
+  tool,
+  openTools,
+  listRef,
+  onScrollFollow,
+  onPickStarter,
+  onOpenConnect,
+  onOpenCode,
+  onHighlight,
+  onToggleTools
+}: AgentMessageListProps) {
+  return (
+    <div
+      className="msgs"
+      ref={listRef}
+      onScroll={(event) => {
+        const el = event.currentTarget
+        onScrollFollow(el.scrollHeight - el.clientHeight - el.scrollTop < 36)
+      }}
+    >
+      {(cfg || dormant) && msgs.length === 0 && !busy && (
+        <div className="agent-welcome">
+          {configured || dormant ? (
+            <>
+              <span className="agent-folder-chip" title={projectName}>
+                <Icon name="folder" size={13} />
+                {projectName}
+              </span>
+              <h3>{vi.chat.startTitle}</h3>
+              <div className="agent-starters">
+                {vi.chat.starters.map((suggestion) => (
+                  <button key={suggestion} type="button" disabled={modeLocked} onClick={() => onPickStarter(suggestion)}>
+                    <Icon name="spark" size={14} />
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="agent-welcome-icon">
+                <Icon name="spark" size={22} />
+              </span>
+              <h3>{vi.chat.setupTitle}</h3>
+              <p className="muted">{vi.chat.setupDescription}</p>
+              <button type="button" className="primary" onClick={onOpenConnect}>
+                {tr('Kết nối AI')}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {msgs.map((m, i) => m.role === 'user' ? (
+        <div key={`user-${m.id}`} className="me">
+          {m.content}
+          {m.context && (
+            <span className="agent-sent-file mono" title={fileReference(m.context)}>
+              {fileReference(m.context)}
+            </span>
+          )}
+        </div>
+      ) : (
+        <div key={`assistant-${m.id}`} className={m.error ? 'ai error' : 'ai'} role={m.error ? 'alert' : undefined}>
+          {/* Tin lỗi là chữ thuần: không markdown/trích dẫn, để câu lỗi đọc được một mạch (A1 F5). */}
+          {m.error ? (
+            <span className="error-text">{m.content}</span>
+          ) : (
+            <CitationText text={m.content} citations={m.citations} onOpen={onOpenCode} />
+          )}
+          {!m.error && (
+            <div className="foot muted">
+              {m.citations.length === 0 ? (
+                <span>{vi.chat.noCitations}</span>
+              ) : (
+                <span>{vi.chat.verified(m.citations.filter((c) => c.valid).length, m.citations.length)}</span>
+              )}
+              {m.citations.some((c) => c.valid) && (
+                <button type="button" className="link" onClick={() => onHighlight(m.citations)}>
+                  {vi.chat.highlight}
+                </button>
+              )}
+              {m.tools.length > 0 && (
+                <button type="button" className="link" onClick={() => onToggleTools(m.id)}>
+                  {vi.chat.tools(m.tools.length)}
+                </button>
+              )}
+              {questionBefore(msgs, i) && (
+                <AnswerRating projectId={projectId} question={questionBefore(msgs, i)} answer={m.content} citations={m.citations} />
+              )}
+            </div>
+          )}
+          {openTools === m.id && (
+            <ul className="tool-list mono">
+              {keyedTools(m.id, m.tools).map((item) => (
+                <li key={item.key}>{item.name}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+      {busy && draft && (
+        <div className="ai">
+          <CitationText text={draft} citations={NO_CITATIONS} onOpen={onOpenCode} />
+        </div>
+      )}
+      {busy && (
+        <div className="ai agent-thinking muted" role="status">
+          <span className="agent-spinner" aria-hidden="true" />
+          {tool ? vi.chat.usingTool(tool) : vi.chat.thinking}
+        </div>
+      )}
+    </div>
+  )
+}

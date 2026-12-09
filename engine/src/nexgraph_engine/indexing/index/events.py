@@ -8,7 +8,7 @@ MAX_QUEUE = 1000
 
 
 class Subscription:
-    def __init__(self, bus: "EventBus") -> None:
+    def __init__(self, bus: EventBus) -> None:
         self._bus = bus
         self._items: deque[dict] = deque()
         self._cond = threading.Condition()

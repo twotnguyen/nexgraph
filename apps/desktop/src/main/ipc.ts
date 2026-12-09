@@ -1,20 +1,20 @@
 import type { BrowserWindow, WebContents } from 'electron'
 import { join } from 'node:path'
-import type { AccountDevHooks } from './features/agent/accounts'
+import type { AccountDevHooks } from './platform/ipc-context'
 import { registerAppIpc } from './app/ipc'
 import type { EngineCommand, EngineHandle } from './platform/engine/launcher'
 import { closeAgentsOwnedBy, registerAgentIpc } from './features/agent/ipc'
-import { registerCollabIpc, stopCollab } from './features/collab/ipc'
-import { registerDebugIpc, stopDebugger } from './features/debug/ipc'
+import { registerCollabIpc, stopCollab, stopCollabOwnedBy } from './features/collab/ipc'
+import { registerDebugIpc, stopDebugger, stopDebuggerOwnedBy } from './features/debug/ipc'
 import { registerExportIpc } from './features/export/ipc'
 import { registerExtensionsIpc } from './features/extensions/ipc'
 import { registerFilesIpc } from './features/files/ipc'
 import { registerGitIpc } from './features/git/ipc'
 import { registerGraphIpc } from './features/graph/ipc'
 import { registerGraphPagesIpc } from './features/graph-pages/ipc'
-import { registerIndexingIpc } from './features/indexing/ipc'
+import { registerIndexingIpc, stopWatchersOwnedBy } from './features/indexing/ipc'
 import { registerIntegrationsIpc } from './features/integrations/ipc'
-import { registerLspIpc, stopLanguageServers } from './features/lsp/ipc'
+import { registerLspIpc, stopLanguageServers, stopLanguageServersOwnedBy } from './features/lsp/ipc'
 import { registerProjectsIpc } from './features/projects/ipc'
 import { registerSemanticIpc } from './features/semantic/ipc'
 import { killAllTerminals, killTerminalsOwnedBy, registerTerminalIpc } from './features/terminal/ipc'
@@ -27,12 +27,16 @@ export { stopAllWatchers } from './features/indexing/ipc'
 export { stopAllMcpHttp } from './features/integrations/ipc'
 
 /**
- * Dọn tài nguyên của MỘT cửa sổ: reload, renderer chết hoặc đóng cửa sổ chỉ được giết phiên agent
- * và terminal của chính cửa sổ đó. Thoát app / cửa sổ cuối vẫn dùng `closeAllAgents`.
+ * Dọn toàn bộ tài nguyên thuộc MỘT cửa sổ theo `webContents.id`: reload, renderer chết hoặc đóng cửa sổ
+ * chỉ dừng agent, terminal, watcher, debugger, collab và language server của chính cửa sổ đó.
  */
 export const closeWindowResources = (owner: WebContents): void => {
   closeAgentsOwnedBy(owner)
   killTerminalsOwnedBy(owner)
+  stopWatchersOwnedBy(owner)
+  stopDebuggerOwnedBy(owner)
+  stopCollabOwnedBy(owner)
+  stopLanguageServersOwnedBy(owner)
 }
 
 /** Dừng language server, terminal, phiên gỡ lỗi và cộng tác khi thoát app. */

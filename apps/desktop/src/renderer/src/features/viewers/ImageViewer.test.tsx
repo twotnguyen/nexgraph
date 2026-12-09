@@ -79,7 +79,7 @@ describe('ImageViewer', () => {
     const text = '<svg xmlns="http://www.w3.org/2000/svg"><text># &amp; Việt</text></svg>'
     const { rerender } = render(<ImageViewer {...props} file="drawing.svg" sourceText={text} onViewSource={onViewSource} />)
     const image = await screen.findByAltText('Ảnh drawing.svg')
-    const src = image.getAttribute('src')!
+    const src = image.getAttribute('src') ?? ''
     expect(src).toMatch(/^data:image\/svg\+xml;charset=utf-8,/)
     expect(decodeURIComponent(src.slice(src.indexOf(',') + 1))).toBe(text)
     const stage = screen.getByRole('region', { name: 'Khung xem ảnh' })
@@ -91,7 +91,7 @@ describe('ImageViewer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Xem mã nguồn SVG' }))
     expect(onViewSource).toHaveBeenCalledOnce()
     rerender(<ImageViewer {...props} file="drawing.svg" sourceText={'<svg>\uD800</svg>'} onViewSource={onViewSource} />)
-    await waitFor(() => expect(decodeURIComponent(screen.getByAltText('Ảnh drawing.svg').getAttribute('src')!.split(',').slice(1).join(','))).toBe('<svg>\uFFFD</svg>'))
+    await waitFor(() => expect(decodeURIComponent((screen.getByAltText('Ảnh drawing.svg').getAttribute('src') ?? '').split(',').slice(1).join(','))).toBe('<svg>\uFFFD</svg>'))
     const updated = screen.getByAltText('Ảnh drawing.svg')
     Object.defineProperties(updated, { naturalWidth: { value: 800 }, naturalHeight: { value: 400 } })
     fireEvent.load(updated)

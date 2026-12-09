@@ -22,7 +22,7 @@
 .screen.welcome-page .overview-metrics { overflow: visible; }
 .screen.welcome-page > .welcome > p[role='note'] { margin: -12px 6px 0; font-size: 12px; }
 
-.overview-fresh-pill {
+.screen.welcome-page .overview-metrics .overview-fresh-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -30,8 +30,8 @@
   border: 1px solid color-mix(in srgb, var(--green) 42%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--green) 11%, transparent);
-  color: var(--green) !important;
-  font-size: 11px !important;
+  color: var(--green);
+  font-size: 11px;
   font-weight: 500;
 }
 

@@ -1,6 +1,7 @@
 """Tìm đường giữa các nút chỉ qua cạnh thật (spec gốc §5.8) và vùng ảnh hưởng của một nút."""
 from __future__ import annotations
 
+from itertools import pairwise
 
 from nexgraph_engine.analysis.impact.analyze import propagate, tests_for
 from nexgraph_engine.analysis.query.common import edges_by_id, nodes_by_pk
@@ -120,7 +121,7 @@ def find_paths(store: GraphStore, node_ids: list[str], max_hops: int = 4, direct
     node_order: list[int] = [pks[0]]
     edge_ids: list[int] = []
     unconnected: list[str] = []
-    for (a, b), b_id in zip(zip(pks, pks[1:]), node_ids[1:]):
+    for (a, b), b_id in zip(pairwise(pks), node_ids[1:], strict=True):
         path = _shortest(store, a, b, max_hops, directed, hub_at)
         if path is None:
             unconnected.append(b_id)

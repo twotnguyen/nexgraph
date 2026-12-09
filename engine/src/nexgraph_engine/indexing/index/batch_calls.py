@@ -26,7 +26,7 @@ def batch_cross_file_calls(root: Path, files: list[str], nodes: Iterable[Node]) 
     root = Path(root).resolve()
     index: dict[tuple[str, int, str], str] = {}
     for n in nodes:
-        if n.file:
+        if n.file and n.line_start is not None:
             index.setdefault((n.file, n.line_start, _short(n.label)), n.id)
     with _silence_vendor_io():
         result = extract([root / f for f in files], cache_root=_cache_root(), root=root, parallel=False)

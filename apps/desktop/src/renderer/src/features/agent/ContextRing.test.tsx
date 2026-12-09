@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { render, screen } from '@testing-library/react'
+import { must } from '../../test-utils'
 import { describe, expect, it } from 'vitest'
 import { ContextRing, contextFraction, contextLevel, contextTooltip } from './ContextRing'
 
@@ -60,7 +61,7 @@ describe('tooltip và vòng', () => {
   })
 
   it('cung vòng tỉ lệ với số đã dùng và không tràn khi vượt 100%', () => {
-    const arc = () => document.querySelector('.agent-context-arc')!
+    const arc = () => must(document.querySelector('.agent-context-arc'))
     const { rerender } = render(<ContextRing context={{ tokens: 100, window: 200 }} />)
     const circumference = 2 * Math.PI * 6
     expect(Number(arc().getAttribute('stroke-dashoffset'))).toBeCloseTo(circumference / 2, 5)

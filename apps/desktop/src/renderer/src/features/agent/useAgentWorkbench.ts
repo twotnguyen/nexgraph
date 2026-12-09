@@ -3,7 +3,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { msg, type Message } from '../../shared/lib/messages'
 import { retryNotice } from './retry'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentContextUsage, AgentExecutionSettings, AgentRunLimits, AgentSessionInfo, AgentSessionSnapshot, AgentTask, AgentToolRun, AgentUsage } from '@nexgraph/contracts/agent-types'
 
 export type AgentInspection = { id: string; title: string; text?: string; before?: string; after?: string; file?: string }
@@ -48,7 +48,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
   const [error, setError] = useState<Message>('')
   const [pending, setPending] = useState(false)
   const [loading, setLoading] = useState(enabled)
-  const apply = (snapshot: AgentSessionSnapshot) => {
+  const apply = useCallback((snapshot: AgentSessionSnapshot) => {
     if (!alive.current) return
     setSessionId(snapshot.session?.id ?? null)
     setTask(snapshot.task)
@@ -58,8 +58,8 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     setExecution(snapshot.execution)
     setLimits(snapshot.limits)
     receive.current(snapshot)
-  }
-  const refresh = async (restore = false) => {
+  }, [])
+  const refresh = useCallback(async (restore = false) => {
     const seq = ++readSeq.current
     const current = () => alive.current && seq === readSeq.current
     try {
@@ -70,8 +70,8 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       const list = await window.nexgraph.agent.listSessions(projectId)
       if (current()) setSessions(list)
     } catch (e) { if (current()) throw e }
-  }
-  const restore = async () => {
+  }, [projectId, apply])
+  const restore = useCallback(async () => {
     const load = ++loadingSeq.current
     loadingRef.current = true
     setLoading(true)
@@ -80,7 +80,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     finally {
       if (alive.current && load === loadingSeq.current) { loadingRef.current = false; setLoading(false) }
     }
-  }
+  }, [refresh])
   useEffect(() => {
     alive.current = true
     const generation = ++mutationSeq.current
@@ -112,7 +112,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       if (event.type === 'done' || event.type === 'error') { setNotice(''); setNoticeDetail(''); void refresh().catch(() => {}) }
     })
     return () => { alive.current = false; readSeq.current++; mutationSeq.current++; loadingSeq.current++; off() }
-  }, [projectId, enabled])
+  }, [projectId, enabled, refresh, restore])
   const mutate = async <T,>(fn: () => Promise<T>, update?: (value: T) => void, onApplied?: () => void) => {
     if (mutating.current || loadingRef.current) return
     mutating.current = true

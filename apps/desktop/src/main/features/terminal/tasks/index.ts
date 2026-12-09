@@ -33,11 +33,12 @@ function readTasksFile(root: string, source: TaskSource): string | null {
     if (isProtectedRel(targetRel) && !(source === '.nexgraph/tasks.json' && targetRel.toLowerCase() === join('.nexgraph', 'tasks.json'))) {
       throw new UserError('protected_path', `Tệp ${source} trỏ đến đường dẫn được bảo vệ.`)
     }
-    fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-    const before = fstatSync(fd, { bigint: true })
+    const openedFd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    fd = openedFd
+    const before = fstatSync(openedFd, { bigint: true })
     if (!before.isFile() || before.size > BigInt(MAX_EDIT_BYTES)) throw readError(source)
     const unchanged = () => realpathSync.native(path) === target && isWithin(realRoot, path) &&
-      sameFile(before, lstatSync(target, { bigint: true })) && sameFile(before, fstatSync(fd!, { bigint: true }))
+      sameFile(before, lstatSync(target, { bigint: true })) && sameFile(before, fstatSync(openedFd, { bigint: true }))
     if (!unchanged()) throw readError(source)
     const buffer = Buffer.allocUnsafe(Number(before.size) + 1)
     let count = 0
@@ -247,7 +248,8 @@ export function resolveTask(root: string, task: TaskDefinition, context: { file?
   const expand = (value: string, shellEscape = false) => value.replace(
     VAR_RE,
     (match: string, name: string | undefined, zedName: string | undefined, offset: number) => {
-      const key = name ?? zedName!
+      const key = name ?? zedName
+      if (!key) return match
       const resolvedKey = zed[key] ?? key
       const result = values[resolvedKey]
       if (result === undefined) throw new UserError('missing_task_context', `Không có ngữ cảnh cho biến ${match}.`)

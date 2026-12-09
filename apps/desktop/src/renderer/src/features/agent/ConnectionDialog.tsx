@@ -1,7 +1,7 @@
 import { tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { AuthEventView, AuthPromptView, LocalModelInfo, ModelInfo, ProviderInfo } from '@nexgraph/contracts/agent-types'
 import { consentTargetForSettings, sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
@@ -83,6 +83,11 @@ function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod
     (!freeOnly || m.pricing === 'free' || m.id.endsWith(':free') || m.id === 'openrouter/free'))
   const selectedModel = relevantModels.find((m) => m.id === model)
 
+  const inGroup = useCallback((p: ProviderInfo) => (
+    providerGroup === 'gemini' ? p.id === 'google' : providerGroup === 'openai' ? p.id === 'openai' || p.id === 'openai-codex'
+      : p.id !== 'google' && p.id !== 'openai' && p.id !== 'openai-codex'
+  ), [providerGroup])
+
   useEffect(() => {
     alive.current = true
     void window.nexgraph.auth.list().then((items) => {
@@ -99,7 +104,7 @@ function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod
       offPrompt()
       if (loginPending.current) void window.nexgraph.auth.loginCancel()
     }
-  }, [])
+  }, [inGroup, initialMethod])
   useEffect(() => { onBusyChange(busy); return () => onBusyChange(false) }, [busy, onBusyChange])
 
   const run = async (action: () => Promise<void>) => {
@@ -179,10 +184,6 @@ function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod
   const close = () => {
     if (loginPending.current) void window.nexgraph.auth.loginCancel()
     onClose()
-  }
-  function inGroup(p: ProviderInfo) {
-    return providerGroup === 'gemini' ? p.id === 'google' : providerGroup === 'openai' ? p.id === 'openai' || p.id === 'openai-codex'
-      : p.id !== 'google' && p.id !== 'openai' && p.id !== 'openai-codex'
   }
   const oauthProviders = providers.filter((p) => inGroup(p) && p.oauth && p.id !== 'anthropic')
   const apiProviders = providers.filter((p) => inGroup(p) && !p.custom && (p.authMethods?.includes('api_key') ?? true))

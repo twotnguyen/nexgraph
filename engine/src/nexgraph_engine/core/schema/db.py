@@ -1,6 +1,7 @@
 """Mở CSDL SQLite của NexGraph (đồ thị theo project và cá nhân theo ứng dụng)."""
 import sqlite3
 import time
+from contextlib import suppress
 from importlib import resources
 from pathlib import Path
 from typing import Literal
@@ -110,10 +111,8 @@ def _migrate(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global
             conn.execute("ROLLBACK")
         raise
     finally:
-        try:
-            conn.isolation_level = ""
-        except sqlite3.ProgrammingError:
-            pass
+        with suppress(sqlite3.ProgrammingError):
+            conn.isolation_level = "DEFERRED"
 
 
 _V5_KINDS = "'route', 'document', 'concept'))"
@@ -178,10 +177,8 @@ def _create_schema(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "
         conn.close()
         raise
     finally:
-        try:
-            conn.isolation_level = ""
-        except sqlite3.ProgrammingError:  # đã đóng
-            pass
+        with suppress(sqlite3.ProgrammingError):  # đã đóng
+            conn.isolation_level = "DEFERRED"
 
 
 WAL_RETRY_SECONDS = 5.0  # FLAKY-SCHEMA: `journal_mode = WAL` không dùng busy_timeout khi kết nối khác đang giữ khoá

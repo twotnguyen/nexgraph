@@ -40,6 +40,9 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
   useEffect(() => { onParentChange?.(current ?? undefined) }, [current, onParentChange])
 
   useEffect(() => {
+    void initialParent
+    void revision
+    void retry
     let alive = true
     setLaid(null)
     setError(null)
@@ -62,6 +65,7 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
 
   // `laid` chỉ giữ dữ liệu; nhãn (kể cả phụ đề "N tệp") dựng ở đây để đổi ngôn ngữ là đổi ngay, không gọi lại engine.
   const graph = useMemo(() => {
+    void locale
     if (!laid) return null
     return {
       nodes: laid.view.blocks.map((b) => ({

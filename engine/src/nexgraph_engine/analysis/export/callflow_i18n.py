@@ -156,6 +156,18 @@ _RULES: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = [
 ]
 
 
+def _replace_subgraph_label(vi: str):
+    def _sub(m: re.Match[str]) -> str:
+        return f'"{vi}<br/><small>{m["n"]} nodes</small>"'
+    return _sub
+
+
+def _replace_arrow_chain(en: str, vi: str):
+    def _sub(m: re.Match[str]) -> str:
+        return m.group(1) + m.group(2).replace(en, vi) + m.group(3)
+    return _sub
+
+
 def _translate_section_names(html: str) -> str:
     """Dịch tên phần của graphify chỉ khi nó là nhãn do mẫu sinh ra.
 
@@ -174,10 +186,8 @@ def _translate_section_names(html: str) -> str:
         html = re.sub(rf"(%% Section: ){esc}( \()", rf"\g<1>{vi}\g<2>", html)
         # Nhãn subgraph Mermaid luôn kèm số nút (`"Tên phần<br/><small>12 nodes</small>"`); nhãn node
         # cùng tên phần nhưng kèm đường dẫn tệp phải giữ nguyên (review-58 Minor 1).
-        html = re.sub(rf'"{esc}<br/><small>(?P<n>\d+) nodes</small>"',
-                      lambda m: f'"{vi}<br/><small>{m["n"]} nodes</small>"', html)
-        html = re.sub(r'(<div class="arrow-chain">)([^<]+)(</div>)',
-                      lambda m: m.group(1) + m.group(2).replace(en, vi) + m.group(3), html)
+        html = re.sub(rf'"{esc}<br/><small>(?P<n>\d+) nodes</small>"', _replace_subgraph_label(vi), html)
+        html = re.sub(r'(<div class="arrow-chain">)([^<]+)(</div>)', _replace_arrow_chain(en, vi), html)
     return html
 
 
@@ -186,7 +196,7 @@ def localize_callflow_html(html: str, lang: str) -> str:
     if lang != "vi":
         return html
     for pattern, replacement in _RULES:
-        html = pattern.sub(replacement, html)  # type: ignore[arg-type]
+        html = pattern.sub(replacement, html)
     html = _NOTE.sub(_section_note, html)
     # Tên phần do graphify đặt theo mẫu (archetype) và nhãn cụm dự phòng.
     html = _translate_section_names(html)

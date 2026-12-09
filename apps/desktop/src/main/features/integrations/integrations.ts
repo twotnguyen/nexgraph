@@ -373,7 +373,7 @@ function plan(agent: AgentId, parts: Part[], ctx: Ctx, mode: 'install' | 'remove
   const overlay = new Map<string, string | null>()
   return parts.map((p) => {
     const path = resolveInside(ctx.root, p.rel(ctx.root))
-    const text = overlay.has(path) ? overlay.get(path)! : existsSync(path) ? readFileSync(path, 'utf8') : null
+    const text = overlay.has(path) ? (overlay.get(path) ?? null) : existsSync(path) ? readFileSync(path, 'utf8') : null
     const r = p[mode](text, ctx)
     if (r.status !== 'up_to_date' && r.status !== 'invalid') overlay.set(path, r.status === 'delete' ? null : r.after)
     return { agent, part: p.part, path, exists: text !== null, ...r }

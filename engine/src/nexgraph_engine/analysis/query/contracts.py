@@ -73,6 +73,63 @@ def neighbors_json(store: GraphStore, node: str, types: set[EdgeType] | None, di
             "truncated": hood.truncated, "total": hood.total}
 
 
+def _validate_code_bytes(data: bytes, display: str) -> bytes:
+    if len(data) > MAX_CODE_FILE_BYTES:
+        limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
+        raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {display}")
+    if b"\x00" in data:
+        raise ApiError(415, "binary_file", f"Tệp nhị phân, không đọc dạng chữ được: {display}")
+    return data
+
+
+def _read_bounded_text_bytes(target: Path, display: str) -> bytes:
+    try:
+        st = target.stat()
+    except OSError as exc:
+        raise ApiError(404, "file_not_found", f"Tệp không còn tồn tại: {display}") from exc
+    if st.st_size > MAX_CODE_FILE_BYTES:
+        limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
+        raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {display}")
+    try:
+        with target.open("rb") as fh:
+            data = fh.read(MAX_CODE_FILE_BYTES + 1)
+    except OSError as exc:
+        raise ApiError(404, "file_not_found", f"Không đọc được tệp: {display}") from exc
+    return _validate_code_bytes(data, display)
+
+
+def _read_cached_transcript(transcript_dir: Path | None, sha256: str, file: str) -> list[str]:
+    if not is_valid_sha256(sha256):
+        raise ApiError(400, "bad_graph_data", f"Mã băm tệp không hợp lệ trong CSDL: {file}")
+    cached: Path | None = None
+    if transcript_dir is not None:
+        base = transcript_dir.resolve()
+        candidate = base / f"{sha256}.txt"
+        if candidate.is_symlink() or (candidate.exists() and not candidate.resolve().is_relative_to(base)):
+            raise ApiError(400, "bad_path", "Đường dẫn bản chép lời không an toàn")
+        cached = candidate
+    if cached is None or not cached.is_file():
+        raise ApiError(404, "no_text", f"Chưa có nội dung chữ cho {file}")
+    return _read_bounded_text_bytes(cached, file).decode("utf-8", errors="replace").splitlines()
+
+
+def _load_code_lines(record, path: Path, file: str, *, transcript_dir: Path | None,
+                     snapshot: bytes | None) -> tuple[list[str], bytes | None]:
+    if record.language in ("media", "google_workspace"):
+        # audio/video, lối tắt Google: phục vụ chữ đã lưu lúc index, không đọc lại tệp hay gọi gws
+        return _read_cached_transcript(transcript_dir, record.sha256, file), None
+    if record.language in CONVERTED_LANGUAGES:  # docx/xlsx/PDF: chuyển lại sang chữ, cùng hàm lúc index
+        if snapshot is None:
+            return doc_text(path, record.language).splitlines(), None
+        # Bộ chuyển đổi mở tên tệp. Chỉ đưa cho nó các byte đã xác nhận từ handle.
+        with TemporaryDirectory(prefix="nexgraph-ai-doc-") as tmp:
+            document = Path(tmp) / f"document.{record.language}"
+            document.write_bytes(snapshot)
+            return doc_text(document, record.language).splitlines(), None
+    raw_bytes = _validate_code_bytes(snapshot, file) if snapshot is not None else _read_bounded_text_bytes(path, file)
+    return raw_bytes.decode("utf-8", errors="replace").splitlines(), raw_bytes
+
+
 def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: int | None, *,
               transcript_dir: Path | None = None, source: SourcePolicy | None = None,
               sources_dir: Path | None = None, redact_documents: bool = False) -> dict:
@@ -95,61 +152,7 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
         raise ApiError(400, "bad_param", f"start >= 1, end >= start, tối đa {MAX_CODE_LINES} dòng mỗi lần")
     cached_text = record.language in ("media", "google_workspace")
     snapshot = source.read(file, path) if source and not cached_text else None
-    raw_bytes: bytes | None = None
-
-    def _read_bounded_text_bytes(target: Path, display: str) -> bytes:
-        try:
-            st = target.stat()
-        except OSError as exc:
-            raise ApiError(404, "file_not_found", f"Tệp không còn tồn tại: {display}") from exc
-        if st.st_size > MAX_CODE_FILE_BYTES:
-            limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
-            raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {display}")
-        try:
-            with target.open("rb") as fh:
-                data = fh.read(MAX_CODE_FILE_BYTES + 1)
-        except OSError as exc:
-            raise ApiError(404, "file_not_found", f"Không đọc được tệp: {display}") from exc
-        if len(data) > MAX_CODE_FILE_BYTES:
-            limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
-            raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {display}")
-        if b"\x00" in data:
-            raise ApiError(415, "binary_file", f"Tệp nhị phân, không đọc dạng chữ được: {display}")
-        return data
-
-    if cached_text:  # audio/video, lối tắt Google: phục vụ chữ đã lưu lúc index, không đọc lại tệp hay gọi gws
-        if not is_valid_sha256(record.sha256):
-            raise ApiError(400, "bad_graph_data", f"Mã băm tệp không hợp lệ trong CSDL: {file}")
-        cached: Path | None = None
-        if transcript_dir is not None:
-            base = transcript_dir.resolve()
-            candidate = base / f"{record.sha256}.txt"
-            if candidate.is_symlink() or (candidate.exists() and not candidate.resolve().is_relative_to(base)):
-                raise ApiError(400, "bad_path", "Đường dẫn bản chép lời không an toàn")
-            cached = candidate
-        if cached is None or not cached.is_file():
-            raise ApiError(404, "no_text", f"Chưa có nội dung chữ cho {file}")
-        lines = _read_bounded_text_bytes(cached, file).decode("utf-8", errors="replace").splitlines()
-    elif record.language in CONVERTED_LANGUAGES:  # docx/xlsx/PDF: chuyển lại sang chữ, cùng hàm lúc index
-        if snapshot is None:
-            lines = doc_text(path, record.language).splitlines()
-        else:
-            # Bộ chuyển đổi mở tên tệp. Chỉ đưa cho nó các byte đã xác nhận từ handle.
-            with TemporaryDirectory(prefix="nexgraph-ai-doc-") as tmp:
-                document = Path(tmp) / f"document.{record.language}"
-                document.write_bytes(snapshot)
-                lines = doc_text(document, record.language).splitlines()
-    else:
-        if snapshot is not None:
-            if len(snapshot) > MAX_CODE_FILE_BYTES:
-                limit_mb = MAX_CODE_FILE_BYTES // (1024 * 1024)
-                raise ApiError(413, "file_too_large", f"Tệp quá lớn để đọc dạng mã (vượt {limit_mb} MB): {file}")
-            if b"\x00" in snapshot:
-                raise ApiError(415, "binary_file", f"Tệp nhị phân, không đọc dạng chữ được: {file}")
-            raw_bytes = snapshot
-        else:
-            raw_bytes = _read_bounded_text_bytes(path, file)
-        lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+    lines, raw_bytes = _load_code_lines(record, path, file, transcript_dir=transcript_dir, snapshot=snapshot)
     # Đường tới model: tài liệu trả bản đã che (re-review #52 Important 2). Tệp mã giữ nguyên.
     is_document = redact_documents and record.language in DOC_LANGUAGES and record.language != "image"
     pre_redacted = False

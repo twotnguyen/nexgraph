@@ -1,5 +1,5 @@
-import { app, ipcMain, shell } from 'electron'
-import type { BrowserWindow, WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import type { WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AgentRunLimits, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
@@ -28,15 +28,15 @@ import { externalWebUrl } from '../../platform/external-links'
 import { resolveInside } from '../../platform/project-fs'
 import { git } from '../git/repo'
 import { toIpcResult } from '../../platform/ipc-result'
-import { assertTrustedSender, type IpcContext, sendOwned } from '../../platform/ipc-context'
+import { assertTrustedSender, type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
 import { prefsFile, readJson, secretBox } from '../../platform/prefs'
 import { UserError } from '../../platform/user-error'
 import { WindowOwners } from './window-owners'
 
 let agents: AgentService | null = null
 let editors: EditorStateRegistry | null = null
-/** Phiên agent của mỗi dự án thuộc về cửa sổ đã mở nó (không theo cửa sổ đang focus). */
-const agentOwners = new WindowOwners<WebContents>()
+/** Phiên agent của mỗi dự án thuộc về cửa sổ đã mở nó theo `webContents.id` (không theo cửa sổ đang focus). */
+const agentOwners = new WindowOwners<WebContents>((a, b) => ownerIdOf(a) === ownerIdOf(b))
 
 // ----- Tài khoản AI (Nex / OpenCode 2.4.1 duy nhất — ADR 0029) -----
 
@@ -152,27 +152,44 @@ const startCustomGenerateClient = async (dataDir: string, provider: NexProvider)
   }
 }
 
+const requireNexAccounts = (): NexAccountManager => {
+  if (!nexAccounts) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng.')
+  return nexAccounts
+}
+
 const createNexBackend = (dataDir: string): AccountNexBackend => ({
-  listIntegrations: async () => (await nexAccounts!.snapshot()).integrations,
-  listModels: async () => (await nexAccounts!.listModelsDetailed()),
-  defaultModel: async () => (await nexAccounts!.defaultModel()),
-  startOAuth: async (providerId, methodId, answers) => (await nexAccounts!.getClient()).connectOAuth(providerId, methodId, answers),
-  oauthStatus: async (providerId, attemptId) => (await nexAccounts!.getClient()).oauthStatus(providerId, attemptId),
-  completeOAuth: async (providerId, attemptId, code) => (await nexAccounts!.getClient()).completeOAuth(providerId, attemptId, code),
-  cancelOAuth: async (providerId, attemptId) => (await nexAccounts!.getClient()).cancelOAuth(providerId, attemptId),
-  removeCredential: async (credentialId) => (await nexAccounts!.getClient()).removeCredential(credentialId),
+  listIntegrations: async () => (await requireNexAccounts().snapshot()).integrations,
+  listModels: async () => (await requireNexAccounts().listModelsDetailed()),
+  defaultModel: async () => (await requireNexAccounts().defaultModel()),
+  startOAuth: async (providerId, methodId, answers) => (await requireNexAccounts().getClient()).connectOAuth(providerId, methodId, answers),
+  oauthStatus: async (providerId, attemptId) => (await requireNexAccounts().getClient()).oauthStatus(providerId, attemptId),
+  completeOAuth: async (providerId, attemptId, code) => (await requireNexAccounts().getClient()).completeOAuth(providerId, attemptId, code),
+  cancelOAuth: async (providerId, attemptId) => (await requireNexAccounts().getClient()).cancelOAuth(providerId, attemptId),
+  removeCredential: async (credentialId) => (await requireNexAccounts().getClient()).removeCredential(credentialId),
   generate: async (req, customProvider) => {
     if (customProvider) {
       const { client, configDir } = await startCustomGenerateClient(dataDir, customProvider)
       return nexGenerateText(client, { ...req, configDir })
     }
-    if (!nexAccounts) throw new AgentError('ai_not_configured', 'Tài khoản Nex chưa sẵn sàng.')
-    const client = await nexAccounts.getClient()
+    const client = await requireNexAccounts().getClient()
     const configDir = join(app.getPath('userData'), 'nex', 'accounts', 'config')
     return nexGenerateText(client, { ...req, configDir })
   },
   onCredentialsChanged: () => restartAccountsSidecar()
 })
+
+const broadcastToWindows = (getWindow: () => BrowserWindow | null, channel: string, payload: unknown): void => {
+  const all = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : []
+  if (all.length > 0) {
+    for (const w of all) {
+      if (typeof w.isDestroyed === 'function' && w.isDestroyed()) continue
+      sendOwned(w.webContents, channel, payload)
+    }
+    return
+  }
+  const win = getWindow()
+  if (win && !(typeof win.isDestroyed === 'function' && win.isDestroyed())) sendOwned(win.webContents, channel, payload)
+}
 
 /** Tạo một lần; mỗi handler chờ nó. `ask` giữ cầu nối prompt OAuth ↔ renderer. */
 const accounts = (getWindow: () => BrowserWindow | null, dataDir: string, devHooks?: AccountDevHooks): Promise<AccountService> =>
@@ -188,8 +205,8 @@ const accounts = (getWindow: () => BrowserWindow | null, dataDir: string, devHoo
     notify: (event: AuthEventView) => {
       getWindow()?.webContents.send('auth:login-event', event)
     },
-    notice: (message: string) => getWindow()?.webContents.send('auth:notice', { message }),
-    modelsChanged: (providerId: string) => getWindow()?.webContents.send('auth:models-changed', { providerId }),
+    notice: (message: string) => broadcastToWindows(getWindow, 'auth:notice', { message }),
+    modelsChanged: (providerId: string) => broadcastToWindows(getWindow, 'auth:models-changed', { providerId }),
     ask: (view: AuthPromptView) => new Promise<string | null>((resolve) => {
       pendingPrompts.set(view.id, resolve)
       getWindow()?.webContents.send('auth:login-prompt', view)
@@ -265,8 +282,9 @@ export const closeAllAgents = async (): Promise<void> => {
 
 /** Trợ lý AI: tài khoản Nex (OpenCode 2.4.1), đồng ý gửi mã nguồn, phiên agent. */
 export function registerAgentIpc(ctx: IpcContext): void {
-  const { on, onTrusted, getWindow, getCommand, dataDir, devHooks, rootOf, handle } = ctx
+  const { on, onFrom, onTrusted, getWindow, getCommand, dataDir, devHooks, rootOf, handle } = ctx
   // Reset cache giữa các lần registerIpc (đặc biệt trong test nhiều suite).
+  agentOwners.clear()
   accountsPromise = null
   accountsInstance = null
   nexAccountsSidecar = null
@@ -305,7 +323,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       const sender = event?.sender as WebContents | undefined
       if (typeof pid === 'string' && sender) {
         const owner = agentOwners.ownerOf(pid)
-        if (mode === 'owner' && owner && owner !== sender) {
+        if (mode === 'owner' && owner && ownerIdOf(owner) !== ownerIdOf(sender)) {
           throw new UserError('forbidden_owner', 'Chỉ cửa sổ đang chạy tác vụ được duyệt, dừng hoặc đổi cài đặt của tác vụ.')
         }
         if (!owner) agentOwners.claim(pid, sender)
@@ -676,7 +694,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       const sender = event?.sender as WebContents | undefined
       if (typeof pid !== 'string' || !sender) return fn(pid)
       const owner = agentOwners.ownerOf(pid)
-      if (owner && owner !== sender) return undefined
+      if (owner && ownerIdOf(owner) !== ownerIdOf(sender)) return undefined
       const result = await fn(pid)
       agentOwners.forget(pid)
       return result
@@ -721,5 +739,5 @@ export function registerAgentIpc(ctx: IpcContext): void {
     return agent.rollback(pid, taskId)
   }, 'owner')
   agentOn('agent:editor-state', (pid: string, states: AgentEditorState[]) => editorStates.update(pid, states))
-  on('agent:notify', async (title: string, body: string) => notifyAgent(getWindow(), title, body))
+  onFrom('agent:notify', async (owner, title: string, body: string) => notifyAgent(BrowserWindow.fromWebContents(owner) ?? getWindow(), title, body))
 }

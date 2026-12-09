@@ -69,11 +69,13 @@ jobs:
           cache: pnpm
       # Cấu hình luật Biome gom tại `biome.json` ở gốc repo (luật bảo mật `security/noDangerouslySetInnerHtml` bật ở mức error).
       - name: Ruff (engine)
-        run: uvx ruff@0.14.0 check --select E4,E7,E9,F --ignore E741 engine/src/nexgraph_engine engine/tests
+        run: uvx ruff@0.14.0 check --config engine/pyproject.toml engine/src/nexgraph_engine engine/tests
+      - name: Mypy (engine)
+        run: uvx mypy --config-file engine/pyproject.toml engine/src/nexgraph_engine
       - name: Biome (desktop)
         run: >-
-          npx --yes @biomejs/biome@2.3.0 lint --diagnostic-level=error
-          apps/desktop/src apps/desktop/e2e packages/contracts/src
+          npx --yes @biomejs/biome@2.3.0 lint --error-on-warnings
+          apps/desktop/src apps/desktop/e2e apps/desktop/scripts packages/contracts/src
       # C-01: chặn phụ thuộc runtime mang giấy phép copyleft mạnh (AGPL/GPL không có linking exception/SSPL/PolyForm).
       - name: Kiểm tra giấy phép phụ thuộc (C-01)
         run: |
@@ -155,7 +157,7 @@ jobs:
       # CI-02: pytest-xdist, mỗi lõi một worker (122 s → 20 s trên máy 12 lõi; macOS CI 4m37 → 2m35).
       # TEMP/TMP về runner.temp: trên Windows là ổ D: của runner, thư mục tạm mặc định nằm ở ổ C: chậm.
       # --durations in 20 test chậm nhất để biết chỗ cần tối ưu tiếp.
-      - run: uv run --locked pytest tests -q -n auto --durations=20
+      - run: uv run --locked pytest tests -q -n auto --cov=nexgraph_engine --durations=20
         if: needs.changes.outputs.engine == 'full'
         working-directory: engine
         env:
@@ -222,7 +224,7 @@ jobs:
       - name: Tải runtime Nex (kiểm sha256)
         if: needs.changes.outputs.desktop == 'true'
         run: node apps/desktop/scripts/fetch-nex-runtime.mjs
-      - run: pnpm --filter @nexgraph/desktop test
+      - run: pnpm --filter @nexgraph/desktop test -- --coverage
         if: needs.changes.outputs.desktop == 'true'
         env:
           NEXGRAPH_E2E: '1'

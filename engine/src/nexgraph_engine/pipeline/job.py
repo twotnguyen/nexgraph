@@ -192,7 +192,10 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
     out = Path(out_dir).resolve() if out_dir is not None else ensure_safe_nexgraph_path(root)
     out.mkdir(parents=True, exist_ok=True)
     owns_stage = stage_out is None
-    work_out = Path(tempfile.mkdtemp(prefix=".pipeline-stage-", dir=out)) if owns_stage else Path(stage_out).resolve()
+    if stage_out is None:
+        work_out = Path(tempfile.mkdtemp(prefix=".pipeline-stage-", dir=out))
+    else:
+        work_out = Path(stage_out).resolve()
     work_out.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     total = len(FULL_STEPS)

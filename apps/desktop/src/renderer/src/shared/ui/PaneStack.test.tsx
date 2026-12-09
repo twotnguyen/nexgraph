@@ -61,7 +61,8 @@ it('kéo separator bằng pointer để đổi chiều cao', () => {
 
 it('xếp separator trong grid, không overlay chặn nội dung', () => {
   const { container } = render(<PaneStack sections={sections} state={{ collapsed: {}, heights: { console: 120 } }} onToggle={() => {}} onResize={() => {}} />)
-  const section = container.querySelector('section')!
+  const section = container.querySelector('section')
+  if (!section) throw new Error('missing section')
   const separator = screen.getByRole('separator')
   expect(section).toHaveClass('pane-section')
   expect(separator.parentElement).toBe(section)

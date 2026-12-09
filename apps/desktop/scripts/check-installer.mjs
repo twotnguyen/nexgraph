@@ -76,7 +76,7 @@ const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT 
 const run = GITHUB_RUN_ID
   ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}`
   : null
-writeFileSync(new URL(`../dist/${name}.build.json`, import.meta.url), JSON.stringify({
+writeFileSync(new URL(`../dist/${name}.build.json`, import.meta.url), `${JSON.stringify({
   version,
   platform: target.os,
   arch,
@@ -85,7 +85,7 @@ writeFileSync(new URL(`../dist/${name}.build.json`, import.meta.url), JSON.strin
   sha256,
   commit,
   run
-}, null, 2) + '\n', 'utf8')
+}, null, 2)}\n`, 'utf8')
 
 // Cập nhật trong app (Windows): electron-updater đọc `latest.yml` của Release (provider github chỉ sinh
 // tệp này, kể cả bản alpha) và cần `.blockmap`. Thiếu hoặc trỏ sai bộ cài thì bản đã cài không thấy

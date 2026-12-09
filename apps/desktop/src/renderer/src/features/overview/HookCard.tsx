@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ProjectSummary } from '@nexgraph/contracts/graph-types'
 import { Icon } from '../../shared/ui/icons'
 import { vi } from '../../i18n/strings'
@@ -12,8 +12,11 @@ export function HookCard({ project }: { project: ProjectSummary }) {
   const [preview, setPreview] = useState<string | null>(null)
   const [error, setError] = useState<Message | null>(null)
 
-  const load = () => window.nexgraph.hook.status(project.project_id).then(setStatus).catch((e) => setError(errorMsg(e)))
-  useEffect(() => { void load() }, [project.project_id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const load = useCallback(
+    () => window.nexgraph.hook.status(project.project_id).then(setStatus).catch((e) => setError(errorMsg(e))),
+    [project.project_id]
+  )
+  useEffect(() => { void load() }, [load])
 
   const openDialog = async () => {
     setError(null)

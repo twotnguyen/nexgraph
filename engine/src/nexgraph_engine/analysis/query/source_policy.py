@@ -97,9 +97,7 @@ def _is_case_insensitive_fs(root: Path) -> bool:
                 return False
             except OSError:
                 continue
-            if st_orig.st_dev == st_swap.st_dev and st_orig.st_ino == st_swap.st_ino:
-                return True
-            return False
+            return st_orig.st_dev == st_swap.st_dev and st_orig.st_ino == st_swap.st_ino
     except OSError:
         pass
     return default

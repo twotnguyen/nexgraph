@@ -9,7 +9,7 @@ import { isVirtualSource } from './virtualSource'
 
 /** Chèn điểm ngắt sau dấu `/` để đường dẫn dài xuống dòng theo thư mục, không bẻ giữa tên tệp. */
 const breakablePath = (file: string) =>
-  file.split('/').flatMap((part, index, parts) => (index < parts.length - 1 ? [`${part}/`, <wbr key={index} />] : [part]))
+  file.split('/').flatMap((part, index, parts) => (index < parts.length - 1 ? [`${part}/`, <wbr key={parts.slice(0, index + 1).join('/')} />] : [part]))
 
 /** Bậc, cụm và cạnh vào/ra theo loại như `explain`: engine đã nhóm sẵn, phần quá 20 node gom theo tệp. */
 function Explain({ projectId, node, onOpenNode }: { projectId: string; node: GraphNode; onOpenNode?: (n: GraphNode) => void }) {
@@ -52,6 +52,8 @@ function ReadSection({ projectId, node }: { projectId: string; node: GraphNode }
   const [section, setSection] = useState<DocSection | null>(null)
   const [error, setError] = useState<Message | null>(null)
   useEffect(() => {
+    void projectId
+    void node.id
     setSection(null)
     setError(null)
   }, [projectId, node.id])

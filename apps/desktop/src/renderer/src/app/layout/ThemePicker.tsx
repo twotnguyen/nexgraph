@@ -24,7 +24,7 @@ export function ThemePickerHost() {
 export function ThemePicker({ onClose }: { onClose: () => void }) {
   const original = useRef(currentThemeId())
   const version = useThemesVersion()
-  const items = useMemo(ordered, [version])
+  const items = useMemo(() => { void version; return ordered() }, [version])
   return (
     <Picker label={tr('Chọn chủ đề màu')} placeholder={tr('Chọn chủ đề màu…')} className="theme-picker" items={items} itemKey={themeKey} itemText={themeName}
       initialKey={original.current} empty={tr('Không có chủ đề màu khớp')} itemData={(theme) => ({ 'data-theme-id': theme.id })}

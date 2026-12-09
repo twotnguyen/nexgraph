@@ -1,13 +1,11 @@
-import type { Mermaid } from 'mermaid'
 import { useEffect, useState, type ReactNode } from 'react'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { useTheme } from '../../shared/lib/useTheme'
 import { tr } from '../../i18n/strings'
+import { loadMermaid } from './mermaidLoader'
 
-// Nạp khi cần để gói mermaid không nằm trong bản tải lúc khởi động; mọi khối dùng chung một lần nạp.
-let loading: Promise<Mermaid> | undefined
 // Mermaid xoá phần tử cùng id trong tài liệu khi vẽ, nên mỗi lần vẽ dùng id mới để không xoá sơ đồ đã chèn.
 let sequence = 0
 
@@ -23,7 +21,7 @@ function scratchArea(): HTMLElement {
   return area
 }
 
-/** Vẽ khối ```mermaid thành SVG. Đang vẽ thì hiện trạng thái tải (không lộ cú pháp thô); vẽ lỗi mới giữ mã nguồn (`children`) kèm thông báo. */
+/** Vẽ khối ```mermaid thành SVG bằng đúng một bản mermaid-11.min.js dùng chung với trang đồ thị. */
 export function MermaidBlock({ code, children }: { code: string; children: ReactNode }) {
   const theme = useTheme()
   // Gõ liên tục trong khung bên cạnh: chỉ vẽ khi nội dung đứng yên, lần đầu vẽ ngay.
@@ -32,8 +30,7 @@ export function MermaidBlock({ code, children }: { code: string; children: React
   useEffect(() => {
     let live = true
     setResult({})
-    loading ??= import('mermaid').then((module) => module.default)
-    void loading.then((mermaid) => {
+    void loadMermaid().then((mermaid) => {
       mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: theme === 'dark' ? 'dark' : 'default' })
       return mermaid.render(`nexgraph-mermaid-${++sequence}`, source, scratchArea())
     }).then(({ svg }) => { if (live) setResult({ svg }) }, (error: unknown) => { if (live) setResult({ error: errorMsg(error) }) })

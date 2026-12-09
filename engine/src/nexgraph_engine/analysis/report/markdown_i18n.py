@@ -102,7 +102,7 @@ def _translate_line(line: str) -> str:
     for pattern, replacement in _RULES:
         if pattern.match(line):
             # `sub` chứ không `match`-rồi-return: phần khung dịch xong còn đuôi danh sách rút gọn.
-            line = pattern.sub(replacement, line)  # type: ignore[arg-type]
+            line = pattern.sub(replacement, line)
             line = _more_suffix(line)
             break
     for english, vietnamese in _FRAGMENTS:

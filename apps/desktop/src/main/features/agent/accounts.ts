@@ -585,10 +585,11 @@ export class AccountService {
 
   /** Model miễn phí mặc định của OpenCode (đọc động từ `/api/model/default` và `/api/model`). */
   defaultFreeModel(): { provider: string; id: string } | null {
-    if (this.nexDefaultModel && this.nexDefaultModel.providerID === 'opencode') {
-      const entry = this.nexModels.find((m) => m.providerID === 'opencode' && m.id === this.nexDefaultModel!.id)
+    const defaultModel = this.nexDefaultModel
+    if (defaultModel && defaultModel.providerID === 'opencode') {
+      const entry = this.nexModels.find((m) => m.providerID === 'opencode' && m.id === defaultModel.id)
       if (!entry || isFreeOpencodeEntry(entry)) {
-        return { provider: 'opencode', id: this.nexDefaultModel.id }
+        return { provider: 'opencode', id: defaultModel.id }
       }
     }
     const freeEntries = this.nexModels.filter(isFreeOpencodeEntry)
@@ -742,7 +743,8 @@ export class AccountService {
     if (p.kind !== undefined && p.kind !== 'compatible' && p.kind !== 'ollama') throw badUrl('Loại nhà cung cấp không hợp lệ')
     if (p.kind === 'ollama' && p.id !== OLLAMA_ID) throw badUrl('Dùng kết nối Ollama để đăng ký model local')
     for (const field of ['contextWindow', 'maxTokens'] as const) {
-      if (p[field] !== undefined && (!finitePositive(p[field]) || !Number.isInteger(p[field]) || p[field]! > 10_000_000))
+      const limit = p[field]
+      if (limit !== undefined && (!finitePositive(limit) || !Number.isInteger(limit) || limit > 10_000_000))
         throw badUrl('Giới hạn token không hợp lệ')
     }
     if (p.cost && (![p.cost.input, p.cost.output].every((v) => Number.isFinite(v) && v >= 0))) throw badUrl('Đơn giá không hợp lệ')

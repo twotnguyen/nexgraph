@@ -43,11 +43,14 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   // NG-ACT-3: đang xem đồ thị thành viên của một cộng đồng (null = trang tổng).
   const [community, setCommunity] = useState<{ id: number; name: string } | null>(null)
 
-  const modes = useMemo(() => [
-    ...(status.graph ? [{ id: 'graph' as const, file: 'graph.html', label: vi.workspace.pagesGraph }] : []),
-    ...(status.tree ? [{ id: 'tree' as const, file: 'GRAPH_TREE.html', label: vi.workspace.pagesTree }] : []),
-    ...(status.callflow ? [{ id: 'callflow' as const, file: status.callflow, label: vi.workspace.pagesCallflow }] : [])
-  ], [status.graph, status.tree, status.callflow, locale])
+  const modes = useMemo(() => {
+    void locale
+    return [
+      ...(status.graph ? [{ id: 'graph' as const, file: 'graph.html', label: vi.workspace.pagesGraph }] : []),
+      ...(status.tree ? [{ id: 'tree' as const, file: 'GRAPH_TREE.html', label: vi.workspace.pagesTree }] : []),
+      ...(status.callflow ? [{ id: 'callflow' as const, file: status.callflow, label: vi.workspace.pagesCallflow }] : [])
+    ]
+  }, [status.graph, status.tree, status.callflow, locale])
 
   const [page, setPage] = useState<Mode>(modes[0]?.id ?? 'graph')
   const active = modes.find((item) => item.id === page) ?? modes[0]
@@ -56,7 +59,13 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   useEffect(() => {
     if (!modes.some((item) => item.id === page) && modes[0]) setPage(modes[0].id)
   }, [modes, page])
-  useEffect(() => { setSelection(null); setCommunity(null) }, [page, revision, projectId])
+  useEffect(() => {
+    void page
+    void revision
+    void projectId
+    setSelection(null)
+    setCommunity(null)
+  }, [page, revision, projectId])
 
   const sendAppearance = useCallback(() => {
     const frame = frameRef.current
@@ -70,6 +79,9 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   }, [theme, locale])
   useEffect(() => { sendAppearance() }, [sendAppearance])
   useEffect(() => {
+    void page
+    void revision
+    void community?.id
     const frame = frameRef.current
     if (!frame) return
     const onReady = () => sendAppearance()

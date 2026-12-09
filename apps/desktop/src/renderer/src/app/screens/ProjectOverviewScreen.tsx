@@ -59,6 +59,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
     void window.nexgraph.semantic.getSettings(pid).then(setAi, () => setAi(null))
   }, [pid])
   useEffect(() => {
+    void refresh
     let alive = true
     const checkPages = window.nexgraph?.graphPages?.status
     if (!checkPages) { setHasPages(true); return }
@@ -70,6 +71,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   }, [pid, refresh])
 
   useEffect(() => {
+    void refresh
     let alive = true
     let newest = 0
     const read = () => {

@@ -12,7 +12,8 @@ const sourceLabel = (source: KeySource): string => tr(
 )
 
 const text = (id: string) => {
-  const command = COMMANDS.find((item) => item.id === id)!
+  const command = COMMANDS.find((item) => item.id === id)
+  if (!command) return id
   const { title, category } = localizeCommand(command)
   return `${category}: ${title}`
 }

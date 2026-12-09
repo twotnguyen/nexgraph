@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Icon, type IconName } from './icons'
 import './popover-menu.css'
 
@@ -29,7 +29,7 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
   const [submenu, setSubmenu] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const submenuRef = useRef<HTMLDivElement>(null)
-  const close = () => { setOpen(false); setSubmenu(null) }
+  const close = useCallback(() => { setOpen(false); setSubmenu(null) }, [])
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close() }
@@ -40,7 +40,7 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('keydown', escape)
     }
-  }, [open])
+  }, [open, close])
   // Mở menu thì đưa focus vào mục đầu (bàn phím đi tiếp từ đây); menu con cũng vậy.
   useEffect(() => {
     if (!open) return
@@ -126,7 +126,7 @@ export function PopoverMenu({ label, trigger, items, className = '', buttonClass
         const key = item.id ?? `${item.label}-${index}`
         return <Fragment key={key}>
           {item.separatorBefore && <div role="separator" className="popover-separator" />}
-          {renderRow(item, key, !item.items ? false : true)}
+          {renderRow(item, key, Boolean(item.items))}
         </Fragment>
       })}
     </div>}

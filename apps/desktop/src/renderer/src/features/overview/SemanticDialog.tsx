@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Job, ProjectAiSettings, SemanticEstimate, SemanticResult, SemanticTarget } from '@nexgraph/contracts/graph-types'
 import { waitJob } from '../../shared/lib/waitJob'
 import { formatNumber } from '../../shared/lib/locale'
@@ -36,11 +36,14 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const [busy, setBusy] = useState(false)
   const [noCache, setNoCache] = useState(false)
 
-  const apply = (s: ProjectAiSettings) => { setSettings(s); onSettings?.(s) }
+  const onSettingsRef = useRef(onSettings)
+  onSettingsRef.current = onSettings
+  const apply = useCallback((s: ProjectAiSettings) => { setSettings(s); onSettingsRef.current?.(s) }, [])
   useEffect(() => {
     window.nexgraph.semantic.getSettings(projectId).then(apply, (e) => setError(errorMsg(e)))
-  }, [projectId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectId, apply])
   useEffect(() => {
+    void settings?.model
     if (!settings?.enabled) return
     let live = true
     setEstimate(null)

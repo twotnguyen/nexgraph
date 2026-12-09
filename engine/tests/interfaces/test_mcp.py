@@ -348,7 +348,7 @@ def test_large_initialize_and_utf8_split_across_chunks(indexed):
     line = (json.dumps(init, ensure_ascii=False) + "\n" + json.dumps(INITIALIZED) + "\n"
             + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}) + "\n").encode("utf-8")
     assert len(line) > 64 * 1024
-    cut = line.index("đ".encode("utf-8")) + 1  # giữa ký tự nhiều byte
+    cut = line.index("đ".encode()) + 1  # giữa ký tự nhiều byte
     proc = _stdio_probe_raw(root, data_dir, [line[:cut], line[cut:cut + 10], line[cut + 10:]])
     assert proc.returncode == 0
     responses = _responses(proc)

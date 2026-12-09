@@ -48,7 +48,7 @@ export function registerSemanticIpc(ctx: IpcContext): void {
         throw new AgentError('ai_provider_changed', `Model AI đã đổi (${settings.model ?? 'chưa có'} → ${current}). Hãy đồng ý lại trước khi gửi.`)
       transport = settings.transport === 'direct' ? await directTransport(a) : { kind: 'app' as const, model_label: selectedModelLabel(a) }
     }
-    const max = Number.isFinite(budget) && budget! > 0 ? Math.floor(budget!) : 1_000_000
+    const max = typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 1_000_000
     const jobId = (await api().startSemantic(pid, { targets: target, transport, max_tokens_budget: max, no_cache: noCache === true })).job_id
     if (!local && transport.kind === 'app') {
       const ac = new AbortController()

@@ -50,7 +50,7 @@ function assertSafeSessionFile(directory: string, path: string): void {
   }
   const canonical = realpathSync.native(path)
   const inside = relative(realpathSync.native(directory), canonical)
-  if (inside.startsWith('..' + sep) || inside === '..') {
+  if (inside.startsWith(`..${sep}`) || inside === '..') {
     throw failure('session_corrupt', 'Đường dẫn hội thoại nằm ngoài kho dữ liệu')
   }
 }
@@ -115,7 +115,8 @@ export class SessionStore {
       const path = join(directory, record.file)
       assertSafeSessionFile(directory, path)
       manager = NexGraphSessionLog.open(path, directory, scope.root, record.id)
-      if (!record.ocId && manager.getOcId()) record.ocId = manager.getOcId()!
+      const existingOcId = manager.getOcId()
+      if (!record.ocId && existingOcId) record.ocId = existingOcId
       if (manager.readOnly) record.readOnly = true
       else delete record.readOnly
     } else {
@@ -125,12 +126,13 @@ export class SessionStore {
         ...(record?.ocId ? { ocId: record.ocId } : {})
       })
       const now = Date.now()
-      record = record ?? {
+      const ensured = record ?? {
         id: manager.getSessionId(), title: 'Hội thoại mới', provider: scope.provider, baseUrl: scope.baseUrl,
         model, createdAt: now, updatedAt: now, messageCount: 0, file: basename(manager.getSessionFile())
       }
-      record.file = basename(manager.getSessionFile())
-      if (!index.sessions.some((item) => item.id === record!.id)) index.sessions.push(record)
+      ensured.file = basename(manager.getSessionFile())
+      if (!index.sessions.some((item) => item.id === ensured.id)) index.sessions.push(ensured)
+      record = ensured
     }
     if (record.task && (record.task.status === 'running' || record.task.status === 'waiting_approval')) {
       record.task = { ...record.task, status: 'cancelled', finishedAt: Date.now(), error: 'Ứng dụng đã đóng trước khi tác vụ hoàn tất' }
@@ -214,7 +216,7 @@ export class SessionStore {
   recordRollback(scope: SessionScope, taskId: string, checkpointIds: string[]): AgentTask {
     if (!ID.test(taskId)) throw failure('bad_param', 'Mã tác vụ không hợp lệ')
     const index = this.index(scope)
-    const file = join(this.directory(scope), 'tasks', taskId + '.json')
+    const file = join(this.directory(scope), 'tasks', `${taskId}.json`)
     const task = JSON.parse(readFileSync(file, 'utf8')) as AgentTask
     const record = index.sessions.find((item) => item.id === task.sessionId)
     if (!record || task.id !== taskId) throw failure('task_not_found', 'Tác vụ không thuộc kho hội thoại đang chọn')
@@ -251,7 +253,7 @@ export class SessionStore {
       const task = JSON.parse(readFileSync(taskFile, 'utf8')) as AgentTask
       if (task.sessionId !== id || !ID.test(task.id)) continue
       const checkpoint = join(this.directory(scope), 'checkpoints', 'checkpoints',
-        createHash('sha256').update(scope.root).digest('hex'), createHash('sha256').update(task.id).digest('hex') + '.json')
+        createHash('sha256').update(scope.root).digest('hex'), `${createHash('sha256').update(task.id).digest('hex')}.json`)
       if (existsSync(checkpoint)) unlinkSync(checkpoint)
       unlinkSync(taskFile)
     }

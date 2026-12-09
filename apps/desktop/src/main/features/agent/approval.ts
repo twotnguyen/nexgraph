@@ -76,7 +76,7 @@ export function toProjectRelative(root: string, path: string): string {
   // Dùng cùng realpath với resolveInside, kể cả khi Windows trả về gốc dạng 8.3.
   for (const base of [root, realpathSync.native(root)]) {
     const rel = relative(base, path)
-    if (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) return rel
+    if (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel
   }
   throw new FsError('outside_project', `Đường dẫn nằm ngoài dự án: ${path}`)
 }

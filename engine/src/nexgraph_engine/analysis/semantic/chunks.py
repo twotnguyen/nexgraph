@@ -137,7 +137,7 @@ def _docs(store: GraphStore, src: Sources, *, deep: bool) -> list[Chunk]:
 
 def _images(store: GraphStore, src: Sources) -> list[Chunk]:
     system = prompt.extraction_system()
-    chunks = []
+    chunks: list[Chunk] = []
     sendable = _sendable(store, src)
     for (rel,) in store.conn.execute("SELECT duong_dan_tuong_doi FROM tep WHERE ngon_ngu = 'image'"
                                      " ORDER BY duong_dan_tuong_doi"):
@@ -177,7 +177,8 @@ def _labels(store: GraphStore, src: Sources) -> list[Chunk]:
                 break
         if names:
             lines.append((", ".join(names), community["id"], membership_signature(community["files"])))
-    chunks = []
+    chunks: list[Chunk] = []
+    sendable = _sendable(store, src)
     for start in range(0, len(lines), LABEL_BATCH):
         batch = lines[start:start + LABEL_BATCH]
         # Số thứ tự trong khối (không dùng ma_khoi) để cùng cụm luôn ra cùng prompt và trúng cache sau khi index lại.

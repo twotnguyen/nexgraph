@@ -9,7 +9,7 @@ import { COMMANDS, bindingFor, installKeymap, runCommand } from '../../shared/li
 import { localizeCommand } from '../../shared/lib/commandLabels'
 import { tr } from '../../i18n/strings'
 import { getEditorPrefs, setEditorPrefs } from '../../shared/lib/editorPrefs'
-import { installNexgraph } from '../../test-utils'
+import { installNexgraph, must } from '../../test-utils'
 import { EditorTools } from './EditorTools'
 
 vi.mock('./monaco', () => ({ syncProjectModels: vi.fn(async () => {}), applyWorkspaceEdit: vi.fn(async () => {}) }))
@@ -333,7 +333,7 @@ describe('EditorTools view commands', () => {
     act(() => { runCommand('editor.toggle_whitespace') })
     act(() => { runCommand('editor.toggle_line_numbers') })
     expect(getEditorPrefs()).toMatchObject({ minimap: true, renderWhitespace: 'trailing', lineNumbers: false })
-    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences')!)).toMatchObject({ minimap: true, renderWhitespace: 'trailing', lineNumbers: false })
+    expect(JSON.parse(localStorage.getItem('nexgraph.editor.preferences') ?? 'null')).toMatchObject({ minimap: true, renderWhitespace: 'trailing', lineNumbers: false })
   })
 
   it('runs the real Monaco multi-cursor and line actions', () => {
@@ -471,8 +471,8 @@ describe('EditorTools đi đến khai báo và định nghĩa kiểu', () => {
     expect(bindingFor('editor.declaration')).toBe('mod+alt+f12')
     expect(bindingFor('editor.type_definition')).toBe('mod+f12')
     setLocale('en')
-    expect(localizeCommand(COMMANDS.find((command) => command.id === 'editor.declaration')!)).toEqual({ title: 'Go to Declaration', category: 'Editor' })
-    expect(localizeCommand(COMMANDS.find((command) => command.id === 'editor.type_definition')!)).toEqual({ title: 'Go to Type Definition', category: 'Editor' })
+    expect(localizeCommand(must(COMMANDS.find((command) => command.id === 'editor.declaration')))).toEqual({ title: 'Go to Declaration', category: 'Editor' })
+    expect(localizeCommand(must(COMMANDS.find((command) => command.id === 'editor.type_definition')))).toEqual({ title: 'Go to Type Definition', category: 'Editor' })
     expect(tr('Khai báo')).toBe('Declarations')
     expect(tr('Định nghĩa kiểu')).toBe('Type definitions')
     expect(tr('Không tìm thấy khai báo.')).toBe('No declaration found.')

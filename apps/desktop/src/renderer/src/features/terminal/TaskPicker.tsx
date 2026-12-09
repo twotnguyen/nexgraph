@@ -29,7 +29,7 @@ export function rememberTask(projectId: string, task: TaskDefinition, oneshot: b
 export function matchTaskChoices(items: readonly TaskChoice[], query: string): { item: TaskChoice; positions: number[] }[] {
   const matches = fuzzyFilter(items, query, (item) => item.task.label)
   const recentOrder = new Map(items.map((item, index) => [item, index]))
-  matches.sort((a, b) => a.item.recent && b.item.recent ? recentOrder.get(a.item)! - recentOrder.get(b.item)!
+  matches.sort((a, b) => a.item.recent && b.item.recent ? (recentOrder.get(a.item) ?? 0) - (recentOrder.get(b.item) ?? 0)
     : Number(b.item.recent) - Number(a.item.recent))
   if (matches.length || !query.trim()) return matches
   const command = query.trim()

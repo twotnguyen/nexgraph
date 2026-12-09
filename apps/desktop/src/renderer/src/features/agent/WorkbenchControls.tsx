@@ -79,6 +79,7 @@ export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { 
   const [commandsLoading, setCommandsLoading] = useState(false)
   const commandRead = useRef(0)
   useEffect(() => {
+    void projectId
     commandRead.current++
     setCommands(null); setLocalError(''); setCommandsLoading(false)
     return () => { commandRead.current++ }
@@ -134,7 +135,7 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectI
   const [localError, setLocalError] = useState<Message | null>(null)
   const activeTask = useRef(work.task?.id)
   activeTask.current = work.task?.id
-  useEffect(() => setLocalError(''), [projectId])
+  useEffect(() => { void projectId; setLocalError('') }, [projectId])
   const taskLabels = { running: tr('Đang thực hiện'), waiting_approval: tr('Chờ duyệt'), completed: tr('Hoàn tất'), failed: tr('Thất bại'), cancelled: tr('Đã dừng') }
   return <>
     {work.error && <p role="alert" className="error">{msgText(work.error)}</p>}
@@ -144,7 +145,8 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectI
     {work.task && <div className="agent-task-status" role="status"><span>{taskLabels[work.task.status]}{tr(' · {turns}/{max} lượt', { turns: work.task.turns, max: work.task.limits.maxTurns })}</span>
       {!busy && !!work.task.checkpointIds?.length && <>
         <button type="button" disabled={work.pending || work.loading} onClick={() => {
-          const taskId = work.task!.id
+          const taskId = work.task?.id
+          if (!taskId) return
           void window.nexgraph.agent.checkpoints(projectId, taskId).then((checkpoints) => {
             if (activeTask.current !== taskId) return
             for (const checkpoint of checkpoints) onInspect?.({ id: checkpoint.id, title: tr('Thay đổi · {path}', { path: checkpoint.path }), file: checkpoint.path, before: checkpoint.before, after: checkpoint.after })

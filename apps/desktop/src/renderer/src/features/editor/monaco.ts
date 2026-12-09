@@ -59,7 +59,7 @@ monaco.languages.register({
 monaco.languages.onLanguage('json', () => {
   monaco.languages.setTokensProvider('json', createTokenizationSupport(true))
   monaco.languages.setLanguageConfiguration('json', {
-    wordPattern: /-?\d*\.\d\w*|[^\[\]{}:",\s]+/g,
+    wordPattern: /-?\d*\.\d\w*|[^[\]{}:",\s]+/g,
     comments: { lineComment: '//', blockComment: ['/*', '*/'] },
     brackets: [['{', '}'], ['[', ']']],
     autoClosingPairs: [
@@ -88,11 +88,11 @@ function editorTheme(): string {
     base: currentTheme() === 'dark' ? 'vs-dark' : 'vs', inherit: true, rules,
     colors: {
       'editor.background': v('color-surface'), 'editor.foreground': v('color-text'),
-      'editorLineNumber.foreground': v('color-muted') + '99', 'editorLineNumber.activeForeground': v('color-text'),
-      'editor.lineHighlightBackground': v('track') + '80', 'editor.lineHighlightBorder': '#00000000',
-      'editor.selectionBackground': v('blue') + '40', 'editorCursor.foreground': v('blue'),
+      'editorLineNumber.foreground': `${v('color-muted')}99`, 'editorLineNumber.activeForeground': v('color-text'),
+      'editor.lineHighlightBackground': `${v('track')}80`, 'editor.lineHighlightBorder': '#00000000',
+      'editor.selectionBackground': `${v('blue')}40`, 'editorCursor.foreground': v('blue'),
       'editorWidget.background': v('panel-raised'), 'editorWidget.border': v('color-border'),
-      'scrollbarSlider.background': v('color-muted') + '33', 'scrollbarSlider.hoverBackground': v('color-muted') + '55'
+      'scrollbarSlider.background': `${v('color-muted')}33`, 'scrollbarSlider.hoverBackground': `${v('color-muted')}55`
     }
   })
   return 'nexgraph'
@@ -129,9 +129,9 @@ export interface EditorHandle {
   selectRange?(range: { startLine: number; startColumn: number; endLine: number; endColumn: number }): void
   runAction?(id: string): Promise<void>
   formatDocument?(): Promise<void>
-  onCursor?(cb: (line: number, column: number) => void): void | (() => void)
+  onCursor?(cb: (line: number, column: number) => void): (() => void) | undefined
   /** Vùng chọn đổi (kể cả chọn lại từ chương trình) mà con trỏ có thể đứng yên. */
-  onSelection?(cb: () => void): void | (() => void)
+  onSelection?(cb: () => void): (() => void) | undefined
   revealLines(start: number, end?: number): void
   setReadOnly(v: boolean): void
   /** Bật chế độ Vim (monaco-vim) và ghi trạng thái vào `status`; null để tắt. */
@@ -368,7 +368,7 @@ export function continuationFor(before: string, eol = '\n', language?: string): 
     const group = marker.startsWith('/') ? SLASH_LANGS : marker.startsWith('#') ? HASH_LANGS : LIST_LANGS
     if (!group[language]) return null
   }
-  if (!rest.trim()) return { text: indent.replace(/(?:  |\t)$/, ''), replaceLine: true }
+  if (!rest.trim()) return { text: indent.replace(/(?: {2}|\t)$/, ''), replaceLine: true }
   const numbered = /^(\d+)\.[ \t]+$/.exec(marker)
   const next = numbered ? `${Number(numbered[1]) + 1}. ` : marker
   return { text: eol + indent + next, replaceLine: false }
@@ -535,7 +535,9 @@ export function createEditor(el: HTMLElement, opts: { value: string; language: s
       return () => editor.changeViewZones((accessor) => accessor.removeZone(id))
     },
     bindCollab: (text, awareness) => {
-      const binding = new MonacoBinding(text, editor.getModel()!, new Set([editor]), awareness)
+      const model = editor.getModel()
+      if (!model) return () => {}
+      const binding = new MonacoBinding(text, model, new Set([editor]), awareness)
       return () => binding.destroy()
     },
     insertText: (text) => {

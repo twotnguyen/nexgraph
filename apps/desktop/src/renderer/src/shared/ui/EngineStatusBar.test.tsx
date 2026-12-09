@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { must } from '../../test-utils'
 import { EngineStatusBar, StatusBarItems } from './EngineStatusBar'
 import { isStatusItemHidden, setStatusBar, setStatusItemHidden } from '../lib/layoutPrefs'
 import { setLocale } from '../lib/locale'
@@ -150,7 +151,7 @@ describe('status bar registry', () => {
       expect(run).toHaveBeenCalledOnce()
       cleanup()
       render(<EngineStatusBar status={{ state: 'ready', engineVersion: '1', vendorCommit: 'x' }} onRestart={() => {}} />)
-      const right = screen.getByLabelText('Thanh trạng thái').querySelector('.status-right')!
+      const right = must(screen.getByLabelText('Thanh trạng thái').querySelector('.status-right'))
       expect(right).not.toHaveTextContent('4 spaces')
       expect(right).toHaveTextContent('Git')
     } finally {
@@ -162,7 +163,7 @@ describe('status bar registry', () => {
   it('renders global git and notification items and hides them by their own key', () => {
     const off = withGlobalHandlers()
     render(<EngineStatusBar status={{ state: 'ready', engineVersion: '1', vendorCommit: 'x' }} onRestart={() => {}} />)
-    const right = () => screen.getByLabelText('Thanh trạng thái').querySelector('.status-right')!
+    const right = () => must(screen.getByLabelText('Thanh trạng thái').querySelector('.status-right'))
     expect(right()).toHaveTextContent('Git')
     expect(right()).toHaveTextContent('Thông báo')
     fireEvent.contextMenu(screen.getByRole('button', { name: 'Git' }))
@@ -176,7 +177,7 @@ describe('status bar registry', () => {
 
   it('hiện mục global chỉ khi lệnh có handler ở màn hiện tại', () => {
     render(<EngineStatusBar status={{ state: 'ready', engineVersion: '1', vendorCommit: 'x' }} onRestart={() => {}} />)
-    const right = () => screen.getByLabelText('Thanh trạng thái').querySelector('.status-right')!
+    const right = () => must(screen.getByLabelText('Thanh trạng thái').querySelector('.status-right'))
     expect(right()).not.toHaveTextContent('Git')
     expect(right()).not.toHaveTextContent('Thông báo')
     let offGit = () => {}

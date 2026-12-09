@@ -175,7 +175,8 @@ async function smoke(): Promise<void> {
         let desktop = ''
         if (url) {
           await createWindow(false)
-          const win = mainWindowRef()!
+          const win = mainWindowRef()
+          if (!win) throw new Error('main window not created')
           const script = `(${runRendererSmoke.toString()})(window.nexgraph, ${JSON.stringify(root)}, ${JSON.stringify(url)})`
           desktop = await win.webContents.executeJavaScript(script) as string
           await win.loadURL(win.webContents.getURL())
