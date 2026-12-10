@@ -152,14 +152,19 @@ def test_has_vietnamese_detects_only_vietnamese_letters(text, expected):
 
 
 def test_search_with_curly_apostrophe_keeps_recall(copy_fixture, index_project):
-    """`user’s login` (U+2019) phải giữ tiền tố như main: 1 hit AuthService.login, 11 item ngữ cảnh."""
+    """`user’s login` (U+2019) phải giữ nguyên recall như nháy thẳng ASCII: hit AuthService.login và gói ngữ cảnh trùng khớp."""
     root = copy_fixture("bookstore_app")
     store, _, _ = index_project(root)
     assert build_match_query("user’s login") == '"user"* AND "s"* AND "login"*'
     hits = [node.id for node, _ in search(store.conn, "user’s login")]
     assert "lib/services/auth_service.dart::AuthService.login#method" in hits
     pack = build_context(store, root, "user’s login")
-    assert len(pack["items"]) == 11
+    ascii_pack = build_context(store, root, "user's login")
+    assert len(pack["items"]) >= 10
+    assert [i["node"]["id"] for i in pack["items"]] == [i["node"]["id"] for i in ascii_pack["items"]]
     assert pack["items"][0]["node"]["id"] == "lib/services/auth_service.dart::AuthService.login#method"
-    assert len(build_context(store, root, "what’s the login flow")["items"]) == 12
+    flow_curly = build_context(store, root, "what’s the login flow")["items"]
+    flow_ascii = build_context(store, root, "what's the login flow")["items"]
+    assert len(flow_curly) >= 10
+    assert [i["node"]["id"] for i in flow_curly] == [i["node"]["id"] for i in flow_ascii]
 

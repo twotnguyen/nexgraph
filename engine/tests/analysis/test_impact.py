@@ -214,3 +214,106 @@ def test_edit_outside_any_symbol_does_not_impact_importers(g):
     cs = ChangeSet("git_head", None, [FileChange(path, "M", None, [(50, 50)])])
     report = analyze(g.conn, cs)
     assert report.changed_nodes == [] and report.impacted == []
+
+
+def test_python_per_pair_import_fallback_and_class_direct_coverage(tmp_path):
+    """Kiểm chứng hồi quy E3:
+    1. Per-pair `(test_file, target_file)`: tệp pytest gọi hàm ở `mod_a.py` vẫn fallback `IMPORTS` sang `mod_b.py`
+       (ưu tiên symbol `ServiceB` thay vì `mod_b.py#file`), còn mô-đun không ai test (`mod_untested.py`) vẫn là test_gap.
+    2. `TESTED_BY (direct)` trên lớp bao ngoài (`StringUtil#class` hoặc lớp của caller `Variants#class`) phủ được
+       phương thức khi test chỉ khởi tạo lớp (DI/decorator), nhưng không che lấp phương thức anh em nếu test đã có
+       `TESTED_BY (direct)` vào một phương thức cụ thể của chính lớp đó."""
+    conn = open_graph_db(tmp_path / "e3_reg.db")
+    try:
+        s = GraphStore(conn)
+        s.init_project("demo", has_git=False)
+        run = s.begin_run()
+        for rel, is_test in [
+            ("app/mod_a.py", False),
+            ("app/mod_b.py", False),
+            ("app/mod_untested.py", False),
+            ("app/string_util.py", False),
+            ("app/util.py", False),
+            ("app/variants.py", False),
+            ("tests/test_py.py", True),
+            ("tests/test_util.py", True),
+            ("tests/test_variants.py", True),
+        ]:
+            s.add_file(run, FileRec(rel, "python", 1, 1, rel.encode().hex().ljust(64, "0")[:64], is_test=is_test))
+        s.add_nodes([
+            Node("app/mod_a.py#file", NodeKind.FILE, "mod_a.py", "app/mod_a.py", file="app/mod_a.py"),
+            Node("app/mod_a.py::helper#function", NodeKind.FUNCTION, "helper", "helper", file="app/mod_a.py", line_start=1, line_end=3),
+            Node("app/mod_b.py#file", NodeKind.FILE, "mod_b.py", "app/mod_b.py", file="app/mod_b.py"),
+            Node("app/mod_b.py::ServiceB#class", NodeKind.CLASS, "ServiceB", "ServiceB", file="app/mod_b.py", line_start=1, line_end=8),
+            Node("app/mod_b.py::ServiceB.run#method", NodeKind.METHOD, "run", "ServiceB.run", file="app/mod_b.py", line_start=2, line_end=6),
+            Node("app/mod_untested.py#file", NodeKind.FILE, "mod_untested.py", "app/mod_untested.py", file="app/mod_untested.py"),
+            Node("app/mod_untested.py::orphan#function", NodeKind.FUNCTION, "orphan", "orphan", file="app/mod_untested.py", line_start=1, line_end=3),
+            Node("app/string_util.py#file", NodeKind.FILE, "string_util.py", "app/string_util.py", file="app/string_util.py"),
+            Node("app/string_util.py::StringUtil#class", NodeKind.CLASS, "StringUtil", "StringUtil", file="app/string_util.py", line_start=1, line_end=10),
+            Node("app/string_util.py::StringUtil.hash#method", NodeKind.METHOD, "hash", "StringUtil.hash", file="app/string_util.py", line_start=2, line_end=5),
+            Node("app/util.py#file", NodeKind.FILE, "util.py", "app/util.py", file="app/util.py"),
+            Node("app/util.py::parse_attr#function", NodeKind.FUNCTION, "parse_attr", "parse_attr", file="app/util.py", line_start=1, line_end=4),
+            Node("app/variants.py#file", NodeKind.FILE, "variants.py", "app/variants.py", file="app/variants.py"),
+            Node("app/variants.py::Variants#class", NodeKind.CLASS, "Variants", "Variants", file="app/variants.py", line_start=1, line_end=10),
+            Node("app/variants.py::Variants.import_all#method", NodeKind.METHOD, "import_all", "Variants.import_all", file="app/variants.py", line_start=2, line_end=6),
+            Node("tests/test_py.py#file", NodeKind.FILE, "test_py.py", "tests/test_py.py", file="tests/test_py.py", is_test=True),
+            Node("tests/test_py.py::test_a#function", NodeKind.FUNCTION, "test_a", "test_a", file="tests/test_py.py", line_start=1, line_end=4, is_test=True),
+            Node("tests/test_util.py#file", NodeKind.FILE, "test_util.py", "tests/test_util.py", file="tests/test_util.py", is_test=True),
+            Node("tests/test_util.py::test_su#function", NodeKind.FUNCTION, "test_su", "test_su", file="tests/test_util.py", line_start=1, line_end=4, is_test=True),
+            Node("tests/test_variants.py#file", NodeKind.FILE, "test_variants.py", "tests/test_variants.py", file="tests/test_variants.py", is_test=True),
+            Node("tests/test_variants.py::test_var#function", NodeKind.FUNCTION, "test_var", "test_var", file="tests/test_variants.py", line_start=1, line_end=4, is_test=True),
+        ])
+        s.add_edges([
+            Edge("app/mod_b.py#file", "app/mod_b.py::ServiceB#class", EdgeType.DEFINES, origin=Origin.AST),
+            Edge("app/mod_b.py::ServiceB#class", "app/mod_b.py::ServiceB.run#method", EdgeType.DEFINES, origin=Origin.AST),
+            Edge("app/string_util.py#file", "app/string_util.py::StringUtil#class", EdgeType.DEFINES, origin=Origin.AST),
+            Edge("app/string_util.py::StringUtil#class", "app/string_util.py::StringUtil.hash#method", EdgeType.DEFINES, origin=Origin.AST),
+            Edge("app/variants.py#file", "app/variants.py::Variants#class", EdgeType.DEFINES, origin=Origin.AST),
+            Edge("app/variants.py::Variants#class", "app/variants.py::Variants.import_all#method", EdgeType.DEFINES, origin=Origin.AST),
+            # Per-pair: test_py gọi mod_a::helper nhưng chỉ import mod_b::ServiceB
+            Edge("tests/test_py.py::test_a#function", "app/mod_a.py::helper#function", EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+            Edge("tests/test_py.py#file", "app/mod_b.py#file", EdgeType.IMPORTS, origin=Origin.AST, line=1),
+            Edge("tests/test_py.py#file", "app/mod_b.py::ServiceB#class", EdgeType.IMPORTS, origin=Origin.AST, line=1),
+            # Class-level direct TESTED_BY (DI / khởi tạo Cog) trên lớp của chính nút đổi & lớp của caller 1-hop
+            Edge("tests/test_util.py::test_su#function", "app/string_util.py::StringUtil#class", EdgeType.CALLS, subtype="construct", origin=Origin.RESOLVER, line=2),
+            Edge("app/variants.py::Variants.import_all#method", "app/util.py::parse_attr#function", EdgeType.CALLS, origin=Origin.RESOLVER, line=4),
+            Edge("tests/test_variants.py::test_var#function", "app/variants.py::Variants#class", EdgeType.CALLS, subtype="construct", origin=Origin.RESOLVER, line=2),
+        ])
+        derive_tested_by(s)
+
+        # 1) mod_b.ServiceB.run phủ qua per-pair import fallback gắn trên ServiceB#class
+        rep_b = analyze(conn, ChangeSet("git_head", None, [FileChange("app/mod_b.py", "M", None, [(3, 3)])]))
+        assert [t.file for t in rep_b.tests] == ["tests/test_py.py"]
+        assert rep_b.test_gaps == []
+
+        # 2) mod_untested.orphan vẫn báo test_gap
+        rep_u = analyze(conn, ChangeSet("git_head", None, [FileChange("app/mod_untested.py", "M", None, [(2, 2)])]))
+        assert rep_u.tests == []
+        assert [g.id for g in rep_u.test_gaps] == ["app/mod_untested.py::orphan#function"]
+
+        # 3) StringUtil.hash phủ qua TESTED_BY (direct) trên StringUtil#class (hop 0) → hết gap giả
+        rep_su = analyze(conn, ChangeSet("git_head", None, [FileChange("app/string_util.py", "M", None, [(3, 3)])]))
+        assert [t.file for t in rep_su.tests] == ["tests/test_util.py"]
+        assert rep_su.test_gaps == []
+
+        # 4) parse_attr phủ gián tiếp qua caller 1-hop Variants.import_all → Variants#class → test_variants.py
+        rep_pa = analyze(conn, ChangeSet("git_head", None, [FileChange("app/util.py", "M", None, [(2, 2)])]))
+        assert [t.file for t in rep_pa.tests] == ["tests/test_variants.py"]
+        assert rep_pa.test_gaps == []
+    finally:
+        conn.close()
+
+
+def test_analyze_does_not_pull_tests_beyond_two_hops(g):
+    """analyze() không kéo test ở khoảng cách 3 hop (f0 <- f1 <- f2 <- f3 <- t3)."""
+    for n in ("f0", "f1", "f2", "f3"):
+        g.fn(n)
+    g.fn("t3", test=True)
+    g.edge("f1", "f0")
+    g.edge("f2", "f1")
+    g.edge("f3", "f2")
+    g.edge("t3", "f3")
+    derive_tested_by(g.store)
+    rep = analyze(g.conn, g.change("f0"))
+    assert rep.tests == []
+    assert [n.label for n in rep.test_gaps] == ["f0"]

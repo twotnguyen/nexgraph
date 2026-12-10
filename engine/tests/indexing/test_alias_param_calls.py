@@ -78,8 +78,9 @@ def test_alias_shadowed_by_local_variable_still_makes_no_edge(tmp_path):
     store = GraphStore(open_graph_db(tmp_path / "g.db"))
     store.init_project("p", has_git=False)
     assert Indexer(store, root, on_progress=lambda e: None, cancel=threading.Event()).run().state == "hoan_tat"
-    edges = {(row[0], row[1], row[2]) for row in store.conn.execute(
-        "SELECT a.id_nut, c.loai_canh, b.id_nut FROM canh c JOIN nut a ON a.ma_nut = c.ma_nut_nguon"
+    edges = {(row[0], row[1], row[2], row[3]) for row in store.conn.execute(
+        "SELECT a.id_nut, c.loai_canh, b.id_nut, c.loai_con FROM canh c JOIN nut a ON a.ma_nut = c.ma_nut_nguon"
         " JOIN nut b ON b.ma_nut = c.ma_nut_dich WHERE c.loai_canh IN ('CALLS', 'TESTED_BY')")}
     assert not [e for e in edges if e[2] == "app/models.py::User#class"]
-    assert not [e for e in edges if e[1] == "TESTED_BY"]
+    assert not [e for e in edges if e[1] == "TESTED_BY" and e[3] == "direct"]
+    assert not [e for e in edges if e[1] == "TESTED_BY" and e[0] == "app/models.py::User#class"]

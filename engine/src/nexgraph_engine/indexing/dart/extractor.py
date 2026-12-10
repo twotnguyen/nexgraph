@@ -104,15 +104,14 @@ def _string_value(n: TsNode) -> str:
     return _txt(n).strip().strip("'\"")
 
 
-def _callee_name(sel: TsNode) -> tuple[str, TsNode] | None:
-    """Tên người được gọi của một `selector` chứa `argument_part`, và nút đặt bằng chứng. None nếu không xác định."""
+def _receiver_name(start: TsNode | None) -> str | None:
+    """Chuỗi tên người nhận đứng trước `selector` hoặc `cascade_section` (vd `buf`, `a.b`, `Type()`)."""
     parts: list[str] = []
-    anchor = sel.prev_sibling
-    prev = anchor
+    prev = start
     while prev is not None:
         if prev.type == "selector":
             if _child(prev, "argument_part") is not None:
-                before = prev.prev_sibling  # `Type(...).m(...)`: người nhận là đối tượng vừa dựng
+                before = prev.prev_sibling  # `Type(...).m(...)` / `Type(...)..m(...)`
                 if before is not None and before.type == "identifier" and _txt(before)[:1].isupper():
                     parts.append(f"{_txt(before)}()")
                     break
@@ -122,6 +121,12 @@ def _callee_name(sel: TsNode) -> tuple[str, TsNode] | None:
                 return None
             parts.append(t.lstrip("?"))
             prev = prev.prev_sibling
+        elif prev.type in ("const_object_expression", "new_expression"):
+            tid = _child(prev, "type_identifier")
+            if tid is None:
+                return None
+            parts.append(f"{_txt(tid)}()")
+            break
         elif prev.type in ("identifier", "this", "super"):
             parts.append(_txt(prev))
             break
@@ -129,7 +134,54 @@ def _callee_name(sel: TsNode) -> tuple[str, TsNode] | None:
             return None
     else:
         return None
-    return "".join(reversed(parts)), anchor if anchor is not None else sel
+    return "".join(reversed(parts))
+
+
+def _callee_name(sel: TsNode) -> tuple[str, TsNode] | None:
+    """Tên người được gọi của một `selector` chứa `argument_part`, và nút đặt bằng chứng. None nếu không xác định."""
+    anchor = sel.prev_sibling
+    name = _receiver_name(anchor)
+    if name is None:
+        return None
+    return name, anchor if anchor is not None else sel
+
+
+def _cascade_callee_name(sec: TsNode) -> tuple[str, TsNode] | None:
+    """Tên người được gọi của một `cascade_section` dạng `..m(...)` / `?..m(...)` / `..a.m(...)`."""
+    csel = _child(sec, "cascade_selector")
+    if csel is None:
+        return None
+    head = _child(csel, "identifier")
+    if head is None:
+        return None
+    suffix = [f".{_txt(head)}"]
+    has_args = False
+    for child in sec.children:
+        if child.start_byte <= csel.start_byte:
+            continue
+        if child.type == "argument_part":
+            has_args = True
+            break
+        if child.type == "=":
+            return None
+        if child.type in ("unconditional_assignable_selector", "conditional_assignable_selector", "selector"):
+            if _child(child, "argument_part") is not None:
+                return None
+            t = _txt(child).strip()
+            if "[" in t or not t.startswith((".", "?.")):
+                return None
+            suffix.append(t.lstrip("?"))
+        elif child.is_named:
+            return None
+    if not has_args:
+        return None
+    prev = sec.prev_sibling
+    while prev is not None and prev.type == "cascade_section":
+        prev = prev.prev_sibling
+    recv = _receiver_name(prev)
+    if recv is None:
+        return None
+    return recv + "".join(suffix), csel
 
 
 def _first_string_arg(sel: TsNode) -> str | None:
@@ -221,6 +273,14 @@ _TOP_TYPE_KINDS = {
     "enum_declaration": NodeKind.ENUM,
     "extension_declaration": NodeKind.EXTENSION,
 }
+_CONSTRUCTOR_SIGS = frozenset({
+    "constructor_signature",
+    "constant_constructor_signature",
+    "factory_constructor_signature",
+    "redirecting_factory_constructor_signature",
+})
+_MEMBER_SIGS = frozenset({"function_signature", "getter_signature", "setter_signature"}) | _CONSTRUCTOR_SIGS
+_TOP_CALLABLE_SIGS = frozenset({"function_signature", "getter_signature", "setter_signature"})
 
 
 class _DartExtractor:
@@ -268,33 +328,56 @@ class _DartExtractor:
 
     def _add_callable(self, owner: str | None, sig_holder: TsNode, sig: TsNode,
                       body: TsNode | None, parent_id: str) -> None:
-        name_node = _child(sig, "identifier")
-        if name_node is None:
-            return
-        name = _txt(name_node) + ("=" if sig.type == "setter_signature" else "")
+        if sig.type in _CONSTRUCTOR_SIGS:
+            idents: list[TsNode] = []
+            for child in sig.children:
+                if child.type == "=":
+                    break
+                if child.type == "identifier":
+                    idents.append(child)
+            if not idents:
+                return
+            name = _txt(idents[-1])
+        else:
+            name_node = _child(sig, "identifier")
+            if name_node is None:
+                return
+            name = _txt(name_node) + ("=" if sig.type == "setter_signature" else "")
         qname = f"{owner}.{name}" if owner else name
         kind = NodeKind.METHOD if owner else NodeKind.FUNCTION
         end_node = body if body is not None else sig_holder
         nid = self._add_node(kind, qname, name, sig_holder, end_node,
                              _signature_text(sig_holder, body, self.source), parent_id)
+        inits = _child(sig_holder, "initializers")
+        if inits is not None:
+            self.scopes[inits.start_byte] = nid
         if body is not None:
             self.scopes[body.start_byte] = nid
             b = {**_param_bindings(sig), **_local_bindings(body)}
             if b:
                 self.bindings[nid] = b
+        elif inits is not None:
+            pb = _param_bindings(sig)
+            if pb:
+                self.bindings[nid] = pb
+        if sig.type == "redirecting_factory_constructor_signature":
+            eq = _child(sig, "=")
+            targets = [c for c in sig.children if c.type == "type_identifier"
+                       and (eq is None or c.start_byte > eq.start_byte)]
+            if targets:
+                self._add_ref(nid, ".".join(_txt(t) for t in targets), EdgeType.CALLS, targets[0])
 
     def _handle_members(self, owner: str, owner_id: str, container: TsNode) -> None:
         kids = container.children
         for i, c in enumerate(kids):
             if c.type == "method_signature":
-                sig = next((x for x in c.children if x.type in ("function_signature", "getter_signature",
-                                                                  "setter_signature")), None)
+                sig = next((x for x in c.children if x.type in _MEMBER_SIGS), None)
                 body = kids[i + 1] if i + 1 < len(kids) and kids[i + 1].type == "function_body" else None
                 if sig is not None:
                     self._add_callable(owner, c, sig, body, owner_id)
             elif c.type == "declaration":
-                sig = next((x for x in c.children if x.type in ("function_signature", "getter_signature")), None)
-                if sig is not None:  # khai báo trừu tượng, không thân hàm
+                sig = next((x for x in c.children if x.type in _MEMBER_SIGS), None)
+                if sig is not None:  # khai báo trừu tượng, constructor không thân, factory chuyển hướng
                     self._add_callable(owner, c, sig, None, owner_id)
 
     def _add_type_relations(self, n: TsNode, kind: NodeKind, nid: str, superclass: TsNode | None) -> None:
@@ -354,7 +437,7 @@ class _DartExtractor:
         for i, n in enumerate(top):
             if n.type in _TOP_TYPE_KINDS:
                 self._handle_type(n, _TOP_TYPE_KINDS[n.type])
-            elif n.type == "function_signature":
+            elif n.type in _TOP_CALLABLE_SIGS:
                 body = top[i + 1] if i + 1 < len(top) and top[i + 1].type == "function_body" else None
                 self._add_callable(None, n, n, body, self.fid)
             elif n.type in ("import_or_export", "part_directive"):
@@ -388,7 +471,7 @@ class _DartExtractor:
             return min(inner, key=lambda r: r[1] - r[0])[2]
         p = at.parent
         while p is not None:
-            if p.type == "function_body" and p.start_byte in self.scopes:
+            if p.type in ("function_body", "initializers") and p.start_byte in self.scopes:
                 return self.scopes[p.start_byte]
             p = p.parent
         return None
@@ -404,6 +487,12 @@ class _DartExtractor:
                 first = first.prev_sibling
             own = (first.start_byte if first is not None else n.start_byte, n.end_byte)
             return name, at, own
+        if n.type == "cascade_section":
+            called = _cascade_callee_name(n)
+            if called is None:
+                return None
+            name, at = called
+            return name, at, (n.start_byte, n.end_byte)
         if n.type in ("const_object_expression", "new_expression"):
             tid = _child(n, "type_identifier")
             args = _child(n, "arguments")

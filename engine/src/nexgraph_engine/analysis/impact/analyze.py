@@ -131,14 +131,82 @@ def propagate(conn: sqlite3.Connection, seeds: list[str]) -> tuple[list[Impacted
     return items, truncated
 
 
+_OWNER_KINDS = "('class', 'mixin', 'enum', 'extension', 'widget', 'file')"
+
+
+def _direct_tested_by(conn: sqlite3.Connection, pks: list[int]) -> set[int]:
+    out: set[int] = set()
+    for chunk in _chunks(pks):
+        marks = ",".join("?" * len(chunk))
+        for r in conn.execute(
+                f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY' AND ma_nut_nguon IN ({marks})",
+                chunk):
+            out.add(r[0])
+    return out
+
+
+def _owners_of(conn: sqlite3.Connection, pks: list[int]) -> tuple[set[int], set[int]]:
+    """Leo tối đa 2 bậc CONTAINS/DEFINES (method -> class -> file), tách chủ sở hữu kiểu và chủ sở hữu tệp."""
+    type_owners: set[int] = set()
+    file_owners: set[int] = set()
+    frontier = list(pks)
+    for _ in range(2):
+        next_owners: list[int] = []
+        for chunk in _chunks(frontier):
+            marks = ",".join("?" * len(chunk))
+            for r in conn.execute(
+                    f"SELECT DISTINCT c.ma_nut_nguon, p.loai_nut FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
+                    f" WHERE c.loai_canh IN ('CONTAINS', 'DEFINES') AND c.ma_nut_dich IN ({marks})"
+                    f" AND p.loai_nut IN {_OWNER_KINDS}", chunk):
+                pk, kind = r[0], r[1]
+                bucket = file_owners if kind == "file" else type_owners
+                if pk not in bucket:
+                    bucket.add(pk)
+                    next_owners.append(pk)
+        if not next_owners:
+            break
+        frontier = next_owners
+    return type_owners, file_owners
+
+
+def _import_tested_by(conn: sqlite3.Connection, owner_pks: list[int]) -> set[int]:
+    out: set[int] = set()
+    for chunk in _chunks(owner_pks):
+        marks = ",".join("?" * len(chunk))
+        for r in conn.execute(
+                f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY' AND loai_con = 'import'"
+                f" AND ma_nut_nguon IN ({marks})", chunk):
+            out.add(r[0])
+    return out
+
+
+def _type_direct_tested_by(conn: sqlite3.Connection, type_pks: list[int]) -> set[int]:
+    """`TESTED_BY (direct)` gắn trên lớp/mixin/extension/widget — loại trừ test đã có `TESTED_BY (direct)`
+    tới một phương thức cụ thể của chính kiểu đó để không che lấp phương thức anh em chưa được test."""
+    out: set[int] = set()
+    for chunk in _chunks(type_pks):
+        marks = ",".join("?" * len(chunk))
+        for r in conn.execute(
+                f"SELECT c.ma_nut_dich FROM canh c"
+                f" WHERE c.loai_canh = 'TESTED_BY' AND c.loai_con = 'direct' AND c.ma_nut_nguon IN ({marks})"
+                " AND NOT EXISTS ("
+                "   SELECT 1 FROM canh m JOIN canh td ON td.ma_nut_nguon = m.ma_nut_dich"
+                "   WHERE m.ma_nut_nguon = c.ma_nut_nguon AND m.loai_canh IN ('CONTAINS', 'DEFINES')"
+                "     AND td.loai_canh = 'TESTED_BY' AND td.loai_con = 'direct'"
+                "     AND td.ma_nut_dich = c.ma_nut_dich)", chunk):
+            out.add(r[0])
+    return out
+
+
 def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
-    """Test là đích TESTED_BY của nút, của người gọi nó cách tối đa 2 hop, hoặc (với TESTED_BY
-    suy từ import mức tệp/lớp) của lớp/tệp chứa trực tiếp các nút đó."""
+    """Test là đích TESTED_BY của nút, của người gọi nó cách tối đa 2 hop, hoặc (khi chưa có cạnh
+    trực tiếp ở mức hàm) của lớp/tệp chứa trực tiếp các nút đó."""
     row = conn.execute("SELECT ma_nut FROM nut WHERE id_nut = ?", (node_id,)).fetchone()
     if row is None:
         return []
-    covered = {row[0]}
-    frontier = [row[0]]
+    target_pk: int = row[0]
+    covered = {target_pk}
+    frontier = [target_pk]
     for _ in range(2):
         callers: list[int] = []
         for chunk in _chunks(frontier):
@@ -149,35 +217,14 @@ def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
                     covered.add(r[0])
                     callers.append(r[0])
         frontier = callers
-    test_pks: set[int] = set()
-    for chunk in _chunks(list(covered)):
-        for r in conn.execute(
-                f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY' AND ma_nut_nguon IN"
-                f" ({','.join('?' * len(chunk))})", chunk):
-            test_pks.add(r[0])
-    owners: set[int] = set()
-    owner_frontier = list(covered)
-    # Leo tối đa 2 bậc CONTAINS/DEFINES (method -> class -> file) để phủ cả TESTED_BY mức tệp (vd *.spec.ts).
-    for _ in range(2):
-        next_owners: list[int] = []
-        for chunk in _chunks(owner_frontier):
-            marks = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                    f"SELECT DISTINCT c.ma_nut_nguon FROM canh c JOIN nut p ON p.ma_nut = c.ma_nut_nguon"
-                    f" WHERE c.loai_canh IN ('CONTAINS', 'DEFINES') AND c.ma_nut_dich IN ({marks})"
-                    " AND p.loai_nut IN ('class', 'mixin', 'enum', 'extension', 'file')", chunk):
-                if r[0] not in owners:
-                    owners.add(r[0])
-                    next_owners.append(r[0])
-        if not next_owners:
-            break
-        owner_frontier = next_owners
-    for chunk in _chunks(list(owners)):
-        marks = ",".join("?" * len(chunk))
-        for r in conn.execute(
-                f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY' AND loai_con = 'import'"
-                f" AND ma_nut_nguon IN ({marks})", chunk):
-            test_pks.add(r[0])
+    test_pks = _direct_tested_by(conn, list(covered))
+    type_owners, file_owners = _owners_of(conn, list(covered))
+    test_pks |= _import_tested_by(conn, list(type_owners | file_owners))
+    if not test_pks and type_owners:
+        # Ưu tiên lớp bao ngoài trực tiếp của nút đích (hop 0) trước lớp của caller (hop 1–2).
+        direct_type_owners, _ = _owners_of(conn, [target_pk])
+        hop0_tests = _type_direct_tested_by(conn, list(direct_type_owners)) if direct_type_owners else set()
+        test_pks |= hop0_tests if hop0_tests else _type_direct_tested_by(conn, list(type_owners))
     nodes = _nodes(conn, sorted(test_pks))
     return sorted(nodes, key=lambda n: (n.file or "", n.line_start or 0, n.id))
 
@@ -195,8 +242,20 @@ def analyze(conn: sqlite3.Connection, changes: ChangeSet) -> ImpactReport:
     if len(impacted) > params.MAX_IMPACTED:
         impacted, truncated = impacted[:params.MAX_IMPACTED], True
     tests: dict[str, Node] = {}
-    for n in [*changed, *(i.node for i in impacted if i.hops <= 2)]:
+    for n in changed:
         for t in tests_for(conn, n.id):
+            tests[t.id] = t
+    # Với nút bị ảnh hưởng trong phạm vi ≤ 2 hop (IMPORTS tệp, INHERITS/IMPLEMENTS, CALLS), chỉ tra
+    # TESTED_BY trực tiếp trên chính nút đó để tránh lan vượt quá 2 hop.
+    imp_ids = [i.node.id for i in impacted if i.hops <= 2]
+    if imp_ids:
+        imp_pks: list[int] = []
+        for chunk in _chunks(imp_ids):
+            marks = ",".join("?" * len(chunk))
+            for r in conn.execute(f"SELECT ma_nut FROM nut WHERE id_nut IN ({marks})", chunk):
+                imp_pks.append(r[0])
+        imp_test_pks = _direct_tested_by(conn, imp_pks)
+        for t in _nodes(conn, sorted(imp_test_pks)):
             tests[t.id] = t
     gaps = [n for n in changed if n.kind in (NodeKind.METHOD, NodeKind.FUNCTION) and not n.is_test
             and not tests_for(conn, n.id)]

@@ -63,7 +63,7 @@ def test_drill_into_directory(bookstore):
     assert v.parent == ("dir:lib/services", "services")
     assert set(ids(v)) == {"file:lib/services/api_client.dart", "file:lib/services/auth_service.dart"}
     l = link(v, "file:lib/services/auth_service.dart", "file:lib/services/api_client.dart")
-    assert l is not None and l.types["IMPORTS"] == 1 and l.types["CALLS"] == 2  # hai lời gọi post
+    assert l is not None and l.types["IMPORTS"] == 1 and l.types["CALLS"] == 3  # 2 lời gọi post + 1 constructor ApiClient
     assert link(v, "file:lib/services/api_client.dart", "file:lib/services/auth_service.dart") is None
 
 
