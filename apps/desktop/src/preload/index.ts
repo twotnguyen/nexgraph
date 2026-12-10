@@ -22,8 +22,8 @@ function subscribe<T>(channel: string, cb: (v: T) => void): () => void {
 
 const api: NexGraphApi = {
   engine: {
-    status: () => ipcRenderer.invoke('engine:status'),
-    restart: () => ipcRenderer.invoke('engine:restart'),
+    status: () => call('engine:status'),
+    restart: () => call('engine:restart'),
     tools: () => call('engine:tools'),
     onStatus: (cb) => subscribe<EngineStatus>('engine:status-changed', cb)
   },

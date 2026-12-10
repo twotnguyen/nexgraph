@@ -51,6 +51,7 @@ export function useAgentController({
   ask
 }: AgentPanelProps) {
   const [activated, setActivated] = useState(!lazy || !!ask)
+  const [bootstrapped, setBootstrapped] = useState(!lazy)
   const dormant = !activated
   const [view, setView] = useState<AgentViewMode>('chat')
   const [cfg, setCfg] = useState<AiSettings | null>(null)
@@ -710,7 +711,14 @@ export function useAgentController({
     setQueueWake((count) => count + 1)
   }
 
-  const bootstrapping = lazy && activated && mode === null && !error
+  useEffect(() => {
+    if (!lazy || bootstrapped || !activated) return
+    if (error || (mode !== null && cfg !== null && !work.loading)) {
+      setBootstrapped(true)
+    }
+  }, [lazy, bootstrapped, activated, error, mode, cfg, work.loading])
+
+  const bootstrapping = lazy && activated && !bootstrapped && !error
   const modeLocked = changingMode || checking || !!consent || work.pending || work.loading
   const composerLocked = dormant || bootstrapping ? false : (!configured || !mode || modeLocked || stopping || (mode === 'edit' && toolsUnavailable))
   const workLocked = busy || checking || work.pending || work.loading

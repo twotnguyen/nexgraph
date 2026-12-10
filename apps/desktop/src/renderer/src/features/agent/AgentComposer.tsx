@@ -358,7 +358,7 @@ export function AgentComposer({
             </select>
           ) : (
             <span className="agent-model" title={configured ? `${connectionLabel(cfg)} · ${cfg?.model}` : undefined}>
-              {dormant ? 'Nex' : configured ? (cfg?.model === 'auto' ? tr('Tự động') : cfg?.model) : tr('Chưa chọn model')}
+              {configured ? (cfg?.model === 'auto' ? tr('Tự động') : cfg?.model) : dormant || bootstrapping ? 'Nex' : tr('Chưa chọn model')}
             </span>
           )}
           {busy && !text.trim() && !attachments.length && !fileContext && !images.length && !editingQueue ? (

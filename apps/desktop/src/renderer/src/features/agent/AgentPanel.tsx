@@ -100,6 +100,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           projectName={projectName}
           cfg={c.cfg}
           dormant={c.dormant}
+          bootstrapping={c.bootstrapping}
           configured={c.configured}
           modeLocked={c.modeLocked}
           msgs={c.msgs}

@@ -1,3 +1,16 @@
+// Copyright 2026 Safi Shamsi and the Graphify contributors (original Git hook installer in graphify/hooks.py)
+// Copyright 2026 Nguyễn Ngọc Tình, Nguyễn Hoàng Tùng, Võ Thành Đông (NexGraph TypeScript port & modifications)
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+//
+// Notice of modification (Apache-2.0 §4(b)):
+// Ported and adapted from Graphify (`graphify/hooks.py`, v0.9.120, Apache-2.0; see
+// `engine/third_party/graphify/NOTICE` and `NOTICE`), modified by NexGraph contributors (2026)
+// for TypeScript execution via `execFileSync`, canonicalized dangling-symlink checks,
+// non-shell hook guards, and NexGraph incremental refresh hooks.
+
 import { execFileSync } from 'node:child_process'
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path'

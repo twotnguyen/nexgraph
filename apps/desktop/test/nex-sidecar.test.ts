@@ -1,9 +1,11 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { NexSidecar, reapOrphanNexSidecars, resolveNexBinary } from '../src/main/features/agent/nex/sidecar'
+import { PassThrough } from 'node:stream'
+import { describe, expect, it, vi } from 'vitest'
+import { NexSidecar, reapOrphanNexSidecars, reapOrphanNexSidecarsAsync, resolveNexBinary } from '../src/main/features/agent/nex/sidecar'
 import { nexConfig } from '../src/main/features/agent/nex/config'
 
 const FAKE = `#!/usr/bin/env node
@@ -88,6 +90,35 @@ describe('reapOrphanNexSidecars [N1-A1-orphan]', () => {
     reapOrphanNexSidecars(dir, { before: Date.now() - 60_000, commandOf: () => '/bin/opencode serve', kill: (pid) => killed.push(pid) })
     expect(killed).toEqual([])
     expect(readdirSync(join(dir, 'pids'))).toEqual(['201.json'])
+  })
+
+  it('reapOrphanNexSidecarsAsync dọn bất đồng bộ đúng `<bin> serve`, bỏ pid tái dùng và không đụng bản ghi mới', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nex-reap-async-'))
+    expect(await reapOrphanNexSidecarsAsync(join(dir, 'chua-co'))).toEqual([])
+    const bin = 'C:\\Program Files\\NexGraph\\resources\\opencode\\opencode.exe'
+    record(dir, 301, bin)
+    record(dir, 302, bin)
+    writeFileSync(join(dir, 'pids', '303.json'), '{bad')
+    const commands: Record<number, string> = {
+      301: `"${bin}" serve --hostname 127.0.0.1 --port 0`,
+      302: 'notepad.exe readme.txt'
+    }
+    const killed: number[] = []
+    const result = await reapOrphanNexSidecarsAsync(dir, {
+      commandOf: async (pid) => { await Promise.resolve(); return commands[pid] ?? '' },
+      kill: async (pid) => { await Promise.resolve(); killed.push(pid) }
+    })
+    expect(result).toEqual([301])
+    expect(killed).toEqual([301])
+    expect(readdirSync(join(dir, 'pids'))).toEqual([])
+
+    record(dir, 304, bin)
+    expect(await reapOrphanNexSidecarsAsync(dir, {
+      before: Date.now() - 60_000,
+      commandOf: async () => `${bin} serve`,
+      kill: async (pid) => { killed.push(pid) }
+    })).toEqual([])
+    expect(killed).toEqual([301])
   })
 })
 
@@ -245,5 +276,87 @@ describe('NexSidecar', () => {
     expect(resolveNexBinary({ env: {}, isPackaged: false, home: '/home', platform: 'linux', exists: (path) => path === dev })).toBe(dev)
     expect(resolveNexBinary({ env: {}, isPackaged: false, home: '/home', platform: 'win32', exists: (path) => path.endsWith('opencode.exe') })).toBe(join('/home', '.opencode', 'bin', 'opencode.exe'))
     expect(resolveNexBinary({ env: {}, isPackaged: false, home: '/nope', exists: () => false })).toBeNull()
+  })
+
+  it('onChildExit bỏ qua sự kiện exit muộn của child cũ, không phá trạng thái của child mới', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nex-stale-exit-'))
+    const root = mkdtempSync(join(tmpdir(), 'nex-stale-proj-'))
+    const children: (EventEmitter & {
+      pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null
+      stdout: PassThrough; stderr: PassThrough; kill: () => boolean
+    })[] = []
+    const makeFakeChild = (pid: number, port: number) => {
+      const child = Object.assign(new EventEmitter(), {
+        pid, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+        stdout: new PassThrough(), stderr: new PassThrough(),
+        kill: () => true
+      })
+      children.push(child)
+      setImmediate(() => child.stdout.write(`server listening on http://127.0.0.1:${port}\n`))
+      return child as unknown as ChildProcess
+    }
+    let nextPid = 9001
+    let nextPort = 41001
+    const sidecar = new NexSidecar({
+      bin: '/fake/opencode', dataDir: join(dir, 'nex'), projectKey: 'p-stale', cwd: root, config: () => config(root),
+      platform: 'win32',
+      terminateTimeoutMs: 40,
+      signalTreeImpl: async () => {},
+      spawnImpl: (() => makeFakeChild(nextPid++, nextPort++)) as unknown as typeof spawn,
+      fetchImpl: (async () => new Response('{"ok":true}', { status: 200 })) as typeof fetch
+    })
+    const unexpected = vi.fn()
+    sidecar.onUnexpectedExit(unexpected)
+
+    const first = await sidecar.start()
+    expect(first.baseUrl).toBe('http://127.0.0.1:41001')
+    // stop() kết thúc theo timeout dù child1 chưa bắn 'exit', rồi start() tạo child2.
+    await sidecar.stop()
+    const second = await sidecar.start()
+    expect(second.baseUrl).toBe('http://127.0.0.1:41002')
+    expect(children).toHaveLength(2)
+
+    // child1 bắn 'exit' muộn sau khi child2 đã chạy: phải bị bỏ qua hoàn toàn.
+    children[0].exitCode = 1
+    children[0].emit('exit', 1, null)
+
+    expect(sidecar.status).toBe('running')
+    expect(sidecar.isRunning).toBe(true)
+    expect(sidecar.url).toBe('http://127.0.0.1:41002')
+    expect(unexpected).not.toHaveBeenCalled()
+
+    children[1].exitCode = 0
+    children[1].emit('exit', 0, null)
+    await sidecar.stop()
+  })
+
+  it('terminate(child) trên win32 có giới hạn timeout, không treo before-quit khi taskkill lỗi và child không bắn exit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nex-win-term-'))
+    const root = mkdtempSync(join(tmpdir(), 'nex-win-proj-'))
+    const child = Object.assign(new EventEmitter(), {
+      pid: 9555, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+      stdout: new PassThrough(), stderr: new PassThrough(),
+      kill: () => false
+    })
+    const signalTreeImpl = vi.fn(async () => {})
+    const sidecar = new NexSidecar({
+      bin: 'C:\\opencode\\opencode.exe', dataDir: join(dir, 'nex'), projectKey: 'p-win', cwd: root, config: () => config(root),
+      platform: 'win32',
+      terminateTimeoutMs: 60,
+      signalTreeImpl,
+      spawnImpl: (() => {
+        setImmediate(() => child.stdout.write('server listening on http://127.0.0.1:41999\n'))
+        return child as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+      fetchImpl: (async () => new Response('{"ok":true}', { status: 200 })) as typeof fetch
+    })
+
+    await sidecar.start()
+    const started = Date.now()
+    await sidecar.stop()
+    const elapsed = Date.now() - started
+    expect(signalTreeImpl).toHaveBeenCalledOnce()
+    expect(elapsed).toBeLessThan(1_000)
+    expect(sidecar.status).toBe('stopped')
   })
 })

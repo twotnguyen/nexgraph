@@ -65,19 +65,17 @@ const preloadChannels = (): Set<string> => {
   const source = readFileSync(join(__dirname, '../src/preload/index.ts'), 'utf8')
   return new Set([...source.matchAll(/(?:call|invoke)(?:<[^>]*>)?\(['"]([a-z0-9-]+:[a-z0-9:-]+)['"]/g)].map((m) => m[1]))
 }
-/** Đăng ký ở `index.ts` (vòng đời engine), không qua `registerIpc`. */
-const REGISTERED_IN_INDEX = ['engine:restart', 'engine:status']
 
 describe('kênh IPC theo tính năng', () => {
   const root = mkdtempSync(join(tmpdir(), 'ng-ipc-channels-'))
   beforeAll(() => {
     h.userData = mkdtempSync(join(tmpdir(), 'ng-ipc-channels-ud-'))
     registerIpc(() => ({ baseUrl: 'http://127.0.0.1:1', token: 't' }) as never, () => null, () => ({ command: 'x', args: [] }) as never,
-      h.userData, undefined, () => {}, () => {})
+      h.userData, undefined, () => {}, () => {}, { getStatus: () => ({ state: 'ready', engineVersion: '0.2.0', vendorCommit: 'abc' }), restart: async () => {} })
   })
 
   it('mọi kênh preload gọi đều có handler, không còn handler thừa', () => {
-    const expected = [...preloadChannels()].filter((c) => !REGISTERED_IN_INDEX.includes(c)).sort()
+    const expected = [...preloadChannels()].sort()
     expect(expected.length).toBeGreaterThan(200)
     expect([...h.handlers.keys()].sort()).toEqual(expected)
   })

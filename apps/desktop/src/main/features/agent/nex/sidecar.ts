@@ -1,11 +1,15 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { signalProcessTree } from '../../../platform/engine/launcher'
 import { safeProcessEnv } from '../../../platform/process-env'
 import { NEX_SHELL_ISOLATED_HOME_ENV } from './shell-env-plugin'
+
+const execFileAsync = promisify(execFile)
 
 /** Biến môi trường trỏ tới binary Nex bản dev/QA (thay cho binary đóng gói). */
 export const NEX_BIN_ENV = 'NEX_OPENCODE_BIN'
@@ -14,6 +18,7 @@ const STARTUP_TIMEOUT_MS = 30_000
 const READY_POLL_MS = 100
 const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 3000
+const WIN_TERMINATE_TIMEOUT_MS = 5_000
 /**
  * Tên tệp phụ trong thư mục cấu hình: không bắt đầu bằng dấu chấm (chặn `..`), không dấu phân cách, trừ
  * đúng một tiền tố `plugins/` (OpenCode chỉ nạp plugin cục bộ từ thư mục này).
@@ -39,6 +44,9 @@ export type NexSidecarOptions = {
   spawnImpl?: typeof spawn
   fetchImpl?: typeof fetch
   startupTimeoutMs?: number
+  terminateTimeoutMs?: number
+  platform?: NodeJS.Platform
+  signalTreeImpl?: typeof signalProcessTree
   maxRestarts?: number
   /** Nhận dòng log của tiến trình con (đã lọc) để chẩn đoán; không chứa key. */
   log?: (line: string) => void
@@ -134,6 +142,56 @@ export function reapOrphanNexSidecars(dataDir: string, o: {
       }
     } catch { /* bản ghi hỏng: bỏ */ }
     try { unlinkSync(file) } catch { /* đã xoá */ }
+  }
+  return killed
+}
+
+/** Bản bất đồng bộ của `processCommand`: không chặn vòng lặp sự kiện chính trên Windows khi khởi động app. */
+export async function processCommandAsync(pid: number, platform: NodeJS.Platform = process.platform): Promise<string> {
+  try {
+    if (platform === 'win32') {
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 10_000 })
+      return stdout.trim()
+    }
+    const { stdout } = await execFileAsync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 })
+    return stdout.trim()
+  } catch { return '' }
+}
+
+/** Bản bất đồng bộ của `reapOrphanNexSidecars`: chạy nền hoàn toàn, không chặn main thread khi mở app. */
+export async function reapOrphanNexSidecarsAsync(dataDir: string, o: {
+  commandOf?: (pid: number) => Promise<string> | string
+  kill?: (pid: number) => Promise<void> | void
+  platform?: NodeJS.Platform
+  /** Chỉ dọn bản ghi ghi trước mốc này (lúc app khởi động), không đụng sidecar của lần chạy hiện tại. */
+  before?: number
+} = {}): Promise<number[]> {
+  const dir = join(dataDir, PID_DIR)
+  let names: string[] = []
+  try { names = (await readdir(dir)).filter((name) => /^\d+\.json$/.test(name)) } catch { return [] }
+  const platform = o.platform ?? process.platform
+  const commandOf = o.commandOf ?? ((pid: number) => processCommandAsync(pid, platform))
+  const kill = o.kill ?? (async (pid: number) => {
+    if (platform === 'win32') {
+      try { await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 }) } catch { /* đã thoát */ }
+      return
+    }
+    try { process.kill(-pid, 'SIGKILL') } catch { try { process.kill(pid, 'SIGKILL') } catch { /* đã thoát */ } }
+  })
+  const killed: number[] = []
+  for (const name of names) {
+    const file = join(dir, name)
+    try { if (o.before !== undefined && (await stat(file)).mtimeMs >= o.before) continue } catch { continue }
+    try {
+      const record = JSON.parse(await readFile(file, 'utf8')) as Partial<PidRecord>
+      const pid = Number(record.pid)
+      if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid && typeof record.bin === 'string' && record.bin) {
+        const command = await commandOf(pid)
+        if (command.includes(record.bin) && /\bserve\b/.test(command)) { await kill(pid); killed.push(pid) }
+      }
+    } catch { /* bản ghi hỏng: bỏ */ }
+    try { await unlink(file) } catch { /* đã xoá */ }
   }
   return killed
 }
@@ -292,7 +350,7 @@ export class NexSidecar {
       this.stderrTail = stderr
       for (const line of chunk.toString().split('\n')) if (line) this.o.log?.(line)
     })
-    child.once('exit', (code, signal) => this.onChildExit(code, signal))
+    child.once('exit', (code, signal) => this.onChildExit(child, code, signal))
     let spawnError: Error | null = null
     child.once('error', (error: Error) => { spawnError = error })
     try {
@@ -326,18 +384,39 @@ export class NexSidecar {
   private async terminate(child: ChildProcess): Promise<void> {
     const pid = child.pid
     if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return
-    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-    if (process.platform === 'win32') {
-      // taskkill /T /F phải xử lý cây khi PID gốc còn sống; đợi cả taskkill lẫn sidecar.
-      await Promise.all([signalProcessTree(child, 'SIGTERM'), exited])
+    const platform = this.o.platform ?? process.platform
+    const signalTree = this.o.signalTreeImpl ?? signalProcessTree
+    let onExit: (() => void) | null = null
+    const exited = new Promise<void>((resolve) => {
+      onExit = () => resolve()
+      child.once('exit', onExit)
+    })
+    if (platform === 'win32') {
+      // taskkill /T /F phải xử lý cây khi PID gốc còn sống; giới hạn thời gian chờ để không treo before-quit nếu taskkill lỗi.
+      const timeoutMs = this.o.terminateTimeoutMs ?? WIN_TERMINATE_TIMEOUT_MS
+      let timer: NodeJS.Timeout | null = null
+      const timedOut = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      })
+      try {
+        await Promise.race([
+          Promise.all([signalTree(child, 'SIGTERM').catch(() => {}), exited]),
+          timedOut
+        ])
+      } finally {
+        if (timer) clearTimeout(timer)
+        if (onExit) child.removeListener('exit', onExit)
+      }
       return
     }
-    const timer = setTimeout(() => void signalProcessTree(child, 'SIGKILL'), KILL_GRACE_MS)
+    const timer = setTimeout(() => void signalTree(child, 'SIGKILL'), KILL_GRACE_MS)
     try {
-      await signalProcessTree(child, 'SIGTERM')
+      await signalTree(child, 'SIGTERM')
       await exited
     } finally {
       clearTimeout(timer)
+      if (onExit) child.removeListener('exit', onExit)
     }
     // Sidecar có thể đã thoát nhưng worker cùng nhóm vẫn bỏ qua SIGTERM.
     try { process.kill(-pid, 'SIGKILL') } catch { /* nhóm đã trống */ }
@@ -372,7 +451,8 @@ export class NexSidecar {
     })
   }
 
-  private onChildExit(code: number | null, signal: NodeJS.Signals | null): void {
+  private onChildExit(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.child !== child) return
     const wasRunning = this._status === 'running'
     this.child = null
     this.baseUrl = ''

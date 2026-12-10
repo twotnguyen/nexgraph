@@ -19,7 +19,9 @@ const h = vi.hoisted(() => ({
   showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: [] as string[] })),
   showSaveDialog: vi.fn(async () => ({ canceled: true }) as { canceled: boolean; filePath?: string }),
   showItemInFolder: vi.fn(async (_path: string) => {}),
-  rebuildMenu: vi.fn()
+  rebuildMenu: vi.fn(),
+  engineStatus: vi.fn(() => ({ state: 'ready' as const, engineVersion: '0.2.0', vendorCommit: 'abc' })),
+  engineRestart: vi.fn(async () => {})
 }))
 
 vi.mock('electron', () => ({
@@ -33,7 +35,7 @@ vi.mock('electron', () => ({
     }
   },
   dialog: { showOpenDialog: h.showOpenDialog, showSaveDialog: h.showSaveDialog },
-  BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
+  BrowserWindow: { fromWebContents: (wc: unknown) => (wc && (wc as { untrusted?: boolean }).untrusted ? null : { isDestroyed: () => false }) },
   Menu: { getApplicationMenu: () => null },
   shell: { showItemInFolder: h.showItemInFolder },
   safeStorage: { isEncryptionAvailable: () => false, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() }
@@ -119,7 +121,16 @@ beforeAll(() => {
     { label: 'build', command: 'echo', args: ['ok'], type: 'process' }
   ]))
   h.projects = [{ project_id: 'p1', path: root }, { project_id: 'p2', path: root2 }]
-  registerIpc(() => ({ baseUrl: 'http://127.0.0.1:1', token: 't' }) as never, () => h.window as never, () => ({ command: 'engine', args: [], cwd: base }), base, undefined, () => {}, h.rebuildMenu)
+  registerIpc(
+    () => ({ baseUrl: 'http://127.0.0.1:1', token: 't' }) as never,
+    () => h.window as never,
+    () => ({ command: 'engine', args: [], cwd: base }),
+    base,
+    undefined,
+    () => {},
+    h.rebuildMenu,
+    { getStatus: h.engineStatus, restart: h.engineRestart }
+  )
 })
 
 describe('IPC: path thô từ renderer bị từ chối', () => {
@@ -388,10 +399,25 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
   })
 
   it('kênh mới từ chối event không phải khung chính của cửa sổ app', async () => {
-    for (const channel of ['app-menu:set-locale', 'file:pick-open', 'window:open-new', 'app-menu:popup', 'window:titlebar-colors', 'nex:select-model', 'nex:auth-status', 'auth:set-key', 'auth:remove-key', 'auth:save-custom', 'auth:remove-custom']) {
+    for (const channel of ['engine:status', 'engine:restart', 'app-menu:set-locale', 'file:pick-open', 'window:open-new', 'app-menu:popup', 'window:titlebar-colors', 'nex:select-model', 'nex:auth-status', 'auth:set-key', 'auth:remove-key', 'auth:save-custom', 'auth:remove-custom']) {
       expect(await invokeAs({}, channel, 'en')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
       expect(await invokeAs({ sender: { mainFrame }, senderFrame: {} }, channel, 'en'))
         .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
     }
+    // <webview> guest không thuộc BrowserWindow.fromWebContents cũng phải bị chặn ở engine:status / engine:restart.
+    h.engineStatus.mockClear()
+    h.engineRestart.mockClear()
+    const webviewEvent = { sender: { mainFrame, untrusted: true }, senderFrame: mainFrame }
+    expect(await invokeAs(webviewEvent, 'engine:status')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(webviewEvent, 'engine:restart')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(h.engineStatus).not.toHaveBeenCalled()
+    expect(h.engineRestart).not.toHaveBeenCalled()
+
+    // Cửa sổ chính hợp lệ gọi qua preload `call()` nhận dữ liệu đã mở gói.
+    const api = h.exposed?.[1] as NexGraphApi
+    expect(await api.engine.status()).toMatchObject({ state: 'ready', engineVersion: '0.2.0' })
+    await expect(api.engine.restart()).resolves.toBeUndefined()
+    expect(h.engineStatus).toHaveBeenCalledOnce()
+    expect(h.engineRestart).toHaveBeenCalledOnce()
   })
 })
