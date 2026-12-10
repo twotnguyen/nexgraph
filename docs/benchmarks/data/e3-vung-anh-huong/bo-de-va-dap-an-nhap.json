@@ -5,7 +5,7 @@
   "reviewer_status": "approved",
   "reviewed_by": "Nguyễn Ngọc Tình",
   "reviewed_date": "2026-12-08",
-  "review_note": "Nguyễn Ngọc Tình duyệt giữ nguyên 10/10 ca đáp án nháp lập độc lập (không sửa ngược theo kết quả đo) ngày 2026-12-08.",
+  "review_note": "Nguyễn Ngọc Tình duyệt giữ nguyên 10/10 ca đáp án nháp lập độc lập (không sửa ngược theo kết quả đo) ngày 2026-12-08. Bản công khai này giữ nguyên toàn bộ 10/10 ca và tập đáp án, chỉ thay đường dẫn máy cục bộ ở repositories.*.repo_path bằng đường dẫn tương đối (SHA-256 bản duyệt gốc nội bộ khớp ket-qua-chinh-thuc.json: 96fe843f1eaae8f3436335650031bdf7ebd108b2502976da61f993340feb32cc).",
   "academic_integrity_note": "Đáp án nháp được lập hoàn toàn độc lập bằng đọc mã nguồn tĩnh (git show / git grep / Python AST) TRƯỚC KHI chạy bất kỳ lệnh nào của bộ phân tích NexGraph trên 3 dự án đo. Tuyệt đối không chỉnh sửa ngược đáp án theo kết quả bộ phân tích. Cần Nguyễn Ngọc Tình duyệt độc lập (và cập nhật reviewer_status) trước khi đưa số liệu chính thức vào Chương 3 báo cáo cuối kỳ.",
   "ground_truth_rubric": {
     "changed_nodes": "Mọi nút ký hiệu (class, function, method) trong tệp sửa có khoảng dòng [line_start, line_end] chứa dòng thay đổi (sửa trong thân phương thức của lớp làm thay đổi cả lớp bao ngoài lẫn phương thức, theo đặc tả §5.6).",
@@ -17,19 +17,19 @@
   "repositories": {
     "ecommerce-backend-nestjs": {
       "report_alias": "TS-S",
-      "repo_path": "/Users/twot/.gemini/antigravity/brain/02f235e2-1954-4c6a-975d-0b1ba1a24275/scratch/ecommerce-backend-nestjs",
+      "repo_path": "./repos/ecommerce-backend-nestjs",
       "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
       "languages": ["typescript"]
     },
     "Bot_Albion_TNC": {
       "report_alias": "PY-S",
-      "repo_path": "/Users/twot/Documents/CODE/Bot_Albion_TNC",
+      "repo_path": "./repos/Bot_Albion_TNC",
       "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
       "languages": ["python", "typescript"]
     },
     "staruml-plantuml-importer": {
       "report_alias": "JS-S",
-      "repo_path": "/Users/twot/Documents/CODE/staruml-plantuml-importer",
+      "repo_path": "./repos/staruml-plantuml-importer",
       "commit": "760b83303b8747a34e7998ee0a0eb74dc1b0cae0",
       "languages": ["javascript"]
     }

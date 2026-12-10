@@ -1,7 +1,7 @@
 # Số đo hiện hành cho NFR tầng S/L/XL — 23/11/2026
 
 > [!WARNING]
-> **Tài liệu đã lỗi thời (mốc lịch sử 23/11/2026 — chờ số đo mới ở P7):** Bộ số dưới đây đo trước đợt nâng cấp đường lập chỉ mục kết hợp (Luồng P1–P6, 08/12/2026: chọn mặc định đường nhóm cho TS/JS/Python/C#/Dart và Graphify cho ngôn ngữ ngoài, sửa `line_end` hàm lá, khôi phục lời gọi trùng tên builtin TS/JS, dựng trang Sơ đồ/Cây/`graph.json` từ SQLite có debounce sau refresh, và vá H-03). Chỉ giữ làm mốc đối chiếu lịch sử; không dùng làm số liệu hiện hành cho tới khi có báo cáo đo lại P7.
+> **Tài liệu lịch sử (mốc 23/11/2026 — đã có số đo hiện hành P7 & E5):** Bộ số dưới đây đo trước đợt nâng cấp đường lập chỉ mục kết hợp (Luồng P1–P7, 08/12/2026). Số liệu NFR hiện hành trên bộ cài đóng gói `v0.2.0-alpha.7` nằm tại [2026-12-danh-gia.md](2026-12-danh-gia.md#0-tổng-hợp-số-đo-chính-thức-hiện-hành-đã-đồng-bộ-tệp-thô) và [perf-alpha7-2026-12-08.json](data/perf-alpha7-2026-12-08.json). Chỉ giữ tài liệu này để đối chiếu lịch sử.
 
 Tài liệu này chốt **một bộ số** cho các tuyên bố NFR trong repo, thay cho các bảng đo ở những commit khác nhau. Số thô nằm trong [`data/perf-*-2026-11-23.json`](data/) và [`data/accuracy/*-2026-11-23.json`](data/accuracy/); nguồn gốc là báo cáo A5 của đợt nghiệm thu RC, báo cáo PERF-L và re-review #53.
 
@@ -14,7 +14,7 @@ Tài liệu này chốt **một bộ số** cho các tuyên bố NFR trong repo,
 | S (≤ 1.000 tệp) | `ecommerce-backend-nestjs` 280 tệp (commit `d11f4ef`) | index < 60 s, mở lại < 3 s | index **1,34 s**, mở lại **1,0 ms**, refresh 1 tệp 25,7 ms | **Đạt** |
 | S | `Bot_Albion_TNC` **125 tệp** (commit `b82be711`) | như trên | index **2,42 s**, mở lại **0,8 ms**, refresh 1 tệp 38,6 ms | **Đạt** |
 | S | `tests/fixtures/bookstore_app` 9 tệp | như trên | index **0,01 s**, mở lại **0,7 ms**, refresh 1 tệp 4,8 ms | **Đạt** |
-| L (5.000–15.000 tệp) | `repo-reference/open-design` 5.658 tệp (commit `b4ec3109`) | index ≤ 600 s, mở lại < 5 s, refresh 1 tệp < 2 s, RAM cả cây < 2 GB | index **85,2 s** sau #53 (trước #53: 500,5 s), mở lại **40 ms**, refresh 1 tệp **0,50 s**, RAM cả cây **917 MB** | **Đạt 4/4**; mục tiêu nội bộ index ≤ 300 s cũng đạt sau #53 |
+| L (5.000–15.000 tệp) | `open-design` 5.658 tệp (commit `b4ec3109`) | index ≤ 600 s, mở lại < 5 s, refresh 1 tệp < 2 s, RAM cả cây < 2 GB | index **85,2 s** sau #53 (trước #53: 500,5 s), mở lại **40 ms**, refresh 1 tệp **0,50 s**, RAM cả cây **917 MB** | **Đạt 4/4**; mục tiêu nội bộ index ≤ 300 s cũng đạt sau #53 |
 | XL (> 15.000 tệp) | `hermes-agent` 17.408 tệp (commit `cc8cc35e60`) | không đặt mục tiêu, chỉ đo | index **146,5 s**, mở lại **148,5 ms**, refresh 1 tệp **1,54 s**, RAM cả cây **1,52 GB** | Đo được; nếu áp ngưỡng L thì đạt cả 4 |
 
 Không có **tầng M**: SRS chỉ định nghĩa S / L / XL. Mọi câu “tầng M đạt” trong tài liệu cũ là sai cách phân tầng, không dùng.

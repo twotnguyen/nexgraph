@@ -6,9 +6,9 @@
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="960" viewBox="0 0 1180 960" role="img" aria-labelledby="seq-title seq-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="1060" viewBox="0 0 1180 1060" role="img" aria-labelledby="seq-title seq-desc">
   <title id="seq-title">Sơ đồ tuần tự chế độ Sửa có duyệt chuẩn UML 2.5.1 — UC15</title>
-  <desc id="seq-desc">Sơ đồ tuần tự chuẩn UML 2.5.1 có đầy đủ thanh kích hoạt (activation bar) trên cả 5 đường đời, đặt nhánh chặn tệp nhạy cảm/ngoài dự án/symlink TRƯỚC khi mở thẻ duyệt, bổ sung xác minh SHA-256/mtime chống TOCTOU, lưu điểm kiểm tra hoàn tác và cập nhật Vùng ảnh hưởng.</desc>
+  <desc id="seq-desc">Sơ đồ tuần tự chuẩn UML 2.5.1 khớp trực tiếp nex/session.ts: chặn tệp nhạy cảm/ngoài dự án/symlink TRƯỚC khi mở thẻ duyệt; khi duyệt, Main kiểm lại SHA-256/mtime (TOCTOU) và chụp bản trước rồi gửi POST /permission/reply (once) để Sidecar Nex ghi đĩa, sau đó nhận session.execution.succeeded và chạy finalizeApprovedEdits() khôi phục CRLF/BOM, lưu Checkpoint và gọi /refresh.</desc>
   <defs>
     <marker id="seq-sync" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
       <polygon points="0 0, 9 3.5, 0 7" fill="#1b2a3a"/>
@@ -41,20 +41,20 @@
     .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
   </style>
 
-  <rect x="0" y="0" width="1180" height="960" fill="#ffffff"/>
+  <rect x="0" y="0" width="1180" height="1060" fill="#ffffff"/>
   <text x="28" y="34" class="ttl">Sơ đồ tuần tự: Chế độ Sửa có phê duyệt — UC15 (chuẩn UML 2.5.1)</text>
-  <text x="28" y="54" class="sub">Đầy đủ thanh kích hoạt (activation bar); chặn tệp nhạy cảm/ngoài dự án TRƯỚC khi mở thẻ duyệt; chống TOCTOU bằng SHA-256 và mtime</text>
+  <text x="28" y="54" class="sub">Chặn tệp nhạy cảm TRƯỚC khi mở duyệt; Main kiểm TOCTOU &amp; duyệt → Sidecar Nex ghi đĩa → Main hậu xử lý CRLF/Checkpoint &amp; /refresh</text>
   <line x1="28" y1="64" x2="1152" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
 
   <!-- Lifelines at x = 114, 344, 596, 846, 1068 -->
-  <line x1="114" y1="146" x2="114" y2="896" class="life"/>
-  <line x1="344" y1="146" x2="344" y2="896" class="life"/>
-  <line x1="596" y1="146" x2="596" y2="896" class="life"/>
-  <line x1="846" y1="146" x2="846" y2="896" class="life"/>
-  <line x1="1068" y1="146" x2="1068" y2="896" class="life"/>
+  <line x1="114" y1="146" x2="114" y2="996" class="life"/>
+  <line x1="344" y1="146" x2="344" y2="996" class="life"/>
+  <line x1="596" y1="146" x2="596" y2="996" class="life"/>
+  <line x1="846" y1="146" x2="846" y2="996" class="life"/>
+  <line x1="1068" y1="146" x2="1068" y2="996" class="life"/>
 
-  <!-- OUTER ALT FRAGMENT: Sensitive-file / symlink block BEFORE approval card! -->
-  <rect x="34" y="366" width="1112" height="422" class="frag"/>
+  <!-- OUTER ALT FRAGMENT: Sensitive-file / symlink block BEFORE approval card -->
+  <rect x="34" y="366" width="1112" height="522" class="frag"/>
   <polygon points="34,366 82,366 82,380 74,386 34,386" class="frag-tab"/>
   <text x="44" y="380" class="frag-op">alt</text>
   <rect x="88" y="369" width="466" height="14" class="ml-bg"/>
@@ -65,42 +65,43 @@
   <text x="48" y="470" class="frag-g">[Tệp hợp lệ trong phạm vi dự án — dựng diff &amp; mở thẻ phê duyệt]</text>
 
   <!-- INNER ALT FRAGMENT: Approve vs Reject -->
-  <rect x="52" y="550" width="1076" height="224" class="frag-in"/>
+  <rect x="52" y="550" width="1076" height="324" class="frag-in"/>
   <polygon points="52,550 100,550 100,564 92,570 52,570" class="frag-tab"/>
   <text x="62" y="564" class="frag-op">alt</text>
   <rect x="106" y="553" width="204" height="14" fill="#f9fafb"/>
   <text x="110" y="564" class="frag-g">[Người dùng chọn Duyệt thay đổi]</text>
 
-  <line x1="52" y1="686" x2="1128" y2="686" class="frag-div"/>
-  <rect x="62" y="691" width="166" height="14" fill="#f9fafb"/>
-  <text x="66" y="702" class="frag-g">[Người dùng chọn Từ chối]</text>
+  <line x1="52" y1="786" x2="1128" y2="786" class="frag-div"/>
+  <rect x="62" y="791" width="166" height="14" fill="#f9fafb"/>
+  <text x="66" y="802" class="frag-g">[Người dùng chọn Từ chối]</text>
 
   <!-- ==================== UML 2.5.1 ACTIVATION BARS ==================== -->
   <!-- User lifeline (x=114) -->
   <rect x="108" y="170" width="12" height="24" class="actbar"/>
-  <rect x="108" y="584" width="12" height="20" class="actbar"/>
-  <rect x="108" y="712" width="12" height="20" class="actbar"/>
-  <rect x="108" y="862" width="12" height="22" class="actbar"/>
+  <rect x="108" y="582" width="12" height="20" class="actbar"/>
+  <rect x="108" y="810" width="12" height="20" class="actbar"/>
+  <rect x="108" y="962" width="12" height="22" class="actbar"/>
 
   <!-- Renderer lifeline (x=344) -->
   <rect x="338" y="174" width="12" height="46" class="actbar"/>
   <rect x="338" y="422" width="12" height="22" class="actbar"/>
-  <rect x="338" y="522" width="12" height="106" class="actbar"/>
-  <rect x="338" y="714" width="12" height="36" class="actbar"/>
-  <rect x="338" y="838" width="12" height="44" class="actbar"/>
+  <rect x="338" y="522" width="12" height="104" class="actbar"/>
+  <rect x="338" y="814" width="12" height="36" class="actbar"/>
+  <rect x="338" y="938" width="12" height="44" class="actbar"/>
 
   <!-- Main lifeline (x=596) -->
-  <rect x="590" y="204" width="12" height="656" class="actbar-hi"/>
+  <rect x="590" y="204" width="12" height="756" class="actbar-hi"/>
 
   <!-- Sidecar Nex lifeline (x=846) -->
   <rect x="840" y="236" width="12" height="90" class="actbar"/>
   <rect x="840" y="400" width="12" height="24" class="actbar"/>
-  <rect x="840" y="656" width="12" height="24" class="actbar"/>
-  <rect x="840" y="750" width="12" height="72" class="actbar"/>
+  <rect x="840" y="666" width="12" height="74" class="actbar"/>
+  <rect x="840" y="852" width="12" height="70" class="actbar"/>
 
   <!-- Engine & Disk lifeline (x=1068) -->
   <rect x="1062" y="266" width="12" height="34" class="actbar"/>
-  <rect x="1062" y="628" width="12" height="34" class="actbar"/>
+  <rect x="1062" y="694" width="12" height="26" class="actbar"/>
+  <rect x="1062" y="754" width="12" height="24" class="actbar"/>
 
   <!-- ==================== MESSAGES ==================== -->
   <!-- 1. User -> Renderer -->
@@ -133,9 +134,9 @@
   <rect x="648" y="328" width="328" height="16" fill="#e8ecf1" stroke="#1b2a3a" stroke-width="0.9"/>
   <text x="812" y="339" class="ml">6. resolveInside + isProtectedRel + lstatSync (chặn symlink)</text>
 
-  <!-- OUTER ALT BRANCH 1: Sensitive file blocked IMMEDIATELY (before approval card!) -->
+  <!-- OUTER ALT BRANCH 1: Sensitive file blocked IMMEDIATELY (before approval card) -->
   <!-- 7A. Main -> Sidecar Nex: immediate reject -->
-  <path d="M 602,404 L 840,404" class="ret" marker-end="url(#seq-ret)"/>
+  <path d="M 602,404 L 840,404" class="msg" marker-end="url(#seq-sync)"/>
   <rect x="614" y="388" width="214" height="12" class="ml-bg"/>
   <text x="721" y="397" class="ml">7A. POST /permission/reply (reject)</text>
 
@@ -155,58 +156,73 @@
   <rect x="366" y="512" width="208" height="12" class="ml-bg"/>
   <text x="470" y="521" class="ml">8B. Mở thẻ phê duyệt + bản xem diff</text>
 
-  <!-- INNER ALT BRANCH 1: Approved -->
+  <!-- INNER ALT BRANCH 1: Approved (matches nex/session.ts:931-1281!) -->
   <!-- 9a. User -> Renderer -->
-  <path d="M 120,592 L 338,592" class="msg" marker-end="url(#seq-sync)"/>
-  <rect x="150" y="576" width="158" height="12" class="ml-bg"/>
-  <text x="229" y="585" class="ml">9a. Chọn "Duyệt thay đổi"</text>
+  <path d="M 120,590 L 338,590" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="150" y="574" width="158" height="12" fill="#f9fafb"/>
+  <text x="229" y="583" class="ml">9a. Chọn "Duyệt thay đổi"</text>
 
   <!-- 10a. Renderer -> Main -->
-  <path d="M 350,616 L 590,616" class="msg" marker-end="url(#seq-sync)"/>
-  <rect x="372" y="600" width="196" height="12" class="ml-bg"/>
-  <text x="470" y="609" class="ml">10a. IPC xác nhận phê duyệt (id)</text>
+  <path d="M 350,614 L 590,614" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="372" y="598" width="196" height="12" fill="#f9fafb"/>
+  <text x="470" y="607" class="ml">10a. IPC xác nhận phê duyệt (id)</text>
 
-  <!-- 11a. Main -> Engine & Disk -->
-  <path d="M 602,640 L 1062,640" class="msg" marker-end="url(#seq-sync)"/>
-  <rect x="650" y="624" width="364" height="12" class="ml-bg"/>
-  <text x="832" y="633" class="ml">11a. So SHA-256/mtime + Checkpoint + ghi CRLF (O_NOFOLLOW) + /refresh</text>
+  <!-- 11a. Main self-check: TOCTOU + Monaco draft + capture before -->
+  <path d="M 602,626 L 642,626 L 642,648 L 602,648" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="648" y="628" width="340" height="16" fill="#e8ecf1" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="818" y="639" class="ml">11a. Kiểm lại SHA-256/mtime (TOCTOU), bản nháp &amp; chụp before</text>
 
-  <!-- 12a. Main -> Sidecar Nex -->
-  <path d="M 602,668 L 840,668" class="ret" marker-end="url(#seq-ret)"/>
-  <rect x="618" y="652" width="206" height="12" class="ml-bg"/>
-  <text x="721" y="661" class="ml">12a. POST /permission/reply (once)</text>
+  <!-- 12a. Main -> Sidecar Nex: POST /permission/reply (once) -->
+  <path d="M 602,672 L 840,672" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="614" y="656" width="214" height="12" fill="#f9fafb"/>
+  <text x="721" y="665" class="ml">12a. POST /permission/reply (once)</text>
 
-  <!-- INNER ALT BRANCH 2: Rejected -->
+  <!-- 13a. Sidecar Nex -> Engine & Disk: Sidecar writes approved edit to disk -->
+  <path d="M 852,700 L 1062,700" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="866" y="684" width="182" height="12" fill="#f9fafb"/>
+  <text x="957" y="693" class="ml">13a. Sidecar Nex ghi tệp lên đĩa</text>
+
+  <!-- 14a. Sidecar Nex -> Main: SSE session.execution.succeeded -->
+  <path d="M 840,730 L 602,730" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="616" y="714" width="210" height="12" fill="#f9fafb"/>
+  <text x="721" y="723" class="ml">14a. SSE session.execution.succeeded</text>
+
+  <!-- 15a. Main -> Engine & Disk: finalizeApprovedEdits() CRLF/BOM + Checkpoint + /refresh -->
+  <path d="M 602,762 L 1062,762" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="642" y="746" width="380" height="12" fill="#f9fafb"/>
+  <text x="832" y="755" class="ml">15a. finalizeApprovedEdits(): khôi phục CRLF/BOM, Checkpoint &amp; /refresh</text>
+
+  <!-- INNER ALT BRANCH 2: Rejected (solid sync arrows per UML 2.5.1!) -->
   <!-- 9b. User -> Renderer -->
-  <path d="M 120,722 L 338,722" class="ret" marker-end="url(#seq-ret)"/>
-  <rect x="166" y="706" width="126" height="12" class="ml-bg"/>
-  <text x="229" y="715" class="ml">9b. Chọn "Từ chối"</text>
+  <path d="M 120,820 L 338,820" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="166" y="804" width="126" height="12" fill="#f9fafb"/>
+  <text x="229" y="813" class="ml">9b. Chọn "Từ chối"</text>
 
   <!-- 10b. Renderer -> Main -->
-  <path d="M 350,742 L 590,742" class="ret" marker-end="url(#seq-ret)"/>
-  <rect x="366" y="726" width="208" height="12" class="ml-bg"/>
-  <text x="470" y="735" class="ml">10b. IPC từ chối (giữ nguyên đĩa)</text>
+  <path d="M 350,842 L 590,842" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="366" y="826" width="208" height="12" fill="#f9fafb"/>
+  <text x="470" y="835" class="ml">10b. IPC từ chối (giữ nguyên đĩa)</text>
 
   <!-- 11b. Main -> Sidecar Nex -->
-  <path d="M 602,760 L 840,760" class="ret" marker-end="url(#seq-ret)"/>
-  <rect x="614" y="744" width="214" height="12" class="ml-bg"/>
-  <text x="721" y="753" class="ml">11b. POST /permission/reply (reject)</text>
+  <path d="M 602,860 L 840,860" class="msg" marker-end="url(#seq-sync)"/>
+  <rect x="614" y="844" width="214" height="12" fill="#f9fafb"/>
+  <text x="721" y="853" class="ml">11b. POST /permission/reply (reject)</text>
 
   <!-- Post-alt return -->
-  <!-- 13. Sidecar Nex -> Main -->
-  <path d="M 840,814 L 602,814" class="ret" marker-end="url(#seq-ret)"/>
-  <rect x="618" y="798" width="206" height="12" class="ml-bg"/>
-  <text x="721" y="807" class="ml">13. SSE hoàn tất lượt &amp; câu trả lời</text>
+  <!-- 16. Sidecar Nex -> Main -->
+  <path d="M 840,914 L 602,914" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="618" y="898" width="206" height="12" class="ml-bg"/>
+  <text x="721" y="907" class="ml">16. SSE hoàn tất lượt &amp; câu trả lời</text>
 
-  <!-- 14. Main -> Renderer -->
-  <path d="M 590,844 L 350,844" class="ret" marker-end="url(#seq-ret)"/>
-  <rect x="356" y="828" width="228" height="12" class="ml-bg"/>
-  <text x="470" y="837" class="ml">14. Kiểm chứng trích dẫn + JSONL + Impact</text>
+  <!-- 17. Main -> Renderer -->
+  <path d="M 590,944 L 350,944" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="356" y="928" width="228" height="12" class="ml-bg"/>
+  <text x="470" y="937" class="ml">17. Kiểm chứng trích dẫn + JSONL + Impact</text>
 
-  <!-- 15. Renderer -> User -->
-  <path d="M 338,872 L 120,872" class="ret" marker-end="url(#seq-ret)"/>
-  <rect x="132" y="856" width="194" height="12" class="ml-bg"/>
-  <text x="229" y="865" class="ml">15. Hiện trích dẫn &amp; nút Hoàn tác</text>
+  <!-- 18. Renderer -> User -->
+  <path d="M 338,972 L 120,972" class="ret" marker-end="url(#seq-ret)"/>
+  <rect x="132" y="956" width="194" height="12" class="ml-bg"/>
+  <text x="229" y="965" class="ml">18. Hiện trích dẫn &amp; nút Hoàn tác</text>
 
   <!-- ==================== LIFELINE HEADERS ==================== -->
   <rect x="44" y="84" width="140" height="62" class="hdr"/>
@@ -230,16 +246,16 @@
   <text x="1068" y="128" class="hs">MCP · SQLite · Tệp nguồn</text>
 
   <!-- Legend -->
-  <line x1="28" y1="912" x2="1152" y2="912" stroke="#1b2a3a" stroke-width="0.9"/>
-  <text x="28" y="938" class="frag-op">CHÚ GIẢI UML 2.5.1:</text>
-  <rect x="182" y="926" width="10" height="18" class="actbar-hi"/>
-  <text x="200" y="938" class="lgd">Thanh kích hoạt (Activation Bar)</text>
-  <line x1="422" y1="934" x2="466" y2="934" class="msg" marker-end="url(#seq-sync)"/>
-  <text x="474" y="938" class="lgd">Thông điệp gọi đồng bộ</text>
-  <line x1="654" y1="934" x2="698" y2="934" class="ret" marker-end="url(#seq-ret)"/>
-  <text x="706" y="938" class="lgd">Phản hồi / sự kiện bất đồng bộ</text>
-  <rect x="920" y="926" width="28" height="16" class="frag"/>
-  <text x="956" y="938" class="lgd">Khung rẽ nhánh alt lồng nhau</text>
+  <line x1="28" y1="1012" x2="1152" y2="1012" stroke="#1b2a3a" stroke-width="0.9"/>
+  <text x="28" y="1038" class="frag-op">CHÚ GIẢI UML 2.5.1:</text>
+  <rect x="182" y="1026" width="10" height="18" class="actbar-hi"/>
+  <text x="200" y="1038" class="lgd">Thanh kích hoạt (Activation Bar)</text>
+  <line x1="422" y1="1034" x2="466" y2="1034" class="msg" marker-end="url(#seq-sync)"/>
+  <text x="474" y="1038" class="lgd">Thông điệp gọi đồng bộ</text>
+  <line x1="654" y1="1034" x2="698" y2="1034" class="ret" marker-end="url(#seq-ret)"/>
+  <text x="706" y="1038" class="lgd">Phản hồi / sự kiện bất đồng bộ</text>
+  <rect x="920" y="1026" width="28" height="16" class="frag"/>
+  <text x="956" y="1038" class="lgd">Khung rẽ nhánh alt lồng nhau</text>
 </svg>
 </body>
 </html>

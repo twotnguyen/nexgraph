@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > **TRẠNG THÁI DUYỆT — ĐÃ DUYỆT CHÍNH THỨC (`reviewer_status: "approved"`):**
-> Ngày **2026-12-08**, **Nguyễn Ngọc Tình** đã duyệt giữ nguyên toàn bộ 10/10 ca trong [bo-de-va-dap-an-nhap.json](./bo-de-va-dap-an-nhap.json) (đáp án nháp lập độc lập bằng đọc mã nguồn tĩnh trước khi chạy bộ phân tích, **không sửa ngược theo kết quả đo**, SHA-256 bản duyệt: `96fe843f1eaae8f3436335650031bdf7ebd108b2502976da61f993340feb32cc`) và chạy lại [eval_e3_impact.py](./eval_e3_impact.py) xuất kết quả chính thức tại [ket-qua-chinh-thuc.json](./ket-qua-chinh-thuc.json) (số liệu khớp tuyệt đối 100% với bản đo sơ bộ; sẵn sàng trích vào Chương 3 báo cáo cuối kỳ).
+> Ngày **2026-12-08**, **Nguyễn Ngọc Tình** đã duyệt giữ nguyên toàn bộ 10/10 ca trong [bo-de-va-dap-an-nhap.json](./bo-de-va-dap-an-nhap.json) (đáp án nháp lập độc lập bằng đọc mã nguồn tĩnh trước khi chạy bộ phân tích, **không sửa ngược theo kết quả đo**; SHA-256 bản duyệt gốc nội bộ: `96fe843f1eaae8f3436335650031bdf7ebd108b2502976da61f993340feb32cc`, bản công khai giữ nguyên toàn bộ 10/10 ca và chỉ thay 3 đường dẫn máy cá nhân trong `repositories.*.repo_path` bằng đường dẫn tương đối) và chạy lại [eval_e3_impact.py](./eval_e3_impact.py) xuất kết quả chính thức tại [ket-qua-chinh-thuc.json](./ket-qua-chinh-thuc.json) (số liệu khớp tuyệt đối 100% với bản đo sơ bộ; sẵn sàng trích vào Chương 3 báo cáo cuối kỳ).
 
 ---
 
@@ -12,16 +12,16 @@
 - **Mốc mã nguồn bộ phân tích NexGraph:** commit `e026110` (`v0.2.0-alpha.7` trên `main`, logic bộ phân tích trùng khớp `3486270` sau Luồng P)
 - **Đường lập chỉ mục:** đường mặc định kết hợp (`NEXGRAPH_PIPELINE` để trống → cả 3 dự án đều chọn đường nhóm `legacy`, xác minh bằng `built_pipeline()`)
 - **Môi trường đo:** Apple Silicon (`arm64`), macOS 15.7.3, Python 3.12.16 (`uv run --locked`)
-- **Khoá toàn vẹn đáp án (`bo-de-va-dap-an-nhap.json`):** bản nháp trước đo SHA-256 `93d11fe360d1c7382815e9920a9a6a57c3ca8aa933d42c0f426aecb3e5498ea1` (khớp `ket-qua-so-bo.json`); bản đã duyệt nguyên bản (`reviewer_status: "approved"`, không sửa đáp án) SHA-256 `96fe843f1eaae8f3436335650031bdf7ebd108b2502976da61f993340feb32cc` (khớp [ket-qua-chinh-thuc.json](./ket-qua-chinh-thuc.json)).
+- **Khoá toàn vẹn đáp án (`bo-de-va-dap-an-nhap.json`):** bản nháp trước đo SHA-256 `93d11fe360d1c7382815e9920a9a6a57c3ca8aa933d42c0f426aecb3e5498ea1` (khớp `ket-qua-so-bo.json`); bản duyệt gốc nội bộ (`reviewer_status: "approved"`, không sửa đáp án) SHA-256 `96fe843f1eaae8f3436335650031bdf7ebd108b2502976da61f993340feb32cc` (khớp [ket-qua-chinh-thuc.json](./ket-qua-chinh-thuc.json)). Khi công khai vào repo sản phẩm, toàn bộ 10/10 ca và tập đáp án giữ nguyên tuyệt đối, chỉ ẩn đường dẫn máy cục bộ trong mục `repositories.*.repo_path` (truyền đường dẫn thực qua `--repos-dir` hoặc `--repo-map` khi tái lập).
 - **Cô lập dữ liệu đo:** Mỗi dự án được xuất bản sao sạch từ commit ghim bằng `git archive` vào thư mục tạm cô lập kèm `--data-dir` riêng, khởi tạo 1 commit gốc (`base`), lập chỉ mục sạch qua HTTP API nội tiến trình (`TestClient(create_app(...))`), áp từng thay đổi 1 dòng lên đĩa, gọi `GET /v1/projects/{id}/changes?refresh=true`, ghi nhận toàn bộ kết quả, sau đó hoàn tác (`git checkout -- <tệp>`) và làm mới lại trước ca kế tiếp. Không ghi `.nexgraph/` hay sửa bất kỳ tệp nào trong các kho mã gốc; thư mục tạm được dọn sạch tự động sau khi chạy xong.
 
 ### Dự án đo (3 dự án thật, 3 ngôn ngữ: TypeScript, JavaScript, Python)
 
 | Nhãn báo cáo | Dự án thật (nội bộ) | Commit ghim | Ngôn ngữ đo | Đường dựng | Tệp | Nút | Cạnh | Thời gian lập chỉ mục | `stale` sau lập chỉ mục |
 | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | :---: |
-| **TS-S** | `ecommerce-backend-nestjs` | `d11f4ef` (`d11f4ef7d906...`) | TypeScript (3 ca) | `legacy` | 280 | 1.253 | 2.986 | 2,081 s | `false` |
-| **PY-S** | `Bot_Albion_TNC` | `b82be711` (`b82be71177dc...`) | Python (4 ca) + TypeScript (1 ca) | `legacy` | 125 | 925 | 1.736 | 3,646 s | `false` |
-| **JS-S** | `staruml-plantuml-importer` | `760b8330` (`760b83303b87...`) | JavaScript CommonJS (2 ca) | `legacy` | 45 | 244 | 549 | 2,879 s | `false` |
+| **TS-S** | `ecommerce-backend-nestjs` | `d11f4ef` (`d11f4ef7d906...`) | TypeScript (3 ca) | `legacy` | 280 | 1.253 | 2.986 | 2,251 s | `false` |
+| **PY-S** | `Bot_Albion_TNC` | `b82be711` (`b82be71177dc...`) | Python (4 ca) + TypeScript (1 ca) | `legacy` | 125 | 925 | 1.736 | 3,700 s | `false` |
+| **JS-S** | `staruml-plantuml-importer` | `760b8330` (`760b83303b87...`) | JavaScript CommonJS (2 ca) | `legacy` | 45 | 244 | 549 | 2,934 s | `false` |
 
 ---
 
@@ -41,7 +41,7 @@
 
 ---
 
-## 3. Bộ 10 thay đổi cài sẵn và đáp án nháp (chờ Tình duyệt)
+## 3. Bộ 10 thay đổi cài sẵn và đáp án đã duyệt chính thức (2026-12-08)
 
 | Mã ca | Dự án (nhãn) | Ngôn ngữ | Tệp:dòng sửa | Loại thay đổi cài sẵn | Nút đổi kỳ vọng | Ký hiệu ảnh hưởng kỳ vọng (1-hop / 2-hop) | Tệp import kỳ vọng | Kiểm thử liên quan kỳ vọng | Hàm chưa có kiểm thử kỳ vọng | Trạng thái duyệt |
 | --- | --- | --- | --- | --- | --- | --- | ---: | --- | --- | :---: |
@@ -91,18 +91,18 @@ Dữ liệu thô chính thức: [ket-qua-chinh-thuc.json](./ket-qua-chinh-thuc.j
 
 | Mã ca | Ngôn ngữ | Thời gian (ms) | `changed_nodes` (TP/FP/FN · F1) | `impacted_symbols` (TP/FP/FN · F1) | `impacted_files` (TP/FP/FN · F1) | `impacted_all` (TP/FP/FN · F1) | `test_files` (TP/FP/FN · F1) | `test_gaps` (TP/FP/FN) |
 | --- | --- | ---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **E3-01** | TypeScript | 99,30 | `2/0/0` (**1,0000**) | `11/0/0` (**1,0000**) | `13/8/0` (0,7647) | `24/8/0` (0,8571) | `2/1/0` (0,8000) | `0/1/0` *(FP)* |
-| **E3-02** | TypeScript | 95,80 | `1/0/0` (**1,0000**) | `6/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `7/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `1/0/0` (**khớp**) |
-| **E3-03** | TypeScript | 84,43 | `1/0/0` (**1,0000**) | `3/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `5/0/0` (**1,0000**) | `0/0/1` (0,0000) | `0/1/0` *(FP)* |
-| **E3-04** | TypeScript | 80,83 | `1/0/0` (**1,0000**) | `4/0/0` (**1,0000**) | `4/0/0` (**1,0000**) | `8/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `1/0/0` (**khớp**) |
-| **E3-05** | JavaScript | 100,11 | `1/0/0` (**1,0000**) | `2/0/1` (0,8000) | `1/0/1` (0,6667) | `3/0/2` (0,7500) | `4/0/1` (0,8889) | `0/0/0` (**khớp**) |
-| **E3-06** | JavaScript | 184,86 | `1/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `3/0/0` (**1,0000**) | `0/3/0` (0,0000) | `0/0/1` *(FN)* |
-| **E3-07** | Python | 82,80 | `1/0/0` (**1,0000**) | `36/4/0` (0,9474) | `8/0/0` (**1,0000**) | `44/4/0` (0,9565) | `0/0/3` (0,0000) | `0/1/0` *(FP)* |
-| **E3-08** | Python | 90,03 | `1/0/0` (**1,0000**) | `0/0/9` (0,0000) | `4/0/2` (0,8000) | `4/0/11` (0,4211) | `0/0/3` (0,0000) | `0/1/0` *(FP)* |
-| **E3-09** | Python | 194,68 | `1/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `2/0/0` (**1,0000**) | `1/0/0` (**1,0000**; 3/3 hàm) | `0/0/0` (**khớp**) |
-| **E3-10** | Python | 88,96 | `2/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `1/0/0` (**khớp**) |
+| **E3-01** | TypeScript | 153,25 | `2/0/0` (**1,0000**) | `11/0/0` (**1,0000**) | `13/8/0` (0,7647) | `24/8/0` (0,8571) | `2/1/0` (0,8000) | `0/1/0` *(FP)* |
+| **E3-02** | TypeScript | 88,12 | `1/0/0` (**1,0000**) | `6/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `7/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `1/0/0` (**khớp**) |
+| **E3-03** | TypeScript | 92,78 | `1/0/0` (**1,0000**) | `3/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `5/0/0` (**1,0000**) | `0/0/1` (0,0000) | `0/1/0` *(FP)* |
+| **E3-04** | TypeScript | 85,75 | `1/0/0` (**1,0000**) | `4/0/0` (**1,0000**) | `4/0/0` (**1,0000**) | `8/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `1/0/0` (**khớp**) |
+| **E3-05** | JavaScript | 91,18 | `1/0/0` (**1,0000**) | `2/0/1` (0,8000) | `1/0/1` (0,6667) | `3/0/2` (0,7500) | `4/0/1` (0,8889) | `0/0/0` (**khớp**) |
+| **E3-06** | JavaScript | 197,44 | `1/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `3/0/0` (**1,0000**) | `0/3/0` (0,0000) | `0/0/1` *(FN)* |
+| **E3-07** | Python | 79,58 | `1/0/0` (**1,0000**) | `36/4/0` (0,9474) | `8/0/0` (**1,0000**) | `44/4/0` (0,9565) | `0/0/3` (0,0000) | `0/1/0` *(FP)* |
+| **E3-08** | Python | 88,33 | `1/0/0` (**1,0000**) | `0/0/9` (0,0000) | `4/0/2` (0,8000) | `4/0/11` (0,4211) | `0/0/3` (0,0000) | `0/1/0` *(FP)* |
+| **E3-09** | Python | 200,06 | `1/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `2/0/0` (**1,0000**) | `1/0/0` (**1,0000**; 3/3 hàm) | `0/0/0` (**khớp**) |
+| **E3-10** | Python | 90,05 | `2/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `1/0/0` (**1,0000**) | `2/0/0` (**1,0000**) | `0/0/0` *(đúng rỗng)* | `1/0/0` (**khớp**) |
 
-Thời gian phản hồi trọn gói `GET /changes?refresh=true` (gồm làm mới đồ thị tăng dần + phân tích vùng ảnh hưởng) nằm trong khoảng **80,8 – 194,7 ms** (trung vị **92,9 ms**) trên cả 3 dự án.
+Thời gian phản hồi trọn gói `GET /changes?refresh=true` trên phiên chạy chính thức (`ket-qua-chinh-thuc.json`, gồm làm mới đồ thị tăng dần + phân tích vùng ảnh hưởng) nằm trong khoảng **79,6 – 200,1 ms** (trung vị **90,6 ms**) trên cả 3 dự án.
 
 ---
 
@@ -148,33 +148,34 @@ Mọi nhận định dưới đây đều đã được đối chiếu trực ti
 
 ---
 
-## 6. Danh sách điểm cần Nguyễn Ngọc Tình duyệt độc lập & hướng dẫn tái lập
+## 6. Các điểm biên đáp án đã được Nguyễn Ngọc Tình duyệt & hướng dẫn tái lập
 
-Trước khi đưa số liệu E3 vào Chương 3 báo cáo cuối kỳ, Tình cần rà soát trực tiếp [bo-de-va-dap-an-nhap.json](./bo-de-va-dap-an-nhap.json), đặc biệt lưu ý **3 điểm quyết định biên đáp án** sau:
-1. **Ca E3-07 (`scripts/persistent_views.py:92-180` và `bot/cogs/massing.py:582`):** Xác nhận có bổ sung 3 phương thức `OfficerApprovalView.{approve,rename_member,reject}` trong `scripts/persistent_views.py` (thật sự gọi `is_officer`) và hàm lồng `mutate@582` vào `expected_impacted_symbols` hay giữ loại trừ thư mục `scripts/` và gộp hàm lồng vào `delete_callback`.
-2. **Ca E3-07 (`expected_test_files`):** Xác nhận giữ 3 tệp kiểm thử (vì chúng gọi caller 1-hop/2-hop theo đặc tả §5.6) hay loại khỏi đáp án (vì cả 3 đều `monkeypatch` hàm `is_officer` thành `True`, thực chất không chạy thân hàm `is_officer`).
-3. **Ca E3-08 (`save_json_async` gọi qua `asyncio.to_thread`):** Xác nhận giữ `save_json_async` và 5 caller 2-hop trong đáp án (đúng ngữ nghĩa ảnh hưởng thực tế cho lập trình viên, thể hiện rõ giới hạn của phân tích tĩnh không lần theo callback bậc cao).
+Ngày 2026-12-08, Nguyễn Ngọc Tình đã rà soát [bo-de-va-dap-an-nhap.json](./bo-de-va-dap-an-nhap.json) và quyết định giữ nguyên toàn bộ 10/10 ca đáp án nháp lập độc lập (không sửa ngược theo đầu ra bộ phân tích), bao gồm **3 điểm biên đáp án** đã ghi nhận minh bạch:
+1. **Ca E3-07 (`scripts/persistent_views.py:92-180` và `bot/cogs/massing.py:582`):** Giữ nguyên đáp án ban đầu (loại trừ thư mục `scripts/` và gộp hàm lồng vào `delete_callback`), ghi nhận 4 nút phát hiện thêm ở Mục 5.2 làm bằng chứng đối chiếu.
+2. **Ca E3-07 (`expected_test_files`):** Giữ 3 tệp kiểm thử (vì gọi caller 1-hop/2-hop theo đặc tả §5.6), đồng thời ghi chú rõ việc cả 3 tệp monkeypatch `is_officer` thành `True`.
+3. **Ca E3-08 (`save_json_async` gọi qua `asyncio.to_thread`):** Giữ `save_json_async` và 5 caller 2-hop trong đáp án để phản ánh trung thực giới hạn phân tích tĩnh không lần theo callback bậc cao.
 
-### Lệnh tái lập số liệu chính thức sau khi Tình duyệt
+### Lệnh tái lập số liệu chính thức
 
-Sau khi chỉnh sửa (nếu cần) và đổi `"reviewer_status": "approved"` trong `bo-de-va-dap-an-nhap.json`, chạy đúng một lệnh sau để sinh lại số liệu chính thức:
+Từ thư mục gốc repo `nexgraph/`, đặt thư mục chứa 3 kho mã nguồn tương ứng (qua `--repos-dir <thư-mục>` hoặc `--repo-map <tên>=<đường-dẫn>`) rồi chạy:
 
 ```bash
 env -u PYTHONPATH -u NEXGRAPH_PIPELINE \
-  uv run --project /Users/twot/Documents/CODE/DACN-CNTT/nexgraph/engine --locked \
-  python /Users/twot/Documents/CODE/DACN-CNTT/evidence/tuan-10/e3-vung-anh-huong/eval_e3_impact.py \
-  --out /Users/twot/Documents/CODE/DACN-CNTT/evidence/tuan-10/e3-vung-anh-huong/ket-qua-chinh-thuc.json
+  uv run --project engine --locked \
+  python docs/benchmarks/data/e3-vung-anh-huong/eval_e3_impact.py \
+  --repos-dir /path/to/eval-repos \
+  --out docs/benchmarks/data/e3-vung-anh-huong/ket-qua-chinh-thuc.json
 ```
 
 ---
 
 ## 7. Khung tóm tắt dùng cho Chương 3 báo cáo cuối kỳ *(sạch tên công cụ tham chiếu & tên dự án nội bộ — đã duyệt chính thức)*
 
-> *Lưu ý biên tập:* Đoạn dưới đây đã tuân thủ quy ước thuật ngữ trong `GLOSSARY.md`, ẩn danh dự án thành `TS-S`, `JS-S`, `PY-S` theo quy định viết báo cáo và khớp số liệu chính thức trong `ket-qua-chinh-thuc.json`.
+> *Lưu ý biên tập:* Đoạn dưới đây sử dụng nhãn dự án ẩn danh `TS-S`, `JS-S`, `PY-S` theo quy ước báo cáo cuối kỳ và khớp số liệu chính thức trong `ket-qua-chinh-thuc.json`.
 
 Để đánh giá độ đúng của chức năng **Vùng ảnh hưởng** (impact analysis) trên đường lập chỉ mục mặc định, nhóm thiết kế bộ 10 thay đổi cài sẵn đơn dòng phủ ba ngôn ngữ gồm TypeScript (4 ca trên `TS-S` và phân hệ web của `PY-S`), JavaScript CommonJS (2 ca trên `JS-S`) và Python (4 ca trên `PY-S`), trong đó 9/10 ca sửa trực tiếp bên trong thân hàm lá và 1 ca sửa phương thức trùng tên hàm dựng sẵn (`hash`). Đáp án nháp được lập độc lập từ đọc mã nguồn tĩnh trước khi chạy bộ phân tích, được sinh viên duyệt nguyên bản trước khi chấm điểm chính thức.
 
-Trên bộ đo chính thức đã duyệt (`ket-qua-chinh-thuc.json`), bộ phân tích xác định chính xác tuyệt đối tập **nút thay đổi** (`Precision = 1,0000`, `Recall = 1,0000`, `F1 = 1,0000` trên 10/10 ca, thời gian phản hồi trung vị ~`93 ms` mỗi lần cập nhật tăng dần và truy vấn). Đối với tập **ký hiệu bị ảnh hưởng** ở độ sâu tối đa 2 bước, hệ thống đạt `Precision = 0,9437`, `Recall = 0,8701`, `F1 = 0,9054` (đạt `F1 = 1,0000` trên cả 4 ca TypeScript; độ phủ 1 bước đạt `93,62%` và 2 bước đạt `76,67%`); khi gộp cả tệp nhập trực tiếp (`IMPORTS`), toàn bộ vùng ảnh hưởng đạt `Precision = 0,8947`, `Recall = 0,8870`, `F1 = 0,8908`. Ở chiều ngược lại, chất lượng suy diễn **Kiểm thử liên quan** (`F1 = 0,5385` ở mức tệp) và **Hàm chưa có kiểm thử** (`F1 = 0,5455`, `Recall = 0,7500`) thấp hơn rõ rệt do ba nguyên nhân cụ thể: (1) truy vấn kiểm thử theo chủ sở hữu lớp chưa tính cạnh `TESTED_BY` loại trực tiếp ở lớp dịch vụ TypeScript; (2) đánh đổi độ chính xác khi suy kiểm thử theo quan hệ nhập mức tệp ở JavaScript; và (3) giới hạn cố hữu của phân tích tĩnh với lời gọi bậc cao (`asyncio.to_thread`), gọi lệnh qua thuộc tính `.callback(...)` của khung kiểm thử và cấu hình `sys.path` động trong Python.
+Trên bộ đo chính thức đã duyệt (`ket-qua-chinh-thuc.json`), bộ phân tích xác định chính xác tuyệt đối tập **nút thay đổi** (`Precision = 1,0000`, `Recall = 1,0000`, `F1 = 1,0000` trên 10/10 ca, thời gian phản hồi trung vị ~`91 ms` mỗi lần cập nhật tăng dần và truy vấn). Đối với tập **ký hiệu bị ảnh hưởng** ở độ sâu tối đa 2 bước, hệ thống đạt `Precision = 0,9437`, `Recall = 0,8701`, `F1 = 0,9054` (đạt `F1 = 1,0000` trên cả 4 ca TypeScript; độ phủ 1 bước đạt `93,62%` và 2 bước đạt `76,67%`); khi gộp cả tệp nhập trực tiếp (`IMPORTS`), toàn bộ vùng ảnh hưởng đạt `Precision = 0,8947`, `Recall = 0,8870`, `F1 = 0,8908`. Ở chiều ngược lại, chất lượng suy diễn **Kiểm thử liên quan** (`F1 = 0,5385` ở mức tệp) và **Hàm chưa có kiểm thử** (`F1 = 0,5455`, `Recall = 0,7500`) thấp hơn rõ rệt do ba nguyên nhân cụ thể: (1) truy vấn kiểm thử theo chủ sở hữu lớp chưa tính cạnh `TESTED_BY` loại trực tiếp ở lớp dịch vụ TypeScript; (2) đánh đổi độ chính xác khi suy kiểm thử theo quan hệ nhập mức tệp ở JavaScript; và (3) giới hạn cố hữu của phân tích tĩnh với lời gọi bậc cao (`asyncio.to_thread`), gọi lệnh qua thuộc tính `.callback(...)` của khung kiểm thử và cấu hình `sys.path` động trong Python.
 
 ---
 

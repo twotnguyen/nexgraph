@@ -49,4 +49,4 @@ CI chạy kiểm tra tự động trên Windows và macOS (`lint`, `module-rules
 
 ## Giấy phép
 
-Apache-2.0. Xem [LICENSE](LICENSE), [NOTICE](NOTICE), [thông tin mã bên thứ ba](THIRD_PARTY_LICENSES.md) và [LICENSES/EPL-2.0.txt](LICENSES/EPL-2.0.txt).
+Apache-2.0. Xem [LICENSE](LICENSE), [NOTICE](NOTICE), [thông tin mã bên thứ ba](THIRD_PARTY_LICENSES.md), [LICENSES/EPL-2.0.txt](LICENSES/EPL-2.0.txt) và [LICENSES/MPL-2.0.txt](LICENSES/MPL-2.0.txt).

@@ -1,15 +1,17 @@
-# Đánh giá NexGraph (H6 — đồng bộ số đo hiện hành 08–09/12/2026)
+# Đánh giá NexGraph (H6 — đồng bộ số đo hiện hành 10/12/2026)
 
 > [!NOTE]
-> **Số đo chính thức hiện hành (`v0.2.0-alpha.7`, commit `e026110`, 08/12/2026):** Toàn bộ dữ liệu thô đã được đồng bộ đầy đủ vào `docs/benchmarks/data/` — xem **Mục 0** bên dưới. Các mục §2–§4, §7 giữ nguyên số đo lịch sử tháng 11 và đầu tháng 12 để đối chiếu tiến triển (đều gắn rõ mốc ngày và commit). Số đo mới sau Wave 1–4 trên `v0.2.0-alpha.8` sẽ lưu tại `docs/benchmarks/data/perf-alpha8-2026-12.json`.
+> **Số đo chính thức hiện hành (`v0.2.0-alpha.7`, commit `e026110`, 08/12/2026):** Toàn bộ dữ liệu thô đã được đồng bộ đầy đủ vào `docs/benchmarks/data/` — xem **Mục 0** bên dưới. Các mục §2–§4, §7 giữ nguyên số đo lịch sử tháng 11 và đầu tháng 12 để đối chiếu tiến triển (đều gắn rõ mốc ngày và commit). Số đo mới sau Wave 1–5 trên `v0.2.0-alpha.8` sẽ được bổ sung vào `docs/benchmarks/data/` sau khi phát hành tag.
 
 ## 0. Tổng hợp số đo chính thức hiện hành (đã đồng bộ tệp thô)
 
 | Thực nghiệm | Mốc / Commit | Tệp dữ liệu thô trong repo | Kết quả cốt lõi |
 |---|---|---|---|
-| **E5 — NFR trên bộ cài đóng gói** | `v0.2.0-alpha.7` (`e026110`, 08/12/2026) | [`data/perf-alpha7-2026-12-08.json`](data/perf-alpha7-2026-12-08.json) | **15/15 chỉ tiêu NFR đạt:** `TS-S` index `2,13 s`, refresh `35,22 ms`; `PY-S` index `4,02 s`, refresh `35,37 ms`; `TS-L` (`open-design`, 5.644 tệp) index `93,65 s` (gồm 4 trang), reopen API `259,46 ms` (lạnh `638,86 ms`), refresh `586,16 ms` (`< 2 s`), RAM đỉnh cả cây `1.217,4 MB` (`1,19 GB < 2 GB`), `stale = false`; bộ cài macOS `335,4 MB`, Windows `320,7 MB` (`< 500 MB`). *(Phân biệt: phép đo dev `uv run` PR #169 `6adaf36` là `87,97 s / 550 ms / 1,46 GB`.)* |
-| **E3 — Vùng ảnh hưởng (F6)** | `e026110` (08/12/2026, 10 ca) | [`data/e3-vung-anh-huong/ket-qua-chinh-thuc.json`](data/e3-vung-anh-huong/ket-qua-chinh-thuc.json) · [`README`](data/e3-vung-anh-huong/README.md) | `changed_nodes` F1 `1,0000`, `impacted_symbols` F1 `0,9054`, `impacted_all` F1 `0,8908`, `test_files` F1 `0,5385`, `test_gaps` F1 `0,5455`, trung vị `90,6 ms`. *(Lưu ý: đáp án 10 ca do agent soạn và giữ nguyên 10/10 khi duyệt tay; 9/10 ca sửa thân hàm lá.)* |
-| **A2 — Trợ lý AI có/không MCP** | `v0.2.0-alpha.3` (02/12/2026, 60 lượt) | [`data/agent-runs.csv`](data/agent-runs.csv) | 10 câu × 3 lần × 2 điều kiện trên `ecommerce-backend-nestjs` (Claude Sonnet): cả hai đạt `10,0/10`, có MCP gọi ~`20,0` tool đồ thị/lần nhưng thời gian `+10,9%` (`103,8 s` vs `93,5 s`), token vào `+24,0%` (`1.179.488` vs `951.404`), chi phí `0,57` vs `0,44 USD`. |
+| **E5 — NFR trên bộ cài đóng gói** | `v0.2.0-alpha.7` (`e026110`, 08/12/2026) | [`data/perf-alpha7-2026-12-08.json`](data/perf-alpha7-2026-12-08.json) | **15/15 chỉ tiêu NFR đạt:** `TS-S` index `2,13 s`, refresh `35,22 ms`; `PY-S` index `4,02 s`, refresh `35,37 ms`; `TS-L` (`open-design`, 5.644 tệp) index `93,65 s` (gồm 4 trang), reopen API `259,46 ms` (lạnh `638,86 ms`), refresh `586,16 ms` (`< 2 s`), RAM đỉnh cả cây `1.217,4 MB` (`1,19 GB < 2 GB`), `stale = false`; bộ cài macOS `335,4 MiB` (`351,7 MB`), Windows `320,7 MiB` (`336,3 MB`, `< 500 MB`). *(Phân biệt: phép đo dev `uv run` PR #169 `6adaf36` là `87,97 s / 545 ms / 1,46 GB`.)* |
+| **P7 — Độ đúng pipeline kết hợp** | `6adaf36` (08/12/2026) | [`data/p7-accuracy-summary.json`](data/p7-accuracy-summary.json) | Đối chiếu đường nhóm mặc định với Graphify trên `ecommerce-backend-nestjs` (12 TS: Micro-F1 `0,9662` vs `0,9637`, `call` F1 `0,9888`) và `Bot_Albion_TNC` (9 Py + 3 TS: Micro-F1 `0,9662` vs `0,9591`; gộp 15 tệp TS/TSX: `0,9689` vs `0,9623`). |
+| **E3 — Vùng ảnh hưởng (F6)** | `e026110` (08/12/2026, 10 ca) | [`data/e3-vung-anh-huong/ket-qua-chinh-thuc.json`](data/e3-vung-anh-huong/ket-qua-chinh-thuc.json) · [`README`](data/e3-vung-anh-huong/README.md) | `changed_nodes` F1 `1,0000`, `impacted_symbols` F1 `0,9054`, `impacted_all` F1 `0,8908`, `test_files` F1 `0,5385`, `test_gaps` F1 `0,5455`, trung vị `90,6 ms`. *(Lưu ý: đáp án 10 ca lập độc lập trước đo và giữ nguyên 10/10 khi duyệt tay; 9/10 ca sửa thân hàm lá.)* |
+| **A2 — Trợ lý AI có/không MCP** | `v0.2.0-alpha.3` (02/12/2026, 60 lượt) | [`data/agent-runs.csv`](data/agent-runs.csv) · [`data/questions-nestjs.tsv`](data/questions-nestjs.tsv) | 10 câu × 3 lần × 2 điều kiện trên `ecommerce-backend-nestjs` (Claude Sonnet): cả hai đạt `10,0/10`, có MCP gọi ~`20,0` tool đồ thị/lần nhưng thời gian `+10,9%` (`103,8 s` vs `93,5 s`), token vào `+24,0%` (`1.179.488` vs `951.404`), chi phí `0,57` vs `0,44 USD`. |
+| **Đánh giá 7 dự án Flutter/Dart** | Tuần 9 (ẩn danh `FL-01..FL-07`) | [`data/flutter-7-projects-bench.json`](data/flutter-7-projects-bench.json) | 24 lượt đo (8 cấu hình thư mục × 3 chế độ lập chỉ mục) kiểm chứng độ phủ bộ trích xuất Dart Tree-sitter và phát hiện giới hạn trích xuất/stale trước Luồng P. |
 | **Nghiệm thu bộ cài thật** | `alpha.3` – `alpha.7` (02–08/12/2026) | [`docs/release/acceptance/`](../release/acceptance/2026-12-08-alpha7-e5-macos.md) | Đầy đủ biên bản macOS + Windows `alpha.3–alpha.5`, macOS E2E `alpha.6` & `alpha.7`; mẫu `2026-12-alpha8-template.md` sẵn sàng cho nghiệm thu tay Windows `alpha.8`. |
 
 ---
@@ -32,11 +34,11 @@ Tư liệu đo đạc kỹ thuật của nhóm (ghi rõ tên các công cụ và
 
 | Vai | Dự án | Commit ghim | Tệp đã lập chỉ mục (theo ngôn ngữ) |
 |---|---|---|---|
-| Demo + độ đúng | `ecommerce-backend-nestjs` | `d11f4ef7d906ba514cf9e3c2234116ad49789ee7` | 268 (typescript 266, javascript 2) |
-| Độ đúng | `Bot_Albion_TNC` | `b82be71177dc6ab0b96b566ea4ded8c029ed6712` | 258 (python 217, typescript 36, javascript 5) |
+| Demo + độ đúng | `ecommerce-backend-nestjs` | `d11f4ef7d906ba514cf9e3c2234116ad49789ee7` | 268 lúc đo tháng 11 (TS 266, JS 2); **280 tệp mã lập chỉ mục** tại `alpha.7` trong tổng **287 tệp** kho |
+| Độ đúng | `Bot_Albion_TNC` | `b82be71177dc6ab0b96b566ea4ded8c029ed6712` | 258 lúc đo đầu (gồm `.agents`/`.claude`); **125 tệp mã lập chỉ mục** từ #36 & `alpha.7` |
 | Hồi quy Dart | `tests/fixtures/bookstore_app` | (thuộc kho NexGraph; commit NexGraph `5237841541ca4949ca106c7f33827e8b59e3bdb7`) | 9 (dart 9) |
-| Hiệu năng tầng L, agent | `hermes-agent` | `cc8cc35e6074173d6a4afaeaa351d6cba250c0cc` | 17.260 (python 11325, typescript 5594, javascript 339, csharp 2) |
-| Tầng L (đối chứng) | `repo-reference/open-design` | `b4ec310921f49ae512de1f0a1f3a4e7ce3d05f2f` | 5.672 (typescript 5369, javascript 185, python 118) |
+| Hiệu năng tầng XL, agent | `hermes-agent` | `cc8cc35e6074173d6a4afaeaa351d6cba250c0cc` | 17.260 (python 11325, typescript 5594, javascript 339, csharp 2) |
+| Tầng L (đối chứng) | `open-design` | `b4ec310921f49ae512de1f0a1f3a4e7ce3d05f2f` | 5.672 trước #53; **5.644 tệp mã lập chỉ mục** sau #53 & tại `alpha.7` (bỏ 34 tệp `.min.js`/bundle tĩnh) |
 
 Máy đo: Apple M3 Pro, 12 lõi, 18 GB RAM, macOS 15.7.3, Python 3.12 (venv của engine), Node v26.7.0. Commit NexGraph lúc đo: xem trường `nexgraph_commit` trong từng `data/perf-*.json` (các số hiệu năng) và `git log` của nhánh `feat/h6-danh-gia` (các số độ đúng). Đo trên bản sao ở thư mục tạm; thư mục gốc không bị ghi và không có `.nexgraph/` nào được tạo.
 
@@ -153,7 +155,7 @@ Script: `tools/bench/bench_all.py <dự án> --repeat 3 [--index-repeat 1] --out
 
 `hermes-agent` từ 2026-11-20 thuộc **tầng XL**; cột này giữ để so lịch sử, không chấm bằng ngưỡng L (xem [số hiện hành](2026-11-23-nfr-va-do-lai.md)).
 
-| Chỉ số | Mục tiêu spec §6.1 | Mục tiêu nội bộ H1–H3 | `hermes-agent` | `repo-reference/open-design` | Đạt (spec / nội bộ) |
+| Chỉ số | Mục tiêu spec §6.1 | Mục tiêu nội bộ H1–H3 | `hermes-agent` | `open-design` | Đạt (spec / nội bộ) |
 |---|---|---|---|---|---|
 | Lập chỉ mục lần đầu (s) | ≤ 10 phút (600 s) | ≤ 5 phút (300 s) | 125,7 | 193,3 | đạt / đạt |
 | Mở lại (ms) | < 5 s | — | 149,4 [149,3–150,7] | 45,3 [45,0–45,9] | đạt / — |
@@ -184,7 +186,7 @@ Dòng “cập nhật sau khi sửa 1 tệp” không còn trong bảng chính: 
 
 Mỗi tiến trình con lớn nhất đạt 1.008 MB trên `hermes-agent` (232 MB trên `open-design`). **Mục tiêu RAM < 2 GB của tầng L không đạt trên `hermes-agent` ở mọi cấu hình đã thử**; giảm số tiến trình con chỉ giảm RAM từ 4,8 xuống 3,5 GB và kéo thời gian lên gấp 2,3 lần. Số 939 MB H1 báo (và 965 MB ở bảng 4.2) chỉ là tiến trình cha; trong tài liệu H1 cần hiểu đúng như vậy. Nguyên nhân chưa phân tích sâu (không có hồ sơ bộ nhớ của tiến trình con). Thời gian 132 s ở đây là chạy `index_to.py` riêng, khác 141 s trong `bench_all` do chạy trong tiến trình có thêm phần đo. Lưu ý phân tầng: `hermes-agent` là **XL**, không chấm bằng ngưỡng L; đo 23/11 cả cây còn **1,52 GB** — dưới 2 GB (xem [số hiện hành](2026-11-23-nfr-va-do-lai.md)).
 
-**Cập nhật 2026-11-20, đã sửa:** nguyên nhân là `lru_cache(maxsize=2048)` `_parse_python_tree_cached` của bộ trích xuất vendored giữ cây cú pháp Python của tới 2.048 tệp trong mỗi tiến trình con. NexGraph gọi bộ trích xuất theo từng tệp nên cache chỉ có ích trong một lần gọi; `generic.py` nay xoá cache đầu mỗi lần gọi. Đo lại `hermes-agent` (17.260 tệp, 8 tiến trình con, M3 Pro, `scripts/engine/ram_index.py` của workspace): RSS đỉnh cả cây **4.634 → 1.236 MB**, tiến trình con lớn nhất 816 → 173 MB, thời gian 138 → 114 s, số nút và cạnh không đổi (215.015 / 693.526). Tiến trình cha còn khoảng 950 MB. Từ 2026-11-20 `hermes-agent` thuộc tầng XL (> 15.000 tệp, chỉ đo).
+**Cập nhật 2026-11-20, đã sửa:** nguyên nhân là `lru_cache(maxsize=2048)` `_parse_python_tree_cached` của bộ trích xuất vendored giữ cây cú pháp Python của tới 2.048 tệp trong mỗi tiến trình con. NexGraph gọi bộ trích xuất theo từng tệp nên cache chỉ có ích trong một lần gọi; `generic.py` nay xoá cache đầu mỗi lần gọi. Đo lại `hermes-agent` (17.260 tệp, 8 tiến trình con, M3 Pro, script đo RSS tổng cây tiến trình): RSS đỉnh cả cây **4.634 → 1.236 MB**, tiến trình con lớn nhất 816 → 173 MB, thời gian 138 → 114 s, số nút và cạnh không đổi (215.015 / 693.526). Tiến trình cha còn khoảng 950 MB. Từ 2026-11-20 `hermes-agent` thuộc tầng XL (> 15.000 tệp, chỉ đo).
 
 ### 4.4 Đạt / không đạt và nguyên nhân
 
@@ -221,7 +223,7 @@ Giới hạn dự kiến khi có số: 10 câu, một dự án, một model, n n
 
 ## 7. Kịch bản demo và năm kịch bản lỗi (spec §1.2, §6.3)
 
-**Phạm vi:** bằng chứng dưới đây là **engine thật qua HTTP** (`tools/bench/demo_check.py`, `data/scenario-check.py`) và **test tự động**. **Chưa có lần nào bấm trên cửa sổ Electron**, chưa có ảnh `docs/screenshots/h6/`, chưa có đồng hồ bấm tay. Kết luận "kịch bản chạy trọn 3 lần liên tiếp trên macOS" **chưa đạt được ở mức giao diện**; ở mức engine thì có.
+**Phạm vi (mốc lịch sử tháng 11):** bằng chứng mục §7.1–§7.2 bên dưới là **engine thật qua HTTP** (`tools/bench/demo_check.py`, `data/scenario-check.py`) và **test tự động** ở mốc H6; sau đó ứng dụng đã bổ sung kiểm chứng giao diện thật trên macOS và Windows ở `docs/release/acceptance/` cùng 5 bộ Playwright E2E trong `apps/desktop/e2e/`.
 
 ### 7.1 Kịch bản demo ≤ 5 phút (`docs/demo-script.md`), mô phỏng bằng engine, 3 lần liên tiếp
 
@@ -240,33 +242,32 @@ Tổng thời gian engine: 1.27, 1.27, 1.31 s (trung vị 1.27 s). Phần còn l
 
 | # | Kịch bản (spec §6.3) | Bằng chứng | Kết quả | Chưa kiểm |
 |---|---|---|---|---|
-| 1 | Chưa cấu hình AI: mọi thẻ dùng được, chat hiện hướng dẫn | test `ChatPanel.test.tsx` "chưa cấu hình: hiện thông báo và nút Mở Cài đặt, không có ô nhập" (jsdom, xanh) | đạt (test) | cửa sổ Electron thật |
+| 1 | Chưa cấu hình AI / tầng miễn phí mặc định: mọi thẻ đồ thị dùng được độc lập | kiểm thử `nex-accounts.test.ts`, `nex-consent-ipc.test.ts` và `AgentPanel` (sau ADR 0029, Nex dùng tầng miễn phí OpenCode mặc định kèm hộp thoại đồng ý và chuyển đổi nhà cung cấp; trước đó kiểm trên `ChatPanel.test.tsx` ở mốc H6) | đạt (test + E5 `alpha.7`) | nghiệm thu lại trên Windows `alpha.8` |
 | 2 | Mở dự án lớn chưa lập chỉ mục: hộp thoại, chọn thư mục con | engine: `/scan` trên bản sao `hermes-agent` trả `large = true` (17260 tệp, ngưỡng 5000); lập chỉ mục thư mục con `scripts` xong ở trạng thái `done` sau 6.9 s (192 tệp, 2072 nút); test hộp thoại dự án lớn trong bộ test desktop | đạt (engine + test) | hộp thoại trên Electron thật |
 | 3 | Dự án Go/Java nhỏ: lập chỉ mục được ở mức chung, không lỗi | **lỗi thật được tìm thấy**: trước H6 Go và Java không nằm trong `LANGUAGE_BY_EXT`, dự án chỉ có Go/Java lập chỉ mục "thành công" với **0 tệp, 1 nút** (không báo gì). Đã sửa: thêm `.go`/`.java` ở mức chung, Tổng quan hiện dòng "Ngôn ngữ ở mức chung…". Sau sửa: bản sao 35 tệp Go → 220 nút, 380 cạnh (0.4 s); 11 tệp Java → 108 nút, 113 cạnh (0.1 s) | đạt sau sửa (engine + test) | Electron thật; chất lượng cạnh Go/Java **chưa chấm** |
 | 4 | Mất mạng: dự án đã lập chỉ mục mở bình thường, chat báo `ai_unreachable` | test `ai-chat.test.ts` (`TypeError: fetch failed` → `ai_unreachable`); phần "mở dự án đã lập chỉ mục" là đọc CSDL cục bộ, không gọi mạng | đạt (test) | tắt Wi-Fi thật trên Electron |
 | 5 | Không có Git: vẫn mở, vùng ảnh hưởng so với lần lập chỉ mục trước | engine: bản sao NestJS không `.git`, sửa `compare`, `/changes` trả `base = last_index`, note "Không có Git: so với lần lập chỉ mục trước", 1 tệp đổi, 44 mục ảnh hưởng, 3 test; test `test_changes_without_git_uses_last_index` | đạt (engine + test) | thẻ Thay đổi trên Electron thật |
 
 
-## 8. Hạn chế đã biết (cập nhật 06/12/2026)
+## 8. Hạn chế đã biết (cập nhật 10/12/2026)
 
-- **Chưa hoàn tất phần làm tay của cổng nghiệm thu:** cập nhật trong app và bấm nút X thật trên Windows, diễn tập trọn 3 lượt `docs/demo-script.md` trên bộ cài kèm video dự phòng, và thử đăng nhập OpenCode/ClinePass. (Phần tự động trên bộ cài `alpha.3`–`alpha.5` macOS + Windows 11 với AI thật đã đạt ngày 02–03/12; các tính năng lưu lịch sử chat JSONL, OAuth/custom provider, song ngữ VI/EN đã được hoàn thiện sau mốc H6 ban đầu.)
-- **Hiệu năng tầng L trên đường lập chỉ mục mặc định (pipeline Graphify đóng băng 0.9.120):** đo 29/11 trên `open-design` (6.660 tệp) không đạt 2/4 ngưỡng NFR — cập nhật 1 tệp ~29,2 s (ngưỡng < 2 s) và RAM đỉnh cả cây ~2,42 GB (ngưỡng < 2 GB), do pipeline vendor đọc và ghi lại toàn bộ `graph.json` (~100 MB). Tầng S đạt mọi ngưỡng. Ghi thành hạn chế đã biết (02/12/2026).
-- **Độ đúng** chấm trên 24 tệp của 2 dự án bằng nhãn nháp của một agent, đã sửa sau khi xem kết quả (§2.1), **chưa có người thứ hai duyệt lại** ≥ 3 tệp mỗi dự án. Python: `self.x.method()` với `x` gán trong `__init__`, `import` theo gốc `sys.path` khác gốc dự án và bí danh import chưa được nối; cùng cặp gọi nhiều lần trong một tệp chỉ giữ lần đầu (thừa hưởng). TypeScript: lớp cha là biểu thức bị bỏ.
-- **Quan hệ kiểm thử TypeScript trên pipeline mặc định (đã khắc phục 06–07/12):** phép đo 02/12 (§2.5) ghi nhận 0/15 cạnh `TESTED_BY` cho `*.spec.ts`; lỗi gốc đã được vá ở PR #155 (`8ded18c`) bằng fallback `IMPORTS` (`loai_con = 'import'`) và xác minh lại ngày 07/12 trên `7640969` (`v0.2.0-alpha.6`, `score-nestjs-2026-12-07.json`): `test_file` đạt `4/2/0` (P 0,667; R **1,000**), `test` đạt `4/2/11` (P 0,667; R 0,267).
-- **Phép đo A2 (có/không MCP)** mới chạy trên dự án nhỏ `ecommerce-backend-nestjs` (10 câu × 3 lần, hòa 10/10 nhưng có MCP tốn thêm 11% thời gian và 24% token); chưa đo trên dự án lớn `hermes-agent`.
-- **Khảo sát người dùng** (5–10 sinh viên) chưa thực hiện; phiếu và đáp án đã sẵn ở `data/khao-sat-phieu.md`.
-- **Hook git** không hỗ trợ `core.hooksPath` (husky…) và worktree.
-- **Graph chung (W8) trên dự án lập chỉ mục bằng pipeline mặc định** chỉ nối lời gọi phương thức giữa các repo (`calc.add()` qua kiểu của biến nhận). Lời gọi tên trần lấy qua câu import (`formatSum()`, `new Calculator()`) chưa nối được, vì pipeline không lưu lời gọi chưa phân giải. Fixture `global_ts_app` + `global_ts_lib`: đường trích xuất cũ ra 3 cạnh liên repo, pipeline ra 1 (03/12/2026).
-- **Tích hợp trợ lý ngoài (W5/F15):** mới thử thật với Codex CLI; chưa kiểm thực tế với Claude Code và Cursor (cấu hình đã kiểm qua test tự động).
+- **Chưa hoàn tất phần làm tay của cổng nghiệm thu trên `v0.2.0-alpha.8`:** nghiệm thu tay trọn bộ trên **Windows 11 thật** (cài mới, kiểm tra nút cập nhật mở Releases, bấm nút `X` đóng cửa sổ không còn tiến trình sót, chạy AI thật qua Nex) và diễn tập trọn 3 lượt [docs/demo-script.md](../demo-script.md) kèm video dự phòng.
+- **Hiệu năng tầng L ở chế độ *Tương thích Graphify* (không phải đường mặc định):** sau [ADR 0030](../adr/0030-pipeline-ket-hop.md), **đường lập chỉ mục mặc định kết hợp đã đạt 15/15 chỉ tiêu NFR** trên bộ cài đóng gói `v0.2.0-alpha.7` (`open-design` 5.644 tệp: `index` `93,65 s`, `refresh` `586,2 ms < 2 s`, RAM đỉnh toàn cây `1,19 GB < 2 GB`, `stale = false`). Riêng khi người dùng chủ động bật chế độ **Tương thích Graphify** (pipeline vendor 0.9.120) trên tầng L, thao tác cập nhật vẫn tốn `~29–32 s` và RAM `~1,96–2,42 GB` do đọc/ghi lại toàn bộ `graph.json` (~110 MB) — đã ghi rõ giới hạn trong [SRS](../srs/SRS.md).
+- **Độ đúng đồ thị (E2) & vùng ảnh hưởng (E3):** tập nhãn E2 (24 tệp của 2 dự án) ban đầu do trợ lý lập và có sửa sau khi xem kết quả (§2.1), **chờ duyệt độc lập** ≥ 3 tệp/dự án. Ở E3 (10 ca đã duyệt tay ngày 08/12), `changed_nodes` đạt F1 `1,0000` và `impacted_symbols` đạt F1 `0,9054`, nhưng `test_files` (`0,5385`) và `test_gaps` (`0,5455`) còn thấp do lỗi lọc `loai_con='import'` trên `owners` ở `analyze.py` và giới hạn phân tích tĩnh với `asyncio.to_thread` / `.callback(...)` / `sys.path` động trong Python.
+- **Phép đo A2 (có/không MCP):** mới chạy 60 lượt trên dự án nhỏ `ecommerce-backend-nestjs` (hòa 10/10, có MCP tốn thêm 10,9% thời gian và 24,0% token do dự án nhỏ); chưa đo trên dự án tầng XL `hermes-agent`.
+- **Khảo sát người dùng (E4):** phiếu và đáp án đã sẵn ở `data/khao-sat-phieu.md`; chờ thu thập `n = 5–10` lập trình viên điền `data/khao-sat-ket-qua.csv`.
+- **Hook Git (`git-hook.ts`):** đã hỗ trợ `core.hooksPath` (gồm Husky 9 `<hooksPath>/_`) và worktree, đồng thời từ chối ghi nếu `core.hooksPath` trỏ ra ngoài kho (`outside_repo`, bảo mật chống ghi ngoài dự án) hoặc hook sẵn có dùng interpreter không phải shell POSIX.
+- **Graph chung (W8) ở chế độ *Tương thích Graphify*:** khi một dự án được lập chỉ mục bằng pipeline Graphify compat, cạnh liên repo chỉ nối lời gọi phương thức (`calc.add()`), chưa nối lời gọi tên trần qua import vì chế độ compat không lưu `tham_chieu_chua_phan_giai` (đường mặc định của nhóm lưu đầy đủ bảng này).
+- **Nguồn bổ sung (W11) & Tích hợp trợ lý ngoài (F15):** PostgreSQL cần cài `psycopg` từ mã nguồn (chưa đóng gói trong binary PyInstaller); SCIP hỗ trợ tệp JSON; F15 mới nghiệm thu runtime thật với Codex CLI (chưa thử thêm Claude Code / Cursor thật ngoài kiểm thử tự động).
 
-## 9. Việc chưa kiểm (cần người dùng, cập nhật 06/12/2026)
+## 9. Việc chưa kiểm (cần người dùng, cập nhật 10/12/2026)
 
 | Việc | Cần gì |
 |---|---|
-| Duyệt nhãn tay ≥ 3 tệp mỗi dự án, ghi tỉ lệ sửa | người dùng, ~1 giờ |
-| Khảo sát 5–10 bạn | 30 phút mỗi người |
-| Diễn tập `docs/demo-script.md` 3 lượt trên bộ cài `alpha.5` và quay video dự phòng | người dùng, bộ cài thật |
-| Làm tay trên Windows: cập nhật trong app (`alpha.4 → alpha.5`), bấm nút X thật | người dùng, máy Windows |
-| Kiểm đăng nhập OpenCode / ClinePass trong Nex và thử MCP với Claude Code / Cursor | người dùng |
-| (Tùy chọn nếu còn thời gian) Chạy 3–5 câu A2 trên dự án lớn `open-design` / `hermes-agent` | người dùng, chi phí token |
+| Duyệt nhãn E2 tay ≥ 3 tệp mỗi dự án, ghi tỉ lệ sửa và chạy lại `eval_score.py` | sinh viên, ~1 giờ |
+| Khảo sát người dùng E4 (n = 5–10 người) | 30 phút mỗi người |
+| Nghiệm thu tay `v0.2.0-alpha.8` trên **Windows 11 thật** (cài đặt, AI thật qua API key, cập nhật mở Releases, đóng nút `X` 0 tiến trình sót) | sinh viên, máy Windows 11 |
+| Diễn tập [docs/demo-script.md](../demo-script.md) 3 lượt trên bộ cài `v0.2.0-alpha.8` và quay video dự phòng | sinh viên, bộ cài thật |
+| Kiểm chứng thêm MCP thật với Claude Code / Cursor và chạy lại `checklist-graphify.md` (chế độ Tương thích Graphify) | sinh viên |
+| *(Tùy chọn nếu còn thời gian)* Chạy thêm 3–5 câu A2 trên dự án lớn `open-design` / `hermes-agent` | sinh viên, chi phí token |
 

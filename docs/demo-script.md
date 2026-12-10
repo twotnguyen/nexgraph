@@ -1,6 +1,6 @@
 # Kịch bản demo NexGraph
 
-Dùng **bộ cài NexGraph mới nhất** (hiện là [v0.2.0-alpha.7](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.7), hướng tới `v0.2.0-alpha.8` / `v0.2.0`) tải từ [GitHub Release, đối chiếu `.build.json`](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và nhà cung cấp AI trước mỗi lượt. Biên bản nghiệm thu gần nhất: [alpha.3–alpha.5 macOS & Windows](release/acceptance/2026-12-03-alpha4-alpha5-macos-windows.md) · [alpha.6 macOS E2E](release/acceptance/2026-12-07-alpha6-orca-e2e-macos.md) · [alpha.7 macOS E5](release/acceptance/2026-12-08-alpha7-e5-macos.md) · [mẫu alpha.8](release/acceptance/2026-12-alpha8-template.md).
+Dùng **bộ cài NexGraph mới nhất** (hiện phát hành [v0.2.0-alpha.7](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.7), đích trình diễn bảo vệ là **`v0.2.0-alpha.8` / `v0.2.0`** chạy trực tiếp trên **Windows 11 thật**) tải từ [GitHub Release, đối chiếu `.build.json`](release/README.md). Chạy trên bản sao dự án. Ghi tên và hash bộ cài, commit NexGraph, commit hoặc tên fixture của dự án, hệ điều hành và nhà cung cấp AI trước mỗi lượt. Biên bản nghiệm thu gần nhất: [alpha.3–alpha.5 macOS & Windows](release/acceptance/2026-12-03-alpha4-alpha5-macos-windows.md) · [alpha.6 macOS E2E](release/acceptance/2026-12-07-alpha6-orca-e2e-macos.md) · [alpha.7 macOS E5](release/acceptance/2026-12-08-alpha7-e5-macos.md) · [mẫu alpha.8](release/acceptance/2026-12-alpha8-template.md).
 
 Nhãn nút trong tài liệu chép đúng chuỗi giao diện tiếng Việt ở `apps/desktop/src/renderer/src/i18n/strings.ts`; bản English ghi trong ngoặc khi khác (ví dụ **Tìm trong đồ thị** / *Search Graph*, **Tô luồng trên graph** / *Highlight flow on graph*). Đổi ngôn ngữ trong **Cài đặt** có hiệu lực ngay, không cần khởi động lại.
 
@@ -65,43 +65,43 @@ NEXGRAPH_USER_DATA_DIR="$demo/user-data" NEXGRAPH_DATA_DIR="$demo/engine-data" \
 
 ## Demo cho giảng viên
 
-Dùng bản sao **`ecommerce-backend-nestjs`**, repo demo của nhóm tại commit `d11f4ef7d906ba514cf9e3c2234116ad49789ee7`. Bản sao có 287 tệp TypeScript được lập chỉ mục bằng đường kết hợp mặc định (cập nhật 1 tệp ~0,5 giây). Không dùng fixture `flow_app` ở mục trên cho phần này: `flow_app` chỉ có 4 tệp Python.
+Dùng bản sao **`ecommerce-backend-nestjs`**, repo demo của nhóm tại commit `d11f4ef7d906ba514cf9e3c2234116ad49789ee7` (**280 tệp mã nguồn được lập chỉ mục** trong tổng số **287 tệp** của bản sao theo đường lập chỉ mục kết hợp mặc định; cập nhật 1 tệp ~0,5 giây). Không dùng fixture `flow_app` ở mục trên cho phần này: `flow_app` chỉ có 4 tệp Python.
 
 ### Chuẩn bị (không tính giờ)
 
-1. Cài bộ cài **`v0.2.0-alpha.7`**. Trên macOS, mở app một lần và bấm **Always Allow** ở hộp thoại Keychain (xem mục trên).
-2. Tạo bản sao sạch của `ecommerce-backend-nestjs`, **giữ lịch sử Git** để **Vùng ảnh hưởng** so được với `HEAD`. Mở trong app và lập chỉ mục sẵn.
-3. Kiểm tra trợ lý AI **Nex**: dùng mô hình miễn phí mặc định **OpenCode** (`opencode/big-pickle`) **và chuẩn bị sẵn 1 nhà cung cấp HTTPS/API key dự phòng** (ví dụ OpenAI / Anthropic / Gemini API key hoặc endpoint OpenAI-compatible HTTPS) trong **Cài đặt → Tài khoản AI**. Bấm **Kiểm tra kết nối** và gửi thử 1 câu ở chế độ **Hỏi** (xác nhận đã qua hộp thoại đồng ý minh bạch và chế độ chạy lệnh shell đang tắt).
+1. Cài bộ cài **`v0.2.0-alpha.8`** (hoặc mới nhất) trực tiếp trên **Windows 11 thật** (nếu kiểm thêm trên macOS ad-hoc, mở app một lần trước buổi demo và bấm **Always Allow** ở hộp thoại Keychain).
+2. Tạo bản sao sạch của `ecommerce-backend-nestjs`, **giữ lịch sử Git** để **Vùng ảnh hưởng** so được với `HEAD`. Mở trong app và lập chỉ mục sẵn (kèm sẵn 1 dự án nhỏ để lập chỉ mục trực tiếp nếu hội đồng yêu cầu).
+3. Kiểm tra trợ lý AI **Nex**: cấu hình **API key trả phí (OpenAI / Anthropic / Gemini) làm nhà cung cấp chính** để tránh giới hạn lượt `429` trong lúc trình bày trực tiếp, đồng thời giữ tầng **mô hình miễn phí OpenCode** (hoặc Ollama cục bộ) làm phương án dự phòng trong **Cài đặt → Tài khoản AI**. Bấm **Kiểm tra kết nối** và gửi thử 1 câu ở chế độ **Hỏi** (xác nhận đã qua hộp thoại đồng ý minh bạch và công tắc chạy lệnh shell `allowCommands` đang tắt).
 4. Mở sẵn không gian làm việc của dự án, đóng thẻ thừa, tắt thông báo của hệ điều hành.
-5. Để sẵn video dự phòng (quay ở lượt diễn tập 1) và slide số liệu đánh giá.
+5. Để sẵn video dự phòng (quay ở lượt diễn tập 1 trên Windows 11 thật) và slide số liệu đánh giá.
 
 ### Bảy bước
 
 | # | Thao tác | Nói gì | Thời lượng |
 | --- | --- | --- | --- |
-| 1 | Chỉ không gian làm việc 3 cột: cây tệp bên trái, mã và sơ đồ ở giữa, trợ lý AI Nex bên phải. Bấm **← Tổng quan** chỉ số tệp, nút, quan hệ và đường lập chỉ mục kết hợp, rồi trở lại | Vào một dự án lạ, cần hiểu nhanh cấu trúc và biết sửa chỗ này ảnh hưởng chỗ nào. NexGraph biến mã nguồn thành đồ thị tri thức cục bộ | 0:45 |
-| 2 | **Kiến trúc**: mở `src` → `apps` → `auth`, bấm mũi tên xem bằng chứng `file:dòng`. Mở **Sơ đồ** (chạy 100% offline) hoặc **Graph** / **Bản đồ** (máy thiếu WebGL dùng Kiến trúc/Sơ đồ) | Module phụ thuộc nhau ra sao; mỗi mũi tên kiến trúc đều dựa trên cạnh thật kèm bằng chứng là dòng mã cụ thể | 1:00 |
-| 3 | **Luồng**: chọn `signIn`, phát qua các bước từ đầu vào tới service và cơ sở dữ liệu | Lần theo luồng đăng nhập mà không phải mở tay từng tệp; tô trực tiếp đường đi trên đồ thị | 1:00 |
-| 4 | Trợ lý AI **Nex**, chế độ **Hỏi**: “Luồng đăng nhập chạy thế nào?” (gọi MCP `list_flows` / `trace_flow`). Bấm chip trích dẫn mở đúng dòng trong Monaco, rồi bấm **Tô luồng trên graph** | Trợ lý chỉ đọc qua MCP của đồ thị; mọi trích dẫn đều được app kiểm chứng tồn tại và đúng khoảng dòng, trích dẫn sai bị khoá chip | 1:30 |
-| 5 | Chế độ **Sửa** (chạy lệnh shell tắt mặc định): “Thêm comment phía trên `compare()` trong `src/common/utils/string-util/string-util.service.ts`”. Hộp duyệt hiện → **Xem diff ở giữa** → **Từ chối** (tệp giữ nguyên) → gửi lại → **Duyệt thay đổi** | AI không tự ghi tệp hay chạy lệnh. Mỗi thao tác ghi phải qua hộp duyệt diff và bị chặn nếu chạm tệp nhạy cảm (`.env`, `.git/hooks`) | 1:30 |
-| 6 | **Vùng ảnh hưởng**: chỉ tệp vừa sửa (đồ thị tự cập nhật trong ~0,5 giây), nút `compare`, lớp `StringUtilService`, các nơi phụ thuộc và **Kiểm thử liên quan** | Trước khi commit, biết thay đổi lan tới đâu và cần chạy bộ kiểm thử nào ngay sau khi sửa | 0:45 |
-| 7 | Slide số liệu: độ đúng trích xuất, hiệu năng tầng L đạt 15/15 NFR trên bộ cài `alpha.7` (`index` 93,65 s, `refresh` 586 ms, RAM 1,19 GB), an toàn bảo mật, giới hạn | Trình bày ngắn kết quả thực nghiệm và hạn chế còn lại của đồ án | 0:30 |
+| 1 | Mở app trên bộ cài thật (`v0.2.0-alpha.8`, Windows 11). Chỉ không gian làm việc 3 cột: cây tệp bên trái, mã và sơ đồ ở giữa, trợ lý AI Nex bên phải. Bấm **← Tổng quan** xem số tệp (`280` tệp mã được lập chỉ mục / `1.253` nút / `2.986` cạnh) và đường lập chỉ mục kết hợp, rồi trở lại | Vào một dự án lạ, cần hiểu nhanh cấu trúc và biết sửa chỗ này ảnh hưởng chỗ nào. NexGraph biến mã nguồn thành đồ thị tri thức cục bộ | 0:45 |
+| 2 | **Kiến trúc**: mở `src` → `apps` → `auth`, bấm mũi tên xem bằng chứng `file:dòng`. Mở **Sơ đồ** (ngoại tuyến `nxpage://`, 0 CDN) và **Bản đồ** (WebGL Sigma; máy thiếu WebGL có fallback hướng sang Kiến trúc/Sơ đồ) | Module phụ thuộc nhau ra sao; mỗi mũi tên kiến trúc đều dựa trên cạnh thật kèm bằng chứng là dòng mã cụ thể | 1:00 |
+| 3 | **Luồng**: chọn `signIn`, phát từng bước từ đầu vào tới service và cơ sở dữ liệu; bấm **Mở tệp** nhảy đúng dòng trong Monaco | Lần theo luồng đăng nhập mà không phải mở tay từng tệp; tô trực tiếp đường đi trên đồ thị | 1:00 |
+| 4 | Trợ lý AI **Nex**, chế độ **Hỏi** (dùng API key trả phí chính): “Luồng đăng nhập chạy thế nào?” (gọi MCP `list_flows` / `trace_flow`). Bấm chip trích dẫn mở đúng dòng trong Monaco, rồi bấm **Tô luồng trên graph** | Trợ lý chỉ đọc qua MCP của đồ thị; mọi trích dẫn đều được app kiểm chứng tồn tại và đúng khoảng dòng, trích dẫn sai bị khoá chip | 1:30 |
+| 5 | Chế độ **Sửa** (`allowCommands` tắt mặc định): “Thêm comment phía trên `compare()` trong `src/common/utils/string-util/string-util.service.ts`”. Hộp duyệt hiện → **Xem diff ở giữa** → **Từ chối** (tệp giữ nguyên) → gửi lại → **Duyệt thay đổi** | AI không tự ghi tệp hay chạy lệnh. Mỗi thao tác ghi phải qua hộp duyệt diff và bị chặn nếu chạm tệp nhạy cảm (`.env`, `.git/hooks`) | 1:30 |
+| 6 | **Vùng ảnh hưởng & Checkpoint hoàn tác**: chỉ tệp vừa sửa (đồ thị tự cập nhật trong ~0,5 giây), nút `compare`, lớp `StringUtilService`, các caller phụ thuộc, **Kiểm thử liên quan** / **Hàm chưa có kiểm thử**, sau đó bấm **Hoàn tác** qua checkpoint của Nex để khôi phục tệp nguyên trạng không cần Git | Trước khi commit, biết thay đổi lan tới đâu, cần chạy bộ kiểm thử nào, và hoàn tác an toàn chỉ bằng một bấm nếu không ưng ý | 0:45 |
+| 7 | Slide số liệu: độ đúng trích xuất (E2), độ đúng vùng ảnh hưởng (E3), khảo sát người dùng (E4), hiệu năng tầng L đạt 15/15 NFR trên bộ cài đóng gói (E5: `index` 93,65 s, `refresh` 586 ms, RAM 1,19 GB), an toàn bảo mật và giới hạn | Trình bày ngắn kết quả thực nghiệm, ranh giới phần tự viết và hạn chế trung thực của đồ án | 0:30 |
 
-Tổng khoảng 7 phút. Nếu chỉ có 5 phút: ở bước 2 chỉ mở **Kiến trúc**, gộp bước 6 vào cuối bước 5.
+Tổng khoảng 7 phút. Nếu chỉ có 5 phút: ở bước 2 chỉ mở **Kiến trúc** + **Sơ đồ**, gộp bước 6 vào cuối bước 5.
 
 ### Khi có sự cố
 
-- **Mô hình miễn phí OpenCode bị chậm hoặc giới hạn lượt:** chuyển ngay sang **nhà cung cấp HTTPS/API key dự phòng** đã lưu sẵn trong **Cài đặt → Tài khoản AI** (không cần khởi động lại app).
-- **Mất mạng hoặc mất kết nối AI hoàn toàn:** bỏ bước 4–5. Dùng **Kiến trúc**, **Sơ đồ** (chạy 100% offline) và **Luồng** để trình bày, sửa tay một comment trong Monaco, lưu bằng `⌘S` hoặc `Ctrl+S`, rồi mở **Vùng ảnh hưởng**.
+- **Nhà cung cấp chính bị chậm hoặc lỗi hạn mức:** chuyển ngay sang **nhà cung cấp dự phòng** (tầng miễn phí OpenCode / API key phụ / Ollama cục bộ) đã lưu sẵn trong **Cài đặt → Tài khoản AI** (không cần khởi động lại app).
+- **Mất mạng hoặc mất kết nối AI hoàn toàn:** bỏ bước 4–5. Dùng **Kiến trúc**, **Sơ đồ** (chạy 100% offline) và **Luồng** để trình bày, sửa tay một comment trong Monaco, lưu bằng `Ctrl+S` hoặc `⌘S`, rồi mở **Vùng ảnh hưởng**.
 - **Engine dừng bất thường:** app tự khởi động lại có backoff (xem mục trên). Có thể trình bày như một cơ chế chịu lỗi.
 - **Lượt Sửa gặp phản hồi lạ hoặc ngay sau Từ chối model nhắc “hãy duyệt” mà không đề xuất lại:** bấm **Phiên mới** rồi gửi lại yêu cầu.
 - **Hỏng hẳn:** chiếu video dự phòng đã quay ở lượt diễn tập 1.
 
 ## Nghiệm thu và diễn tập
 
-Diễn tập ba lượt: chạy bảy bước ở mục trên ba lần trên **bộ cài `v0.2.0-alpha.7`**, không dùng bản dev. Mỗi lượt kiểm một rủi ro khác nhau.
+Diễn tập ba lượt: chạy bảy bước ở mục trên ba lần trên **bộ cài `v0.2.0-alpha.8`** (ưu tiên trực tiếp trên Windows 11 thật), không dùng bản dev. Mỗi lượt kiểm một rủi ro khác nhau.
 
-- [ ] **Lượt 1: trọn vẹn.** Chạy đủ bảy bước, bấm giờ, quay màn hình làm video dự phòng. Ghi thời gian từng bước, commit của bộ cài, hệ điều hành, mô hình (OpenCode miễn phí hoặc provider dự phòng) và thời gian lập chỉ mục mới.
-- [ ] **Lượt 2: Duyệt / Từ chối và rào chắn an toàn.** Dùng bản sao sạch. Kiểm **Từ chối** giữ nguyên tệp, **Duyệt thay đổi** ghi đúng diff (`git diff`), kiểm **Vùng ảnh hưởng** cập nhật ~0,5 giây, và kiểm `allowCommands` tắt mặc định.
+- [ ] **Lượt 1: trọn vẹn.** Chạy đủ bảy bước (kèm bước hoàn tác checkpoint ở bước 6), bấm giờ, quay màn hình làm video dự phòng. Ghi thời gian từng bước, commit của bộ cài, hệ điều hành, mô hình (API key trả phí chính / dự phòng) và thời gian lập chỉ mục mới.
+- [ ] **Lượt 2: Duyệt / Từ chối, checkpoint và rào chắn an toàn.** Dùng bản sao sạch. Kiểm **Từ chối** giữ nguyên tệp, **Duyệt thay đổi** ghi đúng diff (`git diff`), **Vùng ảnh hưởng** cập nhật ~0,5 giây, **Hoàn tác** checkpoint khôi phục nguyên trạng, và `allowCommands` tắt mặc định.
 - [ ] **Lượt 3: mất kết nối AI & offline.** Đang **Hỏi** thì tắt mạng hoặc đổi sang endpoint hỏng. Chuyển sang **Sơ đồ** (xác nhận hiển thị bình thường khi mất mạng) và **Luồng**. Sửa tay một tệp chưa lưu rồi đổi thẻ, xác nhận bản nháp không mất.
-- [ ] Điền [checklist cho Windows và macOS](windows-checklist.md), cập nhật [biên bản nghiệm thu](release/acceptance/). Gắn ảnh hoặc video, log, artifact, hệ điều hành và cấu hình máy theo từng lượt.
+- [ ] Điền [checklist cho Windows và macOS](windows-checklist.md) và [mẫu biên bản nghiệm thu `alpha.8`](release/acceptance/2026-12-alpha8-template.md). Gắn ảnh hoặc video, log, artifact, hệ điều hành và cấu hình máy theo từng lượt.

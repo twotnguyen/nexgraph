@@ -1,6 +1,6 @@
 # Checklist nghiệm thu bộ cài trên Windows và macOS
 
-Dùng NexGraph Electron độc lập với Monaco. Chọn bộ cài NSIS và DMG từ cùng commit dự kiến bàn giao. Điền **Đạt**, **Lỗi** hoặc **Chưa chạy** cho từng phép thử. Với lỗi, ghi bước tái hiện, mã hoặc thông báo lỗi và đính kèm log hoặc ảnh. [Hướng dẫn chọn bộ cài](release/README.md) · [Biên bản nghiệm thu](release/acceptance/2026-11-18.md).
+Dùng NexGraph Electron độc lập với Monaco. Chọn bộ cài NSIS và DMG từ cùng commit dự kiến bàn giao. Điền **Đạt**, **Lỗi** hoặc **Chưa chạy** cho từng phép thử. Với lỗi, ghi bước tái hiện, mã hoặc thông báo lỗi và đính kèm log hoặc ảnh. [Hướng dẫn chọn bộ cài](release/README.md) · [Mẫu biên bản alpha.8](release/acceptance/2026-12-alpha8-template.md) · [Biên bản mẫu cũ](release/acceptance/2026-11-18.md).
 
 ## A. Chốt bản kiểm và mở ứng dụng
 
@@ -17,15 +17,15 @@ Dùng NexGraph Electron độc lập với Monaco. Chọn bộ cài NSIS và DMG
 - [ ] Mở bản sao NestJS có dấu và khoảng trắng, chẳng hạn `Đồ án/nestjs demo`. Ghi mã commit dự án, thời gian lập chỉ mục mới, số tệp, nút và cạnh trong **Tổng quan**.
 - [ ] Tìm một symbol trong **Tìm trong đồ thị**. Mở **Kiến trúc**, chọn một quan hệ có bằng chứng, mở tệp và đối chiếu đúng dòng trong Monaco. Mở **Bản đồ** rồi chọn luồng `signIn` trong **Luồng**.
 - [ ] Sửa một tệp mẫu, lưu bằng `Ctrl+S` hoặc `⌘S`, rồi mở **Vùng ảnh hưởng**. Với repo Git, kiểm thêm đổi nhánh và làm mới graph.
-- [ ] Trên bản sao Git, bật **Cập nhật sau mỗi commit**. Commit một thay đổi và kiểm ứng dụng cập nhật graph. Gỡ tích hợp rồi kiểm khối NexGraph được bỏ khỏi `.git/hooks/post-commit`.
-- [ ] Chạy [ba lượt demo NestJS](demo-script.md#nghiệm-thu). Ghi thời gian thao tác, ảnh các điểm mốc và kết quả của lượt dùng phương án dự phòng.
+- [ ] Trên bản sao Git, bật **Tự cập nhật theo Git** (cài 4 hook `post-commit`, `post-checkout`, `post-merge`, `post-rewrite`). Commit một thay đổi và kiểm ứng dụng cập nhật graph. Gỡ tích hợp rồi kiểm khối NexGraph được bỏ sạch khỏi các tệp hook trong `.git/hooks/`.
+- [ ] Chạy [ba lượt demo NestJS](demo-script.md#nghiệm-thu-và-diễn-tập). Ghi thời gian thao tác, ảnh các điểm mốc và kết quả của lượt dùng phương án dự phòng.
 - [ ] Trước khi thoát, ghi PID của engine và worker của lượt kiểm. Đóng app và kiểm các PID đó đã thoát trong Task Manager hoặc Activity Monitor.
 
 ## C. Tình huống cần đối chiếu
 
 - [ ] **Không có Git**. Lập chỉ mục một bản sao nằm ngoài cây thư mục Git. Sửa tệp, mở **Vùng ảnh hưởng** và kiểm chênh lệch so với mốc lập chỉ mục.
 - [ ] **Thiếu WebGL**. Thêm `--disable-webgl` vào cuối lệnh mở app đã cài trong [kịch bản fixture](demo-script.md#kiểm-nhanh-bằng-fixture-python). Mở **Bản đồ**, kiểm thông báo hướng người dùng sang **Kiến trúc**, rồi mở thẻ đó và xem bằng chứng.
-- [ ] **AI chưa cấu hình hoặc không kết nối được**. Kiểm Agent hướng dẫn vào **Tài khoản AI** khi chưa có model. Sau khi có kết nối, thử mất mạng hoặc dừng máy chủ giả theo [kịch bản fixture](demo-script.md#kiểm-nhanh-bằng-fixture-python). Ghi cách tạo lỗi, thông báo Agent và kết quả mở lại đồ thị đã lập chỉ mục.
+- [ ] **Tầng miễn phí mặc định & mất kết nối AI**. Kiểm Nex dùng được tầng miễn phí OpenCode (kèm hộp thoại đồng ý minh bạch) hoặc chuyển sang nhà cung cấp API key / Ollama trong **Tài khoản AI**. Sau khi có kết nối, thử mất mạng hoặc dừng máy chủ giả theo [kịch bản fixture](demo-script.md#kiểm-nhanh-bằng-fixture-python). Ghi cách tạo lỗi, thông báo trợ lý và kết quả mở lại đồ thị đã lập chỉ mục.
 - [ ] **Dựng lại bị hủy**. Khi đã có graph, bấm **Index lại**, mở bản hiện có rồi quay lại tiến độ và bấm **Hủy**. Mở lại dự án, xác nhận tìm kiếm, Kiến trúc và Luồng giữ kết quả đã công bố.
 - [ ] **Engine dừng trong lúc dựng lại**. Trên bản sao thử nghiệm, dừng riêng engine của lượt kiểm. Mở app và kiểm đồ thị đã công bố vẫn đọc được. Chạy lại rồi đối chiếu số tệp, nút, cạnh và một truy vấn với bản dựng sạch.
 - [ ] Với dự án lớn chưa được lập chỉ mục, thử chọn thư mục con. Với một dự án Go hoặc Java nhỏ, kiểm mức hỗ trợ được hiển thị.
@@ -46,4 +46,4 @@ Dùng NexGraph Electron độc lập với Monaco. Chọn bộ cài NSIS và DMG
 
 ## E. Bằng chứng
 
-Điền [biên bản nghiệm thu](release/acceptance/2026-11-18.md) cho từng máy và từng lượt. Gắn commit, URL run/artifact, hệ điều hành, loại provider, fixture và video hoặc ảnh vào kết quả tương ứng. Ẩn khóa, token và thông tin cá nhân trong ảnh hoặc log. [Mẫu trường cần ghi](srs/traceability.md#biên-bản-cho-bản-bàn-giao).
+Điền [mẫu biên bản nghiệm thu `alpha.8`](release/acceptance/2026-12-alpha8-template.md) cho từng máy và từng lượt. Gắn commit, URL run/artifact, hệ điều hành, loại provider, fixture và video hoặc ảnh vào kết quả tương ứng. Ẩn khóa, token và thông tin cá nhân trong ảnh hoặc log. [Mẫu trường cần ghi](srs/traceability.md#biên-bản-cho-bản-bàn-giao).
