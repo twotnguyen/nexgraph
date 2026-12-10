@@ -43,7 +43,7 @@ def _pair(api, copy_fixture, index=True):
 def _join(api, *pids):
     for pid in pids:
         r = api.post("/v1/global/projects", json={"project_id": pid})
-        assert r.status_code == 200, r.text
+        assert r.status_code == 202, r.text
         _wait(api, r.json()["job_id"])
 
 

@@ -172,10 +172,16 @@ def _vendor_member_graph(m: Member) -> nx.Graph | None:
     from nexgraph_engine.core.schema.db import UnsafeDatabasePathError, ensure_safe_nexgraph_path
     from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 
-    if built_with_legacy(m.info.path):
+    storage_dir = m.info.graph_db.parent if m.info.storage == "app_dir" else None
+    if built_with_legacy(m.info.path, out_dir=storage_dir):
         return None
     try:
-        path = ensure_safe_nexgraph_path(m.info.path, "graph.json")
+        if storage_dir is not None:
+            path = storage_dir / "graph.json"
+            if storage_dir.is_symlink() or path.is_symlink():
+                return None
+        else:
+            path = ensure_safe_nexgraph_path(m.info.path, "graph.json")
         if not path.is_file() or path.stat().st_size > _MAX_GRAPH_JSON:
             return None
     except (OSError, UnsafeDatabasePathError):

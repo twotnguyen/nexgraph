@@ -114,6 +114,13 @@ class McpRuntime:
         self.guard_state: dict[str, bool] = {"consulted": False, "denied": False}
         self._pid_cache: list[str] = []
 
+    @property
+    def storage_dir(self) -> Path | None:
+        """Thư mục lưu đồ thị ngoài dự án (`app_dir`) khi dự án chỉ đọc; None khi lưu tại `<root>/.nexgraph/`."""
+        in_project = (self.root_resolved / graphify_view.OUT_DIR_NAME / "graph.db").resolve()
+        db_resolved = self.graph_db.resolve()
+        return db_resolved.parent if db_resolved != in_project else None
+
     def src(self, store: GraphStore) -> Path | None:
         """Gốc phụ `sources/` (nguồn tải từ URL, W6)."""
         return sources_root(self.data_dir, store.project_id())
@@ -188,19 +195,24 @@ class McpRuntime:
             raise ToolError("project_path chỉ nhận thư mục của dự án đang mở")
 
     def vendor_view(self, project_path: str | None) -> graphify_view.LoadedGraph | None:
-        """Đồ thị `.nexgraph/graph.json` của dự án hiện tại; None khi chưa có hoặc dự án dựng bằng đường nhóm (P4)."""
+        """Đồ thị `graph.json` của dự án hiện tại (`.nexgraph/` hoặc `app_dir`); None khi chưa có hoặc dựng bằng đường nhóm (P4)."""
         from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 
         project_root = self.root_resolved
         self.check_project_path(project_path)
-        if built_with_legacy(project_root):
+        out_dir = self.storage_dir
+        if built_with_legacy(project_root, out_dir=out_dir):
             return None
         try:
-            graph_real = graphify_view.graph_json_path(project_root).resolve()
-            graph_real.relative_to(project_root)
+            graph_path = graphify_view.graph_json_path(project_root, out_dir=out_dir)
+            if graph_path.is_symlink() or (out_dir is not None and out_dir.is_symlink()):
+                return None
+            graph_real = graph_path.resolve()
+            allowed_base = out_dir.resolve() if out_dir is not None else project_root
+            graph_real.relative_to(allowed_base)
         except (OSError, RuntimeError, ValueError):
             return None
-        view = graphify_view.view_for(project_root)
+        view = graphify_view.view_for(project_root, out_dir=out_dir)
         if view.get() is None:
             return None
         policy, key = self.source_policy(project_root)
@@ -212,7 +224,7 @@ class McpRuntime:
 
         loaded = self.vendor_view(project_path)
         if loaded is None:
-            if project_path and not built_with_legacy(self.root_resolved):
+            if project_path and not built_with_legacy(self.root_resolved, out_dir=self.storage_dir):
                 raise ToolError(
                     f"Không tìm thấy {graphify_view.OUT_DIR_NAME}/{graphify_view.GRAPH_JSON_NAME} "
                     f"trong {project_path}")

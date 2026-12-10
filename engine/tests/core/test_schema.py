@@ -31,7 +31,7 @@ def test_enums_match_sql(enum_cls, column):
     assert {e.value for e in enum_cls} == _check_values(load_sql("graph"), column)
 
 
-@pytest.mark.parametrize("name", ["graph", "app"])
+@pytest.mark.parametrize("name", ["graph", "app", "global"])
 def test_schema_files_match_design(name):
     design = REPO_ROOT / "design" / "database" / f"{name}.sql"
     if not design.exists():

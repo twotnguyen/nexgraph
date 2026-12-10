@@ -454,12 +454,7 @@ def kiem_thu_ca_nhan():
 # ------------------------------------------------------------ CSDL graph chung (global.sql v1)
 def kiem_thu_global():
     GL = "Graph chung"
-    global_sql = os.path.join(DIR, "..", "..", "engine", "src", "nexgraph_engine", "core", "schema", "global.sql")
-    con = sqlite3.connect(":memory:")
-    con.isolation_level = None
-    con.execute("PRAGMA foreign_keys = ON")
-    with open(global_sql, encoding="utf-8") as f:
-        con.executescript(f.read())
+    con = mo("global.sql")
 
     duong(GL, "global.sql đặt PRAGMA user_version = 1",
           con.execute("PRAGMA user_version").fetchone()[0] == 1)

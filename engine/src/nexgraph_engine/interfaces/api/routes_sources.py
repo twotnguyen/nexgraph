@@ -39,7 +39,8 @@ def clone_project(body: CloneBody, request: Request) -> dict:
         except BaseException:
             remove_tree(dest)
             raise
-        return {"project": {**_summary(info), "last_indexed_at": None, "last_index_commit": None}}
+        return {"project": {**_summary(info), "last_indexed_at": None, "last_index_commit": None,
+                            "last_index_error": None}}
 
     return {"job_id": services.jobs.start_task(None, "clone", work)}
 

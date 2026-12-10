@@ -190,7 +190,7 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                 return text
             n = top if top is not None else top_n
             return rt.run_sync("god_nodes", lambda s: report_json(
-                s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s))["god_nodes"][:max(1, min(n, 10))])
+                s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s), out_dir=rt.storage_dir)["god_nodes"][:max(1, min(n, 10))])
 
         return await offload("god_nodes", work)
 
@@ -205,7 +205,7 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
             text = rt.vendor_text("graph_stats", {}, project_path)
             if text is not None:
                 return text
-            return rt.run_sync("graph_stats", lambda s: stats_json(s, rt.root, rt.src(s)))
+            return rt.run_sync("graph_stats", lambda s: stats_json(s, rt.root, rt.src(s), out_dir=rt.storage_dir))
 
         return await offload("graph_stats", work)
 
@@ -366,14 +366,14 @@ def register_resources(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("nexgraph://report", lambda s: report_markdown(
             s, rt.root.name, SourcePolicy(rt.root, s.last_exclude())))
 
-    resource_json("nexgraph://stats", lambda s: stats_json(s, rt.root, rt.src(s)), "Số liệu tổng và độ mới của graph.")
+    resource_json("nexgraph://stats", lambda s: stats_json(s, rt.root, rt.src(s), out_dir=rt.storage_dir), "Số liệu tổng và độ mới của graph.")
     resource_json("nexgraph://god-nodes", lambda s: report_json(
-        s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s))["god_nodes"],
+        s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s), out_dir=rt.storage_dir)["god_nodes"],
         "Các nút có nhiều liên kết nhất.")
     resource_json("nexgraph://surprises", lambda s: report_json(
-        s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s))["surprising"],
+        s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s), out_dir=rt.storage_dir)["surprising"],
         "Kết nối bất ngờ giữa các cộng đồng.")
     resource_json("nexgraph://questions", lambda s: report_json(
-        s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s))["questions"],
+        s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s), out_dir=rt.storage_dir)["questions"],
         "Câu hỏi gợi ý để khám phá graph.")
     resource_json("nexgraph://audit", audit_json, "Tỉ lệ cạnh EXTRACTED/INFERRED/AMBIGUOUS và lỗi phân tích.")
