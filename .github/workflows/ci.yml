@@ -255,6 +255,13 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm run setup:dev
+      - name: Cache runtime Nex (theo sha256 trong tệp ghim)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/desktop/build-resources/opencode
+          key: nex-runtime-${{ runner.os }}-${{ hashFiles('apps/desktop/nex-runtime.json') }}
+      - name: Tải runtime Nex (kiểm sha256)
+        run: node apps/desktop/scripts/fetch-nex-runtime.mjs
       - name: Playwright E2E (Electron)
         timeout-minutes: 10
         run: pnpm --dir apps/desktop e2e
@@ -263,6 +270,50 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-macos-results
+          path: apps/desktop/test-results/
+          if-no-files-found: ignore
+
+  # E2E Electron thật trên Windows (tách riêng khỏi e2e macOS để không ảnh hưởng nhau; không thuộc 6 check bắt buộc).
+  e2e-windows:
+    name: e2e (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Tắt quét thời gian thực của Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm run setup:dev
+      - name: Cache runtime Nex (theo sha256 trong tệp ghim)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/desktop/build-resources/opencode
+          key: nex-runtime-${{ runner.os }}-${{ hashFiles('apps/desktop/nex-runtime.json') }}
+      - name: Tải runtime Nex (kiểm sha256)
+        run: node apps/desktop/scripts/fetch-nex-runtime.mjs
+      - name: Playwright E2E (Electron Windows)
+        timeout-minutes: 12
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: pnpm --dir apps/desktop e2e
+      - name: Lưu trace/ảnh E2E khi thất bại
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-windows-results
           path: apps/desktop/test-results/
           if-no-files-found: ignore
 

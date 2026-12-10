@@ -1,6 +1,6 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
@@ -8,6 +8,12 @@ import { addDataDirOwner, prepareDataDir } from './data-dir'
 
 const APP_DIR = join(__dirname, '..')
 const electronPath = require('electron') as string
+
+function bundledNexBinary(): string | null {
+  const exe = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
+  const candidate = join(APP_DIR, 'build-resources', 'opencode', exe)
+  return existsSync(candidate) ? candidate : null
+}
 
 export const DEFAULT_PROJECT_NAME = 'ng-e2e-project'
 
@@ -45,6 +51,7 @@ export interface E2ESession {
   app: ElectronApplication
   page: Page
   root: string
+  userDataDir: string
   projectDir: string
   projectPath: string
   projectName: string
@@ -55,6 +62,8 @@ export interface LaunchOptions {
   projectName?: string
   fixture?: Record<string, string>
   initGit?: boolean
+  env?: Record<string, string>
+  userDataPrefs?: Record<string, unknown>
 }
 
 function cleanEnv(): NodeJS.ProcessEnv {
@@ -94,14 +103,25 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
   const engineDataDir = process.env.NEXGRAPH_E2E_DATA_DIR ?? join(root, 'engine-data')
   await prepareDataDir(engineDataDir, { pids: [process.pid] })
 
+  const userDataDir = join(root, 'user-data')
+  if (opts.userDataPrefs) {
+    mkdirSync(userDataDir, { recursive: true })
+    writeFileSync(join(userDataDir, 'prefs.json'), JSON.stringify(opts.userDataPrefs, null, 2))
+  }
+
+  const env = cleanEnv()
+  const bundledNex = !env.NEX_OPENCODE_BIN && !opts.env?.NEX_OPENCODE_BIN ? bundledNexBinary() : null
+
   const app = await electron.launch({
     executablePath: electronPath,
     args: [APP_DIR],
     timeout: 90_000,
     env: {
-      ...cleanEnv(),
+      ...env,
+      ...(bundledNex ? { NEX_OPENCODE_BIN: bundledNex } : {}),
+      ...(opts.env ?? {}),
       NEXGRAPH_DATA_DIR: engineDataDir,
-      NEXGRAPH_USER_DATA_DIR: join(root, 'user-data')
+      NEXGRAPH_USER_DATA_DIR: userDataDir
     }
   })
 
@@ -126,6 +146,7 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
     app,
     page,
     root,
+    userDataDir,
     projectDir,
     projectPath,
     projectName,
