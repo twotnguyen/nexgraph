@@ -1,4 +1,4 @@
-import json, os, shutil, subprocess, sys, tempfile, time
+import argparse, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from fastapi.testclient import TestClient
 from nexgraph_engine.interfaces.api.app import create_app
@@ -11,12 +11,18 @@ def run_index(c,h,pid,**body):
 def client(tmp):
     app=create_app(TOKEN,{"testserver"},data_dir=tmp/"appdata"); return app, TestClient(app), {"Authorization":f"Bearer {TOKEN}"}
 def main():
+    parser=argparse.ArgumentParser(description="Kiểm tra kịch bản quét thư mục lớn, Go/Java và dự án không có .git.")
+    parser.add_argument("--large-repo", default=os.environ.get("NEXGRAPH_EVAL_LARGE_REPO", "/tmp/eval/large-repo"))
+    parser.add_argument("--go-repo", default=os.environ.get("NEXGRAPH_EVAL_GO_REPO", "/tmp/eval/go-sample"))
+    parser.add_argument("--java-repo", default=os.environ.get("NEXGRAPH_EVAL_JAVA_REPO", "/tmp/eval/java-sample"))
+    parser.add_argument("--nestjs-repo", default=os.environ.get("NEXGRAPH_EVAL_NESTJS_REPO", "/tmp/eval/nestjs"))
+    args=parser.parse_args()
     out={}
     tmp=Path(tempfile.mkdtemp(prefix="ng-scn-"))
     # 2. dự án lớn chưa lập chỉ mục: quét sơ bộ, chọn thư mục con
-    hermes=tmp/"hermes"; shutil.copytree("/tmp/eval/hermes-copy",hermes,ignore=shutil.ignore_patterns(".nexgraph"))
+    large=tmp/"large"; shutil.copytree(args.large_repo,large,ignore=shutil.ignore_patterns(".nexgraph"))
     app,c,h=client(tmp)
-    pid=c.post("/v1/projects",json={"path":str(hermes)},headers=h).json()["project_id"]
+    pid=c.post("/v1/projects",json={"path":str(large)},headers=h).json()["project_id"]
     scan=c.get(f"/v1/projects/{pid}/scan",headers=h).json()
     out["2_large_scan"]={"files":scan["files"],"large":scan["large"],"threshold":scan["threshold"],"top_dirs":scan["top_dirs"][:5]}
     sub=min((d for d in scan["top_dirs"] if d["files"]>=100),key=lambda d:d["files"])["path"]
@@ -25,7 +31,7 @@ def main():
     out["2_large_subdir"]={"subdir":sub,"state":j["state"],"seconds":s,"files":stats["files"],"nodes":sum(stats["nodes_by_kind"].values())}
     app.state.services.jobs.shutdown()
     # 3. Go / Java nhỏ
-    for name,src,pattern in (("go","/Users/twot/Documents/CODE/DACN-CNTT/repo-reference/repo-graph-rag","*.go"),("java","/Users/twot/Documents/CODE/DACN-CNTT/repo-reference/joern","*.java")):
+    for name,src,pattern in (("go",args.go_repo,"*.go"),("java",args.java_repo,"*.java")):
         d=tmp/name; d.mkdir()
         subprocess.run(["rsync","-a","--include","*/",f"--include={pattern}","--exclude","*","--prune-empty-dirs",src+"/",str(d)+"/"],check=True)
         app,c,h=client(tmp/name)
@@ -35,7 +41,7 @@ def main():
         out[f"3_{name}"]={"state":j["state"],"seconds":s,"files":stats["files"],"languages":stats["languages"],"nodes":sum(stats["nodes_by_kind"].values()),"edges":sum(stats["edges_by_type"].values())}
         app.state.services.jobs.shutdown()
     # 5. không có .git
-    d=tmp/"nogit"; shutil.copytree("/tmp/eval/nestjs",d,ignore=shutil.ignore_patterns(".git","node_modules"))
+    d=tmp/"nogit"; shutil.copytree(args.nestjs_repo,d,ignore=shutil.ignore_patterns(".git","node_modules"))
     app,c,h=client(tmp/"nogit")
     pid=c.post("/v1/projects",json={"path":str(d)},headers=h).json()["project_id"]
     j,s=run_index(c,h,pid)

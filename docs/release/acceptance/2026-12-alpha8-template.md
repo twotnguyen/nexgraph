@@ -5,10 +5,10 @@
 ## 1. Thông tin phát hành
 
 - **Tag / Commit:** `v0.2.0-alpha.8` (`TBD`)
-- **Workflow CI Release:** `TBD` (bắt buộc xanh đủ `lint` gồm `mypy` + `check-licenses`, `module-rules`, `engine`, `desktop`, `e2e`, `package`)
+- **Workflow CI Release:** `TBD` (job `release` chờ `version-check`, `lint` gồm Ruff/Mypy/Biome/`check-licenses.mjs`, `module-rules`, `engine`×2, `desktop`×2, `package`×2; đồng thời kiểm `e2e` trên `macos-latest` xanh trên `main`)
 - **SHA-256 macOS arm64 (`.dmg`):** `TBD`
 - **SHA-256 Windows x64 (`.exe`):** `TBD`
-- **Tệp đo hiệu năng E5 tương ứng:** `docs/benchmarks/data/perf-alpha8-2026-12.json` *(chờ chạy)*
+- **Tệp đo hiệu năng E5 tương ứng:** `perf-alpha8-2026-12.json` trong `docs/benchmarks/data/` *(chờ chạy sau khi gắn tag)*
 
 ## 2. Nghiệm thu Windows 11 thật
 

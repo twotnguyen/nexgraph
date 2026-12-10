@@ -16,6 +16,8 @@ Mỗi mục ghi nguồn, giấy phép, commit được dùng và phần nào c�
   - `engine/src/graphify/tree_html.py` — bản vá bảo mật (SEC-10): thay tải CDN `d3js.org` thiếu SRI bằng đường dẫn ngoại tuyến `/_libs/d3.v7.min.js` kèm fallback an toàn; mang dòng đầu `# Modified by NexGraph contributors, 2026`.
   - `engine/src/nexgraph_engine/interfaces/mcp/graphify_view.py` — kế thừa và điều chỉnh hàm hiển thị/truy vấn đồ thị MCP từ `graphify/serve.py` (v0.9.120) sang `SourcePolicy`, SQLite và tuyến PR của NexGraph; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
   - `apps/desktop/src/main/features/graph-pages/pages.ts` — kế thừa và điều chỉnh mẫu trang đồ thị HTML/CSS/JS từ `graphify/exporters/html.py` (v0.9.120) sang giao thức ngoại tuyến `nxpage://` không dùng CDN và CSP chặt; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
+  - `apps/desktop/src/main/features/integrations/integrations.ts` — kế thừa và mở rộng danh sách cấu hình tích hợp đa nền tảng (21 nền tảng) từ quy ước cấu hình của Graphify (v0.9.120, Apache-2.0) cho ứng dụng desktop NexGraph; mang ghi chú sửa đổi Apache-2.0 §4(b).
+  - `apps/desktop/src/main/features/integrations/git-hook.ts` — kế thừa và mở rộng bộ cài đặt Git hook (4 hook + cơ chế nối chuỗi) từ `graphify/watch.py` / `graphify/cli.py` (v0.9.120, Apache-2.0) cho desktop NexGraph; mang ghi chú sửa đổi Apache-2.0 §4(b).
   - `engine/src/nexgraph_engine/interfaces/hook_guard.py` — port logic hook-guard từ `graphify/cli.py:1131-1290` (v0.9.112+, Apache-2.0) sang kiểm tra độ mới trên SQLite và dấu dự án riêng của NexGraph; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
   - `engine/src/nexgraph_engine/analysis/semantic/prompt.py` — kế thừa và điều chỉnh mẫu prompt phân tích ngữ nghĩa/đặt nhãn/triage từ `graphify/llm.py` và `graphify/prs.py` (v0.9.120, Apache-2.0), bổ sung rào `<untrusted_source>` và đầu ra JSON kiểm chứng; có thông báo sửa đổi Apache-2.0 §4(b) ở đầu tệp.
   - `engine/src/nexgraph_engine/analysis/prs/listing.py` — kế thừa phân loại trạng thái PR và triage tất định từ `graphify/serve.py` và `graphify/prs.py` (v0.9.120, Apache-2.0), kết nối lan truyền ảnh hưởng trên đồ thị SQLite; có thông báo sửa đổi Apache-2.0 §4(b) ở đầu tệp.
@@ -540,6 +542,44 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+
+## React và React DOM
+
+- Nguồn: https://github.com/facebook/react (`packages/react`, `packages/react-dom`)
+- Phiên bản: `react` `19.3.1`, `react-dom` `19.3.1` (gói npm, Vite đóng gói vào renderer).
+- Giấy phép: MIT, Copyright (c) Meta Platforms, Inc. and affiliates.
+- Dùng ở: toàn bộ giao diện renderer trong `apps/desktop/src/renderer/src/`.
+
+```text
+MIT License
+
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## DOMPurify
+
+- Nguồn: https://github.com/cure53/DOMPurify
+- Phiên bản: `3.4.15` (phụ thuộc truyền tiếp của `monaco-editor` `0.57.0`, Vite đóng gói nguyên vẹn vào renderer).
+- Giấy phép: kép `MPL-2.0 OR Apache-2.0` (`Copyright 2025 Dr.-Ing. Mario Heiderich, Cure53`); **NexGraph dùng theo Apache-2.0** (toàn văn Apache-2.0 tại `LICENSE` và mục Graphify ở trên; toàn văn MPL-2.0 cũng kèm tại `LICENSES/MPL-2.0.txt`).
+- Dùng ở: làm sạch HTML nội bộ của trình soạn thảo Monaco (`monaco-editor`).
 
 ## react-markdown
 

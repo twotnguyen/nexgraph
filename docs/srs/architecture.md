@@ -93,10 +93,10 @@ sequenceDiagram
     Main->>API: POST /v1/projects & POST /v1/projects/{id}/index
     API->>Pipe: Xếp job dưới khoá ghi dự án, trả HTTP 202
     Pipe->>Engine: Chọn đường theo FULL_SUPPORT hoặc cờ Tương thích Graphify
-    alt Mặc định (dự án có TS/JS/Python/C#/Dart)
+    alt Mặc định (FULL_SUPPORT chiếm ≥ 50% hoặc dự án Dart/Flutter)
         Engine->>DB: Pha 1 (cấu trúc + line_end AST) & Pha 2 (resolver, builtin, TESTED_BY, cụm, luồng) trên staging
         Engine->>DB: Công bố SQLite nguyên tử + dựng 4 tệp trang (.nexgraph/graph.json, graph.html, callflow, tree)
-    else Ngôn ngữ ngoài FULL_SUPPORT hoặc bật Tương thích Graphify
+    else Ngôn ngữ ngoài FULL_SUPPORT chiếm > 50% hoặc bật Tương thích Graphify
         Engine->>DB: Chạy pipeline Graphify 0.9.120 qua adapters/graphify/ → nạp graph.db nguyên tử (lưu exclude)
     end
     API-->>Main: SSE job_progress & graph_updated
@@ -112,9 +112,9 @@ sequenceDiagram
     Main-->>UI: Hiển thị Vùng ảnh hưởng
 ```
 
-- **Định tuyến pipeline kết hợp:** Dự án có ít nhất một tệp thuộc tập ngôn ngữ hỗ trợ đầy đủ (`FULL_SUPPORT`: TypeScript, JavaScript, Python, C#, Dart) chạy **đường lập chỉ mục của nhóm** làm mặc định (SQLite là nguồn sự thật); dự án chỉ chứa ngôn ngữ khác (~40 ngôn ngữ ở mức đồ thị chung), hoặc khi người dùng chọn **"Tương thích Graphify"** (`graphify_compat: true`), chạy trọn pipeline Graphify đóng băng `0.9.120` qua cổng `adapters/graphify/`. Biến môi trường `NEXGRAPH_PIPELINE` vẫn ép được cả hai chiều khi kiểm thử. [Chọn chế độ](../../engine/src/nexgraph_engine/pipeline/mode.py) · [Điều phối job](../../engine/src/nexgraph_engine/pipeline/job_manager.py)
+- **Định tuyến pipeline kết hợp:** Trong chế độ `auto` mặc định (`prefers_legacy_for_auto` tại [`pipeline_state.py`](../../engine/src/nexgraph_engine/indexing/index/pipeline_state.py)), dự án có `pubspec.yaml` ở gốc (Dart/Flutter), không có mã ngoài, hoặc tệp thuộc tập ngôn ngữ hỗ trợ đầy đủ (`FULL_SUPPORT`: TypeScript, JavaScript, Python, C#, Dart) **chiếm đa số (`≥ 50%`)** sẽ chạy **đường lập chỉ mục của nhóm** làm mặc định (SQLite là nguồn sự thật); dự án có ngôn ngữ khác chiếm đa số (`> 50%`, trong ~40 ngôn ngữ ở mức đồ thị chung), hoặc khi người dùng chọn **"Tương thích Graphify"** (`graphify_compat: true`), chạy trọn pipeline Graphify đóng băng `0.9.120` qua cổng `adapters/graphify/`. Biến môi trường `NEXGRAPH_PIPELINE` vẫn ép được cả hai chiều khi kiểm thử. [Chọn chế độ](../../engine/src/nexgraph_engine/pipeline/mode.py) · [Điều phối job](../../engine/src/nexgraph_engine/pipeline/job_manager.py)
 - **Không trộn định dạng ID nút giữa hai đường:** Đường nhóm dùng định dạng `<path>::<sym>#<kind>`, còn đường Graphify dùng `<gid>#<kind>`. Nếu mở dự án đã lập chỉ mục bằng đường khác, engine trả `stale = true` kèm `pipeline_mismatch = true` để đề nghị dựng lại, và `POST /refresh` trả `status: "skipped", reason: "pipeline_mismatch"`.
-- **Dựng trang Sơ đồ từ SQLite và bảo toàn ngưỡng cập nhật `< 2 s`:** Cuối mỗi job đường nhóm, `write_pipeline_pages` gọi cầu nối `build_nx` một lần từ SQLite để ghi nguyên tử đủ 4 tệp trong `.nexgraph/` (`graph.json`, `graph.html`, `<project>-callflow.html`, `GRAPH_TREE.html`). Sau `POST /refresh`, `PageRebuilder` dựng lại các trang ở nền với debounce `1,5 s` nên thao tác cập nhật 1 tệp trên tầng L giữ ở mức ~0,55 s và RAM đỉnh ~1,46 GB. Trang callflow HTML xuất ra được hậu xử lý đặt Mermaid `securityLevel: 'strict'`, `htmlLabels: false` và chèn CSP meta chống XSS lưu trữ. [Xuất trang](../../engine/src/nexgraph_engine/analysis/export/run.py) · [Dựng trang nền](../../engine/src/nexgraph_engine/pipeline/pages.py)
+- **Dựng trang Sơ đồ từ SQLite và bảo toàn ngưỡng cập nhật `< 2 s`:** Cuối mỗi job đường nhóm, `write_pipeline_pages` gọi cầu nối `build_nx` một lần từ SQLite để ghi nguyên tử đủ 4 tệp trong `.nexgraph/` (`graph.json`, `graph.html`, `<project>-callflow.html`, `GRAPH_TREE.html`). Sau `POST /refresh`, `PageRebuilder` dựng lại các trang ở nền với debounce `1,5 s` nên trên bộ cài đóng gói `v0.2.0-alpha.7` thao tác cập nhật 1 tệp tầng L đạt **`586,2 ms`** và RAM đỉnh toàn cây lúc lập chỉ mục đạt **`1,19 GB`** (`1.217,4 MB`; bản dev `uv run` P7: `545,1 ms` và `1,46 GB`). Trang callflow HTML xuất ra được hậu xử lý đặt Mermaid `securityLevel: 'strict'`, `htmlLabels: false` và chèn CSP meta chống XSS lưu trữ. [Xuất trang](../../engine/src/nexgraph_engine/analysis/export/run.py) · [Dựng trang nền](../../engine/src/nexgraph_engine/pipeline/pages.py)
 - **Độ chính xác và độ mới đã khắc phục:** `generic.py` tính `line_end` thực từ AST (giúp `GET /changes` nhận đúng hàm lá) và khôi phục lời gọi trần tới hàm trùng tên builtin đa ngôn ngữ (như `hash`) khi hàm đó được khai báo hoặc import trong dự án mà không sửa mã vendor; `real_file_records` lọc bỏ bản ghi ảo `ZERO_SHA` để loại bỏ cảnh báo "Graph cũ" giả trên dự án JS/TS có import gói ngoài; `exclude` được lưu đủ ở cả hai đường; `incremental.py` bảo toàn cạnh chiều vào trên đường Graphify. [Generic indexer](../../engine/src/nexgraph_engine/indexing/index/generic.py) · [Source state](../../engine/src/nexgraph_engine/indexing/index/source_state.py) · [Refresh](../../engine/src/nexgraph_engine/pipeline/refresh_service.py) · [Impact](../../engine/src/nexgraph_engine/analysis/impact/analyze.py)
 
 ## 4. Tài khoản AI, đồng ý gửi dữ liệu và duyệt thao tác (Nex)
@@ -152,12 +152,15 @@ sequenceDiagram
         end
         opt Chế độ Sửa đề xuất edit / write
             Nex->>Main: SSE permission.asked (edit/write)
-            Main->>Main: resolveInside & isProtectedRel (chặn .env, .git/hooks, dangling symlink)
+            Main->>Main: resolveInside & isProtectedRel (chặn .env, .git/hooks, dangling symlink) & chụp bản trước
             Main-->>UI: Thẻ duyệt + diff trước/sau
             User->>UI: Duyệt thay đổi hoặc Từ chối
             UI->>Main: IPC trả quyết định duyệt
-            Main->>Main: Lưu Checkpoint, áp bản vá giữ LF/CRLF (chống TOCTOU)
+            Main->>Main: Kiểm lại SHA-256/mtime (chống TOCTOU) & kiểm bản nháp Monaco
             Main-->>Nex: POST /permission/:req/reply (once | reject)
+            Nex->>Nex: Nếu duyệt: thực thi thao tác ghi tệp trên đĩa
+            Nex-->>Main: SSE session.execution.succeeded
+            Main->>Main: finalizeApprovedEdits(): khôi phục CRLF/BOM, lưu Checkpoint & gọi /refresh
         end
         opt Yêu cầu shell (chỉ khi bật allowCommands) hoặc webfetch / websearch
             Nex->>Main: SSE permission.asked (shell / web)

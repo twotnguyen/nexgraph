@@ -16,7 +16,7 @@
 
 | Môi trường | Dùng cho | Ghi chú |
 |---|---|---|
-| CI GitHub (`macos-latest`, `windows-latest`, `ubuntu-latest`) | test engine/desktop, typecheck, lint (Biome + Ruff), module-rules, kiểm thử CSDL, đóng gói, smoke bộ cài, E2E macOS, audit phụ thuộc | 6 check bắt buộc ở PR, 8 job trên `main` (thêm `package` × 2), cộng `e2e` và `audit` không chặn merge; job `release` khi có tag |
+| CI GitHub (`macos-latest`, `windows-latest`, `ubuntu-latest`) | test engine/desktop, typecheck, lint (Ruff + Mypy + Biome + `check-licenses.mjs`), module-rules, kiểm thử CSDL (159 ca), đóng gói, smoke bộ cài, E2E macOS (5 spec Playwright), audit phụ thuộc | 6 check bắt buộc ở PR, 11 job trên `main` (`10` job thực thi gồm 8 job lõi + `changes` + `e2e`, cộng `audit` báo cáo), 13 job khi có tag `v*` (+ `version-check`, `release`) |
 | macOS Apple silicon của nhóm | cài DMG, chạy checklist, demo, CDP | dùng `NEXGRAPH_DATA_DIR` riêng cho từng lượt |
 | Windows 11 x64 của nhóm | cài NSIS, chạy checklist, demo | máy này từng bị Code Integrity chặn; xem [README](../release/README.md#mở-bộ-cài-chưa-ký-số) |
 | Máy có GPU rời/không WebGL | kiểm fallback Bản đồ | thêm `--disable-webgl` |
@@ -33,9 +33,10 @@ cd engine && env -u PYTHONPATH uv run --locked pytest -q -n auto
 cd engine && env -u PYTHONPATH uv run --locked python -X utf8 ../design/database/kiem_thu.py
 # desktop
 pnpm typecheck && env -u PYTHONPATH pnpm test
-# luật phụ thuộc giữa module và lint (Biome + Ruff)
+# luật phụ thuộc giữa module, lint (Ruff + Mypy + Biome) và kiểm giấy phép
 pnpm rules:strict
 pnpm lint
+node tools/ci/check-licenses.mjs
 ```
 
 Số test thực tế của bản RC ghi theo run CI của commit merge, không chép số cũ.
@@ -72,7 +73,7 @@ Chạy [checklist Windows/macOS](../windows-checklist.md) mục A–E trên bả
 | F9/F10 | xuất 9 định dạng, báo cáo, tài liệu, clone/URL, graph chung | checklist graphify §3.4, §3.6 | cả hai |
 | F11/F12 | luồng `signIn`, bản đồ, fallback WebGL | demo bước 2, checklist C | cả hai |
 | F13 | Monaco, CRLF/BOM, xung đột tệp | checklist D | cả hai |
-| F15 | tích hợp Codex, giữ cấu hình có sẵn | checklist D | một máy |
+| F15 | tích hợp 21 nền tảng (MCP/quy tắc/skill/hook, xem trước & gỡ), giữ cấu hình có sẵn | checklist D, UC16 | một máy |
 | F16 | LSP TS/Python, terminal, Git, DAP, cộng tác LAN, extension | UC18 | cả hai; LAN cần 2 máy |
 | NFR | index < 60 s (S), < 10 phút (L), mở lại < 3 s (dự án nhỏ) / < 5 s (dự án lớn), RAM < 2 GB, bộ cài < 500 MB, UI ≤ 2.000 node | SRS NFR, benchmark | macOS + CI |
 
@@ -91,23 +92,23 @@ Mỗi lượt dùng bản sao sạch, hồ sơ dữ liệu riêng; đặt ít nh
 
 ## 6. Tiêu chí đạt
 
-- **Đạt phát hành** khi: 8/8 job CI xanh trên commit merge (6 check bắt buộc PR + `package` × 2); smoke cả hai bộ cài đạt; checklist A–E không còn mục **Lỗi** ở luồng chính; ba lượt demo chạy trọn; không có lỗi mất dữ liệu hoặc ghi ngoài phạm vi dự án.
+- **Đạt phát hành** khi: 10/10 job thực thi trên `main` xanh (`changes`, `lint`, `module-rules`, `engine`×2, `desktop`×2, `e2e`, `package`×2; rà cảnh báo `audit`); smoke cả hai bộ cài đạt; checklist A–E không còn mục **Lỗi** ở luồng chính; ba lượt demo chạy trọn; không có lỗi mất dữ liệu hoặc ghi ngoài phạm vi dự án.
 - **Chặn phát hành (blocker):** crash khi mở dự án/index; mất hoặc hỏng tệp người dùng; duyệt AI ghi khi chưa duyệt; engine không thoát khi đóng app; bộ cài không mở được trên máy đích (trừ khi do chính sách máy, ghi rõ); trích dẫn sai vẫn hiện như đã xác minh.
 - **Không chặn:** lỗi giao diện nhỏ, thiếu bản dịch một nhãn, giới hạn đã biết trong [ghi chú phát hành](notes-0.2.0.md), mục "Chưa chạy" có lý do và người chịu trách nhiệm.
 - Mọi mục "Chưa chạy" phải có lý do và kế hoạch; không được để trống.
 
-## 7. Phân công
+## 7. Trách nhiệm nghiệm thu
 
 | Việc | macOS | Windows | Ghi chú |
 |---|---|---|---|
-| Chạy test tự động, typecheck, lint | CI | CI | kết quả theo run id |
-| Cài bộ cài + checklist A–E | Tình | Đông/Tùng (máy thật) | ai chạy ghi tên vào biên bản |
-| Demo 3 lượt | Tình | Đông/Tùng | cùng commit, cùng fixture |
-| AI thật qua Nex (model miễn phí OpenCode / API key / Ollama) | Tình | — | ghi tên provider/model đã dùng |
-| MCP với client thật | Tình (Claude Code/Codex CLI) | — | ghi tên client + phiên bản |
-| Graphify checklist | Tình | Đông/Tùng phần chạy được | mục cần mạng/gh ghi rõ |
-| Đo hiệu năng | Tình | Đông/Tùng | cùng máy, cùng fixture |
-| Ký/nộp biên bản | Tình | — | BM03 |
+| Chạy test tự động, typecheck, lint, kiểm giấy phép | CI | CI | kết quả theo run id |
+| Cài bộ cài + checklist A–E | Sinh viên thực hiện | Sinh viên thực hiện (Windows 11 thật) | ghi đầy đủ thông số máy và hash bộ cài vào biên bản |
+| Demo 3 lượt | Sinh viên thực hiện | Sinh viên thực hiện | cùng commit, cùng bản sao dự án mẫu |
+| AI thật qua Nex (API key trả phí chính + model miễn phí OpenCode / Ollama dự phòng) | Sinh viên thực hiện | Sinh viên thực hiện | ghi tên provider/model đã dùng |
+| MCP với client thật | Sinh viên thực hiện (Claude Code / Codex CLI) | — | ghi tên client + phiên bản |
+| Graphify checklist (chế độ Tương thích Graphify) | Sinh viên thực hiện | Phần chạy được | mục cần mạng/`gh` ghi rõ |
+| Đo hiệu năng E5 | Sinh viên thực hiện | Kiểm chứng bổ sung | cùng commit, cùng dự án mẫu |
+| Lưu và tổng hợp biên bản | Sinh viên thực hiện | — | lưu tại `docs/release/acceptance/` |
 
 ## 8. Biên bản và lịch
 

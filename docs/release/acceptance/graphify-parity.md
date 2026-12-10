@@ -1,6 +1,9 @@
 # Đối chiếu NexGraph với graphify
 
-Sinh bởi `scripts/parity/compare_graphify.py` của workspace (không nằm trong repo); chạy lại cho cùng nội dung. Công cụ so: graphify 0.9.120 (`graphify extract --code-only`, `GRAPHIFY_BACKEND=none`, môi trường không có khoá API) và NexGraph engine (đường lập chỉ mục mặc định của app: pipeline vendor rồi nạp vào `graph.db`; `graph.json` xuất qua cầu nối như nút Xuất JSON). Không gọi LLM, không gọi mạng. Node so theo khoá (tệp, tên đã bỏ `.` đầu và `()` cuối) vì spec F10 §4.6 không đòi khớp id; cạnh so theo cặp node vô hướng, không theo số cạnh tuyệt đối. Lệch "chưa rõ" là lệch chưa có lý do đã chốt, cần controller xem.
+> [!NOTE]
+> **Phạm vi áp dụng sau [ADR 0030](../../adr/0030-pipeline-ket-hop.md) (2026-12-08):** Kết quả đối chiếu bên dưới đo ở **chế độ Tương thích Graphify** (pipeline vendor Graphify `0.9.120` → nạp SQLite → xuất `graph.json`). Từ `v0.2.0-alpha.7`, với 5 ngôn ngữ `FULL_SUPPORT` (TS/JS/Python/C#/Dart), đường lập chỉ mục mặc định là đường hai pha của nhóm (SQLite làm nguồn sự thật); tiêu chí tương đương từng tệp F10 áp dụng khi người dùng bật tuỳ chọn **Tương thích Graphify**.
+
+Sinh bởi script đối chiếu tự động ngoài kho sản phẩm (chạy lại cho cùng nội dung). Công cụ so: graphify 0.9.120 (`graphify extract --code-only`, `GRAPHIFY_BACKEND=none`, môi trường không có khoá API) và NexGraph engine (chế độ **Tương thích Graphify**: pipeline vendor rồi nạp vào `graph.db`; `graph.json` xuất qua cầu nối như nút Xuất JSON). Không gọi LLM, không gọi mạng. Node so theo khoá (tệp, tên đã bỏ `.` đầu và `()` cuối) vì tiêu chí F10 không đòi khớp id; cạnh so theo cặp node vô hướng, không theo số cạnh tuyệt đối. Lệch "chưa rõ" là lệch chưa có lý do đã chốt.
 
 | Corpus | Mục | graphify | NexGraph | Kết quả | Lý do |
 |---|---|---|---|---|---|

@@ -63,7 +63,7 @@
   <!-- Engine Connectors (drawn behind boxes/labels where helpful) -->
   <!-- Services -> JobManager (composition 1) -->
   <path d="M 332,390 L 364,390" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
-  <text x="352" y="382" class="cmult">1</text>
+  <text x="346" y="381" class="cmult">1</text>
 
   <!-- Services -> RefreshService (composition 1, up-right) -->
   <path d="M 190,322 L 190,296 L 512,296 L 512,276" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
@@ -81,15 +81,15 @@
   <path d="M 462,322 L 462,286 L 190,286 L 190,276" class="dep" marker-end="url(#arr-open)"/>
   <rect x="262" y="278" width="60" height="13" class="lbl-bg"/>
   <text x="292" y="288" class="clbl">«create»</text>
-  <text x="170" y="286" class="cmult">0..*</text>
+  <text x="158" y="287" class="cmult">0..*</text>
 
   <!-- Indexer -> GraphStore (writes 1, dedicated corridor y=316) -->
   <path d="M 332,196 L 348,196 L 348,316 L 760,316 L 760,322" class="rel" marker-end="url(#arr-open)"/>
-  <text x="742" y="313" class="cmult">1</text>
+  <text x="744" y="311" class="cmult">1</text>
 
   <!-- RefreshService -> GraphStore (updates 1) -->
   <path d="M 654,196 L 670,196 L 670,388 L 686,388" class="rel" marker-end="url(#arr-open)"/>
-  <text x="676" y="381" class="cmult">1</text>
+  <text x="672" y="380" class="cmult">1</text>
 
   <!-- Indexer -> SourcePolicy (dependency via top corridor y=112) -->
   <path d="M 190,124 L 190,111 L 1148,111 L 1148,124" class="dep" marker-end="url(#arr-open)"/>
@@ -98,7 +98,7 @@
 
   <!-- PageRebuilder -> ProjectRegistry (reads registry 1) -->
   <path d="M 974,234 L 990,234 L 990,388 L 1006,388" class="rel" marker-end="url(#arr-open)"/>
-  <text x="996" y="380" class="cmult">1</text>
+  <text x="992" y="380" class="cmult">1</text>
 
   <!-- === ENGINE ROW 1 (y=124..276, h=152) === -->
   <!-- C1R1: Indexer -->
@@ -241,26 +241,26 @@
   <!-- Desktop Main Connectors -->
   <!-- EngineApi -> EngineSupervisor (association 1) -->
   <path d="M 164,734 L 164,776" class="rel" marker-end="url(#arr-open)"/>
-  <text x="174" y="768" class="cmult">1</text>
+  <text x="174" y="760" class="cmult">1</text>
 
   <!-- AgentService -> EngineApi (association 1) -->
   <path d="M 304,656 L 284,656" class="rel" marker-end="url(#arr-open)"/>
-  <text x="291" y="648" class="cmult">1</text>
+  <text x="294" y="647" class="cmult">1</text>
 
   <!-- AgentService -> AgentSession (composition 0..*) -->
   <path d="M 540,656 L 560,656" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
 
   <!-- AgentService -> CheckpointStore (composition 0..*) -->
   <path d="M 422,734 L 422,776" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
-  <text x="430" y="768" class="cmult">0..*</text>
+  <text x="432" y="760" class="cmult">0..*</text>
 
   <!-- AgentService -> ApprovalGate (composition 1, via top corridor y=570) -->
   <path d="M 404,584 L 404,570 L 934,570 L 934,584" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
-  <text x="942" y="580" class="cmult">1</text>
+  <text x="945" y="578" class="cmult">1</text>
 
   <!-- AgentService -> SessionStore (composition 1, via upper corridor y=564) -->
   <path d="M 442,584 L 442,564 L 1188,564 L 1188,584" class="rel" marker-start="url(#dia-comp)" marker-end="url(#arr-open)"/>
-  <text x="1196" y="580" class="cmult">1</text>
+  <text x="1199" y="578" class="cmult">1</text>
 
   <!-- NexSession ..|> AgentSession (UML Realization!) -->
   <path d="M 678,776 L 678,735" class="dep" marker-end="url(#arr-realize)"/>
@@ -274,11 +274,11 @@
 
   <!-- NexSession -> NexClient (association 1) -->
   <path d="M 796,854 L 816,854" class="rel" marker-end="url(#arr-open)"/>
-  <text x="804" y="846" class="cmult">1</text>
+  <text x="800" y="845" class="cmult">1</text>
 
   <!-- NexClient -> NexSidecar (association 1) -->
   <path d="M 1052,854 L 1072,854" class="rel" marker-end="url(#arr-open)"/>
-  <text x="1060" y="846" class="cmult">1</text>
+  <text x="1056" y="845" class="cmult">1</text>
 
   <!-- === DESKTOP ROW 3 (y=584..734, h=150; 5 cols of 236px, gap 20px) === -->
   <!-- C1R3: EngineApi (x=46..282) -->
@@ -287,8 +287,8 @@
     <rect x="0" y="0" width="236" height="36" class="chead"/>
     <text x="118" y="13" class="cstereo">«platform/engine»</text>
     <text x="118" y="29" class="cname">EngineApi</text>
-    <text x="7" y="50" class="cmem">- handle : () =&gt; EngineHandle</text>
-    <text x="7" y="63" class="cmem">- modelMode : boolean</text>
+    <text x="7" y="50" class="cmem">- h : Target (baseUrl, token)</text>
+    <text x="7" y="63" class="cmem">- modelAudience : boolean</text>
     <line x1="0" y1="74" x2="236" y2="74" class="csep"/>
     <text x="7" y="89" class="cmem">+ startIndex(pid, o?) : Promise</text>
     <text x="7" y="102" class="cmem">+ refresh(pid: str) : Promise</text>
@@ -350,8 +350,7 @@
     <rect x="0" y="0" width="226" height="36" class="chead"/>
     <text x="113" y="13" class="cstereo">«features/agent»</text>
     <text x="113" y="29" class="cname">SessionStore</text>
-    <text x="7" y="50" class="cmem">- rootDir : string</text>
-    <text x="7" y="63" class="cmem">- format : "jsonl"</text>
+    <text x="7" y="50" class="cmem">- dataDir : string</text>
     <line x1="0" y1="74" x2="226" y2="74" class="csep"/>
     <text x="7" y="89" class="cmem">+ list(scope) : SessionInfo[]</text>
     <text x="7" y="102" class="cmem">+ open(scope, model) : Promise</text>
@@ -374,7 +373,7 @@
     <text x="7" y="101" class="cmem">+ startEngine() : Promise&lt;void&gt;</text>
     <text x="7" y="114" class="cmem">+ restart() : Promise&lt;void&gt;</text>
     <text x="7" y="127" class="cmem">+ stop() : Promise&lt;void&gt;</text>
-    <text x="7" y="140" class="cmem">+ getHandle() : EngineHandle</text>
+    <text x="7" y="140" class="cmem">+ getHandle() : EngineHandle|null</text>
   </g>
 
   <!-- C2R4: CheckpointStore -->
@@ -400,8 +399,8 @@
     <text x="118" y="29" class="cname">NexSession</text>
     <text x="7" y="50" class="cmem">- mcpReady : boolean</text>
     <text x="7" y="63" class="cmem">- activeToolNames : string[]</text>
-    <text x="7" y="76" class="cmem">- pendingEdits : Map&lt;str, FC&gt;</text>
-    <text x="7" y="89" class="cmem">- crlfFixups : Map&lt;str, str&gt;</text>
+    <text x="7" y="76" class="cmem">- pendingEditsByCall : Map</text>
+    <text x="7" y="89" class="cmem">- crlfFixupsByCall : Map</text>
     <line x1="0" y1="97" x2="236" y2="97" class="csep"/>
     <text x="7" y="112" class="cmem">+ prompt(text, opts?) : Promise</text>
     <text x="7" y="125" class="cmem">+ abort() : Promise&lt;void&gt;</text>
@@ -440,8 +439,8 @@
   </g>
 
   <!-- Foreground multiplicity label above boxes to prevent clipping -->
-  <rect x="537" y="636" width="24" height="12" class="lbl-bg"/>
-  <text x="549" y="645" class="cmult" text-anchor="middle">0..*</text>
+  <rect x="539" y="638" width="20" height="12" class="lbl-bg"/>
+  <text x="549" y="647" class="cmult" style="font-size:8px" text-anchor="middle">0..*</text>
 
   <!-- ==================== LEGEND ==================== -->
   <line x1="28" y1="964" x2="1312" y2="964" stroke="#1b2a3a" stroke-width="0.9"/>

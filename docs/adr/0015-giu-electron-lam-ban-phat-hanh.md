@@ -1,23 +1,21 @@
 ---
 status: accepted
 date: 2026-11-19
+amended_by: 0026, 0029
 ---
 # Giữ Electron + Monaco làm bản phát hành; Code-OSS thành nhánh thử nghiệm
 
-NexGraph 0.1.0 (Alpha 29/11) phát hành từ `apps/desktop`: Electron tự dựng, editor Monaco, workbench ba cột (cây tệp | editor/sơ đồ | trợ lý). Chọn vì mốc Alpha đã gần, toàn bộ tính năng mới (agent sửa có duyệt, checkpoint, lịch sử phiên, đăng nhập ChatGPT/Google, smoke bộ cài, CI sáu job) đã xong và xanh trên `apps/desktop`, còn bản Code-OSS chưa kiểm Windows, chưa có bộ cài, chưa có CI.
+> **Cập nhật 2026-12-10:** Thư mục thử nghiệm Code-OSS (từng chuyển vào thư mục thử nghiệm riêng ở ADR 0026) **đã bị gỡ hẳn ngày 08/12/2026 (PR #174)**; harness Pi và Antigravity CLI cũng đã bị gỡ để chỉ giữ **Nex** ([ADR 0029](0029-runtime-chi-con-nex.md)); CI `main` hiện chạy 11 job và bản phát hành công khai mới nhất là **v0.2.0-alpha.7** (`main` sẵn sàng cho `alpha.8`).
 
-Quyết định này **thay** ADR 0014. `apps/extension` và `apps/shell` (nay `labs/extension`, `labs/shell`, ADR 0026) giữ lại làm lớp thử nghiệm tích hợp Code-OSS, không nằm trong đường phát hành và không bắt buộc nghiệm thu trước 29/11. ADR 0012, 0013 và phần engine sidecar của ADR 0002 giữ nguyên.
+NexGraph phát hành từ `apps/desktop`: Electron tự dựng, trình soạn thảo Monaco, không gian làm việc ba cột (cây tệp | trình soạn thảo/sơ đồ | trợ lý AI). Chọn vì mốc Alpha đã gần, toàn bộ tính năng mới (trợ lý sửa có duyệt, checkpoint, lịch sử phiên, smoke bộ cài, CI đa nền tảng) đã xong và xanh trên `apps/desktop`, còn nhánh thử nghiệm Code-OSS chưa kiểm Windows, chưa có bộ cài, chưa có CI.
+
+Quyết định này **thay** hướng chuyển sang nền Code-OSS (ADR 0014). Lớp thử nghiệm tích hợp Code-OSS không nằm trong đường phát hành và đã bị gỡ hẳn ngày 08/12/2026 (PR #174). [ADR 0012](0012-trinh-soan-thao-va-agent-sua-code-co-duyet.md) và phần engine sidecar giữ nguyên.
 
 ## Hệ quả
-- Các nhóm kiểm của ADR 0014 (Windows, `.dmg`/`.exe`, CI, smoke đóng gói trên Code-OSS) bị hoãn; mã `apps/extension` vẫn import từ `apps/desktop`, nên đổi `apps/desktop` có thể làm hỏng nó mà CI không báo.
-- Báo cáo và demo dùng giao diện Electron; gọi editor là "trình soạn thảo Monaco tích hợp".
-- Spec `2026-11-17-nexgraph-code-oss-design.md` chuyển thành tài liệu tham khảo.
-
-## Còn phải làm
-- Chạy vodong qua checklist Windows (`nexgraph/docs/windows-checklist.md`) trên máy thật.
-- ADR riêng cho chạy lệnh trên máy người dùng và đăng nhập Google qua Antigravity CLI (chưa có).
+- Các nhóm kiểm cho Code-OSS bị bỏ hẳn sau khi gỡ nhánh thử nghiệm.
+- Báo cáo và demo dùng giao diện Electron; gọi trình soạn thảo là "trình soạn thảo Monaco tích hợp".
+- Tài liệu kiểm tra Windows nằm tại [windows-checklist.md](../windows-checklist.md).
 
 ## Cập nhật 2026-11-24
-- Bản Alpha phát hành thật là **v0.2.0-alpha.1** (pre-release, tag → `e754e7c`, 24/11), không phải 0.1.0. Các bản 0.1.0 (20/11), 0.1.1 (20/11, ký ad-hoc macOS) và 0.1.2 (21/11) là bản phát hành sớm trên cùng `apps/desktop`; mục **Latest** trên GitHub vẫn là v0.1.2.
-- ADR riêng cho chạy lệnh và đăng nhập Google đã có: `ADR 0016`, `ADR 0017`.
-- Checklist Windows trên máy thật vẫn chưa có kết quả ghi lại; bộ cài chưa ký số bị Windows Code Integrity chặn trên máy thử 18/11.
+- Bản Alpha phát hành thật là **v0.2.0-alpha.1** (pre-release, tag → `e754e7c`, 24/11), không phải 0.1.0. Các bản 0.1.0 (20/11), 0.1.1 (20/11, ký ad-hoc macOS) và 0.1.2 (21/11) là bản phát hành sớm trên cùng `apps/desktop`; mục **Latest** trên GitHub là v0.1.2 cho tới khi phát hành v0.2.0.
+- Checklist Windows trên máy thật tiếp tục là cổng nghiệm thu bắt buộc trước khi bảo vệ (xem [ADR 0028](0028-quy-trinh-co-dinh-den-het-bao-ve.md)).

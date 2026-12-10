@@ -1,34 +1,32 @@
 ---
-status: accepted (chờ spike A dựng mẫu)
+status: accepted
 date: 2026-11-26
+updated: 2026-12-10
 amends: 0002 (phần canvas), 0011 (bản đồ toàn cảnh)
 ---
 # Giao diện đồ thị theo Graphify: dùng chính các trang HTML Graphify sinh ra, nhúng trong NexGraph
 
-Tình yêu cầu ngày 26/11/2026: giao diện và cấu trúc đồ thị của NexGraph giống Graphify; các trang HTML Graphify xuất ra đẹp, muốn giao diện như vậy.
+> **Cập nhật 2026-12-10:** Thẻ **Sơ đồ** (`GraphPagesView`) đã triển khai hoàn chỉnh qua giao thức nội bộ `nxpage://` với **0 CDN ngoài** (đóng gói duy nhất một bản `mermaid-11.min.js` cùng `vis-network`/`d3` tại `/_libs/`, PR #172 & #180). Trên thực tế, thay vì bỏ React Flow + ELK và Sigma như dự kiến ở mục Hệ quả bên dưới, NexGraph giữ chạy **song song cả ba lớp hiển thị** theo mục đích: `ArchitectureCanvas`/`GraphCanvas` (React Flow + ELK), `SigmaView` (WebGL toàn cảnh có nút camera & ngưỡng nhãn, GUI-02) và `GraphPagesView` (3 trang HTML tĩnh `graph.html`, `GRAPH_TREE.html`, `*-callflow.html` dựng từ SQLite theo [ADR 0030](0030-pipeline-ket-hop.md)).
 
-Lead đã xem bằng chrome-devtools-mcp (`graph.html` của repo graphify, 23.099 nút): nền tối, đồ thị lực vis-network tô màu theo cộng đồng; cột phải có Light/Dark/System, ô tìm nút, Node info (cộng đồng, số thành viên, bậc, danh sách láng giềng tô màu), danh sách cộng đồng có checkbox và số đếm; nhấn một nút thì phóng to, tô cạnh láng giềng. Đồ thị trên 5.000 nút được gộp thành đồ thị cộng đồng (ở đây 1.024 nút / 4.327 cạnh).
+Ngày 26/11/2026, nhóm quyết định nhúng trực tiếp các trang đồ thị HTML ngoại tuyến vào NexGraph với cầu nối tương tác sang trình soạn thảo, vùng ảnh hưởng và trợ lý AI.
 
 ## Quyết định
 
-- Các màn đồ thị của NexGraph **hiển thị đúng tệp HTML do mã Graphify gốc sinh ra** trong `.nexgraph/` (không viết lại giao diện giả lập):
-  - **Đồ thị**: `graph.html`; **Cây**: `GRAPH_TREE.html`; **Luồng gọi / Kiến trúc**: `<project>-callflow.html`; **Báo cáo**: `GRAPH_REPORT.md`; **Wiki**: `wiki/`.
-- Nhúng trong khung cô lập (partition riêng, sandbox, không Node, CSP, chặn điều hướng và mạng).
-- **Chạy offline không sửa mã Graphify:** main chặn yêu cầu tới `unpkg.com/vis-network@9.1.6`, `cdn.jsdelivr.net/npm/mermaid@11`, `d3js.org` và trả bản đóng gói sẵn trong app (giải luôn MIN-P1a).
-- **Cầu nối NexGraph:** một script nhỏ nạp vào khung nghe sự kiện chọn nút của trang Graphify, gửi `postMessage` (id nút, `source_file`, `source_location`) lên NexGraph để có các hành động thêm: Mở mã đúng dòng, Vùng ảnh hưởng, Hỏi agent. Chủ đề sáng/tối đồng bộ bằng `applyTheme()` có sẵn trong trang.
-- Các màn chỉ NexGraph có (khám phá lân cận mức ký hiệu khi đồ thị lớn bị gộp, vùng ảnh hưởng, trình phát luồng) dùng **cùng ngôn ngữ hình ảnh**: vis-network, bảng màu cộng đồng và bố cục cột phải lấy từ `graph.html`.
+- Các màn đồ thị ngoại tuyến của NexGraph hiển thị các tệp HTML sinh trong `.nexgraph/`:
+  - **Đồ thị**: `graph.html`; **Cây**: `GRAPH_TREE.html`; **Luồng gọi**: `<project>-callflow.html`; **Báo cáo**: `GRAPH_REPORT.md`; **Wiki**: `wiki/`.
+- Nhúng trong khung cô lập (partition riêng, sandbox, không Node, CSP chặt, chặn điều hướng và mạng ngoài).
+- **Chạy hoàn toàn offline:** main chặn yêu cầu mạng ngoài và phục vụ thư viện đóng gói sẵn (`vis-network` 9.1.6, `d3` 7.9.2, `mermaid` 11.17.2) qua giao thức `nxpage://` tại `/_libs/`.
+- **Cầu nối NexGraph:** script cầu nối nghe sự kiện chọn nút của trang HTML, gửi `postMessage` (`id`, `source_file`, `source_location`) lên NexGraph để mở mã đúng dòng, xem vùng ảnh hưởng hoặc hỏi Nex; đồng bộ chủ đề sáng/tối qua `applyTheme()`.
 
-## Kết quả spike A3 (26/11, `.bot/lead-run-2026-11-23/research/spikeA3-giao-dien-graphify.md`)
+## Kết quả spike A3 (26/11)
 
-- App Electron mẫu chạy thật, 0 request mạng ngoài (vis-network 9.1.6 khớp SRI, d3 7.9.2, mermaid 11.17.2 trả từ app); không sửa mã Graphify.
-- Cầu nối: vis-network 9.1.6 `selectNodes()` không phát sự kiện `selectNode` → bọc `window.showInfo` của trang (preload + `webFrame.executeJavaScript`), không hook sự kiện vis.
-- `graph.html` không có `source_location`; NexGraph tra từ `graph.json`/`graph.db`. Đồ thị > 5.000 nút bị gộp theo cộng đồng → nút gộp không có `source_file`; cần màn đi sâu vào cộng đồng dựng từ `graph.json`.
-- Số đo: `graph.html` 1,37 MB mở 794 ms, renderer 231 MB; 3 tab cùng sống 988 MB → chỉ giữ tab đang xem. Bản không gộp 23k nút (25,4 MB HTML) 16,3 s / 1,12 GB → không dùng.
-- CSP đặt bằng `<meta>` chèn lúc phục vụ; ảnh `<webview>` phải chụp cửa sổ (`screencapture -l`).
-- Rủi ro: Graphify đổi URL CDN/SRI → trang trắng; thêm test khói 3 URL mỗi lần nâng Graphify.
+- Ứng dụng Electron chạy thật với 0 request mạng ngoài (`vis-network` 9.1.6 khớp SRI, `d3` 7.9.2, `mermaid` 11.17.2 trả từ gói nội bộ).
+- Cầu nối bọc `window.showInfo` của trang để bắt thao tác chọn nút ổn định trên `vis-network` 9.1.6.
+- Đồ thị > 5.000 nút được gộp theo cộng đồng để tránh treo trình duyệt; bản không gộp 23k nút tốn 16,3 s / 1,12 GB nên không dùng.
+- Số đo trên `graph.html` 1,37 MB: mở 794 ms, renderer 231 MB; chỉ giữ tab đang xem để tiết kiệm RAM.
 
 ## Hệ quả
 
-- Bỏ dần React Flow + ELK cho thẻ Graph và sigma cho bản đồ toàn cảnh, thay bằng trang Graphify; ghi công vis-network (Apache-2.0/MIT), D3 (ISC), Mermaid (MIT).
-- Chữ trong trang Graphify là tiếng Anh; phần NexGraph thêm vào theo i18n của app.
-- Trang Graphify phải dựng lại sau mỗi lần cập nhật đồ thị; cần đo thời gian dựng HTML trên dự án lớn.
+- Ghi công đầy đủ `vis-network` (Apache-2.0/MIT), `d3` (ISC) và `mermaid` (MIT) trong `THIRD_PARTY_LICENSES.md`.
+- Phần giao diện NexGraph và các thành phần tương tác được Việt hoá và đồng bộ theo chủ đề ứng dụng.
+- Trang HTML được dựng lại bất đồng bộ sau mỗi lần cập nhật đồ thị (`PageRebuilder`, debounce `1,5 s`, xem [ADR 0030](./0030-pipeline-ket-hop.md)).

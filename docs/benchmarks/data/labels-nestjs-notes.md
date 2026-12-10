@@ -3,7 +3,7 @@
 ## 1. Tổng quan
 - **Mã nguồn dự án**: `/tmp/eval/nestjs` (NestJS TypeScript backend, git commit `d11f4ef7d906ba514cf9e3c2234116ad49789ee7`).
 - **Danh sách mẫu**: 12 tệp từ `/tmp/eval/sample-nestjs.json` (seed 7).
-- **Tệp nhãn CSV**: `/Users/twot/Documents/CODE/DACN-CNTT/nexgraph/docs/benchmarks/data/labels-nestjs.csv`.
+- **Tệp nhãn CSV**: `docs/benchmarks/data/labels-nestjs.csv`.
 - **Tổng số dòng gán nhãn**: 195 dòng.
 - **Trạng thái kiểm tra**: Toàn bộ 195 dòng đều có `file` thuộc danh sách 12 tệp mẫu; 100% đường dẫn tệp đích (`target`) của các cạnh `import`, `call`, `inherit`, `test` (gồm 49 tệp phân biệt) đều tồn tại thực tế trên đĩa mã nguồn. Tệp CSV tuân thủ chuẩn RFC và đã được kiểm tra tính hợp lệ bằng `csv.DictReader`.
 
@@ -263,5 +263,5 @@
 - **Thời gian phân tích và gán nhãn**: Khoảng 40 - 50 phút đọc chi tiết từng dòng mã nguồn, đối chiếu định nghĩa và kiểm tra chéo tính tồn tại của các tệp đích trên toàn bộ dự án.
 
 ## Duyệt bổ sung (agent, 2026-11-13; người dùng vẫn cần duyệt lại ≥ 3 tệp)
-Bản nháp bỏ `constructor`, getter (`client`, `extended`) và `type` alias theo quy ước tự đặt. NexGraph coi chúng là symbol (phương thức/khai báo kiểu), và đó là cách đọc hợp lý của "mọi symbol", nên đã thêm 14 dòng `symbol` tương ứng trước khi chấm lần hai (8 constructor, 4 getter, 4 type alias).
+Bản nháp bỏ `constructor`, getter (`client`, `extended`) và `type` alias theo quy ước tự đặt. NexGraph coi chúng là symbol (phương thức/khai báo kiểu), và đó là cách đọc hợp lý của "mọi symbol", nên đã thêm 16 dòng `symbol` tương ứng trước khi chấm lần hai (8 constructor, 4 getter, 4 type alias).
 Sau khi đối chiếu với kết quả của công cụ trích xuất gốc: `ProductsService ... implements Options<Product>` (dòng 20) bị bản nháp bỏ sót; đã thêm một dòng `inherit` (implements tới interface trong dự án).

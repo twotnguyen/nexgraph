@@ -18,6 +18,8 @@ Modified or derived files carrying Apache-2.0 §4(b) modification notices:
 - engine/src/nexgraph_engine/analysis/prs/listing.py
 - engine/src/nexgraph_engine/analysis/export/callflow_flow.py
 - apps/desktop/src/main/features/graph-pages/pages.ts
+- apps/desktop/src/main/features/integrations/integrations.ts
+- apps/desktop/src/main/features/integrations/git-hook.ts
 See engine/third_party/graphify/NOTICE for its notice and
 engine/third_party/graphify/LICENSE-MIT for the MIT terms that apply to
 portions contributed before relicensing.

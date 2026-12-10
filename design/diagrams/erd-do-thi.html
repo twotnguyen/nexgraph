@@ -6,7 +6,7 @@
   <link rel="stylesheet" href="uml.css">
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1340" height="1040" viewBox="0 0 1340 1040" role="img" aria-labelledby="erd-title erd-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1340" height="1062" viewBox="0 0 1340 1062" role="img" aria-labelledby="erd-title erd-desc">
   <title id="erd-title">Sơ đồ thực thể liên kết ERD CSDL đồ thị graph.db lược đồ v8 (15 bảng quan hệ + FTS5 + View)</title>
   <desc id="erd-desc">Sơ đồ ERD chuẩn chân quạ hiển thị đủ 15 bảng quan hệ của graph.sql phiên bản 8 (DU_AN, LAN_LAP_CHI_MUC, TEP, LOI_PHAN_TICH, KHOI_KIEN_TRUC, NUT, CANH, THAM_CHIEU_CHUA_PHAN_GIAI, KIEU_BIEN, MOC_TEP, LUONG, BUOC_LUONG, NHAN_CUM, KY_UC, BO_NHO_DEM_NGU_NGHIA) cùng đủ toàn bộ khóa ngoại gồm tự tham chiếu KHOI_KIEN_TRUC.ma_khoi_cha, LUONG.ma_nut_vao và BUOC_LUONG.ma_nut_goi.</desc>
   <defs>
@@ -54,7 +54,7 @@
     .lgd { font-family: "Be Vietnam Pro", -apple-system, sans-serif; font-size: 10.5px; fill: #1b2a3a; }
   </style>
 
-  <rect x="0" y="0" width="1340" height="1040" fill="#ffffff"/>
+  <rect x="0" y="0" width="1340" height="1062" fill="#ffffff"/>
   <text x="28" y="34" class="ttl">Sơ đồ thực thể – liên kết (ERD) CSDL đồ thị graph.db (lược đồ v8 — đủ 15 bảng)</text>
   <text x="28" y="54" class="sub">Đối chiếu trực tiếp design/database/graph.sql (PRAGMA user_version = 8, trusted_schema = OFF, foreign_keys = ON) — hiển thị đủ 14 khóa ngoại</text>
   <line x1="28" y1="64" x2="1312" y2="64" stroke="#1b2a3a" stroke-width="0.9"/>
@@ -161,9 +161,9 @@
     <text x="8" y="68" class="col">   loai, trang_thai (RB2/RB19)</text>
     <text x="8" y="82" class="col">   bat_dau_luc, ket_thuc_luc</text>
     <text x="8" y="96" class="col">   so_tep_xu_ly, so_tep_tong</text>
-    <text x="8" y="110" class="col">   commit_sha, thu_muc_con, mau_bo_qua</text>
-    <text x="8" y="124" class="col">   gom_tai_lieu, gom_media</text>
-    <text x="8" y="138" class="col">   gom_cau_hinh, gom_anh (v8)</text>
+    <text x="8" y="110" class="col">   commit_sha, thong_bao_loi</text>
+    <text x="8" y="124" class="col">   thu_muc_con, mau_bo_qua, gom_tai_lieu</text>
+    <text x="8" y="138" class="col">   gom_media, gom_cau_hinh, gom_anh (v8)</text>
   </g>
 
   <!-- 3. TEP -->
@@ -376,7 +376,10 @@
   <line x1="818" y1="1012" x2="882" y2="1012" class="ln-fk" marker-start="url(#cf-one)" marker-end="url(#cf-zero-one)"/>
   <text x="892" y="1016" class="lgd">Quan hệ 1 : 0..1 (UNIQUE FK)</text>
 
-  <text x="1096" y="1016" class="lgd">PK khóa chính · FK khóa ngoại · UQ duy nhất</text>
+  <line x1="146" y1="1040" x2="210" y2="1040" class="ln-fk2" marker-start="url(#cf-zero-one)" marker-end="url(#cf-many)"/>
+  <text x="220" y="1044" class="lgd">Nét đứt: khóa ngoại phụ tách đường đi (ma_nut_goi 0..1 : 0..N)</text>
+
+  <text x="818" y="1044" class="lgd">PK khóa chính · FK khóa ngoại · UQ duy nhất</text>
 </svg>
 </body>
 </html>

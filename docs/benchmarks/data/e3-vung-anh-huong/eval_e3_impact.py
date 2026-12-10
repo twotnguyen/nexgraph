@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Script tái lập thực nghiệm E3: đo độ đúng Vùng ảnh hưởng (Impact Analysis) của NexGraph.
 
-Cách chạy (từ thư mục bất kỳ, dùng môi trường `uv` của bộ phân tích NexGraph, KHÔNG đặt NEXGRAPH_PIPELINE):
-    env -u PYTHONPATH -u NEXGRAPH_PIPELINE uv run --project /Users/twot/Documents/CODE/DACN-CNTT/nexgraph/engine --locked \
-        python /Users/twot/Documents/CODE/DACN-CNTT/evidence/tuan-10/e3-vung-anh-huong/eval_e3_impact.py
+Cách chạy (từ thư mục gốc repo `nexgraph/`, dùng môi trường `uv` của bộ phân tích NexGraph, KHÔNG đặt NEXGRAPH_PIPELINE):
+    env -u PYTHONPATH -u NEXGRAPH_PIPELINE uv run --project engine --locked \
+        python docs/benchmarks/data/e3-vung-anh-huong/eval_e3_impact.py \
+        --repos-dir /path/to/eval-repos
 
-Khi Nguyễn Ngọc Tình duyệt/sửa `bo-de-va-dap-an-nhap.json` (và cập nhật `reviewer_status`), chỉ cần chạy lại
-lệnh trên (có thể thêm `--out ket-qua-chinh-thuc.json`) để tái lập toàn bộ số liệu Precision / Recall / F1.
+Khi cập nhật `bo-de-va-dap-an-nhap.json`, chỉ cần chạy lại lệnh trên (có thể thêm `--out ket-qua-chinh-thuc.json`
+hoặc truyền `--repo-map <tên>=<đường-dẫn>` cho từng kho mã) để tái lập toàn bộ số liệu Precision / Recall / F1.
 
 Quy tắc cô lập:
 - Không ghi `.nexgraph/` hay sửa bất kỳ tệp nào trong kho mã gốc.
@@ -23,6 +24,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,8 +39,8 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_GROUND_TRUTH = SCRIPT_DIR / "bo-de-va-dap-an-nhap.json"
 DEFAULT_OUT = SCRIPT_DIR / "ket-qua-so-bo.json"
-DEFAULT_SCRATCH = Path("/Users/twot/.gemini/antigravity/brain/859bb28f-d120-4142-8521-29ede1e1c60c/scratch/e3")
-NEXGRAPH_REPO = Path("/Users/twot/Documents/CODE/DACN-CNTT/nexgraph")
+DEFAULT_SCRATCH = Path(tempfile.gettempdir()) / "nexgraph-e3-scratch"
+NEXGRAPH_REPO = Path(os.environ.get("NEXGRAPH_REPO", str(SCRIPT_DIR.parents[3])))
 TOKEN = "e" * 40
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 GIT_ENV = {
@@ -359,9 +361,19 @@ def main() -> int:
     parser.add_argument("--ground-truth", type=Path, default=DEFAULT_GROUND_TRUTH, help="Tệp JSON bộ đề & đáp án")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Tệp JSON kết quả đầu ra")
     parser.add_argument("--scratch", type=Path, default=DEFAULT_SCRATCH, help="Thư mục tạm chứa bản sao git archive")
+    parser.add_argument("--repos-dir", type=Path, default=None, help="Thư mục chứa các kho mã đánh giá theo tên kho (hoặc đặt biến môi trường E3_REPOS_DIR)")
+    parser.add_argument("--repo-map", action="append", default=[], help="Ánh xạ tường minh dạng <tên-kho>=<đường-dẫn> (có thể truyền nhiều lần)")
     parser.add_argument("--keep-scratch", action="store_true", help="Giữ lại thư mục tạm sau khi chạy (mặc định xoá)")
     parser.add_argument("--cases", type=str, default="", help="Lọc danh sách mã ca cách nhau dấu phẩy (vd E3-01,E3-02)")
     args = parser.parse_args()
+
+    repo_overrides: dict[str, Path] = {}
+    for item in args.repo_map:
+        if "=" not in item:
+            raise SystemExit(f"--repo-map không hợp lệ (cần dạng tên=đường-dẫn): {item}")
+        k, v = item.split("=", 1)
+        repo_overrides[k.strip()] = Path(v.strip()).expanduser().resolve()
+    repos_dir = args.repos_dir or (Path(os.environ["E3_REPOS_DIR"]) if os.environ.get("E3_REPOS_DIR") else None)
 
     gt_path: Path = args.ground_truth.resolve()
     gt = json.loads(gt_path.read_text(encoding="utf-8"))
@@ -389,7 +401,19 @@ def main() -> int:
     try:
         for repo_key, repo_cases in by_repo.items():
             info = gt["repositories"][repo_key]
-            repo_src = Path(info["repo_path"])
+            if repo_key in repo_overrides:
+                repo_src = repo_overrides[repo_key]
+            elif repos_dir is not None:
+                repo_src = (repos_dir / repo_key).expanduser().resolve()
+            else:
+                repo_src = Path(info["repo_path"]).expanduser()
+                if not repo_src.is_absolute():
+                    repo_src = (gt_path.parent / repo_src).resolve()
+            if not repo_src.exists():
+                raise SystemExit(
+                    f"Không tìm thấy kho mã '{repo_key}' tại {repo_src}. "
+                    f"Hãy truyền --repos-dir <thư-mục> hoặc --repo-map {repo_key}=<đường-dẫn>."
+                )
             commit = info["commit"]
             work_dir = scratch_root / repo_key
             repo_copy = work_dir / "repo"

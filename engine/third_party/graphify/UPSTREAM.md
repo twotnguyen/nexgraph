@@ -8,7 +8,7 @@
 | Ngày commit | 2026-11-25 |
 | Giấy phép | Apache-2.0 (`LICENSE`); phần đóng góp trước 2026-07-22 còn theo MIT (`LICENSE-MIT`); xem `NOTICE` |
 | Trạng thái khi nhập | Chép thư mục `graphify/` và `tests/` từ tag `v0.9.120` ngày 2026-11-26 (ADR 0026). Trước đó: `c60eea0` (0.9.112, nhập 2026-11-20, W1, ADR 0018); `86c57be` (0.9.92, nhập 2026-10-27) |
-| File đã sửa | `graphify/extract.py`: dòng `AST cache:` in ra stderr thay vì stdout (stdout của engine là kênh giao thức) |
+| File đã sửa | 5 tệp mang thông báo `# Modified by NexGraph contributors, 2026` (Apache-2.0 §4(b)): `graphify/extract.py` (`AST cache:` ra stderr); `graphify/detect.py` & `graphify/export.py` (vá bảo mật SEC-02/H-01: `-c core.fsmonitor= -c core.hooksPath=/dev/null`, lọc token môi trường, chặn đường dẫn UNC); `graphify/extractors/fortran.py` (vá bảo mật H-03: tắt gọi `cpp` hệ thống mặc định); `graphify/tree_html.py` (vá bảo mật SEC-10: thay CDN d3 bằng `/_libs/d3.v7.min.js` ngoại tuyến) |
 
 Mã nằm ở `engine/src/graphify/` (chép nguyên thư mục `graphify/` của upstream, bỏ `__pycache__`). Test gốc nằm ở `tests/` bên cạnh file này, chép nguyên thư mục `tests/` của upstream.
 

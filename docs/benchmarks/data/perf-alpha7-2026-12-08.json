@@ -4,8 +4,8 @@
     "release_tag": "v0.2.0-alpha.7",
     "commit": "e026110ea00e15575f42b33723c9fe211da46c75",
     "measurement_context": "Packaged PyInstaller binary (NexGraph.app/Contents/Resources/engine/nexgraph-engine) with 4 P2/P3 HTML/JSON pages built during index",
-    "comparison_note": "Differs from earlier dev uv-run measurement on PR #169 (commit 6adaf36: TS-L index 87.97s, refresh 550ms, peak RAM 1.46GB) because alpha.7 runs the packaged PyInstaller binary on e026110 (TS-L index 93.65s, refresh 586.2ms, peak RAM 1.19GB). Superseded by perf-alpha8-2026-12.json once v0.2.0-alpha.8 is benchmarked.",
-    "synced_from": "evidence/tuan-10/e5-bo-cai-alpha7/e5-nfr-alpha7.json"
+    "comparison_note": "Differs from earlier dev uv-run measurement on PR #169 (commit 6adaf36: TS-L index 87.97s, refresh 545ms, peak RAM 1.46GB) because alpha.7 runs the packaged PyInstaller binary on e026110 (TS-L index 93.65s, refresh 586.2ms, peak RAM 1.19GB). Superseded by perf-alpha8-2026-12.json once v0.2.0-alpha.8 is benchmarked.",
+    "source_artifact": "e5-nfr-alpha7.json (v0.2.0-alpha.7 official packaged E5 benchmark)"
   },
   "date": "2026-12-08",
   "timestamp_utc": "2026-12-08T08:58:29.492645+00:00",

@@ -39,13 +39,13 @@ Khi người dùng chưa đăng nhập hoặc chưa thêm khoá API nào, NexGra
 
 | Chế độ | Quyền và hành vi |
 | --- | --- |
-| **Hỏi** | Chỉ đọc mã nguồn (qua `SourcePolicy`) và tra cứu đồ thị MCP. Mọi thao tác ghi tệp hoặc chạy lệnh đều bị từ chối. |
-| **Kế hoạch** | Cùng quyền chỉ đọc như **Hỏi**; yêu cầu lập kế hoạch kèm tệp liên quan và kiểm thử dự kiến trước khi sửa. |
-| **Sửa** | Mở công cụ `edit`/`write` đi qua cổng duyệt (`ApprovalGate`) và `CheckpointStore`. Quyền chạy lệnh (`shell`) là công tắc riêng và **tắt mặc định**. |
+| **Hỏi** | Chỉ đọc mã nguồn (qua `SourcePolicy`) và tra cứu đồ thị MCP. Mọi thao tác ghi tệp, chạy lệnh và công cụ ghi bộ nhớ `nexgraph_remember` (`SEC-05`) đều bị chặn. |
+| **Kế hoạch** | Cùng quyền chỉ đọc như **Hỏi** (chặn ghi tệp, chạy lệnh và `nexgraph_remember`); yêu cầu lập kế hoạch kèm tệp liên quan và kiểm thử dự kiến trước khi sửa. |
+| **Sửa** | Mở công cụ `edit`/`write` đi qua cổng duyệt (`ApprovalGate`) và `CheckpointStore`, cùng `nexgraph_remember` ở mức `ask`. Quyền chạy lệnh (`shell`) là công tắc riêng và **tắt mặc định**. |
 
 ### Chính sách đọc tệp và tra đồ thị trước
 
-Nex gỡ hoàn toàn các plugin đọc/tìm gốc của OpenCode (`opencode.tool.read`, `grep`, `glob`, `subagent`, `execute`, `automation`, `skill`, `question`, `image-generate`, `video-generate`) thông qua cấu hình loại trừ plugin và luật `deny`. Thay vào đó, Nex đọc và tìm tệp qua `nexgraph_read_file`, `nexgraph_grep`, `nexgraph_glob` của engine cùng bí danh `read` (`plugins/nexgraph-read-alias.js` gọi lại `nexgraph_read_file` để tương thích yêu cầu tool của tầng miễn phí mà vẫn đi qua `SourcePolicy`):
+Nex gỡ hoàn toàn 11 plugin công cụ tích hợp dư thừa của OpenCode (`opencode.tool.automation`, `opencode.tools`, `opencode.tools.mcp-events`, `opencode.tool.skill`, `opencode.tool.question`, `opencode.tool.subagent`, `opencode.tool.image-generate`, `opencode.tool.video-generate`, `opencode.tool.read`, `opencode.tool.grep`, `opencode.tool.glob`) thông qua `NEX_REMOVED_PLUGINS` (`nex/config.ts`) và luật `deny`. Thay vào đó, Nex đọc và tìm tệp qua `nexgraph_read_file`, `nexgraph_grep`, `nexgraph_glob` của engine cùng bí danh `read` (`plugins/nexgraph-read-alias.js` gọi lại `nexgraph_read_file` để tương thích yêu cầu tool của tầng miễn phí mà vẫn đi qua `SourcePolicy`):
 
 - Chặn tệp có tên nhạy cảm (`.env*`, tệp khoá, `credentials*`, kubeconfig…), tệp trong `.gitignore`, mẫu **Loại khỏi AI** của Tuỳ chọn lập chỉ mục và các thư mục phụ thuộc/hệ thống (`node_modules`, `.git`, `.nexgraph`).
 - Không đi theo symlink ra ngoài gốc dự án (`O_NOFOLLOW`, `realpath` so gốc).

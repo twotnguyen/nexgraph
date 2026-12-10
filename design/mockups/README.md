@@ -9,6 +9,8 @@ Mockup HTML tĩnh, bấm thử được, không framework. Mở `index.html` b�
 | `projects.html` | Dự án |
 | `indexing.html` | Đang lập chỉ mục |
 | `workspace.html` | Không gian làm việc |
+| `flows.html` | Thẻ Luồng (Flows) |
+| `map.html` | Thẻ Bản đồ (WebGL Map) |
 | `settings.html` | Cài đặt |
 
 `workspace.html` nhận trạng thái qua hash URL:

@@ -80,21 +80,21 @@ Khối `TYPE_CHECKING` khai báo cùng các tên để IDE có kiểu. Dùng tê
 - 32 package/module chuyển vào 5 thư mục tầng bằng script chuyển module theo AST. Script sửa import, đích `monkeypatch` dạng chuỗi, tên `resources.files("nexgraph_engine.core.schema")`, `tools/`, tài liệu. Không đổi mã chạy.
 - `engine-layers` viết lại theo 6 thư mục tầng. Mọi hợp đồng: 4 giữ. `test_package_cycles` so vòng giữa package bên trong tầng (`analysis.query` với `analysis.flows`), không phải giữa tầng. Đã thử bằng đột biến: thêm import `flows → query` thì test đỏ.
 
-### Test engine theo tầng (pha 4d, 27/11/2026)
+### Test engine theo tầng (pha 4d, cập nhật 2026-12-10: 127 tệp `test_*.py`)
 
 `engine/tests/` chia theo **đối tượng được test**, không theo phần dựng dữ liệu. Nhiều test đi qua API hoặc `Indexer` để dựng đồ thị, nhưng nhắm vào một module phân tích, nên xếp theo module đó.
 
 | Thư mục | Số tệp | Ví dụ |
 |---|---|---|
-| `core/` | 3 | schema, tiến trình con, từ khoá |
-| `storage/` | 4 | `graph_store`, dự án, FTS, phát hành chỉ mục |
-| `indexing/` | 28 | phát hiện tệp, bộ trích xuất, tài liệu, nhập Graphify, nguồn ngoài mã |
-| `analysis/` | 25 | kiến trúc, luồng, ảnh hưởng, thay đổi, truy vấn, PR, tour |
-| `pipeline/` | 13 | `Indexer`/refresh cũ, job, đường pipeline Graphify |
-| `interfaces/` | 24 | HTTP API (`test_api_*`), MCP, CLI, hook-guard, logging |
+| `core/` | 4 | schema, tiến trình con, từ khoá |
+| `storage/` | 5 | `graph_store`, dự án, FTS, phát hành chỉ mục |
+| `indexing/` | 34 | phát hiện tệp, bộ trích xuất, tài liệu, nhập Graphify, nguồn ngoài mã |
+| `analysis/` | 28 | kiến trúc, luồng, ảnh hưởng, thay đổi, truy vấn, PR, tour |
+| `pipeline/` | 16 | `Indexer`/refresh đường nhóm, job, đường pipeline Graphify, `PageRebuilder` |
+| `interfaces/` | 27 | HTTP API (`test_api_*`), MCP, CLI, hook-guard, logging |
 | `e2e/` | 3 | kịch bản đầu-cuối trên fixture |
 | `adapters/` | 3 | cổng Graphify, vendor, grammar |
-| `repo/` | 6 | CI, phát hành, phiên bản, script `tools/`, vòng phụ thuộc |
+| `repo/` | 7 | CI, phát hành, phiên bản, script `tools/`, vòng phụ thuộc |
 
 - `conftest.py`, `fixtures/`, `gh_fake.py` vẫn ở `tests/`. `conftest.py` đưa `tests/` vào `sys.path`.
 - Hàm dùng chung giữa hai thư mục để ở `tests/support.py`: `call`, `payload` (gọi tool MCP), `make` (dựng dự án nhỏ cho bản đồ kiến trúc). Import theo tên trần từ tệp test ở thư mục khác chỉ chạy được khi thư mục kia đã được thu thập trước, nên không dùng cách đó.
@@ -105,6 +105,7 @@ Khối `TYPE_CHECKING` khai báo cùng các tên để IDE có kiểu. Dùng tê
 | Luật | Ý nghĩa |
 |---|---|
 | `renderer-khong-import-main`, `main-khong-import-renderer` | Hai tiến trình chỉ nói chuyện qua preload/IPC. Test tích hợp được miễn. |
+| `main-platform-khong-import-features` | Tầng nền dùng chung `src/main/platform/` không phụ thuộc ngược vào `src/main/features/`. |
 | `preload-chi-dung-shared` | Preload chỉ dùng `@nexgraph/contracts`. |
 | `contracts-doc-lap` | `packages/contracts` (trước là `src/shared`, pha 3a) không phụ thuộc main/renderer/preload. |
 | `renderer-shared-doc-lap` | `renderer/src/shared/` (`ui`, `lib`) và `i18n/` không phụ thuộc `app/` hay `features/` (pha 3b, thay `state-khong-import-components`). |
@@ -141,12 +142,12 @@ Pha 2b đưa mọi module của `src/main` vào ba nhóm: `app/` (lắp ráp: me
 | Tầng | Chứa |
 |---|---|
 | `app/` | Lắp ráp: `workbenchPanels.ts` (đăng ký panel), `layout/` (khung workbench), `screens/` (các màn hình), `hosted/` (điểm vào khi nhúng), cầu menu, hành động menu Tệp. `App.tsx` và `main.tsx` ở gốc. |
-| `features/<x>/` | Component, hook, state và test của một tính năng (22 tính năng, cùng tên với `components/<x>` cũ, thêm `extensions`). |
+| `features/<x>/` | Component, hook, state và test của một tính năng (23 thư mục tính năng: `agent`, `architecture`, `changes`, `chat`, `collab`, `debug`, `editor`, `export`, `extensions`, `flows`, `git`, `graph`, `map`, `overview`, `pages`, `prs`, `report`, `search`, `settings`, `terminal`, `tour`, `tree`, `viewers`). |
 | `shared/ui/` | Component dùng chung: biểu tượng, thông báo, `Picker`, `PaneStack`, `FileFinder`, thanh trạng thái. |
 | `shared/lib/` | Tiện ích, state không thuộc tính năng nào: lệnh và phím tắt, giao diện, bố cục, tuỳ chọn editor, lỗi, ngôn ngữ, `waitJob`. |
 | `i18n/` | `strings.ts` (trước ở gốc) và bảng dịch. |
 
-- **Kết quả:** desktop từ 12 lỗi và 6 cảnh báo còn **0 lỗi và 1 cảnh báo**. Cảnh báo còn lại là vòng `main/features/git/operations.ts` ↔ `repo.ts`.
+- **Kết quả:** sau pha 3b và pha 4e, desktop giảm từ 12 lỗi và 6 cảnh báo xuống còn **0 lỗi và 0 cảnh báo** (vòng `main/features/git/operations.ts` ↔ `repo.ts` đã được gỡ hoàn toàn ở pha 4e).
 - **Cách sửa 12 lỗi cũ:**
   - `workbenchPanels` chuyển sang `app/`.
   - `activeEditor` và `collab` chuyển vào tính năng của chúng; import `features/editor/monaco` từ trong tính năng thì không vi phạm.
@@ -161,10 +162,10 @@ Mỗi PR chuyển thư mục thêm dòng vào bảng này. Tài liệu ngoài re
 
 | Pha | Cũ | Mới | Ghi chú |
 |---|---|---|---|
-| 1 | `apps/extension/` | `labs/extension/` *(đã gỡ 12/2026)* | Nguyên mẫu extension Code-OSS ngoài pnpm workspace mặc định; đã ngừng bảo trì và gỡ khỏi repo ở đợt dọn CI tháng 12/2026. |
-| 1 | `apps/shell/` | `labs/shell/` *(đã gỡ 12/2026)* | Nguyên mẫu shell Code-OSS; đã ngừng bảo trì và gỡ khỏi repo cùng đợt dọn CI tháng 12/2026. |
-| 1 | `docs/superpowers/specs/2026-10-24-nexgraph-{csdl-chuan-hoa,csdl-design,csdl-tan-tu,phan-tich-chuc-nang}.md` | `docs/srs/csdl/` (cùng tên tệp) | Bản công khai; bản có ghi chú nội bộ ở tài liệu dự án |
-| 1 | `docs/superpowers/specs/2026-10-18-nexgraph-desktop-design.md`, `docs/superpowers/plans/` | bỏ khỏi repo | Bản cũ đã lệch; spec và kế hoạch hiện hành ở tài liệu dự án |
+| 1 | `apps/extension/` *(lịch sử)* | đã gỡ hẳn 08/12/2026 (PR #174) | Nguyên mẫu extension Code-OSS từng tách khỏi workspace mặc định; đã ngừng bảo trì và gỡ khỏi repo. |
+| 1 | `apps/shell/` *(lịch sử)* | đã gỡ hẳn 08/12/2026 (PR #174) | Nguyên mẫu shell Code-OSS; đã ngừng bảo trì và gỡ khỏi repo cùng PR #174. |
+| 1 | tài liệu CSDL Sprint 2 | `docs/srs/csdl/` | Bản công khai của 4 tài liệu thiết kế CSDL & phân tích chức năng |
+| 1 | bản sao spec/plan cũ trong repo | bỏ khỏi repo | Tài liệu đặc tả công khai hợp nhất về `docs/srs/` |
 | 1 | `design/` (hai bản: workspace và repo) | `design/` của repo | Thêm `diagrams/uml-hd-lap-chi-muc.html` |
 | 1 | `scripts/ci/` | `tools/ci/` | `pnpm rules:report`, `node tools/ci/check-version.mjs <tag>` |
 | 1 | `engine/scripts/{bench_all,bench_index,bench_refresh,bench_search_arch,demo_check}.py` | `tools/bench/` | Chạy từ gốc repo: `env -u PYTHONPATH uv run --project engine python tools/bench/<script>.py` |
@@ -173,15 +174,15 @@ Mỗi PR chuyển thư mục thêm dòng vào bảng này. Tài liệu ngoài re
 | 2 | `src/main/engine/` | `src/main/platform/engine/` | Tiến trình engine, HTTP client |
 | 2 | `src/main/{user-error,ipc-result,process-env,external-links}.ts`, `fs/project-fs.ts`, `watch/ignore.ts`, `ai/settings.ts` | `src/main/platform/` (cùng tên; `ai/settings.ts` → `platform/settings.ts`) | Dùng chung bởi nhiều tính năng |
 | 2 | `src/main/{appMenu,app-menu-labels,app-menu-locale,windows,unload-guard,licenses,license-file,smoke,smoke-desktop,dev-hooks}.ts`, `security/permissions.ts` | `src/main/app/` (cùng tên; `security/permissions.ts` → `app/permissions.ts`) | Lắp ráp app |
-| 2 | `src/main/agent/`, `gemini/`, `agent-router.ts`, `window-owners.ts`, `gemini-consent.ts`, `ai/{citations,tools}.ts` | `src/main/features/agent/` (`gemini/` → `features/agent/gemini/`) | |
+| 2 | `src/main/agent/`, `agent-router.ts`, `window-owners.ts`, `ai/{citations,tools}.ts` | `src/main/features/agent/` *(nhánh `gemini/` và Pi đã gỡ ở ADR 0029)* | |
 | 2 | `src/main/ai/semantic-{models,runner,usage}.ts` | `src/main/features/semantic/` | |
 | 2 | `src/main/fs/project-operations.ts`, `search/text-search.ts` | `src/main/features/files/` | |
 | 2 | `src/main/watch/{error-notice,project-watcher}.ts`, `index-options.ts`, `index-sources.ts` | `src/main/features/indexing/` | |
 | 2 | `src/main/{mcp-http,git-hook,integrations}.ts` | `src/main/features/integrations/` | |
 | 2 | `src/main/{collab,debug,extensions,git,lsp,terminal,graph-pages}/` | `src/main/features/<cùng tên>/` | |
 | 2 | `src/main/tasks/` | `src/main/features/terminal/tasks/` | |
-| 3 | `apps/desktop/src/shared/` (8 tệp) | `packages/contracts/src/` (gói `@nexgraph/contracts`) | Import `@shared/x` và `../shared/x` → `@nexgraph/contracts/x` (267 chỗ). Alias trong `electron.vite.config.ts`, `vitest.config.mts`, hai `tsconfig`; không có bước build, mã được gom vào bundle. |
-| 3 | `renderer/src/components/<x>/` (22 thư mục) | `renderer/src/features/<x>/` | `common/` → `shared/ui/`, `layout/` → `app/layout/` (trừ `Picker`, `PaneStack`, `FileFinder` → `shared/ui/`), `EngineStatusBar` → `shared/ui/`. |
+| 3 | `apps/desktop/src/shared/` (8 tệp) | `packages/contracts/src/` (gói `@nexgraph/contracts`) | Import `@shared/x` và `../shared/x` → `@nexgraph/contracts/x` (267 chỗ). Alias trong `electron.vite.config.ts`, `vitest.config.mts`, ba `tsconfig` (`tsconfig.node.json`, `tsconfig.web.json`, `tsconfig.test.json`); không có bước build, mã được gom vào bundle. |
+| 3 | `renderer/src/components/<x>/` (22 thư mục ban đầu → 23 thư mục hiện tại) | `renderer/src/features/<x>/` | `common/` → `shared/ui/`, `layout/` → `app/layout/` (trừ `Picker`, `PaneStack`, `FileFinder` → `shared/ui/`), `EngineStatusBar` → `shared/ui/`. |
 | 3 | `renderer/src/state/` (57 tệp) | `app/`, `shared/lib/`, `features/<x>/` | Theo nơi dùng; xem mục "Renderer theo tính năng". `savedPrompts.ts` → `features/agent/savedPromptsStore.ts`. |
 | 3 | `renderer/src/{screens,hosted}/`, `services/`, `strings.ts` | `app/{screens,hosted}/`, `features/architecture/layout/`, `i18n/strings.ts` | 311 tệp chuyển, 659 đường dẫn import sửa bằng script. |
 | 4 | `engine/src/nexgraph_engine/{schema,ids,errors,logging_setup,subprocesses,text,tasks}` | `nexgraph_engine/core/…` | Pha 4c. Import `nexgraph_engine.schema` → `nexgraph_engine.core.schema`. |
@@ -190,4 +191,4 @@ Mỗi PR chuyển thư mục thêm dòng vào bảng này. Tài liệu ngoài re
 | 4 | `nexgraph_engine/{query,arch,flows,impact,changes,prs,semantic,tour,report,memory,global_graph,bridge,export}/` | `nexgraph_engine/analysis/…` | |
 | 4 | `nexgraph_engine/{api,mcp,resources}/`, `hook_guard.py`, `selftest.py`, `cli.py` | `nexgraph_engine/interfaces/…` | `nexgraph_engine/cli.py` vẫn có, là điểm vào công khai gọi `interfaces/cli.py`. |
 | 4 | Các module chuyển ở pha 4b | xem mục "Sau pha 4b" | Đường dẫn ở đó là trước pha 4c; thêm tiền tố tầng (ví dụ `index/source_state.py` → `indexing/index/source_state.py`). |
-| 4 | `engine/tests/test_<x>.py` (109 tệp) | `engine/tests/<tầng>/test_<x>.py` | Pha 4d; xem mục "Test engine theo tầng". `Path(__file__)` trong test tăng một cấp. |
+| 4 | `engine/tests/test_<x>.py` (109 tệp lúc chuyển → 127 tệp hiện tại) | `engine/tests/<tầng>/test_<x>.py` | Pha 4d; xem mục "Test engine theo tầng". `Path(__file__)` trong test tăng một cấp. |
