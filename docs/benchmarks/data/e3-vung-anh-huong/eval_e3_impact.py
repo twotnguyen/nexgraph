@@ -11,8 +11,9 @@ hoặc truyền `--repo-map <tên>=<đường-dẫn>` cho từng kho mã) để 
 
 Quy tắc cô lập:
 - Không ghi `.nexgraph/` hay sửa bất kỳ tệp nào trong kho mã gốc.
-- Xuất từng dự án bằng `git archive <commit>` vào thư mục tạm (`--scratch`), chạy `TestClient(create_app(...))`
-  nội tiến trình (không để sót daemon), và dọn sạch thư mục tạm trong khối `finally`.
+- Xuất từng dự án bằng `git archive <commit>` (hoặc sao chép bản chụp sạch `snapshot_copy` với kho không có `.git`) vào
+  thư mục tạm (`--scratch`), chạy `TestClient(create_app(...))` nội tiến trình (không để sót daemon), và dọn sạch thư
+  mục tạm trong khối `finally`.
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ from nexgraph_engine.interfaces.api.app import create_app
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_GROUND_TRUTH = SCRIPT_DIR / "bo-de-va-dap-an-nhap.json"
+DEFAULT_GROUND_TRUTH = SCRIPT_DIR / "bo-de-14-ca.json"
 DEFAULT_OUT = SCRIPT_DIR / "ket-qua-so-bo.json"
 DEFAULT_SCRATCH = Path(tempfile.gettempdir()) / "nexgraph-e3-scratch"
 NEXGRAPH_REPO = Path(os.environ.get("NEXGRAPH_REPO", str(SCRIPT_DIR.parents[3])))
@@ -69,21 +70,27 @@ def git_run(cwd: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def archive_repo(repo: Path, commit: str, dst: Path) -> None:
+def prepare_repo(repo: Path, commit: str | None, dst: Path, *, source_mode: str = "git_archive") -> None:
     if dst.exists():
         shutil.rmtree(dst)
     dst.mkdir(parents=True, exist_ok=True)
-    p1 = subprocess.Popen(["git", "-C", str(repo), "archive", commit], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    p2 = subprocess.Popen(["tar", "-x", "-C", str(dst)], stdin=p1.stdout, stderr=subprocess.PIPE)
-    assert p1.stdout is not None
-    p1.stdout.close()
-    _, err2 = p2.communicate()
-    _, err1 = p1.communicate()
-    if p1.returncode != 0 or p2.returncode != 0:
-        raise RuntimeError(
-            f"git archive thất bại cho {repo}@{commit}: rc1={p1.returncode} ({err1.decode(errors='replace')}), "
-            f"rc2={p2.returncode} ({err2.decode(errors='replace')})"
+    if source_mode == "snapshot_copy" or not commit or not (repo / ".git").exists():
+        ignore = shutil.ignore_patterns(
+            ".git", ".nexgraph", "graphify-out", "build", ".dart_tool", "node_modules", "__pycache__", "*.pdf"
         )
+        shutil.copytree(repo, dst, dirs_exist_ok=True, ignore=ignore)
+    else:
+        p1 = subprocess.Popen(["git", "-C", str(repo), "archive", commit], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p2 = subprocess.Popen(["tar", "-x", "-C", str(dst)], stdin=p1.stdout, stderr=subprocess.PIPE)
+        assert p1.stdout is not None
+        p1.stdout.close()
+        _, err2 = p2.communicate()
+        _, err1 = p1.communicate()
+        if p1.returncode != 0 or p2.returncode != 0:
+            raise RuntimeError(
+                f"git archive thất bại cho {repo}@{commit}: rc1={p1.returncode} ({err1.decode(errors='replace')}), "
+                f"rc2={p2.returncode} ({err2.decode(errors='replace')})"
+            )
     git_run(dst, "init", "-q", "-b", "main")
     git_run(dst, "add", "-A")
     git_run(dst, "commit", "-qm", "base", "--no-verify")
@@ -405,23 +412,30 @@ def main() -> int:
                 repo_src = repo_overrides[repo_key]
             elif repos_dir is not None:
                 repo_src = (repos_dir / repo_key).expanduser().resolve()
-            else:
+            elif info.get("repo_path"):
                 repo_src = Path(info["repo_path"]).expanduser()
                 if not repo_src.is_absolute():
                     repo_src = (gt_path.parent / repo_src).resolve()
+            else:
+                raise SystemExit(
+                    f"Chưa cấu hình đường dẫn cho kho mã '{repo_key}'. "
+                    f"Hãy truyền --repos-dir <thư-mục> hoặc --repo-map {repo_key}=<đường-dẫn>."
+                )
             if not repo_src.exists():
                 raise SystemExit(
                     f"Không tìm thấy kho mã '{repo_key}' tại {repo_src}. "
                     f"Hãy truyền --repos-dir <thư-mục> hoặc --repo-map {repo_key}=<đường-dẫn>."
                 )
-            commit = info["commit"]
+            commit = info.get("commit")
+            source_mode = info.get("source_mode", "git_archive" if commit else "snapshot_copy")
             work_dir = scratch_root / repo_key
             repo_copy = work_dir / "repo"
             data_dir = work_dir / "data"
             data_dir.mkdir(parents=True, exist_ok=True)
 
-            print(f"[E3] Xuất bản sao sạch {repo_key} @ {commit[:10]} ...", flush=True)
-            archive_repo(repo_src, commit, repo_copy)
+            label = commit[:10] if commit else source_mode
+            print(f"[E3] Xuất bản sao sạch {repo_key} @ {label} ...", flush=True)
+            prepare_repo(repo_src, commit, repo_copy, source_mode=source_mode)
 
             app = create_app(TOKEN, {"testserver"}, data_dir=data_dir)
             with TestClient(app) as client:
@@ -482,13 +496,21 @@ def main() -> int:
     for r in ordered_results:
         by_lang.setdefault(r["language"], []).append(r)
 
+    overall_group = summarize_group(ordered_results)
+    summary_payload: dict = {"overall": overall_group}
+    if len(ordered_results) == 14 and ordered_results[0]["id"] == "E3-01" and ordered_results[10]["id"] == "E3-11":
+        summary_payload["overall_14"] = overall_group
+        summary_payload["overall_10_original"] = summarize_group(ordered_results[:10])
+        summary_payload["overall_4_new_dart_csharp"] = summarize_group(ordered_results[10:])
+    summary_payload["by_language"] = {lang: summarize_group(items) for lang, items in sorted(by_lang.items())}
+
     payload = {
-        "schema_version": "e3-impact-result-v1",
+        "schema_version": "e3-impact-result-v2",
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "reviewer_status": gt.get("reviewer_status", "pending_user_review"),
         "notice": (
             "Kết quả đo sơ bộ dựa trên đáp án nháp chưa qua duyệt độc lập của Nguyễn Ngọc Tình; "
-            "chỉ đưa vào Chương 3 sau khi Tình duyệt/cập nhật bo-de-va-dap-an-nhap.json và chạy lại eval_e3_impact.py."
+            "chỉ đưa vào Chương 3 sau khi Tình duyệt/cập nhật bộ đề và chạy lại eval_e3_impact.py."
             if gt.get("reviewer_status") != "approved"
             else "Kết quả chính thức sau khi Nguyễn Ngọc Tình đã duyệt đáp án."
         ),
@@ -502,10 +524,7 @@ def main() -> int:
             "ground_truth_sha256": gt_sha,
         },
         "repositories_indexed": repo_meta,
-        "summary": {
-            "overall": summarize_group(ordered_results),
-            "by_language": {lang: summarize_group(items) for lang, items in sorted(by_lang.items())},
-        },
+        "summary": summary_payload,
         "cases": ordered_results,
     }
 
