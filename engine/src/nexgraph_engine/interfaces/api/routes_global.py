@@ -58,7 +58,7 @@ def list_members(request: Request) -> list[dict]:
     return out
 
 
-@router.post("/projects")
+@router.post("/projects", status_code=202)
 def add_member(body: MemberBody, request: Request) -> dict:
     services = request.app.state.services
     if services.registry.get(body.project_id) is None:

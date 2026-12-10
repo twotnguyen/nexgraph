@@ -192,7 +192,7 @@ def test_full_index_persists_bindings_and_baseline(copy_fixture, index_project):
 
 
 def test_python_cross_file_call_resolved(copy_fixture, index_project):
-    # Hồi quy: generic.py gọi bộ trích xuất từng tệp làm mất lời gọi sang tệp khác (repo-reference/docs/11 §5).
+    # Hồi quy: generic.py gọi bộ trích xuất từng tệp làm mất lời gọi sang tệp khác nếu thiếu pha phân giải liên tệp.
     store, _, _ = index_project(copy_fixture("py_mini"))
     targets = {e.edge.target for e in out_edges(store, "main.py::App.step#method", EdgeType.CALLS)}
     assert "util.py::helper#function" in targets

@@ -263,14 +263,17 @@ def _refresh(project: Path, data_dir: Path | None) -> tuple[int, dict]:
             pid = store.project_id()
             from nexgraph_engine.pipeline.refresh import refresh_action, refresh_pipeline
 
-            action = refresh_action(store, project.resolve())
+            root_resolved = project.resolve()
+            in_project_db = (root_resolved / ".nexgraph" / "graph.db").resolve()
+            storage_dir = live_path.parent if live_path != in_project_db else None
+            action = refresh_action(store, root_resolved, out_dir=storage_dir)
             if action == "pipeline_mismatch":
                 return 0, {**_SKIPPED, "reason": "pipeline_mismatch"}
             if action == "graphify":
                 # Đồ thị dựng bằng pipeline vendor: `update` tăng dần + replace_files theo manifest.
-                r = refresh_pipeline(store, project.resolve())
+                r = refresh_pipeline(store, root_resolved, out_dir=storage_dir)
             else:
-                r = refresh_project(store, project.resolve(), sources_dir=sources_root(data_dir, pid), keep_sources=data_dir is None,
+                r = refresh_project(store, root_resolved, sources_dir=sources_root(data_dir, pid), keep_sources=data_dir is None,
                                     transcript_dir=data_dir / "transcripts" / pid if data_dir and pid else None)
     except GraphWriteBusy:
         return 0, skipped

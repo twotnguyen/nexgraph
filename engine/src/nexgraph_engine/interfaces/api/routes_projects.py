@@ -117,14 +117,22 @@ def list_projects(request: Request) -> list[dict]:
 
 @router.delete("/projects/{project_id}")
 def remove_project(project_id: str, request: Request) -> dict:
+    services = request.app.state.services
+    if services.registry.get(project_id) is None:
+        raise ApiError(404, "unknown_project", f"Không có dự án {project_id}")
+    if services.jobs.is_active(project_id):
+        raise ApiError(409, "project_busy", "Dự án đang được cập nhật. Hãy đợi hoàn tất hoặc hủy lập chỉ mục rồi thử lại.")
+    # Huỷ hẹn & đợi lượt dựng trang nền đang chạy (nếu có) thả handle graph.db trước khi gỡ (tránh WinError 32).
+    services.pages.cancel(project_id, wait=True)
     try:
-        request.app.state.services.jobs.remove_project(project_id)
+        services.jobs.remove_project(project_id)
     except UnknownProject as exc:
         raise ApiError(404, "unknown_project", f"Không có dự án {project_id}") from exc
     except IndexAlreadyRunning as exc:
         raise ApiError(409, "project_busy", "Dự án đang được cập nhật. Hãy đợi hoàn tất hoặc hủy lập chỉ mục rồi thử lại.") from exc
-    request.app.state.services.pages.cancel(project_id)
-    request.app.state.services.leave_global(project_id)  # W8: gỡ khỏi app thì gỡ khỏi graph chung
+    # Huỷ lại phòng trường hợp refresh nền vừa hoàn tất trong lúc chờ khoá và kịp xếp hẹn dựng trang mới.
+    services.pages.cancel(project_id, wait=True)
+    services.leave_global(project_id)  # W8: gỡ khỏi app thì gỡ khỏi graph chung
     return {"removed": True}
 
 

@@ -80,6 +80,7 @@ class PageRebuilder:
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
         self._timers: dict[str, threading.Timer] = {}
+        self._active: dict[str, int] = {}
         self._running = 0
         self._closed = False
 
@@ -97,12 +98,14 @@ class PageRebuilder:
             self._timers[project_id] = timer
             timer.start()
 
-    def cancel(self, project_id: str) -> None:
-        """Huỷ hẹn đang chờ của dự án (khi gỡ dự án hoặc vừa lập chỉ mục đầy đủ xong)."""
-        with self._lock:
+    def cancel(self, project_id: str, *, wait: bool = False, timeout: float = 5.0) -> None:
+        """Huỷ hẹn đang chờ của dự án; `wait=True` đợi thêm lượt rebuild đang chạy dở đóng hết handle CSDL (WinError 32)."""
+        with self._cv:
             timer = self._timers.pop(project_id, None)
             if timer is not None:
                 timer.cancel()
+            if wait and self._active.get(project_id, 0) > 0:
+                self._cv.wait_for(lambda: self._active.get(project_id, 0) == 0, timeout=timeout)
 
     def shutdown(self, timeout: float = 5.0) -> None:
         """Huỷ mọi hẹn chờ và đợi tối đa `timeout` giây cho lượt rebuild đang chạy dở kết thúc sạch."""
@@ -121,6 +124,7 @@ class PageRebuilder:
                 return
             self._timers.pop(project_id, None)
             self._running += 1
+            self._active[project_id] = self._active.get(project_id, 0) + 1
         try:
             info = self._registry.get(project_id)
             if info is None or not info.graph_db.is_file():
@@ -142,5 +146,9 @@ class PageRebuilder:
         finally:
             with self._cv:
                 self._running -= 1
-                if self._running == 0:
-                    self._cv.notify_all()
+                remaining = self._active.get(project_id, 1) - 1
+                if remaining > 0:
+                    self._active[project_id] = remaining
+                else:
+                    self._active.pop(project_id, None)
+                self._cv.notify_all()

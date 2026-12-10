@@ -71,18 +71,18 @@ class LoadedGraph:
     dropped_nodes: int = 0  # số nút bị chính sách nguồn loại khỏi view này
 
 
-def graph_json_path(project: Path) -> Path:
-    """``<project>/.nexgraph/graph.json`` — vị trí NexGraph lưu đồ thị kiểu vendor."""
-    return Path(project) / OUT_DIR_NAME / GRAPH_JSON_NAME
+def graph_json_path(project: Path, *, out_dir: Path | None = None) -> Path:
+    """Vị trí NexGraph lưu `graph.json` kiểu vendor (`<out_dir>/graph.json` cho `app_dir`, mặc định `<project>/.nexgraph/graph.json`)."""
+    return (Path(out_dir) / GRAPH_JSON_NAME) if out_dir is not None else (Path(project) / OUT_DIR_NAME / GRAPH_JSON_NAME)
 
 
 class GraphView:
     """Nạp lười + cache + nhả đồ thị của **một** tệp ``graph.json``; an toàn luồng."""
 
-    def __init__(self, graph_path: Path, *, idle_ttl: float = IDLE_TTL_SECONDS,
+    def __init__(self, graph_path: Path, *, project_root: Path | None = None, idle_ttl: float = IDLE_TTL_SECONDS,
                  clock: Any = time.monotonic) -> None:
         self.graph_path = Path(graph_path)
-        self.root = self.graph_path.parent.parent
+        self.root = Path(project_root).resolve() if project_root is not None else self.graph_path.parent.parent
         self._idle_ttl = float(idle_ttl)
         self._clock = clock
         self._lock = threading.RLock()
@@ -163,7 +163,7 @@ class GraphView:
         self.loads += 1
         resolved = self.graph_path.resolve()
         return LoadedGraph(G=G, communities=vendor_serve._communities_from_graph(G),
-                           graph_path=resolved, root=resolved.parent.parent)
+                           graph_path=resolved, root=self.root)
 
     # -- chính sách nguồn ---------------------------------------------------
     def policy_view(self, fingerprint: tuple, compute_drop: Any) -> LoadedGraph | None:
@@ -237,13 +237,14 @@ _VIEWS: dict[Path, GraphView] = {}
 _VIEWS_LOCK = threading.Lock()
 
 
-def view_for(project: Path) -> GraphView:
+def view_for(project: Path, *, out_dir: Path | None = None) -> GraphView:
     """``GraphView`` dùng chung cho một dự án (cache theo đường dẫn ``graph.json`` đã resolve)."""
-    path = graph_json_path(Path(project)).resolve()
+    project_root = Path(project).resolve()
+    path = graph_json_path(project_root, out_dir=out_dir).resolve()
     with _VIEWS_LOCK:
         view = _VIEWS.get(path)
         if view is None:
-            view = GraphView(path)
+            view = GraphView(path, project_root=project_root)
             _VIEWS[path] = view
         return view
 

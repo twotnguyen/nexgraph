@@ -67,6 +67,7 @@ def test_clone_registers_project(api, local_repo, monkeypatch):
     path = clones / project["path"].rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
     assert path.parent == clones and path.name.startswith("demo-") and len(path.name) == len("demo-") + 8
     assert (path / "app.py").is_file() and project["is_git"] is True and project["name"] == path.name
+    assert "last_index_error" in project and project["last_index_error"] is None
     assert any(p["project_id"] == project["project_id"] for p in api.get("/v1/projects").json())
     assert api.index(project["project_id"])["state"] == "done"
 

@@ -525,7 +525,7 @@ def test_mcp_global_query_graph_supports_full_params_and_sets_guard_state(api, c
     assert api.index(app_pid)["state"] == "done"
     for pid in (lib, app_pid):
         r = api.post("/v1/global/projects", json={"project_id": pid})
-        assert r.status_code in (200, 201), r.text
+        assert r.status_code == 202, r.text
         if job_id := r.json().get("relink_job_id"):
             end = time.time() + 30
             while time.time() < end:

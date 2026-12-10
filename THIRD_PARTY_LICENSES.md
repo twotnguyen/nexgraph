@@ -1396,7 +1396,7 @@ Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engi
 | `networkx` | `3.7` | BSD-3-Clause |
 | `numpy` | `2.5.4` | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
 | `openpyxl` | `3.1.5` | MIT |
-| `opentelemetry-api` | `1.45.1` | Apache-2.0 |
+| `opentelemetry-api` | `1.46.1` | Apache-2.0 |
 | `packaging` | `26.3` | Apache-2.0 OR BSD-2-Clause |
 | `pathspec` | `1.1.1` | MPL-2.0 (xem mục riêng & `LICENSES/MPL-2.0.txt`) |
 | `pillow` | `13.0.0` | MIT-CMU |
