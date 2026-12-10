@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, shell } from 'electron'
 import * as electron from 'electron'
 import type { EngineHandle } from './platform/engine/launcher'
 import { subscribeEvents } from './platform/engine/events'
@@ -24,9 +24,10 @@ import { PAGES_PARTITION, attachGraphPageWebview, bindGraphPageGuest, installGra
 import { graphPagesLibsDir } from './features/graph-pages/libs-dir'
 import { pageRoots } from './features/graph-pages/roots'
 import { pathToFileURL } from 'node:url'
-import { reapOrphanNexSidecars } from './features/agent/nex/sidecar'
+import { reapOrphanNexSidecarsAsync } from './features/agent/nex/sidecar'
 
 const APP_STARTED_AT = Date.now()
+const QUIT_SHUTDOWN_TIMEOUT_MS = 8_000
 
 // Scheme `nxpage://` phải đăng ký trước khi app sẵn sàng (SRI/CORS của trang Graphify cần secure).
 registerGraphPageScheme()
@@ -144,9 +145,16 @@ const focusedOrMainWindow = (): BrowserWindow | null => BrowserWindow.getFocused
 // Cập nhật từ GitHub Releases: kiểm khi mở app + mục menu; cài bản mới ở bước cuối của before-quit.
 const updater = new Updater(electronUpdateEnv(focusedOrMainWindow, getMenuLocale))
 setCheckUpdatesHandler(() => { void updater.check(true) })
-const ipc = registerIpc(() => supervisor.getHandle(), focusedOrMainWindow, engineCommand, dataDir, accountDevHooks(app.isPackaged), () => { void createWindow() }, (locale) => installAppMenu(mainWindowRef, locale))
-ipcMain.handle('engine:status', () => supervisor.getStatus())
-ipcMain.handle('engine:restart', () => supervisor.restart())
+const ipc = registerIpc(
+  () => supervisor.getHandle(),
+  focusedOrMainWindow,
+  engineCommand,
+  dataDir,
+  accountDevHooks(app.isPackaged),
+  () => { void createWindow() },
+  (locale) => installAppMenu(mainWindowRef, locale),
+  { getStatus: () => supervisor.getStatus(), restart: () => supervisor.restart() }
+)
 
 // NEXGRAPH_SMOKE=1: kiểm engine; script smoke:packaged còn kiểm index/fs/agent qua preload và IPC thật.
 async function smoke(): Promise<void> {
@@ -189,8 +197,7 @@ async function smoke(): Promise<void> {
         registerSmokeLoopbackOrigin(null)
         for (const win of appWindows.all()) if (!win.isDestroyed()) win.destroy()
         stopAllWatchers()
-        stopEditorProcesses()
-        await Promise.allSettled([closeAllAgents(), supervisor.stop(), stopAllMcpHttp(), stopNexAccounts()])
+        await Promise.allSettled([stopEditorProcesses(), closeAllAgents(), supervisor.stop(), stopAllMcpHttp(), stopNexAccounts()])
       },
       () => {
         if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
@@ -226,8 +233,8 @@ async function smoke(): Promise<void> {
 }
 
 app.whenReady().then(() => {
-  // Dọn sidecar Nex mồ côi của lần chạy trước bị kill cứng/crash; chạy nền, không chặn mở cửa sổ.
-  setTimeout(() => { try { reapOrphanNexSidecars(join(app.getPath('userData'), 'nex'), { before: APP_STARTED_AT }) } catch { /* bỏ qua */ } }, 0)
+  // Dọn sidecar Nex mồ côi của lần chạy trước bị kill cứng/crash; chạy bất đồng bộ để không chặn main thread Windows.
+  setTimeout(() => { void reapOrphanNexSidecarsAsync(join(app.getPath('userData'), 'nex'), { before: APP_STARTED_AT }).catch(() => { /* bỏ qua */ }) }, 0)
   // Partition riêng cho trang nhúng: chỉ scheme nxpage (cả trang lẫn thư viện đóng gói cục bộ), chặn 100% mạng ngoài.
   // `electron.session?.` vì test main giả lập 'electron' không có session; tiến trình thật luôn có.
   const pagesSession = electron.session?.fromPartition?.(PAGES_PARTITION)
@@ -274,7 +281,17 @@ app.on('before-quit', (e) => {
   }
   quitting = true
   stopAllWatchers()
-  stopEditorProcesses()
-  // Có bản cập nhật chờ cài (Windows): chạy bộ cài sau khi engine/agent/sidecar Nex đã dừng, rồi thoát.
-  void Promise.allSettled([closeAllAgents(), supervisor.stop(), stopAllMcpHttp(), stopNexAccounts()]).finally(() => updater.quitOrInstall())
+  // Có bản cập nhật chờ cài (Windows): chạy bộ cài sau khi engine/agent/debugger/sidecar Nex đã dừng (tối đa 8 giây), rồi thoát.
+  let quitTimer: NodeJS.Timeout | null = null
+  const quitDeadline = new Promise<void>((resolve) => {
+    quitTimer = setTimeout(resolve, QUIT_SHUTDOWN_TIMEOUT_MS)
+    quitTimer.unref?.()
+  })
+  void Promise.race([
+    Promise.allSettled([stopEditorProcesses(), closeAllAgents(), supervisor.stop(), stopAllMcpHttp(), stopNexAccounts()]),
+    quitDeadline
+  ]).finally(() => {
+    if (quitTimer) clearTimeout(quitTimer)
+    updater.quitOrInstall()
+  })
 })

@@ -1,3 +1,16 @@
+// Copyright 2026 Safi Shamsi and the Graphify contributors (original platform integration installer in graphify/install.py)
+// Copyright 2026 Nguyễn Ngọc Tình, Nguyễn Hoàng Tùng, Võ Thành Đông (NexGraph TypeScript port & modifications)
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+//
+// Notice of modification (Apache-2.0 §4(b)):
+// Ported and adapted from Graphify (`graphify/install.py`, v0.9.120, Apache-2.0; see
+// `engine/third_party/graphify/NOTICE` and `NOTICE`), modified by NexGraph contributors (2026)
+// for TypeScript plan/preview/apply/remove flows, `resolveInside` symlink safety, Windows shell
+// argument quoting, and NexGraph MCP/skill integration across 21 external agent platforms.
+
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'

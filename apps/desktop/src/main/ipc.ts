@@ -1,5 +1,6 @@
 import type { BrowserWindow, WebContents } from 'electron'
 import { join } from 'node:path'
+import type { EngineStatus } from '@nexgraph/contracts/engine-status'
 import type { AccountDevHooks } from './platform/ipc-context'
 import { registerAppIpc } from './app/ipc'
 import type { EngineCommand, EngineHandle } from './platform/engine/launcher'
@@ -39,12 +40,17 @@ export const closeWindowResources = (owner: WebContents): void => {
   stopLanguageServersOwnedBy(owner)
 }
 
+export interface EngineLifecycle {
+  getStatus: () => EngineStatus
+  restart: () => Promise<void>
+}
+
 /** Dừng language server, terminal, phiên gỡ lỗi và cộng tác khi thoát app. */
-export const stopEditorProcesses = (): void => {
+export const stopEditorProcesses = async (): Promise<void> => {
   stopLanguageServers()
   killAllTerminals()
-  stopDebugger()
   stopCollab()
+  await stopDebugger()
 }
 
 /**
@@ -59,9 +65,15 @@ export function registerIpc(
   devHooks?: AccountDevHooks,
   openWindow?: () => void,
   /** Dựng lại menu hệ thống sau khi đổi ngôn ngữ (index.ts nối vào appMenu). */
-  rebuildMenu?: (locale: 'vi' | 'en') => void
+  rebuildMenu?: (locale: 'vi' | 'en') => void,
+  /** Vòng đời engine (trạng thái & khởi động lại), đăng ký qua `ctx.onTrusted` để xác thực `mainFrame`. */
+  engineLifecycle?: EngineLifecycle
 ): { approveProjectPath: (dirPath: string) => void } {
   const ctx = createIpcContext({ getHandle, getWindow, getCommand, dataDir, devHooks, openWindow, rebuildMenu })
+  if (engineLifecycle) {
+    ctx.onTrusted('engine:status', async () => engineLifecycle.getStatus())
+    ctx.onTrusted('engine:restart', async () => engineLifecycle.restart())
+  }
   registerAppIpc(ctx)
   // Thứ tự đăng ký cũng là thứ tự dọn khi gỡ dự án (`onProjectRemove`).
   registerProjectsIpc(ctx)

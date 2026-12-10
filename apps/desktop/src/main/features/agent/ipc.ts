@@ -55,11 +55,21 @@ let nexAccountsSidecar: NexSidecar | null = null
 let nexAccountsSidecarStarting: Promise<{ baseUrl: string; password: string }> | null = null
 let nexAccountsInjectedKeyProviders = new Set<string>()
 let nexGenerateSidecar: { key: string; sidecar: NexSidecar; configDir: string } | null = null
+let nexGenerateSidecarStopping: Promise<void> | null = null
 
 const stopGenerateSidecar = async (): Promise<void> => {
   const current = nexGenerateSidecar
   nexGenerateSidecar = null
-  await current?.sidecar.stop().catch(() => {})
+  const prev = nexGenerateSidecarStopping
+  if (current) {
+    const stopping = Promise.allSettled([prev, current.sidecar.stop()]).then(() => {}).finally(() => {
+      if (nexGenerateSidecarStopping === stopping) nexGenerateSidecarStopping = null
+    })
+    nexGenerateSidecarStopping = stopping
+    await stopping
+    return
+  }
+  if (prev) await prev
 }
 
 const restartAccountsSidecar = async (): Promise<void> => {
@@ -124,6 +134,7 @@ const startNexAccountsSidecar = (
 const startCustomGenerateClient = async (dataDir: string, provider: NexProvider): Promise<{ client: NexClient; configDir: string }> => {
   const key = JSON.stringify([provider.id, provider.baseUrl, provider.model, provider.apiKey, provider.contextWindow, provider.maxTokens])
   if (nexGenerateSidecar && nexGenerateSidecar.key !== key) await stopGenerateSidecar()
+  else if (nexGenerateSidecarStopping) await nexGenerateSidecarStopping
   if (!nexGenerateSidecar) {
     const bin = resolveNexBinary({ env: process.env, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
     if (!bin) throw new AgentError('ai_not_configured', 'Chưa tìm thấy runtime Nex (OpenCode) trên máy này.')
@@ -291,6 +302,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
   nexAccountsSidecarStarting = null
   nexAccountsInjectedKeyProviders.clear()
   nexGenerateSidecar = null
+  nexGenerateSidecarStopping = null
   const win = (): BrowserWindow | null => getWindow()
   const acc = (): Promise<AccountService> => accounts(win, dataDir, devHooks)
   ctx.onProjectRemove((pid) => {

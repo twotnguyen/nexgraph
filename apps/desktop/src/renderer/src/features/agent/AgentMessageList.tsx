@@ -11,6 +11,7 @@ export interface AgentMessageListProps {
   projectName: string
   cfg: AiSettings | null
   dormant: boolean
+  bootstrapping?: boolean
   configured: boolean
   modeLocked: boolean
   msgs: AgentMsg[]
@@ -42,6 +43,7 @@ export function AgentMessageList({
   projectName,
   cfg,
   dormant,
+  bootstrapping = false,
   configured,
   modeLocked,
   msgs,
@@ -66,9 +68,9 @@ export function AgentMessageList({
         onScrollFollow(el.scrollHeight - el.clientHeight - el.scrollTop < 36)
       }}
     >
-      {(cfg || dormant) && msgs.length === 0 && !busy && (
+      {(cfg || dormant || bootstrapping) && msgs.length === 0 && !busy && (
         <div className="agent-welcome">
-          {configured || dormant ? (
+          {configured || dormant || (bootstrapping && !cfg) ? (
             <>
               <span className="agent-folder-chip" title={projectName}>
                 <Icon name="folder" size={13} />

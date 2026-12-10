@@ -10,25 +10,50 @@ import { type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-contex
 
 /** Mỗi cửa sổ giữ một DebugManager độc lập theo `webContents.id`, không đè phiên gỡ lỗi của cửa sổ khác. */
 const debugManagers = new Map<number, DebugManager>()
+const stoppingDebuggers = new Set<Promise<void>>()
+const DEBUG_STOP_TIMEOUT_MS = 3_500
+
+const trackStop = (manager: DebugManager): Promise<void> => {
+  const pending = manager.stop().catch(() => {}).finally(() => {
+    stoppingDebuggers.delete(pending)
+  })
+  stoppingDebuggers.add(pending)
+  return pending
+}
 
 /** Dừng phiên gỡ lỗi của MỘT cửa sổ khi reload/crash/đóng cửa sổ. */
 export const stopDebuggerOwnedBy = (owner: WebContents): void => {
   const key = ownerIdOf(owner)
   const manager = debugManagers.get(key)
   debugManagers.delete(key)
-  void manager?.stop()
+  if (manager) void trackStop(manager)
 }
 
-/** Dừng mọi phiên gỡ lỗi khi thoát app. */
-export const stopDebugger = (): void => {
-  for (const manager of debugManagers.values()) void manager.stop()
+/** Dừng mọi phiên gỡ lỗi khi thoát app (kể cả phiên đang dừng dở từ lúc đóng cửa sổ), giới hạn thời gian chờ. */
+export const stopDebugger = async (timeoutMs = DEBUG_STOP_TIMEOUT_MS): Promise<void> => {
+  const active = [...debugManagers.values()]
   debugManagers.clear()
+  for (const manager of active) void trackStop(manager)
+  if (stoppingDebuggers.size === 0) return
+  let timer: NodeJS.Timeout | null = null
+  const timedOut = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs)
+    timer.unref?.()
+  })
+  try {
+    await Promise.race([
+      Promise.allSettled([...stoppingDebuggers]),
+      timedOut
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 /** Gỡ lỗi: adapter cài vào thư mục dữ liệu app; mọi đường dẫn tệp là tương đối dự án và phải nằm trong dự án. */
 export function registerDebugIpc(ctx: IpcContext): void {
   const { on, onFrom, rootOf } = ctx
-  stopDebugger()
+  void stopDebugger()
   const adaptersBase = join(app.getPath('userData'), 'debug-adapters')
   const managerFor = (owner: WebContents): DebugManager => {
     const key = ownerIdOf(owner)

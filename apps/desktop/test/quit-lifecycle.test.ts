@@ -4,7 +4,7 @@ const h = vi.hoisted(() => ({
   events: new Map<string, (event: { preventDefault(): void }) => void>(),
   closed: null as (() => void) | null,
   closeWindow: vi.fn(), stopEngine: vi.fn(async () => {}), stopWatchers: vi.fn(),
-  closeAgents: vi.fn(), stopMcp: vi.fn(async () => {}), quit: vi.fn(), externalOpen: vi.fn(async () => {}),
+  closeAgents: vi.fn(), stopMcp: vi.fn(async () => {}), stopEditor: vi.fn(async () => {}), quit: vi.fn(), externalOpen: vi.fn(async () => {}),
   closeResources: vi.fn(),
   openHandler: null as ((details: { url: string }) => { action: string }) | null,
   webEvents: new Map<string, (...args: unknown[]) => void>()
@@ -38,7 +38,7 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../src/main/ipc', () => ({
   registerIpc: vi.fn(), closeAllAgents: h.closeAgents, closeWindowResources: h.closeResources,
-  stopAllWatchers: h.stopWatchers, stopAllMcpHttp: h.stopMcp, stopEditorProcesses: vi.fn(), stopNexAccounts: vi.fn(async () => {})
+  stopAllWatchers: h.stopWatchers, stopAllMcpHttp: h.stopMcp, stopEditorProcesses: h.stopEditor, stopNexAccounts: vi.fn(async () => {})
 }))
 vi.mock('../src/main/platform/engine/supervisor', () => ({ EngineSupervisor: class {
   startEngine = vi.fn(async () => {})
@@ -63,15 +63,22 @@ it('chọn Ở lại khi Quit không dừng engine/watcher; chỉ cleanup sau kh
   h.closeAgents.mockClear()
   let finishAgents!: () => void
   h.closeAgents.mockReturnValueOnce(new Promise<void>((resolve) => { finishAgents = resolve }))
+  let finishEditor!: () => void
+  h.stopEditor.mockReturnValueOnce(new Promise<void>((resolve) => { finishEditor = resolve }))
   request({ preventDefault: vi.fn() })
   await Promise.resolve()
   await Promise.resolve()
   expect(h.stopEngine).toHaveBeenCalledOnce()
   expect(h.stopWatchers).toHaveBeenCalledOnce()
+  expect(h.stopEditor).toHaveBeenCalledOnce()
   expect(h.closeAgents).toHaveBeenCalledOnce()
-  // before-quit phải đợi closeAllAgents() dừng xong sidecar Nex trước khi thoát/cài bản cập nhật.
+  // before-quit phải đợi cả closeAllAgents() lẫn stopEditorProcesses() dừng xong trước khi thoát/cài bản cập nhật.
   expect(h.quit).not.toHaveBeenCalled()
   finishAgents()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(h.quit).not.toHaveBeenCalled()
+  finishEditor()
   await vi.waitFor(() => expect(h.quit).toHaveBeenCalledOnce())
 })
 
