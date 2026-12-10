@@ -92,7 +92,10 @@ def test_spec_ts_without_calls_derives_tested_by_from_imports_on_pipeline(tmp_pa
         conn.close()
 
 
-def test_test_file_with_calls_does_not_fallback_to_imports(tmp_path):
+def test_test_file_with_calls_blocks_import_fallback_per_target_file(tmp_path):
+    """Fallback IMPORTS áp dụng theo từng cặp `(test_file, target_file)`:
+    - tệp nguồn đã có CALLS trực tiếp (`app/svc.py`) KHÔNG sinh thêm TESTED_BY (import) cho ký hiệu khác cùng tệp;
+    - tệp nguồn khác chỉ được import chưa có CALLS (`app/other.py`) ưu tiên TESTED_BY (import) vào ký hiệu import."""
     conn = open_graph_db(tmp_path / "graph.db")
     try:
         s = GraphStore(conn)
@@ -104,6 +107,7 @@ def test_test_file_with_calls_does_not_fallback_to_imports(tmp_path):
         s.add_nodes([
             Node("app/svc.py#file", NodeKind.FILE, "svc.py", "app/svc.py", file="app/svc.py"),
             Node("app/svc.py::run#function", NodeKind.FUNCTION, "run", "run", file="app/svc.py", line_start=1, line_end=2),
+            Node("app/svc.py::Unused#class", NodeKind.CLASS, "Unused", "Unused", file="app/svc.py", line_start=3, line_end=5),
             Node("app/other.py#file", NodeKind.FILE, "other.py", "app/other.py", file="app/other.py"),
             Node("app/other.py::Other#class", NodeKind.CLASS, "Other", "Other", file="app/other.py", line_start=1, line_end=2),
             Node("tests/test_svc.py#file", NodeKind.FILE, "test_svc.py", "tests/test_svc.py", file="tests/test_svc.py", is_test=True),
@@ -113,16 +117,23 @@ def test_test_file_with_calls_does_not_fallback_to_imports(tmp_path):
         s.add_edges([
             Edge("tests/test_svc.py::test_run#function", "app/svc.py::run#function", EdgeType.CALLS,
                  confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.AST, line=2),
+            Edge("tests/test_svc.py#file", "app/svc.py::Unused#class", EdgeType.IMPORTS,
+                 confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.AST, line=1),
+            Edge("tests/test_svc.py#file", "app/other.py#file", EdgeType.IMPORTS,
+                 confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.AST, line=1),
             Edge("tests/test_svc.py#file", "app/other.py::Other#class", EdgeType.IMPORTS,
                  confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.AST, line=1),
         ])
-        assert derive_tested_by(s) == 1
+        assert derive_tested_by(s) == 2
         rows = conn.execute(
             "SELECT a.id_nut, b.id_nut, c.loai_con FROM canh c"
             " JOIN nut a ON a.ma_nut = c.ma_nut_nguon JOIN nut b ON b.ma_nut = c.ma_nut_dich"
-            " WHERE c.loai_canh = 'TESTED_BY'"
+            " WHERE c.loai_canh = 'TESTED_BY' ORDER BY a.id_nut"
         ).fetchall()
-        assert [(r[0], r[1], r[2]) for r in rows] == [("app/svc.py::run#function", "tests/test_svc.py::test_run#function", "direct")]
+        assert [(r[0], r[1], r[2]) for r in rows] == [
+            ("app/other.py::Other#class", "tests/test_svc.py#file", "import"),
+            ("app/svc.py::run#function", "tests/test_svc.py::test_run#function", "direct"),
+        ]
     finally:
         conn.close()
 

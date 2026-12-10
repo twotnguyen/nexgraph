@@ -190,3 +190,177 @@ void h() {}
     assert n["g"].doc is None and n["h"].doc is None
     assert len(by_qname(extract_dart("lib/a.dart", ("/// " + "x" * 3000 + "\nvoid long() {}\n").encode(),
                                       is_test=False))["long"].doc) == 2000
+
+
+def test_dart3_sealed_and_constructors():
+    src = b"""sealed class Shape {
+  const Shape();
+  factory Shape.circle(double r) = Circle;
+  const factory Shape.unit() = Circle.unit;
+  factory Shape.fromMap(Map m) {
+    return Circle(parseRadius(m));
+  }
+  factory Shape.arrow(double r) => Circle(r);
+}
+
+class Circle extends Shape {
+  final double r;
+  Circle(this.r) : super() {
+    validate(r);
+  }
+  Circle.origin() : r = defaultRadius();
+  const Circle.unit() : r = 1.0;
+  external factory Circle.native();
+}
+
+enum Color {
+  red, blue;
+  const Color();
+  factory Color.fromName(String s) => red;
+}
+"""
+    x = extract_dart("lib/shapes.dart", src, is_test=False)
+    assert x.errors == []
+    nodes = by_qname(x)
+    assert nodes["Shape"].kind == NodeKind.CLASS
+    assert nodes["Circle"].kind == NodeKind.CLASS
+    assert nodes["Color"].kind == NodeKind.ENUM
+    for qn in (
+        "Shape.Shape",
+        "Shape.circle",
+        "Shape.unit",
+        "Shape.fromMap",
+        "Shape.arrow",
+        "Circle.Circle",
+        "Circle.origin",
+        "Circle.unit",
+        "Circle.native",
+        "Color.Color",
+        "Color.fromName",
+    ):
+        assert nodes[qn].kind == NodeKind.METHOD, f"missing/wrong kind for {qn}"
+
+    # DEFINES từ lớp/enum sang constructor
+    defines = {(e.source, e.target) for e in x.edges if e.type == EdgeType.DEFINES}
+    assert ("lib/shapes.dart::Shape#class", "lib/shapes.dart::Shape.fromMap#method") in defines
+    assert ("lib/shapes.dart::Circle#class", "lib/shapes.dart::Circle.Circle#method") in defines
+    assert ("lib/shapes.dart::Color#enum", "lib/shapes.dart::Color.fromName#method") in defines
+
+    # Lời gọi trong thân factory, thân constructor, danh sách initializers và redirecting factory
+    calls_by_src: dict[str, set[str]] = {}
+    for r in refs(x, EdgeType.CALLS):
+        calls_by_src.setdefault(r.source, set()).add(r.name)
+    assert {"Circle", "parseRadius"} <= calls_by_src["lib/shapes.dart::Shape.fromMap#method"]
+    assert "Circle" in calls_by_src["lib/shapes.dart::Shape.arrow#method"]
+    assert "Circle" in calls_by_src["lib/shapes.dart::Shape.circle#method"]
+    assert "Circle.unit" in calls_by_src["lib/shapes.dart::Shape.unit#method"]
+    assert "validate" in calls_by_src["lib/shapes.dart::Circle.Circle#method"]
+    assert "defaultRadius" in calls_by_src["lib/shapes.dart::Circle.origin#method"]
+
+
+def test_top_level_getters_and_setters():
+    src = b"""String get appVersion => readVersion();
+int get counter {
+  return loadCounter();
+}
+set counter(int v) {
+  saveCounter(v);
+}
+set flag(bool b) => applyFlag(b);
+external String get envName;
+"""
+    x = extract_dart("lib/config.dart", src, is_test=False)
+    assert x.errors == []
+    nodes = by_qname(x)
+    for qn in ("appVersion", "counter", "counter=", "flag=", "envName"):
+        assert nodes[qn].kind == NodeKind.FUNCTION
+    calls = {(r.source, r.name) for r in refs(x, EdgeType.CALLS)}
+    assert ("lib/config.dart::appVersion#function", "readVersion") in calls
+    assert ("lib/config.dart::counter#function", "loadCounter") in calls
+    assert ("lib/config.dart::counter=#function", "saveCounter") in calls
+    assert ("lib/config.dart::flag=#function", "applyFlag") in calls
+
+
+def test_cascade_calls_and_assignments():
+    src = b"""void demo(MyBuf buf) {
+  final s = StringBuffer()
+    ..write('a')
+    ..writeln('b');
+  buf
+    ..prop = compute(1)
+    ..reset()
+    ..nested.run(2);
+  buf?..maybe();
+  this..init();
+  a.b..c();
+  const Foo()..boot();
+}
+"""
+    x = extract_dart("lib/cascade.dart", src, is_test=False)
+    assert x.errors == []
+    demo = "lib/cascade.dart::demo#function"
+    names = {r.name for r in refs(x, EdgeType.CALLS) if r.source == demo}
+    assert {
+        "StringBuffer",
+        "StringBuffer().write",
+        "StringBuffer().writeln",
+        "compute",
+        "buf.reset",
+        "buf.nested.run",
+        "buf.maybe",
+        "this.init",
+        "a.b.c",
+        "Foo",
+        "Foo().boot",
+    } <= names
+    assert "buf.prop" not in names
+
+
+def test_dart_factory_and_cascade_resolve_end_to_end(tmp_path, index_project):
+    """Kiểm chứng đầy đủ Indexer + Resolver cho factory constructor, redirecting factory và cascade `..method()`."""
+    root = tmp_path / "dart3_app"
+    (root / "lib").mkdir(parents=True)
+    (root / "pubspec.yaml").write_text("name: dart3_app\n", encoding="utf-8")
+    (root / "lib/rules.dart").write_text(
+        "class Rules {\n"
+        "  static bool isInCheck() => true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "lib/buf.dart").write_text(
+        "class MyBuf {\n"
+        "  void write(String s) {}\n"
+        "  void clear() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "lib/game.dart").write_text(
+        "import 'rules.dart';\n"
+        "import 'buf.dart';\n"
+        "sealed class Shape {\n"
+        "  const factory Shape.unit() = Circle.unit;\n"
+        "}\n"
+        "class Circle extends Shape {\n"
+        "  const Circle.unit();\n"
+        "}\n"
+        "class Game {\n"
+        "  factory Game.fromPosition(MyBuf buf) {\n"
+        "    Rules.isInCheck();\n"
+        "    buf..write('x')..clear();\n"
+        "    return Game._();\n"
+        "  }\n"
+        "  Game._();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    store, result, _ = index_project(root)
+    assert result.state == "hoan_tat"
+    calls = {(r[0], r[1]) for r in store.conn.execute(
+        "SELECT a.id_nut, b.id_nut FROM canh c JOIN nut a ON a.ma_nut = c.ma_nut_nguon"
+        " JOIN nut b ON b.ma_nut = c.ma_nut_dich WHERE c.loai_canh = 'CALLS'"
+    )}
+    assert ("lib/game.dart::Game.fromPosition#method", "lib/rules.dart::Rules.isInCheck#method") in calls
+    assert ("lib/game.dart::Game.fromPosition#method", "lib/buf.dart::MyBuf.write#method") in calls
+    assert ("lib/game.dart::Game.fromPosition#method", "lib/buf.dart::MyBuf.clear#method") in calls
+    assert ("lib/game.dart::Game.fromPosition#method", "lib/game.dart::Game._#method") in calls
+    assert ("lib/game.dart::Shape.unit#method", "lib/game.dart::Circle.unit#method") in calls
