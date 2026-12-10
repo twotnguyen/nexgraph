@@ -1,51 +1,278 @@
 {
-  "schema_version": "e3-impact-result-v1",
-  "generated_at_utc": "2026-12-08T08:37:45Z",
-  "reviewer_status": "approved",
-  "notice": "Kết quả chính thức sau khi Nguyễn Ngọc Tình đã duyệt đáp án.",
+  "schema_version": "e3-impact-result-v2",
+  "generated_at_utc": "2026-12-10T13:20:34Z",
+  "reviewer_status": "partial_approved_10_of_14",
   "environment": {
-    "nexgraph_commit": "e026110ea00e15575f42b33723c9fe211da46c75",
+    "nexgraph_commit": "4f7a240ae6a2ec390388cfd7b335803f308afc41",
     "nexgraph_pipeline_env": null,
     "python": "3.12.16",
     "platform": "macOS-15.7.3-arm64-arm-64bit",
     "machine": "arm64",
-    "ground_truth_file": "bo-de-va-dap-an-nhap.json",
-    "ground_truth_sha256": "96fe843f1eaae8f3436335650031bdf7ebd108b2502976da61f993340feb32cc"
+    "ground_truth_file": "bo-de-14-ca.json",
+    "ground_truth_sha256": "8e0a5e48139edbb3d30063faf316e8d4327e2232dbc4a4b55b7441accd99c7c4"
   },
   "repositories_indexed": {
-    "ecommerce-backend-nestjs": {
+    "TS-S": {
       "report_alias": "TS-S",
       "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
       "pipeline_used": "legacy",
-      "index_s": 2.251,
+      "index_s": 2.198,
       "files": 280,
       "nodes_total": 1253,
-      "edges_total": 2986,
+      "edges_total": 2997,
       "stale_after_index": false
     },
-    "Bot_Albion_TNC": {
+    "PY-S": {
       "report_alias": "PY-S",
       "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
       "pipeline_used": "legacy",
-      "index_s": 3.7,
+      "index_s": 3.592,
       "files": 125,
       "nodes_total": 925,
-      "edges_total": 1736,
+      "edges_total": 1743,
       "stale_after_index": false
     },
-    "staruml-plantuml-importer": {
+    "JS-S": {
       "report_alias": "JS-S",
       "commit": "760b83303b8747a34e7998ee0a0eb74dc1b0cae0",
       "pipeline_used": "legacy",
-      "index_s": 2.934,
+      "index_s": 2.878,
       "files": 45,
       "nodes_total": 244,
-      "edges_total": 549,
+      "edges_total": 558,
+      "stale_after_index": false
+    },
+    "DART-S": {
+      "report_alias": "DART-S",
+      "commit": null,
+      "pipeline_used": "legacy",
+      "index_s": 1.577,
+      "files": 110,
+      "nodes_total": 1583,
+      "edges_total": 4007,
+      "stale_after_index": false
+    },
+    "CS-S": {
+      "report_alias": "CS-S",
+      "commit": "95b66e3392a33ec6150cbb2a18b2efaa99cabf76",
+      "pipeline_used": "legacy",
+      "index_s": 9.511,
+      "files": 598,
+      "nodes_total": 6787,
+      "edges_total": 15472,
       "stale_after_index": false
     }
   },
   "summary": {
     "overall": {
+      "changed_nodes": {
+        "micro": {
+          "tp": 19,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "macro_f1_supported": 1.0,
+        "supported_cases": 14,
+        "exact_match_cases": 14,
+        "total_cases": 14
+      },
+      "impacted_symbols": {
+        "micro": {
+          "tp": 80,
+          "fp": 4,
+          "fn": 20,
+          "precision": 0.9524,
+          "recall": 0.8,
+          "f1": 0.8696
+        },
+        "macro_f1_supported": 0.8595,
+        "supported_cases": 14,
+        "exact_match_cases": 10,
+        "total_cases": 14
+      },
+      "impacted_files": {
+        "micro": {
+          "tp": 50,
+          "fp": 8,
+          "fn": 3,
+          "precision": 0.8621,
+          "recall": 0.9434,
+          "f1": 0.9009
+        },
+        "macro_f1_supported": 0.9301,
+        "supported_cases": 11,
+        "exact_match_cases": 11,
+        "total_cases": 14
+      },
+      "impacted_all": {
+        "micro": {
+          "tp": 130,
+          "fp": 12,
+          "fn": 23,
+          "precision": 0.9155,
+          "recall": 0.8497,
+          "f1": 0.8814
+        },
+        "macro_f1_supported": 0.8765,
+        "supported_cases": 14,
+        "exact_match_cases": 9,
+        "total_cases": 14
+      },
+      "test_files": {
+        "micro": {
+          "tp": 16,
+          "fp": 9,
+          "fn": 3,
+          "precision": 0.64,
+          "recall": 0.8421,
+          "f1": 0.7273
+        },
+        "macro_f1_supported": 0.7294,
+        "supported_cases": 7,
+        "exact_match_cases": 8,
+        "total_cases": 14
+      },
+      "test_gaps": {
+        "micro": {
+          "tp": 6,
+          "fp": 1,
+          "fn": 1,
+          "precision": 0.8571,
+          "recall": 0.8571,
+          "f1": 0.8571
+        },
+        "macro_f1_supported": 0.8571,
+        "supported_cases": 7,
+        "exact_match_cases": 12,
+        "total_cases": 14
+      },
+      "test_gap_binary": {
+        "tp": 6,
+        "fp": 1,
+        "fn": 1,
+        "tn": 6,
+        "accuracy": 0.8571,
+        "precision": 0.8571,
+        "recall": 0.8571,
+        "f1": 0.8571
+      },
+      "impacted_symbols_by_hop": {
+        "hop1_found": 51,
+        "hop1_expected": 57,
+        "hop1_recall": 0.8947,
+        "hop2_found": 29,
+        "hop2_expected": 43,
+        "hop2_recall": 0.6744
+      }
+    },
+    "overall_14": {
+      "changed_nodes": {
+        "micro": {
+          "tp": 19,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "macro_f1_supported": 1.0,
+        "supported_cases": 14,
+        "exact_match_cases": 14,
+        "total_cases": 14
+      },
+      "impacted_symbols": {
+        "micro": {
+          "tp": 80,
+          "fp": 4,
+          "fn": 20,
+          "precision": 0.9524,
+          "recall": 0.8,
+          "f1": 0.8696
+        },
+        "macro_f1_supported": 0.8595,
+        "supported_cases": 14,
+        "exact_match_cases": 10,
+        "total_cases": 14
+      },
+      "impacted_files": {
+        "micro": {
+          "tp": 50,
+          "fp": 8,
+          "fn": 3,
+          "precision": 0.8621,
+          "recall": 0.9434,
+          "f1": 0.9009
+        },
+        "macro_f1_supported": 0.9301,
+        "supported_cases": 11,
+        "exact_match_cases": 11,
+        "total_cases": 14
+      },
+      "impacted_all": {
+        "micro": {
+          "tp": 130,
+          "fp": 12,
+          "fn": 23,
+          "precision": 0.9155,
+          "recall": 0.8497,
+          "f1": 0.8814
+        },
+        "macro_f1_supported": 0.8765,
+        "supported_cases": 14,
+        "exact_match_cases": 9,
+        "total_cases": 14
+      },
+      "test_files": {
+        "micro": {
+          "tp": 16,
+          "fp": 9,
+          "fn": 3,
+          "precision": 0.64,
+          "recall": 0.8421,
+          "f1": 0.7273
+        },
+        "macro_f1_supported": 0.7294,
+        "supported_cases": 7,
+        "exact_match_cases": 8,
+        "total_cases": 14
+      },
+      "test_gaps": {
+        "micro": {
+          "tp": 6,
+          "fp": 1,
+          "fn": 1,
+          "precision": 0.8571,
+          "recall": 0.8571,
+          "f1": 0.8571
+        },
+        "macro_f1_supported": 0.8571,
+        "supported_cases": 7,
+        "exact_match_cases": 12,
+        "total_cases": 14
+      },
+      "test_gap_binary": {
+        "tp": 6,
+        "fp": 1,
+        "fn": 1,
+        "tn": 6,
+        "accuracy": 0.8571,
+        "precision": 0.8571,
+        "recall": 0.8571,
+        "f1": 0.8571
+      },
+      "impacted_symbols_by_hop": {
+        "hop1_found": 51,
+        "hop1_expected": 57,
+        "hop1_recall": 0.8947,
+        "hop2_found": 29,
+        "hop2_expected": 43,
+        "hop2_recall": 0.6744
+      }
+    },
+    "overall_10_original": {
       "changed_nodes": {
         "micro": {
           "tp": 12,
@@ -104,41 +331,41 @@
       },
       "test_files": {
         "micro": {
-          "tp": 7,
-          "fp": 4,
-          "fn": 8,
-          "precision": 0.6364,
-          "recall": 0.4667,
-          "f1": 0.5385
+          "tp": 12,
+          "fp": 8,
+          "fn": 3,
+          "precision": 0.6,
+          "recall": 0.8,
+          "f1": 0.6857
         },
-        "macro_f1_supported": 0.4482,
+        "macro_f1_supported": 0.7028,
         "supported_cases": 6,
-        "exact_match_cases": 4,
+        "exact_match_cases": 5,
         "total_cases": 10
       },
       "test_gaps": {
         "micro": {
           "tp": 3,
-          "fp": 4,
+          "fp": 1,
           "fn": 1,
-          "precision": 0.4286,
+          "precision": 0.75,
           "recall": 0.75,
-          "f1": 0.5455
+          "f1": 0.75
         },
         "macro_f1_supported": 0.75,
         "supported_cases": 4,
-        "exact_match_cases": 5,
+        "exact_match_cases": 8,
         "total_cases": 10
       },
       "test_gap_binary": {
         "tp": 3,
-        "fp": 4,
+        "fp": 1,
         "fn": 1,
-        "tn": 2,
-        "accuracy": 0.5,
-        "precision": 0.4286,
+        "tn": 5,
+        "accuracy": 0.8,
+        "precision": 0.75,
         "recall": 0.75,
-        "f1": 0.5455
+        "f1": 0.75
       },
       "impacted_symbols_by_hop": {
         "hop1_found": 44,
@@ -147,23 +374,321 @@
         "hop2_found": 23,
         "hop2_expected": 30,
         "hop2_recall": 0.7667
+      }
+    },
+    "overall_4_new_dart_csharp": {
+      "changed_nodes": {
+        "micro": {
+          "tp": 7,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "macro_f1_supported": 1.0,
+        "supported_cases": 4,
+        "exact_match_cases": 4,
+        "total_cases": 4
       },
-      "test_symbols_python_only": {
+      "impacted_symbols": {
+        "micro": {
+          "tp": 13,
+          "fp": 0,
+          "fn": 10,
+          "precision": 1.0,
+          "recall": 0.5652,
+          "f1": 0.7222
+        },
+        "macro_f1_supported": 0.8214,
+        "supported_cases": 4,
+        "exact_match_cases": 3,
+        "total_cases": 4
+      },
+      "impacted_files": {
+        "micro": {
+          "tp": 15,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "macro_f1_supported": 1.0,
+        "supported_cases": 2,
+        "exact_match_cases": 4,
+        "total_cases": 4
+      },
+      "impacted_all": {
+        "micro": {
+          "tp": 28,
+          "fp": 0,
+          "fn": 10,
+          "precision": 1.0,
+          "recall": 0.7368,
+          "f1": 0.8485
+        },
+        "macro_f1_supported": 0.8214,
+        "supported_cases": 4,
+        "exact_match_cases": 3,
+        "total_cases": 4
+      },
+      "test_files": {
+        "micro": {
+          "tp": 4,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.8,
+          "recall": 1.0,
+          "f1": 0.8889
+        },
+        "macro_f1_supported": 0.8889,
+        "supported_cases": 1,
+        "exact_match_cases": 3,
+        "total_cases": 4
+      },
+      "test_gaps": {
         "micro": {
           "tp": 3,
           "fp": 0,
-          "fn": 12,
+          "fn": 0,
           "precision": 1.0,
-          "recall": 0.2,
-          "f1": 0.3333
+          "recall": 1.0,
+          "f1": 1.0
         },
-        "macro_f1_supported": 0.3333,
+        "macro_f1_supported": 1.0,
         "supported_cases": 3,
-        "exact_match_cases": 1,
-        "total_cases": 3
+        "exact_match_cases": 4,
+        "total_cases": 4
+      },
+      "test_gap_binary": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "tn": 1,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "impacted_symbols_by_hop": {
+        "hop1_found": 7,
+        "hop1_expected": 10,
+        "hop1_recall": 0.7,
+        "hop2_found": 6,
+        "hop2_expected": 13,
+        "hop2_recall": 0.4615
       }
     },
     "by_language": {
+      "csharp": {
+        "changed_nodes": {
+          "micro": {
+            "tp": 4,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "macro_f1_supported": 1.0,
+          "supported_cases": 2,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "impacted_symbols": {
+          "micro": {
+            "tp": 6,
+            "fp": 0,
+            "fn": 10,
+            "precision": 1.0,
+            "recall": 0.375,
+            "f1": 0.5455
+          },
+          "macro_f1_supported": 0.6429,
+          "supported_cases": 2,
+          "exact_match_cases": 1,
+          "total_cases": 2
+        },
+        "impacted_files": {
+          "micro": {
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "precision": null,
+            "recall": null,
+            "f1": null
+          },
+          "macro_f1_supported": null,
+          "supported_cases": 0,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "impacted_all": {
+          "micro": {
+            "tp": 6,
+            "fp": 0,
+            "fn": 10,
+            "precision": 1.0,
+            "recall": 0.375,
+            "f1": 0.5455
+          },
+          "macro_f1_supported": 0.6429,
+          "supported_cases": 2,
+          "exact_match_cases": 1,
+          "total_cases": 2
+        },
+        "test_files": {
+          "micro": {
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "precision": null,
+            "recall": null,
+            "f1": null
+          },
+          "macro_f1_supported": null,
+          "supported_cases": 0,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "test_gaps": {
+          "micro": {
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "macro_f1_supported": 1.0,
+          "supported_cases": 2,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "test_gap_binary": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "impacted_symbols_by_hop": {
+          "hop1_found": 3,
+          "hop1_expected": 6,
+          "hop1_recall": 0.5,
+          "hop2_found": 3,
+          "hop2_expected": 10,
+          "hop2_recall": 0.3
+        }
+      },
+      "dart": {
+        "changed_nodes": {
+          "micro": {
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "macro_f1_supported": 1.0,
+          "supported_cases": 2,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "impacted_symbols": {
+          "micro": {
+            "tp": 7,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "macro_f1_supported": 1.0,
+          "supported_cases": 2,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "impacted_files": {
+          "micro": {
+            "tp": 15,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "macro_f1_supported": 1.0,
+          "supported_cases": 2,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "impacted_all": {
+          "micro": {
+            "tp": 22,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "macro_f1_supported": 1.0,
+          "supported_cases": 2,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "test_files": {
+          "micro": {
+            "tp": 4,
+            "fp": 1,
+            "fn": 0,
+            "precision": 0.8,
+            "recall": 1.0,
+            "f1": 0.8889
+          },
+          "macro_f1_supported": 0.8889,
+          "supported_cases": 1,
+          "exact_match_cases": 1,
+          "total_cases": 2
+        },
+        "test_gaps": {
+          "micro": {
+            "tp": 1,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "macro_f1_supported": 1.0,
+          "supported_cases": 1,
+          "exact_match_cases": 2,
+          "total_cases": 2
+        },
+        "test_gap_binary": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "impacted_symbols_by_hop": {
+          "hop1_found": 4,
+          "hop1_expected": 4,
+          "hop1_recall": 1.0,
+          "hop2_found": 3,
+          "hop2_expected": 3,
+          "hop2_recall": 1.0
+        }
+      },
       "javascript": {
         "changed_nodes": {
           "micro": {
@@ -223,16 +748,16 @@
         },
         "test_files": {
           "micro": {
-            "tp": 4,
-            "fp": 3,
-            "fn": 1,
-            "precision": 0.5714,
-            "recall": 0.8,
-            "f1": 0.6667
+            "tp": 5,
+            "fp": 4,
+            "fn": 0,
+            "precision": 0.5556,
+            "recall": 1.0,
+            "f1": 0.7143
           },
-          "macro_f1_supported": 0.8889,
+          "macro_f1_supported": 1.0,
           "supported_cases": 1,
-          "exact_match_cases": 0,
+          "exact_match_cases": 1,
           "total_cases": 2
         },
         "test_gaps": {
@@ -327,14 +852,14 @@
         },
         "test_files": {
           "micro": {
-            "tp": 1,
-            "fp": 0,
-            "fn": 6,
-            "precision": 1.0,
-            "recall": 0.1429,
-            "f1": 0.25
+            "tp": 4,
+            "fp": 2,
+            "fn": 3,
+            "precision": 0.6667,
+            "recall": 0.5714,
+            "f1": 0.6154
           },
-          "macro_f1_supported": 0.3333,
+          "macro_f1_supported": 0.5833,
           "supported_cases": 3,
           "exact_match_cases": 2,
           "total_cases": 4
@@ -342,26 +867,26 @@
         "test_gaps": {
           "micro": {
             "tp": 1,
-            "fp": 2,
+            "fp": 1,
             "fn": 0,
-            "precision": 0.3333,
+            "precision": 0.5,
             "recall": 1.0,
-            "f1": 0.5
+            "f1": 0.6667
           },
           "macro_f1_supported": 1.0,
           "supported_cases": 1,
-          "exact_match_cases": 2,
+          "exact_match_cases": 3,
           "total_cases": 4
         },
         "test_gap_binary": {
           "tp": 1,
-          "fp": 2,
+          "fp": 1,
           "fn": 0,
-          "tn": 1,
-          "accuracy": 0.5,
-          "precision": 0.3333,
+          "tn": 2,
+          "accuracy": 0.75,
+          "precision": 0.5,
           "recall": 1.0,
-          "f1": 0.5
+          "f1": 0.6667
         },
         "impacted_symbols_by_hop": {
           "hop1_found": 30,
@@ -370,20 +895,6 @@
           "hop2_found": 9,
           "hop2_expected": 15,
           "hop2_recall": 0.6
-        },
-        "test_symbols_python_only": {
-          "micro": {
-            "tp": 3,
-            "fp": 0,
-            "fn": 12,
-            "precision": 1.0,
-            "recall": 0.2,
-            "f1": 0.3333
-          },
-          "macro_f1_supported": 0.3333,
-          "supported_cases": 3,
-          "exact_match_cases": 1,
-          "total_cases": 3
         }
       },
       "typescript": {
@@ -445,14 +956,14 @@
         },
         "test_files": {
           "micro": {
-            "tp": 2,
-            "fp": 1,
-            "fn": 1,
-            "precision": 0.6667,
-            "recall": 0.6667,
-            "f1": 0.6667
+            "tp": 3,
+            "fp": 2,
+            "fn": 0,
+            "precision": 0.6,
+            "recall": 1.0,
+            "f1": 0.75
           },
-          "macro_f1_supported": 0.4,
+          "macro_f1_supported": 0.7333,
           "supported_cases": 2,
           "exact_match_cases": 2,
           "total_cases": 4
@@ -460,26 +971,26 @@
         "test_gaps": {
           "micro": {
             "tp": 2,
-            "fp": 2,
+            "fp": 0,
             "fn": 0,
-            "precision": 0.5,
+            "precision": 1.0,
             "recall": 1.0,
-            "f1": 0.6667
+            "f1": 1.0
           },
           "macro_f1_supported": 1.0,
           "supported_cases": 2,
-          "exact_match_cases": 2,
+          "exact_match_cases": 4,
           "total_cases": 4
         },
         "test_gap_binary": {
           "tp": 2,
-          "fp": 2,
+          "fp": 0,
           "fn": 0,
-          "tn": 0,
-          "accuracy": 0.5,
-          "precision": 0.5,
+          "tn": 2,
+          "accuracy": 1.0,
+          "precision": 1.0,
           "recall": 1.0,
-          "f1": 0.6667
+          "f1": 1.0
         },
         "impacted_symbols_by_hop": {
           "hop1_found": 12,
@@ -495,15 +1006,13 @@
   "cases": [
     {
       "id": "E3-01",
-      "repo": "ecommerce-backend-nestjs",
-      "report_alias": "TS-S",
       "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
       "language": "typescript",
       "category": "leaf_method_builtin_name_di_multi_hop_covered",
       "file": "src/common/utils/string-util/string-util.service.ts",
       "edit_line": 10,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 153.25,
+      "changes_elapsed_ms": 118.45,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -869,14 +1378,7 @@
             "file": "src/common/utils/string-util/string-util.service.spec.ts"
           }
         ],
-        "test_gaps": [
-          {
-            "id": "src/common/utils/string-util/string-util.service.ts::StringUtilService.hash#method",
-            "kind": "method",
-            "qualified_name": "StringUtilService.hash",
-            "file": "src/common/utils/string-util/string-util.service.ts"
-          }
-        ]
+        "test_gaps": []
       },
       "hop_recall": {
         "hop1_expected": 5,
@@ -1044,32 +1546,30 @@
         },
         "test_gaps": {
           "tp": 0,
-          "fp": 1,
+          "fp": 0,
           "fn": 0,
-          "precision": 0.0,
+          "precision": null,
           "recall": null,
-          "f1": 0.0,
+          "f1": null,
           "expected_count": 0,
-          "actual_count": 1,
+          "actual_count": 0,
           "tp_items": [],
-          "fp_items": [
-            "src/common/utils/string-util/string-util.service.ts::StringUtilService.hash#method"
-          ],
+          "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "TS-S",
+      "report_alias": "TS-S"
     },
     {
       "id": "E3-02",
-      "repo": "ecommerce-backend-nestjs",
-      "report_alias": "TS-S",
       "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
       "language": "typescript",
       "category": "leaf_top_level_function_multi_hop_test_gap",
       "file": "src/apps/payments/utils/vnpay.util.ts",
       "edit_line": 7,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 88.12,
+      "changes_elapsed_ms": 108.27,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -1302,19 +1802,19 @@
           "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "TS-S",
+      "report_alias": "TS-S"
     },
     {
       "id": "E3-03",
-      "repo": "ecommerce-backend-nestjs",
-      "report_alias": "TS-S",
       "commit": "d11f4ef7d906ba514cf9e3c2234116ad49789ee7",
       "language": "typescript",
       "category": "leaf_cross_file_util_indirect_test",
       "file": "src/common/utils/data-format/data-fomat.util.ts",
       "edit_line": 11,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 92.78,
+      "changes_elapsed_ms": 92.85,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -1396,15 +1896,21 @@
             "hops": 1
           }
         ],
-        "tests": [],
-        "test_gaps": [
+        "tests": [
           {
-            "id": "src/common/utils/data-format/data-fomat.util.ts::parseAttributes#function",
-            "kind": "function",
-            "qualified_name": "parseAttributes",
-            "file": "src/common/utils/data-format/data-fomat.util.ts"
+            "id": "src/apps/product-images/product-images.service.spec.ts#file",
+            "kind": "file",
+            "qualified_name": "src/apps/product-images/product-images.service.spec.ts",
+            "file": "src/apps/product-images/product-images.service.spec.ts"
+          },
+          {
+            "id": "src/apps/product-variants/product-variants.service.spec.ts#file",
+            "kind": "file",
+            "qualified_name": "src/apps/product-variants/product-variants.service.spec.ts",
+            "file": "src/apps/product-variants/product-variants.service.spec.ts"
           }
-        ]
+        ],
+        "test_gaps": []
       },
       "hop_recall": {
         "hop1_expected": 1,
@@ -1483,19 +1989,21 @@
           "fn_items": []
         },
         "test_files": {
-          "tp": 0,
-          "fp": 0,
-          "fn": 1,
-          "precision": null,
-          "recall": 0.0,
-          "f1": 0.0,
+          "tp": 1,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6667,
           "expected_count": 1,
-          "actual_count": 0,
-          "tp_items": [],
-          "fp_items": [],
-          "fn_items": [
+          "actual_count": 2,
+          "tp_items": [
             "src/apps/product-variants/product-variants.service.spec.ts"
-          ]
+          ],
+          "fp_items": [
+            "src/apps/product-images/product-images.service.spec.ts"
+          ],
+          "fn_items": []
         },
         "test_symbols": {
           "tp": 0,
@@ -1512,32 +2020,30 @@
         },
         "test_gaps": {
           "tp": 0,
-          "fp": 1,
+          "fp": 0,
           "fn": 0,
-          "precision": 0.0,
+          "precision": null,
           "recall": null,
-          "f1": 0.0,
+          "f1": null,
           "expected_count": 0,
-          "actual_count": 1,
+          "actual_count": 0,
           "tp_items": [],
-          "fp_items": [
-            "src/common/utils/data-format/data-fomat.util.ts::parseAttributes#function"
-          ],
+          "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "TS-S",
+      "report_alias": "TS-S"
     },
     {
       "id": "E3-04",
-      "repo": "Bot_Albion_TNC",
-      "report_alias": "PY-S",
       "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
       "language": "typescript",
       "category": "leaf_ts_path_alias_cross_file_test_gap",
       "file": "web_dashboard/src/lib/reloadBots.ts",
       "edit_line": 9,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 85.75,
+      "changes_elapsed_ms": 91.33,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -1782,19 +2288,19 @@
           "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "PY-S",
+      "report_alias": "PY-S"
     },
     {
       "id": "E3-05",
-      "repo": "staruml-plantuml-importer",
-      "report_alias": "JS-S",
       "commit": "760b83303b8747a34e7998ee0a0eb74dc1b0cae0",
       "language": "javascript",
       "category": "leaf_js_commonjs_multi_hop_covered",
       "file": "utils/input-guard.js",
       "edit_line": 19,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 91.18,
+      "changes_elapsed_ms": 91.87,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -1888,6 +2394,12 @@
             "kind": "file",
             "qualified_name": "test/run_preview_security_test.js",
             "file": "test/run_preview_security_test.js"
+          },
+          {
+            "id": "test/run_regression_tests.js#file",
+            "kind": "file",
+            "qualified_name": "test/run_regression_tests.js",
+            "file": "test/run_regression_tests.js"
           }
         ],
         "test_gaps": []
@@ -1974,24 +2486,23 @@
           ]
         },
         "test_files": {
-          "tp": 4,
+          "tp": 5,
           "fp": 0,
-          "fn": 1,
+          "fn": 0,
           "precision": 1.0,
-          "recall": 0.8,
-          "f1": 0.8889,
+          "recall": 1.0,
+          "f1": 1.0,
           "expected_count": 5,
-          "actual_count": 4,
+          "actual_count": 5,
           "tp_items": [
             "test/run_import_guard_integration_test.js",
             "test/run_import_warning_integration_test.js",
             "test/run_input_guard_test.js",
-            "test/run_preview_security_test.js"
+            "test/run_preview_security_test.js",
+            "test/run_regression_tests.js"
           ],
           "fp_items": [],
-          "fn_items": [
-            "test/run_regression_tests.js"
-          ]
+          "fn_items": []
         },
         "test_symbols": {
           "tp": 0,
@@ -2019,19 +2530,19 @@
           "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "JS-S",
+      "report_alias": "JS-S"
     },
     {
       "id": "E3-06",
-      "repo": "staruml-plantuml-importer",
-      "report_alias": "JS-S",
       "commit": "760b83303b8747a34e7998ee0a0eb74dc1b0cae0",
       "language": "javascript",
       "category": "leaf_js_commonjs_internal_chain_test_gap",
       "file": "utils/dialog-helper.js",
       "edit_line": 9,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 197.44,
+      "changes_elapsed_ms": 200.39,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -2111,6 +2622,12 @@
             "kind": "file",
             "qualified_name": "test/run_preview_security_test.js",
             "file": "test/run_preview_security_test.js"
+          },
+          {
+            "id": "test/run_regression_tests.js#file",
+            "kind": "file",
+            "qualified_name": "test/run_regression_tests.js",
+            "file": "test/run_regression_tests.js"
           }
         ],
         "test_gaps": []
@@ -2189,18 +2706,19 @@
         },
         "test_files": {
           "tp": 0,
-          "fp": 3,
+          "fp": 4,
           "fn": 0,
           "precision": 0.0,
           "recall": null,
           "f1": 0.0,
           "expected_count": 0,
-          "actual_count": 3,
+          "actual_count": 4,
           "tp_items": [],
           "fp_items": [
             "test/run_import_guard_integration_test.js",
             "test/run_import_warning_integration_test.js",
-            "test/run_preview_security_test.js"
+            "test/run_preview_security_test.js",
+            "test/run_regression_tests.js"
           ],
           "fn_items": []
         },
@@ -2232,19 +2750,19 @@
             "utils/dialog-helper.js::encode6bit#function"
           ]
         }
-      }
+      },
+      "repo": "JS-S",
+      "report_alias": "JS-S"
     },
     {
       "id": "E3-07",
-      "repo": "Bot_Albion_TNC",
-      "report_alias": "PY-S",
       "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
       "language": "python",
       "category": "leaf_python_high_fanin_syspath_imports",
       "file": "bot/core/permissions.py",
       "edit_line": 4,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 79.58,
+      "changes_elapsed_ms": 100.36,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -2759,15 +3277,201 @@
             "hops": 1
           }
         ],
-        "tests": [],
-        "test_gaps": [
+        "tests": [
           {
-            "id": "bot/core/permissions.py::is_officer#function",
+            "id": "bot/tests/test_config_concurrency.py::exercise#function",
             "kind": "function",
-            "qualified_name": "is_officer",
-            "file": "bot/core/permissions.py"
+            "qualified_name": "exercise",
+            "file": "bot/tests/test_config_concurrency.py"
+          },
+          {
+            "id": "bot/tests/test_config_concurrency.py::exercise@62#function",
+            "kind": "function",
+            "qualified_name": "exercise",
+            "file": "bot/tests/test_config_concurrency.py"
+          },
+          {
+            "id": "bot/tests/test_corebank_logic.py::test_corebank_on_message_single_image_reacts_in_order#function",
+            "kind": "function",
+            "qualified_name": "test_corebank_on_message_single_image_reacts_in_order",
+            "file": "bot/tests/test_corebank_logic.py"
+          },
+          {
+            "id": "bot/tests/test_corebank_logic.py::test_corebank_on_message_not_core_channel_no_react#function",
+            "kind": "function",
+            "qualified_name": "test_corebank_on_message_not_core_channel_no_react",
+            "file": "bot/tests/test_corebank_logic.py"
+          },
+          {
+            "id": "bot/tests/test_corebank_logic.py::test_corebank_on_message_auto_react_off_no_react#function",
+            "kind": "function",
+            "qualified_name": "test_corebank_on_message_auto_react_off_no_react",
+            "file": "bot/tests/test_corebank_logic.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@52#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@100#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@127#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@204#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@224#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@339#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@360#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@388#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@408#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@441#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@472#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@510#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_discord_workflows.py::run@538#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_discord_workflows.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::test_core_unknown_bank_result_is_claimed_once_and_not_retried#function",
+            "kind": "function",
+            "qualified_name": "test_core_unknown_bank_result_is_claimed_once_and_not_retried",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::test_refund_uses_credited_ledger_snapshot_after_emoji_removed#function",
+            "kind": "function",
+            "qualified_name": "test_refund_uses_credited_ledger_snapshot_after_emoji_removed",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::test_split_attachment_failure_keeps_original_message#function",
+            "kind": "function",
+            "qualified_name": "test_split_attachment_failure_keeps_original_message",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::test_core_config_reload_refreshes_real_cached_values#function",
+            "kind": "function",
+            "qualified_name": "test_core_config_reload_refreshes_real_cached_values",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::test_core_credit_without_token_never_claims_or_calls_provider#function",
+            "kind": "function",
+            "qualified_name": "test_core_credit_without_token_never_claims_or_calls_provider",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::test_core_setup_acknowledges_before_config_persistence#function",
+            "kind": "function",
+            "qualified_name": "test_core_setup_acknowledges_before_config_persistence",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::test_sp_update_acknowledges_before_download_and_atomic_import#function",
+            "kind": "function",
+            "qualified_name": "test_sp_update_acknowledges_before_download_and_atomic_import",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_financial_invariants.py::exercise@410#function",
+            "kind": "function",
+            "qualified_name": "exercise",
+            "file": "bot/tests/test_financial_invariants.py"
+          },
+          {
+            "id": "bot/tests/test_onboarding_logic.py::run#function",
+            "kind": "function",
+            "qualified_name": "run",
+            "file": "bot/tests/test_onboarding_logic.py"
+          },
+          {
+            "id": "bot/tests/test_onboarding_logic.py::test_officer_approval_views_keep_per_application_state#function",
+            "kind": "function",
+            "qualified_name": "test_officer_approval_views_keep_per_application_state",
+            "file": "bot/tests/test_onboarding_logic.py"
+          },
+          {
+            "id": "bot/tests/test_onboarding_logic.py::test_cog_load_restores_message_bound_approval_view#function",
+            "kind": "function",
+            "qualified_name": "test_cog_load_restores_message_bound_approval_view",
+            "file": "bot/tests/test_onboarding_logic.py"
+          },
+          {
+            "id": "bot/tests/test_onboarding_logic.py::test_validate_form_short_form#function",
+            "kind": "function",
+            "qualified_name": "test_validate_form_short_form",
+            "file": "bot/tests/test_onboarding_logic.py"
+          },
+          {
+            "id": "bot/tests/test_onboarding_logic.py::test_validate_form_ok#function",
+            "kind": "function",
+            "qualified_name": "test_validate_form_ok",
+            "file": "bot/tests/test_onboarding_logic.py"
           }
-        ]
+        ],
+        "test_gaps": []
       },
       "hop_recall": {
         "hop1_expected": 27,
@@ -2934,72 +3638,103 @@
           "fn_items": []
         },
         "test_files": {
-          "tp": 0,
-          "fp": 0,
-          "fn": 3,
-          "precision": null,
-          "recall": 0.0,
-          "f1": 0.0,
+          "tp": 3,
+          "fp": 2,
+          "fn": 0,
+          "precision": 0.6,
+          "recall": 1.0,
+          "f1": 0.75,
           "expected_count": 3,
-          "actual_count": 0,
-          "tp_items": [],
-          "fp_items": [],
-          "fn_items": [
+          "actual_count": 5,
+          "tp_items": [
             "bot/tests/test_config_concurrency.py",
             "bot/tests/test_discord_workflows.py",
             "bot/tests/test_financial_invariants.py"
-          ]
+          ],
+          "fp_items": [
+            "bot/tests/test_corebank_logic.py",
+            "bot/tests/test_onboarding_logic.py"
+          ],
+          "fn_items": []
         },
         "test_symbols": {
-          "tp": 0,
-          "fp": 0,
-          "fn": 8,
-          "precision": null,
-          "recall": 0.0,
-          "f1": 0.0,
+          "tp": 4,
+          "fp": 28,
+          "fn": 4,
+          "precision": 0.125,
+          "recall": 0.5,
+          "f1": 0.2,
           "expected_count": 8,
-          "actual_count": 0,
-          "tp_items": [],
-          "fp_items": [],
-          "fn_items": [
-            "bot/tests/test_config_concurrency.py::test_guild_id_and_region_edits_survive_overlap#function",
-            "bot/tests/test_config_concurrency.py::test_tts_independent_name_and_rejoin_edits_survive_overlap#function",
-            "bot/tests/test_discord_workflows.py::test_guildconfig_acknowledges_before_storage_read_and_write#function",
-            "bot/tests/test_discord_workflows.py::test_utconfig_acknowledges_before_storage_read_and_write#function",
+          "actual_count": 32,
+          "tp_items": [
             "bot/tests/test_financial_invariants.py::test_core_credit_without_token_never_claims_or_calls_provider#function",
             "bot/tests/test_financial_invariants.py::test_core_setup_acknowledges_before_config_persistence#function",
             "bot/tests/test_financial_invariants.py::test_core_unknown_bank_result_is_claimed_once_and_not_retried#function",
             "bot/tests/test_financial_invariants.py::test_refund_uses_credited_ledger_snapshot_after_emoji_removed#function"
+          ],
+          "fp_items": [
+            "bot/tests/test_config_concurrency.py::exercise#function",
+            "bot/tests/test_config_concurrency.py::exercise@62#function",
+            "bot/tests/test_corebank_logic.py::test_corebank_on_message_auto_react_off_no_react#function",
+            "bot/tests/test_corebank_logic.py::test_corebank_on_message_not_core_channel_no_react#function",
+            "bot/tests/test_corebank_logic.py::test_corebank_on_message_single_image_reacts_in_order#function",
+            "bot/tests/test_discord_workflows.py::run#function",
+            "bot/tests/test_discord_workflows.py::run@100#function",
+            "bot/tests/test_discord_workflows.py::run@127#function",
+            "bot/tests/test_discord_workflows.py::run@204#function",
+            "bot/tests/test_discord_workflows.py::run@224#function",
+            "bot/tests/test_discord_workflows.py::run@339#function",
+            "bot/tests/test_discord_workflows.py::run@360#function",
+            "bot/tests/test_discord_workflows.py::run@388#function",
+            "bot/tests/test_discord_workflows.py::run@408#function",
+            "bot/tests/test_discord_workflows.py::run@441#function",
+            "bot/tests/test_discord_workflows.py::run@472#function",
+            "bot/tests/test_discord_workflows.py::run@510#function",
+            "bot/tests/test_discord_workflows.py::run@52#function",
+            "bot/tests/test_discord_workflows.py::run@538#function",
+            "bot/tests/test_financial_invariants.py::exercise@410#function",
+            "bot/tests/test_financial_invariants.py::test_core_config_reload_refreshes_real_cached_values#function",
+            "bot/tests/test_financial_invariants.py::test_sp_update_acknowledges_before_download_and_atomic_import#function",
+            "bot/tests/test_financial_invariants.py::test_split_attachment_failure_keeps_original_message#function",
+            "bot/tests/test_onboarding_logic.py::run#function",
+            "bot/tests/test_onboarding_logic.py::test_cog_load_restores_message_bound_approval_view#function",
+            "bot/tests/test_onboarding_logic.py::test_officer_approval_views_keep_per_application_state#function",
+            "bot/tests/test_onboarding_logic.py::test_validate_form_ok#function",
+            "bot/tests/test_onboarding_logic.py::test_validate_form_short_form#function"
+          ],
+          "fn_items": [
+            "bot/tests/test_config_concurrency.py::test_guild_id_and_region_edits_survive_overlap#function",
+            "bot/tests/test_config_concurrency.py::test_tts_independent_name_and_rejoin_edits_survive_overlap#function",
+            "bot/tests/test_discord_workflows.py::test_guildconfig_acknowledges_before_storage_read_and_write#function",
+            "bot/tests/test_discord_workflows.py::test_utconfig_acknowledges_before_storage_read_and_write#function"
           ]
         },
         "test_gaps": {
           "tp": 0,
-          "fp": 1,
+          "fp": 0,
           "fn": 0,
-          "precision": 0.0,
+          "precision": null,
           "recall": null,
-          "f1": 0.0,
+          "f1": null,
           "expected_count": 0,
-          "actual_count": 1,
+          "actual_count": 0,
           "tp_items": [],
-          "fp_items": [
-            "bot/core/permissions.py::is_officer#function"
-          ],
+          "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "PY-S",
+      "report_alias": "PY-S"
     },
     {
       "id": "E3-08",
-      "repo": "Bot_Albion_TNC",
-      "report_alias": "PY-S",
       "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
       "language": "python",
       "category": "non_leaf_python_core_direct_and_indirect_callback",
       "file": "bot/core/storage.py",
       "edit_line": 37,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 88.33,
+      "changes_elapsed_ms": 97.06,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -3269,19 +4004,19 @@
           ],
           "fn_items": []
         }
-      }
+      },
+      "repo": "PY-S",
+      "report_alias": "PY-S"
     },
     {
       "id": "E3-09",
-      "repo": "Bot_Albion_TNC",
-      "report_alias": "PY-S",
       "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
       "language": "python",
       "category": "leaf_python_direct_unit_tests",
       "file": "bot/cogs/corebank.py",
       "edit_line": 24,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 200.06,
+      "changes_elapsed_ms": 207.06,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -3472,19 +4207,19 @@
           "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "PY-S",
+      "report_alias": "PY-S"
     },
     {
       "id": "E3-10",
-      "repo": "Bot_Albion_TNC",
-      "report_alias": "PY-S",
       "commit": "b82be71177dc6ab0b96b566ea4ded8c029ed6712",
       "language": "python",
       "category": "leaf_python_classmethod_test_gap",
       "file": "bot/core/system_logger.py",
       "edit_line": 45,
       "reviewer_status": "approved",
-      "changes_elapsed_ms": 90.05,
+      "changes_elapsed_ms": 100.49,
       "api_base": "git_head",
       "api_truncated": false,
       "expected": {
@@ -3667,7 +4402,1135 @@
           "fp_items": [],
           "fn_items": []
         }
-      }
+      },
+      "repo": "PY-S",
+      "report_alias": "PY-S"
+    },
+    {
+      "id": "E3-11",
+      "commit": null,
+      "language": "dart",
+      "category": "dart_core_method_covered_with_factory",
+      "file": "lib/engine/rules.dart",
+      "edit_line": 21,
+      "reviewer_status": "pending_user_review",
+      "changes_elapsed_ms": 145.0,
+      "api_base": "git_head",
+      "api_truncated": false,
+      "expected": {
+        "changed_nodes": [
+          "lib/engine/rules.dart::Rules#class",
+          "lib/engine/rules.dart::Rules.findGeneral#method"
+        ],
+        "impacted_symbols": [
+          "lib/engine/game.dart::XiangqiGame.fromPosition#method",
+          "lib/engine/rules.dart::Rules.apply#method",
+          "lib/engine/rules.dart::Rules.isInCheck#method",
+          "lib/engine/rules.dart::Rules.legalMovesFrom#method"
+        ],
+        "impacted_files": [
+          "lib/engine/ai/evaluation.dart",
+          "lib/engine/ai/search.dart",
+          "lib/engine/ai/strong_search.dart",
+          "lib/engine/game.dart"
+        ],
+        "impacted_all": [
+          "lib/engine/ai/evaluation.dart#file",
+          "lib/engine/ai/search.dart#file",
+          "lib/engine/ai/strong_search.dart#file",
+          "lib/engine/game.dart#file",
+          "lib/engine/game.dart::XiangqiGame.fromPosition#method",
+          "lib/engine/rules.dart::Rules.apply#method",
+          "lib/engine/rules.dart::Rules.isInCheck#method",
+          "lib/engine/rules.dart::Rules.legalMovesFrom#method"
+        ],
+        "test_files": [
+          "test/engine/ai_test.dart",
+          "test/engine/fixtures.dart",
+          "test/engine/rules_test.dart",
+          "test/engine/strong_search_test.dart"
+        ],
+        "test_symbols": [],
+        "test_gaps": []
+      },
+      "actual": {
+        "changed_nodes": [
+          {
+            "id": "lib/engine/rules.dart::Rules#class",
+            "kind": "class",
+            "qualified_name": "Rules",
+            "file": "lib/engine/rules.dart",
+            "line_start": 8,
+            "line_end": 443
+          },
+          {
+            "id": "lib/engine/rules.dart::Rules.findGeneral#method",
+            "kind": "method",
+            "qualified_name": "Rules.findGeneral",
+            "file": "lib/engine/rules.dart",
+            "line_start": 20,
+            "line_end": 30
+          }
+        ],
+        "impacted": [
+          {
+            "id": "lib/engine/rules.dart::Rules.isInCheck#method",
+            "kind": "method",
+            "qualified_name": "Rules.isInCheck",
+            "file": "lib/engine/rules.dart",
+            "score": 1.0,
+            "hops": 1
+          },
+          {
+            "id": "lib/engine/game.dart::XiangqiGame.fromPosition#method",
+            "kind": "method",
+            "qualified_name": "XiangqiGame.fromPosition",
+            "file": "lib/engine/game.dart",
+            "score": 0.6,
+            "hops": 2
+          },
+          {
+            "id": "lib/engine/rules.dart::Rules.apply#method",
+            "kind": "method",
+            "qualified_name": "Rules.apply",
+            "file": "lib/engine/rules.dart",
+            "score": 0.6,
+            "hops": 2
+          },
+          {
+            "id": "lib/engine/rules.dart::Rules.legalMovesFrom#method",
+            "kind": "method",
+            "qualified_name": "Rules.legalMovesFrom",
+            "file": "lib/engine/rules.dart",
+            "score": 0.6,
+            "hops": 2
+          },
+          {
+            "id": "lib/engine/ai/evaluation.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/engine/ai/evaluation.dart",
+            "file": "lib/engine/ai/evaluation.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/engine/ai/search.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/engine/ai/search.dart",
+            "file": "lib/engine/ai/search.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/engine/ai/strong_search.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/engine/ai/strong_search.dart",
+            "file": "lib/engine/ai/strong_search.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/engine/game.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/engine/game.dart",
+            "file": "lib/engine/game.dart",
+            "score": 0.5,
+            "hops": 1
+          }
+        ],
+        "tests": [
+          {
+            "id": "test/data/local_game_store_test.dart#file",
+            "kind": "file",
+            "qualified_name": "test/data/local_game_store_test.dart",
+            "file": "test/data/local_game_store_test.dart"
+          },
+          {
+            "id": "test/engine/ai_test.dart::perft#function",
+            "kind": "function",
+            "qualified_name": "perft",
+            "file": "test/engine/ai_test.dart"
+          },
+          {
+            "id": "test/engine/ai_test.dart::không đi nước tự đưa tướng vào chiếu#test",
+            "kind": "test",
+            "qualified_name": "không đi nước tự đưa tướng vào chiếu",
+            "file": "test/engine/ai_test.dart"
+          },
+          {
+            "id": "test/engine/fixtures.dart::gameOf#function",
+            "kind": "function",
+            "qualified_name": "gameOf",
+            "file": "test/engine/fixtures.dart"
+          },
+          {
+            "id": "test/engine/rules_test.dart::có 44 nước hợp lệ, gồm Pháo ăn Mã sau lưng#test",
+            "kind": "test",
+            "qualified_name": "có 44 nước hợp lệ, gồm Pháo ăn Mã sau lưng",
+            "file": "test/engine/rules_test.dart"
+          },
+          {
+            "id": "test/engine/strong_search_test.dart::rulesPerft#function",
+            "kind": "function",
+            "qualified_name": "rulesPerft",
+            "file": "test/engine/strong_search_test.dart"
+          },
+          {
+            "id": "test/engine/strong_search_test.dart::bộ sinh nước khớp Rules trên các thế ngẫu nhiên giữa ván#test",
+            "kind": "test",
+            "qualified_name": "bộ sinh nước khớp Rules trên các thế ngẫu nhiên giữa ván",
+            "file": "test/engine/strong_search_test.dart"
+          },
+          {
+            "id": "test/engine/strong_search_test.dart::không đi nước tự đưa Tướng vào chiếu#test",
+            "kind": "test",
+            "qualified_name": "không đi nước tự đưa Tướng vào chiếu",
+            "file": "test/engine/strong_search_test.dart"
+          },
+          {
+            "id": "test/engine/strong_search_test.dart::đang hơn quân thì không đi lại thế cũ#test",
+            "kind": "test",
+            "qualified_name": "đang hơn quân thì không đi lại thế cũ",
+            "file": "test/engine/strong_search_test.dart"
+          }
+        ],
+        "test_gaps": []
+      },
+      "hop_recall": {
+        "hop1_expected": 1,
+        "hop1_found": 1,
+        "hop1_missing": [],
+        "hop2_expected": 3,
+        "hop2_found": 3,
+        "hop2_missing": []
+      },
+      "scores": {
+        "changed_nodes": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 2,
+          "actual_count": 2,
+          "tp_items": [
+            "lib/engine/rules.dart::Rules#class",
+            "lib/engine/rules.dart::Rules.findGeneral#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_symbols": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 4,
+          "actual_count": 4,
+          "tp_items": [
+            "lib/engine/game.dart::XiangqiGame.fromPosition#method",
+            "lib/engine/rules.dart::Rules.apply#method",
+            "lib/engine/rules.dart::Rules.isInCheck#method",
+            "lib/engine/rules.dart::Rules.legalMovesFrom#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_files": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 4,
+          "actual_count": 4,
+          "tp_items": [
+            "lib/engine/ai/evaluation.dart",
+            "lib/engine/ai/search.dart",
+            "lib/engine/ai/strong_search.dart",
+            "lib/engine/game.dart"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_all": {
+          "tp": 8,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 8,
+          "actual_count": 8,
+          "tp_items": [
+            "lib/engine/ai/evaluation.dart#file",
+            "lib/engine/ai/search.dart#file",
+            "lib/engine/ai/strong_search.dart#file",
+            "lib/engine/game.dart#file",
+            "lib/engine/game.dart::XiangqiGame.fromPosition#method",
+            "lib/engine/rules.dart::Rules.apply#method",
+            "lib/engine/rules.dart::Rules.isInCheck#method",
+            "lib/engine/rules.dart::Rules.legalMovesFrom#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_files": {
+          "tp": 4,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.8,
+          "recall": 1.0,
+          "f1": 0.8889,
+          "expected_count": 4,
+          "actual_count": 5,
+          "tp_items": [
+            "test/engine/ai_test.dart",
+            "test/engine/fixtures.dart",
+            "test/engine/rules_test.dart",
+            "test/engine/strong_search_test.dart"
+          ],
+          "fp_items": [
+            "test/data/local_game_store_test.dart"
+          ],
+          "fn_items": []
+        },
+        "test_symbols": {
+          "tp": 0,
+          "fp": 8,
+          "fn": 0,
+          "precision": 0.0,
+          "recall": null,
+          "f1": 0.0,
+          "expected_count": 0,
+          "actual_count": 8,
+          "tp_items": [],
+          "fp_items": [
+            "test/engine/ai_test.dart::không đi nước tự đưa tướng vào chiếu#test",
+            "test/engine/ai_test.dart::perft#function",
+            "test/engine/fixtures.dart::gameOf#function",
+            "test/engine/rules_test.dart::có 44 nước hợp lệ, gồm Pháo ăn Mã sau lưng#test",
+            "test/engine/strong_search_test.dart::bộ sinh nước khớp Rules trên các thế ngẫu nhiên giữa ván#test",
+            "test/engine/strong_search_test.dart::không đi nước tự đưa Tướng vào chiếu#test",
+            "test/engine/strong_search_test.dart::rulesPerft#function",
+            "test/engine/strong_search_test.dart::đang hơn quân thì không đi lại thế cũ#test"
+          ],
+          "fn_items": []
+        },
+        "test_gaps": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        }
+      },
+      "repo": "DART-S",
+      "report_alias": "DART-S"
+    },
+    {
+      "id": "E3-12",
+      "commit": null,
+      "language": "dart",
+      "category": "dart_toplevel_function_test_gap",
+      "file": "lib/core/formatting.dart",
+      "edit_line": 28,
+      "reviewer_status": "pending_user_review",
+      "changes_elapsed_ms": 87.22,
+      "api_base": "git_head",
+      "api_truncated": false,
+      "expected": {
+        "changed_nodes": [
+          "lib/core/formatting.dart::formatDuration#function"
+        ],
+        "impacted_symbols": [
+          "lib/features/history/history_screen.dart::OnlineGameTile.build#method",
+          "lib/features/history/history_screen.dart::_LocalTile.build#method",
+          "lib/features/ranked/matchmaking_screen.dart::_MatchmakingScreenState.build#method"
+        ],
+        "impacted_files": [
+          "lib/features/cosmetics/shop_screen.dart",
+          "lib/features/history/history_screen.dart",
+          "lib/features/history/replay_screen.dart",
+          "lib/features/leaderboard/leaderboard_screen.dart",
+          "lib/features/local_game/ai_setup_screen.dart",
+          "lib/features/local_game/game_widgets.dart",
+          "lib/features/online_game/online_game_screen.dart",
+          "lib/features/profile/profile_screen.dart",
+          "lib/features/ranked/matchmaking_screen.dart",
+          "lib/features/rooms/room_lobby_screen.dart",
+          "lib/features/rooms/rooms_screen.dart"
+        ],
+        "impacted_all": [
+          "lib/features/cosmetics/shop_screen.dart#file",
+          "lib/features/history/history_screen.dart#file",
+          "lib/features/history/history_screen.dart::OnlineGameTile.build#method",
+          "lib/features/history/history_screen.dart::_LocalTile.build#method",
+          "lib/features/history/replay_screen.dart#file",
+          "lib/features/leaderboard/leaderboard_screen.dart#file",
+          "lib/features/local_game/ai_setup_screen.dart#file",
+          "lib/features/local_game/game_widgets.dart#file",
+          "lib/features/online_game/online_game_screen.dart#file",
+          "lib/features/profile/profile_screen.dart#file",
+          "lib/features/ranked/matchmaking_screen.dart#file",
+          "lib/features/ranked/matchmaking_screen.dart::_MatchmakingScreenState.build#method",
+          "lib/features/rooms/room_lobby_screen.dart#file",
+          "lib/features/rooms/rooms_screen.dart#file"
+        ],
+        "test_files": [],
+        "test_symbols": [],
+        "test_gaps": [
+          "lib/core/formatting.dart::formatDuration#function"
+        ]
+      },
+      "actual": {
+        "changed_nodes": [
+          {
+            "id": "lib/core/formatting.dart::formatDuration#function",
+            "kind": "function",
+            "qualified_name": "formatDuration",
+            "file": "lib/core/formatting.dart",
+            "line_start": 21,
+            "line_end": 29
+          }
+        ],
+        "impacted": [
+          {
+            "id": "lib/features/history/history_screen.dart::OnlineGameTile.build#method",
+            "kind": "method",
+            "qualified_name": "OnlineGameTile.build",
+            "file": "lib/features/history/history_screen.dart",
+            "score": 1.0,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/history/history_screen.dart::_LocalTile.build#method",
+            "kind": "method",
+            "qualified_name": "_LocalTile.build",
+            "file": "lib/features/history/history_screen.dart",
+            "score": 1.0,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/ranked/matchmaking_screen.dart::_MatchmakingScreenState.build#method",
+            "kind": "method",
+            "qualified_name": "_MatchmakingScreenState.build",
+            "file": "lib/features/ranked/matchmaking_screen.dart",
+            "score": 1.0,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/cosmetics/shop_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/cosmetics/shop_screen.dart",
+            "file": "lib/features/cosmetics/shop_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/history/history_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/history/history_screen.dart",
+            "file": "lib/features/history/history_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/history/replay_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/history/replay_screen.dart",
+            "file": "lib/features/history/replay_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/leaderboard/leaderboard_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/leaderboard/leaderboard_screen.dart",
+            "file": "lib/features/leaderboard/leaderboard_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/local_game/ai_setup_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/local_game/ai_setup_screen.dart",
+            "file": "lib/features/local_game/ai_setup_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/local_game/game_widgets.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/local_game/game_widgets.dart",
+            "file": "lib/features/local_game/game_widgets.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/online_game/online_game_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/online_game/online_game_screen.dart",
+            "file": "lib/features/online_game/online_game_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/profile/profile_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/profile/profile_screen.dart",
+            "file": "lib/features/profile/profile_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/ranked/matchmaking_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/ranked/matchmaking_screen.dart",
+            "file": "lib/features/ranked/matchmaking_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/rooms/room_lobby_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/rooms/room_lobby_screen.dart",
+            "file": "lib/features/rooms/room_lobby_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          },
+          {
+            "id": "lib/features/rooms/rooms_screen.dart#file",
+            "kind": "file",
+            "qualified_name": "lib/features/rooms/rooms_screen.dart",
+            "file": "lib/features/rooms/rooms_screen.dart",
+            "score": 0.5,
+            "hops": 1
+          }
+        ],
+        "tests": [],
+        "test_gaps": [
+          {
+            "id": "lib/core/formatting.dart::formatDuration#function",
+            "kind": "function",
+            "qualified_name": "formatDuration",
+            "file": "lib/core/formatting.dart"
+          }
+        ]
+      },
+      "hop_recall": {
+        "hop1_expected": 3,
+        "hop1_found": 3,
+        "hop1_missing": [],
+        "hop2_expected": 0,
+        "hop2_found": 0,
+        "hop2_missing": []
+      },
+      "scores": {
+        "changed_nodes": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 1,
+          "actual_count": 1,
+          "tp_items": [
+            "lib/core/formatting.dart::formatDuration#function"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_symbols": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 3,
+          "actual_count": 3,
+          "tp_items": [
+            "lib/features/history/history_screen.dart::OnlineGameTile.build#method",
+            "lib/features/history/history_screen.dart::_LocalTile.build#method",
+            "lib/features/ranked/matchmaking_screen.dart::_MatchmakingScreenState.build#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_files": {
+          "tp": 11,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 11,
+          "actual_count": 11,
+          "tp_items": [
+            "lib/features/cosmetics/shop_screen.dart",
+            "lib/features/history/history_screen.dart",
+            "lib/features/history/replay_screen.dart",
+            "lib/features/leaderboard/leaderboard_screen.dart",
+            "lib/features/local_game/ai_setup_screen.dart",
+            "lib/features/local_game/game_widgets.dart",
+            "lib/features/online_game/online_game_screen.dart",
+            "lib/features/profile/profile_screen.dart",
+            "lib/features/ranked/matchmaking_screen.dart",
+            "lib/features/rooms/room_lobby_screen.dart",
+            "lib/features/rooms/rooms_screen.dart"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_all": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 14,
+          "actual_count": 14,
+          "tp_items": [
+            "lib/features/cosmetics/shop_screen.dart#file",
+            "lib/features/history/history_screen.dart#file",
+            "lib/features/history/history_screen.dart::OnlineGameTile.build#method",
+            "lib/features/history/history_screen.dart::_LocalTile.build#method",
+            "lib/features/history/replay_screen.dart#file",
+            "lib/features/leaderboard/leaderboard_screen.dart#file",
+            "lib/features/local_game/ai_setup_screen.dart#file",
+            "lib/features/local_game/game_widgets.dart#file",
+            "lib/features/online_game/online_game_screen.dart#file",
+            "lib/features/profile/profile_screen.dart#file",
+            "lib/features/ranked/matchmaking_screen.dart#file",
+            "lib/features/ranked/matchmaking_screen.dart::_MatchmakingScreenState.build#method",
+            "lib/features/rooms/room_lobby_screen.dart#file",
+            "lib/features/rooms/rooms_screen.dart#file"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_files": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_symbols": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_gaps": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 1,
+          "actual_count": 1,
+          "tp_items": [
+            "lib/core/formatting.dart::formatDuration#function"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        }
+      },
+      "repo": "DART-S",
+      "report_alias": "DART-S"
+    },
+    {
+      "id": "E3-13",
+      "commit": "95b66e3392a33ec6150cbb2a18b2efaa99cabf76",
+      "language": "csharp",
+      "category": "csharp_security_helper_multihop_diamond",
+      "file": "src/officecli/Core/SsrfGuard.cs",
+      "edit_line": 91,
+      "reviewer_status": "pending_user_review",
+      "changes_elapsed_ms": 166.92,
+      "api_base": "git_head",
+      "api_truncated": false,
+      "expected": {
+        "changed_nodes": [
+          "src/officecli/Core/SsrfGuard.cs::SsrfGuard#class",
+          "src/officecli/Core/SsrfGuard.cs::SsrfGuard.ReadBounded#method"
+        ],
+        "impacted_symbols": [
+          "src/officecli/Core/FileSource.cs::FileSource.Resolve#method",
+          "src/officecli/Core/FileSource.cs::FileSource.ResolveUrl#method",
+          "src/officecli/Core/ImageSource.cs::ImageSource.Resolve#method",
+          "src/officecli/Core/ImageSource.cs::ImageSource.ResolveUrl#method"
+        ],
+        "impacted_files": [],
+        "impacted_all": [
+          "src/officecli/Core/FileSource.cs::FileSource.Resolve#method",
+          "src/officecli/Core/FileSource.cs::FileSource.ResolveUrl#method",
+          "src/officecli/Core/ImageSource.cs::ImageSource.Resolve#method",
+          "src/officecli/Core/ImageSource.cs::ImageSource.ResolveUrl#method"
+        ],
+        "test_files": [],
+        "test_symbols": [],
+        "test_gaps": [
+          "src/officecli/Core/SsrfGuard.cs::SsrfGuard.ReadBounded#method"
+        ]
+      },
+      "actual": {
+        "changed_nodes": [
+          {
+            "id": "src/officecli/Core/SsrfGuard.cs::SsrfGuard#class",
+            "kind": "class",
+            "qualified_name": "SsrfGuard",
+            "file": "src/officecli/Core/SsrfGuard.cs",
+            "line_start": 23,
+            "line_end": 141
+          },
+          {
+            "id": "src/officecli/Core/SsrfGuard.cs::SsrfGuard.ReadBounded#method",
+            "kind": "method",
+            "qualified_name": "SsrfGuard.ReadBounded",
+            "file": "src/officecli/Core/SsrfGuard.cs",
+            "line_start": 88,
+            "line_end": 103
+          }
+        ],
+        "impacted": [
+          {
+            "id": "src/officecli/Core/FileSource.cs::FileSource.ResolveUrl#method",
+            "kind": "method",
+            "qualified_name": "FileSource.ResolveUrl",
+            "file": "src/officecli/Core/FileSource.cs",
+            "score": 1.0,
+            "hops": 1
+          },
+          {
+            "id": "src/officecli/Core/ImageSource.cs::ImageSource.ResolveUrl#method",
+            "kind": "method",
+            "qualified_name": "ImageSource.ResolveUrl",
+            "file": "src/officecli/Core/ImageSource.cs",
+            "score": 1.0,
+            "hops": 1
+          },
+          {
+            "id": "src/officecli/Core/FileSource.cs::FileSource.Resolve#method",
+            "kind": "method",
+            "qualified_name": "FileSource.Resolve",
+            "file": "src/officecli/Core/FileSource.cs",
+            "score": 0.6,
+            "hops": 2
+          },
+          {
+            "id": "src/officecli/Core/ImageSource.cs::ImageSource.Resolve#method",
+            "kind": "method",
+            "qualified_name": "ImageSource.Resolve",
+            "file": "src/officecli/Core/ImageSource.cs",
+            "score": 0.6,
+            "hops": 2
+          }
+        ],
+        "tests": [],
+        "test_gaps": [
+          {
+            "id": "src/officecli/Core/SsrfGuard.cs::SsrfGuard.ReadBounded#method",
+            "kind": "method",
+            "qualified_name": "SsrfGuard.ReadBounded",
+            "file": "src/officecli/Core/SsrfGuard.cs"
+          }
+        ]
+      },
+      "hop_recall": {
+        "hop1_expected": 2,
+        "hop1_found": 2,
+        "hop1_missing": [],
+        "hop2_expected": 2,
+        "hop2_found": 2,
+        "hop2_missing": []
+      },
+      "scores": {
+        "changed_nodes": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 2,
+          "actual_count": 2,
+          "tp_items": [
+            "src/officecli/Core/SsrfGuard.cs::SsrfGuard#class",
+            "src/officecli/Core/SsrfGuard.cs::SsrfGuard.ReadBounded#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_symbols": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 4,
+          "actual_count": 4,
+          "tp_items": [
+            "src/officecli/Core/FileSource.cs::FileSource.Resolve#method",
+            "src/officecli/Core/FileSource.cs::FileSource.ResolveUrl#method",
+            "src/officecli/Core/ImageSource.cs::ImageSource.Resolve#method",
+            "src/officecli/Core/ImageSource.cs::ImageSource.ResolveUrl#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_files": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_all": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 4,
+          "actual_count": 4,
+          "tp_items": [
+            "src/officecli/Core/FileSource.cs::FileSource.Resolve#method",
+            "src/officecli/Core/FileSource.cs::FileSource.ResolveUrl#method",
+            "src/officecli/Core/ImageSource.cs::ImageSource.Resolve#method",
+            "src/officecli/Core/ImageSource.cs::ImageSource.ResolveUrl#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_files": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_symbols": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_gaps": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 1,
+          "actual_count": 1,
+          "tp_items": [
+            "src/officecli/Core/SsrfGuard.cs::SsrfGuard.ReadBounded#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        }
+      },
+      "repo": "CS-S",
+      "report_alias": "CS-S"
+    },
+    {
+      "id": "E3-14",
+      "commit": "95b66e3392a33ec6150cbb2a18b2efaa99cabf76",
+      "language": "csharp",
+      "category": "csharp_cross_namespace_utility_multihop",
+      "file": "src/officecli/Core/EditDistance.cs",
+      "edit_line": 21,
+      "reviewer_status": "pending_user_review",
+      "changes_elapsed_ms": 134.79,
+      "api_base": "git_head",
+      "api_truncated": false,
+      "expected": {
+        "changed_nodes": [
+          "src/officecli/Core/EditDistance.cs::EditDistance#class",
+          "src/officecli/Core/EditDistance.cs::EditDistance.Damerau#method"
+        ],
+        "impacted_symbols": [
+          "src/officecli/CommandBuilder.cs::CommandBuilder.ApplySetWithCorrection#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestProperty#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyScoped#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyWithDistance#method",
+          "src/officecli/Core/AttributeFilter.cs::AttributeFilter.DiagnoseEmptyResult#method",
+          "src/officecli/Core/AttributeFilter.cs::AttributeFilter.NearestMatch#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.BuildNoColumnException#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.DescribeRowColumnsHint#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.NearestColumns#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.ClosestMatch#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.LoadSchema#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.NormalizeFormat#method"
+        ],
+        "impacted_files": [],
+        "impacted_all": [
+          "src/officecli/CommandBuilder.cs::CommandBuilder.ApplySetWithCorrection#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestProperty#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyScoped#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyWithDistance#method",
+          "src/officecli/Core/AttributeFilter.cs::AttributeFilter.DiagnoseEmptyResult#method",
+          "src/officecli/Core/AttributeFilter.cs::AttributeFilter.NearestMatch#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.BuildNoColumnException#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.DescribeRowColumnsHint#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.NearestColumns#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.ClosestMatch#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.LoadSchema#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.NormalizeFormat#method"
+        ],
+        "test_files": [],
+        "test_symbols": [],
+        "test_gaps": [
+          "src/officecli/Core/EditDistance.cs::EditDistance.Damerau#method"
+        ]
+      },
+      "actual": {
+        "changed_nodes": [
+          {
+            "id": "src/officecli/Core/EditDistance.cs::EditDistance#class",
+            "kind": "class",
+            "qualified_name": "EditDistance",
+            "file": "src/officecli/Core/EditDistance.cs",
+            "line_start": 17,
+            "line_end": 38
+          },
+          {
+            "id": "src/officecli/Core/EditDistance.cs::EditDistance.Damerau#method",
+            "kind": "method",
+            "qualified_name": "EditDistance.Damerau",
+            "file": "src/officecli/Core/EditDistance.cs",
+            "line_start": 19,
+            "line_end": 37
+          }
+        ],
+        "impacted": [
+          {
+            "id": "src/officecli/Core/AttributeFilter.cs::AttributeFilter.NearestMatch#method",
+            "kind": "method",
+            "qualified_name": "AttributeFilter.NearestMatch",
+            "file": "src/officecli/Core/AttributeFilter.cs",
+            "score": 1.0,
+            "hops": 1
+          },
+          {
+            "id": "src/officecli/Core/AttributeFilter.cs::AttributeFilter.DiagnoseEmptyResult#method",
+            "kind": "method",
+            "qualified_name": "AttributeFilter.DiagnoseEmptyResult",
+            "file": "src/officecli/Core/AttributeFilter.cs",
+            "score": 0.6,
+            "hops": 2
+          }
+        ],
+        "tests": [],
+        "test_gaps": [
+          {
+            "id": "src/officecli/Core/EditDistance.cs::EditDistance.Damerau#method",
+            "kind": "method",
+            "qualified_name": "EditDistance.Damerau",
+            "file": "src/officecli/Core/EditDistance.cs"
+          }
+        ]
+      },
+      "hop_recall": {
+        "hop1_expected": 4,
+        "hop1_found": 1,
+        "hop1_missing": [
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyWithDistance#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.NearestColumns#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.ClosestMatch#method"
+        ],
+        "hop2_expected": 8,
+        "hop2_found": 1,
+        "hop2_missing": [
+          "src/officecli/CommandBuilder.cs::CommandBuilder.ApplySetWithCorrection#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestProperty#method",
+          "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyScoped#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.BuildNoColumnException#method",
+          "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.DescribeRowColumnsHint#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.LoadSchema#method",
+          "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.NormalizeFormat#method"
+        ]
+      },
+      "scores": {
+        "changed_nodes": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 2,
+          "actual_count": 2,
+          "tp_items": [
+            "src/officecli/Core/EditDistance.cs::EditDistance#class",
+            "src/officecli/Core/EditDistance.cs::EditDistance.Damerau#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_symbols": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 10,
+          "precision": 1.0,
+          "recall": 0.1667,
+          "f1": 0.2857,
+          "expected_count": 12,
+          "actual_count": 2,
+          "tp_items": [
+            "src/officecli/Core/AttributeFilter.cs::AttributeFilter.DiagnoseEmptyResult#method",
+            "src/officecli/Core/AttributeFilter.cs::AttributeFilter.NearestMatch#method"
+          ],
+          "fp_items": [],
+          "fn_items": [
+            "src/officecli/CommandBuilder.cs::CommandBuilder.ApplySetWithCorrection#method",
+            "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestProperty#method",
+            "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyScoped#method",
+            "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyWithDistance#method",
+            "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.BuildNoColumnException#method",
+            "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.DescribeRowColumnsHint#method",
+            "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.NearestColumns#method",
+            "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.ClosestMatch#method",
+            "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.LoadSchema#method",
+            "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.NormalizeFormat#method"
+          ]
+        },
+        "impacted_files": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "impacted_all": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 10,
+          "precision": 1.0,
+          "recall": 0.1667,
+          "f1": 0.2857,
+          "expected_count": 12,
+          "actual_count": 2,
+          "tp_items": [
+            "src/officecli/Core/AttributeFilter.cs::AttributeFilter.DiagnoseEmptyResult#method",
+            "src/officecli/Core/AttributeFilter.cs::AttributeFilter.NearestMatch#method"
+          ],
+          "fp_items": [],
+          "fn_items": [
+            "src/officecli/CommandBuilder.cs::CommandBuilder.ApplySetWithCorrection#method",
+            "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestProperty#method",
+            "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyScoped#method",
+            "src/officecli/CommandBuilder.cs::CommandBuilder.SuggestPropertyWithDistance#method",
+            "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.BuildNoColumnException#method",
+            "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.DescribeRowColumnsHint#method",
+            "src/officecli/Handlers/Excel/ExcelHandler.Query.RowWhere.cs::ExcelHandler.NearestColumns#method",
+            "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.ClosestMatch#method",
+            "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.LoadSchema#method",
+            "src/officecli/Help/SchemaHelpLoader.cs::SchemaHelpLoader.NormalizeFormat#method"
+          ]
+        },
+        "test_files": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_symbols": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "expected_count": 0,
+          "actual_count": 0,
+          "tp_items": [],
+          "fp_items": [],
+          "fn_items": []
+        },
+        "test_gaps": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "expected_count": 1,
+          "actual_count": 1,
+          "tp_items": [
+            "src/officecli/Core/EditDistance.cs::EditDistance.Damerau#method"
+          ],
+          "fp_items": [],
+          "fn_items": []
+        }
+      },
+      "repo": "CS-S",
+      "report_alias": "CS-S"
     }
-  ]
+  ],
+  "notice": "Kết quả E3 mở rộng 14 ca trên 5 ngôn ngữ FULL_SUPPORT (TS, JS, Python, Dart, C#) sau bản vá PR #186 (v0.2.0-alpha.8): 10 ca gốc E3-01..E3-10 giữ nguyên đáp án đã duyệt 2026-12-08; 4 ca mở rộng E3-11..E3-14 (Dart & C#) lập độc lập chờ duyệt chốt cuối."
 }
