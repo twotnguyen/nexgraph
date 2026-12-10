@@ -209,8 +209,14 @@ function applyCallflowLocale(vi: boolean): void {
   }
   document.querySelectorAll<HTMLButtonElement>('.mermaid-toolbar button[data-action]').forEach((btn) => {
     const action = btn.dataset.action ?? ''
-    if (labels[action]) btn.textContent = vi ? labels[action][0] : labels[action][1]
-    if (titles[action]) btn.title = vi ? titles[action][0] : titles[action][1]
+    if (labels[action]) {
+      const next = vi ? labels[action][0] : labels[action][1]
+      if (btn.textContent !== next) btn.textContent = next
+    }
+    if (titles[action]) {
+      const nextTitle = vi ? titles[action][0] : titles[action][1]
+      if (btn.title !== nextTitle) btn.title = nextTitle
+    }
   })
 }
 
