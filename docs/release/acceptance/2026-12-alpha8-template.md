@@ -1,14 +1,14 @@
 # Biên bản nghiệm thu bộ cài `v0.2.0-alpha.8` (macOS arm64 & Windows 11 x64)
 
-> **Trạng thái:** Mẫu chuẩn bị sẵn cho Wave 6 (chờ phát hành tag `v0.2.0-alpha.8` sau khi hoàn tất toàn bộ bản vá Wave 1–5).
+> **Trạng thái (cập nhật 2026-12-10):** Bản phát hành `v0.2.0-alpha.8` (`46910255`) đã xuất bản và nghiệm thu đầy đủ trên cả macOS arm64 lẫn Windows 11 x64 — xem biên bản chính thức tại [`2026-12-10-alpha8-macos-windows.md`](2026-12-10-alpha8-macos-windows.md). Tệp này giữ làm mẫu checklist gốc.
 
 ## 1. Thông tin phát hành
 
-- **Tag / Commit:** `v0.2.0-alpha.8` (`TBD`)
-- **Workflow CI Release:** `TBD` (job `release` chờ `version-check`, `lint` gồm Ruff/Mypy/Biome/`check-licenses.mjs`, `module-rules`, `engine`×2, `desktop`×2, `package`×2; đồng thời kiểm `e2e` trên `macos-latest` xanh trên `main`)
-- **SHA-256 macOS arm64 (`.dmg`):** `TBD`
-- **SHA-256 Windows x64 (`.exe`):** `TBD`
-- **Tệp đo hiệu năng E5 tương ứng:** `perf-alpha8-2026-12.json` trong `docs/benchmarks/data/` *(chờ chạy sau khi gắn tag)*
+- **Tag / Commit:** [`v0.2.0-alpha.8`](https://github.com/twotnguyen/nexgraph/releases/tag/v0.2.0-alpha.8) (`469102550672e134916aefd0ae2c332d8835c41f`)
+- **Workflow CI Release:** [`48562638686`](https://github.com/twotnguyen/nexgraph/actions/runs/48562638686) (**14/14 job xanh**, gồm `version-check`, `audit` 0 CVE, `lint`, `module-rules`, `engine`×2, `desktop`×2, `e2e`×2 macOS + Windows 6/6 kịch bản, `package`×2, `release`)
+- **SHA-256 macOS arm64 (`.dmg`, `333,47 MiB` / `349,67 MB`):** `920e4a56d6951d7befc80fbd81867053f9fe9e601c43e8129bebb4e0a10345c7`
+- **SHA-256 Windows x64 (`.exe`, `319,29 MiB` / `334,80 MB`):** `92992f4c0f43a5cb52c69c8be2f19a84073d3b162d7efc9da409086dd0d1cd05`
+- **Tệp đo hiệu năng E5 tương ứng:** [`perf-alpha8-macos-2026-12-10.json`](../../benchmarks/data/perf-alpha8-macos-2026-12-10.json) và [`perf-alpha8-windows-2026-12-10.json`](../../benchmarks/data/perf-alpha8-windows-2026-12-10.json) trong `docs/benchmarks/data/`
 
 ## 2. Nghiệm thu Windows 11 thật
 
