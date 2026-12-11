@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ScanInfo } from '@nexgraph/contracts/graph-types'
 import { installNexgraph, progress, project } from './test-utils'
 import { formatDate } from './shared/lib/locale'
@@ -9,6 +9,9 @@ import App from './App'
 
 // jsdom không chạy được Monaco (thiếu matchMedia khi nạp phần gợi ý/hover); test này không mở editor.
 vi.mock('./features/editor/monaco', () => ({ languageFor: () => 'plaintext', createEditor: vi.fn(), createDiffEditor: vi.fn(), createMirror: () => null }))
+
+beforeAll(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
+afterAll(() => vi.unstubAllGlobals())
 
 const small: ScanInfo = { files: 120, by_language: { dart: 120 }, large: false, threshold: 5000, top_dirs: [] }
 const large: ScanInfo = {
