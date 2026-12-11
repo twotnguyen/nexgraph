@@ -12,7 +12,7 @@ flowchart LR
     Repo[("Thư mục mã nguồn và Git")]
 
     subgraph Electron["Ứng dụng desktop NexGraph (Electron + Monaco)"]
-        React["Renderer React<br/>WorkspaceScreen (5 custom hook + ErrorBoundary)<br/>Cây tệp · Monaco · Sơ đồ · Kiến trúc · Luồng · Bản đồ · Trợ lý AI"]
+        React["Renderer React<br/>WorkspaceScreen (5 custom hook + ErrorBoundary)<br/>Cây tệp · Monaco · Sơ đồ · Kiến trúc · Luồng · Cơ sở dữ liệu · Bản đồ · Trợ lý AI"]
         Preload["Preload & NexGraphApi"]
         Main["Electron Main (platform & features)<br/>EngineSupervisor · project-fs · nxpage:// (offline)<br/>AccountService · AgentService · ApprovalGate · CheckpointStore"]
         DevTools["Công cụ phát triển (F16)<br/>LSP · Terminal · Git · DAP<br/>Cộng tác LAN · Extension"]
@@ -28,8 +28,8 @@ flowchart LR
     subgraph Python["Bộ phân tích nexgraph-engine (6 tầng một chiều)"]
         API["FastAPI /v1 (127.0.0.1 + Bearer + Host guard)"]
         Pipeline["Pipeline kết hợp<br/>Đường nhóm mặc định (FULL_SUPPORT) · Tương thích Graphify<br/>JobManager · RefreshService · PageRebuilder"]
-        Analysis["Phân tích: Kiến trúc & nhận diện mô hình · Luồng · Impact · Changes<br/>Bản đồ · Báo cáo · PR (gh) · Ngữ nghĩa · Xuất"]
-        Storage["SQLite v8 (PRAGMA trusted_schema = OFF)<br/>GraphStore · FTS5 · Publication"]
+        Analysis["Phân tích: Kiến trúc & nhận diện mô hình · Database ERD & DB↔Code · Luồng · Impact · Changes<br/>Bản đồ · Báo cáo · PR (gh) · Ngữ nghĩa · Xuất"]
+        Storage["SQLite v9 (PRAGMA trusted_schema = OFF)<br/>GraphStore · DbStore · FTS5 · Publication"]
         MCP["FastMCP (29 công cụ · 30 với --global · 6 tài nguyên)"]
         API --> Pipeline
         API --> Analysis
@@ -100,7 +100,7 @@ sequenceDiagram
         Engine->>DB: Chạy pipeline Graphify 0.9.120 qua adapters/graphify/ → nạp graph.db nguyên tử (lưu exclude)
     end
     API-->>Main: SSE job_progress & graph_updated
-    Main-->>UI: Mở không gian làm việc (Sơ đồ, Kiến trúc, Luồng, Tìm kiếm)
+    Main-->>UI: Mở không gian làm việc (Sơ đồ, Kiến trúc, Luồng, Cơ sở dữ liệu, Tìm kiếm)
     User->>UI: Lưu chỉnh sửa trong Monaco (hoặc sửa trên đĩa)
     Main->>API: POST /v1/projects/{id}/refresh
     API->>Pipe: Đối chiếu mã băm tệp thật (loại ZERO_SHA) và phân giải gia tăng
