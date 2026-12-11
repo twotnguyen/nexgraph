@@ -1,17 +1,43 @@
 import { app } from 'electron'
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
+import { isWithin } from '../../platform/project-fs'
 
 const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql'])
 const VALID_THEMES = new Set<DbExportTheme>(['light', 'dark'])
 
-function isExistingDir(path: string | undefined): path is string {
-  if (!path) return false
+function lstatOrNull(path: string) {
   try {
-    return existsSync(path) && statSync(path).isDirectory()
+    return lstatSync(path)
+  } catch {
+    return null
+  }
+}
+
+function isRealDir(path: string | undefined): path is string {
+  if (!path) return false
+  const st = lstatOrNull(path)
+  return Boolean(st && !st.isSymbolicLink() && st.isDirectory())
+}
+
+/**
+ * Xác minh (và tạo nếu chưa có) thư mục con nằm gọn trong `container`, tuyệt đối không đi qua symlink (H-04).
+ */
+function ensureContainedNonSymlinkDir(container: string, candidate: string): boolean {
+  try {
+    const existing = lstatOrNull(candidate)
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) return false
+    } else {
+      if (!isWithin(container, candidate)) return false
+      mkdirSync(candidate, { recursive: true })
+    }
+    const after = lstatOrNull(candidate)
+    if (!after || after.isSymbolicLink() || !after.isDirectory()) return false
+    return isWithin(realpathSync.native(container), realpathSync.native(candidate))
   } catch {
     return false
   }
@@ -19,30 +45,27 @@ function isExistingDir(path: string | undefined): path is string {
 
 /**
  * Chọn thư mục lưu tệp xuất lược đồ DB ở tiến trình main (renderer không gửi đường dẫn tuỳ ý):
- * ưu tiên thư mục xuất đã lưu của dự án, sau đó `<project>/.nexgraph`, rồi thư mục con trong `dataDir`.
+ * ưu tiên `NEXGRAPH_EXPORT_ROOT`, thư mục xuất đã lưu của dự án, `<project>/.nexgraph` (chặn symlink),
+ * rồi `<dataDir>/exports/<projectId>` (chặn symlink).
  */
-function resolveDbExportDir(projectRoot: string, projectId: string, dataDir: string): string {
+export function resolveDbExportDir(projectRoot: string, projectId: string, dataDir: string): string {
   const exportRoot = process.env.NEXGRAPH_EXPORT_ROOT
-  if (isExistingDir(exportRoot)) return exportRoot
+  if (isRealDir(exportRoot)) return exportRoot
 
   const saved = readJson(prefsFile())[`exportDir:${projectId}`]
-  if (isExistingDir(saved)) return saved
+  if (isRealDir(saved)) return saved
 
   const projectExportDir = join(projectRoot, '.nexgraph')
-  try {
-    mkdirSync(projectExportDir, { recursive: true })
-    if (isExistingDir(projectExportDir)) return projectExportDir
-  } catch {
-    /* Thư mục dự án chỉ đọc: rơi về thư mục dữ liệu ứng dụng */
+  if (ensureContainedNonSymlinkDir(projectRoot, projectExportDir)) {
+    return projectExportDir
   }
 
-  const fallbackDir = join(dataDir, 'exports', projectId)
-  try {
-    mkdirSync(fallbackDir, { recursive: true })
-    if (isExistingDir(fallbackDir)) return fallbackDir
-  } catch {
-    /* Thử Downloads làm dự phòng cuối */
+  const exportsBase = join(dataDir, 'exports')
+  const fallbackDir = join(exportsBase, projectId)
+  if (ensureContainedNonSymlinkDir(dataDir, exportsBase) && ensureContainedNonSymlinkDir(exportsBase, fallbackDir)) {
+    return fallbackDir
   }
+
   return app.getPath('downloads')
 }
 

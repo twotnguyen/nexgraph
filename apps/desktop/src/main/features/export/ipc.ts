@@ -69,7 +69,15 @@ export function registerExportIpc(ctx: IpcContext): void {
   on('export:reveal', async (pid: string, path: string) => {
     const root = await rootOf(pid)
     const dir = savedExportDir(pid)
-    if (!isWithin(root, path) && !(dir && isWithin(dir, path)))
+    const exportsBase = join(ctx.dataDir, 'exports')
+    const dbFallbackDir = join(exportsBase, pid)
+    const exportRoot = process.env.NEXGRAPH_EXPORT_ROOT
+    const allowed =
+      isWithin(root, path) ||
+      Boolean(dir && isWithin(dir, path)) ||
+      (isWithin(exportsBase, dbFallbackDir) && isWithin(dbFallbackDir, path)) ||
+      Boolean(exportRoot && isWithin(exportRoot, path))
+    if (!allowed)
       throw new FsError('outside_project', `Đường dẫn nằm ngoài dự án và thư mục xuất: ${path}`)
     await shell.showItemInFolder(path)
   })
