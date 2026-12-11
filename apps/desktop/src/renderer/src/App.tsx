@@ -240,6 +240,8 @@ export default function App() {
       {hostError && screen.name === 'projects' && <p role="alert" className="inline-message error">{msgText(hostError)}</p>}
       {screen.name === 'projects' && (
         <ProjectsScreen engineReady={status.state === 'ready'}
+          engineStatus={status}
+          onRestartEngine={() => void window.nexgraph.engine.restart()}
           onOpenSettings={() => setScreen({ name: 'settings', back: screen })}
           onOpenGlobal={(projectIds) => setScreen({ name: 'global', projectIds })}
           onOpened={enterProject} />

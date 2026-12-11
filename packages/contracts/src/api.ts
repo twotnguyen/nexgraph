@@ -155,6 +155,10 @@ export interface NexGraphApi {
     /** Hộp thoại chọn thư mục; `null` khi người dùng huỷ. */
     pickFolder(): Promise<string | null>
     open(path: string): Promise<ProjectSummary>
+    /** Trích đường dẫn thật của tệp/thư mục kéo thả qua `webUtils.getPathForFile`. */
+    pathForFile(file: File): string
+    /** Mở thư mục được kéo thả (H-07: xác nhận trên bản đóng gói); trả `null` nếu người dùng huỷ. */
+    openDropped(file: File): Promise<ProjectSummary | null>
     list(): Promise<ProjectSummary[]>
     /** Gỡ đăng ký tại ứng dụng. Mở lại cùng thư mục sẽ dùng lại đồ thị đã lưu. */
     remove(projectId: string): Promise<void>
@@ -385,8 +389,8 @@ export interface NexGraphApi {
     branch(projectId: string): Promise<string | null>
   }
   ai: {
-    /** Cấu hình của đích nhận dữ liệu đang chọn. */
-    getSettings(): Promise<AiSettings>
+    /** Cấu hình của đích nhận dữ liệu đang chọn. `passive: true` chỉ đọc trạng thái cục bộ, không khởi chạy sidecar Nex (GUI-06). */
+    getSettings(opts?: { passive?: boolean }): Promise<AiSettings>
     /** Runtime agent duy nhất: `nex` (OpenCode 2.4.1 sidecar, ADR 0029). */
     getRuntime(): Promise<{ runtime: 'nex'; nexAvailable: boolean; nexReady: boolean }>
     setRuntime(runtime: 'nex'): Promise<void>
