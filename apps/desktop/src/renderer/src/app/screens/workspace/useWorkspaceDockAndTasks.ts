@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { TaskDefinition } from '@nexgraph/contracts/api'
+import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
+import type { AgentAskRequest } from '../../../features/agent/agentPanelModel'
 import { readTaskHistory, rememberTask } from '../../../features/terminal/TaskPicker'
 import { debugKindOf } from '../../../features/debug/DebugPanel'
 import { setDebugOpener, setDebugProject, useDebugState } from '../../../features/debug/debugState'
@@ -65,11 +67,16 @@ export function useWorkspaceDockAndTasks({
   const [worktrees, setWorktrees] = useState(false)
   const [joining, setJoining] = useState(false)
 
-  // NG-ACT-1: "Hỏi Nex" điền câu hỏi vào ô chat của agent (không tự gửi), nonce đổi mỗi lần bấm.
+  // NG-ACT-1 / PR-4: "Hỏi Nex" / Advisor điền câu hỏi (+ chế độ và ngữ cảnh tùy chọn) vào ô chat của agent (không tự gửi).
   const askSeq = useRef(0)
-  const [ask, setAsk] = useState<{ text: string; nonce: number } | null>(null)
-  const askNex = (text: string) => {
-    setAsk({ text, nonce: ++askSeq.current })
+  const [ask, setAsk] = useState<AgentAskRequest | null>(null)
+  const askNex = (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => {
+    setAsk({
+      text,
+      nonce: ++askSeq.current,
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+      ...(opts?.context ? { context: opts.context } : {})
+    })
     setChatOpen(true)
   }
 

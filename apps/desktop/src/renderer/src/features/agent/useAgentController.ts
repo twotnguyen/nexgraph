@@ -83,6 +83,7 @@ export function useAgentController({
   const [disabledTools, setDisabledToolsState] = useState<string[]>([])
 
   const pendingSubmit = useRef(false)
+  const pendingModeRef = useRef<AgentMode | null>(null)
   const modeRef = useRef<AgentMode | null>(null)
   const modePending = useRef(!lazy || !!ask)
   const turn = useRef<ActiveTurn | null>(null)
@@ -159,13 +160,14 @@ export function useAgentController({
     setCursor(value.text.length)
   }, [])
 
-  // NG-ACT-1: "Hỏi Nex" từ trang đồ thị điền câu hỏi + ngữ cảnh vào ô soạn, focus, không tự gửi.
+  // NG-ACT-1 / PR-4: "Hỏi Nex" / Advisor điền câu hỏi + ngữ cảnh (và chế độ mong muốn nếu có) vào ô soạn, không tự gửi.
   useEffect(() => {
     if (!ask || lastAskNonce.current === ask.nonce) return
     lastAskNonce.current = ask.nonce
     activate()
     setView('chat')
-    setComposer({ text: ask.text, attachments: [], images: [] })
+    setComposer({ text: ask.text, attachments: ask.context ? [ask.context] : [], images: [] })
+    if (ask.mode) pendingModeRef.current = ask.mode
     requestAnimationFrame(() => inputRef.current?.focus())
   }, [ask, activate, setComposer])
 
@@ -322,6 +324,7 @@ export function useAgentController({
       projectGeneration.current++
       mounted.current = false
       operation.current = null
+      pendingModeRef.current = null
       refreshNow.current = () => {}
       if (turn.current) void window.nexgraph.agent.abort(projectId)
       turn.current = null
@@ -365,7 +368,7 @@ export function useAgentController({
 
   const pickMode = async (m: AgentMode) => {
     if (m === modeRef.current || modePending.current || operation.current !== null || consent || !visible.current || work.pending || work.loading) return
-    if (m === 'edit' && turn.current) return
+    if (m === 'edit' && (turn.current || toolsUnavailable)) return
     if (m === 'edit' && !editWarned.current) {
       if (!(await confirmAction({ message: vi.agent.editWarn, confirmLabel: tr('Chuyển sang Sửa') }))) return
       editWarned.current = true
@@ -584,6 +587,19 @@ export function useAgentController({
   sendDraftRef.current = sendDraft
   const submitRef = useRef(submit)
   submitRef.current = submit
+  const pickModeRef = useRef(pickMode)
+  pickModeRef.current = pickMode
+
+  // Áp chế độ từ yêu cầu 1-click (`ask.mode`) ngay sau khi lazy bootstrap hoàn tất (giữ nguyên xác nhận `editWarn` và kiểm `toolsUnavailable`).
+  useEffect(() => {
+    void ask
+    const wanted = pendingModeRef.current
+    if (!wanted || !activated || hidden || changingMode || checking || !!consent || work.loading || work.pending || !mode) return
+    pendingModeRef.current = null
+    if (wanted === modeRef.current) return
+    if (wanted === 'edit' && toolsUnavailable) return
+    void pickModeRef.current(wanted)
+  }, [ask, activated, hidden, changingMode, checking, consent, work.loading, work.pending, mode, toolsUnavailable])
 
   useEffect(() => {
     if (!editingQueue) return

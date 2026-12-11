@@ -76,6 +76,18 @@ export async function prepareAgentContext({ root, api, projectId, items = [] }: 
       reference = identifier(item.blockId)
       data = await graph.architecture(projectId, item.blockId === 'root' ? undefined : item.blockId)
       normalized.push({ kind: 'architecture', blockId: item.blockId, label: typeof item.label === 'string' ? item.label.slice(0, 200) : undefined })
+    } else if (item.kind === 'database') {
+      reference = identifier(item.tableId)
+      data = await graph.dbTableUsage(projectId, item.tableId)
+      normalized.push({ kind: 'database', tableId: item.tableId, label: typeof item.label === 'string' ? item.label.slice(0, 200) : undefined })
+    } else if (item.kind === 'advisor') {
+      reference = identifier(item.suggestionId)
+      const signals = await graph.advisorSignals(projectId, { scope: 'all', lang: 'vi' })
+      const matched = signals.baseline_suggestions.find((s) => s.id === item.suggestionId) ?? null
+      data = matched
+        ? { suggestion: matched, health: signals.health, arch_pattern: signals.context_summary.arch_pattern }
+        : { suggestion_id: item.suggestionId, label: typeof item.label === 'string' ? item.label.slice(0, 200) : item.suggestionId, health: signals.health, summary: signals.context_summary }
+      normalized.push({ kind: 'advisor', suggestionId: item.suggestionId, label: typeof item.label === 'string' ? item.label.slice(0, 200) : matched?.title.slice(0, 200) })
     } else throw new FsError('bad_param', 'Loại ngữ cảnh không được hỗ trợ')
 
     const record = { kind: item.kind, reference, data }

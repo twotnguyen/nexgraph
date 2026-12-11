@@ -12,6 +12,13 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { msg, type Message } from '../../shared/lib/messages'
 import type { AgentInspection } from './useAgentWorkbench'
 
+export type AgentAskRequest = {
+  text: string
+  nonce: number
+  mode?: AgentMode
+  context?: AgentContextItem
+}
+
 export interface AgentPanelProps {
   id?: string
   projectId: string
@@ -31,8 +38,8 @@ export interface AgentPanelProps {
   /** Khung đang nằm bên nào; có thì menu ⋯ hiện mục chuyển sang bên kia. */
   dock?: 'left' | 'right'
   onToggleDock?: () => void
-  /** NG-ACT-1: câu hỏi điền sẵn từ "Hỏi Nex" (nonce đổi mỗi lần bấm). Không tự gửi. */
-  ask?: { text: string; nonce: number } | null
+  /** NG-ACT-1 / PR-4: câu hỏi điền sẵn từ "Hỏi Nex" / Advisor (kèm chế độ và ngữ cảnh tùy chọn). Không tự gửi. */
+  ask?: AgentAskRequest | null
   /** GUI-06: trì hoãn gọi IPC khởi động sidecar AI cho tới khi người dùng tương tác với khung AI. */
   lazy?: boolean
 }
@@ -135,9 +142,17 @@ export function isApproval(value: unknown): value is ApprovalRequest {
     && typeof request.cwd === 'string' && Number.isFinite(request.timeoutMs)
 }
 
-export const contextLabel = (item: AgentContextItem): string => item.kind === 'file'
-  ? `${item.file}${item.start ? `:${item.start}${item.end && item.end !== item.start ? `-${item.end}` : ''}` : ''}${item.dirty ? ` · ${tr('bản nháp')}` : ''}`
-  : item.label ?? (item.kind === 'node' ? item.nodeId : item.kind === 'flow' ? tr('Luồng {id}', { id: item.flowId }) : item.blockId)
+export const contextLabel = (item: AgentContextItem): string => {
+  if (item.kind === 'file') {
+    return `${item.file}${item.start ? `:${item.start}${item.end && item.end !== item.start ? `-${item.end}` : ''}` : ''}${item.dirty ? ` · ${tr('bản nháp')}` : ''}`
+  }
+  if (item.label) return item.label
+  if (item.kind === 'node') return item.nodeId
+  if (item.kind === 'flow') return tr('Luồng {id}', { id: item.flowId })
+  if (item.kind === 'database') return item.tableId.replace(/^db:/, '')
+  if (item.kind === 'advisor') return tr('Gợi ý {id}', { id: item.suggestionId })
+  return item.blockId
+}
 
 export function readImageFiles(files: File[], nextId: () => number): Promise<ImageAttachment[]> {
   return Promise.all(files.map((file) => new Promise<ImageAttachment>((resolve, reject) => {

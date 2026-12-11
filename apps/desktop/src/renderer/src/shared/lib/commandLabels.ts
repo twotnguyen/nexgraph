@@ -139,6 +139,7 @@ const EN: Record<string, readonly [title: string, category: string]> = {
   'view.graph': ['Graph', 'View'],
   'view.tree': ['Tree', 'View'],
   'view.report': ['Report', 'View'],
+  'view.upgrades': ['Upgrades', 'View'],
   'view.zoom_pane': ['Zoom Selected Pane', 'View'],
   'view.centered_layout': ['Centered Layout', 'View'],
   'graph.export': ['Export Graph', 'Graph'],

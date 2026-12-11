@@ -499,4 +499,51 @@ describe('AgentPanel', () => {
     view.unmount()
     expect(api.agent.abort).toHaveBeenCalledWith('p1')
   })
+
+  it('lazy=true áp chế độ plan + ngữ cảnh advisor sau bootstrap và vẫn giữ cảnh báo editWarn cho edit (PR-4)', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const setMode = vi.fn(async () => {})
+    installNexgraph({
+      ...consented(),
+      agent: { getMode: vi.fn(async () => 'ask' as const), setMode }
+    })
+
+    const p = props()
+    const { rerender } = render(<AgentPanel {...p} lazy hidden ask={null} />)
+
+    rerender(
+      <AgentPanel
+        {...p}
+        lazy
+        hidden={false}
+        ask={{
+          text: 'Lập kế hoạch nâng cấp kiểm thử',
+          nonce: 1,
+          mode: 'plan',
+          context: { kind: 'advisor', suggestionId: 'rule:t1:test_gaps', label: 'Bổ sung kiểm thử' }
+        }}
+      />
+    )
+
+    await waitFor(() => expect(setMode).toHaveBeenCalledWith('p1', 'plan'))
+    expect(screen.getByText('Bổ sung kiểm thử')).toBeInTheDocument()
+
+    rerender(
+      <AgentPanel
+        {...p}
+        lazy
+        hidden={false}
+        ask={{
+          text: 'Triển khai sửa vòng lặp import',
+          nonce: 2,
+          mode: 'edit',
+          context: { kind: 'advisor', suggestionId: 'rule:t2:import_cycles', label: 'Phá vòng lặp' }
+        }}
+      />
+    )
+
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('duyệt từng thay đổi')))
+    await waitFor(() => expect(setMode).toHaveBeenCalledWith('p1', 'edit'))
+    confirm.mockRestore()
+  })
 })

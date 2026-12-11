@@ -2,6 +2,7 @@ import { vi } from 'vitest'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ArchPattern, Changes, EngineEvent, Job, JobState, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import type { DbSchemaGraph } from '@nexgraph/contracts/db-types'
+import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 
@@ -49,6 +50,35 @@ export const emptyDbSchema = (over: Partial<DbSchemaGraph> = {}): DbSchemaGraph 
     cascade_edges: 0,
     sources_detected: []
   },
+  ...over
+})
+
+export const emptyAdvisorReport = (over: Partial<AdvisorReport> = {}): AdvisorReport => ({
+  project_id: 'p1',
+  scope: 'all',
+  index_commit: null,
+  indexed_at: 1_700_000_000,
+  generated_at: 1_700_000_000,
+  model_label: null,
+  stale_against_graph: false,
+  health: {
+    overall_score: 86,
+    axes: {
+      architecture: 88,
+      modularity: 84,
+      database: null,
+      testing: 86
+    },
+    metrics: {
+      god_nodes: 0,
+      cycles: 0,
+      isolated_nodes: 0,
+      layer_violations: 0,
+      test_gaps: 0,
+      db_issues: 0
+    }
+  },
+  suggestions: [],
   ...over
 })
 
@@ -129,6 +159,13 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         content: '<!DOCTYPE html>'
       })),
       ...over.database
+    },
+    advisor: {
+      get: vi.fn(async () => emptyAdvisorReport()),
+      analyze: vi.fn(async () => emptyAdvisorReport({ model_label: 'opencode / gpt-free' })),
+      cancel: vi.fn(async () => {}),
+      setStatus: vi.fn(async () => emptyAdvisorReport()),
+      ...over.advisor
     },
     fs: { read: vi.fn(async () => ({ text: '', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'initial', readOnly: false })),
       write: vi.fn(async () => ({ mtimeMs: 2, version: 'saved' })), ...over.fs },

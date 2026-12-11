@@ -4,6 +4,7 @@ import type { EngineStatus } from '@nexgraph/contracts/engine-status'
 import type { AccountDevHooks } from './platform/ipc-context'
 import { registerAppIpc } from './app/ipc'
 import type { EngineCommand, EngineHandle } from './platform/engine/launcher'
+import { registerAdvisorIpc } from './features/advisor/ipc'
 import { closeAgentsOwnedBy, registerAgentIpc } from './features/agent/ipc'
 import { registerCollabIpc, stopCollab, stopCollabOwnedBy } from './features/collab/ipc'
 import { registerDatabaseIpc } from './features/database/ipc'
@@ -91,6 +92,7 @@ export function registerIpc(
   registerExtensionsIpc(ctx)
   registerGraphIpc(ctx)
   registerDatabaseIpc(ctx)
+  registerAdvisorIpc(ctx)
   registerExportIpc(ctx)
   registerSemanticIpc(ctx)
   return { approveProjectPath: ctx.approveProjectPath }

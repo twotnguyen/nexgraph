@@ -2,6 +2,7 @@ import type { MutableRefObject } from 'react'
 import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { AgentContextItem } from '@nexgraph/contracts/agent-types'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
+import type { AgentAskRequest } from '../../../features/agent/agentPanelModel'
 import type { EditorContextGetter } from '../../../features/editor/EditorTab'
 import { AgentPanel } from '../../../features/agent/AgentPanel'
 import { ChatDock } from '../../layout/ChatDock'
@@ -19,7 +20,7 @@ interface WorkspaceChatDockProps {
   activeFile?: string
   editorContexts: MutableRefObject<Map<string, EditorContextGetter>>
   graphContext?: AgentContextItem
-  ask: { text: string; nonce: number } | null
+  ask: AgentAskRequest | null
   beforePrompt: () => Promise<void>
   onClose: () => void
   onConnectOpenCode: () => void
