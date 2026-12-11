@@ -209,6 +209,7 @@
 
 .workspace-shell .ws-head {
   position: relative;
+  container: workspace-header / inline-size;
   z-index: 15;
   overflow: visible;
   min-height: var(--ws-header);
@@ -720,8 +721,9 @@
   .workspace-shell .arch-canvas:has(.relations) .evidence-popover { right: 10px; }
 }
 
-@media (max-width: 900px) {
-  .workspace-shell .ws-head .ws-back-text { display: none; }
+@container workspace-header (max-width: 480px) {
+  .workspace-shell .ws-head .ws-back-text,
+  .workspace-shell .ws-actions button > span { display: none; }
 }
 
 @media (max-width: 780px) {
@@ -742,8 +744,7 @@
     flex: 0 0 clamp(132px, 32vw, 218px);
     box-shadow: none;
   }
-  .workspace-shell .ws-head .ws-path,
-  .workspace-shell .ws-actions button > span { display: none; }
+  .workspace-shell .ws-head .ws-path { display: none; }
   .workspace-shell .ws-head .ws-name { max-width: none; }
 }
 

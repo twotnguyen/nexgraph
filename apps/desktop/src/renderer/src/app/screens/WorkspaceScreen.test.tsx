@@ -649,13 +649,15 @@ describe('WorkspaceScreen: editor tabs', () => {
   it('resizes the AI pane with the keyboard and keeps the width when reopening chat', async () => {
     await openFromSearch()
     const handle = screen.getByRole('separator', { name: 'Độ rộng trợ lý AI' })
+    fireEvent.keyDown(handle, { key: 'Home' })
     const before = Number(handle.getAttribute('aria-valuenow'))
+    const next = String(Math.min(Number(handle.getAttribute('aria-valuemax')), before + 20))
     fireEvent.keyDown(handle, { key: 'ArrowLeft' })
-    expect(handle).toHaveAttribute('aria-valuenow', String(Math.min(640, before + 20)))
+    expect(handle).toHaveAttribute('aria-valuenow', next)
     fireEvent.keyDown(document, { key: 'l', ctrlKey: true })
     expect(screen.queryByRole('separator', { name: 'Độ rộng trợ lý AI' })).toBeNull()
     fireEvent.keyDown(document, { key: 'l', ctrlKey: true })
-    expect(screen.getByRole('separator', { name: 'Độ rộng trợ lý AI' })).toHaveAttribute('aria-valuenow', String(Math.min(640, before + 20)))
+    expect(screen.getByRole('separator', { name: 'Độ rộng trợ lý AI' })).toHaveAttribute('aria-valuenow', next)
   })
 
   it('opens a file tab from the inspector, once per file, and closes back to the previous tab', async () => {

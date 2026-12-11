@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { installNexgraph, project } from '../../test-utils'
 
 vi.mock('../../features/architecture/layout/elkLayoutService', async () => ({
@@ -16,9 +16,11 @@ beforeAll(() => {
   class RO { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal('ResizeObserver', RO)
   vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
+  vi.stubGlobal('innerWidth', 1280)
 })
 beforeEach(() => localStorage.clear())
 afterEach(cleanup)
+afterAll(() => vi.unstubAllGlobals())
 
 it('tuỳ chọn "Mở sẵn cây tệp": mặc định hiện cây tệp khi vào dự án, tắt thì không', () => {
   installNexgraph()
@@ -55,7 +57,7 @@ it('giữ độ rộng thanh bên khi mở lại, không lấy chỗ của Nex h
   const chatWidth = chat.getAttribute('aria-valuenow')
 
   fireEvent.keyDown(sidebar, { key: 'End' })
-  const maximum = String(window.innerWidth - 44 - 360 - 12 - Number(chatWidth))
+  const maximum = '424' // 1280 − rail 44 − vùng giữa 440 − hai vạch 12 − Nex 360
   expect(sidebar).toHaveAttribute('aria-valuenow', maximum)
   fireEvent.keyDown(sidebar, { key: 'ArrowRight' })
   expect(sidebar).toHaveAttribute('aria-valuenow', maximum)

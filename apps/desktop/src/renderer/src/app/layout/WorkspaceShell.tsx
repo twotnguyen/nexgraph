@@ -17,7 +17,7 @@ export interface WorkspaceShellProps {
 }
 
 const SPLITTER_WIDTH = 6
-const CENTER_MIN = 360
+const CENTER_MIN = 440
 const clamp = (width: number, min: number, max: number) => Math.max(min, Math.min(max, width))
 
 function ColumnSplitter({ label, controls, width, min, max, direction, onResize }: {
