@@ -20,17 +20,37 @@ GRAMMAR_MODULES = tuple(f"tree_sitter_{n}" for n in (
     "vb_dotnet", "verilog", "yaml", "zig")) + ("robot",)
 
 
-def _grammars() -> tuple[list[str], list[str]]:
-    ok, missing = [], []
+def _is_blocked_grammar_error(exc: BaseException) -> bool:
+    """True nếu lỗi nạp grammar do chính sách chặn DLL / Application Control của HĐH (vd WinError 4551)."""
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if getattr(cur, "winerror", None) == 4551:
+            return True
+        msg = str(cur).lower()
+        if "application control" in msg or "dll load failed" in msg or "winerror 4551" in msg:
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _grammars() -> tuple[list[str], list[str], list[str]]:
+    ok: list[str] = []
+    missing: list[str] = []
+    blocked: list[str] = []
     for mod in GRAMMAR_MODULES:
         try:
             m = importlib.import_module(mod)
             if mod == "tree_sitter_language_pack":  # bản đóng gói chỉ giữ hai binding này (packaging spec)
                 m.get_language("erlang"), m.get_language("r")
             ok.append(mod)
-        except Exception:  # ImportError hoặc lỗi nạp thư viện native trong bản đóng gói
-            missing.append(mod)
-    return ok, missing
+        except Exception as exc:  # ImportError hoặc lỗi nạp thư viện native trong bản đóng gói
+            if _is_blocked_grammar_error(exc):
+                blocked.append(mod)
+            else:
+                missing.append(mod)
+    return ok, missing, blocked
 
 
 def run_selftest() -> dict:
@@ -50,6 +70,12 @@ def run_selftest() -> dict:
             mem.executescript(load_sql("graph"))
     except sqlite3.Error:
         schema_ok = False
-    grammars, missing = _grammars()
-    return {"ok": nodes >= 2 and schema_ok, "nodes": nodes, "sqlite": sqlite3.sqlite_version,
-            "grammars": grammars, "missing_grammars": missing}
+    grammars, missing, blocked = _grammars()
+    return {
+        "ok": nodes >= 2 and schema_ok,
+        "nodes": nodes,
+        "sqlite": sqlite3.sqlite_version,
+        "grammars": grammars,
+        "missing_grammars": missing,
+        "blocked_grammars": blocked,
+    }
