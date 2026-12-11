@@ -198,6 +198,18 @@ describe('AccountService (Nex / OpenCode 2.4.1 — R2c)', () => {
     })
   })
 
+  it('chọn Big Pickle ngay lần gửi đầu khi danh mục OpenCode ban đầu rỗng', async () => {
+    const { backend } = makeFakeNex()
+    vi.spyOn(backend, 'listModels').mockResolvedValueOnce([])
+    vi.spyOn(backend, 'defaultModel').mockResolvedValueOnce(null)
+    const { svc } = await make({ nex: backend })
+
+    await expect(svc.ensureSelectionReady()).resolves.toEqual({ provider: 'opencode', id: 'big-pickle' })
+    await expect(svc.getConsentTarget()).resolves.toMatchObject({
+      provider: 'opencode', accountId: NEX_FREE_ACCOUNT_ID, freeTier: true
+    })
+  })
+
   it('[NEX-consent-identity] hai tài khoản OAuth khác nhau của cùng provider có accountId khác nhau, không dùng chung consent; đăng xuất xoá sạch consent', async () => {
     const revoked: string[] = []
     const { state, backend } = makeFakeNex()

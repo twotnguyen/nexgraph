@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NexAccountManager, checkNexAuthUrl, deviceCodeFromInstructions, withAppKeys, withCustomProviders } from '../src/main/features/agent/nex/accounts'
 import type { NexAccountsView } from '@nexgraph/contracts/agent-types'
 
@@ -53,7 +53,7 @@ async function fakeSidecar(input: {
   return { baseUrl: `http://127.0.0.1:${port}`, requests }
 }
 
-async function managerFor(input: Parameters<typeof fakeSidecar>[0]): Promise<{
+async function managerFor(input: Parameters<typeof fakeSidecar>[0], onModelsChanged?: () => void): Promise<{
   manager: NexAccountManager; prefsFile: string; requests: string[]; opened: string[]; logs: string[]
 }> {
   const { baseUrl, requests } = await fakeSidecar(input)
@@ -65,6 +65,7 @@ async function managerFor(input: Parameters<typeof fakeSidecar>[0]): Promise<{
   const manager = new NexAccountManager({
     connect: async () => ({ baseUrl, password: 'test' }),
     openExternal: (url) => { opened.push(url) },
+    onModelsChanged,
     prefsFile,
     log: (line) => { logs.push(line) }
   })
@@ -72,6 +73,32 @@ async function managerFor(input: Parameters<typeof fakeSidecar>[0]): Promise<{
 }
 
 describe('NexAccountManager.list', () => {
+  it('tiếp tục báo thay đổi danh mục khi luồng sự kiện của một lượt gọi model đã đóng', async () => {
+    const onChanged = vi.fn()
+    let emitModelUpdate: (() => void) | undefined
+    let generationConnected = false
+    const { manager } = await managerFor({
+      routes: {
+        'GET /api/event': (_req, res) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders()
+          if (!emitModelUpdate) {
+            emitModelUpdate = () => { res.write('data: {"type":"model.updated"}\n\n') }
+          } else generationConnected = true
+        }
+      }
+    }, onChanged)
+    try {
+      const client = await manager.getClient()
+      await vi.waitFor(() => expect(emitModelUpdate).toBeDefined())
+      const stopGeneration = client.subscribe(() => {})
+      try {
+        await vi.waitFor(() => expect(generationConnected).toBe(true))
+      } finally { stopGeneration() }
+      emitModelUpdate?.()
+      await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce())
+    } finally { await manager.stop() }
+  })
+
   it('liệt kê đúng nhà cung cấp Nex, trạng thái kết nối, phương thức và model; không lộ key trong phản hồi /api/model', async () => {
     const { manager } = await managerFor({
       integrations: [

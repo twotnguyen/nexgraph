@@ -325,6 +325,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
       void shell.openExternal(check.url).catch(() => {})
     },
     prefsFile: prefsFile(),
+    onModelsChanged: () => broadcastToWindows(win, 'auth:models-changed', { providerId: 'opencode' }),
     close: async () => { await nexAccountsSidecar?.stop(); nexAccountsSidecar = null }
   })
 

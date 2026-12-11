@@ -349,12 +349,16 @@ export function AgentComposer({
               <Icon name="graph" size={14} />{tr('Đồ thị')}
             </button>
           )}
-          {availableModels.length > 0 && configured ? (
+          {availableModels.length > 0 ? (
             <select ref={modelSelectRef} className="agent-model-select" aria-label={tr('Mô hình AI')}
               title={availableModels.find((m) => m.provider === cfg?.provider && m.id === cfg?.model)?.label ?? cfg?.model}
-              value={`${cfg?.provider}\n${cfg?.model}`} disabled={busy || modeLocked} onChange={(event) => onChangeModel(event.target.value)}>
-              {!availableModels.some((model) => model.provider === cfg?.provider && model.id === cfg?.model) && <option value={`${cfg?.provider}\n${cfg?.model}`}>{cfg?.model === 'auto' ? tr('Tự động') : cfg?.model}</option>}
-              {availableModels.map((model) => <option key={`${model.provider}/${model.id}`} value={`${model.provider}\n${model.id}`}>{model.id === 'auto' ? tr('Tự động') : model.label}</option>)}
+              value={configured ? `${cfg?.provider}\n${cfg?.model}` : ''} disabled={busy || modeLocked} onChange={(event) => onChangeModel(event.target.value)}>
+              {!configured ? <option value="" disabled>{tr('Chưa chọn model')}</option>
+                : !availableModels.some((model) => model.provider === cfg?.provider && model.id === cfg?.model) && <option value={`${cfg?.provider}\n${cfg?.model}`}>{cfg?.model === 'auto' ? tr('Tự động') : cfg?.model}</option>}
+              {availableModels.map((model) => <option key={`${model.provider}/${model.id}`} value={`${model.provider}\n${model.id}`}>
+                {model.id === 'auto' ? tr('Tự động') : model.label}
+                {model.provider === 'opencode' && model.pricing === 'free' ? ` · ${tr('Miễn phí')}` : ''}
+              </option>)}
             </select>
           ) : (
             <span className="agent-model" title={configured ? `${connectionLabel(cfg)} · ${cfg?.model}` : undefined}>

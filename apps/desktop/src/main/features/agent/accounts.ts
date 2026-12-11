@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   normalizeConsentTarget, sameConsentTarget,
   type AiConsentTarget, type AuthEventView, type AuthPromptView, type CustomProvider,
@@ -392,21 +393,30 @@ export class AccountService {
 
   /** Nạp lại danh mục integration, model và model mặc định từ OpenCode sidecar (best-effort). */
   async refreshCatalog(): Promise<void> {
-    if (!this.deps.nex) return
+    const nex = this.deps.nex
+    if (!nex) return
     try {
-      let integrationsOk = true
-      const [integrations, models, defaultModel] = await Promise.all([
-        this.deps.nex.listIntegrations().catch(() => { integrationsOk = false; return [] as NexIntegration[] }),
-        this.deps.nex.listModels().catch(() => []),
-        this.deps.nex.defaultModel().catch(() => null)
-      ])
-      if (integrationsOk) {
+      const integrations = await nex.listIntegrations().catch(() => null)
+      let models: NexModelEntry[]
+      let defaultModel: typeof this.nexDefaultModel
+      // `/api/model` có thể trả snapshot trước khi plugin nhà cung cấp nạp xong.
+      for (let retries = 0; ; retries++) {
+        const snapshot = await Promise.all([
+          nex.listModels().catch(() => []),
+          nex.defaultModel().catch(() => null)
+        ])
+        models = snapshot[0]
+        defaultModel = snapshot[1]
+        if (!integrations || models.length || defaultModel || retries === 3) break
+        await delay(250)
+      }
+      if (integrations) {
         this.nexIntegrations = integrations
         this.syncPersistedOAuthProviders()
       }
       this.nexModels = models
       this.nexDefaultModel = defaultModel
-      this.catalogLoaded = integrationsOk || models.length > 0
+      this.catalogLoaded = integrations !== null || models.length > 0
     } catch { /* sidecar chưa sẵn sàng: giữ cache hiện tại */ }
   }
 
@@ -608,7 +618,11 @@ export class AccountService {
       if (!this.catalogLoaded && !this.safeCustoms.has(explicit.provider)) await this.refreshCatalog()
       return explicit
     }
-    if (!this.catalogLoaded && this.deps.nex) await this.refreshCatalog()
+    if (this.catalogLoaded) {
+      const selected = this.defaultFreeModel()
+      if (selected) return selected
+    }
+    await this.refreshCatalog()
     return this.defaultFreeModel()
   }
 

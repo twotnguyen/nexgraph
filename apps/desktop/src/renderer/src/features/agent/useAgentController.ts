@@ -341,7 +341,8 @@ export function useAgentController({
   }, [hidden, updateQueue])
 
   const configured = !!cfg && !!targetOf(cfg)
-  const availableModels = models.filter((model) => model.provider === cfg?.provider)
+  const availableModels = models.filter((model) => model.provider === cfg?.provider ||
+    (model.provider === 'opencode' && model.pricing === 'free'))
   const toolsUnavailable = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)?.supportsTools === false
 
   const isCurrent = (opId: number) => mounted.current && visible.current && operation.current === opId
