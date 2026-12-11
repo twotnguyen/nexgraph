@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AppMenuAction, NexGraphApi } from '@nexgraph/contracts/api'
 import type { EngineStatus } from '@nexgraph/contracts/engine-status'
 import type { EngineEvent } from '@nexgraph/contracts/graph-types'
@@ -6,11 +6,15 @@ import type { AgentEvent, AuthEventView, AuthPromptView } from '@nexgraph/contra
 
 type IpcResult<T> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } }
 
+function makeEngineError(code: string, message: string): Error {
+  return Object.assign(Object.create(Error.prototype) as Error, { name: 'EngineError', code, message })
+}
+
 async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
   const r = (await ipcRenderer.invoke(channel, ...args)) as IpcResult<T>
   // Giữ prototype Error để `instanceof Error` đúng, đồng thời giữ các thuộc tính own (name/code/message)
   // vì contextBridge chỉ chuyển message của Error thật và làm mất thuộc tính tuỳ biến.
-  if (!r.ok) throw Object.assign(Object.create(Error.prototype) as Error, { name: 'EngineError', code: r.error.code, message: r.error.message })
+  if (!r.ok) throw makeEngineError(r.error.code, r.error.message)
   return r.data
 }
 
@@ -30,6 +34,17 @@ const api: NexGraphApi = {
   project: {
     pickFolder: () => call('project:pick-folder'),
     open: (path) => call('project:open', path),
+    pathForFile: (file) => (file instanceof File ? webUtils.getPathForFile(file) : ''),
+    openDropped: (file) => {
+      if (!(file instanceof File)) {
+        return Promise.reject(makeEngineError('bad_param', 'Đường dẫn thư mục dự án không hợp lệ.'))
+      }
+      const droppedPath = webUtils.getPathForFile(file)
+      if (!droppedPath) {
+        return Promise.reject(makeEngineError('bad_param', 'Không đọc được đường dẫn thư mục được kéo thả.'))
+      }
+      return call('project:open-dropped', droppedPath)
+    },
     list: () => call('project:list'),
     remove: (pid) => call('project:remove', pid)
   },

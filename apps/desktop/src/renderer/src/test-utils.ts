@@ -45,8 +45,15 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     engine: { status: vi.fn(async () => ({ state: 'ready' as const, engineVersion: '0.1.0', vendorCommit: 'x' })),
       restart: vi.fn(async () => {}),
       tools: vi.fn(async () => ({ ffmpeg: true, faster_whisper: true, git: true, gh: true, yt_dlp: true })), onStatus: vi.fn(() => () => {}), ...over.engine },
-    project: { pickFolder: vi.fn(async () => '/Đồ án/demo'), open: vi.fn(async () => project()),
-      list: vi.fn(async () => []), remove: vi.fn(async () => {}), ...over.project },
+    project: {
+      pickFolder: vi.fn(async () => '/Đồ án/demo'),
+      open: vi.fn(async () => project()),
+      pathForFile: vi.fn((file: File) => (file as File & { path?: string }).path || `/${file.name}`),
+      openDropped: vi.fn(async () => project()),
+      list: vi.fn(async () => []),
+      remove: vi.fn(async () => {}),
+      ...over.project
+    },
     licenses: { read: vi.fn(async () => ({ text: '# Phần mềm bên thứ ba\n', path: '/x/THIRD_PARTY_LICENSES.md' })), ...over.licenses },
     app: { version: vi.fn(async () => '0.0.0-test'), ...over.app },
     index: {

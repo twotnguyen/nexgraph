@@ -155,6 +155,10 @@ export interface NexGraphApi {
     /** Hộp thoại chọn thư mục; `null` khi người dùng huỷ. */
     pickFolder(): Promise<string | null>
     open(path: string): Promise<ProjectSummary>
+    /** Trích đường dẫn thật của tệp/thư mục kéo thả qua `webUtils.getPathForFile`. */
+    pathForFile(file: File): string
+    /** Mở thư mục được kéo thả (H-07: xác nhận trên bản đóng gói); trả `null` nếu người dùng huỷ. */
+    openDropped(file: File): Promise<ProjectSummary | null>
     list(): Promise<ProjectSummary[]>
     /** Gỡ đăng ký tại ứng dụng. Mở lại cùng thư mục sẽ dùng lại đồ thị đã lưu. */
     remove(projectId: string): Promise<void>

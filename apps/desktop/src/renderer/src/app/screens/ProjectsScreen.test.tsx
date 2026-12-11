@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { installNexgraph, project } from '../../test-utils'
@@ -142,5 +142,151 @@ describe('ProjectsScreen', () => {
     const row = await screen.findByRole('button', { name: /^Hỏng/ })
     expect(row).toHaveTextContent('Không đọc được lần lập chỉ mục cuối')
     expect(row.querySelector('[role="status"]')).toHaveAttribute('title', 'Không đọc được lần lập chỉ mục cuối (DatabaseError: bad)')
+  })
+
+  it('tìm kiếm không dấu, lọc theo trạng thái index, sắp xếp tên A–Z và hỗ trợ Ctrl+F', async () => {
+    const recent = [
+      project({ project_id: 'p1', name: 'zeta-api', path: '/work/zeta-api', last_indexed_at: 1_700_000_200 }),
+      project({ project_id: 'p2', name: 'Ứng dụng bán hàng', path: '/work/shop-app', last_indexed_at: null }),
+      project({ project_id: 'p3', name: 'alpha-core', path: '/lib/alpha-core', last_indexed_at: 1_700_000_100 })
+    ]
+    installNexgraph({ project: { list: vi.fn(async () => recent) } })
+    render(<ProjectsScreen engineReady onOpened={() => {}} />)
+
+    await screen.findByRole('button', { name: /^zeta-api/ })
+    const search = screen.getByRole('searchbox', { name: 'Tìm dự án' })
+
+    // Ctrl+F đưa tiêu điểm vào ô tìm kiếm.
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true })
+    expect(search).toHaveFocus()
+
+    // Tìm tiếng Việt không dấu khớp dự án có dấu.
+    await userEvent.type(search, 'ung dung')
+    expect(screen.getByRole('button', { name: /^Ứng dụng bán hàng/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^zeta-api/ })).not.toBeInTheDocument()
+
+    // Xóa tìm kiếm và kiểm tra lọc trạng thái.
+    await userEvent.click(screen.getByRole('button', { name: 'Xóa tìm kiếm' }))
+    const filterGroup = screen.getByRole('group', { name: 'Lọc dự án theo trạng thái' })
+    await userEvent.click(within(filterGroup).getByRole('button', { name: /Đã index/ }))
+    expect(screen.getByRole('button', { name: /^zeta-api/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^alpha-core/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Ứng dụng bán hàng/ })).not.toBeInTheDocument()
+
+    await userEvent.click(within(filterGroup).getByRole('button', { name: /Chưa index/ }))
+    expect(screen.getByRole('button', { name: /^Ứng dụng bán hàng/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^zeta-api/ })).not.toBeInTheDocument()
+
+    // Lọc không khớp hiện nút đặt lại bộ lọc.
+    await userEvent.type(search, 'khong-ton-tai')
+    expect(screen.getByText('Không tìm thấy dự án nào khớp bộ lọc.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Đặt lại bộ lọc' }))
+    expect(screen.getByRole('button', { name: /^zeta-api/ })).toBeInTheDocument()
+
+    // Sắp xếp theo tên A–Z đặt alpha-core lên đầu.
+    await userEvent.selectOptions(screen.getByLabelText('Sắp xếp dự án'), 'name')
+    const cards = screen.getAllByRole('listitem').map((li) => li.textContent ?? '')
+    const projectCardTexts = cards.filter((t) => /alpha-core|zeta-api|Ứng dụng bán hàng/.test(t))
+    expect(projectCardTexts[0]).toContain('alpha-core')
+    expect(projectCardTexts[2]).toContain('zeta-api')
+  })
+
+  it('kéo thả thư mục bật overlay data-dragging và gọi project.openDropped', async () => {
+    const droppedProject = project({ project_id: 'p-drop', name: 'dropped-repo', path: '/tmp/dropped-repo' })
+    const openDropped = vi.fn(async () => droppedProject)
+    installNexgraph({ project: { openDropped } })
+    const onOpened = vi.fn()
+    const { container } = render(<ProjectsScreen engineReady onOpened={onOpened} />)
+
+    const main = container.querySelector('main.projects-hub') as HTMLElement
+    expect(main).not.toBeNull()
+    const fakeFolder = new File([''], 'dropped-repo', { type: '' })
+    const dt = { types: ['Files'], files: [fakeFolder], dropEffect: 'none' }
+
+    fireEvent.dragEnter(main, { dataTransfer: dt })
+    expect(main).toHaveAttribute('data-dragging', 'true')
+    expect(screen.getByText('Thả thư mục mã nguồn vào đây để mở')).toBeInTheDocument()
+
+    fireEvent.drop(main, { dataTransfer: dt })
+    expect(main).not.toHaveAttribute('data-dragging')
+    await waitFor(() => expect(openDropped).toHaveBeenCalledWith(fakeFolder))
+    expect(onOpened).toHaveBeenCalledWith(droppedProject)
+  })
+
+  it('không báo lỗi khi người dùng huỷ xác nhận thư mục kéo thả (openDropped trả null)', async () => {
+    const openDropped = vi.fn(async () => null)
+    installNexgraph({ project: { openDropped } })
+    const onOpened = vi.fn()
+    const { container } = render(<ProjectsScreen engineReady onOpened={onOpened} />)
+
+    const main = container.querySelector('main.projects-hub') as HTMLElement
+    const fakeFolder = new File([''], 'cancelled-repo', { type: '' })
+    fireEvent.drop(main, { dataTransfer: { types: ['Files'], files: [fakeFolder] } })
+
+    await waitFor(() => expect(openDropped).toHaveBeenCalledWith(fakeFolder))
+    expect(onOpened).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('hiện thẻ cảnh báo lỗi Engine cùng nút Khởi động lại engine khi engineStatus lỗi', async () => {
+    installNexgraph()
+    const onRestartEngine = vi.fn()
+    render(
+      <ProjectsScreen
+        engineReady={false}
+        engineStatus={{ state: 'error', message: 'Không tìm thấy Python 3', restartable: true }}
+        onRestartEngine={onRestartEngine}
+        onOpened={() => {}}
+      />
+    )
+
+    expect(screen.getByText('Engine chưa sẵn sàng, vui lòng đợi…')).toBeInTheDocument()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Engine gặp lỗi khi khởi động')
+    expect(alert).toHaveTextContent('Không tìm thấy Python 3')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Khởi động lại engine' }))
+    expect(onRestartEngine).toHaveBeenCalledTimes(1)
+  })
+
+  it('hiển thị hướng dẫn 3 bước khi danh sách dự án trống và mở thư mục từ nút CTA', async () => {
+    const { api } = installNexgraph({ project: { list: vi.fn(async () => []) } })
+    const onOpened = vi.fn()
+    render(<ProjectsScreen engineReady onOpened={onOpened} />)
+
+    expect(await screen.findByText('Bắt đầu với NexGraph trong 3 bước')).toBeInTheDocument()
+    expect(screen.getByText('Chưa có dự án nào. Hãy mở một thư mục mã nguồn.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Mở thư mục dự án đầu tiên' }))
+    await waitFor(() => expect(onOpened).toHaveBeenCalledWith(project()))
+    expect(api.project.pickFolder).toHaveBeenCalledTimes(1)
+  })
+
+  it('hiển thị trạng thái Git/Nex AI trên SystemReadinessBar và bỏ qua im lặng khi API lỗi', async () => {
+    installNexgraph({
+      engine: { tools: vi.fn(async () => ({ git: true })) },
+      ai: { getSettings: vi.fn(async () => ({ baseUrl: '', model: 'gpt-5', hasKey: true })) }
+    })
+    const onOpenSettings = vi.fn()
+    const { unmount } = render(
+      <ProjectsScreen
+        engineReady
+        engineStatus={{ state: 'ready', engineVersion: '0.2.0', vendorCommit: 'abc' }}
+        onOpenSettings={onOpenSettings}
+        onOpened={() => {}}
+      />
+    )
+    expect(screen.getByText('Engine: sẵn sàng (v0.2.0)')).toBeInTheDocument()
+    expect(await screen.findByText('Git sẵn sàng')).toBeInTheDocument()
+    expect(await screen.findByText('Nex AI: đã kết nối')).toBeInTheDocument()
+    unmount()
+
+    // Bắt lỗi im lặng nếu engine.tools / ai.getSettings bị từ chối.
+    installNexgraph({
+      engine: { tools: vi.fn(async () => { throw new Error('offline') }) },
+      ai: { getSettings: vi.fn(async () => { throw new Error('offline') }) }
+    })
+    render(<ProjectsScreen engineReady onOpened={() => {}} onOpenSettings={onOpenSettings} />)
+    await waitFor(() => expect(screen.getByText('Bắt đầu với NexGraph trong 3 bước')).toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

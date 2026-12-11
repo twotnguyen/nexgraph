@@ -121,6 +121,11 @@ const knownErrors: Record<string, true> = {
   'Không khởi động được tác vụ': true,
   'Đã đóng dự án': true,
   'Đã đổi hội thoại': true,
+  'Đường dẫn thư mục dự án không hợp lệ.': true,
+  'Đường dẫn được chọn không phải là thư mục.': true,
+  'Không truy cập được thư mục dự án.': true,
+  'Không thể mở thư mục hệ thống hoặc thư mục chứa thông tin nhạy cảm.': true,
+  'Không đọc được đường dẫn thư mục được kéo thả.': true,
 }
 
 /**
