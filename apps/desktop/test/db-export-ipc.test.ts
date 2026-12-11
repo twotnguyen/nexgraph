@@ -1,8 +1,8 @@
 // Kiểm thử bảo mật H-04 cho db:export (chặn symlink .nexgraph thoát ra ngoài) và export:reveal với thư mục fallback.
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { DbExportOptions } from '@nexgraph/contracts/db-types'
 
 const h = vi.hoisted(() => ({
@@ -71,7 +71,7 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
       mkdirSync(dir, { recursive: true })
     }
     // Dự án độc hại đặt symlink `.nexgraph -> outsideDir` để thử ghi thoát ra ngoài dự án.
-    symlinkSync(outsideDir, join(symlinkRoot, '.nexgraph'), 'dir')
+    symlinkSync(outsideDir, join(symlinkRoot, '.nexgraph'), process.platform === 'win32' ? 'junction' : 'dir')
     h.projects = [
       { project_id: 'p-normal', path: normalRoot },
       { project_id: 'p-symlink', path: symlinkRoot }
@@ -88,6 +88,10 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     h.dbExports.length = 0
     h.showItemInFolder.mockClear()
     delete process.env.NEXGRAPH_EXPORT_ROOT
+  })
+
+  afterAll(() => {
+    rmSync(base, { recursive: true, force: true })
   })
 
   it('từ chối symlink <projectRoot>/.nexgraph và rơi an toàn về <dataDir>/exports/<pid>', async () => {
