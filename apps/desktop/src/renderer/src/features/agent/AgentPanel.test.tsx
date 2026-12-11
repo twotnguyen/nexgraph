@@ -293,6 +293,38 @@ describe('AgentPanel', () => {
     await waitFor(() => expect(models).toHaveBeenCalledTimes(2))
   })
 
+  it('hiện toàn bộ model OpenCode miễn phí cạnh nhà cung cấp hiện tại và xin đồng ý khi đổi sang OpenCode', async () => {
+    const getSettings = vi.fn(async () => ({ ...target, model: 'm1', hasKey: true }))
+    const model = { runtime: 'nex' as const, supportsImages: false, cost: { input: null, output: null } }
+    const freeTarget = { runtime: 'nex' as const, provider: 'opencode', baseUrl: 'nex-free:opencode', accountId: 'opencode-free', freeTier: true }
+    const { api } = installNexgraph({
+      ai: { getSettings, hasConsent: vi.fn(async () => false) },
+      auth: {
+        models: vi.fn(async () => [
+          { ...model, provider: target.provider, id: 'm1', label: 'Model hiện tại', pricing: 'known' as const },
+          { ...model, provider: 'opencode', id: 'big-pickle', label: 'Big Pickle', pricing: 'free' as const },
+          { ...model, provider: 'opencode', id: 'new-model', label: 'Model miễn phí mới', pricing: 'free' as const },
+          { ...model, provider: 'opencode', id: 'paid-model', label: 'Model trả phí', pricing: 'known' as const }
+        ]),
+        selectModel: vi.fn(async () => {
+          getSettings.mockResolvedValue({ ...freeTarget, model: 'new-model', hasKey: true })
+        })
+      }
+    })
+    render(<AgentPanel {...props()} />)
+    const select = await screen.findByRole('combobox', { name: 'Mô hình AI' })
+    expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Model hiện tại', 'Big Pickle · Miễn phí', 'Model miễn phí mới · Miễn phí'
+    ])
+    await waitFor(() => expect(select).toBeEnabled())
+    await userEvent.selectOptions(select, 'opencode\nnew-model')
+    await waitFor(() => expect(select).toHaveValue('opencode\nnew-model'))
+    expect(api.auth.selectModel).toHaveBeenCalledWith('opencode', 'new-model')
+    await ask('chào Nex')
+    expect(await screen.findByRole('dialog')).toHaveTextContent('model miễn phí của OpenCode (OpenCode Console, model new-model)')
+    expect(api.agent.prompt).not.toHaveBeenCalled()
+  })
+
   it('models-changed khi đang có lượt: hoãn tới lúc lượt kết thúc rồi cập nhật (MIN-54)', async () => {
     let fire: (e: { providerId: string }) => void = () => {}
     const getSettings = vi.fn(async () => ({ ...target, model: 'm1', hasKey: true }))

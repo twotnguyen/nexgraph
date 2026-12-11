@@ -19,6 +19,8 @@ pnpm dev
 
 Khi người dùng chưa đăng nhập hoặc chưa thêm khoá API nào, NexGraph chọn mặc định tầng **model miễn phí của OpenCode** (*OpenCode Console*, đọc danh sách động qua `GET /api/model` và `GET /api/model/default`, ưu tiên `opencode/big-pickle`) chạy trực tiếp bằng chính binary OpenCode 2.4.1 chính thức — không dùng bất kỳ cơ chế giả danh client nào.
 
+Lần đầu mở Nex, đợi ứng dụng nạp danh sách model. Không cần vào Cài đặt để nhập khoá hoặc đăng nhập; trước lần gửi đầu, Nex sẽ hỏi xác nhận gửi dữ liệu đến OpenCode. Bộ chọn **Mô hình AI** trong khung chat liệt kê mọi model miễn phí có trong danh mục OpenCode hiện tại. Nếu Big Pickle không còn trong danh sách, Nex chọn một model miễn phí khác do OpenCode cung cấp.
+
 Để thêm hoặc đổi nhà cung cấp, mở **Kết nối** trong khung trợ lý hoặc **Cài đặt → Tài khoản AI**, xác thực, chọn **Model**, chạy **Kiểm tra kết nối** rồi kích hoạt.
 
 | Phương thức | Cách kết nối | Ghi chú và giới hạn |
