@@ -1,0 +1,147 @@
+// Kiểm thử bảo mật H-04 cho db:export (chặn symlink .nexgraph thoát ra ngoài) và export:reveal với thư mục fallback.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { DbExportOptions } from '@nexgraph/contracts/db-types'
+
+const h = vi.hoisted(() => ({
+  handlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
+  projects: [] as { project_id: string; path: string }[],
+  dbExports: [] as { pid: string; opts: DbExportOptions }[],
+  userData: '',
+  dataDir: '',
+  showItemInFolder: vi.fn(async (_path: string) => {})
+}))
+
+vi.mock('electron', () => ({
+  app: { getPath: (name: string) => (name === 'userData' ? h.userData : join(h.dataDir, 'downloads')), isPackaged: false, getVersion: () => '0.0.0' },
+  ipcMain: {
+    handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => Promise<unknown>) => {
+      h.handlers.set(channel, fn)
+    }
+  },
+  dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
+  BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
+  shell: { showItemInFolder: h.showItemInFolder, openExternal: vi.fn(async () => {}) },
+  webContents: { fromId: () => null },
+  safeStorage: { isEncryptionAvailable: () => false, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() }
+}))
+
+vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/main/platform/engine/api')>()
+  class FakeEngineApi {
+    listProjects() { return h.projects }
+    dbExport(pid: string, opts: DbExportOptions) {
+      h.dbExports.push({ pid, opts })
+      const file = join(opts.out_dir ?? '', `demo-db-schema.${opts.format ?? 'html'}`)
+      return Promise.resolve({ path: file, format: opts.format ?? 'html', bytes: 64, tables: 2, files: [file] })
+    }
+  }
+  return { ...actual, EngineApi: FakeEngineApi }
+})
+
+import { registerIpc } from '../src/main/ipc'
+
+type Result<T = unknown> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } }
+const mainFrame = {}
+const appEvent = { sender: { mainFrame }, senderFrame: mainFrame }
+const invoke = <T = unknown>(channel: string, ...args: unknown[]): Promise<Result<T>> => {
+  const fn = h.handlers.get(channel)
+  if (!fn) throw new Error(`Thiếu handler ${channel}`)
+  return fn(appEvent, ...args) as Promise<Result<T>>
+}
+
+describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
+  let base: string
+  let normalRoot: string
+  let symlinkRoot: string
+  let outsideDir: string
+  let customExportRoot: string
+
+  beforeAll(() => {
+    base = mkdtempSync(join(tmpdir(), 'ng-db-export-ipc-'))
+    normalRoot = join(base, 'proj-normal')
+    symlinkRoot = join(base, 'proj-symlink')
+    outsideDir = join(base, 'outside-target')
+    customExportRoot = join(base, 'custom-export-root')
+    h.userData = join(base, 'user-data')
+    h.dataDir = join(base, 'data-dir')
+    for (const dir of [normalRoot, symlinkRoot, outsideDir, customExportRoot, h.userData, h.dataDir]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    // Dự án độc hại đặt symlink `.nexgraph -> outsideDir` để thử ghi thoát ra ngoài dự án.
+    symlinkSync(outsideDir, join(symlinkRoot, '.nexgraph'), process.platform === 'win32' ? 'junction' : 'dir')
+    h.projects = [
+      { project_id: 'p-normal', path: normalRoot },
+      { project_id: 'p-symlink', path: symlinkRoot }
+    ]
+    registerIpc(
+      () => ({ baseUrl: 'http://127.0.0.1:1', token: 't' }) as never,
+      () => null,
+      () => ({ command: 'engine', args: [] }) as never,
+      h.dataDir
+    )
+  })
+
+  afterEach(() => {
+    h.dbExports.length = 0
+    h.showItemInFolder.mockClear()
+    delete process.env.NEXGRAPH_EXPORT_ROOT
+  })
+
+  afterAll(() => {
+    rmSync(base, { recursive: true, force: true })
+  })
+
+  it('từ chối symlink <projectRoot>/.nexgraph và rơi an toàn về <dataDir>/exports/<pid>', async () => {
+    const res = await invoke<{ path: string }>('db:export', 'p-symlink', { format: 'html', theme: 'light', out_dir: outsideDir })
+    expect(res.ok).toBe(true)
+    expect(h.dbExports).toHaveLength(1)
+    const usedDir = h.dbExports[0].opts.out_dir
+    expect(usedDir).toBe(join(h.dataDir, 'exports', 'p-symlink'))
+    expect(realpathSync.native(usedDir as string)).not.toBe(realpathSync.native(outsideDir))
+
+    // export:reveal cho phép mở tệp nằm trong thư mục fallback <dataDir>/exports/<pid>.
+    const exportedFile = join(usedDir as string, 'demo-db-schema.html')
+    writeFileSync(exportedFile, '<html>ok</html>')
+    const revealRes = await invoke('export:reveal', 'p-symlink', exportedFile)
+    expect(revealRes).toEqual({ ok: true, data: undefined })
+    expect(h.showItemInFolder).toHaveBeenCalledWith(exportedFile)
+
+    // export:reveal vẫn chặn tệp nằm ở outsideDir.
+    const outsideFile = join(outsideDir, 'secret.txt')
+    writeFileSync(outsideFile, 'nope')
+    const denied = await invoke('export:reveal', 'p-symlink', outsideFile)
+    expect(denied).toMatchObject({ ok: false, error: { code: 'outside_project' } })
+  })
+
+  it('dùng <projectRoot>/.nexgraph bình thường khi không phải symlink và chuẩn hoá format/theme lạ', async () => {
+    const res = await invoke('db:export', 'p-normal', { format: 'exe', theme: 'neon', out_dir: outsideDir })
+    expect(res.ok).toBe(true)
+    expect(h.dbExports).toHaveLength(1)
+    expect(h.dbExports[0].opts).toEqual({
+      format: 'html',
+      theme: 'light',
+      lang: 'vi',
+      out_dir: join(normalRoot, '.nexgraph')
+    })
+  })
+
+  it('tôn trọng NEXGRAPH_EXPORT_ROOT cho cả db:export lẫn export:reveal', async () => {
+    process.env.NEXGRAPH_EXPORT_ROOT = customExportRoot
+    const res = await invoke('db:export', 'p-normal', { format: 'svg', theme: 'dark', lang: 'en' })
+    expect(res.ok).toBe(true)
+    expect(h.dbExports[0].opts).toEqual({
+      format: 'svg',
+      theme: 'dark',
+      lang: 'en',
+      out_dir: customExportRoot
+    })
+    const exportedSvg = join(customExportRoot, 'demo-db-schema.svg')
+    writeFileSync(exportedSvg, '<svg/>')
+    const revealRes = await invoke('export:reveal', 'p-normal', exportedSvg)
+    expect(revealRes).toEqual({ ok: true, data: undefined })
+    expect(h.showItemInFolder).toHaveBeenCalledWith(exportedSvg)
+  })
+})

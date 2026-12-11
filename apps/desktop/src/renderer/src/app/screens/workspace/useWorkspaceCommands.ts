@@ -231,6 +231,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.arch', () => o.selectView('arch'))
   useCommand('view.map', () => o.selectView('map'))
   useCommand('view.flows', () => o.selectView('flows'))
+  useCommand('view.database', () => o.selectView('database'))
   useCommand('view.graph', () => o.selectView('graph'))
   useCommand('view.tree', () => o.selectView('tree'))
   useCommand('view.report', () => o.selectView('report'))

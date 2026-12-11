@@ -117,14 +117,14 @@ export function DotEdge({ id, source, target, markerEnd, style, label }: EdgePro
   )
 }
 
-type Pt = { x: number; y: number }
+export type Pt = { x: number; y: number }
 const step = (from: Pt, to: Pt, d: number): Pt => {
   const len = Math.hypot(to.x - from.x, to.y - from.y) || 1
   return { x: from.x + ((to.x - from.x) / len) * d, y: from.y + ((to.y - from.y) / len) * d }
 }
 
 /** Đường gấp khúc qua các điểm, bo nhẹ ở chỗ rẽ. */
-function roundedPath(p: Pt[], r = 7): string {
+export function roundedPath(p: Pt[], r = 7): string {
   let d = `M ${p[0].x},${p[0].y}`
   for (let i = 1; i < p.length - 1; i++) {
     const before = Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y)

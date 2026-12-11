@@ -1,0 +1,61 @@
+"""Bộ điều phối trích xuất lược đồ từ Prisma và các ORM (TS/JS, Python, C#, Dart)."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
+from nexgraph_engine.indexing.db.models import DbSchemaExtraction
+from nexgraph_engine.indexing.db.orm_other import extract_dart_db, extract_efcore_cs
+from nexgraph_engine.indexing.db.orm_python import extract_python_orm
+from nexgraph_engine.indexing.db.orm_ts import (
+    extract_drizzle_ts,
+    extract_mongoose_ts,
+    extract_sequelize_knex_ts,
+    extract_typeorm_ts,
+)
+from nexgraph_engine.indexing.db.prisma_parser import extract_prisma_files, parse_prisma_texts
+
+_TS_JS_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
+
+__all__ = [
+    "extract_orm_files",
+    "extract_orm_text",
+    "extract_prisma_files",
+    "parse_prisma_texts",
+]
+
+
+def extract_orm_text(text: str, rel_path: str, out: DbSchemaExtraction | None = None) -> DbSchemaExtraction:
+    """Phân tích một tệp mã nguồn ORM (TS/JS, Python, C#, Dart) và cộng dồn vào `out`."""
+    target = out if out is not None else DbSchemaExtraction()
+    ext = Path(rel_path).suffix.lower()
+    if ext in _TS_JS_EXTS:
+        extract_drizzle_ts(text, rel_path, target)
+        extract_typeorm_ts(text, rel_path, target)
+        extract_sequelize_knex_ts(text, rel_path, target)
+        extract_mongoose_ts(text, rel_path, target)
+    elif ext == ".py":
+        extract_python_orm(text, rel_path, target)
+    elif ext == ".cs":
+        extract_efcore_cs(text, rel_path, target)
+    elif ext == ".dart":
+        extract_dart_db(text, rel_path, target)
+    return target
+
+
+def extract_orm_files(
+    root: Path,
+    rel_paths: Sequence[str],
+    *,
+    max_file_bytes: int = 2_000_000,
+) -> DbSchemaExtraction:
+    """Quét toàn bộ tệp mã ORM trong dự án (đọc an toàn qua `core/paths.py`)."""
+    out = DbSchemaExtraction()
+    for rel in sorted(rel_paths):
+        try:
+            _, text = read_contained_text(root, rel, max_bytes=max_file_bytes)
+        except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
+            continue
+        extract_orm_text(text, rel, out)
+    return out

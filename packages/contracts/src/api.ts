@@ -18,6 +18,7 @@ import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } f
 import type { PrAvailability, PrDetail, PrList } from './graph-types'
 import type { ProjectAiSettings, SemanticEstimate, SemanticTarget } from './graph-types'
 import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
+import type { DbDiagnostic, DbExportOptions, DbExportResult, DbSchemaGraph, DbTableUsage } from './db-types'
 
 export type FileRevision = { mtimeMs: number; version: string }
 export type FileContent = FileRevision & {
@@ -236,6 +237,14 @@ export interface NexGraphApi {
     status(projectId: string): Promise<GraphPagesStatus>
     /** Nút được chọn trong trang nhúng; trả về hàm huỷ đăng ký. */
     onNodeSelected(cb: (selection: GraphPageSelection) => void): () => void
+  }
+  /** Phân tích lược đồ cơ sở dữ liệu (ERD), truy vết DB ↔ Code, chẩn đoán và xuất offline (PR-3). */
+  database: {
+    schema(projectId: string): Promise<DbSchemaGraph>
+    tableUsage(projectId: string, tableId: string): Promise<DbTableUsage>
+    diagnostics(projectId: string): Promise<DbDiagnostic[]>
+    /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL); main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
+    export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
   }
   fs: {
     /** Liệt kê một cấp trong thư mục dự án, dùng đường dẫn tương đối hoặc `.` cho gốc. */

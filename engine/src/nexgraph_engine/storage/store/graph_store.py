@@ -271,7 +271,7 @@ class GraphStore:
         self.conn.execute(f"RELEASE {name}")
 
     def clear_graph(self) -> None:
-        for table in ("canh", "nut", "tep", "khoi_kien_truc", "luong"):
+        for table in ("db_bang", "canh", "nut", "tep", "khoi_kien_truc", "luong"):
             self.conn.execute(f"DELETE FROM {table}")
         self._commit()
         self._file_pk.clear()

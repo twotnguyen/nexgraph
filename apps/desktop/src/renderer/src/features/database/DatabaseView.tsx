@@ -1,0 +1,825 @@
+import {
+  Background,
+  Controls,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+  type NodeChange
+} from '@xyflow/react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  DbDiagnostic,
+  DbExportFormat,
+  DbExportResult,
+  DbRelation,
+  DbSchemaGraph,
+  DbTable
+} from '@nexgraph/contracts/db-types'
+import { tr } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
+import { useLocale } from '../../shared/lib/locale'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { useTheme } from '../../shared/lib/useTheme'
+import { AutoFit } from '../../shared/ui/AutoFit'
+import { CanvasState } from '../../shared/ui/CanvasState'
+import { Icon } from '../../shared/ui/icons'
+import { DbFkEdge } from './DbFkEdge'
+import { DbLegendBar } from './DbLegendBar'
+import { DbSchemaGroupNode } from './DbSchemaGroupNode'
+import { DbTableInspector, type DbInspectorTab } from './DbTableInspector'
+import { DbTableNode } from './DbTableNode'
+import { buildDbFlowElements, layoutDbSchema, type DbLayoutResult } from './dbElkLayout'
+import './database.css'
+
+export interface DatabaseViewProps {
+  projectId: string
+  revision?: number
+  onOpenCode: (file: string, line?: number, lineEnd?: number) => void
+  onOpenNode: (nodeId: string) => void
+}
+
+const PAPER_STORAGE_KEY = 'nexgraph.db.paperMode'
+
+const SUPPORTED_SOURCES = [
+  'SQL DDL / Migrations',
+  'Prisma',
+  'Drizzle',
+  'TypeORM',
+  'Sequelize / Knex',
+  'Mongoose',
+  'SQLAlchemy',
+  'Django / Alembic',
+  'EF Core',
+  'Drift / sqflite',
+  'SQLite',
+  'PostgreSQL'
+]
+
+const dbNodeTypes = {
+  dbTable: DbTableNode,
+  dbGroup: DbSchemaGroupNode
+}
+
+const dbEdgeTypes = {
+  dbFk: DbFkEdge
+}
+
+const SEVERITY_RANK: Record<DbDiagnostic['severity'], number> = {
+  error: 3,
+  warning: 2,
+  info: 1
+}
+
+function readPaperPref(): boolean {
+  try {
+    return localStorage.getItem(PAPER_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Bộ điều khiển nội bộ để nút "Vừa khung" trên toolbar gọi `fitView()` của React Flow. */
+function FitTrigger({ seq }: { seq: number }) {
+  const { fitView } = useReactFlow()
+  useEffect(() => {
+    if (seq > 0) void fitView({ padding: 0.14, duration: 180 })
+  }, [seq, fitView])
+  return null
+}
+
+/** Khung định nghĩa đầu mũi tên SVG ăn theo biến màu hiện tại (`--db-muted`, `--db-accent`, `--db-warn`). */
+function DbMarkerDefs() {
+  return (
+    <svg className="db-svg-defs" aria-hidden="true">
+      <defs>
+        <marker id="db-arrow-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" style={{ fill: 'var(--db-muted)' }} />
+        </marker>
+        <marker id="db-arrow-cascade" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" style={{ fill: 'var(--db-accent)' }} />
+        </marker>
+        <marker id="db-arrow-warn" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" style={{ fill: 'var(--db-warn)' }} />
+        </marker>
+      </defs>
+    </svg>
+  )
+}
+
+function matchesSearch(table: DbTable, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase()
+  if (!q) return true
+  if (table.full_name.toLowerCase().includes(q)) return true
+  if (table.name.toLowerCase().includes(q)) return true
+  if (table.schema.toLowerCase().includes(q)) return true
+  return table.columns.some(
+    (col) => col.name.toLowerCase().includes(q) || col.data_type.toLowerCase().includes(q)
+  )
+}
+
+/**
+ * Thẻ Cơ sở dữ liệu (ERD Canvas theo chuẩn `diagram-design` + DB ↔ Code Inspector + Chẩn đoán & Xuất offline).
+ */
+export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }: DatabaseViewProps) {
+  const theme = useTheme()
+  const locale = useLocale()
+  const [schema, setSchema] = useState<DbSchemaGraph | null>(null)
+  const [diagnostics, setDiagnostics] = useState<DbDiagnostic[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<Message | null>(null)
+  const [reloadSeq, setReloadSeq] = useState(0)
+
+  const [query, setQuery] = useState('')
+  const [schemaFilter, setSchemaFilter] = useState<string | null>(null)
+  const [paperMode, setPaperMode] = useState<boolean>(readPaperPref)
+  const [expandedTables, setExpandedTables] = useState<Set<string>>(() => new Set())
+  const [layout, setLayout] = useState<DbLayoutResult | null>(null)
+  const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({})
+
+  const [selectedTableId, setSelectedTableId] = useState<string | null>(null)
+  const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [inspectorTab, setInspectorTab] = useState<DbInspectorTab>('columns')
+  const [fitSeq, setFitSeq] = useState(0)
+
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportToast, setExportToast] = useState<
+    | { kind: 'ok'; result: DbExportResult }
+    | { kind: 'info'; message: Message }
+    | { kind: 'error'; message: Message }
+    | null
+  >(null)
+
+  const [reindexing, setReindexing] = useState(false)
+  const [reindexError, setReindexError] = useState<Message | null>(null)
+  const exportWrapRef = useRef<HTMLDivElement>(null)
+
+  // Tải lược đồ DB và danh sách chẩn đoán mỗi khi đổi dự án hoặc đồ thị cập nhật.
+  useEffect(() => {
+    void revision
+    void reloadSeq
+    let alive = true
+    setLoading(true)
+    setError(null)
+    setSelectedTableId(null)
+    setSelectedRelationId(null)
+    setInspectorOpen(false)
+    setSchemaFilter(null)
+    Promise.all([
+      window.nexgraph.database.schema(projectId),
+      window.nexgraph.database.diagnostics(projectId).catch(() => [] as DbDiagnostic[])
+    ])
+      .then(([schemaData, diagData]) => {
+        if (!alive) return
+        setSchema(schemaData)
+        setDiagnostics(diagData)
+        setLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setError(errorMsg(err))
+        setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, reloadSeq])
+
+  // Theo dõi job reindex 1-click khi ở trạng thái `needs_reindex` / `empty`.
+  useEffect(() => {
+    if (!reindexing) return
+    return window.nexgraph.index.onEvent((event) => {
+      if (event.project_id !== projectId) return
+      if (event.type === 'graph_updated') {
+        setReindexing(false)
+        setReloadSeq((n) => n + 1)
+      } else if (event.type === 'job_progress') {
+        if (event.state === 'done') {
+          setReindexing(false)
+          setReloadSeq((n) => n + 1)
+        } else if (event.state === 'error' || event.state === 'cancelled') {
+          setReindexing(false)
+          setReindexError(msg('Lập chỉ mục lại chưa hoàn tất. Hãy thử lại.'))
+        }
+      }
+    })
+  }, [projectId, reindexing])
+
+  // Đóng menu Xuất khi click ra ngoài hoặc nhấn Escape.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (exportMenuOpen) setExportMenuOpen(false)
+        else if (inspectorOpen) {
+          setInspectorOpen(false)
+          setSelectedTableId(null)
+          setSelectedRelationId(null)
+        }
+      }
+    }
+    const onClickOutside = (event: MouseEvent) => {
+      if (exportMenuOpen && exportWrapRef.current && !exportWrapRef.current.contains(event.target as globalThis.Node)) {
+        setExportMenuOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('mousedown', onClickOutside)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('mousedown', onClickOutside)
+    }
+  }, [exportMenuOpen, inspectorOpen])
+
+  const togglePaperMode = () => {
+    setPaperMode((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(PAPER_STORAGE_KEY, next ? '1' : '0')
+      } catch {
+        /* bỏ qua lỗi storage */
+      }
+      return next
+    })
+  }
+
+  const triggerReindex = async () => {
+    if (reindexing) return
+    setReindexing(true)
+    setReindexError(null)
+    try {
+      await window.nexgraph.index.start(projectId, { force: true })
+    } catch (err: unknown) {
+      setReindexing(false)
+      setReindexError(errorMsg(err))
+    }
+  }
+
+  const tablesById = useMemo(() => {
+    const map = new Map<string, DbTable>()
+    for (const t of schema?.tables ?? []) map.set(t.id, t)
+    return map
+  }, [schema])
+
+  const filteredTables = useMemo(() => {
+    if (!schema) return []
+    return schema.tables.filter((table) => {
+      if (schemaFilter && table.schema !== schemaFilter) return false
+      return matchesSearch(table, query)
+    })
+  }, [schema, schemaFilter, query])
+
+  const filteredRelations = useMemo(() => {
+    if (!schema) return []
+    const visibleIds = new Set(filteredTables.map((t) => t.id))
+    return schema.relations.filter((rel) => visibleIds.has(rel.source_table_id) && visibleIds.has(rel.target_table_id))
+  }, [schema, filteredTables])
+
+  const diagnosticsByTable = useMemo(() => {
+    const map = new Map<string, { count: number; severity: DbDiagnostic['severity'] }>()
+    for (const diag of diagnostics) {
+      const cur = map.get(diag.table_id)
+      if (!cur) {
+        map.set(diag.table_id, { count: 1, severity: diag.severity })
+      } else {
+        const severity = SEVERITY_RANK[diag.severity] > SEVERITY_RANK[cur.severity] ? diag.severity : cur.severity
+        map.set(diag.table_id, { count: cur.count + 1, severity })
+      }
+    }
+    return map
+  }, [diagnostics])
+
+  // Chạy bố cục ELK phân cấp mỗi khi danh sách bảng lọc hoặc trạng thái bung/thu gọn thay đổi.
+  useEffect(() => {
+    setDragPositions({})
+    if (!schema || schema.status !== 'ready' || filteredTables.length === 0) {
+      setLayout(null)
+      return
+    }
+    let alive = true
+    void layoutDbSchema(filteredTables, filteredRelations, expandedTables)
+      .then((res) => {
+        if (alive) setLayout(res)
+      })
+      .catch((err: unknown) => {
+        if (alive) setError(errorMsg(err))
+      })
+    return () => {
+      alive = false
+    }
+  }, [schema, filteredTables, filteredRelations, expandedTables])
+
+  const handleNodesChange = useCallback((changes: NodeChange[]) => {
+    const moved: Record<string, { x: number; y: number }> = {}
+    let hasMoved = false
+    for (const change of changes) {
+      if (change.type === 'position' && change.position) {
+        moved[change.id] = change.position
+        hasMoved = true
+      }
+    }
+    if (hasMoved) {
+      setDragPositions((prev) => ({ ...prev, ...moved }))
+    }
+  }, [])
+
+  const handleToggleExpand = useCallback((tableId: string) => {
+    setExpandedTables((prev) => {
+      const next = new Set(prev)
+      if (next.has(tableId)) next.delete(tableId)
+      else next.add(tableId)
+      return next
+    })
+  }, [])
+
+  const handleSelectSchema = useCallback((targetSchema: string) => {
+    setSchemaFilter((cur) => (cur === targetSchema ? null : targetSchema))
+  }, [])
+
+  const flowElements = useMemo(() => {
+    if (!layout) return { nodes: [] as Node[], edges: [] as Edge[] }
+    const built = buildDbFlowElements({
+      tables: filteredTables,
+      layout,
+      expandedTables,
+      selectedTableId,
+      selectedRelationId,
+      activeSchemaFilter: schemaFilter,
+      diagnosticsByTable,
+      onToggleExpand: handleToggleExpand,
+      onSelectSchema: handleSelectSchema
+    })
+    if (Object.keys(dragPositions).length === 0) return built
+    return {
+      edges: built.edges,
+      nodes: built.nodes.map((node) => (dragPositions[node.id] ? { ...node, position: dragPositions[node.id] } : node))
+    }
+  }, [
+    layout,
+    filteredTables,
+    expandedTables,
+    selectedTableId,
+    selectedRelationId,
+    schemaFilter,
+    diagnosticsByTable,
+    handleToggleExpand,
+    handleSelectSchema,
+    dragPositions
+  ])
+
+  const selectedTable = selectedTableId ? (tablesById.get(selectedTableId) ?? null) : null
+  const selectedRelation: DbRelation | null =
+    selectedRelationId && schema ? (schema.relations.find((r) => r.id === selectedRelationId) ?? null) : null
+
+  const handleNodeClick = (_: unknown, node: Node) => {
+    if (node.type !== 'dbTable') return
+    setSelectedTableId(node.id)
+    setSelectedRelationId(null)
+    setInspectorOpen(true)
+    setInspectorTab('columns')
+  }
+
+  const handleEdgeClick = (_: unknown, edge: Edge) => {
+    const rel = schema?.relations.find((r) => r.id === edge.id)
+    if (!rel) return
+    setSelectedRelationId(rel.id)
+    setSelectedTableId(rel.source_table_id)
+    setInspectorOpen(true)
+    setInspectorTab('columns')
+  }
+
+  const handlePaneClick = () => {
+    setSelectedTableId(null)
+    setSelectedRelationId(null)
+    setInspectorOpen(false)
+  }
+
+  const handleSelectTableFromInspector = (tableId: string) => {
+    setSelectedTableId(tableId)
+    setSelectedRelationId(null)
+    setInspectorOpen(true)
+  }
+
+  const handleExport = async (format: DbExportFormat) => {
+    setExportMenuOpen(false)
+    if (exporting) return
+    setExporting(true)
+    setExportToast(null)
+    try {
+      const exportTheme = paperMode ? 'light' : theme
+      const result = await window.nexgraph.database.export(projectId, {
+        format,
+        theme: exportTheme,
+        lang: locale
+      })
+      setExportToast({ kind: 'ok', result })
+    } catch (err: unknown) {
+      setExportToast({ kind: 'error', message: errorMsg(err) })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handlePickExportDir = async () => {
+    setExportMenuOpen(false)
+    try {
+      const picked = await window.nexgraph.exporter.pickDir(projectId)
+      if (picked) {
+        setExportToast({ kind: 'info', message: msg('Đã chọn thư mục xuất: {path}', { path: picked }) })
+      }
+    } catch (err: unknown) {
+      setExportToast({ kind: 'error', message: errorMsg(err) })
+    }
+  }
+
+  const handleRevealExport = (filePath: string) => {
+    void window.nexgraph.exporter.reveal(projectId, filePath).catch((err: unknown) => {
+      setExportToast({ kind: 'error', message: errorMsg(err) })
+    })
+  }
+
+  const handleCopyExport = (content: string) => {
+    void navigator.clipboard?.writeText(content).then(
+      () => setExportToast({ kind: 'info', message: msg('Đã sao chép nội dung xuất vào clipboard.') }),
+      (err: unknown) => setExportToast({ kind: 'error', message: errorMsg(err) })
+    )
+  }
+
+  const schemaCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const table of schema?.tables ?? []) {
+      const s = table.schema || 'public'
+      counts.set(s, (counts.get(s) ?? 0) + 1)
+    }
+    return counts
+  }, [schema])
+
+  const hasErrorDiag = diagnostics.some((d) => d.severity === 'error')
+  const hasWarnDiag = diagnostics.some((d) => d.severity === 'warning')
+  const diagBtnClass = hasErrorDiag ? ' is-diag-error' : hasWarnDiag ? ' is-diag-alert' : ''
+
+  if (loading) {
+    return (
+      <div className="db-view" aria-busy="true">
+        <CanvasState kind="loading" message={tr('Đang tải lược đồ cơ sở dữ liệu…')} />
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="db-view">
+        <CanvasState kind="error" message={msgText(error)} onRetry={() => setReloadSeq((n) => n + 1)} />
+      </div>
+    )
+  }
+
+  if (schema?.status === 'needs_reindex') {
+    return (
+      <div className="db-view">
+        <section className="db-zero-state" aria-label={tr('Cần lập chỉ mục lại lược đồ cơ sở dữ liệu')}>
+          <div className="db-zero-card">
+            <div className="db-zero-head">
+              <span className="db-zero-icon">
+                <Icon name="database" size={20} />
+              </span>
+              <h2>{tr('Cần lập chỉ mục lại để phân tích Database Schema')}</h2>
+            </div>
+            <p>
+              {tr('Dự án có chứa tệp định nghĩa cơ sở dữ liệu (SQL, Prisma hoặc ORM), nhưng đồ thị hiện tại được dựng trước khi bật bộ phân tích lược đồ DB.')}
+            </p>
+            {reindexError && (
+              <p role="alert" className="inline-message error">
+                {msgText(reindexError)}
+              </p>
+            )}
+            <div className="db-zero-actions">
+              <button
+                type="button"
+                className="db-primary-btn"
+                disabled={reindexing}
+                onClick={() => void triggerReindex()}
+              >
+                <Icon name="refresh" size={14} />
+                <span>
+                  {reindexing
+                    ? tr('Đang lập chỉ mục lại…')
+                    : tr('Index lại để phân tích Database Schema')}
+                </span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    )
+  }
+
+  if (!schema || schema.status === 'empty' || schema.tables.length === 0) {
+    return (
+      <div className="db-view">
+        <section className="db-zero-state" aria-label={tr('Chưa phát hiện lược đồ cơ sở dữ liệu')}>
+          <div className="db-zero-card">
+            <div className="db-zero-head">
+              <span className="db-zero-icon">
+                <Icon name="database" size={20} />
+              </span>
+              <h2>{tr('Chưa phát hiện bảng cơ sở dữ liệu trong dự án')}</h2>
+            </div>
+            <p>
+              {tr('NexGraph tự động trích xuất lược đồ ERD, khoá ngoại ON DELETE và truy vết DB ↔ Code từ các nguồn sau:')}
+            </p>
+            <div className="db-source-tags">
+              {SUPPORTED_SOURCES.map((label) => (
+                <span key={label} className="db-source-tag">
+                  {label}
+                </span>
+              ))}
+            </div>
+            {reindexError && (
+              <p role="alert" className="inline-message error">
+                {msgText(reindexError)}
+              </p>
+            )}
+            <div className="db-zero-actions">
+              <button
+                type="button"
+                className="db-tool-btn"
+                disabled={reindexing}
+                onClick={() => void triggerReindex()}
+              >
+                <Icon name="refresh" size={14} />
+                <span>{reindexing ? tr('Đang lập chỉ mục lại…') : tr('Quét lại dự án')}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    )
+  }
+
+  const exportedFile = exportToast?.kind === 'ok' ? (exportToast.result.path || exportToast.result.files?.[0] || '') : ''
+
+  return (
+    <div className={`db-view${paperMode ? ' db-paper-mode' : ''}`} data-paper-mode={paperMode ? 'true' : undefined}>
+      <header className="db-toolbar" role="toolbar" aria-label={tr('Công cụ sơ đồ cơ sở dữ liệu')}>
+        <div className="db-toolbar-left">
+          <div className="db-search-wrap">
+            <span className="db-search-icon">
+              <Icon name="search" size={13} />
+            </span>
+            <input
+              type="search"
+              className="db-search-input"
+              aria-label={tr('Tìm bảng hoặc cột')}
+              placeholder={tr('Tìm bảng hoặc cột…')}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                className="db-search-clear"
+                aria-label={tr('Xoá từ khoá tìm kiếm')}
+                onClick={() => setQuery('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          {schema.schemas.length > 0 && (
+            <div className="db-schema-pills" role="group" aria-label={tr('Lọc theo schema')}>
+              <button
+                type="button"
+                className="db-pill-btn"
+                aria-pressed={schemaFilter === null}
+                onClick={() => setSchemaFilter(null)}
+              >
+                {tr('Tất cả')} ({schema.tables.length})
+              </button>
+              {schema.schemas.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={schemaFilter === s}
+                  onClick={() => handleSelectSchema(s)}
+                >
+                  {s} ({schemaCounts.get(s) ?? 0})
+                </button>
+              ))}
+            </div>
+          )}
+
+          <span className="db-stats-summary">
+            {tr('{tables} bảng · {fks} FK · {cascades} CASCADE', {
+              tables: schema.tables.length,
+              fks: schema.stats.foreign_keys,
+              cascades: schema.stats.cascade_edges
+            })}
+          </span>
+        </div>
+
+        <div className="db-toolbar-right">
+          <button
+            type="button"
+            className="db-tool-btn"
+            aria-pressed={paperMode}
+            title={tr('Chuyển sang nền sáng sắc nét kiểu ấn phẩm (Diagram Paper)')}
+            onClick={togglePaperMode}
+          >
+            <Icon name="sun" size={14} />
+            <span>Diagram Paper</span>
+          </button>
+
+          <button
+            type="button"
+            className={`db-tool-btn${diagBtnClass}`}
+            aria-pressed={inspectorOpen && inspectorTab === 'diagnostics'}
+            onClick={() => {
+              if (inspectorOpen && inspectorTab === 'diagnostics') {
+                setInspectorOpen(false)
+              } else {
+                setInspectorOpen(true)
+                setInspectorTab('diagnostics')
+              }
+            }}
+          >
+            <Icon name="info" size={14} />
+            <span>{tr('Chẩn đoán')}</span>
+            <span className="db-diag-badge">{diagnostics.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className="db-tool-btn"
+            title={tr('Vừa khung xem')}
+            onClick={() => setFitSeq((n) => n + 1)}
+          >
+            {tr('Vừa khung')}
+          </button>
+
+          <div className="db-export-wrap" ref={exportWrapRef}>
+            <button
+              type="button"
+              className="db-tool-btn"
+              aria-haspopup="menu"
+              aria-expanded={exportMenuOpen}
+              disabled={exporting}
+              onClick={() => setExportMenuOpen((open) => !open)}
+            >
+              <Icon name="export" size={14} />
+              <span>{exporting ? tr('Đang xuất…') : tr('Xuất sơ đồ')}</span>
+            </button>
+            {exportMenuOpen && (
+              <div className="db-export-menu" role="menu" aria-label={tr('Định dạng xuất sơ đồ DB')}>
+                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('html')}>
+                  <span>{tr('HTML độc lập (offline)')}</span>
+                  <span className="db-export-item-ext">.html</span>
+                </button>
+                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('svg')}>
+                  <span>{tr('SVG vector (offline)')}</span>
+                  <span className="db-export-item-ext">.svg</span>
+                </button>
+                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid')}>
+                  <span>Mermaid erDiagram</span>
+                  <span className="db-export-item-ext">.mmd</span>
+                </button>
+                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('sql')}>
+                  <span>SQL DDL</span>
+                  <span className="db-export-item-ext">.sql</span>
+                </button>
+                <div className="db-export-sep" role="separator" />
+                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handlePickExportDir()}>
+                  <span>{tr('Chọn thư mục xuất…')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {exportToast && (
+        <div
+          className={`db-toast${exportToast.kind === 'error' ? ' is-error' : ''}`}
+          role={exportToast.kind === 'error' ? 'alert' : 'status'}
+        >
+          <div className="db-toast-body">
+            {exportToast.kind === 'ok' ? (
+              <>
+                <strong>
+                  {tr('Đã xuất sơ đồ {format}', { format: exportToast.result.format.toUpperCase() })}
+                </strong>
+                {exportedFile && (
+                  <span className="db-toast-path" title={exportedFile}>
+                    {exportedFile}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span>{msgText(exportToast.message)}</span>
+            )}
+          </div>
+          {exportToast.kind === 'ok' && exportedFile && (
+            <button
+              type="button"
+              className="db-toast-action"
+              onClick={() => handleRevealExport(exportedFile)}
+            >
+              {tr('Mở thư mục')}
+            </button>
+          )}
+          {exportToast.kind === 'ok' && exportToast.result.content && (
+            <button
+              type="button"
+              className="db-toast-action"
+              onClick={() => handleCopyExport(exportToast.result.content as string)}
+            >
+              {tr('Sao chép nội dung')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="db-inspector-close"
+            aria-label={tr('Đóng thông báo')}
+            onClick={() => setExportToast(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="db-body">
+        <div className="db-canvas-area">
+          {filteredTables.length === 0 ? (
+            <div className="db-zero-state">
+              <div className="db-zero-card">
+                <h2>{tr('Không tìm thấy bảng hoặc cột phù hợp')}</h2>
+                <p>{tr('Thử từ khoá khác hoặc bỏ lọc schema để xem lại toàn bộ lược đồ.')}</p>
+                <div className="db-zero-actions">
+                  <button
+                    type="button"
+                    className="db-tool-btn"
+                    onClick={() => {
+                      setQuery('')
+                      setSchemaFilter(null)
+                    }}
+                  >
+                    {tr('Xoá bộ lọc')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <ReactFlowProvider>
+              <ReactFlow
+                colorMode={paperMode ? 'light' : theme}
+                nodes={flowElements.nodes}
+                edges={flowElements.edges}
+                nodeTypes={dbNodeTypes}
+                edgeTypes={dbEdgeTypes}
+                minZoom={0.15}
+                maxZoom={2}
+                nodesDraggable
+                nodesConnectable={false}
+                onNodesChange={handleNodesChange}
+                onNodeClick={handleNodeClick}
+                onEdgeClick={handleEdgeClick}
+                onPaneClick={handlePaneClick}
+              >
+                <DbMarkerDefs />
+                <Background gap={20} size={1} />
+                <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
+                <AutoFit insetRight={inspectorOpen ? 360 : 0} />
+                <FitTrigger seq={fitSeq} />
+              </ReactFlow>
+            </ReactFlowProvider>
+          )}
+          <DbLegendBar />
+        </div>
+
+        {inspectorOpen && (
+          <DbTableInspector
+            projectId={projectId}
+            table={selectedTable}
+            selectedRelation={selectedRelation}
+            tablesById={tablesById}
+            diagnostics={diagnostics}
+            activeTab={inspectorTab}
+            onTabChange={setInspectorTab}
+            onSelectTable={handleSelectTableFromInspector}
+            onOpenCode={onOpenCode}
+            onOpenNode={onOpenNode}
+            onClose={() => {
+              setInspectorOpen(false)
+              setSelectedTableId(null)
+              setSelectedRelationId(null)
+            }}
+          />
+        )}
+      </div>
+    </div>
+  )
+}

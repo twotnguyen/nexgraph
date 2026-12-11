@@ -66,12 +66,16 @@ _FALLBACK_LANGUAGE_BY_EXT: dict[str, str] = {
     ".ml": "ocaml", ".mli": "ocaml",
     ".lisp": "commonlisp", ".cl": "commonlisp", ".lsp": "commonlisp", ".asd": "commonlisp",
     ".v": "verilog", ".sv": "verilog", ".svh": "verilog", ".vh": "verilog",
-    ".sql": "sql", ".pas": "pascal", ".pp": "pascal", ".dpr": "pascal", ".dpk": "pascal", ".lpr": "pascal", ".inc": "pascal",
+    ".sql": "sql", ".prisma": "prisma", ".pas": "pascal", ".pp": "pascal", ".dpr": "pascal", ".dpk": "pascal", ".lpr": "pascal", ".inc": "pascal",
     ".sh": "bash", ".bash": "bash", ".json": "json", ".yaml": "yaml", ".yml": "yaml",
     ".tf": "terraform", ".tfvars": "terraform", ".hcl": "terraform",
     ".dm": "dm", ".dme": "dm", ".robot": "robot", ".resource": "robot", ".cls": "apex", ".trigger": "apex",
 }
 FULL_SUPPORT = frozenset({"dart", "python", "typescript", "javascript", "csharp"})
+SCHEMA_LANGUAGE_BY_EXT = {".prisma": "prisma"}
+SCHEMA_LANGUAGES = frozenset(SCHEMA_LANGUAGE_BY_EXT.values())
+SQLITE_DB_EXTS = frozenset({".sqlite", ".sqlite3", ".db"})
+_SQLITE_MAGIC = b"SQLite format 3\x00"
 # Tài liệu và media chỉ vào graph khi người dùng bật trong Tuỳ chọn index (F10 mục 6a).
 DOC_LANGUAGE_BY_EXT = {".md": "markdown", ".mdx": "markdown", ".qmd": "markdown", ".skill": "markdown",
                        ".txt": "text", ".rst": "text", ".j2": "text", ".jinja": "text", ".jinja2": "text",
@@ -114,6 +118,8 @@ def language_of(rel_path: str, root: Path | None = None, language_map: dict[str,
         return language_map[ext]
     if ext in LANGUAGE_BY_EXT:
         return LANGUAGE_BY_EXT[ext]
+    if ext in SCHEMA_LANGUAGE_BY_EXT:
+        return SCHEMA_LANGUAGE_BY_EXT[ext]
     name = rel_path.rsplit("/", 1)[-1]
     if ext in _GRAPHIFY_DOC_EXTS or ext in IMAGE_EXTS or ext in MEDIA_EXTS:
         return None
@@ -440,5 +446,69 @@ def _discover_sources(directory: Path, root: Path, rules: list[Rule], max_file_b
 
 
 def is_batch_language(language: str) -> bool:
-    """Ngôn ngữ mức chung có lời gọi liên tệp lấy từ extract() cả lô (W2): không phải 5 ngôn ngữ đầy đủ, tài liệu, cấu hình."""
-    return language not in FULL_SUPPORT and language not in DOC_LANGUAGES and language not in CONFIG_LANGUAGES
+    """Ngôn ngữ mức chung có lời gọi liên tệp lấy từ extract() cả lô (W2): không phải 5 ngôn ngữ đầy đủ, tài liệu, cấu hình, schema."""
+    return (
+        language not in FULL_SUPPORT
+        and language not in DOC_LANGUAGES
+        and language not in CONFIG_LANGUAGES
+        and language not in SCHEMA_LANGUAGES
+    )
+
+
+def _is_sqlite_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            return fh.read(16) == _SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+def discover_sqlite_files(
+    root: Path,
+    *,
+    subdir: str | None = None,
+    exclude: list[str] | None = None,
+    max_file_bytes: int = 50_000_000,
+) -> list[str]:
+    """Liệt kê tệp `.sqlite`/`.sqlite3`/`.db` thật (kiểm magic bytes) trong dự án, bỏ `.nexgraph/` và symlink."""
+    root = Path(root)
+    flutter_root = is_flutter_project(root)
+    base_rules: list[Rule] = []
+    if exclude:
+        user_spec = pathspec.PathSpec.from_lines("gitignore", exclude)
+        base_rules = [("", user_spec, _any_pattern(user_spec))]
+    found: list[str] = []
+
+    def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
+        spec = _load_ignore(directory)
+        if spec is not None:
+            rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
+        try:
+            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_symlink() or "\\" in entry.name:
+                continue
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                is_file = not is_dir and entry.is_file(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):
+                    walk(Path(entry.path), rel, rules)
+            elif is_file and _inside_subdir(rel_dir, subdir):
+                ext = os.path.splitext(entry.name)[1].lower()
+                if ext not in SQLITE_DB_EXTS or _ignored(rel, rules):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if 100 <= st.st_size <= max_file_bytes and _is_sqlite_file(Path(entry.path)):
+                    found.append(rel)
+
+    walk(root, "", base_rules)
+    return sorted(found)

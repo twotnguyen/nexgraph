@@ -1,8 +1,9 @@
-import ELKApi, { type ElkNode } from 'elkjs/lib/elk-api'
+import type { ElkNode } from 'elkjs/lib/elk-api'
+import { runElkLayout, type ElkLayoutRunner } from '../../../shared/lib/elkWorker'
 
 export interface LayoutNode { id: string; width: number; height: number }
 export interface LayoutEdge { id: string; source: string; target: string }
-export type LayoutRunner = (graph: ElkNode) => Promise<ElkNode>
+export type LayoutRunner = ElkLayoutRunner
 
 /** `layered`: xếp lớp trái → phải. `layered-down`: trên → dưới (sơ đồ khối, hoặc khung cao hơn rộng). */
 export type LayoutKind = 'layered' | 'layered-down'
@@ -36,20 +37,8 @@ export function toElkGraph(nodes: LayoutNode[], edges: LayoutEdge[], kind: Layou
   }
 }
 
-let elk: InstanceType<typeof ELKApi> | null = null
-
-/**
- * Chạy ELK trong Web Worker để không làm đơ giao diện khi có tới ~2.000 nút. Theo cách dùng của elkjs:
- * `elk-api` ở luồng chính, `elk-worker.min.js` làm script Worker (không dùng được `elk.bundled.js` trong Worker).
- * Worker dạng module (electron.vite.config.ts đặt worker.format = 'es'); Vite bó sẵn tệp này khi build.
- */
-const workerRunner: LayoutRunner = (graph) => {
-  elk ??= new ELKApi({ workerFactory: () => new Worker(new URL('./elk.worker.ts', import.meta.url), { type: 'module' }) })
-  return elk.layout(graph)
-}
-
 /** Bố cục kèm đường đi của cạnh, cho sơ đồ ô chữ nhật (Kiến trúc, Luồng, đường đi). */
-export async function layoutDiagram(nodes: LayoutNode[], edges: LayoutEdge[], kind: LayoutKind = 'layered', runner: LayoutRunner = workerRunner): Promise<Layout> {
+export async function layoutDiagram(nodes: LayoutNode[], edges: LayoutEdge[], kind: LayoutKind = 'layered', runner: LayoutRunner = runElkLayout): Promise<Layout> {
   if (nodes.length === 0) return { pos: {}, routes: {} }
   const out = await runner(toElkGraph(nodes, edges, kind))
   const routes: Record<string, Point[]> = {}
@@ -60,6 +49,6 @@ export async function layoutDiagram(nodes: LayoutNode[], edges: LayoutEdge[], ki
   return { pos: Object.fromEntries((out.children ?? []).map((c) => [c.id, { x: c.x ?? 0, y: c.y ?? 0 }])), routes }
 }
 
-export async function layoutGraph(nodes: LayoutNode[], edges: LayoutEdge[], runner: LayoutRunner = workerRunner): Promise<Record<string, Point>> {
+export async function layoutGraph(nodes: LayoutNode[], edges: LayoutEdge[], runner: LayoutRunner = runElkLayout): Promise<Record<string, Point>> {
   return (await layoutDiagram(nodes, edges, 'layered', runner)).pos
 }

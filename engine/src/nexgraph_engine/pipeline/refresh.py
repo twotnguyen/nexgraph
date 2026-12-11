@@ -94,8 +94,13 @@ def refresh_pipeline(store, root: Path, *, timeout: float | None = None, out_dir
     warnings: list[str] = []
     before = _paths(store)
     report = replace_files(store, changed, out / "graph.json", root=root, exclude=excludes)
-    from nexgraph_engine.pipeline.job import rebuild_flows_safely
+    from nexgraph_engine.indexing.db.builder import is_db_relevant_file
+    from nexgraph_engine.pipeline.job import build_database_schema_safely, rebuild_flows_safely
 
+    if any(is_db_relevant_file(p) for p in changed) and (
+        db_warning := build_database_schema_safely(store, root, exclude=store.last_exclude())
+    ) is not None:
+        warnings.append(db_warning)
     if (flow_warning := rebuild_flows_safely(store, root)) is not None:  # tệp đổi làm đổi luồng đi qua nó
         warnings.append(flow_warning)
     from nexgraph_engine.analysis.export.run import write_pipeline_graph_html

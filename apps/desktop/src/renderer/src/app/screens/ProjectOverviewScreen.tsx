@@ -56,9 +56,21 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   const [semantic, setSemantic] = useState<'run' | 'labels' | null>(null)
   const [ai, setAi] = useState<ProjectAiSettings | null>(null)
   const [hasPages, setHasPages] = useState<boolean>(true)
+  const [dbTableCount, setDbTableCount] = useState<number | null>(null)
   useEffect(() => {
     void window.nexgraph.semantic.getSettings(pid).then(setAi, () => setAi(null))
   }, [pid])
+  useEffect(() => {
+    void refresh
+    let alive = true
+    const readDb = window.nexgraph?.database?.schema
+    if (!readDb) { setDbTableCount(null); return }
+    void readDb(pid).then(
+      (s) => { if (alive) setDbTableCount(s.status === 'ready' ? s.stats.tables + s.stats.views : null) },
+      () => { if (alive) setDbTableCount(null) }
+    )
+    return () => { alive = false }
+  }, [pid, refresh])
   useEffect(() => {
     void refresh
     let alive = true
@@ -178,6 +190,14 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
         {hasPages && <Card title={vi.workspace.pagesTab} icon="pages" tone={VIEW_TONE.pages} desc={vi.overview.pagesDesc} onClick={() => onOpenWorkspace('pages')} />}
         <Card title={vi.workspace.mapTab} icon="map" tone={VIEW_TONE.map} desc={vi.overview.mapDesc} onClick={() => onOpenWorkspace('map')} />
         <Card title={vi.workspace.flowsTab} icon="flows" tone={VIEW_TONE.flows} desc={vi.overview.flowsDesc} onClick={() => onOpenWorkspace('flows')} />
+        <Card
+          title={vi.workspace.databaseTab}
+          icon="database"
+          tone={VIEW_TONE.database}
+          desc={vi.overview.databaseDesc}
+          status={dbTableCount && dbTableCount > 0 ? tr('{count} bảng', { count: dbTableCount }) : undefined}
+          onClick={() => onOpenWorkspace('database')}
+        />
         <Card title={vi.workspace.graphTab} icon="graph" tone={VIEW_TONE.graph} desc={vi.overview.graphDesc} onClick={() => onOpenWorkspace('graph')} />
         <Card title={vi.workspace.reportTab} icon="report" tone={VIEW_TONE.report} desc={vi.overview.reportDesc} onClick={() => onOpenWorkspace('report')} />
       </div>

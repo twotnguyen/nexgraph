@@ -29,6 +29,7 @@ from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode, prefe
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.pipeline.runner import FULL_STEPS, run_pipeline
 from nexgraph_engine.indexing.graphify_import import import_graph_json
+from nexgraph_engine.indexing.db.builder import build_database_schema
 from nexgraph_engine.indexing.index.discovery import is_dart_project
 
 _ERROR_HINT = re.compile(r"AST extraction (?:incomplete|failed)|failed to extract|extract(?:ion)? error", re.I)
@@ -136,6 +137,24 @@ def rebuild_flows_safely(store, root: Path) -> str | None:
     return None
 
 
+def build_database_schema_safely(
+    store,
+    root: Path,
+    *,
+    exclude: list[str] | None = None,
+    cancel=None,
+) -> str | None:
+    """Trích xuất lược đồ CSDL đa nguồn (gồm `.prisma`/`.sql`/ORM/SQLite trên đĩa) trước khi `publish_stage`."""
+    try:
+        with store.atomic():
+            build_database_schema(store, root, exclude=exclude, cancel=cancel)
+    except sqlite3.Error:
+        raise
+    except Exception as exc:
+        return f"Không phân tích được lược đồ CSDL: {exc}"
+    return None
+
+
 def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
     """Công bố nguyên tử các tệp HTML/JSON/manifest/cache từ thư mục staging sang `out_dir` sau `publish_stage` (BUG-06)."""
     stage = Path(stage_dir)
@@ -219,6 +238,8 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
 
         on_event(ProgressEvent("resolve", total, total, "Đang nạp đồ thị vào chỉ mục"))
         report = import_graph_json(store, root, graph_json, exclude=exclude)
+        # Trích xuất lược đồ DB từ đĩa (`.sql`/`.prisma`/ORM/SQLite) cả trên đường Graphify trước khi công bố.
+        db_warning = build_database_schema_safely(store, root, exclude=exclude, cancel=cancel)
         # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
         flow_warning = rebuild_flows_safely(store, root)
         # Dựng lại graph.html (đủ toàn bộ cộng đồng + legend) và *-callflow.html (cộng đồng thật, tiếng Việt) từ SQLite.
@@ -241,7 +262,8 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         vendor_lines = [line for step in result.steps for line in step.tail]
         errors = _record_vendor_errors(store, vendor_lines)
         warnings = [_relative_paths(line, root) for line in
-                    (*result.warnings, *page_warnings, *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
+                    (*result.warnings, *page_warnings, *([db_warning] if db_warning else []),
+                     *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
         seconds = round(time.perf_counter() - started, 3)
         # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
         on_event(ProgressEvent("done", total, total))

@@ -100,6 +100,12 @@ const api: NexGraphApi = {
     status: (pid) => call('graph-pages:status', pid),
     onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb)
   },
+  database: {
+    schema: (pid) => call('db:schema', pid),
+    tableUsage: (pid, tableId) => call('db:table-usage', pid, tableId),
+    diagnostics: (pid) => call('db:diagnostics', pid),
+    export: (pid, opts) => call('db:export', pid, opts)
+  },
   fs: {
     list: (pid, directory) => call('fs:list', pid, directory),
     read: (pid, relPath) => call('fs:read', pid, relPath),
