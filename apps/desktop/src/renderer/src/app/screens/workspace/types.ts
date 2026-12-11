@@ -83,6 +83,7 @@ export interface WorkspaceProps {
   project: ProjectSummary
   initialTab?: InitialTab
   initialFlowId?: number
+  initialLayerId?: string | null
   onBack?: () => void
   onOpenSettings?: (page?: string) => void
   /** Mở một thư mục khác làm dự án (App chuyển màn hình); chỉ khi có thì mở được worktree. */

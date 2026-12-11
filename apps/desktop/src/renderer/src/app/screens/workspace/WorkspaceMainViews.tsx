@@ -1,4 +1,4 @@
-import type { ExportFormat, ExportScope, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { ArchPattern, ExportFormat, ExportScope, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
 import type { EditorContextGetter } from '../../../features/editor/EditorTab'
@@ -34,6 +34,8 @@ interface WorkspaceMainViewsProps {
   pagesStatus: GraphPagesStatus | null
   hasPages: boolean
   archParent?: string
+  archPattern?: ArchPattern | null
+  archLayerId?: string | null
   flowId?: number
   focus: string | null
   highlights: Record<string, HighlightKind>
@@ -57,6 +59,7 @@ interface WorkspaceMainViewsProps {
   feedback: Message | null
   onOpenProjects?: () => void
   onArchContextChange: (parent: string | undefined) => void
+  onArchLayerChange?: (layerId: string | null) => void
   onFlowContextChange: (flowId: number | undefined) => void
   onOpenNode: (node: GraphNode) => void
   onOpenNodeId: (id: string) => void
@@ -102,7 +105,8 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       {p.tab === 'arch' && (
         <ArchitectureCanvas key={`${p.archParent ?? 'root'}:${p.openSeq}`} projectId={p.projectId} revision={p.revision}
           initialParent={p.archParent} onParentChange={p.onArchContextChange} onOpenNode={p.onOpenNodeId}
-          onOpenCode={p.onOpenCode} onOpenProjects={p.onOpenProjects} />
+          onOpenCode={p.onOpenCode} onOpenProjects={p.onOpenProjects}
+          pattern={p.archPattern} initialLayerId={p.archLayerId} onLayerChange={p.onArchLayerChange} />
       )}
       {p.tab === 'map' && <MapView projectId={p.projectId} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onOpenArch={p.onOpenArch} />}
       {p.tab === 'flows' && (

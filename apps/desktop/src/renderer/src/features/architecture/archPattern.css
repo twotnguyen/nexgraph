@@ -1,0 +1,455 @@
+/* Architecture Pattern Detection: WorkspaceHeader chip + popover, Overview identity card, Canvas layer bar */
+
+.arch-pattern-badge-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.arch-pattern-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--blue) 32%, var(--color-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--blue) 9%, var(--color-surface));
+  color: var(--color-text);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button.arch-pattern-chip:hover:not(:disabled),
+button.arch-pattern-chip[aria-expanded='true'] {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 16%, var(--color-surface));
+}
+
+.arch-pattern-chip[data-confidence='low'] {
+  border-color: var(--color-border);
+  background: color-mix(in srgb, var(--color-muted) 10%, var(--color-surface));
+  color: var(--color-muted);
+}
+
+.arch-pattern-chip svg {
+  flex: none;
+  color: var(--blue);
+}
+
+.arch-pattern-chip[data-confidence='low'] svg {
+  color: var(--color-muted);
+}
+
+.arch-pattern-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.arch-pattern-viol-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-error-red);
+}
+
+.arch-pattern-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: min(410px, calc(100vw - 32px));
+  max-height: min(520px, calc(100vh - 96px));
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--panel-raised, var(--color-surface));
+  box-shadow: var(--ws-float-shadow, var(--shadow));
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.arch-pattern-popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.arch-pattern-popover-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.arch-pattern-popover-title strong {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.arch-pattern-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.arch-confidence-pill,
+.arch-violation-pill,
+.arch-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.arch-confidence-pill[data-confidence='high'] {
+  background: var(--success-soft);
+  color: var(--green);
+}
+
+.arch-confidence-pill[data-confidence='medium'] {
+  background: var(--accent-soft);
+  color: var(--blue);
+}
+
+.arch-confidence-pill[data-confidence='low'] {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.arch-violation-pill {
+  background: var(--error-soft);
+  color: var(--color-error-red);
+}
+
+.arch-tag-pill {
+  border: 1px solid var(--color-border);
+  background: var(--panel);
+  color: var(--color-muted);
+}
+
+.arch-tag-pill.is-fw {
+  border-color: color-mix(in srgb, var(--teal) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--teal) 10%, var(--color-surface));
+  color: var(--teal);
+}
+
+.arch-pattern-summary {
+  margin: 0;
+  color: var(--color-muted);
+  line-height: 1.45;
+}
+
+.arch-pattern-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.arch-pattern-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.arch-pattern-section h4 {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+
+.arch-layer-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.arch-layer-table tr {
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
+}
+
+.arch-layer-table tr:last-child {
+  border-bottom: 0;
+}
+
+.arch-layer-table td {
+  padding: 4px 4px;
+  vertical-align: middle;
+}
+
+.arch-layer-table td.num {
+  text-align: right;
+  color: var(--color-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.arch-layer-row-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.arch-layer-row-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--ws-row-hover, var(--track));
+}
+
+.arch-layer-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--layer-c, var(--blue));
+}
+
+.arch-flow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.arch-flow-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  border-radius: 7px;
+  background: var(--color-surface);
+  font-size: 11.5px;
+}
+
+.arch-flow-item.is-violation {
+  border-color: color-mix(in srgb, var(--color-error-red) 45%, var(--color-border));
+  background: var(--error-soft);
+  color: var(--color-error-red);
+}
+
+.arch-flow-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.arch-pattern-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--color-border);
+}
+
+.arch-pattern-actions button {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.arch-pattern-actions button.arch-primary {
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--color-border));
+  background: var(--accent-soft);
+  color: var(--blue);
+}
+
+.arch-pattern-actions button:hover:not(:disabled),
+.arch-pattern-actions button.arch-primary:hover:not(:disabled) {
+  border-color: var(--blue);
+}
+
+/* Touchpoint 2: ProjectOverviewScreen Architecture Identity Card */
+.screen.welcome-page .arch-pattern-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.screen.welcome-page .arch-pattern-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.screen.welcome-page .arch-pattern-card-name {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--color-text);
+}
+
+.screen.welcome-page .arch-layer-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.screen.welcome-page .arch-layer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--layer-c, var(--blue)) 32%, var(--color-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--layer-c, var(--blue)) 8%, var(--color-surface));
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .14s ease, background-color .14s ease, transform .14s ease;
+}
+
+.screen.welcome-page .arch-layer-pill:hover {
+  border-color: var(--layer-c, var(--blue));
+  background: color-mix(in srgb, var(--layer-c, var(--blue)) 16%, var(--color-surface));
+  transform: translateY(-1px);
+}
+
+.screen.welcome-page .arch-layer-pill-count {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Touchpoint 3: ArchitectureCanvas layer filter bar below .breadcrumb */
+.arch-layer-bar {
+  position: absolute;
+  z-index: 5;
+  top: 46px;
+  left: 10px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-raised, var(--color-surface)) 94%, transparent);
+  box-shadow: var(--ws-float-shadow, var(--shadow));
+}
+
+.arch-canvas:has(.relations) .arch-layer-bar {
+  max-width: calc(100% - 252px);
+}
+
+.arch-layer-bar-label {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 3px;
+  white-space: nowrap;
+}
+
+.arch-layer-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button.arch-layer-filter-btn:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+}
+
+button.arch-layer-filter-btn[aria-pressed='true'],
+button.arch-layer-filter-btn[aria-pressed='true']:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--layer-c, var(--blue)) 55%, var(--color-border));
+  background: color-mix(in srgb, var(--layer-c, var(--blue)) 16%, var(--color-surface));
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.arch-canvas .react-flow__node.arch-block-dimmed {
+  opacity: 0.3;
+  transition: opacity .15s ease;
+}
+
+.arch-canvas .react-flow__node.arch-block-match {
+  opacity: 1;
+  transition: opacity .15s ease;
+}
+
+.arch-canvas .react-flow__edge.arch-edge-dimmed {
+  opacity: 0.25;
+  transition: opacity .15s ease;
+}
+
+@media (max-width: 1120px) {
+  .arch-canvas:has(.relations) .arch-layer-bar {
+    max-width: calc(100% - 20px);
+  }
+}
+
+@container workspace-header (max-width: 560px) {
+  .arch-pattern-chip {
+    max-width: 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen.welcome-page .arch-layer-pill,
+  .arch-canvas .react-flow__node.arch-block-dimmed,
+  .arch-canvas .react-flow__node.arch-block-match,
+  .arch-canvas .react-flow__edge.arch-edge-dimmed {
+    transition: none;
+    transform: none;
+  }
+}

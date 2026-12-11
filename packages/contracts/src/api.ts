@@ -7,7 +7,7 @@ import type {
 } from './agent-types'
 import type {
   AiSettings,
-  ArchEvidence, ArchView, AskResult, Changes, CodeSlice, EngineEvent, ExportFormat, ExportResult, ExportScope,
+  ArchEvidence, ArchPattern, ArchView, AskResult, Changes, CodeSlice, EngineEvent, ExportFormat, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, ImportCycles, ProjectMap,
   DocSection, GraphNode, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood, NodeExplain, NodeImpact, PathResult,
   ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit, SourceItem
@@ -206,6 +206,7 @@ export interface NexGraphApi {
     search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number }): Promise<SearchHit[]>
     architecture(projectId: string, parent?: string): Promise<ArchView>
     archEvidence(projectId: string, from: string, to: string, limit?: number): Promise<ArchEvidence[]>
+    archPattern(projectId: string, lang?: 'vi' | 'en'): Promise<ArchPattern>
     /** `refresh: false` chỉ đọc, không cập nhật đồ thị trước. */
     changes(projectId: string, opts?: { refresh?: boolean }): Promise<Changes>
     /** `lang` là ngôn ngữ UI hiện tại: câu hỏi/lý do do engine sinh theo ngôn ngữ đó. */

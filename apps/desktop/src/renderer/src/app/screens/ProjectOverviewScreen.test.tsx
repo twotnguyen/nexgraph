@@ -140,4 +140,32 @@ describe('ProjectOverviewScreen', () => {
     await userEvent.click(await screen.findByRole('button', { name: /Đặt tên cụm bằng AI/ }))
     expect(await screen.findByRole('dialog', { name: 'Đặt tên cụm bằng AI' })).toBeInTheDocument()
   })
+
+  it('hiện thẻ Mô hình kiến trúc dưới 3 KPI và bấm tầng nhảy sang tab Kiến trúc với tầng đã chọn', async () => {
+    const { props } = renderOverview({
+      graph: {
+        archPattern: vi.fn(async () => ({
+          primary_id: 'layered_ntier',
+          primary_name: 'Layered (N-Tier)',
+          confidence: 'high' as const,
+          score: 0.9,
+          summary: 'Phân tầng chuẩn theo luồng xuôi.',
+          secondary_tags: ['Web API'],
+          frameworks: ['FastAPI'],
+          layers: [
+            { id: 'layer:presentation', label: 'Trình bày & API', role: 'presentation', files: 4, symbols: 12, sample_paths: ['src/api/a.py'], block_ids: ['dir:src/api'] },
+            { id: 'layer:application', label: 'Ứng dụng & Dịch vụ', role: 'application', files: 5, symbols: 15, sample_paths: ['src/services/a.py'], block_ids: ['dir:src/services'] }
+          ],
+          layer_flows: [],
+          violations_count: 0,
+          evidence: []
+        }))
+      }
+    })
+    const card = await screen.findByRole('region', { name: 'Mô hình kiến trúc' })
+    expect(card).toHaveTextContent('Layered (N-Tier)')
+    expect(card).toHaveTextContent('FastAPI')
+    await userEvent.click(screen.getByRole('button', { name: /Ứng dụng & Dịch vụ/ }))
+    expect(props.onOpenWorkspace).toHaveBeenCalledWith('arch', 'layer:application')
+  })
 })

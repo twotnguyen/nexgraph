@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
-import type { Changes, EngineEvent, Job, JobState, ProjectSummary } from '@nexgraph/contracts/graph-types'
+import type { ArchPattern, Changes, EngineEvent, Job, JobState, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 
@@ -18,6 +18,21 @@ export const project = (over: Partial<ProjectSummary> = {}): ProjectSummary => (
 export const emptyChanges = (over: Partial<Changes> = {}): Changes => ({
   base: 'git_head', base_commit: 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0', note: null, changed_files: [], changed_nodes: [],
   impacted: [], tests: [], test_gaps: [], truncated: false, ...over
+})
+
+export const emptyArchPattern = (over: Partial<ArchPattern> = {}): ArchPattern => ({
+  primary_id: 'modular_flat',
+  primary_name: 'Modular Flat',
+  confidence: 'low',
+  score: 0.25,
+  summary: '',
+  secondary_tags: [],
+  frameworks: [],
+  layers: [],
+  layer_flows: [],
+  violations_count: 0,
+  evidence: [],
+  ...over
 })
 
 /** Dựng `window.nexgraph` giả; `emit` bắn sự kiện engine, `emitAgent` bắn sự kiện agent tới mọi người đăng ký. */
@@ -46,6 +61,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       explain: vi.fn(async () => ({ node: null, degree: 0, community: null, groups: [] })), section: vi.fn(), node: vi.fn(async (_p: string, id: string) => ({ id, kind: 'file' as const, label: id, qualified_name: id,
       language: null, file: null, line_start: null, line_end: null, is_test: false, origin: 'ast', signature: null, community: null })), code: vi.fn(), search: vi.fn(async () => []),
       architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })), archEvidence: vi.fn(async () => []),
+      archPattern: vi.fn(async () => emptyArchPattern()),
       changes: vi.fn(async () => emptyChanges()), report: vi.fn(), paths: vi.fn(), impactOf: vi.fn(), ask: vi.fn(),
       recluster: vi.fn(async () => ({ communities: 3 })),
       flows: vi.fn(async () => ({ flows: [], total: 0, truncated: false })), flow: vi.fn(),

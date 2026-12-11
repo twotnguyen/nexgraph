@@ -10,6 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from nexgraph_engine.analysis import memory
+from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
 from nexgraph_engine.analysis.impact.analyze import tests_for as tests_for_node
 from nexgraph_engine.analysis.prs.gh import GhError
@@ -120,6 +121,19 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         """Bằng chứng tệp:dòng cho mũi tên giữa hai khối kiến trúc."""
         return await rt.run("get_evidence", lambda s: evidence_json(s.conn, from_block, to_block,
                                                                     max(1, min(limit, 200))))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_arch_pattern(lang: Literal["vi", "en"] = "vi") -> dict:
+        """Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng."""
+        return await rt.run(
+            "get_arch_pattern",
+            lambda s: detect_arch_pattern(
+                s,
+                rt.root,
+                lang=lang,
+                keep_file=SourcePolicy(rt.root, s.last_exclude()).allows,
+            ),
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_impact(node_id: str | None = None) -> dict:

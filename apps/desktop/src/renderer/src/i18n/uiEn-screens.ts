@@ -317,4 +317,20 @@ export const uiEnScreens: Record<string, string> = {
   // SettingsScreen: thông báo main gửi qua auth:notice (ví dụ sau Đăng xuất)
   'Đã đăng xuất nhưng chưa nạp lại được API key đã lưu. Key vẫn còn trong kho khoá; mở lại ứng dụng để dùng key.': 'Signed out but could not reload the saved API key. The key is still in the keychain; reopen the app to use it.',
   'Đã đăng xuất trên máy. Chưa xác nhận được thu hồi phiên từ xa. Bạn có thể ngắt NexGraph trong ChatGPT Settings.': 'Signed out on this machine. Could not confirm remote session revocation. You can revoke NexGraph in ChatGPT Settings.',
+  // Nhận diện mô hình kiến trúc (PR-2)
+  'Độ tin cậy cao': 'High confidence',
+  'Độ tin cậy trung bình': 'Medium confidence',
+  'Độ tin cậy thấp': 'Low confidence',
+  'Phân tích kiến trúc "{name}" của dự án này (các tầng: {layers}) và giải thích {count} vi phạm chiều phụ thuộc cùng cách khắc phục.': 'Analyze the "{name}" architecture of this project (layers: {layers}) and explain the {count} dependency {count, plural, one {violation} other {violations}} along with how to fix them.',
+  'Phân tích kiến trúc "{name}" của dự án này (các tầng: {layers}), các điểm mạnh và đề xuất cải thiện ranh giới mô-đun.': 'Analyze the "{name}" architecture of this project (layers: {layers}), its strengths, and suggestions to improve module boundaries.',
+  'Mô hình kiến trúc: {name}': 'Architecture pattern: {name}',
+  'Mô hình kiến trúc': 'Architecture pattern',
+  '{count} vi phạm chiều phụ thuộc': '{count} dependency {count, plural, one {violation} other {violations}}',
+  'Phân tầng thực tế': 'Detected layers',
+  '{count} ký hiệu': '{count} {count, plural, one {symbol} other {symbols}}',
+  'Chiều phụ thuộc': 'Dependency flows',
+  'Vi phạm tầng': 'Layer violation',
+  'Mở bản đồ Kiến trúc': 'Open Architecture map',
+  'Hỏi Nex về kiến trúc': 'Ask Nex about architecture',
+  'Lọc theo tầng mô hình': 'Filter by architectural layer',
 }

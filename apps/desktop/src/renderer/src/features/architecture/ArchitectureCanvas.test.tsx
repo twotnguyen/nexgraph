@@ -154,4 +154,35 @@ describe('ArchitectureCanvas', () => {
     act(() => setLocale('en'))
     expect(screen.getByRole('navigation', { name: 'Block path' })).toHaveTextContent('Project › lib')
   })
+
+  it('thanh lọc theo tầng tô sáng khối thuộc tầng và làm mờ các khối còn lại', async () => {
+    const pattern = {
+      primary_id: 'layered_ntier',
+      primary_name: 'Layered (N-Tier)',
+      confidence: 'high' as const,
+      score: 0.88,
+      summary: 'Phân tầng rõ ràng.',
+      secondary_tags: [],
+      frameworks: ['Flutter'],
+      layers: [
+        { id: 'layer:application', label: 'Ứng dụng & Dịch vụ', role: 'application', files: 8, symbols: 24, sample_paths: ['lib/a.dart'], block_ids: ['dir:lib', 'file:lib/a.dart'] },
+        { id: 'layer:tests', label: 'Kiểm thử', role: 'tests', files: 1, symbols: 4, sample_paths: ['test/a_test.dart'], block_ids: ['dir:test'] }
+      ],
+      layer_flows: [],
+      violations_count: 0,
+      evidence: []
+    }
+    setup({ archPattern: vi.fn(async () => pattern) })
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+    const bar = await screen.findByRole('toolbar', { name: 'Lọc theo tầng mô hình' })
+    await userEvent.click(within(bar).getByRole('button', { name: /Ứng dụng & Dịch vụ/ }))
+
+    expect(nodeByText('lib').closest('.react-flow__node')).toHaveClass('arch-block-match')
+    expect(nodeByText('test').closest('.react-flow__node')).toHaveClass('arch-block-dimmed')
+    expect(nodeByText('test').closest('.react-flow__node')).toHaveStyle({ opacity: '0.3' })
+
+    // Bấm "Tất cả" để bỏ lọc.
+    await userEvent.click(within(bar).getByRole('button', { name: 'Tất cả' }))
+    expect(nodeByText('test').closest('.react-flow__node')).not.toHaveClass('arch-block-dimmed')
+  })
 })

@@ -1,4 +1,5 @@
 import { useCallback, useId, useState } from 'react'
+import { useArchPattern } from '../../features/architecture/archPatternModel'
 import { TerminalPanel } from '../../features/terminal/TerminalPanel'
 import { ActivityBar } from '../layout/ActivityBar'
 import { WorkspaceShell } from '../layout/WorkspaceShell'
@@ -27,6 +28,7 @@ export function WorkspaceScreen({
   project,
   initialTab,
   initialFlowId,
+  initialLayerId,
   onBack,
   onOpenSettings,
   onOpenProject,
@@ -67,6 +69,7 @@ export function WorkspaceScreen({
   const graph = useWorkspaceGraph({
     projectId: project.project_id,
     initialFlowId,
+    initialLayerId,
     hidden,
     tab: editorTabs.tab,
     setTab: editorTabs.setTab,
@@ -84,6 +87,15 @@ export function WorkspaceScreen({
     setFeedbackText,
     onGraphUpdated: graph.resetGraphState
   })
+
+  const { pattern: archPattern } = useArchPattern(project.project_id, projectState.revision)
+
+  const openArchPattern = (layerId?: string) => {
+    projectState.markPagesManuallyChosen()
+    graph.setArchParent(undefined)
+    graph.setArchLayerId(layerId ?? null)
+    editorTabs.setTab('arch')
+  }
 
   const selectView = (view: MainTab | 'tree') => {
     // Người dùng tự chọn thẻ (kể cả bấm lại Kiến trúc đang mở): trạng thái trang đồ thị về muộn không
@@ -257,9 +269,10 @@ export function WorkspaceScreen({
       center={
         <WorkbenchCenter centered={dockAndTasks.centered}>
           <WorkspaceHeader
-            projectPath={project.path} hosted={hosted} chatOpen={dockAndTasks.chatOpen} chatId={chatId}
+            projectPath={project.path} archPattern={archPattern} hosted={hosted} chatOpen={dockAndTasks.chatOpen} chatId={chatId}
             backLabel={backLabel} indexNotice={indexNotice} pathFrom={graph.pathFrom}
-            onBack={editorTabs.guardLeave(onBack)} onToggleChat={() => dockAndTasks.setChatOpen((v) => !v)}
+            onBack={editorTabs.guardLeave(onBack)} onOpenArchPattern={openArchPattern} onAskNex={dockAndTasks.askNex}
+            onToggleChat={() => dockAndTasks.setChatOpen((v) => !v)}
             onExport={graph.exportCurrent} onCancelPath={() => graph.setPathFrom(null)} />
           <WorkspaceTabBar
             tab={editorTabs.tab} viewId={viewId} tabId={tabId} hasPages={projectState.hasPages}
@@ -280,7 +293,7 @@ export function WorkspaceScreen({
               <WorkspaceMainViews
                 projectId={project.project_id} revision={projectState.revision} hidden={hidden} tab={editorTabs.tab}
                 openSeq={editorTabs.openSeq} pagesStatus={projectState.pagesStatus} hasPages={projectState.hasPages}
-                archParent={graph.archParent} flowId={graph.flowId} focus={graph.focus} highlights={graph.highlights}
+                archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId} focus={graph.focus} highlights={graph.highlights}
                 overlay={graph.overlay} notice={graph.notice} selected={graph.selected} menu={graph.menu}
                 files={editorTabs.files} multiBuffers={editorTabs.multiBuffers} previewFile={editorTabs.previewFile}
                 previewSide={editorTabs.previewSide} previewSideShown={editorTabs.previewSideShown}
@@ -288,7 +301,7 @@ export function WorkspaceScreen({
                 lockedFiles={editorTabs.lockedFiles} viewerErrors={editorTabs.viewerErrors} inspections={editorTabs.inspections}
                 collab={dockAndTasks.collab} diffs={editorTabs.diffs} feedback={feedback}
                 onOpenProjects={onOpenProjects ? editorTabs.guardLeave(onOpenProjects) : undefined}
-                onArchContextChange={graph.setArchContext} onFlowContextChange={graph.setFlowContext}
+                onArchContextChange={graph.setArchContext} onArchLayerChange={graph.setArchLayerId} onFlowContextChange={graph.setFlowContext}
                 onOpenNode={graph.openNode} onOpenNodeId={graph.openNodeId} onOpenCode={editorTabs.openCode}
                 onOpenArch={graph.openArch} onImpactById={(nodeId) => void graph.showImpactById(nodeId)}
                 onImpactNode={(node) => void graph.showImpact(node)} onAskNex={dockAndTasks.askNex}
