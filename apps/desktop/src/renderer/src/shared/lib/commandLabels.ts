@@ -135,6 +135,7 @@ const EN: Record<string, readonly [title: string, category: string]> = {
   'view.arch': ['Architecture', 'View'],
   'view.map': ['Map', 'View'],
   'view.flows': ['Flows', 'View'],
+  'view.database': ['Database', 'View'],
   'view.graph': ['Graph', 'View'],
   'view.tree': ['Tree', 'View'],
   'view.report': ['Report', 'View'],

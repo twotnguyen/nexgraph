@@ -13,6 +13,7 @@ import { GitDiffView } from '../../../features/git/GitDiffView'
 import { CollabTab } from '../../../features/collab/CollabUi'
 import { TaskInspector } from '../../../features/agent/TaskInspector'
 import { ArchitectureCanvas } from '../../../features/architecture/ArchitectureCanvas'
+import { DatabaseView } from '../../../features/database/DatabaseView'
 import { GraphCanvas } from '../../../features/graph/GraphCanvas'
 import { GraphPagesView } from '../../../features/pages/GraphPagesView'
 import { NodeContextMenu } from '../../../features/graph/NodeContextMenu'
@@ -112,6 +113,9 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       {p.tab === 'flows' && (
         <FlowsView projectId={p.projectId} revision={p.revision} initialFlowId={p.flowId} openRequest={p.openSeq}
           onSelectedFlowChange={p.onFlowContextChange} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
+      )}
+      {p.tab === 'database' && (
+        <DatabaseView projectId={p.projectId} revision={p.revision} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
       )}
       {p.tab === 'graph' && (
         <>

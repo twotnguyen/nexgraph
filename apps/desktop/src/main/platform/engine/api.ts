@@ -9,6 +9,7 @@ import type {
 import type { AnswerRating, Lessons, MemoryKind, MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import type { PrAvailability, PrDetail, PrList } from '@nexgraph/contracts/graph-types'
+import type { DbDiagnostic, DbExportOptions, DbExportResult, DbSchemaGraph, DbTableUsage } from '@nexgraph/contracts/db-types'
 import type { EngineHandle } from './launcher'
 
 /** Khối do `GET /v1/jobs/{id}/llm/next` trả về (đặt ở tầng platform để tránh đảo tầng sang features). */
@@ -134,6 +135,18 @@ export class EngineApi {
   }
   archPattern(pid: string, lang?: 'vi' | 'en'): Promise<ArchPattern> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/pattern${langQuery(lang)}`)
+  }
+  dbSchema(pid: string): Promise<DbSchemaGraph> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/schema`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbTableUsage(pid: string, tableId: string): Promise<DbTableUsage> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/table/${encodeURIComponent(tableId)}/usage`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbDiagnostics(pid: string): Promise<DbDiagnostic[]> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/diagnostics`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbExport(pid: string, opts: DbExportOptions): Promise<DbExportResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/database/export-html`, opts, AbortSignal.timeout(60_000))
   }
   refresh(pid: string): Promise<RefreshResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/refresh`)

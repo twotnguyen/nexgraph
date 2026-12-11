@@ -168,4 +168,22 @@ describe('ProjectOverviewScreen', () => {
     await userEvent.click(screen.getByRole('button', { name: /Ứng dụng & Dịch vụ/ }))
     expect(props.onOpenWorkspace).toHaveBeenCalledWith('arch', 'layer:application')
   })
+
+  it('hiện thẻ Cơ sở dữ liệu trong mục Xem kèm số bảng khi dự án có DB và bấm mở tab database', async () => {
+    const { props } = renderOverview({
+      database: {
+        schema: vi.fn(async () => ({
+          status: 'ready' as const,
+          schemas: ['public'],
+          tables: [],
+          relations: [],
+          stats: { tables: 5, views: 1, columns: 22, foreign_keys: 4, cascade_edges: 1, sources_detected: ['sql' as const] }
+        }))
+      }
+    })
+    const card = await screen.findByRole('button', { name: /^Cơ sở dữ liệu/ })
+    await waitFor(() => expect(card).toHaveTextContent('6 bảng'))
+    await userEvent.click(card)
+    expect(props.onOpenWorkspace).toHaveBeenCalledWith('database')
+  })
 })

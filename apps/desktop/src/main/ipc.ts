@@ -6,6 +6,7 @@ import { registerAppIpc } from './app/ipc'
 import type { EngineCommand, EngineHandle } from './platform/engine/launcher'
 import { closeAgentsOwnedBy, registerAgentIpc } from './features/agent/ipc'
 import { registerCollabIpc, stopCollab, stopCollabOwnedBy } from './features/collab/ipc'
+import { registerDatabaseIpc } from './features/database/ipc'
 import { registerDebugIpc, stopDebugger, stopDebuggerOwnedBy } from './features/debug/ipc'
 import { registerExportIpc } from './features/export/ipc'
 import { registerExtensionsIpc } from './features/extensions/ipc'
@@ -89,6 +90,7 @@ export function registerIpc(
   registerCollabIpc(ctx)
   registerExtensionsIpc(ctx)
   registerGraphIpc(ctx)
+  registerDatabaseIpc(ctx)
   registerExportIpc(ctx)
   registerSemanticIpc(ctx)
   return { approveProjectPath: ctx.approveProjectPath }

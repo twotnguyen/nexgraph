@@ -1,6 +1,7 @@
 import { vi } from 'vitest'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ArchPattern, Changes, EngineEvent, Job, JobState, ProjectSummary } from '@nexgraph/contracts/graph-types'
+import type { DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 
@@ -32,6 +33,22 @@ export const emptyArchPattern = (over: Partial<ArchPattern> = {}): ArchPattern =
   layer_flows: [],
   violations_count: 0,
   evidence: [],
+  ...over
+})
+
+export const emptyDbSchema = (over: Partial<DbSchemaGraph> = {}): DbSchemaGraph => ({
+  status: 'empty',
+  schemas: [],
+  tables: [],
+  relations: [],
+  stats: {
+    tables: 0,
+    views: 0,
+    columns: 0,
+    foreign_keys: 0,
+    cascade_edges: 0,
+    sources_detected: []
+  },
   ...over
 })
 
@@ -76,6 +93,43 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
       ...over.graph },
+    database: {
+      schema: vi.fn(async () => emptyDbSchema()),
+      tableUsage: vi.fn(async () => ({
+        table: {
+          id: 'db:public.items',
+          node_id: null,
+          schema: 'public',
+          name: 'items',
+          full_name: 'public.items',
+          kind: 'table' as const,
+          source: 'sql' as const,
+          file: null,
+          line_start: null,
+          line_end: null,
+          description: null,
+          columns: [],
+          indexes: [],
+          has_cascade_in: false
+        },
+        orm_models: [],
+        readers: [],
+        writers: [],
+        tests: [],
+        delete_impact: { cascades_to: [], blocked_by: [], nullifies: [] }
+      })),
+      diagnostics: vi.fn(async () => []),
+      export: vi.fn(async (_pid: string, opts?: { format?: 'html' | 'svg' | 'mermaid' | 'sql'; theme?: 'light' | 'dark' }) => ({
+        path: '/Đồ án/xuất/demo-db-schema.html',
+        format: opts?.format ?? 'html',
+        bytes: 128,
+        tables: 0,
+        theme: opts?.theme ?? 'light',
+        files: ['/Đồ án/xuất/demo-db-schema.html'],
+        content: '<!DOCTYPE html>'
+      })),
+      ...over.database
+    },
     fs: { read: vi.fn(async () => ({ text: '', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'initial', readOnly: false })),
       write: vi.fn(async () => ({ mtimeMs: 2, version: 'saved' })), ...over.fs },
     exporter: { pickDir: vi.fn(async () => '/Đồ án/xuất'), run: vi.fn(async () => ({ files: [], truncated: false })),
