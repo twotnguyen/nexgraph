@@ -50,6 +50,27 @@ LANGUAGE_BY_EXT = {
     ".cs": "csharp", ".cshtml": "csharp", ".razor": "csharp",
     ".go": "go", ".java": "java",  # mức chung (spec §6.3 kịch bản 3): cấu trúc và lời gọi cùng tệp của extractor gốc
 }
+# Bảng đuôi tệp dự phòng khi `_get_extractor` bị chặn nạp DLL (`ImportError`/`OSError`) ở môi trường có Application Control.
+_FALLBACK_LANGUAGE_BY_EXT: dict[str, str] = {
+    ".rs": "rust", ".r": "r", ".sol": "solidity", ".groovy": "groovy", ".gradle": "groovy",
+    ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp",
+    ".cu": "cpp", ".cuh": "cpp", ".metal": "cpp", ".rb": "ruby", ".rake": "ruby",
+    ".cbl": "cobol", ".cob": "cobol", ".cobol": "cobol", ".cpy": "cobol",
+    ".vb": "vbnet", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".php": "php",
+    ".swift": "swift", ".lua": "lua", ".luau": "lua", ".toc": "lua", ".zig": "zig",
+    ".ps1": "powershell", ".psm1": "powershell", ".psd1": "powershell_manifest",
+    ".ex": "elixir", ".exs": "elixir", ".erl": "erlang", ".hrl": "erlang", ".escript": "erlang",
+    ".mm": "objc", ".jl": "julia",
+    ".f": "fortran", ".f90": "fortran", ".f95": "fortran", ".f03": "fortran", ".f08": "fortran",
+    ".vue": "vue", ".svelte": "svelte", ".astro": "astro", ".ejs": "ejs",
+    ".ml": "ocaml", ".mli": "ocaml",
+    ".lisp": "commonlisp", ".cl": "commonlisp", ".lsp": "commonlisp", ".asd": "commonlisp",
+    ".v": "verilog", ".sv": "verilog", ".svh": "verilog", ".vh": "verilog",
+    ".sql": "sql", ".pas": "pascal", ".pp": "pascal", ".dpr": "pascal", ".dpk": "pascal", ".lpr": "pascal", ".inc": "pascal",
+    ".sh": "bash", ".bash": "bash", ".json": "json", ".yaml": "yaml", ".yml": "yaml",
+    ".tf": "terraform", ".tfvars": "terraform", ".hcl": "terraform",
+    ".dm": "dm", ".dme": "dm", ".robot": "robot", ".resource": "robot", ".cls": "apex", ".trigger": "apex",
+}
 FULL_SUPPORT = frozenset({"dart", "python", "typescript", "javascript", "csharp"})
 # Tài liệu và media chỉ vào graph khi người dùng bật trong Tuỳ chọn index (F10 mục 6a).
 DOC_LANGUAGE_BY_EXT = {".md": "markdown", ".mdx": "markdown", ".qmd": "markdown", ".skill": "markdown",
@@ -101,8 +122,8 @@ def language_of(rel_path: str, root: Path | None = None, language_map: dict[str,
     path = Path(root) / rel_path if root is not None else Path(rel_path)
     try:
         extractor = _get_extractor(path, sniff_headers=root is not None)
-    except OSError:
-        return None
+    except (ImportError, OSError):
+        return _FALLBACK_LANGUAGE_BY_EXT.get(ext)
     return extractor.__name__.removeprefix("extract_") if extractor is not None else None
 
 

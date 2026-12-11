@@ -289,7 +289,7 @@ class Indexer:
             self.on_progress(ProgressEvent("structure", 0, total))
             if not self._structure(run_id, files):
                 return self._finish(run_id, "huy", t0, ProgressEvent("cancelled", 0, total))
-            if total and len({rel for rel, _k, _d in self._file_errors}) >= total:
+            if self._should_abort_all_failed(total):
                 # Không đọc được tệp nào: công bố đồ thị rỗng là nói dối người dùng, phải báo lỗi.
                 message = self._failure_message() or f"Không đọc được tệp nào trong {total} tệp"
                 store.conn.rollback()
@@ -336,6 +336,24 @@ class Indexer:
             store.set_run_state(run_id, "loi", error=f"{type(exc).__name__}: {exc}")
             self.on_progress(ProgressEvent("error", 0, 0, str(exc)))
             return self._result(run_id, "loi", t0)
+
+    def _should_abort_all_failed(self, total: int) -> bool:
+        """Chỉ huỷ job khi toàn bộ tệp lỗi VÀ không có nút tệp nào hoặc mọi tệp đều lỗi đọc đĩa (`read`).
+
+        Khi nút `file` đã được tạo nhưng grammar AST bị chính sách HĐH chặn (vd dự án thuần Dart trên
+        Windows bị chặn `tree_sitter_dart`), vẫn công bố đồ thị mức tệp kèm `loi_phan_tich` để người dùng
+        mở được Workspace (Zero Dead-End).
+        """
+        if not total:
+            return False
+        failed_files = {rel for rel, _k, _d in self._file_errors}
+        if len(failed_files) < total:
+            return False
+        file_nodes = self.store.stats()["nodes_by_kind"].get(NodeKind.FILE.value, 0)
+        if file_nodes == 0:
+            return True
+        read_failed_files = {rel for rel, kind, _d in self._file_errors if kind == "read"}
+        return len(read_failed_files) >= total
 
     def _failure_message(self) -> str | None:
         """Câu cảnh báo cho người dùng khi một phần tệp không đọc/trích xuất được hoặc bị bỏ qua khi quét."""

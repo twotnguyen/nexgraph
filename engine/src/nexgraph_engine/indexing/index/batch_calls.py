@@ -6,6 +6,7 @@ graphify nối được giữa hai tệp, ánh xạ hai đầu theo (đường d
 from __future__ import annotations
 
 from collections.abc import Iterable
+import logging
 from pathlib import Path
 
 from nexgraph_engine.adapters.graphify.extract import extract
@@ -13,6 +14,8 @@ from nexgraph_engine.adapters.graphify.extract import extract
 from nexgraph_engine.indexing.index.generic import _cache_root, _line, _silence_vendor_io
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, Origin
 from nexgraph_engine.storage.store.models import Edge, Node
+
+logger = logging.getLogger(__name__)
 
 
 def _short(label: str) -> str:
@@ -28,8 +31,12 @@ def batch_cross_file_calls(root: Path, files: list[str], nodes: Iterable[Node]) 
     for n in nodes:
         if n.file and n.line_start is not None:
             index.setdefault((n.file, n.line_start, _short(n.label)), n.id)
-    with _silence_vendor_io():
-        result = extract([root / f for f in files], cache_root=_cache_root(), root=root, parallel=False)
+    try:
+        with _silence_vendor_io():
+            result = extract([root / f for f in files], cache_root=_cache_root(), root=root, parallel=False)
+    except (ImportError, OSError):
+        logger.warning("Không nạp được bộ trích xuất cho lô lời gọi liên tệp (%s)", files[0], exc_info=True)
+        return []
 
     def ours(g: dict) -> str | None:
         sf, line = g.get("source_file"), _line(g.get("source_location"))

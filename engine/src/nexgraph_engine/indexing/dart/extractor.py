@@ -9,13 +9,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
-
-import tree_sitter_dart
-from tree_sitter import Language, Node as TsNode, Parser
+from typing import TYPE_CHECKING
 
 from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
+
+if TYPE_CHECKING:
+    from tree_sitter import Node as TsNode
+    from tree_sitter import Parser
 
 WIDGET_BASES = frozenset({"StatelessWidget", "StatefulWidget", "ConsumerWidget", "ConsumerStatefulWidget",
                           "HookWidget", "HookConsumerWidget"})
@@ -35,6 +37,9 @@ class FileExtraction:
 
 @lru_cache(maxsize=1)
 def _parser() -> Parser:
+    import tree_sitter_dart
+    from tree_sitter import Language, Parser
+
     return Parser(Language(tree_sitter_dart.language()))
 
 
@@ -514,8 +519,8 @@ class _DartExtractor:
             if src is not None:
                 self._add_ref(src, name, EdgeType.CALLS, at)
 
-    def run(self) -> FileExtraction:
-        root = _parser().parse(self.source).root_node
+    def run(self, parser: Parser | None = None) -> FileExtraction:
+        root = (parser if parser is not None else _parser()).parse(self.source).root_node
         self._collect_top_level(root)
         self._collect_tests(root)
         self._collect_calls(root)
@@ -531,4 +536,15 @@ class _DartExtractor:
 def extract_dart(rel_path: str, source: bytes, *, is_test: bool) -> FileExtraction:
     if source.startswith(b"\xef\xbb\xbf"):
         source = source[3:]
-    return _DartExtractor(rel_path, source, is_test=is_test).run()
+    try:
+        parser = _parser()
+    except (ImportError, OSError) as exc:
+        return FileExtraction(
+            errors=[
+                (
+                    "extract",
+                    f"Không nạp được bộ phân tích Dart (bị chính sách hệ điều hành chặn hoặc thiếu thư viện): {exc}",
+                )
+            ]
+        )
+    return _DartExtractor(rel_path, source, is_test=is_test).run(parser)

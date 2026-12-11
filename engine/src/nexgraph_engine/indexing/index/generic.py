@@ -522,7 +522,11 @@ def _cross_file_calls(
     py_ast: ast.AST | None = None,
 ) -> tuple[list[tuple[str | None, str, int]], dict[str, str], dict[str, dict[str, str]], dict[str, int], dict[str, str], int | None]:
     """Lời gọi chưa nối, bảng kiểu TS toàn tệp, bảng kiểu theo callable, span, bí danh import và dòng lỗi cú pháp."""
-    extractor = _get_extractor(path)
+    try:
+        extractor = _get_extractor(path)
+    except (ImportError, OSError):
+        logger.warning("Không nạp được bộ trích xuất cho %s để lấy lời gọi liên tệp", path, exc_info=True)
+        return [], {}, {}, {}, {}, None
     if extractor is None:
         return [], {}, {}, {}, {}, None
     # shortcut: parse tệp lần hai (lập chỉ mục chậm ~60% với TS/Python, đo 2026-11-12), đổi sang chỉ dùng kết quả riêng tệp khi tầng S chạm 60 s.
