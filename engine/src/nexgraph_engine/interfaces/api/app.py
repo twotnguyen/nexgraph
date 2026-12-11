@@ -27,6 +27,7 @@ from nexgraph_engine.interfaces.api import routes_memory
 from nexgraph_engine.interfaces.api import routes_global
 from nexgraph_engine.interfaces.api import routes_prs
 from nexgraph_engine.interfaces.api import routes_semantic
+from nexgraph_engine.interfaces.api import routes_db
 from nexgraph_engine.interfaces.api.errors import ApiError, INTERNAL_MESSAGE, error_response, graph_error, http_code
 from nexgraph_engine.interfaces.api.services import Services
 from nexgraph_engine.interfaces.selftest import run_selftest
@@ -136,5 +137,6 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app.include_router(routes_global.router)
     app.include_router(routes_prs.router)
     app.include_router(routes_semantic.router)
+    app.include_router(routes_db.router)
     app.add_middleware(Guard, token=token, allowed_hosts=allowed_hosts)
     return app

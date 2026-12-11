@@ -324,7 +324,7 @@ def test_open_does_not_retry_other_database_errors(tmp_path, monkeypatch):
 def _sql_v6() -> str:
     """graph.sql cắt trước mốc v7, để dựng CSDL đời cũ cho test nâng cấp."""
     sql = load_sql("graph")
-    return sql[:sql.index("-- v7")].replace("PRAGMA user_version = 8;", "PRAGMA user_version = 6;")
+    return sql[:sql.index("-- v7")].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 6;")
 
 
 NEW_KINDS = ", 'type', 'variable', 'table', 'resource', 'config_key'"
@@ -391,7 +391,7 @@ V7_TABLES = {"nhan_cum", "ky_uc", "bo_nho_dem_ngu_nghia"}
 def test_v7_semantic_and_memory_tables(tmp_path):
     # W9/W10: nhãn cụm do AI đặt, ký ức (đánh giá câu trả lời + memory tay), cache ngữ nghĩa.
     c = open_graph_db(tmp_path / "g.db")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 8
+    assert c.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 9
     tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables >= V7_TABLES
     c.execute("INSERT INTO nhan_cum VALUES ('3', 'Thanh toán', ?, 'llm', 0)", ("a" * 64,))
@@ -415,7 +415,7 @@ def test_v6_upgrades_to_v7_keeping_data(tmp_path):
     c6 = sqlite3.connect(path)
     sql = load_sql("graph")
     cut = sql.index("-- v7")
-    c6.executescript(sql[:cut].replace("PRAGMA user_version = 8;", "PRAGMA user_version = 6;"))
+    c6.executescript(sql[:cut].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 6;"))
     _seed_file(c6)
     _add_node(c6, "a.rs::f#function", "function")
     c6.commit()
@@ -435,15 +435,16 @@ def test_v7_upgrades_to_v8_with_image_flag_column(tmp_path):
     path = tmp_path / "v7.db"
     c7 = sqlite3.connect(path)
     sql = load_sql("graph")
-    line = next(l for l in sql.splitlines() if l.strip().startswith("gom_anh"))
-    c7.executescript(sql.replace(line + "\n", "").replace("PRAGMA user_version = 8;", "PRAGMA user_version = 7;"))
+    sql_v8 = sql[:sql.index("-- v9")]
+    line = next(l for l in sql_v8.splitlines() if l.strip().startswith("gom_anh"))
+    c7.executescript(sql_v8.replace(line + "\n", "").replace("PRAGMA user_version = 9;", "PRAGMA user_version = 7;"))
     _seed_file(c7)
     c7.commit()
     c7.close()
 
     c8 = open_graph_db(path)
-    assert c8.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 8
-    assert c8.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 8
+    assert c8.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 9
+    assert c8.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 9
     cols = {r[1] for r in c8.execute("PRAGMA table_info(lan_lap_chi_muc)")}
     assert "gom_anh" in cols
     assert c8.execute("SELECT gom_anh FROM lan_lap_chi_muc WHERE ma_lan = 1").fetchone()[0] == 0  # mặc định tắt
@@ -451,6 +452,59 @@ def test_v7_upgrades_to_v8_with_image_flag_column(tmp_path):
         c8.execute("UPDATE lan_lap_chi_muc SET gom_anh = 2 WHERE ma_lan = 1")
     assert c8.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert c8.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+V9_TABLES = {"db_bang", "db_cot", "db_khoa_ngoai", "db_chi_muc"}
+
+
+def test_v8_upgrades_to_v9_keeping_data(tmp_path):
+    """PR-3: v8 → v9 tạo 4 bảng lược đồ CSDL `db_*` khớp hệt `graph.sql` và giữ nguyên dữ liệu cũ."""
+    path = tmp_path / "v8.db"
+    c8 = sqlite3.connect(path)
+    sql = load_sql("graph")
+    cut = sql.index("-- v9")
+    c8.executescript(sql[:cut].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 8;"))
+    _seed_file(c8)
+    _add_node(c8, "a.rs::f#function", "function")
+    c8.commit()
+    c8.close()
+
+    c9 = open_graph_db(path)
+    assert c9.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 9
+    assert c9.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 9
+    assert c9.execute("SELECT count(*) FROM nut").fetchone()[0] == 1
+    tables = {r["name"] for r in c9.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert tables >= V9_TABLES
+    ref = open_graph_db(tmp_path / "fresh_v9.db")
+
+    def sql_of(c):
+        return sorted(r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"))
+
+    assert sql_of(c9) == sql_of(ref)
+    assert c9.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert c9.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    # Kiểm ghi và xoá dây chuyền trên 4 bảng mới.
+    c9.execute(
+        "INSERT INTO db_bang (schema_ten, ten_bang, ten_day_du, loai, nguon, ma_tep, dong_bat_dau, dong_ket_thuc)"
+        " VALUES ('public', 'orders', 'public.orders', 'table', 'sql', 1, 1, 10)"
+    )
+    c9.execute(
+        "INSERT INTO db_cot (ma_bang, ten_cot, kieu_du_lieu, is_pk, is_nullable, thu_tu)"
+        " VALUES (1, 'id', 'uuid', 1, 0, 0)"
+    )
+    c9.execute(
+        "INSERT INTO db_chi_muc (ma_bang, ten_chi_muc, is_unique, cot_json)"
+        " VALUES (1, 'idx_orders_id', 1, '[\"id\"]')"
+    )
+    assert c9.execute("SELECT count(*) FROM db_bang").fetchone()[0] == 1
+    assert c9.execute("SELECT count(*) FROM db_cot").fetchone()[0] == 1
+    assert c9.execute("SELECT count(*) FROM db_chi_muc").fetchone()[0] == 1
+    c9.execute("DELETE FROM db_bang WHERE ma_bang = 1")
+    assert c9.execute("SELECT count(*) FROM db_cot").fetchone()[0] == 0
+    assert c9.execute("SELECT count(*) FROM db_chi_muc").fetchone()[0] == 0
+    c9.close()
+    ref.close()
 
 
 def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):

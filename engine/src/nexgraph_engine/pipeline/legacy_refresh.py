@@ -16,6 +16,7 @@ from pathlib import Path
 from nexgraph_engine.analysis.arch.communities import detect_communities
 from nexgraph_engine.core.ids import REPOSITORY_ID, directory_node_id, file_node_id
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
+from nexgraph_engine.indexing.db.builder import build_database_schema, is_db_relevant_file
 from nexgraph_engine.analysis.flows.build import flows_before, rebuild_flows, update_flows
 from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, sha256_file
 from nexgraph_engine.indexing.index.discovery import SOURCES_PREFIX, is_batch_language
@@ -181,6 +182,14 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             resolve_references(store, package_name=_package_name(
                 pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None), created_out=resolved_edges)
             derive_tested_by(store)
+            if any(is_db_relevant_file(p) for p in (*added, *removed, *modified)):
+                try:
+                    store.savepoint("db_schema")
+                    build_database_schema(store, root, run_id=run_id, subdir=scope, exclude=store.last_exclude())
+                    store.release("db_schema")
+                except Exception as exc:
+                    store.rollback_to("db_schema")
+                    warnings.append(f"build_database_schema lỗi ({type(exc).__name__}: {exc}); giữ lược đồ CSDL cũ")
             try:
                 store.savepoint("luong")
                 new_calls = [(store.pk_of(e.source), store.pk_of(e.target)) for e in resolved_edges if e.type == EdgeType.CALLS]

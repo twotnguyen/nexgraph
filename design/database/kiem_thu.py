@@ -393,6 +393,67 @@ def kiem_thu_do_thi():
        "insert into bo_nho_dem_ngu_nghia values (?, '{bad json', 1)", (sha("chunk-2"),), CHECK)
     am(G, "v7 bo_nho_dem_ngu_nghia trùng khoa", con,
        "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
+
+    # v9: db_bang, db_cot, db_khoa_ngoai, db_chi_muc
+    duong(G, "graph.sql đặt PRAGMA user_version = 9",
+          con.execute("PRAGMA user_version").fetchone()[0] == 9)
+    n_tbl = nut("lib/main.dart::public.orders#table", "table", "orders", "public.orders", t_main, 1, 10)
+    b_cust = chen(con, "db_bang", schema_ten="public", ten_bang="customers", ten_day_du="public.customers",
+                  loai="table", nguon="sql", ma_tep=t_main, dong_bat_dau=1, dong_ket_thuc=5)
+    b_ord = chen(con, "db_bang", ma_nut=n_tbl, schema_ten="public", ten_bang="orders", ten_day_du="public.orders",
+                 loai="table", nguon="sql", mo_ta="Đơn hàng", ma_tep=t_main, dong_bat_dau=6, dong_ket_thuc=12,
+                 xung_dot_json='[{"source":"orm","file":"lib/main.dart","line":8,"detail":"khác kiểu"}]')
+    c_cust_id = chen(con, "db_cot", ma_bang=b_cust, ten_cot="id", kieu_du_lieu="uuid", is_pk=1, is_nullable=0, thu_tu=0)
+    c_ord_id = chen(con, "db_cot", ma_bang=b_ord, ten_cot="id", kieu_du_lieu="uuid", is_pk=1, is_nullable=0, thu_tu=0)
+    c_ord_cid = chen(con, "db_cot", ma_bang=b_ord, ten_cot="customer_id", kieu_du_lieu="uuid", is_fk=1, is_nullable=0, thu_tu=1)
+    fk_ord = chen(con, "db_khoa_ngoai", ma_cot_nguon=c_ord_cid, ma_cot_dich=c_cust_id,
+                  ten_rang_buoc="fk_orders_customer", on_delete="CASCADE", on_update="NO ACTION",
+                  ma_tep=t_main, dong=9)
+    idx_ord = chen(con, "db_chi_muc", ma_bang=b_ord, ten_chi_muc="idx_orders_customer_id",
+                   is_unique=0, cot_json='["customer_id"]')
+    duong(G, "v9 ghi db_bang, db_cot, db_khoa_ngoai, db_chi_muc hợp lệ",
+          b_cust > 0 and b_ord > 0 and c_ord_id > 0 and fk_ord > 0 and idx_ord > 0)
+    for ten, sql, tham_so, mong in [
+        ("v9 db_bang trùng ten_day_du",
+         "insert into db_bang(schema_ten, ten_bang, ten_day_du, loai, nguon) values ('public', 'orders', 'public.orders', 'table', 'sql')", (), UNIQUE),
+        ("v9 db_bang loai không hợp lệ",
+         "insert into db_bang(schema_ten, ten_bang, ten_day_du, loai, nguon) values ('public', 'x', 'public.x', 'trigger', 'sql')", (), CHECK),
+        ("v9 db_bang nguon không hợp lệ",
+         "insert into db_bang(schema_ten, ten_bang, ten_day_du, loai, nguon) values ('public', 'x', 'public.x', 'table', 'csv')", (), CHECK),
+        ("v9 db_bang dong_ket_thuc < dong_bat_dau",
+         "insert into db_bang(schema_ten, ten_bang, ten_day_du, loai, nguon, dong_bat_dau, dong_ket_thuc) values ('public', 'x', 'public.x', 'table', 'sql', 10, 5)", (), CHECK),
+        ("v9 db_bang xung_dot_json không phải mảng JSON",
+         "insert into db_bang(schema_ten, ten_bang, ten_day_du, loai, nguon, xung_dot_json) values ('public', 'x', 'public.x', 'table', 'sql', '{}')", (), CHECK),
+        ("v9 db_cot trùng (ma_bang, ten_cot)",
+         "insert into db_cot(ma_bang, ten_cot) values (?, 'id')", (b_ord,), UNIQUE),
+        ("v9 db_cot is_pk = 2",
+         "insert into db_cot(ma_bang, ten_cot, is_pk) values (?, 'z', 2)", (b_ord,), CHECK),
+        ("v9 db_cot ma_bang không tồn tại",
+         "insert into db_cot(ma_bang, ten_cot) values (999999, 'z')", (), FK),
+        ("v9 db_khoa_ngoai on_delete không hợp lệ",
+         "insert into db_khoa_ngoai(ma_cot_nguon, ma_cot_dich, on_delete) values (?, ?, 'DROP')", (c_ord_cid, c_cust_id), CHECK),
+        ("v9 db_khoa_ngoai on_update không hợp lệ",
+         "insert into db_khoa_ngoai(ma_cot_nguon, ma_cot_dich, on_update) values (?, ?, 'DROP')", (c_ord_cid, c_cust_id), CHECK),
+        ("v9 db_khoa_ngoai ma_cot_dich không tồn tại",
+         "insert into db_khoa_ngoai(ma_cot_nguon, ma_cot_dich) values (?, 999999)", (c_ord_cid,), FK),
+        ("v9 db_chi_muc cot_json không phải mảng JSON",
+         "insert into db_chi_muc(ma_bang, ten_chi_muc, cot_json) values (?, 'idx_bad', '{}')", (b_ord,), CHECK),
+        ("v9 db_chi_muc is_unique = 2",
+         "insert into db_chi_muc(ma_bang, ten_chi_muc, is_unique) values (?, 'idx_bad', 2)", (b_ord,), CHECK),
+    ]:
+        am(G, ten, con, sql, tham_so, mong)
+    con.execute("savepoint s_db_nut")
+    con.execute("delete from nut where ma_nut=?", (n_tbl,))
+    duong(G, "v9 xoá nut đặt db_bang.ma_nut về NULL",
+          con.execute("select ma_nut from db_bang where ma_bang=?", (b_ord,)).fetchone()[0] is None)
+    con.execute("rollback to s_db_nut"); con.execute("release s_db_nut")
+    con.execute("savepoint s_db_bang")
+    con.execute("delete from db_bang where ma_bang=?", (b_ord,))
+    duong(G, "v9 xoá db_bang xoá dây chuyền db_cot, db_khoa_ngoai và db_chi_muc",
+          con.execute("select count(*) from db_cot where ma_bang=?", (b_ord,)).fetchone()[0] == 0
+          and con.execute("select count(*) from db_khoa_ngoai where ma_fk=?", (fk_ord,)).fetchone()[0] == 0
+          and con.execute("select count(*) from db_chi_muc where ma_bang=?", (b_ord,)).fetchone()[0] == 0)
+    con.execute("rollback to s_db_bang"); con.execute("release s_db_bang")
     con.close()
 
 

@@ -31,6 +31,7 @@ from nexgraph_engine.indexing.index.discovery import (
     sha256_file,
 )
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
+from nexgraph_engine.indexing.db.builder import build_database_schema
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.indexing.index.generic import extract_generic
 from nexgraph_engine.indexing.index.batch_calls import batch_cross_file_calls
@@ -214,7 +215,7 @@ def extract_file(root: Path, f: DiscoveredFile, *, transcript_dir: Path | None =
         return ExtractedFile(rec, [file_node], [], [], {}, [("oversized", f"{f.size} byte vượt giới hạn")])
     if read_error or (source is None and f.language not in ("media", "image")):
         return ExtractedFile(rec, [file_node], [], [], {}, [("read", read_error or "Không đọc được tệp")])
-    if f.language == "image":  # chỉ là nút tệp; nội dung ảnh có khi chạy phân tích AI (W9)
+    if f.language in ("image", "prisma"):  # ảnh chỉ có nút tệp (W9); `.prisma` do `indexing.db` trích bảng & cột
         return ExtractedFile(rec, [file_node], [], [], {}, [])
     try:
         if f.language in DOC_LANGUAGES:
@@ -311,6 +312,22 @@ class Indexer:
             name = _package_name(pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None)
             resolve_references(store, package_name=name)
             derive_tested_by(store)
+            try:
+                build_database_schema(
+                    store,
+                    self.root,
+                    run_id=run_id,
+                    subdir=self.subdir,
+                    exclude=self.exclude,
+                    postgres_dsn=self.sources.postgres_dsn if self.sources is not None else None,
+                    cancel=self.cancel,
+                )
+                store.commit()
+            except sqlite3.Error:
+                raise
+            except Exception as exc:
+                store.conn.rollback()
+                self.on_progress(ProgressEvent("resolve", total, total, f"Không phân tích được lược đồ CSDL: {exc}"))
             try:
                 rebuild_flows(store, self.root)
             except sqlite3.Error:

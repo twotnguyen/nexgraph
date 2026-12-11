@@ -6,7 +6,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-GRAPH_SCHEMA_VERSION = 8
+GRAPH_SCHEMA_VERSION = 9
 APP_SCHEMA_VERSION = 4
 GLOBAL_SCHEMA_VERSION = 1  # <data_dir>/global.db (W8)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
