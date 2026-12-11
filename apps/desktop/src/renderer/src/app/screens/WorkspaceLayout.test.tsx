@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { installNexgraph, project } from '../../test-utils'
 
@@ -45,4 +45,23 @@ it('đổi vị trí và độ rộng khung chat khi workspace đang mở (bị 
   act(() => { setChatDock('left'); setChatWidth(500) })
   expect(shell().dataset.chatDock).toBe('left')
   expect(shell().style.getPropertyValue('--ws-chat')).toBe('500px')
+})
+
+it('giữ độ rộng thanh bên khi mở lại, không lấy chỗ của Nex hay làm vùng giữa dưới giới hạn', () => {
+  installNexgraph()
+  const first = render(<WorkspaceScreen project={project()} />)
+  const sidebar = screen.getByRole('separator', { name: 'Độ rộng thanh bên' })
+  const chat = screen.getByRole('separator', { name: 'Độ rộng trợ lý AI' })
+  const chatWidth = chat.getAttribute('aria-valuenow')
+
+  fireEvent.keyDown(sidebar, { key: 'End' })
+  const maximum = String(window.innerWidth - 44 - 360 - 12 - Number(chatWidth))
+  expect(sidebar).toHaveAttribute('aria-valuenow', maximum)
+  fireEvent.keyDown(sidebar, { key: 'ArrowRight' })
+  expect(sidebar).toHaveAttribute('aria-valuenow', maximum)
+  expect(chat).toHaveAttribute('aria-valuenow', chatWidth)
+  first.unmount()
+
+  render(<WorkspaceScreen project={project()} />)
+  expect(screen.getByRole('separator', { name: 'Độ rộng thanh bên' })).toHaveAttribute('aria-valuenow', maximum)
 })

@@ -7,7 +7,7 @@ import { useCollab } from '../../../features/collab/collab'
 import { getActiveEditor } from '../../../features/editor/activeEditor'
 import { getWorkbenchPanel } from '../../workbenchPanels'
 import { openThemePicker } from '../../layout/ThemePicker'
-import { getExplorerOpen, setChatDock, setChatWidth, useChatDock, useChatWidth } from '../../../shared/lib/layoutPrefs'
+import { getExplorerOpen, setChatDock, useChatDock } from '../../../shared/lib/layoutPrefs'
 import { errorMsg } from '../../../shared/lib/errorText'
 import type { Message } from '../../../shared/lib/messages'
 import type { InitialTab, Panel, Tab, TerminalState } from './types'
@@ -26,7 +26,7 @@ interface UseWorkspaceDockAndTasksOptions {
 
 /**
  * Quản lý các bảng phụ và trạng thái bố cục của Không gian làm việc:
- * thanh công cụ trái, khung Trợ lý AI (dock trái/phải, kéo độ rộng), terminal, task runner, gỡ lỗi và cộng tác LAN.
+ * thanh công cụ trái, khung Trợ lý AI (dock trái/phải), terminal, task runner, gỡ lỗi và cộng tác LAN.
  */
 export function useWorkspaceDockAndTasks({
   projectId,
@@ -44,10 +44,6 @@ export function useWorkspaceDockAndTasks({
   const [chatOpen, setChatOpen] = useState(
     () => !hosted && chatDock === 'right' && (window.matchMedia?.('(min-width: 980px)').matches ?? true)
   )
-  const chatWidth = useChatWidth()
-  const resize = useRef<{ x: number; width: number } | null>(null)
-  // Cửa sổ hẹp thì khung chat không được chiếm quá nửa; giới hạn 300–640 do kho tuỳ chọn tự áp.
-  const saveChatWidth = (width: number) => setChatWidth(Math.min(width, Math.max(300, window.innerWidth - 560)))
   const toggleDock = () => setChatDock(chatDock === 'left' ? 'right' : 'left')
   const leftChat = !hosted && chatOpen && chatDock === 'left'
 
@@ -209,11 +205,8 @@ export function useWorkspaceDockAndTasks({
     chatDock,
     chatOpen,
     setChatOpen,
-    chatWidth,
-    saveChatWidth,
     toggleDock,
     leftChat,
-    resize,
     panel,
     setPanel,
     previousPanel,

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { render } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { WorkspaceShell } from './WorkspaceShell'
 
 const slots = () => ({
@@ -13,6 +13,9 @@ const slots = () => ({
 
 const parts = (root: HTMLElement) =>
   Array.from(root.querySelectorAll<HTMLElement>('[data-ws-part]')).map((el) => el.dataset.wsPart)
+
+beforeAll(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
+afterAll(() => vi.unstubAllGlobals())
 
 describe('WorkspaceShell', () => {
   it('xếp 5 slot theo thứ tự rail → sidebar → center → dock → statusbar', () => {
