@@ -104,7 +104,6 @@ const basic = (password: string): string => `Basic ${Buffer.from(`opencode:${pas
 export class NexClient {
   private readonly fetchImpl: typeof fetch
   private readonly reconnectDelayMs: number
-  private stopped = false
 
   constructor(private readonly o: NexClientOptions) {
     this.fetchImpl = o.fetchImpl ?? fetch
@@ -412,17 +411,13 @@ export class NexClient {
    * (không có dòng `event:`), nhưng vẫn chấp nhận dòng `event:` nếu có.
    */
   subscribe(listener: (event: NexEvent) => void): () => void {
-    this.stopped = false
     const controller = new AbortController()
     void this.pump(listener, controller.signal)
-    return () => {
-      this.stopped = true
-      controller.abort()
-    }
+    return () => controller.abort()
   }
 
   private async pump(listener: (event: NexEvent) => void, signal: AbortSignal): Promise<void> {
-    while (!this.stopped && !signal.aborted) {
+    while (!signal.aborted) {
       try {
         const response = await this.fetchImpl(`${this.baseUrl}/api/event`, {
           headers: { Authorization: basic(this.password), Accept: 'text/event-stream' }, signal
@@ -432,7 +427,7 @@ export class NexClient {
         const decoder = new TextDecoder()
         let buffer = ''
         let data: string[] = []
-        while (!this.stopped && !signal.aborted) {
+        while (!signal.aborted) {
           const chunk = await reader.read()
           if (chunk.done) break
           buffer += decoder.decode(chunk.value, { stream: true })
@@ -456,9 +451,9 @@ export class NexClient {
         }
         reader.cancel().catch(() => {})
       } catch {
-        if (this.stopped || signal.aborted) return
+        if (signal.aborted) return
       }
-      if (this.stopped || signal.aborted) return
+      if (signal.aborted) return
       await new Promise((resolve) => setTimeout(resolve, this.reconnectDelayMs))
     }
   }

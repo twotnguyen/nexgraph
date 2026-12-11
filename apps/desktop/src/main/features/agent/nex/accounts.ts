@@ -140,6 +140,7 @@ export type NexAccountManagerOptions = {
   /** Ghi log chẩn đoán — không bao giờ nhận token/key/nội dung phản hồi sidecar. */
   log?: (line: string) => void
   close?: () => Promise<void>
+  onModelsChanged?: () => void
   clientFactory?: (options: { baseUrl: string; password: string }) => NexClient
 }
 
@@ -150,6 +151,7 @@ export type NexAccountManagerOptions = {
  */
 export class NexAccountManager {
   private clientPromise: Promise<NexClient> | null = null
+  private stopModelUpdates?: () => void
 
   constructor(private readonly o: NexAccountManagerOptions) {}
 
@@ -159,15 +161,24 @@ export class NexAccountManager {
 
   private client(): Promise<NexClient> {
     if (!this.clientPromise) {
-      this.clientPromise = this.o.connect()
-        .then((ready) => (this.o.clientFactory ?? ((input) => new NexClient({ baseUrl: input.baseUrl, secret: input.password })))(ready))
+      const pending = this.o.connect()
+        .then((ready) => {
+          const client = this.o.clientFactory?.(ready) ?? new NexClient({ baseUrl: ready.baseUrl, secret: ready.password })
+          if (this.clientPromise === pending && this.o.onModelsChanged) {
+            this.stopModelUpdates = client.subscribe((event) => {
+              if (event.type === 'model.updated' || event.type === 'server.connected') this.o.onModelsChanged?.()
+            })
+          }
+          return client
+        })
         .catch((error: unknown) => {
-          this.clientPromise = null
+          if (this.clientPromise === pending) this.clientPromise = null
           const reason = (error as { code?: string }).code === 'nex_not_available' ? 'no_runtime' : 'sidecar_error'
           throw coded(`nex_${reason}`, reason === 'no_runtime'
             ? 'Chưa tìm thấy runtime Nex trên máy này.'
             : 'Không khởi động được dịch vụ tài khoản Nex.')
         })
+      this.clientPromise = pending
     }
     return this.clientPromise
   }
@@ -388,11 +399,13 @@ export class NexAccountManager {
 
   /** Sidecar khởi động lại (mật khẩu/cổng mới): bỏ client cũ, lần gọi sau nối lại. */
   resetClient(): void {
+    this.stopModelUpdates?.()
+    this.stopModelUpdates = undefined
     this.clientPromise = null
   }
 
   async stop(): Promise<void> {
-    this.clientPromise = null
+    this.resetClient()
     await this.o.close?.()
   }
 }
