@@ -81,6 +81,7 @@ export const uiEnScreens: Record<string, string> = {
   'Kiến trúc dự án': 'Project architecture',
   'Đang tìm đường nối…': 'Finding a connection path…',
   'Độ rộng trợ lý AI': 'AI assistant width',
+  'Độ rộng thanh bên': 'Sidebar width',
   'Cài đặt': 'Settings',
   'Chọn chủ đề màu…': 'Choose theme…',
   'Các thẻ không gian làm việc': 'Workspace tabs',

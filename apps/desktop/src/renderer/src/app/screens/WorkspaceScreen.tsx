@@ -219,7 +219,8 @@ export function WorkspaceScreen({
   }
 
   return (
-    <WorkspaceShell hidden={hidden} hosted={hosted} chatWidth={dockAndTasks.chatWidth} dockSide={dockAndTasks.chatDock}
+    <WorkspaceShell hidden={hidden} hosted={hosted} dockSide={dockAndTasks.chatDock}
+      sidebarId={toolsId} openDockId={dockAndTasks.chatOpen ? chatId : undefined}
       rail={!hosted && (
         <ErrorBoundary name={tr('Thanh hoạt động')} resetKey={project.project_id}>
           <ActivityBar
@@ -318,14 +319,14 @@ export function WorkspaceScreen({
       dock={!hosted && !dockAndTasks.zoomPane && (
         <WorkspaceChatDock
           chatId={chatId} projectId={project.project_id} projectName={project.name}
-          chatDock={dockAndTasks.chatDock} chatOpen={dockAndTasks.chatOpen} chatWidth={dockAndTasks.chatWidth}
+          chatDock={dockAndTasks.chatDock} chatOpen={dockAndTasks.chatOpen}
           chatFile={editorTabs.chatFile} activeFile={editorTabs.activeFile ?? editorTabs.previewFile} editorContexts={editorTabs.editorContexts}
-          resize={dockAndTasks.resize} graphContext={graph.graphContext} ask={dockAndTasks.ask}
+          graphContext={graph.graphContext} ask={dockAndTasks.ask}
           beforePrompt={editorTabs.flushEditorState} onClose={() => dockAndTasks.setChatOpen(false)}
           onConnectOpenCode={() => dockAndTasks.setConnectOpenCode(true)} onInspect={editorTabs.inspect}
           onCloseInspect={editorTabs.closeInspect} onOpenCode={editorTabs.openCode}
           onHighlight={graph.highlightFromChat} onOpenSettings={openWorkspaceSettings ?? (() => {})}
-          onToggleDock={dockAndTasks.toggleDock} onSaveChatWidth={dockAndTasks.saveChatWidth} />
+          onToggleDock={dockAndTasks.toggleDock} />
       )}>
       <ErrorBoundary name={tr('Bảng phụ')} resetKey={project.project_id}>
         <WorkspaceDialogs

@@ -31,11 +31,16 @@ const enabled = (raw: string | null): boolean => raw !== '0'
 const flag = (value: boolean): string => (value ? '1' : '0')
 
 export const CHAT_WIDTH = { min: 300, max: 640 }
+export const TOOLS_WIDTH = { min: 150, max: 480 }
 export const TERMINAL_HEIGHT = { min: 120, max: 2000 }
 
 /** Khung trợ lý ở trái (dùng chung chỗ với cây tệp như Wu) hoặc phải; chưa lưu thì mặc định bên phải. */
 export const [useChatDock, , setChatDock, defaultChatDock] = pref<'left' | 'right'>('nexgraph.chat.dock', (raw) => (raw === 'left' ? 'left' : 'right'))
 export const [useChatWidth, , setChatWidth, defaultChatWidth] = pref('nexgraph.chat.width', int(CHAT_WIDTH.min, CHAT_WIDTH.max, 360))
+const parseToolsWidth = int(TOOLS_WIDTH.min, TOOLS_WIDTH.max, 220)
+export const [useToolsWidth, , setToolsWidth] = pref<number | null>(
+  'nexgraph.layout.toolsWidth', (raw) => raw === null || raw === 'null' ? null : parseToolsWidth(raw)
+)
 /** Chiều cao panel dưới (terminal). */
 export const [useTerminalHeight, , setTerminalHeight, defaultTerminalHeight] = pref('nexgraph.terminal.height', int(TERMINAL_HEIGHT.min, TERMINAL_HEIGHT.max, 280))
 /** Vào dự án thì mở sẵn cây tệp (chỉ lần dựng màn đầu tiên; sau đó theo thao tác của người dùng). */

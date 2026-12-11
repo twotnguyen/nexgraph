@@ -4,6 +4,8 @@ NexGraph sử dụng **Nex** (sidecar **OpenCode 2.4.1**, giấy phép MIT, đó
 
 Trong không gian làm việc ba cột của NexGraph: cây tệp nằm bên trái, trình soạn thảo Monaco và các thẻ sơ đồ ở giữa, trợ lý AI nằm bên phải. Sidecar Nex chạy cô lập trong thư mục riêng `<userData>/nex/` (`HOME`, `XDG_*`, `OPENCODE_CONFIG_DIR`), chỉ nạp máy chủ MCP cục bộ của NexGraph với chính sách nguồn `SourcePolicy` và `--file-guard strict`.
 
+Khi cả ba cột hiển thị cạnh nhau, kéo hai vạch chia để chỉnh độ rộng thanh bên và Nex; vùng giữa tự co giãn. Có thể dùng `Tab` để chọn vạch, `←` / `→` để chỉnh và `Home` / `End` để đặt độ rộng nhỏ nhất / lớn nhất. NexGraph nhớ độ rộng đã chọn.
+
 ## Chạy từ mã nguồn
 
 Cần Git, Node.js từ 22.19.0 (khuyến nghị Node.js 24), pnpm `11.24.0` và uv. Từ thư mục gốc checkout:
