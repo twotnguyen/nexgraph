@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   models: vi.fn(), test: vi.fn(),
   nexPrompt: vi.fn(), nexFork: vi.fn(),
   nexChanged: vi.fn(), selectModel: vi.fn(), setApiKey: vi.fn(),
+  ensureSelectionReady: vi.fn(), getConsentTarget: vi.fn(), refreshCatalog: vi.fn(),
   nexBusy: false
 }))
 
@@ -35,15 +36,15 @@ vi.mock('../src/main/features/agent/accounts', () => ({ AccountService: {
     nexSelectedModel: () => h.nexSelected,
     nexProviderFor: () => null,
     nexProvider: () => null,
-    ensureSelectionReady: async () => h.nexSelected,
-    getConsentTarget: async () => (h.nexSelected ? { runtime: 'nex', provider: h.nexSelected.provider, baseUrl: `nex-account:${h.nexSelected.provider}` } : null),
+    ensureSelectionReady: (...args: unknown[]) => h.ensureSelectionReady(...args),
+    getConsentTarget: (...args: unknown[]) => h.getConsentTarget(...args),
     getSelectedModel: () => h.nexSelected, hasKey: () => true,
     listProviders: async () => [],
     listModels: (...args: unknown[]) => h.models(...args), test: (...args: unknown[]) => h.test(...args),
     selectModel: (...args: unknown[]) => h.selectModel(...args), setApiKey: (...args: unknown[]) => h.setApiKey(...args),
     builtinProviderEnv: () => ({}),
     revokeConsent: vi.fn(),
-    refreshCatalog: vi.fn(async () => {})
+    refreshCatalog: (...args: unknown[]) => h.refreshCatalog(...args)
   })
 } }))
 vi.mock('../src/main/features/agent/session', async () => {
@@ -86,6 +87,9 @@ beforeEach(() => {
   h.models.mockResolvedValue([{ provider: 'openai', id: 'gpt-x', label: 'GPT X' }])
   h.test.mockResolvedValue({ ok: true, message: 'Nex ready' })
   h.selectModel.mockImplementation((provider: string, id: string) => { h.nexSelected = { provider, id } })
+  h.ensureSelectionReady.mockImplementation(async () => h.nexSelected)
+  h.getConsentTarget.mockImplementation(async () => (h.nexSelected ? { runtime: 'nex', provider: h.nexSelected.provider, baseUrl: `nex-account:${h.nexSelected.provider}` } : null))
+  h.refreshCatalog.mockResolvedValue(undefined)
   h.nexPrompt.mockResolvedValue(undefined)
   mountIpc()
 })
@@ -153,5 +157,25 @@ describe('Runtime agent IPC (chỉ còn Nex)', () => {
     expect(await handler({}, 'nex')).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
     const getter = h.handlers.get('ai:get-runtime')!
     expect(await getter({})).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+  })
+
+  it('ai:get-settings với { passive: true } đọc trạng thái cục bộ và không gọi ensureSelectionReady/getConsentTarget/refreshCatalog (GUI-06)', async () => {
+    h.nexSelected = null
+    const emptyRes = await invoke('ai:get-settings', { passive: true })
+    expect(emptyRes).toMatchObject({ ok: true, data: { runtime: 'nex', baseUrl: '', model: '', hasKey: false } })
+    expect(h.ensureSelectionReady).not.toHaveBeenCalled()
+    expect(h.getConsentTarget).not.toHaveBeenCalled()
+    expect(h.refreshCatalog).not.toHaveBeenCalled()
+
+    h.nexSelected = { provider: 'openai', id: 'gpt-x' }
+    const selectedRes = await invoke('ai:get-settings', { passive: true })
+    expect(selectedRes).toMatchObject({ ok: true, data: { runtime: 'nex', provider: 'openai', model: 'gpt-x' } })
+    expect(h.ensureSelectionReady).not.toHaveBeenCalled()
+    expect(h.getConsentTarget).not.toHaveBeenCalled()
+    expect(h.refreshCatalog).not.toHaveBeenCalled()
+
+    // Gọi không truyền passive vẫn chạy ensureSelectionReady như cũ.
+    await invoke('ai:get-settings')
+    expect(h.ensureSelectionReady).toHaveBeenCalledTimes(1)
   })
 })

@@ -389,8 +389,8 @@ export interface NexGraphApi {
     branch(projectId: string): Promise<string | null>
   }
   ai: {
-    /** Cấu hình của đích nhận dữ liệu đang chọn. */
-    getSettings(): Promise<AiSettings>
+    /** Cấu hình của đích nhận dữ liệu đang chọn. `passive: true` chỉ đọc trạng thái cục bộ, không khởi chạy sidecar Nex (GUI-06). */
+    getSettings(opts?: { passive?: boolean }): Promise<AiSettings>
     /** Runtime agent duy nhất: `nex` (OpenCode 2.4.1 sidecar, ADR 0029). */
     getRuntime(): Promise<{ runtime: 'nex'; nexAvailable: boolean; nexReady: boolean }>
     setRuntime(runtime: 'nex'): Promise<void>

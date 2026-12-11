@@ -1,5 +1,5 @@
-/* Màn Dự án — Fullscreen Dual-Zone Hub (.projects-hub); không ảnh hưởng .welcome-page của màn Tổng quan / Lập chỉ mục. */
-.screen.projects-page.projects-hub {
+/* Màn Dự án — Fullscreen Dual-Zone Hub (.projects-hub); nâng độ đặc hiệu (0,4,0) để thắng styles.css (.screen.projects-page:not(.welcome-page)) bất kể thứ tự gộp bundle. */
+.screen.projects-page.projects-wu.projects-hub {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -636,8 +636,9 @@ button.readiness-pill--ai:hover:not(:disabled) {
   color: var(--color-text);
 }
 
-.project-card-path {
+.projects-wu.projects-hub .project-card-path {
   display: block;
+  flex: none;
   max-width: 100%;
   overflow: hidden;
   font-size: 11px;
@@ -683,7 +684,8 @@ button.readiness-pill--ai:hover:not(:disabled) {
   font-size: 10.5px;
 }
 
-.projects-recent-warn {
+.projects-wu.projects-hub .projects-recent-warn {
+  flex: none;
   color: var(--amber);
   font-size: 11px;
 }
@@ -840,9 +842,9 @@ button.readiness-pill--ai:hover:not(:disabled) {
   font-size: 13px;
 }
 
-.hub-no-match,
-.hub-list-error,
-.hub-loading {
+.projects-hub .hub-no-match,
+.projects-hub .hub-list-error,
+.projects-hub .hub-loading {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -986,6 +988,12 @@ button.readiness-pill--ai:hover:not(:disabled) {
 .projects-clone button {
   min-height: 30px;
   border-radius: 6px;
+}
+
+/* Ghi đè .recent button:hover:not(:disabled) từ styles.css (0,3,1) để nút trong card không bật nổi/đổ bóng khi rê chuột. */
+.projects-hub .recent button:hover:not(:disabled) {
+  transform: none;
+  box-shadow: none;
 }
 
 /* Fullscreen drag-and-drop overlay */

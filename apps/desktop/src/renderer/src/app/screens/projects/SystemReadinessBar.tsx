@@ -44,11 +44,12 @@ export function SystemReadinessBar({ engineReady, engineStatus, onOpenSettings }
         if (alive && tools && typeof tools === 'object') setGitReady(Boolean(tools.git))
       })
       .catch(() => {})
-    Promise.resolve(api.ai?.getSettings?.())
+    Promise.resolve(api.ai?.getSettings?.({ passive: true }))
       .then((settings) => {
         if (alive && settings && typeof settings === 'object') {
+          const isLocalLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(settings.baseUrl ?? '')
           setAiInfo({
-            connected: Boolean(settings.hasKey || settings.model || settings.freeTier || settings.nexDestination),
+            connected: Boolean(settings.hasKey || settings.freeTier || (Boolean(settings.model) && isLocalLoopback)),
             model: settings.model || ''
           })
         }

@@ -380,9 +380,10 @@ export function registerAgentIpc(ctx: IpcContext): void {
     return a.getConsentTarget()
   }
 
-  const derivedSettings = async (): Promise<AiSettings> => {
+  const derivedSettings = async (opts?: { passive?: boolean }): Promise<AiSettings> => {
     const a = await acc()
-    await a.ensureSelectionReady?.()
+    const passive = opts?.passive === true
+    if (!passive) await a.ensureSelectionReady?.()
     const dest = nexDestination(a)
     if (dest) {
       return {
@@ -394,6 +395,16 @@ export function registerAgentIpc(ctx: IpcContext): void {
         ...(dest.accountId ? { accountId: dest.accountId } : {}),
         ...(dest.freeTier ? { freeTier: true } : {}),
         nexDestination: true
+      }
+    }
+    if (passive) {
+      const model = a.getSelectedModel()
+      return {
+        runtime: 'nex',
+        baseUrl: '',
+        model: model?.id ?? '',
+        hasKey: !!model && a.hasKey(model.provider),
+        provider: model?.provider
       }
     }
     const target = await a.getConsentTarget()
@@ -409,7 +420,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     }
   }
 
-  on('ai:get-settings', () => derivedSettings())
+  on('ai:get-settings', (opts?: { passive?: boolean }) => derivedSettings(opts))
   on('ai:has-consent', async (pid: string, target: AiConsentTarget) =>
     target?.runtime === 'nex' ? nexConsent.hasConsent(pid, target) : (await acc()).hasConsent(pid, target))
   on('ai:grant-consent', async (pid: string, target: AiConsentTarget) => {

@@ -261,10 +261,11 @@ describe('ProjectsScreen', () => {
     expect(api.project.pickFolder).toHaveBeenCalledTimes(1)
   })
 
-  it('hiển thị trạng thái Git/Nex AI trên SystemReadinessBar và bỏ qua im lặng khi API lỗi', async () => {
+  it('hiển thị trạng thái Git/Nex AI trên SystemReadinessBar (passive), phân biệt đúng kết nối thật và bỏ qua im lặng khi API lỗi', async () => {
+    const getSettings = vi.fn(async () => ({ baseUrl: '', model: 'gpt-5', hasKey: true }))
     installNexgraph({
       engine: { tools: vi.fn(async () => ({ git: true })) },
-      ai: { getSettings: vi.fn(async () => ({ baseUrl: '', model: 'gpt-5', hasKey: true })) }
+      ai: { getSettings }
     })
     const onOpenSettings = vi.fn()
     const { unmount } = render(
@@ -278,7 +279,25 @@ describe('ProjectsScreen', () => {
     expect(screen.getByText('Engine: sẵn sàng (v0.2.0)')).toBeInTheDocument()
     expect(await screen.findByText('Git sẵn sàng')).toBeInTheDocument()
     expect(await screen.findByText('Nex AI: đã kết nối')).toBeInTheDocument()
+    expect(getSettings).toHaveBeenCalledWith({ passive: true })
     unmount()
+
+    // Cloud provider chưa có key và không phải freeTier không báo "đã kết nối".
+    installNexgraph({
+      ai: { getSettings: vi.fn(async () => ({ baseUrl: 'https://api.openai.com/v1', model: 'gpt-5', hasKey: false, nexDestination: true })) }
+    })
+    const { unmount: unmountCloudNoKey } = render(<ProjectsScreen engineReady onOpened={() => {}} onOpenSettings={onOpenSettings} />)
+    expect(await screen.findByRole('button', { name: 'Kết nối AI →' })).toBeInTheDocument()
+    expect(screen.queryByText('Nex AI: đã kết nối')).not.toBeInTheDocument()
+    unmountCloudNoKey()
+
+    // Local loopback (Ollama) có model và không cần key vẫn báo "đã kết nối".
+    installNexgraph({
+      ai: { getSettings: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3', hasKey: false })) }
+    })
+    const { unmount: unmountLocal } = render(<ProjectsScreen engineReady onOpened={() => {}} onOpenSettings={onOpenSettings} />)
+    expect(await screen.findByText('Nex AI: đã kết nối')).toBeInTheDocument()
+    unmountLocal()
 
     // Bắt lỗi im lặng nếu engine.tools / ai.getSettings bị từ chối.
     installNexgraph({

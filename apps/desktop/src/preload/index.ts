@@ -222,7 +222,7 @@ const api: NexGraphApi = {
     branch: (pid) => call('hook:branch', pid)
   },
   ai: {
-    getSettings: () => call('ai:get-settings'),
+    getSettings: (opts) => (opts ? call('ai:get-settings', opts) : call('ai:get-settings')),
     getRuntime: () => call('ai:get-runtime'),
     setRuntime: (runtime) => call('ai:set-runtime', runtime),
     hasConsent: (pid, target) => call('ai:has-consent', pid, target),
