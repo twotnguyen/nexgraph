@@ -14,7 +14,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, build_server
 from support import call, payload
 
-TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_evidence", "get_impact", "read_code",
+TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pattern", "get_evidence", "get_impact", "read_code",
          "query_graph", "shortest_path", "god_nodes", "graph_stats", "get_community", "list_flows", "trace_flow", "get_context",
          "get_section", "get_callers", "tests_for", "find", "remember", "recall",
          "list_prs", "get_pr_impact", "triage_prs", "review_status", "read_file", "grep", "glob"}
@@ -114,6 +114,9 @@ def test_architecture_and_evidence(indexed):
     link = view["links"][0]
     ev = payload(call(server, "get_evidence", {"from_block": link["from"], "to_block": link["to"]}))
     assert len(ev) == min(link["count"], 50) and all(e["line"] >= 1 for e in ev)
+    pattern = payload(call(server, "get_arch_pattern", {"lang": "en"}))
+    assert pattern["primary_id"] and pattern["confidence"] in ("high", "medium", "low")
+    assert pattern["layers"] and all("block_ids" in layer for layer in pattern["layers"])
 
 
 def test_read_code_and_path_guard(indexed):
@@ -733,6 +736,8 @@ def test_resources_hide_sources_blocked_from_ai(api, tmp_path):
         assert "load_secret_vault_token" not in text and "credentials" not in text, uri
     gods = payload(call(server, "god_nodes", {}))
     assert all("credentials" not in g["node"]["id"] for g in gods)
+    pattern_text = json.dumps(payload(call(server, "get_arch_pattern", {"lang": "en"})), ensure_ascii=False)
+    assert "credentials" not in pattern_text
 
 
 def test_pr_tools_use_fake_gh(indexed, monkeypatch):

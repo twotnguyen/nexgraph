@@ -36,7 +36,7 @@ type Screen =
   | { name: 'large'; project: ProjectSummary; scan: ScanInfo }
   | { name: 'indexing'; project: ProjectSummary; subdir: string | null; options?: IndexOptions; rebuild?: boolean; exploring?: boolean; attempt?: number }
   | { name: 'overview'; project: ProjectSummary }
-  | { name: 'workspace'; project: ProjectSummary; tab?: WorkspaceTab; initialCommand?: HostCommand }
+  | { name: 'workspace'; project: ProjectSummary; tab?: WorkspaceTab; initialLayerId?: string; initialCommand?: HostCommand }
   | { name: 'settings'; back: Screen; page?: string }
   | { name: 'licenses'; back: Screen }
   | { name: 'global'; projectIds: string[] }
@@ -281,14 +281,14 @@ export default function App() {
           project={screen.project}
           onBack={() => setScreen({ name: 'projects' })}
           onOpenSettings={() => setScreen({ name: 'settings', back: screen })}
-          onOpenWorkspace={(tab) => setScreen({ name: 'workspace', project: screen.project, tab })}
+          onOpenWorkspace={(tab, layerId) => setScreen({ name: 'workspace', project: screen.project, tab, initialLayerId: layerId })}
           onReindex={(options) => setScreen({ name: 'indexing', project: screen.project, subdir: null, options, rebuild: true })}
         />
       )}
       {workspace && (
         <CommandsEnabled value={!settingsOpen}>
           <WorkspaceScreen key={`${workspace.project.project_id}:${workspace.tab ?? 'arch'}`} project={workspace.project} hidden={settingsOpen}
-            initialTab={workspace.tab} initialCommand={workspace.initialCommand} onOpenSettings={openSettings} onOpenProject={enterProject}
+            initialTab={workspace.tab} initialLayerId={workspace.initialLayerId} initialCommand={workspace.initialCommand} onOpenSettings={openSettings} onOpenProject={enterProject}
             onOpenProjects={() => setScreen({ name: 'projects' })}
             onBack={() => setScreen({ name: 'overview', project: workspace.project })} />
         </CommandsEnabled>

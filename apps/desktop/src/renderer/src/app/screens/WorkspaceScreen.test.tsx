@@ -1340,4 +1340,49 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     expect(parts()).toEqual(['rail', 'dock', 'center'])
     view.unmount()
   })
+
+  it('chip Mô hình kiến trúc trên header mở popover, chuyển sang tab Kiến trúc theo tầng và gửi câu hỏi cho Nex', async () => {
+    const archPattern = vi.fn(async () => ({
+      primary_id: 'feature_modular',
+      primary_name: 'Feature-based Modular',
+      confidence: 'high' as const,
+      score: 0.91,
+      summary: 'Mã nguồn chia theo các mô-đun tính năng.',
+      secondary_tags: ['Monorepo'],
+      frameworks: ['React'],
+      layers: [
+        { id: 'layer:features', label: 'Mô-đun tính năng', role: 'features', files: 6, symbols: 20, sample_paths: ['src/features/auth/a.ts'], block_ids: ['dir:src/features'] },
+        { id: 'layer:shared', label: 'Dùng chung & Cấu hình', role: 'shared', files: 2, symbols: 5, sample_paths: ['src/shared/http.ts'], block_ids: ['dir:src/shared'] }
+      ],
+      layer_flows: [{ from_layer: 'layer:features', to_layer: 'layer:shared', edge_count: 4, is_violation: false }],
+      violations_count: 0,
+      evidence: []
+    }))
+    const architecture = vi.fn(async () => ({
+      parent: null,
+      blocks: [
+        { id: 'dir:src/features', label: 'features', kind: 'directory' as const, size: 6, symbols: 20, drillable: true },
+        { id: 'dir:src/shared', label: 'shared', kind: 'directory' as const, size: 2, symbols: 5, drillable: true }
+      ],
+      links: [{ from: 'dir:src/features', to: 'dir:src/shared', count: 4, types: { IMPORTS: 4 } }]
+    }))
+    installNexgraph({ graph: { archPattern, architecture } })
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} initialTab="map" /></div>)
+
+    const chip = await screen.findByRole('button', { name: 'Mô hình kiến trúc: Feature-based Modular' })
+    await userEvent.click(chip)
+    const dialog = screen.getByRole('dialog', { name: 'Mô hình kiến trúc' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mô-đun tính năng' }))
+
+    // Nhảy về tab Kiến trúc và tô sáng đúng tầng đã chọn.
+    expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
+    const bar = await screen.findByRole('toolbar', { name: 'Lọc theo tầng mô hình' })
+    expect(within(bar).getByRole('button', { name: /Mô-đun tính năng/ })).toHaveAttribute('aria-pressed', 'true')
+
+    // Bấm "Hỏi Nex về kiến trúc" mở khung trợ lý AI với câu hỏi điền sẵn.
+    await userEvent.click(chip)
+    await userEvent.click(screen.getByRole('button', { name: 'Hỏi Nex về kiến trúc' }))
+    const input = await screen.findByPlaceholderText(/Hỏi về dự án/)
+    await waitFor(() => expect((input as HTMLTextAreaElement).value).toContain('Feature-based Modular'))
+  })
 })

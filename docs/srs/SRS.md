@@ -31,13 +31,13 @@ Hệ đánh số ca sử dụng thống nhất duy nhất **UC01–UC18** trên 
 | Mã | Chức năng | Ưu tiên MoSCoW | Ca sử dụng | Kết quả người dùng cần nhận được |
 |---|---|---|---|---|
 | F1 | Mở dự án và lập chỉ mục | Bắt buộc | [UC01](use-cases/UC01.md) | Quét sơ bộ, chọn phạm vi, tùy chọn ảnh (`include_images`) hoặc chế độ **Tương thích Graphify**, hiển thị tiến độ, hủy an toàn và mở lại chỉ mục đã có. |
-| F2 | Kiến trúc | Bắt buộc | [UC02](use-cases/UC02.md) | Xem các khối (≤ 12 khối mỗi cấp), đi sâu và mở bằng chứng tệp:dòng của quan hệ giữa khối. |
+| F2 | Kiến trúc | Bắt buộc | [UC02](use-cases/UC02.md) | Xem các khối (≤ 12 khối mỗi cấp), đi sâu, mở bằng chứng tệp:dòng của quan hệ giữa khối; nhận diện mô hình kiến trúc (`GET /v1/projects/{project_id}/architecture/pattern`), phân tầng thực tế, vi phạm chiều phụ thuộc và lọc khối theo tầng. |
 | F3 | Graph và xem mã | Bắt buộc | [UC03](use-cases/UC03.md), [UC05](use-cases/UC05.md) | Duyệt nút lân cận, xem loại quan hệ, nguồn và mở đúng vị trí mã liên quan. |
 | F4 | Tìm kiếm | Bắt buộc | [UC04](use-cases/UC04.md) | Tìm theo ký hiệu hoặc từ khóa qua FTS5 (trả rỗng an toàn với truy vấn chỉ chứa ký tự đặc biệt). Hỏi đồ thị cục bộ trả về các nút, quan hệ và giới hạn kết quả. |
 | F5 | Hỏi AI có trích dẫn | Nên có | [UC07](use-cases/UC07.md), [UC08](use-cases/UC08.md) | Cấu hình nhà cung cấp (hoặc dùng model miễn phí mặc định), hỏi về dự án, kiểm tra vị trí trích dẫn và mở mã hoặc tô lộ trình theo các cạnh thật. |
 | F6 | Thay đổi và vùng ảnh hưởng | Bắt buộc | [UC06](use-cases/UC06.md) | Nhận diện thay đổi (gồm cả tệp bị xóa), lần quan hệ phụ thuộc (kể cả hàm trùng tên builtin TS/JS và hàm lá), xem kiểm thử liên quan và hàm chưa có kiểm thử. |
 | F7 | Tham quan | Nên có | [UC09](use-cases/UC09.md) | Sinh lộ trình đọc 5–10 bước tất định từ đồ thị để người mới đi qua điểm vào và thành phần quan trọng mà không cần AI. |
-| F8 | MCP | Bắt buộc | [UC10](use-cases/UC10.md) | Client ngoài truy vấn đồ thị qua stdio hoặc Streamable HTTP cục bộ có khóa (28 công cụ tiêu chuẩn / 29 với `--global`, gồm 27 công cụ chỉ đọc và `remember` ghi bộ nhớ `ky_uc`; 6 tài nguyên). |
+| F8 | MCP | Bắt buộc | [UC10](use-cases/UC10.md) | Client ngoài truy vấn đồ thị qua stdio hoặc Streamable HTTP cục bộ có khóa (29 công cụ tiêu chuẩn / 30 với `--global`, gồm 28 công cụ chỉ đọc — bổ sung `get_arch_pattern` — và `remember` ghi bộ nhớ `ky_uc`; 6 tài nguyên). |
 | F9 | Xuất đồ thị | Có thể có | [UC11](use-cases/UC11.md) | Chọn phạm vi và định dạng (9 định dạng tệp, PNG và đẩy Neo4j/FalkorDB), nhận kết quả và thông báo nếu dữ liệu bị giới hạn. |
 | F10 | Tổng quan, báo cáo và tài liệu | Bắt buộc | [UC17](use-cases/UC17.md) | Xem thống kê, báo cáo và lập chỉ mục tài liệu, ảnh (`include_images`), tệp cấu hình, nguồn URL, media tuỳ chọn (nguồn PostgreSQL yêu cầu cài gói tuỳ chọn `psycopg`). |
 | F11 | Luồng | Bắt buộc | [UC12](use-cases/UC12.md) | Tìm điểm vào, xếp hạng criticality, phát từng bước, xem caller và mở mã từ cạnh lời gọi có bằng chứng. |

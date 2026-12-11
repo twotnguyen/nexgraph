@@ -1,6 +1,6 @@
 import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { ArchBlock, ArchEvidence, ArchLink, ArchView } from '@nexgraph/contracts/graph-types'
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import type { ArchBlock, ArchEvidence, ArchLink, ArchPattern, ArchView } from '@nexgraph/contracts/graph-types'
 import { layoutDiagram } from './layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
@@ -10,23 +10,41 @@ import { CanvasState } from '../../shared/ui/CanvasState'
 import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes } from '../../shared/ui/dotGraph'
 import { blockColor } from './blockStyle'
 import { EvidencePopover } from './EvidencePopover'
+import { isBlockInLayer, layerColor, useArchPattern } from './archPatternModel'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
+import './archPattern.css'
 
 const EVIDENCE_LIMIT = 50
 
 interface Crumb { id: string | null; label?: string }
 interface Props { projectId: string; revision?: number; onOpenNode: (nodeId: string) => void; onOpenCode?: (file: string, line: number) => void; initialParent?: string; onParentChange?: (parent?: string) => void
   /** Bấm mốc "Dự án" ở gốc đường dẫn khối: về danh sách dự án. Không có thì mốc gốc khoá như cũ. */
-  onOpenProjects?: () => void }
+  onOpenProjects?: () => void
+  /** Kết quả nhận diện mô hình kiến trúc từ Workspace (nếu bỏ trống, tự tải qua engine). */
+  pattern?: ArchPattern | null
+  /** ID tầng mô hình cần tô sáng sẵn khi chuyển từ Tổng quan hoặc popover header. */
+  initialLayerId?: string | null
+  onLayerChange?: (layerId: string | null) => void }
 interface Pt { x: number; y: number }
 interface Laid { view: ArchView; pos: Record<string, Pt>; routes: Record<string, Pt[]> }
 interface EvidenceState { link: ArchLink; items: ArchEvidence[]; loading: boolean; error: Message | null }
 
-export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpenCode, initialParent, onParentChange, onOpenProjects }: Props) {
+export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpenCode, initialParent, onParentChange, onOpenProjects, pattern, initialLayerId, onLayerChange }: Props) {
   const theme = useTheme()
   // Nhãn tiếng Việt/Anh đọc lúc render: không chốt nhãn đã dịch trong state hay deps của effect tải dữ liệu.
   const locale = useLocale()
+  const fetchedPattern = useArchPattern(projectId, revision, pattern === undefined)
+  const resolvedPattern = pattern === undefined ? fetchedPattern.pattern : pattern
+  const [activeLayerId, setActiveLayerId] = useState<string | null>(initialLayerId ?? null)
+  useEffect(() => {
+    if (initialLayerId !== undefined) setActiveLayerId(initialLayerId)
+  }, [initialLayerId])
+  const selectLayer = (layerId: string | null): void => {
+    setActiveLayerId(layerId)
+    onLayerChange?.(layerId)
+  }
+  const activeLayer = resolvedPattern?.layers.find((layer) => layer.id === activeLayerId) ?? null
   const initialDirectory = initialParent?.startsWith('file:')
     ? (initialParent.slice(5).includes('/') ? `dir:${initialParent.slice(5, initialParent.lastIndexOf('/'))}` : undefined)
     : initialParent
@@ -67,28 +85,42 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
   const graph = useMemo(() => {
     void locale
     if (!laid) return null
+    const matchedBlocks = activeLayer && resolvedPattern
+      ? new Set(laid.view.blocks.filter((b) => isBlockInLayer(b.id, activeLayer, resolvedPattern.layers)).map((b) => b.id))
+      : null
     return {
-      nodes: laid.view.blocks.map((b) => ({
-        id: b.id,
-        type: 'box',
-        selected: b.id === initialParent,
-        position: laid.pos[b.id] ?? { x: 0, y: 0 },
-        initialWidth: BOX_W,
-        initialHeight: BOX_H,
-        data: {
-          label: b.label,
-          sub: b.id === 'file:__(graphify-external)' ? tr('Ngoài dự án') : vi.arch.files(b.size),
-          color: blockColor(b.kind),
-          size: BOX_W,
-          dashed: b.kind === 'group'
+      nodes: laid.view.blocks.map((b) => {
+        const isMatch = matchedBlocks ? matchedBlocks.has(b.id) : false
+        const isDimmed = matchedBlocks !== null && !isMatch
+        return {
+          id: b.id,
+          type: 'box',
+          selected: b.id === initialParent,
+          className: matchedBlocks ? (isMatch ? 'arch-block-match' : 'arch-block-dimmed') : undefined,
+          style: matchedBlocks ? { opacity: isDimmed ? 0.3 : 1 } : undefined,
+          position: laid.pos[b.id] ?? { x: 0, y: 0 },
+          initialWidth: BOX_W,
+          initialHeight: BOX_H,
+          data: {
+            label: b.label,
+            sub: b.id === 'file:__(graphify-external)' ? tr('Ngoài dự án') : vi.arch.files(b.size),
+            color: isMatch && activeLayer ? layerColor(activeLayer.role) : blockColor(b.kind),
+            strong: isMatch,
+            size: BOX_W,
+            dashed: b.kind === 'group'
+          }
         }
-      })),
-      edges: laid.view.links.map((l) => dotEdge({
-        id: `${l.from}->${l.to}`, source: l.from, target: l.to, label: String(l.count), width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),
-        points: laid.routes[`${l.from}->${l.to}`]
-      }))
+      }),
+      edges: laid.view.links.map((l) => {
+        const edge = dotEdge({
+          id: `${l.from}->${l.to}`, source: l.from, target: l.to, label: String(l.count), width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),
+          points: laid.routes[`${l.from}->${l.to}`]
+        })
+        const edgeDimmed = matchedBlocks !== null && !matchedBlocks.has(l.from) && !matchedBlocks.has(l.to)
+        return edgeDimmed ? { ...edge, className: 'arch-edge-dimmed' } : edge
+      })
     }
-  }, [laid, initialParent, locale])
+  }, [laid, initialParent, locale, activeLayer, resolvedPattern])
 
   const openEvidence = useCallback(
     (link: ArchLink) => {
@@ -130,6 +162,37 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
           )
         })}
       </nav>
+      {resolvedPattern && resolvedPattern.layers.length > 0 && laid && laid.view.blocks.length > 0 && (
+        <div className="arch-layer-bar" role="toolbar" aria-label={tr('Lọc theo tầng mô hình')}>
+          <span className="arch-layer-bar-label">{resolvedPattern.primary_name}</span>
+          <button
+            type="button"
+            className="arch-layer-filter-btn"
+            aria-pressed={activeLayerId === null}
+            onClick={() => selectLayer(null)}
+          >
+            {tr('Tất cả')}
+          </button>
+          {resolvedPattern.layers.map((layer) => {
+            const pressed = activeLayerId === layer.id
+            return (
+              <button
+                key={layer.id}
+                type="button"
+                className="arch-layer-filter-btn"
+                style={{ '--layer-c': layerColor(layer.role) } as CSSProperties}
+                aria-pressed={pressed}
+                title={vi.arch.files(layer.files)}
+                onClick={() => selectLayer(pressed ? null : layer.id)}
+              >
+                <span className="arch-layer-dot" />
+                <span>{layer.label}</span>
+                <span className="muted">{layer.files}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
       <div className="legend muted"><span>{vi.arch.legendArrow}</span><span>{vi.arch.legendCount}</span></div>
       {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
       {!laid && !error && <CanvasState kind="loading" message={tr('Đang tải kiến trúc…')} />}

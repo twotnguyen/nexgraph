@@ -50,7 +50,7 @@ SERVER_INSTRUCTIONS = (
     "- ai gọi X -> get_callers; ai import / kế thừa X -> get_neighbors direction=in\n"
     "- test nào kiểm X -> tests_for\n"
     "- X gọi / dùng gì -> get_neighbors direction=out\n"
-    "- các khối kiến trúc và mũi tên giữa chúng -> get_architecture, rồi get_evidence để lấy tệp:dòng\n"
+    "- các khối kiến trúc và mũi tên giữa chúng -> get_architecture, rồi get_evidence để lấy tệp:dòng; nhận diện mô hình kiến trúc và phân tầng -> get_arch_pattern\n"
     "- sửa X thì ảnh hưởng đâu, test nào liên quan -> get_impact\n"
     "- đọc đoạn mã để trích dẫn -> read_code\n"
     "- đọc tệp bất kỳ trong dự án (cả tệp chưa lập chỉ mục), liệt kê thư mục -> read_file\n"

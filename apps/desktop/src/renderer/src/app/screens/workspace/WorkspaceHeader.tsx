@@ -1,4 +1,5 @@
-import type { GraphNode } from '@nexgraph/contracts/graph-types'
+import type { ArchPattern, GraphNode } from '@nexgraph/contracts/graph-types'
+import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadge'
 import { CollabBar } from '../../../features/collab/CollabUi'
 import { QuickActionBar } from '../../layout/WorkbenchBar'
 import { Icon } from '../../../shared/ui/icons'
@@ -7,6 +8,7 @@ import { vi } from '../../../i18n/strings'
 
 interface WorkspaceHeaderProps {
   projectPath: string
+  archPattern?: ArchPattern | null
   hosted: boolean
   chatOpen: boolean
   chatId: string
@@ -14,14 +16,17 @@ interface WorkspaceHeaderProps {
   indexNotice?: string
   pathFrom: GraphNode | null
   onBack?: () => void
+  onOpenArchPattern?: (layerId?: string) => void
+  onAskNex?: (prompt: string) => void
   onToggleChat: () => void
   onExport: () => void
   onCancelPath: () => void
 }
 
-/** Thanh tiêu đề vùng giữa: quay lại, đường dẫn dự án, thao tác nhanh, cộng tác và biểu ngữ chọn đích tìm đường. */
+/** Thanh tiêu đề vùng giữa: quay lại, đường dẫn dự án, chip mô hình kiến trúc, thao tác nhanh, cộng tác và biểu ngữ chọn đích tìm đường. */
 export function WorkspaceHeader({
   projectPath,
+  archPattern = null,
   hosted,
   chatOpen,
   chatId,
@@ -29,6 +34,8 @@ export function WorkspaceHeader({
   indexNotice,
   pathFrom,
   onBack,
+  onOpenArchPattern,
+  onAskNex,
   onToggleChat,
   onExport,
   onCancelPath
@@ -43,6 +50,11 @@ export function WorkspaceHeader({
           </button>
         )}
         <span className="ws-path muted mono" title={projectPath}>{shortPath(projectPath, 52)}</span>
+        <ArchPatternBadge
+          pattern={archPattern}
+          onOpenArch={onOpenArchPattern}
+          onAskNex={!hosted ? onAskNex : undefined}
+        />
         <QuickActionBar />
         <span className="ws-actions">
           {!hosted && (

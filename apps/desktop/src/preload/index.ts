@@ -64,6 +64,7 @@ const api: NexGraphApi = {
     search: (pid, q, opts) => call('graph:search', pid, q, opts),
     architecture: (pid, parent) => call('graph:architecture', pid, parent),
     archEvidence: (pid, from, to, limit) => call('graph:arch-evidence', pid, from, to, limit),
+    archPattern: (pid, lang) => call('graph:arch-pattern', pid, lang),
     changes: (pid, opts) => call('graph:changes', pid, opts),
     report: (pid, lang) => call('graph:report', pid, lang),
     explain: (pid, nodeId) => call('graph:explain', pid, nodeId),

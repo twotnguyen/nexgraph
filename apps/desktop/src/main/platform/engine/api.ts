@@ -1,6 +1,6 @@
 import type {
   IndexOptions,
-  ArchEvidence, ArchView, AskResult, Changes, CodeSlice, ExportFormat, ExportResult, ExportScope,
+  ArchEvidence, ArchPattern, ArchView, AskResult, Changes, CodeSlice, ExportFormat, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, ImportCycles, ProjectMap,
   DocSection, GraphNode, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
@@ -131,6 +131,9 @@ export class EngineApi {
     const p = new URLSearchParams({ from, to })
     if (limit !== undefined) p.set('limit', String(limit))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/evidence?${p}`)
+  }
+  archPattern(pid: string, lang?: 'vi' | 'en'): Promise<ArchPattern> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/pattern${langQuery(lang)}`)
   }
   refresh(pid: string): Promise<RefreshResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/refresh`)

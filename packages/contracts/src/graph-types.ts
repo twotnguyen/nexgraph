@@ -153,6 +153,39 @@ export interface ArchEvidence {
   target_file?: string
 }
 
+export type ArchPatternConfidence = 'high' | 'medium' | 'low'
+
+export interface ArchLayerSummary {
+  id: string
+  label: string
+  role: string
+  files: number
+  symbols: number
+  sample_paths: string[]
+  block_ids: string[]
+}
+
+export interface ArchLayerFlow {
+  from_layer: string
+  to_layer: string
+  edge_count: number
+  is_violation: boolean
+}
+
+export interface ArchPattern {
+  primary_id: string
+  primary_name: string
+  confidence: ArchPatternConfidence
+  score: number
+  summary: string
+  secondary_tags: string[]
+  frameworks: string[]
+  layers: ArchLayerSummary[]
+  layer_flows: ArchLayerFlow[]
+  violations_count: number
+  evidence: { label: string; path: string; reason: string }[]
+}
+
 export interface ScanInfo {
   files: number
   by_language: Record<string, number>

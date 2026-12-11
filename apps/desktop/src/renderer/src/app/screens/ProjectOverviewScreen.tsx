@@ -10,6 +10,7 @@ import { IntegrationsDialog } from '../../features/overview/IntegrationsDialog'
 import { McpCard } from '../../features/overview/McpCard'
 import { SourcesPanel } from '../../features/overview/SourcesPanel'
 import { SemanticDialog } from '../../features/overview/SemanticDialog'
+import { ArchPatternCard } from '../../features/architecture/ArchPatternCard'
 import { formatDate } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { vi, tr } from '../../i18n/strings'
@@ -22,7 +23,7 @@ export type { WorkspaceTab }
 
 interface Props {
   project: ProjectSummary
-  onOpenWorkspace: (tab?: WorkspaceTab) => void
+  onOpenWorkspace: (tab?: WorkspaceTab, layerId?: string) => void
   onReindex: (opts: IndexOptions) => void
   onBack: () => void
   onOpenSettings?: () => void
@@ -152,6 +153,12 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
           : stats?.stale ? <div className="inline-message warning" role="status"><strong>{vi.overview.stale}</strong><span>{stats.pipeline_mismatch ? vi.overview.stalePipelineHint : vi.overview.staleHint}</span></div>
           : stats?.changed_files === null && <div className="inline-message">{tr('Chưa xác minh được đồ thị có khớp với mã nguồn hiện tại.')}</div>}
       </section>
+      <ArchPatternCard
+        projectId={pid}
+        refreshKey={refresh}
+        disabled={noGraph}
+        onSelectLayer={(layerId) => (layerId ? onOpenWorkspace('arch', layerId) : onOpenWorkspace('arch'))}
+      />
       {stats?.generic_languages?.length ? <p className="muted" role="note">{vi.overview.genericLanguages(stats.generic_languages.join(', '))}</p> : null}
 
       <h2>{vi.overview.build}</h2>

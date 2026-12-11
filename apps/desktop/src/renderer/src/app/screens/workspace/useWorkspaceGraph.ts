@@ -13,6 +13,7 @@ import { impactAsChanges, type Overlay, type Panel, type Tab } from './types'
 interface UseWorkspaceGraphOptions {
   projectId: string
   initialFlowId?: number
+  initialLayerId?: string | null
   hidden: boolean
   tab: Tab
   setTab: Dispatch<SetStateAction<Tab>>
@@ -28,6 +29,7 @@ interface UseWorkspaceGraphOptions {
 export function useWorkspaceGraph({
   projectId,
   initialFlowId,
+  initialLayerId,
   hidden,
   tab,
   setTab,
@@ -46,6 +48,10 @@ export function useWorkspaceGraph({
 
   const [archParent, setArchParent] = useState<string | undefined>(undefined)
   const [archContext, setArchContext] = useState<string | undefined>(undefined)
+  const [archLayerId, setArchLayerId] = useState<string | null>(initialLayerId ?? null)
+  useEffect(() => {
+    if (initialLayerId !== undefined) setArchLayerId(initialLayerId)
+  }, [initialLayerId])
   const [flowId, setFlowId] = useState<number | undefined>(initialFlowId)
   const [flowContext, setFlowContext] = useState<number | undefined>(undefined)
   const [focus, setFocus] = useState<string | null>(null)
@@ -252,6 +258,8 @@ export function useWorkspaceGraph({
     setArchParent,
     archContext,
     setArchContext,
+    archLayerId,
+    setArchLayerId,
     flowId,
     setFlowContext,
     focus,
