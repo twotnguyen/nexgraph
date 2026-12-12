@@ -48,7 +48,7 @@ export type AgentViewMode = 'chat' | 'history' | 'settings'
 export type FileContext = { file: string; line: number; lineEnd?: number }
 export type AgentMsg =
   | { id: number | string; role: 'user'; content: string; context?: FileContext }
-  | { id: number | string; role: 'assistant'; content: string; citations: Citation[]; tools: string[]; error?: boolean }
+  | { id: number | string; role: 'assistant'; content: string; citations: Citation[]; tools: string[]; error?: boolean; code?: string }
 export type ImageAttachment = { id: number; name: string; mimeType: string; dataUrl: string }
 export type ComposerDraft = { text: string; context?: FileContext; attachments: AgentContextItem[]; images: ImageAttachment[] }
 export type QueuedPrompt = ComposerDraft & { id: number; target: AiConsentTarget; model: string; sessionId: string | null }

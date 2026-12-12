@@ -112,6 +112,14 @@ describe('lỗi provider trong chat', () => {
     expect(screen.queryByText(/Không kết nối được tới nhà cung cấp AI/)).not.toBeInTheDocument()
   })
 
+  it('lỗi hạn mức kèm nút đăng nhập Console miễn phí mở hộp kết nối', async () => {
+    const { emitAgent } = await startTurn()
+    act(() => emitAgent(pid, { type: 'error', code: 'ai_rate_limited', message: 'Model miễn phí OpenCode đã chạm hạn mức tạm thời hoặc chưa đăng nhập. Hãy thử lại sau, chọn model miễn phí khác (ví dụ deepseek-v4.1-flash-free), hoặc kết nối tài khoản dự phòng trong Cài đặt.' }))
+    const signIn = await screen.findByRole('button', { name: 'Đăng nhập Console miễn phí' })
+    await userEvent.click(signIn)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+  })
+
   it('EN: cùng mã lỗi ra một câu tiếng Anh kèm chi tiết', async () => {
     setLocale('en')
     const { emitAgent } = await startTurn()

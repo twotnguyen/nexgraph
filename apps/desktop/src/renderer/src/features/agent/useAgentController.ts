@@ -210,7 +210,7 @@ export function useAgentController({
     if (refreshWanted.current) refreshNow.current()
   }, [])
 
-  const fail = useCallback((q: string, message: Message) => {
+  const fail = useCallback((q: string, message: Message, code?: string) => {
     const current = turn.current
     const id = current?.id ?? ++turnSeq.current
     if (failedTurns.current.has(id)) return
@@ -218,7 +218,7 @@ export function useAgentController({
     const continueQueue = !!current && sameConsentTarget(scope.current, current.target) && !!queueRef.current.some((item) => item.sessionId === current.sessionId && sameConsentTarget(item.target, current.target))
     if (current) current.completed = continueQueue
     // Tin lỗi là một bubble riêng: không đánh giá/trích dẫn, và câu lỗi chỉ hiện một lần (A1 F5).
-    setMsgs((cur) => [...cur, { id, role: 'assistant', content: msgText(message), citations: [], tools: [], error: true }])
+    setMsgs((cur) => [...cur, { id, role: 'assistant', content: msgText(message), citations: [], tools: [], error: true, ...(code ? { code } : {}) }])
     if (current) {
       const failed = { text: q, context: current.context, attachments: current.attachments, images: current.images }
       const composing = composerRef.current
@@ -312,7 +312,7 @@ export function useAgentController({
       } else if (e.type === 'error') {
         if (e.code !== 'ai_cancelled') announceAgent('error', alertTitle.current)
         const textMsg = msgText(errorMessage({ code: e.code, message: e.message }))
-        fail(t.q, `${textMsg}${e.detail ? ` — ${e.detail}` : ''}`)
+        fail(t.q, `${textMsg}${e.detail ? ` — ${e.detail}` : ''}`, e.code)
       }
     })
     return () => {

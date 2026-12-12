@@ -113,7 +113,14 @@ export function AgentMessageList({
         <div key={`assistant-${m.id}`} className={m.error ? 'ai error' : 'ai'} role={m.error ? 'alert' : undefined}>
           {/* Tin lỗi là chữ thuần: không markdown/trích dẫn, để câu lỗi đọc được một mạch (A1 F5). */}
           {m.error ? (
-            <span className="error-text">{m.content}</span>
+            <>
+              <span className="error-text">{m.content}</span>
+              {m.code === 'ai_rate_limited' && (
+                <button type="button" className="link" onClick={onOpenConnect}>
+                  {tr('Đăng nhập Console miễn phí')}
+                </button>
+              )}
+            </>
           ) : (
             <CitationText text={m.content} citations={m.citations} onOpen={onOpenCode} />
           )}
