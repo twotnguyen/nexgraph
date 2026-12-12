@@ -59,6 +59,7 @@
     "graphology": "^0.26.0",
     "graphology-layout-forceatlas2": "^0.10.1",
     "ignore": "7.0.8",
+    "marked": "^18.4.1",
     "node-pty": "1.2.0-beta.18",
     "pyright": "^1.1.414",
     "react-markdown": "^10.1.0",

@@ -8,7 +8,7 @@ import { msgText, type Message } from '../../shared/lib/messages'
 
 type Choice = ExportFormat | 'png' | 'neo4j' | 'falkordb'
 
-const FILE_FORMATS: ExportFormat[] = ['html', 'callflow_html', 'tree_html', 'canvas', 'obsidian', 'wiki', 'svg', 'graphml', 'cypher', 'json', 'markdown', 'mermaid', 'svg_deterministic']
+const FILE_FORMATS: ExportFormat[] = ['html', 'callflow_html', 'tree_html', 'canvas', 'obsidian', 'wiki', 'svg', 'graphml', 'cypher', 'json', 'markdown', 'mermaid', 'svg_deterministic', 'static_site']
 const CHOICES: Choice[] = [...FILE_FORMATS, 'png', 'neo4j', 'falkordb']
 const DEFAULT_URI = { neo4j: 'bolt://localhost:7687', falkordb: 'redis://localhost:6379' }
 

@@ -103,3 +103,31 @@ def test_export_api_supports_mermaid_and_svg_deterministic(api, copy_fixture, tm
     assert svg_file.endswith("-architecture.svg")
     svg_text = (out_dir / svg_file.rsplit("/", 1)[-1]).read_text(encoding="utf-8")
     assert verify_svg_geometry(svg_text) == []
+
+
+def test_export_api_static_site(api, copy_fixture, tmp_path):
+    root = copy_fixture("py_mini")
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    r = api.post(
+        f"/v1/projects/{pid}/export",
+        json={"format": "static_site", "out_dir": str(out_dir), "lang": "vi"},
+    )
+    assert r.status_code == 200, r.text
+    site = out_dir / r.json()["files"][0].rsplit("/", 1)[-1]
+    assert site.is_dir() and site.name.endswith("-site")
+
+    index_html = (site / "index.html").read_text(encoding="utf-8")
+    assert 'href="wiki/index.html"' in index_html
+    assert 'href="graph.html"' in index_html
+    assert "-callflow.html" in index_html
+    assert "http://" not in index_html and "https://" not in index_html
+
+    wiki_index = site / "wiki" / "index.html"
+    assert wiki_index.is_file() and (site / "wiki" / "index.md").is_file()
+    assert "<html" in wiki_index.read_text(encoding="utf-8")
+    assert (site / "graph.html").is_file()
+    assert any(p.name.endswith("-callflow.html") for p in site.iterdir())

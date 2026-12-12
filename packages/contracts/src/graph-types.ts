@@ -859,7 +859,7 @@ export interface FlowQuery {
 
 export type ExportFormat =
   | 'html' | 'callflow_html' | 'tree_html' | 'canvas' | 'obsidian' | 'wiki' | 'svg' | 'graphml' | 'cypher' | 'json' | 'markdown'
-  | 'mermaid' | 'svg_deterministic'
+  | 'mermaid' | 'svg_deterministic' | 'static_site'
 
 export type ExportScope = { kind: 'all' } | { kind: 'community'; value: string } | { kind: 'node'; value: string }
 

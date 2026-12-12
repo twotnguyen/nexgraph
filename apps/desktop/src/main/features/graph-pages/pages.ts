@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import { extname, join, sep } from 'node:path'
+import { marked } from 'marked'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import { COMMUNITY_PAGE_FILE } from '@nexgraph/contracts/graph-pages'
 
@@ -67,6 +68,7 @@ export const SVG_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -125,7 +127,9 @@ export async function discoverGraphPages(root: string): Promise<GraphPagesFiles>
         const realSub: string = await realpath(join(realDir, entry))
         if (!isInside(realDir, realSub) || realSub === realDir) continue
         if (!(await stat(realSub)).isDirectory()) continue
-        const files = (await readdir(realSub)).filter((f) => f.toLowerCase().endsWith('.html')).sort()
+        const files = (await readdir(realSub))
+          .filter((f) => f.toLowerCase().endsWith('.md') || f.toLowerCase().endsWith('.html'))
+          .sort()
         for (const f of files.slice(0, 200)) wiki.push(`${entry}/${f}`)
       } catch { /* thư mục wiki hỏng không chặn các trang còn lại */ }
     }
@@ -336,6 +340,24 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
   if (ext === '.html') {
     const html = injectCsp(rewriteLocalLibUrls(rebrandHtml(await readFile(file, 'utf8'))))
     return new Response(html, { status: 200, headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP } })
+  }
+  if (ext === '.md') {
+    // Bài wiki của engine là Markdown thuần: dựng HTML ngay tại lớp phục vụ. Escape `<` để HTML thô
+    // trong bài không thành script chạy trong trang nhúng; liên kết `.md` giữ nguyên cho điều hướng cùng scheme.
+    const md = (await readFile(file, 'utf8')).replace(/</g, '&lt;')
+    const body = String(await marked.parse(md, { async: false }))
+    const title = file.split(/[\\/]/).at(-1)?.replace(/\.[^.]*$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') ?? 'wiki'
+    const doc =
+      '<!DOCTYPE html>\n' +
+      `<html lang="vi"><head><meta charset="utf-8"><title>${title}</title>` +
+      '<style>body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:56rem;padding:0 1rem;line-height:1.6}' +
+      'code{background:rgba(127,127,127,.18);padding:.1em .3em;border-radius:.3em}pre{overflow:auto}' +
+      'table{border-collapse:collapse}td,th{border:1px solid rgba(127,127,127,.4);padding:.2em .5em}</style></head>' +
+      `<body>${body}</body></html>`
+    return new Response(doc, {
+      status: 200,
+      headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP }
+    })
   }
   if (ext === '.svg') {
     return fileResponse(file, { 'content-security-policy': SVG_CSP, 'x-content-type-options': 'nosniff' })

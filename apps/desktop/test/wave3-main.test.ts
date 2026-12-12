@@ -105,20 +105,25 @@ describe('trang wiki qua nxpage://', () => {
     const root = mkdtempSync(join(tmpdir(), 'ng-wave3-wiki-'))
     const wikiDir = join(root, '.nexgraph', 'proj-wiki')
     mkdirSync(wikiDir, { recursive: true })
-    writeFileSync(join(wikiDir, 'index.html'), '<html><body>wiki</body></html>')
+    // Bài wiki engine xuất là Markdown thuần; HTML thô trong bài phải bị escape khi phục vụ.
+    writeFileSync(join(wikiDir, 'index.md'), '# Xin chào wiki\n\n<script>alert(1)</script>\n\n[trang khác](other.md)\n')
     writeFileSync(join(root, 'secret.html'), 'secret')
     symlinkSync(join(root, 'secret.html'), join(wikiDir, 'evil.html'))
     return root
   }
 
-  it('dò được trang wiki và phục vụ đúng tệp trong thư mục wiki', async () => {
+  it('dò được trang wiki .md và dựng HTML an toàn khi phục vụ', async () => {
     const root = setup()
     const status = await discoverGraphPages(root)
-    expect(status.wiki).toContain('proj-wiki/index.html')
-    const url = `nxpage://p1/${encodeURIComponent('proj-wiki/index.html')}`
+    expect(status.wiki).toContain('proj-wiki/index.md')
+    const url = `nxpage://p1/${encodeURIComponent('proj-wiki/index.md')}`
     const res = await handlePageRequest(url, { roots: new Map([['p1', root]]), libsDir: '/nonexistent-libs' })
     expect(res.status).toBe(200)
-    expect(await res.text()).toContain('wiki')
+    const body = await res.text()
+    expect(body).toContain('<h1')
+    expect(body).toContain('Xin chào wiki')
+    expect(body).not.toContain('<script>alert(1)</script>')
+    expect(body).toContain('href="other.md"')
   })
 
   it('thoát thư mục và symlink ra ngoài đều bị chặn', async () => {

@@ -28,6 +28,9 @@ importers:
       ignore:
         specifier: 7.0.8
         version: 7.0.8
+      marked:
+        specifier: ^18.4.1
+        version: 18.4.1
       node-pty:
         specifier: 1.2.0-beta.18
         version: 1.2.0-beta.18
@@ -1620,6 +1623,11 @@ packages:
   marked@14.0.0:
     resolution: {integrity: sha512-uIj4+faQ+MgHgwUW1l2PsPglZLOLOT1uErt06dAPtx2kjteLAkbsd/0FiYg/MGS+i7ZKLb7w2WClxHkzOOuryQ==}
     engines: {node: '>= 18'}
+    hasBin: true
+
+  marked@18.4.1:
+    resolution: {integrity: sha512-t0LCLuEv9HH38OZDnLhwUQZ/bwCeg0tK8eY3ssZHKEtiYW0nS5CKWqwETSt/pP6OC46Zwa26S1m5bwbjKTJgPA==}
+    engines: {node: '>= 20'}
     hasBin: true
 
   matcher@3.0.0:
@@ -4110,6 +4118,8 @@ snapshots:
   markdown-table@3.1.0: {}
 
   marked@14.0.0: {}
+
+  marked@18.4.1: {}
 
   matcher@3.0.0:
     dependencies:

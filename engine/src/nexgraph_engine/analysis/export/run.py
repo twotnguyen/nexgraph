@@ -23,7 +23,7 @@ os.environ.setdefault("GRAPHIFY_BACKEND", "none")  # không bao giờ để Grap
 
 ExportFormat = Literal[
     "html", "callflow_html", "obsidian", "wiki", "svg", "graphml", "cypher", "json", "markdown",
-    "canvas", "tree_html", "mermaid", "svg_deterministic",
+    "canvas", "tree_html", "mermaid", "svg_deterministic", "static_site",
 ]
 FORMATS: tuple[str, ...] = get_args(ExportFormat)
 TREE_HTML_TOP_K_EDGES = 12
@@ -43,6 +43,7 @@ _TARGETS = {
     "tree_html": "{p}-tree.html",
     "mermaid": "{p}-architecture.mmd",
     "svg_deterministic": "{p}-architecture.svg",
+    "static_site": "{p}-site",
 }
 
 
@@ -196,7 +197,7 @@ def export_graph(store: GraphStore, fmt: ExportFormat, scope: Scope, out_dir: Pa
         raise ValueError(f"Định dạng không hỗ trợ: {fmt}")
     lang = check_lang(lang, "en")  # HTML callflow theo ngôn ngữ của lần xuất (M2, review 23/11)
     effective_id_mode: Literal["nexgraph", "graphify"] = id_mode if fmt == "json" else "nexgraph"
-    directory = fmt in ("obsidian", "wiki")
+    directory = fmt in ("obsidian", "wiki", "static_site")
     base = Path(out_dir) / _TARGETS[fmt].format(p=safe_name(project_name))
     if directory:
         target = unique_dir(base)
@@ -216,6 +217,45 @@ def export_graph(store: GraphStore, fmt: ExportFormat, scope: Scope, out_dir: Pa
 
     target = write_new_file(base, writer)
     return ExportResult([str(target)], bool(holder["truncated"]), int(holder.get("collapsed_edges", 0)))
+
+
+_WIKI_LINK_RE = re.compile(r'href="([^"]+?)\.md(#|")')
+_WIKI_CSS = (
+    "body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:56rem;padding:0 1rem;line-height:1.6}"
+    "code{background:rgba(127,127,127,.18);padding:.1em .3em;border-radius:.3em}pre{overflow:auto}"
+    "table{border-collapse:collapse}td,th{border:1px solid rgba(127,127,127,.4);padding:.2em .5em}"
+)
+
+
+def _render_wiki_html(wiki_dir: Path) -> None:
+    """Dựng bản `.html` cạnh mỗi bài wiki `.md` (giữ nguyên .md gốc); HTML thô trong md bị escape, liên kết .md đổi sang .html."""
+    from markdown_it import MarkdownIt
+
+    md = MarkdownIt("commonmark", {"html": False, "linkify": False, "typographer": False})
+    for md_file in sorted(wiki_dir.glob("*.md")):
+        body = _WIKI_LINK_RE.sub(r'href="\1.html\2', md.render(md_file.read_text(encoding="utf-8")))
+        title = html_escape(md_file.stem)
+        (md_file.with_suffix(".html")).write_text(
+            "<!DOCTYPE html>\n"
+            f'<html lang="vi"><head><meta charset="utf-8"><title>{title}</title>'
+            f"<style>{_WIKI_CSS}</style></head><body>{body}</body></html>\n",
+            encoding="utf-8",
+        )
+
+
+def _static_site_index(project_name: str, callflow_name: str) -> str:
+    """Trang gốc của site tĩnh: chỉ liên kết tương đối trong thư mục, không tài nguyên ngoài."""
+    title = html_escape(project_name)
+    return (
+        "<!DOCTYPE html>\n"
+        f'<html lang="vi"><head><meta charset="utf-8"><title>{title} — NexGraph</title>'
+        f"<style>{_WIKI_CSS}</style></head><body>"
+        f"<h1>{title}</h1><ul>"
+        '<li><a href="wiki/index.html">Wiki tri thức</a></li>'
+        '<li><a href="graph.html">Đồ thị tương tác</a></li>'
+        f'<li><a href="{html_escape(callflow_name)}">Luồng gọi</a></li>'
+        "</ul></body></html>\n"
+    )
 
 
 def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, project_name: str, gx,
@@ -280,6 +320,23 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
         from nexgraph_engine.adapters.graphify.analysis import to_wiki
         to_wiki(bg.G, bg.communities, target, community_labels=bg.labels, cohesion=bg.cohesion,
                 god_nodes_data=god_nodes(bg.G))
+    elif fmt == "static_site":
+        # Site tri thức tĩnh (Đợt 4): wiki (md gốc + bản html dựng tại chỗ), đồ thị và luồng gọi
+        # trong một thư mục; index.html chỉ chứa liên kết tương đối. Thư viện JS của graph/callflow
+        # được desktop chép offline khi xuất qua app; xuất bằng CLI thuần giữ nguyên thẻ thư viện.
+        from nexgraph_engine.adapters.graphify.analysis import god_nodes
+        from nexgraph_engine.adapters.graphify.analysis import to_wiki
+        from nexgraph_engine.adapters.graphify.export import to_html
+        wiki_dir = target / "wiki"
+        to_wiki(bg.G, bg.communities, wiki_dir, community_labels=bg.labels, cohesion=bg.cohesion,
+                god_nodes_data=god_nodes(bg.G))
+        _render_wiki_html(wiki_dir)
+        to_html(bg.G, bg.communities, str(target / "graph.html"), community_labels=bg.labels,
+                node_limit=scope.limit)
+        _retitle_html(target / "graph.html", f"{project_name} — NexGraph")
+        callflow_name = f"{safe_name(project_name)}-callflow.html"
+        _write_callflow_from_bridge(bg, store, target / callflow_name, project_name, lang=lang)
+        (target / "index.html").write_text(_static_site_index(project_name, callflow_name), encoding="utf-8")
     elif fmt == "svg":
         gx.to_svg(bg.G, bg.communities, str(target), community_labels=bg.labels)
     elif fmt == "graphml":

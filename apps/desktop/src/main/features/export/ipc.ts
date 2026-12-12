@@ -1,5 +1,5 @@
 import { app, dialog, shell } from 'electron'
-import { writeFile } from 'node:fs/promises'
+import { lstat, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ExportFormat, ExportOptions, ExportScope, PushRequest } from '@nexgraph/contracts/graph-types'
 import { AgentError } from '../agent/session'
@@ -9,6 +9,25 @@ import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
 import { graphPagesLibsDir } from '../graph-pages/libs-dir'
 import { bundleOfflineLibs } from './offline-libs'
+
+/** Gom mọi tệp `.html` trong kết quả xuất (kể cả thư mục site tĩnh), bỏ symlink, có trần để thư mục lạ không quét vô hạn. */
+async function collectHtmlFiles(paths: string[]): Promise<string[]> {
+  const out: string[] = []
+  const walk = async (path: string, depth: number): Promise<void> => {
+    if (depth > 6 || out.length >= 500) return
+    const info = await lstat(path).catch(() => null)
+    if (!info) return
+    if (info.isSymbolicLink()) return
+    if (info.isFile()) {
+      if (path.toLowerCase().endsWith('.html')) out.push(path)
+      return
+    }
+    if (!info.isDirectory()) return
+    for (const entry of await readdir(path).catch(() => [] as string[])) await walk(join(path, entry), depth + 1)
+  }
+  for (const p of paths) await walk(p, 0)
+  return out
+}
 
 /** Thư mục xuất đã chọn theo projectId: chỉ main được ghi, renderer không gửi lại path tuỳ ý. */
 const exportDirKey = (pid: string): string => `exportDir:${pid}`
@@ -51,10 +70,11 @@ export function registerExportIpc(ctx: IpcContext): void {
         : api().exportGraph(pid, format, scope, dir))
     // HTML mở được khi không có mạng (MIN-P1a, CH-19): thư viện chép kèm thay cho CDN (gồm cả `tree_html`).
     // Phần phụ: lỗi ở đây không làm hỏng lần xuất, tệp giữ URL CDN như trước.
-    if (format === 'html' || format === 'callflow_html' || format === 'tree_html') {
+    if (format === 'html' || format === 'callflow_html' || format === 'tree_html' || format === 'static_site') {
       try {
         // Chỉ sửa tệp nằm trong thư mục xuất đã chọn, không tin danh sách engine trả về.
-        await bundleOfflineLibs(result.files.filter((file) => isWithin(dir, file)), graphPagesLibsDir())
+        const htmlFiles = await collectHtmlFiles(result.files.filter((file) => isWithin(dir, file)))
+        await bundleOfflineLibs(htmlFiles, graphPagesLibsDir())
       } catch (error) {
         console.warn('[export] không chép được thư viện offline', error)
       }

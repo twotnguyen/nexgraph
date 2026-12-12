@@ -423,6 +423,7 @@ const viStrings = {
       markdown: ['Báo cáo Markdown', 'Node trung tâm, cộng đồng, câu hỏi gợi ý'],
       mermaid: ['Sơ đồ Mermaid', 'Mã Mermaid để nhúng vào Markdown và tài liệu'],
       svg_deterministic: ['SVG kiến trúc xác định', 'Ảnh SVG kiến trúc tĩnh, không tải từ máy chủ ngoài'],
+      static_site: ['Trang tri thức tĩnh', 'Thư mục site gồm wiki, đồ thị và luồng gọi — mở trực tiếp không cần máy chủ'],
       png: ['Ảnh PNG vùng đang xem', 'Chụp đúng phần đang hiện trên màn hình'],
       neo4j: ['Đẩy lên Neo4j', 'Ghi thẳng vào server Neo4j đang chạy'],
       falkordb: ['Đẩy lên FalkorDB', 'Ghi thẳng vào server FalkorDB đang chạy']
@@ -1180,6 +1181,7 @@ const enStrings: typeof viStrings = {
       markdown: ['Markdown report', 'Central nodes, communities, suggested questions'],
       mermaid: ['Mermaid diagram', 'Mermaid code to embed in Markdown and docs'],
       svg_deterministic: ['Deterministic architecture SVG', 'Static architecture SVG with no external requests'],
+      static_site: ['Static knowledge site', 'Folder with wiki, graph and call flow — opens directly without a server'],
       png: ['PNG of current view', 'Capture exactly what is on screen'],
       neo4j: ['Push to Neo4j', 'Write directly to a running Neo4j server'],
       falkordb: ['Push to FalkorDB', 'Write directly to a running FalkorDB server']

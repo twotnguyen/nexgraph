@@ -186,5 +186,10 @@ describe('ExportDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
     expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'svg_deterministic', { kind: 'all' }, 'vi')
     expect(await screen.findByText('/tmp/out/demo.svg_deterministic')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByLabelText('Trang tri thức tĩnh'))
+    await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
+    expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'static_site', { kind: 'all' }, 'vi')
+    expect(await screen.findByText('/tmp/out/demo.static_site')).toBeInTheDocument()
   })
 })
