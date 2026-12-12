@@ -1,3 +1,5 @@
+import { useLayoutEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { ArchPattern, GraphNode } from '@nexgraph/contracts/graph-types'
 import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadge'
 import { CollabBar } from '../../../features/collab/CollabUi'
@@ -10,6 +12,7 @@ interface WorkspaceHeaderProps {
   projectPath: string
   archPattern?: ArchPattern | null
   hosted: boolean
+  hidden?: boolean
   chatOpen: boolean
   chatId: string
   backLabel: string
@@ -23,11 +26,19 @@ interface WorkspaceHeaderProps {
   onCancelPath: () => void
 }
 
-/** Thanh tiêu đề vùng giữa: quay lại, đường dẫn dự án, chip mô hình kiến trúc, thao tác nhanh, cộng tác và biểu ngữ chọn đích tìm đường. */
+/**
+ * Hàng ← Tổng quan + đường dẫn dự án + chip mô hình + thao tác nhanh + Trợ lý AI/Xuất.
+ * Khi không hosted và WorkbenchBar (thanh trên cùng của app) có mặt, hàng này được portal lên
+ * vùng giữa của thanh đó để cùng hàng với tên dự án/nhánh; banner chỉ mục/cộng tác/chọn đích vẫn
+ * ở lại đầu vùng giữa. Hosted, workspace đang ẩn (màn Cài đặt phủ lên) hoặc chưa tìm thấy vùng
+ * chứa thì giữ hàng inline ở đầu vùng giữa như cũ. Khi đã portal, chữ "Tổng quan" được canh
+ * thẳng dòng với chữ của thẻ tính năng đầu tiên bên dưới (xem effect canh thẳng dòng ở dưới).
+ */
 export function WorkspaceHeader({
   projectPath,
   archPattern = null,
   hosted,
+  hidden = false,
   chatOpen,
   chatId,
   backLabel,
@@ -40,34 +51,90 @@ export function WorkspaceHeader({
   onExport,
   onCancelPath
 }: WorkspaceHeaderProps) {
-  return (
-    <>
-      <header className="ws-head">
-        {onBack && (
-          <button type="button" className="ws-back" title={backLabel} aria-label={backLabel} onClick={onBack}>
-            <span aria-hidden="true">←</span>
-            <span className="ws-back-text">{backLabel.replace(/^←\s*/, '')}</span>
+  const [titlebarSlot, setTitlebarSlot] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (hosted) return
+    const find = () => document.querySelector<HTMLElement>('[data-workbench-center-actions]')
+    const existing = find()
+    if (existing) {
+      setTitlebarSlot(existing)
+      return
+    }
+    const observer = new MutationObserver(() => {
+      const slot = find()
+      if (slot) {
+        observer.disconnect()
+        setTitlebarSlot(slot)
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [hosted])
+
+  // Canh thẳng dòng: chữ "Tổng quan" trên thanh trên cùng thẳng với chữ của thẻ tính năng đầu
+  // tiên (Kiến trúc) ở đầu vùng giữa bên dưới, thay vì lệch theo độ rộng cụm project/nhánh.
+  // Đo rect thật của hai nhãn rồi bù bằng padding-left cho vùng chứa; sidebar đóng/mở, kéo
+  // splitter, nhánh tải muộn hay đổi kích thước cửa sổ đều chạy lại qua ResizeObserver/resize.
+  useLayoutEffect(() => {
+    if (hosted || hidden || !titlebarSlot) return
+    const bar = titlebarSlot.closest('.workbench-bar')
+    const brand = bar?.querySelector('.workbench-brand')
+    const center = document.querySelector<HTMLElement>('.workspace-shell .center')
+    if (!bar || !center) return
+    const align = () => {
+      const backText = titlebarSlot.querySelector<HTMLElement>('.ws-back-text')
+      const featureText = center.querySelector<HTMLElement>('.ws-feature-tabs .tab > span')
+      const backRect = backText?.getBoundingClientRect()
+      const featureRect = featureText?.getBoundingClientRect()
+      if (!backRect || !featureRect || backRect.width === 0 || featureRect.width === 0) return
+      const current = parseFloat(titlebarSlot.style.paddingLeft || '0') || 0
+      const next = Math.max(0, current + (featureRect.left - backRect.left))
+      if (Math.abs(next - current) > 0.5) titlebarSlot.style.paddingLeft = `${next}px`
+    }
+    align()
+    const observer = new ResizeObserver(align)
+    observer.observe(center)
+    if (brand) observer.observe(brand)
+    window.addEventListener('resize', align)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', align)
+      titlebarSlot.style.paddingLeft = ''
+    }
+  }, [hosted, hidden, titlebarSlot])
+
+  const header = (
+    <header className="ws-head">
+      {onBack && (
+        <button type="button" className="ws-back" title={backLabel} aria-label={backLabel} onClick={onBack}>
+          <span aria-hidden="true">←</span>
+          <span className="ws-back-text">{backLabel.replace(/^←\s*/, '')}</span>
+        </button>
+      )}
+      <span className="ws-path muted mono" title={projectPath}>{shortPath(projectPath, 52)}</span>
+      <ArchPatternBadge
+        pattern={archPattern}
+        onOpenArch={onOpenArchPattern}
+        onAskNex={!hosted ? onAskNex : undefined}
+      />
+      <QuickActionBar />
+      <span className="ws-actions">
+        {!hosted && (
+          <button type="button" aria-label={vi.chat.toggle} title={`${vi.chat.toggle} · Ctrl+L`} aria-pressed={chatOpen}
+            aria-controls={chatId} onClick={onToggleChat}>
+            <Icon name="spark" size={16} /><span>{vi.chat.title}</span>
           </button>
         )}
-        <span className="ws-path muted mono" title={projectPath}>{shortPath(projectPath, 52)}</span>
-        <ArchPatternBadge
-          pattern={archPattern}
-          onOpenArch={onOpenArchPattern}
-          onAskNex={!hosted ? onAskNex : undefined}
-        />
-        <QuickActionBar />
-        <span className="ws-actions">
-          {!hosted && (
-            <button type="button" aria-label={vi.chat.toggle} title={`${vi.chat.toggle} · Ctrl+L`} aria-pressed={chatOpen}
-              aria-controls={chatId} onClick={onToggleChat}>
-              <Icon name="spark" size={16} /><span>{vi.chat.title}</span>
-            </button>
-          )}
-          <button type="button" aria-label={vi.workspace.export} title={vi.workspace.export} onClick={onExport}>
-            <Icon name="export" size={16} /><span>{vi.workspace.export}</span>
-          </button>
-        </span>
-      </header>
+        <button type="button" aria-label={vi.workspace.export} title={vi.workspace.export} onClick={onExport}>
+          <Icon name="export" size={16} /><span>{vi.workspace.export}</span>
+        </button>
+      </span>
+    </header>
+  )
+
+  return (
+    <>
+      {!hosted && !hidden && titlebarSlot ? createPortal(header, titlebarSlot) : header}
       {indexNotice && <div role="status" className="ws-index-status muted">{indexNotice}</div>}
       <CollabBar />
       {pathFrom && (

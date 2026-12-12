@@ -2784,6 +2784,24 @@ button.card:hover:not(:disabled) .card-icon {
 .workbench-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workbench-branch { display: inline-flex; align-items: center; gap: 4px; color: var(--color-muted); font-weight: 400; white-space: nowrap; }
 .workbench-branch::before { content: '/'; margin-inline-end: 4px; color: var(--color-border); }
+/* Vùng giữa thanh trên cùng: WorkspaceScreen portal hàng ← Tổng quan + đường dẫn lên đây (cùng hàng
+   với tên dự án/nhánh). Hàng con cao bằng thanh, không viền dưới, popover của chip/thao tác nhanh
+   phải tràn ra ngoài thay vì bị cắt như .ws-head ở vùng giữa. */
+.workbench-center-actions { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; height: 100%; }
+.workbench-center-actions .ws-head {
+  container: workspace-header / inline-size;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px;
+  border-bottom: 0;
+  background: transparent;
+  overflow: visible;
+  white-space: nowrap;
+}
 .theme-toggle { gap: 6px; height: 24px; padding: 0 8px; color: var(--color-muted); border: 0; border-radius: 6px; background: transparent; font-size: 12px; }
 .theme-toggle:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 7%, transparent); }
 .icon-button { min-width: 30px; padding: 5px; }

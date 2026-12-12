@@ -45,7 +45,13 @@ interface WorkspaceTabBarProps {
   onCloseMulti: (request: MultiBufferRequest) => void
 }
 
-/** Thanh thẻ vùng giữa: thẻ góc nhìn chính, thẻ tệp (kéo thả, ghim, khoá chỉ đọc), xem trước, diff, multibuffer và menu ngữ cảnh. */
+/**
+ * Thanh thẻ vùng giữa, xếp 2 hàng dưới thanh trên cùng của app (hàng ← Tổng quan + đường dẫn
+ * được WorkspaceHeader portal lên cùng hàng với tên dự án/nhánh; hosted thì inline ở đầu vùng giữa):
+ * hàng trên chỉ chứa thẻ góc nhìn/tính năng chính (+ Pull request), hàng dưới — chỉ hiện khi có
+ * tài liệu đang mở — chứa thẻ tệp (kéo thả, ghim, khoá chỉ đọc), xem trước, diff, multibuffer,
+ * cộng tác và menu ngữ cảnh. Nội dung ở `.canvas-wrap` nằm dưới cả hai hàng.
+ */
 export function WorkspaceTabBar({
   tab,
   viewId,
@@ -82,10 +88,12 @@ export function WorkspaceTabBar({
   onCloseDiff,
   onCloseMulti
 }: WorkspaceTabBarProps) {
-  const tabList = useRef<HTMLDivElement>(null)
-  const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
+  const featureList = useRef<HTMLDivElement>(null)
+  const fileList = useRef<HTMLDivElement>(null)
+  const [featureOverflow, setFeatureOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
+  const [fileOverflow, setFileOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
 
-  // Vạch trượt dưới thanh tab + phát hiện tràn ngang để bật nút cuộn trái/phải.
+  // Vạch trượt dưới thanh tab của từng hàng + phát hiện tràn ngang để bật nút cuộn trái/phải của hàng đó.
   useLayoutEffect(() => {
     void tab
     void hasPages
@@ -95,9 +103,14 @@ export function WorkspaceTabBar({
     void diffs
     void inspections
     void multiBuffers
-    const list = tabList.current
-    if (!list) return
-    const position = () => {
+    const measure = (
+      list: HTMLDivElement | null,
+      setRowOverflow: typeof setFeatureOverflow
+    ) => {
+      if (!list) {
+        setRowOverflow((cur) => (cur.left || cur.right ? { left: false, right: false } : cur))
+        return
+      }
       const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       if (active?.getBoundingClientRect && list.getBoundingClientRect) {
         const base = list.getBoundingClientRect()
@@ -106,19 +119,35 @@ export function WorkspaceTabBar({
         list.style.setProperty('--tab-x', `${item.left - base.left + list.scrollLeft}px`)
         list.style.setProperty('--tab-w', `${item.width}px`)
         list.style.setProperty('--tab-tone', tone ? `var(--${tone})` : 'var(--teal)')
+      } else {
+        list.style.removeProperty('--tab-x')
+        list.style.removeProperty('--tab-w')
+        list.style.removeProperty('--tab-tone')
       }
       const left = list.scrollLeft > 1
       const right = list.scrollWidth - list.clientWidth - list.scrollLeft > 1
-      setOverflow((cur) => (cur.left === left && cur.right === right ? cur : { left, right }))
+      setRowOverflow((cur) => (cur.left === left && cur.right === right ? cur : { left, right }))
     }
-    position()
+    const rows: Array<[HTMLDivElement | null, typeof setFeatureOverflow]> = [
+      [featureList.current, setFeatureOverflow],
+      [fileList.current, setFileOverflow]
+    ]
+    for (const [list, setRowOverflow] of rows) measure(list, setRowOverflow)
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(position)
-    observer.observe(list)
-    list.addEventListener('scroll', position, { passive: true })
+    const observer = new ResizeObserver(() => {
+      for (const [list, setRowOverflow] of rows) measure(list, setRowOverflow)
+    })
+    const cleanups: Array<() => void> = []
+    for (const [list, setRowOverflow] of rows) {
+      if (!list) continue
+      observer.observe(list)
+      const onScroll = () => measure(list, setRowOverflow)
+      list.addEventListener('scroll', onScroll, { passive: true })
+      cleanups.push(() => list.removeEventListener('scroll', onScroll))
+    }
     return () => {
       observer.disconnect()
-      list.removeEventListener('scroll', position)
+      for (const cleanup of cleanups) cleanup()
     }
   }, [tab, hasPages, prsAvailable, orderedFiles, previews, diffs, inspections, multiBuffers])
 
@@ -126,20 +155,20 @@ export function WorkspaceTabBar({
     void tab
     void orderedFiles.length
     void previews.length
-    const active = tabList.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    const active = featureList.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?? fileList.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
     active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [tab, orderedFiles.length, previews.length])
 
-  const scrollTabs = (delta: number) => {
-    const list = tabList.current
+  const scrollTabs = (list: HTMLDivElement | null, delta: number) => {
     if (!list) return
     if (typeof list.scrollBy === 'function') list.scrollBy({ left: delta, behavior: 'smooth' })
     else list.scrollLeft += delta
   }
 
   const onTabWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-    const list = tabList.current
-    if (!list || list.scrollWidth <= list.clientWidth) return
+    const list = event.currentTarget
+    if (list.scrollWidth <= list.clientWidth) return
     if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
       list.scrollLeft += event.deltaY
     }
@@ -149,7 +178,9 @@ export function WorkspaceTabBar({
     void tab
     if (!focusTabAfterClose.current) return
     focusTabAfterClose.current = false
-    tabList.current?.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]')?.focus()
+    const active = featureList.current?.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]')
+      ?? fileList.current?.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]')
+    active?.focus()
   }, [tab, focusTabAfterClose])
 
   const onTabKeys = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -170,16 +201,20 @@ export function WorkspaceTabBar({
 
   // Nếu tệp Markdown đang ở chế độ xem trước tạm (bấm 1 lần từ cây tệp), ẩn thẻ tệp trùng để chỉ hiện 1 thẻ Xem trước.
   const visibleOrderedFiles = orderedFiles.filter((f) => !(f.file === ephemeralPreview && previews.includes(f.file)))
+  // Hàng thẻ tài liệu chỉ tồn tại khi thật sự có tài liệu đang mở; không có thì vùng giữa chỉ gồm hàng tính năng.
+  const hasDocumentTabs = visibleOrderedFiles.length > 0 || previews.length > 0 || inspections.length > 0
+    || diffs.length > 0 || multiBuffers.length > 0 || (collab.role === 'guest' && !!collab.file)
 
   return (
     <>
-      <div className="ws-tabs-wrap" data-overflow-left={overflow.left || undefined} data-overflow-right={overflow.right || undefined}>
-        {overflow.left && (
-          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} onClick={() => scrollTabs(-180)}>
+      <div className="ws-tabs-wrap">
+        <div className="ws-tab-row ws-feature-row" data-overflow-left={featureOverflow.left || undefined} data-overflow-right={featureOverflow.right || undefined}>
+        {featureOverflow.left && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} onClick={() => scrollTabs(featureList.current, -180)}>
             ‹
           </button>
         )}
-      <div className="tabs ws-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={tabList} onKeyDown={onTabKeys} onWheel={onTabWheel}>
+      <div className="tabs ws-tabs ws-feature-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={featureList} onKeyDown={onTabKeys} onWheel={onTabWheel}>
         {MAIN_TABS.filter((t) => t !== 'pages' || hasPages).map((t) => (
           <button key={t} id={tabId(t)} type="button" role="tab" aria-selected={tab === t} aria-controls={viewId} tabIndex={tab === t ? 0 : -1}
             data-tone={VIEW_TONE[t]} className={`tab${tab === t ? ' active' : ''}`} onClick={() => onSelectView(t)}>
@@ -192,6 +227,21 @@ export function WorkspaceTabBar({
             <Icon name="pr" size={16} /><span>{vi.prs.tab}</span>
           </button>
         )}
+      </div>
+        {featureOverflow.right && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} onClick={() => scrollTabs(featureList.current, 180)}>
+            ›
+          </button>
+        )}
+        </div>
+        {hasDocumentTabs && (
+        <div className="ws-tab-row ws-file-row" data-overflow-left={fileOverflow.left || undefined} data-overflow-right={fileOverflow.right || undefined}>
+        {fileOverflow.left && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-left" aria-label={tr('Cuộn thẻ sang trái')} title={tr('Cuộn thẻ sang trái')} onClick={() => scrollTabs(fileList.current, -180)}>
+            ‹
+          </button>
+        )}
+      <div className="tabs ws-tabs ws-file-tabs" role="tablist" aria-label={tr('Các thẻ tệp đang mở')} ref={fileList} onKeyDown={onTabKeys} onWheel={onTabWheel}>
         {visibleOrderedFiles.map((f) => {
           const locked = lockedFiles.has(f.file)
           const isPreview = ephemeralPreview === f.file
@@ -282,10 +332,12 @@ export function WorkspaceTabBar({
           </span>
         ))}
       </div>
-        {overflow.right && (
-          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} onClick={() => scrollTabs(180)}>
+        {fileOverflow.right && (
+          <button type="button" className="ws-tab-scroll ws-tab-scroll-right" aria-label={tr('Cuộn thẻ sang phải')} title={tr('Cuộn thẻ sang phải')} onClick={() => scrollTabs(fileList.current, 180)}>
             ›
           </button>
+        )}
+        </div>
         )}
       </div>
       {tabMenu && (

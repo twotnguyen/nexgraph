@@ -269,7 +269,7 @@ export function WorkspaceScreen({
       center={
         <WorkbenchCenter centered={dockAndTasks.centered}>
           <WorkspaceHeader
-            projectPath={project.path} archPattern={archPattern} hosted={hosted} chatOpen={dockAndTasks.chatOpen} chatId={chatId}
+            projectPath={project.path} archPattern={archPattern} hosted={hosted} hidden={hidden} chatOpen={dockAndTasks.chatOpen} chatId={chatId}
             backLabel={backLabel} indexNotice={indexNotice} pathFrom={graph.pathFrom}
             onBack={editorTabs.guardLeave(onBack)} onOpenArchPattern={openArchPattern} onAskNex={dockAndTasks.askNex}
             onToggleChat={() => dockAndTasks.setChatOpen((v) => !v)}

@@ -220,7 +220,9 @@
   background: var(--color-surface);
 }
 
-.workspace-shell .ws-head .ws-back {
+/* Các phần tử con của .ws-head không gắn .workspace-shell: khi không hosted, hàng này được portal
+   lên thanh trên cùng của app (ngoài .workspace-shell) nên vẫn phải ăn các kiểu này. */
+.ws-head .ws-back {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -234,22 +236,22 @@
   font-size: 12px;
   white-space: nowrap;
 }
-.workspace-shell .ws-head .ws-back:hover {
+.ws-head .ws-back:hover {
   color: var(--color-text);
   background: var(--track);
 }
 
-.workspace-shell .ws-head .ws-path { font-size: 11px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-shell .ws-head .quick-actions {
+.ws-head .ws-path { font-size: 11px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-head .quick-actions {
   border-bottom: 0;
   padding: 0 6px;
   background: transparent;
   border-left: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
 }
-.workspace-shell .ws-head .quick-actions .popover-menu { left: auto; right: 0; }
-.workspace-shell .ws-head .ws-actions { gap: 5px; }
-.workspace-shell .ws-actions button {
+.ws-head .quick-actions .popover-menu { left: auto; right: 0; }
+.ws-head .ws-actions { gap: 5px; }
+.ws-head .ws-actions button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -262,20 +264,30 @@
   white-space: nowrap;
 }
 
-.workspace-shell .ws-actions button:hover,
-.workspace-shell .ws-actions button[aria-pressed='true'] {
+.ws-head .ws-actions button:hover,
+.ws-head .ws-actions button[aria-pressed='true'] {
   border-color: var(--blue);
   background: var(--accent-soft);
 }
 
+/* Thứ tự từ trên xuống: hàng ← Tổng quan + đường dẫn nằm trên thanh của app cùng hàng với tên
+   dự án/nhánh (portal, hoặc inline ở hosted); trong vùng giữa, hàng tính năng cao nhất,
+   rồi hàng tệp đang mở (nếu có) ngay dưới nó, nội dung ở dưới nữa. */
 .workspace-shell .ws-tabs-wrap {
   position: relative;
   display: flex;
   flex: none;
+  flex-direction: column;
   align-items: stretch;
   min-width: 0;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
+}
+
+.workspace-shell .ws-tab-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
 }
 
 .workspace-shell .ws-tabs {
@@ -293,13 +305,13 @@
 }
 .workspace-shell .ws-tabs::-webkit-scrollbar { display: none; }
 
-.workspace-shell .ws-tabs-wrap[data-overflow-left='true'] .ws-tabs {
+.workspace-shell .ws-tab-row[data-overflow-left='true'] .ws-tabs {
   mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
 }
-.workspace-shell .ws-tabs-wrap[data-overflow-right='true'] .ws-tabs {
+.workspace-shell .ws-tab-row[data-overflow-right='true'] .ws-tabs {
   mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
 }
-.workspace-shell .ws-tabs-wrap[data-overflow-left='true'][data-overflow-right='true'] .ws-tabs {
+.workspace-shell .ws-tab-row[data-overflow-left='true'][data-overflow-right='true'] .ws-tabs {
   mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
 }
 
@@ -322,6 +334,16 @@
 }
 .workspace-shell .ws-tab-scroll-left { border-right: 1px solid var(--color-border); }
 .workspace-shell .ws-tab-scroll-right { border-left: 1px solid var(--color-border); }
+
+/* Hàng tab tài liệu nằm tách hẳn dưới hàng tính năng: vạch ngăn 1px + nền trầm hơn một chút.
+   Đặt sau .ws-tabs/.ws-tab-scroll để thắng nền của chúng mà không giảm độ đặc hiệu (biome). */
+.workspace-shell .ws-file-row {
+  border-top: 1px solid var(--color-border);
+}
+.workspace-shell .ws-file-row .ws-tabs,
+.workspace-shell .ws-file-row .ws-tab-scroll {
+  background: color-mix(in srgb, var(--color-text) 3%, var(--color-surface));
+}
 
 .workspace-shell .ws-tabs .tab {
   display: inline-flex;
@@ -722,8 +744,8 @@
 }
 
 @container workspace-header (max-width: 480px) {
-  .workspace-shell .ws-head .ws-back-text,
-  .workspace-shell .ws-actions button > span { display: none; }
+  .ws-head .ws-back-text,
+  .ws-head .ws-actions button > span { display: none; }
 }
 
 @media (max-width: 780px) {
@@ -744,8 +766,8 @@
     flex: 0 0 clamp(132px, 32vw, 218px);
     box-shadow: none;
   }
-  .workspace-shell .ws-head .ws-path { display: none; }
-  .workspace-shell .ws-head .ws-name { max-width: none; }
+  .ws-head .ws-path { display: none; }
+  .ws-head .ws-name { max-width: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
