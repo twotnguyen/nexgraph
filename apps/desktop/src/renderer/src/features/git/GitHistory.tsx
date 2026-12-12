@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GitCommit, GitFileChange } from '@nexgraph/contracts/api'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { Icon } from '../../shared/ui/icons'
@@ -37,23 +37,39 @@ function timeAgo(time: number): string {
 
 function HistoryGraph({ row, width }: { row: GraphRow; width: number }) {
   const x = laneX(row.lane)
+  const ref = useRef<SVGSVGElement>(null)
+  // Hàng commit cao khác nhau (có/thiếu dòng refs) nên SVG phải theo chiều cao thật của hàng,
+  // nếu không đường lane đứt tại biên giữa các hàng — đo hàng cha (flex stretch) bằng ResizeObserver.
+  const [height, setHeight] = useState(44)
+  useEffect(() => {
+    const holder = ref.current?.parentElement
+    if (!holder) return
+    const update = () => setHeight(Math.max(44, Math.round(holder.getBoundingClientRect().height)))
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(holder)
+    return () => observer.disconnect()
+  }, [])
+  const mid = height / 2
+  const bend = mid + (height - mid) / 2
   return (
-    <svg className="git-history-graph" width={width} height={44} viewBox={`0 0 ${width} 44`} aria-hidden="true" style={{ flex: 'none' }}>
+    <svg ref={ref} className="git-history-graph" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true" style={{ flex: 'none' }}>
       {row.through.map(({ from, to }) => (
         <path key={`${from}:${to}`} className={`git-history-lane git-history-lane-${from % 6}`} fill="none" stroke="currentColor" strokeWidth="1.5"
-          d={`M ${laneX(from)} 0 C ${laneX(from)} 22 ${laneX(to)} 22 ${laneX(to)} 44`} />
+          d={`M ${laneX(from)} 0 C ${laneX(from)} ${mid} ${laneX(to)} ${mid} ${laneX(to)} ${height}`} />
       ))}
-      {row.incoming && <path className={`git-history-lane git-history-lane-${row.lane % 6}`} fill="none" stroke="currentColor" strokeWidth="1.5" d={`M ${x} 0 V 22`} />}
+      {row.incoming && <path className={`git-history-lane git-history-lane-${row.lane % 6}`} fill="none" stroke="currentColor" strokeWidth="1.5" d={`M ${x} 0 V ${mid}`} />}
       {(() => {
         const seen = new Map<number, number>()
         return row.parents.map((to) => {
           const seq = (seen.get(to) ?? 0) + 1
           seen.set(to, seq)
           return <path key={`${to}:${seq}`} className={`git-history-lane git-history-lane-${to % 6}`} fill="none" stroke="currentColor" strokeWidth="1.5"
-            d={`M ${x} 22 C ${x} 33 ${laneX(to)} 33 ${laneX(to)} 44`} />
+            d={`M ${x} ${mid} C ${x} ${bend} ${laneX(to)} ${bend} ${laneX(to)} ${height}`} />
         })
       })()}
-      <circle className={`git-history-node git-history-lane-${row.lane % 6}`} cx={x} cy={22} r={3.5} fill="currentColor" />
+      <circle className={`git-history-node git-history-lane-${row.lane % 6}`} cx={x} cy={mid} r={3.5} fill="currentColor" />
     </svg>
   )
 }
