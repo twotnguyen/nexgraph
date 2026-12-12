@@ -147,8 +147,8 @@ def test_thin_cli_mcp_parser_flags():
     a2 = parser.parse_args(["mcp", "--project", ".", "--all-tools", "--global"])
     assert a1.command == "mcp" and a1.compact_tools is True
     assert a2.command == "mcp" and a2.compact_tools is False and a2.global_graph is True
-    # Đảm bảo đủ 8 lệnh chuẩn.
+    # Đảm bảo đủ 9 lệnh chuẩn.
     subparsers = [action for action in parser._actions if hasattr(action, "choices") and isinstance(action.choices, dict)]
     assert set(subparsers[0].choices) == {
-        "index", "refresh", "query", "impact", "export", "diagnose", "mcp", "merge-driver",
+        "index", "refresh", "query", "impact", "export", "diagnose", "mcp", "merge-driver", "shared-pack",
     }

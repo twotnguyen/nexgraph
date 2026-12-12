@@ -483,6 +483,19 @@ def _build_thin_parser() -> argparse.ArgumentParser:
     mrg.add_argument("theirs", type=Path, help="Bản nhánh kia (%B)")
     mrg.add_argument("--output", "-o", type=Path, default=None, help="Tệp đích; mặc định ghi đè `ours` theo chuẩn Git")
     _add_json_flag(mrg)
+
+    sp = sub.add_parser("shared-pack", help="Bộ nhớ, nhãn cộng đồng và luật kiến trúc dùng chung qua `.nexgraph-shared/`")
+    sp_sub = sp.add_subparsers(dest="shared_pack_command", required=True)
+    sp_exp = sp_sub.add_parser("export", help="Xuất bộ nhớ, nhãn cộng đồng và luật kiến trúc ra thư mục gói")
+    sp_exp.add_argument("--root", type=Path, default=Path("."), help="Gốc dự án đã lập chỉ mục")
+    sp_exp.add_argument("--out", type=Path, default=None, help="Thư mục gói đích; mặc định <root>/.nexgraph-shared")
+    sp_exp.add_argument("--data-dir", type=Path, default=None)
+    _add_json_flag(sp_exp)
+    sp_imp = sp_sub.add_parser("import", help="Nhập bộ nhớ, nhãn cộng đồng và luật kiến trúc từ thư mục gói")
+    sp_imp.add_argument("--root", type=Path, default=Path("."), help="Gốc dự án đã lập chỉ mục")
+    sp_imp.add_argument("--from", dest="from_dir", type=Path, default=None, help="Thư mục gói nguồn; mặc định <root>/.nexgraph-shared")
+    sp_imp.add_argument("--data-dir", type=Path, default=None)
+    _add_json_flag(sp_imp)
     return parser
 
 
@@ -802,6 +815,37 @@ def _thin_merge_driver(args: argparse.Namespace) -> int:
     return 0
 
 
+def _thin_shared_pack(args: argparse.Namespace) -> int:
+    from nexgraph_engine.analysis.export.shared_pack import export_shared_pack, import_shared_pack
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.projects import ProjectNotIndexed, resolve_graph_db
+
+    root = args.root.expanduser().resolve()
+    try:
+        db = resolve_graph_db(root, args.data_dir)
+    except ProjectNotIndexed as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    is_import = args.shared_pack_command == "import"
+    with closing(open_graph_db(db, read_only=not is_import)) as conn:
+        store = GraphStore(conn)
+        if not store.has_published_graph():
+            print(f"Dự án chưa được lập chỉ mục xong: {root}", file=sys.stderr)
+            return 3
+        try:
+            if is_import:
+                stats = import_shared_pack(store, root, from_dir=args.from_dir)
+                store.commit()
+            else:
+                stats = export_shared_pack(store, root, out_dir=args.out)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    print(json.dumps(stats, ensure_ascii=False))
+    return 0
+
+
 def _thin_mcp(args: argparse.Namespace) -> int:
     from nexgraph_engine.core.logging_setup import configure_logging
     from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, run_http, run_stdio
@@ -833,6 +877,7 @@ _THIN_DISPATCH = {
     "diagnose": _thin_diagnose,
     "mcp": _thin_mcp,
     "merge-driver": _thin_merge_driver,
+    "shared-pack": _thin_shared_pack,
 }
 
 

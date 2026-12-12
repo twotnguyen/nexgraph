@@ -1,0 +1,42 @@
+name: NexGraph PR analysis
+description: >-
+  Lập chỉ mục kho consumer bằng NexGraph CLI, chạy diagnose/impact trên các tệp đổi của PR
+  và đăng hoặc cập nhật một comment duy nhất trên PR.
+inputs:
+  github-token:
+    description: Token để đăng comment (chỉ cần quyền pull-requests write)
+    required: true
+    default: ${{ github.token }}
+  cli-ref:
+    description: Nhánh/tag của twotnguyen/nexgraph dùng làm nguồn NexGraph CLI
+    required: false
+    default: main
+  base-ref:
+    description: Ref để so sánh tệp đổi; rỗng = dùng github.base_ref
+    required: false
+    default: ''
+  dry-run:
+    description: Chỉ in comment ra log, không đăng lên PR
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # Nguồn NexGraph (engine + tools/ci-action) theo cli-ref, tách khỏi checkout của consumer.
+    # Pin theo SHA của bản checkout v4.4.0 (cùng cách .github/workflows/ci.yml của nexgraph đang pin).
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        repository: twotnguyen/nexgraph
+        ref: ${{ inputs.cli-ref }}
+        path: .nexgraph-action-src
+        persist-credentials: false
+    # Pin theo SHA của bản setup-uv v6.8.0 (cùng cách .github/workflows/ci.yml của nexgraph đang pin).
+    - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+    - shell: bash
+      env:
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_CLI_DIR: ${{ github.workspace }}/.nexgraph-action-src/engine
+        INPUT_BASE_REF: ${{ inputs.base-ref || github.base_ref }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: node "${{ github.action_path }}/run.mjs"
