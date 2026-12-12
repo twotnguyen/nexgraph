@@ -1024,6 +1024,37 @@ in the Eclipse Public License, v. 2.0 are satisfied: GNU General Public
 License v3.0 or later"
 ```
 
+## diagram-design (chuẩn trình bày sơ đồ)
+
+- Nguồn: https://github.com/cathrynlavery/diagram-design (Cathryn Lavery); trang giới thiệu https://diagramdesign.dev/
+- Giấy phép: MIT (nguyên văn bên dưới).
+- Cách dùng: thẻ **Cơ sở dữ liệu** và bản xuất Diagram Paper làm theo bộ quy tắc trình bày của dự án này (bảng màu một điểm nhấn, ngân sách số nút và cột, đường nối vuông góc bo góc, nhãn bản số bằng chữ). NexGraph không nhúng gói hay mã chạy của dự án nguồn; giấy phép được ghi ở đây để ghi công đúng nguồn và để giữ thông báo bản quyền nếu phần nào được dùng lại.
+- Dùng ở: `apps/desktop/src/renderer/src/features/database/`, `engine/src/nexgraph_engine/analysis/export/db_html.py`.
+
+```text
+MIT License
+
+Copyright (c) 2025 Cathryn Lavery
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## vis-network
 
 - Nguồn: https://github.com/visjs/vis-network
