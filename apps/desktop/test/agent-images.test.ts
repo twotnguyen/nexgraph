@@ -11,7 +11,7 @@ describe('agent image validation', () => {
     const files = [
       { mimeType: 'image/png', data: png },
       { mimeType: 'image/gif', data: gif },
-      { mimeType: 'image/jpeg', data: readFileSync(join(__dirname, '../../../docs/release/acceptance/windows-nestjs-index.jpg')).toString('base64') },
+      { mimeType: 'image/jpeg', data: readFileSync(join(__dirname, './fixtures/windows-nestjs-index.jpg')).toString('base64') },
       { mimeType: 'image/webp', data: readFileSync(join(__dirname, '../../../design/logo/nexgraph-dag-logo.webp')).toString('base64') }
     ]
     expect(() => validatePromptImages({ images: files })).not.toThrow()

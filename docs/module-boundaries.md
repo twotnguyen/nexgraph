@@ -7,7 +7,7 @@ Repo được tổ chức theo cấu trúc module hoá nhiều tầng (engine 6 
 | 0 | Chỉ báo cáo (`pnpm rules:report`), job `module-rules (báo cáo)` không chặn merge. |
 | 1–3 | Chuyển thư mục (labs, tools, desktop theo tính năng, `packages/contracts`); thêm luật theo tính năng. |
 | 4 | Engine chia tầng, cổng `adapters/graphify`, gỡ vòng. |
-| **4e (hiện tại)** | Chặn. Job `module-rules` chạy `pnpm rules:strict`, là một check bắt buộc của ruleset `main-guard`; `release` chờ nó. Vi phạm mới, kể cả cảnh báo vòng phụ thuộc, làm đỏ PR. |
+| **4e (hiện tại)** | Chặn. Job `module-rules` chạy `pnpm rules:strict` trong CI và `release` chờ nó. Vi phạm mới, kể cả cảnh báo vòng phụ thuộc, làm đỏ CI. |
 
 ## Chạy
 

@@ -68,14 +68,19 @@ def test_required_jobs_never_skipped_at_job_level():
         assert "changes" in _needs(jobs[name]), name
 
 
-def test_package_is_skipped_as_a_whole_job_on_pull_requests():
-    """CI-02: package không bắt buộc ở PR nên bỏ cả job (không tốn runner) khi PR không đổi tệp đóng gói.
-    Ngoài PR, `changes` trả `--all` nên main và tag luôn đóng gói; release vẫn chờ package."""
+def test_package_only_runs_on_tags_or_manual_dispatch():
+    """Đóng gói chỉ chạy khi push tag v* hoặc kích hoạt tay (workflow_dispatch); push main chạy test nhanh."""
     package = _jobs()["package"]
-    assert "changes" in _needs(package)
-    assert package["if"] == "needs.changes.outputs.package == 'true'"
+    assert package["if"] == "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'"
     for step in package["steps"]:
         assert "needs.changes" not in step.get("if", ""), step.get("name") or step.get("uses")
+
+
+def test_workflow_dispatch_and_concurrency():
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    on_block = workflow.get("on") or workflow.get(True)
+    assert "workflow_dispatch" in on_block
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ !startsWith(github.ref, 'refs/tags/v') }}"
 
 
 def test_changes_job_runs_everything_outside_pull_requests():
@@ -133,16 +138,17 @@ def test_engine_runs_database_constraint_tests():
     assert "-X utf8" in step["run"]
 
 
-def test_e2e_job_runs_on_macos_without_blocking_release():
-    """E2E Electron chạy trên macOS theo cờ desktop; không thuộc 6 check bắt buộc và release không chờ."""
+def test_e2e_jobs_run_on_tags_or_manual_dispatch():
+    """E2E Electron (macOS + Windows) chỉ chạy khi push tag v* hoặc workflow_dispatch; release không chờ."""
     jobs = _jobs()
-    job = jobs["e2e"]
-    assert job["runs-on"] == "macos-latest"
-    assert "changes" in _needs(job)
-    assert job["if"] == "needs.changes.outputs.desktop == 'true'"
-    runs = [s.get("run", "") for s in job["steps"]]
-    assert "pnpm --dir apps/desktop e2e" in runs
-    assert "e2e" not in _needs(jobs["release"])
+    expected_if = "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'"
+    for name, expected_os in (("e2e", "macos-latest"), ("e2e-windows", "windows-latest")):
+        job = jobs[name]
+        assert job["runs-on"] == expected_os
+        assert job["if"] == expected_if
+        runs = [s.get("run", "") for s in job["steps"]]
+        assert "pnpm --dir apps/desktop e2e" in runs
+        assert name not in _needs(jobs["release"])
 
 
 def test_audit_job_reports_without_blocking():

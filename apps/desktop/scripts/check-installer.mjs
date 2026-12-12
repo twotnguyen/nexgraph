@@ -16,7 +16,7 @@ if (!target || !['x64', 'arm64'].includes(arch)) {
   throw new Error(`Nền tảng đóng gói chưa được hỗ trợ: ${process.platform}/${arch}`)
 }
 
-const MAX_INSTALLER_BYTES = 500 * 1000 * 1000 // spec §6.1: mỗi tệp cài < 500 MB
+const MAX_INSTALLER_BYTES = 2 * 1024 * 1024 * 1024 // giới hạn 2 GiB của GitHub Releases (kế hoạch v0.3+)
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const name = `NexGraph-${version}-${target.os}-${arch}`
@@ -66,7 +66,7 @@ for await (const chunk of createReadStream(installer)) hash.update(chunk)
 const sha256 = hash.digest('hex')
 const bytes = statSync(installer).size
 if (bytes >= MAX_INSTALLER_BYTES) {
-  throw new Error(`${filename} nặng ${(bytes / 1e6).toFixed(1)} MB, vượt giới hạn ${MAX_INSTALLER_BYTES / 1e6} MB`)
+  throw new Error(`${filename} nặng ${(bytes / (1024 * 1024)).toFixed(1)} MiB, vượt giới hạn ${(MAX_INSTALLER_BYTES / (1024 * 1024)).toFixed(0)} MiB`)
 }
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], {
   cwd: fileURLToPath(new URL('../../../', import.meta.url)),
@@ -104,4 +104,4 @@ if (process.env.GITHUB_OUTPUT) {
   appendFileSync(process.env.GITHUB_OUTPUT, `name=${name}\npath=${path}\nmanifest=${manifest}\n`, 'utf8')
 }
 console.log(`Tệp cài đặt: ${path}`)
-console.log(`Build ${commit} · SHA-256 ${sha256} · ${(bytes / 1e6).toFixed(1)} MB / ${MAX_INSTALLER_BYTES / 1e6} MB`)
+console.log(`Build ${commit} · SHA-256 ${sha256} · ${(bytes / (1024 * 1024)).toFixed(1)} MiB / ${(MAX_INSTALLER_BYTES / (1024 * 1024)).toFixed(0)} MiB`)

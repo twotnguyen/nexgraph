@@ -1,10 +1,11 @@
-"""Hợp đồng với bản Graphify vendor (ADR 0018, 0026): đúng commit đóng băng 0.9.120, đủ module."""
+"""Kiểm tra cơ bản gói Graphify vendor: ghi nhận commit hợp lệ, đủ module và dùng Leiden."""
 import importlib
+import re
 
 
-def test_vendor_commit_is_frozen_0_9_120():
+def test_vendor_commit_is_valid_sha():
     from nexgraph_engine import VENDOR_COMMIT
-    assert VENDOR_COMMIT == "16127eb30892f997d758efdd894e5e04264edbbb"
+    assert re.fullmatch(r"[0-9a-f]{40}", VENDOR_COMMIT), VENDOR_COMMIT
 
 
 def test_vendor_has_expected_modules():

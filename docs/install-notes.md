@@ -1,6 +1,6 @@
 # Cài đặt và chạy NexGraph
 
-Tài liệu này hướng dẫn phát triển và đóng gói từ mã nguồn. Để cài NexGraph 0.2.0 (`0.2.0-alpha.8`) Electron/Monaco bằng tệp tải từ CI hoặc GitHub Releases, xem [hướng dẫn bản phát hành](release/README.md). Cách chạy test và các nhóm test opt-in ở [hướng dẫn kiểm thử](testing.md).
+Tài liệu này hướng dẫn phát triển và đóng gói từ mã nguồn. Quy trình phát hành bộ cài ở [runbook phát hành](release/runbook.md). Cách chạy test ở [hướng dẫn kiểm thử](testing.md).
 
 ## Chạy Electron từ checkout sạch
 
@@ -11,7 +11,7 @@ pnpm run setup:dev
 pnpm dev
 ```
 
-`setup:dev` đồng bộ Python 3.12 và dependency từ `engine/uv.lock`, thử nạp CLI engine, cài dependency JavaScript từ `pnpm-lock.yaml` rồi tải binary Electron bằng `install-electron`. Lần đầu cần kết nối mạng để tải các phụ thuộc. `pnpm dev` tự khởi động engine qua uv. Khi thấy **Engine: sẵn sàng**, chọn **Mở thư mục…** và chọn bản sao dự án. Dự án nhỏ được lập chỉ mục tự động, dự án vượt ngưỡng hiển thị lựa chọn phạm vi. Khi hoàn tất, bấm **Bắt đầu khám phá** để mở không gian làm việc. Dự án gần đây đã có chỉ mục mở thẳng vào không gian làm việc. Lập chỉ mục và khám phá graph dùng được khi chưa cấu hình AI. [Chi tiết bước tải Electron](https://www.electronjs.org/docs/latest/tutorial/installation#binary-download-step) · [Dự án mẫu](demo-script.md)
+`setup:dev` đồng bộ Python 3.12 và dependency từ `engine/uv.lock`, thử nạp CLI engine, cài dependency JavaScript từ `pnpm-lock.yaml` rồi tải binary Electron bằng `install-electron`. Lần đầu cần kết nối mạng để tải các phụ thuộc. `pnpm dev` tự khởi động engine qua uv. Khi thấy **Engine: sẵn sàng**, chọn **Mở thư mục…** và chọn bản sao dự án. Dự án nhỏ được lập chỉ mục tự động, dự án vượt ngưỡng hiển thị lựa chọn phạm vi. Khi hoàn tất, bấm **Bắt đầu khám phá** để mở không gian làm việc. Dự án gần đây đã có chỉ mục mở thẳng vào không gian làm việc. Lập chỉ mục và khám phá graph dùng được khi chưa cấu hình AI. [Chi tiết bước tải Electron](https://www.electronjs.org/docs/latest/tutorial/installation#binary-download-step)
 
 - Nếu gặp `Electron uninstall`, chạy lại `pnpm run setup:dev` và kiểm phần tải binary. Nếu máy mới cài uv, mở lại terminal rồi thử `uv --version` trong chính terminal dùng để chạy `pnpm dev`.
 - Nếu Windows báo Application Control khi nạp Python, dùng bản Python 3.12 đã được cho phép trên máy. Đặt `$env:UV_PYTHON` thành đường dẫn đầy đủ đến `python.exe` đó, rồi chạy lại cả hai lệnh trong cùng phiên PowerShell.
@@ -40,13 +40,7 @@ pnpm --filter @nexgraph/desktop run package
 pnpm --filter @nexgraph/desktop run smoke:packaged
 ```
 
-Bộ cài nằm ở `apps/desktop/dist/`, với tên `NexGraph-<version>-macos-<arch>.dmg` hoặc `NexGraph-<version>-windows-<arch>.exe`. Lệnh `smoke:packaged` ở trên dùng app đã giải nén để kiểm nhanh khi phát triển. Trong CI, script mở app do chính tệp NSIS cài vào thư mục tạm hoặc app được chép từ DMG vừa gắn. Lượt này dùng thư mục dữ liệu tạm, engine đi kèm và mô hình giả cục bộ. Tải bộ cài và tệp `.build.json` đối chiếu theo [hướng dẫn bản bàn giao](release/README.md#tải-đúng-bộ-cài).
-
-| Bằng chứng | Phạm vi |
-| --- | --- |
-| [Kiểm trên macOS ngày 15/11/2026](benchmarks/2026-11-15-editor-agent.md) | Bản Electron arm64 chưa ký, DMG khoảng 239,2 MB. Đã bấm thử editor và Agent trên fixture Python với engine thật và LLM giả. |
-| [CI Electron](https://github.com/twotnguyen/nexgraph/actions/workflows/ci.yml) | Job desktop kiểm setup và chạy dev. Job package kiểm bộ cài của checkout ghi trong tệp `.build.json` trước khi tải artifact lên. Xem log và tải artifact cần đăng nhập GitHub. |
-| [Nghiệm thu trên máy đích](release/acceptance/2026-11-18.md) | Ghi cài đặt và thao tác trên bộ cài Windows và macOS theo [checklist](windows-checklist.md), kèm thời gian từng lượt demo NestJS. Ghi loại provider và client MCP nếu đã thử. |
+Bộ cài nằm ở `apps/desktop/dist/`, với tên `NexGraph-<version>-macos-<arch>.dmg` hoặc `NexGraph-<version>-windows-<arch>.exe`. Lệnh `smoke:packaged` ở trên dùng app đã giải nén để kiểm nhanh khi phát triển. Xem [runbook phát hành](release/runbook.md) khi tạo tag Release.
 
 ## Cài đặt tài khoản AI
 

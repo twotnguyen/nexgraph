@@ -5,12 +5,12 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
 
 concurrency:
-  # CI-01: trên main mỗi commit là một group riêng, nên merge liên tiếp không thay thế run đang chờ
-  # và mỗi commit trên main đều có kết luận CI. Nhánh PR/tag giữ một group theo ref để run mới huỷ run cũ.
-  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # Hủy lượt chạy cũ trên main/PR khi push liên tiếp; riêng tag phát hành v* chạy đủ không hủy.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   # CI-02: chọn phần việc nặng cần chạy theo tệp đổi của PR (tools/ci/changes.mjs, luật và lý do ở đầu tệp).
@@ -235,13 +235,10 @@ jobs:
         if: needs.changes.outputs.desktop != 'true'
         run: echo "PR không đổi tệp nào mà test desktop đọc; push lên main vẫn chạy đủ."
 
-  # E2E Electron thật trên macOS (Playwright dùng binary Electron có sẵn, không tải Chromium).
-  # KHÔNG thuộc 6 check bắt buộc của ruleset `main-guard`, `release` không chờ; bỏ qua khi PR không đổi desktop,
-  # luôn chạy trên main/tag.
+  # E2E Electron thật trên macOS: chỉ chạy khi push tag v* hoặc kích hoạt tay (workflow_dispatch).
   e2e:
     name: e2e (macos-latest)
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -273,11 +270,10 @@ jobs:
           path: apps/desktop/test-results/
           if-no-files-found: ignore
 
-  # E2E Electron thật trên Windows (tách riêng khỏi e2e macOS để không ảnh hưởng nhau; không thuộc 6 check bắt buộc).
+  # E2E Electron thật trên Windows: chỉ chạy khi push tag v* hoặc kích hoạt tay (workflow_dispatch).
   e2e-windows:
     name: e2e (windows-latest)
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -329,14 +325,9 @@ jobs:
 
   package:
     name: package (${{ matrix.os }})
-    # Chạy SONG SONG với engine/desktop (CI-1): đường găng = max(test, package) thay vì test + package.
-    # Phát hành vẫn an toàn: job `release` chờ đủ version-check, engine, desktop và package
-    # (khoá bằng engine/tests/repo/test_ci_workflow.py). Bản cài của PR đỏ test chỉ là artifact, không phát hành.
-    # CI-02: KHÔNG còn là check bắt buộc của PR (ruleset `main-guard` còn 6 check, Tình đồng ý 27/11/2026).
-    # PR chỉ đóng gói khi đổi tệp đóng gói/dependency (tools/ci/changes.mjs); push lên main và tag luôn đóng gói,
-    # nên lỗi đóng gói lộ trên chính commit merge gây ra nó. Vì không bắt buộc nên được bỏ ở cấp job.
-    needs: changes
-    if: needs.changes.outputs.package == 'true'
+    # Chạy SONG SONG với engine/desktop khi push tag v* hoặc kích hoạt tay (workflow_dispatch).
+    # Push lên main chỉ chạy các job kiểm tra nhanh (lint, module-rules, engine, desktop).
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
