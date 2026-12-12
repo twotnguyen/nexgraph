@@ -1,572 +1,58 @@
-/* Màn Dự án — Fullscreen Dual-Zone Hub (.projects-hub); nâng độ đặc hiệu (0,4,0) để thắng styles.css (.screen.projects-page:not(.welcome-page)) bất kể thứ tự gộp bundle. */
-.screen.projects-page.projects-wu.projects-hub {
+/* Màn Dự án: giữ nguyên bố cục 1 cột tối giản trên nền chấm của welcome-page, nhưng mở rộng bề ngang và phóng to tỷ lệ (~1.3×) để thoáng rộng trên màn hình lớn. */
+.screen.welcome-page.projects-wu {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-  background:
-    radial-gradient(760px 260px at 18% 0%, color-mix(in srgb, var(--blue) 8%, transparent), transparent 72%),
-    radial-gradient(640px 260px at 86% 0%, color-mix(in srgb, var(--violet) 6%, transparent), transparent 72%),
-    var(--color-bg);
 }
 
-/* Hero Header toàn chiều rộng */
-.projects-hub .hub-hero {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px 24px;
-  padding: 18px 28px;
-  border-bottom: 1px solid var(--color-border);
-  background: color-mix(in srgb, var(--color-surface) 92%, var(--panel));
+.screen.welcome-page.projects-wu .welcome {
+  max-width: 920px;
+  gap: 28px;
+  padding: 48px 44px;
 }
 
-.projects-hub .hub-hero-brand {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-}
-
-.projects-hub .hub-hero-brand .logo {
-  flex: none;
-  filter: drop-shadow(0 4px 12px color-mix(in srgb, var(--blue) 26%, transparent));
-}
-
-.hub-hero-copy {
-  min-width: 0;
-}
-
-.hub-hero-copy h1 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.28;
-  letter-spacing: -0.015em;
-  overflow-wrap: anywhere;
-}
-
-.hub-hero-copy p {
-  margin: 3px 0 0;
-  color: var(--color-muted);
-  font-size: 12.5px;
-  line-height: 1.4;
-}
-
-/* SystemReadinessBar pills */
-.readiness-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.readiness-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--panel-raised);
-  color: var(--color-text);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.readiness-dot {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--color-muted);
-}
-
-.readiness-pill--ready {
-  border-color: color-mix(in srgb, var(--green) 42%, var(--color-border));
-  background: color-mix(in srgb, var(--green) 11%, var(--color-surface));
-  color: var(--green);
-}
-.readiness-pill--ready .readiness-dot { background: var(--green); }
-
-.readiness-pill--starting {
-  border-color: color-mix(in srgb, var(--amber) 42%, var(--color-border));
-  background: color-mix(in srgb, var(--amber) 11%, var(--color-surface));
-  color: var(--amber);
-}
-.readiness-pill--starting .readiness-dot {
-  background: var(--amber);
-  animation: hub-pulse 1.5s ease-in-out infinite;
-}
-
-.readiness-pill--error {
-  border-color: color-mix(in srgb, var(--color-error-red) 48%, var(--color-border));
-  background: var(--error-soft);
-  color: var(--color-error-red);
-}
-.readiness-pill--error .readiness-dot { background: var(--color-error-red); }
-
-.readiness-pill--ok {
-  border-color: color-mix(in srgb, var(--teal) 36%, var(--color-border));
-  background: color-mix(in srgb, var(--teal) 9%, var(--color-surface));
-  color: var(--teal);
-}
-
-.readiness-pill--muted {
-  color: var(--color-muted);
-  background: var(--panel);
-}
-
-.readiness-pill--ai {
-  border-color: color-mix(in srgb, var(--violet) 40%, var(--color-border));
-  background: color-mix(in srgb, var(--violet) 11%, var(--color-surface));
-  color: var(--violet);
-}
-
-.readiness-pill--action {
-  border-color: color-mix(in srgb, var(--blue) 44%, var(--color-border));
-  background: var(--accent-soft);
-  color: var(--blue);
-  cursor: pointer;
-}
-.readiness-pill--action:hover:not(:disabled),
-button.readiness-pill--ai:hover:not(:disabled) {
-  border-color: var(--blue);
-  background: color-mix(in srgb, var(--blue) 18%, var(--color-surface));
-}
-
-/* Thân Dual-Zone: cột trái (340–370px) + cột phải (1fr) */
-.projects-hub .hub-body {
-  display: grid;
-  grid-template-columns: minmax(320px, 360px) minmax(0, 1fr);
-  align-items: start;
+.screen.welcome-page.projects-wu .welcome-head {
   gap: 20px;
-  flex: 1;
-  width: 100%;
-  padding: 22px 28px 28px;
-}
-
-.projects-hub .hub-rail,
-.projects-hub .hub-main {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-
-.projects-hub .hub-card {
-  padding: 16px 18px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface);
-}
-
-.projects-hub .hub-section {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.projects-hub .hub-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.projects-hub .hub-section-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 12px;
-  color: var(--color-muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.projects-hub .hub-section-header .hub-section-title {
-  margin: 0;
-}
-
-.projects-hub .hub-count-pill,
-.projects-hub .hub-picked-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--track);
-  color: var(--color-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.projects-hub .hub-picked-badge {
-  background: var(--accent-soft);
-  color: var(--blue);
-}
-
-/* Cột trái: thẻ khởi tạo dự án + gợi ý kéo thả */
-.projects-hub .hub-drop-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border: 1px dashed color-mix(in srgb, var(--blue) 44%, var(--color-border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--blue) 5%, var(--panel));
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.projects-hub .hub-drop-card:hover {
-  border-color: color-mix(in srgb, var(--blue) 70%, var(--color-border));
-  background: color-mix(in srgb, var(--blue) 8%, var(--panel));
-}
-
-.projects-hub .welcome-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--color-text);
-  font-size: 13px;
-  text-align: left;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.projects-hub .welcome-row > svg {
-  flex: none;
-  color: var(--color-muted);
-  transition: color 140ms ease;
-}
-
-.projects-hub .welcome-row:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-text) 6%, transparent);
-}
-
-.projects-hub .welcome-row:hover:not(:disabled) > svg {
-  color: var(--blue);
-}
-
-.projects-hub .welcome-row:disabled {
-  opacity: 0.52;
-  cursor: not-allowed;
-}
-
-.projects-hub .hub-open-primary {
-  min-height: 38px;
-  padding: 8px 12px;
-  background: var(--button-primary);
-  color: var(--on-primary);
-  font-weight: 600;
-}
-
-.projects-hub .hub-open-primary > svg {
-  color: var(--on-primary);
-}
-
-.projects-hub .hub-open-primary:hover:not(:disabled) {
-  background: var(--button-primary-hover);
-  color: var(--on-primary);
-}
-
-.projects-hub .hub-open-primary:hover:not(:disabled) > svg {
-  color: var(--on-primary);
-}
-
-.projects-hub .hub-open-primary .welcome-kbd {
-  border-color: color-mix(in srgb, var(--on-primary) 35%, transparent);
-  background: color-mix(in srgb, var(--on-primary) 14%, transparent);
-  color: var(--on-primary);
-}
-
-.projects-hub .hub-drop-hint {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.4;
-  text-align: center;
-}
-
-.projects-hub .hub-quick-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 10px;
-}
-
-.projects-hub .hub-action-row {
-  border-color: color-mix(in srgb, var(--color-border) 65%, transparent);
-  background: color-mix(in srgb, var(--panel) 50%, var(--color-surface));
-}
-
-.projects-hub .hub-action-row:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--blue) 45%, var(--color-border));
-  background: color-mix(in srgb, var(--blue) 6%, var(--color-surface));
-}
-
-/* Engine status & error alert card */
-.hub-engine-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface);
-}
-
-.hub-engine-card.is-starting {
-  border-color: color-mix(in srgb, var(--amber) 45%, var(--color-border));
-  background: color-mix(in srgb, var(--amber) 9%, var(--color-surface));
-}
-.hub-engine-card.is-starting .readiness-dot {
-  background: var(--amber);
-  animation: hub-pulse 1.5s ease-in-out infinite;
-}
-
-.hub-engine-card.is-error {
-  border-color: color-mix(in srgb, var(--color-error-red) 55%, var(--color-border));
-  background: var(--error-soft);
-  color: var(--color-error-red);
-}
-.hub-engine-card.is-error .readiness-dot { background: var(--color-error-red); }
-
-.hub-engine-card-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.hub-engine-waiting,
-.hub-engine-detail {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.hub-engine-card.is-error .hub-engine-detail {
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--color-surface) 72%, transparent);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
-.hub-engine-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.hub-restart-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 0 12px;
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.projects-hub .hub-inline-alert {
-  margin: 0;
-  border-radius: 8px;
-  font-size: 12.5px;
-}
-
-/* Capabilities card */
-.hub-cap-list {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.hub-cap-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.hub-cap-icon {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--tone) 14%, var(--color-surface));
-  color: var(--tone);
-}
-
-.hub-cap-item strong {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.hub-cap-item p {
-  margin: 2px 0 0;
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-/* Thanh công cụ tìm kiếm / lọc / sắp xếp dự án */
-.hub-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
   margin-bottom: 14px;
 }
 
-.hub-search-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 1 1 240px;
-  min-width: 0;
+.screen.welcome-page.projects-wu .welcome-head .logo {
+  filter: drop-shadow(0 6px 18px color-mix(in srgb, var(--blue) 30%, transparent));
 }
 
-.projects-hub .hub-search-wrap > svg {
-  position: absolute;
-  left: 10px;
-  color: var(--color-muted);
-  pointer-events: none;
+.screen.welcome-page.projects-wu .welcome-head h1 {
+  font-size: 28px;
+  line-height: 1.25;
 }
 
-.hub-search-input {
-  width: 100%;
-  height: 34px;
-  padding: 0 46px 0 32px;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--panel-raised);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 12.5px;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+.screen.welcome-page.projects-wu .welcome-head p {
+  margin-top: 5px;
+  font-size: 15.5px;
+  line-height: 1.5;
 }
 
-.hub-search-input:focus {
-  outline: none;
-  border-color: var(--blue);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 22%, transparent);
-}
-
-.hub-search-clear,
-.hub-search-kbd {
-  position: absolute;
-  right: 8px;
-}
-
-.hub-search-clear {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-muted);
-}
-
-.hub-search-clear:hover {
-  background: color-mix(in srgb, var(--color-text) 10%, transparent);
-  color: var(--color-text);
-}
-
-.hub-toolbar-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.hub-filter-group {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--panel);
-  gap: 2px;
-}
-
-.hub-filter-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-muted);
+.screen.welcome-page.projects-wu .welcome-section-title {
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 0 6px;
   font-size: 12px;
-  font-weight: 500;
+  letter-spacing: .07em;
 }
 
-.hub-filter-pill:hover:not(:disabled) {
-  color: var(--color-text);
-  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+.screen.welcome-page.projects-wu .welcome-row {
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  font-size: 15.5px;
 }
 
-.hub-filter-pill.is-active {
-  background: var(--color-surface);
-  color: var(--color-text);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text) 10%, transparent);
-}
-
-.hub-pill-count {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--color-muted);
-}
-
-.hub-filter-pill.is-active .hub-pill-count {
-  color: var(--blue);
-}
-
-.hub-sort-select {
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  background: var(--panel-raised);
-  color: var(--color-text);
-  font: inherit;
+.screen.welcome-page.projects-wu .welcome-kbd {
+  padding: 3px 8px;
+  border-radius: 5px;
   font-size: 12px;
-  cursor: pointer;
 }
 
-/* Lưới Card dự án 2 cột responsive */
-.projects-wu .recent {
+/* Danh sách dự án gần đây */
+.screen.welcome-page.projects-wu .recent {
   display: grid;
   gap: 4px;
   margin: 0;
@@ -574,497 +60,261 @@ button.readiness-pill--ai:hover:not(:disabled) {
   list-style: none;
 }
 
-.projects-wu .recent.project-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
-  gap: 10px;
-}
-
-.projects-wu .project-card {
+.screen.welcome-page.projects-wu .recent > li {
   position: relative;
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
-  border: 1px solid var(--color-border);
   border-radius: 9px;
-  background: var(--panel-raised);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: background-color .14s ease;
 }
 
-.projects-wu .project-card:hover {
-  border-color: color-mix(in srgb, var(--blue) 52%, var(--color-border));
-  background: color-mix(in srgb, var(--blue) 4%, var(--panel-raised));
+.screen.welcome-page.projects-wu .recent > li:hover {
+  background: color-mix(in srgb, var(--color-text) 5%, transparent);
 }
 
-.projects-wu .project-card-open {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 6px;
+.screen.welcome-page.projects-wu .recent-open {
   flex: 1;
   min-width: 0;
-  padding: 12px 66px 12px 14px;
-  border: 0;
-  border-radius: 8px;
+}
+
+.screen.welcome-page.projects-wu .recent > li:hover .recent-open {
   background: transparent;
 }
 
-.projects-wu .project-card:hover .project-card-open {
-  background: transparent;
+/* Chặn styles.css (.recent button:hover:not(:disabled)) tạo bóng/nhấc nút bên trong hàng dự án. */
+.screen.welcome-page.projects-wu .recent button:hover:not(:disabled) {
+  box-shadow: none;
+  transform: none;
 }
 
-.project-card-top {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.projects-hub .project-card-top > svg {
-  flex: none;
-  color: var(--blue);
-}
-
-.project-card-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--color-text);
-}
-
-.projects-wu.projects-hub .project-card-path {
-  display: block;
-  flex: none;
-  max-width: 100%;
-  overflow: hidden;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.project-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.project-status-chip {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--track);
-  color: var(--color-muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.project-status-chip.is-indexed {
-  background: color-mix(in srgb, var(--green) 14%, var(--color-surface));
-  color: var(--green);
-}
-
-.project-git-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--teal) 12%, var(--color-surface));
-  color: var(--teal);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-}
-
-.projects-wu.projects-hub .projects-recent-warn {
-  flex: none;
-  color: var(--amber);
-  font-size: 11px;
-}
-
-.recent-dot {
-  width: 7px;
-  height: 7px;
+.screen.welcome-page.projects-wu .recent-dot {
+  width: 8px;
+  height: 8px;
   flex: none;
   border-radius: 50%;
-  border: 1.5px solid color-mix(in srgb, var(--color-muted) 55%, transparent);
+  border: 1.8px solid color-mix(in srgb, var(--color-muted) 55%, transparent);
   background: transparent;
 }
-.recent-dot.is-indexed {
+
+.screen.welcome-page.projects-wu .recent-dot.is-indexed {
   border-color: var(--green);
   background: var(--green);
 }
 
-.project-card-actions {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+.screen.welcome-page.projects-wu .recent-identity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
 }
 
-.recent-row-actions {
+.screen.welcome-page.projects-wu .recent-identity b {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15.5px;
+  font-weight: 500;
+}
+
+.screen.welcome-page.projects-wu .recent-identity .mono {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.screen.welcome-page.projects-wu .projects-recent-date {
+  flex: none;
+  color: var(--color-muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.screen.welcome-page.projects-wu .projects-recent-warn {
+  flex: none;
+  font-size: 12.5px;
+}
+
+.screen.welcome-page.projects-wu .recent-row-actions {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  min-width: 50px;
-  gap: 2px;
+  min-width: 72px;
+  gap: 4px;
+  padding-right: 8px;
 }
 
-.recent-joined-slot {
+.screen.welcome-page.projects-wu .recent-joined-slot {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  font-size: 11px;
+  width: 32px;
+  height: 32px;
+  font-size: 14px;
   color: var(--green);
-  opacity: 0.8;
+  opacity: .8;
 }
 
-.projects-wu .recent-remove {
+.screen.welcome-page.projects-wu .recent-remove {
   display: inline-grid;
   place-items: center;
-  width: 24px;
+  width: 32px;
   min-width: 0;
-  height: 24px;
+  height: 32px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--color-muted);
-  transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
+  transition: opacity .15s ease, background-color .15s ease, color .15s ease;
 }
 
-.projects-wu .recent-join { opacity: 0.7; }
-.projects-wu .recent-delete { opacity: 0.42; }
-.projects-wu .recent > li:is(:hover, :focus-within) .recent-remove { opacity: 1; }
-.projects-wu .recent-join:hover:not(:disabled) {
+/* Nút thêm vào Graph chung luôn hiện nhẹ; nút Xóa rõ hơn khi rê chuột/focus. */
+.screen.welcome-page.projects-wu .recent-join { opacity: .62; }
+.screen.welcome-page.projects-wu .recent-delete { opacity: .35; }
+.screen.welcome-page.projects-wu .recent > li:is(:hover, :focus-within) .recent-remove { opacity: 1; }
+.screen.welcome-page.projects-wu .recent-join:hover:not(:disabled) {
   background: color-mix(in srgb, var(--violet) 14%, transparent);
   color: var(--violet);
 }
-.projects-wu .recent-remove:hover:not(:disabled) {
+.screen.welcome-page.projects-wu .recent-remove:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-text) 10%, transparent);
   color: var(--color-text);
 }
-.projects-wu .recent-remove svg { width: 13px; height: 13px; }
-.projects-wu .recent-open:focus-visible,
-.projects-wu .recent-remove:focus-visible { outline-offset: -2px; }
+.screen.welcome-page.projects-wu .recent-remove svg { width: 17px; height: 17px; }
+.screen.welcome-page.projects-wu .recent-open:focus-visible,
+.screen.welcome-page.projects-wu .recent-remove:focus-visible { outline-offset: -2px; }
 
-/* Empty Guide 3 bước */
-.empty-guide {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 18px 16px;
-  border: 1px dashed var(--color-border);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--panel) 55%, var(--color-surface));
-}
-
-.empty-guide-head h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.empty-guide-head p {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-}
-
-.empty-guide-steps {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.empty-guide-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-surface);
-}
-
-.empty-guide-num {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--blue);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.empty-guide-copy strong {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.empty-guide-copy p {
-  margin: 3px 0 0;
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
-.empty-guide-cta {
+/* Graph chung */
+.screen.welcome-page.projects-wu .welcome-global-bar {
   display: flex;
   align-items: center;
+  gap: 16px;
+  margin-bottom: 6px;
+  padding: 2px 10px;
 }
-
-.empty-guide-btn {
+.screen.welcome-page.projects-wu .welcome-global-bar p {
+  flex: 1;
+  margin: 0;
+  font-size: 14.5px;
+}
+.screen.welcome-page.projects-wu .welcome-global-bar button {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-height: 36px;
   padding: 0 16px;
-  border-radius: 7px;
-  font-size: 13px;
+  border-radius: 8px;
+  font-size: 14px;
 }
-
-.projects-hub .hub-no-match,
-.projects-hub .hub-list-error,
-.projects-hub .hub-loading {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 16px 8px;
-}
-
-.hub-no-match p,
-.hub-list-error p {
-  margin: 0;
-  font-size: 12.5px;
-}
-
-/* Graph chung */
-.projects-hub .global-member-list > li {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
-  border-radius: 7px;
-  background: var(--panel-raised);
-  padding-right: 6px;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.projects-hub .global-member-list > li:hover {
-  border-color: color-mix(in srgb, var(--blue) 40%, var(--color-border));
-  background: color-mix(in srgb, var(--color-text) 4%, var(--panel-raised));
-}
-
-.projects-hub .recent-identity {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.projects-hub .recent-identity b {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-}
-
-.projects-hub .recent-identity .mono {
-  max-width: 100%;
-  overflow: hidden;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.welcome-global-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.welcome-global-bar p {
-  flex: 1;
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.welcome-global-bar button {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 0 12px;
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.welcome-global-bar button:disabled {
+.screen.welcome-page.projects-wu .welcome-global-bar button:disabled {
   background: var(--track);
   color: var(--color-muted);
   border-color: var(--color-border);
-  opacity: 0.72;
+  opacity: .72;
   cursor: not-allowed;
 }
+.screen.welcome-page.projects-wu .global-member { cursor: pointer; }
+.screen.welcome-page.projects-wu .global-member input { flex: none; width: 16px; height: 16px; margin: 0; }
 
-.projects-wu .global-member {
-  flex: 1;
-  min-width: 0;
-  cursor: pointer;
+/* Trạng thái trống, thông báo và form clone */
+.screen.welcome-page.projects-wu .panel-empty {
+  padding: 8px 12px;
+  font-size: 14.5px;
 }
 
-.projects-wu .global-member input {
-  flex: none;
-  margin: 0;
+.screen.welcome-page.projects-wu .inline-message {
+  padding: 10px 14px;
+  border-radius: 9px;
+  font-size: 14px;
 }
 
-/* Clone form inline */
-.projects-clone {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--color-border);
-}
-
-.projects-clone label {
-  display: grid;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.projects-clone p {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-.projects-wu .projects-clone input {
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--panel-raised);
-  color: var(--color-text);
-  font: inherit;
-}
-
-.projects-clone .row {
+.screen.welcome-page.projects-wu .projects-engine-alert {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 14px;
 }
 
-.projects-clone button {
-  min-height: 30px;
-  border-radius: 6px;
+.screen.welcome-page.projects-wu .projects-engine-alert-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-/* Ghi đè .recent button:hover:not(:disabled) từ styles.css (0,3,1) để nút trong card không bật nổi/đổ bóng khi rê chuột. */
-.projects-hub .recent button:hover:not(:disabled) {
-  transform: none;
-  box-shadow: none;
+.screen.welcome-page.projects-wu .projects-engine-alert button {
+  flex: none;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 13.5px;
 }
 
-/* Fullscreen drag-and-drop overlay */
-.hub-drop-overlay {
+.screen.welcome-page.projects-wu .projects-clone {
+  display: grid;
+  gap: 10px;
+  margin: 12px 10px 0;
+}
+.screen.welcome-page.projects-wu .projects-clone label { display: grid; gap: 8px; font-size: 14.5px; }
+.screen.welcome-page.projects-wu .projects-clone p { margin: 0; font-size: 13.5px; }
+.screen.welcome-page.projects-wu .projects-clone input { height: 38px; padding: 0 12px; border-radius: 8px; font-size: 14px; }
+.screen.welcome-page.projects-wu .projects-clone button { min-height: 34px; padding: 0 14px; border-radius: 8px; font-size: 14px; }
+
+/* Lớp phủ kéo & thả thư mục (chỉ hiện khi kéo file vào cửa sổ) */
+.projects-drop-overlay {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: 60;
   display: grid;
   place-items: center;
   padding: 24px;
-  background: color-mix(in srgb, var(--color-bg) 78%, transparent);
+  background: color-mix(in srgb, var(--color-surface) 82%, transparent);
   backdrop-filter: blur(4px);
   pointer-events: none;
 }
 
-.hub-drop-overlay-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.projects-drop-overlay-card {
+  display: grid;
+  justify-items: center;
   gap: 10px;
   max-width: 440px;
   padding: 32px 36px;
   border: 2px dashed var(--blue);
-  border-radius: 14px;
-  background: var(--color-surface);
+  border-radius: 16px;
+  background: var(--panel);
   color: var(--color-text);
-  box-shadow: var(--shadow);
   text-align: center;
 }
 
-.projects-hub .hub-drop-overlay-card > svg {
-  color: var(--blue);
-}
+.screen.welcome-page.projects-wu .projects-drop-overlay-card > svg { color: var(--blue); }
+.screen.welcome-page.projects-wu .projects-drop-overlay-card strong { font-size: 17px; }
+.screen.welcome-page.projects-wu .projects-drop-overlay-card p { margin: 0; color: var(--color-muted); font-size: 14px; }
 
-.hub-drop-overlay-card strong {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.hub-drop-overlay-card p {
-  margin: 0;
-  color: var(--color-muted);
-  font-size: 12.5px;
-}
-
-@keyframes hub-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-
-@media (max-width: 880px) {
-  .projects-hub .hub-hero {
-    padding: 16px 18px;
+@media (max-width: 760px) {
+  .screen.welcome-page.projects-wu .welcome {
+    padding: 28px 20px;
+    gap: 22px;
   }
-  .projects-hub .hub-body {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 16px 18px 24px;
-  }
+  .screen.welcome-page.projects-wu .welcome-head h1 { font-size: 22px; }
+  .screen.welcome-page.projects-wu .welcome-head p { font-size: 13.5px; }
+  .screen.welcome-page.projects-wu .welcome-row { font-size: 14px; min-height: 38px; }
+  .screen.welcome-page.projects-wu .recent-identity b { font-size: 14px; }
+  .screen.welcome-page.projects-wu .projects-engine-alert { flex-direction: column; align-items: flex-start; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .readiness-pill--starting .readiness-dot,
-  .hub-engine-card.is-starting .readiness-dot {
-    animation: none;
-  }
-  .projects-hub .hub-drop-card,
-  .projects-hub .welcome-row,
-  .projects-wu .project-card,
-  .projects-wu .recent-remove,
-  .hub-search-input,
-  .projects-hub .global-member-list > li {
+  .screen.welcome-page.projects-wu .recent > li,
+  .screen.welcome-page.projects-wu .recent-remove {
     transition: none;
   }
 }
