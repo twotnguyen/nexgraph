@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from nexgraph_engine.analysis.db.conceptual import build_conceptual_model
+from nexgraph_engine.analysis.db.dependency import build_dependency_order
 from nexgraph_engine.analysis.db.dictionary import build_data_dictionary
 from nexgraph_engine.analysis.db.service import (
     ProtectedTableError,
@@ -51,6 +52,14 @@ def database_dictionary(project_id: str, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
         keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
         return build_data_dictionary(get_db_schema(store, info.path, keep_file=keep))
+
+
+@router.get("/dependency-order")
+def database_dependency_order(project_id: str, request: Request) -> dict:
+    """Phụ thuộc và thứ tự: hạng topo, thứ tự tạo/xoá bảng, vòng khoá ngoại, fan-in/fan-out."""
+    with open_store(request, project_id) as (store, info):
+        keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
+        return build_dependency_order(get_db_schema(store, info.path, keep_file=keep))
 
 
 @router.get("/table/{table_id:path}/usage")

@@ -12,6 +12,7 @@ import type { PrAvailability, PrDetail, PrList } from '@nexgraph/contracts/graph
 import type {
   DbConceptualModel,
   DbDataDictionary,
+  DbDependencyOrder,
   DbDiagnostic,
   DbExportOptions,
   DbExportResult,
@@ -159,6 +160,9 @@ export class EngineApi {
   }
   dbDictionary(pid: string): Promise<DbDataDictionary> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/dictionary`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbDependencyOrder(pid: string): Promise<DbDependencyOrder> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/dependency-order`, undefined, AbortSignal.timeout(30_000))
   }
   dbExport(pid: string, opts: DbExportOptions): Promise<DbExportResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/database/export-html`, opts, AbortSignal.timeout(60_000))

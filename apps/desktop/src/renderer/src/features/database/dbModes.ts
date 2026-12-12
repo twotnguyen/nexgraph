@@ -7,7 +7,7 @@ import type { IconName } from '../../shared/ui/icons'
  *
  * Nhãn và gợi ý là hàm để đổi theo ngôn ngữ ngay lúc vẽ (`tr()` đọc ngôn ngữ hiện tại).
  */
-export type DbModeId = 'physical' | 'conceptual' | 'relational' | 'dictionary'
+export type DbModeId = 'physical' | 'conceptual' | 'dependency' | 'cascade' | 'relational' | 'dictionary'
 
 export type DbModeGroupId = 'structure' | 'behavior' | 'docs'
 
@@ -48,6 +48,22 @@ export const DB_MODES: readonly DbModeDef[] = [
     canvas: true,
     label: () => tr('ERD khái niệm'),
     hint: () => tr('Dùng khi: vẽ ERD đúng kiểu giáo trình, chỉ thực thể, quan hệ và bản số')
+  },
+  {
+    id: 'dependency',
+    group: 'structure',
+    icon: 'flows',
+    canvas: true,
+    label: () => tr('Phụ thuộc'),
+    hint: () => tr('Dùng khi: biết bảng nào tạo trước, xoá trước, bảng nào là trung tâm và có vòng khoá ngoại không')
+  },
+  {
+    id: 'cascade',
+    group: 'structure',
+    icon: 'tree',
+    canvas: false,
+    label: () => tr('Xoá dây chuyền'),
+    hint: () => tr('Dùng khi: xem điều gì xảy ra với dữ liệu liên quan khi xoá một bản ghi (CASCADE, RESTRICT, SET NULL)')
   },
   {
     id: 'relational',

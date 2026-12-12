@@ -252,3 +252,79 @@ def test_api_database_new_views_hide_protected_sources_and_handle_empty_projects
         body = api.get(f"/v1/projects/{epid}/database/{path}").json()
         assert body["status"] == "empty"
         assert body.get("entities", body.get("tables")) == []
+
+
+def test_api_database_dependency_order_and_delete_tree_data(api, tmp_path: Path):
+    repo = tmp_path / "dependency_repo"
+    (repo / "db").mkdir(parents=True)
+    (repo / "db" / "schema.sql").write_text(
+        """
+        CREATE TABLE public.users (id uuid PRIMARY KEY);
+        CREATE TABLE public.orders (
+            id uuid PRIMARY KEY,
+            user_id uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT
+        );
+        CREATE TABLE public.order_items (
+            id uuid PRIMARY KEY,
+            order_id uuid NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE
+        );
+        CREATE TABLE public.audit_logs (
+            id uuid PRIMARY KEY,
+            order_id uuid REFERENCES public.orders(id) ON DELETE SET NULL
+        );
+        """,
+        encoding="utf-8",
+    )
+    (repo / "db" / "private_billing.sql").write_text(
+        "CREATE TABLE billing.secrets (id uuid PRIMARY KEY, order_id uuid NOT NULL REFERENCES public.orders(id));",
+        encoding="utf-8",
+    )
+    pid = api.open(repo)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    r = api.get(f"/v1/projects/{pid}/database/dependency-order")
+    assert r.status_code == 200, r.text
+    order = r.json()
+    assert order["status"] == "ready"
+    assert [t["full_name"] for t in order["tables"] if t["rank"] == 0] == ["public.users"]
+    rank = {t["full_name"]: t["rank"] for t in order["tables"]}
+    assert rank == {
+        "public.users": 0,
+        "public.orders": 1,
+        "public.audit_logs": 2,
+        "public.order_items": 2,
+        "billing.secrets": 2,
+    }
+    names = {t["id"]: t["full_name"] for t in order["tables"]}
+    create = [names[i] for i in order["create_order"]]
+    assert create.index("public.users") < create.index("public.orders") < create.index("public.order_items")
+    assert [names[i] for i in order["drop_order"]][-1] == "public.users"
+    assert order["cycles"] == []
+
+    # Dữ liệu cây xoá dây chuyền khi xoá một đơn hàng: CASCADE tới order_items, SET NULL ở audit_logs, bảng khác chặn bằng NO ACTION.
+    usage = api.get(f"/v1/projects/{pid}/database/table/db:public.orders/usage").json()["delete_impact"]
+    assert [(x["full_name"], x["parent_id"], x["on_delete"]) for x in usage["cascades_to"]] == [
+        ("public.order_items", "db:public.orders", "CASCADE")
+    ]
+    assert {(x["full_name"], x["on_delete"]) for x in usage["blocked_by"]} == {("billing.secrets", "NO ACTION")}
+    assert [(x["full_name"], x["on_delete"]) for x in usage["nullifies"]] == [("public.audit_logs", "SET NULL")]
+
+    # SourcePolicy: bảng thuộc nguồn bị chặn không xuất hiện ở thứ tự, cạnh, hạng hay fan-in.
+    (repo / ".gitignore").write_text("db/private_billing.sql\n", encoding="utf-8")
+    hidden = api.get(f"/v1/projects/{pid}/database/dependency-order", headers={"X-NexGraph-Audience": "model"}).json()
+    assert "billing" not in str(hidden) and "secrets" not in str(hidden)
+    assert {t["full_name"] for t in hidden["tables"]} == {
+        "public.users",
+        "public.orders",
+        "public.order_items",
+        "public.audit_logs",
+    }
+    assert {t["full_name"]: t["fan_in"] for t in hidden["tables"]}["public.orders"] == 2
+
+    empty = tmp_path / "no_db_repo_dep"
+    empty.mkdir()
+    (empty / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
+    epid = api.open(empty)["project_id"]
+    assert api.index(epid)["state"] == "done"
+    body = api.get(f"/v1/projects/{epid}/database/dependency-order").json()
+    assert body["status"] == "empty" and body["tables"] == [] and body["create_order"] == []

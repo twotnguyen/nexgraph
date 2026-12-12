@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from nexgraph_engine.analysis.db.dependency import build_dependency_order
 from nexgraph_engine.analysis.db.service import (
     ProtectedTableError,
     get_db_diagnostics,
@@ -265,3 +266,62 @@ def test_offline_diagram_design_export_all_formats(tmp_path: Path, index_project
     assert "CREATE TABLE public.orders" in res_sql["content"]
     assert "ON DELETE CASCADE" in res_sql["content"]
     assert "CREATE INDEX idx_orders_customer" in res_sql["content"]
+
+
+def test_delete_impact_entries_carry_their_parent_table_and_action(tmp_path: Path, index_project):
+    """Cây "Xoá dây chuyền" dựng từ `parent_id`: mỗi khoá ngoại chỉ có một bảng cha nên cây luôn xác định."""
+    root = tmp_path / "impact_tree_repo"
+    (root / "db").mkdir(parents=True)
+    (root / "db" / "schema.sql").write_text("-- placeholder\n", encoding="utf-8")
+    (root / "db" / "billing.sql").write_text("-- placeholder\n", encoding="utf-8")
+    store, _, _ = index_project(root)
+    _seed_commerce_schema(store)
+
+    impact = get_table_usage(store, root, "db:public.customers")["delete_impact"]
+    assert [(x["full_name"], x["parent_id"], x["on_delete"]) for x in impact["cascades_to"]] == [
+        ("public.orders", "db:public.customers", "CASCADE"),
+        ("public.order_items", "db:public.orders", "CASCADE"),
+    ]
+    # `billing.invoices.order_id` RESTRICT vào `orders` (bảng con của một nhánh CASCADE), không phải vào bảng gốc.
+    assert [(x["full_name"], x["via_column"], x["parent_id"], x["on_delete"]) for x in impact["blocked_by"]] == [
+        ("billing.invoices", "order_id", "db:public.orders", "RESTRICT")
+    ]
+    assert [(x["full_name"], x["via_column"], x["parent_id"], x["on_delete"]) for x in impact["nullifies"]] == [
+        ("billing.invoices", "reviewer_id", "db:public.customers", "SET NULL")
+    ]
+
+
+def test_dependency_order_on_real_schema_agrees_with_fk_cycle_diagnostic(tmp_path: Path, index_project):
+    root = tmp_path / "dependency_repo"
+    (root / "db").mkdir(parents=True)
+    (root / "db" / "schema.sql").write_text("-- placeholder\n", encoding="utf-8")
+    (root / "db" / "billing.sql").write_text("-- placeholder\n", encoding="utf-8")
+    store, _, _ = index_project(root)
+    _seed_commerce_schema(store)
+
+    order = build_dependency_order(get_db_schema(store, root))
+    rank = {t["full_name"]: t["rank"] for t in order["tables"]}
+    assert rank == {
+        "public.audit_nopk": 0,
+        "public.customers": 0,
+        # Vòng cycle_a <-> cycle_b không phụ thuộc bảng nào ngoài vòng nên ở hạng 0.
+        "public.cycle_a": 0,
+        "public.cycle_b": 0,
+        "public.orders": 1,
+        "billing.invoices": 2,
+        "public.order_items": 2,
+    }
+    # Hai thuật toán độc lập (Tarjan đệ quy của chẩn đoán, Tarjan lặp của góc nhìn) phải cho cùng các bảng trong vòng.
+    cycle_tables = {
+        t["full_name"]
+        for cycle in order["cycles"]
+        for t in order["tables"]
+        if t["id"] in cycle
+    }
+    diagnosed = {
+        part
+        for d in get_db_diagnostics(store, root)
+        if d["rule"] == "fk_cycle"
+        for part in d["id"].removeprefix("diag:fk_cycle:").split(",")
+    }
+    assert cycle_tables == diagnosed == {"public.cycle_a", "public.cycle_b"}
