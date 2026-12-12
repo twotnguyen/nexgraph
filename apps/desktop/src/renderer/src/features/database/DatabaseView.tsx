@@ -21,10 +21,12 @@ import { DB_MODES, DEFAULT_DB_MODE, readStoredMode, storeMode, type DbModeId } f
 import { PhysicalErdMode } from './modes/PhysicalErdMode'
 import './database.css'
 
-// Ba chế độ mới tải lười: người chỉ xem ERD vật lý không phải nạp mã của chúng.
+// Các chế độ ngoài ERD vật lý tải lười: người chỉ xem ERD vật lý không phải nạp mã của chúng.
 const ConceptualErdMode = lazy(() => import('./modes/ConceptualErdMode').then((m) => ({ default: m.ConceptualErdMode })))
 const RelationalSchemaMode = lazy(() => import('./modes/RelationalSchemaMode').then((m) => ({ default: m.RelationalSchemaMode })))
 const DataDictionaryMode = lazy(() => import('./modes/DataDictionaryMode').then((m) => ({ default: m.DataDictionaryMode })))
+const DependencyMode = lazy(() => import('./modes/DependencyMode').then((m) => ({ default: m.DependencyMode })))
+const CascadeTreeMode = lazy(() => import('./modes/CascadeTreeMode').then((m) => ({ default: m.CascadeTreeMode })))
 
 export interface DatabaseViewProps {
   projectId: string
@@ -304,6 +306,15 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
       storeMode(projectId, next)
     },
     [projectId]
+  )
+
+  // Từ góc nhìn khác nhảy sang ERD vật lý với đúng bảng đó đang được chọn (Inspector mở sẵn).
+  const handleOpenPhysical = useCallback(
+    (tableId: string) => {
+      handleSelectTable(tableId)
+      handleSelectMode('physical')
+    },
+    [handleSelectTable, handleSelectMode]
   )
 
   const handleSelectTableFromInspector = (tableId: string) => {
@@ -730,6 +741,34 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   inspectorOpen={inspectorOpen}
                   onSelectTable={handleSelectTable}
                   onClearSelection={handleClearSelection}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'dependency' && (
+                <DependencyMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  schemaFilter={schemaFilter}
+                  query={query}
+                  selectedTableId={selectedTableId}
+                  paperMode={paperMode}
+                  theme={theme}
+                  fitSeq={fitSeq}
+                  inspectorOpen={inspectorOpen}
+                  onSelectTable={handleSelectTable}
+                  onOpenPhysical={handleOpenPhysical}
+                  onClearSelection={handleClearSelection}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'cascade' && (
+                <CascadeTreeMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  tables={filteredTables}
+                  relations={filteredRelations}
+                  selectedTableId={selectedTableId}
+                  onSelectTable={handleSelectTable}
                   onResetFilters={handleResetFilters}
                 />
               )}

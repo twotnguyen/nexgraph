@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { DbConceptualModel, DbDataDictionary } from '@nexgraph/contracts/db-types'
+import type { DbConceptualModel, DbDataDictionary, DbDependencyOrder } from '@nexgraph/contracts/db-types'
 import { errorMsg } from '../../../shared/lib/errorText'
 import type { Message } from '../../../shared/lib/messages'
 
@@ -7,6 +7,7 @@ import type { Message } from '../../../shared/lib/messages'
 export interface DbDataKinds {
   conceptual: DbConceptualModel
   dictionary: DbDataDictionary
+  dependencyOrder: DbDependencyOrder
 }
 
 export interface DbData<T> {

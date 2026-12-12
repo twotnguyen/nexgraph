@@ -77,6 +77,7 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
   on('db:diagnostics', (pid: string) => api().dbDiagnostics(pid))
   on('db:conceptual', (pid: string) => api().dbConceptual(pid))
   on('db:dictionary', (pid: string) => api().dbDictionary(pid))
+  on('db:dependency-order', (pid: string) => api().dbDependencyOrder(pid))
   on('db:export', async (pid: string, opts?: Omit<DbExportOptions, 'out_dir'>) => {
     const root = await rootOf(pid)
     const format: DbExportFormat = opts?.format && VALID_FORMATS.has(opts.format) ? opts.format : 'html'

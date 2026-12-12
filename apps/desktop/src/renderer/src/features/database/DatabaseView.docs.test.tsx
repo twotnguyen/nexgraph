@@ -216,13 +216,15 @@ function mount(mode: string | null, over: Record<string, unknown> = {}) {
   return database
 }
 
-describe('DatabaseView: bốn góc nhìn', () => {
-  it('thanh chọn có bốn chế độ chia hai nhóm Cấu trúc và Tài liệu', async () => {
+describe('DatabaseView: các góc nhìn', () => {
+  it('thanh chọn có sáu chế độ chia hai nhóm Cấu trúc và Tài liệu', async () => {
     mount(null)
     const tablist = await screen.findByRole('tablist', { name: 'Chọn góc nhìn sơ đồ cơ sở dữ liệu' })
     expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual([
       'ERD vật lý',
       'ERD khái niệm',
+      'Phụ thuộc',
+      'Xoá dây chuyền',
       'Lược đồ quan hệ',
       'Từ điển dữ liệu'
     ])

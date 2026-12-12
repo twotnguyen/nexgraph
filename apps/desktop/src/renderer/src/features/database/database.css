@@ -1673,6 +1673,346 @@
   font-size: 12.5px;
 }
 
+/* ---------- Phụ thuộc và thứ tự, Xoá dây chuyền (PR-C1) ---------- */
+.db-view .db-dep-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--db-divider);
+  background: var(--db-paper);
+  color: var(--db-ink);
+  font-size: 12px;
+}
+
+.db-view .db-dep-stats {
+  color: var(--db-muted);
+}
+
+.db-view .db-dep-selected {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.db-view .db-dep-bar-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.db-view .db-dep-cycles,
+.db-view .db-dep-hint {
+  margin: 0;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--db-divider);
+  font-size: 12px;
+}
+
+.db-view .db-dep-cycles {
+  border-left: 3px solid var(--db-warn);
+  background: color-mix(in srgb, var(--db-warn) 12%, var(--db-paper));
+  color: var(--db-ink);
+}
+
+.db-view .db-dep-hint {
+  background: var(--db-paper);
+  color: var(--db-muted);
+}
+
+.db-view .db-dep-node {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 176px;
+  height: 40px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--db-border);
+  border-radius: 8px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.db-view .db-dep-node.is-selected {
+  border-color: var(--db-accent);
+  box-shadow: 0 0 0 1px var(--db-accent);
+}
+
+/* Vòng khoá ngoại: nét đứt màu cảnh báo, kèm chữ ở đường nối nên không chỉ dựa vào màu. */
+.db-view .db-dep-node.is-cycle {
+  border-style: dashed;
+  border-color: var(--db-warn);
+}
+
+.db-view .db-dep-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-dep-badge,
+.db-view .db-dep-legend-badge {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--db-chip-border);
+  border-radius: 9px;
+  color: var(--db-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.db-view .db-dep-mark {
+  flex: none;
+  color: var(--db-muted);
+  font-size: 13px;
+}
+
+.db-view .react-flow .react-flow__node.react-flow__node-depBand {
+  pointer-events: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.db-view .db-dep-band {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border-top: 1px dashed var(--db-border);
+  border-bottom: 1px dashed var(--db-border);
+}
+
+.db-view .db-dep-band-label {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--db-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.db-view .db-dep-band-label small {
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.db-view .db-dep-edge .react-flow__edge-path {
+  stroke: var(--db-muted);
+  fill: none;
+}
+
+.db-view .db-dep-edge.is-cycle .react-flow__edge-path {
+  stroke: var(--db-warn);
+}
+
+.db-view .db-dep-edge.is-highlighted .react-flow__edge-path {
+  stroke: var(--db-accent);
+}
+
+.db-view .db-dep-cycle-label {
+  fill: var(--db-warn);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--db-paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.db-view .db-dep-list {
+  border-top: 1px solid var(--db-divider);
+  background: var(--db-paper);
+  color: var(--db-ink);
+  font-size: 12px;
+}
+
+.db-view .db-dep-list summary {
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.db-view .db-dep-list ol {
+  max-height: 180px;
+  margin: 0;
+  padding: 2px 14px 8px 38px;
+  overflow: auto;
+}
+
+.db-view .db-dep-list li.is-selected {
+  font-weight: 700;
+}
+
+.db-view .db-dep-list-rank {
+  margin-left: 8px;
+  color: var(--db-muted);
+}
+
+.db-view .db-cascade-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-cascade-picker select {
+  max-width: 260px;
+  padding: 4px 8px;
+  border: 1px solid var(--db-border);
+  border-radius: 6px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font: inherit;
+}
+
+.db-view .db-cascade-picker select:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-cascade-verdict {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--db-border);
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: var(--db-card);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.db-view .db-cascade-verdict.is-blocked {
+  border-left-color: var(--db-ink);
+}
+
+.db-view .db-cascade-verdict.is-cascades {
+  border-left-color: var(--db-accent);
+}
+
+.db-view .db-cascade-verdict.is-nullifies {
+  border-left-color: var(--db-warn);
+}
+
+.db-view .db-cascade-verdict.is-free {
+  border-left-color: var(--db-muted);
+}
+
+.db-view .db-cascade-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 0 12px;
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-cascade-tree {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.db-view .db-cascade-root {
+  margin: 0 0 4px;
+}
+
+.db-view .db-cascade-branch {
+  margin: 0;
+  padding: 0 0 0 22px;
+  border-left: 1px solid var(--db-hairline);
+  list-style: none;
+}
+
+.db-view .db-cascade-item {
+  padding: 1px 0;
+}
+
+.db-view .db-cascade-tag {
+  display: inline-block;
+  min-width: 88px;
+  margin-right: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--db-chip-border);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.db-view .db-cascade-item.is-cascade > .db-cascade-tag {
+  border-color: var(--db-accent);
+  color: var(--db-accent);
+}
+
+.db-view .db-cascade-item.is-nullify > .db-cascade-tag {
+  border-color: var(--db-warn);
+  border-style: dashed;
+  color: var(--db-warn);
+}
+
+.db-view .db-cascade-item.is-blocked > .db-cascade-tag {
+  border-color: var(--db-ink);
+  color: var(--db-ink);
+  font-weight: 700;
+}
+
+.db-view .db-cascade-glyph {
+  margin-right: 6px;
+  color: var(--db-muted);
+}
+
+.db-view .db-cascade-note {
+  margin-left: 8px;
+  color: var(--db-muted);
+  font-family: var(--font-sans, inherit);
+  font-size: 11px;
+}
+
+.db-view button.db-cascade-reroot {
+  margin-left: 8px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--db-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.db-view button.db-cascade-reroot:hover {
+  border-color: var(--db-border);
+  color: var(--db-ink);
+}
+
+.db-view button.db-cascade-reroot:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-cascade-empty {
+  margin: 4px 0;
+  color: var(--db-muted);
+  font-family: var(--font-sans, inherit);
+  font-size: 12px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .db-view .db-table-node,
   .db-view .db-fk-edge .react-flow__edge-path {
