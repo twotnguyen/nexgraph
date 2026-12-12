@@ -127,6 +127,8 @@ def test_nestjs_di_config_keys_and_orm_tables_end_to_end(tmp_path: Path):
             )
         }
         assert ("src/orders.entity.ts::OrderEntity#class", "USES_TYPE", "orm.entity_table") in orm_edges
-        assert ("src/orders.service.ts::OrdersService.findAll#method", "REFERENCES", "orm.query_table") in orm_edges
+        # PR-0 (remote): code_links chạy trước và phát reads_table cho SQL thô; cạnh orm.query_table
+        # trùng (nguồn, đích, loại, dòng) bị dedup ở tầng store nên chỉ còn subtype chuẩn reads_table.
+        assert ("src/orders.service.ts::OrdersService.findAll#method", "REFERENCES", "reads_table") in orm_edges
     finally:
         conn.close()
