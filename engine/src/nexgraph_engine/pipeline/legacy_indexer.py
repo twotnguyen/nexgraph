@@ -17,7 +17,12 @@ from typing import Any, Literal
 from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 
 from nexgraph_engine.pipeline.clustering import detect_communities
-from nexgraph_engine.indexing.cross_layer import enrich_di_bindings, link_config_and_orm, link_http_routes_in_store
+from nexgraph_engine.indexing.cross_layer import (
+    enrich_di_bindings,
+    link_config_and_orm,
+    link_framework_patterns,
+    link_http_routes_in_store,
+)
 from nexgraph_engine.indexing.dart.extractor import FileExtraction, extract_dart
 from nexgraph_engine.core.ids import REPOSITORY_ID, directory_node_id, file_node_id
 from nexgraph_engine.indexing.docs import media
@@ -351,6 +356,7 @@ class Indexer:
             try:
                 link_http_routes_in_store(store, self.root)
                 link_config_and_orm(store, self.root)
+                link_framework_patterns(store, self.root)
                 store.commit()
             except sqlite3.Error:
                 raise

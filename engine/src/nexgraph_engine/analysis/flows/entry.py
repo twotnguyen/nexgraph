@@ -8,7 +8,7 @@ from pathlib import Path
 
 MAIN_NAME_RE = re.compile(r"^(main|__main__|bootstrap|lambda_handler|handler)$")
 ROUTE_RE = re.compile(
-    r"^@?\w*\.?(get|post|put|delete|patch|route|all)\b|^@(Get|Post|Put|Delete|Patch|All|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping)\b",
+    r"^@?\w*\.?(get|post|put|delete|patch|route|all)\b|^@(Get|Post|Put|Delete|Patch|All|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|Controller|HttpGet|HttpPost|HttpPut|HttpDelete|HttpPatch)\b",
     re.IGNORECASE,
 )
 _MOCK_PATCH_RE = re.compile(r"^@(?:[\w.]*\.)?mock\.patch(?:\.\w+)?\b|^@patch(?:\.\w+)?\b")
@@ -17,6 +17,12 @@ EVENT_RE = re.compile(
     r"^@(Subscribe|SubscribeMessage|EventPattern|MessagePattern|OnEvent|Cron|Interval|KafkaListener|\w+\.(task|on_event|middleware|exception_handler))\b"
 )
 EVENT_NAME_RE = re.compile(r"^(on_|handle_|on[A-Z])")
+_NEXT_ROUTE_PATH_RE = re.compile(r"(?:^|/)app(?:/[^/]+)*/route\.[cm]?[jt]sx?$")
+_NEXT_PAGE_PATH_RE = re.compile(r"(?:^|/)app(?:/[^/]+)*/(?:page|layout)\.[cm]?[jt]sx?$")
+_NEXT_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
+_USE_SERVER_DIRECTIVE_RE = re.compile(r"""^\s*['"]use server['"]\s*;?$""")
+_EXPRESS_REGISTER_RE = re.compile(r"\b(?:app|router)\s*\.\s*(?:get|post|put|delete|patch|all|use)\s*\([^;\n]*\b")
+_FLUTTER_ROUTE_CALL_RE = re.compile(r"\b(?:GoRoute|MaterialApp)\b")
 
 
 @dataclass(frozen=True)
@@ -108,7 +114,15 @@ def detect_entry_points(conn: sqlite3.Connection, root: Path, *, only_temp_pks: 
                  AND c_in.ma_nut_dich = n.ma_nut
                  AND nc.loai_nut IN ('function', 'method')
                  AND nc.la_kiem_thu = 0
-           ) AS has_caller
+           ) AS has_caller,
+           (
+               SELECT COALESCE(r.nhan, c_h.loai_con)
+               FROM canh c_h
+               JOIN nut r ON r.ma_nut = c_h.ma_nut_dich
+               WHERE c_h.loai_canh = 'HANDLES'
+                 AND c_h.ma_nut_nguon = n.ma_nut
+               LIMIT 1
+           ) AS handles_route
     FROM nut n
     JOIN tep t ON t.ma_tep = n.ma_tep
     WHERE n.loai_nut IN ('function', 'method')
@@ -158,10 +172,38 @@ def detect_entry_points(conn: sqlite3.Connection, root: Path, *, only_temp_pks: 
         if MAIN_NAME_RE.match(name):
             kind = "main"
             detail = None
-        # 2. route (loại trừ @mock.patch / @patch của unittest.mock)
+        # 2. route (decorator NestJS/FastAPI/Flask/Spring/ASP.NET, cạnh HANDLES, Next.js App Router, Express, Flutter)
         elif dec := next((d for d in decs if ROUTE_RE.search(d) and not _MOCK_PATCH_RE.search(d)), None):
             kind = "route"
             detail = dec.lstrip("@").strip()[:200]
+        elif lines and c["handles_route"]:
+            kind = "route"
+            detail = str(c["handles_route"])[:200]
+        elif _NEXT_ROUTE_PATH_RE.search(c["file"]) and name in _NEXT_HTTP_METHODS:
+            kind = "route"
+            detail = f"nextjs:{name}"
+        elif _NEXT_PAGE_PATH_RE.search(c["file"]) and any(
+            "export default" in ln and name in ln for ln in lines
+        ):
+            kind = "route"
+            detail = f"nextjs:page:{name}"
+        elif lines and any(_USE_SERVER_DIRECTIVE_RE.match(ln) for ln in lines[:5]) and any(
+            f"function {name}" in ln and "export" in ln for ln in lines
+        ):
+            kind = "route"
+            detail = f"nextjs:server_action:{name}"
+        elif any(
+            _EXPRESS_REGISTER_RE.search(ln) and re.search(rf"\b{re.escape(name)}\b", ln)
+            for ln in lines
+        ):
+            kind = "route"
+            detail = f"express:{name}"
+        elif c["file"].endswith(".dart") and any(
+            _FLUTTER_ROUTE_CALL_RE.search(ln) and re.search(rf"\b{re.escape(name)}\b", ln)
+            for ln in lines
+        ):
+            kind = "route"
+            detail = f"flutter:{name}"
         # 3. cli
         elif dec := next((d for d in decs if CLI_RE.search(d)), None):
             kind = "cli"

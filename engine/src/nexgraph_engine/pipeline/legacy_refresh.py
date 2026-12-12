@@ -14,7 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nexgraph_engine.pipeline.clustering import detect_communities
-from nexgraph_engine.indexing.cross_layer import enrich_di_bindings, link_config_and_orm, link_http_routes_in_store
+from nexgraph_engine.indexing.cross_layer import (
+    enrich_di_bindings,
+    link_config_and_orm,
+    link_framework_patterns,
+    link_http_routes_in_store,
+)
 from nexgraph_engine.core.ids import REPOSITORY_ID, directory_node_id, file_node_id
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
@@ -279,6 +284,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                 store.savepoint("cross_layer")
                 link_http_routes_in_store(store, root)
                 link_config_and_orm(store, root, [*added, *applied_modified])
+                link_framework_patterns(store, root)
                 store.release("cross_layer")
             except Exception as exc:
                 store.rollback_to("cross_layer")

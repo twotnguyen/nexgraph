@@ -32,7 +32,12 @@ from nexgraph_engine.indexing.graphify_import.mapping import (
     parse_location,
     relation_to_edge,
 )
-from nexgraph_engine.indexing.cross_layer import enrich_di_bindings, link_config_and_orm, link_http_routes_in_store
+from nexgraph_engine.indexing.cross_layer import (
+    enrich_di_bindings,
+    link_config_and_orm,
+    link_framework_patterns,
+    link_http_routes_in_store,
+)
 from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, is_test_path, sha256_file
 from nexgraph_engine.indexing.index.generic import _cache_root, _silence_vendor_io
@@ -483,6 +488,7 @@ def refresh_pipeline(
         derive_tested_by(store)
         link_http_routes_in_store(store, root)
         link_config_and_orm(store, root, updated_files)
+        link_framework_patterns(store, root)
 
         change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
         store.set_last_run_commit(_git_head(root))

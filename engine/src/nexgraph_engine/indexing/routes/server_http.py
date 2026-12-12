@@ -25,7 +25,7 @@ _EXPRESS_RE = re.compile(
 
 _PY_ROUTER_PREFIX_RE = re.compile(r"""(?:APIRouter|Blueprint)\s*\([^)]*?\b(?:prefix|url_prefix)\s*=\s*(['"])([^'"\n]+)\1""")
 _PY_FASTAPI_RE = re.compile(
-    r"""@[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(get|post|put|patch|delete|head|options)\s*\(\s*(['"])([^'"\n]*)\2""",
+    r"""@(?!(?:mock|patch)\.)[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(get|post|put|patch|delete|head|options)\s*\(\s*(['"])([^'"\n]*)\2""",
     re.IGNORECASE,
 )
 _PY_FLASK_ROUTE_RE = re.compile(
