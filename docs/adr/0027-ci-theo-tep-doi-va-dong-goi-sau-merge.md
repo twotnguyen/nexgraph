@@ -6,7 +6,7 @@ amends: 0026 (pha 4e: số check bắt buộc)
 ---
 # CI của PR chỉ chạy phần bị ảnh hưởng; đóng gói chạy trên main, không chặn PR
 
-> **Cập nhật 2026-12-10:** Từ 07–08/12, CI bổ sung `e2e (macos-latest)` và `audit` (báo cáo, PR #174), bổ sung bước `node tools/ci/check-licenses.mjs` và Mypy vào `lint` (PR #177), đồng thời thu hẹp `changes.mjs` chỉ bật `desktop` cho tệp ảnh trong `docs/`/`design/` (PR #161). Tổng số job hiện là **6 check bắt buộc trên PR**, **11 job trên `main`** (`10` job thực thi gồm 8 job lõi chặn `release` + `changes` + `e2e`, cộng `audit`), và **13 job trên tag `v*`** (+ `version-check`, `release`). Xem quy tắc cổng merge/tag mới nhất tại [ADR 0028](0028-quy-trinh-co-dinh-den-het-bao-ve.md).
+> **Cập nhật 2026-12-12:** Từ 07–10/12, CI bổ sung `e2e (macos-latest)`, `e2e-windows (windows-latest)` (PR #187) và `audit` (báo cáo, PR #174), bổ sung bước `node tools/ci/check-licenses.mjs` và Mypy vào `lint` (PR #177), đồng thời thu hẹp `changes.mjs` chỉ bật `desktop` cho tệp ảnh trong `docs/`/`design/` (PR #161). Tổng số job hiện là **6 check bắt buộc trên PR**, **12 job trên `main`** (`11` job thực thi chính gồm 8 job lõi chặn `release` + `changes` + `e2e`×2 macOS/Windows, cộng `audit`), và **14 job trên tag `v*`** (+ `version-check`, `release`). Xem quy tắc cổng merge/tag mới nhất tại [ADR 0028](0028-quy-trinh-co-dinh-den-het-bao-ve.md).
 
 Ngày 27/11/2026, nhóm tối ưu thời gian chờ CI cho PR ở PR #98 (`97dae4e`).
 

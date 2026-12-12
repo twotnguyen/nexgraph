@@ -8,7 +8,7 @@ Tài liệu này gom các lệnh chạy test và các nhóm **opt-in** (chỉ ch
 # engine (Python), song song mỗi lõi một worker (pytest-xdist; bỏ `-n auto` khi cần đọc log tuần tự)
 cd engine && env -u PYTHONPATH uv run --locked pytest -q -n auto
 
-# kiểm thử 159 kịch bản CSDL SQLite
+# kiểm thử 176 kịch bản CSDL SQLite (Graph v9 + App v4 + Global v1)
 cd engine && env -u PYTHONPATH uv run --locked python -X utf8 ../design/database/kiem_thu.py
 
 # desktop (Electron/Vitest) + typecheck
@@ -34,7 +34,7 @@ Job `changes` của `.github/workflows/ci.yml` đọc danh sách tệp đổi c�
 - **Tệp đóng gói** (`electron-builder.yml`, `engine/packaging/`, `nex-runtime.json`, `apps/desktop/scripts/`, `src/main/app/smoke*.ts`) **hoặc dependency** (`pyproject.toml`, `uv.lock`): có đóng gói.
 - **Tệp `.github/`, `tools/ci/`, `package.json`, lockfile, hoặc đường dẫn chưa có luật:** chạy đủ.
 
-6 check bắt buộc (`lint` — gồm Ruff, Mypy, Biome và `check-licenses.mjs`, `module-rules`, `engine`/`desktop` × 2) luôn có kết quả: job vẫn chạy, chỉ các bước nặng được bỏ qua. `package` và `e2e` (macOS) chạy khi được kích hoạt bởi `changes.mjs`; `audit` (kiểm lỗ hổng phụ thuộc) chạy ở chế độ báo cáo không chặn merge. **Push lên `main` luôn chạy đủ 11 job** (`10` job thực thi gồm `changes`, `lint`, `module-rules`, `engine`×2, `desktop`×2, `e2e`, `package`×2, cộng `audit`), và **tag `v*` chạy đủ 13 job** (+ `version-check`, `release`), nên lỗi lọt qua bộ lọc của PR vẫn bị bắt trên commit merge. `main` đỏ ở `package` hoặc `e2e` thì sửa ngay.
+6 check bắt buộc (`lint` — gồm Ruff, Mypy, Biome và `check-licenses.mjs`, `module-rules`, `engine`/`desktop` × 2) luôn có kết quả: job vẫn chạy, chỉ các bước nặng được bỏ qua. `package` và `e2e` (macOS + Windows) chạy khi được kích hoạt bởi `changes.mjs`; `audit` (kiểm lỗ hổng phụ thuộc) chạy ở chế độ báo cáo không chặn merge. **Push lên `main` luôn chạy đủ 12 job** (`11` job thực thi chính gồm `changes`, `lint`, `module-rules`, `engine`×2, `desktop`×2, `e2e` macOS, `e2e-windows`, `package`×2, cộng `audit`), và **tag `v*` chạy đủ 14 job** (+ `version-check`, `release`), nên lỗi lọt qua bộ lọc của PR vẫn bị bắt trên commit merge. `main` đỏ ở `package` hoặc `e2e` thì sửa ngay.
 
 Thêm một test đọc tệp ngoài thư mục của nó (tài liệu, ảnh, workflow, lược đồ `design/database/`) thì phải sửa luật trong `changes.mjs` và `apps/desktop/test/ci-changes.test.ts`.
 
@@ -43,7 +43,7 @@ Thêm một test đọc tệp ngoài thư mục của nó (tài liệu, ảnh, w
 | Biến | Nhóm test | Cách chạy | Vì sao không chạy mặc định |
 |---|---|---|---|
 | `NEXGRAPH_E2E=1` | `apps/desktop/test/ai-e2e.test.ts` và các test cần engine Python thật + LLM giả | `NEXGRAPH_E2E=1 pnpm --filter @nexgraph/desktop test ai-e2e` | cần engine chạy được và thời gian lâu hơn |
-| E2E Electron (Playwright) | 5 bộ kiểm thử trong `apps/desktop/e2e/` (`app.spec.ts`, `editor-impact.spec.ts`, `git-and-terminal.spec.ts`, `settings-and-licenses.spec.ts`, `views-and-search.spec.ts`) | `pnpm --dir apps/desktop e2e` | mở cửa sổ Electron thật, CI chạy ở job `e2e` (`macos-latest`) |
+| E2E Electron (Playwright) | 6 kịch bản trong `apps/desktop/e2e/` (`app.spec.ts`, `editor-impact.spec.ts`, `git-and-terminal.spec.ts`, `nex-ui-webview.spec.ts`, `settings-and-licenses.spec.ts`, `views-and-search.spec.ts`) | `pnpm --dir apps/desktop e2e` | mở cửa sổ Electron thật, CI chạy song song ở `e2e` (`macos-latest`) và `e2e-windows` (`windows-latest`) |
 | `NEXGRAPH_DEBUG_IT=1` | `apps/desktop/test/debug-manager.test.ts` (10 test) và `apps/desktop/test/debug-launch-config.test.ts` (5 test) | `NEXGRAPH_DEBUG_IT=1 pnpm --dir apps/desktop exec vitest run test/debug-manager.test.ts test/debug-launch-config.test.ts` | tải js-debug và debugpy từ mạng về thư mục tạm, chạy tiến trình thật |
 
 - CI đặt `NEXGRAPH_E2E: '1'` ở job desktop; 15 test DAP (`NEXGRAPH_DEBUG_IT=1`) chỉ chạy khi có người chạy tay.

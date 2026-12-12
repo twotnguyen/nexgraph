@@ -3,33 +3,33 @@
 ## 1. Tổng quan
 
 - **Mục tiêu**: Bộ dữ liệu nhãn ground-truth cho 12 tệp mẫu được chọn ngẫu nhiên từ repo `albion` (commit `b82be71177dc6ab0b96b566ea4ded8c029ed6712`).
-- **Tập tin nhãn CSV**: `labels-albion.csv` (245 dòng nhãn).
+- **Tập tin nhãn CSV**: `labels-albion.csv` (**260 dòng nhãn hiện hành**; nháp ban đầu do agent sinh: 245 dòng, đã bổ sung hàm lồng/type alias ở lượt duyệt bổ sung agent ngày 2026-11-13 bên dưới; vẫn **chờ người dùng duyệt độc lập**).
 - **Quy tắc gán nhãn**:
   - Không mở bất kỳ tệp database (`*.db`) hoặc chạy công cụ phân tích đồ thị tự động.
   - Phân tích trực tiếp từ mã nguồn theo format quy định của `eval_score.py`.
   - Cột CSV: `file,kind,source,target,line`.
   - `kind`: `symbol`, `import`, `call`, `inherit`, `test`.
 
-### Tổng hợp số lượng theo loại quan hệ (kind)
+### Tổng hợp số lượng theo loại quan hệ (kind — khớp `labels-albion.csv` hiện hành)
 
 | Kind | Số lượng | Ghi chú |
 | :--- | :---: | :--- |
-| `symbol` | 105 | Khai báo hàm, phương thức (`Class.method`), lớp |
+| `symbol` | 117 | Khai báo hàm, hàm lồng, phương thức (`Class.method`), lớp, type/interface *(nháp đầu: 105)* |
 | `import` | 20 | Import giữa các tệp nội bộ dự án |
-| `call` | 110 | Lời gọi giữa các hàm/phương thức tới symbol nội bộ dự án |
+| `call` | 113 | Lời gọi giữa các hàm/phương thức tới symbol nội bộ dự án *(nháp đầu: 110)* |
 | `inherit` | 0 | Không có (tất cả các lớp đều kế thừa thư viện ngoài hoặc built-in) |
 | `test` | 10 | Các tệp kiểm thử gọi hoặc khởi tạo symbol trong tệp mẫu |
-| **Tổng cộng** | **245** | |
+| **Tổng cộng** | **260** | *(Nháp ban đầu: 245 dòng)* |
 
 ---
 
-## 2. Bảng thống kê chi tiết theo từng tệp
+## 2. Bảng thống kê chi tiết theo từng tệp (khớp CSV hiện hành)
 
 | STT | Đường dẫn tệp | Symbol | Import | Call | Inherit | Test | Tổng |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| 1 | `_backup_chatbot/translate_albion_v1.py` | 8 | 2 | 16 | 0 | 0 | **26** |
+| 1 | `_backup_chatbot/translate_albion_v1.py` | 11 | 2 | 19 | 0 | 0 | **32** |
 | 2 | `bot/cogs/about.py` | 4 | 0 | 1 | 0 | 0 | **5** |
-| 3 | `bot/cogs/alo_tts.py` | 20 | 3 | 16 | 0 | 7 | **46** |
+| 3 | `bot/cogs/alo_tts.py` | 23 | 3 | 16 | 0 | 7 | **49** |
 | 4 | `bot/cogs/blacklist.py` | 12 | 2 | 14 | 0 | 0 | **28** |
 | 5 | `bot/cogs/sync.py` | 14 | 2 | 14 | 0 | 0 | **30** |
 | 6 | `bot/cogs/update_translator.py` | 24 | 3 | 39 | 0 | 3 | **69** |
@@ -37,9 +37,9 @@
 | 8 | `bot/main.py` | 8 | 4 | 3 | 0 | 0 | **15** |
 | 9 | `scripts/apply_schema.py` | 5 | 0 | 4 | 0 | 0 | **9** |
 | 10 | `web_dashboard/src/app/api/blacklist/route.ts` | 4 | 3 | 3 | 0 | 0 | **10** |
-| 11 | `web_dashboard/src/components/MultiSearchableSelect.tsx` | 1 | 0 | 0 | 0 | 0 | **1** |
-| 12 | `web_dashboard/src/components/SearchableSelect.tsx` | 1 | 0 | 0 | 0 | 0 | **1** |
-| | **Tổng** | **105** | **20** | **110** | **0** | **10** | **245** |
+| 11 | `web_dashboard/src/components/MultiSearchableSelect.tsx` | 4 | 0 | 0 | 0 | 0 | **4** |
+| 12 | `web_dashboard/src/components/SearchableSelect.tsx` | 4 | 0 | 0 | 0 | 0 | **4** |
+| | **Tổng** | **117** | **20** | **113** | **0** | **10** | **260** |
 
 ---
 

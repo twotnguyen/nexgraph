@@ -1,6 +1,6 @@
 # Cài đặt và chạy NexGraph
 
-Tài liệu này hướng dẫn phát triển và đóng gói từ mã nguồn. Để cài NexGraph 0.2.0 (`0.2.0-alpha.7`) Electron/Monaco bằng tệp tải từ CI hoặc GitHub Releases, xem [hướng dẫn bản phát hành](release/README.md). Cách chạy test và các nhóm test opt-in ở [hướng dẫn kiểm thử](testing.md).
+Tài liệu này hướng dẫn phát triển và đóng gói từ mã nguồn. Để cài NexGraph 0.2.0 (`0.2.0-alpha.8`) Electron/Monaco bằng tệp tải từ CI hoặc GitHub Releases, xem [hướng dẫn bản phát hành](release/README.md). Cách chạy test và các nhóm test opt-in ở [hướng dẫn kiểm thử](testing.md).
 
 ## Chạy Electron từ checkout sạch
 

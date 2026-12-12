@@ -5,7 +5,7 @@ amended_by: 0026, 0029
 ---
 # Giữ Electron + Monaco làm bản phát hành; Code-OSS thành nhánh thử nghiệm
 
-> **Cập nhật 2026-12-10:** Thư mục thử nghiệm Code-OSS (từng chuyển vào thư mục thử nghiệm riêng ở ADR 0026) **đã bị gỡ hẳn ngày 08/12/2026 (PR #174)**; harness Pi và Antigravity CLI cũng đã bị gỡ để chỉ giữ **Nex** ([ADR 0029](0029-runtime-chi-con-nex.md)); CI `main` hiện chạy 11 job và bản phát hành công khai mới nhất là **v0.2.0-alpha.7** (`main` sẵn sàng cho `alpha.8`).
+> **Cập nhật 2026-12-12:** Thư mục thử nghiệm Code-OSS (từng chuyển vào thư mục thử nghiệm riêng ở ADR 0026) **đã bị gỡ hẳn ngày 08/12/2026 (PR #174)**; harness Pi và Antigravity CLI cũng đã bị gỡ để chỉ giữ **Nex** ([ADR 0029](0029-runtime-chi-con-nex.md)); CI `main` hiện chạy **12 job** (11 job thực thi chính gồm `e2e` macOS + Windows và `audit` báo cáo; tag `v*` chạy **14 job**) và bản phát hành công khai mới nhất là **v0.2.0-alpha.8** (`46910255`).
 
 NexGraph phát hành từ `apps/desktop`: Electron tự dựng, trình soạn thảo Monaco, không gian làm việc ba cột (cây tệp | trình soạn thảo/sơ đồ | trợ lý AI). Chọn vì mốc Alpha đã gần, toàn bộ tính năng mới (trợ lý sửa có duyệt, checkpoint, lịch sử phiên, smoke bộ cài, CI đa nền tảng) đã xong và xanh trên `apps/desktop`, còn nhánh thử nghiệm Code-OSS chưa kiểm Windows, chưa có bộ cài, chưa có CI.
 

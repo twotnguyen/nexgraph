@@ -1,6 +1,6 @@
 # NexGraph — Phụ thuộc hàm, chuẩn hóa, từ điển dữ liệu, ràng buộc toàn vẹn (bản nháp)
 
-> **Cập nhật 2026-12-10:** tài liệu này là bản lưu lịch sử lược đồ lúc thiết kế (Sprint 2, 24/10/2026). Mã hiện hành ở lược đồ đồ thị **v8** (15 bảng + `nut_fts` + 2 view), CSDL app **v4** (2 bảng đang hoạt động), CSDL graph chung **v1** (2 bảng) (`engine/src/nexgraph_engine/core/schema/db.py:8-11`); xem [mô hình dữ liệu hiện hành](../data-model.md) và SQL tại `design/database/` (159 ca kiểm thử).
+> **Cập nhật 2026-12-12:** tài liệu này là bản lưu lịch sử lược đồ lúc thiết kế (Sprint 2, 24/10/2026). Mã hiện hành trên `main` ở lược đồ đồ thị **v9** (19 bảng + `nut_fts` + 2 view, bổ sung 4 bảng ERD `db_bang`, `db_cot`, `db_khoa_ngoai`, `db_chi_muc` trên nền 15 bảng của v8), CSDL app **v4** (2 bảng đang hoạt động), CSDL graph chung **v1** (2 bảng) (`engine/src/nexgraph_engine/core/schema/db.py`); xem [mô hình dữ liệu hiện hành](../data-model.md) và SQL tại `design/database/` (176 ca kiểm thử).
 
 > Bản nháp cho báo cáo tuần 2, chưa duyệt. Cập nhật 2026-10-24. Nền: `2026-10-24-nexgraph-csdl-design.md` (thực thể), `2026-10-24-nexgraph-csdl-tan-tu.md` (tân từ, bản số).
 > Thứ tự theo giáo trình: phụ thuộc hàm và chuẩn hóa (§1–§2) cho ra lược đồ cuối; từ điển dữ liệu (§3) và ràng buộc toàn vẹn (§4) viết trên lược đồ cuối.

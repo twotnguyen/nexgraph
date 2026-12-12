@@ -37,12 +37,12 @@ Cả hai nền tảng chạy trực tiếp tệp thực thi đóng gói PyInstal
 | `TS-L` index lần đầu *(4 trang)* | `≤ 600 s` | **`99,24 s`** (`workers=8`) ✅ | **`2.016,92 s`** (`workers=1`) ❌ |
 | `TS-L` mở lại API *(lạnh)* | `< 5 s` | **`389,14 ms`** *(761,07 ms)* ✅ | **`1.982,47 ms`** *(4.457,16 ms)* ✅ |
 | `TS-L` refresh 1 tệp *(n=3)* | `< 2 s` | **`792,46 ms`** ✅ | **`4.469,98 ms`** *(noop `1.625,21 ms`)* ❌ |
-| `TS-L` RAM đỉnh cây lúc index | `< 2.048 MB` | **`1.251,0 MB`** (`1,22 GiB`) ✅ | **`462,0 MB`** (thấp hơn 4,4×) ✅ |
-| `TS-L` RAM đỉnh lúc refresh | `< 2.048 MB` | **`142,1 MB`** ✅ | **`215,2 MB`** ✅ |
+| `TS-L` RAM đỉnh cây lúc index | `< 2.048 MiB` (`2 GiB`) | **`1.251,0 MiB`** (`1,22 GiB`) ✅ | **`462,0 MiB`** (thấp hơn 4,4×) ✅ |
+| `TS-L` RAM đỉnh lúc refresh | `< 2.048 MiB` (`2 GiB`) | **`142,1 MiB`** ✅ | **`215,2 MiB`** ✅ |
 | Đủ 4/4 trang P2/P3 & `stale = false` | Đủ 4 & `false` | Đủ 4 trang · `stale = false` ✅ | Đủ 4 trang · `stale = false` ✅ |
 | **Tổng chỉ tiêu NFR đạt** | **15 chỉ tiêu** | **15/15 ĐẠT** | **13/15 ĐẠT** *(2 mục thời gian tầng L vượt ngưỡng)* |
 
-> **Giải trình kỹ thuật 2 mục thời gian tầng L trên Windows 11:** Hàm `index_workers()` trong `engine/src/nexgraph_engine/pipeline/legacy_indexer.py:125-126` chủ động ép `if IS_WINDOWS: return 1` để tránh lỗi Windows `spawn` treo lô trích xuất đầu tiên trên tiến trình đóng gói PyInstaller; đồng thời máy đo dùng CPU 4 lõi đời 2019 (Core i3-9100) với Windows Defender quét thời gian thực trên NTFS cho 5.644 tệp. Đổi lại, RAM đỉnh toàn cây trên Windows 11 chỉ còn **`462,0 MB`** (thấp hơn 4,4 lần ngưỡng `2.048 MB`), toàn bộ chỉ tiêu tầng S, mở lại tầng L và tính toàn vẹn đồ thị đều đạt chuẩn 100%.
+> **Giải trình kỹ thuật 2 mục thời gian tầng L trên Windows 11:** Hàm `index_workers()` trong `engine/src/nexgraph_engine/pipeline/legacy_indexer.py:126-127` chủ động ép `if IS_WINDOWS: return 1` để tránh lỗi Windows `spawn` treo lô trích xuất đầu tiên trên tiến trình đóng gói PyInstaller; đồng thời máy đo dùng CPU 4 lõi đời 2019 (Core i3-9100) với Windows Defender quét thời gian thực trên NTFS cho 5.644 tệp. Đổi lại, RAM đỉnh toàn cây trên Windows 11 chỉ còn **`462,0 MiB`** (thấp hơn 4,4 lần ngưỡng `2.048 MiB`), toàn bộ chỉ tiêu tầng S, mở lại tầng L và tính toàn vẹn đồ thị đều đạt chuẩn 100%. *(Ghi chú đơn vị: các trường `*_mb` trong JSON thô tính theo hệ nhị phân `bytes / 1024^2` tức `MiB`.)*
 
 ---
 
@@ -66,7 +66,7 @@ Cả hai nền tảng chạy trực tiếp tệp thực thi đóng gói PyInstal
 | Hạng mục | Kết quả | Bằng chứng kiểm chứng |
 |---|---|---|
 | Cài từ `.dmg` đã xác minh SHA-256 & chạy E5 15/15 NFR | `[x]` Đạt | `perf-alpha8-macos-2026-12-10.json` (`all_nfr_passed: true`, 15/15 chỉ tiêu đạt). |
-| Kiểm chứng 6 luồng giao diện & chụp 6 ảnh `2880×1800` (`v0.2.0a8`) | `[x]` Đạt | Kiến trúc (`src`), Sơ đồ `nxpage://` (panel `THÔNG TIN NÚT` không ngắt lỗi), Luồng `signIn` (`8` bước + khung xem mã), Vùng ảnh hưởng (thay đổi git thật + `5` kiểm thử `TESTED_BY`), Nex chế độ Hỏi (**`15/15` trích dẫn đã xác minh** + tô đủ 8 bước trên đồ thị), Nex chế độ Sửa (diff ở giữa + nút `Duyệt thay đổi`/`Từ chối`). |
+| Kiểm chứng 6 luồng giao diện & chụp 6 ảnh `2880×1800` (`v0.2.0a8`) | `[x]` Đạt | Kiến trúc (`src`), Sơ đồ `nxpage://` (panel `THÔNG TIN NÚT` không ngắt lỗi), Luồng `signIn` (`8` bước + khung xem mã), Vùng ảnh hưởng (thay đổi git thật + `5` kiểm thử `TESTED_BY`), Nex chế độ Hỏi (**`15/15` chip trích dẫn kiểm chứng tồn tại tệp và khoảng dòng hợp lệ trên đĩa** + tô đủ 8 bước trên đồ thị), Nex chế độ Sửa (diff ở giữa + nút `Duyệt thay đổi`/`Từ chối`). |
 | Kiểm soát `GUI-01..08` & thoát sạch | `[x]` Đạt | Lazy-start `opencode` 0 tiến trình rỗng, 0 tiến trình mồ côi sau thoát; ghi nhận 1 điểm thẩm mỹ nhỏ trên `Kiến trúc` khi 2 cạnh ngược chiều (`499`/`17`) dùng chung tung độ nhãn ELK ở `elkLayoutService.ts:20`. |
 
 ### 3.3 Ba hạng mục bấm tay trực tiếp trên màn hình Windows 11 (giữ trung thực chờ sinh viên xác nhận)

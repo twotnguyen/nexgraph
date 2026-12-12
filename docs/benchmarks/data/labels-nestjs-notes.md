@@ -4,38 +4,38 @@
 - **Mã nguồn dự án**: `/tmp/eval/nestjs` (NestJS TypeScript backend, git commit `d11f4ef7d906ba514cf9e3c2234116ad49789ee7`).
 - **Danh sách mẫu**: 12 tệp từ `/tmp/eval/sample-nestjs.json` (seed 7).
 - **Tệp nhãn CSV**: `docs/benchmarks/data/labels-nestjs.csv`.
-- **Tổng số dòng gán nhãn**: 195 dòng.
-- **Trạng thái kiểm tra**: Toàn bộ 195 dòng đều có `file` thuộc danh sách 12 tệp mẫu; 100% đường dẫn tệp đích (`target`) của các cạnh `import`, `call`, `inherit`, `test` (gồm 49 tệp phân biệt) đều tồn tại thực tế trên đĩa mã nguồn. Tệp CSV tuân thủ chuẩn RFC và đã được kiểm tra tính hợp lệ bằng `csv.DictReader`.
+- **Tổng số dòng gán nhãn hiện hành**: **212 dòng** *(nháp ban đầu do agent sinh: 195 dòng; sau lượt duyệt bổ sung agent ngày 2026-11-13 thêm 16 `symbol` — gồm 8 `constructor`, 4 getter, 4 `type` alias — và 1 `inherit` `implements`, xem mục cuối; vẫn **chờ người dùng duyệt độc lập**)*.
+- **Trạng thái kiểm tra**: Toàn bộ 212 dòng đều có `file` thuộc danh sách 12 tệp mẫu; 100% đường dẫn tệp đích (`target`) của các cạnh `import`, `call`, `inherit`, `test` đều tồn tại thực tế trên đĩa mã nguồn. Tệp CSV tuân thủ chuẩn RFC và đã được kiểm tra tính hợp lệ bằng `csv.DictReader`.
 
-### Phân bổ theo loại (Kind totals)
+### Phân bổ theo loại (Kind totals — khớp `labels-nestjs.csv` hiện hành)
 | Loại (Kind) | Số lượng | Mô tả |
 | :--- | :--- | :--- |
-| `symbol` | 64 | Lớp (`class`), bộ liệt kê (`enum`), hàm/phương thức (`method`) |
+| `symbol` | 80 | Lớp (`class`), bộ liệt kê (`enum`), kiểu (`type`), hàm/phương thức/constructor/getter *(nháp đầu: 64)* |
 | `import` | 69 | Các câu lệnh import trỏ tới tệp nội bộ dự án |
 | `call` | 45 | Lời gọi phương thức/hàm nội bộ dự án bên trong hàm/phương thức |
-| `inherit` | 2 | Kế thừa lớp nội bộ dự án (`PrismaBaseService`) |
+| `inherit` | 3 | Kế thừa/cài đặt lớp & giao diện nội bộ (`PrismaBaseService`, `Options`) *(nháp đầu: 2)* |
 | `test` | 15 | Khởi tạo hoặc gọi kiểm thử từ các tệp `*.spec.ts` |
-| **Tổng cộng** | **195** | |
+| **Tổng cộng** | **212** | *(Nháp ban đầu: 195 dòng)* |
 
 ---
 
-## 2. Thống kê số lượng theo từng tệp mẫu
+## 2. Thống kê số lượng theo từng tệp mẫu (khớp CSV hiện hành)
 
 | STT | Đường dẫn tệp | symbol | import | call | inherit | test | Tổng |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | 1 | `src/apps/auth/consts/jwt.const.ts` | 3 | 0 | 0 | 0 | 0 | **3** |
 | 2 | `src/apps/auth/dto/sign.dto.ts` | 3 | 2 | 0 | 0 | 0 | **5** |
-| 3 | `src/apps/cart-items/cart-items.service.ts` | 5 | 4 | 2 | 1 | 5 | **17** |
-| 4 | `src/apps/categories/categories.controller.ts` | 9 | 11 | 8 | 0 | 0 | **28** |
-| 5 | `src/apps/order-promotions/order-promotions.controller.ts` | 3 | 3 | 2 | 0 | 0 | **8** |
-| 6 | `src/apps/product-variants/product-variants.controller.ts` | 9 | 10 | 8 | 0 | 0 | **27** |
-| 7 | `src/apps/products/products.service.ts` | 11 | 14 | 9 | 1 | 8 | **43** |
-| 8 | `src/apps/role-permissions/dto/get-role-permission.dto.ts` | 1 | 1 | 0 | 0 | 0 | **2** |
-| 9 | `src/apps/users/users.controller.ts` | 9 | 11 | 8 | 0 | 0 | **28** |
-| 10 | `src/apps/vendors/vendor-shop.controller.ts` | 3 | 7 | 2 | 0 | 0 | **12** |
-| 11 | `src/common/guards/access-control/access-control.guard.ts` | 5 | 6 | 5 | 0 | 1 | **17** |
+| 3 | `src/apps/cart-items/cart-items.service.ts` | 8 | 4 | 2 | 1 | 5 | **20** |
+| 4 | `src/apps/categories/categories.controller.ts` | 10 | 11 | 8 | 0 | 0 | **29** |
+| 5 | `src/apps/order-promotions/order-promotions.controller.ts` | 4 | 3 | 2 | 0 | 0 | **9** |
+| 6 | `src/apps/product-variants/product-variants.controller.ts` | 10 | 10 | 8 | 0 | 0 | **28** |
+| 7 | `src/apps/products/products.service.ts` | 14 | 14 | 9 | 2 | 8 | **47** |
+| 8 | `src/apps/role-permissions/dto/get-role-permission.dto.ts` | 5 | 1 | 0 | 0 | 0 | **6** |
+| 9 | `src/apps/users/users.controller.ts` | 10 | 11 | 8 | 0 | 0 | **29** |
+| 10 | `src/apps/vendors/vendor-shop.controller.ts` | 4 | 7 | 2 | 0 | 0 | **13** |
+| 11 | `src/common/guards/access-control/access-control.guard.ts` | 6 | 6 | 5 | 0 | 1 | **18** |
 | 12 | `src/common/utils/date-util/date-util.service.ts` | 3 | 0 | 1 | 0 | 1 | **5** |
-| | **Tổng cộng** | **64** | **69** | **45** | **2** | **15** | **195** |
+| | **Tổng cộng** | **80** | **69** | **45** | **3** | **15** | **212** |
 
 ---
 
