@@ -260,3 +260,61 @@ it('nút Replace trên dòng kết quả thay đúng tệp khi hover', async () 
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Đã thay 2 chỗ trong 1 tệp.'))
   expect(replaceButtons[2]).toBeDisabled()
 })
+
+it('chế độ Mẫu AST gọi astSearch đúng tham số, hiện kết quả và mở mã + locate khi bấm', async () => {
+  const astSearch = vi.fn().mockResolvedValue({
+    matches: [
+      { file: 'src/a.ts', line: 3, column: 5, end_line: 3, end_column: 14, text: 'foo($BAR)' },
+      { file: 'src/b.ts', line: 7, column: 1, end_line: null, end_column: null, text: 'foo(1)' }
+    ],
+    truncated: true,
+    lang: 'typescript',
+    elapsed_s: 0.12
+  })
+  const locate = vi.fn().mockResolvedValue({ node: { id: 'n1' } })
+  const searchText = vi.fn().mockResolvedValue({ truncated: false, files: [] })
+  Object.assign(window, { nexgraph: { fs: { searchText }, graph: { astSearch, locate } } })
+  const onOpen = vi.fn()
+  render(<ProjectSearch projectId="p1" onOpen={onOpen} dirtyFiles={new Set()} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Mẫu AST' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Mẫu AST' }), { target: { value: ' foo($BAR) ' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Tìm' }))
+
+  await waitFor(() => expect(astSearch).toHaveBeenCalledWith('p1', 'foo($BAR)', { limit: 200 }))
+  expect(searchText).not.toHaveBeenCalled()
+  const row = await screen.findByTitle('src/a.ts:3:5')
+  expect(row).toHaveTextContent('src/a.ts:3:5')
+  expect(row).toHaveTextContent('foo($BAR)')
+  expect(screen.getByTitle('src/b.ts:7:1')).toBeTruthy()
+  expect(screen.getByRole('status')).toHaveTextContent('2 kết quả — còn nữa')
+
+  fireEvent.click(row)
+  expect(onOpen).toHaveBeenCalledWith('src/a.ts', 3)
+  expect(locate).toHaveBeenCalledWith('p1', 'src/a.ts', 3)
+
+  // Chế độ tìm văn bản cũ giữ nguyên sau khi tắt Mẫu AST.
+  fireEvent.click(screen.getByRole('button', { name: 'Mẫu AST' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Tìm trong tệp' }), { target: { value: 'foo' } })
+  await waitFor(() => expect(searchText).toHaveBeenCalledWith('p1', { query: 'foo' }))
+})
+
+it('Mẫu AST báo đang tìm, lỗi và rỗng', async () => {
+  let rejectSearch: (e: unknown) => void = () => {}
+  const astSearch = vi.fn().mockImplementation(() => new Promise<never>((_resolve, reject) => { rejectSearch = reject }))
+  Object.assign(window, { nexgraph: { fs: {}, graph: { astSearch } } })
+  render(<ProjectSearch projectId="p1" onOpen={vi.fn()} dirtyFiles={new Set()} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Mẫu AST' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Mẫu AST' }), { target: { value: 'foo($$$)' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Tìm' }))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Đang tìm…'))
+  act(() => rejectSearch(new Error('Mẫu AST không hợp lệ')))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Mẫu AST không hợp lệ'))
+
+  astSearch.mockResolvedValueOnce({ matches: [], truncated: false, lang: null, elapsed_s: 0 })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Mẫu AST' }), { target: { value: 'bar($$$)' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Tìm' }))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Không có kết quả'))
+  expect(astSearch).toHaveBeenLastCalledWith('p1', 'bar($$$)', { limit: 200 })
+})

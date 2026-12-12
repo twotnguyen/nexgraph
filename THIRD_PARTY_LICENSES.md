@@ -1449,6 +1449,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
+## ast-grep (`ast-grep-py`)
+
+- Nguồn: https://github.com/ast-grep/ast-grep (bản Python `ast-grep-py` trên PyPI)
+- Phiên bản: `0.51.3` (đóng gói trong PyInstaller; dùng làm thư viện đọc AST, chỉ gọi API tìm kiếm `find_all`, không ghi tệp).
+- Giấy phép: MIT. Copyright (c) ast-grep contributors; xem `ast_grep_py-*.dist-info/licenses/LICENSE` trong môi trường đóng gói để đối chiếu nguyên văn.
+- Dùng ở: `engine/src/nexgraph_engine/analysis/query/ast_search.py` (tìm kiếm AST qua HTTP/MCP) và luật YAML trong `engine/src/nexgraph_engine/analysis/prs/review.py`.
+
 ## Các gói phụ thuộc Python runtime (đóng gói qua PyInstaller)
 
 Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engine/uv.lock`, kiểm tra tự động bằng `tools/ci/check-licenses.mjs` để chặn AGPL/GPL/SSPL/PolyForm) đều dùng giấy phép permissive (MIT, BSD, Apache-2.0, PSF-2.0, ISC/0BSD/Zlib/CC0-1.0) hoặc weak copyleft MPL-2.0 (`pathspec`, `certifi`). Gói `tree-sitter-pascal` (`AGPL-3.0-only`) **không** được cài đặt hay đóng gói; ngôn ngữ Pascal/Delphi dùng bộ trích xuất dự phòng bằng regex thuần Python trong `engine/src/graphify/extractors/pascal.py`.
@@ -1458,6 +1465,7 @@ Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engi
 | `annotated-doc` | `0.0.5` | MIT |
 | `annotated-types` | `0.8.0` | MIT |
 | `anyio` | `4.15.1` | MIT |
+| `ast-grep-py` | `0.51.3` | MIT (xem mục riêng ở trên) |
 | `attrs` | `26.1.0` | MIT |
 | `certifi` | `2026.10.23` | MPL-2.0 (xem mục riêng & `LICENSES/MPL-2.0.txt`) |
 | `cffi` | `2.1.1` | MIT-0 |

@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -17,7 +17,9 @@ const MAIN = fileURLToPath(new URL('../../../main/', import.meta.url))
 const BOUNDARY = [
   'ipc.ts', 'app/ipc.ts', 'platform/ipc-context.ts',
   // Handler IPC chia theo tính năng (ADR 0026 pha 2): mọi `features/<x>/ipc.ts` đều là tệp biên.
-  ...readdirSync(join(MAIN, 'features')).map((feature) => `features/${feature}/ipc.ts`),
+  ...readdirSync(join(MAIN, 'features'))
+    .filter((feature) => existsSync(join(MAIN, 'features', feature, 'ipc.ts')))
+    .map((feature) => `features/${feature}/ipc.ts`),
   'platform/ipc-result.ts', 'platform/engine/api.ts', 'features/agent/session.ts', 'platform/engine/launcher.ts', 'platform/engine/supervisor.ts'
 ]
 const VIETNAMESE = /[ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬĐÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴàáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/

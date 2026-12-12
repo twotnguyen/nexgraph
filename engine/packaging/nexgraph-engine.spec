@@ -13,7 +13,8 @@ datas, binaries, hiddenimports = [], [], []
 
 # Mã bên thứ ba được chép nguyên vào src/ (xem NOTICE); nexgraph_engine là code của nhóm.
 # graspologic_native: Leiden cho graphify.cluster, import trong thân hàm nên khai báo rõ để có phần mở rộng native.
-for pkg in ("graphify", "nexgraph_engine", "robot", "graspologic_native"):  # robot: trích xuất .robot/.resource (W2)
+# ast_grep_py: phần mở rộng native cho tìm kiếm AST (analysis.query.ast_search).
+for pkg in ("graphify", "nexgraph_engine", "robot", "graspologic_native", "ast_grep_py"):  # robot: trích xuất .robot/.resource (W2)
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

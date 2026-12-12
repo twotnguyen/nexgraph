@@ -52,6 +52,20 @@ wheels = [
 ]
 
 [[package]]
+name = "ast-grep-py"
+version = "0.51.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d1/9c/4f488e38f990efc777371914c8a723dd43f6caa3c696e7ec0cdce55d885e/ast_grep_py-0.51.3.tar.gz", hash = "sha256:3cb69eaef05739cff7e220a4c630cb2872ef201fc8413bce702f3be670e827e9", size = 171401, upload-time = "2026-11-16T04:15:00.324Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0e/b0/591987660905e450f8d7d3f9c10d355878d7ac6b8d16d5b9cd9149cb3f11/ast_grep_py-0.51.3-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:901de3a6214d745770dbb3c727be009b8cafcedf4e56a8d184e4940c56127da2", size = 5666384, upload-time = "2026-11-16T04:14:19.344Z" },
+    { url = "https://files.pythonhosted.org/packages/08/8b/0e83ea51e320caeb47fdca8a31d0973e7e2c8e9b9ea5e45b05cb2bd4c17e/ast_grep_py-0.51.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:409f1cdb5015a19cfefba52bde41646fb27c690ac4bdfe2fc8ce3ff685f3a264", size = 5833937, upload-time = "2026-11-16T04:14:20.873Z" },
+    { url = "https://files.pythonhosted.org/packages/77/98/b8c60478a730f08e47c61dd65d5944455b31c70dc1a9b701ee0f17e64a41/ast_grep_py-0.51.3-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:dc416c1f7e97f0dac114f379d2f12e5a3d85da3e1e6801f3da858cd0739dee19", size = 5655958, upload-time = "2026-11-16T04:14:22.415Z" },
+    { url = "https://files.pythonhosted.org/packages/93/e5/5dc0f3d730dc3a2a81a38b4900d96e57408c9868deff3db0f6c5462c96f9/ast_grep_py-0.51.3-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:5074a995399ad6617b2ecae108d7a7ada26b349745c1b6fea8cb554bad97b598", size = 5775967, upload-time = "2026-11-16T04:14:23.931Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/a0/8a3e193a781847a36bea5f554f29eae2ea0d08e7d451b557e10c4273d6bf/ast_grep_py-0.51.3-cp312-cp312-win32.whl", hash = "sha256:b13032c4fd8508d18557a9e05ccbbf25767bd4083f5118585ee4d79e64cd07b0", size = 5387305, upload-time = "2026-11-16T04:14:25.564Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/90/ad1302ac8724496e3536918cddd1dd15a11bc9b5a774ddf7929892bfcd76/ast_grep_py-0.51.3-cp312-cp312-win_amd64.whl", hash = "sha256:dfd9456ae7d875f76c1683ecc94a4e7a7b1c6e329aaa448291788aef683d3dbe", size = 5542548, upload-time = "2026-11-16T04:14:27.186Z" },
+]
+
+[[package]]
 name = "attrs"
 version = "26.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -714,6 +728,7 @@ version = "0.2.0a8"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
+    { name = "ast-grep-py" },
     { name = "falkordb" },
     { name = "fastapi" },
     { name = "graspologic-native" },
@@ -790,6 +805,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.14.2" },
+    { name = "ast-grep-py", specifier = ">=0.51.3" },
     { name = "falkordb", specifier = ">=1.8.2" },
     { name = "fastapi" },
     { name = "faster-whisper", marker = "extra == 'media'", specifier = ">=1.0" },

@@ -156,6 +156,30 @@ export interface SearchHit {
   score: number
 }
 
+/** Tuỳ chọn tìm kiếm cấu trúc AST (W4.1): chỉ đọc, không bao giờ rewrite mã nguồn. */
+export interface AstSearchOptions {
+  /** Ngôn ngữ đích (tên engine chấp nhận); vắng = suy từ mẫu/tệp. */
+  lang?: string | null
+  limit?: number
+  timeoutS?: number
+}
+
+export interface AstSearchMatch {
+  file: string
+  line: number
+  column: number
+  end_line: number | null
+  end_column: number | null
+  text: string
+}
+
+export interface AstSearchResult {
+  matches: AstSearchMatch[]
+  truncated: boolean
+  lang: string | null
+  elapsed_s: number
+}
+
 export type BlockKind = 'directory' | 'community' | 'file' | 'group'
 
 export interface ArchBlock {
@@ -934,6 +958,8 @@ export interface IndexOptions {
   whisperModel?: WhisperModelName
   /** Nguồn bổ sung (W11). DSN PostgreSQL không đi qua đây: main giữ trong kho khoá và tự gắn vào request. */
   sources?: IndexSources
+  /** Chế độ chính xác SCIP (W4.2): `scip` chạy overlay trình biên dịch khi có sẵn index.scip, mặc định `standard`. */
+  precisionMode?: 'standard' | 'scip'
 }
 
 export interface IndexSources {

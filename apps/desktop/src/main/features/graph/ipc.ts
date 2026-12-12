@@ -1,6 +1,6 @@
 import { app, dialog } from 'electron'
 import type {
-  AnswerRating, ArchDeltaOptions, AskOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
+  AnswerRating, ArchDeltaOptions, AskOptions, AstSearchOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
   MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, SourceAddOptions, TopoOrderDirection,
   VerifyOptions
 } from '@nexgraph/contracts/graph-types'
@@ -25,6 +25,28 @@ function sanitizeTopoOrder(order: unknown, limit: unknown): { order: TopoOrderDi
   }
   const n = typeof limit === 'number' && Number.isFinite(limit) ? Math.floor(limit) : 200
   return { order, limit: Math.min(2000, Math.max(1, n)) }
+}
+
+function sanitizeAstSearch(pattern: unknown, opts?: AstSearchOptions): { pattern: string; lang?: string; limit: number; timeoutS: number } {
+  if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 2000) {
+    throw new EngineApiError(400, 'bad_param', 'Mẫu AST không hợp lệ')
+  }
+  const o = opts && typeof opts === 'object' ? opts : undefined
+  let lang: string | undefined
+  if (o?.lang !== undefined && o?.lang !== null) {
+    if (typeof o.lang !== 'string' || o.lang.trim().length > 32) {
+      throw new EngineApiError(400, 'bad_param', 'Ngôn ngữ tìm AST không hợp lệ')
+    }
+    lang = o.lang.trim() || undefined
+  }
+  const limitRaw = typeof o?.limit === 'number' && Number.isFinite(o.limit) ? Math.floor(o.limit) : 200
+  const timeoutRaw = typeof o?.timeoutS === 'number' && Number.isFinite(o.timeoutS) ? o.timeoutS : 5
+  return {
+    pattern: pattern.trim(),
+    lang,
+    limit: Math.min(1000, Math.max(1, limitRaw)),
+    timeoutS: Math.min(30, Math.max(0, timeoutRaw))
+  }
 }
 
 function sanitizeMemoryAddOpts(opts?: MemoryAddOptions): MemoryAddOptions | undefined {
@@ -112,6 +134,10 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:topo-order', (pid: string, order: TopoOrderDirection, limit?: number) => {
     const t = sanitizeTopoOrder(order, limit)
     return api().topoOrder(pid, t.order, t.limit)
+  })
+  on('graph:ast-search', (pid: string, pattern: unknown, opts?: AstSearchOptions) => {
+    const t = sanitizeAstSearch(pattern, opts)
+    return api().astSearch(pid, t.pattern, { lang: t.lang, limit: t.limit, timeoutS: t.timeoutS })
   })
 
   // Nguồn ngoài thư mục (W6): engine kiểm URL (chỉ GitHub/GitLab khi clone; guard SSRF khi tải).

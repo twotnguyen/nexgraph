@@ -20,6 +20,10 @@ import { getMenuLocale, installAppMenu, setCheckUpdatesHandler } from './app/app
 import { titlebarWindowOptions } from './app/titlebar'
 import { Updater, electronUpdateEnv } from './app/update/updater'
 import { WindowSet } from './app/windows'
+import { startupTiming } from './app/diagnostics/startup-timing'
+import { rendererCrashLoop } from './app/diagnostics/renderer-crash-loop'
+import { memorySampler } from './app/diagnostics/memory-sampler'
+import { collectCrashDiagnostics, formatCrashDiagnostics } from './app/diagnostics/crash-diagnostics'
 import { PAGES_PARTITION, attachGraphPageWebview, bindGraphPageGuest, installGraphPagesProtocol, registerGraphPageScheme, wireGraphPageContents } from './features/graph-pages/protocol'
 import { graphPagesLibsDir } from './features/graph-pages/libs-dir'
 import { pageRoots } from './features/graph-pages/roots'
@@ -100,6 +104,7 @@ async function createWindow(show = true): Promise<void> {
     }
   })
   appWindows.add(win)
+  startupTiming.mark('window-created')
   // Giữ tham chiếu webContents: sau khi cửa sổ đóng, `win.webContents` không truy cập được nữa
   // nhưng tài nguyên (agent/terminal) vẫn phải được dọn theo đúng chủ cũ.
   const contents = win.webContents
@@ -128,7 +133,32 @@ async function createWindow(show = true): Promise<void> {
   })
   // Reload/renderer chết của MỘT cửa sổ chỉ dọn phiên agent + terminal của chính cửa sổ đó.
   win.webContents.on('did-start-navigation', (e) => { if (closesAgents(e)) closeWindowResources(contents) })
-  win.webContents.on('render-process-gone', () => closeWindowResources(contents))
+  win.webContents.on('render-process-gone', () => {
+    closeWindowResources(contents)
+    // Chết lặp trong một phút: ghi gói chẩn đoán + hỏi một lần thay vì để renderer tự nạp lại vô hạn (W4.3).
+    if (rendererCrashLoop.record()) {
+      console.error(formatCrashDiagnostics(collectCrashDiagnostics({
+        appVersion: app.getVersion(),
+        startup: startupTiming,
+        peakRssMb: memorySampler.peakRssMb(),
+        rendererCrashesLastMinute: rendererCrashLoop.count
+      })))
+      if (!win.isDestroyed()) {
+        void dialog.showMessageBox(win, {
+          type: 'warning',
+          title: 'Cửa sổ liên tục bị chết',
+          message: 'Cửa sổ ứng dụng đã chết nhiều lần trong thời gian ngắn.',
+          detail: 'Tải lại cửa sổ có thể tiếp tục lỗi nếu nguyên nhân nằm ở dữ liệu hoặc phần cứng. Hãy thử lại, hoặc đóng app và gửi nhật ký chẩn đoán khi báo lỗi.',
+          buttons: ['Tải lại cửa sổ', 'Đóng app'],
+          defaultId: 0,
+          cancelId: 1
+        }).then(({ response }) => {
+          if (response === 0 && !win.isDestroyed()) void win.webContents.reload()
+          else app.quit()
+        }).catch(() => { /* hộp thoại hỏng không được làm chết main */ })
+      }
+    }
+  })
   win.on('closed', () => {
     // Đóng một trong nhiều cửa sổ không được giết phiên đang chạy ở cửa sổ khác; chỉ cửa sổ
     // cuối đóng mới dọn toàn bộ (và before-quit vẫn dọn toàn bộ khi thoát app).
@@ -139,6 +169,8 @@ async function createWindow(show = true): Promise<void> {
   const rendererUrl = devRendererUrl(app.isPackaged)
   if (rendererUrl) await win.loadURL(rendererUrl)
   else await win.loadFile(join(__dirname, '../renderer/index.html'))
+  startupTiming.mark('window-loaded')
+  console.info(`[startup] ${JSON.stringify(startupTiming.summary().marks)}`)
 }
 
 const focusedOrMainWindow = (): BrowserWindow | null => BrowserWindow.getFocusedWindow() ?? mainWindowRef()
@@ -233,6 +265,10 @@ async function smoke(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  startupTiming.mark('ready')
+  memorySampler.start(30_000, (s) => {
+    if (s.rssMb > 1536) console.warn(`[diagnostics] RSS ${(s.rssMb)} MB (heap ${s.heapUsedMb} MB)`)
+  })
   // Dọn sidecar Nex mồ côi của lần chạy trước bị kill cứng/crash; chạy bất đồng bộ để không chặn main thread Windows.
   setTimeout(() => { void reapOrphanNexSidecarsAsync(join(app.getPath('userData'), 'nex'), { before: APP_STARTED_AT }).catch(() => { /* bỏ qua */ }) }, 0)
   // Partition riêng cho trang nhúng: chỉ scheme nxpage (cả trang lẫn thư viện đóng gói cục bộ), chặn 100% mạng ngoài.
@@ -292,6 +328,7 @@ app.on('before-quit', (e) => {
     quitDeadline
   ]).finally(() => {
     if (quitTimer) clearTimeout(quitTimer)
+    memorySampler.stop()
     updater.quitOrInstall()
   })
 })

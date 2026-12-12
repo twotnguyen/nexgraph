@@ -9,7 +9,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nexgraph_engine.indexing.index.events import EventBus
 from nexgraph_engine.indexing.index.extra_sources import ExtraSources
@@ -70,7 +70,10 @@ class JobManager:
                     include_docs: bool | None = None, include_media: bool | None = None,
                     include_config: bool | None = None, workers: int | None = None, force: bool = False,
                     sources: ExtraSources | None = None, include_images: bool | None = None,
-                    graphify_compat: bool | None = None, whisper_model: str | None = None) -> str:
+                    graphify_compat: bool | None = None, whisper_model: str | None = None,
+                    precision_mode: Literal["standard", "scip"] = "standard") -> str:
+        if precision_mode not in ("standard", "scip"):
+            raise ValueError(f"precision_mode không hợp lệ: {precision_mode!r}")
         with self._lock:
             self._prune_finished_locked()
             info = self._registry.get(project_id)
@@ -87,7 +90,7 @@ class JobManager:
             cancel = self._cancels[job_id] = threading.Event()
             thread = threading.Thread(target=self._run, args=(job_id, info, cancel, subdir, exclude, include_docs, include_media,
                                                                  include_config, workers, force, sources, include_images,
-                                                                 graphify_compat, whisper_model), daemon=True,
+                                                                 graphify_compat, whisper_model, precision_mode), daemon=True,
                                       name=f"index-{job_id[:8]}")
             self._threads.append(thread)
         self._bus.publish({"type": "job_progress", **self._jobs[job_id]})
@@ -324,12 +327,69 @@ class JobManager:
         except Exception:
             logger.warning("Không dựng được trang Sơ đồ cho dự án %s", info.project_id, exc_info=True)
 
+    @staticmethod
+    def _scip_candidates(info: ProjectInfo, sources: ExtraSources | None) -> list[Path]:
+        """Ứng viên `index.scip`: gốc dự án trước, rồi các tệp `sources.scip_files` đã khai báo."""
+        out: list[Path] = []
+        seen: set[Path] = set()
+
+        def add(candidate: Path) -> None:
+            try:
+                resolved = candidate.resolve()
+            except (OSError, RuntimeError):
+                return
+            if resolved not in seen and resolved.is_file():
+                seen.add(resolved)
+                out.append(resolved)
+
+        add(info.path / "index.scip")
+        if sources:
+            root = info.path.resolve()
+            for declared in sources.scip_files:
+                raw = Path(declared).expanduser()
+                candidate = raw if raw.is_absolute() else root / raw
+                try:
+                    resolved = candidate.resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if not resolved.is_relative_to(root):
+                    logger.warning("Bỏ qua tệp SCIP ngoài dự án %s (dự án %s)", declared, info.project_id)
+                    continue
+                add(resolved)
+        return out
+
+    def _maybe_apply_scip_overlay(self, store: GraphStore, info: ProjectInfo, sources: ExtraSources | None,
+                                  precision_mode: str) -> None:
+        """Chạy overlay SCIP trên kho staging trước khi công bố; lỗi chỉ thành cảnh báo, không hỏng job."""
+        if precision_mode != "scip":
+            return
+        try:
+            from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+            from nexgraph_engine.indexing.scip.overlay import apply_scip_overlay
+
+            candidates = self._scip_candidates(info, sources)
+            if not candidates:
+                logger.warning("precision_mode='scip' nhưng dự án %s không có index.scip; bỏ qua overlay",
+                               info.project_id)
+                return
+            policy = SourcePolicy(info.path, store.last_exclude())
+            for candidate in candidates:
+                try:
+                    stats = apply_scip_overlay(store, info.path, policy, scip_path=candidate)
+                except Exception:
+                    logger.warning("Không đọc được SCIP overlay %s (dự án %s)", candidate, info.project_id,
+                                   exc_info=True)
+                    continue
+                logger.info("SCIP overlay %s cho dự án %s: %s", candidate.name, info.project_id, dict(stats))
+        except Exception:
+            logger.warning("Bỏ qua SCIP overlay cho dự án %s", info.project_id, exc_info=True)
+
     def _run(self, job_id: str, info: ProjectInfo, cancel: threading.Event, subdir: str | None,
              exclude: list[str] | None = None, include_docs: bool | None = None,
              include_media: bool | None = None, include_config: bool | None = None,
              workers: int | None = None, force: bool = False, sources: ExtraSources | None = None,
              include_images: bool | None = None, graphify_compat: bool | None = None,
-             whisper_model: str | None = None) -> None:
+             whisper_model: str | None = None, precision_mode: str = "standard") -> None:
         lock = self._locks.get(info.project_id) if self._locks else None
         if lock is not None:
             lock.acquire()  # đợi lần refresh hiện tại của project xong
@@ -413,6 +473,8 @@ class JobManager:
                     raise RuntimeError("Lập chỉ mục kết thúc mà chưa báo kết quả")
                 if terminal_event.state != "done":
                     return
+
+                self._maybe_apply_scip_overlay(store, info, sources, precision_mode)
 
                 with self._lock:
                     if cancel.is_set():

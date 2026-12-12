@@ -56,6 +56,7 @@ SERVER_INSTRUCTIONS = (
     "- đọc đoạn mã để trích dẫn -> read_code\n"
     "- đọc tệp bất kỳ trong dự án (cả tệp chưa lập chỉ mục), liệt kê thư mục -> read_file\n"
     "- tìm chuỗi hoặc biểu thức trong nội dung tệp -> grep; tìm tệp theo mẫu tên -> glob\n"
+    "- tìm theo cấu trúc AST bằng pattern ast-grep (lời gọi nhiều dòng, bỏ qua comment/chuỗi) -> ast_search\n"
     "- đọc một mục tài liệu (heading Markdown/docx/PDF) -> get_section\n"
     "- câu hỏi tự do, lấy đồ thị con liên quan -> query_graph\n"
     "- cần các đoạn mã liên quan nhất tới một câu hỏi, gọn trong ngân sách token -> get_context\n"

@@ -22,8 +22,8 @@ import type {
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from './graph-types'
 import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from './graph-types'
 import type {
-  ModelRoutingView, NarrativeOptions, NarrativeResult, NarrativeTarget, ProjectAiSettings, SemanticEstimate,
-  SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderResult
+  AstSearchOptions, AstSearchResult, ModelRoutingView, NarrativeOptions, NarrativeResult, NarrativeTarget,
+  ProjectAiSettings, SemanticEstimate, SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderResult
 } from './graph-types'
 import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type {
@@ -258,6 +258,8 @@ export interface NexGraphApi {
     cycles(projectId: string, limit?: number): Promise<ImportCycles>
     /** Thứ tự đọc topo hai chiều (W3.1); `limit` mặc định 200, engine kẹp 1..2000. */
     topoOrder(projectId: string, order: TopoOrderDirection, limit?: number): Promise<TopoOrderResult>
+    /** Tìm kiếm cấu trúc AST chỉ đọc (W4.1); kết quả đã lọc qua SourcePolicy phía engine. */
+    astSearch(projectId: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult>
   }
   /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100) và Dead Code 5 lượt (W2.4). */
   report: {

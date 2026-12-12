@@ -7,11 +7,14 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import yaml
+
 from nexgraph_engine.analysis.impact.analyze import ImpactReport, analyze
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, is_test_path, language_of
 from nexgraph_engine.analysis.prs import gh
 from nexgraph_engine.analysis.prs.diff import DiffFile, parse_unified_diff, to_changeset
 from nexgraph_engine.analysis.prs.listing import FIELDS, _json, parse_pr, pr_json, repo_info
+from nexgraph_engine.analysis.query.ast_search import find_in_text, lang_for_path
 from nexgraph_engine.analysis.query.contracts import node_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -40,6 +43,130 @@ def cross_repo_impact(store: GraphStore, changed: list[Node], data_dir: Path | N
 
 def _marks(items: list) -> str:
     return ",".join("?" * len(items))
+
+
+_RULE_SEVERITIES = frozenset({"info", "warning", "error"})
+_REACHABLE_EDGE_TYPES = ("CALLS", "IMPORTS", "INHERITS", "IMPLEMENTS", "DEPENDS_ON")
+_REACHABLE_CAP = 20_000
+
+
+def _load_pr_rules(root: Path) -> list[dict]:
+    """Đọc luật ast-grep tối thiểu từ `.nexgraph/rules/*.yml|*.yaml` dưới gốc dự án.
+
+    Mỗi tệp YAML là một mapping `{rule: {id, pattern, message?, severity?}}` (shape ast-grep)
+    hoặc mapping phẳng `{id, pattern, message?, severity?}`; tệp dạng danh sách các mapping
+    cũng được chấp nhận. Thiếu `id`/`pattern` hoặc YAML hỏng thì bỏ qua luật đó. `severity`
+    không thuộc info/warning/error thì chuẩn hoá thành `warning`; mặc định `warning`.
+    """
+    rules_dir = Path(root) / ".nexgraph" / "rules"
+    if not rules_dir.is_dir():
+        return []
+    paths = sorted({*rules_dir.glob("*.yml"), *rules_dir.glob("*.yaml")})
+    out: list[dict] = []
+    for path in paths:
+        try:
+            data = yaml.safe_load(path.read_text("utf-8", "replace"))
+        except (OSError, yaml.YAMLError):
+            continue
+        items = data if isinstance(data, list) else [data]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_rule = item.get("rule")
+            rule: dict = raw_rule if isinstance(raw_rule, dict) else item
+            rule_id, pattern = rule.get("id"), rule.get("pattern")
+            if not rule_id or not pattern:
+                continue
+            severity = str(rule.get("severity") or "warning").strip().lower()
+            out.append({
+                "id": str(rule_id),
+                "pattern": str(pattern),
+                "severity": severity if severity in _RULE_SEVERITIES else "warning",
+                "message": rule.get("message"),
+            })
+    return out
+
+
+def _reachable_pks(store: GraphStore, root: Path) -> set[int]:
+    """Khoá nội bộ tới được từ các điểm vào (route/main/event... theo `flows.entry`).
+
+    Lan theo cạnh CALLS/IMPORTS/INHERITS/IMPLEMENTS/DEPENDS_ON chiều ra bằng BFS có trần
+    `_REACHABLE_CAP` nút; không có điểm vào nào thì tập rỗng (mọi finding đều không tới được).
+    """
+    from nexgraph_engine.analysis.flows.entry import detect_entry_points
+
+    seen = {entry.pk for entry in detect_entry_points(store.conn, root)}
+    frontier = sorted(seen)
+    marks = ",".join("?" * len(_REACHABLE_EDGE_TYPES))
+    while frontier and len(seen) < _REACHABLE_CAP:
+        nxt: set[int] = set()
+        for i in range(0, len(frontier), 500):
+            chunk = frontier[i:i + 500]
+            rows = store.conn.execute(
+                "SELECT DISTINCT ma_nut_dich FROM canh"
+                f" WHERE ma_nut_nguon IN ({_marks(chunk)}) AND loai_canh IN ({marks})",
+                [*chunk, *_REACHABLE_EDGE_TYPES])
+            nxt.update(row[0] for row in rows)
+        frontier = sorted(nxt - seen)
+        seen.update(frontier)
+    return seen
+
+
+def _containing_pks(store: GraphStore, file: str, line: int) -> list[int]:
+    """Khoá nút chứa vị trí `file:line` (mọi nút lồng nhau đều tính, kể cả hàm chứa)."""
+    rows = store.conn.execute(
+        "SELECT n.ma_nut FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE t.duong_dan_tuong_doi = ? AND n.dong_bat_dau IS NOT NULL AND n.dong_bat_dau <= ?"
+        " AND (n.dong_ket_thuc IS NULL OR n.dong_ket_thuc >= ?)",
+        (file, line, line))
+    return [row[0] for row in rows]
+
+
+def rule_findings(store: GraphStore, root: Path, files: list[DiffFile],
+                  allows: Callable[[str], bool] = lambda _: True) -> list[dict]:
+    """Finding luật `.nexgraph/rules` trên các tệp đã đổi của PR: `{rule_id, file, line, column, severity, reachable}`.
+
+    `reachable` đúng khi nút chứa vị trí finding thuộc tập tới được từ điểm vào của đồ thị
+    (xem `_reachable_pks`). Điều chỉnh độ nghiêm trọng: giữ nguyên severity của luật, trừ
+    tới được + `info` -> `warning` và không tới được + `error` -> `warning`. Sắp theo
+    (file, line, column, rule_id) và cắt ở `MAX_LISTED`. Thiếu ast-grep thì trả [] (luật bỏ qua).
+    """
+    rules = _load_pr_rules(root)
+    if not rules:
+        return []
+    reachable = _reachable_pks(store, root)
+    out: list[dict] = []
+    for f in files:
+        if f.status == "D" or not allows(f.path):
+            continue
+        lang = lang_for_path(f.path)
+        if lang is None:
+            continue
+        path = Path(root) / f.path
+        try:
+            if not path.is_file():
+                continue
+            code = path.read_text("utf-8", "replace")
+        except OSError:
+            continue
+        for rule in rules:
+            try:
+                hits = find_in_text(code, rule["pattern"], lang)
+            except RuntimeError:
+                return []  # thiếu ast-grep: bỏ qua toàn bộ luật thay vì làm hỏng review
+            except ValueError:
+                continue  # pattern không khớp ngữ pháp của tệp này: bỏ qua luật cho tệp này
+            for hit in hits:
+                is_reachable = any(pk in reachable
+                                   for pk in _containing_pks(store, f.path, hit["line"]))
+                severity = rule["severity"]
+                if (is_reachable and severity == "info") or (not is_reachable and severity == "error"):
+                    severity = "warning"
+                out.append({"rule_id": rule["id"], "file": f.path, "line": hit["line"],
+                            "column": hit["column"], "severity": severity,
+                            "reachable": is_reachable})
+    out.sort(key=lambda r: (r["file"], r["line"], r["column"], r["rule_id"]))
+    return out[:MAX_LISTED]
 
 
 def stale_docs(store: GraphStore, changed: list[Node], diff_paths: set[str],
@@ -274,6 +401,11 @@ def comment_markdown(d: dict) -> str:
     if d["unreferenced"]:
         out += ["", "### Code có thể không còn ai gọi (heuristic)"] + [
             f"- `{u['node']['label']}` ({_loc(u['node'])})" for u in d["unreferenced"][:20]]
+    if d.get("rule_findings"):
+        out += ["", "### Vi phạm luật AST (.nexgraph/rules)"] + [
+            f"- `{r['rule_id']}` ({r['file']}:{r['line']}), mức {r['severity']}, "
+            f"{'tới được từ điểm vào' if r['reachable'] else 'không tới được từ điểm vào'}"
+            for r in d["rule_findings"][:20]]
     if d.get("cross_repo"):
         out += ["", "### Ảnh hưởng sang repo khác (graph chung, suy luận)"] + [
             f"- `{c['node_id']}` ở dự án {c['project_id']} phụ thuộc `{c['via']}`" for c in d["cross_repo"][:20]]
@@ -317,6 +449,7 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
         "stale_docs": stale_docs(store, report.changed_nodes, diff_paths, allows_node),
         "unreferenced": unreferenced(store, files),
         "test_selection": select_tests(root, report, files, truncated, allows),
+        "rule_findings": rule_findings(store, root, files, allows),
         "cross_repo": cross_repo_impact(store, report.changed_nodes, data_dir),
         "truncated": truncated,
     }
@@ -333,7 +466,9 @@ def review_status_json(detail: dict) -> dict:
                 + [{"kind": "stale_doc", "message": f"Mục \"{s['node']['label']}\" có thể đã cũ", "file": s["node"]["file"]}
                    for s in detail["stale_docs"]]
                 + [{"kind": "unreferenced", "message": f"{u['node']['label']} có thể không còn ai gọi",
-                    "file": u["node"]["file"]} for u in detail["unreferenced"]])
+                    "file": u["node"]["file"]} for u in detail["unreferenced"]]
+                + [{"kind": "rule", "message": f"Luật {r['rule_id']} vi phạm tại {r['file']}:{r['line']}",
+                    "file": r["file"]} for r in detail.get("rule_findings", [])])
     return {"pr": detail["pr"]["number"], "status": detail["pr"]["status"],
             "gate": "advisory" if findings else "pass", "blocking_count": 0, "advisory_count": len(findings),
             "top_findings": findings[:10], "test_selection": detail["test_selection"]}

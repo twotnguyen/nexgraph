@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  LIB_URLS, LOCAL_LIBS_PREFIX, PAGE_CSP, VIS_INTEGRITY, discoverGraphPages, handlePageRequest, handleWebRequest,
-  injectCsp, isAllowedRequest, lineFromSourceLocation, localLibFor, localLibUrl, readGraphJsonIndex, rebrandHtml,
-  resolveGraphPage, rewriteLocalLibUrls
+  GRAPH_JSON_WORKER_THRESHOLD_BYTES, LIB_URLS, LOCAL_LIBS_PREFIX, PAGE_CSP, VIS_INTEGRITY, discoverGraphPages,
+  handlePageRequest, handleWebRequest, injectCsp, isAllowedRequest, lineFromSourceLocation, localLibFor, localLibUrl,
+  readGraphJsonCommunity, readGraphJsonIndex, rebrandHtml, resolveGraphPage, rewriteLocalLibUrls
 } from '../src/main/features/graph-pages/pages'
 import { canOpenPageSource } from '@nexgraph/contracts/graph-pages'
 
@@ -55,6 +55,23 @@ describe('khám phá trang trong .nexgraph', () => {
   it('dự án chưa có .nexgraph → không trang nào (R-N3)', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ng-empty-'))
     await expect(discoverGraphPages(root)).resolves.toMatchObject({ graph: false, tree: false, callflow: null })
+  })
+
+  it('graph.json lớn được parse trong worker (W4.3) và dựng cộng đồng đúng', async () => {
+    const { root, dir } = fixture()
+    const pad = 'x'.repeat(1500)
+    const nodes: unknown[] = []
+    for (let i = 0; i < 4000; i++) {
+      nodes.push({ id: `n${i}`, label: `node-${i}-${pad}`, source_file: `f${i}.py`, source_location: `L${i + 1}`, community: 7 })
+    }
+    nodes.push({ id: 'hub', label: 'hub', source_file: 'f0.py', source_location: 'L1', community: 7 })
+    const links = Array.from({ length: 50 }, (_, i) => ({ source: 'hub', target: `n${i}`, relation: 'CALLS' }))
+    const text = JSON.stringify({ nodes, links })
+    expect(text.length).toBeGreaterThan(GRAPH_JSON_WORKER_THRESHOLD_BYTES)
+    writeFileSync(join(dir, 'graph.json'), text)
+    const community = await readGraphJsonCommunity(root, 7)
+    expect(community?.total).toBe(4001)
+    expect(community?.nodes[0]?.id).toBe('hub')
   })
 })
 

@@ -1105,6 +1105,16 @@ textarea {
   padding: 8px 10px;
 }
 
+.precision-mode label {
+  display: block;
+  padding: 2px 0;
+}
+
+.precision-mode small {
+  display: block;
+  padding-top: 4px;
+}
+
 .export-scope label {
   display: block;
   padding: 2px 0;

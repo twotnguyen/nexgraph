@@ -5,6 +5,7 @@ import { app, dialog, shell, type BrowserWindow, type MessageBoxOptions } from '
 import type { AppUpdater, ProgressInfo } from 'electron-updater'
 import type { MenuLocale } from '../app-menu-labels'
 import { updateLabels } from './labels'
+import { checkUpdatePreflight, freeBytesAt } from '../diagnostics/update-preflight'
 import { acceptsPrerelease, pickMacUpdate, type GithubRelease } from './releases'
 
 /**
@@ -57,6 +58,8 @@ export interface UpdateEnv {
   fetchJson: (url: string) => Promise<unknown>
   loadWindowsUpdater: () => Promise<AppUpdater>
   quit: () => void
+  /** Byte trống tại thư mục dữ liệu app; vắng/null = không đo được, preflight không chặn. */
+  freeBytes?: () => number | null
 }
 
 /** Môi trường thật: Electron, `fetch` của Node, `electron-updater` nạp trễ (chỉ Windows dùng). */
@@ -82,6 +85,7 @@ export function electronUpdateEnv(getWindow: () => BrowserWindow | null, getLoca
       return response.json()
     },
     loadWindowsUpdater: async () => loadElectronUpdater().autoUpdater,
+    freeBytes: () => freeBytesAt(app.getPath('userData')),
     quit: () => app.quit()
   }
 }
@@ -172,6 +176,11 @@ export class Updater {
     if (choice === 1) return void (await this.env.openExternal(releasePage(next)))
     if (choice !== 0) return
 
+    const pf = checkUpdatePreflight({ freeBytes: this.env.freeBytes?.() ?? null })
+    if (!pf.ok) {
+      await this.info('Chưa đủ dung lượng để tải bản cập nhật', pf.reason ?? undefined, 'warning')
+      return
+    }
     const win = this.env.getWindow()
     const progress = (info: ProgressInfo) => win?.setProgressBar(Math.max(0, Math.min(1, info.percent / 100)))
     updater.on('download-progress', progress)
@@ -199,6 +208,11 @@ export class Updater {
     const update = pickMacUpdate(releases as GithubRelease[], this.env.version, this.env.arch)
     if (!update) {
       if (manual) await this.info(t.upToDate(this.env.version))
+      return
+    }
+    const pf = checkUpdatePreflight({ freeBytes: this.env.freeBytes?.() ?? null })
+    if (!pf.ok) {
+      await this.info('Chưa đủ dung lượng để tải bản cập nhật', pf.reason ?? undefined, 'warning')
       return
     }
     const choice = await this.ask(t.available(update.version, this.env.version), t.macDetail, [t.download, t.notes, t.later])

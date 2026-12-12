@@ -2,7 +2,7 @@ import type { IndexOptions, WhisperModelName } from '@nexgraph/contracts/graph-t
 import { readJson, writeJson } from '../../platform/settings'
 
 /** Lựa chọn của hộp thoại Index được nhớ theo dự án; `force` và `subdir` là của một lần chạy nên không dính. */
-const STICKY = ['exclude', 'includeDocs', 'includeMedia', 'includeImages', 'includeConfig', 'graphifyCompat', 'workers', 'whisperModel'] as const
+const STICKY = ['exclude', 'includeDocs', 'includeMedia', 'includeImages', 'includeConfig', 'graphifyCompat', 'workers', 'whisperModel', 'precisionMode'] as const
 type Sticky = Pick<IndexOptions, (typeof STICKY)[number]>
 const WHISPER_MODELS = new Set<WhisperModelName>(['tiny', 'base', 'small', 'medium', 'large-v3'])
 
@@ -13,6 +13,7 @@ const wellTyped = (key: (typeof STICKY)[number], value: unknown): boolean => {
   if (key === 'exclude') return Array.isArray(value) && value.every((item) => typeof item === 'string')
   if (key === 'workers') return Number.isInteger(value)
   if (key === 'whisperModel') return typeof value === 'string' && WHISPER_MODELS.has(value as WhisperModelName)
+  if (key === 'precisionMode') return value === 'standard' || value === 'scip'
   return typeof value === 'boolean'
 }
 

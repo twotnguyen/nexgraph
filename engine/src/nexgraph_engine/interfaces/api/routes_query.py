@@ -12,6 +12,7 @@ from nexgraph_engine.analysis.query.context import locate_json
 from nexgraph_engine.analysis.query.explain import explain_json
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.paths import find_paths, impact_of
+from nexgraph_engine.analysis.query.ast_search import ast_search
 from nexgraph_engine.analysis.query.section import section_json
 from nexgraph_engine.analysis.query.topo import TopoOrder, TopoScope, topo_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
@@ -57,6 +58,13 @@ class AskBody(BaseModel):
     depth: int = Field(2, ge=1, le=6)
     budget: int = Field(2000, ge=1, le=100_000)
     mode: Literal["bfs", "dfs"] = "bfs"
+
+
+class AstSearchBody(BaseModel):
+    pattern: str = Field(min_length=1, max_length=2000)
+    lang: str | None = None
+    limit: int = Field(200, ge=1, le=1000)
+    timeout_s: float = Field(5.0, ge=0.0, le=30.0)
 
 
 @router.get("/ai/source-scope")
@@ -196,6 +204,19 @@ def section(project_id: str, request: Request, node: str = Query(...)) -> dict:
 def explain(project_id: str, request: Request, node: str = Query(...), limit: int = Query(20, ge=1, le=200)) -> dict:
     with open_store(request, project_id) as (store, info):
         return model_payload(request, store, info, explain_json(store, node, limit))
+
+
+@router.post("/search/ast")
+def search_ast(project_id: str, request: Request, body: AstSearchBody) -> dict:
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        try:
+            return ast_search(store, info.path, body.pattern, lang=body.lang, limit=body.limit,
+                              timeout_s=body.timeout_s, source=source)
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        except RuntimeError as exc:
+            raise ApiError(503, "ast_grep_unavailable", str(exc)) from exc
 
 
 @router.get("/topo")

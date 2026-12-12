@@ -11,7 +11,7 @@ interface Props {
   /** Đường dẫn không đọc được từ lần lập chỉ mục gần nhất (nếu có) để hiện cảnh báo ngay trong hộp thoại. */
   unreadablePaths?: string[]
   onSubmit: (opts: Required<Pick<IndexOptions, 'exclude' | 'includeDocs' | 'includeMedia' | 'includeImages' | 'includeConfig' | 'graphifyCompat' | 'force'>>
-    & Pick<IndexOptions, 'workers' | 'sources' | 'whisperModel'>) => void
+    & Pick<IndexOptions, 'workers' | 'sources' | 'whisperModel' | 'precisionMode'>) => void
   onClose: () => void
 }
 
@@ -46,6 +46,7 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
   const [includeImages, setImages] = useState(false)
   const [includeConfig, setConfig] = useState(false)
   const [graphifyCompat, setGraphifyCompat] = useState(false)
+  const [precisionMode, setPrecisionMode] = useState<'standard' | 'scip'>('standard')
   const [force, setForce] = useState(false)
   const [workersText, setWorkers] = useState('')
   const [whisperMissing, setWhisperMissing] = useState(false)
@@ -102,6 +103,7 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
       setText((Array.isArray(o.exclude) ? o.exclude : []).join('\n')); setDocs(o.includeDocs === true)
       setMedia(o.includeMedia === true); setImages(o.includeImages === true); setConfig(o.includeConfig === true)
       setGraphifyCompat(o.graphifyCompat === true)
+      setPrecisionMode(o.precisionMode === 'scip' ? 'scip' : 'standard')
       setWorkers(Number.isInteger(o.workers) ? String(o.workers) : '')
       if (o.whisperModel) {
         setWhisperModel(o.whisperModel)
@@ -145,6 +147,7 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
     onSubmit({ exclude, includeDocs, includeMedia, includeImages, includeConfig, graphifyCompat, force,
       ...(workers >= 1 && workers <= 64 ? { workers } : {}),
       ...(includeWhisper ? { whisperModel } : {}),
+      ...(precisionMode === 'scip' ? { precisionMode } : {}),
       ...sources })
   }
   const downloadWhisper = async (name: WhisperModelName): Promise<void> => {
@@ -208,6 +211,14 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
         </label>
         <label><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> {vi.overview.force}</label>
         <label><input type="checkbox" checked={graphifyCompat} onChange={(e) => setGraphifyCompat(e.target.checked)} /> {vi.overview.graphifyCompat}</label>
+        <fieldset className="precision-mode">
+          <legend>{vi.overview.precisionMode}</legend>
+          <label><input type="radio" name="precisionMode" checked={precisionMode === 'standard'}
+            onChange={() => setPrecisionMode('standard')} /> {vi.overview.precisionStandard}</label>
+          <label><input type="radio" name="precisionMode" checked={precisionMode === 'scip'}
+            onChange={() => setPrecisionMode('scip')} /> {vi.overview.precisionScip}</label>
+          {precisionMode === 'scip' && <small className="muted">{vi.overview.precisionScipHint}</small>}
+        </fieldset>
         <label><input type="checkbox" checked={includeConfig} onChange={(e) => setConfig(e.target.checked)} /> {vi.overview.includeConfig}</label>
         <label><input type="checkbox" checked={includeImages} onChange={(e) => setImages(e.target.checked)} /> {vi.overview.includeImages}</label>
         <label><input type="checkbox" checked={includeDocs}

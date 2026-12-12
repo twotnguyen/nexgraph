@@ -15,6 +15,7 @@
 // Mọi hàm ở đây không phụ thuộc Electron để test được bằng Node; `protocol.ts` mới nối vào session.
 import { createHash } from 'node:crypto'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
+import { Worker } from 'node:worker_threads'
 import { extname, join, sep } from 'node:path'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import { COMMUNITY_PAGE_FILE } from '@nexgraph/contracts/graph-pages'
@@ -451,21 +452,115 @@ const remember = (file: string, graph: GraphJsonGraph): void => {
 /** Chỉ cho test: các tệp graph.json đang giữ trong cache, cũ nhất trước. */
 export const cachedGraphJsonFiles = (): string[] => [...graphJsonCache.keys()]
 
-const tidy = (value: unknown, max = 512): string | null =>
-  typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
+/** Ngưỡng dùng worker cho graph.json lớn (W4.3, đóng N2-D2-json-size): parse + chuẩn hoá không chặn luồng chính. */
+export const GRAPH_JSON_WORKER_THRESHOLD_BYTES = 4 * 1024 * 1024
+const GRAPH_JSON_WORKER_TIMEOUT_MS = 30_000
 
-/** CH-05: chuẩn hoá trường `confidence` thật đọc từ `graph.json` (chỉ nhận 3 giá trị hợp lệ). */
-const edgeConfidence = (value: unknown): CommunityEdgeConfidence | null => {
-  if (typeof value !== 'string') return null
-  const upper = value.trim().toUpperCase()
-  return upper === 'EXTRACTED' || upper === 'INFERRED' || upper === 'AMBIGUOUS' ? upper : null
+/**
+ * Chuẩn hoá graph.json thô thành dạng gọn để dựng trang cộng đồng (không giữ metadata ngoài).
+ * Hàm tự chứa (mọi helper khai báo bên trong) để nhúng nguyên văn vào worker script —
+ * xem buildGraphJsonInWorker. Mọi thay đổi chuẩn hoá phải sửa trong chính hàm này.
+ */
+function buildGraphJsonFromText(text: string, mtimeMs: number): GraphJsonGraph | null {
+  const tidyText = (value: unknown, max = 512): string | null =>
+    typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
+  const confidenceOf = (value: unknown): CommunityEdgeConfidence | null => {
+    if (typeof value !== 'string') return null
+    const upper = value.trim().toUpperCase()
+    return upper === 'EXTRACTED' || upper === 'INFERRED' || upper === 'AMBIGUOUS' ? upper : null
+  }
+  const lineOf = (value: unknown): number | null => {
+    if (typeof value !== 'string') return null
+    const match = value.match(/L(\d+)/) ?? value.match(/:(\d+)/)
+    return match ? Number(match[1]) : null
+  }
+  const communityOf = (value: unknown): number | null => {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000) return value
+    if (typeof value === 'string' && /^\d{1,7}$/.test(value)) return Number(value)
+    return null
+  }
+  let data: { nodes?: unknown; links?: unknown; edges?: unknown }
+  try {
+    data = JSON.parse(text) as { nodes?: unknown; links?: unknown; edges?: unknown }
+  } catch {
+    return null
+  }
+  if (!data || typeof data !== 'object') return null
+  const nodes = new Map<string, GraphJsonNode>()
+  for (const raw of Array.isArray(data.nodes) ? data.nodes : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const node = raw as Record<string, unknown>
+    const id = tidyText(node.id)
+    if (!id || nodes.has(id)) continue
+    nodes.set(id, {
+      id,
+      label: tidyText(node.label, 2000) ?? id,
+      file: tidyText(node.source_file, 1024),
+      line: lineOf(node.source_location),
+      fileType: tidyText(node.file_type, 64),
+      degree: 0,
+      name: tidyText(node.community_name, 2000),
+      community: communityOf(node.community),
+      communityName: tidyText(node.community_name, 2000)
+    })
+  }
+  const links: [string, string, string | null, CommunityEdgeConfidence | null][] = []
+  const rawLinks = Array.isArray(data.links) ? data.links : Array.isArray(data.edges) ? data.edges : []
+  for (const raw of rawLinks) {
+    if (!raw || typeof raw !== 'object') continue
+    const link = raw as Record<string, unknown>
+    const from = tidyText(link.source ?? link.from)
+    const to = tidyText(link.target ?? link.to)
+    if (!from || !to || from === to) continue
+    const a = nodes.get(from)
+    const b = nodes.get(to)
+    if (!a || !b) continue
+    a.degree++
+    b.degree++
+    links.push([from, to, tidyText(link.relation, 64), confidenceOf(link.confidence)])
+  }
+  return { mtimeMs, nodes, links }
 }
 
-/** `community` của graph.json có thể là số hoặc chuỗi số; còn lại coi như không có. */
-export const communityNumber = (value: unknown): number | null => {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000) return value
-  if (typeof value === 'string' && /^\d{1,7}$/.test(value)) return Number(value)
-  return null
+function buildGraphJsonInWorker(text: string, mtimeMs: number): Promise<GraphJsonGraph | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (g: GraphJsonGraph | null): void => {
+      if (settled) return
+      settled = true
+      resolve(g)
+    }
+    let worker: Worker
+    try {
+      // Nhúng thẳng mã nguồn của buildGraphJsonFromText (hàm tự chứa, do chính main sinh) vào worker script.
+      const script = [
+        "const { parentPort, workerData } = require('node:worker_threads');",
+        `const buildGraphJsonFromText = ${buildGraphJsonFromText.toString()};`,
+        'parentPort.postMessage(buildGraphJsonFromText(workerData.text, workerData.mtimeMs));'
+      ].join('\n')
+      worker = new Worker(script, {
+        eval: true,
+        workerData: { text, mtimeMs },
+        resourceLimits: { maxOldGenerationSizeMb: 1024 }
+      })
+    } catch {
+      finish(null)
+      return
+    }
+    const timer = setTimeout(() => {
+      void worker.terminate()
+      finish(null)
+    }, GRAPH_JSON_WORKER_TIMEOUT_MS)
+    worker.once('message', (g: GraphJsonGraph | null) => {
+      clearTimeout(timer)
+      void worker.terminate()
+      finish(g ?? null)
+    })
+    worker.once('error', () => {
+      clearTimeout(timer)
+      finish(null)
+    })
+  })
 }
 
 /** Đọc graph.json một lần, giữ dạng gọn (không giữ metadata của Graphify); cache theo mtime. */
@@ -479,42 +574,11 @@ async function loadGraphJson(root: string): Promise<GraphJsonGraph | null> {
     const cached = graphJsonCache.get(file)
     if (cached && cached.mtimeMs === info.mtimeMs) { remember(file, cached); return cached }
     if (info.size > MAX_GRAPH_JSON_BYTES) return null
-    const data = JSON.parse(await readFile(file, 'utf8')) as { nodes?: unknown; links?: unknown; edges?: unknown }
-    if (!data || typeof data !== 'object') return null
-    const nodes = new Map<string, GraphJsonNode>()
-    for (const raw of Array.isArray(data.nodes) ? data.nodes : []) {
-      if (!raw || typeof raw !== 'object') continue
-      const node = raw as Record<string, unknown>
-      const id = tidy(node.id)
-      if (!id || nodes.has(id)) continue
-      nodes.set(id, {
-        id,
-        label: tidy(node.label, 2000) ?? id,
-        file: tidy(node.source_file, 1024),
-        line: lineFromSourceLocation(node.source_location),
-        fileType: tidy(node.file_type, 64),
-        degree: 0,
-        name: tidy(node.community_name, 2000),
-        community: communityNumber(node.community),
-        communityName: tidy(node.community_name, 2000)
-      })
-    }
-    const links: [string, string, string | null, CommunityEdgeConfidence | null][] = []
-    const rawLinks = Array.isArray(data.links) ? data.links : Array.isArray(data.edges) ? data.edges : []
-    for (const raw of rawLinks) {
-      if (!raw || typeof raw !== 'object') continue
-      const link = raw as Record<string, unknown>
-      const from = tidy(link.source ?? link.from)
-      const to = tidy(link.target ?? link.to)
-      if (!from || !to || from === to) continue
-      const a = nodes.get(from)
-      const b = nodes.get(to)
-      if (!a || !b) continue
-      a.degree++
-      b.degree++
-      links.push([from, to, tidy(link.relation, 64), edgeConfidence(link.confidence)])
-    }
-    const graph: GraphJsonGraph = { mtimeMs: info.mtimeMs, nodes, links }
+    const text = await readFile(file, 'utf8')
+    const graph = info.size > GRAPH_JSON_WORKER_THRESHOLD_BYTES
+      ? await buildGraphJsonInWorker(text, info.mtimeMs)
+      : buildGraphJsonFromText(text, info.mtimeMs)
+    if (!graph) return null
     remember(file, graph)
     return graph
   } catch {

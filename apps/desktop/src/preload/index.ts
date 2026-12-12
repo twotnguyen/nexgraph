@@ -99,7 +99,8 @@ const api: NexGraphApi = {
     context: (pid, q, budget) => call('graph:context', pid, q, budget),
     map: (pid, opts) => call('graph:map', pid, opts),
     cycles: (pid, limit) => call('graph:cycles', pid, limit),
-    topoOrder: (pid, order, limit) => call('graph:topo-order', pid, order, limit)
+    topoOrder: (pid, order, limit) => call('graph:topo-order', pid, order, limit),
+    astSearch: (pid, pattern, opts) => call('graph:ast-search', pid, pattern, opts)
   },
   report: {
     health: (pid) => call('report:health', pid),

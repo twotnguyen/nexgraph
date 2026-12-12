@@ -19,7 +19,7 @@ TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pa
          "query_graph", "shortest_path", "god_nodes", "graph_stats", "get_community", "list_flows", "trace_flow", "get_context",
          "get_section", "get_callers", "tests_for", "find", "remember", "recall",
          "list_prs", "get_pr_impact", "triage_prs", "review_status", "read_file", "grep", "glob",
-         "affected", "nexgraph_explore", "get_reading_order"}
+         "affected", "nexgraph_explore", "get_reading_order", "ast_search"}
 
 
 @pytest.fixture
@@ -107,6 +107,15 @@ def test_reading_order_tool(indexed):
     assert body["order"] == "build" and 0 < len(body["items"]) <= 5
     assert body["total"] >= len(body["items"]) and body["scc_count"] >= 0
     assert set(body["items"][0]) == {"id", "label", "kind", "file", "depth", "in_cycle", "scc_id"}
+
+
+def test_ast_search_tool(indexed):
+    server = build_server(*indexed)
+    body = payload(call(server, "ast_search", {"pattern": "print($X)", "lang": "python", "limit": 5}))
+    assert set(body) == {"matches", "truncated", "lang", "elapsed_s"}
+    assert body["lang"] == "python" and isinstance(body["matches"], list)
+    assert all(set(m) == {"file", "line", "column", "end_line", "end_column", "text"}
+               for m in body["matches"])
 
 
 def test_neighbors_match_http_contract(indexed):

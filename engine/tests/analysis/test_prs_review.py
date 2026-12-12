@@ -223,3 +223,53 @@ def test_go_monorepo_command_is_relative_to_the_module(tmp_path):
     sel = select_tests(tmp_path, SimpleNamespace(tests=[], test_gaps=[], truncated=False),
                        [DiffFile("services/api/pkg/x_test.go")], False)
     assert sel["commands"] == ["cd services/api && go test ./pkg"]
+
+
+RULE_MAIN = "from lib import helper, orphan\n\n\n@app.get(\"/go\")\ndef handler():\n    return helper()\n"
+RULE_LIB = "def helper():\n    exec(\"x\")\n    return 1\n\n\ndef orphan():\n    exec(\"y\")\n    return 0\n"
+RULE_DIFF = """diff --git a/lib.py b/lib.py
+--- a/lib.py
++++ b/lib.py
+@@ -1,2 +1,3 @@
+ def helper():
++    exec("x")
+     return 1
+"""
+
+
+@pytest.fixture
+def rule_store(tmp_path):
+    root = tmp_path / "ruleproj"
+    root.mkdir()
+    (root / "main.py").write_text(RULE_MAIN, encoding="utf-8")
+    (root / "lib.py").write_text(RULE_LIB, encoding="utf-8")
+    rules = root / ".nexgraph" / "rules"
+    rules.mkdir(parents=True)
+    (rules / "no-exec.yml").write_text(
+        "rule:\n  id: no-exec\n  pattern: exec($CMD)\n  severity: error\n", encoding="utf-8")
+    (rules / "no-exec-soft.yaml").write_text(
+        "id: no-exec-soft\npattern: exec($CMD)\nseverity: info\n", encoding="utf-8")
+    s = GraphStore(open_graph_db(tmp_path / "g2.db"))
+    s.init_project(root.name, has_git=False)
+    assert Indexer(s, root, on_progress=lambda e: None, cancel=threading.Event()).run().state == "hoan_tat"
+    yield s, root
+    s.conn.close()
+
+
+def test_rule_findings_reachable_and_severity(rule_store, monkeypatch):
+    store, root = rule_store
+    gh_fake.install(monkeypatch, {("pr", "view", "9"): VIEW, ("pr", "diff", "9"): RULE_DIFF})
+    d = pr_detail_json(store, root, 9)
+    got = {(r["rule_id"], r["line"]): r for r in d["rule_findings"]}
+    # lib.py: dòng 2 trong helper (handler gọi tới), dòng 7 trong orphan (không ai gọi).
+    assert got[("no-exec", 2)]["reachable"] is True and got[("no-exec", 2)]["severity"] == "error"
+    assert got[("no-exec", 2)]["column"] == 5
+    assert got[("no-exec-soft", 2)]["reachable"] is True and got[("no-exec-soft", 2)]["severity"] == "warning"
+    assert got[("no-exec", 7)]["reachable"] is False and got[("no-exec", 7)]["severity"] == "warning"
+    assert got[("no-exec-soft", 7)]["reachable"] is False and got[("no-exec-soft", 7)]["severity"] == "info"
+    assert "Vi phạm luật AST" in d["comment"]
+
+
+def test_no_rules_dir_means_empty_rule_findings(store, monkeypatch):
+    d, _ = detail(store, monkeypatch, HELPER_DIFF)
+    assert d["rule_findings"] == []

@@ -66,6 +66,7 @@ dependencies = [
     "markdownify>=0.14",
     "jieba>=0.42.1",
     "pg8000>=1.31",
+    "ast-grep-py>=0.51.3",
 ]
 
 [project.optional-dependencies]

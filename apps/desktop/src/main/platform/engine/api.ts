@@ -6,7 +6,7 @@ import type {
   DocSection, GraphNode, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
   SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget,
-  NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
+  AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
   VerificationReport, VerifyLspDiagnostic
 } from '@nexgraph/contracts/graph-types'
 import type {
@@ -115,6 +115,7 @@ export class EngineApi {
       ...(o?.includeConfig !== undefined ? { include_config: o.includeConfig } : {}),
       ...(o?.graphifyCompat !== undefined ? { graphify_compat: o.graphifyCompat } : {}),
       ...(o?.whisperModel ? { whisper_model: o.whisperModel } : {}),
+      ...(o?.precisionMode ? { precision_mode: o.precisionMode } : {}),
       ...(o?.workers ? { workers: o.workers } : {}), ...(o?.force ? { force: true } : {}),
       ...(s ? { sources: { cargo: !!s.cargo, manifests: !!s.manifests, scip_files: s.scipFiles ?? [], mcp_files: s.mcpFiles ?? [],
         ...(s.postgres && postgresDsn ? { postgres_dsn: postgresDsn } : {}) } } : {})
@@ -296,6 +297,14 @@ export class EngineApi {
   topoOrder(pid: string, order: TopoOrderDirection, limit = 200): Promise<TopoOrderResult> {
     const params = new URLSearchParams({ order, limit: String(limit) })
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/topo?${params}`)
+  }
+  astSearch(pid: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/search/ast`, {
+      pattern,
+      ...(opts?.lang ? { lang: opts.lang } : {}),
+      ...(opts?.limit != null ? { limit: opts.limit } : {}),
+      ...(opts?.timeoutS != null ? { timeout_s: opts.timeoutS } : {})
+    }, AbortSignal.timeout(60_000))
   }
   exportGraph(
     pid: string,

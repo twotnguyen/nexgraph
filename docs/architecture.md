@@ -181,3 +181,20 @@ sequenceDiagram
 ## 5. Kiểm chứng và ranh giới tự động
 
 - Push lên `main` chạy kiểm tra nhanh (`lint`, `module-rules`, `engine` × 2, `desktop` × 2, `audit`); push tag `v*` hoặc chạy tay `workflow_dispatch` chạy đủ `e2e` (macOS + Windows) và `package` (đóng gói + smoke bộ cài thật). [Workflow CI](../.github/workflows/ci.yml) · [Kiểm thử](testing.md) · [Kiểm thử công bố](../engine/tests/pipeline/test_published_index.py)
+
+## 6. Mô hình đe dọa (Threat Model)
+
+Ứng dụng chạy cục bộ với quyền của người dùng hệ thống; mô hình này liệt kê các bề mặt bị tin cậy một phần (nội dung kho mã, mô hình AI, trang xuất trong dự án) và kiểm soát đã triển khai cho từng bề mặt.
+
+| Bề mặt | Đe dọa điển hình | Kiểm soát đã triển khai |
+|---|---|---|
+| Kho mã mở trong app (gồm repo của bên thứ ba) | Tệp bí mật (`.env`, `.git/hooks`, khoá) bị lập chỉ mục hoặc gửi vào prompt; đường dẫn symlink/hardlink thoát khỏi gốc dự án khi đọc/ghi; clone URL độc hại (SSRF vào mạng nội bộ) | `SourcePolicy` lọc tệp nhạy cảm khỏi lập chỉ mục, suy luận ngữ nghĩa và đầu ra cho mô hình; mọi đường đọc/ghi qua `resolveInside`/`isProtectedRel` kèm kiểm tra tại điểm thao tác (chống TOCTOU); clone chỉ nhận URL GitHub/GitLab công khai; trang `nxpage://` phục vụ theo thư mục thật đã `realpath` neo trong gốc, ngoài gốc thì không đọc |
+| Nội dung repo đưa vào LLM (prompt injection) | Chú thích/tài liệu trong mã ra lệnh cho mô hình bỏ qua ràng buộc, bịa trích dẫn hoặc tự khẳng định đã kiểm chứng | Nội dung không tin cậy được bọc vùng riêng trước khi vào prompt; trích dẫn của mô hình phải đối chiếu SQLite (citations không khớp bị đánh dấu chưa kiểm chứng, gạch bỏ, không tô đồ thị); chế độ Hỏi/Kế hoạch chỉ đọc và chặn ghi bộ nhớ; chế độ Sửa luôn qua cổng duyệt thao tác |
+| Gửi mã nguồn ra ngoài khi phân tích ngữ nghĩa | Thân hàm và hằng chuỗi bí mật bị gửi lên API cloud; endpoint giả danh loopback để lách máy nội bộ | Ngữ nghĩa mã nguồn tắt mặc định theo dự án và cần đồng ý riêng; chế độ `cloud_skeleton` chỉ gửi khung khai báo (đã cắt thân hàm và chuỗi bí mật), chế độ `local_full` cứng chối mọi endpoint không phải loopback (`127.0.0.1`/`localhost`/`::1`) |
+| Bí mật và khoá API | Key bị lộ qua renderer, engine, tiến trình con hoặc nhật ký | Key mã hoá bằng kho khoá hệ điều hành, không bao giờ ở dạng rõ trên đĩa và không về renderer; đường gọi trực tiếp chỉ trao key trong tiến trình main; shell do người dùng bật tường minh mới chạy và lọc biến môi trường bí mật; không telemetry |
+| Sidecar engine và IPC | Trang/tiến trình khác gọi engine cục bộ không xác thực; renderer giả mạo tham số IPC | Engine phục vụ loopback kèm token xác thực; đầu ra cho mô hình đi qua lớp masking nguồn được bảo vệ riêng; preload dùng `contextBridge` (tin cậy cách ly, sandbox), handler chính kiểm tham số trước khi chuyển xuống engine |
+| Trang xuất nhúng (`<webview>` `nxpage://`) | Trang trong `.nexgraph/` gọi mạng ngoài/CDN, điều hướng sang dự án khác, đánh cắp cầu nối chọn nút | Partition riêng không lưu đĩa, CSP chặt, mọi request ngoài scheme bị chặn, tài nguyên phục vụ cục bộ; chỉ khung chính đã đăng ký của đúng dự án mới nhận cầu nối, tin trễ từ trang cũ bị loại khi chủ đã đổi |
+| CSDL SQLite của dự án | Schema độc hại trong tệp graph leo thang qua thực thi SQL của ứng dụng xem | Mọi kết nối đều bật `PRAGMA trusted_schema = OFF`; engine đọc bản đã công bố qua đường riêng, ghi qua khoá ghi của dự án |
+| Cập nhật phần mềm | Bộ cài/bản cập nhật chưa ký bị thay thế (đặc biệt trên Windows) | Tự cài đặt trên Windows chỉ mở khi bản hiện tại đã ký xác thực (fail-closed); chưa ký thì chỉ mở trang phát hành để người dùng tự quyết; kiểm tra dung lượng trống trước khi tải |
+
+Chênh lệch còn lại (ngoài phạm vi kiểm soát trên): người dùng tự mở terminal/sửa tệp bằng quyền hệ thống của mình là hành động chủ ý; khi bật chế độ cloud tự nguyện, khung mã (chữ ký/docstring) vẫn rời máy theo đúng lựa chọn hiển thị trước lúc gửi; tiến trình trợ lý Nex (OpenCode đóng gói) được tin cậy ở mức tiến trình con cục bộ và bị chặn bởi cổng duyệt thao tác + ranh giới thư mục của app.

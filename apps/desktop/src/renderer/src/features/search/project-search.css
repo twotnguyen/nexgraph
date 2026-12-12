@@ -38,3 +38,6 @@
 .ps-context-before, .ps-context-after { display: inline; max-width: none; overflow: visible; direction: ltr; text-overflow: clip; white-space: inherit; }
 .ps-preview mark { display: inline; max-width: none; overflow-wrap: normal; white-space: pre; border-radius: 2px; background: color-mix(in srgb, var(--amber, #e5c07b) 35%, transparent); color: inherit; }
 .ps-summary-actions .ps-toggle:disabled, .ps-replace:disabled { cursor: default; }
+/* Kết quả Mẫu AST: vị trí tệp:dòng:cột trên dòng riêng, trích đoạn ở dưới. */
+.ps-match.ps-ast-match { flex-direction: column; align-items: stretch; gap: 1px; }
+.ps-ast-loc { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }

@@ -9,6 +9,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from nexgraph_engine.analysis.query.affected import RELATION_ALIAS_MAP
 from nexgraph_engine.analysis.query.context import build_context
 from nexgraph_engine.analysis.query.contracts import node_json, search_json
+from nexgraph_engine.analysis.query.ast_search import ast_search as ast_search_query
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.section import section_json
 from nexgraph_engine.analysis.query.topo import TopoOrder, topo_json
@@ -157,6 +158,22 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
                              source=SourcePolicy(rt.root, s.last_exclude()))
 
         return await rt.run("get_reading_order", body)
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def ast_search(pattern: str, lang: str | None = None, limit: int = 100) -> dict:
+        """Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).
+
+        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000). Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.
+        """
+        def body(s: GraphStore) -> dict:
+            try:
+                return ast_search_query(s, rt.root, pattern, lang=lang,
+                                        limit=max(1, min(limit, 1000)),
+                                        source=SourcePolicy(rt.root, s.last_exclude()))
+            except (ValueError, RuntimeError) as exc:
+                raise ToolError(str(exc)) from exc
+
+        return await rt.run("ast_search", body)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_context(question: str, budget: int = 4000) -> dict:

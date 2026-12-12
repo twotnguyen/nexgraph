@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { TextSearchQuery, TextSearchResult } from '@nexgraph/contracts/api'
+import type { AstSearchResult } from '@nexgraph/contracts/graph-types'
 import { useCommand } from '../../shared/lib/commands'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { tr } from '../../i18n/strings'
@@ -32,6 +33,12 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
   const [status, setStatus] = useState<Message | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [runs, setRuns] = useState(0)
+  const [astMode, setAstMode] = useState(false)
+  const [astPattern, setAstPattern] = useState('')
+  const [astResult, setAstResult] = useState<AstSearchResult | null>(null)
+  const [astError, setAstError] = useState<Message | null>(null)
+  const [astBusy, setAstBusy] = useState(false)
+  const astSeq = useRef(0)
   const input = useRef<HTMLInputElement>(null)
   const debounced = useDebounced(query, 250)
   const api = window.nexgraph.fs
@@ -40,6 +47,7 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
 
   useEffect(() => {
     void runs
+    if (astMode) { setBusy(false); return }
     if (!debounced.query || !api.searchText) { setResult(null); setError(null); setBusy(false); return }
     let live = true
     setBusy(true)
@@ -48,7 +56,7 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
       .catch((e: unknown) => { if (live) { setResult(null); setError(errorMsg(e)) } })
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }
-  }, [projectId, debounced, runs, api])
+  }, [projectId, debounced, runs, api, astMode])
 
   const total = useMemo(() => result?.files.reduce((n, f) => n + f.matches.length, 0) ?? 0, [result])
   const set = (patch: Partial<TextSearchQuery>) => { setStatus(null); setQuery((q) => ({ ...q, ...patch })) }
@@ -62,6 +70,33 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
     setStatus(null)
     setBusy(false)
     setCollapsed(new Set())
+  }
+  const runAstSearch = async () => {
+    const pattern = astPattern.trim()
+    const astSearch = window.nexgraph.graph?.astSearch
+    if (!pattern || !astSearch) return
+    const seq = ++astSeq.current
+    setAstBusy(true)
+    setAstError(null)
+    try {
+      const r = await astSearch(projectId, pattern, { limit: 200 })
+      if (astSeq.current === seq) setAstResult(r)
+    } catch (e) {
+      if (astSeq.current === seq) { setAstResult(null); setAstError(errorMsg(e)) }
+    } finally {
+      if (astSeq.current === seq) setAstBusy(false)
+    }
+  }
+  const clearAst = () => {
+    astSeq.current += 1
+    setAstPattern('')
+    setAstResult(null)
+    setAstError(null)
+    setAstBusy(false)
+  }
+  const openAstMatch = (file: string, line: number) => {
+    onOpen(file, line)
+    window.nexgraph.graph?.locate(projectId, file, line)?.catch(() => {})
   }
   const collapseAll = () => {
     const files = result?.files.map((f) => f.file) ?? []
@@ -106,23 +141,33 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
     await replace([file], count)
   }
   const allCollapsed = !!result?.files.length && result.files.every((f) => collapsed.has(f.file))
-  const summary = msgText(error) || msgText(status) || (busy ? tr('Đang tìm…') : result ? (total ? tr('{count} kết quả trong {files} tệp{truncated}', { count: total, files: result.files.length, truncated: result.truncated ? ` — ${tr('Đạt giới hạn')}` : '' }) : tr('Không có kết quả')) : '')
+  const astSummary = msgText(astError) || (astBusy ? tr('Đang tìm…') : astResult ? (astResult.matches.length ? tr('{count} kết quả{more}', { count: astResult.matches.length, more: astResult.truncated ? ` — ${tr('còn nữa')}` : '' }) : tr('Không có kết quả')) : '')
+  const summary = astMode ? astSummary : msgText(error) || msgText(status) || (busy ? tr('Đang tìm…') : result ? (total ? tr('{count} kết quả trong {files} tệp{truncated}', { count: total, files: result.files.length, truncated: result.truncated ? ` — ${tr('Đạt giới hạn')}` : '' }) : tr('Không có kết quả')) : '')
 
   return (
     <div className="project-search">
       <div className="ps-row">
-        <button type="button" className="ps-toggle ps-expand" aria-label={showReplace ? tr('Ẩn ô thay') : tr('Hiện ô thay')} aria-expanded={showReplace} onClick={() => setShowReplace((v) => !v)}>
-          <Icon name="chevron" size={12} />
-        </button>
+        {!astMode && (
+          <button type="button" className="ps-toggle ps-expand" aria-label={showReplace ? tr('Ẩn ô thay') : tr('Hiện ô thay')} aria-expanded={showReplace} onClick={() => setShowReplace((v) => !v)}>
+            <Icon name="chevron" size={12} />
+          </button>
+        )}
         <div className="ps-field">
-          <input ref={input} type="text" aria-label={tr('Tìm trong tệp')} placeholder={tr('Tìm trong tệp…')} value={query.query} onChange={(e) => set({ query: e.target.value })} />
-          {toggle('caseSensitive', tr('Phân biệt hoa thường'), 'Aa')}
-          {toggle('wholeWord', tr('Khớp nguyên từ'), 'ab')}
-          {toggle('regex', tr('Biểu thức chính quy'), '.*')}
-
+          {astMode ? (
+            <input ref={input} type="text" aria-label={tr('Mẫu AST')} placeholder={tr('Mẫu AST…')} value={astPattern} onChange={(e) => { setAstPattern(e.target.value); setAstError(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void runAstSearch() }} />
+          ) : (
+            <input ref={input} type="text" aria-label={tr('Tìm trong tệp')} placeholder={tr('Tìm trong tệp…')} value={query.query} onChange={(e) => set({ query: e.target.value })} />
+          )}
+          {!astMode && toggle('caseSensitive', tr('Phân biệt hoa thường'), 'Aa')}
+          {!astMode && toggle('wholeWord', tr('Khớp nguyên từ'), 'ab')}
+          {!astMode && toggle('regex', tr('Biểu thức chính quy'), '.*')}
+          <button type="button" className="ps-toggle" aria-label={tr('Mẫu AST')} title={tr('Mẫu AST')} aria-pressed={astMode} onClick={() => setAstMode((v) => !v)}>{tr('Mẫu AST')}</button>
+          {astMode && (
+            <button type="button" className="ps-toggle" aria-label={tr('Tìm')} title={tr('Tìm')} disabled={!astPattern.trim() || astBusy} onClick={() => void runAstSearch()}>{tr('Tìm')}</button>
+          )}
         </div>
       </div>
-      {showReplace && (
+      {!astMode && showReplace && (
         <div className="ps-row ps-indent">
           <div className="ps-field">
             <input aria-label={tr('Thay bằng')} placeholder={tr('Thay bằng…')} value={replacement} onChange={(e) => setReplacement(e.target.value)} />
@@ -134,7 +179,7 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
           </div>
         </div>
       )}
-      {showFilters && (
+      {!astMode && showFilters && (
         <div className="ps-filters ps-indent">
           <input aria-label={tr('Chỉ trong tệp')} placeholder={tr('Chỉ trong: src/**, *.ts')} value={query.include ?? ''} onChange={(e) => set({ include: e.target.value })} />
           <input aria-label={tr('Bỏ qua tệp')} placeholder={tr('Bỏ qua: **/*.test.ts')} value={query.exclude ?? ''} onChange={(e) => set({ exclude: e.target.value })} />
@@ -143,15 +188,17 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
       <div className="ps-summary">
         <span className="muted" role="status">{summary}</span>
         <div className="ps-summary-actions">
-          <button type="button" className="ps-toggle" aria-label={tr('Làm mới')} title={tr('Làm mới')} disabled={!debounced.query} onClick={refresh}><Icon name="refresh" size={12} /></button>
-          <button type="button" className="ps-toggle" aria-label={tr('Xóa tìm kiếm')} title={tr('Xóa tìm kiếm')} onClick={clear}><Icon name="close" size={12} /></button>
-          <button type="button" className="ps-toggle" aria-label={allCollapsed ? tr('Mở rộng tất cả') : tr('Thu gọn tất cả')} title={allCollapsed ? tr('Mở rộng tất cả') : tr('Thu gọn tất cả')} aria-pressed={allCollapsed} disabled={!result?.files.length} onClick={collapseAll}><Icon name="chevron" size={12} /></button>
-          <button type="button" className="ps-toggle" aria-label={tr('Mở trong editor')} title={tr('Mở trong editor')} disabled={!result?.files.length} onClick={openInEditor}><Icon name="export" size={12} /></button>
-          <button type="button" className="ps-toggle" aria-label={tr('Lọc tệp')} title={tr('Lọc tệp')} aria-pressed={showFilters} onClick={() => setShowFilters((v) => !v)}><Icon name="more" size={12} /></button>
+          <button type="button" className="ps-toggle" aria-label={tr('Làm mới')} title={tr('Làm mới')} disabled={astMode ? !astPattern.trim() || astBusy : !debounced.query} onClick={astMode ? () => void runAstSearch() : refresh}><Icon name="refresh" size={12} /></button>
+          <button type="button" className="ps-toggle" aria-label={tr('Xóa tìm kiếm')} title={tr('Xóa tìm kiếm')} onClick={astMode ? clearAst : clear}><Icon name="close" size={12} /></button>
+          <button type="button" className="ps-toggle" aria-label={allCollapsed ? tr('Mở rộng tất cả') : tr('Thu gọn tất cả')} title={allCollapsed ? tr('Mở rộng tất cả') : tr('Thu gọn tất cả')} aria-pressed={allCollapsed} disabled={astMode || !result?.files.length} onClick={collapseAll}><Icon name="chevron" size={12} /></button>
+          <button type="button" className="ps-toggle" aria-label={tr('Mở trong editor')} title={tr('Mở trong editor')} disabled={astMode || !result?.files.length} onClick={openInEditor}><Icon name="export" size={12} /></button>
+          {!astMode && (
+            <button type="button" className="ps-toggle" aria-label={tr('Lọc tệp')} title={tr('Lọc tệp')} aria-pressed={showFilters} onClick={() => setShowFilters((v) => !v)}><Icon name="more" size={12} /></button>
+          )}
         </div>
       </div>
 
-      {result && (
+      {!astMode && result && (
         <ul className="ps-results" aria-label={tr('Kết quả tìm')}>
           {result.files.map(({ file, matches }) => {
             const cut = file.lastIndexOf('/') + 1
@@ -200,6 +247,18 @@ export function ProjectSearch({ projectId, onOpen, dirtyFiles, focusRequest }: P
               </li>
             )
           })}
+        </ul>
+      )}
+      {astMode && astResult && !!astResult.matches.length && (
+        <ul className="ps-results" aria-label={tr('Kết quả tìm')}>
+          {astResult.matches.map((m, i) => (
+            <li key={`${m.file}:${m.line}:${m.column}:${i}`}>
+              <button type="button" className="ps-match ps-ast-match" title={`${m.file}:${m.line}:${m.column}`} onClick={() => openAstMatch(m.file, m.line)}>
+                <span className="ps-ast-loc muted">{m.file}:{m.line}:{m.column}</span>
+                <span className="ps-preview">{m.text.trim()}</span>
+              </button>
+            </li>
+          ))}
         </ul>
       )}
     </div>

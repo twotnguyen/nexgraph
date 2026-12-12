@@ -54,6 +54,7 @@ class IndexBody(BaseModel):
     # None = giữ chế độ tương thích cũ nếu có; True = chạy Graphify ("Tương thích Graphify"); False = tắt tường minh.
     graphify_compat: bool | None = None
     whisper_model: WhisperModelName | None = None
+    precision_mode: Literal["standard", "scip"] = "standard"
     sources: SourcesBody | None = None
 
 
@@ -167,6 +168,7 @@ def start_index(project_id: str, request: Request, body: IndexBody | None = None
                                                                        force=body.force if body else False,
                                                                        graphify_compat=body.graphify_compat if body else None,
                                                                        whisper_model=body.whisper_model if body else None,
+                                                                       precision_mode=body.precision_mode if body else "standard",
                                                                        sources=_sources(body))}
     except ProjectPathError as exc:
         raise ApiError(400, "bad_path", str(exc)) from exc

@@ -259,6 +259,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
       topoOrder: vi.fn(async (_p: string, order: string) => ({ order, items: [], total: 0, truncated: false, scc_count: 0 })),
+      astSearch: vi.fn(async () => ({ matches: [], truncated: false, lang: null, elapsed_s: 0 })),
       ...over.graph },
     report: {
       health: vi.fn(async () => emptyHealthScore()),

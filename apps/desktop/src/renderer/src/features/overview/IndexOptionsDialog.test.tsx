@@ -29,6 +29,17 @@ describe('IndexOptionsDialog', () => {
       sources: { postgres: false, cargo: false, manifests: false, scipFiles: [], mcpFiles: [] } })
   })
 
+  it('chọn SCIP trình biên dịch thì gửi precisionMode=scip; mặc định là Chuẩn Tree-sitter', async () => {
+    installNexgraph()
+    const onSubmit = vi.fn()
+    render(<IndexOptionsDialog projectId="p1" onSubmit={onSubmit} onClose={() => {}} />)
+    expect(screen.getByRole('radio', { name: /Chuẩn \(Tree-sitter\)/ })).toBeChecked()
+    await userEvent.click(screen.getByRole('radio', { name: /SCIP/ }))
+    expect(screen.getByRole('radio', { name: /SCIP/ })).toBeChecked()
+    await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ precisionMode: 'scip' }))
+  })
+
   it('mở hộp thoại thì hiện lại lựa chọn đã lưu của dự án (A3 #7)', async () => {
     installNexgraph({ index: { options: vi.fn(async () => ({ exclude: ['dist/'], includeDocs: true, includeMedia: false, includeImages: true, includeConfig: true, graphifyCompat: true, workers: 3 })) } })
     render(<IndexOptionsDialog projectId="p1" onSubmit={vi.fn()} onClose={() => {}} />)

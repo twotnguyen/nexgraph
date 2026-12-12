@@ -12,6 +12,7 @@ import { secretBox } from '../../platform/prefs'
 import { WatchErrorNotifier } from './error-notice'
 import { ProjectWatcher } from './project-watcher'
 import { WhisperModelManager } from './whisper-models'
+import { runScipTypescript } from '../tools/scip'
 
 const watchers = new Map<string, ProjectWatcher>()
 const watchStarts = new Map<string, symbol>()
@@ -129,6 +130,10 @@ export function registerIndexingIpc(ctx: IpcContext): void {
     try {
       // Lựa chọn dính của dự án (includeDocs…) áp trước, rồi nguồn bổ sung; renderer không phải gửi lại.
       const resolved = indexSources.resolve(pid, indexOptions.resolve(pid, opts))
+      if (resolved.opts?.precisionMode === 'scip') {
+        // Người dùng chọn SCIP tường minh: lỗi runner đi thẳng lên renderer, không tự lùi im lặng về chuẩn.
+        await runScipTypescript(await rootOf(pid))
+      }
       return { jobId: (await api().startIndex(pid, resolved.opts, resolved.postgresDsn)).job_id }
     } catch (error) {
       if (error instanceof EngineApiError && error.code === 'index_running' && error.jobId) return { jobId: error.jobId }
