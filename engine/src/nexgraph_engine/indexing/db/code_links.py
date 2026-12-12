@@ -20,24 +20,63 @@ DB_CODE_SUBTYPES = frozenset({"orm_model", "reads_table", "writes_table", "migra
 _CODE_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".go", ".java", ".rb", ".php"})
 _TEXT_SCHEMA_EXTS = _CODE_EXTS | frozenset({".sql", ".prisma"})
 
+# Gợi ý "cũ" (đường B): dòng có từ khoá thao tác và có tên bảng nguyên gốc. Các mẫu kết thúc bằng `(` KHÔNG được
+# đặt `\b` phía sau (`\b` sau `(` chỉ khớp khi ký tự kế tiếp là chữ-số nên `findMany({` bị bỏ sót). SQL thô do
+# `_SQL_*` xử lý riêng (từ khoá phải đứng sát tên bảng) để tránh khớp nhầm câu tiếng Anh như "should update category".
 _WRITE_HINT_RE = re.compile(
-    r"\b(?:INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM|TRUNCATE\s+|UPSERT\b|"
-    r"\.insert\(|\.update\(|\.delete\(|\.create\(|\.createMany\(|\.upsert\(|\.save\(|\.remove\(|\.destroy\(|"
-    r"\.deleteOne\(|\.deleteMany\(|\.updateOne\(|\.updateMany\(|\.insertOne\(|\.insertMany\(|"
-    r"SaveChanges|AddAsync|Remove\(|bulk_create|bulk_update|objects\.create)\b",
+    r"\b(?:SaveChanges|AddAsync|bulk_create|bulk_update|objects\.create)\b"
+    r"|\.(?:insert|update|delete|create|createMany|upsert|save|remove|destroy|deleteOne|deleteMany|"
+    r"updateOne|updateMany|insertOne|insertMany)\s*\("
+    r"|\bRemove\s*\(",
     re.IGNORECASE,
 )
 _READ_HINT_RE = re.compile(
-    r"\b(?:SELECT\b.*\bFROM|JOIN\s+|"
-    r"\.find\(|\.findOne\(|\.findMany\(|\.findUnique\(|\.findFirst\(|\.findById\(|\.findAll\(|"
-    r"\.select\(|\.query\(|\.rawQuery\(|\.from\(|"
-    r"objects\.filter|objects\.get|objects\.all|session\.query|FirstOrDefault|ToList|AsNoTracking)\b",
+    r"\b(?:objects\.(?:filter|get|all)|session\.query|FirstOrDefault|ToList|AsNoTracking)\b"
+    r"|\.(?:find|findOne|findMany|findUnique|findFirst|findById|findAll|select|query|rawQuery|from)\s*\(",
     re.IGNORECASE,
 )
 _MIGRATE_HINT_RE = re.compile(
-    r"\b(?:CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|op\.create_table|op\.add_column|createTable|alterTable)\b",
+    r"\b(?:op\.create_table|op\.add_column|op\.drop_table|createTable|alterTable|dropTable)\b",
     re.IGNORECASE,
 )
+
+# Đường A: truy cập ORM gắn với accessor, `prisma.order.findMany(`, `tx.userSystemRole.create(`, `orderRepository.save(`.
+_ACCESS_RE = re.compile(
+    r"(?:(?P<dot>\.)|(?<![A-Za-z0-9_.$]))(?P<ident>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\("
+)
+# Chuỗi gọi xuống dòng: dòng trước kết thúc bằng `.order`, dòng này bắt đầu bằng `.findMany(`.
+_TAIL_IDENT_RE = re.compile(r"(?:(?P<dot>\.)|(?<![A-Za-z0-9_.$]))(?P<ident>[A-Za-z_][A-Za-z0-9_]*)\s*$")
+_HEAD_OP_RE = re.compile(r"^\s*\.\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_ACCESSOR_SUFFIXES = ("Repository", "Repo", "Model")
+_WRITE_OPS = frozenset({
+    "create", "createMany", "createManyAndReturn", "insert", "insertOne", "insertMany", "save", "bulk_create",
+    "update", "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update",
+    "delete", "deleteMany", "deleteOne", "remove", "destroy", "softDelete", "softRemove",
+})
+_READ_OPS = frozenset({
+    "find", "findOne", "findMany", "findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow", "findById",
+    "findAll", "findAndCount", "findBy", "findOneBy", "findOneOrFail", "count", "aggregate", "groupBy",
+    "createQueryBuilder", "select",
+})
+
+# SQL thô: từ khoá đứng sát tên bảng (có thể kèm schema và dấu nháy).
+_SQL_IDENT = r"""(?:[`"\[]?[A-Za-z_][\w$]*[`"\]]?\s*\.\s*)?[`"\[]?(?P<tbl>[A-Za-z_][\w$]*)[`"\]]?"""
+_SQL_WRITE_RE = re.compile(
+    rf"\b(?:INSERT\s+INTO|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+{_SQL_IDENT}",
+    re.IGNORECASE,
+)
+_SQL_UPDATE_RE = re.compile(rf"\bUPDATE\s+{_SQL_IDENT}\s+SET\b", re.IGNORECASE)
+_SQL_MIGRATE_RE = re.compile(
+    rf"\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?{_SQL_IDENT}",
+    re.IGNORECASE,
+)
+# `FROM`/`JOIN` đứng riêng (SQL nhiều dòng) chỉ nhận khi viết HOA; viết thường phải có `SELECT` cùng dòng.
+_SQL_READ_UPPER_RE = re.compile(rf"\b(?:FROM|JOIN)\s+{_SQL_IDENT}")
+_SQL_READ_SELECT_RE = re.compile(rf"\bSELECT\b.*?\b(?:FROM|JOIN)\s+{_SQL_IDENT}", re.IGNORECASE)
+_COMMENT_PREFIXES = ("//", "#", "*", "/*", "--")
+_MAX_SCAN_LINE_LEN = 2000
+_ANCHORED_SCORE = 0.8
+_BARE_SCORE = 0.5
 
 
 @dataclass(frozen=True)
@@ -212,25 +251,119 @@ def _safe_evidence_line(span: _CodeSymbolSpan, preferred_line: int) -> int:
     return line
 
 
-def _build_table_patterns(
+@dataclass(frozen=True)
+class _TableRef:
+    tid: str
+    tbl: ParsedTable
+
+
+@dataclass
+class _TableIndex:
+    """Chỉ mục tên bảng để dò truy cập mã nguồn trong O(số dòng) thay vì O(dòng × bảng)."""
+
+    exact: dict[str, list[_TableRef]]  # định danh nguyên gốc: `name`, `model_name`
+    derived: dict[str, list[_TableRef]]  # biến thể: chữ thường đầu, snake_case, camelCase số ít
+    sql: dict[str, list[_TableRef]]  # tên bảng SQL (chữ thường) cho từ khoá SQL thô
+    legacy: list[tuple[_TableRef, re.Pattern[str]]]  # mẫu theo tên nguyên gốc cho đường gợi ý B
+
+    def __bool__(self) -> bool:
+        return bool(self.exact or self.derived or self.sql or self.legacy)
+
+
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def _lower_first(s: str) -> str:
+    return s[:1].lower() + s[1:]
+
+
+def _upper_first(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def _snake(s: str) -> str:
+    return re.sub(r"(?<!^)(?<!_)(?=[A-Z])", "_", s).lower()
+
+
+def _camel(s: str) -> str:
+    parts = [p for p in s.split("_") if p]
+    return parts[0].lower() + "".join(_upper_first(p.lower()) for p in parts[1:]) if parts else s
+
+
+def _singular(word: str) -> str:
+    """Số ít đơn giản theo đuôi tiếng Anh: `categories` -> `category`, `addresses` -> `address`, `orders` -> `order`."""
+    low = word.lower()
+    if low.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if low.endswith(("sses", "xes", "ches", "shes", "uses")) and len(word) > 4:
+        return word[:-2]
+    if low.endswith("s") and not low.endswith(("ss", "us", "is")) and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _derived_variants(ident: str) -> set[str]:
+    """Các cách mã nguồn gọi cùng một bảng/model: `UserSystemRole` -> `userSystemRole`; `product_variants` -> `productVariant`."""
+    out = {_lower_first(ident), _upper_first(ident), _snake(ident)}
+    if "_" in ident or ident.islower():
+        parts = [p for p in ident.split("_") if p]
+        if parts:
+            sing = "_".join([*parts[:-1], _singular(parts[-1])])
+            out |= {_camel(ident), _camel(sing), _upper_first(_camel(ident)), _upper_first(_camel(sing)), sing}
+    return out
+
+
+def _build_table_index(
     tables: Sequence[ParsedTable],
     table_node_ids: dict[str, str | None],
-) -> list[tuple[ParsedTable, str, re.Pattern[str]]]:
-    patterns: list[tuple[ParsedTable, str, re.Pattern[str]]] = []
+) -> _TableIndex:
+    index = _TableIndex(exact={}, derived={}, sql={}, legacy=[])
     for tbl in tables:
         tid = table_node_ids.get(tbl.full_name.lower())
         if not tid:
             continue
+        ref = _TableRef(tid, tbl)
+        # Bỏ các tên quá ngắn (< 3 ký tự) dễ khớp nhầm biến cục bộ (vd: `id`, `db`).
+        exact_idents = {t for t in (tbl.name, tbl.model_name) if t and len(t) >= 3 and _IDENT_RE.match(t)}
+        for ident in exact_idents:
+            index.exact.setdefault(ident, []).append(ref)
+        for ident in exact_idents:
+            for variant in _derived_variants(ident):
+                if len(variant) >= 3 and variant not in exact_idents:
+                    index.derived.setdefault(variant, []).append(ref)
+        if len(tbl.name) >= 3:
+            index.sql.setdefault(tbl.name.lower(), []).append(ref)
         tokens = [tbl.full_name, tbl.name]
         if tbl.model_name and len(tbl.model_name) >= 3:
             tokens.append(tbl.model_name)
-        # Bỏ các tên quá ngắn (< 3 ký tự) dễ khớp nhầm biến cục bộ (vd: `id`, `db`).
         valid = sorted({t for t in tokens if len(t) >= 3}, key=len, reverse=True)
-        if not valid:
-            continue
-        pat = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(t) for t in valid) + r")(?![A-Za-z0-9_])")
-        patterns.append((tbl, tid, pat))
-    return patterns
+        if valid:
+            pat = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(t) for t in valid) + r")(?![A-Za-z0-9_])")
+            index.legacy.append((ref, pat))
+    return index
+
+
+def _lookup_accessor(index: _TableIndex, ident: str, anchored: bool) -> tuple[list[_TableRef], bool]:
+    """Tra bảng theo định danh truy cập. Trả (danh sách bảng, có neo). Có neo: sau dấu `.` hoặc có hậu tố Repository/Repo/Model."""
+    for suffix in _ACCESSOR_SUFFIXES:
+        if ident.endswith(suffix) and len(ident) > len(suffix):
+            base = ident[: -len(suffix)]
+            hits = index.exact.get(base) or index.derived.get(base) or index.exact.get(_upper_first(base))
+            if hits:
+                return hits, True
+    if anchored:
+        hits = index.exact.get(ident) or index.derived.get(ident)
+        return (hits or [], True)
+    # Không neo (vd `users.find(...)` trên mảng JS): chỉ chấp nhận tên nguyên gốc, độ tin cậy thấp.
+    return (index.exact.get(ident) or [], False)
+
+
+def _op_subtype(op: str) -> str | None:
+    if op in _WRITE_OPS:
+        return "writes_table"
+    if op in _READ_OPS:
+        return "reads_table"
+    return None
 
 
 def _link_orm_models(
@@ -274,7 +407,7 @@ def _scan_file_table_refs(
     rel_path: str,
     fid: str,
     spans: Sequence[_CodeSymbolSpan],
-    patterns: list[tuple[ParsedTable, str, re.Pattern[str]]],
+    index: _TableIndex,
     max_file_bytes: int,
     emit,
 ) -> None:
@@ -282,23 +415,65 @@ def _scan_file_table_refs(
         _, text = read_contained_text(root, rel_path, max_bytes=max_file_bytes)
     except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
         return
+    prev = ""
     for lineno, line_text in enumerate(text.splitlines(), 1):
-        if not line_text.strip():
+        stripped = line_text.strip()
+        prev_line, prev = prev, line_text
+        if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
             continue
-        subtype = (
+
+        found: dict[str, tuple[str, float]] = {}  # table node id -> (subtype, điểm tin cậy); khớp đầu tiên thắng
+
+        def note(refs: Sequence[_TableRef], subtype: str, score: float, found: dict[str, tuple[str, float]] = found) -> None:
+            for ref in refs:
+                found.setdefault(ref.tid, (subtype, score))
+
+        # A. accessor ORM: `this.prisma.order.findMany({`, `tx.userSystemRole.create(`, `orderRepository.save(`.
+        for m in _ACCESS_RE.finditer(line_text):
+            subtype = _op_subtype(m.group("op"))
+            if subtype is None:
+                continue
+            refs, anchored = _lookup_accessor(index, m.group("ident"), m.group("dot") is not None)
+            note(refs, subtype, _ANCHORED_SCORE if anchored else _BARE_SCORE)
+
+        # A'. chuỗi gọi xuống dòng: `...prisma.order` ở dòng trước, `.findMany(` ở dòng này.
+        head = _HEAD_OP_RE.match(line_text)
+        if head is not None and prev_line.strip():
+            subtype = _op_subtype(head.group("op"))
+            tail = _TAIL_IDENT_RE.search(prev_line.rstrip()) if subtype else None
+            if subtype is not None and tail is not None:
+                refs, anchored = _lookup_accessor(index, tail.group("ident"), tail.group("dot") is not None)
+                note(refs, subtype, _ANCHORED_SCORE if anchored else _BARE_SCORE)
+
+        # C. SQL thô: từ khoá đứng sát tên bảng.
+        for pattern, subtype in (
+            (_SQL_MIGRATE_RE, "migrates_table"),
+            (_SQL_WRITE_RE, "writes_table"),
+            (_SQL_UPDATE_RE, "writes_table"),
+            (_SQL_READ_SELECT_RE, "reads_table"),
+            (_SQL_READ_UPPER_RE, "reads_table"),
+        ):
+            for m in pattern.finditer(line_text):
+                note(index.sql.get((m.group("tbl") or "").lower(), ()), subtype, _ANCHORED_SCORE)
+
+        # B. gợi ý cũ: dòng có từ khoá thao tác (`op.create_table`, `objects.filter`, `ToList`, ...) và tên bảng nguyên gốc.
+        legacy_subtype = (
             "migrates_table" if _MIGRATE_HINT_RE.search(line_text)
             else "writes_table" if _WRITE_HINT_RE.search(line_text)
             else "reads_table" if _READ_HINT_RE.search(line_text)
             else None
         )
-        if subtype is None:
+        if legacy_subtype is not None:
+            for ref, pat in index.legacy:
+                if ref.tid not in found and pat.search(line_text):
+                    found[ref.tid] = (legacy_subtype, _ANCHORED_SCORE)
+
+        if not found:
             continue
-        for _tbl, tid, pat in patterns:
-            if not pat.search(line_text):
-                continue
-            enclosing = _enclosing_symbol(spans, lineno)
-            src_id = enclosing.node_id if enclosing is not None else fid
-            emit(src_id, tid, subtype, lineno, Confidence.INFERRED, 0.8)
+        enclosing = _enclosing_symbol(spans, lineno)
+        src_id = enclosing.node_id if enclosing is not None else fid
+        for tid, (subtype, score) in found.items():
+            emit(src_id, tid, subtype, lineno, Confidence.INFERRED, score)
 
 
 def link_tables_to_code(
@@ -340,12 +515,12 @@ def link_tables_to_code(
 
     _link_orm_models(tables, table_node_ids, symbols_by_file, _emit)
 
-    patterns = _build_table_patterns(tables, table_node_ids)
-    if patterns:
+    index = _build_table_index(tables, table_node_ids)
+    if index:
         for rel_path, fid in sorted(file_nodes.items()):
             if os.path.splitext(rel_path)[1].lower() in _CODE_EXTS:
                 _scan_file_table_refs(
-                    root, rel_path, fid, symbols_by_file.get(rel_path, ()), patterns, max_file_bytes, _emit
+                    root, rel_path, fid, symbols_by_file.get(rel_path, ()), index, max_file_bytes, _emit
                 )
 
     inserted = store.insert_edges(edges_to_insert)
