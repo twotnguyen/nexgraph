@@ -7,15 +7,17 @@ import type {
 } from './agent-types'
 import type {
   AiSettings,
-  ArchEvidence, ArchPattern, ArchView, AskResult, Changes, CodeSlice, EngineEvent, ExportFormat, ExportResult, ExportScope,
-  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, ImportCycles, ProjectMap,
+  ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice, EngineEvent,
+  ExplainOptions, ExportFormat, ExportResult, ExportScope,
+  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GraphifyRcConfig, ImportCycles, PathsOptions, ProjectMap,
   DocSection, GraphNode, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood, NodeExplain, NodeImpact, PathResult,
-  ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit, SourceItem
+  ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit, SourceAddOptions, SourceItem,
+  WatcherStatus, WhisperModelInfo, WhisperModelName
 } from './graph-types'
 import type { IndexSources } from './graph-types'
-import type { AnswerRating, Lessons, MemoryKind, MemoryRecall } from './graph-types'
+import type { AnswerRating, Lessons, MemoryKind, MemoryQuery, MemoryRecall } from './graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from './graph-types'
-import type { PrAvailability, PrDetail, PrList } from './graph-types'
+import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from './graph-types'
 import type { ProjectAiSettings, SemanticEstimate, SemanticTarget } from './graph-types'
 import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type {
@@ -211,6 +213,14 @@ export interface NexGraphApi {
     cancel(jobId: string): Promise<void>
     /** Lập chỉ mục tăng dần; `status: 'skipped'` khi đang lập chỉ mục đầy đủ hoặc đang refresh. */
     refresh(projectId: string): Promise<RefreshResult>
+    /** Đọc cấu hình `.graphifyrc` trong gốc dự án (an toàn qua `resolveInside`, CH-19). */
+    readGraphifyRc(projectId: string): Promise<GraphifyRcConfig>
+    /** Ghi cấu hình `.graphifyrc` trong gốc dự án (an toàn qua `resolveInside`, CH-19). */
+    writeGraphifyRc(projectId: string, config: GraphifyRcConfig): Promise<GraphifyRcConfig>
+    /** Danh sách model Whisper (đóng gói sẵn `small` INT8 + tuỳ chọn `base`/`tiny` + tải On-Demand `medium`/`large-v3`, 1D). */
+    listWhisperModels(): Promise<WhisperModelInfo[]>
+    /** Tải On-Demand model Whisper vào `<userData>/models/` có kiểm SHA-256 (1D). */
+    downloadWhisperModel(model: WhisperModelName): Promise<WhisperModelInfo>
     onEvent(cb: (e: EngineEvent) => void): () => void
   }
   graph: {
@@ -226,11 +236,11 @@ export interface NexGraphApi {
     changes(projectId: string, opts?: { refresh?: boolean }): Promise<Changes>
     /** `lang` là ngôn ngữ UI hiện tại: câu hỏi/lý do do engine sinh theo ngôn ngữ đó. */
     report(projectId: string, lang?: 'vi' | 'en'): Promise<GraphReport>
-    explain(projectId: string, nodeId: string): Promise<NodeExplain>
+    explain(projectId: string, nodeId: string, opts?: ExplainOptions): Promise<NodeExplain>
     section(projectId: string, nodeId: string): Promise<DocSection>
-    paths(projectId: string, nodeIds: string[], opts?: { maxHops?: number; directed?: boolean }): Promise<PathResult>
+    paths(projectId: string, nodeIds: string[], opts?: PathsOptions): Promise<PathResult>
     impactOf(projectId: string, nodeId: string): Promise<NodeImpact>
-    ask(projectId: string, question: string, opts?: { depth?: number; budget?: number; mode?: 'bfs' | 'dfs' }): Promise<AskResult>
+    ask(projectId: string, question: string, opts?: AskOptions): Promise<AskResult>
     /** Tính lại cộng đồng (khối kiến trúc) trên đồ thị đã có. */
     recluster(projectId: string): Promise<{ communities: number }>
     flows(projectId: string, opts?: FlowQuery): Promise<FlowList>
@@ -509,12 +519,14 @@ export interface NexGraphApi {
   mcp: {
     /** JSON `mcpServers` cho trợ lý AI chạy MCP qua stdio. */
     config(projectId: string): Promise<{ stdio: string }>
+    /** JSON `mcpServers` cho chế độ MCP toàn cục đa kho (`--global --data-dir`, CH-09). */
+    globalConfig(): Promise<{ stdio: string }>
     /** Xem trước các tệp sẽ ghi cho một nền tảng (MCP, khối quy tắc, skill, hook); không ghi gì. */
     plan(agent: AgentId, projectId: string, opts?: IntegrationOptions): Promise<IntegrationPlan[]>
     apply(agent: AgentId, projectId: string, opts?: IntegrationOptions): Promise<IntegrationPlan[]>
     /** Xem trước phần NexGraph sẽ gỡ khỏi các tệp của nền tảng. */
-    planRemove(agent: AgentId, projectId: string): Promise<IntegrationPlan[]>
-    remove(agent: AgentId, projectId: string): Promise<IntegrationPlan[]>
+    planRemove(agent: AgentId, projectId: string, opts?: IntegrationOptions): Promise<IntegrationPlan[]>
+    remove(agent: AgentId, projectId: string, opts?: IntegrationOptions): Promise<IntegrationPlan[]>
     startHttp(projectId: string): Promise<{ url: string; key: string }>
     stopHttp(projectId: string): Promise<void>
     httpStatus(projectId: string): Promise<{ url: string } | null>
@@ -523,6 +535,10 @@ export interface NexGraphApi {
   watch: {
     start(projectId: string): Promise<void>
     stop(projectId: string): Promise<void>
+    /** Trạng thái watcher hiện tại của dự án (CH-19). */
+    status(projectId: string): Promise<WatcherStatus>
+    /** Tạm dừng hoặc bật lại watcher của dự án (CH-19). */
+    setPaused(projectId: string, paused: boolean): Promise<WatcherStatus>
     /** Refresh nền thất bại (ví dụ graph.db chỉ đọc): renderer phải báo rõ thay vì chỉ "graph cũ hơn mã nguồn". Đã gộp lỗi lặp ở main. */
     onError(cb: (failure: WatchFailure) => void): () => void
     /** Refresh nền chạy được trở lại sau lỗi: gỡ cảnh báo cũ của dự án. */
@@ -531,10 +547,10 @@ export interface NexGraphApi {
   /** Nguồn ngoài thư mục. Tiến độ job theo dõi bằng `index.status`/`index.cancel`. */
   sources: {
     /** Clone repo `https://github.com/…` hoặc `https://gitlab.com/…` vào thư mục dữ liệu app; `result.project` khi xong. */
-    clone(url: string): Promise<{ jobId: string }>
+    clone(url: string, opts?: CloneOptions): Promise<{ jobId: string }>
     list(projectId: string): Promise<SourceItem[]>
     /** Tải URL vào nguồn của dự án rồi cập nhật đồ thị; lỗi `bad_url` khi URL bị chặn. */
-    add(projectId: string, url: string): Promise<{ jobId: string }>
+    add(projectId: string, url: string, opts?: SourceAddOptions): Promise<{ jobId: string }>
     remove(projectId: string, name: string): Promise<void>
   },
   /** Nguồn bổ sung của Tuỳ chọn index (W11). DSN chỉ gửi xuống main, không bao giờ đọc lại được. */
@@ -547,7 +563,7 @@ export interface NexGraphApi {
   }
   /** Bộ nhớ làm việc (W10): đánh giá câu trả lời, Bài học, Memory neo vào node. Ghi bị từ chối (`index_running`) khi đang index. */
   memory: {
-    recall(projectId: string, q: { node?: string; q?: string }): Promise<MemoryRecall>
+    recall(projectId: string, q: MemoryQuery): Promise<MemoryRecall>
     add(projectId: string, kind: MemoryKind, text: string, nodeIds: string[]): Promise<{ id: number; created: boolean }>
     /** Engine đổi trích dẫn tệp:dòng sang node. */
     rate(projectId: string, rating: AnswerRating): Promise<{ id: number; node_ids: string[] }>
@@ -568,7 +584,7 @@ export interface NexGraphApi {
   prs: {
     /** Tab Pull request chỉ hiện khi `available`. */
     status(projectId: string): Promise<PrAvailability>
-    list(projectId: string): Promise<PrList>
+    list(projectId: string, opts?: PrFilterOptions): Promise<PrList>
     detail(projectId: string, prNumber: number): Promise<PrDetail>
   }
   /** Phân tích ngữ nghĩa bằng AI (W9). Tiến độ job theo dõi bằng `index.status`. */

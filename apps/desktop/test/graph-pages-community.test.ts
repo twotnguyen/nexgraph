@@ -153,6 +153,37 @@ describe('phục vụ trang cộng đồng qua nxpage://', () => {
     expect(html).toContain('1 edge')
     expect(html).toContain('Thanh toán')
   })
+
+  it('CH-05: đọc đúng link.confidence thật (EXTRACTED/INFERRED/AMBIGUOUS) từ graph.json thay vì hardcode', async () => {
+    const nodes = [member('a', 1), member('b', 1), member('c', 1), member('d', 1)]
+    const links = [
+      { source: 'a', target: 'b', relation: 'calls', confidence: 'EXTRACTED' },
+      { source: 'b', target: 'c', relation: 'semantically_similar_to', confidence: 'INFERRED' },
+      { source: 'c', target: 'd', relation: 'calls', confidence: 'ambiguous' },
+      { source: 'a', target: 'd', relation: 'imports', confidence: 'BOGUS' }
+    ]
+    const { root } = project(graphFile(nodes, links))
+    const graph = await readGraphJsonCommunity(root, 1)
+    expect(graph).not.toBeNull()
+    expect(graph!.edges).toEqual([
+      { from: 'a', to: 'b', relation: 'calls', confidence: 'EXTRACTED' },
+      { from: 'b', to: 'c', relation: 'semantically_similar_to', confidence: 'INFERRED' },
+      { from: 'c', to: 'd', relation: 'calls', confidence: 'AMBIGUOUS' },
+      { from: 'a', to: 'd', relation: 'imports' }
+    ])
+    const html = renderCommunityPage(graph!)
+    expect(html).toContain('"confidence":"EXTRACTED"')
+    expect(html).toContain('"confidence":"INFERRED"')
+    expect(html).toContain('"confidence":"AMBIGUOUS"')
+    // Cạnh INFERRED/AMBIGUOUS dùng nét đứt, cạnh EXTRACTED nét liền.
+    const match = /const RAW_EDGES = (\[[\s\S]*?\]);/.exec(html)
+    expect(match).not.toBeNull()
+    const parsed = JSON.parse(match![1]) as { from: string; to: string; confidence: string; dashes: boolean }[]
+    expect(parsed.find((e) => e.from === 'a' && e.to === 'b')).toMatchObject({ confidence: 'EXTRACTED', dashes: false })
+    expect(parsed.find((e) => e.from === 'b' && e.to === 'c')).toMatchObject({ confidence: 'INFERRED', dashes: true })
+    expect(parsed.find((e) => e.from === 'c' && e.to === 'd')).toMatchObject({ confidence: 'AMBIGUOUS', dashes: true })
+    expect(parsed.find((e) => e.from === 'a' && e.to === 'd')).toMatchObject({ confidence: 'EXTRACTED', dashes: false })
+  })
 })
 
 describe('cache graph.json', () => {

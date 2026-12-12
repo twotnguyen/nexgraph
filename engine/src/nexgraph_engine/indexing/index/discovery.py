@@ -2,19 +2,24 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
 import pathspec
 from nexgraph_engine.adapters.graphify.extract import DOC_EXTENSIONS as _GRAPHIFY_DOC_EXTS
-from nexgraph_engine.adapters.graphify.extract import _get_extractor
-from nexgraph_engine.adapters.graphify.extract import activate_language_overrides
 from nexgraph_engine.adapters.graphify.extract import _CONFIG_JSON_NAMES
+from nexgraph_engine.adapters.graphify.extract import _CREDENTIAL_STORE_DIRS
+from nexgraph_engine.adapters.graphify.extract import _get_extractor
+from nexgraph_engine.adapters.graphify.extract import _is_sensitive
+from nexgraph_engine.adapters.graphify.extract import activate_language_overrides
 
 from nexgraph_engine.indexing.docs import media as _media
+
+logger = logging.getLogger(__name__)
 
 # Thư mục luôn bỏ (spec §5.5); `.nexgraph/` là dữ liệu của chính NexGraph.
 # `.git`/`.nexgraph` không bao giờ lập chỉ mục; các mục còn lại (và thư mục ẩn nói chung) chỉ bị bỏ mặc định —
@@ -80,7 +85,7 @@ _SQLITE_MAGIC = b"SQLite format 3\x00"
 DOC_LANGUAGE_BY_EXT = {".md": "markdown", ".mdx": "markdown", ".qmd": "markdown", ".skill": "markdown",
                        ".txt": "text", ".rst": "text", ".j2": "text", ".jinja": "text", ".jinja2": "text",
                        ".html": "html", ".htm": "html", ".docx": "docx", ".xlsx": "xlsx", ".pdf": "pdf"}
-MEDIA_EXTS = frozenset({".mp3", ".wav", ".m4a", ".ogg", ".mp4", ".mov", ".webm", ".mkv"})
+MEDIA_EXTS = _media.MEDIA_EXTS
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"})  # nút tệp; nội dung chỉ có khi chạy AI (W9)
 # Lối tắt Google Workspace: vào graph khi bật "Tài liệu" và máy có `gws` (W6); chữ được xuất và cache như bản chép lời.
 GOOGLE_WORKSPACE_EXTS = frozenset({".gdoc", ".gsheet", ".gslides"})
@@ -212,11 +217,176 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _load_ignore(directory: Path) -> pathspec.PathSpec | None:
-    gi = directory / ".gitignore"
+_RC_BOOL_VALUES = {
+    "true": True, "1": True, "yes": True, "on": True,
+    "false": False, "0": False, "no": False, "off": False,
+}
+_RC_LANGUAGE_ALIASES: dict[str, str] = {
+    "php": ".php", "pascal": ".pas", "delphi": ".pas", "freepascal": ".pas",
+    "sql": ".sql", "python": ".py", "javascript": ".js", "js": ".js",
+    "typescript": ".ts", "ts": ".ts", "c": ".c", "cpp": ".cpp", "c++": ".cpp", "cxx": ".cpp",
+    "objc": ".mm", "objective-c": ".mm", "objectivec": ".mm",
+    "java": ".java", "kotlin": ".kt", "scala": ".scala", "groovy": ".groovy",
+    "go": ".go", "golang": ".go", "rust": ".rs", "ruby": ".rb",
+    "csharp": ".cs", "c#": ".cs", "swift": ".swift", "lua": ".lua", "zig": ".zig",
+    "elixir": ".ex", "julia": ".jl", "dart": ".dart", "r": ".r", "fortran": ".f90",
+    "shell": ".sh", "bash": ".sh", "sh": ".sh", "powershell": ".ps1",
+    "verilog": ".v", "systemverilog": ".sv", "terraform": ".tf", "hcl": ".hcl",
+    "ocaml": ".ml", "lisp": ".lisp", "commonlisp": ".lisp",
+    "markdown": ".md", "json": ".json", "yaml": ".yaml", "html": ".html",
+}
+
+
+@dataclass(frozen=True)
+class GraphifyRcConfig:
+    """Đủ 5 khoá cấu hình đọc từ `<root>/.graphifyrc` (CH-07)."""
+
+    languages: dict[str, str] = field(default_factory=dict)  # `.ext` -> tên ngôn ngữ đã giải
+    raw_languages: dict[str, str] = field(default_factory=dict)  # `.ext` -> `.target_ext`
+    viz_node_limit: int | None = None
+    query_budget: int | None = None
+    query_depth: int | None = None
+    demote_docs: bool | None = None
+
+
+def _parse_rc_int(key: str, val: str, line_num: int, *, minimum: int, maximum: int | None = None) -> int | None:
     try:
-        lines = gi.read_text(encoding="utf-8", errors="replace").splitlines()
+        parsed = int(val)
+    except ValueError:
+        logger.warning("Bỏ qua %s không hợp lệ ở .graphifyrc:%d (%r)", key, line_num, val)
+        return None
+    if parsed < minimum or (maximum is not None and parsed > maximum):
+        logger.warning("Bỏ qua %s ngoài phạm vi ở .graphifyrc:%d (%r)", key, line_num, val)
+        return None
+    return parsed
+
+
+def _parse_rc_language(key: str, val: str) -> tuple[str, str] | None:
+    ext_part = key[len("language."):].strip().lower()
+    if not ext_part or any(ch.isspace() for ch in ext_part):
+        return None
+    ext = ext_part if ext_part.startswith(".") else "." + ext_part
+    target = val.lower() if val.startswith(".") else _RC_LANGUAGE_ALIASES.get(val.lower())
+    return (ext, target) if target else None
+
+
+def load_graphifyrc_config(root: Path) -> GraphifyRcConfig:
+    """Đọc đủ 5 khoá `.graphifyrc` (`language.<ext>`, `viz_node_limit`, `query_budget`, `query_depth`, `demote_docs`).
+
+    An toàn: từ chối symlink, đọc UTF-8 BOM (`utf-8-sig`), cảnh báo và bỏ qua dòng lỗi thay vì làm sập quét.
+    Đồng bộ ánh xạ `language.<ext>` sang vendor qua `activate_language_overrides(root)`.
+    """
+    root = Path(root)
+    raw_languages: dict[str, str] = dict(activate_language_overrides(root))
+    rc_path = root / ".graphifyrc"
+    viz_node_limit: int | None = None
+    query_budget: int | None = None
+    query_depth: int | None = None
+    demote_docs: bool | None = None
+
+    for line_num, raw_line in enumerate(_read_ignore_lines(rc_path), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = (part.strip() for part in line.split("=", 1))
+        if key == "viz_node_limit":
+            if (parsed := _parse_rc_int(key, val, line_num, minimum=0)) is not None:
+                viz_node_limit = parsed
+        elif key == "query_budget":
+            if (parsed := _parse_rc_int(key, val, line_num, minimum=1)) is not None:
+                query_budget = parsed
+        elif key == "query_depth":
+            if (parsed := _parse_rc_int(key, val, line_num, minimum=1, maximum=6)) is not None:
+                query_depth = parsed
+        elif key in ("demote_docs", "query_demote_docs"):
+            flag = _RC_BOOL_VALUES.get(val.lower())
+            if flag is not None:
+                demote_docs = flag
+            else:
+                logger.warning("Bỏ qua %s không hợp lệ ở .graphifyrc:%d (%r)", key, line_num, val)
+        elif key.startswith("language.") and (mapped := _parse_rc_language(key, val)) is not None:
+            raw_languages.setdefault(mapped[0], mapped[1])
+
+    resolved_langs = {ext: lang for ext, target in raw_languages.items() if (lang := language_of("x" + target))}
+    return GraphifyRcConfig(
+        languages=resolved_langs,
+        raw_languages=raw_languages,
+        viz_node_limit=viz_node_limit,
+        query_budget=query_budget,
+        query_depth=query_depth,
+        demote_docs=demote_docs,
+    )
+
+
+def _is_unc_path(raw: str) -> bool:
+    return raw[:2] in ("\\\\", "//")
+
+
+def _git_info_exclude_path(root: Path) -> Path | None:
+    """Tìm `$GIT_DIR/info/exclude` an toàn (hỗ trợ worktree `gitdir:` + `commondir`, chặn UNC & symlink)."""
+    try:
+        dot_git = Path(root) / ".git"
+        if dot_git.is_symlink():
+            return None
+        git_dir: Path | None = None
+        if dot_git.is_dir():
+            git_dir = dot_git
+        elif dot_git.is_file():
+            first = dot_git.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+            if not first.lower().startswith("gitdir:"):
+                return None
+            raw_gd = first.split(":", 1)[1].strip()
+            if not raw_gd or _is_unc_path(raw_gd):
+                return None
+            gd = Path(raw_gd)
+            if not gd.is_absolute():
+                gd = (Path(root) / gd).resolve()
+            git_dir = gd
+            commondir = gd / "commondir"
+            if commondir.is_file() and not commondir.is_symlink():
+                raw_cd = commondir.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw_cd and not _is_unc_path(raw_cd):
+                    cd = Path(raw_cd)
+                    git_dir = cd if cd.is_absolute() else (gd / cd).resolve()
+        if git_dir is None or git_dir.is_symlink():
+            return None
+        exclude_file = git_dir / "info" / "exclude"
+        if exclude_file.is_symlink() or not exclude_file.is_file():
+            return None
+        return exclude_file
+    except (OSError, IndexError):
+        return None
+
+
+def _read_ignore_lines(path: Path) -> list[str]:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return []
+        return path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
+        return []
+
+
+def _load_ignore(directory: Path, *, no_gitignore: bool = False) -> pathspec.PathSpec | None:
+    """Đọc `.gitignore` (trừ khi `no_gitignore=True`) và `.graphifyignore` trong thư mục hiện tại.
+
+    `.graphifyignore` luôn được đọc sau `.gitignore` để mẫu riêng của đồ thị ghi đè theo thứ tự sau thắng.
+    """
+    names = (".graphifyignore",) if no_gitignore else (".gitignore", ".graphifyignore")
+    lines: list[str] = []
+    for name in names:
+        lines.extend(_read_ignore_lines(directory / name))
+    if not lines:
+        return None
+    return pathspec.PathSpec.from_lines("gitignore", lines)
+
+
+def _load_git_info_exclude(root: Path) -> pathspec.PathSpec | None:
+    exclude_file = _git_info_exclude_path(root)
+    if exclude_file is None:
+        return None
+    lines = _read_ignore_lines(exclude_file)
+    if not lines:
         return None
     return pathspec.PathSpec.from_lines("gitignore", lines)
 
@@ -294,6 +464,27 @@ def _should_enter_dir(
     return subdir is None or selected
 
 
+_HARD_BLOCKED_DOC_PREFIXES = (".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")
+
+
+def _is_blocked_sensitive(rel: str, language: str) -> bool:
+    """Tầng 4 (CH-07): chặn tệp nhạy cảm ngay trong `discover()`.
+
+    Tài liệu Markdown tường minh (`include_docs=True`, `language == "markdown"`) nằm ngoài thư mục khoá
+    chuyên dụng (`_CREDENTIAL_STORE_DIRS`) và không mang tiền tố khoá/env vẫn được lập mục lục tiêu đề
+    để UI `/section` trả bản đã che (`[redacted]`), còn đường AI/MCP (`SourcePolicy`) vẫn chặn `403
+    protected_source` (quyết định re-review #52). Mọi tệp bí mật/cấu hình/văn bản khác bị chặn tuyệt đối.
+    """
+    p = Path(rel)
+    if not _is_sensitive(p):
+        return False
+    if language == "markdown":
+        parents_lower = {part.lower() for part in p.parts[:-1]}
+        if not (parents_lower & _CREDENTIAL_STORE_DIRS) and not p.name.lower().startswith(_HARD_BLOCKED_DOC_PREFIXES):
+            return False
+    return True
+
+
 def _discover_file_entry(
     entry: os.DirEntry[str],
     *,
@@ -315,6 +506,11 @@ def _discover_file_entry(
     if not _inside_subdir(rel_dir, subdir) or language is None or entry.name.endswith(GENERATED_SUFFIXES):
         return None
     if _ignored(rel, rules):
+        return None
+    # Tầng 4 (CH-07): chặn tệp nhạy cảm ngay lúc discover() trước khi ghi vào graph.db.
+    if _is_blocked_sensitive(rel, language):
+        if skip_stats is not None:
+            skip_stats["sensitive"] = skip_stats.get("sensitive", 0) + 1
         return None
     chosen = chosen_inside_next(subdir)
     if entry.name.lower().endswith(MINIFIED_SUFFIXES) or (not chosen and is_next_static(rel)):
@@ -342,31 +538,51 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
              include_config: bool = False, sources_dir: Path | None = None,
              unreadable: list[str] | None = None,
              skip_stats: dict[str, int] | None = None,
-             include_images: bool = False) -> Iterator[DiscoveredFile]:
+             include_images: bool = False,
+             no_gitignore: bool = False,
+             rc_out: dict[str, object] | None = None) -> Iterator[DiscoveredFile]:
     """`sources_dir`: nguồn tải từ URL (`<data_dir>/sources/<pid>/`), vào graph dưới dạng `sources/<tên>`.
 
     `include_images`: thêm ảnh cục bộ (`.png`, `.jpg`, …) dưới dạng nút tệp ngôn ngữ `image` mà không
     cần bật `include_media` (audio/video); `include_media=true` vẫn bao gồm ảnh như trước (E10).
 
+    `no_gitignore`: bỏ qua `.gitignore` và `.git/info/exclude` (vẫn luôn áp dụng `.graphifyignore`,
+    `exclude` và bộ lọc tệp nhạy cảm `_is_sensitive` — CH-07).
+
+    `rc_out`: nếu truyền dict, nhận đủ 5 khoá cấu hình đã đọc từ `.graphifyrc`.
+
     `unreadable`: nếu truyền một list, đường dẫn tương đối của thư mục/tệp không đọc được (chmod 000,
     ổ đĩa rút…) được thêm vào đó thay vì bỏ qua im lặng (A1 F6) — index vẫn chạy tiếp.
 
-    `skip_stats`: nếu truyền dict thì cộng dồn số tệp bị bỏ theo lý do (`bundle`, `dense`) — kết quả job
-    dùng để báo cho người dùng biết đã bỏ bao nhiêu tệp sinh tự động (PERF-L mục 3).
+    `skip_stats`: nếu truyền dict thì cộng dồn số tệp bị bỏ theo lý do (`bundle`, `dense`, `sensitive`) —
+    kết quả job dùng để báo cho người dùng biết đã bỏ bao nhiêu tệp sinh tự động/nhạy cảm.
     """
     root = Path(root)
     found: list[DiscoveredFile] = []
-    # `.graphifyrc` của dự án (language.inc = php): graphify áp cùng ánh xạ này khi extract() nên hai bên khớp nhau.
-    rc_map = {ext: language_of("x" + target) for ext, target in activate_language_overrides(root).items()}
-    resolved_lang_map = {**{k: v for k, v in rc_map.items() if v}, **(language_map or {})}
+    # Đọc đủ 5 khoá `.graphifyrc` và đồng bộ `language.<ext>` sang vendor extract().
+    rc_cfg = load_graphifyrc_config(root)
+    if rc_out is not None:
+        rc_out.update({
+            "languages": dict(rc_cfg.languages),
+            "raw_languages": dict(rc_cfg.raw_languages),
+            "viz_node_limit": rc_cfg.viz_node_limit,
+            "query_budget": rc_cfg.query_budget,
+            "query_depth": rc_cfg.query_depth,
+            "demote_docs": rc_cfg.demote_docs,
+        })
+    resolved_lang_map = {**rc_cfg.languages, **(language_map or {})}
     flutter_root = is_flutter_project(root)
     base_rules: list[Rule] = []
+    if not no_gitignore:
+        git_exclude = _load_git_info_exclude(root)
+        if git_exclude is not None:
+            base_rules.append(("", git_exclude, _any_pattern(git_exclude)))
     if exclude:
         user_spec = pathspec.PathSpec.from_lines("gitignore", exclude)
-        base_rules = [("", user_spec, _any_pattern(user_spec))]
+        base_rules.append(("", user_spec, _any_pattern(user_spec)))
 
     def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
-        spec = _load_ignore(directory)
+        spec = _load_ignore(directory, no_gitignore=no_gitignore)
         if spec is not None:
             rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
         try:

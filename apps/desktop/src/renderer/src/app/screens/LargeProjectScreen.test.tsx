@@ -42,4 +42,41 @@ describe('LargeProjectScreen', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Hủy' }))
     expect(onCancel).toHaveBeenCalled()
   })
+
+  it('W1.4: hiện dự báo tài nguyên Preflight, phân bổ ngôn ngữ và nút gợi ý thư mục con', async () => {
+    const onChoose = vi.fn()
+    const scanWithPreflight: ScanInfo = {
+      ...scan,
+      unreadable_count: 2,
+      preflight: {
+        total_files: 12345,
+        total_loc: 420000,
+        total_bytes: 14_000_000,
+        estimated_seconds: 95,
+        estimated_ram_mb: 1536,
+        language_breakdown: {
+          typescript: { files: 4000, loc: 250000, bytes: 9_000_000 },
+          python: { files: 1200, loc: 170000, bytes: 5_000_000 }
+        },
+        suggested_subdirs: [
+          { path: 'apps/web', files: 1800, loc: 110000, estimated_seconds: 22 },
+          { path: 'services/api', files: 900, loc: 60000, estimated_seconds: 12 }
+        ]
+      }
+    }
+    render(<LargeProjectScreen project={project()} scan={scanWithPreflight} onChoose={onChoose} onCancel={() => {}} />)
+
+    const card = screen.getByRole('region', { name: 'Dự báo lập chỉ mục' })
+    expect(card).toHaveTextContent('~1 phút 35 giây')
+    expect(card).toHaveTextContent('~1.5 GB')
+    expect(card).toHaveTextContent('420.000')
+    expect(card).toHaveTextContent('typescript')
+    expect(card).toHaveTextContent('python')
+    expect(screen.getByRole('status')).toHaveTextContent('2 mục không đọc được khi quét')
+
+    const subdirBtn = screen.getByRole('button', { name: /apps\/web/ })
+    expect(subdirBtn).toHaveTextContent('1.800 tệp · 110.000 LOC · ~22 giây')
+    await userEvent.click(subdirBtn)
+    expect(onChoose).toHaveBeenCalledWith('apps/web')
+  })
 })

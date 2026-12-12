@@ -129,13 +129,146 @@ def audit_json(store: GraphStore) -> dict:
             "parse_errors": {"total": sum(by_kind.values()), "by_kind": by_kind, "files": files}}
 
 
+def lessons_for_report(
+    store: GraphStore,
+    source: SourcePolicy | None = None,
+    *,
+    allowed_nodes: set[str] | None = None,
+) -> dict | None:
+    """Tổng hợp bài học từ `ky_uc` (`aggregate_lessons`) để đưa vào `GRAPH_REPORT.md` (CH-13).
+
+    Trả None khi chưa có bài học nào (giữ nguyên báo cáo cho dự án chưa đánh giá).
+    Khi có `source` (`SourcePolicy`) hoặc `allowed_nodes` (xuất theo phạm vi), lọc sạch dữ liệu ngoài biên.
+    """
+    from nexgraph_engine.analysis.memory import lessons, source_filter
+
+    allows = source_filter(source, store.conn) if source is not None else None
+    agg = lessons(store.conn, allows=allows)
+    preferred = list(agg.get("preferred") or [])
+    tentative = list(agg.get("tentative") or [])
+    contested = list(agg.get("contested") or [])
+    dead_ends = list(agg.get("dead_ends") or [])
+    corrections = list(agg.get("corrections") or [])
+    labels = dict(agg.get("labels") or {})
+
+    if allowed_nodes is not None:
+        preferred = [e for e in preferred if e.get("node") in allowed_nodes]
+        tentative = [e for e in tentative if e.get("node") in allowed_nodes]
+        contested = [e for e in contested if e.get("node") in allowed_nodes]
+        dead_ends = [d for d in dead_ends if any(n in allowed_nodes for n in d.get("nodes") or [])]
+        corrections = [c for c in corrections if any(n in allowed_nodes for n in c.get("nodes") or [])]
+
+    if not (preferred or tentative or contested or dead_ends or corrections):
+        return None
+    return {
+        "preferred": preferred,
+        "tentative": tentative,
+        "contested": contested,
+        "dead_ends": dead_ends,
+        "corrections": corrections,
+        "labels": labels,
+    }
+
+
+def _render_lessons_markdown(lessons_data: dict | None, lang: str) -> str:
+    """Dựng mục `## Lessons Learned` (EN) / `## Bài học rút ra` (VI) cho `GRAPH_REPORT.md`."""
+    if not lessons_data:
+        return ""
+    preferred = lessons_data.get("preferred") or []
+    tentative = lessons_data.get("tentative") or []
+    contested = lessons_data.get("contested") or []
+    corrections = lessons_data.get("corrections") or []
+    dead_ends = lessons_data.get("dead_ends") or []
+    if not (preferred or tentative or contested or corrections or dead_ends):
+        return ""
+    labels: dict[str, str] = lessons_data.get("labels") or {}
+    vi = lang == "vi"
+
+    def _lbl(nid: str) -> str:
+        return labels.get(nid) or nid
+
+    lines: list[str] = ["", "## Bài học rút ra" if vi else "## Lessons Learned"]
+    if preferred:
+        lines += [
+            "",
+            "**Nguồn ưu tiên**" if vi else "**Preferred sources**",
+        ]
+        for e in preferred[:10]:
+            nid = str(e.get("node") or "")
+            uses = e.get("uses", 0)
+            score = e.get("score", 0)
+            if vi:
+                lines.append(f"- `{_lbl(nid)}` ({uses}× hữu ích, điểm={score})")
+            else:
+                lines.append(f"- `{_lbl(nid)}` ({uses}× useful, score={score})")
+    if tentative:
+        lines += [
+            "",
+            "**Nguồn tiềm năng**" if vi else "**Tentative sources**",
+        ]
+        for e in tentative[:10]:
+            nid = str(e.get("node") or "")
+            uses = e.get("uses", 0)
+            score = e.get("score", 0)
+            if vi:
+                lines.append(f"- `{_lbl(nid)}` ({uses}× xác nhận, điểm={score})")
+            else:
+                lines.append(f"- `{_lbl(nid)}` ({uses}× corroborated, score={score})")
+    if contested:
+        lines += [
+            "",
+            "**Nguồn cần kiểm chứng lại**" if vi else "**Contested sources**",
+        ]
+        for e in contested[:10]:
+            nid = str(e.get("node") or "")
+            verdict = e.get("verdict") or "mixed"
+            score = e.get("score", 0)
+            if vi:
+                lines.append(f"- `{_lbl(nid)}` (kết luận={verdict}, điểm={score})")
+            else:
+                lines.append(f"- `{_lbl(nid)}` (verdict={verdict}, score={score})")
+    if corrections:
+        lines += [
+            "",
+            "**Đính chính từ đánh giá**" if vi else "**Corrections**",
+        ]
+        for c in corrections[:10]:
+            q = str(c.get("question") or "").strip()
+            corr = str(c.get("correction") or "").strip()
+            nodes = ", ".join(f"`{_lbl(n)}`" for n in c.get("nodes") or [])
+            suffix = f" ({nodes})" if nodes else ""
+            lines.append(f'- "{q}": {corr}{suffix}')
+    if dead_ends:
+        lines += [
+            "",
+            "**Ngõ cụt đã biết**" if vi else "**Known dead ends**",
+        ]
+        for d in dead_ends[:10]:
+            q = str(d.get("question") or "").strip()
+            nodes = ", ".join(f"`{_lbl(n)}`" for n in d.get("nodes") or [])
+            lines.append(f'- "{q}"' + (f" -> {nodes}" if nodes else ""))
+    return "\n".join(lines)
+
+
 def report_markdown(store: GraphStore, project_name: str, source: SourcePolicy | None = None, *,
                     lang: str = "en") -> str:
-    return render_report_markdown(build_nx(store, keep_file=source.allows if source else None), project_name,
-                                  store.stats()["files"], lang=lang)
+    return render_report_markdown(
+        build_nx(store, keep_file=source.allows if source else None),
+        project_name,
+        store.stats()["files"],
+        lang=lang,
+        lessons_data=lessons_for_report(store, source=source),
+    )
 
 
-def render_report_markdown(bg: BridgeGraph, project_name: str, files: int, *, lang: str = "en") -> str:
+def render_report_markdown(
+    bg: BridgeGraph,
+    project_name: str,
+    files: int,
+    *,
+    lang: str = "en",
+    lessons_data: dict | None = None,
+) -> str:
     """`lang="vi"` dịch báo cáo như tab Báo cáo (A3b-P1 F4); `en` giữ nguyên chuỗi Graphify.
 
     Câu hỏi gợi ý/lý do dịch bằng `report/i18n.py` như route `/report`; tiêu đề mục và câu khung dịch
@@ -165,5 +298,10 @@ def render_report_markdown(bg: BridgeGraph, project_name: str, files: int, *, la
             line = f"- {files} files"
         lines.append(line)
     # ADR 0025: đổi câu mẫu nhắc lệnh của vendor TRƯỚC khi dịch (bản dịch khớp câu tiếng Anh đã đổi).
-    text, _ = replace_phrases("\n".join(lines) + ("\n" if md.endswith("\n") else ""))
-    return localize_markdown(text, lang)
+    trailing_nl = "\n" if md.endswith("\n") else ""
+    text, _ = replace_phrases("\n".join(lines) + trailing_nl)
+    out = localize_markdown(text, lang)
+    lessons_block = _render_lessons_markdown(lessons_data, lang)
+    if lessons_block:
+        out = out.rstrip("\n") + "\n" + lessons_block + trailing_nl
+    return out

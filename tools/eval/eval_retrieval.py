@@ -1,0 +1,335 @@
+"""Bộ đo hồi quy truy hồi mã nguồn cho NexGraph (W1.1 — clean-room 100% Apache-2.0).
+
+Chạy từ gốc kho `nexgraph/`:
+    env -u PYTHONPATH uv run --project engine --locked python tools/eval/eval_retrieval.py --compare baseline explore --json
+
+Tính các chỉ số IR kinh điển ở hai mức (file-level và symbol-level):
+- Recall@k
+- Precision@k
+- MRR (Mean Reciprocal Rank)
+- NDCG@k (binary relevance)
+và kiểm định ý nghĩa thống kê Paired Bootstrap hai phía (p-value + khoảng tin cậy 95%)
+khi so sánh hai chiến lược (`baseline` = `build_context` vs `explore` = `explore()` RRF+RWR).
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+import json
+import math
+from pathlib import Path
+import random
+import shutil
+import tempfile
+import threading
+from typing import Any
+
+from nexgraph_engine.analysis.query.context import build_context
+from nexgraph_engine.analysis.query.explore import clear_session, explore
+from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.pipeline.legacy_indexer import Indexer
+from nexgraph_engine.storage.store.graph_store import GraphStore
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_DATASET = Path(__file__).resolve().parent / "datasets" / "retrieval_eval_v1.json"
+
+
+# ── Chỉ số IR chuẩn (clean-room, toán học kinh điển) ─────────────────────────
+
+
+def recall_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float:
+    if not relevant:
+        return 1.0
+    top = set(retrieved[: max(1, k)])
+    return len(top & relevant) / len(relevant)
+
+
+def precision_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float:
+    cutoff = max(1, k)
+    top = retrieved[:cutoff]
+    if not top:
+        return 0.0
+    hits = sum(1 for item in top if item in relevant)
+    return hits / cutoff
+
+
+def reciprocal_rank(retrieved: list[str], relevant: set[str]) -> float:
+    for rank, item in enumerate(retrieved, start=1):
+        if item in relevant:
+            return 1.0 / rank
+    return 0.0
+
+
+def ndcg_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float:
+    if not relevant:
+        return 1.0
+    cutoff = max(1, k)
+    dcg = 0.0
+    seen: set[str] = set()
+    for idx, item in enumerate(retrieved[:cutoff], start=1):
+        if item in relevant and item not in seen:
+            dcg += 1.0 / math.log2(idx + 1)
+            seen.add(item)
+    ideal_hits = min(len(relevant), cutoff)
+    idcg = sum(1.0 / math.log2(idx + 1) for idx in range(1, ideal_hits + 1))
+    return (dcg / idcg) if idcg > 0 else 0.0
+
+
+def paired_bootstrap_pvalue(
+    baseline_scores: list[float],
+    candidate_scores: list[float],
+    *,
+    n_resamples: int = 2000,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Kiểm định Paired Bootstrap hai phía trên hiệu từng cặp d_i = candidate_i - baseline_i."""
+    if len(baseline_scores) != len(candidate_scores):
+        raise ValueError("Hai mảng điểm phải có cùng số phần tử")
+    n = len(baseline_scores)
+    if n == 0:
+        return {"mean_delta": 0.0, "ci_low": 0.0, "ci_high": 0.0, "p_value": 1.0}
+
+    diffs = [c - b for b, c in zip(baseline_scores, candidate_scores, strict=True)]
+    obs_mean = sum(diffs) / n
+    centered = [d - obs_mean for d in diffs]
+
+    rng = random.Random(seed)
+    boot_means: list[float] = []
+    extreme = 0
+    abs_obs = abs(obs_mean)
+    for _ in range(max(1, n_resamples)):
+        sample_idx = [rng.randrange(n) for _ in range(n)]
+        sample_mean = sum(diffs[i] for i in sample_idx) / n
+        boot_means.append(sample_mean)
+        null_mean = sum(centered[i] for i in sample_idx) / n
+        if abs(null_mean) >= abs_obs - 1e-12:
+            extreme += 1
+
+    boot_means.sort()
+    lo_idx = max(0, int(0.025 * len(boot_means)))
+    hi_idx = min(len(boot_means) - 1, int(0.975 * len(boot_means)))
+    p_value = (extreme + 1) / (max(1, n_resamples) + 1)
+    return {
+        "mean_delta": round(obs_mean, 6),
+        "ci_low": round(boot_means[lo_idx], 6),
+        "ci_high": round(boot_means[hi_idx], 6),
+        "p_value": round(min(1.0, p_value), 6),
+    }
+
+
+# ── Chạy truy hồi trên fixture ───────────────────────────────────────────────
+
+
+def _dedup_preserve(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(x for x in items if x))
+
+
+def _extract_rankings(result: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Rút danh sách tệp và tên ký hiệu theo thứ tự xếp hạng từ kết quả `build_context` / `explore`."""
+    files: list[str] = []
+    symbols: list[str] = []
+    for entry in (*(result.get("items") or []), *(result.get("pointers") or [])):
+        node = entry.get("node") or {}
+        if node.get("file"):
+            files.append(str(node["file"]).replace("\\", "/"))
+        label = str(node.get("label") or "").strip()
+        if label:
+            symbols.append(label)
+            if label.endswith("()"):
+                symbols.append(label[:-2])
+        qname = str(node.get("qualified_name") or "").strip()
+        if "::" in qname:
+            tail = qname.split("::", 1)[1]
+            symbols.append(tail)
+            if "." in tail:
+                symbols.append(tail.rsplit(".", 1)[-1])
+    return _dedup_preserve(files), _dedup_preserve(symbols)
+
+
+def _index_fixture(src_dir: Path, work_dir: Path) -> tuple[Path, Path]:
+    project_dir = work_dir / src_dir.name
+    shutil.copytree(src_dir, project_dir, ignore=shutil.ignore_patterns("__pycache__", ".nexgraph", "*.pyc"))
+    db_path = project_dir / ".nexgraph" / "graph.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(open_graph_db(db_path)) as conn:
+        store = GraphStore(conn)
+        store.init_project(project_dir.name, False)
+        res = Indexer(
+            store,
+            project_dir,
+            on_progress=lambda _ev: None,
+            cancel=threading.Event(),
+            include_docs=True,
+            workers=1,
+        ).run()
+        if res.state != "hoan_tat":
+            raise RuntimeError(f"Không lập chỉ mục được fixture {src_dir}: {res.state}")
+    return project_dir, db_path
+
+
+def _run_strategy(strategy: str, store: GraphStore, root: Path, query: str) -> dict[str, Any]:
+    if strategy == "baseline":
+        try:
+            return build_context(store, root, query, budget=4000, redact_documents=True)
+        except ValueError:
+            return {"items": []}
+    if strategy == "explore":
+        clear_session()
+        try:
+            return explore(store, root, query, budget=6000, use_rwr=True, redact_documents=True)
+        except ValueError:
+            return {"items": [], "pointers": []}
+    raise ValueError(f"Chiến lược không hỗ trợ: {strategy}")
+
+
+def evaluate_dataset(
+    dataset_path: Path = DEFAULT_DATASET,
+    *,
+    strategies: tuple[str, ...] = ("baseline", "explore"),
+    split: str = "all",
+    k: int = 5,
+    seed: int = 42,
+    n_resamples: int = 2000,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    raw = json.loads(dataset_path.read_text(encoding="utf-8"))
+    fixtures_root = repo_root / raw.get("fixtures_root", "engine/tests/fixtures")
+    queries = [q for q in raw["queries"] if split == "all" or q["split"] == split]
+    if not queries:
+        raise ValueError(f"Không có câu hỏi nào cho split={split!r}")
+
+    fixture_names = sorted({q["fixture"] for q in queries})
+    per_strategy: dict[str, list[dict[str, Any]]] = {s: [] for s in strategies}
+
+    with tempfile.TemporaryDirectory(prefix="nexgraph-eval-") as tmp:
+        tmp_path = Path(tmp)
+        indexed: dict[str, tuple[Path, Path]] = {}
+        for idx, fname in enumerate(fixture_names):
+            src = fixtures_root / fname
+            indexed[fname] = _index_fixture(src, tmp_path / f"fx_{idx}")
+
+        for strat in strategies:
+            for q in queries:
+                root, db_path = indexed[q["fixture"]]
+                with closing(open_graph_db(db_path, read_only=True)) as conn:
+                    store = GraphStore(conn)
+                    result = _run_strategy(strat, store, root, q["query"])
+                ret_files, ret_syms = _extract_rankings(result)
+                exp_files = set(q["expected_files"])
+                exp_syms = set(q["expected_symbols"])
+                per_strategy[strat].append({
+                    "id": q["id"],
+                    "split": q["split"],
+                    "query_type": q["query_type"],
+                    "file_recall": recall_at_k(ret_files, exp_files, k),
+                    "file_precision": precision_at_k(ret_files, exp_files, k),
+                    "file_mrr": reciprocal_rank(ret_files, exp_files),
+                    "file_ndcg": ndcg_at_k(ret_files, exp_files, k),
+                    "symbol_recall": recall_at_k(ret_syms, exp_syms, k),
+                    "symbol_precision": precision_at_k(ret_syms, exp_syms, k),
+                    "symbol_mrr": reciprocal_rank(ret_syms, exp_syms),
+                    "symbol_ndcg": ndcg_at_k(ret_syms, exp_syms, k),
+                })
+
+    def _agg(rows: list[dict[str, Any]]) -> dict[str, float]:
+        if not rows:
+            return {}
+        keys = ("file_recall", "file_precision", "file_mrr", "file_ndcg",
+                "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg")
+        return {key: round(sum(r[key] for r in rows) / len(rows), 4) for key in keys}
+
+    summary: dict[str, Any] = {}
+    for strat, rows in per_strategy.items():
+        summary[strat] = {
+            "overall": _agg(rows),
+            "by_split": {
+                sp: _agg([r for r in rows if r["split"] == sp])
+                for sp in ("dev", "holdout")
+                if any(r["split"] == sp for r in rows)
+            },
+            "by_query_type": {
+                qt: _agg([r for r in rows if r["query_type"] == qt])
+                for qt in ("symbol_bearing", "symbol_free")
+                if any(r["query_type"] == qt for r in rows)
+            },
+        }
+
+    comparison: dict[str, Any] = {}
+    if len(strategies) >= 2:
+        base_name, cand_name = strategies[0], strategies[1]
+        base_rows, cand_rows = per_strategy[base_name], per_strategy[cand_name]
+        for metric in ("file_recall", "file_precision", "file_mrr", "file_ndcg",
+                       "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg"):
+            comparison[metric] = paired_bootstrap_pvalue(
+                [r[metric] for r in base_rows],
+                [r[metric] for r in cand_rows],
+                n_resamples=n_resamples,
+                seed=seed,
+            )
+
+    return {
+        "dataset": str(dataset_path.name),
+        "k": k,
+        "split": split,
+        "query_count": len(queries),
+        "strategies": summary,
+        "comparison": comparison,
+        "per_query": per_strategy,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Đánh giá hồi quy truy hồi NexGraph (W1.1)")
+    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--strategy", choices=("baseline", "explore"), default=None)
+    parser.add_argument("--compare", nargs=2, metavar=("BASE", "CAND"), default=None)
+    parser.add_argument("--split", choices=("all", "dev", "holdout"), default="all")
+    parser.add_argument("--k", type=int, default=5)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--resamples", type=int, default=2000)
+    parser.add_argument("--json", dest="as_json", action="store_true")
+    parser.add_argument("--out", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    if args.compare:
+        strategies = (args.compare[0], args.compare[1])
+    elif args.strategy:
+        strategies = (args.strategy,)
+    else:
+        strategies = ("baseline", "explore")
+
+    report = evaluate_dataset(
+        args.dataset,
+        strategies=strategies,
+        split=args.split,
+        k=args.k,
+        seed=args.seed,
+        n_resamples=args.resamples,
+    )
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if args.as_json:
+        print(json.dumps({k: v for k, v in report.items() if k != "per_query"}, ensure_ascii=False, indent=2))
+    else:
+        print(f"Dataset: {report['dataset']} (queries={report['query_count']}, split={report['split']}, k={report['k']})")
+        for name, data in report["strategies"].items():
+            ov = data["overall"]
+            print(
+                f"  [{name}] file R@{args.k}={ov['file_recall']:.3f} P@{args.k}={ov['file_precision']:.3f} "
+                f"MRR={ov['file_mrr']:.3f} NDCG@{args.k}={ov['file_ndcg']:.3f} | "
+                f"sym R@{args.k}={ov['symbol_recall']:.3f} NDCG@{args.k}={ov['symbol_ndcg']:.3f}"
+            )
+        if report["comparison"]:
+            print("Paired bootstrap (cand - base):")
+            for metric, stats in report["comparison"].items():
+                print(
+                    f"  {metric}: delta={stats['mean_delta']:+.4f} "
+                    f"95%CI=[{stats['ci_low']:+.4f}, {stats['ci_high']:+.4f}] p={stats['p_value']:.4f}"
+                )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -4,6 +4,7 @@ import { getLocale } from './locale'
 /** Bản Anh cho bảng lệnh/trang phím; ID gốc và lệnh không đổi, thiếu bản dịch thì giữ chữ Việt. */
 const EN: Record<string, readonly [title: string, category: string]> = {
   'command_palette.toggle': ['Open Command Palette', 'Command Palette'],
+  'command_palette.graph': ['Quick Graph Command Palette', 'Command Palette'],
   'picker.reopen': ['Reopen Picker', 'Application'],
   'file_finder.toggle': ['Find and Open File', 'File'],
   'file.new': ['New Text File', 'File'],
@@ -143,6 +144,13 @@ const EN: Record<string, readonly [title: string, category: string]> = {
   'view.zoom_pane': ['Zoom Selected Pane', 'View'],
   'view.centered_layout': ['Centered Layout', 'View'],
   'graph.export': ['Export Graph', 'Graph'],
+  'graph.reindex': ['Re-index Project', 'Graph'],
+  'graph.index_options': ['Index Options…', 'Graph'],
+  'graph.recluster': ['Recluster Communities', 'Graph'],
+  'graph.ask': ['Ask Graph', 'Graph'],
+  'graph.shortest_path': ['Find Shortest Path', 'Graph'],
+  'graph.integrations': ['AI Integrations…', 'Graph'],
+  'graph.verify': ['Verify Changes', 'Graph'],
   'project.overview': ['Back to Project Overview', 'Project'],
   'search.toggle_case': ['Toggle Match Case', 'Search'],
   'search.toggle_whole_word': ['Toggle Match Whole Word', 'Search'],

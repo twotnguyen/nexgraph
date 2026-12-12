@@ -188,4 +188,29 @@ describe('ProjectOverviewScreen', () => {
     await userEvent.click(card)
     expect(props.onOpenWorkspace).toHaveBeenCalledWith('database')
   })
+
+  it('CH-09: sao chép cấu hình MCP toàn cục (--global --data-dir)', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const { api } = renderOverview({
+      mcp: { globalConfig: vi.fn(async () => ({ stdio: '{"mcpServers":{"nexgraph":{"args":["mcp","--global","--data-dir","/d"]}}}' })) }
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép cấu hình MCP toàn cục (--global --data-dir)' }))
+    expect(api.mcp.globalConfig).toHaveBeenCalledOnce()
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('{"mcpServers":{"nexgraph":{"args":["mcp","--global","--data-dir","/d"]}}}'))
+    expect(await screen.findByText('Đã sao chép')).toBeInTheDocument()
+  })
+
+  it('CH-08: hiện banner cảnh báo unreadable_paths khi job index hoàn tất trả danh sách đường dẫn không đọc được', async () => {
+    const { emit } = renderOverview()
+    await screen.findByLabelText('12 tệp · 42 node · 48 cạnh')
+    emit({
+      type: 'job_progress', job_id: 'j9', project_id: 'p1', kind: 'index', state: 'done',
+      files_done: 12, files_total: 12, message: null,
+      result: { unreadable_count: 2, unreadable_paths: ['secret/a.py', 'secret/b.py'] }
+    })
+    expect(await screen.findByText(/2 mục không đọc được trong lần lập chỉ mục gần nhất/)).toBeInTheDocument()
+    expect(screen.getByText('secret/a.py')).toBeInTheDocument()
+    expect(screen.getByText('secret/b.py')).toBeInTheDocument()
+  })
 })

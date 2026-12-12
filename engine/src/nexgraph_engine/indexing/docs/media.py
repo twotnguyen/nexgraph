@@ -1,15 +1,32 @@
-"""Chép lời audio/video trên máy bằng faster-whisper (không đóng gói, spec F10 §4.5) và dò công cụ ngoài."""
+"""Chép lời audio/video trên máy bằng faster-whisper (INT8, mặc định `small`) và dò công cụ ngoài."""
 from __future__ import annotations
 
+import os
 import shutil
+import sys
 import threading
+from collections.abc import Sequence
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from nexgraph_engine.adapters.graphify.ingest import transcribe as gt
 from nexgraph_engine.core.ids import is_valid_sha256
 
+if TYPE_CHECKING:
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+
 MISSING_WHISPER = "Cần cài faster-whisper để chép lời"
+
+# CH-15 / 1D: bổ sung đủ 10 định dạng audio/video (gồm `.avi`, `.m4v`), khớp `graphify.transcribe`.
+MEDIA_EXTS = frozenset({".mp3", ".wav", ".m4a", ".ogg", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"})
+
+DEFAULT_WHISPER_MODEL = "small"
+SUPPORTED_WHISPER_MODELS: tuple[str, ...] = ("tiny", "base", "small", "medium", "large-v3")
+WHISPER_MODEL_ENV = "GRAPHIFY_WHISPER_MODEL"
+WHISPER_PROMPT_ENV = "GRAPHIFY_WHISPER_PROMPT"
+WHISPER_MODELS_DIR_ENV = "NEXGRAPH_WHISPER_MODELS_DIR"
+_NON_CODE_KINDS = ("file", "directory", "repository", "document", "concept")
 
 
 class TranscriptCancelled(Exception):
@@ -23,6 +40,121 @@ def has_whisper() -> bool:
 def has_gws() -> bool:
     """Google Workspace CLI: cần để xuất lối tắt .gdoc/.gsheet/.gslides (W6)."""
     return shutil.which("gws") is not None
+
+
+def _default_model_dirs() -> list[Path]:
+    """Danh sách thư mục tìm model Whisper cục bộ (bundled resources + userData/models)."""
+    dirs: list[Path] = []
+    for env_key, subpaths in (
+        (WHISPER_MODELS_DIR_ENV, ("",)),
+        ("NEXGRAPH_USER_DATA_DIR", ("models/whisper", "models")),
+        ("NEXGRAPH_DATA_DIR", ("models/whisper", "models")),
+    ):
+        raw = (os.environ.get(env_key) or "").strip()
+        if raw:
+            base = Path(raw)
+            for sub in subpaths:
+                dirs.append(base / sub if sub else base)
+    # Thư mục đóng gói trong bản phát hành (PyInstaller `_MEIPASS` hoặc `resources/models/whisper`).
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        dirs.append(Path(meipass) / "resources" / "models" / "whisper")
+        dirs.append(Path(meipass) / "models" / "whisper")
+    pkg_root = Path(__file__).resolve().parents[3]
+    dirs.append(pkg_root / "resources" / "models" / "whisper")
+    dirs.append(pkg_root.parent / "resources" / "models" / "whisper")
+    return dirs
+
+
+def _find_local_whisper_model(model_name: str, model_dirs: Sequence[Path] | None = None) -> Path | None:
+    """Tìm thư mục model CTranslate2 INT8 cục bộ (có `model.bin`), bỏ qua symlink không an toàn."""
+    search_dirs: list[Path] = []
+    if model_dirs:
+        search_dirs.extend(Path(d) for d in model_dirs)
+    search_dirs.extend(_default_model_dirs())
+    candidate_names = (
+        model_name,
+        f"faster-whisper-{model_name}",
+        f"whisper-{model_name}-int8",
+        f"{model_name}-int8",
+    )
+    seen: set[Path] = set()
+    for base in search_dirs:
+        if base in seen or base.is_symlink() or not base.is_dir():
+            continue
+        seen.add(base)
+        for name in candidate_names:
+            cand = base / name
+            if cand.is_symlink() or not cand.is_dir():
+                continue
+            model_bin = cand / "model.bin"
+            if model_bin.is_file() and not model_bin.is_symlink():
+                return cand.resolve()
+    return None
+
+
+def resolve_whisper_model(
+    whisper_model: str | None = None,
+    *,
+    model_dirs: Sequence[Path] | None = None,
+) -> str:
+    """Chọn model Whisper INT8 (mặc định `small`), ưu tiên bản đóng sẵn / `<userData>/models/`.
+
+    Thứ tự ưu tiên: tham số `whisper_model` → biến môi trường `GRAPHIFY_WHISPER_MODEL` → mặc định `small`.
+    Trả về đường dẫn thư mục model cục bộ nếu đã tải/đóng sẵn, ngược lại trả tên model chuẩn.
+    """
+    raw = (whisper_model or "").strip() or (os.environ.get(WHISPER_MODEL_ENV) or "").strip() or DEFAULT_WHISPER_MODEL
+    if raw not in SUPPORTED_WHISPER_MODELS:
+        # Cho phép truyền thẳng đường dẫn thư mục model cục bộ hợp lệ (không symlink)
+        explicit = Path(raw)
+        if explicit.is_dir() and not explicit.is_symlink() and (explicit / "model.bin").is_file():
+            return str(explicit.resolve())
+        supported = ", ".join(SUPPORTED_WHISPER_MODELS)
+        raise ValueError(f"Model Whisper không được hỗ trợ: {raw!r} (hỗ trợ: {supported})")
+    local = _find_local_whisper_model(raw, model_dirs=model_dirs)
+    return str(local) if local is not None else raw
+
+
+def build_god_nodes_prompt(god_nodes: Sequence[str | dict] | None) -> str:
+    """Mồi từ vựng từ các nút trung tâm (`god_nodes`) giúp Whisper nhận đúng tên lớp/hàm kỹ thuật (CH-15)."""
+    override = (os.environ.get(WHISPER_PROMPT_ENV) or "").strip()
+    if override:
+        return override
+    if not god_nodes:
+        return gt._FALLBACK_PROMPT
+    terms: list[str] = []
+    seen: set[str] = set()
+    for item in god_nodes:
+        raw = item.get("label", "") if isinstance(item, dict) else str(item)
+        cleaned = raw.strip().removesuffix("()")
+        if len(cleaned) < 2:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            terms.append(cleaned)
+        if len(terms) >= 12:
+            break
+    if not terms:
+        return gt._FALLBACK_PROMPT
+    topics = ", ".join(terms)
+    return f"Technical discussion about {topics}. Use proper punctuation and paragraph breaks."
+
+
+def top_god_node_labels(store: GraphStore, *, limit: int = 10) -> list[str]:
+    """Lấy tối đa `limit` nhãn ký hiệu mã có bậc cao nhất trong đồ thị để mồi từ vựng Whisper."""
+    placeholders = ",".join("?" for _ in _NON_CODE_KINDS)
+    rows = store.conn.execute(
+        f"SELECT n.nhan, count(c.ma_canh) AS deg"
+        f" FROM nut n"
+        f" LEFT JOIN canh c ON c.ma_nut_nguon = n.ma_nut OR c.ma_nut_dich = n.ma_nut"
+        f" WHERE n.loai_nut NOT IN ({placeholders})"
+        f" GROUP BY n.ma_nut"
+        f" ORDER BY deg DESC, n.id_nut ASC"
+        f" LIMIT ?",
+        (*_NON_CODE_KINDS, max(1, limit)),
+    ).fetchall()
+    return [str(r[0]) for r in rows if r[0]]
 
 
 def _transcript_path(out_dir: Path, sha: str) -> Path:
@@ -58,17 +190,28 @@ def tools_available() -> dict[str, bool]:
     return {"ffmpeg": shutil.which("ffmpeg") is not None, "faster_whisper": has_whisper(),
             "git": shutil.which("git") is not None, "gh": shutil.which("gh") is not None,
             "yt_dlp": find_spec("yt_dlp") is not None, "gws": has_gws(),
-            "psycopg": find_spec("psycopg") is not None}  # nguồn PostgreSQL (W11)
+            "psycopg": find_spec("psycopg") is not None or find_spec("pg8000") is not None}  # nguồn PostgreSQL (W11/1D)
 
 
-def transcript_for(path: Path, sha: str, out_dir: Path, *, cancel: threading.Event | None = None) -> str:
+def transcript_for(
+    path: Path,
+    sha: str,
+    out_dir: Path,
+    *,
+    cancel: threading.Event | None = None,
+    whisper_model: str | None = None,
+    god_nodes: Sequence[str | dict] | None = None,
+    model_dirs: Sequence[Path] | None = None,
+) -> str:
     """Bản chép lời lưu theo mã băm tệp trong thư mục dữ liệu app (không ghi vào project, không trùng tên giữa thư mục)."""
     cached = _transcript_path(out_dir, sha)
     if cached.is_file():
         return cached.read_text(encoding="utf-8")
     # Không gọi gt.transcribe(): nó cache theo tên tệp và print ra stdout.
-    model = gt._get_whisper()(gt._model_name(), device="cpu", compute_type="int8")
-    segments, _ = model.transcribe(str(path), beam_size=5, initial_prompt=gt._FALLBACK_PROMPT)
+    model_ref = resolve_whisper_model(whisper_model, model_dirs=model_dirs)
+    initial_prompt = build_god_nodes_prompt(god_nodes)
+    model = gt._get_whisper()(model_ref, device="cpu", compute_type="int8")
+    segments, _ = model.transcribe(str(path), beam_size=5, initial_prompt=initial_prompt)
     lines: list[str] = []
     for seg in segments:  # segments là generator: chép lời diễn ra trong vòng lặp này, nên kiểm tra huỷ ở đây
         if cancel is not None and cancel.is_set():

@@ -5,7 +5,7 @@ import { writeJson } from '../../platform/settings'
 import { EngineApiError } from '../../platform/engine/api'
 import { gitBranch, hookPreview, hookStatus, installHook, uninstallHook } from './git-hook'
 import { applyPlatform, applyUninstall, planPlatform, planUninstall } from './integrations'
-import { McpHttpManager, mcpStdioConfig, type McpKeyStore, type McpPortStore } from './mcp-http'
+import { McpHttpManager, mcpGlobalStdioConfig, mcpStdioConfig, type McpKeyStore, type McpPortStore } from './mcp-http'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
 
@@ -52,17 +52,27 @@ export function registerIntegrationsIpc(ctx: IpcContext): void {
     removalVersions.set(pid, Symbol())
     return mcp.stop(pid)
   })
+  // Chỉ chấp nhận các cờ đã biết từ renderer; đường dẫn thư mục đích (project hoặc homedir) luôn do main xác định.
+  const sanitizeOpts = (opts?: IntegrationOptions): IntegrationOptions | undefined => {
+    if (!opts || typeof opts !== 'object') return undefined
+    const out: IntegrationOptions = {}
+    if (opts.strict === true) out.strict = true
+    if (opts.scope === 'user' || opts.scope === 'project') out.scope = opts.scope
+    if (typeof opts.includeReferences === 'boolean') out.includeReferences = opts.includeReferences
+    return Object.keys(out).length > 0 ? out : undefined
+  }
   // Mọi path đi vào engine/git hook/MCP đều suy từ projectId đã đăng ký, không tin path renderer gửi.
   on('mcp:config', async (pid: string) => ({ stdio: mcpStdioConfig(getCommand(), await rootOf(pid), dataDir) }))
+  on('mcp:global-config', async () => ({ stdio: mcpGlobalStdioConfig(getCommand(), dataDir) }))
   on('hook:status', async (pid: string) => hookStatus(await rootOf(pid), getCommand(), dataDir))
   on('hook:preview', async (pid: string) => hookPreview(await rootOf(pid), getCommand(), dataDir))
   on('hook:install', async (pid: string) => installHook(await rootOf(pid), getCommand(), dataDir))
   on('hook:uninstall', async (pid: string) => uninstallHook(await rootOf(pid)))
   on('hook:branch', async (pid: string) => gitBranch(await rootOf(pid)))
-  on('mcp:plan', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => planPlatform(agent, await rootOf(pid), getCommand(), dataDir, opts))
-  on('mcp:apply', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => applyPlatform(agent, await rootOf(pid), getCommand(), dataDir, opts))
-  on('mcp:plan-remove', async (agent: AgentId, pid: string) => planUninstall(agent, await rootOf(pid), getCommand(), dataDir))
-  on('mcp:remove', async (agent: AgentId, pid: string) => applyUninstall(agent, await rootOf(pid), getCommand(), dataDir))
+  on('mcp:plan', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => planPlatform(agent, await rootOf(pid), getCommand(), dataDir, sanitizeOpts(opts)))
+  on('mcp:apply', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => applyPlatform(agent, await rootOf(pid), getCommand(), dataDir, sanitizeOpts(opts)))
+  on('mcp:plan-remove', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => planUninstall(agent, await rootOf(pid), getCommand(), dataDir, sanitizeOpts(opts)))
+  on('mcp:remove', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => applyUninstall(agent, await rootOf(pid), getCommand(), dataDir, sanitizeOpts(opts)))
   on('mcp:start-http', async (pid: string) => {
     const version = removalVersions.get(pid)
     const root = await rootOf(pid)

@@ -67,6 +67,12 @@ const formatRelation = (relation: string, locale: string): string => {
   return locale === 'en' ? entry.en : entry.vi
 }
 
+const shortNodeId = (id: string): string => {
+  const afterFile = id.includes('::') ? id.slice(id.indexOf('::') + 2) : id
+  const hash = afterFile.indexOf('#')
+  return hash > 0 ? afterFile.slice(0, hash) : afterFile
+}
+
 const formatWhyConfidence = (why: string, locale: string): string => {
   if (locale === 'en') return why
   return why
@@ -282,7 +288,35 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
             </ul>
           </>
         )}
-        {report.gaps.ambiguous_edges.total > 0 && <p>{vi.report.ambiguousEdges(report.gaps.ambiguous_edges.total)}</p>}
+        {report.gaps.ambiguous_edges.total > 0 && (
+          report.gaps.ambiguous_edges.edges.length > 0 ? (
+            <details className="report-ambiguous-details">
+              <summary>{vi.report.ambiguousEdges(report.gaps.ambiguous_edges.total)}</summary>
+              <ul className="report-list">
+                {report.gaps.ambiguous_edges.edges.map((edge) => (
+                  <li key={`${edge.id}:${edge.source}->${edge.target}:${edge.type}`}>
+                    <button type="button" className="link mono" title={edge.source} onClick={() => onOpenNode(edge.source)}>
+                      {shortNodeId(edge.source)}
+                    </button>
+                    <span className="muted"> → </span>
+                    <button type="button" className="link mono" title={edge.target} onClick={() => onOpenNode(edge.target)}>
+                      {shortNodeId(edge.target)}
+                    </button>
+                    <span className="kind" title={edge.subtype ?? edge.type}>{formatRelation(edge.type, locale)}</span>
+                    <span className="muted small tabular-num">{edge.confidence_score.toFixed(2)}</span>
+                    {edge.evidence?.file && (
+                      <span className="mono muted small">
+                        {edge.evidence.file}{edge.evidence.line ? `:${edge.evidence.line}` : ''}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : (
+            <p>{vi.report.ambiguousEdges(report.gaps.ambiguous_edges.total)}</p>
+          )
+        )}
       </section>
 
       {report.benchmark && (

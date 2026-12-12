@@ -447,8 +447,19 @@ describe('AccountService (Nex / OpenCode 2.4.1 — R2c)', () => {
     expect(state.generateCalls[1].customProvider).toMatchObject({ id: 'tiny', baseUrl: 'https://example.com/v1', model: 'm-tiny' })
   })
 
-  it('directTransportConfig() chỉ cho phép provider OpenAI-compatible có API key / Ollama, từ chối OAuth và free tier', async () => {
-    const { backend } = makeFakeNex()
+  it('directTransportConfig() hỗ trợ 3 REST adapters (openai_compat/anthropic/gemini) có API key / Ollama, từ chối OAuth và free tier', async () => {
+    const { backend } = makeFakeNex({
+      integrations: [
+        { id: 'opencode', name: 'OpenCode Console', methods: [{ id: 'device', type: 'oauth', label: 'Sign in with OpenCode' }, { type: 'key' }], connections: [] },
+        { id: 'anthropic', name: 'Anthropic', methods: [{ type: 'key' }], connections: [] },
+        { id: 'google', name: 'Google', methods: [{ type: 'key' }], connections: [] }
+      ],
+      models: [
+        { providerID: 'opencode', id: 'big-pickle', name: 'Big Pickle', cost: { input: 0, output: 0 }, limit: { context: 200_000, output: 16_384 }, capabilities: { input: ['text', 'image'], tools: true } },
+        { providerID: 'anthropic', id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', cost: { input: 3, output: 15 }, limit: { context: 200_000, output: 16_384 }, capabilities: { input: ['text', 'image'], tools: true } },
+        { providerID: 'google', id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', cost: { input: 0.1, output: 0.4 }, limit: { context: 1_000_000, output: 8_192 }, capabilities: { input: ['text', 'image'], tools: true } }
+      ]
+    })
     const { svc } = await make({ nex: backend })
     await svc.ensureSelectionReady()
     await expect(svc.directTransportConfig()).rejects.toMatchObject({ code: 'ai_not_configured' })
@@ -456,7 +467,20 @@ describe('AccountService (Nex / OpenCode 2.4.1 — R2c)', () => {
     await svc.saveCustomProvider({ id: 'c-direct', label: 'Direct', baseUrl: 'https://direct.example/v1', model: 'm1' }, 'sk-direct')
     svc.selectModel('c-direct', 'm1')
     await expect(svc.directTransportConfig()).resolves.toEqual({
-      kind: 'direct', base_url: 'https://direct.example/v1', api_key: 'sk-direct', model: 'm1'
+      kind: 'direct', base_url: 'https://direct.example/v1', api_key: 'sk-direct', model: 'm1', provider: 'openai_compat'
+    })
+
+    // Built-in Anthropic & Google API key: chọn đúng REST adapter tương ứng (1B).
+    await svc.setApiKey('anthropic', 'sk-ant-test')
+    svc.selectModel('anthropic', 'claude-sonnet-4-5')
+    await expect(svc.directTransportConfig()).resolves.toEqual({
+      kind: 'direct', base_url: 'https://api.anthropic.com/v1', api_key: 'sk-ant-test', model: 'claude-sonnet-4-5', provider: 'anthropic'
+    })
+
+    await svc.setApiKey('google', 'AIzaTestKey123')
+    svc.selectModel('google', 'gemini-2.5-flash')
+    await expect(svc.directTransportConfig()).resolves.toEqual({
+      kind: 'direct', base_url: 'https://generativelanguage.googleapis.com/v1beta', api_key: 'AIzaTestKey123', model: 'gemini-2.5-flash', provider: 'gemini'
     })
   })
 

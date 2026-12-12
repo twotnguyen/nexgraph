@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { availableCommands, bindingFor, eventToStroke, formatKey, runCommand, setBinding, useCommand, useKeybindings, type CommandDef } from '../../shared/lib/commands'
 import { localizeCommand } from '../../shared/lib/commandLabels'
 import { useLocale } from '../../shared/lib/locale'
@@ -6,6 +6,10 @@ import { tr } from '../../i18n/strings'
 import { Highlight, Picker } from '../../shared/ui/Picker'
 
 const HITS = 'nexgraph.command.hits'
+const HIDDEN_COMMANDS = new Set(['command_palette.toggle', 'command_palette.graph'])
+const isGraphCommand = (command: CommandDef): boolean =>
+  command.id.startsWith('graph.') || command.id === 'graph_search.toggle' || command.id === 'view.report' || command.id === 'view.graph' || command.id === 'changes.toggle'
+
 const readHits = (): Record<string, number> => {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(HITS) ?? '{}')
@@ -34,7 +38,7 @@ function Recorder({ onDone }: { onDone: (key: string | undefined, restoreFocus?:
   </span>
 }
 
-/** Gắn một lần ở gốc app: ⌘⇧P mở bảng lệnh kiểu Wu; lệnh dùng nhiều đứng trước khi chưa gõ. */
+/** Gắn một lần ở gốc app: ⌘⇧P mở bảng lệnh, ⌘K (hoặc ⌘K ⌘K khi có hợp âm) ưu tiên hành động đồ thị; lệnh dùng nhiều đứng trước khi chưa gõ. */
 export function CommandPaletteHost() {
   useLocale()
   const label = (command: CommandDef) => {
@@ -46,18 +50,43 @@ export function CommandPaletteHost() {
   const [recording, setRecording] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   useKeybindings()
-  const openPalette = (query: string) => {
+  const openPalette = useCallback((query: string, graphFirst = false) => {
     setRecording(null)
     setInitialQuery(query)
     setItems((open) => {
       if (open) return null
       const hits = readHits()
-      return availableCommands().filter((command) => command.id !== 'command_palette.toggle')
-        .sort((a, b) => (hits[b.id] ?? 0) - (hits[a.id] ?? 0))
+      return availableCommands()
+        .filter((command) => !HIDDEN_COMMANDS.has(command.id))
+        .sort((a, b) => {
+          if (graphFirst) {
+            const diff = Number(isGraphCommand(b)) - Number(isGraphCommand(a))
+            if (diff !== 0) return diff
+          }
+          return (hits[b.id] ?? 0) - (hits[a.id] ?? 0)
+        })
     })
-  }
+  }, [])
   useCommand('command_palette.toggle', () => openPalette(''))
+  useCommand('command_palette.graph', () => openPalette('', true))
   useCommand('editor.indentation_selector', () => openPalette('indent'))
+
+  // Dự phòng Cmd/Ctrl+K (pha bubble, sau bộ phân phối hợp âm): mở nhanh bảng lệnh đồ thị khi không bị hợp âm hay terminal dùng.
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('[data-keymap-recorder], .terminal-panel')) return
+      if (target?.closest('input, textarea, select, [contenteditable=true]') && !target.closest('.monaco-editor')) return
+      if (eventToStroke(event) === 'mod+k') {
+        event.preventDefault()
+        openPalette('', true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [openPalette])
+
   if (!items) return null
   const close = () => { setRecording(null); setItems(null) }
   return (
@@ -94,3 +123,5 @@ export function CommandPaletteHost() {
       }} />
   )
 }
+
+export const CommandPalette = CommandPaletteHost

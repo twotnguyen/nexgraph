@@ -77,6 +77,7 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
   const [pending, setPending] = useState<'open' | 'remove' | 'clone' | null>(null)
   const [removing, setRemoving] = useState<ProjectSummary | null>(null)
   const [cloneUrl, setCloneUrl] = useState<string | null>(null)
+  const [cloneBranch, setCloneBranch] = useState('')
   const [cloneStatus, setCloneStatus] = useState<Message | null>(null)
   const cloneJob = useRef<string | null>(null)
   const [members, setMembers] = useState<GlobalMember[]>([])
@@ -174,15 +175,19 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
     })
   }
 
-  function cloneFromUrl(url: string) {
+  function cloneFromUrl(url: string, branch = '') {
     void run('clone', async () => {
       setCloneStatus(msg('Đang tải mã nguồn…'))
       try {
-        const { jobId } = await window.nexgraph.sources.clone(url.trim())
+        const trimmedBranch = branch.trim()
+        const { jobId } = trimmedBranch
+          ? await window.nexgraph.sources.clone(url.trim(), { branch: trimmedBranch })
+          : await window.nexgraph.sources.clone(url.trim())
         cloneJob.current = jobId
         const job = await waitJob(jobId, (j) => { if (mounted.current && j.message) setCloneStatus(j.message) })
         if (!mounted.current) return
         setCloneUrl(null)
+        setCloneBranch('')
         onOpened(job.result?.project as ProjectSummary)
       } finally {
         cloneJob.current = null
@@ -274,17 +279,21 @@ export function ProjectsScreen({ engineReady, engineStatus, onRestartEngine, onO
             </button>
           )}
           {cloneUrl !== null && (
-            <form className="projects-clone" onSubmit={(e) => { e.preventDefault(); cloneFromUrl(cloneUrl) }}>
+            <form className="projects-clone" onSubmit={(e) => { e.preventDefault(); cloneFromUrl(cloneUrl, cloneBranch) }}>
               <label>{vi.sources.cloneLabel}
                 <input type="url" value={cloneUrl} placeholder={vi.sources.clonePlaceholder} disabled={pending === 'clone'}
                   onChange={(e) => setCloneUrl(e.target.value)} autoFocus />
+              </label>
+              <label>{tr('Nhánh (tuỳ chọn)')}
+                <input type="text" value={cloneBranch} placeholder="main" disabled={pending === 'clone'}
+                  onChange={(e) => setCloneBranch(e.target.value)} />
               </label>
               <p className="muted">{cloneStatus ? msgText(cloneStatus) : vi.sources.cloneHint}</p>
               <div className="row">
                 <button type="submit" className="primary" disabled={!engineReady || pending !== null || !cloneUrl.trim()}>{vi.sources.cloneSubmit}</button>
                 {pending === 'clone'
                   ? <button type="button" onClick={() => { if (cloneJob.current) void window.nexgraph.index.cancel(cloneJob.current) }}>{vi.sources.cancel}</button>
-                  : <button type="button" onClick={() => setCloneUrl(null)}>{vi.sources.close}</button>}
+                  : <button type="button" onClick={() => { setCloneUrl(null); setCloneBranch('') }}>{vi.sources.close}</button>}
               </div>
             </form>
           )}

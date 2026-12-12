@@ -170,4 +170,26 @@ describe('SemanticDialog — sửa sau kiểm thử', () => {
     expect(await screen.findByText(/Đã dùng 1\.500 token đầu vào/)).toBeInTheDocument()
     expect(api.semantic.usage).not.toHaveBeenCalled()
   })
+
+  it('CH-19: chọn giao thức REST trực tiếp (Anthropic/Gemini) cả trước và sau khi bật DirectTransport', async () => {
+    const setSettings = vi.fn(async (_pid: string, next) => ({ ...next, model: 'claude-3-7' }))
+    const { api } = installNexgraph({ semantic: { setSettings } })
+    render(<SemanticDialog projectId="p1" onClose={() => {}} />)
+
+    await userEvent.click(await screen.findByLabelText(/Engine gọi trực tiếp/))
+    const protoSelect = screen.getByRole('combobox', { name: 'Giao thức REST trực tiếp' })
+    expect(protoSelect).toHaveValue('openai_compat')
+    await userEvent.selectOptions(protoSelect, 'anthropic')
+    await userEvent.click(screen.getByLabelText(/Tôi đồng ý/))
+    await userEvent.click(screen.getByRole('button', { name: 'Bật AI cho dự án' }))
+    expect(api.semantic.setSettings).toHaveBeenCalledWith('p1', {
+      enabled: true, transport: 'direct', model: null, provider: 'anthropic'
+    })
+
+    const postSelect = await screen.findByRole('combobox', { name: 'Giao thức REST trực tiếp' })
+    await userEvent.selectOptions(postSelect, 'gemini')
+    expect(api.semantic.setSettings).toHaveBeenLastCalledWith('p1', {
+      enabled: true, transport: 'direct', model: 'claude-3-7', provider: 'gemini'
+    })
+  })
 })

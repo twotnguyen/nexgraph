@@ -43,6 +43,12 @@ export function mcpStdioConfig(cmd: EngineCommand, projectPath: string, dataDir:
   return JSON.stringify({ mcpServers: { nexgraph: { command: cmd.command, args, env: { ...PYTHON_ENV_GUARD } } } }, null, 2)
 }
 
+/** Chuỗi JSON `mcpServers` cho chế độ MCP toàn cục đa kho (`--global --data-dir`, CH-09). */
+export function mcpGlobalStdioConfig(cmd: EngineCommand, dataDir: string): string {
+  const args = [...cmd.args, 'mcp', '--global', '--data-dir', dataDir]
+  return JSON.stringify({ mcpServers: { 'nexgraph-global': { command: cmd.command, args, env: { ...PYTHON_ENV_GUARD } } } }, null, 2)
+}
+
 /** Một MCP server HTTP (127.0.0.1, X-API-Key) cho mỗi project; dừng hết khi app thoát. */
 export class McpHttpManager {
   private readonly running = new Map<string, Running>()

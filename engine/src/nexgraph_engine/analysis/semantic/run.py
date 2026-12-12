@@ -47,10 +47,18 @@ def estimate(chunks: list[Chunk], store: GraphStore, *, no_cache: bool = False) 
             "output_tokens": sum(c.output_tokens for c in todo)}
 
 
-def _apply(store: GraphStore, req: Request, chunk: Chunk, value, result: dict) -> None:
+def _apply(
+    store: GraphStore,
+    req: Request,
+    chunk: Chunk,
+    value,
+    result: dict,
+    *,
+    replace_fragment: bool = True,
+) -> None:
     """Ghi kết quả đã kiểm của một khối (caller giữ transaction)."""
     if req.target in ("docs", "deep", "images"):
-        nodes, edges = ingest.write_fragment(store, chunk.files, value)
+        nodes, edges = ingest.write_fragment(store, chunk.files, value, replace=replace_fragment)
         result["nodes_added"] += nodes
         result["edges_added"] += edges
     elif req.target == "labels":
@@ -143,6 +151,17 @@ class _Runner:
         }
         self.total = 0
         self.done = 0
+        self._cleared_slice_parents: set[str] = set()
+        self._sent_files: set[str] = set()
+
+    def _should_replace(self, chunk: Chunk) -> bool:
+        parent = chunk.meta.get("slice_parent")
+        if not isinstance(parent, str) or int(chunk.meta.get("slice_total") or 1) <= 1:
+            return True
+        if parent in self._cleared_slice_parents:
+            return False
+        self._cleared_slice_parents.add(parent)
+        return True
 
     def _plan_and_apply_cache(self) -> list[Chunk] | None:
         # Bước 1: mượn khoá ghi ngắn hạn để lập kế hoạch khối và áp các khối đã có trong cache, rồi thả khoá ngay.
@@ -165,7 +184,7 @@ class _Runner:
                 hit = None if self.req.no_cache else cache.get(conn, chunk.key)
                 if hit is not None:
                     with conn:
-                        _apply(store, self.req, chunk, hit, self.result)
+                        _apply(store, self.req, chunk, hit, self.result, replace_fragment=self._should_replace(chunk))
                     self.stats["cached"] += 1
                 elif spent + chunk.input_tokens + chunk.output_tokens > self.req.budget:
                     self.stats["skipped_budget"] += 1
@@ -183,7 +202,7 @@ class _Runner:
                 raise TaskCancelled
             store = GraphStore(conn)
             with conn:  # một transaction: kết quả + dòng cache
-                _apply(store, self.req, chunk, value, self.result)
+                _apply(store, self.req, chunk, value, self.result, replace_fragment=self._should_replace(chunk))
                 cache.put(conn, chunk.key, value)
 
     def _handle(self, chunk: Chunk, text: str | None, error: str | None) -> None:
@@ -232,6 +251,7 @@ class _Runner:
                 continue
             self.usage["input_tokens"] += used_in
             self.usage["output_tokens"] += used_out
+            self._sent_files.update(chunk.files)
             self._handle(chunk, text, None)
 
     def run(self) -> dict[str, Any]:
@@ -251,6 +271,18 @@ class _Runner:
         finally:
             if isinstance(self.transport, LlmQueue):
                 self.transport.close()
+            elif (
+                isinstance(self.transport, DirectTransport)
+                and self.transport.cost_ledger_path is not None
+                and not self.transport.auto_record_cost
+                and (self.usage["input_tokens"] > 0 or self.usage["output_tokens"] > 0)
+            ):
+                self.transport.record_usage(
+                    self.usage["input_tokens"],
+                    self.usage["output_tokens"],
+                    target=self.req.target,
+                    files=len(self._sent_files),
+                )
             if self.result["nodes_added"] or self.result["edges_added"] or self.result["labels"]:
                 self.on_written()
         return self.result

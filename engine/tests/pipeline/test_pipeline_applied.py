@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-import nexgraph_engine.indexing.graphify_import as graphify_import
 import nexgraph_engine.pipeline.job as pipeline_job
+import nexgraph_engine.pipeline.refresh as pipeline_refresh
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.analysis.changes.freshness import freshness
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -66,16 +66,16 @@ def test_failed_refresh_is_retried_by_the_next_refresh(api, indexed_pipeline, mo
     root, pid = indexed_pipeline
     _add_function(root, "zzz_retry")
 
-    def broken_replace(*_args, **_kwargs):
-        raise RuntimeError("replace_files lỗi giả")
+    def broken_edges(*_args, **_kwargs):
+        raise RuntimeError("nạp cạnh lỗi giả trong giao dịch")
 
-    original = graphify_import.replace_files
-    monkeypatch.setattr(graphify_import, "replace_files", broken_replace)
-    try:  # TestClient ném lại lỗi server; bản thật trả 500 — cả hai đều là refresh thất bại
+    original = pipeline_refresh._collect_edges_for_updated
+    monkeypatch.setattr(pipeline_refresh, "_collect_edges_for_updated", broken_edges)
+    try:  # TestClient ném lại lỗi server; bản thật trả 500 — cả hai đều là refresh thất bại và rollback SQLite
         failed_ok = api.post(f"/v1/projects/{pid}/refresh").json().get("status") == "ok"
     except RuntimeError:
         failed_ok = False
-    monkeypatch.setattr(graphify_import, "replace_files", original)
+    monkeypatch.setattr(pipeline_refresh, "_collect_edges_for_updated", original)
     assert not failed_ok
     assert _count(root, "zzz_retry") == 0
 
@@ -86,7 +86,7 @@ def test_failed_refresh_is_retried_by_the_next_refresh(api, indexed_pipeline, mo
 
 
 def test_missing_applied_manifest_reloads_everything_without_losing_nodes(api, indexed_pipeline):
-    """Dự án lập chỉ mục trước bản sửa (chưa có manifest.applied.json): refresh nạp lại toàn bộ, đủ nút."""
+    """Dự án thiếu `manifest.applied.json`: W1.3 so trực tiếp với bảng `tep` trong SQLite, giữ đủ nút và vẫn bắt thay đổi."""
     root, pid = indexed_pipeline
     applied = root / ".nexgraph" / "manifest.applied.json"
     assert applied.is_file()
@@ -99,14 +99,17 @@ def test_missing_applied_manifest_reloads_everything_without_losing_nodes(api, i
 
     body = api.post(f"/v1/projects/{pid}/refresh").json()
 
-    assert body["status"] == "ok" and body["removed"] == 0 and body["replaced_files"] >= 1, body
+    assert body["status"] == "ok" and body["removed"] == 0, body
     conn = open_graph_db(root / ".nexgraph" / "graph.db")
     try:
         assert conn.execute("SELECT count(*), (SELECT count(*) FROM tep) FROM nut").fetchone() == before
     finally:
         conn.close()
-    assert applied.is_file()
-    assert api.post(f"/v1/projects/{pid}/refresh").json()["replaced_files"] == 0  # mốc đã ghi lại
+    # Dù không có manifest.applied.json, sửa tệp kế tiếp vẫn được phát hiện và nạp đúng qua SQLite.
+    _add_function(root, "zzz_after_missing_manifest")
+    after_edit = api.post(f"/v1/projects/{pid}/refresh").json()
+    assert after_edit["status"] == "ok" and after_edit["changed"] == 1, after_edit
+    assert _count(root, "zzz_after_missing_manifest") == 1
 
 
 def test_refresh_with_changes_records_head_commit(api, tmp_path, monkeypatch):

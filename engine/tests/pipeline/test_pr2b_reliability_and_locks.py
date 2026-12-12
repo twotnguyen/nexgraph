@@ -40,6 +40,7 @@ from nexgraph_engine.indexing.index.pipeline_state import (
 from nexgraph_engine.interfaces.mcp.server import build_server
 from nexgraph_engine.pipeline import job as pipeline_job
 from nexgraph_engine.pipeline import refresh as pipeline_refresh
+from nexgraph_engine.pipeline import runner as pipeline_runner
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import FileRec, Node
 from nexgraph_engine.storage.store.publication import graph_writer
@@ -408,19 +409,29 @@ def test_graphify_refresh_skips_redundant_export_html_subprocess(api, tmp_path, 
     assert api.index(pid, timeout=180)["state"] == "done"
 
     seen_steps: list[str] = []
-    real_run_step = pipeline_refresh.run_step
+    real_run_step = pipeline_runner.run_step
 
     def spy_run_step(r, out, step, **kw):
         seen_steps.append(step.name)
         return real_run_step(r, out, step, **kw)
 
-    monkeypatch.setattr(pipeline_refresh, "run_step", spy_run_step)
+    monkeypatch.setattr(pipeline_runner, "run_step", spy_run_step)
 
     app_py = root / "app.py"
     app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef fresh_no_dup():\n    return 42\n", encoding="utf-8")
     ref = api.post(f"/v1/projects/{pid}/refresh").json()
     assert ref["status"] == "ok" and ref["pipeline"] == "graphify", ref
-    assert seen_steps == ["update"], f"không được gọi thừa bước export html: {seen_steps}"
+    # W1.3: cập nhật tăng dần trực tiếp vào SQLite không sinh tiến trình con `update`/`export html`,
+    # chỉ đánh dấu `.graph.html.stale` để dựng `graph.html` theo yêu cầu.
+    assert seen_steps == [], f"không được gọi tiến trình con thừa trong refresh nóng: {seen_steps}"
+    assert pipeline_refresh.is_graph_html_stale(root / ".nexgraph")
+
+    conn = open_graph_db(root / ".nexgraph" / "graph.db")
+    try:
+        pipeline_refresh.ensure_graph_html(GraphStore(conn), root / ".nexgraph", root.name)
+    finally:
+        conn.close()
+    assert not pipeline_refresh.is_graph_html_stale(root / ".nexgraph")
     assert "fresh_no_dup" in (root / ".nexgraph" / "graph.html").read_text(encoding="utf-8")
 
 

@@ -1,4 +1,4 @@
-import type { Changes, GraphEdge, GraphNode, NodeImpact, ProjectSummary } from '@nexgraph/contracts/graph-types'
+import type { Changes, GraphEdge, GraphNode, IndexOptions, NodeImpact, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import type { HostCommand } from '@nexgraph/contracts/api'
 import { vi } from '../../../i18n/strings'
 
@@ -94,6 +94,8 @@ export interface WorkspaceProps {
   onOpenProject?: (project: ProjectSummary) => void
   /** Về danh sách dự án (nút "Dự án" ở đường dẫn khối); không có thì nút đó chỉ hiện ở mức gốc và khoá. */
   onOpenProjects?: () => void
+  /** Chạy lập chỉ mục lại dự án từ bảng lệnh nhanh trong Không gian làm việc. */
+  onReindex?: (opts: IndexOptions) => void
   backLabel?: string
   indexNotice?: string
   initialCommand?: HostCommand

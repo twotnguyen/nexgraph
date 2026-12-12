@@ -23,45 +23,45 @@ from nexgraph_engine.core.ids import (
 )
 from nexgraph_engine.core.schema.enums import EdgeType, Origin
 
-RELATION: dict[str, tuple[EdgeType, str | None]] = {
-    "contains": (EdgeType.CONTAINS, None),
-    "defines": (EdgeType.DEFINES, None),
-    "declares": (EdgeType.DEFINES, "declares"),
-    "calls": (EdgeType.CALLS, None),
-    "indirect_call": (EdgeType.CALLS, "indirect_call"),
-    "method": (EdgeType.CONTAINS, "method"),
-    "imports": (EdgeType.IMPORTS, None),
-    "imports_from": (EdgeType.IMPORTS, "imports_from"),
-    "re_exports": (EdgeType.IMPORTS, "re_exports"),
-    "dynamic_import": (EdgeType.IMPORTS, "dynamic_import"),
-    "exports": (EdgeType.IMPORTS, "exports"),
-    "inherits": (EdgeType.INHERITS, None),
-    "extends": (EdgeType.INHERITS, "extends"),
-    "implements": (EdgeType.IMPLEMENTS, None),
-    "mixes_in": (EdgeType.IMPLEMENTS, "mixes_in"),
-    "references": (EdgeType.REFERENCES, None),
-    "references_constant": (EdgeType.REFERENCES, "references_constant"),
-    "uses": (EdgeType.REFERENCES, "uses"),
-    "uses_config": (EdgeType.REFERENCES, "uses_config"),
-    "uses_static_prop": (EdgeType.REFERENCES, "uses_static_prop"),
-    "instantiates": (EdgeType.REFERENCES, "instantiates"),
-    "triggers": (EdgeType.REFERENCES, "triggers"),
-    "indexes": (EdgeType.REFERENCES, "indexes"),
-    "requires_env": (EdgeType.REFERENCES, "requires_env"),
-    "reads_from": (EdgeType.REFERENCES, "reads_from"),
-    "case_of": (EdgeType.REFERENCES, "case_of"),
-    "embeds": (EdgeType.REFERENCES, "embeds"),
-    "listened_by": (EdgeType.REFERENCES, "listened_by"),
-    "bound_to": (EdgeType.REFERENCES, "bound_to"),
-    "dispatches_to": (EdgeType.REFERENCES, "dispatches_to"),
-    "specializes": (EdgeType.INHERITS, "specializes"),
-    "rationale_for": (EdgeType.DOCUMENTS, None),
-    "cites": (EdgeType.DOCUMENTS, "cites"),
-    "depends_on": (EdgeType.DEPENDS_ON, None),
-    "semantically_similar_to": (EdgeType.SEMANTIC_RELATED, None),
-    "composes": (EdgeType.COMPOSES, None),
-    "navigates": (EdgeType.NAVIGATES_TO, None),
-    "tested_by": (EdgeType.TESTED_BY, None),
+RELATION: dict[str, tuple[EdgeType, str]] = {
+    "contains": (EdgeType.CONTAINS, "graphify.contains"),
+    "defines": (EdgeType.DEFINES, "graphify.defines"),
+    "declares": (EdgeType.DEFINES, "graphify.declares"),
+    "calls": (EdgeType.CALLS, "graphify.calls"),
+    "indirect_call": (EdgeType.CALLS, "graphify.indirect_call"),
+    "method": (EdgeType.CONTAINS, "graphify.method"),
+    "imports": (EdgeType.IMPORTS, "graphify.imports"),
+    "imports_from": (EdgeType.IMPORTS, "graphify.imports_from"),
+    "re_exports": (EdgeType.IMPORTS, "graphify.re_exports"),
+    "dynamic_import": (EdgeType.IMPORTS, "graphify.dynamic_import"),
+    "exports": (EdgeType.IMPORTS, "graphify.exports"),
+    "inherits": (EdgeType.INHERITS, "graphify.inherits"),
+    "extends": (EdgeType.INHERITS, "graphify.extends"),
+    "implements": (EdgeType.IMPLEMENTS, "graphify.implements"),
+    "mixes_in": (EdgeType.IMPLEMENTS, "graphify.mixes_in"),
+    "references": (EdgeType.REFERENCES, "graphify.references"),
+    "references_constant": (EdgeType.REFERENCES, "graphify.references_constant"),
+    "uses": (EdgeType.REFERENCES, "graphify.uses"),
+    "uses_config": (EdgeType.REFERENCES, "graphify.uses_config"),
+    "uses_static_prop": (EdgeType.REFERENCES, "graphify.uses_static_prop"),
+    "instantiates": (EdgeType.REFERENCES, "graphify.instantiates"),
+    "triggers": (EdgeType.REFERENCES, "graphify.triggers"),
+    "indexes": (EdgeType.REFERENCES, "graphify.indexes"),
+    "requires_env": (EdgeType.REFERENCES, "graphify.requires_env"),
+    "reads_from": (EdgeType.REFERENCES, "graphify.reads_from"),
+    "case_of": (EdgeType.REFERENCES, "graphify.case_of"),
+    "embeds": (EdgeType.REFERENCES, "graphify.embeds"),
+    "listened_by": (EdgeType.REFERENCES, "graphify.listened_by"),
+    "bound_to": (EdgeType.REFERENCES, "graphify.bound_to"),
+    "dispatches_to": (EdgeType.REFERENCES, "graphify.dispatches_to"),
+    "specializes": (EdgeType.INHERITS, "graphify.specializes"),
+    "rationale_for": (EdgeType.DOCUMENTS, "graphify.rationale_for"),
+    "cites": (EdgeType.DOCUMENTS, "graphify.cites"),
+    "depends_on": (EdgeType.DEPENDS_ON, "graphify.depends_on"),
+    "semantically_similar_to": (EdgeType.SEMANTIC_RELATED, "graphify.semantically_similar_to"),
+    "composes": (EdgeType.COMPOSES, "graphify.composes"),
+    "navigates": (EdgeType.NAVIGATES_TO, "graphify.navigates"),
+    "tested_by": (EdgeType.TESTED_BY, "graphify.tested_by"),
 }
 
 # RB12: các loại cạnh bắt buộc có dòng bằng chứng.
@@ -81,11 +81,13 @@ def parse_location(value: object) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def relation_to_edge(relation: str) -> tuple[EdgeType, str | None]:
+def relation_to_edge(relation: str) -> tuple[EdgeType, str]:
     mapped = RELATION.get(relation)
     if mapped is not None:
         return mapped
-    return EdgeType.REFERENCES, (relation[:50] or None)
+    cleaned = relation.strip()
+    rule_id = f"graphify.{cleaned}"[:50] if cleaned else "graphify.references"
+    return EdgeType.REFERENCES, rule_id
 
 
 def origin_of(raw: object) -> Origin:

@@ -65,6 +65,27 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('heading', { name: 'app' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mở mã' })).not.toBeInTheDocument()
   })
+
+  it('CH-10: nút Xem tất cả gọi explain với limit=200 và Thu gọn quay về mặc định', async () => {
+    const explainFn = vi.fn()
+      .mockResolvedValueOnce(explain())
+      .mockResolvedValueOnce(explain({
+        groups: [
+          { direction: 'in', type: 'CALLS', total: 25, nodes: [gnode('a.py::a0#function', 'a0'), gnode('c.py::c0#function', 'c0')], more_by_file: [] },
+          { direction: 'out', type: 'CALLS', total: 1, nodes: [gnode('t.py::helper#function', 'helper')], more_by_file: [] }
+        ]
+      }))
+      .mockResolvedValueOnce(explain())
+    installNexgraph({ graph: { explain: explainFn } })
+    render(<NodeInspector node={target} projectId="p1" onOpenNode={vi.fn()} />)
+    const expandBtn = await screen.findByRole('button', { name: 'Xem tất cả' })
+    await userEvent.click(expandBtn)
+    expect(explainFn).toHaveBeenNthCalledWith(2, 'p1', 't.py::target#function', { limit: 200 })
+    expect(await screen.findByRole('button', { name: 'c0' })).toBeInTheDocument()
+    const collapseBtn = screen.getByRole('button', { name: 'Thu gọn' })
+    await userEvent.click(collapseBtn)
+    expect(explainFn).toHaveBeenNthCalledWith(3, 'p1', 't.py::target#function')
+  })
 })
 
 describe('NodeInspector — kết quả AI (W9)', () => {

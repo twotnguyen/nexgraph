@@ -373,12 +373,16 @@ def test_sqlite_introspect_and_postgres_row_parser(tmp_path: Path, monkeypatch):
     assert set(pg_ext.tables) == {"public.users", "billing.invoices"}
     assert pg_ext.foreign_keys[0].on_delete == "CASCADE"
 
-    # Thiếu `psycopg` không làm crash
+    # Thiếu cả `psycopg` và `pg8000` không làm crash
     real_import = builtins.__import__
     monkeypatch.setattr(
         builtins,
         "__import__",
-        lambda name, *a, **k: (_ for _ in ()).throw(ImportError("no psycopg")) if name == "psycopg" else real_import(name, *a, **k),
+        lambda name, *a, **k: (
+            (_ for _ in ()).throw(ImportError(f"no {name}"))
+            if name == "psycopg" or name == "pg8000" or name.startswith("pg8000.")
+            else real_import(name, *a, **k)
+        ),
     )
     empty_pg = introspect_postgres_schema("postgresql://localhost/test")
     assert empty_pg.tables == {}

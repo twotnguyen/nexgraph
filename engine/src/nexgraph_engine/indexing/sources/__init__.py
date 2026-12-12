@@ -56,10 +56,16 @@ def _write_index(directory: Path, data: dict[str, str]) -> None:
     tmp.replace(directory / _INDEX)
 
 
-def ingest_url(url: str, directory: Path) -> str:
+def ingest_url(
+    url: str,
+    directory: Path,
+    *,
+    author: str | None = None,
+    contributor: str | None = None,
+) -> str:
     """Tải `url` qua `graphify.ingest` (guard SSRF, giới hạn kích thước) vào `directory`; trả đường dẫn `sources/<tên>`."""
     from nexgraph_engine.adapters.graphify.ingest import ingest
-    out = ingest(url, directory)
+    out = ingest(url, directory, author=author, contributor=contributor)
     data = _read_index(directory)
     data[out.name] = url
     _write_index(directory, data)

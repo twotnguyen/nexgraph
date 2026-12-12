@@ -39,19 +39,20 @@ from nexgraph_engine.interfaces.mcp.runtime import (
 from nexgraph_engine.interfaces.mcp.tools_files import register_file_tools
 from nexgraph_engine.interfaces.mcp.tools_global import register_global_tools
 from nexgraph_engine.interfaces.mcp.tools_graph import register_graph_tools, register_resources
-from nexgraph_engine.interfaces.mcp.tools_query import register_query_tools
+from nexgraph_engine.interfaces.mcp.tools_query import register_explore_tool, register_query_tools
 from nexgraph_engine.storage.store.projects import ProjectNotIndexed, resolve_graph_db  # noqa: F401 (cli, test dùng qua module này)
 
 SERVER_INSTRUCTIONS = (
     "Đồ thị tri thức của dự án đang mở trong NexGraph (Tree-sitter AST + cạnh gọi hàm / import / kế thừa / "
     "kiểm thử, mỗi cạnh có bằng chứng tệp:dòng). Dùng khi câu hỏi là về QUAN HỆ giữa các phần của mã:\n"
+    "- khám phá nhanh ngữ cảnh, line anchor `file:line`, RWR + luồng + blast radius trong một lần gọi gọn nhẹ -> nexgraph_explore\n"
     "- tìm ký hiệu, tệp theo tên -> search; chỉ một loại nút (class, function, document...) -> find\n"
     "- chi tiết một nút (tệp, dòng, loại, cụm) -> get_node\n"
     "- ai gọi X -> get_callers; ai import / kế thừa X -> get_neighbors direction=in\n"
     "- test nào kiểm X -> tests_for\n"
     "- X gọi / dùng gì -> get_neighbors direction=out\n"
     "- các khối kiến trúc và mũi tên giữa chúng -> get_architecture, rồi get_evidence để lấy tệp:dòng; nhận diện mô hình kiến trúc và phân tầng -> get_arch_pattern\n"
-    "- sửa X thì ảnh hưởng đâu, test nào liên quan -> get_impact\n"
+    "- sửa X thì ảnh hưởng đâu, test nào liên quan -> get_impact; truy vết ảnh hưởng ngược theo hạt giống/quan hệ/độ sâu -> affected\n"
     "- đọc đoạn mã để trích dẫn -> read_code\n"
     "- đọc tệp bất kỳ trong dự án (cả tệp chưa lập chỉ mục), liệt kê thư mục -> read_file\n"
     "- tìm chuỗi hoặc biểu thức trong nội dung tệp -> grep; tìm tệp theo mẫu tên -> glob\n"
@@ -72,15 +73,22 @@ SERVER_INSTRUCTIONS = (
     "Mọi tool chỉ đọc, trừ remember (chỉ ghi bộ nhớ của NexGraph, không ghi tệp)."
 )
 
+COMPACT_SERVER_INSTRUCTIONS = (
+    "Đồ thị tri thức NexGraph ở chế độ gọn (`--compact-tools`): dùng `nexgraph_explore` (chỉ đọc) để định vị "
+    "nút/tệp (hỗ trợ line anchor `file:line`), xếp hạng RRF+RWR, lấy mã nguồn `<dòng>\\t<code>` theo ngân sách "
+    "và tuỳ chọn vùng ảnh hưởng (`include_blast_radius=true`). Truyền `session_id` giữa các lượt để tránh lặp mã."
+)
+
 
 def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = False,
-                 file_guard: str = "off") -> FastMCP:
-    """Khởi tạo FastMCP và đăng ký đầy đủ các nhóm tool (query, graph, files, resources, global)."""
+                 file_guard: str = "off", compact_tools: bool = False) -> FastMCP:
+    """Khởi tạo FastMCP và đăng ký đầy đủ các nhóm tool (hoặc chỉ mega-tool khi `compact_tools=True`)."""
     if file_guard not in FILE_GUARD_MODES:
         raise ValueError(f"file_guard phải là một trong {FILE_GUARD_MODES}")
     root = project.resolve()
     graph_db = resolve_graph_db(root, data_dir)
-    mcp = FastMCP("nexgraph", instructions=SERVER_INSTRUCTIONS)
+    instructions = COMPACT_SERVER_INSTRUCTIONS if compact_tools else SERVER_INSTRUCTIONS
+    mcp = FastMCP("nexgraph", instructions=instructions)
     mcp._mcp_server.version = __version__
     rt = McpRuntime(
         root=root,
@@ -90,6 +98,10 @@ def build_server(project: Path, data_dir: Path | None, *, global_graph: bool = F
         ask_graph_fn=ask_graph,
         find_paths_fn=find_paths,
     )
+    if compact_tools:
+        register_explore_tool(mcp, rt)
+        register_resources(mcp, rt)
+        return mcp
     register_query_tools(mcp, rt)
     register_graph_tools(mcp, rt)
     register_file_tools(mcp, rt)
@@ -130,12 +142,13 @@ class ApiKeyMiddleware:
         await self.app(scope, receive, send)
 
 
-def run_http(project: Path, data_dir: Path | None, port: int, key: str, global_graph: bool = False) -> int:
+def run_http(project: Path, data_dir: Path | None, port: int, key: str, global_graph: bool = False,
+             *, compact_tools: bool = False) -> int:
     import socket
 
     import uvicorn
 
-    mcp = build_server(project, data_dir, global_graph=global_graph)
+    mcp = build_server(project, data_dir, global_graph=global_graph, compact_tools=compact_tools)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", port))
     sock.listen(128)
@@ -228,6 +241,8 @@ async def _serve_stdio(mcp: Any, stdin: Any) -> None:
         await mcp._mcp_server.run(read_stream, write_stream, mcp._mcp_server.create_initialization_options())
 
 
-def run_stdio(project: Path, data_dir: Path | None, global_graph: bool = False, file_guard: str = "off") -> int:
-    _run_stdio_quiet(build_server(project, data_dir, global_graph=global_graph, file_guard=file_guard))
+def run_stdio(project: Path, data_dir: Path | None, global_graph: bool = False, file_guard: str = "off",
+              *, compact_tools: bool = False) -> int:
+    _run_stdio_quiet(build_server(project, data_dir, global_graph=global_graph, file_guard=file_guard,
+                                  compact_tools=compact_tools))
     return 0

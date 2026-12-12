@@ -6,6 +6,7 @@ import {
   type AiConsentTarget, type AuthEventView, type AuthPromptView, type CustomProvider,
   type LocalModelInfo, type ModelInfo, type ProviderInfo
 } from '@nexgraph/contracts/agent-types'
+import type { SemanticProvider } from '@nexgraph/contracts/graph-types'
 import { readJson, writeJson, type SecretStore } from '../../platform/settings'
 import type { AccountDevHooks } from '../../platform/ipc-context'
 import { contextTooSmall } from './context-window'
@@ -66,6 +67,8 @@ type BuiltinProviderDef = {
   freeTierCapable?: boolean
   local?: boolean
   openaiCompatible?: boolean
+  /** 1B: giao thức REST đường B hỗ trợ gọi trực tiếp từ engine (0 SDK). */
+  directProvider?: SemanticProvider
   description?: string
 }
 
@@ -85,6 +88,7 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     oauthMethodId: 'device',
     freeTierCapable: true,
     openaiCompatible: true,
+    directProvider: 'openai_compat',
     description: 'OpenCode Console: model miễn phí không cần đăng nhập, tài khoản OpenCode hoặc API key'
   },
   {
@@ -95,6 +99,7 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     apiKey: true,
     oauth: false,
     openaiCompatible: true,
+    directProvider: 'openai_compat',
     description: 'Gói OpenCode Go: dùng API key OpenCode, model lấy từ danh mục của OpenCode'
   },
   {
@@ -106,6 +111,7 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     oauth: true,
     oauthMethodId: 'chatgpt-token-sharing',
     openaiCompatible: true,
+    directProvider: 'openai_compat',
     description: 'API key hoặc tài khoản ChatGPT đủ điều kiện'
   },
   {
@@ -115,6 +121,7 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     envVars: ['ANTHROPIC_API_KEY'],
     apiKey: true,
     oauth: false,
+    directProvider: 'anthropic',
     description: 'Claude qua Anthropic API key'
   },
   {
@@ -124,6 +131,7 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     envVars: ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
     apiKey: true,
     oauth: false,
+    directProvider: 'gemini',
     description: 'Gemini API key từ Google AI Studio; quota theo dự án'
   },
   {
@@ -144,6 +152,7 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     apiKey: true,
     oauth: false,
     openaiCompatible: true,
+    directProvider: 'openai_compat',
     description: 'Model miễn phí và trả phí theo tài khoản OpenRouter'
   },
   {
@@ -154,6 +163,7 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     apiKey: true,
     oauth: false,
     openaiCompatible: true,
+    directProvider: 'openai_compat',
     description: 'Grok qua xAI API key'
   },
   {
@@ -164,7 +174,8 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     apiKey: true,
     oauth: false,
     local: true,
-    openaiCompatible: true
+    openaiCompatible: true,
+    directProvider: 'openai_compat'
   },
   {
     id: 'ollama',
@@ -174,11 +185,37 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderDef[] = [
     apiKey: false,
     oauth: false,
     local: true,
-    openaiCompatible: true
+    openaiCompatible: true,
+    directProvider: 'openai_compat'
   }
 ]
 
 const BUILTIN_BY_ID = new Map(BUILTIN_PROVIDERS.map((p) => [p.id, p]))
+
+/**
+ * 1B [NEX-appkey-compat]: phân loại chính xác provider built-in (đặc biệt `anthropic` và `google`)
+ * để Đường A (Nex/OpenCode) truyền đúng native provider + env API key, không ép về `openai-compatible`,
+ * và Đường B (DirectTransport) chọn đúng 1 trong 3 adapter REST (`openai_compat` | `anthropic` | `gemini`).
+ */
+export function classifyProvider(providerId: string): {
+  builtin: boolean
+  nativeApi: string
+  directProvider: SemanticProvider | null
+  baseUrl: string | null
+  usesCustomCompat: boolean
+} {
+  const def = BUILTIN_BY_ID.get(providerId)
+  if (!def) {
+    return { builtin: false, nativeApi: 'openai-completions', directProvider: 'openai_compat', baseUrl: null, usesCustomCompat: true }
+  }
+  return {
+    builtin: true,
+    nativeApi: def.openaiCompatible ? 'openai-completions' : def.id,
+    directProvider: def.directProvider ?? null,
+    baseUrl: def.baseUrl,
+    usesCustomCompat: false
+  }
+}
 
 /** Danh sách mọi tên biến môi trường chứa khoá nhà cung cấp mà NexGraph có thể bơm cho sidecar (dùng cho plugin lọc env H-01). */
 export const ALL_PROVIDER_KEY_ENV_VARS: readonly string[] = [
@@ -680,9 +717,10 @@ export class AccountService {
         maxTokens: entry.limit?.output ?? CUSTOM_MAX_TOKENS
       }
     }
-    // Sidecar chưa nạp danh mục nhưng người dùng đã chọn sẵn model của provider built-in (hoặc free): trả bản tối thiểu để mở phiên.
+    // Sidecar chưa nạp danh mục nhưng người dùng đã chọn sẵn model của provider built-in (hoặc đã lưu API key built-in):
+    // trả bản tối thiểu với `api` đúng chuẩn (vd `anthropic`, `google`) để mở phiên Đường A không bị phân loại sai ([NEX-appkey-compat]).
     const explicit = this.explicitSelectedModel()
-    if (explicit?.provider === provider && explicit.id === id) {
+    if ((explicit?.provider === provider && explicit.id === id) || (def && this.hasUsableBuiltinKey(provider))) {
       return {
         provider,
         id,
@@ -1100,23 +1138,44 @@ export class AccountService {
     }, custom)
   }
 
-  /** Đường B (W9): base_url/key/model cho engine gọi trực tiếp (chỉ provider tương thích OpenAI không dùng OAuth). */
-  async directTransportConfig(): Promise<{ kind: 'direct'; base_url: string; api_key: string; model: string }> {
+  /**
+   * Đường B (W9 / 1B): base_url/key/model/provider cho engine gọi trực tiếp qua 3 REST adapters thuần urllib
+   * (`openai_compat`, `anthropic`, `gemini`). Không dùng với OAuth hoặc model miễn phí OpenCode.
+   */
+  async directTransportConfig(
+    preferredProvider?: SemanticProvider | null
+  ): Promise<{ kind: 'direct'; base_url: string; api_key: string; model: string; provider: SemanticProvider }> {
     const sel = await this.ensureSelectionReady()
     if (!sel) throw new AgentError('ai_not_configured', 'Chưa chọn model AI. Hãy chọn trong Cài đặt.')
     const custom = this.safeCustoms.get(sel.provider)
     if (custom) {
-      return { kind: 'direct', base_url: custom.baseUrl, api_key: this.deps.secrets.get(custom.id) ?? '', model: sel.id }
+      return {
+        kind: 'direct',
+        base_url: custom.baseUrl,
+        api_key: this.deps.secrets.get(custom.id) ?? '',
+        model: sel.id,
+        provider: preferredProvider ?? 'openai_compat'
+      }
     }
     const def = BUILTIN_BY_ID.get(sel.provider)
-    if (!def?.openaiCompatible || this.isUsingOAuth(sel.provider) || this.isFreeOpencodeModel(sel)) {
-      throw new AgentError('ai_not_configured', 'Đường "engine gọi trực tiếp" cần model tương thích OpenAI dùng API key (ví dụ Ollama hoặc nhà cung cấp tuỳ chỉnh).')
+    const protocol = def?.directProvider ?? null
+    if (!def || !protocol || this.isUsingOAuth(sel.provider) || this.isFreeOpencodeModel(sel)) {
+      throw new AgentError(
+        'ai_not_configured',
+        'Đường "engine gọi trực tiếp" cần nhà cung cấp dùng API key (OpenAI-compatible, Anthropic, Gemini hoặc Ollama/tuỳ chỉnh).'
+      )
     }
     const apiKey = this.deps.secrets.get(sel.provider) ?? ''
     if (!apiKey && !def.local) {
       throw new AgentError('ai_not_configured', 'Đường "engine gọi trực tiếp" cần API key đã lưu cho nhà cung cấp đang chọn.')
     }
-    return { kind: 'direct', base_url: def.baseUrl, api_key: apiKey, model: sel.id }
+    return {
+      kind: 'direct',
+      base_url: def.baseUrl,
+      api_key: apiKey,
+      model: sel.id,
+      provider: preferredProvider ?? protocol
+    }
   }
 
   /** Kiểm tra kết nối đi hoàn toàn qua Nex (hỗ trợ model miễn phí OpenCode, API key, OAuth, tuỳ chỉnh, Ollama). */

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from nexgraph_engine.adapters.graphify.extract import _is_sensitive
-from nexgraph_engine.adapters.graphify.llm import _IMAGE_MEDIA_TYPES, _IMAGE_TOKEN_ESTIMATE, _MAX_IMAGE_BYTES, _estimate_prompt_tokens
+from nexgraph_engine.adapters.graphify.llm import _FILE_CHAR_CAP, _IMAGE_MEDIA_TYPES, _IMAGE_TOKEN_ESTIMATE, _MAX_IMAGE_BYTES, _estimate_prompt_tokens
 from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 
 from nexgraph_engine.indexing.docs.text import doc_text
@@ -131,8 +131,27 @@ def _pack(units: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
 
 def _docs(store: GraphStore, src: Sources, *, deep: bool) -> list[Chunk]:
     system = prompt.extraction_system(deep=deep)
-    return [Chunk(id=f"c{i}", files=[rel for rel, _ in group], system=system, user=prompt.docs_user(group))
-            for i, group in enumerate(_pack(_doc_units(store, src)), 1)]
+    units = _doc_units(store, src)
+    regular = [(rel, text) for rel, text in units if len(text) <= _FILE_CHAR_CAP]
+    oversized = [(rel, text) for rel, text in units if len(text) > _FILE_CHAR_CAP]
+    chunks: list[Chunk] = []
+    for group in _pack(regular):
+        chunks.append(Chunk(
+            id=f"c{len(chunks) + 1}",
+            files=[rel for rel, _ in group],
+            system=system,
+            user=prompt.docs_user(group),
+        ))
+    for rel, text in sorted(oversized, key=lambda u: (posixpath.dirname(u[0]), u[0])):
+        for slice_rel, slice_text, idx, total in prompt.slice_doc_unit(rel, text, max_chars=_FILE_CHAR_CAP):
+            chunks.append(Chunk(
+                id=f"c{len(chunks) + 1}",
+                files=[slice_rel],
+                system=system,
+                user=prompt.format_doc_slice(slice_rel, slice_text, idx, total),
+                meta={"slice_parent": slice_rel, "slice_index": idx, "slice_total": total},
+            ))
+    return chunks
 
 
 def _images(store: GraphStore, src: Sources) -> list[Chunk]:

@@ -147,5 +147,46 @@ describe('CommandPalette chrome', () => {
     expect(input.value).toBe('indent')
     expect(screen.getAllByRole('option').some((row) => row.dataset.commandId === 'editor.indentation_selector')).toBe(true)
   })
+
+  it('opens graph-prioritized Command Palette via command_palette.graph and Ctrl/Cmd+K fallback', () => {
+    const reindex = vi.fn()
+    const recluster = vi.fn()
+    const ask = vi.fn()
+    const verify = vi.fn()
+    const extra = [
+      registerHandler('graph.reindex', reindex),
+      registerHandler('graph.recluster', recluster),
+      registerHandler('graph.ask', ask),
+      registerHandler('graph.verify', verify)
+    ]
+    try {
+      // Đóng bảng hiện tại trước khi thử mở bảng lệnh đồ thị.
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Bảng lệnh' }), { key: 'Escape' })
+      expect(screen.queryByRole('combobox', { name: 'Bảng lệnh' })).toBeNull()
+
+      act(() => { runCommand('command_palette.graph') })
+      const rows = screen.getAllByRole('option')
+      const ids = rows.map((row) => row.dataset.commandId)
+      expect(ids).not.toContain('command_palette.toggle')
+      expect(ids).not.toContain('command_palette.graph')
+      expect(ids).toContain('graph.reindex')
+      expect(ids).toContain('graph.recluster')
+      expect(ids).toContain('graph.ask')
+      expect(ids).toContain('graph.verify')
+      // Các lệnh đồ thị đứng trước các lệnh chung như settings.open.
+      expect(ids.indexOf('graph.reindex')).toBeLessThan(ids.indexOf('settings.open'))
+
+      // Đóng và kiểm tra sự kiện Ctrl+K dự phòng ở window (không bị ngăn mặc định).
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Bảng lệnh' }), { key: 'Escape' })
+      uninstall()
+      fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true })
+      expect(screen.getByRole('combobox', { name: 'Bảng lệnh' })).toBeInTheDocument()
+      const kIds = screen.getAllByRole('option').map((row) => row.dataset.commandId)
+      expect(kIds.indexOf('graph.ask')).toBeLessThan(kIds.indexOf('settings.open'))
+    } finally {
+      for (const remove of extra) remove()
+      uninstall = installKeymap()
+    }
+  })
 })
 })

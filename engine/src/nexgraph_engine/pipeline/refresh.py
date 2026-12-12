@@ -1,22 +1,62 @@
-"""NG-PIPE-3 — cập nhật tăng dần bằng cơ chế `update` của vendor + `replace_files` theo manifest (#67).
+"""W1.3 — cập nhật tăng dần trực tiếp vào SQLite (bỏ đọc/ghi lại 100 MB `graph.json` 3 lần và bỏ `export html` đồng bộ).
 
-Spike A1 §3.5: `graph_diff` không dùng được (chậm, thiếu `kind`/`source_file`); `manifest.json` có
-`ast_hash` từng tệp nên tập tệp đổi lấy từ đó, rồi thay **cả tệp** trong SQLite (`replace_file`).
-`update --no-cluster` của vendor tự trích lại tệp đổi và tệp bị ảnh hưởng (AST cache), nên không
-dựng lại cả đồ thị; `export html` vẽ lại `graph.html` từ `graph.json` mới.
+Đường nóng refresh:
+1. Quét đĩa so `(size, mtime, sha256)` với bảng `tep` trong SQLite — không sinh tiến trình con, không nạp `graph.json`.
+2. Chỉ trích xuất AST cho đúng các tệp thêm/sửa qua cổng `adapters/graphify/extract.py`.
+3. Kiểm tra cổng chống mất ký hiệu fail-closed (`check_symbol_loss_gate`) và dấu vân tay cấu trúc (`COSMETIC` vs `STRUCTURAL`).
+4. Cập nhật trực tiếp `GraphStore` trong 1 giao dịch SQLite, ghi & nối lại tham chiếu chưa giải qua `idx_tc_duoi_ten`,
+   đồng bộ `TESTED_BY`, và đánh dấu `.graph.html.stale` để `graph.html` chỉ dựng theo yêu cầu (`ensure_graph_html`).
 """
 from __future__ import annotations
 
-import json
+import logging
 import time
+from collections import defaultdict
+from contextlib import suppress
 from pathlib import Path
 
+from nexgraph_engine.adapters.graphify.extract import extract as vendor_extract
+from nexgraph_engine.core.ids import EXTERNAL_FILE, file_node_id
 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
+from nexgraph_engine.core.schema.enums import EdgeType, NodeKind, Origin
+from nexgraph_engine.indexing.graphify_import.enrich import enrich_missing_fields
+from nexgraph_engine.indexing.graphify_import.importer import (
+    _collect_graph_files,
+    _confidence,
+    _parse_nodes,
+    _score,
+)
+from nexgraph_engine.indexing.graphify_import.mapping import (
+    NEEDS_EVIDENCE,
+    origin_of,
+    parse_location,
+    relation_to_edge,
+)
+from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, is_test_path, sha256_file
+from nexgraph_engine.indexing.index.generic import _cache_root, _silence_vendor_io
+from nexgraph_engine.indexing.index.incremental_resolver import (
+    extract_unresolved_calls_for_files,
+    rebind_unresolved_refs,
+    record_unresolved_calls,
+)
 from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline
-from nexgraph_engine.pipeline.applied import applied_manifest, built_with_legacy, mark_applied
+from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, real_file_records
+from nexgraph_engine.indexing.index.tested_by import derive_tested_by
+from nexgraph_engine.pipeline.applied import built_with_legacy
 from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
-from nexgraph_engine.pipeline.runner import INCREMENTAL_STEPS, run_step
+from nexgraph_engine.storage.store.models import Edge, FileRec, Node, UnresolvedRef
+from nexgraph_engine.storage.store.publication import (
+    ChangeKind,
+    FileStructureSnapshot,
+    check_symbol_loss_gate,
+    classify_structural_change,
+    snapshot_file_structure,
+)
+
+logger = logging.getLogger(__name__)
+
+GRAPH_HTML_STALE_MARKER = ".graph.html.stale"
 
 
 def use_pipeline_refresh(root: Path, *, out_dir: Path | None = None) -> bool:
@@ -45,80 +85,404 @@ def refresh_action(store, root: Path, *, out_dir: Path | None = None) -> str:
     return LEGACY
 
 
-def _read_manifest(path: Path) -> dict | None:
+def mark_graph_html_stale(out_dir: Path) -> Path:
+    """Đánh dấu `graph.html` đã cũ thay vì dựng đồng bộ trên đường nóng refresh (W1.3)."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    marker = out / GRAPH_HTML_STALE_MARKER
+    if not marker.is_symlink():
+        marker.write_text(f"{int(time.time())}\n", encoding="utf-8")
+    return marker
+
+
+def is_graph_html_stale(out_dir: Path) -> bool:
+    """True nếu `graph.html` chưa tồn tại hoặc đã được đánh dấu cần dựng lại theo yêu cầu."""
+    out = Path(out_dir)
+    return (out / GRAPH_HTML_STALE_MARKER).is_file() or not (out / "graph.html").is_file()
+
+
+def ensure_graph_html(
+    store,
+    out_dir: Path,
+    project_name: str,
+    *,
+    lang: str = "vi",
+    force: bool = False,
+) -> Path:
+    """Dựng `graph.html` theo yêu cầu (lazy rendering — W1.3) từ SQLite rồi xoá cờ `.graph.html.stale`."""
+    from nexgraph_engine.analysis.export.run import write_pipeline_graph_html
+
+    out = Path(out_dir)
+    html_path = out / "graph.html"
+    marker = out / GRAPH_HTML_STALE_MARKER
+    if not force and html_path.is_file() and not marker.is_file():
+        return html_path
+    out.mkdir(parents=True, exist_ok=True)
+    write_pipeline_graph_html(store, out, project_name, lang=lang)
+    rebrand_exported(out)
+    if not marker.is_symlink():
+        with suppress(OSError):
+            marker.unlink(missing_ok=True)
+    return html_path
+
+
+def _safe_sha256(path: Path) -> str | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return sha256_file(path)
+    except OSError:
         return None
-    return data if isinstance(data, dict) else None
 
 
-def _paths(store) -> set[str]:
-    return {row[0] for row in store.conn.execute("SELECT duong_dan_tuong_doi FROM tep")}
+def _diff_disk_vs_store(
+    root: Path,
+    disk: dict[str, DiscoveredFile],
+    known: dict[str, FileRec],
+    now: float,
+) -> tuple[list[str], list[str], list[str], list[DiscoveredFile], dict[str, str]]:
+    added = sorted(p for p in disk if p not in known)
+    removed = sorted(p for p in known if p not in disk and p != EXTERNAL_FILE)
+    modified: list[str] = []
+    touched: list[DiscoveredFile] = []
+    hashes: dict[str, str] = {}
+    for p, f in disk.items():
+        k = known.get(p)
+        if k is None:
+            sha = _safe_sha256(f.location(root))
+            if sha:
+                hashes[p] = sha
+            continue
+        if f.size == k.size and f.mtime == k.mtime and abs(now - f.mtime) >= RACY_SECONDS:
+            continue
+        sha = _safe_sha256(f.location(root))
+        if sha is None:
+            continue
+        if sha != k.sha256:
+            modified.append(p)
+            hashes[p] = sha
+        elif (f.size, f.mtime) != (k.size, k.mtime):
+            touched.append(f)
+    modified.sort()
+    return added, removed, modified, touched, hashes
 
 
-def refresh_pipeline(store, root: Path, *, timeout: float | None = None, out_dir: Path | None = None):
-    """Chạy `update` rồi nạp lại đúng các tệp manifest báo đổi; trả `RefreshResult` (pipeline=graphify)."""
-    from nexgraph_engine.indexing.graphify_import import changed_files_from_manifest, replace_files
-    from nexgraph_engine.indexing.index.source_state import _git_head
+def _build_store_lookup(store) -> tuple[set[str], dict[str, list[str]], dict[str, list[str]], dict[str, str]]:
+    known_ids: set[str] = set()
+    by_gid: dict[str, list[str]] = defaultdict(list)
+    by_label: dict[str, list[str]] = defaultdict(list)
+    file_by_stem: dict[str, str] = {}
+    stem_counts: dict[str, int] = defaultdict(int)
+    for row in store.conn.execute("SELECT id_nut, nhan, loai_nut FROM nut"):
+        nid, label, kind = str(row[0]), str(row[1]), str(row[2])
+        known_ids.add(nid)
+        if kind == "file":
+            rel = nid.removesuffix("#file")
+            stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+            stem_counts[stem] += 1
+            file_by_stem[stem] = nid
+            # Đồng bộ với `_file_node_id`: `src/util.ts` -> `src_util`
+            norm_gid = rel.rsplit(".", 1)[0].replace("/", "_").replace("-", "_").lower()
+            by_gid[norm_gid].append(nid)
+        else:
+            gid = nid.rpartition("#")[0]
+            by_gid[gid].append(nid)
+            clean_lbl = label.removesuffix("()").strip()
+            if clean_lbl:
+                by_label[clean_lbl].append(nid)
+    unique_stems = {s: nid for s, nid in file_by_stem.items() if stem_counts[s] == 1}
+    return known_ids, by_gid, by_label, unique_stems
+
+
+def _resolve_target_node(
+    dst_gid: str,
+    dst_raw: dict | None,
+    edge_type: EdgeType,
+    *,
+    local_by_gid: dict[str, str],
+    known_ids: set[str],
+    by_gid: dict[str, list[str]],
+    by_label: dict[str, list[str]],
+    unique_stems: dict[str, str],
+) -> str | None:
+    if dst_gid in local_by_gid:
+        return local_by_gid[dst_gid]
+    cands = by_gid.get(dst_gid) or by_gid.get(dst_gid.lower()) or []
+    if len(cands) == 1:
+        return cands[0]
+    raw_label = str((dst_raw or {}).get("label") or "").strip().removesuffix("()")
+    if edge_type == EdgeType.IMPORTS:
+        if raw_label:
+            cand_file = file_node_id(raw_label)
+            if cand_file in known_ids:
+                return cand_file
+            stem = raw_label.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+            if stem in unique_stems:
+                return unique_stems[stem]
+        if dst_gid in unique_stems:
+            return unique_stems[dst_gid]
+    if raw_label:
+        lbl_cands = by_label.get(raw_label) or []
+        if len(lbl_cands) == 1:
+            return lbl_cands[0]
+    return None
+
+
+def _extract_changed_bundle(
+    root: Path,
+    targets: list[str],
+    disk: dict[str, DiscoveredFile],
+) -> tuple[list, list[dict], dict[str, dict], dict[str, list[Node]], set[str]]:
+    raw_nodes: list[dict] = []
+    raw_edges: list[dict] = []
+    failed_sources: set[str] = set()
+    if targets:
+        with _silence_vendor_io():
+            extracted = vendor_extract([root / p for p in targets], cache_root=_cache_root(), root=root, parallel=False)
+        raw_nodes = list(extracted.get("nodes") or [])
+        raw_edges = list(extracted.get("edges") or [])
+        for failed in extracted.get("failed_sources") or []:
+            with suppress(ValueError, OSError):
+                failed_sources.add(Path(failed).resolve().relative_to(root).as_posix())
+
+    _files, node_file, _rejected = _collect_graph_files(raw_nodes, raw_edges, root, sourceless="external")
+    parsed_nodes, _kinds, _degraded, _skipped = _parse_nodes(raw_nodes, raw_edges, node_file, {}, sourceless="external")
+
+    nodes_by_file: dict[str, list[Node]] = defaultdict(list)
+    raw_node_by_gid = {str(n.get("id") or ""): n for n in raw_nodes if n.get("id")}
+    for row in parsed_nodes:
+        if row.file not in disk:
+            continue
+        nodes_by_file[row.file].append(
+            Node(
+                id=row.node_id, kind=row.kind, label=row.label, qualified_name=row.qualified_name,
+                file=row.file, line_start=row.line_start, line_end=row.line_end,
+                is_test=is_test_path(row.file), origin=row.origin, signature=None, doc=row.doc,
+            )
+        )
+    for rel in targets:
+        fid = file_node_id(rel)
+        if not any(n.id == fid for n in nodes_by_file[rel]):
+            nodes_by_file[rel].insert(
+                0,
+                Node(
+                    id=fid, kind=NodeKind.FILE, label=rel.rsplit("/", 1)[-1],
+                    qualified_name=rel, file=rel, is_test=is_test_path(rel), origin=Origin.AST,
+                ),
+            )
+    return parsed_nodes, raw_edges, raw_node_by_gid, nodes_by_file, failed_sources
+
+
+def _filter_symbol_loss(
+    modified: list[str],
+    before_snaps: dict[str, FileStructureSnapshot],
+    nodes_by_file: dict[str, list[Node]],
+    failed_sources: set[str],
+    known: dict[str, FileRec],
+    disk: dict[str, DiscoveredFile],
+    warnings: list[str],
+) -> list[str]:
+    applied: list[str] = []
+    for p in modified:
+        new_sym_count = sum(1 for n in nodes_by_file[p] if n.kind != NodeKind.FILE)
+        decision = check_symbol_loss_gate(
+            before_snaps[p].symbol_count,
+            new_sym_count,
+            has_parse_error=p in failed_sources,
+            prior_bytes=known[p].size,
+            new_bytes=disk[p].size,
+        )
+        if decision.blocked:
+            warnings.append(f"{p}: {decision.reason}")
+        else:
+            applied.append(p)
+    return applied
+
+
+def _collect_edges_for_updated(
+    store,
+    parsed_nodes: list,
+    raw_edges: list[dict],
+    raw_node_by_gid: dict[str, dict],
+    updated_files: list[str],
+) -> tuple[list[Edge], list[UnresolvedRef]]:
+    known_ids, by_gid, by_label, unique_stems = _build_store_lookup(store)
+    parsed_by_gid = {row.gid: row for row in parsed_nodes}
+    local_by_gid = {row.gid: row.node_id for row in parsed_nodes if row.file in updated_files}
+    ranges = {row.gid: (row.line_start, row.line_end) for row in parsed_nodes}
+    updated_set = set(updated_files)
+
+    edges_to_add: list[Edge] = []
+    unresolved_refs: list[UnresolvedRef] = []
+    for link in raw_edges:
+        src_gid = str(link.get("source") or "")
+        dst_gid = str(link.get("target") or "")
+        src_row = parsed_by_gid.get(src_gid)
+        if src_row is None or src_row.file not in updated_set:
+            continue
+        edge_type, subtype = relation_to_edge(str(link.get("relation") or "")[:50])
+        line = parse_location(link.get("source_location"))
+        first, last = ranges.get(src_gid, (None, None))
+        if line is not None and first is not None and not (first <= line <= (last or first)):
+            line = first if edge_type.value in NEEDS_EVIDENCE else None
+        if line is None and edge_type.value in NEEDS_EVIDENCE:
+            if first is None:
+                continue
+            line = first
+
+        dst_id = _resolve_target_node(
+            dst_gid, raw_node_by_gid.get(dst_gid), edge_type,
+            local_by_gid=local_by_gid, known_ids=known_ids, by_gid=by_gid,
+            by_label=by_label, unique_stems=unique_stems,
+        )
+        if dst_id is not None and dst_id != src_row.node_id:
+            conf = _confidence(link.get("confidence"))
+            edges_to_add.append(Edge(
+                source=src_row.node_id, target=dst_id, type=edge_type, subtype=subtype,
+                confidence=conf, confidence_score=_score(link.get("confidence_score"), conf),
+                origin=origin_of(link.get("_origin")), line=line,
+            ))
+        elif edge_type == EdgeType.CALLS and line is not None:
+            raw_target = raw_node_by_gid.get(dst_gid) or {}
+            ref_name = str(raw_target.get("label") or dst_gid).strip().removesuffix("()")
+            if ref_name:
+                unresolved_refs.append(
+                    UnresolvedRef(source=src_row.node_id, name=ref_name, type=EdgeType.CALLS, line=line, col=0)
+                )
+    return edges_to_add, unresolved_refs
+
+
+def _compute_change_kind(
+    store,
+    added: list[str],
+    removed: list[str],
+    applied_modified: list[str],
+    before_snaps: dict[str, FileStructureSnapshot],
+) -> ChangeKind:
+    if added or removed:
+        return "STRUCTURAL"
+    if not applied_modified:
+        return "UNCHANGED"
+    if any(
+        classify_structural_change(before_snaps[p], snapshot_file_structure(store.conn, p)) == "STRUCTURAL"
+        for p in applied_modified
+    ):
+        return "STRUCTURAL"
+    return "COSMETIC"
+
+
+def refresh_pipeline(
+    store,
+    root: Path,
+    *,
+    timeout: float | None = None,
+    out_dir: Path | None = None,
+    run_global: bool = True,
+):
+    """Cập nhật tăng dần trực tiếp vào SQLite cho các tệp đổi (không đọc/ghi lại `graph.json`, lazy `graph.html`)."""
+    del timeout  # không còn spawn tiến trình con update đọc 100 MB graph.json
+    from nexgraph_engine.indexing.db.builder import is_db_relevant_file
+    from nexgraph_engine.pipeline.job import DEFAULT_EXCLUDES, build_database_schema_safely, rebuild_flows_safely
     from nexgraph_engine.pipeline.legacy_refresh import RefreshResult
 
-    root = Path(root)
+    root = Path(root).resolve()
     out = Path(out_dir).resolve() if out_dir is not None else ensure_safe_nexgraph_path(root)
     out.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
-    manifest_path = out / "manifest.json"
-    # So với manifest ĐÃ NẠP, không với manifest.json: job/refresh dở có thể đã cho nó đi trước graph.db.
-    old = applied_manifest(root, _paths(store), out_dir=out)
 
-    from nexgraph_engine.pipeline.job import DEFAULT_EXCLUDES
-    import pathspec
-
-    update = run_step(root, out, INCREMENTAL_STEPS[0], timeout=timeout)
-    if update.returncode != 0:
-        tail = update.tail[-1] if update.tail else ""
-        raise RuntimeError(f"Bước update lỗi (mã {update.returncode})" + (f": {tail}" if tail else ""))
-
-    new = _read_manifest(manifest_path) or {}
     excludes = [*DEFAULT_EXCLUDES, *store.last_exclude()]
-    exclude_spec = pathspec.PathSpec.from_lines("gitignore", excludes) if excludes else None
-    changed = changed_files_from_manifest(old, new)
-    if exclude_spec is not None:
-        changed = [path for path in changed if not exclude_spec.match_file(path)]
-    if not changed:
-        mark_applied(root, new, out_dir=out)
-        with store.atomic():  # giống refresh cũ: HEAD dịch mà nội dung không đổi vẫn ghi mốc commit
+    disk = {f.rel_path: f for f in discover(root, exclude=excludes)}
+    known = real_file_records(store)
+    now = time.time()
+    added, removed, modified, touched, hashes = _diff_disk_vs_store(root, disk, known, now)
+
+    def _touch_touched() -> None:
+        for f in touched:
+            mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
+            rec = known[f.rel_path]
+            store.touch_file(FileRec(f.rel_path, f.language, f.size, mtime, rec.sha256, f.is_test))
+
+    if not (added or removed or modified):
+        with store.atomic():
+            _touch_touched()
             store.set_last_run_commit(_git_head(root))
-        return RefreshResult(0, 0, 0, len(new), round(time.perf_counter() - started, 3), (), pipeline="graphify")
+        return RefreshResult(
+            0, 0, 0, len(disk), round(time.perf_counter() - started, 3),
+            (), pipeline="graphify", replaced_files=0, change_kind="UNCHANGED",
+        )
+
+    targets = sorted([*added, *modified])
+    parsed_nodes, raw_edges, raw_node_by_gid, nodes_by_file, failed_sources = _extract_changed_bundle(root, targets, disk)
 
     warnings: list[str] = []
-    before = _paths(store)
-    report = replace_files(store, changed, out / "graph.json", root=root, exclude=excludes)
-    from nexgraph_engine.indexing.db.builder import is_db_relevant_file
-    from nexgraph_engine.pipeline.job import build_database_schema_safely, rebuild_flows_safely
+    with store.atomic():
+        _touch_touched()
+        known_labels = {str(r[0]) for r in store.conn.execute("SELECT DISTINCT nhan FROM nut")}
+        before_snaps = {p: snapshot_file_structure(store.conn, p) for p in modified}
+        applied_modified = _filter_symbol_loss(modified, before_snaps, nodes_by_file, failed_sources, known, disk, warnings)
 
-    if any(is_db_relevant_file(p) for p in changed) and (
+        gone = [*removed, *applied_modified]
+        old_labels = {
+            str(r[0])
+            for start in range(0, len(gone), 400)
+            for r in store.conn.execute(
+                "SELECT DISTINCT n.nhan FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+                f" WHERE t.duong_dan_tuong_doi IN ({','.join('?' * len(gone[start:start + 400]))})",
+                gone[start:start + 400],
+            )
+        }
+
+        updated_files = sorted([*added, *applied_modified])
+        run_id = store.begin_run(files_total=len(updated_files) + len(removed), commit_sha=_git_head(root), kind="tang_dan")
+        existing = set(known)
+        for p in removed:
+            store.remove_file(p)
+        for p in updated_files:
+            f = disk[p]
+            mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
+            sha = hashes.get(p) or _safe_sha256(f.location(root)) or ("0" * 64)
+            rec = FileRec(p, f.language, f.size, mtime, sha, f.is_test)
+            if p not in existing:
+                store.add_file(run_id, rec)
+            errors = [("extract", f"Bộ trích xuất không đọc được {p}")] if p in failed_sources else []
+            store.replace_file(run_id, rec, nodes_by_file[p], [], [], {}, errors)
+
+        edges_to_add, unresolved_refs = _collect_edges_for_updated(
+            store, parsed_nodes, raw_edges, raw_node_by_gid, updated_files,
+        )
+        store.add_edges(edges_to_add)
+        enrich_missing_fields(store, root, updated_files)
+
+        extracted_unresolved = extract_unresolved_calls_for_files(store, root, updated_files)
+        record_unresolved_calls(store, [*unresolved_refs, *extracted_unresolved], mark_failed=False)
+        new_labels = {n.label for p in updated_files for n in nodes_by_file[p]} - known_labels
+        rebind_unresolved_refs(store, changed_symbols=new_labels, removed_symbols=old_labels, imports_added=bool(added))
+        derive_tested_by(store)
+
+        change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
+        store.set_last_run_commit(_git_head(root))
+        store.set_run_state(run_id, "hoan_tat", files_done=len(updated_files) + len(removed),
+                            files_total=len(updated_files) + len(removed))
+
+    if any(is_db_relevant_file(p) for p in (*added, *removed, *applied_modified)) and (
         db_warning := build_database_schema_safely(store, root, exclude=store.last_exclude())
     ) is not None:
         warnings.append(db_warning)
-    if (flow_warning := rebuild_flows_safely(store, root)) is not None:  # tệp đổi làm đổi luồng đi qua nó
+    if run_global and change_kind == "STRUCTURAL" and (flow_warning := rebuild_flows_safely(store, root)) is not None:
         warnings.append(flow_warning)
-    from nexgraph_engine.analysis.export.run import write_pipeline_graph_html
-    try:
-        # Dựng lại graph.html nguyên tử trực tiếp từ SQLite (đủ cộng đồng/legend), không chạy thừa `graphify export html` (BUG-06).
-        write_pipeline_graph_html(store, out, root.name, lang="vi")
-    except Exception as exc:
-        warnings.append(f"Không dựng lại được graph.html đủ cộng đồng: {exc}")
-    with store.atomic():  # như refresh cũ: lần tăng dần ghi commit HEAD (freshness/hook guard so mốc này)
-        store.set_last_run_commit(_git_head(root))
-    mark_applied(root, new, out_dir=out)  # chỉ sau khi graph.db đã chứa manifest mới
-    rebrand_exported(out)  # ADR 0025: trang HTML vừa vẽ lại cũng phải sạch tên nguồn
-    after = _paths(store)
-    added = [path for path in changed if path in after and path not in before]
-    modified = [path for path in changed if path in before and path in after]
-    removed = [path for path in changed if path in before and path not in after]
+
+    if added or removed or applied_modified:
+        try:
+            mark_graph_html_stale(out)
+        except OSError:
+            logger.debug("Không ghi được cờ stale cho graph.html tại %s", out, exc_info=True)
+
     return RefreshResult(
-        added=len(added), changed=len(modified), removed=len(removed),
-        unchanged=max(0, len(new) - len(changed)), seconds=round(time.perf_counter() - started, 3),
-        warnings=tuple(warnings), pipeline="graphify", replaced_files=report.files_changed,
+        added=len(added),
+        changed=len(applied_modified),
+        removed=len(removed),
+        unchanged=max(0, len(disk) - len(added) - len(applied_modified)),
+        seconds=round(time.perf_counter() - started, 3),
+        warnings=tuple(warnings),
+        pipeline="graphify",
+        replaced_files=len(updated_files),
+        change_kind=change_kind,
     )

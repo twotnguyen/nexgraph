@@ -1,6 +1,65 @@
+# Modified by NexGraph contributors, 2026
 from __future__ import annotations
+import os
+import shlex
+import ssl
 from pathlib import Path, PurePosixPath
+from urllib.parse import parse_qs, unquote, urlsplit
 from graphify.extract import extract_sql
+
+
+def _parse_pg8000_kwargs(dsn: str) -> tuple[dict, str, str]:
+    """Parse PostgreSQL URI or libpq key=value DSN into pg8000.dbapi.connect kwargs + (host, dbname)."""
+    raw = (dsn or "").strip()
+    params: dict[str, str] = {}
+    if raw.startswith(("postgresql://", "postgres://")):
+        parsed = urlsplit(raw)
+        if parsed.hostname:
+            params["host"] = parsed.hostname
+        if parsed.port is not None:
+            params["port"] = str(parsed.port)
+        if parsed.username is not None:
+            params["user"] = unquote(parsed.username)
+        if parsed.password is not None:
+            params["password"] = unquote(parsed.password)
+        db_part = unquote(parsed.path.lstrip("/"))
+        if db_part:
+            params["dbname"] = db_part
+        for k, vals in parse_qs(parsed.query, keep_blank_values=False).items():
+            if vals:
+                params[k] = vals[-1]
+    elif raw:
+        for token in shlex.split(raw):
+            if "=" in token:
+                k, v = token.split("=", 1)
+                params[k.strip().lower()] = v
+
+    host = params.get("host") or os.environ.get("PGHOST") or "localhost"
+    user = params.get("user") or os.environ.get("PGUSER") or os.environ.get("USER") or "postgres"
+    password = params.get("password") if "password" in params else os.environ.get("PGPASSWORD")
+    dbname = params.get("dbname") or params.get("database") or os.environ.get("PGDATABASE") or user
+    try:
+        port = int(params.get("port") or os.environ.get("PGPORT") or "5432")
+    except ValueError:
+        port = 5432
+    try:
+        timeout = float(params.get("connect_timeout") or os.environ.get("PGCONNECT_TIMEOUT") or "10")
+    except ValueError:
+        timeout = 10.0
+
+    kwargs: dict = {"host": host, "port": port, "user": user, "database": dbname, "timeout": timeout}
+    if password is not None:
+        kwargs["password"] = password
+    sslmode = (params.get("sslmode") or os.environ.get("PGSSLMODE") or "").strip().lower()
+    if sslmode in ("require", "verify-ca", "verify-full"):
+        ctx = ssl.create_default_context()
+        if sslmode == "require":
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        elif sslmode == "verify-ca":
+            ctx.check_hostname = False
+        kwargs["ssl_context"] = ctx
+    return kwargs, host, dbname
 
 
 def _quote_ident(name: str) -> str:
@@ -9,28 +68,47 @@ def _quote_ident(name: str) -> str:
 
 
 def introspect_postgres(dsn: str | None = None) -> dict:
-    """Connect to PostgreSQL, reconstruct DDL, and extract via extract_sql()."""
+    """Connect to PostgreSQL (psycopg or pure-Python pg8000 DB-API 2.0 fallback), reconstruct DDL, and extract via extract_sql()."""
+    psycopg = None
+    pg8000_dbapi = None
     try:
-        import psycopg
-    except ModuleNotFoundError:
-        raise ImportError(
-            "psycopg is required for --postgres. "
-            "Install with: pip install 'graphifyy[postgres]'"
-        )
+        import psycopg  # type: ignore[no-redef]
+    except (ImportError, ModuleNotFoundError):
+        try:
+            import pg8000.dbapi as pg8000_dbapi  # type: ignore[no-redef]
+        except (ImportError, ModuleNotFoundError):
+            raise ImportError(
+                "psycopg or pg8000 is required for --postgres. "
+                "Install with: pip install 'graphifyy[postgres]' or pip install pg8000"
+            )
+
+    host = "localhost"
+    dbname = "db"
+    if psycopg is not None:
+        try:
+            conn = psycopg.connect(dsn or "")  # empty string = PG* env vars
+        except psycopg.OperationalError as exc:
+            # Sanitize: strip the DSN/credentials that psycopg may embed in the
+            # OperationalError message (e.g. "connection to server … failed: …\nDETAIL: …")
+            msg = str(exc).split("\n")[0]
+            raise ConnectionError(f"could not connect to PostgreSQL: {msg}") from None
+        info = psycopg.conninfo.conninfo_to_dict(dsn or "")
+        host = info.get("host", "localhost")
+        dbname = info.get("dbname", "db")
+    else:
+        assert pg8000_dbapi is not None
+        kwargs, host, dbname = _parse_pg8000_kwargs(dsn or "")
+        try:
+            conn = pg8000_dbapi.connect(**kwargs)
+        except Exception as exc:
+            # Never embed DSN/password in ConnectionError message.
+            raise ConnectionError(f"could not connect to PostgreSQL ({type(exc).__name__})") from None
 
     try:
-        conn = psycopg.connect(dsn or "")  # empty string = PG* env vars
-    except psycopg.OperationalError as exc:
-        # Sanitize: strip the DSN/credentials that psycopg may embed in the
-        # OperationalError message (e.g. "connection to server … failed: …\nDETAIL: …")
-        msg = str(exc).split("\n")[0]
-        raise ConnectionError(f"could not connect to PostgreSQL: {msg}") from None
-
-    try:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")
-
-        # 1. Query tables
-        with conn.cursor() as cur:
+        # 1. Query tables (DB-API 2.0 cursor works identically for psycopg and pg8000.dbapi)
+        cur = conn.cursor()
+        try:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")
             cur.execute("""
                 SELECT table_schema, table_name, table_type
                 FROM information_schema.tables
@@ -96,6 +174,8 @@ def introspect_postgres(dsn: str | None = None) -> dict:
                 ORDER BY ns.nspname, rel.relname, con.conname;
             """)
             fks = cur.fetchall()
+        finally:
+            cur.close()
     finally:
         conn.close()
 
@@ -147,9 +227,6 @@ def introspect_postgres(dsn: str | None = None) -> dict:
     ddl_string = "\n".join(ddl)
 
     # Determine host/dbname for virtual path DSN sanitization
-    info = psycopg.conninfo.conninfo_to_dict(dsn or "")
-    host = info.get("host", "localhost")
-    dbname = info.get("dbname", "db")
     virtual_path = PurePosixPath(f"postgresql://{host}/{dbname}")
 
     # Pass virtual path and in-memory DDL content to extract_sql

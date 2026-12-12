@@ -399,6 +399,10 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
         source_bytes = path.read_bytes()
     except OSError as exc:
         return FileExtraction(errors=[("read", f"Không đọc được {rel_path}: {exc}")])
+    if language == "pascal":
+        from nexgraph_engine.indexing.pascal.parser import extract_pascal
+
+        return extract_pascal(rel_path, source_bytes, is_test=is_test)
     try:
         with _silence_vendor_io():
             result = extract([path], cache_root=_cache_root(), root=Path(root), parallel=False)

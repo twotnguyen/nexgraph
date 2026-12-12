@@ -1,10 +1,14 @@
-"""Trích xuất lược đồ đầy đủ từ PostgreSQL qua `psycopg` (tùy chọn, không lỗi khi chưa cài)."""
+"""Trích xuất lược đồ đầy đủ từ PostgreSQL qua `psycopg` hoặc fallback thuần Python `pg8000` (DB-API 2.0)."""
 from __future__ import annotations
 
 import logging
+import os
 import re
+import shlex
+import ssl
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from nexgraph_engine.indexing.db.models import (
     DbSchemaExtraction,
@@ -28,6 +32,87 @@ def _with_connect_timeout(dsn: str) -> str:
     if "://" in dsn:
         return dsn + ("&" if "?" in dsn else "?") + "connect_timeout=10"
     return dsn + " connect_timeout=10"
+
+
+def parse_pg_dsn_for_pg8000(dsn: str) -> dict[str, Any]:
+    """Chuyển DSN PostgreSQL (URI `postgresql://...` hoặc libpq `key=value`) sang tham số `pg8000.dbapi.connect`."""
+    raw = (dsn or "").strip()
+    params: dict[str, str] = {}
+    if raw.startswith(("postgresql://", "postgres://")):
+        parsed = urlsplit(raw)
+        if parsed.hostname:
+            params["host"] = parsed.hostname
+        if parsed.port is not None:
+            params["port"] = str(parsed.port)
+        if parsed.username is not None:
+            params["user"] = unquote(parsed.username)
+        if parsed.password is not None:
+            params["password"] = unquote(parsed.password)
+        db_part = unquote(parsed.path.lstrip("/"))
+        if db_part:
+            params["dbname"] = db_part
+        for k, vals in parse_qs(parsed.query, keep_blank_values=False).items():
+            if vals:
+                params[k] = vals[-1]
+    elif raw:
+        for token in shlex.split(raw):
+            if "=" in token:
+                k, v = token.split("=", 1)
+                params[k.strip().lower()] = v
+
+    host = params.get("host") or os.environ.get("PGHOST") or "localhost"
+    user = params.get("user") or os.environ.get("PGUSER") or os.environ.get("USER") or "postgres"
+    password = params.get("password") if "password" in params else os.environ.get("PGPASSWORD")
+    database = params.get("dbname") or params.get("database") or os.environ.get("PGDATABASE") or user
+    port_raw = params.get("port") or os.environ.get("PGPORT") or "5432"
+    try:
+        port = int(port_raw)
+    except ValueError:
+        port = 5432
+    timeout_raw = params.get("connect_timeout") or os.environ.get("PGCONNECT_TIMEOUT") or "10"
+    try:
+        timeout = float(timeout_raw)
+    except ValueError:
+        timeout = 10.0
+
+    kwargs: dict[str, Any] = {
+        "host": host,
+        "port": port,
+        "user": user,
+        "database": database,
+        "timeout": timeout,
+    }
+    if password is not None:
+        kwargs["password"] = password
+    sslmode = (params.get("sslmode") or os.environ.get("PGSSLMODE") or "").strip().lower()
+    if sslmode in ("require", "verify-ca", "verify-full"):
+        ctx = ssl.create_default_context()
+        if sslmode == "require":
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        elif sslmode == "verify-ca":
+            ctx.check_hostname = False
+        kwargs["ssl_context"] = ctx
+    return kwargs
+
+
+def _open_postgres_connection(dsn: str):
+    """Mở kết nối PostgreSQL chỉ đọc: ưu tiên `psycopg`, tự động fallback sang `pg8000.dbapi` (DB-API 2.0)."""
+    effective_dsn = _with_connect_timeout(dsn)
+    try:
+        import psycopg
+    except ImportError:
+        psycopg = None
+    if psycopg is not None:
+        return psycopg.connect(effective_dsn, autocommit=True)
+    try:
+        import pg8000.dbapi as pg8000_dbapi
+    except ImportError:
+        logger.debug("Bỏ qua đọc PostgreSQL trực tiếp vì môi trường chưa cài psycopg hoặc pg8000")
+        return None
+    conn = pg8000_dbapi.connect(**parse_pg_dsn_for_pg8000(effective_dsn))
+    conn.autocommit = True
+    return conn
 
 
 def parse_postgres_introspect_rows(
@@ -117,16 +202,14 @@ def parse_postgres_introspect_rows(
 
 
 def introspect_postgres_schema(dsn: str) -> DbSchemaExtraction:
-    """Kết nối PostgreSQL chỉ đọc qua `psycopg` (tùy chọn); không làm vỡ import nếu thiếu `psycopg`."""
-    try:
-        import psycopg
-    except ImportError:
-        logger.debug("Bỏ qua đọc PostgreSQL trực tiếp vì môi trường chưa cài psycopg")
+    """Kết nối PostgreSQL chỉ đọc qua `psycopg` hoặc `pg8000` (DB-API 2.0); không làm vỡ import nếu thiếu driver."""
+    conn = _open_postgres_connection(dsn)
+    if conn is None:
         return DbSchemaExtraction()
 
-    conn = psycopg.connect(_with_connect_timeout(dsn), autocommit=True)
     try:
-        with conn.cursor() as cur:
+        cur = conn.cursor()
+        try:
             cur.execute(
                 "SELECT table_schema, table_name, table_type FROM information_schema.tables"
                 " WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"
@@ -185,6 +268,8 @@ def introspect_postgres_schema(dsn: str) -> DbSchemaExtraction:
                 " ORDER BY schemaname, tablename, indexname"
             )
             index_rows = cur.fetchall()
+        finally:
+            cur.close()
     finally:
         conn.close()
 

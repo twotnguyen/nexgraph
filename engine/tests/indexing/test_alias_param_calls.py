@@ -82,5 +82,5 @@ def test_alias_shadowed_by_local_variable_still_makes_no_edge(tmp_path):
         "SELECT a.id_nut, c.loai_canh, b.id_nut, c.loai_con FROM canh c JOIN nut a ON a.ma_nut = c.ma_nut_nguon"
         " JOIN nut b ON b.ma_nut = c.ma_nut_dich WHERE c.loai_canh IN ('CALLS', 'TESTED_BY')")}
     assert not [e for e in edges if e[2] == "app/models.py::User#class"]
-    assert not [e for e in edges if e[1] == "TESTED_BY" and e[3] == "direct"]
+    assert not [e for e in edges if e[1] == "TESTED_BY" and e[3] in ("direct", "tested_by.direct")]
     assert not [e for e in edges if e[1] == "TESTED_BY" and e[0] == "app/models.py::User#class"]

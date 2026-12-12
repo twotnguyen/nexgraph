@@ -197,7 +197,8 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
 
 def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
                        on_event, cancel, out_dir: Path | None = None,
-                       stage_out: Path | None = None) -> dict | None:
+                       stage_out: Path | None = None, force: bool = False,
+                       workers: int | None = None, whisper_model: str | None = None) -> dict | None:
     """Chạy pipeline + nạp chỉ mục trong `store` (bản staging của job).
 
     Mọi tệp đầu ra của pipeline (`graph.json`, `graph.html`, `GRAPH_TREE.html`, `*-callflow.html`,
@@ -226,8 +227,14 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total, step_msg))
 
     try:
+        extra = list(exclude_args(exclude))
+        if force:
+            extra.append("--force")
+        if workers is not None and workers >= 1:
+            extra.append(f"--max-workers={workers}")
+        env_overrides = {"GRAPHIFY_WHISPER_MODEL": whisper_model} if whisper_model else None
         result = run_pipeline(root, work_out, steps=FULL_STEPS, on_progress=progress, cancel=cancel,
-                              extra_args=exclude_args(exclude), timeout=step_timeout())
+                              extra_args=extra, timeout=step_timeout(), env_overrides=env_overrides)
         if result.cancelled:
             on_event(ProgressEvent("cancelled", 0, 0))
             return None
@@ -273,7 +280,8 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
             "files": real_files, "nodes": report.nodes, "edges": report.edges,
             "communities": report.communities, "tested_by": report.tested_by,
             "seconds": seconds, "import_seconds": report.seconds,
-            "files_skipped": 0, "skipped": {}, "workers_effective": 1, "fallback_serial": False,
+            "files_skipped": 0, "skipped": {}, "workers_effective": workers if (workers and workers >= 1) else 1,
+            "fallback_serial": False,
             "parallel_files": 0, "serial_files": 0, "unreadable_paths": [], "unreadable_count": 0,
             "vendor_warnings": warnings[-20:], "vendor_file_errors": errors,
         }

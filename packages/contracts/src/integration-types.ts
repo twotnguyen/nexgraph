@@ -4,6 +4,7 @@ export const AGENT_IDS = [
   'trae', 'trae-cn', 'antigravity', 'hermes', 'kiro', 'pi', 'devin', 'codebuddy', 'kimi', 'agents'
 ] as const
 export type AgentId = (typeof AGENT_IDS)[number]
+export type IntegrationScope = 'project' | 'user'
 /** Một tệp NexGraph ghi cho nền tảng: cấu hình MCP, khối "hỏi graph trước", skill, hook nhắc dùng graph. */
 export type IntegrationPart = 'mcp' | 'rules' | 'skill' | 'hook'
 export interface IntegrationPlan {
@@ -17,8 +18,16 @@ export interface IntegrationPlan {
   after: string
   /** Mục cấu hình để dán (hoặc xoá) thủ công. */
   snippet: string
+  /** Phạm vi áp dụng của mục kế hoạch ('project' hoặc 'user'). */
+  scope?: IntegrationScope
+  /** Tên tệp tài liệu tham chiếu tiến dần trong `references/*.md` (khi là tệp tham chiếu đi kèm skill). */
+  referenceName?: string
 }
 export interface IntegrationOptions {
   /** Hook chặn lần Read đầu tiên mỗi phiên khi chưa hỏi graph (Claude Code, CodeBuddy). */
   strict?: boolean
+  /** Phạm vi cài đặt: 'project' (mặc định, thư mục dự án) hoặc 'user' (toàn người dùng, vd ~/.claude, ~/.gemini). */
+  scope?: IntegrationScope
+  /** Bao gồm bộ tài liệu tham chiếu tiến dần `references/*.md` sạch thương hiệu NexGraph cạnh `SKILL.md`. */
+  includeReferences?: boolean
 }

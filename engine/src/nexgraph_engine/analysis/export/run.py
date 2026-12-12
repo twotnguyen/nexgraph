@@ -21,13 +21,27 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 
 os.environ.setdefault("GRAPHIFY_BACKEND", "none")  # không bao giờ để Graphify tự dò claude-cli (spec F10 §5)
 
-ExportFormat = Literal["html", "callflow_html", "obsidian", "wiki", "svg", "graphml", "cypher", "json", "markdown"]
+ExportFormat = Literal[
+    "html", "callflow_html", "obsidian", "wiki", "svg", "graphml", "cypher", "json", "markdown",
+    "canvas", "tree_html",
+]
 FORMATS: tuple[str, ...] = get_args(ExportFormat)
+TREE_HTML_TOP_K_EDGES = 12
 # Chỉ các scheme của driver đồ thị được phép: chặn file://, http:// (SSRF), v.v. (spec bảo mật export/push).
 PUSH_SCHEMES: frozenset[str] = frozenset({"bolt", "bolt+s", "neo4j", "neo4j+s", "redis", "rediss"})
-_TARGETS = {"html": "{p}-graph.html", "callflow_html": "{p}-callflow.html", "obsidian": "{p}-obsidian",
-            "wiki": "{p}-wiki", "svg": "{p}-graph.svg", "graphml": "{p}.graphml", "cypher": "{p}-cypher.txt",
-            "json": "{p}-graph.json", "markdown": "{p}-GRAPH_REPORT.md"}
+_TARGETS = {
+    "html": "{p}-graph.html",
+    "callflow_html": "{p}-callflow.html",
+    "obsidian": "{p}-obsidian",
+    "wiki": "{p}-wiki",
+    "svg": "{p}-graph.svg",
+    "graphml": "{p}.graphml",
+    "cypher": "{p}-cypher.txt",
+    "json": "{p}-graph.json",
+    "markdown": "{p}-GRAPH_REPORT.md",
+    "canvas": "{p}.canvas",
+    "tree_html": "{p}-tree.html",
+}
 
 
 @dataclass
@@ -201,11 +215,16 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
            lang: str = "en") -> bool:
     bg = build_nx(store, scope)
     if fmt == "markdown":
-        from nexgraph_engine.analysis.report.build import render_report_markdown
+        from nexgraph_engine.analysis.report.build import lessons_for_report, render_report_markdown
         files = store.stats()["files"] if scope.kind == "all" else len({
             node["source_file"] for _, node in bg.G.nodes(data=True) if node["source_file"]
         })
-        target.write_text(render_report_markdown(bg, project_name, files, lang=lang), encoding="utf-8")
+        allowed = None if scope.kind == "all" else set(bg.G.nodes())
+        lessons_data = lessons_for_report(store, allowed_nodes=allowed)
+        target.write_text(
+            render_report_markdown(bg, project_name, files, lang=lang, lessons_data=lessons_data),
+            encoding="utf-8",
+        )
     elif fmt == "html":
         from nexgraph_engine.adapters.graphify.export import to_html
         from nexgraph_engine.analysis.report.i18n import community_label
@@ -217,6 +236,23 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
     elif fmt == "obsidian":
         gx.to_obsidian(bg.G, bg.communities, str(target), community_labels=bg.labels, cohesion=bg.cohesion)
         gx.to_canvas(bg.G, bg.communities, str(target / "graph.canvas"), community_labels=bg.labels)
+    elif fmt == "canvas":
+        from nexgraph_engine.adapters.graphify.export import to_canvas
+        from nexgraph_engine.analysis.report.i18n import community_label
+        labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
+        to_canvas(bg.G, bg.communities, str(target), community_labels=labels)
+    elif fmt == "tree_html":
+        from nexgraph_engine.adapters.graphify.export import write_tree_html
+        from nexgraph_engine.analysis.report.i18n import community_label
+        labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
+        bg_localized = BridgeGraph(G=bg.G, communities=bg.communities, labels=labels,
+                                   cohesion=bg.cohesion, truncated=bg.truncated)
+        with tempfile.TemporaryDirectory(prefix="nexgraph-tree-") as d:
+            graph_json = Path(d) / "graph.json"
+            write_graph_json(bg_localized, graph_json, project_name=project_name,
+                             built_at_commit=_graph_commit(store))
+            write_tree_html(graph_json, target, project_label=project_name, top_k_edges=TREE_HTML_TOP_K_EDGES)
+        _retitle_html(target, f"{project_name} — NexGraph")
     elif fmt == "wiki":
         from nexgraph_engine.adapters.graphify.analysis import god_nodes
         from nexgraph_engine.adapters.graphify.analysis import to_wiki
@@ -374,7 +410,12 @@ def write_pipeline_pages(store: GraphStore, out_dir: Path, project_name: str, *,
     tree_target = out / "GRAPH_TREE.html"
     if graph_json.is_file():
         try:
-            _replace_atomic(tree_target, lambda tmp: write_tree_html(graph_json, tmp, project_label=project_name))
+            _replace_atomic(
+                tree_target,
+                lambda tmp: write_tree_html(
+                    graph_json, tmp, project_label=project_name, top_k_edges=TREE_HTML_TOP_K_EDGES
+                ),
+            )
         except Exception as exc:
             tree_target.unlink(missing_ok=True)
             warnings.append(f"Không dựng được GRAPH_TREE.html: {exc}")

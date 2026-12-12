@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { ProjectSummary } from '@nexgraph/contracts/graph-types'
-import { vi } from '../../i18n/strings'
+import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 
 export function McpCard({ project }: { project: ProjectSummary }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'project' | 'global' | null>(null)
   const [http, setHttp] = useState<{ url: string; key: string } | null>(null)
   const [showKey, setShowKey] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -28,7 +28,17 @@ export function McpCard({ project }: { project: ProjectSummary }) {
     try {
       const { stdio } = await window.nexgraph.mcp.config(project.project_id)
       await navigator.clipboard.writeText(stdio)
-      setCopied(true)
+      setCopied('project')
+    } catch (e) {
+      setError(errorMsg(e))
+    }
+  }
+  const copyGlobalConfig = async () => {
+    setError(null)
+    try {
+      const { stdio } = await window.nexgraph.mcp.globalConfig()
+      await navigator.clipboard.writeText(stdio)
+      setCopied('global')
     } catch (e) {
       setError(errorMsg(e))
     }
@@ -57,6 +67,9 @@ export function McpCard({ project }: { project: ProjectSummary }) {
       <span className="muted">{vi.overview.mcpDesc}</span>
       <div className="row">
         <button type="button" onClick={() => void copyConfig()}>{vi.overview.mcpCopy}</button>
+        <button type="button" onClick={() => void copyGlobalConfig()}>
+          {tr('Sao chép cấu hình MCP toàn cục (--global --data-dir)')}
+        </button>
         {copied && <small className="ok">{vi.overview.copied}</small>}
       </div>
       <label className="row switch-row">

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AskResult, GraphEdge, GraphNode, SearchHit } from '@nexgraph/contracts/graph-types'
+import type { AskResult, GraphEdge, GraphNode, NodeKind, SearchHit } from '@nexgraph/contracts/graph-types'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { vi, tr } from '../../i18n/strings'
+import { formatNumber } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
@@ -11,6 +12,10 @@ import { shortPath } from '../../shared/lib/formatPath'
 interface Props {
   projectId: string
   revision?: number
+  /** Chế độ mặc định khi mở bảng (dùng cho lệnh Hỏi đồ thị từ bảng lệnh). */
+  initialMode?: 'symbol' | 'ask'
+  /** Tăng số này để ép chuyển sang `initialMode` ngay cả khi bảng đang mở. */
+  modeRequest?: number
   onOpen: (node: GraphNode) => void
   /** Khi có: bấm kết quả "Tìm symbol" mở tệp:dòng trong editor; graph vẫn mở được bằng nút phụ. */
   onOpenCode?: (file: string, line?: number, column?: number) => void
@@ -21,7 +26,11 @@ interface Props {
 
 const DEBOUNCE_MS = 200
 const LIMIT = 30
-
+const FILTER_KINDS: readonly NodeKind[] = ['function', 'method', 'class', 'file', 'document', 'concept', 'test', 'route', 'table']
+const DEFAULT_ASK_MODE = 'bfs' as const
+const DEFAULT_ASK_DEPTH = 2
+const DEFAULT_ASK_BUDGET = 2000
+const ASK_BUDGET_OPTIONS = [500, 1000, 2000, 4000, 8000] as const
 
 function NodeButton({ node, onOpen, onOpenCode }: { node: GraphNode; onOpen: (n: GraphNode) => void; onOpenCode?: Props['onOpenCode'] }) {
   const source = node.file && (node.line_start ? `${node.file}:${node.line_start}` : node.file)
@@ -45,18 +54,24 @@ function NodeButton({ node, onOpen, onOpenCode }: { node: GraphNode; onOpen: (n:
   )
 }
 
-type SymbolResponse = { projectId: string; query: string; revision: number; hits: SearchHit[] | null; error: Message | null }
+type SymbolResponse = { projectId: string; query: string; kindsKey: string; revision: number; hits: SearchHit[] | null; error: Message | null }
 
 function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
   const [text, setText] = useState('')
+  const [selectedKinds, setSelectedKinds] = useState<NodeKind[]>([])
   const draft = text.trim()
   const query = useDebounced(draft, DEBOUNCE_MS)
+  const kindsKey = selectedKinds.join(',')
   const [response, setResponse] = useState<SymbolResponse | null>(null)
   const [retry, setRetry] = useState(0)
-  const shown = response?.query === draft && response.projectId === projectId && response.revision === revision ? response : null
+  const shown = response?.query === draft && response.kindsKey === kindsKey && response.projectId === projectId && response.revision === revision ? response : null
   const hits = shown?.hits
   const error = shown?.error
   const loading = !!draft && !shown
+
+  const toggleKind = (kind: NodeKind) => {
+    setSelectedKinds((prev) => (prev.includes(kind) ? prev.filter((item) => item !== kind) : [...prev, kind]))
+  }
 
   useEffect(() => {
     void retry
@@ -65,14 +80,16 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
     if (!query) {
       return
     }
+    const kinds = kindsKey ? kindsKey.split(',') : undefined
+    const opts = kinds ? { limit: LIMIT, kinds } : { limit: LIMIT }
     window.nexgraph.graph
-      .search(projectId, query, { limit: LIMIT })
-      .then((r) => alive && setResponse({ projectId, query, revision, hits: r, error: null }))
+      .search(projectId, query, opts)
+      .then((r) => alive && setResponse({ projectId, query, kindsKey, revision, hits: r, error: null }))
       .catch((err: unknown) => {
-        if (alive) setResponse({ projectId, query, revision, hits: null, error: errorMsg(err) })
+        if (alive) setResponse({ projectId, query, kindsKey, revision, hits: null, error: errorMsg(err) })
       })
     return () => { alive = false }
-  }, [projectId, query, retry, revision])
+  }, [projectId, query, kindsKey, retry, revision])
 
   return (
     <>
@@ -90,6 +107,27 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
         }}
         autoFocus
       />
+      <div className="search-kind-chips" role="group" aria-label={tr('Lọc theo loại nút')}>
+        {selectedKinds.length > 0 && (
+          <button type="button" className="search-chip" onClick={() => setSelectedKinds([])}>
+            {tr('Tất cả')}
+          </button>
+        )}
+        {FILTER_KINDS.map((kind) => {
+          const active = selectedKinds.includes(kind)
+          return (
+            <button
+              key={kind}
+              type="button"
+              className={`search-chip${active ? ' active' : ''}`}
+              aria-pressed={active}
+              onClick={() => toggleKind(kind)}
+            >
+              {kindLabel(kind)}
+            </button>
+          )
+        })}
+      </div>
       {loading && <p role="status" className="muted small">{tr('Đang tìm ký hiệu…')}</p>}
       {error && <div className="panel-error"><p role="alert" className="error">{msgText(error)}</p>
         <button type="button" onClick={() => setRetry((value) => value + 1)}>{tr('Thử lại')}</button></div>}
@@ -107,6 +145,9 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
 
 function AskGraph({ projectId, revision, onOpen, onShowSubgraph, onOpenFlow }: Props) {
   const [text, setText] = useState('')
+  const [traversalMode, setTraversalMode] = useState<'bfs' | 'dfs'>(DEFAULT_ASK_MODE)
+  const [depth, setDepth] = useState<number>(DEFAULT_ASK_DEPTH)
+  const [budget, setBudget] = useState<number>(DEFAULT_ASK_BUDGET)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<AskResult | null>(null)
   const [error, setError] = useState<Message | null>(null)
@@ -128,8 +169,11 @@ function AskGraph({ projectId, revision, onOpen, onShowSubgraph, onOpenFlow }: P
     setBusy(true)
     setResult(null)
     setError(null)
+    const isDefault = traversalMode === DEFAULT_ASK_MODE && depth === DEFAULT_ASK_DEPTH && budget === DEFAULT_ASK_BUDGET
     try {
-      const answer = await window.nexgraph.graph.ask(projectId, q)
+      const answer = isDefault
+        ? await window.nexgraph.graph.ask(projectId, q)
+        : await window.nexgraph.graph.ask(projectId, q, { mode: traversalMode, depth, budget })
       if (next === requestId.current) setResult(answer)
     } catch (err) {
       if (next === requestId.current) setError(errorMsg(err))
@@ -149,6 +193,34 @@ function AskGraph({ projectId, revision, onOpen, onShowSubgraph, onOpenFlow }: P
         onKeyDown={(e) => e.key === 'Enter' && void ask()}
         autoFocus
       />
+      <div className="ask-options" role="group" aria-label={tr('Tuỳ chọn hỏi đồ thị')}>
+        <label className="ask-opt">
+          <span>{tr('Duyệt')}</span>
+          <select aria-label={tr('Chiến lược duyệt')} value={traversalMode} disabled={busy}
+            onChange={(e) => setTraversalMode(e.target.value === 'dfs' ? 'dfs' : 'bfs')}>
+            <option value="bfs">BFS</option>
+            <option value="dfs">DFS</option>
+          </select>
+        </label>
+        <label className="ask-opt">
+          <span>{tr('Độ sâu')}</span>
+          <select aria-label={tr('Độ sâu')} value={depth} disabled={busy}
+            onChange={(e) => setDepth(Number.parseInt(e.target.value, 10))}>
+            {[1, 2, 3, 4, 5, 6].map((d) => (
+              <option key={d} value={d}>{d}</option>
+            ))}
+          </select>
+        </label>
+        <label className="ask-opt">
+          <span>{tr('Ngân sách')}</span>
+          <select aria-label={tr('Ngân sách token')} value={budget} disabled={busy}
+            onChange={(e) => setBudget(Number.parseInt(e.target.value, 10))}>
+            {ASK_BUDGET_OPTIONS.map((opt) => (
+              <option key={opt} value={opt}>{formatNumber(opt)}</option>
+            ))}
+          </select>
+        </label>
+      </div>
       <button type="button" className="primary" disabled={busy || !text.trim()} onClick={() => void ask()}>{vi.search.modeAsk}</button>
       {busy && <p role="status" className="muted small">{vi.search.asking}</p>}
       {error && <p role="alert" className="error">{msgText(error)}</p>}
@@ -168,7 +240,13 @@ function AskGraph({ projectId, revision, onOpen, onShowSubgraph, onOpenFlow }: P
           {!(result.ambiguous && result.ambiguous.length > 0 && result.nodes.length === 0) && (
             <p>{vi.search.askNodes(result.nodes.length, result.edges.length)}</p>
           )}
-          {result.truncated && <p className="muted small">{vi.search.askTruncated}</p>}
+          {result.truncated && (
+            <p className="muted small">
+              {budget === DEFAULT_ASK_BUDGET
+                ? vi.search.askTruncated
+                : tr('Đã cắt theo ngân sách {n} token', { n: formatNumber(budget) })}
+            </p>
+          )}
           {onShowSubgraph && result.nodes.length > 0 && (
             <button type="button" className="primary" onClick={() => onShowSubgraph({ nodes: result.nodes, edges: result.edges })}>
               {vi.search.showOnGraph}
@@ -202,7 +280,10 @@ function AskGraph({ projectId, revision, onOpen, onShowSubgraph, onOpenFlow }: P
 }
 
 export function SearchPanel(props: Props) {
-  const [mode, setMode] = useState<'symbol' | 'ask'>('symbol')
+  const [mode, setMode] = useState<'symbol' | 'ask'>(props.initialMode ?? 'symbol')
+  useEffect(() => {
+    if (props.initialMode && props.modeRequest) setMode(props.initialMode)
+  }, [props.initialMode, props.modeRequest])
   return (
     <div className="search-panel">
       {props.onShowSubgraph && (

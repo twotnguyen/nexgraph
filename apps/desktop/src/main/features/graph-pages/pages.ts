@@ -385,7 +385,14 @@ export interface CommunityGraphNode {
   name: string | null
 }
 
-export interface CommunityGraphEdge { from: string; to: string; relation: string | null }
+export type CommunityEdgeConfidence = 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS'
+
+export interface CommunityGraphEdge {
+  from: string
+  to: string
+  relation: string | null
+  confidence?: CommunityEdgeConfidence
+}
 
 export interface CommunityGraph {
   community: number
@@ -398,7 +405,7 @@ export interface CommunityGraph {
 }
 
 interface GraphJsonNode extends CommunityGraphNode { community: number | null; communityName: string | null }
-interface GraphJsonGraph { mtimeMs: number; nodes: Map<string, GraphJsonNode>; links: [string, string, string | null][] }
+interface GraphJsonGraph { mtimeMs: number; nodes: Map<string, GraphJsonNode>; links: [string, string, string | null, CommunityEdgeConfidence | null][] }
 
 /**
  * Cache graph.json đã parse, theo thứ tự dùng gần nhất. Giữ tối đa `GRAPH_JSON_CACHE_LIMIT` dự án:
@@ -416,6 +423,13 @@ export const cachedGraphJsonFiles = (): string[] => [...graphJsonCache.keys()]
 
 const tidy = (value: unknown, max = 512): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
+
+/** CH-05: chuẩn hoá trường `confidence` thật đọc từ `graph.json` (chỉ nhận 3 giá trị hợp lệ). */
+const edgeConfidence = (value: unknown): CommunityEdgeConfidence | null => {
+  if (typeof value !== 'string') return null
+  const upper = value.trim().toUpperCase()
+  return upper === 'EXTRACTED' || upper === 'INFERRED' || upper === 'AMBIGUOUS' ? upper : null
+}
 
 /** `community` của graph.json có thể là số hoặc chuỗi số; còn lại coi như không có. */
 export const communityNumber = (value: unknown): number | null => {
@@ -455,7 +469,7 @@ async function loadGraphJson(root: string): Promise<GraphJsonGraph | null> {
         communityName: tidy(node.community_name, 2000)
       })
     }
-    const links: [string, string, string | null][] = []
+    const links: [string, string, string | null, CommunityEdgeConfidence | null][] = []
     const rawLinks = Array.isArray(data.links) ? data.links : Array.isArray(data.edges) ? data.edges : []
     for (const raw of rawLinks) {
       if (!raw || typeof raw !== 'object') continue
@@ -468,7 +482,7 @@ async function loadGraphJson(root: string): Promise<GraphJsonGraph | null> {
       if (!a || !b) continue
       a.degree++
       b.degree++
-      links.push([from, to, tidy(link.relation, 64)])
+      links.push([from, to, tidy(link.relation, 64), edgeConfidence(link.confidence)])
     }
     const graph: GraphJsonGraph = { mtimeMs: info.mtimeMs, nodes, links }
     remember(file, graph)
@@ -498,9 +512,9 @@ export async function readGraphJsonCommunity(root: string, community: number): P
   const kept = matched.slice(0, COMMUNITY_NODE_LIMIT)
   const ids = new Set(kept.map((node) => node.id))
   const edges: CommunityGraphEdge[] = []
-  for (const [from, to, relation] of graph.links) {
+  for (const [from, to, relation, confidence] of graph.links) {
     if (!ids.has(from) || !ids.has(to)) continue
-    edges.push({ from, to, relation })
+    edges.push(confidence ? { from, to, relation, confidence } : { from, to, relation })
     if (edges.length >= COMMUNITY_EDGE_LIMIT) break
   }
   return {
@@ -552,16 +566,20 @@ export function renderCommunityPage(graph: CommunityGraph): string {
       t: node.fileType ?? 'other'
     }
   })
-  const rawEdges = graph.edges.map((edge) => ({
-    from: edge.from,
-    to: edge.to,
-    label: '',
-    title: edge.relation ?? '',
-    dashes: false,
-    width: 1,
-    color: { opacity: 0.35 },
-    confidence: edge.relation ? 'EXTRACTED' : 'INFERRED'
-  }))
+  const rawEdges = graph.edges.map((edge) => {
+    // CH-05: giữ đúng `confidence` từ `graph.json`; chỉ suy mặc định khi tệp nguồn không khai báo.
+    const confidence: CommunityEdgeConfidence = edge.confidence ?? (edge.relation ? 'EXTRACTED' : 'INFERRED')
+    return {
+      from: edge.from,
+      to: edge.to,
+      label: '',
+      title: edge.relation ? `${edge.relation} (${confidence})` : confidence,
+      dashes: confidence !== 'EXTRACTED',
+      width: 1,
+      color: { opacity: confidence === 'AMBIGUOUS' ? 0.25 : 0.35 },
+      confidence
+    }
+  })
   const nodeCount = graph.nodes.length
   const edgeCount = graph.edges.length
   const stats = `${nodeCount} ${nodeCount === 1 ? 'node' : 'nodes'} &middot; ${edgeCount} ${edgeCount === 1 ? 'edge' : 'edges'}${graph.truncated ? ` &middot; top ${nodeCount} of ${graph.total}` : ''}`

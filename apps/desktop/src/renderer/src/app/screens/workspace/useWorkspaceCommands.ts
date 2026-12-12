@@ -83,6 +83,13 @@ interface UseWorkspaceCommandsOptions {
   selectView: (view: MainTab | 'tree') => void
   highlightFromChat: (nodes: GraphNode[], edges: GraphEdge[], note: string | null) => void
   exportCurrent: () => void
+  onReindex?: () => void
+  onOpenIndexOptions?: () => void
+  onRecluster?: () => void
+  onAskGraphCommand?: () => void
+  onShortestPath?: () => void
+  onOpenIntegrations?: () => void
+  onVerify?: () => void
   setFeedback: (message: Message | null) => void
 }
 
@@ -237,6 +244,13 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.report', () => o.selectView('report'))
   useCommand('view.upgrades', () => o.selectView('upgrades'))
   useCommand('graph.export', () => o.exportCurrent())
+  useCommand('graph.reindex', () => o.onReindex?.(), !!o.onReindex)
+  useCommand('graph.index_options', () => o.onOpenIndexOptions?.(), !!o.onOpenIndexOptions)
+  useCommand('graph.recluster', () => o.onRecluster?.(), !!o.onRecluster)
+  useCommand('graph.ask', () => o.onAskGraphCommand?.(), !!o.onAskGraphCommand)
+  useCommand('graph.shortest_path', () => o.onShortestPath?.(), !!o.onShortestPath)
+  useCommand('graph.integrations', () => o.onOpenIntegrations?.(), !!o.onOpenIntegrations)
+  useCommand('graph.verify', () => o.onVerify?.(), !!o.onVerify)
   useCommand('project.overview', () => o.guardLeave(o.onBack)?.(), !!o.onBack)
   useCommand('settings.open', () => o.openWorkspaceSettings?.(), !!o.openWorkspaceSettings)
   useCommand('keymap.open', () => o.openWorkspaceSettings?.('keymap'), !!o.openWorkspaceSettings)

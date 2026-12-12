@@ -13,7 +13,9 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from graphify import file_slice
     from graphify.dedup import deduplicate_entities
+    from graphify.file_slice import slice_boundaries
     from graphify.llm import _FILE_CHAR_CAP, _IMAGE_MEDIA_TYPES, _IMAGE_TOKEN_ESTIMATE, _LABEL_FENCE_RE, _LLM_JSON_MAX_BYTES, _MAX_IMAGE_BYTES, _estimate_prompt_tokens, _extraction_system, _openai_max_tokens_kwarg, _parse_label_response, _parse_llm_json, _resolve_temperature, _wrap_untrusted, provider_base_url_ok
     from graphify.validate import validate_extraction
 
@@ -33,11 +35,13 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "_resolve_temperature": ("graphify.llm", "_resolve_temperature"),
     "_wrap_untrusted": ("graphify.llm", "_wrap_untrusted"),
     "deduplicate_entities": ("graphify.dedup", "deduplicate_entities"),
+    "file_slice": ("graphify.file_slice", None),
     "provider_base_url_ok": ("graphify.llm", "provider_base_url_ok"),
+    "slice_boundaries": ("graphify.file_slice", "slice_boundaries"),
     "validate_extraction": ("graphify.validate", "validate_extraction"),
 }
 
-__all__ = ["_FILE_CHAR_CAP", "_IMAGE_MEDIA_TYPES", "_IMAGE_TOKEN_ESTIMATE", "_LABEL_FENCE_RE", "_LLM_JSON_MAX_BYTES", "_MAX_IMAGE_BYTES", "_estimate_prompt_tokens", "_extraction_system", "_openai_max_tokens_kwarg", "_parse_label_response", "_parse_llm_json", "_resolve_temperature", "_wrap_untrusted", "deduplicate_entities", "provider_base_url_ok", "validate_extraction"]
+__all__ = ["_FILE_CHAR_CAP", "_IMAGE_MEDIA_TYPES", "_IMAGE_TOKEN_ESTIMATE", "_LABEL_FENCE_RE", "_LLM_JSON_MAX_BYTES", "_MAX_IMAGE_BYTES", "_estimate_prompt_tokens", "_extraction_system", "_openai_max_tokens_kwarg", "_parse_label_response", "_parse_llm_json", "_resolve_temperature", "_wrap_untrusted", "deduplicate_entities", "file_slice", "provider_base_url_ok", "slice_boundaries", "validate_extraction"]
 
 
 def __getattr__(name: str) -> Any:

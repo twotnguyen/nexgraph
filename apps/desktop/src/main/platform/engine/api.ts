@@ -1,14 +1,15 @@
 import type {
   IndexOptions,
-  ArchEvidence, ArchPattern, ArchView, AskResult, Changes, CodeSlice, ExportFormat, ExportResult, ExportScope,
-  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, ImportCycles, ProjectMap,
+  ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
+  ExplainOptions, ExportFormat, ExportResult, ExportScope,
+  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, ImportCycles, PathsOptions, ProjectMap,
   DocSection, GraphNode, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
-  SourceItem, ProjectAiSettings, SemanticEstimate, SemanticTarget
+  SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget
 } from '@nexgraph/contracts/graph-types'
-import type { AnswerRating, Lessons, MemoryKind, MemoryRecall } from '@nexgraph/contracts/graph-types'
+import type { AnswerRating, Lessons, MemoryKind, MemoryQuery, MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
-import type { PrAvailability, PrDetail, PrList } from '@nexgraph/contracts/graph-types'
+import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from '@nexgraph/contracts/graph-types'
 import type {
   DbConceptualModel,
   DbDataDictionary,
@@ -108,6 +109,7 @@ export class EngineApi {
       ...(o?.includeImages !== undefined ? { include_images: o.includeImages } : {}),
       ...(o?.includeConfig !== undefined ? { include_config: o.includeConfig } : {}),
       ...(o?.graphifyCompat !== undefined ? { graphify_compat: o.graphifyCompat } : {}),
+      ...(o?.whisperModel ? { whisper_model: o.whisperModel } : {}),
       ...(o?.workers ? { workers: o.workers } : {}), ...(o?.force ? { force: true } : {}),
       ...(s ? { sources: { cargo: !!s.cargo, manifests: !!s.manifests, scip_files: s.scipFiles ?? [], mcp_files: s.mcpFiles ?? [],
         ...(s.postgres && postgresDsn ? { postgres_dsn: postgresDsn } : {}) } } : {})
@@ -200,8 +202,10 @@ export class EngineApi {
     if (end !== undefined) p.set('end', String(end))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/code?${p}`)
   }
-  explain(pid: string, nodeId: string): Promise<NodeExplain> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/explain?${new URLSearchParams({ node: nodeId })}`)
+  explain(pid: string, nodeId: string, o?: ExplainOptions): Promise<NodeExplain> {
+    const params = new URLSearchParams({ node: nodeId })
+    if (o?.limit !== undefined) params.set('limit', String(o.limit))
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/explain?${params}`)
   }
   section(pid: string, nodeId: string): Promise<DocSection> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/section?${new URLSearchParams({ node: nodeId })}`)
@@ -213,7 +217,7 @@ export class EngineApi {
   report(pid: string, lang?: 'vi' | 'en'): Promise<GraphReport> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report${langQuery(lang)}`)
   }
-  paths(pid: string, nodeIds: string[], o?: { maxHops?: number; directed?: boolean }): Promise<PathResult> {
+  paths(pid: string, nodeIds: string[], o?: PathsOptions): Promise<PathResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/paths`, {
       node_ids: nodeIds,
       ...(o?.maxHops !== undefined ? { max_hops: o.maxHops } : {}),
@@ -223,7 +227,7 @@ export class EngineApi {
   impactOf(pid: string, nodeId: string): Promise<NodeImpact> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/impact?${new URLSearchParams({ node: nodeId })}`)
   }
-  ask(pid: string, question: string, o?: { depth?: number; budget?: number; mode?: 'bfs' | 'dfs' }): Promise<AskResult> {
+  ask(pid: string, question: string, o?: AskOptions): Promise<AskResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/ask`, { question, ...o })
   }
   recluster(pid: string): Promise<{ communities: number }> {
@@ -268,23 +272,37 @@ export class EngineApi {
   pushGraph(pid: string, req: PushRequest): Promise<PushResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/push`, req)
   }
-  cloneProject(url: string): Promise<{ job_id: string }> {
-    return this.request('POST', '/v1/projects/clone', { url }, AbortSignal.timeout(15_000))
+  cloneProject(url: string, o?: CloneOptions): Promise<{ job_id: string }> {
+    const branch = o?.branch?.trim()
+    return this.request('POST', '/v1/projects/clone', {
+      url,
+      ...(branch ? { branch } : {}),
+      ...(o?.depth !== undefined ? { depth: o.depth } : {})
+    }, AbortSignal.timeout(15_000))
   }
   listSources(pid: string): Promise<SourceItem[]> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/sources`, undefined, AbortSignal.timeout(15_000))
   }
-  addSource(pid: string, url: string): Promise<{ job_id: string }> {
+  addSource(pid: string, url: string, o?: SourceAddOptions): Promise<{ job_id: string }> {
+    const author = o?.author?.trim()
+    const contributor = o?.contributor?.trim()
     // Route kiểm URL (có phân giải DNS) trước khi tạo job.
-    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/sources`, { url }, AbortSignal.timeout(20_000))
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/sources`, {
+      url,
+      ...(author ? { author } : {}),
+      ...(contributor ? { contributor } : {})
+    }, AbortSignal.timeout(20_000))
   }
   async removeSource(pid: string, name: string): Promise<void> {
     await this.request('DELETE', `/v1/projects/${encodeURIComponent(pid)}/sources?${new URLSearchParams({ name })}`)
   }
-  recallMemory(pid: string, q: { node?: string; q?: string }): Promise<MemoryRecall> {
+  recallMemory(pid: string, q: MemoryQuery): Promise<MemoryRecall> {
     const params = new URLSearchParams()
     if (q.node) params.set('node', q.node)
+    else if (q.nodeIds?.length === 1) params.set('node', q.nodeIds[0])
+    if (q.nodeIds?.length) params.set('node_ids', q.nodeIds.join(','))
     if (q.q) params.set('q', q.q)
+    if (q.limit !== undefined) params.set('limit', String(q.limit))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/memory?${params}`)
   }
   addMemory(pid: string, kind: MemoryKind, text: string, nodeIds: string[]): Promise<{ id: number; created: boolean }> {
@@ -324,8 +342,14 @@ export class EngineApi {
   prStatus(pid: string): Promise<PrAvailability> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/prs/status`, undefined, AbortSignal.timeout(40_000))
   }
-  listPrs(pid: string): Promise<PrList> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/prs`, undefined, AbortSignal.timeout(75_000))
+  listPrs(pid: string, o?: PrFilterOptions): Promise<PrList> {
+    const params = new URLSearchParams()
+    if (o?.state) params.set('state', o.state)
+    if (o?.base?.trim()) params.set('base', o.base.trim())
+    if (o?.wrongBase !== undefined) params.set('wrong_base', String(o.wrongBase))
+    if (o?.limit !== undefined) params.set('limit', String(o.limit))
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/prs${q ? `?${q}` : ''}`, undefined, AbortSignal.timeout(75_000))
   }
   async prDetail(pid: string, n: number): Promise<PrDetail> {
     if (!Number.isSafeInteger(n) || n < 1) throw new EngineApiError(400, 'bad_param', 'Số pull request không hợp lệ')
@@ -342,7 +366,7 @@ export class EngineApi {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic/estimate`, { targets: target, no_cache: noCache }, AbortSignal.timeout(60_000))
   }
   /** `transport.api_key` (đường B) chỉ do main đọc từ kho khoá; renderer không bao giờ thấy nó. */
-  startSemantic(pid: string, body: { targets: SemanticTarget; transport: { kind: 'app'; model_label: string } | { kind: 'direct'; base_url: string; api_key: string; model: string }; max_tokens_budget?: number; prs?: unknown[]; no_cache?: boolean }): Promise<{ job_id: string }> {
+  startSemantic(pid: string, body: { targets: SemanticTarget; transport: { kind: 'app'; model_label: string } | { kind: 'direct'; base_url: string; api_key: string; model: string; provider?: SemanticProvider; track_cost?: boolean }; max_tokens_budget?: number; prs?: unknown[]; no_cache?: boolean }): Promise<{ job_id: string }> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic`, body, AbortSignal.timeout(15_000))
   }
   async llmNext(jobId: string): Promise<LlmChunk | null> {

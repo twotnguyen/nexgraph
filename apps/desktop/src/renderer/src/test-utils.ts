@@ -107,6 +107,14 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       scan: vi.fn(async () => ({ files: 10, by_language: {}, large: false, threshold: 5000, top_dirs: [] })),
       start: vi.fn(async () => ({ jobId: 'j1' })), options: vi.fn(async () => null), status: vi.fn(async () => progress('queued', 0, 0)), cancel: vi.fn(async () => {}),
       refresh: vi.fn(async () => ({ status: 'ok' as const, reason: null, added: 0, changed: 0, removed: 0, seconds: 0 })),
+      readGraphifyRc: vi.fn(async () => ({ languages: {} })),
+      writeGraphifyRc: vi.fn(async (_pid: string, config: { languages: Record<string, string> }) => config),
+      listWhisperModels: vi.fn(async () => [
+        { name: 'small' as const, sizeMb: 465, bundled: true, installed: true, isDefault: true, path: '/models/small', sha256: '', downloadable: true }
+      ]),
+      downloadWhisperModel: vi.fn(async (model: 'tiny' | 'base' | 'small' | 'medium' | 'large-v3') => ({
+        name: model, sizeMb: 465, bundled: model === 'small', installed: true, isDefault: model === 'small', path: `/models/${model}`, sha256: '', downloadable: true
+      })),
       onEvent: vi.fn((cb: (e: EngineEvent) => void) => { handlers.add(cb); return () => handlers.delete(cb) }),
       ...over.index
     },
@@ -220,9 +228,11 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       checkpoints: vi.fn(async () => []), rollback: vi.fn(async () => ({ restored: [], conflicts: [] })),
       editorState: vi.fn(async () => {}),
       onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }), ...over.agent },
-    mcp: { config: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
+    mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
       stopHttp: vi.fn(async () => {}), httpStatus: vi.fn(async () => null), ...over.mcp },
     watch: { start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
+      status: vi.fn(async () => ({ watching: true, paused: false })),
+      setPaused: vi.fn(async (_pid: string, paused: boolean) => ({ watching: !paused, paused })),
       onError: vi.fn((cb: (failure: { projectId: string; message: string }) => void) => { watchHandlers.add(cb); return () => watchHandlers.delete(cb) }),
       onRecovered: vi.fn((cb: (projectId: string) => void) => { watchRecoveredHandlers.add(cb); return () => watchRecoveredHandlers.delete(cb) }),
       ...over.watch },

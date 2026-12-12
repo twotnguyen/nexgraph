@@ -337,6 +337,18 @@ describe('SettingsScreen', () => {
     expect(api.auth.forgetRegistration).toHaveBeenCalledOnce()
     expect(await screen.findByRole('status')).toHaveTextContent('Đã xoá đồng ý gửi mã cho OpenAI. Lần gửi tiếp theo sẽ hỏi xác nhận lại.')
   })
+
+  it('CH-19: các nút mẫu giao thức REST trực tiếp điền đúng Base URL (OpenAI, Anthropic, Gemini)', async () => {
+    installNexgraph()
+    render(<SettingsScreen onBack={() => {}} />)
+    const baseUrl = await screen.findByLabelText('Base URL')
+    await userEvent.click(screen.getByRole('button', { name: 'Anthropic Messages' }))
+    expect(baseUrl).toHaveValue('https://api.anthropic.com/v1')
+    await userEvent.click(screen.getByRole('button', { name: 'Google Gemini REST' }))
+    expect(baseUrl).toHaveValue('https://generativelanguage.googleapis.com/v1beta')
+    await userEvent.click(screen.getByRole('button', { name: 'OpenAI-compatible' }))
+    expect(baseUrl).toHaveValue('https://api.openai.com/v1')
+  })
 })
 
 const model = (id: string, provider = 'opencode-go'): ModelInfo =>

@@ -58,6 +58,8 @@ export function useWorkspaceGraph({
   const [selected, setSelected] = useState<GraphNode | null>(null)
   const [menu, setMenu] = useState<{ node: GraphNode; x: number; y: number } | null>(null)
   const [pathFrom, setPathFrom] = useState<GraphNode | null>(null)
+  const [pathMaxHops, setPathMaxHops] = useState<number>(4)
+  const [pathDirected, setPathDirected] = useState<boolean>(true)
   const [overlay, setOverlay] = useState<Overlay | null>(null)
   const [notice, setNoticeText] = useState<Message | null>(null)
 
@@ -111,14 +113,19 @@ export function useWorkspaceGraph({
     setNotice(null)
   }, [setNotice])
 
-  const findPath = async (from: GraphNode, to: GraphNode) => {
+  const findPath = async (from: GraphNode, to: GraphNode, opts?: { maxHops?: number; directed?: boolean }) => {
     const request = ++graphRequest.current
+    const maxHops = opts?.maxHops ?? pathMaxHops
+    const directed = opts?.directed ?? pathDirected
     setTab('graph')
     setPathFrom(null)
     setOverlay(null)
     setNotice(msg('Đang tìm đường nối…'))
     try {
-      const r = await window.nexgraph.graph.paths(projectId, [from.id, to.id])
+      const isDefault = maxHops === 4 && directed === true
+      const r = isDefault
+        ? await window.nexgraph.graph.paths(projectId, [from.id, to.id])
+        : await window.nexgraph.graph.paths(projectId, [from.id, to.id], { maxHops, directed })
       if (request !== graphRequest.current) return
       // Không nối được: chỉ tô hai nút, không vẽ mũi tên (spec gốc §5.8).
       setOverlay({ nodes: r.nodes, edges: r.unconnected.length ? [] : r.edges })
@@ -131,13 +138,15 @@ export function useWorkspaceGraph({
     }
   }
 
-  const askOnGraph = async (question: string) => {
+  const askOnGraph = async (question: string, opts?: { depth?: number; budget?: number; mode?: 'bfs' | 'dfs' }) => {
     const request = ++graphRequest.current
     setTab('graph')
     setOverlay(null)
     setNotice(msg('Đang tìm…'))
     try {
-      const r = await window.nexgraph.graph.ask(projectId, question)
+      const r = opts
+        ? await window.nexgraph.graph.ask(projectId, question, opts)
+        : await window.nexgraph.graph.ask(projectId, question)
       if (request !== graphRequest.current) return
       setOverlay(r.nodes.length ? { nodes: r.nodes, edges: r.edges } : null)
       setNotice(askNotice(r.nodes.length, r.truncated))
@@ -269,6 +278,11 @@ export function useWorkspaceGraph({
     setMenu,
     pathFrom,
     setPathFrom,
+    pathMaxHops,
+    setPathMaxHops,
+    pathDirected,
+    setPathDirected,
+    findPath,
     overlay,
     notice,
     exportScope,

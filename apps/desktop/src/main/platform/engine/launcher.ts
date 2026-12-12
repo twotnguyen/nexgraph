@@ -62,7 +62,9 @@ export function engineEnv(
     const upper = key.toUpperCase()
     if (PYTHON_ISOLATION.includes(upper) || (isPackaged && PACKAGED_BLOCKED_ENGINE_ENV.has(upper))) delete env[key]
   }
-  return { ...env, PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' }
+  // W1.2 [N2-E2-hashseed-frozen]: ghim PYTHONHASHSEED=0 cho mọi tiến trình engine (kể cả bản đóng gói PyInstaller)
+  // để thứ tự set/dict, gom cụm Leiden/Louvain và snapshot_hash tất định 100% giữa các lần chạy.
+  return { ...env, PYTHONNOUSERSITE: '1', PYTHONUTF8: '1', PYTHONHASHSEED: '0' }
 }
 
 export class EngineStartError extends Error {

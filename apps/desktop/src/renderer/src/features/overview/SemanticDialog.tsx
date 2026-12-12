@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Job, ProjectAiSettings, SemanticEstimate, SemanticResult, SemanticTarget } from '@nexgraph/contracts/graph-types'
+import type { Job, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticResult, SemanticTarget } from '@nexgraph/contracts/graph-types'
 import { waitJob } from '../../shared/lib/waitJob'
 import { formatNumber } from '../../shared/lib/locale'
-import { vi } from '../../i18n/strings'
+import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
+
+const DIRECT_PROVIDERS: readonly { id: SemanticProvider; label: () => string }[] = [
+  { id: 'openai_compat', label: () => tr('OpenAI-compatible (/v1/chat/completions)') },
+  { id: 'anthropic', label: () => tr('Anthropic Messages (/v1/messages)') },
+  { id: 'gemini', label: () => tr('Google Gemini (generateContent)') }
+]
 
 const num = (n: number) => formatNumber(n)
 const SHOWN_FILES = 50
@@ -25,6 +31,7 @@ interface Props {
 export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }: Props) {
   const [settings, setSettings] = useState<ProjectAiSettings | null>(null)
   const [transport, setTransport] = useState<'app' | 'direct'>('app')
+  const [directProvider, setDirectProvider] = useState<SemanticProvider | null>(null)
   const [consent, setConsent] = useState(false)
   const [target, setTarget] = useState<SemanticTarget>(fixed ?? 'docs')
   const [estimate, setEstimate] = useState<SemanticEstimate | null>(null)
@@ -38,7 +45,11 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
 
   const onSettingsRef = useRef(onSettings)
   onSettingsRef.current = onSettings
-  const apply = useCallback((s: ProjectAiSettings) => { setSettings(s); onSettingsRef.current?.(s) }, [])
+  const apply = useCallback((s: ProjectAiSettings) => {
+    setSettings(s)
+    if (s.provider !== undefined) setDirectProvider(s.provider ?? null)
+    onSettingsRef.current?.(s)
+  }, [])
   useEffect(() => {
     window.nexgraph.semantic.getSettings(projectId).then(apply, (e) => setError(errorMsg(e)))
   }, [projectId, apply])
@@ -58,9 +69,29 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
     setError(null)
     try { await fn() } catch (e) { setError(msg('Không chạy được: {error}', { error: errorMsg(e) })) } finally { setBusy(false) }
   }
-  const enable = () => act(async () => apply(await window.nexgraph.semantic.setSettings(projectId, { enabled: true, transport, model: null })))
-  const agreeNewModel = () => act(async () => apply(await window.nexgraph.semantic.setSettings(projectId,
-    { enabled: true, transport: settings?.transport ?? 'app', model: null })))
+  const enable = () => act(async () => apply(await window.nexgraph.semantic.setSettings(projectId, {
+    enabled: true,
+    transport,
+    model: null,
+    ...(transport === 'direct' && directProvider ? { provider: directProvider } : {})
+  })))
+  const changeDirectProvider = (next: SemanticProvider) => {
+    setDirectProvider(next)
+    if (settings?.enabled && settings.transport === 'direct') {
+      void act(async () => apply(await window.nexgraph.semantic.setSettings(projectId, {
+        enabled: true,
+        transport: 'direct',
+        model: settings.model,
+        provider: next
+      })))
+    }
+  }
+  const agreeNewModel = () => act(async () => apply(await window.nexgraph.semantic.setSettings(projectId, {
+    enabled: true,
+    transport: settings?.transport ?? 'app',
+    model: null,
+    ...(settings?.transport === 'direct' && settings.provider ? { provider: settings.provider } : {})
+  })))
   const disable = () => act(async () => apply(await window.nexgraph.semantic.setSettings(projectId, { enabled: false, transport: null, model: null })))
   const run = () => act(async () => {
     setResult(null)
@@ -105,12 +136,30 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
             <p>{vi.semantic.enableIntro}</p>
             <label><input type="radio" name="transport" checked={transport === 'app'} onChange={() => setTransport('app')} /> {vi.semantic.transportApp}</label>
             <label><input type="radio" name="transport" checked={transport === 'direct'} onChange={() => setTransport('direct')} /> {vi.semantic.transportDirect}</label>
+            {transport === 'direct' && (
+              <label className="field">
+                <span>{tr('Giao thức REST trực tiếp')}</span>
+                <select aria-label={tr('Giao thức REST trực tiếp')} value={directProvider ?? 'openai_compat'} disabled={busy}
+                  onChange={(e) => setDirectProvider(e.target.value as SemanticProvider)}>
+                  {DIRECT_PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.label()}</option>)}
+                </select>
+              </label>
+            )}
             <label><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> {(fixed && CONSENT_OF(fixed)) || vi.semantic.consent}</label>
           </>
         )}
         {local && <p className="muted">{vi.semantic.sends[target]}</p>}
         {settings?.enabled && (
           <>
+            {!local && settings.transport === 'direct' && (
+              <label className="field">
+                <span>{tr('Giao thức REST trực tiếp')}</span>
+                <select aria-label={tr('Giao thức REST trực tiếp')} value={directProvider ?? settings.provider ?? 'openai_compat'} disabled={busy}
+                  onChange={(e) => changeDirectProvider(e.target.value as SemanticProvider)}>
+                  {DIRECT_PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.label()}</option>)}
+                </select>
+              </label>
+            )}
             {estimate && !local && (model ? <p className="muted">{vi.semantic.provider(model)}</p> : <p className="inline-message warning">{vi.semantic.noModel}</p>)}
             {changed && <p role="alert" className="inline-message warning">{vi.semantic.modelChanged(settings.model ?? '—', model)}
               {' '}<button type="button" disabled={busy} onClick={() => void agreeNewModel()}>{vi.semantic.agreeNewModel}</button></p>}

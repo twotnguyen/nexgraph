@@ -1,6 +1,7 @@
 """Phân tích ngữ nghĩa bằng AI (W9): bật theo dự án, ước tính, chạy job, hàng đợi khối của đường A."""
 from __future__ import annotations
 
+import os
 from contextlib import closing
 from typing import Annotated, Literal, get_args
 
@@ -12,7 +13,7 @@ from nexgraph_engine.pipeline.job_manager import IndexAlreadyRunning, UnknownPro
 from nexgraph_engine.analysis.semantic.chunks import TARGETS, Sources, plan
 from nexgraph_engine.analysis.semantic.run import Request as SemanticRequest
 from nexgraph_engine.analysis.semantic.run import estimate, make_work
-from nexgraph_engine.analysis.semantic.transport import DirectTransport, LlmQueue, check_base_url
+from nexgraph_engine.analysis.semantic.transport import DirectTransport, LlmQueue, ProviderKind, check_base_url
 from nexgraph_engine.indexing.sources import sources_root
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -30,6 +31,8 @@ class DirectBody(BaseModel):
     base_url: str = Field(max_length=2048)
     api_key: str = Field(default="", max_length=8192)  # chỉ giữ trong bộ nhớ của job, không ghi đĩa/log
     model: str = Field(min_length=1, max_length=200)
+    provider: ProviderKind = "openai_compat"
+    track_cost: bool = False
 
 
 class AppBody(BaseModel):
@@ -159,11 +162,21 @@ def semantic_start(project_id: str, body: SemanticBody, request: Request):
         prs = [] if _needs_gh(body) else _prs(body, store, info)
     transport: DirectTransport | LlmQueue
     if body.transport.kind == "direct":
+        env_cost = os.environ.get("NEXGRAPH_COST_LEDGER", "").strip().lower() in ("1", "true", "yes", "on")
+        cost_path = (info.graph_db.parent / "cost.json") if (body.transport.track_cost or env_cost) else None
         try:
             check_base_url(body.transport.base_url)
+            transport = DirectTransport(
+                body.transport.base_url,
+                body.transport.api_key,
+                body.transport.model,
+                provider=body.transport.provider,
+                cost_ledger_path=cost_path,
+                auto_record_cost=False,
+                cost_target=body.targets,
+            )
         except ValueError as exc:
             raise ApiError(400, "bad_url", str(exc)) from exc
-        transport = DirectTransport(body.transport.base_url, body.transport.api_key, body.transport.model)
     else:
         transport = LlmQueue()
     work = make_work(graph_db=info.graph_db, src=_sources(services, info),

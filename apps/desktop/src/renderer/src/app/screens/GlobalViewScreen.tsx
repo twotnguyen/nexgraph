@@ -3,7 +3,7 @@ import type { GlobalGraph, GlobalSearchHit } from '@nexgraph/contracts/graph-typ
 import { GraphCanvas } from '../../features/graph/GraphCanvas'
 import { kindLabel } from '../../features/graph/kindStyle'
 import { Icon } from '../../shared/ui/icons'
-import { vi } from '../../i18n/strings'
+import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import './global-view.css'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -63,6 +63,17 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
     }
   }
 
+  async function copyGlobalMcp() {
+    setError(null)
+    try {
+      const { stdio } = await window.nexgraph.mcp.globalConfig()
+      await navigator.clipboard.writeText(stdio)
+      setNotice(msg('Đã sao chép cấu hình MCP toàn cục (--global --data-dir)'))
+    } catch (err) {
+      setError(errorMsg(err))
+    }
+  }
+
   // Cùng một đối tượng giữa các lần vẽ: GraphCanvas xếp lại bố cục mỗi khi overlay đổi.
   const overlay = useMemo(() => graph && { nodes: graph.nodes, edges: graph.edges }, [graph])
   const names = graph?.projects.map((p) => p.name).join(', ')
@@ -75,6 +86,9 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
         <h1>{vi.globalGraph.view}</h1>
         <span className="global-names" title={names}>{names ? `${names} · ${vi.globalGraph.readOnly}` : vi.globalGraph.readOnly}</span>
         <span className="global-count">{graph ? vi.globalGraph.crossEdges(cross) : vi.globalGraph.loading}</span>
+        <button type="button" className="global-export" onClick={() => void copyGlobalMcp()}>
+          <Icon name="plug" size={14} /> {tr('Sao chép cấu hình MCP toàn cục (--global --data-dir)')}
+        </button>
         <button type="button" className="global-export" disabled={exporting || !graph} onClick={() => void exportMerged()}>
           <Icon name="export" size={14} /> {vi.globalGraph.export}
         </button>

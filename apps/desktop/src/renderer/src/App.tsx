@@ -292,6 +292,7 @@ export default function App() {
           <WorkspaceScreen key={`${workspace.project.project_id}:${workspace.tab ?? 'arch'}`} project={workspace.project} hidden={settingsOpen}
             initialTab={workspace.tab} initialLayerId={workspace.initialLayerId} initialCommand={workspace.initialCommand} onOpenSettings={openSettings} onOpenProject={enterProject}
             onOpenProjects={() => setScreen({ name: 'projects' })}
+            onReindex={(options) => setScreen({ name: 'indexing', project: workspace.project, subdir: null, options, rebuild: true })}
             onBack={() => setScreen({ name: 'overview', project: workspace.project })} />
         </CommandsEnabled>
       )}

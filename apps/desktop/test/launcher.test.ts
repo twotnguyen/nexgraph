@@ -101,9 +101,25 @@ describe('startEngine', () => {
     expect(env.NEXGRAPH_TOKEN).toBe('token-mới')
     expect(env.PYTHONNOUSERSITE).toBe('1')
     expect(env.PYTHONUTF8).toBe('1')
+    expect(env.PYTHONHASHSEED).toBe('0')
     for (const key of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'SSH_AUTH_SOCK', 'NPM_TOKEN',
       'OPENAI_API_KEY', 'PYTHONPATH', 'PYTHONHOME', 'NODE_OPTIONS', 'LD_PRELOAD']) {
       expect(env, key).not.toHaveProperty(key)
+    }
+  })
+
+  it('W1.2 [N2-E2-hashseed-frozen]: ghim PYTHONHASHSEED=0 kể cả chế độ đóng gói PyInstaller và khi nguồn đặt seed khác', async () => {
+    const devEnv = engineEnv({ PATH: '/usr/bin', PYTHONHASHSEED: 'random' }, {}, false)
+    const pkgEnv = engineEnv({ PATH: '/usr/bin', PYTHONHASHSEED: '42', NEXGRAPH_SMOKE: '1' }, {}, true)
+    expect(devEnv.PYTHONHASHSEED).toBe('0')
+    expect(pkgEnv.PYTHONHASHSEED).toBe('0')
+    expect(pkgEnv).not.toHaveProperty('NEXGRAPH_SMOKE')
+    const h = await run('ok', { isPackaged: true })
+    try {
+      const spawnedEnv = (vi.mocked(spawn).mock.calls.at(-1)![2] as { env: NodeJS.ProcessEnv }).env
+      expect(spawnedEnv.PYTHONHASHSEED).toBe('0')
+    } finally {
+      await h.stop()
     }
   })
 

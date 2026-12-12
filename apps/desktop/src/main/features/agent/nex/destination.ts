@@ -3,6 +3,16 @@ import type { AiConsentTarget, NexConsentTarget } from '@nexgraph/contracts/agen
 import type { AgentAccounts } from '../session'
 import type { NexProvider } from './config'
 
+/** [NEX-appkey-compat]: ánh xạ provider built-in không tương thích OpenAI sang loại API gốc của nó. */
+const NATIVE_BUILTIN_API: Readonly<Record<string, string>> = {
+  anthropic: 'anthropic',
+  google: 'google'
+}
+const NATIVE_BUILTIN_BASE_URL: Readonly<Record<string, string>> = {
+  anthropic: 'https://api.anthropic.com/v1',
+  google: 'https://generativelanguage.googleapis.com/v1beta'
+}
+
 /** `baseUrl` ổn định cho tài khoản đăng nhập trong sidecar OpenCode. */
 export const nexAccountEndpoint = (provider: string): string => `nex-account:${provider}`
 /** `baseUrl` ổn định cho tầng model miễn phí OpenCode chưa đăng nhập. */
@@ -16,6 +26,8 @@ export type NexDestinationSource = {
   nexProviderFor(selected: { provider: string; id: string } | null): NexProvider | null
   nexProvider(): NexProvider | null
   isFreeOpencodeModel?(selected: { provider: string; id: string } | null): boolean
+  hasUsableBuiltinKey?(providerId: string): boolean
+  isUsingOAuth?(providerId: string): boolean
   accountIdentityFor?(provider: string): string | undefined
 } & Pick<AgentAccounts, 'getSelectedModel' | 'hasConsent'> & Partial<AgentAccounts>
 
@@ -53,6 +65,19 @@ export function nexDestination(a: NexDestinationSource): NexDestination | null {
       runtime: 'nex',
       provider: selected.provider,
       baseUrl: known.baseUrl,
+      model: selected.id,
+      account: false,
+      ...(accountId ? { accountId } : {})
+    }
+  }
+  // [NEX-appkey-compat]: built-in Anthropic/Google có API key trong safeStorage (không OAuth) đi qua
+  // endpoint gốc của provider đó ngay cả khi danh mục sidecar chưa nạp xong.
+  const nativeUrl = NATIVE_BUILTIN_BASE_URL[selected.provider]
+  if (nativeUrl && a.hasUsableBuiltinKey?.(selected.provider) && !a.isUsingOAuth?.(selected.provider)) {
+    return {
+      runtime: 'nex',
+      provider: selected.provider,
+      baseUrl: nativeUrl,
       model: selected.id,
       account: false,
       ...(accountId ? { accountId } : {})
@@ -134,7 +159,7 @@ export function nexAgentAccounts<T extends NexDestinationSource>(a: T, consent: 
   const modelOf = (dest: NexDestination) => {
     const info = known(dest)
     return {
-      api: 'openai-completions',
+      api: NATIVE_BUILTIN_API[dest.provider] ?? 'openai-completions',
       reasoning: false,
       input: ['text', 'image'] as ('text' | 'image')[],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

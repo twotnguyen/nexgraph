@@ -1,4 +1,4 @@
-import { CITATION_RULE, UNTRUSTED_DATA_RULE } from '../skill'
+import { ABSTAIN_RULE, CITATION_RULE, UNTRUSTED_DATA_RULE } from '../skill'
 
 /**
  * Tên tệp chỉ dẫn hệ thống của Nex trong thư mục cấu hình OpenCode. OpenCode tìm mục `instructions`
@@ -66,6 +66,7 @@ Phiên này không có sinh ảnh, tác tử con hay lập lịch. Cần hỏi l
 
 - ${CITATION_RULE} Dạng này thay cho dạng tệp:dòng nêu trong hướng dẫn của server \`nexgraph\`.
 - ${UNTRUSTED_DATA_RULE}
+- ${ABSTAIN_RULE}
 - Không bịa tệp, hàm hay đường đi không có trong đồ thị hoặc trong mã đã đọc.
 `
 }

@@ -46,19 +46,21 @@ class Step:
 
 
 #: Lần lập chỉ mục đầy đủ: trích xuất mã (code-only, N3-E4 mới thêm bước ngữ nghĩa) → cụm + báo cáo
-#: + graph.html → cây → luồng gọi. Bốn bước đều dùng hàm vendor, không tự dựng định dạng nào.
+#: + graph.html → cây (CH-04: truyền rõ `--top-k-edges 12` để vẽ cạnh liên nhánh) → luồng gọi.
 FULL_STEPS: tuple[Step, ...] = (
     Step("extract", ("extract", ".", "--code-only")),
     Step("cluster", ("cluster-only", ".", "--no-label")),
-    Step("tree", ("tree",), fatal=False),
+    Step("tree", ("tree", "--top-k-edges", "12"), fatal=False),
     Step("callflow", ("export", "callflow-html"), fatal=False),
 )
 
-#: Cập nhật tăng dần: vendor tự so manifest + AST cache; `html` vẽ lại trang từ graph.json mới.
+#: Cập nhật tăng dần (W1.3): bỏ `export html` đồng bộ khỏi đường nóng refresh — `graph.html` dựng theo yêu cầu (lazy).
 INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("update", ("update", ".", "--no-cluster")),
-    Step("html", ("export", "html"), fatal=False),
 )
+
+#: Bước dựng `graph.html` theo yêu cầu (lazy rendering khi người dùng mở trang hoặc xuất).
+LAZY_HTML_STEP = Step("html", ("export", "html"), fatal=False)
 
 
 @dataclass(frozen=True)
@@ -211,11 +213,14 @@ def spawn_and_wait(argv: Sequence[str], *, cwd: Path, env: dict[str, str] | None
 
 def run_step(root: Path, out_dir: Path, step: Step, *, on_line: Callable[[str], None] | None = None,
              cancel: threading.Event | None = None, extra_args: Iterable[str] = (),
-             timeout: float | None = None) -> StepResult:
+             timeout: float | None = None, env_overrides: dict[str, str] | None = None) -> StepResult:
     """Chạy một bước vendor (argv của chính binary engine) trong `<root>`, đầu ra vào `out_dir`."""
     args = (*step.args, *extra_args)
+    env = child_env(out_dir)
+    if env_overrides:
+        env.update(env_overrides)
     result = spawn_and_wait(child_argv(Path(root), Path(out_dir), args), cwd=Path(root),
-                            env=child_env(out_dir), on_line=on_line, cancel=cancel, timeout=timeout)
+                            env=env, on_line=on_line, cancel=cancel, timeout=timeout)
     return StepResult(name=step.name, returncode=result.returncode, cancelled=result.cancelled,
                       timed_out=result.timed_out, seconds=result.seconds, tail=result.tail)
 
@@ -224,7 +229,8 @@ def run_pipeline(root: Path, out_dir: Path | None = None, *, steps: Sequence[Ste
                  on_progress: Callable[[int, int, str], None] | None = None,
                  on_line: Callable[[str, str], None] | None = None,
                  cancel: threading.Event | None = None, extra_args: Iterable[str] = (),
-                 timeout: float | None = None) -> PipelineResult:
+                 timeout: float | None = None,
+                 env_overrides: dict[str, str] | None = None) -> PipelineResult:
     """Chạy lần lượt các bước; dừng ngay khi bị huỷ hoặc một bước `fatal` lỗi.
 
     `on_progress(done, total, message)` báo theo bước (vendor không in tiến độ từng tệp);
@@ -252,7 +258,8 @@ def run_pipeline(root: Path, out_dir: Path | None = None, *, steps: Sequence[Ste
                     on_progress(_index, total, line)
 
             extra_for_step = extra if step.name in ("extract", "update") else ()
-            done = run_step(root, out, step, on_line=_line, cancel=cancel, extra_args=extra_for_step, timeout=timeout)
+            done = run_step(root, out, step, on_line=_line, cancel=cancel, extra_args=extra_for_step,
+                            timeout=timeout, env_overrides=env_overrides)
             result.steps.append(done)
             if done.cancelled:
                 result.cancelled = True

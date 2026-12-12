@@ -11,23 +11,39 @@ import { isVirtualSource } from './virtualSource'
 const breakablePath = (file: string) =>
   file.split('/').flatMap((part, index, parts) => (index < parts.length - 1 ? [`${part}/`, <wbr key={parts.slice(0, index + 1).join('/')} />] : [part]))
 
-/** Bậc, cụm và cạnh vào/ra theo loại như `explain`: engine đã nhóm sẵn, phần quá 20 node gom theo tệp. */
+/** Bậc, cụm và cạnh vào/ra theo loại như `explain`: engine đã nhóm sẵn, phần quá 20 node gom theo tệp; hỗ trợ Xem tất cả (limit=200). */
 function Explain({ projectId, node, onOpenNode }: { projectId: string; node: GraphNode; onOpenNode?: (n: GraphNode) => void }) {
   const [info, setInfo] = useState<NodeExplain | null | 'error'>(null)
+  const [showAll, setShowAll] = useState(false)
+  useEffect(() => {
+    void projectId
+    void node.id
+    setShowAll(false)
+  }, [projectId, node.id])
   useEffect(() => {
     let alive = true
     setInfo(null)
-    window.nexgraph.graph
-      .explain(projectId, node.id)
+    const req = showAll
+      ? window.nexgraph.graph.explain(projectId, node.id, { limit: 200 })
+      : window.nexgraph.graph.explain(projectId, node.id)
+    req
       .then((r) => alive && setInfo(r))
       .catch(() => alive && setInfo('error'))
     return () => {
       alive = false
     }
-  }, [projectId, node.id])
+  }, [projectId, node.id, showAll])
+  const hasMore = info !== null && info !== 'error' && info.groups.some((g) => g.more_by_file.length > 0 || g.total > g.nodes.length)
   return (
     <section className="explain">
-      <h4>{vi.explain.title}</h4>
+      <div className="explain-head">
+        <h4>{vi.explain.title}</h4>
+        {(hasMore || showAll) && (
+          <button type="button" className="link small" onClick={() => setShowAll((v) => !v)}>
+            {showAll ? tr('Thu gọn') : tr('Xem tất cả')}
+          </button>
+        )}
+      </div>
       {info === null && <p className="muted">{vi.explain.loading}</p>}
       {info !== null && info !== 'error' && <p className="muted small">{vi.explain.summary(info.degree, info.community?.label ?? null)}</p>}
       {(info === 'error' || info?.groups.length === 0) && <p className="muted">{vi.explain.none}</p>}

@@ -91,4 +91,22 @@ describe('PrsView', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }))
     expect(await screen.findByText('Đã duyệt')).toBeInTheDocument()
   })
+
+  it('CH-19: lọc pull request theo state, base và wrongBase', async () => {
+    const listFn = vi.fn(async () => list)
+    installNexgraph({ prs: { list: listFn } })
+    render(<PrsView projectId="p1" onOpenNode={vi.fn()} />)
+    expect(await screen.findByText('Đã duyệt')).toBeInTheDocument()
+    expect(listFn).toHaveBeenLastCalledWith('p1')
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái PR' }), 'closed')
+    expect(listFn).toHaveBeenLastCalledWith('p1', { state: 'closed' })
+
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Lọc theo nhánh gốc' }), 'develop')
+    await userEvent.click(screen.getByRole('button', { name: 'Áp dụng' }))
+    expect(listFn).toHaveBeenLastCalledWith('p1', { state: 'closed', base: 'develop' })
+
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Chỉ sai nhánh gốc' }))
+    expect(listFn).toHaveBeenLastCalledWith('p1', { state: 'closed', base: 'develop', wrongBase: true })
+  })
 })

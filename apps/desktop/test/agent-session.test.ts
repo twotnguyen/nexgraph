@@ -422,7 +422,7 @@ describe('AgentService durable conversations and task limits', () => {
     expect(fork.execution).toEqual({ policy: 'review', allowCommands: false })
     await svc.prompt('p1', 'dans la branche', TARGET)
     expect(sessions.at(-1)!.spec.sessionManager!.buildSessionContext().messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'user', content: 'question originale' })
+      expect.objectContaining({ role: 'user', content: expect.stringContaining('question originale') })
     ]))
     expect((await svc.switchSession('p1', source.session!.id)).messages.map((message) => message.text)).toEqual(source.messages.map((message) => message.text))
   })
@@ -496,6 +496,7 @@ describe('AgentService durable conversations and task limits', () => {
     svc.setMode('p1', 'ask')
     await svc.prompt('p1', 'hỏi', TARGET)
     expect(seen.at(-1)).not.toContain(modeInstruction('plan'))
+    expect(seen.at(-1)).toContain(modeInstruction('ask'))
   })
 
   it('isolates history when resolved provider credentials change despite the same synchronous identity', async () => {

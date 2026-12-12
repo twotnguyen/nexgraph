@@ -37,6 +37,16 @@ describe('IndexingScreen', () => {
     act(() => setLocale('vi'))
   })
 
+  it('CH-08: hiển thị danh sách đường dẫn unreadable_paths mở rộng được khi quét xong', async () => {
+    const h = setup()
+    await waitFor(() => expect(h.api.index.start).toHaveBeenCalled())
+    emit(h, progress('done', 10, 10, { result: { unreadable_count: 2, unreadable_paths: ['locked/a.py', 'locked/b.py'] } }))
+    const toggle = await screen.findByText('Xem danh sách đường dẫn bị bỏ qua')
+    await userEvent.click(toggle)
+    expect(screen.getByText('locked/a.py')).toBeInTheDocument()
+    expect(screen.getByText('locked/b.py')).toBeInTheDocument()
+  })
+
   it('M1: không hiện câu Việt thô của engine khi đã có cảnh báo mục không đọc được', async () => {
     const h = installNexgraph()
     function Harness() { useLocale(); return <IndexingScreen project={project()} onExplore={() => {}} /> }

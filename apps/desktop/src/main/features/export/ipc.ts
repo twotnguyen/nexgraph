@@ -40,9 +40,9 @@ export function registerExportIpc(ctx: IpcContext): void {
     if (!dir) throw new AgentError('bad_param', 'Chưa chọn thư mục lưu kết quả xuất')
     // Chỉ nhận đúng hai giá trị; tham số lạ của renderer không được chuyển xuống engine.
     const result = await (lang === 'vi' || lang === 'en' ? api().exportGraph(pid, format, scope, dir, lang) : api().exportGraph(pid, format, scope, dir))
-    // HTML mở được khi không có mạng (MIN-P1a): thư viện chép kèm thay cho CDN. Phần phụ: lỗi ở đây
-    // không làm hỏng lần xuất, tệp giữ URL CDN như trước.
-    if (format === 'html' || format === 'callflow_html') {
+    // HTML mở được khi không có mạng (MIN-P1a, CH-19): thư viện chép kèm thay cho CDN (gồm cả `tree_html`).
+    // Phần phụ: lỗi ở đây không làm hỏng lần xuất, tệp giữ URL CDN như trước.
+    if (format === 'html' || format === 'callflow_html' || format === 'tree_html') {
       try {
         // Chỉ sửa tệp nằm trong thư mục xuất đã chọn, không tin danh sách engine trả về.
         await bundleOfflineLibs(result.files.filter((file) => isWithin(dir, file)), graphPagesLibsDir())

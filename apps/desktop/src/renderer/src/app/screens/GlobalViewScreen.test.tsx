@@ -59,4 +59,18 @@ describe('GlobalViewScreen', () => {
     render(<GlobalViewScreen projectIds={['pa']} onBack={() => {}} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('hỏng')
   })
+
+  it('CH-09: sao chép cấu hình MCP toàn cục (--global --data-dir) từ màn Xem chung', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const { api } = installNexgraph({
+      globalGraph: { graph: vi.fn(async () => ({ projects: [{ project_id: 'pa', name: 'thư viện' }], nodes: [], edges: [], truncated: false, skipped: [] })) },
+      mcp: { globalConfig: vi.fn(async () => ({ stdio: '{"global":true}' })) }
+    })
+    render(<GlobalViewScreen projectIds={['pa']} onBack={() => {}} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép cấu hình MCP toàn cục (--global --data-dir)' }))
+    expect(api.mcp.globalConfig).toHaveBeenCalledOnce()
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('{"global":true}'))
+    expect(await screen.findByRole('status')).toHaveTextContent('Đã sao chép cấu hình MCP toàn cục (--global --data-dir)')
+  })
 })

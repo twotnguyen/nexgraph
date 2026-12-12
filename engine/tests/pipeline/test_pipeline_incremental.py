@@ -57,6 +57,14 @@ def test_refresh_reloads_only_the_changed_file(api, indexed_pipeline):
         # Tệp không đổi giữ nguyên khoá chính (không bị nạp lại) và nút tệp app.py giữ nguyên id.
         assert store.node_ids_of_file("util.ts") == util_before
         assert store.pk_of("app.py#file") == app_file_pk
+
+        # W1.3: refresh không dựng lại `graph.html` đồng bộ trên đường nóng — đánh dấu stale và dựng theo yêu cầu (lazy).
+        from nexgraph_engine.pipeline.refresh import ensure_graph_html, is_graph_html_stale
+
+        assert is_graph_html_stale(root / ".nexgraph") is True
+        assert "zzz_added" not in html.read_text(encoding="utf-8")
+        ensure_graph_html(store, root / ".nexgraph", root.name, lang="vi")
+        assert is_graph_html_stale(root / ".nexgraph") is False
     finally:
         conn.close()
     assert "zzz_added" in html.read_text(encoding="utf-8")

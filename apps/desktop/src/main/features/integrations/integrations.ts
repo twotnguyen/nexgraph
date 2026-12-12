@@ -12,24 +12,35 @@
 // argument quoting, and NexGraph MCP/skill integration across 21 external agent platforms.
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import type { AgentId, IntegrationOptions, IntegrationPart, IntegrationPlan } from '@nexgraph/contracts/integration-types'
-import { skillMarkdown } from '../agent/skill'
+import type { AgentId, IntegrationOptions, IntegrationPart, IntegrationPlan, IntegrationScope } from '@nexgraph/contracts/integration-types'
+import { ABSTAIN_RULE, CITATION_RULE, UNTRUSTED_DATA_RULE, skillMarkdown } from '../agent/skill'
 import { PYTHON_ENV_GUARD } from '../../platform/engine/python-env'
 import type { EngineCommand } from '../../platform/engine/launcher'
 import { resolveInside } from '../../platform/project-fs'
 
-export type { AgentId, IntegrationOptions, IntegrationPlan }
+export type { AgentId, IntegrationOptions, IntegrationPlan, IntegrationScope }
 
 type Json = Record<string, unknown>
 type Status = IntegrationPlan['status']
-interface Ctx { root: string; cmd: EngineCommand; dataDir: string; strict: boolean }
+interface Ctx {
+  /** Gốc thư mục nơi ghi tệp (thư mục dự án ở scope `project`, hoặc thư mục home người dùng ở scope `user`). */
+  root: string
+  /** Gốc dự án đang mở (dùng cho `--project` của MCP dự án và hook-guard). */
+  projectRoot: string
+  cmd: EngineCommand
+  dataDir: string
+  strict: boolean
+  scope: IntegrationScope
+}
 /** Kết quả tính trên nội dung hiện tại của tệp (null = chưa có tệp). */
 interface Result { status: Status; after: string; snippet: string }
 interface Part {
   part: IntegrationPart
+  referenceName?: string
   rel: (root: string) => string
   install: (text: string | null, ctx: Ctx) => Result
   remove: (text: string | null, ctx: Ctx) => Result
@@ -56,7 +67,10 @@ const parseObject = (text: string | null): Json | null => {
 }
 /** Ghi lại phần còn lại sau khi bỏ mục NexGraph. Tệp còn rỗng vẫn giữ là {}: không phân biệt được với tệp {} người dùng có từ trước. */
 const rewrite = (root: Json, snippet: string): Result => ({ status: 'remove', after: json(root), snippet })
-const mcpArgs = (c: Ctx): string[] => [...c.cmd.args, 'mcp', '--project', c.root, '--data-dir', c.dataDir]
+const mcpArgs = (c: Ctx): string[] =>
+  c.scope === 'user'
+    ? [...c.cmd.args, 'mcp', '--global', '--data-dir', c.dataDir]
+    : [...c.cmd.args, 'mcp', '--project', c.projectRoot, '--data-dir', c.dataDir]
 
 // ---- MCP ------------------------------------------------------------------------------------------------
 // Đối chiếu nguồn chính thức và giới hạn schema: docs/install-notes.md §Tích hợp trợ lý AI.
@@ -72,7 +86,7 @@ const MCP_JSON: Record<Exclude<McpAgent, 'codex'>, { rel: (root: string) => stri
   kiro: { rel: () => join('.kiro', 'settings', 'mcp.json'), key: 'mcpServers', entry: (c, a) => ({ command: c.command, args: a, env: envGuard() }) }
 }
 
-function mcpJsonPart(agent: Exclude<McpAgent, 'codex'>): Part {
+function mcpJsonPart(agent: Exclude<McpAgent, 'codex'>, relOverride?: (root: string) => string): Part {
   const spec = MCP_JSON[agent]
   const snippetFor = (entry: Json, nested: boolean): string =>
     JSON.stringify({ [spec.key]: nested ? { servers: { nexgraph: entry } } : { nexgraph: entry } }, null, 2)
@@ -82,7 +96,7 @@ function mcpJsonPart(agent: Exclude<McpAgent, 'codex'>): Part {
   })
   return {
     part: 'mcp',
-    rel: spec.rel,
+    rel: relOverride ?? spec.rel,
     install(text, c) {
       const entry = spec.entry(c.cmd, mcpArgs(c))
       const defaultSnippet = snippetFor(entry, agent === 'opencode')
@@ -182,7 +196,63 @@ function ownedPart(part: IntegrationPart, rel: string, content: () => string): P
 }
 const withFrontmatter = (front: string) => (): string => `---\n${front}\n---\n\n${rulesBody().trimStart()}\n`
 
-// ---- Skill ----------------------------------------------------------------------------------------------
+// ---- Skill & Progressive References (W5 1A, sạch thương hiệu NexGraph) ---------------------------------
+export interface ProgressiveReferenceDoc {
+  name: string
+  content: string
+}
+
+/** Bộ tài liệu tham chiếu tiến dần `references/*.md` (clean-room, 100% thương hiệu NexGraph). */
+export const PROGRESSIVE_REFERENCES: readonly ProgressiveReferenceDoc[] = Object.freeze([
+  {
+    name: 'workflow.md',
+    content: `# Quy trình tra cứu ưu tiên đồ thị NexGraph
+
+1. **Định vị trước khi đọc tệp thô:** bắt đầu bằng \`nexgraph_explore\` (hoặc \`get_context\` / \`search\` / \`query_graph\`) để lấy đúng tệp và khoảng dòng liên quan.
+2. **Đọc mã có đích:** dùng \`read_code\` cho khoảng dòng đồ thị chỉ ra, chỉ dùng \`read_file\` / \`grep\` khi cần kiểm tra văn bản ngoài đồ thị.
+3. **Đánh giá tác động trước khi sửa:** luôn gọi \`get_impact\`, \`affected\` và \`tests_for\` cho các nút dự kiến chỉnh sửa.
+4. **Kiểm độ mới:** nếu \`graph_stats\` báo \`stale=true\`, đối chiếu lại trực tiếp nội dung tệp hiện tại trước khi kết luận.
+`
+  },
+  {
+    name: 'mcp-tools.md',
+    content: `# Công cụ & Tài nguyên MCP của NexGraph
+
+## Nhóm công cụ chỉ đọc chính
+- **Khám phá ngữ cảnh:** \`nexgraph_explore\`, \`get_context\`, \`query_graph\`, \`search\`, \`find\`.
+- **Cấu trúc & quan hệ:** \`get_node\`, \`get_neighbors\`, \`get_callers\`, \`shortest_path\`, \`get_community\`, \`god_nodes\`, \`get_architecture\`, \`get_arch_pattern\`.
+- **Luồng & tác động:** \`list_flows\`, \`trace_flow\`, \`get_impact\`, \`affected\`, \`tests_for\`.
+- **Review PR & đa kho:** \`list_prs\`, \`get_pr_impact\`, \`triage_prs\`, \`review_status\`, \`list_repositories\` (khi chạy \`--global\`).
+- **Bộ nhớ:** \`recall\` (chỉ đọc), \`remember\` (chỉ gọi khi người dùng yêu cầu ghi nhớ).
+
+## 6 tài nguyên MCP (\`nexgraph://\`)
+- \`nexgraph://report\` · \`nexgraph://stats\` · \`nexgraph://god-nodes\`
+- \`nexgraph://surprises\` · \`nexgraph://questions\` · \`nexgraph://audit\`
+`
+  },
+  {
+    name: 'impact-and-flows.md',
+    content: `# Truy vết luồng thực thi & phân tích vùng ảnh hưởng trong NexGraph
+
+- Dùng \`list_flows\` để xem các điểm vào (\`main\`, \`route\`, \`cli\`, \`event\`) rồi gọi \`trace_flow\` theo ID luồng.
+- Trước khi đổi chữ ký hoặc hành vi hàm, gọi \`get_impact\` (lan truyền 2-hop) hoặc \`affected\` (truy vết ngược theo loại quan hệ và độ sâu).
+- Gọi \`tests_for\` để xác định tệp kiểm thử liên quan trực tiếp và phát hiện khoảng trống kiểm thử (\`test_gaps\`).
+- Phân biệt rõ mức độ tin cậy của cạnh (\`EXTRACTED\`, \`INFERRED\`, \`AMBIGUOUS\`) khi giải thích mối phụ thuộc.
+`
+  },
+  {
+    name: 'memory-and-abstain.md',
+    content: `# Trích dẫn, Bộ nhớ dự án & Quy tắc Abstain (NexGraph)
+
+- ${CITATION_RULE}
+- ${UNTRUSTED_DATA_RULE}
+- ${ABSTAIN_RULE}
+- Dùng \`recall\` trước các câu hỏi kiến trúc hoặc quyết định kỹ thuật để kiểm tra bài học/quyết định đã lưu trong dự án.
+- Chỉ gọi \`remember\` khi người dùng yêu cầu lưu rõ ràng (không gọi trong chế độ chỉ đọc).
+`
+  }
+])
+
 const SKILL_NAME_RE = /^---\r?\n(?:.*\r?\n)*?name:\s*nexgraph\s*\r?\n/
 function skillPart(dir: string): Part {
   return {
@@ -202,6 +272,21 @@ function skillPart(dir: string): Part {
   }
 }
 
+function referenceParts(dir: string): Part[] {
+  return PROGRESSIVE_REFERENCES.map((ref) => ({
+    part: 'skill' as const,
+    referenceName: ref.name,
+    rel: () => join(dir, 'nexgraph', 'references', ref.name),
+    install(text) {
+      if (text === null) return { status: 'new', after: ref.content, snippet: ref.content }
+      return text === ref.content ? same(text, ref.content) : { status: 'update', after: ref.content, snippet: ref.content }
+    },
+    remove(text) {
+      return text === null ? same('', ref.content) : del(ref.content)
+    }
+  }))
+}
+
 // ---- Hook nhắc dùng graph ---------------------------------------------------------------------------------
 // SEC-10: Bọc "..." an toàn cho POSIX (`$`, `` ` ``, `"`, `\`) và Windows (escape `\"`, gấp đôi `\` trước `"`,
 // và phá mở rộng `%VAR%` của cmd.exe bằng `"^%"`).
@@ -219,7 +304,7 @@ export function quoteHookArg(s: string, platform: NodeJS.Platform = process.plat
 }
 const sh = (s: string): string => quoteHookArg(s)
 const guardCommand = (c: Ctx, kind: string, strict: boolean): string =>
-  [c.cmd.command, ...c.cmd.args, 'hook-guard', kind, '--project', c.root, '--data-dir', c.dataDir].map(sh).join(' ') + (strict ? ' --strict' : '')
+  [c.cmd.command, ...c.cmd.args, 'hook-guard', kind, '--project', c.projectRoot, '--data-dir', c.dataDir].map(sh).join(' ') + (strict ? ' --strict' : '')
 /** Lệnh của NexGraph: hook-guard có --project (lệnh của công cụ khác không có). */
 const isOurCommand = (h: unknown): boolean =>
   isObject(h) && typeof h.command === 'string' && h.command.includes(' hook-guard ') && h.command.includes(' --project ')
@@ -378,9 +463,64 @@ const PLATFORMS: Record<AgentId, Part[]> = {
   agents: agentsMd(join('.agents', 'skills'))
 }
 
+/** Thư mục skill tương đối cho mỗi nền tảng (dùng để gắn `references/*.md` cho cả scope project lẫn user). */
+const PROJECT_SKILL_DIRS: Partial<Record<AgentId, string>> = {
+  claude: join('.claude', 'skills'),
+  codex: join('.codex', 'skills'),
+  gemini: join('.gemini', 'skills'),
+  opencode: join('.opencode', 'skills'),
+  kilo: join('.kilo', 'skills'),
+  aider: '.aider',
+  amp: join('.agents', 'skills'),
+  vscode: join('.copilot', 'skills'),
+  claw: join('.openclaw', 'skills'),
+  droid: join('.factory', 'skills'),
+  trae: join('.trae', 'skills'),
+  'trae-cn': join('.trae-cn', 'skills'),
+  antigravity: join('.agents', 'skills'),
+  hermes: join('.hermes', 'skills'),
+  kiro: join('.kiro', 'skills'),
+  pi: join('.pi', 'skills'),
+  devin: join('.devin', 'skills'),
+  codebuddy: join('.codebuddy', 'skills'),
+  kimi: join('.kimi', 'skills'),
+  agents: join('.agents', 'skills')
+}
+
+const USER_OPENCODE_DIR = join('.config', 'opencode')
+const USER_SKILL_DIRS: Partial<Record<AgentId, string>> = {
+  ...PROJECT_SKILL_DIRS,
+  opencode: join(USER_OPENCODE_DIR, 'skills')
+}
+
+const userAgentsMd = (dir: string, skillDir: string): Part[] => [blockPart(join(dir, 'AGENTS.md')), skillPart(skillDir)]
+const USER_PLATFORMS: Record<AgentId, Part[]> = {
+  claude: [mcpJsonPart('claude', () => '.claude.json'), blockPart(join('.claude', 'CLAUDE.md')), skillPart(join('.claude', 'skills')), hooksPart(join('.claude', 'settings.json'), 'PreToolUse', preToolUse)],
+  codex: [codexPart, ...userAgentsMd('.codex', join('.codex', 'skills'))],
+  gemini: [mcpJsonPart('gemini'), blockPart(join('.gemini', 'GEMINI.md')), skillPart(join('.gemini', 'skills')), hooksPart(join('.gemini', 'settings.json'), 'BeforeTool', beforeTool)],
+  cursor: [mcpJsonPart('cursor'), ownedPart('rules', join('.cursor', 'rules', 'nexgraph.mdc'), withFrontmatter('description: Đồ thị tri thức NexGraph toàn người dùng\nalwaysApply: true'))],
+  opencode: [mcpJsonPart('opencode', () => join(USER_OPENCODE_DIR, 'opencode.json')), ...userAgentsMd(USER_OPENCODE_DIR, join(USER_OPENCODE_DIR, 'skills')), ownedPart('hook', join(USER_OPENCODE_DIR, 'plugins', 'nexgraph.js'), () => OPENCODE_PLUGIN)],
+  kilo: [...userAgentsMd('.kilo', join('.kilo', 'skills')), ownedPart('hook', KILO_PLUGIN_REL, () => KILO_PLUGIN), kiloRegisterPart],
+  aider: userAgentsMd('.aider', '.aider'),
+  amp: userAgentsMd('.agents', join('.agents', 'skills')),
+  vscode: [mcpJsonPart('vscode'), blockPart(join('.copilot', 'copilot-instructions.md')), skillPart(join('.copilot', 'skills'))],
+  claw: userAgentsMd('.openclaw', join('.openclaw', 'skills')),
+  droid: userAgentsMd('.factory', join('.factory', 'skills')),
+  trae: userAgentsMd('.trae', join('.trae', 'skills')),
+  'trae-cn': userAgentsMd('.trae-cn', join('.trae-cn', 'skills')),
+  antigravity: [ownedPart('rules', join('.agents', 'rules', 'nexgraph.md'), withFrontmatter('trigger: always_on\ndescription: Đồ thị tri thức NexGraph toàn người dùng')), skillPart(join('.agents', 'skills'))],
+  hermes: userAgentsMd('.hermes', join('.hermes', 'skills')),
+  kiro: [mcpJsonPart('kiro'), ownedPart('rules', join('.kiro', 'steering', 'nexgraph.md'), withFrontmatter('inclusion: always')), skillPart(join('.kiro', 'skills'))],
+  pi: [skillPart(join('.pi', 'skills'))],
+  devin: [ownedPart('rules', join('.windsurf', 'rules', 'nexgraph.md'), withFrontmatter('trigger: always_on')), skillPart(join('.devin', 'skills'))],
+  codebuddy: [blockPart(join('.codebuddy', 'CODEBUDDY.md')), skillPart(join('.codebuddy', 'skills')), hooksPart(join('.codebuddy', 'settings.json'), 'PreToolUse', preToolUse)],
+  kimi: [skillPart(join('.kimi', 'skills'))],
+  agents: userAgentsMd('.agents', join('.agents', 'skills'))
+}
+
 /**
  * Tính tuần tự qua lớp phủ trong bộ nhớ: hai phần cùng một tệp (MCP + hook của Gemini) cho xem trước khớp kết quả cuối.
- * Plan không ghi gì; resolveInside chặn mọi symlink (kể cả treo, kể cả symlink trung gian) thoát khỏi dự án.
+ * Plan không ghi gì; resolveInside chặn mọi symlink (kể cả treo, kể cả symlink trung gian) thoát khỏi thư mục gốc đích.
  */
 function plan(agent: AgentId, parts: Part[], ctx: Ctx, mode: 'install' | 'remove'): IntegrationPlan[] {
   const overlay = new Map<string, string | null>()
@@ -389,11 +529,19 @@ function plan(agent: AgentId, parts: Part[], ctx: Ctx, mode: 'install' | 'remove
     const text = overlay.has(path) ? (overlay.get(path) ?? null) : existsSync(path) ? readFileSync(path, 'utf8') : null
     const r = p[mode](text, ctx)
     if (r.status !== 'up_to_date' && r.status !== 'invalid') overlay.set(path, r.status === 'delete' ? null : r.after)
-    return { agent, part: p.part, path, exists: text !== null, ...r }
+    return {
+      agent,
+      part: p.part,
+      path,
+      exists: text !== null,
+      ...r,
+      ...(ctx.scope === 'user' ? { scope: 'user' as const } : {}),
+      ...(p.referenceName ? { referenceName: p.referenceName } : {})
+    }
   })
 }
 
-/** Dọn thư mục rỗng còn lại sau khi xoá tệp (vd. `.claude/skills/nexgraph`), dừng ở gốc dự án hoặc thư mục còn tệp. */
+/** Dọn thư mục rỗng còn lại sau khi xoá tệp (vd. `.claude/skills/nexgraph`), dừng ở gốc đích hoặc thư mục còn tệp. */
 function removeEmptyParents(path: string, root: string): void {
   const top = realpathSync.native(root) // đường dẫn trong plan đã là realpath (resolveInside)
   for (let dir = dirname(path); dir !== top && dir.startsWith(top + sep); dir = dirname(dir)) {
@@ -416,20 +564,72 @@ function write(plans: IntegrationPlan[], root: string): IntegrationPlan[] {
   return plans
 }
 
-const partsOf = (agent: AgentId): Part[] => {
+const scopeOf = (opts?: IntegrationOptions): IntegrationScope => (opts?.scope === 'user' ? 'user' : 'project')
+
+const partsOf = (agent: AgentId, opts?: IntegrationOptions): Part[] => {
   // agent đến từ renderer qua IPC: tên lạ thì báo lỗi rõ thay vì TypeError.
   if (!Object.hasOwn(PLATFORMS, agent)) throw Object.assign(new Error(`Không có nền tảng ${String(agent)}`), { code: 'unknown_agent' })
-  return PLATFORMS[agent]
+  const scope = scopeOf(opts)
+  const base = scope === 'user' ? USER_PLATFORMS[agent] : PLATFORMS[agent]
+  // Scope `user` bật sẵn progressive `references/*.md` trừ khi tắt tường minh; scope `project` bật qua `includeReferences: true`
+  // (giữ nguyên hành vi & snapshot mặc định của dự án khi không truyền tuỳ chọn).
+  const wantRefs = opts?.includeReferences === true || (scope === 'user' && opts?.includeReferences !== false)
+  if (!wantRefs) return base
+  const skillDir = scope === 'user' ? USER_SKILL_DIRS[agent] : PROJECT_SKILL_DIRS[agent]
+  return skillDir ? [...base, ...referenceParts(skillDir)] : base
 }
-const ctxOf = (root: string, cmd: EngineCommand, dataDir: string, opts?: IntegrationOptions): Ctx => ({ root, cmd, dataDir, strict: !!opts?.strict })
-export const planPlatform = (agent: AgentId, root: string, cmd: EngineCommand, dataDir: string, opts?: IntegrationOptions): IntegrationPlan[] =>
-  plan(agent, partsOf(agent), ctxOf(root, cmd, dataDir, opts), 'install')
-export const applyPlatform = (agent: AgentId, root: string, cmd: EngineCommand, dataDir: string, opts?: IntegrationOptions): IntegrationPlan[] =>
-  write(planPlatform(agent, root, cmd, dataDir, opts), root)
-export const planUninstall = (agent: AgentId, root: string, cmd: EngineCommand, dataDir: string): IntegrationPlan[] =>
-  plan(agent, partsOf(agent), ctxOf(root, cmd, dataDir), 'remove')
-export const applyUninstall = (agent: AgentId, root: string, cmd: EngineCommand, dataDir: string): IntegrationPlan[] =>
-  write(planUninstall(agent, root, cmd, dataDir), root)
+
+const targetRootOf = (projectRoot: string, scope: IntegrationScope, homeOverride?: string): string =>
+  scope === 'user' ? (homeOverride ?? homedir()) : projectRoot
+
+const ctxOf = (projectRoot: string, cmd: EngineCommand, dataDir: string, opts?: IntegrationOptions, homeOverride?: string): Ctx => {
+  const scope = scopeOf(opts)
+  return { root: targetRootOf(projectRoot, scope, homeOverride), projectRoot, cmd, dataDir, strict: !!opts?.strict, scope }
+}
+
+export const planPlatform = (
+  agent: AgentId,
+  root: string,
+  cmd: EngineCommand,
+  dataDir: string,
+  opts?: IntegrationOptions,
+  homeOverride?: string
+): IntegrationPlan[] =>
+  plan(agent, partsOf(agent, opts), ctxOf(root, cmd, dataDir, opts, homeOverride), 'install')
+
+export const applyPlatform = (
+  agent: AgentId,
+  root: string,
+  cmd: EngineCommand,
+  dataDir: string,
+  opts?: IntegrationOptions,
+  homeOverride?: string
+): IntegrationPlan[] => {
+  const ctx = ctxOf(root, cmd, dataDir, opts, homeOverride)
+  return write(plan(agent, partsOf(agent, opts), ctx, 'install'), ctx.root)
+}
+
+export const planUninstall = (
+  agent: AgentId,
+  root: string,
+  cmd: EngineCommand,
+  dataDir: string,
+  opts?: IntegrationOptions,
+  homeOverride?: string
+): IntegrationPlan[] =>
+  plan(agent, partsOf(agent, opts), ctxOf(root, cmd, dataDir, opts, homeOverride), 'remove')
+
+export const applyUninstall = (
+  agent: AgentId,
+  root: string,
+  cmd: EngineCommand,
+  dataDir: string,
+  opts?: IntegrationOptions,
+  homeOverride?: string
+): IntegrationPlan[] => {
+  const ctx = ctxOf(root, cmd, dataDir, opts, homeOverride)
+  return write(plan(agent, partsOf(agent, opts), ctx, 'remove'), ctx.root)
+}
 
 /** Chỉ phần cấu hình MCP của một nền tảng (giữ cho các test và lệnh sao chép cấu hình cũ). */
 export function planIntegration(agent: McpAgent, projectPath: string, cmd: EngineCommand, dataDir: string): IntegrationPlan {

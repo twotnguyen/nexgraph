@@ -58,4 +58,12 @@ describe('IndexOptionsStore', () => {
     expect(() => store.resolve('p1', {})).not.toThrow()
     expect(store.resolve('p1', {})).toEqual({ includeDocs: true, includeConfig: false })
   })
+
+  it('1D: nhớ whisperModel hợp lệ theo dự án và bỏ qua giá trị lạ', () => {
+    const store = new IndexOptionsStore(file)
+    expect(store.resolve('p1', { includeMedia: true, whisperModel: 'base' })).toEqual({ includeMedia: true, whisperModel: 'base' })
+    expect(store.resolve('p1', {})).toEqual({ includeMedia: true, whisperModel: 'base' })
+    writeFileSync(file, JSON.stringify({ p1: { whisperModel: 'invalid-model', includeMedia: true } }))
+    expect(new IndexOptionsStore(file).remembered('p1')).toEqual({ includeMedia: true })
+  })
 })

@@ -12,6 +12,7 @@ import { SourcesPanel } from '../../features/overview/SourcesPanel'
 import { SemanticDialog } from '../../features/overview/SemanticDialog'
 import { ArchPatternCard } from '../../features/architecture/ArchPatternCard'
 import { formatDate } from '../../shared/lib/locale'
+import { useCommand } from '../../shared/lib/commands'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { vi, tr } from '../../i18n/strings'
 import './welcome.css'
@@ -57,6 +58,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   const [ai, setAi] = useState<ProjectAiSettings | null>(null)
   const [hasPages, setHasPages] = useState<boolean>(true)
   const [dbTableCount, setDbTableCount] = useState<number | null>(null)
+  const [unreadablePaths, setUnreadablePaths] = useState<string[]>([])
   useEffect(() => {
     void window.nexgraph.semantic.getSettings(pid).then(setAi, () => setAi(null))
   }, [pid])
@@ -98,7 +100,13 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
     read()
     const off = window.nexgraph.index.onEvent((event) => {
       if (event.project_id !== pid) return
-      if (event.type === 'job_progress' && event.state === 'done') read()
+      if (event.type === 'job_progress' && event.state === 'done') {
+        const paths = Array.isArray(event.result?.unreadable_paths)
+          ? event.result.unreadable_paths.filter((item): item is string => typeof item === 'string')
+          : []
+        if (paths.length > 0) setUnreadablePaths(paths)
+        read()
+      }
       if (event.type === 'graph_updated') read()
     })
     return () => {
@@ -126,6 +134,20 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   const when = indexedAt == null ? null : formatDate(indexedAt * 1000)
   const nodeCount = stats ? sum(stats.nodes_by_kind) : 0
   const noGraph = stats?.files === 0 && nodeCount === 0
+
+  useCommand('graph.reindex', () => onReindex({}))
+  useCommand('graph.index_options', () => setOptions(true))
+  useCommand('graph.recluster', () => { void recluster() }, !reclustering && !noGraph)
+  useCommand('graph.export', () => setExporting(true))
+  useCommand('graph.integrations', () => setIntegrating(true))
+  useCommand('view.arch', () => onOpenWorkspace('arch'))
+  useCommand('view.map', () => onOpenWorkspace('map'))
+  useCommand('view.flows', () => onOpenWorkspace('flows'))
+  useCommand('view.database', () => onOpenWorkspace('database'))
+  useCommand('view.graph', () => onOpenWorkspace('graph'))
+  useCommand('view.report', () => onOpenWorkspace('report'))
+  useCommand('view.upgrades', () => onOpenWorkspace('upgrades'))
+
   return (
     <main className="screen overview welcome-page">
       <div className="welcome welcome-wide">
@@ -164,6 +186,17 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
         {noGraph ? <div className="inline-message" role="status">{tr('Chưa có dữ liệu đồ thị. Chọn')} <strong>{vi.overview.reindex}</strong> {tr('để đọc lại thư mục này.')}</div>
           : stats?.stale ? <div className="inline-message warning" role="status"><strong>{vi.overview.stale}</strong><span>{stats.pipeline_mismatch ? vi.overview.stalePipelineHint : vi.overview.staleHint}</span></div>
           : stats?.changed_files === null && <div className="inline-message">{tr('Chưa xác minh được đồ thị có khớp với mã nguồn hiện tại.')}</div>}
+        {unreadablePaths.length > 0 && (
+          <div className="inline-message warning" role="status">
+            <strong>{tr('{n} mục không đọc được trong lần lập chỉ mục gần nhất.', { n: unreadablePaths.length })}</strong>
+            <details>
+              <summary>{tr('Xem danh sách đường dẫn bị bỏ qua')}</summary>
+              <ul className="mono small">
+                {unreadablePaths.map((p) => <li key={p}>{p}</li>)}
+              </ul>
+            </details>
+          </div>
+        )}
       </section>
       <ArchPatternCard
         projectId={pid}
@@ -223,7 +256,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
       </div>
 
       {options && (
-        <IndexOptionsDialog projectId={pid} onClose={() => setOptions(false)} onSubmit={(o) => { setOptions(false); onReindex(o) }} />
+        <IndexOptionsDialog projectId={pid} unreadablePaths={unreadablePaths} onClose={() => setOptions(false)} onSubmit={(o) => { setOptions(false); onReindex(o) }} />
       )}
       {semantic && <SemanticDialog projectId={pid} target={semantic === 'labels' ? 'labels' : undefined} onSettings={setAi} onClose={() => setSemantic(null)} />}
       {integrating && <IntegrationsDialog project={project} onClose={() => setIntegrating(false)} />}

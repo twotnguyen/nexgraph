@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import errno
+import hashlib
+import json
 import sqlite3
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from nexgraph_engine.core.schema.db import (
     UnsafeDatabasePathError,
@@ -15,6 +19,173 @@ from nexgraph_engine.core.schema.db import (
     open_graph_db,
     validate_db_path,
 )
+from nexgraph_engine.core.schema.enums import NodeKind
+from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
+
+
+ChangeKind = Literal["UNCHANGED", "COSMETIC", "STRUCTURAL"]
+
+# Ngưỡng cổng fail-closed bảo vệ khỏi mất ký hiệu bất thường khi bộ trích xuất lỗi im lặng (W1.3).
+SYMBOL_LOSS_THRESHOLD = 0.80
+SYMBOL_LOSS_MIN_PRIOR = 5
+SYMBOL_LOSS_MIN_SIZE_RATIO = 0.35
+
+
+@dataclass(frozen=True)
+class FileStructureSnapshot:
+    """Dấu vân tay cấu trúc của một tệp (bỏ qua vị trí dòng/cột để phân biệt COSMETIC vs STRUCTURAL)."""
+
+    rel_path: str
+    symbols: frozenset[tuple[str, str, str, str | None]]
+    edges: frozenset[tuple[str, str, str]]
+    refs: frozenset[tuple[str, str, str]]
+    fingerprint: str
+
+    @property
+    def symbol_count(self) -> int:
+        return len(self.symbols)
+
+
+@dataclass(frozen=True)
+class SymbolLossDecision:
+    """Kết quả kiểm tra cổng fail-closed chống mất ký hiệu bất thường."""
+
+    blocked: bool
+    prior_symbols: int
+    new_symbols: int
+    loss_ratio: float
+    reason: str | None = None
+
+
+def _compute_structure_fingerprint(
+    symbols: frozenset[tuple[str, str, str, str | None]],
+    edges: frozenset[tuple[str, str, str]],
+    refs: frozenset[tuple[str, str, str]],
+) -> str:
+    payload = {
+        "symbols": sorted(symbols, key=lambda item: (item[0], item[1], item[2], item[3] or "")),
+        "edges": sorted(edges),
+        "refs": sorted(refs),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def snapshot_file_structure(conn: sqlite3.Connection, rel_path: str) -> FileStructureSnapshot:
+    """Chụp dấu vân tay cấu trúc hiện tại của một tệp trong SQLite (không gồm số dòng/cột)."""
+    symbols = frozenset(
+        (str(r[0]), str(r[1]), str(r[2]), r[3])
+        for r in conn.execute(
+            "SELECT n.id_nut, n.loai_nut, n.ten_day_du, n.chu_ky"
+            " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE t.duong_dan_tuong_doi = ? AND n.loai_nut != 'file'",
+            (rel_path,),
+        )
+    )
+    edges = frozenset(
+        (str(r[0]), str(r[1]), str(r[2]))
+        for r in conn.execute(
+            "SELECT ns.id_nut, nd.id_nut, c.loai_canh"
+            " FROM canh c"
+            " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+            " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+            " JOIN tep t ON t.ma_tep = ns.ma_tep"
+            " WHERE t.duong_dan_tuong_doi = ?",
+            (rel_path,),
+        )
+    )
+    refs = frozenset(
+        (str(r[0]), str(r[1]), str(r[2]))
+        for r in conn.execute(
+            "SELECT n.id_nut, tc.ten_tham_chieu, tc.loai_tham_chieu"
+            " FROM tham_chieu_chua_phan_giai tc"
+            " JOIN nut n ON n.ma_nut = tc.ma_nut_nguon"
+            " JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE t.duong_dan_tuong_doi = ?",
+            (rel_path,),
+        )
+    )
+    return FileStructureSnapshot(
+        rel_path=rel_path,
+        symbols=symbols,
+        edges=edges,
+        refs=refs,
+        fingerprint=_compute_structure_fingerprint(symbols, edges, refs),
+    )
+
+
+def fingerprint_extracted_file(
+    rel_path: str,
+    nodes: Iterable[Node],
+    edges: Iterable[Edge] = (),
+    refs: Iterable[UnresolvedRef] = (),
+) -> FileStructureSnapshot:
+    """Dựng dấu vân tay cấu trúc từ kết quả trích xuất của một tệp (không phụ thuộc số dòng/cột)."""
+    symbols = frozenset(
+        (n.id, n.kind.value, n.qualified_name, n.signature)
+        for n in nodes
+        if n.kind != NodeKind.FILE
+    )
+    edge_set = frozenset((e.source, e.target, e.type.value) for e in edges)
+    ref_set = frozenset((r.source, r.name, r.type.value) for r in refs)
+    return FileStructureSnapshot(
+        rel_path=rel_path,
+        symbols=symbols,
+        edges=edge_set,
+        refs=ref_set,
+        fingerprint=_compute_structure_fingerprint(symbols, edge_set, ref_set),
+    )
+
+
+def classify_structural_change(
+    before: FileStructureSnapshot,
+    after: FileStructureSnapshot,
+    *,
+    content_changed: bool = True,
+) -> ChangeKind:
+    """Phân loại thay đổi tệp: `UNCHANGED` / `COSMETIC` (chỉ comment/khoảng trắng) / `STRUCTURAL`."""
+    if not content_changed:
+        return "UNCHANGED"
+    if before.fingerprint == after.fingerprint:
+        return "COSMETIC"
+    return "STRUCTURAL"
+
+
+def check_symbol_loss_gate(
+    prior_symbols: int,
+    new_symbols: int,
+    *,
+    has_parse_error: bool = False,
+    prior_bytes: int | None = None,
+    new_bytes: int | None = None,
+    threshold: float = SYMBOL_LOSS_THRESHOLD,
+    min_prior_symbols: int = SYMBOL_LOSS_MIN_PRIOR,
+) -> SymbolLossDecision:
+    """Cổng fail-closed (W1.3): chặn ghi đè khi tệp mất > 80% ký hiệu mà không có lỗi cú pháp.
+
+    Nếu kích thước tệp giảm mạnh (`new_bytes < prior_bytes * 0.35`), coi là người dùng chủ động xoá
+    mã nguồn nên không chặn. Ngược lại, mất > `threshold` ký hiệu khi không báo lỗi cú pháp là dấu
+    hiệu bộ trích xuất gặp sự cố -> giữ nguyên snapshot cũ và ghi cảnh báo.
+    """
+    if prior_symbols <= 0:
+        return SymbolLossDecision(False, prior_symbols, new_symbols, 0.0)
+    loss_ratio = max(0.0, (prior_symbols - new_symbols) / prior_symbols)
+    if prior_symbols < min_prior_symbols or has_parse_error:
+        return SymbolLossDecision(False, prior_symbols, new_symbols, round(loss_ratio, 4))
+    if loss_ratio <= threshold:
+        return SymbolLossDecision(False, prior_symbols, new_symbols, round(loss_ratio, 4))
+    if (
+        prior_bytes is not None
+        and new_bytes is not None
+        and prior_bytes > 0
+        and new_bytes < prior_bytes * SYMBOL_LOSS_MIN_SIZE_RATIO
+    ):
+        return SymbolLossDecision(False, prior_symbols, new_symbols, round(loss_ratio, 4))
+    reason = (
+        f"Cổng chống mất ký hiệu (fail-closed): mất {loss_ratio * 100:.0f}% ký hiệu "
+        f"({prior_symbols} -> {new_symbols}) mà không có lỗi cú pháp; giữ snapshot cũ."
+    )
+    return SymbolLossDecision(True, prior_symbols, new_symbols, round(loss_ratio, 4), reason)
 
 
 class GraphWriteBusy(RuntimeError):

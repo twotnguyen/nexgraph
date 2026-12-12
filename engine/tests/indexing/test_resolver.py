@@ -96,7 +96,7 @@ def test_unique_global_has_lower_score(tmp_path, index_project):
     write(root, "lib/use.dart", "void go() { Only(); }\n")
     store, _, _ = index_project(root)
     (e,) = [x for (s, t, _l), x in edges(store, EdgeType.CALLS).items() if s.endswith("go#function")]
-    assert e.edge.confidence_score == 0.5 and e.edge.subtype == "construct"
+    assert e.edge.confidence_score == 0.5 and e.edge.subtype == "calls.construct"
 
 
 def test_inherits_implements_resolved(tmp_path, index_project):
@@ -105,7 +105,7 @@ def test_inherits_implements_resolved(tmp_path, index_project):
     write(root, "lib/child.dart", "import 'base.dart';\nclass Child extends Base with Mx implements Iface {}\n")
     store, _, _ = index_project(root)
     inh = {(t, e.edge.subtype) for (s, t, _l), e in edges(store, EdgeType.INHERITS).items()}
-    assert inh == {("lib/base.dart::Base#class", None), ("lib/base.dart::Mx#mixin", "mixin")}
+    assert inh == {("lib/base.dart::Base#class", "heritage.imported"), ("lib/base.dart::Mx#mixin", "heritage.mixin")}
     assert targets(store, EdgeType.IMPLEMENTS, "Child#class") == {"lib/base.dart::Iface#class"}
 
 

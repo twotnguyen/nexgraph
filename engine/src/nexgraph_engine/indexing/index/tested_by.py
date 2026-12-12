@@ -5,6 +5,9 @@ from __future__ import annotations
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 _IMPORT_SCORE = 0.6
+# Mã quy tắc nguồn gốc chuẩn hóa (W1.2: `loai_con = rule_id`, <= 50 ký tự).
+RULE_TESTED_BY_DIRECT = "tested_by.direct"
+RULE_TESTED_BY_IMPORT_FALLBACK = "tested_by.import_fallback"
 # Cùng tên với graphify_import.mapping.EXTERNAL_FILE; giữ cục bộ để không tạo vòng package `index ↔ graphify_import`.
 _EXTERNAL_FILE = "__(graphify-external)"
 _NON_TESTABLE_KINDS = "('directory', 'repository', 'concept')"
@@ -39,13 +42,13 @@ _SYMBOL_IMPORTS = (
 _DESIRED = (
     "CREATE TEMP TABLE _tb AS"
     " SELECT c.ma_nut_dich AS tested, c.ma_nut_nguon AS test,"
-    " 'direct' AS sub, max(c.diem_tin_cay) AS score"
+    f" '{RULE_TESTED_BY_DIRECT}' AS sub, max(c.diem_tin_cay) AS score"
     " FROM canh c JOIN nut s ON s.ma_nut = c.ma_nut_nguon JOIN nut d ON d.ma_nut = c.ma_nut_dich"
     " WHERE c.loai_canh = 'CALLS' AND s.la_kiem_thu = 1 AND d.la_kiem_thu = 0"
     " GROUP BY 1, 2"
     " UNION ALL"
     " SELECT DISTINCT c.ma_nut_dich AS tested, c.ma_nut_nguon AS test,"
-    f" 'import' AS sub, {_IMPORT_SCORE} AS score"
+    f" '{RULE_TESTED_BY_IMPORT_FALLBACK}' AS sub, {_IMPORT_SCORE} AS score"
     " FROM canh c"
     " JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
     " JOIN tep ts ON ts.ma_tep = s.ma_tep"

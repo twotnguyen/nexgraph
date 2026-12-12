@@ -136,4 +136,36 @@ describe('ReportView', () => {
     expect([...view.querySelectorAll('code')].map((el) => el.textContent)).toContain('login_user')
     expect(screen.getByText('gọi')).toBeInTheDocument()
   })
+
+  it('CH-11: liệt kê chi tiết các cạnh chưa chắc chắn (ambiguous_edges.edges) mở rộng được và mở nút khi bấm', async () => {
+    installNexgraph({ graph: { report: vi.fn(async () => report({
+      gaps: {
+        isolated: { total: 0, nodes: [] },
+        ambiguous_edges: {
+          total: 2,
+          edges: [{
+            id: 77,
+            source: 'src/a.py::caller#function',
+            target: 'src/b.py::callee#function',
+            type: 'CALLS',
+            subtype: 'dynamic_call',
+            confidence: 'AMBIGUOUS',
+            confidence_score: 0.55,
+            origin: 'resolver',
+            evidence: { file: 'src/a.py', line: 42, col: null }
+          }]
+        }
+      }
+    })) } })
+    const p = props()
+    render(<ReportView {...p} />)
+    const summary = await screen.findByText(/2 cạnh chưa chắc chắn/)
+    await userEvent.click(summary)
+    expect(screen.getByText('0.55')).toBeInTheDocument()
+    expect(screen.getByText('src/a.py:42')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'caller' }))
+    expect(p.onOpenNode).toHaveBeenCalledWith('src/a.py::caller#function')
+    await userEvent.click(screen.getByRole('button', { name: 'callee' }))
+    expect(p.onOpenNode).toHaveBeenCalledWith('src/b.py::callee#function')
+  })
 })

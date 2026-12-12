@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { AGENT_IDS, type AgentId, type IntegrationPlan } from '@nexgraph/contracts/integration-types'
+import { AGENT_IDS, type AgentId, type IntegrationOptions, type IntegrationPlan, type IntegrationScope } from '@nexgraph/contracts/integration-types'
 import type { ProjectSummary } from '@nexgraph/contracts/graph-types'
-import { vi } from '../../i18n/strings'
+import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
@@ -22,12 +22,29 @@ function statusLabel(p: IntegrationPlan, removing: boolean): string {
   return p.status === 'new' ? vi.integrate.fresh : p.status === 'invalid' ? '' : vi.integrate.existing
 }
 
+function buildPlanOpts(hasStrict: boolean, strict: boolean, scope: IntegrationScope, includeReferences: boolean): IntegrationOptions | undefined {
+  const opts: IntegrationOptions = {}
+  if (hasStrict) opts.strict = strict
+  if (scope === 'user') opts.scope = 'user'
+  if (includeReferences) opts.includeReferences = true
+  return Object.keys(opts).length > 0 ? opts : undefined
+}
+
+function buildRemoveOpts(scope: IntegrationScope, includeReferences: boolean): IntegrationOptions | undefined {
+  const opts: IntegrationOptions = {}
+  if (scope === 'user') opts.scope = 'user'
+  if (includeReferences) opts.includeReferences = true
+  return Object.keys(opts).length > 0 ? opts : undefined
+}
+
 export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }: {
   project: ProjectSummary
   onClose: () => void
   initialAgent?: AgentId
 }) {
   const [agent, setAgent] = useState<AgentId>(initialAgent)
+  const [scope, setScope] = useState<IntegrationScope>('project')
+  const [includeReferences, setIncludeReferences] = useState(false)
   const [strict, setStrict] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [plans, setPlans] = useState<IntegrationPlan[] | null>(null)
@@ -35,31 +52,38 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
   const [copied, setCopied] = useState<string | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const hasStrict = STRICT_AGENTS.includes(agent)
-  const opts = hasStrict ? { strict } : undefined
+  const planOpts = buildPlanOpts(hasStrict, strict, scope, includeReferences)
+  const removeOpts = buildRemoveOpts(scope, includeReferences)
 
   useEffect(() => {
     let alive = true
     setPlans(null)
     setCopied(null)
     setError(null)
-    const pending = removing ? window.nexgraph.mcp.planRemove(agent, project.project_id)
-      : window.nexgraph.mcp.plan(agent, project.project_id, hasStrict ? { strict } : undefined)
+    const opts = buildPlanOpts(hasStrict, strict, scope, includeReferences)
+    const rmOpts = buildRemoveOpts(scope, includeReferences)
+    const pending = removing
+      ? (rmOpts ? window.nexgraph.mcp.planRemove(agent, project.project_id, rmOpts) : window.nexgraph.mcp.planRemove(agent, project.project_id))
+      : window.nexgraph.mcp.plan(agent, project.project_id, opts)
     pending.then((p) => alive && setPlans(p)).catch((e) => alive && setError(errMsg(e)))
     return () => { alive = false }
-  }, [agent, project.project_id, removing, strict, hasStrict])
+  }, [agent, project.project_id, removing, strict, hasStrict, scope, includeReferences])
 
   // MIN-F15-preview: người dùng có thể sửa tệp ở editor khác rồi quay lại. Focus lại cửa sổ thì lấy lại
   // bản xem trước, lặng lẽ (giữ bản đang hiện tới khi có bản mới, lỗi thì bỏ qua).
   useEffect(() => {
     let alive = true
     const reload = () => {
-      const pending = removing ? window.nexgraph.mcp.planRemove(agent, project.project_id)
-        : window.nexgraph.mcp.plan(agent, project.project_id, hasStrict ? { strict } : undefined)
+      const opts = buildPlanOpts(hasStrict, strict, scope, includeReferences)
+      const rmOpts = buildRemoveOpts(scope, includeReferences)
+      const pending = removing
+        ? (rmOpts ? window.nexgraph.mcp.planRemove(agent, project.project_id, rmOpts) : window.nexgraph.mcp.planRemove(agent, project.project_id))
+        : window.nexgraph.mcp.plan(agent, project.project_id, opts)
       pending.then((p) => alive && setPlans(p)).catch(() => {})
     }
     window.addEventListener('focus', reload)
     return () => { alive = false; window.removeEventListener('focus', reload) }
-  }, [agent, project.project_id, removing, strict, hasStrict])
+  }, [agent, project.project_id, removing, strict, hasStrict, scope, includeReferences])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -76,7 +100,9 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
   const run = async () => {
     setError(null)
     try {
-      const p = removing ? await window.nexgraph.mcp.remove(agent, project.project_id) : await window.nexgraph.mcp.apply(agent, project.project_id, opts)
+      const p = removing
+        ? (removeOpts ? await window.nexgraph.mcp.remove(agent, project.project_id, removeOpts) : await window.nexgraph.mcp.remove(agent, project.project_id))
+        : await window.nexgraph.mcp.apply(agent, project.project_id, planOpts)
       const written = p.filter((x) => WRITES.has(x.status))
       setDone(removing ? [msg('Đã gỡ NexGraph khỏi các tệp trên')] : written.map((x) => msg('Đã ghi {path}', { path: x.path })))
       // Sau khi ghi/gỡ, mọi phần không invalid đều đã khớp đĩa.
@@ -90,6 +116,8 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
     setCopied(p.path + p.part)
   }
 
+  const mainPlans = plans?.filter((p) => !p.referenceName) ?? null
+  const referencePlans = plans?.filter((p) => !!p.referenceName) ?? []
   const pendingWrites = plans?.filter((p) => WRITES.has(p.status)) ?? []
   const updating = !removing && pendingWrites.length > 0 && pendingWrites.every((p) => p.status === 'update')
   return (
@@ -102,6 +130,23 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
             {AGENT_IDS.map((id) => <option key={id} value={id}>{vi.integrate.agents[id]}</option>)}
           </select>
         </label>
+        <div className="row integration-scope" role="radiogroup" aria-label={tr('Phạm vi cài đặt')}>
+          <span>{tr('Phạm vi')}</span>
+          <label className="small">
+            <input type="radio" name="integration-scope" checked={scope === 'project'} onChange={() => { setScope('project'); setDone(null) }} />
+            <span>{tr('Dự án')}</span>
+          </label>
+          <label className="small">
+            <input type="radio" name="integration-scope" checked={scope === 'user'} onChange={() => { setScope('user'); setDone(null) }} />
+            <span>{tr('Toàn người dùng (user-global)')}</span>
+          </label>
+        </div>
+        {!removing && (
+          <label className="row small">
+            <input type="checkbox" checked={includeReferences} onChange={(e) => { setIncludeReferences(e.target.checked); setDone(null) }} />
+            <span>{tr('Gồm tài liệu tham chiếu tiến dần (references/*.md)')}</span>
+          </label>
+        )}
         {hasStrict && !removing && (
           <label className="row small">
             <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} />
@@ -109,7 +154,7 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
           </label>
         )}
         {removing && <p><b>{vi.integration.willRemove}</b></p>}
-        {plans?.map((p) => (
+        {mainPlans?.map((p) => (
           <section key={p.part + p.path} aria-label={vi.integration.parts[p.part]}>
             <h3>{vi.integration.parts[p.part]}</h3>
             <p>{!removing && <b>{vi.integrate.willWrite} </b>}<span className="mono">{p.path}</span></p>
@@ -122,6 +167,25 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
             ) : (p.status === 'remove' || (!removing && p.status !== 'up_to_date')) && <pre className="mono">{p.after}</pre>}
           </section>
         ))}
+        {referencePlans.length > 0 && (
+          <section className="integration-references" aria-label={tr('Tài liệu tham chiếu tiến dần (references/*.md)')}>
+            <h3>{tr('Tài liệu tham chiếu tiến dần ({n} tệp)', { n: referencePlans.length })}</h3>
+            {referencePlans.map((p) => (
+              <details key={p.path} className="integration-ref-item">
+                <summary className="mono">
+                  {p.referenceName} <span className="muted small">({statusLabel(p, removing) || p.status})</span>
+                </summary>
+                <p className="mono muted small">{p.path}</p>
+                {p.status === 'invalid' ? (
+                  <>
+                    <p role="alert" className="error">{invalidMessage(p, removing)}</p>
+                    <button type="button" onClick={() => void copy(p)}>{copied === p.path + p.part ? vi.integrate.copied : vi.integration.copyPart}</button>
+                  </>
+                ) : p.after && <pre className="mono">{p.after}</pre>}
+              </details>
+            ))}
+          </section>
+        )}
         {agent === 'codex' && <p className="muted small">{vi.integration.codexTrusted}</p>}
         {agent === 'opencode' && <p className="muted small">{vi.chat.openCodeHint}</p>}
         {done && <p role="status">{done.map(msgText).join(' · ')}</p>}

@@ -1,4 +1,4 @@
-"""Giai đoạn 2: nối tham chiếu chưa phân giải thành cạnh có bằng chứng.
+"""Giai đoạn 2: nối tham chiếu chưa phân giải thành cạnh có bằng chứng và mã quy tắc nguồn gốc (`loai_con = rule_id`).
 
 Nguyên tắc: chỉ tạo cạnh khi có đúng một ứng viên ở mức đầu tiên có ứng viên; nhiều ứng viên thì không đoán.
 Điểm: 0,9 (cùng lớp/cùng tệp), 0,8 (tệp đã import), 0,5 (duy nhất trong project). Import khớp đường dẫn là chắc chắn (EXTRACTED).
@@ -22,11 +22,40 @@ from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
 TYPE_KINDS = {NodeKind.CLASS, NodeKind.WIDGET, NodeKind.MIXIN, NodeKind.ENUM, NodeKind.TYPE}
 SAME_SCOPE, IMPORTED, GLOBAL = 0.9, 0.8, 0.5
 
+# Danh mục `rule_id` tường minh cho cột `canh.loai_con` (W1.2 provenance, đều <= 50 ký tự).
+RULE_IMPORTS_PACKAGE = "imports.package"
+RULE_IMPORTS_RELATIVE = "imports.relative"
+RULE_IMPORTS_INCLUDE = "imports.include"
+RULE_IMPORTS_GID = "imports.gid"
+RULE_IMPORTS_BASENAME = "imports.basename"
+
+RULE_HERITAGE_SAME_FILE = "heritage.same_file"
+RULE_HERITAGE_IMPORTED = "heritage.imported"
+RULE_HERITAGE_GLOBAL = "heritage.global_unique"
+RULE_HERITAGE_ALIAS = "heritage.import_alias"
+RULE_HERITAGE_MIXIN = "heritage.mixin"
+RULE_HERITAGE_ON = "heritage.on"
+
+RULE_CALLS_SAME_CLASS = "calls.same_class"
+RULE_CALLS_SAME_FILE = "calls.same_file"
+RULE_CALLS_THIS_MEMBER = "calls.this_member"
+RULE_CALLS_TYPED_RECEIVER = "calls.typed_receiver"
+RULE_CALLS_SELF_FIELD_RECEIVER = "calls.self_field_receiver"
+RULE_CALLS_CONSTRUCT = "calls.construct"
+RULE_CALLS_MODULE_MEMBER = "calls.module_member"
+RULE_CALLS_IMPORT_ALIAS = "calls.import_alias"
+RULE_CALLS_IMPORTED = "calls.imported"
+RULE_CALLS_GLOBAL = "calls.global_unique"
+
+RULE_DOCUMENTS_MEMBER = "documents.member"
+RULE_DOCUMENTS_GLOBAL = "documents.global"
+
 
 @dataclass(frozen=True)
 class _Hit:
     node: Node
     score: float
+    rule_id: str
 
 
 def _package_name(pubspec_text: str | None) -> str | None:
@@ -38,6 +67,14 @@ def _package_name(pubspec_text: str | None) -> str | None:
 def _gid(rel_path: str) -> str:
     """Id tệp theo bộ trích xuất đa ngôn ngữ; hàm thuần của đường dẫn nên nhớ lại giữa các lần refresh."""
     return _file_node_id(Path(rel_path))
+
+
+def _short_qualified(n: Node) -> str:
+    """Tên ngắn chuẩn hoá cho nút kiểu Graphify (`repo.py::find_user()` -> `find_user`)."""
+    q = n.qualified_name
+    if "::" in q:
+        q = q.split("::", 1)[1]
+    return q.removesuffix("()")
 
 
 class _Index:
@@ -61,19 +98,39 @@ class _Index:
         for n in nodes:
             if not n.file:
                 continue
+            short_q = _short_qualified(n)
             if n.kind in TYPE_KINDS:
                 self.types[n.file][n.qualified_name].append(n)
                 self.g_types[n.qualified_name].append(n)
+                if short_q and short_q != n.qualified_name:
+                    self.types[n.file][short_q].append(n)
+                    self.g_types[short_q].append(n)
             elif n.kind == NodeKind.FUNCTION:
                 self.funcs[n.file][n.qualified_name].append(n)
                 self.g_funcs[n.qualified_name].append(n)
-            elif n.kind == NodeKind.METHOD and "." in n.qualified_name:
-                owner, name = n.qualified_name.rsplit(".", 1)
-                self.members[(n.file, owner)][n.label].append(n)
+                if short_q and short_q != n.qualified_name:
+                    self.funcs[n.file][short_q].append(n)
+                    self.g_funcs[short_q].append(n)
+            elif n.kind == NodeKind.METHOD:
+                bare_label = n.label.removesuffix("()")
+                raw_owner = n.qualified_name.rsplit(".", 1)[0] if "." in n.qualified_name else None
+                if raw_owner is not None:
+                    self.members[(n.file, raw_owner)][n.label].append(n)
+                    if bare_label and bare_label != n.label:
+                        self.members[(n.file, raw_owner)][bare_label].append(n)
+                if "::" in n.qualified_name and "." in short_q:
+                    short_owner, short_name = short_q.rsplit(".", 1)
+                    if short_owner != raw_owner:
+                        self.members[(n.file, short_owner)][short_name].append(n)
+                        if bare_label and bare_label != short_name:
+                            self.members[(n.file, short_owner)][bare_label].append(n)
 
     @staticmethod
     def owner_of(src: Node) -> str | None:
-        return src.qualified_name.rsplit(".", 1)[0] if src.kind == NodeKind.METHOD and "." in src.qualified_name else None
+        if src.kind != NodeKind.METHOD:
+            return None
+        q = src.qualified_name.split("::", 1)[1] if "::" in src.qualified_name else src.qualified_name
+        return q.rsplit(".", 1)[0] if "." in q else None
 
 
 def _only(cands: list[Node]) -> Node | None:
@@ -111,12 +168,12 @@ def _module_path(rel: str) -> str:
     return f"{head.replace('/', '.')}.{stem}" if head else stem
 
 
-def _levels(levels: list[tuple[list[Node], float]]) -> _Hit | None:
+def _levels(levels: list[tuple[list[Node], float, str]]) -> _Hit | None:
     """Mức đầu tiên có ứng viên quyết định: đúng một thì chọn, nhiều hơn thì bỏ (không đoán)."""
-    for cands, score in levels:
+    for cands, score, rule_id in levels:
         if cands:
             n = _only(cands)
-            return _Hit(n, score) if n else None
+            return _Hit(n, score, rule_id) if n else None
     return None
 
 
@@ -142,7 +199,10 @@ def _candidate_nodes(store: GraphStore, pending: list[tuple[int, UnresolvedRef]]
                 raw = raw[len(prefix):]
         for form in (raw, raw.replace("()", ""), raw.replace("::", ".")):
             names.add(form)
-            names.update(form.split("."))
+            for part in form.split("."):
+                names.add(part)
+                if part and not part.endswith("()"):
+                    names.add(f"{part}()")
     for owner in store.pending_ref_owners():
         names.add(owner)
         names.add(owner.rsplit(".", 1)[0])
@@ -221,25 +281,30 @@ class _Resolver:
             )
         )
 
-    def _import_target(self, src_file: str, uri: str) -> str | None:
+    def _import_target(self, src_file: str, uri: str) -> tuple[str | None, str]:
         if uri.startswith("<") and uri.endswith(">"):  # `#include <a/b.h>`
             # Header hệ thống không có trong dự án thì không khớp tệp nào → không cạnh, không tạo nút.
-            return _include_target(self.idx, uri[1:-1].strip(), src_file)
+            return _include_target(self.idx, uri[1:-1].strip(), src_file), RULE_IMPORTS_INCLUDE
         target_rel: str | None = None
+        rule = RULE_IMPORTS_RELATIVE
         if uri.startswith("package:"):
             m = re.match(r"package:([^/]+)/(.+)", uri)
             if m and self.package_name and m.group(1) == self.package_name:
                 target_rel = f"lib/{m.group(2)}"
+                rule = RULE_IMPORTS_PACKAGE
         elif ":" not in uri.split("/")[0]:
             joined = posixpath.normpath(posixpath.join(posixpath.dirname(src_file), uri))
             target_rel = joined if not joined.startswith("..") else None
+            rule = RULE_IMPORTS_RELATIVE
         if (not target_rel or target_rel not in self.idx.files) and not src_file.endswith(".dart"):
             # `#include "x/y.h"` qua thư mục -I: tệp duy nhất trong dự án có đường dẫn kết thúc bằng `x/y.h`
+            by_gid = self.idx.file_by_gid.get(uri)
+            if by_gid:
+                return by_gid, RULE_IMPORTS_GID
             by_name = self.idx.files_by_name.get(posixpath.basename(uri), [])
-            target_rel = self.idx.file_by_gid.get(uri) or _only_str(
-                [f for f in by_name if f == uri or f.endswith("/" + uri)]
-            )
-        return target_rel
+            matched = _only_str([f for f in by_name if f == uri or f.endswith("/" + uri)])
+            return matched, RULE_IMPORTS_BASENAME
+        return target_rel, rule
 
     def resolve_imports(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
         for ref_id, ref in pending:
@@ -250,13 +315,14 @@ class _Resolver:
                 continue
             subtype: str | None = None
             uri = ref.name
+            # Giữ nguyên `'export'` và `'part'` để tương thích với `GraphStore.has_export_edges()` và `_visible()`.
             for prefix, st in (("export:", "export"), ("part:", "part")):
                 if uri.startswith(prefix):
                     uri, subtype = uri[len(prefix):], st
-            target_rel = self._import_target(src.file, uri)
+            target_rel, rule_id = self._import_target(src.file, uri)
             if target_rel and target_rel in self.idx.files and target_rel != src.file:
-                self._add_edge(ref, self.idx.by_id[f"{target_rel}#file"], EdgeType.IMPORTS, 1.0, subtype, exact=True)
-                self.imports[src.file].append((target_rel, subtype))
+                self._add_edge(ref, self.idx.by_id[f"{target_rel}#file"], EdgeType.IMPORTS, 1.0, subtype or rule_id, exact=True)
+                self.imports[src.file].append((target_rel, subtype or rule_id))
                 self.resolved.append(ref_id)
 
     def _visible(self, file: str) -> list[str]:
@@ -288,12 +354,13 @@ class _Resolver:
         if target is None:
             return None
         n = _only(self.idx.types.get(target, {}).get(name, []) + self.idx.funcs.get(target, {}).get(name, []))
-        return _Hit(n, IMPORTED) if n else None
+        return _Hit(n, IMPORTED, RULE_CALLS_MODULE_MEMBER) if n else None
 
     def _resolve_alias_symbol(self, file: str, local_name: str, *, types_only: bool = False) -> _Hit | None:
         spec = self.import_aliases.get(file, {}).get(local_name)
         if spec is None:
             return None
+        alias_rule = RULE_HERITAGE_ALIAS if types_only else RULE_CALLS_IMPORT_ALIAS
         target_mod, orig = spec
         if target_mod:
             target = self._module_file(file, target_mod)
@@ -303,24 +370,23 @@ class _Resolver:
                     cands = cands + self.idx.funcs.get(target, {}).get(orig, [])
                 n = _only(cands)
                 if n is not None:
-                    return _Hit(n, IMPORTED)
+                    return _Hit(n, IMPORTED, alias_rule)
         vis_t = [n for f in self._visible(file) for n in self.idx.types.get(f, {}).get(orig, [])]
         if types_only:
-            return _levels([(vis_t, IMPORTED), (self.idx.g_types.get(orig, []), GLOBAL)])
+            return _levels([(vis_t, IMPORTED, alias_rule), (self.idx.g_types.get(orig, []), GLOBAL, alias_rule)])
         vis_f = [n for f in self._visible(file) for n in self.idx.funcs.get(f, {}).get(orig, [])]
-        return _levels(
-            [(vis_f + vis_t, IMPORTED), (self.idx.g_funcs.get(orig, []) + self.idx.g_types.get(orig, []), GLOBAL)]
-        )
+        return _levels([
+            (vis_f + vis_t, IMPORTED, alias_rule),
+            (self.idx.g_funcs.get(orig, []) + self.idx.g_types.get(orig, []), GLOBAL, alias_rule),
+        ])
 
     def _find_type(self, name: str, file: str) -> _Hit | None:
         vis = [n for f in self._visible(file) for n in self.idx.types.get(f, {}).get(name, [])]
-        hit = _levels(
-            [
-                (self.idx.types.get(file, {}).get(name, []), SAME_SCOPE),
-                (vis, IMPORTED),
-                (self.idx.g_types.get(name, []), GLOBAL),
-            ]
-        )
+        hit = _levels([
+            (self.idx.types.get(file, {}).get(name, []), SAME_SCOPE, RULE_HERITAGE_SAME_FILE),
+            (vis, IMPORTED, RULE_HERITAGE_IMPORTED),
+            (self.idx.g_types.get(name, []), GLOBAL, RULE_HERITAGE_GLOBAL),
+        ])
         if hit is not None:
             return hit
         return self._resolve_alias_symbol(file, name, types_only=True)
@@ -333,19 +399,19 @@ class _Resolver:
             if src is None or not src.file:
                 continue
             name, subtype = ref.name, None
-            for prefix in ("mixin:", "on:"):
+            for prefix, rule in (("mixin:", RULE_HERITAGE_MIXIN), ("on:", RULE_HERITAGE_ON)):
                 if name.startswith(prefix):
-                    name, subtype = name[len(prefix):], prefix[:-1]
+                    name, subtype = name[len(prefix):], rule
             hit = self._find_type(name, src.file)
             if hit and hit.node.id != src.id:
-                self._add_edge(ref, hit.node, ref.type, hit.score, subtype)
+                self._add_edge(ref, hit.node, ref.type, hit.score, subtype or hit.rule_id)
                 self.resolved.append(ref_id)
 
-    def _member(self, hit: _Hit, name: str) -> _Hit | None:
+    def _member(self, hit: _Hit, name: str, *, rule_id: str) -> _Hit | None:
         if not hit.node.file:
             return None
         n = _only(self.idx.members.get((hit.node.file, hit.node.qualified_name), {}).get(name, []))
-        return _Hit(n, hit.score) if n else None
+        return _Hit(n, hit.score, rule_id) if n else None
 
     def _receiver_type(self, src: Node, recv: str) -> str | None:
         if not src.file:
@@ -367,20 +433,19 @@ class _Resolver:
 
     def _resolve_bare_call(self, file: str, owner: str | None, name: str) -> _Hit | None:
         own = self.idx.members.get((file, owner), {}).get(name, []) if owner else []
-        hit = _levels(
-            [
-                (own, SAME_SCOPE),
-                (self.idx.funcs.get(file, {}).get(name, []) + self.idx.types.get(file, {}).get(name, []), SAME_SCOPE),
-            ]
-        )
+        hit = _levels([
+            (own, SAME_SCOPE, RULE_CALLS_SAME_CLASS),
+            (self.idx.funcs.get(file, {}).get(name, []) + self.idx.types.get(file, {}).get(name, []), SAME_SCOPE, RULE_CALLS_SAME_FILE),
+        ])
         if hit is None:
             hit = self._resolve_alias_symbol(file, name)
         if hit is None:
             vis_f = [n for f in self._visible(file) for n in self.idx.funcs.get(f, {}).get(name, [])]
             vis_t = [n for f in self._visible(file) for n in self.idx.types.get(f, {}).get(name, [])]
-            hit = _levels(
-                [(vis_f + vis_t, IMPORTED), (self.idx.g_funcs.get(name, []) + self.idx.g_types.get(name, []), GLOBAL)]
-            )
+            hit = _levels([
+                (vis_f + vis_t, IMPORTED, RULE_CALLS_IMPORTED),
+                (self.idx.g_funcs.get(name, []) + self.idx.g_types.get(name, []), GLOBAL, RULE_CALLS_GLOBAL),
+            ])
         return hit
 
     def _resolve_two_part_call(
@@ -388,21 +453,23 @@ class _Resolver:
     ) -> tuple[_Hit | None, str | None]:
         if recv == "this":
             own = self.idx.members.get((file, owner), {}).get(name, []) if owner else []
-            return _levels([(own, SAME_SCOPE)]), None
+            return _levels([(own, SAME_SCOPE, RULE_CALLS_THIS_MEMBER)]), None
         hit: _Hit | None = None
         subtype: str | None = None
         tname = recv if recv[:1].isupper() else self._receiver_type(src, recv)
         type_hit = self._find_type(tname, file) if tname else None
         if type_hit:
-            hit = self._member(type_hit, name)
+            hit = self._member(type_hit, name, rule_id=RULE_CALLS_TYPED_RECEIVER)
             if hit is None and recv[:1].isupper():  # `Type.named(...)`: constructor có tên
-                hit, subtype = type_hit, "construct"
+                hit, subtype = type_hit, RULE_CALLS_CONSTRUCT
         if hit is None:
             hit = self._module_member(file, recv, name)  # `models.User(...)` với `import ... as models`
         if hit is None and recv in self.import_aliases.get(file, {}):
             target_mod, orig = self.import_aliases[file][recv]
             mod_spec = f"{target_mod}.{orig}" if target_mod else orig
             hit = self._module_member(file, mod_spec, name)
+            if hit is not None:
+                hit = _Hit(hit.node, hit.score, RULE_CALLS_IMPORT_ALIAS)
         return hit, subtype
 
     def _resolve_call_parts(
@@ -416,7 +483,7 @@ class _Resolver:
             # `self.repo.save()`: kiểu của `self.repo` lấy từ bảng kiểu của lớp (gán hoặc chú thích).
             tname = self._receiver_type(src, parts[1])
             type_hit = self._find_type(tname, file) if tname else None
-            return (self._member(type_hit, parts[2]) if type_hit else None), None
+            return (self._member(type_hit, parts[2], rule_id=RULE_CALLS_SELF_FIELD_RECEIVER) if type_hit else None), None
         if len(parts) > 2:
             return self._module_member(file, ".".join(parts[:-1]), parts[-1]), None  # `app.models.User(...)`
         return None, None
@@ -433,8 +500,8 @@ class _Resolver:
             if hit is None:
                 continue
             if hit.node.kind in TYPE_KINDS and subtype is None:
-                subtype = "construct"
-            self._add_edge(ref, hit.node, EdgeType.CALLS, hit.score, subtype)
+                subtype = RULE_CALLS_CONSTRUCT
+            self._add_edge(ref, hit.node, EdgeType.CALLS, hit.score, subtype or hit.rule_id)
             self.resolved.append(ref_id)
 
     def resolve_documents(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
@@ -445,11 +512,11 @@ class _Resolver:
             if "." in name:
                 owner, x = name.rsplit(".", 1)
                 cands = [n for (_, o), names in self.idx.members.items() if o == owner for n in names.get(x, [])]
-                hit = _levels([(cands + self.idx.g_types.get(name, []), IMPORTED)])
+                hit = _levels([(cands + self.idx.g_types.get(name, []), IMPORTED, RULE_DOCUMENTS_MEMBER)])
             else:
-                hit = _levels([(self.idx.g_types.get(name, []) + self.idx.g_funcs.get(name, []), GLOBAL)])
+                hit = _levels([(self.idx.g_types.get(name, []) + self.idx.g_funcs.get(name, []), GLOBAL, RULE_DOCUMENTS_GLOBAL)])
             if hit:
-                self._add_edge(ref, hit.node, EdgeType.DOCUMENTS, hit.score)
+                self._add_edge(ref, hit.node, EdgeType.DOCUMENTS, hit.score, hit.rule_id)
                 self.resolved.append(ref_id)
 
 

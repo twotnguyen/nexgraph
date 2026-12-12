@@ -1,11 +1,14 @@
 import logging
 import sqlite3
+from typing import Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from nexgraph_engine.interfaces.api.errors import ApiError, error_response
+from nexgraph_engine.indexing.index.discovery import discover
 from nexgraph_engine.indexing.index.extra_sources import ExtraSources
+from nexgraph_engine.indexing.preflight import run_preflight
 from nexgraph_engine.pipeline.job_manager import IndexAlreadyRunning, UnknownProject
 from nexgraph_engine.indexing.index import scan as scan_module
 from nexgraph_engine.core.schema.db import (
@@ -34,6 +37,9 @@ class SourcesBody(BaseModel):
     mcp_files: list[str] = Field(default_factory=list, max_length=50)
 
 
+WhisperModelName = Literal["tiny", "base", "small", "medium", "large-v3"]
+
+
 class IndexBody(BaseModel):
     subdir: str | None = None
     exclude: list[str] = Field(default_factory=list, max_length=200)
@@ -47,6 +53,7 @@ class IndexBody(BaseModel):
     force: bool = False  # bỏ cache AST, trích lại mọi tệp
     # None = giữ chế độ tương thích cũ nếu có; True = chạy Graphify ("Tương thích Graphify"); False = tắt tường minh.
     graphify_compat: bool | None = None
+    whisper_model: WhisperModelName | None = None
     sources: SourcesBody | None = None
 
 
@@ -122,16 +129,18 @@ def remove_project(project_id: str, request: Request) -> dict:
         raise ApiError(404, "unknown_project", f"Không có dự án {project_id}")
     if services.jobs.is_active(project_id):
         raise ApiError(409, "project_busy", "Dự án đang được cập nhật. Hãy đợi hoàn tất hoặc hủy lập chỉ mục rồi thử lại.")
-    # Huỷ hẹn & đợi lượt dựng trang nền đang chạy (nếu có) thả handle graph.db trước khi gỡ (tránh WinError 32).
+    # Huỷ hẹn & đợi lượt dựng trang nền và Two-tier Watch Mode đang chạy thả handle graph.db trước khi gỡ (WinError 32).
     services.pages.cancel(project_id, wait=True)
+    services.refresh.cancel_watch(project_id, wait=True)
     try:
         services.jobs.remove_project(project_id)
     except UnknownProject as exc:
         raise ApiError(404, "unknown_project", f"Không có dự án {project_id}") from exc
     except IndexAlreadyRunning as exc:
         raise ApiError(409, "project_busy", "Dự án đang được cập nhật. Hãy đợi hoàn tất hoặc hủy lập chỉ mục rồi thử lại.") from exc
-    # Huỷ lại phòng trường hợp refresh nền vừa hoàn tất trong lúc chờ khoá và kịp xếp hẹn dựng trang mới.
+    # Huỷ lại phòng trường hợp refresh nền vừa hoàn tất trong lúc chờ khoá và kịp xếp hẹn mới.
     services.pages.cancel(project_id, wait=True)
+    services.refresh.cancel_watch(project_id, wait=True)
     services.leave_global(project_id)  # W8: gỡ khỏi app thì gỡ khỏi graph chung
     return {"removed": True}
 
@@ -157,6 +166,7 @@ def start_index(project_id: str, request: Request, body: IndexBody | None = None
                                                                        workers=body.workers if body else None,
                                                                        force=body.force if body else False,
                                                                        graphify_compat=body.graphify_compat if body else None,
+                                                                       whisper_model=body.whisper_model if body else None,
                                                                        sources=_sources(body))}
     except ProjectPathError as exc:
         raise ApiError(400, "bad_path", str(exc)) from exc
@@ -184,14 +194,34 @@ def cancel_job(job_id: str, request: Request) -> dict:
 
 @router.get("/projects/{project_id}/scan")
 def scan_project(project_id: str, request: Request) -> dict:
+    from collections import Counter
+
     info = request.app.state.services.registry.get(project_id)
     if info is None:
         raise ApiError(404, "unknown_project", f"Không có dự án {project_id}")
-    result = scan_module.scan_project(info.path)
-    return {"files": result.files, "by_language": result.by_language, "large": result.large,
-            "threshold": scan_module.LARGE_FILE_COUNT,
-            "top_dirs": [{"path": p, "files": n} for p, n in result.top_dirs],
-            "unreadable_paths": result.unreadable, "unreadable_count": len(result.unreadable)}
+    unreadable: list[str] = []
+    discovered = list(discover(info.path, unreadable=unreadable))
+    langs: Counter[str] = Counter()
+    dirs: Counter[str] = Counter()
+    for f in discovered:
+        langs[f.language] += 1
+        parts = f.rel_path.split("/")
+        if len(parts) >= 2:
+            dirs[parts[0]] += 1
+        if len(parts) >= 3:
+            dirs[f"{parts[0]}/{parts[1]}"] += 1
+    top = sorted(dirs.items(), key=lambda kv: (-kv[1], kv[0]))[:scan_module.MAX_TOP_DIRS]
+    preflight = run_preflight(info.path, discovered=discovered)
+    return {
+        "files": len(discovered),
+        "by_language": dict(langs),
+        "large": len(discovered) > scan_module.LARGE_FILE_COUNT,
+        "threshold": scan_module.LARGE_FILE_COUNT,
+        "top_dirs": [{"path": p, "files": n} for p, n in top],
+        "unreadable_paths": unreadable,
+        "unreadable_count": len(unreadable),
+        "preflight": preflight.to_dict(),
+    }
 
 
 @router.post("/projects/{project_id}/communities")

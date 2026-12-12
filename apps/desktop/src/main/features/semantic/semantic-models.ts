@@ -1,6 +1,22 @@
-import type { AccountService } from '../agent/accounts'
+import type { SemanticProvider } from '@nexgraph/contracts/graph-types'
+import { classifyProvider, type AccountService } from '../agent/accounts'
 import { AgentError } from '../agent/session'
 import type { CompleteFn } from './semantic-runner'
+
+const VALID_SEMANTIC_PROVIDERS = new Set<SemanticProvider>(['openai_compat', 'anthropic', 'gemini'])
+
+export function normalizeSemanticProvider(raw: unknown): SemanticProvider | null {
+  return typeof raw === 'string' && VALID_SEMANTIC_PROVIDERS.has(raw as SemanticProvider)
+    ? (raw as SemanticProvider)
+    : null
+}
+
+/** Suy giao thức REST đường B phù hợp nhất từ model đang chọn (1B: OpenAI-compat / Anthropic / Gemini). */
+export function inferredDirectProvider(a: AccountService): SemanticProvider | null {
+  const sel = a.getSelectedModel()
+  if (!sel) return null
+  return classifyProvider(sel.provider).directProvider
+}
 
 function selected(a: AccountService): { provider: string; id: string } {
   const sel = a.getSelectedModel()
@@ -33,7 +49,10 @@ export const nexComplete = (a: AccountService): CompleteFn => async (chunk, sign
   })
 }
 
-/** Đường B: base_url/key/model của model đang chọn. Chỉ provider tương thích OpenAI dùng API key (không OAuth). */
-export function directTransport(a: AccountService): Promise<{ kind: 'direct'; base_url: string; api_key: string; model: string }> {
-  return a.directTransportConfig()
+/** Đường B (1B): base_url/key/model/provider cho 3 REST adapters thuần urllib (`openai_compat` | `anthropic` | `gemini`). */
+export function directTransport(
+  a: AccountService,
+  preferredProvider?: SemanticProvider | null
+): Promise<{ kind: 'direct'; base_url: string; api_key: string; model: string; provider: SemanticProvider }> {
+  return a.directTransportConfig(preferredProvider)
 }

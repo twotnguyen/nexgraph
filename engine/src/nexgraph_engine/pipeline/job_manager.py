@@ -9,6 +9,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.indexing.index.events import EventBus
 from nexgraph_engine.indexing.index.extra_sources import ExtraSources
@@ -69,7 +70,7 @@ class JobManager:
                     include_docs: bool | None = None, include_media: bool | None = None,
                     include_config: bool | None = None, workers: int | None = None, force: bool = False,
                     sources: ExtraSources | None = None, include_images: bool | None = None,
-                    graphify_compat: bool | None = None) -> str:
+                    graphify_compat: bool | None = None, whisper_model: str | None = None) -> str:
         with self._lock:
             self._prune_finished_locked()
             info = self._registry.get(project_id)
@@ -86,7 +87,7 @@ class JobManager:
             cancel = self._cancels[job_id] = threading.Event()
             thread = threading.Thread(target=self._run, args=(job_id, info, cancel, subdir, exclude, include_docs, include_media,
                                                                  include_config, workers, force, sources, include_images,
-                                                                 graphify_compat), daemon=True,
+                                                                 graphify_compat, whisper_model), daemon=True,
                                       name=f"index-{job_id[:8]}")
             self._threads.append(thread)
         self._bus.publish({"type": "job_progress", **self._jobs[job_id]})
@@ -327,7 +328,8 @@ class JobManager:
              exclude: list[str] | None = None, include_docs: bool | None = None,
              include_media: bool | None = None, include_config: bool | None = None,
              workers: int | None = None, force: bool = False, sources: ExtraSources | None = None,
-             include_images: bool | None = None, graphify_compat: bool | None = None) -> None:
+             include_images: bool | None = None, graphify_compat: bool | None = None,
+             whisper_model: str | None = None) -> None:
         lock = self._locks.get(info.project_id) if self._locks else None
         if lock is not None:
             lock.acquire()  # đợi lần refresh hiện tại của project xong
@@ -379,7 +381,8 @@ class JobManager:
                     pipeline_stage_dir = Path(tempfile.mkdtemp(prefix=".pipeline-stage-", dir=pipeline_out_dir))
                     index_result = run_index_pipeline(store, info.path, exclude=exclude,
                                                       on_event=on_event, cancel=cancel, out_dir=storage_dir,
-                                                      stage_out=pipeline_stage_dir)
+                                                      stage_out=pipeline_stage_dir, force=force,
+                                                      workers=workers, whisper_model=whisper_model)
                     if index_result is None:
                         return  # đã phát sự kiện kết thúc (huỷ/lỗi), không công bố staging hay trang HTML
                 else:
@@ -387,12 +390,18 @@ class JobManager:
                         msg = ("Dùng bộ trích xuất Tree-sitter Dart cho dự án Dart/Flutter"
                                if reason == "dart" else f"Dùng đường nhóm cho lần này ({reason})")
                         on_event(ProgressEvent("structure", 0, 0, msg))
+                    extra_kwargs: dict[str, Any] = {}
+                    if sources is not None:
+                        extra_kwargs["sources"] = sources
+                    if whisper_model is not None:
+                        extra_kwargs["whisper_model"] = whisper_model
                     indexer = self._indexer_cls(
                         store, info.path, on_progress=on_event, cancel=cancel, subdir=subdir, exclude=exclude,
                         include_docs=docs, include_media=media, include_config=config, include_images=images,
-                        workers=workers, force=force, **({"sources": sources} if sources is not None else {}),
+                        workers=workers, force=force,
                         transcript_dir=self._registry.app_data_dir / "transcripts" / info.project_id,
                         sources_dir=sources_root(self._registry.app_data_dir, info.project_id),
+                        **extra_kwargs,
                     )
                     result = indexer.run()
                     unreadable = indexer.unreadable_paths

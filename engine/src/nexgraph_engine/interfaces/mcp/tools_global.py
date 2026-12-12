@@ -11,10 +11,12 @@ from mcp.server.fastmcp.exceptions import ToolError
 from nexgraph_engine.analysis.global_graph.link import cross_repo_edges, visible_cross_repo
 from nexgraph_engine.analysis.global_graph.store import GlobalStore
 from nexgraph_engine.analysis.query.model_view import ModelGraph
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
 from nexgraph_engine.interfaces.mcp.runtime import READ_ONLY, McpRuntime, offload
+from nexgraph_engine.interfaces.mcp.tools_query import apply_query_graph_filters
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.projects import ProjectNotIndexed, ProjectRegistry
 
@@ -87,7 +89,6 @@ def register_global_tools(mcp: FastMCP, rt: McpRuntime) -> None:
             _check_target_project_path(project_path, base)
             effective_budget = budget if budget is not None else (2000 if token_budget is None else token_budget)
             effective_depth = 2 if depth is None else depth
-            _ = (context_filter, demote_docs)
             try:
                 conn = open_graph_db(db, read_only=True)
             except (sqlite3.Error, OSError) as exc:
@@ -104,10 +105,19 @@ def register_global_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                                           max(1, min(effective_budget, 100_000)), mode)
                 except ValueError as exc:
                     raise ToolError(str(exc)) from exc
+                policy = SourcePolicy(base, s.last_exclude())
+                out = apply_query_graph_filters(
+                    s,
+                    out,
+                    question=question,
+                    context_filter=context_filter,
+                    demote_docs=demote_docs,
+                    source=policy,
+                )
                 touch_query_stamp(data_dir, resolved_pid)
                 rt.guard_state["consulted"] = True
                 # Lọc trước rồi mới lấy id: nút bị loại khỏi AI không được dẫn sang cạnh liên repo.
-                shown = ModelGraph(s, base).filter({**out, "repository": resolved_pid})
+                shown = ModelGraph(s, base, source=policy).filter({**out, "repository": resolved_pid})
                 ids = [n["id"] for n in shown.get("nodes", [])]
                 cross = visible_cross_repo(data_dir, resolved_pid, cross_repo_edges(data_dir, resolved_pid, ids))
                 return {**shown, "cross_repo": [{k: e[k] for k in ("project_id", "node_id", "via", "direction",

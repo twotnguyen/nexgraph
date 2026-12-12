@@ -92,8 +92,8 @@ def _confidence(raw, unverified: bool) -> tuple[Confidence, float]:
     return conf, max(0.0, min(1.0, score))
 
 
-def write_fragment(store: GraphStore, files: list[str], fragment: dict) -> tuple[int, int]:
-    """Thay toàn bộ kết quả AI cũ của `files` bằng fragment này. Trả (số nút, số cạnh) đã ghi.
+def write_fragment(store: GraphStore, files: list[str], fragment: dict, *, replace: bool = True) -> tuple[int, int]:
+    """Ghi fragment AI của `files`. Mặc định `replace=True` thay kết quả AI cũ; `replace=False` hợp nhất lát mới (CH-14).
 
     Nút gắn tệp nguồn của nó; nút ghi `source_file` không thuộc khối bị bỏ (#1895 của vendor). Nút `code` trùng nhãn
     một symbol có thật thì nối vào symbol đó; không trùng thì thành `concept` chưa kiểm chứng, cạnh AMBIGUOUS
@@ -101,7 +101,7 @@ def write_fragment(store: GraphStore, files: list[str], fragment: dict) -> tuple
     """
     conn = store.conn
     present = [f for f in files if conn.execute("SELECT 1 FROM tep WHERE duong_dan_tuong_doi = ?", (f,)).fetchone()]
-    if present:
+    if present and replace:
         marks = ",".join("?" * len(present))
         in_files = f"SELECT n.ma_nut FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep WHERE t.duong_dan_tuong_doi IN ({marks})"
         # Cạnh AI có ít nhất một đầu thuộc tệp của khối (cả cạnh từ symbol ngoài khối trỏ vào tài liệu).

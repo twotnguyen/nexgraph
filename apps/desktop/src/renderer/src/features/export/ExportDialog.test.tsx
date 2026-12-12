@@ -137,4 +137,23 @@ describe('ExportDialog', () => {
     expect(screen.queryByRole('dialog', { name: 'Xuất đồ thị: demo' })).toBeNull()
     expect(document.activeElement).toBe(opener)
   })
+
+  it('CH-08: hỗ trợ xuất định dạng Obsidian Canvas (canvas) và HTML cây cộng đồng (tree_html)', async () => {
+    const run = vi.fn(async (_pid: string, format: string) => ({
+      files: [`/tmp/out/demo.${format === 'canvas' ? 'canvas' : 'tree.html'}`],
+      truncated: false
+    }))
+    const { api } = installNexgraph({ exporter: { pickDir: vi.fn(async () => '/tmp/out'), run } })
+    render(<ExportDialog {...props} />)
+
+    await userEvent.click(screen.getByLabelText('Obsidian Canvas (.canvas)'))
+    await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
+    expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'canvas', { kind: 'all' }, 'vi')
+    expect(await screen.findByText('/tmp/out/demo.canvas')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByLabelText('HTML cây cộng đồng'))
+    await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
+    expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'tree_html', { kind: 'all' }, 'vi')
+    expect(await screen.findByText('/tmp/out/demo.tree.html')).toBeInTheDocument()
+  })
 })

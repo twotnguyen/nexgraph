@@ -3343,3 +3343,273 @@ dialog.modal > footer { margin: 12px -12px -12px; }
     transition: none;
   }
 }
+
+/* 9. Wave 1 (v0.3.0): bộ lọc Search/Ask/Path, Memory search/multi-anchor, Preflight, Whisper/.graphifyrc, PRs, Integrations. */
+.search-kind-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+.search-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.search-chip:hover {
+  color: var(--color-text);
+  border-color: color-mix(in srgb, var(--blue) 50%, var(--color-border));
+}
+.search-chip.active {
+  border-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--blue);
+  font-weight: 500;
+}
+.ask-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 6px 0;
+}
+.ask-opt {
+  display: grid;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.ask-opt :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: 12px;
+}
+.pick-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pick-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-text);
+}
+.pick-opt select {
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+.explain-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.memory-search-form {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.memory-search-form input {
+  flex: 1;
+  min-width: 0;
+}
+.memory-anchors {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0;
+}
+.memory-anchor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.memory-anchor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--color-text);
+  font-size: 11px;
+}
+.memory-anchor-chip button {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.memory-anchor-hits {
+  margin: 4px 0 0;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  list-style: none;
+  max-height: 120px;
+  overflow: auto;
+}
+.report-ambiguous-details summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--color-text);
+}
+.tool-status-list {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+}
+.whisper-model-box {
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+}
+.watcher-toggle-row {
+  padding: 4px 0;
+}
+.graphifyrc-editor {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+}
+.graphifyrc-langs {
+  display: grid;
+  gap: 6px;
+}
+.graphifyrc-lang-row input {
+  flex: 1;
+  min-width: 0;
+}
+.graphifyrc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.preflight-card {
+  display: grid;
+  gap: 10px;
+}
+.preflight-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.preflight-metric {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+.preflight-metric strong {
+  font-size: 16px;
+  color: var(--color-text);
+}
+.preflight-metric span {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.preflight-langs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.preflight-lang-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  font-size: 11.5px;
+}
+.prs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.prs-filter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text);
+}
+.prs-filter-item :is(select, input[type='text']) {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+.sources-add-form {
+  display: grid;
+  gap: 6px;
+  padding: 0 6px;
+}
+.sources-add-form .row {
+  display: flex;
+  gap: 8px;
+}
+.sources-add-form input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.integration-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.integration-references {
+  display: grid;
+  gap: 6px;
+}
+.integration-ref-item summary {
+  cursor: pointer;
+}
+.direct-rest-presets {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 10px;
+}

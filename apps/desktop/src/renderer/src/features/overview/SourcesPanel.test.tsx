@@ -41,4 +41,21 @@ describe('SourcesPanel', () => {
     // UI Việt dịch câu tiếng Anh của engine theo mã `bad_url` (I18N-IPC), không hiện câu thô.
     expect(await screen.findByRole('alert')).toHaveTextContent('Không tải được: URL nguồn không hợp lệ.')
   })
+
+  it('CH-19: gửi kèm author và contributor tuỳ chọn khi thêm nguồn', async () => {
+    const list = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([item])
+    const { api } = installNexgraph({ sources: { list }, index: { status: vi.fn(async () => done) } })
+    render(<SourcesPanel projectId="p1" />)
+    await screen.findByText('Chưa có nguồn nào.')
+    await userEvent.type(screen.getByLabelText('URL nguồn'), 'https://example.com/docs/page')
+    await userEvent.type(screen.getByLabelText('Tác giả (tuỳ chọn)'), 'Nguyễn Văn A')
+    await userEvent.type(screen.getByLabelText('Người đóng góp (tuỳ chọn)'), 'Trần B')
+    await userEvent.click(screen.getByRole('button', { name: 'Thêm' }))
+    expect(api.sources.add).toHaveBeenCalledWith('p1', 'https://example.com/docs/page', {
+      author: 'Nguyễn Văn A',
+      contributor: 'Trần B'
+    })
+    await waitFor(() => expect(screen.getByLabelText('Tác giả (tuỳ chọn)')).toHaveValue(''))
+    expect(screen.getByLabelText('Người đóng góp (tuỳ chọn)')).toHaveValue('')
+  })
 })

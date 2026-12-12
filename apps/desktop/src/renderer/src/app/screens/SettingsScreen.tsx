@@ -540,6 +540,20 @@ export function SettingsScreen({ onBack, initialPage, onOpenLicenses, backLabel 
         <h2>{vi.accounts.customTitle}</h2>
         <p className="muted">{vi.accounts.customLead}</p>
         <p className="muted small" role="note">{vi.accounts.customSecurityNote}</p>
+        <div className="direct-rest-presets" role="group" aria-label={tr('Mẫu giao thức REST trực tiếp')}>
+          <span className="muted small">{tr('Giao thức REST hỗ trợ trực tiếp (không cần SDK ngoài):')}</span>
+          <div className="row">
+            <button type="button" disabled={busy} onClick={() => setCustom((c) => ({ ...c, baseUrl: 'https://api.openai.com/v1' }))}>
+              {tr('OpenAI-compatible')}
+            </button>
+            <button type="button" disabled={busy} onClick={() => setCustom((c) => ({ ...c, baseUrl: 'https://api.anthropic.com/v1' }))}>
+              {tr('Anthropic Messages')}
+            </button>
+            <button type="button" disabled={busy} onClick={() => setCustom((c) => ({ ...c, baseUrl: 'https://generativelanguage.googleapis.com/v1beta' }))}>
+              {tr('Google Gemini REST')}
+            </button>
+          </div>
+        </div>
         {customs.length > 0 && (
           <ul className="muted">
             {customs.map((c) => (

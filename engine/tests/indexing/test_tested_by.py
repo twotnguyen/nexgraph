@@ -47,7 +47,7 @@ def test_test_calls_become__tested(store):
     edges = _tested(store)
     assert set(edges) == {(f, t1)}  # hướng: từ nút được kiểm thử tới test
     e = edges[(f, t1)].edge
-    assert (e.subtype, e.confidence, e.origin, e.line) == ("direct", Confidence.INFERRED, Origin.RESOLVER, None)
+    assert (e.subtype, e.confidence, e.origin, e.line) == ("tested_by.direct", Confidence.INFERRED, Origin.RESOLVER, None)
 
 
 def test_one_edge_per_pair(store):

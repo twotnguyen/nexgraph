@@ -9,7 +9,7 @@ import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
 import { notify } from '../../shared/ui/NotificationCenter'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgId, msgText, type Message } from '../../shared/lib/messages'
+import { msg, msgId, msgText, type Message } from '../../shared/lib/messages'
 import { tr, vi } from '../../i18n/strings'
 import type { MainTab, Tab, WorkspaceProps } from './workspace/types'
 import { useWorkspaceProject } from './workspace/useWorkspaceProject'
@@ -33,6 +33,7 @@ export function WorkspaceScreen({
   onOpenSettings,
   onOpenProject,
   onOpenProjects,
+  onReindex,
   backLabel = vi.workspace.back,
   indexNotice,
   initialCommand,
@@ -41,6 +42,9 @@ export function WorkspaceScreen({
   const hosted = !!window.nexgraph?.host
   const id = useId()
   const [feedback, setFeedbackText] = useState<Message | null>(null)
+  const [integrationsOpen, setIntegrationsOpen] = useState(false)
+  const [indexOptionsOpen, setIndexOptionsOpen] = useState(false)
+  const [searchModeState, setSearchModeState] = useState<{ mode: 'symbol' | 'ask'; seq: number }>({ mode: 'symbol', seq: 0 })
   // Mọi lỗi/feedback của Workspace cũng vào trung tâm thông báo để chuông trên thanh công cụ đếm đúng.
   const setFeedback = useCallback((message: Message | null) => {
     setFeedbackText(message)
@@ -181,6 +185,36 @@ export function WorkspaceScreen({
     selectView,
     highlightFromChat: graph.highlightFromChat,
     exportCurrent: graph.exportCurrent,
+    onReindex: onReindex ? () => editorTabs.guardLeave(() => onReindex({}))?.() : undefined,
+    onOpenIndexOptions: onReindex ? () => setIndexOptionsOpen(true) : undefined,
+    onRecluster: () => {
+      void window.nexgraph.graph.recluster(project.project_id).then(
+        (res) => setFeedback(msg('Đã chia {n} cụm', { n: res.communities })),
+        (err: unknown) => setFeedback(errorMsg(err))
+      )
+    },
+    onAskGraphCommand: () => {
+      if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
+      dockAndTasks.setPanel('search')
+      setSearchModeState((current) => ({ mode: 'ask', seq: current.seq + 1 }))
+    },
+    onShortestPath: () => {
+      selectView('graph')
+      if (graph.selected) {
+        graph.clearOverlay()
+        graph.setPathFrom(graph.selected)
+      } else {
+        if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
+        dockAndTasks.setPanel('search')
+        setFeedback(msg('Chọn một nút trên đồ thị rồi dùng Tìm đường tới…'))
+      }
+    },
+    onOpenIntegrations: () => setIntegrationsOpen(true),
+    onVerify: () => {
+      if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
+      dockAndTasks.setPanel('changes')
+      graph.live.reload()
+    },
     setFeedback
   })
 
@@ -199,6 +233,8 @@ export function WorkspaceScreen({
     previewFile: editorTabs.previewFile,
     dirtyFiles: editorTabs.dirtyFiles,
     findFocus: dockAndTasks.findFocus,
+    searchMode: searchModeState.mode,
+    searchModeRequest: searchModeState.seq,
     editor: editorTabs.activeEditor,
     symbols: editorTabs.documentSymbols.symbols,
     symbolError: editorTabs.documentSymbols.error,
@@ -271,6 +307,8 @@ export function WorkspaceScreen({
           <WorkspaceHeader
             projectPath={project.path} archPattern={archPattern} hosted={hosted} chatOpen={dockAndTasks.chatOpen} chatId={chatId}
             backLabel={backLabel} indexNotice={indexNotice} pathFrom={graph.pathFrom}
+            pathMaxHops={graph.pathMaxHops} pathDirected={graph.pathDirected}
+            onChangePathMaxHops={graph.setPathMaxHops} onChangePathDirected={graph.setPathDirected}
             onBack={editorTabs.guardLeave(onBack)} onOpenArchPattern={openArchPattern} onAskNex={dockAndTasks.askNex}
             onToggleChat={() => dockAndTasks.setChatOpen((v) => !v)}
             onExport={graph.exportCurrent} onCancelPath={() => graph.setPathFrom(null)} />
@@ -347,12 +385,17 @@ export function WorkspaceScreen({
           project={project} hidden={hidden} activeEditor={editorTabs.activeEditor}
           symbols={editorTabs.documentSymbols.symbols} symbolsError={editorTabs.documentSymbols.error}
           exportScope={graph.exportScope} exportScopeLabel={graph.exportScopeLabel} exportFormat={graph.exportFormat}
-          connectOpenCode={dockAndTasks.connectOpenCode} finder={dockAndTasks.finder} recentFiles={editorTabs.recentFiles}
+          connectOpenCode={dockAndTasks.connectOpenCode} integrationsOpen={integrationsOpen} indexOptionsOpen={indexOptionsOpen}
+          finder={dockAndTasks.finder} recentFiles={editorTabs.recentFiles}
           taskPicker={dockAndTasks.taskPicker} taskHistory={dockAndTasks.taskHistory} worktrees={dockAndTasks.worktrees}
           openWorktree={openWorktree || undefined} joining={dockAndTasks.joining}
           onOpenCode={editorTabs.openCode} onOpenDiagnostics={() => dockAndTasks.togglePanel('diagnostics')}
           onError={setFeedback} onCloseExport={graph.closeExport}
-          onCloseConnectOpenCode={() => dockAndTasks.setConnectOpenCode(false)} onCloseFinder={() => dockAndTasks.setFinder(false)}
+          onCloseConnectOpenCode={() => dockAndTasks.setConnectOpenCode(false)}
+          onCloseIntegrations={() => setIntegrationsOpen(false)}
+          onCloseIndexOptions={() => setIndexOptionsOpen(false)}
+          onSubmitIndexOptions={(opts) => { setIndexOptionsOpen(false); onReindex?.(opts) }}
+          onCloseFinder={() => dockAndTasks.setFinder(false)}
           onRunTask={(task, oneshot) => void dockAndTasks.runTask(task, oneshot)} onCloseTaskPicker={() => dockAndTasks.setTaskPicker(false)}
           onCloseWorktrees={() => dockAndTasks.setWorktrees(false)} onCloseJoining={() => dockAndTasks.setJoining(false)}
           onJoinedCollab={() => editorTabs.setTab('collab')} />

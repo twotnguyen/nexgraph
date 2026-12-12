@@ -20,6 +20,25 @@ MAX_CLONE_DEPTH = 50
 MAX_CLONE_BYTES = 2 * 1024 ** 3  # 2 GB: repo lớn hơn thì dừng, tránh lấp đầy đĩa
 _SIZE_CHECK_SECONDS = 1.0
 _REPO_URL = re.compile(r"https://(github\.com|gitlab\.com)/([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)/?")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+
+
+def validate_branch_name(branch: str | None) -> str | None:
+    """Kiểm tên nhánh git cho `clone --branch`: chặn cờ `-*`, `..`, `//`, ký tự điều khiển hoặc đuôi `.lock`."""
+    if branch is None:
+        return None
+    cleaned = branch.strip()
+    if not cleaned:
+        return None
+    if (
+        cleaned.startswith(("-", "/", "."))
+        or cleaned.endswith(("/", ".", ".lock"))
+        or ".." in cleaned
+        or "//" in cleaned
+        or not _BRANCH_RE.fullmatch(cleaned)
+    ):
+        raise ValueError("Tên nhánh không hợp lệ")
+    return cleaned
 
 
 def parse_repo_url(url: str) -> str:
@@ -116,19 +135,32 @@ def clone_failure_message(stderr: str, dest: str) -> str:
     return f"git clone thất bại: {_hide_paths(fatal[:300], dest)}"
 
 
-def clone_repo(url: str, dest: Path, *, depth: int, cancel: threading.Event, max_bytes: int | None = None) -> None:
-    """`git clone --depth` có thể huỷ, dừng khi `dest` vượt `max_bytes` (mặc định MAX_CLONE_BYTES); lỗi thì xoá `dest`."""
+def clone_repo(
+    url: str,
+    dest: Path,
+    *,
+    depth: int,
+    cancel: threading.Event,
+    branch: str | None = None,
+    max_bytes: int | None = None,
+) -> None:
+    """`git clone --depth` (và tuỳ chọn `--branch`) có thể huỷ, dừng khi `dest` vượt `max_bytes`; lỗi thì xoá `dest`."""
     limit = max_bytes or MAX_CLONE_BYTES
     too_big = UserMessageError(f"Repo vượt giới hạn {limit // 1024 ** 2} MB.")
+    branch_clean = validate_branch_name(branch)
     git = shutil.which("git")
     if git is None:
         raise UserMessageError(CLONE_GIT_MISSING)
     dest.parent.mkdir(parents=True, exist_ok=True)
     env = safe_git_env({"GIT_TERMINAL_PROMPT": "0"})  # repo riêng tư không được treo chờ nhập mật khẩu
+    git_args = ["clone", "--depth", str(depth)]
+    if branch_clean is not None:
+        git_args += ["--branch", branch_clean, "--single-branch"]
+    git_args += ["--", git_remote(url), str(dest)]
     # Tệp tạm thay pipe: Git for Windows có thể để tiến trình con giữ handle (xem subprocesses.run_captured).
     with TemporaryFile() as err:
         proc = subprocess.Popen(
-            safe_git_cmd("clone", "--depth", str(depth), "--", git_remote(url), str(dest), git_bin=git),
+            safe_git_cmd(*git_args, git_bin=git),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=env,
         )
         try:

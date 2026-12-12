@@ -113,4 +113,125 @@ describe('IndexOptionsDialog', () => {
       expect(screen.getByRole('checkbox', { name: /PostgreSQL/ })).toBeDisabled()
     })
   })
+
+  describe('Wave 1: tools, unreadable paths, Whisper, Watcher và .graphifyrc', () => {
+    it('hiển thị trạng thái gws, yt_dlp và cảnh báo unreadable_paths', async () => {
+      installNexgraph({
+        engine: { tools: vi.fn(async () => ({ ffmpeg: true, faster_whisper: true, git: true, gh: true, gws: true, yt_dlp: false })) }
+      })
+      render(<IndexOptionsDialog projectId="p1" unreadablePaths={['secret/locked.py', 'private/key.pem']} onSubmit={() => {}} onClose={() => {}} />)
+      expect(await screen.findByText(/Google Workspace CLI \(gws\): Sẵn sàng/)).toBeInTheDocument()
+      expect(screen.getByText(/Thiếu yt-dlp/)).toBeInTheDocument()
+      expect(screen.getByText(/2 mục không đọc được trong lần lập chỉ mục gần nhất/)).toBeInTheDocument()
+      expect(screen.getByText('secret/locked.py')).toBeInTheDocument()
+      expect(screen.getByText('private/key.pem')).toBeInTheDocument()
+    })
+
+    it('chọn Whisper model On-Demand, tải model và gửi whisperModel khi lập chỉ mục', async () => {
+      const listWhisperModels = vi.fn(async () => [
+        { name: 'small' as const, sizeMb: 465, bundled: true, installed: true, isDefault: true, path: '/models/small', sha256: 's', downloadable: false },
+        { name: 'base' as const, sizeMb: 145, bundled: false, installed: true, isDefault: false, path: '/models/base', sha256: 'b', downloadable: true },
+        { name: 'tiny' as const, sizeMb: 75, bundled: false, installed: true, isDefault: false, path: '/models/tiny', sha256: 't', downloadable: true },
+        { name: 'medium' as const, sizeMb: 1500, bundled: false, installed: false, isDefault: false, path: null, sha256: 'm', downloadable: true },
+        { name: 'large-v3' as const, sizeMb: 3000, bundled: false, installed: false, isDefault: false, path: null, sha256: 'l', downloadable: true }
+      ])
+      const downloadWhisperModel = vi.fn(async () => ({
+        name: 'medium' as const, sizeMb: 1500, bundled: false, installed: true, isDefault: false, path: '/models/medium', sha256: 'abc', downloadable: true
+      }))
+      installNexgraph({ index: { listWhisperModels, downloadWhisperModel } })
+      const onSubmit = vi.fn()
+      render(<IndexOptionsDialog projectId="p1" onSubmit={onSubmit} onClose={() => {}} />)
+
+      const select = await screen.findByRole('combobox', { name: 'Model Whisper' })
+      expect(select).toHaveValue('small')
+      await userEvent.selectOptions(select, 'medium')
+      const downloadBtn = await screen.findByRole('button', { name: /Tải On-Demand/ })
+      await userEvent.click(downloadBtn)
+      expect(downloadWhisperModel).toHaveBeenCalledWith('medium')
+      expect(await screen.findByText('Đã tải sẵn model Whisper medium.')).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ whisperModel: 'medium' }))
+    })
+
+    it('bật/tắt File Watcher gọi watch.setPaused và cập nhật trạng thái', async () => {
+      const setPaused = vi.fn(async (_pid: string, paused: boolean) => ({ watching: !paused, paused }))
+      installNexgraph({ watch: { status: vi.fn(async () => ({ watching: true, paused: false })), setPaused } })
+      render(<IndexOptionsDialog projectId="p1" onSubmit={() => {}} onClose={() => {}} />)
+      const sw = await screen.findByRole('switch', { name: /File Watcher/ })
+      expect(sw).toHaveAttribute('aria-checked', 'true')
+      await userEvent.click(sw)
+      expect(setPaused).toHaveBeenCalledWith('p1', true)
+      expect(await screen.findByText('(Đang tạm dừng)')).toBeInTheDocument()
+      expect(sw).toHaveAttribute('aria-checked', 'false')
+    })
+
+    it('trình chỉnh sửa .graphifyrc đọc và lưu đủ 5 khoá cấu hình', async () => {
+      const readGraphifyRc = vi.fn(async () => ({
+        languages: { inc: 'php' },
+        viz_node_limit: 4000,
+        query_budget: 2500,
+        query_depth: 3,
+        demote_docs: true
+      }))
+      const writeGraphifyRc = vi.fn(async (_pid: string, cfg) => cfg)
+      installNexgraph({ index: { readGraphifyRc, writeGraphifyRc } })
+      render(<IndexOptionsDialog projectId="p1" onSubmit={() => {}} onClose={() => {}} />)
+
+      await userEvent.click(screen.getByRole('button', { name: 'Chỉnh sửa cấu hình ngôn ngữ & truy vấn…' }))
+      expect(await screen.findByRole('region', { name: /Trình chỉnh sửa cấu hình \.graphifyrc/ })).toBeInTheDocument()
+      expect(readGraphifyRc).toHaveBeenCalledWith('p1')
+      expect(screen.getByLabelText('Đuôi tệp')).toHaveValue('inc')
+      expect(screen.getByLabelText('Ngôn ngữ')).toHaveValue('php')
+      expect(screen.getByLabelText('Giới hạn nút hiển thị')).toHaveValue(4000)
+
+      await userEvent.click(screen.getByRole('button', { name: '+ Thêm đuôi tệp' }))
+      const extInputs = screen.getAllByLabelText('Đuôi tệp')
+      const langInputs = screen.getAllByLabelText('Ngôn ngữ')
+      await userEvent.type(extInputs[1], '.vue')
+      await userEvent.type(langInputs[1], 'typescript')
+
+      await userEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình dự án' }))
+      expect(writeGraphifyRc).toHaveBeenCalledWith('p1', {
+        languages: { inc: 'php', vue: 'typescript' },
+        viz_node_limit: 4000,
+        query_budget: 2500,
+        query_depth: 3,
+        demote_docs: true
+      })
+      expect(await screen.findByText('Đã lưu cấu hình dự án.')).toBeInTheDocument()
+    })
+
+    it('.graphifyrc cho phép viz_node_limit=0 (không giới hạn) và kiểm tra chặt query_depth trong 1..6', async () => {
+      const readGraphifyRc = vi.fn(async () => ({ languages: {} }))
+      const writeGraphifyRc = vi.fn(async (_pid: string, cfg) => cfg)
+      installNexgraph({ index: { readGraphifyRc, writeGraphifyRc } })
+      render(<IndexOptionsDialog projectId="p1" onSubmit={() => {}} onClose={() => {}} />)
+
+      await userEvent.click(screen.getByRole('button', { name: 'Chỉnh sửa cấu hình ngôn ngữ & truy vấn…' }))
+      const vizInput = await screen.findByLabelText('Giới hạn nút hiển thị')
+      const depthInput = screen.getByLabelText('Độ sâu truy vấn mặc định')
+      expect(vizInput).toHaveAttribute('min', '0')
+      expect(vizInput).toHaveAttribute('max', '1000000')
+      expect(depthInput).toHaveAttribute('min', '1')
+      expect(depthInput).toHaveAttribute('max', '6')
+
+      await userEvent.type(vizInput, '0')
+      await userEvent.type(depthInput, '7')
+      await userEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình dự án' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('query_depth phải là số nguyên từ 1 đến 6.')
+      expect(writeGraphifyRc).not.toHaveBeenCalled()
+
+      await userEvent.clear(depthInput)
+      await userEvent.type(depthInput, '6')
+      await userEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình dự án' }))
+      expect(writeGraphifyRc).toHaveBeenCalledWith('p1', {
+        languages: {},
+        viz_node_limit: 0,
+        query_budget: null,
+        query_depth: 6,
+        demote_docs: false
+      })
+    })
+  })
 })

@@ -20,13 +20,21 @@ from nexgraph_engine.indexing.db.builder import build_database_schema, is_db_rel
 from nexgraph_engine.analysis.flows.build import flows_before, rebuild_flows, update_flows
 from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, sha256_file
 from nexgraph_engine.indexing.index.discovery import SOURCES_PREFIX, is_batch_language
+from nexgraph_engine.indexing.index.incremental_resolver import rebind_unresolved_refs
 from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head
 from nexgraph_engine.pipeline.legacy_indexer import ExtractedFile, add_batch_calls, extract_file
-from nexgraph_engine.indexing.index.resolver import TYPE_KINDS, _package_name, resolve_references
+from nexgraph_engine.indexing.index.resolver import TYPE_KINDS, _package_name
 from nexgraph_engine.indexing.index.source_state import real_file_records
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node
+from nexgraph_engine.storage.store.publication import (
+    ChangeKind,
+    FileStructureSnapshot,
+    check_symbol_loss_gate,
+    classify_structural_change,
+    snapshot_file_structure,
+)
 
 _RESOLVABLE_KINDS = [k.value for k in (*TYPE_KINDS, NodeKind.FUNCTION)]
 logger = logging.getLogger(__name__)
@@ -42,6 +50,7 @@ class RefreshResult:
     warnings: tuple[str, ...] = ()  # phần phụ (luồng/cụm) phải fallback: API/SSE không được báo "ok" im lặng
     pipeline: str = "legacy"  # đường đã chạy: "legacy" (bộ trích xuất cũ) hay "graphify" (pipeline vendor)
     replaced_files: int = 0  # số tệp thật sự nạp lại (gồm tệp phụ thuộc) — chỉ pipeline mới có
+    change_kind: ChangeKind = "UNCHANGED"  # phân loại W1.3: UNCHANGED / COSMETIC / STRUCTURAL
 
 
 def _hash(path: Path) -> str | None:
@@ -117,8 +126,11 @@ def _apply_file_changes(
 
 
 def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | None = None,
-                    sources_dir: Path | None = None, keep_sources: bool = False) -> RefreshResult:
-    """`keep_sources`: không biết gốc phụ (CLI thiếu --data-dir) nên giữ nguyên các tệp `sources/` không có trong dự án."""
+                    sources_dir: Path | None = None, keep_sources: bool = False,
+                    run_global: bool = True) -> RefreshResult:
+    """`keep_sources`: không biết gốc phụ (CLI thiếu --data-dir) nên giữ nguyên các tệp `sources/` không có trong dự án.
+    `run_global`: False ở pha cục bộ của Two-tier Watch Mode (bỏ qua tính lại cụm và luồng toàn cục, hẹn chạy nền sau).
+    """
     t0 = time.time()
     root = Path(root)
     scope = store.last_scope()
@@ -141,11 +153,13 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
         with store.atomic():  # N2: mtime=0 cũng phải nằm trong giao dịch, không commit lẻ trước BEGIN
             _touch_touched()
             store.set_last_run_commit(_git_head(root))
-        return RefreshResult(0, 0, 0, len(disk), time.time() - t0)
+        return RefreshResult(0, 0, 0, len(disk), time.time() - t0, change_kind="UNCHANGED")
 
     run_id = store.begin_run(files_total=len(added) + len(removed) + len(modified), commit_sha=_git_head(root),
                              kind="tang_dan", subdir=scope)
     warnings: list[str] = []
+    change_kind: ChangeKind = "STRUCTURAL"
+    applied_modified: list[str] = []
     try:
         # REV-10 không cần chép CSDL: cả lần refresh là MỘT giao dịch trên CSDL thật. Lỗi giữa chừng
         # (hoặc tiến trình bị kill) thì SQLite rollback journal/WAL, đồ thị đã công bố còn nguyên.
@@ -153,36 +167,80 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             _touch_touched()
             store.set_run_state(run_id, "cau_truc")
             known_labels = {r[0] for r in store.conn.execute("SELECT DISTINCT nhan FROM nut")}
+            sig_before = store.file_graph_signature()
+            before_snaps: dict[str, FileStructureSnapshot] = {
+                p: snapshot_file_structure(store.conn, p) for p in modified
+            }
+            extracted: dict[str, ExtractedFile] = {p: extract_file(root, disk[p], transcript_dir=transcript_dir) for p in (*added, *modified)}
+
+            # Cổng chống mất ký hiệu fail-closed (W1.3): giữ snapshot cũ nếu tệp mất > 80% ký hiệu bất thường.
+            for p in modified:
+                x = extracted[p]
+                new_sym_count = sum(1 for n in x.nodes if n.kind != NodeKind.FILE)
+                has_parse_error = any(kind in ("parse_partial", "parse_unusable", "read", "extract", "oversized")
+                                      for kind, _ in x.errors)
+                decision = check_symbol_loss_gate(
+                    before_snaps[p].symbol_count,
+                    new_sym_count,
+                    has_parse_error=has_parse_error,
+                    prior_bytes=known[p].size,
+                    new_bytes=disk[p].size,
+                )
+                if decision.blocked:
+                    warnings.append(f"{p}: {decision.reason}")
+                else:
+                    applied_modified.append(p)
+
             # Ký hiệu bị xoá/đổi tên có thể làm một tên từng mơ hồ trở nên duy nhất: phân giải lại cả các tên này.
-            gone = [*removed, *modified]
+            gone = [*removed, *applied_modified]
             old_labels = {r[0] for chunk in (gone[i:i + 400] for i in range(0, len(gone), 400)) for r in store.conn.execute(
                 "SELECT DISTINCT n.nhan FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
                 f" WHERE t.duong_dan_tuong_doi IN ({','.join('?' * len(chunk))})", chunk)}
-            sig_before = store.file_graph_signature()
-            extracted: dict[str, ExtractedFile] = {p: extract_file(root, disk[p], transcript_dir=transcript_dir) for p in (*added, *modified)}
-            dependents = _dependents(store, added, removed, modified, extracted, disk)
+
+            dependents = _dependents(store, added, removed, applied_modified, extracted, disk)
             for p in dependents:
                 extracted[p] = extract_file(root, disk[p], transcript_dir=transcript_dir)
 
-            before_flows = flows_before(store, [*removed, *modified, *dependents])
-            _apply_file_changes(store, run_id, added, removed, modified, dependents, extracted)
+            before_flows = flows_before(store, [*removed, *applied_modified, *dependents]) if run_global else None
+            _apply_file_changes(store, run_id, added, removed, applied_modified, dependents, extracted)
 
             store.set_run_state(run_id, "phan_giai")
-            tails = ({n.label for p in (*added, *modified) for n in extracted[p].nodes} - known_labels) | old_labels
-            # Tham chiếu Dart `mixin:X`/`on:X` (dart/extractor.py) không có dấu chấm nên phải khớp nguyên tiền tố.
-            store.requeue_failed_refs(tails={*tails, *(f"{p}{t}" for t in tails for p in ("mixin:", "on:"))}, imports=bool(added))
+            new_labels = {n.label for p in (*added, *applied_modified) for n in extracted[p].nodes} - known_labels
             pubspec = root / "pubspec.yaml"
+            pkg_name = _package_name(
+                pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None
+            )
             resolved_edges: list[Edge] = []
             # Chỉ chạy lô khi có tệp mức chung đổi; lô gồm cả tệp không đổi vì cạnh từ chúng tới tệp vừa sửa đã mất
             # cùng nút cũ (W2).
-            changed_langs = [disk[p].language for p in (*added, *modified)] + [known[p].language for p in removed]
+            changed_langs = [disk[p].language for p in (*added, *applied_modified)] + [known[p].language for p in removed]
             if any(is_batch_language(lang) for lang in changed_langs):
                 resolved_edges += add_batch_calls(store, root, [(rel, rec.language) for rel, rec in real_file_records(store).items()
                                                                 if is_batch_language(rec.language)])
-            resolve_references(store, package_name=_package_name(
-                pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None), created_out=resolved_edges)
+            rebind_unresolved_refs(
+                store,
+                changed_symbols=new_labels,
+                removed_symbols=old_labels,
+                imports_added=bool(added),
+                package_name=pkg_name,
+                created_out=resolved_edges,
+            )
             derive_tested_by(store)
-            if any(is_db_relevant_file(p) for p in (*added, *removed, *modified)):
+
+            if added or removed:
+                change_kind = "STRUCTURAL"
+            elif applied_modified:
+                if any(
+                    classify_structural_change(before_snaps[p], snapshot_file_structure(store.conn, p)) == "STRUCTURAL"
+                    for p in applied_modified
+                ):
+                    change_kind = "STRUCTURAL"
+                else:
+                    change_kind = "COSMETIC"
+            else:
+                change_kind = "UNCHANGED"
+
+            if any(is_db_relevant_file(p) for p in (*added, *removed, *applied_modified)):
                 try:
                     store.savepoint("db_schema")
                     build_database_schema(store, root, run_id=run_id, subdir=scope, exclude=store.last_exclude())
@@ -190,28 +248,29 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                 except Exception as exc:
                     store.rollback_to("db_schema")
                     warnings.append(f"build_database_schema lỗi ({type(exc).__name__}: {exc}); giữ lược đồ CSDL cũ")
-            try:
-                store.savepoint("luong")
-                new_calls = [(store.pk_of(e.source), store.pk_of(e.target)) for e in resolved_edges if e.type == EdgeType.CALLS]
-                update_flows(store, root, before_flows, [*added, *modified, *dependents], new_calls)
-                store.release("luong")
-            except Exception as exc:
-                # Không nuốt lỗi rồi giữ luồng cũ: bỏ riêng phần luồng (savepoint) rồi dựng lại toàn bộ
-                # để đúng như một lần index đầy đủ; phần cấu trúc đã ghi vẫn giữ.
-                store.rollback_to("luong")
-                warnings.append(f"update_flows lỗi ({type(exc).__name__}: {exc}); đã dựng lại toàn bộ luồng")
-                rebuild_flows(store, root)  # nếu lỗi ở đây thì handler bên ngoài đánh dấu lần chạy là 'loi'
-            if store.file_graph_signature() != sig_before:
+            if run_global and before_flows is not None:
                 try:
-                    store.savepoint("cum")
-                    detect_communities(store)
-                    store.release("cum")
-                except Exception as exc:  # cộng đồng chỉ là phần phụ, nhưng phải báo là giữ cụm cũ
-                    store.rollback_to("cum")
-                    warnings.append(f"detect_communities lỗi ({type(exc).__name__}: {exc}); giữ cụm cũ")
+                    store.savepoint("luong")
+                    new_calls = [(store.pk_of(e.source), store.pk_of(e.target)) for e in resolved_edges if e.type == EdgeType.CALLS]
+                    update_flows(store, root, before_flows, [*added, *applied_modified, *dependents], new_calls)
+                    store.release("luong")
+                except Exception as exc:
+                    # Không nuốt lỗi rồi giữ luồng cũ: bỏ riêng phần luồng (savepoint) rồi dựng lại toàn bộ
+                    # để đúng như một lần index đầy đủ; phần cấu trúc đã ghi vẫn giữ.
+                    store.rollback_to("luong")
+                    warnings.append(f"update_flows lỗi ({type(exc).__name__}: {exc}); đã dựng lại toàn bộ luồng")
+                    rebuild_flows(store, root)  # nếu lỗi ở đây thì handler bên ngoài đánh dấu lần chạy là 'loi'
+                if change_kind == "STRUCTURAL" and store.file_graph_signature() != sig_before:
+                    try:
+                        store.savepoint("cum")
+                        detect_communities(store)
+                        store.release("cum")
+                    except Exception as exc:  # cộng đồng chỉ là phần phụ, nhưng phải báo là giữ cụm cũ
+                        store.rollback_to("cum")
+                        warnings.append(f"detect_communities lỗi ({type(exc).__name__}: {exc}); giữ cụm cũ")
             # RB: thong_bao_loi chỉ được set khi trang_thai = 'loi' -> cảnh báo đi qua RefreshResult.warnings
             # và phản hồi POST /refresh, không ghi giả vào cột lỗi của lần chạy.
-            store.set_run_state(run_id, "hoan_tat", files_done=len(added) + len(removed) + len(modified))
+            store.set_run_state(run_id, "hoan_tat", files_done=len(added) + len(removed) + len(applied_modified))
     except BaseException as exc:
         # `atomic()` đã rollback toàn bộ: đồ thị cũ còn nguyên. Chỉ ghi lại lần chạy lỗi bằng một giao dịch nhỏ
         # (dòng lần chạy nằm ngoài giao dịch nên không bị rollback).
@@ -220,8 +279,8 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
         except Exception:  # CSDL hỏng/đầy đĩa: lỗi gốc mới là thứ cần báo
             logger.warning("Không ghi được trạng thái lỗi của lần chạy %s", run_id, exc_info=True)
         raise
-    return RefreshResult(len(added), len(modified), len(removed), len(disk) - len(added) - len(modified),
-                         time.time() - t0, tuple(warnings))
+    return RefreshResult(len(added), len(applied_modified), len(removed), len(disk) - len(added) - len(applied_modified),
+                         time.time() - t0, tuple(warnings), change_kind=change_kind)
 
 
 def _dependents(store: GraphStore, added: list[str], removed: list[str], modified: list[str],

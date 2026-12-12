@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { SemanticDialog } from '../overview/SemanticDialog'
-import type { GraphNode, PrDetail, PrList } from '@nexgraph/contracts/graph-types'
-import { vi } from '../../i18n/strings'
+import type { GraphNode, PrDetail, PrFilterOptions, PrList } from '@nexgraph/contracts/graph-types'
+import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
 import { CanvasState } from '../../shared/ui/CanvasState'
@@ -102,15 +102,35 @@ export function PrsView({ projectId, onOpenNode }: Props) {
   const [detail, setDetail] = useState<PrDetail | null>(null)
   const [detailError, setDetailError] = useState<Message | null>(null)
   const [triage, setTriage] = useState(false)
+  const [prState, setPrState] = useState<'open' | 'closed' | 'all'>('open')
+  const [baseDraft, setBaseDraft] = useState('')
+  const [baseFilter, setBaseFilter] = useState('')
+  const [wrongBaseOnly, setWrongBaseOnly] = useState(false)
 
   useEffect(() => {
     void retry
     let alive = true
     setList(null)
     setError(null)
-    window.nexgraph.prs.list(projectId).then((r) => alive && setList(r)).catch((e) => alive && setError(errorMsg(e)))
+    setPicked(null)
+    setDetail(null)
+    const isDefault = prState === 'open' && !baseFilter && !wrongBaseOnly
+    const opts: PrFilterOptions | undefined = isDefault
+      ? undefined
+      : {
+          state: prState,
+          ...(baseFilter ? { base: baseFilter } : {}),
+          ...(wrongBaseOnly ? { wrongBase: true } : {})
+        }
+    const req = opts ? window.nexgraph.prs.list(projectId, opts) : window.nexgraph.prs.list(projectId)
+    req.then((r) => alive && setList(r)).catch((e) => alive && setError(errorMsg(e)))
     return () => { alive = false }
-  }, [projectId, retry])
+  }, [projectId, retry, prState, baseFilter, wrongBaseOnly])
+
+  const applyBase = (e: FormEvent) => {
+    e.preventDefault()
+    setBaseFilter(baseDraft.trim())
+  }
 
   useEffect(() => {
     if (picked == null) return
@@ -131,10 +151,31 @@ export function PrsView({ projectId, onOpenNode }: Props) {
         <span className="muted small">{vi.prs.base(list.repo ?? '', list.base)}</span>
         {list.prs.length > 0 && <button type="button" onClick={() => setTriage(true)}>{vi.prs.triageAi}</button>}
       </header>
+      <form className="prs-filters" role="search" aria-label={tr('Lọc pull request')} onSubmit={applyBase}>
+        <label className="prs-filter-item">
+          <span>{tr('Trạng thái')}</span>
+          <select aria-label={tr('Trạng thái PR')} value={prState}
+            onChange={(e) => setPrState(e.target.value as 'open' | 'closed' | 'all')}>
+            <option value="open">{tr('Đang mở')}</option>
+            <option value="closed">{tr('Đã đóng')}</option>
+            <option value="all">{tr('Tất cả')}</option>
+          </select>
+        </label>
+        <label className="prs-filter-item">
+          <span>{tr('Nhánh gốc')}</span>
+          <input type="text" aria-label={tr('Lọc theo nhánh gốc')} placeholder={list.default_branch || 'main'}
+            value={baseDraft} onChange={(e) => setBaseDraft(e.target.value)} />
+        </label>
+        <button type="submit">{tr('Áp dụng')}</button>
+        <label className="prs-filter-item">
+          <input type="checkbox" checked={wrongBaseOnly} onChange={(e) => setWrongBaseOnly(e.target.checked)} />
+          <span>{tr('Chỉ sai nhánh gốc')}</span>
+        </label>
+      </form>
       {triage && <SemanticDialog projectId={projectId} target="pr_triage" onClose={() => setTriage(false)} />}
       {list.truncated && <p className="warn">{vi.prs.truncated}</p>}
       <section>
-        {list.prs.length === 0 ? <p className="muted">{vi.prs.empty}</p> : (
+        {list.prs.length === 0 ? <p className="muted">{prState === 'open' && !baseFilter && !wrongBaseOnly ? vi.prs.empty : tr('Không có pull request nào khớp bộ lọc.')}</p> : (
           <table>
             <thead><tr><th>{vi.prs.colNumber}</th><th>{vi.prs.colTitle}</th><th>{vi.prs.colStatus}</th><th>{vi.prs.colCi}</th><th>{vi.prs.colAge}</th><th>{vi.prs.colImpact}</th></tr></thead>
             <tbody>

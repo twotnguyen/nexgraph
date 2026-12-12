@@ -1,12 +1,14 @@
 """Pull request của GitHub (W7): trạng thái `gh`, danh sách PR, ảnh hưởng và review cục bộ của một PR. Chỉ đọc."""
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Query, Request
 
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
 from nexgraph_engine.analysis.prs import gh
-from nexgraph_engine.analysis.prs.listing import MAX_LIST, gh_status, list_prs_json
+from nexgraph_engine.analysis.prs.listing import MAX_LIST, PrState, gh_status, list_prs_json
 from nexgraph_engine.analysis.prs.review import pr_detail_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 
@@ -27,10 +29,32 @@ def status(project_id: str, request: Request) -> dict:
 
 
 @router.get("")
-def list_prs(project_id: str, request: Request, limit: int = Query(50, ge=1, le=MAX_LIST)) -> dict:
+def list_prs(
+    project_id: str,
+    request: Request,
+    limit: int = Query(50, ge=1, le=MAX_LIST),
+    state: PrState = "open",
+    base: Annotated[str | None, Query(max_length=200)] = None,
+    wrong_base: bool | None = None,
+) -> dict:
     with open_store(request, project_id) as (store, info):
         try:
-            return model_payload(request, store, info, list_prs_json(store, info.path, limit, model=_model(request, store, info)))
+            return model_payload(
+                request,
+                store,
+                info,
+                list_prs_json(
+                    store,
+                    info.path,
+                    limit,
+                    base=base,
+                    state=state,
+                    wrong_base=wrong_base,
+                    model=_model(request, store, info),
+                ),
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
         except gh.GhError as exc:
             raise exc.api_error() from exc
 

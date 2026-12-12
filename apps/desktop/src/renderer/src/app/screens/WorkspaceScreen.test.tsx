@@ -1389,4 +1389,64 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     const input = await screen.findByPlaceholderText(/Hỏi về dự án/)
     await waitFor(() => expect((input as HTMLTextAreaElement).value).toContain('Feature-based Modular'))
   })
+
+  it('Wave 1 (1C + CH-10): lệnh graph.* mở đúng hành động và pick-banner gửi maxHops + directed cho graph.paths', async () => {
+    const fromNode = gnode('lib/a.dart::AuthService.login#method', 'login')
+    const toNode = gnode('lib/b.dart::TokenService.sign#method', 'sign')
+    const search = vi.fn(async (_pid: string, q: string) =>
+      q === 'sign' ? [{ node: toNode, score: 2 }] : [{ node: fromNode, score: 2 }]
+    )
+    const neighbors = vi.fn(async (_p: string, q: { node: string }) => hood(q.node))
+    const paths = vi.fn(async () => ({
+      nodes: [fromNode, toNode],
+      edges: [],
+      unconnected: [],
+      confidence: { level: 'EXTRACTED' as const, score: null, hop: 1 }
+    }))
+    const recluster = vi.fn(async () => ({ communities: 5 }))
+    const { api } = installNexgraph({
+      graph: { search, neighbors, paths, recluster },
+      mcp: { plan: vi.fn(async () => []) }
+    })
+    const onReindex = vi.fn()
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} onReindex={onReindex} /></div>)
+
+    // 1. Lệnh graph.recluster
+    act(() => { expect(runCommand('graph.recluster')).toBe(true) })
+    await waitFor(() => expect(recluster).toHaveBeenCalledWith('p1'))
+
+    // 2. Lệnh graph.ask mở SearchPanel ở chế độ Hỏi graph
+    act(() => { expect(runCommand('graph.ask')).toBe(true) })
+    expect(await screen.findByLabelText('Câu hỏi cho graph')).toBeInTheDocument()
+
+    // 3. Lệnh graph.integrations mở hộp thoại Tích hợp trợ lý AI
+    act(() => { expect(runCommand('graph.integrations')).toBe(true) })
+    expect(await screen.findByRole('dialog', { name: 'Tích hợp trợ lý AI' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    // 4. Lệnh graph.verify mở panel Vùng ảnh hưởng
+    act(() => { expect(runCommand('graph.verify')).toBe(true) })
+    expect(await screen.findByRole('complementary', { name: 'Vùng ảnh hưởng' })).toBeInTheDocument()
+    expect(api.graph.changes).toHaveBeenCalled()
+
+    // 5. Chọn nút nguồn -> chạy graph.shortest_path -> chỉnh maxHops=6, directed=false -> chọn đích -> gọi graph.paths với options
+    await userEvent.click(screen.getByRole('button', { name: 'Tìm trong đồ thị' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Tìm symbol' }))
+    const searchBox = screen.getByLabelText('Tìm trong đồ thị', { selector: 'input' })
+    await userEvent.type(searchBox, 'login')
+    await screen.findByRole('button', { name: /lib\/a\.dart:3/ }, { timeout: 2000 })
+    await userEvent.click(screen.getByRole('button', { name: 'Xem trên graph' }))
+    await waitFor(() => expect(neighbors).toHaveBeenCalled())
+
+    act(() => { expect(runCommand('graph.shortest_path')).toBe(true) })
+    const banner = await screen.findByRole('status', { name: 'Chế độ chọn đích' })
+    await userEvent.selectOptions(within(banner).getByRole('combobox', { name: 'Số bước tối đa' }), '6')
+    await userEvent.click(within(banner).getByRole('checkbox', { name: 'Có hướng' }))
+
+    await userEvent.clear(searchBox)
+    await userEvent.type(searchBox, 'sign')
+    const signBtn = await screen.findByRole('button', { name: /sign/ }, { timeout: 2000 })
+    await userEvent.click(signBtn)
+    await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [fromNode.id, toNode.id], { maxHops: 6, directed: false }))
+  })
 })

@@ -5,9 +5,12 @@ from pydantic import BaseModel, Field
 
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
+from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
+from nexgraph_engine.analysis.query.affected import affected_query
 from nexgraph_engine.analysis.query.ask import ask_graph
-from nexgraph_engine.analysis.query.context import build_context, locate_json
+from nexgraph_engine.analysis.query.context import locate_json
 from nexgraph_engine.analysis.query.explain import explain_json
+from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.paths import find_paths, impact_of
 from nexgraph_engine.analysis.query.section import section_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
@@ -26,6 +29,26 @@ class PathsBody(BaseModel):
 class ContextBody(BaseModel):
     question: str
     budget: int = Field(4000, ge=500, le=20_000)
+    format: Literal["json", "markdown"] = "json"
+    session_id: str | None = None
+    include_blast_radius: bool = False
+    use_rwr: bool = True
+
+
+class ExploreBody(BaseModel):
+    query: str
+    budget: int = Field(DEFAULT_BUDGET_TOKENS, ge=500, le=20_000)
+    session_id: str | None = None
+    include_blast_radius: bool = False
+    format: Literal["json", "markdown"] = "markdown"
+
+
+class AffectedBody(BaseModel):
+    seed: str | list[str]
+    relation_filter: str | list[str] | None = None
+    depth: int = Field(2, ge=1, le=6)
+    exclude_hubs: bool = False
+    exclude_hubs_percentile: float | None = Field(None, ge=0.0, le=100.0)
 
 
 class AskBody(BaseModel):
@@ -76,11 +99,77 @@ def ask(project_id: str, request: Request, body: AskBody) -> dict:
 def context(project_id: str, request: Request, body: ContextBody) -> dict:
     with open_store(request, project_id) as (store, info):
         try:
-            return build_context(store, info.path, body.question, body.budget,
-                                 sources_dir=sources_root(request.app.state.services.data_dir, project_id),
-                                 redact_documents=for_model(request))
+            result = explore(
+                store,
+                info.path,
+                body.question,
+                budget=body.budget,
+                session_id=body.session_id,
+                include_blast_radius=body.include_blast_radius,
+                use_rwr=body.use_rwr,
+                sources_dir=sources_root(request.app.state.services.data_dir, project_id),
+                redact_documents=for_model(request),
+            )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
+        if body.format == "markdown":
+            return {
+                "format": "markdown",
+                "markdown": format_explore_markdown(result),
+                "tokens": result["tokens"],
+                "truncated": result["truncated"],
+                "stale": result["stale"],
+                "anchors": result["anchors"],
+            }
+        return result
+
+
+@router.post("/explore")
+def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
+    with open_store(request, project_id) as (store, info):
+        try:
+            result = explore(
+                store,
+                info.path,
+                body.query,
+                budget=body.budget,
+                session_id=body.session_id,
+                include_blast_radius=body.include_blast_radius,
+                sources_dir=sources_root(request.app.state.services.data_dir, project_id),
+                redact_documents=for_model(request),
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        if body.format == "markdown":
+            return {
+                "format": "markdown",
+                "markdown": format_explore_markdown(result),
+                "tokens": result["tokens"],
+                "truncated": result["truncated"],
+                "stale": result["stale"],
+                "anchors": result["anchors"],
+            }
+        return result
+
+
+@router.post("/affected")
+def affected_route(project_id: str, request: Request, body: AffectedBody) -> dict:
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        try:
+            out = affected_query(
+                store,
+                body.seed,
+                root=info.path,
+                relation_filter=body.relation_filter,
+                depth=body.depth,
+                exclude_hubs=body.exclude_hubs,
+                exclude_hubs_percentile=body.exclude_hubs_percentile,
+                source=source,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, out)
 
 
 @router.get("/locate")

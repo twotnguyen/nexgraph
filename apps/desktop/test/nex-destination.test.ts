@@ -102,4 +102,31 @@ describe('lựa chọn Nex đổi sau khi dựng adapter', () => {
     expect(accounts.getSelectedModel()).toBeNull()
     expect(await accounts.getConsentTarget!()).toBeNull()
   })
+
+  it('1B [NEX-appkey-compat]: phân loại đúng provider built-in Anthropic/Google khi chạy qua Đường A dùng API key trong app', () => {
+    for (const [provider, id, expectedUrl] of [
+      ['anthropic', 'claude-sonnet-4-5', 'https://api.anthropic.com/v1'],
+      ['google', 'gemini-2.5-flash', 'https://generativelanguage.googleapis.com/v1beta']
+    ] as const) {
+      const src = source({
+        nexSelectedModel: () => ({ provider, id }),
+        hasUsableBuiltinKey: (p) => p === provider,
+        isUsingOAuth: () => false,
+        accountIdentityFor: () => `key-hash-${provider}`
+      })
+      const dest = nexDestination(src)
+      expect(dest).toEqual({
+        runtime: 'nex',
+        provider,
+        baseUrl: expectedUrl,
+        model: id,
+        account: false,
+        accountId: `key-hash-${provider}`
+      })
+      const accounts = nexAgentAccounts(src, new NexConsentStore(async () => tmpdir()))
+      const model = accounts.modelRuntime.getModel(provider, id) as { api?: string; baseUrl?: string }
+      expect(model.api).toBe(provider)
+      expect(model.baseUrl).toBe(expectedUrl)
+    }
+  })
 })

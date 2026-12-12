@@ -11,7 +11,13 @@ from nexgraph_engine.interfaces.api.errors import ApiError, error_response
 from nexgraph_engine.interfaces.api.routes_projects import _summary
 from nexgraph_engine.pipeline.job_manager import IndexAlreadyRunning, UnknownProject
 from nexgraph_engine.indexing.sources import ingest_url, list_sources, remove_source, sources_root, url_error
-from nexgraph_engine.indexing.sources.clone import MAX_CLONE_DEPTH, clone_repo, parse_repo_url, remove_tree
+from nexgraph_engine.indexing.sources.clone import (
+    MAX_CLONE_DEPTH,
+    clone_repo,
+    parse_repo_url,
+    remove_tree,
+    validate_branch_name,
+)
 
 router = APIRouter(prefix="/v1")
 
@@ -19,6 +25,7 @@ router = APIRouter(prefix="/v1")
 class CloneBody(BaseModel):
     url: str = Field(max_length=2048)
     depth: int = Field(default=1, ge=1, le=MAX_CLONE_DEPTH)
+    branch: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/projects/clone", status_code=202)
@@ -27,12 +34,16 @@ def clone_project(body: CloneBody, request: Request) -> dict:
         name = parse_repo_url(body.url)
     except ValueError as exc:
         raise ApiError(400, "bad_url", str(exc)) from exc
+    try:
+        branch = validate_branch_name(body.branch)
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
     services = request.app.state.services
     dest = services.data_dir / "clones" / f"{name}-{uuid.uuid4().hex[:8]}"
 
     def work(ctx) -> dict:
         ctx.progress(0, 2, "Đang tải mã nguồn")
-        clone_repo(body.url.strip(), dest, depth=body.depth, cancel=ctx.cancel)
+        clone_repo(body.url.strip(), dest, depth=body.depth, cancel=ctx.cancel, branch=branch)
         ctx.progress(1, 2, "Đang mở dự án")
         try:
             info = services.registry.open_project(dest)
@@ -47,6 +58,8 @@ def clone_project(body: CloneBody, request: Request) -> dict:
 
 class SourceBody(BaseModel):
     url: str = Field(max_length=2048)
+    author: str | None = Field(default=None, max_length=200)
+    contributor: str | None = Field(default=None, max_length=200)
 
 
 def _project_dir(request: Request, project_id: str):
@@ -60,6 +73,8 @@ def _project_dir(request: Request, project_id: str):
 def add_source(project_id: str, body: SourceBody, request: Request):
     services, directory = _project_dir(request, project_id)
     url = body.url.strip()
+    author = (body.author or "").strip() or None
+    contributor = (body.contributor or "").strip() or None
     try:
         validate_url(url)  # chặn sớm file://, ftp://, IP nội bộ trước khi tạo job
     except ValueError as exc:
@@ -67,7 +82,7 @@ def add_source(project_id: str, body: SourceBody, request: Request):
 
     def work(ctx) -> dict:
         ctx.progress(0, 2, "Đang tải nội dung")
-        rel = ingest_url(url, directory)
+        rel = ingest_url(url, directory, author=author, contributor=contributor)
         ctx.progress(1, 2, "Đang cập nhật đồ thị")
         return {"file": rel, "refresh": services.refresh.refresh_now(project_id)}
 

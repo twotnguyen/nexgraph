@@ -69,6 +69,10 @@ const api: NexGraphApi = {
     status: (jobId) => call('index:status', jobId),
     cancel: (jobId) => call('index:cancel', jobId),
     refresh: (projectId) => call('index:refresh', projectId),
+    readGraphifyRc: (projectId) => call('index:read-rc', projectId),
+    writeGraphifyRc: (projectId, config) => call('index:write-rc', projectId, config),
+    listWhisperModels: () => call('index:whisper-models'),
+    downloadWhisperModel: (model) => call('index:download-whisper-model', model),
     onEvent: (cb) => subscribe<EngineEvent>('engine:event', cb)
   },
   graph: {
@@ -82,7 +86,7 @@ const api: NexGraphApi = {
     archPattern: (pid, lang) => call('graph:arch-pattern', pid, lang),
     changes: (pid, opts) => call('graph:changes', pid, opts),
     report: (pid, lang) => call('graph:report', pid, lang),
-    explain: (pid, nodeId) => call('graph:explain', pid, nodeId),
+    explain: (pid, nodeId, opts) => call('graph:explain', pid, nodeId, opts),
     section: (pid, nodeId) => call('graph:section', pid, nodeId),
     paths: (pid, nodeIds, opts) => call('graph:paths', pid, nodeIds, opts),
     impactOf: (pid, nodeId) => call('graph:impact-of', pid, nodeId),
@@ -304,10 +308,11 @@ const api: NexGraphApi = {
   },
   mcp: {
     config: (pid) => call('mcp:config', pid),
+    globalConfig: () => call('mcp:global-config'),
     plan: (agent, pid, opts) => call('mcp:plan', agent, pid, opts),
     apply: (agent, pid, opts) => call('mcp:apply', agent, pid, opts),
-    planRemove: (agent, pid) => call('mcp:plan-remove', agent, pid),
-    remove: (agent, pid) => call('mcp:remove', agent, pid),
+    planRemove: (agent, pid, opts) => call('mcp:plan-remove', agent, pid, opts),
+    remove: (agent, pid, opts) => call('mcp:remove', agent, pid, opts),
     startHttp: (pid) => call('mcp:start-http', pid),
     stopHttp: (pid) => call('mcp:stop-http', pid),
     httpStatus: (pid) => call('mcp:http-status', pid)
@@ -315,13 +320,15 @@ const api: NexGraphApi = {
   watch: {
     start: (pid) => call('watch:start', pid),
     stop: (pid) => call('watch:stop', pid),
+    status: (pid) => call('watch:status', pid),
+    setPaused: (pid, paused) => call('watch:set-paused', pid, paused),
     onError: (cb) => subscribe('watch:error', cb),
     onRecovered: (cb) => subscribe('watch:ok', cb)
   },
   sources: {
-    clone: (url) => call('sources:clone', url),
+    clone: (url, opts) => call('sources:clone', url, opts),
     list: (pid) => call('sources:list', pid),
-    add: (pid, url) => call('sources:add', pid, url),
+    add: (pid, url, opts) => call('sources:add', pid, url, opts),
     remove: (pid, name) => call('sources:remove', pid, name)
   },
   indexSources: {
@@ -346,7 +353,7 @@ const api: NexGraphApi = {
   },
   prs: {
     status: (pid) => call('prs:status', pid),
-    list: (pid) => call('prs:list', pid),
+    list: (pid, opts) => call('prs:list', pid, opts),
     detail: (pid, n) => call('prs:detail', pid, n)
   },
   semantic: {

@@ -186,13 +186,42 @@ export interface ArchPattern {
   evidence: { label: string; path: string; reason: string }[]
 }
 
+export interface PreflightSubdir {
+  path: string
+  files: number
+  loc: number
+  estimated_seconds: number
+}
+
+export interface PreflightLanguageStats {
+  files: number
+  loc: number
+  bytes: number
+}
+
+export interface ScanPreflight {
+  total_files: number
+  total_loc: number
+  total_bytes: number
+  estimated_seconds: number
+  estimated_ram_mb: number
+  suggested_subdirs: PreflightSubdir[]
+  language_breakdown: Record<string, PreflightLanguageStats>
+}
+
 export interface ScanInfo {
   files: number
   by_language: Record<string, number>
   large: boolean
   threshold: number
   top_dirs: { path: string; files: number }[]
+  unreadable_paths?: string[]
+  unreadable_count?: number
+  preflight?: ScanPreflight
 }
+
+/** Bí danh tương thích cho kết quả `/scan` (W1.4). */
+export type ScanResult = ScanInfo
 
 export type ChangeStatus = 'M' | 'A' | 'D' | 'R'
 
@@ -317,6 +346,21 @@ export interface NodeImpact {
   truncated: boolean
 }
 
+export interface AskOptions {
+  depth?: number
+  budget?: number
+  mode?: 'bfs' | 'dfs'
+}
+
+export interface PathsOptions {
+  maxHops?: number
+  directed?: boolean
+}
+
+export interface ExplainOptions {
+  limit?: number
+}
+
 export interface AskResult {
   seeds: GraphNode[]
   nodes: GraphNode[]
@@ -386,7 +430,8 @@ export interface FlowQuery {
   offset?: number
 }
 
-export type ExportFormat = 'html' | 'callflow_html' | 'obsidian' | 'wiki' | 'svg' | 'graphml' | 'cypher' | 'json' | 'markdown'
+export type ExportFormat =
+  | 'html' | 'callflow_html' | 'tree_html' | 'canvas' | 'obsidian' | 'wiki' | 'svg' | 'graphml' | 'cypher' | 'json' | 'markdown'
 
 export type ExportScope = { kind: 'all' } | { kind: 'community'; value: string } | { kind: 'node'; value: string }
 
@@ -409,7 +454,45 @@ export interface PushResult {
   truncated: boolean
 }
 
-/** Tuỳ chọn lập chỉ mục đầy đủ (F10, W2): mẫu bỏ qua, tài liệu, audio/video, tệp cấu hình, số tiến trình, index lại từ đầu. */
+export type WhisperModelName = 'tiny' | 'base' | 'small' | 'medium' | 'large-v3'
+
+export interface WhisperModelInfo {
+  name: WhisperModelName
+  sizeMb: number
+  bundled: boolean
+  installed: boolean
+  isDefault: boolean
+  path: string | null
+  sha256: string
+  downloadable: boolean
+}
+
+/** Cấu hình dự án `.graphifyrc` (5 khoá chuẩn CH-07 / CH-19). */
+export interface GraphifyRcConfig {
+  languages: Record<string, string>
+  viz_node_limit?: number | null
+  query_budget?: number | null
+  query_depth?: number | null
+  demote_docs?: boolean | null
+}
+
+/** Trạng thái File Watcher theo dự án (CH-19). */
+export interface WatcherStatus {
+  watching: boolean
+  paused: boolean
+}
+
+export interface CloneOptions {
+  branch?: string
+  depth?: number
+}
+
+export interface SourceAddOptions {
+  author?: string
+  contributor?: string
+}
+
+/** Tuỳ chọn lập chỉ mục đầy đủ (F10, W2, 1D): mẫu bỏ qua, tài liệu, audio/video, tệp cấu hình, số tiến trình, index lại từ đầu, model Whisper. */
 export interface IndexOptions {
   subdir?: string
   exclude?: string[]
@@ -421,6 +504,8 @@ export interface IndexOptions {
   graphifyCompat?: boolean
   workers?: number
   force?: boolean
+  /** Model faster-whisper (mặc định `small` INT8; hỗ trợ `tiny` | `base` | `small` | `medium` | `large-v3`). */
+  whisperModel?: WhisperModelName
   /** Nguồn bổ sung (W11). DSN PostgreSQL không đi qua đây: main giữ trong kho khoá và tự gắn vào request. */
   sources?: IndexSources
 }
@@ -444,7 +529,30 @@ export interface AiSettings {
   /** Runtime Nex đang gửi tới điểm đến chọn trong khối tài khoản Nex (consent riêng, không theo model Pi). */
   nexDestination?: boolean
 }
-export interface Citation { raw: string; file: string; start: number; end: number; valid: boolean; reason: null | 'file_not_found' | 'out_of_range' }
+export interface Citation {
+  raw: string
+  file: string
+  start: number
+  end: number
+  valid: boolean
+  reason: null | 'file_not_found' | 'out_of_range'
+  /** W1.1: xác minh khoảng dòng có khớp khoảng dòng symbol trong đồ thị hay không (tuỳ chọn). */
+  symbolMatched?: boolean | null
+  symbolLabel?: string | null
+  symbolRange?: [number, number] | null
+}
+export interface CitationMetrics {
+  /** Tỉ lệ trích dẫn hợp lệ trên tổng số trích dẫn trong câu trả lời (0..1). */
+  precision: number
+  /** Tỉ lệ mệnh đề kỹ thuật có kèm trích dẫn hợp lệ trên tổng số mệnh đề cần dẫn chứng (0..1). */
+  recall: number
+  verifiedCount: number
+  totalCitations: number
+  citedClaims: number
+  totalClaims: number
+  symbolVerifiedCount: number
+  symbolMismatches: string[]
+}
 export interface ContextItem { node: GraphNode; score: number; reasons: string[]; code: { file: string; start: number; end: number; text: string } | null }
 export interface ContextPack { items: ContextItem[]; flows: FlowSummary[]; tokens: number; truncated: boolean }
 
@@ -457,6 +565,14 @@ export interface MemoryItem {
   question?: string; answer?: string; correction?: string
 }
 export interface LessonEntry { node: string; score: number; n?: number; pos?: number; neg?: number; verdict?: 'useful' | 'dead end' | 'even'; last?: string }
+export interface MemoryQuery {
+  node?: string
+  q?: string
+  /** Hỗ trợ lọc theo nhiều nút neo (tuỳ chọn). */
+  nodeIds?: string[]
+  limit?: number
+}
+
 export interface MemoryRecall {
   memories: MemoryItem[]
   node_id?: string; node_exists?: boolean
@@ -516,7 +632,14 @@ export interface PrInfo {
 export interface PrListItem extends PrInfo { files: string[]; nodes_affected: number }
 /** Xung đột = cùng tệp hoặc cùng nút đổi; `related` = số nút chung trong vùng ảnh hưởng (chỉ để xếp hạng). */
 export interface PrConflict { a: number; b: number; files: string[]; nodes: number; related: number }
-export interface PrList { repo: string | null; default_branch: string; base: string; prs: PrListItem[]; conflicts: PrConflict[]; conflicts_truncated: boolean; truncated: boolean }
+export interface PrFilterOptions {
+  state?: 'open' | 'closed' | 'all'
+  base?: string
+  wrongBase?: boolean
+  limit?: number
+}
+
+export interface PrList { repo: string | null; default_branch: string; base: string; state?: 'open' | 'closed' | 'all'; prs: PrListItem[]; conflicts: PrConflict[]; conflicts_truncated: boolean; truncated: boolean }
 /** Một nút ở dự án khác (graph chung, W8) phụ thuộc symbol mà PR đổi (`analysis/global_graph/link.py`). */
 export type PrCrossRepoHit = {
   project_id: string
@@ -548,8 +671,17 @@ export interface PrDetail {
 
 // ----- Phân tích ngữ nghĩa bằng AI (W9) -----
 export type SemanticTarget = 'docs' | 'images' | 'deep' | 'labels' | 'dedup' | 'pr_triage'
+export type SemanticProvider = 'openai_compat' | 'anthropic' | 'gemini'
 /** Cấu hình AI theo dự án (engine `ai_theo_du_an`): mặc định tắt. `app` = đường A, `direct` = đường B. */
-export interface ProjectAiSettings { enabled: boolean; transport: 'direct' | 'app' | null; model: string | null }
+export interface ProjectAiSettings {
+  enabled: boolean
+  transport: 'direct' | 'app' | null
+  model: string | null
+  /** Giao thức REST đường B (`openai_compat` | `anthropic` | `gemini`); vắng thì tự suy từ nhà cung cấp đang chọn. */
+  provider?: SemanticProvider | null
+  /** Opt-in ghi sổ chi phí ước tính `.nexgraph/cost.json` ở đường B (1B). */
+  trackCost?: boolean
+}
 export interface SemanticEstimate {
   files: string[]; chunks: number; cached_chunks: number; input_tokens: number; output_tokens: number
   /** Model sẽ dùng thật nếu chạy bây giờ (`provider / model`), do main điền; `null` khi chưa chọn model. */

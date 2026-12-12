@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EngineApiError, type EngineApi } from '../src/main/platform/engine/api'
-import { parseCitations, verifyCitations } from '../src/main/features/agent/citations'
+import {
+  computeCitationMetrics, evaluateCitations, isAbstentionResponse, parseCitations, verifyCitations, verifySymbolRanges
+} from '../src/main/features/agent/citations'
 import { NEXGRAPH_RULES } from '../src/main/features/agent/skill'
 
 describe('citations', () => {
@@ -107,5 +109,53 @@ describe('citations', () => {
     })
     const c = await verifyCitations({ code } as unknown as EngineApi, 'p1', '[[a.ts:10-20]] [[a.ts:55-95]] [[a.ts:80-95]] [[gone.ts:1-2]]')
     expect(c.map((x) => [x.valid, x.reason])).toEqual([[true, null], [false, 'out_of_range'], [false, 'out_of_range'], [false, 'file_not_found']])
+  })
+
+  it('W1.1: verifySymbolRanges kiểm khoảng dòng so với [line_start, line_end] của symbol trong đồ thị', async () => {
+    const locate = vi.fn(async (_p: string, file: string, line: number) => ({
+      node: {
+        id: 'n1', kind: 'function' as const, label: 'createOrder', qualified_name: `${file}:createOrder`,
+        language: 'typescript', file, line_start: 10, line_end: 30, is_test: false, origin: 'ast', signature: null, community: null
+      }
+    }))
+    const enriched = await verifySymbolRanges({ locate }, 'p1', [
+      { raw: '[[src/orders.ts:12-25]]', file: 'src/orders.ts', start: 12, end: 25, valid: true, reason: null },
+      { raw: '[[src/orders.ts:20-45]]', file: 'src/orders.ts', start: 20, end: 45, valid: true, reason: null }
+    ])
+    expect(enriched[0]).toMatchObject({ symbolMatched: true, symbolLabel: 'createOrder', symbolRange: [10, 30] })
+    expect(enriched[1]).toMatchObject({ symbolMatched: false, symbolLabel: 'createOrder', symbolRange: [10, 30] })
+  })
+
+  it('W1.1: computeCitationMetrics & evaluateCitations đo Citation Precision/Recall và nhận diện Abstain', async () => {
+    const code = vi.fn(async (_p: string, file: string, start: number, end: number) => {
+      if (file === 'missing.ts') throw new EngineApiError(404, 'file_not_found', '')
+      return { file, start, end, text: 'function pay() {}', language: 'typescript', stale: false }
+    })
+    const locate = vi.fn(async (_p: string, file: string) => ({
+      node: {
+        id: 'n1', kind: 'function' as const, label: 'pay', qualified_name: `${file}:pay`,
+        language: 'typescript', file, line_start: 10, line_end: 25, is_test: false, origin: 'ast', signature: null, community: null
+      }
+    }))
+    const text = [
+      '- Hàm `pay()` xử lý thanh toán trong [[src/pay.ts:12-20]].',
+      '- Hàm `refund()` gọi sang cổng ngoài nhưng không kèm trích dẫn.',
+      '- Hàm bịa đặt nằm ở [[missing.ts:1-5]] và trỏ lệch dòng ở [[src/pay.ts:15-40]].'
+    ].join('\n')
+    const { citations, metrics } = await evaluateCitations({ code, locate }, 'p1', text)
+    expect(citations).toHaveLength(3)
+    expect(metrics.totalCitations).toBe(3)
+    expect(metrics.verifiedCount).toBe(1) // chỉ [[src/pay.ts:12-20]] vừa tồn tại vừa khớp khoảng dòng symbol
+    expect(metrics.symbolVerifiedCount).toBe(1)
+    expect(metrics.symbolMismatches).toEqual(['[[src/pay.ts:15-40]]'])
+    expect(metrics.precision).toBeCloseTo(1 / 3, 3)
+    expect(metrics.totalClaims).toBe(3)
+    expect(metrics.citedClaims).toBe(1)
+    expect(metrics.recall).toBeCloseTo(1 / 3, 3)
+
+    // Câu trả lời Abstain không bị phạt precision/recall khi không có trích dẫn.
+    const abstain = 'Không đủ bằng chứng trong mã nguồn hiện tại. Đã kiểm tra nút `AuthService` và tệp `src/auth.ts` nhưng chưa có hàm SSO.'
+    expect(isAbstentionResponse(abstain)).toBe(true)
+    expect(computeCitationMetrics(abstain, [])).toMatchObject({ precision: 1, recall: 1, totalClaims: 0, totalCitations: 0 })
   })
 })

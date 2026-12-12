@@ -216,4 +216,38 @@ describe('SearchPanel', () => {
     expect(await screen.findByText(/trùng với 2 node/)).toBeInTheDocument()
     expect(screen.queryByText('0 node, 0 cạnh liên quan')).toBeNull()
   })
+
+  it('CH-10: lọc theo loại nút gửi kinds trong graph.search và xoá lọc bằng Tất cả', async () => {
+    const { search, user } = setup()
+    await user.type(screen.getByLabelText('Tìm trong đồ thị'), 'auth')
+    await tick(250)
+    expect(search).toHaveBeenLastCalledWith('p1', 'auth', { limit: 30 })
+
+    const fnChip = screen.getByRole('button', { name: 'Hàm' })
+    const clsChip = screen.getByRole('button', { name: 'Lớp' })
+    await user.click(fnChip)
+    await user.click(clsChip)
+    expect(fnChip).toHaveAttribute('aria-pressed', 'true')
+    expect(clsChip).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith('p1', 'auth', { limit: 30, kinds: ['function', 'class'] }))
+
+    await user.click(screen.getByRole('button', { name: 'Tất cả' }))
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith('p1', 'auth', { limit: 30 }))
+  })
+
+  it('CH-10: hỏi graph hỗ trợ mode DFS, depth, budget và mở thẳng bằng initialMode="ask"', async () => {
+    const seed = gnode('lib/a.dart::login#function', { kind: 'function', label: 'login' })
+    const ask = vi.fn(async () => ({ seeds: [seed], nodes: [seed], edges: [], truncated: true }))
+    installNexgraph({ graph: { ask } })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(<SearchPanel projectId="p1" initialMode="ask" modeRequest={1} onOpen={vi.fn()} onShowSubgraph={vi.fn()} />)
+
+    await user.selectOptions(screen.getByLabelText('Chiến lược duyệt'), 'dfs')
+    await user.selectOptions(screen.getByLabelText('Độ sâu'), '4')
+    await user.selectOptions(screen.getByLabelText('Ngân sách token'), '4000')
+    await user.type(screen.getByLabelText('Câu hỏi cho graph'), 'login flow{Enter}')
+
+    expect(ask).toHaveBeenCalledWith('p1', 'login flow', { mode: 'dfs', depth: 4, budget: 4000 })
+    expect(await screen.findByText('Đã cắt theo ngân sách 4.000 token')).toBeInTheDocument()
+  })
 })

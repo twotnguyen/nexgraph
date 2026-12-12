@@ -174,7 +174,8 @@ def _import_tested_by(conn: sqlite3.Connection, owner_pks: list[int]) -> set[int
     for chunk in _chunks(owner_pks):
         marks = ",".join("?" * len(chunk))
         for r in conn.execute(
-                f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY' AND loai_con = 'import'"
+                f"SELECT ma_nut_dich FROM canh WHERE loai_canh = 'TESTED_BY'"
+                f" AND loai_con IN ('import', 'tested_by.import_fallback')"
                 f" AND ma_nut_nguon IN ({marks})", chunk):
             out.add(r[0])
     return out
@@ -188,11 +189,12 @@ def _type_direct_tested_by(conn: sqlite3.Connection, type_pks: list[int]) -> set
         marks = ",".join("?" * len(chunk))
         for r in conn.execute(
                 f"SELECT c.ma_nut_dich FROM canh c"
-                f" WHERE c.loai_canh = 'TESTED_BY' AND c.loai_con = 'direct' AND c.ma_nut_nguon IN ({marks})"
+                f" WHERE c.loai_canh = 'TESTED_BY' AND c.loai_con IN ('direct', 'tested_by.direct')"
+                f" AND c.ma_nut_nguon IN ({marks})"
                 " AND NOT EXISTS ("
                 "   SELECT 1 FROM canh m JOIN canh td ON td.ma_nut_nguon = m.ma_nut_dich"
                 "   WHERE m.ma_nut_nguon = c.ma_nut_nguon AND m.loai_canh IN ('CONTAINS', 'DEFINES')"
-                "     AND td.loai_canh = 'TESTED_BY' AND td.loai_con = 'direct'"
+                "     AND td.loai_canh = 'TESTED_BY' AND td.loai_con IN ('direct', 'tested_by.direct')"
                 "     AND td.ma_nut_dich = c.ma_nut_dich)", chunk):
             out.add(r[0])
     return out

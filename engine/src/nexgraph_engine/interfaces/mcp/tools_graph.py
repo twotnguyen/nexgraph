@@ -9,13 +9,16 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from nexgraph_engine.adapters.graphify.analysis import god_nodes as vendor_god_nodes
 from nexgraph_engine.analysis import memory
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
+from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
 from nexgraph_engine.analysis.impact.analyze import tests_for as tests_for_node
 from nexgraph_engine.analysis.prs.gh import GhError
 from nexgraph_engine.analysis.prs.listing import list_prs_json, triage_json
 from nexgraph_engine.analysis.prs.review import pr_detail_json, review_status_json
+from nexgraph_engine.analysis.query.affected import affected_query, parse_relation_filter
 from nexgraph_engine.analysis.query.contracts import (
     architecture_json,
     changes_json,
@@ -40,6 +43,80 @@ from nexgraph_engine.interfaces.mcp.runtime import (
     offload,
 )
 from nexgraph_engine.storage.store.graph_store import GraphStore
+
+
+def _estimate_tokens(obj: Any) -> int:
+    return max(1, len(json.dumps(obj, ensure_ascii=False, separators=(",", ":"))) // 4)
+
+
+def _trim_neighbors_to_budget(result: dict, root_node: str, token_budget: int) -> dict:
+    if token_budget <= 0:
+        return result
+    nodes = list(result.get("nodes") or [])
+    edges = list(result.get("edges") or [])
+    if not nodes:
+        return result
+    kept_nodes: list[dict] = []
+    spent = 0
+    trimmed = False
+    for node in nodes:
+        cost = _estimate_tokens(node)
+        if kept_nodes and node.get("id") != root_node and spent + cost > token_budget:
+            trimmed = True
+            break
+        kept_nodes.append(node)
+        spent += cost
+    if not trimmed:
+        return result
+    kept_ids = {n["id"] for n in kept_nodes if "id" in n}
+    kept_edges = [e for e in edges if e.get("source") in kept_ids and e.get("target") in kept_ids]
+    return {**result, "nodes": kept_nodes, "edges": kept_edges, "truncated": True}
+
+
+def _trim_community_to_budget(result: dict, token_budget: int) -> dict:
+    if token_budget <= 0:
+        return result
+    nodes = list(result.get("nodes") or [])
+    if not nodes:
+        return result
+    kept: list[dict] = []
+    spent = _estimate_tokens(result.get("community") or {})
+    trimmed = False
+    for node in nodes:
+        cost = _estimate_tokens(node)
+        if kept and spent + cost > token_budget:
+            trimmed = True
+            break
+        kept.append(node)
+        spent += cost
+    if not trimmed:
+        return result
+    return {**result, "nodes": kept, "truncated": True}
+
+
+def _sqlite_god_nodes(
+    store: GraphStore,
+    root: Any,
+    top_n: int,
+    exclude_hubs_percentile: float | None,
+) -> list[dict]:
+    bg = build_nx(store, Scope(limit=10**9), keep_file=SourcePolicy(root, store.last_exclude()).allows)
+    raw = vendor_god_nodes(
+        bg.G,
+        top_n=max(top_n * 5, 50),
+        exclude_hubs_percentile=float(exclude_hubs_percentile) if exclude_hubs_percentile is not None else None,
+    )
+    out: list[dict] = []
+    for item in raw:
+        attrs = bg.G.nodes[item["id"]]
+        if attrs.get("is_test") or attrs.get("kind") == "file":
+            continue
+        node = store.get_node(item["id"])
+        if node is not None:
+            out.append({"node": node_json(node), "degree": item["degree"]})
+        if len(out) >= top_n:
+            break
+    return out
 
 
 def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
@@ -74,7 +151,7 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
         `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;
         `token_budget`: ngân sách token đầu ra. `types`/`direction`/`depth`/`limit` là tham số
-        của NexGraph, chỉ dùng khi chưa có `.nexgraph/graph.json` (khi đó trả JSON như trước).
+        của NexGraph, hoạt động trên cả nhánh SQLite mặc định.
         """
         raw = label or node_id or id
 
@@ -88,8 +165,29 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                 raise ToolError("Cần label hoặc node_id")
             node: str = raw
             wanted = parse_edge_types(types) if types else None
-            return rt.run_sync("get_neighbors", lambda s: neighbors_json(
-                s, node, wanted, direction, max(1, min(depth, 3)), max(1, min(limit, 2000))), (node,))
+            rel_filter = (relation_filter or "").strip()
+            unmatched_rel = False
+            if rel_filter:
+                try:
+                    rel_types = set(parse_relation_filter(rel_filter))
+                except ValueError:
+                    rel_types = set()
+                    unmatched_rel = True
+                if not unmatched_rel:
+                    wanted = (wanted & rel_types) if wanted is not None else rel_types
+
+            def body(s: GraphStore) -> dict:
+                if unmatched_rel or (wanted is not None and not wanted):
+                    found = s.get_node(node)
+                    if found is None:
+                        raise ApiError(404, "unknown_node", f"Không có nút {node}")
+                    return {"nodes": [node_json(found)], "edges": [], "truncated": False, "total": 1}
+                hood = neighbors_json(
+                    s, node, wanted, direction, max(1, min(depth, 3)), max(1, min(limit, 2000)),
+                )
+                return _trim_neighbors_to_budget(hood, node, int(token_budget))
+
+            return rt.run_sync("get_neighbors", body, (node,))
 
         return await offload("get_neighbors", work)
 
@@ -153,13 +251,50 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("get_impact", body, (node_id,))
 
     @mcp.tool(annotations=READ_ONLY)
+    async def affected(
+        seed: str | list[str],
+        relation_filter: str = "",
+        depth: int = 2,
+        exclude_hubs: bool = False,
+        exclude_hubs_percentile: float | None = None,
+        project_path: str | None = None,
+    ) -> dict:
+        """Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).
+
+        Hỗ trợ lọc quan hệ (`relation_filter`, vd. "calls,imports"), độ sâu `depth` (1–6),
+        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`) và lan truyền ghi đè phương thức
+        siêu lớp (kể cả khớp arity/kiểu Java).
+        """
+        def work() -> dict:
+            rt.check_project_path(project_path)
+
+            def body(s: GraphStore) -> dict:
+                try:
+                    return affected_query(
+                        s,
+                        seed,
+                        root=rt.root,
+                        relation_filter=relation_filter or None,
+                        depth=depth,
+                        exclude_hubs=exclude_hubs,
+                        exclude_hubs_percentile=exclude_hubs_percentile,
+                        source=SourcePolicy(rt.root, s.last_exclude()),
+                    )
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
+
+            return rt.run_sync("affected", body)
+
+        return await offload("affected", work)
+
+    @mcp.tool(annotations=READ_ONLY)
     async def shortest_path(source: str, target: str, max_hops: int | None = None, undirected: bool = False,
                             directed: bool | None = None,
                             project_path: str | None = None) -> str | dict:
         """Find the shortest path between two concepts in the knowledge graph. Follows stored edge
         direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.
 
-        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa — bỏ trống thì 8 khi có
+        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có
         `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ
         (nghịch đảo của `undirected`), vẫn nhận. Chưa có graph.json → JSON của NexGraph.
         """
@@ -172,7 +307,7 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
             if text is not None:
                 return text
             go_directed = directed if directed is not None else not undirected
-            hops = max(1, min(4 if max_hops is None else max_hops, 6))
+            hops = max(1, min(4 if max_hops is None else max_hops, 8))
 
             def body(s: GraphStore) -> dict:
                 try:
@@ -191,9 +326,9 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                         top: int | None = None, project_path: str | None = None) -> str | list[dict]:
         """Return the most connected nodes - the core abstractions of the knowledge graph.
 
-        `top_n`: số nút (mặc định 10). `exclude_hubs_percentile` (0–100): bỏ nút có bậc vượt
+        `top_n`: số nút (mặc định 10, tối đa 100). `exclude_hubs_percentile` (0–100): bỏ nút có bậc vượt
         phân vị này. `top` là tên cũ của `top_n`, vẫn nhận. Chưa có `.nexgraph/graph.json` →
-        JSON của NexGraph (bỏ tệp và test, tối đa 10).
+        JSON của NexGraph (bỏ tệp và test).
         """
         def work() -> str | list[dict]:
             text = rt.vendor_text("god_nodes", {
@@ -202,9 +337,8 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
             }, project_path)
             if text is not None:
                 return text
-            n = top if top is not None else top_n
-            return rt.run_sync("god_nodes", lambda s: report_json(
-                s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s), out_dir=rt.storage_dir)["god_nodes"][:max(1, min(n, 10))])
+            n = max(1, min(top if top is not None else top_n, 100))
+            return rt.run_sync("god_nodes", lambda s: _sqlite_god_nodes(s, rt.root, n, exclude_hubs_percentile))
 
         return await offload("god_nodes", work)
 
@@ -244,8 +378,10 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
             }, project_path)
             if text is not None:
                 return text
-            return rt.run_sync("get_community", lambda s: community_json(
-                s, f"com:{cid}" if isinstance(cid, int) else raw, max(1, min(limit, 2000))))
+            return rt.run_sync("get_community", lambda s: _trim_community_to_budget(
+                community_json(s, f"com:{cid}" if isinstance(cid, int) else raw, max(1, min(limit, 2000))),
+                int(token_budget),
+            ))
 
         return await offload("get_community", work)
 

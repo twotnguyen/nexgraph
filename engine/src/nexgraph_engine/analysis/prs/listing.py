@@ -19,7 +19,7 @@ import json
 from datetime import UTC
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nexgraph_engine.adapters.graphify.serve import _PR_JSON_FIELDS, _STATUS_ORDER, PRInfo, _parse_pr_dict
 
@@ -32,6 +32,8 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 FIELDS = _PR_JSON_FIELDS + ",url"
 MAX_LIST = 100
 MAX_CONFLICTS = 50
+PrState = Literal["open", "closed", "all"]
+PR_STATES: tuple[str, ...] = ("open", "closed", "all")
 _ACTIONS = {
     "CI-FAIL": "Sửa CI trước khi review",
     "CHANGES-REQ": "Chờ tác giả sửa theo nhận xét",
@@ -93,25 +95,42 @@ def footprint(store: GraphStore, files: list[str]) -> set[str]:
     return changed_and_footprint(store, files)[1]
 
 
-def list_prs_json(store: GraphStore, root: Path, limit: int = 50, *, base: str | None = None,
-                  repo: str | None = None, model: ModelGraph | None = None) -> dict:
+def list_prs_json(
+    store: GraphStore,
+    root: Path,
+    limit: int = 50,
+    *,
+    base: str | None = None,
+    state: PrState = "open",
+    wrong_base: bool | None = None,
+    repo: str | None = None,
+    model: ModelGraph | None = None,
+) -> dict:
     """`model` (đường MCP / header model): bỏ tệp và nút bị loại khỏi AI trước khi đếm và so xung đột.
 
     H-03: kiểm cú pháp `repo`/`base` trước khi gọi `gh`, khoá `repo` khớp remote dự án (`cwd=root`).
+    CH-19: hỗ trợ lọc theo `state` (`open|closed|all`), `base`, và `wrong_base` (`True`: chỉ PR sai nhánh gốc;
+    `False`: ẩn PR sai nhánh gốc; `None`: giữ tất cả).
     """
     limit = max(1, min(limit, MAX_LIST))
+    if state not in PR_STATES:
+        raise ValueError(f"Trạng thái PR không hợp lệ: {state!r}; cho phép: {', '.join(PR_STATES)}")
     gh.check_repo_syntax(repo)
     base_filter = gh.branch_name(base)
     info = repo_info(root)
     gh.verify_repo(repo, info.get("repo"))
     target_base = base_filter or info["default_branch"]
-    raw = _json(root, ["pr", "list", "--state", "open", "--limit", str(limit), "--json", FIELDS + ",files"])
+    raw = _json(root, ["pr", "list", "--state", state, "--limit", str(limit), "--json", FIELDS + ",files"])
+    raw_items = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
     prs: list[dict[str, Any]] = []
     marks: dict[int, tuple[set[str], set[str], set[str]]] = {}
-    for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict):
-            continue
+    for item in raw_items:
         pr = parse_pr(item, target_base)
+        is_wrong_base = pr.base_branch != target_base
+        if wrong_base is True and not is_wrong_base:
+            continue
+        if wrong_base is False and is_wrong_base:
+            continue
         files: list[str] = sorted({
             path for f in item.get("files") or []
             if isinstance(f, dict) and isinstance((path := f.get("path")), str) and path
@@ -122,25 +141,25 @@ def list_prs_json(store: GraphStore, root: Path, limit: int = 50, *, base: str |
         if model is not None:
             changed = {n for n in changed if model.allows_node(n)}
             nodes = {n for n in nodes if model.allows_node(n)}
-        prs.append({**pr_json(pr, item.get("url")), "files": files, "nodes_affected": len(nodes)})
+        prs.append({**pr_json(pr, item.get("url"), item.get("state")), "files": files, "nodes_affected": len(nodes)})
         marks[pr.number] = (set(files), changed, nodes)
     # Xung đột = cùng tệp hoặc cùng nút đổi trực tiếp. Trùng vùng ảnh hưởng chỉ là điểm "liên quan": qua các nút hub,
     # gần như mọi cặp PR đều trùng, nên không dùng để báo xung đột.
     conflicts: list[dict[str, Any]] = []
-    for a, b in combinations([p for p in prs if p["status"] != "WRONG-BASE"], 2):
+    for a, b in combinations([p for p in prs if p["status"] not in ("WRONG-BASE", "CLOSED", "MERGED")], 2):
         (fa, ca, ia), (fb, cb, ib) = marks[a["number"]], marks[b["number"]]
         shared_files, shared_changed = fa & fb, ca & cb
         if shared_files or shared_changed:
             conflicts.append({"a": a["number"], "b": b["number"], "files": sorted(shared_files)[:20],
                               "nodes": len(shared_changed), "related": len(ia & ib)})
     conflicts.sort(key=lambda c: (-len(c["files"]), -c["nodes"], -c["related"], c["a"], c["b"]))
-    return {**info, "base": target_base, "prs": prs, "conflicts": conflicts[:MAX_CONFLICTS],
-            "conflicts_truncated": len(conflicts) > MAX_CONFLICTS, "truncated": len(prs) >= limit}
+    return {**info, "base": target_base, "state": state, "prs": prs, "conflicts": conflicts[:MAX_CONFLICTS],
+            "conflicts_truncated": len(conflicts) > MAX_CONFLICTS, "truncated": len(raw_items) >= limit}
 
 
 def triage_json(listing: dict) -> dict:
-    """Xếp hàng review theo luật, không gọi LLM. Bỏ PR sai nhánh gốc và PR cũ như graphify."""
-    ranked = sorted((p for p in listing["prs"] if p["status"] not in ("WRONG-BASE", "STALE")),
+    """Xếp hàng review theo luật, không gọi LLM. Bỏ PR sai nhánh gốc, PR cũ và PR đã đóng/merge."""
+    ranked = sorted((p for p in listing["prs"] if p["status"] not in ("WRONG-BASE", "STALE", "CLOSED", "MERGED")),
                     key=lambda p: (_STATUS_ORDER.index(p["status"]), p["nodes_affected"], p["number"]))
     return {"base": listing["base"], "method": "rules", "skipped": len(listing["prs"]) - len(ranked),
             "ranked": [{"number": p["number"], "title": p["title"], "status": p["status"], "ci": p["ci"],

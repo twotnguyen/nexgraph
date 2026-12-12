@@ -85,7 +85,10 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
   // Câu lỗi của engine là tiếng Việt cố định; câu đã có bản Anh trong uiEn thì dịch, câu khác giữ nguyên.
   const message = state === 'error' ? (job?.message ? tr(job.message) : vi.indexing.failed) : msgText(error)
   // A1 F6: thư mục/tệp không đọc được khi quét đi cùng kết quả job; nói rõ thay vì im lặng.
-  const unreadable = completed ? Number(job?.result?.unreadable_count ?? 0) : 0
+  const unreadablePaths = completed && Array.isArray(job?.result?.unreadable_paths)
+    ? job.result.unreadable_paths.filter((p): p is string => typeof p === 'string')
+    : []
+  const unreadable = completed ? Math.max(Number(job?.result?.unreadable_count ?? 0), unreadablePaths.length) : 0
   const title = completed ? vi.indexing.titleDone(project.name)
     : state === 'cancelled' ? vi.indexing.titleCancelled(project.name)
     : state === 'error' ? vi.indexing.titleFailed(project.name)
@@ -237,7 +240,17 @@ export function IndexingScreen({ project, subdir, options, rebuild, onExplore, o
         {summary && <p role="status" className="inline-message">{summary}</p>}
         {completed && engineNote && <p role="status" className="inline-message">{engineNote}</p>}
         {unreadable > 0 && (
-          <p role="status" className="inline-message">{tr('{n} mục không đọc được khi quét — kiểm tra quyền đọc của các mục đó.', { n: unreadable })}</p>
+          <div role="status" className="inline-message warning">
+            <p>{tr('{n} mục không đọc được khi quét — kiểm tra quyền đọc của các mục đó.', { n: unreadable })}</p>
+            {unreadablePaths.length > 0 && (
+              <details>
+                <summary>{tr('Xem danh sách đường dẫn bị bỏ qua')}</summary>
+                <ul className="mono small">
+                  {unreadablePaths.map((p) => <li key={p}>{p}</li>)}
+                </ul>
+              </details>
+            )}
+          </div>
         )}
         {state === 'cancelled' && <p role="status" className="muted">{tr('Bạn có thể thử lại hoặc quay về dự án.')}</p>}
         {rebuild && !completed && <p role="status" className="inline-message">{vi.indexing.existingGraph}</p>}

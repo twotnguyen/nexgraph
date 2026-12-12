@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NEX_DISABLED_TOOLS, NEX_ENABLED_TOOLS } from '../src/main/features/agent/nex/config'
 import { nexInstructions } from '../src/main/features/agent/nex/instructions'
-import { CITATION_RULE, NEXGRAPH_RULES, UNTRUSTED_DATA_RULE } from '../src/main/features/agent/skill'
+import { ABSTAIN_RULE, CITATION_RULE, NEXGRAPH_RULES, UNTRUSTED_DATA_RULE } from '../src/main/features/agent/skill'
 
 const text = nexInstructions()
 /** Tên tool ở dạng code (`read`), cách tệp chỉ dẫn giới thiệu một tool dùng được. */
@@ -45,9 +45,10 @@ describe('chỉ dẫn hệ thống của Nex', () => {
     expect(text).toMatch(/lập chỉ mục/)
   })
 
-  it('dùng đúng quy tắc trích dẫn và quy tắc dữ liệu không tin cậy dùng chung, không viết lại bản khác', () => {
+  it('dùng đúng quy tắc trích dẫn, dữ liệu không tin cậy và Abstain dùng chung, không viết lại bản khác', () => {
     expect(text).toContain(CITATION_RULE)
     expect(text).toContain(UNTRUSTED_DATA_RULE)
+    expect(text).toContain(ABSTAIN_RULE)
     // Tách hằng không được làm đổi chỉ dẫn dùng chung.
     expect(NEXGRAPH_RULES).toContain(`3. ${CITATION_RULE}`)
     expect(NEXGRAPH_RULES).toContain(`4. ${UNTRUSTED_DATA_RULE}`)

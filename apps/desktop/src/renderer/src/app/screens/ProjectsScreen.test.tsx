@@ -90,6 +90,22 @@ describe('ProjectsScreen', () => {
     expect(api.sources.clone).toHaveBeenCalledWith('https://github.com/owner/repo')
   })
 
+  it('CH-19: truyền branch tuỳ chọn khi clone từ URL GitHub/GitLab', async () => {
+    const cloned = project({ project_id: 'p10', name: 'repo-dev', path: '/data/clones/repo-dev' })
+    const { api } = installNexgraph({
+      index: { status: vi.fn(async () => ({ job_id: 'c2', project_id: null, kind: 'clone', state: 'done' as const,
+        files_done: 2, files_total: 2, message: null, result: { project: cloned } })) }
+    })
+    const onOpened = vi.fn()
+    render(<ProjectsScreen engineReady onOpened={onOpened} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Mở từ URL…' }))
+    await userEvent.type(screen.getByLabelText('URL kho mã GitHub hoặc GitLab'), 'https://github.com/owner/repo')
+    await userEvent.type(screen.getByLabelText('Nhánh (tuỳ chọn)'), 'develop')
+    await userEvent.click(screen.getByRole('button', { name: 'Tải về và mở' }))
+    await waitFor(() => expect(onOpened).toHaveBeenCalledWith(cloned))
+    expect(api.sources.clone).toHaveBeenCalledWith('https://github.com/owner/repo', { branch: 'develop' })
+  })
+
   it('shows the engine error when the URL is rejected', async () => {
     installNexgraph({ sources: { clone: vi.fn(async () => { throw { code: 'bad_url', message: 'Chỉ nhận URL https://github.com' } }) } })
     render(<ProjectsScreen engineReady onOpened={() => {}} />)

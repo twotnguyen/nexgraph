@@ -1,0 +1,439 @@
+{
+  "version": "1.0",
+  "description": "Bộ chuẩn đánh giá truy hồi mã nguồn NexGraph v1 (48 câu hỏi trên fixture nội bộ: 75% dev / 25% holdout, 50% symbol_bearing / 50% symbol_free).",
+  "fixtures_root": "engine/tests/fixtures",
+  "queries": [
+    {
+      "id": "bs-sb-01",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "AuthService login",
+      "expected_files": ["lib/services/auth_service.dart"],
+      "expected_symbols": ["AuthService", "login"]
+    },
+    {
+      "id": "bs-sb-02",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "LoginScreen build",
+      "expected_files": ["lib/screens/login_screen.dart"],
+      "expected_symbols": ["LoginScreen", "_LoginScreenState", "build"]
+    },
+    {
+      "id": "bs-sb-03",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "ApiClient post",
+      "expected_files": ["lib/services/api_client.dart"],
+      "expected_symbols": ["ApiClient", "post"]
+    },
+    {
+      "id": "bs-sb-04",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "PrimaryButton onPressed",
+      "expected_files": ["lib/widgets/primary_button.dart"],
+      "expected_symbols": ["PrimaryButton", "build"]
+    },
+    {
+      "id": "bs-sb-05",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "initialLocation router",
+      "expected_files": ["lib/router.dart"],
+      "expected_symbols": ["initialLocation"]
+    },
+    {
+      "id": "bs-sb-06",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "lib/services/auth_service.dart:10 AuthService",
+      "expected_files": ["lib/services/auth_service.dart"],
+      "expected_symbols": ["login", "AuthService"]
+    },
+    {
+      "id": "bs-sf-01",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "how user authentication requests csrf and sign in",
+      "expected_files": ["lib/services/auth_service.dart", "lib/screens/login_screen.dart"],
+      "expected_symbols": ["login", "AuthService"]
+    },
+    {
+      "id": "bs-sf-02",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "navigation routes and initial entry path",
+      "expected_files": ["lib/router.dart", "lib/main.dart"],
+      "expected_symbols": ["initialLocation", "MyApp"]
+    },
+    {
+      "id": "bs-sf-03",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "reusable button widget component",
+      "expected_files": ["lib/widgets/primary_button.dart"],
+      "expected_symbols": ["PrimaryButton"]
+    },
+    {
+      "id": "bs-sf-04",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "http network client sending request payload",
+      "expected_files": ["lib/services/api_client.dart", "lib/services/auth_service.dart"],
+      "expected_symbols": ["ApiClient", "post"]
+    },
+    {
+      "id": "bs-sf-05",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "application bootstrap entry screen",
+      "expected_files": ["lib/main.dart", "lib/router.dart"],
+      "expected_symbols": ["main", "MyApp"]
+    },
+    {
+      "id": "bs-sf-06",
+      "fixture": "bookstore_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "user profile data model fields",
+      "expected_files": ["lib/models/user.dart"],
+      "expected_symbols": ["User"]
+    },
+    {
+      "id": "fl-sb-01",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "login_user find_user",
+      "expected_files": ["service.py", "repo.py"],
+      "expected_symbols": ["login_user", "find_user"]
+    },
+    {
+      "id": "fl-sb-02",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "check_password hash_password",
+      "expected_files": ["service.py"],
+      "expected_symbols": ["check_password", "hash_password"]
+    },
+    {
+      "id": "fl-sb-03",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "list_books all_books",
+      "expected_files": ["service.py", "repo.py"],
+      "expected_symbols": ["list_books", "all_books"]
+    },
+    {
+      "id": "fl-sb-04",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "save_session",
+      "expected_files": ["repo.py", "service.py"],
+      "expected_symbols": ["save_session"]
+    },
+    {
+      "id": "fl-sf-01",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "verify password digest during sign in",
+      "expected_files": ["service.py"],
+      "expected_symbols": ["check_password", "hash_password", "login_user"]
+    },
+    {
+      "id": "fl-sf-02",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "store user session after authentication",
+      "expected_files": ["repo.py", "service.py"],
+      "expected_symbols": ["save_session", "login_user"]
+    },
+    {
+      "id": "fl-sf-03",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "endpoint fetching catalog of books",
+      "expected_files": ["app.py", "service.py", "repo.py"],
+      "expected_symbols": ["books", "list_books", "all_books"]
+    },
+    {
+      "id": "fl-sf-04",
+      "fixture": "flow_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "dead helper function not called anywhere",
+      "expected_files": ["service.py"],
+      "expected_symbols": ["unused_helper"]
+    },
+    {
+      "id": "gi-sb-01",
+      "fixture": "graphify_import_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "Greeter hello",
+      "expected_files": ["app.py"],
+      "expected_symbols": ["Greeter", "hello"]
+    },
+    {
+      "id": "gi-sb-02",
+      "fixture": "graphify_import_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "shout greet",
+      "expected_files": ["app.py"],
+      "expected_symbols": ["shout", "greet"]
+    },
+    {
+      "id": "gi-sb-03",
+      "fixture": "graphify_import_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "Counter increment",
+      "expected_files": ["util.ts", "main.ts"],
+      "expected_symbols": ["Counter", "increment"]
+    },
+    {
+      "id": "gi-sb-04",
+      "fixture": "graphify_import_app",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "twice add",
+      "expected_files": ["util.ts"],
+      "expected_symbols": ["twice", "add"]
+    },
+    {
+      "id": "gi-sf-01",
+      "fixture": "graphify_import_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "uppercase greeting message formatter",
+      "expected_files": ["app.py"],
+      "expected_symbols": ["shout", "greet"]
+    },
+    {
+      "id": "gi-sf-02",
+      "fixture": "graphify_import_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "numeric accumulator stepping value by delta",
+      "expected_files": ["util.ts", "main.ts"],
+      "expected_symbols": ["Counter", "increment", "run"]
+    },
+    {
+      "id": "gi-sf-03",
+      "fixture": "graphify_import_app",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "double a number using addition",
+      "expected_files": ["util.ts"],
+      "expected_symbols": ["twice", "add"]
+    },
+    {
+      "id": "pm-sb-01",
+      "fixture": "py_mini",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "App step helper",
+      "expected_files": ["main.py", "util.py"],
+      "expected_symbols": ["App", "step", "helper"]
+    },
+    {
+      "id": "pm-sb-02",
+      "fixture": "py_mini",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "main.py:6 App run",
+      "expected_files": ["main.py"],
+      "expected_symbols": ["run", "App"]
+    },
+    {
+      "id": "pm-sf-01",
+      "fixture": "py_mini",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "entry point launching application execution",
+      "expected_files": ["main.py"],
+      "expected_symbols": ["start", "run", "App"]
+    },
+    {
+      "id": "pm-sf-02",
+      "fixture": "py_mini",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "utility function incrementing input",
+      "expected_files": ["util.py"],
+      "expected_symbols": ["helper"]
+    },
+    {
+      "id": "mc-sb-01",
+      "fixture": "mixed_corpus/raw",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "god_nodes _is_file_node",
+      "expected_files": ["analyze.py"],
+      "expected_symbols": ["god_nodes", "_is_file_node"]
+    },
+    {
+      "id": "mc-sb-02",
+      "fixture": "mixed_corpus/raw",
+      "split": "dev",
+      "query_type": "symbol_bearing",
+      "query": "build_from_json build",
+      "expected_files": ["build.py"],
+      "expected_symbols": ["build_from_json", "build"]
+    },
+    {
+      "id": "mc-sf-01",
+      "fixture": "mixed_corpus/raw",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "most connected central entities in graph analysis",
+      "expected_files": ["analyze.py"],
+      "expected_symbols": ["god_nodes"]
+    },
+    {
+      "id": "mc-sf-02",
+      "fixture": "mixed_corpus/raw",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "assemble extraction json dictionaries into networkx graph",
+      "expected_files": ["build.py", "cluster.py"],
+      "expected_symbols": ["build_from_json", "build", "build_graph"]
+    },
+    {
+      "id": "mc-sf-03",
+      "fixture": "mixed_corpus/raw",
+      "split": "dev",
+      "query_type": "symbol_free",
+      "query": "leiden community partitioning and splitting large groups",
+      "expected_files": ["cluster.py"],
+      "expected_symbols": ["cluster"]
+    },
+    {
+      "id": "ho-sb-01",
+      "fixture": "bookstore_app",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "_goHome LoginScreen",
+      "expected_files": ["lib/screens/login_screen.dart"],
+      "expected_symbols": ["_goHome", "LoginScreen", "_LoginScreenState"]
+    },
+    {
+      "id": "ho-sb-02",
+      "fixture": "bookstore_app",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "MyApp main",
+      "expected_files": ["lib/main.dart"],
+      "expected_symbols": ["MyApp", "main"]
+    },
+    {
+      "id": "ho-sb-03",
+      "fixture": "flow_app",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "app.py:8 login",
+      "expected_files": ["app.py", "service.py"],
+      "expected_symbols": ["login", "login_user"]
+    },
+    {
+      "id": "ho-sb-04",
+      "fixture": "graphify_import_app",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "main.ts:3 run",
+      "expected_files": ["main.ts", "util.ts"],
+      "expected_symbols": ["run", "Counter", "twice"]
+    },
+    {
+      "id": "ho-sb-05",
+      "fixture": "py_mini",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "local other",
+      "expected_files": ["main.py"],
+      "expected_symbols": ["local", "other"]
+    },
+    {
+      "id": "ho-sb-06",
+      "fixture": "mixed_corpus/raw",
+      "split": "holdout",
+      "query_type": "symbol_bearing",
+      "query": "surprising_connections _node_community_map",
+      "expected_files": ["analyze.py"],
+      "expected_symbols": ["surprising_connections", "_node_community_map"]
+    },
+    {
+      "id": "ho-sf-01",
+      "fixture": "bookstore_app",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "screen redirecting to home after login succeeds",
+      "expected_files": ["lib/screens/login_screen.dart", "lib/services/auth_service.dart"],
+      "expected_symbols": ["_goHome", "LoginScreen", "login"]
+    },
+    {
+      "id": "ho-sf-02",
+      "fixture": "flow_app",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "lookup user record from repository layer",
+      "expected_files": ["repo.py", "service.py"],
+      "expected_symbols": ["find_user", "login_user"]
+    },
+    {
+      "id": "ho-sf-03",
+      "fixture": "graphify_import_app",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "custom prefix welcome message class",
+      "expected_files": ["app.py"],
+      "expected_symbols": ["Greeter", "hello"]
+    },
+    {
+      "id": "ho-sf-04",
+      "fixture": "py_mini",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "function reading current working directory",
+      "expected_files": ["main.py"],
+      "expected_symbols": ["other", "local"]
+    },
+    {
+      "id": "ho-sf-05",
+      "fixture": "docs_app",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "authentication service helper function",
+      "expected_files": ["lib/auth.py"],
+      "expected_symbols": ["AuthService", "login", "helper"]
+    },
+    {
+      "id": "ho-sf-06",
+      "fixture": "mixed_corpus/raw",
+      "split": "holdout",
+      "query_type": "symbol_free",
+      "query": "cross community graph links analysis",
+      "expected_files": ["analyze.py"],
+      "expected_symbols": ["surprising_connections"]
+    }
+  ]
+}

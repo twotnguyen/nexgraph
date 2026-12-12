@@ -1,4 +1,4 @@
-"""Nhóm tool MCP truy vấn, tìm kiếm và gói ngữ cảnh (`search`, `find`, `query_graph`, `get_context`, `get_section`)."""
+"""Nhóm tool MCP truy vấn, tìm kiếm, gói ngữ cảnh và mega-tool `nexgraph_explore`."""
 from __future__ import annotations
 
 from typing import Literal
@@ -6,13 +6,129 @@ from typing import Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from nexgraph_engine.analysis.query.affected import RELATION_ALIAS_MAP
 from nexgraph_engine.analysis.query.context import build_context
-from nexgraph_engine.analysis.query.contracts import search_json
+from nexgraph_engine.analysis.query.contracts import node_json, search_json
+from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.section import section_json
-from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
+from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
 from nexgraph_engine.interfaces.mcp.runtime import READ_ONLY, McpRuntime, offload
 from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.search import search as fts_search
+
+
+def _edge_matches_context_filter(edge: dict, filters: list[str]) -> bool:
+    etype_str = str(edge.get("type") or "")
+    subtype = str(edge.get("subtype") or "").lower()
+    try:
+        etype: EdgeType | None = EdgeType(etype_str)
+    except ValueError:
+        etype = None
+    for raw in filters:
+        tok = raw.strip().lower()
+        if not tok:
+            continue
+        mapped = RELATION_ALIAS_MAP.get(tok)
+        if mapped and etype in mapped:
+            return True
+        if etype_str.lower() == tok or tok in subtype:
+            return True
+        if tok == "field" and (etype in (EdgeType.REFERENCES, EdgeType.USES_TYPE) or "field" in subtype or "member" in subtype):
+            return True
+    return False
+
+
+def apply_query_graph_filters(
+    store: GraphStore,
+    out: dict,
+    *,
+    question: str,
+    context_filter: list[str] | None,
+    demote_docs: bool,
+    source: SourcePolicy | None = None,
+) -> dict:
+    """Áp dụng `context_filter` và `demote_docs` lên kết quả nhánh SQLite của `query_graph` (CH-12)."""
+    result = dict(out)
+    nodes = list(result.get("nodes") or [])
+    edges = list(result.get("edges") or [])
+    seeds = list(result.get("seeds") or [])
+
+    if context_filter:
+        active_filters = [str(f).strip() for f in context_filter if str(f).strip()]
+        if active_filters:
+            edges = [e for e in edges if _edge_matches_context_filter(e, active_filters)]
+            keep_ids = {n["id"] for n in seeds if isinstance(n, dict) and "id" in n}
+            for e in edges:
+                keep_ids.add(e["source"])
+                keep_ids.add(e["target"])
+            nodes = [n for n in nodes if n.get("id") in keep_ids]
+
+    if demote_docs:
+        nodes = sorted(nodes, key=lambda n: (1 if n.get("kind") == NodeKind.DOCUMENT.value else 0))
+        seeds = sorted(seeds, key=lambda n: (1 if n.get("kind") == NodeKind.DOCUMENT.value else 0))
+    else:
+        # Khi demote_docs=False: không đẩy tài liệu xuống sau và bổ sung nút tài liệu khớp câu hỏi nếu chưa có.
+        existing = {n.get("id") for n in nodes}
+        doc_hits = fts_search(store.conn, question, kinds={NodeKind.DOCUMENT}, limit=10, any_terms=True)
+        extra_docs: list[dict] = []
+        for doc_node, _ in doc_hits:
+            if doc_node.id in existing:
+                continue
+            if source is not None and doc_node.file and not source.allows(doc_node.file):
+                continue
+            extra_docs.append(node_json(doc_node))
+            existing.add(doc_node.id)
+        if extra_docs:
+            nodes = [*extra_docs, *nodes]
+            seed_ids = {n.get("id") for n in seeds}
+            seeds = [*[d for d in extra_docs[:3] if d["id"] not in seed_ids], *seeds]
+            result.pop("suggestion", None)
+
+    result["seeds"] = seeds
+    result["nodes"] = nodes
+    result["edges"] = edges
+    return result
+
+
+def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
+    """Đăng ký mega-tool `nexgraph_explore` (READ_ONLY) dùng cho cả chế độ đầy đủ lẫn `--compact-tools`."""
+    @mcp.tool(annotations=READ_ONLY)
+    async def nexgraph_explore(
+        query: str,
+        session_id: str | None = None,
+        budget: int = DEFAULT_BUDGET_TOKENS,
+        include_blast_radius: bool = False,
+        format: Literal["markdown", "json"] = "markdown",
+    ) -> str | dict:
+        """Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, FTS5 + RWR, luồng, blast radius).
+
+        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,
+        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,
+        và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format="json"` nếu cần JSON.
+        """
+        def body(s: GraphStore) -> str | dict:
+            try:
+                out = explore(
+                    s,
+                    rt.root,
+                    query,
+                    budget=max(500, min(budget, 20_000)),
+                    session_id=session_id,
+                    include_blast_radius=include_blast_radius,
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                    sources_dir=rt.src(s),
+                    out_dir=rt.storage_dir,
+                    redact_documents=True,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            touch_query_stamp(rt.data_dir, s.project_id())
+            return format_explore_markdown(out) if format == "markdown" else out
+
+        return await rt.run("nexgraph_explore", body)
 
 
 def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
@@ -73,8 +189,16 @@ def _register_query_and_section(mcp: FastMCP, rt: McpRuntime) -> None:
                                           max(1, min(effective_budget, 100_000)), mode)
                 except ValueError as exc:
                     raise ToolError(str(exc)) from exc
+                filtered = apply_query_graph_filters(
+                    s,
+                    out,
+                    question=question,
+                    context_filter=context_filter,
+                    demote_docs=demote_docs,
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                )
                 touch_query_stamp(rt.data_dir, s.project_id())  # hook-guard thôi nhắc trong 30 phút
-                return out
+                return filtered
 
             return rt.run_sync("query_graph", body)
 
@@ -100,12 +224,25 @@ def _register_query_and_section(mcp: FastMCP, rt: McpRuntime) -> None:
             if not raw:
                 raise ToolError("Cần label hoặc node_id")
             node: str = raw
-            return rt.run_sync("get_section", lambda s: section_json(
-                s, rt.root, node, source=SourcePolicy(rt.root, s.last_exclude()), sources_dir=rt.src(s)))
+            clamped_chars = max(1, min(int(max_chars), 200_000))
+
+            def body(s: GraphStore) -> dict:
+                policy = SourcePolicy(rt.root, s.last_exclude())
+                file_part = node.split("::", 1)[0].removesuffix("#file")
+                if ("/" in file_part or "." in file_part) and not policy.allows(file_part):
+                    raise protected_source()
+                return section_json(
+                    s, rt.root, node, source=policy,
+                    max_chars=clamped_chars, sources_dir=rt.src(s),
+                )
+
+            return rt.run_sync("get_section", body)
 
         return await offload("get_section", work)
 
 
 def register_query_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    register_explore_tool(mcp, rt)
     _register_search_and_context(mcp, rt)
     _register_query_and_section(mcp, rt)
+

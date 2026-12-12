@@ -284,7 +284,7 @@ describe('semantic-models (W9 đường A nexComplete & đường B directTransp
       images: [{ data: 'AAAA', mimeType: 'image/webp' }]
     })
     await expect(directTransport(svc)).resolves.toEqual({
-      kind: 'direct', base_url: 'https://acme.example/v1', api_key: 'sk-sem', model: 'm-sem'
+      kind: 'direct', base_url: 'https://acme.example/v1', api_key: 'sk-sem', model: 'm-sem', provider: 'openai_compat'
     })
   })
 })

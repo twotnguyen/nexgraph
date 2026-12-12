@@ -197,7 +197,9 @@ class ExtractedFile:
 
 
 def extract_file(root: Path, f: DiscoveredFile, *, transcript_dir: Path | None = None,
-                 cancel: threading.Event | None = None) -> ExtractedFile:
+                 cancel: threading.Event | None = None,
+                 whisper_model: str | None = None,
+                 god_nodes: Sequence[str] | None = None) -> ExtractedFile:
     """Đọc và trích xuất một tệp (dùng chung cho lập chỉ mục đầy đủ và cập nhật tăng dần). Không ghi CSDL."""
     path = f.location(root)
     try:
@@ -222,7 +224,10 @@ def extract_file(root: Path, f: DiscoveredFile, *, transcript_dir: Path | None =
             if f.language == "media":
                 if transcript_dir is None or not media.has_whisper():
                     return ExtractedFile(rec, [file_node], [], [], {}, [("extract", media.MISSING_WHISPER)])
-                text = media.transcript_for(path, sha, transcript_dir, cancel=cancel)
+                text = media.transcript_for(
+                    path, sha, transcript_dir, cancel=cancel,
+                    whisper_model=whisper_model, god_nodes=god_nodes,
+                )
             elif f.language == "google_workspace":
                 if transcript_dir is None:
                     return ExtractedFile(rec, [file_node], [], [], {}, [("extract", "Thiếu thư mục lưu nội dung đã xuất")])
@@ -248,13 +253,14 @@ class Indexer:
                  include_docs: bool = False, include_media: bool = False, transcript_dir: Path | None = None,
                  include_config: bool = False, workers: int | None = None, force: bool = False,
                  sources_dir: Path | None = None, sources: ExtraSources | None = None,
-                 include_images: bool = False) -> None:
+                 include_images: bool = False, whisper_model: str | None = None) -> None:
         self.store, self.root, self.on_progress, self.cancel = store, Path(root), on_progress, cancel
         self.sources = sources
         self.subdir, self.exclude = subdir, exclude or []
         self.include_docs, self.include_media, self.transcript_dir = include_docs, include_media, transcript_dir
         self.include_config, self.workers, self.force = include_config, workers, force
         self.include_images = include_images
+        self.whisper_model = whisper_model
         self.sources_dir = sources_dir
         self._file_errors: list[tuple[str, str, str]] = []  # (tệp, loại, chi tiết) để báo cho người dùng
         self._skip_stats: dict[str, int] = {}  # tệp bị discovery bỏ, theo lý do (bundle/dense)
@@ -633,7 +639,11 @@ class Indexer:
                             f"Bỏ qua {f.rel_path}: trích xuất quá {FILE_EXTRACT_TIMEOUT_SECONDS:g} giây"))
                         continue
                 if x is None:
-                    x = extract_file(self.root, f, transcript_dir=self.transcript_dir, cancel=self.cancel)
+                    god_nodes = media.top_god_node_labels(self.store, limit=10) if f.language == "media" else None
+                    x = extract_file(
+                        self.root, f, transcript_dir=self.transcript_dir, cancel=self.cancel,
+                        whisper_model=self.whisper_model, god_nodes=god_nodes,
+                    )
                 if workers > 1:
                     serial_files += 1
                 consume(f, x)
@@ -682,6 +692,9 @@ class Indexer:
                 store.commit()
             self.on_progress(ProgressEvent("structure", consumed_box[0], total))
 
+        # Khi có tệp media, lập chỉ mục mã nguồn trước để mồi từ vựng `god_nodes` cho Whisper (CH-15).
+        if self.include_media:
+            files = sorted(files, key=lambda item: (item.language == "media", item.rel_path))
         batches = extraction_batches(files)  # LPT: tệp lớn nhất trước (PERF-L mục 4)
         cancelled, pending, suspects, batch_files, gave_up = self._run_parallel_batches(
             files, batches, workers, _consume, lambda: consumed_box[0], total

@@ -15,6 +15,7 @@ export interface CommandDef {
 /** Lệnh dựng sẵn; extension thêm lệnh vào cuối bằng `addCommands`. */
 export const COMMANDS: CommandDef[] = [
   { id: 'command_palette.toggle', category: 'Bảng lệnh', title: 'Mở bảng lệnh', key: 'mod+shift+p' },
+  { id: 'command_palette.graph', category: 'Bảng lệnh', title: 'Bảng lệnh nhanh đồ thị', key: 'mod+k mod+k' },
   { id: 'picker.reopen', category: 'Ứng dụng', title: 'Mở lại bộ chọn gần đây', key: 'mod+k mod+p' },
   { id: 'file_finder.toggle', category: 'Tệp', title: 'Tìm và mở tệp', key: 'mod+p' },
   { id: 'file.new', category: 'Tệp', title: 'Tệp văn bản mới', key: 'mod+n' },
@@ -157,6 +158,13 @@ export const COMMANDS: CommandDef[] = [
   { id: 'view.zoom_pane', category: 'Xem', title: 'Phóng to cửa sổ đang chọn', key: 'mod+shift+enter' },
   { id: 'view.centered_layout', category: 'Xem', title: 'Bố cục giữa' },
   { id: 'graph.export', category: 'Đồ thị', title: 'Xuất đồ thị' },
+  { id: 'graph.reindex', category: 'Đồ thị', title: 'Index lại dự án' },
+  { id: 'graph.index_options', category: 'Đồ thị', title: 'Tuỳ chọn index…' },
+  { id: 'graph.recluster', category: 'Đồ thị', title: 'Gom cụm lại' },
+  { id: 'graph.ask', category: 'Đồ thị', title: 'Hỏi đồ thị' },
+  { id: 'graph.shortest_path', category: 'Đồ thị', title: 'Tìm đường ngắn nhất' },
+  { id: 'graph.integrations', category: 'Đồ thị', title: 'Cài tích hợp trợ lý AI…' },
+  { id: 'graph.verify', category: 'Đồ thị', title: 'Kiểm chứng thay đổi' },
   { id: 'project.overview', category: 'Dự án', title: 'Về tổng quan dự án' },
   { id: 'search.toggle_case', category: 'Tìm kiếm', title: 'Bật/tắt phân biệt hoa thường', key: 'mod+alt+c' },
   { id: 'search.toggle_whole_word', category: 'Tìm kiếm', title: 'Bật/tắt toàn từ', key: 'mod+alt+w' },

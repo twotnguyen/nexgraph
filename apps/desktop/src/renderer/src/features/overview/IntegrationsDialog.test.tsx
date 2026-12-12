@@ -121,4 +121,36 @@ describe('IntegrationsDialog', () => {
     await userEvent.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('CH-08/1B: chọn phạm vi toàn người dùng (user-global) + tài liệu tham chiếu tiến dần (references/*.md)', async () => {
+    const refPlan: IntegrationPlan = {
+      agent: 'cursor', part: 'skill', path: '~/.cursor/skills/nexgraph/references/mcp-tools.md',
+      exists: false, status: 'new', after: '# MCP Tools Reference\nUse query_graph first.', snippet: '# MCP Tools Reference',
+      referenceName: 'references/mcp-tools.md', scope: 'user'
+    }
+    const planFn = vi.fn(async () => [plan({ scope: 'user' }), refPlan])
+    const applyFn = vi.fn(async () => [plan({ scope: 'user' }), refPlan])
+    const planRemoveFn = vi.fn(async () => [plan({ status: 'remove', exists: true, scope: 'user' })])
+    const removeFn = vi.fn(async () => [plan({ status: 'remove', scope: 'user' })])
+    open({ plan: planFn, apply: applyFn, planRemove: planRemoveFn, remove: removeFn })
+
+    await choose('Cursor')
+    await userEvent.click(screen.getByRole('radio', { name: 'Toàn người dùng (user-global)' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /references\/\*\.md/ }))
+    expect(planFn).toHaveBeenLastCalledWith('cursor', expect.any(String), { scope: 'user', includeReferences: true })
+
+    const refRegion = await screen.findByRole('region', { name: /Tài liệu tham chiếu tiến dần/ })
+    const refSummary = within(refRegion).getByText('references/mcp-tools.md')
+    expect(refSummary).toBeInTheDocument()
+    await userEvent.click(refSummary)
+    expect(within(refRegion).getByText(/Use query_graph first\./)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Ghi các tệp này' }))
+    expect(applyFn).toHaveBeenCalledWith('cursor', expect.any(String), { scope: 'user', includeReferences: true })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Gỡ…' }))
+    expect(planRemoveFn).toHaveBeenCalledWith('cursor', expect.any(String), { scope: 'user', includeReferences: true })
+    await userEvent.click(await screen.findByRole('button', { name: 'Xác nhận gỡ' }))
+    expect(removeFn).toHaveBeenCalledWith('cursor', expect.any(String), { scope: 'user', includeReferences: true })
+  })
 })

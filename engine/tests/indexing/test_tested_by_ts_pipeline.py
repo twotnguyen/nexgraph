@@ -69,7 +69,7 @@ def test_spec_ts_without_calls_derives_tested_by_from_imports_on_pipeline(tmp_pa
                 "src_string_util_service_stringutilservice#class",
                 "class",
                 "src/string-util.service.spec.ts#file",
-                "import",
+                "tested_by.import_fallback",
                 0.6,
             )
         ]
@@ -131,8 +131,8 @@ def test_test_file_with_calls_blocks_import_fallback_per_target_file(tmp_path):
             " WHERE c.loai_canh = 'TESTED_BY' ORDER BY a.id_nut"
         ).fetchall()
         assert [(r[0], r[1], r[2]) for r in rows] == [
-            ("app/other.py::Other#class", "tests/test_svc.py#file", "import"),
-            ("app/svc.py::run#function", "tests/test_svc.py::test_run#function", "direct"),
+            ("app/other.py::Other#class", "tests/test_svc.py#file", "tested_by.import_fallback"),
+            ("app/svc.py::run#function", "tests/test_svc.py::test_run#function", "tested_by.direct"),
         ]
     finally:
         conn.close()

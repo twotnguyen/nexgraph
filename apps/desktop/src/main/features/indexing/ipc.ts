@@ -1,28 +1,37 @@
 import { app, BrowserWindow, dialog } from 'electron'
 import type { WebContents } from 'electron'
 import { join } from 'node:path'
-import type { IndexOptions } from '@nexgraph/contracts/graph-types'
+import type { GraphifyRcConfig, IndexOptions, WatcherStatus, WhisperModelName } from '@nexgraph/contracts/graph-types'
 import { SecretStore } from '../../platform/settings'
 import { EngineApiError } from '../../platform/engine/api'
+import { readProjectGraphifyRc, writeProjectGraphifyRc } from './graphifyrc'
 import { IndexOptionsStore } from './index-options'
 import { IndexSourceStore } from './index-sources'
 import { type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
 import { secretBox } from '../../platform/prefs'
 import { WatchErrorNotifier } from './error-notice'
 import { ProjectWatcher } from './project-watcher'
+import { WhisperModelManager } from './whisper-models'
 
 const watchers = new Map<string, ProjectWatcher>()
 const watchStarts = new Map<string, symbol>()
 /** Cửa sổ đang theo dõi từng dự án (`projectId -> Map<webContents.id, WebContents>`), giúp tách sạch đa cửa sổ. */
 const watchSubscribers = new Map<string, Map<number, WebContents>>()
+/** Dự án đang tạm dừng File Watcher theo yêu cầu người dùng (CH-19). */
+const pausedWatchProjects = new Set<string>()
 let activeWatchErrors: WatchErrorNotifier | null = null
 
-const stopWatcherForProject = (pid: string): void => {
+const stopWatcherProcessOnly = (pid: string): void => {
   watchStarts.delete(pid)
   watchers.get(pid)?.stop()
   watchers.delete(pid)
-  watchSubscribers.delete(pid)
   activeWatchErrors?.clear(pid)
+}
+
+const stopWatcherForProject = (pid: string): void => {
+  stopWatcherProcessOnly(pid)
+  watchSubscribers.delete(pid)
+  pausedWatchProjects.delete(pid)
 }
 
 /** Dừng theo dõi của MỘT cửa sổ (reload, renderer chết, đóng cửa sổ); giữ nguyên watcher nếu cửa sổ khác vẫn mở cùng dự án. */
@@ -40,6 +49,7 @@ export function stopAllWatchers(): void {
   for (const w of watchers.values()) w.stop()
   watchers.clear()
   watchSubscribers.clear()
+  pausedWatchProjects.clear()
 }
 
 /** Lập chỉ mục, tuỳ chọn index nhớ theo dự án, nguồn bổ sung (W11) và tự cập nhật khi tệp đổi. */
@@ -63,40 +73,21 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   const indexSources = new IndexSourceStore(join(app.getPath('userData'), 'index-sources.json'),
     new SecretStore(join(app.getPath('userData'), 'index-source-secrets.json'), secretBox))
   const indexOptions = new IndexOptionsStore(join(app.getPath('userData'), 'index-options.json'))
-  ctx.onProjectRemove((pid) => {
-    indexSources.forget(pid)
-    indexOptions.forget(pid)
-    stopWatcherForProject(pid)
+  const whisperModels = new WhisperModelManager({
+    userModelsDir: join(app.getPath('userData'), 'models', 'whisper'),
+    bundledModelsDir: process.resourcesPath ? join(process.resourcesPath, 'models', 'whisper') : undefined
   })
-  on('index:scan', (pid: string) => api().scan(pid))
-  on('index:options', async (pid: string) => indexOptions.remembered(pid))
-  on('index:start', async (pid: string, opts?: IndexOptions) => {
-    ctx.invalidateProjectRoot(pid)
-    try {
-      // Lựa chọn dính của dự án (includeDocs…) áp trước, rồi nguồn bổ sung; renderer không phải gửi lại.
-      const resolved = indexSources.resolve(pid, indexOptions.resolve(pid, opts))
-      return { jobId: (await api().startIndex(pid, resolved.opts, resolved.postgresDsn)).job_id }
-    } catch (error) {
-      if (error instanceof EngineApiError && error.code === 'index_running' && error.jobId) return { jobId: error.jobId }
-      throw error
-    }
+  const watchStatusOf = (pid: string): WatcherStatus => ({
+    watching: watchers.has(pid) && !pausedWatchProjects.has(pid),
+    paused: pausedWatchProjects.has(pid)
   })
-  on('index:status', (jobId: string) => api().getJob(jobId))
-  on('index:cancel', async (jobId: string) => void (await api().cancelJob(jobId)))
-  on('index:refresh', (pid: string) => api().refresh(pid))
-  on('graph:changes', (pid: string, opts?: { refresh?: boolean }) => api().changes(pid, opts))
-  onFrom('watch:start', async (owner, pid: string) => {
-    const subs = watchSubscribers.get(pid) ?? new Map<number, WebContents>()
-    const ownerKey = ownerIdOf(owner)
-    subs.set(ownerKey, owner)
-    watchSubscribers.set(pid, subs)
-    // Nếu watcher của dự án đã chạy (do cửa sổ khác mở), chỉ đăng ký thêm cửa sổ này, không giết watcher cũ.
-    if (watchers.has(pid)) return
+  const startWatcherIfNeeded = async (pid: string, ownerKey: number): Promise<void> => {
+    if (pausedWatchProjects.has(pid) || watchers.has(pid)) return
     const generation = Symbol()
     watchStarts.set(pid, generation)
     try {
       const root = await rootOf(pid)
-      if (watchStarts.get(pid) !== generation || !(watchSubscribers.get(pid)?.size)) return
+      if (watchStarts.get(pid) !== generation || pausedWatchProjects.has(pid) || !(watchSubscribers.get(pid)?.size)) return
       watchers.get(pid)?.stop()
       const w = new ProjectWatcher({
         root,
@@ -125,6 +116,40 @@ export function registerIndexingIpc(ctx: IpcContext): void {
     } finally {
       if (watchStarts.get(pid) === generation) watchStarts.delete(pid)
     }
+  }
+  ctx.onProjectRemove((pid) => {
+    indexSources.forget(pid)
+    indexOptions.forget(pid)
+    stopWatcherForProject(pid)
+  })
+  on('index:scan', (pid: string) => api().scan(pid))
+  on('index:options', async (pid: string) => indexOptions.remembered(pid))
+  on('index:start', async (pid: string, opts?: IndexOptions) => {
+    ctx.invalidateProjectRoot(pid)
+    try {
+      // Lựa chọn dính của dự án (includeDocs…) áp trước, rồi nguồn bổ sung; renderer không phải gửi lại.
+      const resolved = indexSources.resolve(pid, indexOptions.resolve(pid, opts))
+      return { jobId: (await api().startIndex(pid, resolved.opts, resolved.postgresDsn)).job_id }
+    } catch (error) {
+      if (error instanceof EngineApiError && error.code === 'index_running' && error.jobId) return { jobId: error.jobId }
+      throw error
+    }
+  })
+  on('index:status', (jobId: string) => api().getJob(jobId))
+  on('index:cancel', async (jobId: string) => void (await api().cancelJob(jobId)))
+  on('index:refresh', (pid: string) => api().refresh(pid))
+  on('index:read-rc', async (pid: string) => readProjectGraphifyRc(await rootOf(pid)))
+  on('index:write-rc', async (pid: string, config: GraphifyRcConfig) => writeProjectGraphifyRc(await rootOf(pid), config))
+  on('index:whisper-models', async () => whisperModels.list())
+  on('index:download-whisper-model', async (model: WhisperModelName) => whisperModels.download(model))
+  on('graph:changes', (pid: string, opts?: { refresh?: boolean }) => api().changes(pid, opts))
+  onFrom('watch:start', async (owner, pid: string) => {
+    const subs = watchSubscribers.get(pid) ?? new Map<number, WebContents>()
+    const ownerKey = ownerIdOf(owner)
+    subs.set(ownerKey, owner)
+    watchSubscribers.set(pid, subs)
+    // Nếu watcher của dự án đã chạy (do cửa sổ khác mở) hoặc đang tạm dừng, chỉ đăng ký cửa sổ này.
+    await startWatcherIfNeeded(pid, ownerKey)
   })
   onFrom('watch:stop', async (owner, pid: string) => {
     const subs = watchSubscribers.get(pid)
@@ -133,6 +158,25 @@ export function registerIndexingIpc(ctx: IpcContext): void {
       if (subs.size === 0) stopWatcherForProject(pid)
     }
     await ctx.projectLeft(pid, owner)
+  })
+  on('watch:status', async (pid: string) => {
+    await rootOf(pid)
+    return watchStatusOf(pid)
+  })
+  onFrom('watch:set-paused', async (owner, pid: string, paused: boolean) => {
+    await rootOf(pid)
+    if (paused === true) {
+      pausedWatchProjects.add(pid)
+      stopWatcherProcessOnly(pid)
+      return watchStatusOf(pid)
+    }
+    pausedWatchProjects.delete(pid)
+    const ownerKey = ownerIdOf(owner)
+    const subs = watchSubscribers.get(pid) ?? new Map<number, WebContents>()
+    subs.set(ownerKey, owner)
+    watchSubscribers.set(pid, subs)
+    await startWatcherIfNeeded(pid, ownerKey)
+    return watchStatusOf(pid)
   })
   // Nguồn bổ sung (W11): DSN chỉ đi một chiều renderer → main; renderer chỉ biết đã có DSN hay chưa.
   on('index-sources:has-dsn', async (pid: string) => indexSources.hasDsn(pid))

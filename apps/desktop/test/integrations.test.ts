@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { agentsMdBlock, applyIntegration, applyPlatform, planIntegration, planPlatform } from '../src/main/features/integrations/integrations'
+import {
+  PROGRESSIVE_REFERENCES, agentsMdBlock, applyIntegration, applyPlatform, applyUninstall, planIntegration, planPlatform, planUninstall
+} from '../src/main/features/integrations/integrations'
+import { mcpGlobalStdioConfig } from '../src/main/features/integrations/mcp-http'
 import { skillMarkdown } from '../src/main/features/agent/skill'
 
 const cmd = { command: '/Apps/NexGraph/engine', args: [] as string[] }
@@ -231,5 +234,63 @@ describe('integrations', () => {
     expect(() => applySkill('claude', root)).toThrow(expect.objectContaining({ code: 'outside_project' }))
     symlinkSync(join(tmpdir(), 'ng-int-outside'), join(root, 'AGENTS.md'), linkType)
     expect(() => planSkill('agents-md', root)).toThrow(expect.objectContaining({ code: 'outside_project' }))
+  })
+
+  it('W5 1A: scope user-global ghi vào thư mục home (vd ~/.claude, ~/.gemini) với MCP --global và progressive references/*.md', () => {
+    const fakeHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'ng-int-home-')))
+    const claudePlans = planPlatform('claude', root, cmd, dataDir, { scope: 'user' }, fakeHome)
+    expect(claudePlans.every((p) => p.scope === 'user')).toBe(true)
+    const mcp = claudePlans.find((p) => p.part === 'mcp')!
+    expect(mcp.path).toBe(join(fakeHome, '.claude.json'))
+    const mcpJson = JSON.parse(mcp.after)
+    expect(mcpJson.mcpServers.nexgraph.args).toEqual(['mcp', '--global', '--data-dir', dataDir])
+    expect(mcpJson.mcpServers.nexgraph.env).toEqual(guard)
+
+    const refs = claudePlans.filter((p) => p.referenceName)
+    expect(refs.map((r) => r.referenceName)).toEqual(PROGRESSIVE_REFERENCES.map((r) => r.name))
+    for (const ref of refs) {
+      expect(ref.path).toBe(join(fakeHome, '.claude', 'skills', 'nexgraph', 'references', ref.referenceName!))
+      expect(ref.after).toContain('NexGraph')
+      expect(ref.after.toLowerCase()).not.toContain('graphify')
+    }
+
+    // Ghi thật rồi gỡ sạch trong home giả, không đụng thư mục dự án.
+    applyPlatform('claude', root, cmd, dataDir, { scope: 'user' }, fakeHome)
+    expect(existsSync(join(root, '.mcp.json'))).toBe(false)
+    expect(existsSync(join(fakeHome, '.claude.json'))).toBe(true)
+    expect(existsSync(join(fakeHome, '.claude', 'skills', 'nexgraph', 'references', 'workflow.md'))).toBe(true)
+    expect(planPlatform('claude', root, cmd, dataDir, { scope: 'user' }, fakeHome).every((p) => p.status === 'up_to_date')).toBe(true)
+
+    const removePlans = planUninstall('claude', root, cmd, dataDir, { scope: 'user' }, fakeHome)
+    expect(removePlans.some((p) => p.referenceName === 'workflow.md' && p.status === 'delete')).toBe(true)
+    applyUninstall('claude', root, cmd, dataDir, { scope: 'user' }, fakeHome)
+    expect(existsSync(join(fakeHome, '.claude', 'skills', 'nexgraph', 'references', 'workflow.md'))).toBe(false)
+
+    // Gemini user-global đặt MCP + hook chung trong ~/.gemini/settings.json.
+    const geminiPlans = applyPlatform('gemini', root, cmd, dataDir, { scope: 'user' }, fakeHome)
+    expect(geminiPlans.find((p) => p.part === 'mcp')?.path).toBe(join(fakeHome, '.gemini', 'settings.json'))
+    const geminiJson = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'settings.json'), 'utf8'))
+    expect(geminiJson.mcpServers.nexgraph.args).toEqual(['mcp', '--global', '--data-dir', dataDir])
+  })
+
+  it('W5 1A: includeReferences trên scope project tạo và gỡ sạch bộ references/*.md', () => {
+    const plans = applyPlatform('claude', root, cmd, dataDir, { scope: 'project', includeReferences: true })
+    expect(plans.filter((p) => p.referenceName)).toHaveLength(PROGRESSIVE_REFERENCES.length)
+    expect(existsSync(join(root, '.claude', 'skills', 'nexgraph', 'references', 'mcp-tools.md'))).toBe(true)
+    applyUninstall('claude', root, cmd, dataDir, { scope: 'project', includeReferences: true })
+    expect(existsSync(join(root, '.claude', 'skills', 'nexgraph', 'references', 'mcp-tools.md'))).toBe(false)
+  })
+
+  it('CH-09: mcpGlobalStdioConfig sinh JSON cấu hình --global --data-dir kèm PYTHON_ENV_GUARD', () => {
+    const parsed = JSON.parse(mcpGlobalStdioConfig(cmd, dataDir))
+    expect(parsed).toEqual({
+      mcpServers: {
+        'nexgraph-global': {
+          command: '/Apps/NexGraph/engine',
+          args: ['mcp', '--global', '--data-dir', dataDir],
+          env: guard
+        }
+      }
+    })
   })
 })

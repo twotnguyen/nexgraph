@@ -4,7 +4,7 @@ import { CollabBar } from '../../../features/collab/CollabUi'
 import { QuickActionBar } from '../../layout/WorkbenchBar'
 import { Icon } from '../../../shared/ui/icons'
 import { shortPath } from '../../../shared/lib/formatPath'
-import { vi } from '../../../i18n/strings'
+import { tr, vi } from '../../../i18n/strings'
 
 interface WorkspaceHeaderProps {
   projectPath: string
@@ -15,6 +15,10 @@ interface WorkspaceHeaderProps {
   backLabel: string
   indexNotice?: string
   pathFrom: GraphNode | null
+  pathMaxHops?: number
+  pathDirected?: boolean
+  onChangePathMaxHops?: (hops: number) => void
+  onChangePathDirected?: (directed: boolean) => void
   onBack?: () => void
   onOpenArchPattern?: (layerId?: string) => void
   onAskNex?: (prompt: string) => void
@@ -33,6 +37,10 @@ export function WorkspaceHeader({
   backLabel,
   indexNotice,
   pathFrom,
+  pathMaxHops = 4,
+  pathDirected = true,
+  onChangePathMaxHops,
+  onChangePathDirected,
   onBack,
   onOpenArchPattern,
   onAskNex,
@@ -72,7 +80,22 @@ export function WorkspaceHeader({
       <CollabBar />
       {pathFrom && (
         <div role="status" aria-label={vi.path.pickingLabel} className="pick-banner">
-          {vi.path.picking(pathFrom.label)}
+          <span>{vi.path.picking(pathFrom.label)}</span>
+          {onChangePathMaxHops && (
+            <label className="pick-opt">
+              <span>{tr('Tối đa')}</span>
+              <select aria-label={tr('Số bước tối đa')} value={pathMaxHops}
+                onChange={(e) => onChangePathMaxHops(Number.parseInt(e.target.value, 10))}>
+                {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+          )}
+          {onChangePathDirected && (
+            <label className="pick-opt">
+              <input type="checkbox" checked={pathDirected} onChange={(e) => onChangePathDirected(e.target.checked)} />
+              <span>{tr('Có hướng')}</span>
+            </label>
+          )}
           <button type="button" onClick={onCancelPath}>{vi.path.cancel}</button>
         </div>
       )}

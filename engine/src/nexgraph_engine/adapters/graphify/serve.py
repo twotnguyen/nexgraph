@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from graphify.cross_repo_calls import CROSS_REPO_CALL_MARKER, link_cross_repo_member_calls
     from graphify.cross_repo_types import SHARED_TYPE_RELATION, link_shared_type_declarations
     from graphify.paths import write_json_atomic
-    from graphify.prs import PRInfo, _PR_JSON_FIELDS, _STATUS_ORDER, _detect_default_branch, _gh, _parse_ci, _parse_pr_dict, compute_pr_impact, fetch_pr_files, fetch_prs, fetch_worktrees, format_prs_text
+    from graphify.prs import PRInfo, _PR_JSON_FIELDS, _STATUS_ORDER, _detect_default_branch, _gh, _parse_ci, _parse_pr_dict, compute_pr_impact, fetch_pr_files, fetch_prs, format_prs_text
     from graphify import querylog
     from graphify.reflect import aggregate_lessons
     from graphify.sections import DEFAULT_MAX_CHARS, _BODY_CONTROL_RE, format_section, is_section_node, read_section, resolve_section_query
@@ -56,7 +56,6 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "compute_pr_impact": ("graphify.prs", "compute_pr_impact"),
     "fetch_pr_files": ("graphify.prs", "fetch_pr_files"),
     "fetch_prs": ("graphify.prs", "fetch_prs"),
-    "fetch_worktrees": ("graphify.prs", "fetch_worktrees"),
     "find_node_ambiguity": ("graphify.serve", "find_node_ambiguity"),
     "format_prs_text": ("graphify.prs", "format_prs_text"),
     "format_section": ("graphify.sections", "format_section"),
@@ -71,7 +70,7 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "write_json_atomic": ("graphify.paths", "write_json_atomic"),
 }
 
-__all__ = ["CROSS_REPO_CALL_MARKER", "DEFAULT_MAX_CHARS", "PRInfo", "SHARED_TYPE_RELATION", "_BODY_CONTROL_RE", "_CONTROL_CHAR_RE", "_PR_JSON_FIELDS", "_RELATIONAL_INTENT_TERMS", "_STATUS_ORDER", "_community_header", "_cut_lines_to_budget", "_detect_default_branch", "_find_node_tiers", "_gh", "_neighbor_lines", "_node_arg", "_parse_ci", "_parse_pr_dict", "_pick_seeds", "_query_graph_text", "_query_name_refusal", "_query_path_weight", "_query_terms", "_resolve_single_node", "_score_query", "_shortest_path_text", "aggregate_lessons", "compute_pr_impact", "fetch_pr_files", "fetch_prs", "fetch_worktrees", "find_node_ambiguity", "format_prs_text", "format_section", "is_section_node", "link_cross_repo_member_calls", "link_shared_type_declarations", "prefix_graph_for_global", "querylog", "read_section", "resolve_section_query", "serve", "write_json_atomic"]
+__all__ = ["CROSS_REPO_CALL_MARKER", "DEFAULT_MAX_CHARS", "PRInfo", "SHARED_TYPE_RELATION", "_BODY_CONTROL_RE", "_CONTROL_CHAR_RE", "_PR_JSON_FIELDS", "_RELATIONAL_INTENT_TERMS", "_STATUS_ORDER", "_community_header", "_cut_lines_to_budget", "_detect_default_branch", "_find_node_tiers", "_gh", "_neighbor_lines", "_node_arg", "_parse_ci", "_parse_pr_dict", "_pick_seeds", "_query_graph_text", "_query_name_refusal", "_query_path_weight", "_query_terms", "_resolve_single_node", "_score_query", "_shortest_path_text", "aggregate_lessons", "compute_pr_impact", "fetch_pr_files", "fetch_prs", "find_node_ambiguity", "format_prs_text", "format_section", "is_section_node", "link_cross_repo_member_calls", "link_shared_type_declarations", "prefix_graph_for_global", "querylog", "read_section", "resolve_section_query", "serve", "write_json_atomic"]
 
 
 def __getattr__(name: str) -> Any:

@@ -42,7 +42,7 @@ def test_calls_via_declared_receiver_type(copy_fixture, index_project):
     calls = {e.edge.target: e.edge for e in out_edges(store, build, EdgeType.CALLS)}
     login = calls["lib/services/auth_service.dart::AuthService.login#method"]
     assert login.confidence_score in (0.9, 0.8)
-    assert calls["lib/widgets/primary_button.dart::PrimaryButton#widget"].subtype == "construct"
+    assert calls["lib/widgets/primary_button.dart::PrimaryButton#widget"].subtype == "calls.construct"
     go = out_edges(store, "lib/screens/login_screen.dart::_LoginScreenState._goHome#method", EdgeType.CALLS)
     assert go == []  # Navigator.pushNamed là API ngoài, không đoán
 
@@ -251,8 +251,8 @@ def test_typescript_spec_file_calls_come_from_file_node(tmp_path, index_project)
     assert result.state == "hoan_tat"
     calls = out_edges(store, "auth.controller.spec.ts#file", EdgeType.CALLS)
     assert {(e.edge.target, e.edge.subtype) for e in calls} >= {
-        ("auth.controller.ts::AuthController#class", "construct"),
-        ("user.service.ts::UserService#class", "construct")}
+        ("auth.controller.ts::AuthController#class", "calls.construct"),
+        ("user.service.ts::UserService#class", "calls.construct")}
     assert all(e.edge.line in (5, 6) for e in calls)
     tested = {e.edge.target for e in out_edges(store, "auth.controller.ts::AuthController#class", EdgeType.TESTED_BY)}
     assert tested == {"auth.controller.spec.ts#file"}
