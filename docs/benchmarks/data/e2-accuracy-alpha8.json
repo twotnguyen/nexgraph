@@ -2,8 +2,9 @@
   "date": "2026-12-10",
   "version": "0.2.0a8",
   "nexgraph_commit": "16176b1a",
+  "nexgraph_commit_note": "Commit trên nhánh release chuẩn bị v0.2.0-alpha.8 (cùng mã engine với tag v0.2.0-alpha.8 / 46910255).",
   "reviewer_status": "pending_user_review",
-  "review_note": "Nhãn tay 24 tệp giữ nguyên bản chưa chỉnh sửa; chờ Nguyễn Ngọc Tình duyệt độc lập toàn bộ 24 tệp.",
+  "review_note": "Tập nhãn nháp 24 tệp do AI sinh (có điều chỉnh quy ước sau lần chấm đầu, giữ nguyên bản chưa sửa ở alpha.8); chờ Nguyễn Ngọc Tình duyệt độc lập toàn bộ 24 tệp.",
   "pipelines": {
     "TS-S": "legacy",
     "PY-S": "legacy"

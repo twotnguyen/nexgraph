@@ -1,6 +1,6 @@
 # NexGraph — Thiết kế CSDL (bản nháp cho báo cáo tuần 2)
 
-> **Cập nhật 2026-12-10:** tài liệu này là bản lưu lịch sử thiết kế ban đầu (Sprint 2, 24/10/2026). Lược đồ hiện hành là đồ thị **v8** (15 bảng + `nut_fts` + 2 view), CSDL app **v4** (2 bảng đang hoạt động), CSDL graph chung **v1** (2 bảng) (`engine/src/nexgraph_engine/core/schema/db.py:8-11`); xem [mô hình dữ liệu hiện hành](../data-model.md) và SQL tại `design/database/`.
+> **Cập nhật 2026-12-12:** tài liệu này là bản lưu lịch sử thiết kế ban đầu (Sprint 2, 24/10/2026). Lược đồ hiện hành trên `main` là đồ thị **v9** (19 bảng + `nut_fts` + 2 view), CSDL app **v4** (2 bảng đang hoạt động), CSDL graph chung **v1** (2 bảng) (`engine/src/nexgraph_engine/core/schema/db.py`); xem [mô hình dữ liệu hiện hành](../data-model.md) và SQL tại `design/database/`.
 
 > Phục vụ báo cáo tuần 2 (phân tích chức năng UML + thiết kế CSDL theo môn PTTK CSDL). Nơi lưu dữ liệu được tách thành dữ liệu đồ thị trong `.nexgraph/` của dự án và dữ liệu cá nhân trong thư mục dữ liệu ứng dụng.
 

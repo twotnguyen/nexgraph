@@ -7,7 +7,7 @@ amends: 0018, 0023
 ---
 # Pipeline kết hợp: đường lập chỉ mục của nhóm làm mặc định cho ngôn ngữ hỗ trợ đầy đủ; Graphify làm thư viện lõi và chế độ tương thích
 
-> **Trạng thái triển khai (09–10/12/2026):** Toàn bộ Luồng P đã merge lên `main` ở PR #169 (`0df2c02`), đo xác nhận trên bộ cài chính thức `v0.2.0-alpha.7` đạt **15/15 chỉ tiêu NFR** (E5: `TS-L` index `93,65 s`, refresh `586,2 ms`, RAM đỉnh toàn cây `1,19 GB`, `stale = false`), và PR #178/#180 tiếp tục vá ổn định `PageRebuilder` (`_ManualTimer`) cùng khoá ghi và dự án chỉ đọc.
+> **Trạng thái triển khai (10–12/12/2026):** Toàn bộ Luồng P đã merge lên `main` ở PR #169 (`0df2c02`), đo xác nhận trên bộ cài chính thức **`v0.2.0-alpha.8`** (`46910255`) đạt **15/15 chỉ tiêu NFR trên macOS** (E5: `TS-L` index `99,24 s`, refresh `792,5 ms`, RAM đỉnh toàn cây `1.251,0 MiB / 1,22 GiB`, `stale = false`) và **13/15 NFR trên Windows 11 i3-9100** (RAM TS-L `462,0 MiB`, khớp 100% quy mô đồ thị macOS); PR #178/#180 tiếp tục vá ổn định `PageRebuilder` (`_ManualTimer`) cùng khoá ghi và dự án chỉ đọc. (Số liệu `v0.2.0-alpha.7` bên dưới giữ làm mốc đối chiếu lịch sử.)
 
 Ngày 08/12/2026, sau khi phép đo đối chứng P0 xác nhận độ đúng trên TS/JS của đường lập chỉ mục do nhóm xây dựng không thua kém Graphify, toàn bộ Luồng P (P1–P7) đã được triển khai và kiểm chứng (PR #169).
 

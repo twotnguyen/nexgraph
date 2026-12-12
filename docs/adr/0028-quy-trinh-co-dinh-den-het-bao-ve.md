@@ -11,7 +11,7 @@ Ngày 28/11/2026, nhóm chốt quy trình cố định đến hết bảo vệ �
 
 ### 1. Luồng một thay đổi trong `nexgraph/`
 
-Nhánh `<type>/<mảng>-<mô-tả>` → kiểm thử/lint ở máy → tự review diff (thêm review độc lập nếu thay đổi lớn/bảo mật) → rebase `origin/main` → PR (mô tả có bằng chứng review và test) → xanh đủ **6 check bắt buộc** (`lint`, `module-rules`, `engine`×2, `desktop`×2) cộng **`e2e` và `package` nếu được kích hoạt** → squash merge (ruleset `main-guard`, tắt `strict`, 0 duyệt) → kiểm CI `main` trên commit merge xanh đủ **10/10 job thực thi** (8 job lõi chặn `release` + `changes` + `e2e`, tổng `11` job kể cả `audit` báo cáo; tag `v*` chạy `13` job).
+Nhánh `<type>/<mảng>-<mô-tả>` → kiểm thử/lint ở máy → tự review diff (thêm review độc lập nếu thay đổi lớn/bảo mật) → rebase `origin/main` → PR (mô tả có bằng chứng review và test) → xanh đủ **6 check bắt buộc** (`lint`, `module-rules`, `engine`×2, `desktop`×2) cộng **`e2e` và `package` nếu được kích hoạt** → squash merge (ruleset `main-guard`, tắt `strict`, 0 duyệt) → kiểm CI `main` trên commit merge xanh đủ **11/11 job thực thi chính** (8 job lõi chặn `release` + `changes` + `e2e`×2 macOS & Windows, tổng **12 job** kể cả `audit` báo cáo; tag `v*` chạy **14 job**).
 
 ### 2. Đóng băng tính năng có cổng nghiệm thu
 

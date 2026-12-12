@@ -17,7 +17,7 @@ Ngày 26/11/2026, nhóm chốt quy ước nhận diện sản phẩm: trợ lý 
 
 1. **Trợ lý AI tích hợp tên Nex.** Mọi chỗ người dùng thấy (thanh chat, cài đặt, thông báo, tên phiên, prompt hệ thống) dùng "Nex". Tên "OpenCode" chỉ xuất hiện khi mô tả nhà cung cấp dịch vụ (*OpenCode Console* / tầng miễn phí trong hộp thoại đồng ý và danh sách nhà cung cấp) hoặc trong mục giấy phép mã nguồn mở.
 2. **Nex chỉ nạp một máy chủ MCP: `nexgraph`.**
-   - Ở đường lập chỉ mục mặc định ([ADR 0030](0030-pipeline-ket-hop.md)), toàn bộ 28 công cụ (29 với `--global`) phục vụ từ SQLite thống nhất.
+   - Ở đường lập chỉ mục mặc định ([ADR 0030](0030-pipeline-ket-hop.md)), toàn bộ 29 công cụ (30 với `--global`) phục vụ từ SQLite thống nhất.
    - Ở chế độ **Tương thích Graphify**, 11 công cụ trùng tên (`query_graph`, `get_node`, `get_section`, `get_neighbors`, `get_community`, `god_nodes`, `graph_stats`, `shortest_path`, và định dạng đầu ra tương thích; riêng 3 công cụ PR luôn chạy qua `analysis/prs/`) giữ đầu vào và văn bản tương đương bản gốc 0.9.120.
    - Phần mở rộng riêng của NexGraph (`get_evidence`, `get_impact`, `tests_for`, `review_status`, `get_flows`, `get_architecture`…) giữ ở các công cụ riêng.
 3. **Không hiển thị tên thương hiệu nguồn trong giao diện người dùng và trang xuất ra:** tên thư mục (`.nexgraph/`), biến môi trường người dùng chỉnh, lệnh, tên công cụ, tiêu đề và chữ trong trang HTML/báo cáo/wiki xuất ra. Đổi nhãn thực hiện ở **lớp đầu ra** để giữ nguyên cấu trúc thư mục vendor.

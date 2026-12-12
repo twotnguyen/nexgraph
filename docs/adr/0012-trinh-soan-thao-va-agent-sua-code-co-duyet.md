@@ -5,7 +5,7 @@ amended_by: 0016, 0022, 0029
 ---
 # NexGraph là trình soạn thảo; agent tích hợp sửa code có duyệt từng thao tác
 
-> **Cập nhật 2026-12-10:** Trợ lý AI tích hợp nay là **Nex** (sidecar OpenCode 2.4.1, [ADR 0029](0029-runtime-chi-con-nex.md)) với **3 chế độ** (**Hỏi / Kế hoạch / Sửa**), **28 công cụ MCP** (29 với `--global`), công tắc chạy lệnh `shell` riêng mặc định tắt và checkpoint hoàn tác không cần Git. Chi tiết vận hành tại [docs/ai-workbench.md](../ai-workbench.md).
+> **Cập nhật 2026-12-12:** Trợ lý AI tích hợp nay là **Nex** (sidecar OpenCode 2.4.1, [ADR 0029](0029-runtime-chi-con-nex.md)) với **3 chế độ** (**Hỏi / Kế hoạch / Sửa**), **29 công cụ MCP** (30 với `--global`), công tắc chạy lệnh `shell` riêng mặc định tắt và checkpoint hoàn tác không cần Git. Chi tiết vận hành tại [docs/ai-workbench.md](../ai-workbench.md).
 
 NexGraph không chỉ để xem đồ thị: người dùng mở, sửa, lưu tệp ngay trong app (F13, Monaco) và gọi trợ lý tích hợp để hỏi về luồng hoặc cùng sửa code (F14). Ở mốc thiết kế ban đầu, trợ lý có hai chế độ: **Hỏi** (mặc định, chỉ đọc) và **Sửa** (thêm `edit`, `write`, `bash`; mỗi lần gọi phải được người dùng duyệt, `edit`/`write` có xem trước diff). Quyết định này **thay phần "chỉ đọc tuyệt đối" ban đầu**; quy tắc "không vẽ mũi tên theo lời AI, chỉ nối bằng cạnh thật" giữ nguyên. Giữ nền Electron + React + engine Python; không fork trình soạn thảo khác.
 
