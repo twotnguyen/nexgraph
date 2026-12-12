@@ -2,6 +2,7 @@ import { BaseEdge, Position, type Edge, type EdgeProps } from '@xyflow/react'
 import { memo } from 'react'
 import { roundedPath, type Pt } from '../../shared/ui/dotGraph'
 import type { DbFkEdgeData } from './dbElkLayout'
+import { dbArrowUrl } from './lib/tokens'
 
 function computeOrthogonalPoints(params: {
   sx: number
@@ -143,7 +144,7 @@ export const DbFkEdge = memo(function DbFkEdge({
   const isCascade = onDelete === 'CASCADE'
   const isSetNull = onDelete === 'SET NULL' || onDelete === 'SET DEFAULT'
   const toneClass = isCascade ? 'is-cascade' : isSetNull ? 'is-set-null' : 'is-restrict'
-  const markerId = isCascade ? 'url(#db-arrow-cascade)' : isSetNull ? 'url(#db-arrow-warn)' : 'url(#db-arrow-muted)'
+  const markerId = dbArrowUrl(isCascade ? 'cascade' : isSetNull ? 'warn' : 'muted')
   const label = `ON DELETE ${onDelete}`
   const labelW = Math.max(76, Math.round(label.length * 5.6 + 12))
   const labelH = 14

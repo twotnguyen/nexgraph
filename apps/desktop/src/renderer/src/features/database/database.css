@@ -50,6 +50,77 @@
 }
 
 /* ---------- Toolbar ---------- */
+/* Thanh chọn góc nhìn: nhóm tab phía trên toolbar, xuống dòng khi cửa sổ hẹp (không cắt nhãn). */
+.db-view .db-modebar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 20px;
+  padding: 6px 12px 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--panel-raised, var(--color-surface));
+  color: var(--color-text);
+  z-index: 7;
+}
+
+.db-view .db-modebar-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.db-view .db-modebar-group-label {
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.db-view .db-modebar-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.db-view button.db-modebar-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-view button.db-modebar-tab:hover {
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+  color: var(--color-text);
+}
+
+.db-view button.db-modebar-tab[aria-selected='true'] {
+  border-bottom-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.db-view button.db-modebar-tab:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: -2px;
+}
+
 .db-view .db-toolbar {
   display: flex;
   flex: none;
