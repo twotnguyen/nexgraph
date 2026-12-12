@@ -1,13 +1,3 @@
-import {
-  Background,
-  Controls,
-  ReactFlow,
-  ReactFlowProvider,
-  useReactFlow,
-  type Edge,
-  type Node,
-  type NodeChange
-} from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   DbDiagnostic,
@@ -22,15 +12,12 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { useLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
-import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
-import { DbFkEdge } from './DbFkEdge'
-import { DbLegendBar } from './DbLegendBar'
-import { DbSchemaGroupNode } from './DbSchemaGroupNode'
+import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
 import { DbTableInspector, type DbInspectorTab } from './DbTableInspector'
-import { DbTableNode } from './DbTableNode'
-import { buildDbFlowElements, layoutDbSchema, type DbLayoutResult } from './dbElkLayout'
+import { DB_MODES, DEFAULT_DB_MODE, readStoredMode, storeMode, type DbModeId } from './dbModes'
+import { PhysicalErdMode } from './modes/PhysicalErdMode'
 import './database.css'
 
 export interface DatabaseViewProps {
@@ -57,15 +44,6 @@ const SUPPORTED_SOURCES = [
   'PostgreSQL'
 ]
 
-const dbNodeTypes = {
-  dbTable: DbTableNode,
-  dbGroup: DbSchemaGroupNode
-}
-
-const dbEdgeTypes = {
-  dbFk: DbFkEdge
-}
-
 const SEVERITY_RANK: Record<DbDiagnostic['severity'], number> = {
   error: 3,
   warning: 2,
@@ -78,34 +56,6 @@ function readPaperPref(): boolean {
   } catch {
     return false
   }
-}
-
-/** Bộ điều khiển nội bộ để nút "Vừa khung" trên toolbar gọi `fitView()` của React Flow. */
-function FitTrigger({ seq }: { seq: number }) {
-  const { fitView } = useReactFlow()
-  useEffect(() => {
-    if (seq > 0) void fitView({ padding: 0.14, duration: 180 })
-  }, [seq, fitView])
-  return null
-}
-
-/** Khung định nghĩa đầu mũi tên SVG ăn theo biến màu hiện tại (`--db-muted`, `--db-accent`, `--db-warn`). */
-function DbMarkerDefs() {
-  return (
-    <svg className="db-svg-defs" aria-hidden="true">
-      <defs>
-        <marker id="db-arrow-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-          <polygon points="0 0, 8 3, 0 6" style={{ fill: 'var(--db-muted)' }} />
-        </marker>
-        <marker id="db-arrow-cascade" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-          <polygon points="0 0, 8 3, 0 6" style={{ fill: 'var(--db-accent)' }} />
-        </marker>
-        <marker id="db-arrow-warn" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-          <polygon points="0 0, 8 3, 0 6" style={{ fill: 'var(--db-warn)' }} />
-        </marker>
-      </defs>
-    </svg>
-  )
 }
 
 function matchesSearch(table: DbTable, rawQuery: string): boolean {
@@ -130,13 +80,12 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
+  const [mode, setMode] = useState<DbModeId>(() => readStoredMode(projectId, DB_MODES, DEFAULT_DB_MODE))
 
   const [query, setQuery] = useState('')
   const [schemaFilter, setSchemaFilter] = useState<string | null>(null)
   const [paperMode, setPaperMode] = useState<boolean>(readPaperPref)
   const [expandedTables, setExpandedTables] = useState<Set<string>>(() => new Set())
-  const [layout, setLayout] = useState<DbLayoutResult | null>(null)
-  const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({})
 
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null)
   const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null)
@@ -156,6 +105,11 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [reindexing, setReindexing] = useState(false)
   const [reindexError, setReindexError] = useState<Message | null>(null)
   const exportWrapRef = useRef<HTMLDivElement>(null)
+
+  // Mỗi dự án nhớ chế độ riêng; đổi dự án thì đọc lại.
+  useEffect(() => {
+    setMode(readStoredMode(projectId, DB_MODES, DEFAULT_DB_MODE))
+  }, [projectId])
 
   // Tải lược đồ DB và danh sách chẩn đoán mỗi khi đổi dự án hoặc đồ thị cập nhật.
   useEffect(() => {
@@ -291,40 +245,6 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     return map
   }, [diagnostics])
 
-  // Chạy bố cục ELK phân cấp mỗi khi danh sách bảng lọc hoặc trạng thái bung/thu gọn thay đổi.
-  useEffect(() => {
-    setDragPositions({})
-    if (!schema || schema.status !== 'ready' || filteredTables.length === 0) {
-      setLayout(null)
-      return
-    }
-    let alive = true
-    void layoutDbSchema(filteredTables, filteredRelations, expandedTables)
-      .then((res) => {
-        if (alive) setLayout(res)
-      })
-      .catch((err: unknown) => {
-        if (alive) setError(errorMsg(err))
-      })
-    return () => {
-      alive = false
-    }
-  }, [schema, filteredTables, filteredRelations, expandedTables])
-
-  const handleNodesChange = useCallback((changes: NodeChange[]) => {
-    const moved: Record<string, { x: number; y: number }> = {}
-    let hasMoved = false
-    for (const change of changes) {
-      if (change.type === 'position' && change.position) {
-        moved[change.id] = change.position
-        hasMoved = true
-      }
-    }
-    if (hasMoved) {
-      setDragPositions((prev) => ({ ...prev, ...moved }))
-    }
-  }, [])
-
   const handleToggleExpand = useCallback((tableId: string) => {
     setExpandedTables((prev) => {
       const next = new Set(prev)
@@ -338,63 +258,45 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     setSchemaFilter((cur) => (cur === targetSchema ? null : targetSchema))
   }, [])
 
-  const flowElements = useMemo(() => {
-    if (!layout) return { nodes: [] as Node[], edges: [] as Edge[] }
-    const built = buildDbFlowElements({
-      tables: filteredTables,
-      layout,
-      expandedTables,
-      selectedTableId,
-      selectedRelationId,
-      activeSchemaFilter: schemaFilter,
-      diagnosticsByTable,
-      onToggleExpand: handleToggleExpand,
-      onSelectSchema: handleSelectSchema
-    })
-    if (Object.keys(dragPositions).length === 0) return built
-    return {
-      edges: built.edges,
-      nodes: built.nodes.map((node) => (dragPositions[node.id] ? { ...node, position: dragPositions[node.id] } : node))
-    }
-  }, [
-    layout,
-    filteredTables,
-    expandedTables,
-    selectedTableId,
-    selectedRelationId,
-    schemaFilter,
-    diagnosticsByTable,
-    handleToggleExpand,
-    handleSelectSchema,
-    dragPositions
-  ])
-
   const selectedTable = selectedTableId ? (tablesById.get(selectedTableId) ?? null) : null
   const selectedRelation: DbRelation | null =
     selectedRelationId && schema ? (schema.relations.find((r) => r.id === selectedRelationId) ?? null) : null
 
-  const handleNodeClick = (_: unknown, node: Node) => {
-    if (node.type !== 'dbTable') return
-    setSelectedTableId(node.id)
+  const handleSelectTable = useCallback((tableId: string) => {
+    setSelectedTableId(tableId)
     setSelectedRelationId(null)
     setInspectorOpen(true)
     setInspectorTab('columns')
-  }
+  }, [])
 
-  const handleEdgeClick = (_: unknown, edge: Edge) => {
-    const rel = schema?.relations.find((r) => r.id === edge.id)
-    if (!rel) return
-    setSelectedRelationId(rel.id)
-    setSelectedTableId(rel.source_table_id)
+  const handleSelectRelation = useCallback((relation: DbRelation) => {
+    setSelectedRelationId(relation.id)
+    setSelectedTableId(relation.source_table_id)
     setInspectorOpen(true)
     setInspectorTab('columns')
-  }
+  }, [])
 
-  const handlePaneClick = () => {
+  const handleClearSelection = useCallback(() => {
     setSelectedTableId(null)
     setSelectedRelationId(null)
     setInspectorOpen(false)
-  }
+  }, [])
+
+  const handleResetFilters = useCallback(() => {
+    setQuery('')
+    setSchemaFilter(null)
+  }, [])
+
+  // Lỗi dựng bố cục ELK đưa cả thẻ về trạng thái lỗi có nút thử lại, như trước khi tách chế độ.
+  const handleLayoutError = useCallback((err: unknown) => setError(errorMsg(err)), [])
+
+  const handleSelectMode = useCallback(
+    (next: DbModeId) => {
+      setMode(next)
+      storeMode(projectId, next)
+    },
+    [projectId]
+  )
 
   const handleSelectTableFromInspector = (tableId: string) => {
     setSelectedTableId(tableId)
@@ -559,10 +461,18 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     )
   }
 
+  // Thanh chế độ chỉ hiện từ hai chế độ trở lên; khi đó vùng nội dung là tabpanel của tab đang chọn.
+  const modeIdBase = `db-mode-${projectId}`
+  const modePanelProps =
+    DB_MODES.length > 1
+      ? { id: modePanelId(modeIdBase), role: 'tabpanel', 'aria-labelledby': modeTabId(modeIdBase, mode) }
+      : {}
+
   const exportedFile = exportToast?.kind === 'ok' ? (exportToast.result.path || exportToast.result.files?.[0] || '') : ''
 
   return (
     <div className={`db-view${paperMode ? ' db-paper-mode' : ''}`} data-paper-mode={paperMode ? 'true' : undefined}>
+      <DbModeBar idBase={modeIdBase} modes={DB_MODES} active={mode} onSelect={handleSelectMode} />
       <header className="db-toolbar" role="toolbar" aria-label={tr('Công cụ sơ đồ cơ sở dữ liệu')}>
         <div className="db-toolbar-left">
           <div className="db-search-wrap">
@@ -751,54 +661,29 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         </div>
       )}
 
-      <div className="db-body">
-        <div className="db-canvas-area">
-          {filteredTables.length === 0 ? (
-            <div className="db-zero-state">
-              <div className="db-zero-card">
-                <h2>{tr('Không tìm thấy bảng hoặc cột phù hợp')}</h2>
-                <p>{tr('Thử từ khoá khác hoặc bỏ lọc schema để xem lại toàn bộ lược đồ.')}</p>
-                <div className="db-zero-actions">
-                  <button
-                    type="button"
-                    className="db-tool-btn"
-                    onClick={() => {
-                      setQuery('')
-                      setSchemaFilter(null)
-                    }}
-                  >
-                    {tr('Xoá bộ lọc')}
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <ReactFlowProvider>
-              <ReactFlow
-                colorMode={paperMode ? 'light' : theme}
-                nodes={flowElements.nodes}
-                edges={flowElements.edges}
-                nodeTypes={dbNodeTypes}
-                edgeTypes={dbEdgeTypes}
-                minZoom={0.15}
-                maxZoom={2}
-                nodesDraggable
-                nodesConnectable={false}
-                onNodesChange={handleNodesChange}
-                onNodeClick={handleNodeClick}
-                onEdgeClick={handleEdgeClick}
-                onPaneClick={handlePaneClick}
-              >
-                <DbMarkerDefs />
-                <Background gap={20} size={1} />
-                <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-                <AutoFit insetRight={inspectorOpen ? 360 : 0} />
-                <FitTrigger seq={fitSeq} />
-              </ReactFlow>
-            </ReactFlowProvider>
-          )}
-          <DbLegendBar />
-        </div>
+      <div className="db-body" {...modePanelProps}>
+        {mode === 'physical' && (
+          <PhysicalErdMode
+            tables={filteredTables}
+            relations={filteredRelations}
+            expandedTables={expandedTables}
+            onToggleExpand={handleToggleExpand}
+            diagnosticsByTable={diagnosticsByTable}
+            selectedTableId={selectedTableId}
+            selectedRelationId={selectedRelationId}
+            schemaFilter={schemaFilter}
+            paperMode={paperMode}
+            theme={theme}
+            fitSeq={fitSeq}
+            inspectorOpen={inspectorOpen}
+            onSelectTable={handleSelectTable}
+            onSelectRelation={handleSelectRelation}
+            onClearSelection={handleClearSelection}
+            onSelectSchema={handleSelectSchema}
+            onResetFilters={handleResetFilters}
+            onLayoutError={handleLayoutError}
+          />
+        )}
 
         {inspectorOpen && (
           <DbTableInspector

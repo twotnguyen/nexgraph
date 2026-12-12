@@ -3,7 +3,7 @@
 - **Ngày lập kế hoạch:** 2026-12-12
 - **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
 - **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
-- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 đã triển khai** trên nhánh `feat/db-code-link-coverage` (xem mục 10.6); các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 đã merge (#202, mục 10.6) và PR-A đã triển khai (mục 10.7)**; các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
 
 ---
 
@@ -352,7 +352,7 @@ Lược đồ quan hệ và Cây xoá dây chuyền **không cần endpoint mớ
 
 | PR | Cỡ | Ghi chú |
 |---|---|---|
-| PR-A | 2-3 ngày | Phần lớn là di chuyển mã và giữ test cũ xanh |
+| PR-A | 2-3 ngày | **Đã làm xong** (mục 10.7); phần lớn là di chuyển mã và giữ test cũ xanh |
 | PR-0 | 2-3 ngày | **Đã làm xong** (mục 10.6); parser Prisma đã tự xử lý `@@map` nên không phải nối thêm |
 | PR-B | 3-4 ngày | Bản số + bảng trung gian là phần khó nhất |
 | PR-C1 | 2 ngày | Dữ liệu và thuật toán SCC đã có; chủ yếu là trình bày |
@@ -559,3 +559,22 @@ Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mụ
 - `users.find(` trên mảng JS vẫn tạo cạnh điểm 0,5; PR-C2/D nên lọc theo điểm khi hiển thị (đề xuất ngưỡng ≥ 0,8 mặc định, có công tắc hiện cạnh yếu).
 - Chỉ phủ kiểu truy cập có accessor hoặc SQL sát tên bảng; Query Builder tách nhiều dòng (`.from('x')` ở dòng riêng), C# `_context.Orders.Add(` và `session.add(obj)` chưa được phủ ngoài đường B cũ.
 - 12 test lỗi trên máy Windows cục bộ (liệt kê ở phần Kiểm chứng) cũng lỗi y hệt trên `main`; kết quả CI trên runner thật là nguồn xác nhận cuối.
+
+### 10.7. Kết quả PR-A (nhánh `feat/db-mode-shell`)
+
+**Mục tiêu:** dựng nền cho 9 góc nhìn mà **không đổi giao diện hay hành vi ERD**. Vì mới có một chế độ nên thanh chọn tự ẩn; người dùng chỉ thấy thanh khi PR-B thêm chế độ thứ hai.
+
+| Hạng mục | Cách làm |
+|---|---|
+| Vỏ | [`DatabaseView.tsx`](../../apps/desktop/src/renderer/src/features/database/DatabaseView.tsx) giữ tải dữ liệu, các trạng thái trống/lỗi/cần lập chỉ mục lại, toolbar, xuất, Inspector và state chung; 825 → 710 dòng |
+| ERD vật lý | Canvas, bố cục ELK, kéo thả, chú giải chuyển nguyên vào [`modes/PhysicalErdMode.tsx`](../../apps/desktop/src/renderer/src/features/database/modes/PhysicalErdMode.tsx); `expandedTables` ở lại vỏ để không mất khi dữ liệu tải lại |
+| Đăng ký chế độ | [`dbModes.ts`](../../apps/desktop/src/renderer/src/features/database/dbModes.ts): chỉ khai báo chế độ **đã có mã** (hiện là `physical`); mỗi PR sau thêm mục của mình, nhãn và gợi ý "Dùng khi:" theo ngôn ngữ; ghi nhớ theo dự án ở `nexgraph.db.mode:<projectId>` |
+| Thanh chọn | [`DbModeBar.tsx`](../../apps/desktop/src/renderer/src/features/database/DbModeBar.tsx): `tablist`, 3 nhóm, mũi tên/Home/End, xuống dòng khi hẹp; vùng nội dung là `tabpanel` khi có ≥ 2 chế độ |
+| Token | [`lib/tokens.ts`](../../apps/desktop/src/renderer/src/features/database/lib/tokens.ts) + `DbMarkerDefs.tsx`: id đầu mũi tên và biến màu dùng chung, `DbFkEdge` hết chuỗi lặp |
+| Ghi công | Mục `diagram-design` (MIT, nguyên văn) trong `THIRD_PARTY_LICENSES.md` |
+
+**Quyết định mở mục 9, dùng phương án đề xuất:** (1) thanh ngang; (2) Thống kê và UML để PR-E; (3) nhãn theo `lang` đã có. Sửa lại được ở PR sau mà không phải làm lại nền.
+
+**Khác với plan:** `dbModes.ts` không liệt kê sẵn 8 chế độ chưa làm (tránh nhãn và chuỗi dịch cho thứ chưa có) và chưa có cờ khả năng (`search`, `fit`); cả hai thêm cùng chế độ đầu tiên cần đến chúng.
+
+**Kiểm chứng:** `DatabaseView.test.tsx` cũ chạy nguyên vẹn (không sửa dòng nào); thêm `dbModes.test.ts`, `DbModeBar.test.tsx`, `dbModeBar.css.test.ts` và `DatabaseView.modes.test.tsx` (mô phỏng chế độ thứ hai để kiểm đường nối thật: thanh hiện, tabpanel, ghi nhớ theo dự án, đổi dự án); bỏ dòng lưu chế độ thì test đỏ đúng chỗ. `typecheck`, `biome --error-on-warnings`, `rules:strict` sạch. Test dài của ERD chạy 1,6 giây trên nhánh so với 1,7 giây trên `main`. Cả bộ desktop trên Windows: 13 test lỗi ở 7 file (symlink và đường dẫn Windows trong tiến trình chính) lỗi y hệt trên `main` sạch; 4 file khác chỉ hết giờ 5 giây khi chạy song song cả bộ và xanh khi chạy riêng.
