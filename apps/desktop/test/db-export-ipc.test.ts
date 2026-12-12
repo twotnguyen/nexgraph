@@ -32,6 +32,8 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/main/platform/engine/api')>()
   class FakeEngineApi {
     listProjects() { return h.projects }
+    dbConceptual(pid: string) { return Promise.resolve({ status: 'ready', pid, entities: [] }) }
+    dbDictionary(pid: string) { return Promise.resolve({ status: 'ready', pid, tables: [] }) }
     dbExport(pid: string, opts: DbExportOptions) {
       h.dbExports.push({ pid, opts })
       const file = join(opts.out_dir ?? '', `demo-db-schema.${opts.format ?? 'html'}`)
@@ -143,5 +145,17 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     const revealRes = await invoke('export:reveal', 'p-normal', exportedSvg)
     expect(revealRes).toEqual({ ok: true, data: undefined })
     expect(h.showItemInFolder).toHaveBeenCalledWith(exportedSvg)
+  })
+
+  it('chấp nhận định dạng markdown (tài liệu Lược đồ quan hệ + Từ điển dữ liệu)', async () => {
+    const res = await invoke('db:export', 'p-normal', { format: 'markdown', lang: 'en' })
+    expect(res.ok).toBe(true)
+    expect(h.dbExports[0].opts.format).toBe('markdown')
+    expect(h.dbExports[0].opts.lang).toBe('en')
+  })
+
+  it('chuyển db:conceptual và db:dictionary tới engine theo id dự án', async () => {
+    await expect(invoke('db:conceptual', 'p-normal')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal' } })
+    await expect(invoke('db:dictionary', 'p-normal')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal' } })
   })
 })

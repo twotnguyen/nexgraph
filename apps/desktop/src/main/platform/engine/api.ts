@@ -9,7 +9,15 @@ import type {
 import type { AnswerRating, Lessons, MemoryKind, MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import type { PrAvailability, PrDetail, PrList } from '@nexgraph/contracts/graph-types'
-import type { DbDiagnostic, DbExportOptions, DbExportResult, DbSchemaGraph, DbTableUsage } from '@nexgraph/contracts/db-types'
+import type {
+  DbConceptualModel,
+  DbDataDictionary,
+  DbDiagnostic,
+  DbExportOptions,
+  DbExportResult,
+  DbSchemaGraph,
+  DbTableUsage
+} from '@nexgraph/contracts/db-types'
 import type { AdvisorSignalsPayload } from '@nexgraph/contracts/advisor-types'
 import type { EngineHandle } from './launcher'
 
@@ -145,6 +153,12 @@ export class EngineApi {
   }
   dbDiagnostics(pid: string): Promise<DbDiagnostic[]> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/diagnostics`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbConceptual(pid: string): Promise<DbConceptualModel> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/conceptual`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbDictionary(pid: string): Promise<DbDataDictionary> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/dictionary`, undefined, AbortSignal.timeout(30_000))
   }
   dbExport(pid: string, opts: DbExportOptions): Promise<DbExportResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/database/export-html`, opts, AbortSignal.timeout(60_000))

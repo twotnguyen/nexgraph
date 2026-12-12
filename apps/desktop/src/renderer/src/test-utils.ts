@@ -1,7 +1,7 @@
 import { vi } from 'vitest'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import type { ArchPattern, Changes, EngineEvent, Job, JobState, ProjectSummary } from '@nexgraph/contracts/graph-types'
-import type { DbSchemaGraph } from '@nexgraph/contracts/db-types'
+import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
@@ -149,7 +149,15 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         delete_impact: { cascades_to: [], blocked_by: [], nullifies: [] }
       })),
       diagnostics: vi.fn(async () => []),
-      export: vi.fn(async (_pid: string, opts?: { format?: 'html' | 'svg' | 'mermaid' | 'sql'; theme?: 'light' | 'dark' }) => ({
+      conceptual: vi.fn(async () => ({
+        status: 'empty' as const,
+        entities: [],
+        relationships: [],
+        junctions: [],
+        stats: { entities: 0, relationships: 0, junctions: 0, inferred: 0 }
+      })),
+      dictionary: vi.fn(async () => ({ status: 'empty' as const, tables: [], stats: { tables: 0, columns: 0 } })),
+      export: vi.fn(async (_pid: string, opts?: { format?: DbExportFormat; theme?: 'light' | 'dark' }) => ({
         path: '/Đồ án/xuất/demo-db-schema.html',
         format: opts?.format ?? 'html',
         bytes: 128,

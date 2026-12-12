@@ -1309,6 +1309,370 @@
   cursor: default;
 }
 
+/* ---------- ERD khái niệm (PR-B) ---------- */
+.db-view .db-concept-node {
+  overflow: hidden;
+  border: 1px solid var(--db-border);
+  border-radius: 8px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font-size: 12px;
+}
+
+.db-view .db-concept-node.is-selected {
+  border-color: var(--db-accent);
+  box-shadow: 0 0 0 1px var(--db-accent);
+}
+
+.db-view .db-concept-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--db-divider);
+  background: var(--db-head-bg);
+  font-weight: 700;
+}
+
+.db-view .db-concept-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-concept-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-concept-row,
+.db-view .db-concept-more,
+.db-view .db-concept-empty {
+  height: 22px;
+  padding: 0 12px;
+  overflow: hidden;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-concept-row.is-key {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.db-view .db-concept-more,
+.db-view .db-concept-empty {
+  color: var(--db-muted);
+  font-size: 11px;
+}
+
+.db-view .db-concept-edge .react-flow__edge-path {
+  stroke: var(--db-muted);
+  fill: none;
+}
+
+.db-view .db-concept-edge.is-highlighted .react-flow__edge-path {
+  stroke: var(--db-accent);
+}
+
+/* Chữ trên đường nối có viền cùng màu nền để không bị nét kẻ cắt qua. */
+.db-view .db-concept-card,
+.db-view .db-concept-via {
+  fill: var(--db-ink);
+  paint-order: stroke;
+  stroke: var(--db-paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.db-view .db-concept-card {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.db-view .db-concept-via {
+  fill: var(--db-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.db-view .db-concept-edge.is-highlighted .db-concept-card {
+  fill: var(--db-accent);
+}
+
+.db-view .db-concept-notice {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 5;
+  max-width: min(640px, 90%);
+  margin: 0;
+  padding: 6px 12px;
+  transform: translateX(-50%);
+  border: 1px solid var(--db-border);
+  border-radius: 7px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font-size: 12px;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--db-ink) 14%, transparent);
+}
+
+.db-view .db-concept-legend-key {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ---------- Góc nhìn tài liệu: Lược đồ quan hệ, Từ điển dữ liệu (PR-B) ---------- */
+.db-view .db-doc-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 24px;
+  background: var(--db-paper);
+  color: var(--db-ink);
+}
+
+.db-view .db-doc-head,
+.db-view .db-dict-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.db-view .db-doc-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.db-view .db-doc-hint {
+  margin: 4px 0 0;
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-doc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.db-view .db-doc-status {
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-doc-status.is-error {
+  color: var(--db-accent);
+}
+
+.db-view .db-rel-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.db-view .db-rel-row {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--db-hairline);
+  /* Trình duyệt bỏ qua dựng và bố cục dòng ngoài màn hình: danh sách hàng trăm bảng vẫn mượt. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
+}
+
+.db-view .db-rel-row.is-selected {
+  background: var(--db-cascade-tint);
+}
+
+.db-view button.db-rel-name,
+.db-view button.db-dict-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--db-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.db-view button.db-rel-name {
+  font-weight: 700;
+}
+
+.db-view button.db-rel-name:hover,
+.db-view button.db-dict-link:hover {
+  text-decoration: underline;
+}
+
+.db-view button.db-rel-name:focus-visible,
+.db-view button.db-dict-link:focus-visible,
+.db-view button.db-dict-item:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-rel-attr.is-pk {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.db-view .db-rel-hash {
+  color: var(--db-muted);
+}
+
+.db-view .db-rel-tag {
+  margin-left: 10px;
+  color: var(--db-muted);
+  font-family: var(--font-sans, inherit);
+  font-size: 11px;
+}
+
+.db-view .db-dict {
+  display: flex;
+  gap: 20px;
+  padding: 0;
+}
+
+.db-view .db-dict-list {
+  flex: 0 0 220px;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 8px 16px 12px;
+  border-right: 1px solid var(--db-divider);
+}
+
+.db-view .db-dict-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-dict-count {
+  margin: 0 0 8px;
+  color: var(--db-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.db-view button.db-dict-item {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--db-ink);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-view button.db-dict-item:hover {
+  background: var(--db-head-bg);
+}
+
+.db-view button.db-dict-item[aria-current='true'] {
+  background: var(--db-cascade-tint);
+  font-weight: 700;
+}
+
+.db-view .db-dict-item-schema {
+  color: var(--db-muted);
+  font-size: 10.5px;
+}
+
+.db-view .db-dict-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px 20px 24px 0;
+}
+
+.db-view .db-dict-desc {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+}
+
+.db-view .db-dict-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.db-view .db-dict-table th,
+.db-view .db-dict-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--db-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.db-view .db-dict-table thead th {
+  border-bottom: 1px solid var(--db-border);
+  background: var(--db-head-bg);
+  color: var(--db-muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.db-view .db-dict-table tbody th {
+  font-weight: 600;
+}
+
+.db-view .db-dict-table tbody th.is-pk {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.db-view .db-dict-table td.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-dict-ondelete,
+.db-view .db-dict-tag {
+  color: var(--db-muted);
+  font-size: 10.5px;
+}
+
+.db-view .db-dict-extra {
+  margin-top: 18px;
+}
+
+.db-view .db-dict-extra h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.db-view .db-dict-extra ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .db-view .db-table-node,
   .db-view .db-fk-edge .react-flow__edge-path {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   DbDiagnostic,
   DbExportFormat,
@@ -13,12 +13,18 @@ import { useLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import { CanvasState } from '../../shared/ui/CanvasState'
+import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
 import { DbTableInspector, type DbInspectorTab } from './DbTableInspector'
 import { DB_MODES, DEFAULT_DB_MODE, readStoredMode, storeMode, type DbModeId } from './dbModes'
 import { PhysicalErdMode } from './modes/PhysicalErdMode'
 import './database.css'
+
+// Ba chế độ mới tải lười: người chỉ xem ERD vật lý không phải nạp mã của chúng.
+const ConceptualErdMode = lazy(() => import('./modes/ConceptualErdMode').then((m) => ({ default: m.ConceptualErdMode })))
+const RelationalSchemaMode = lazy(() => import('./modes/RelationalSchemaMode').then((m) => ({ default: m.RelationalSchemaMode })))
+const DataDictionaryMode = lazy(() => import('./modes/DataDictionaryMode').then((m) => ({ default: m.DataDictionaryMode })))
 
 export interface DatabaseViewProps {
   projectId: string
@@ -230,6 +236,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     const visibleIds = new Set(filteredTables.map((t) => t.id))
     return schema.relations.filter((rel) => visibleIds.has(rel.source_table_id) && visibleIds.has(rel.target_table_id))
   }, [schema, filteredTables])
+
+  const visibleTableIds = useMemo(() => new Set(filteredTables.map((t) => t.id)), [filteredTables])
 
   const diagnosticsByTable = useMemo(() => {
     const map = new Map<string, { count: number; severity: DbDiagnostic['severity'] }>()
@@ -468,6 +476,13 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
       ? { id: modePanelId(modeIdBase), role: 'tabpanel', 'aria-labelledby': modeTabId(modeIdBase, mode) }
       : {}
 
+  const activeMode = DB_MODES.find((m) => m.id === mode)
+  // Chế độ tài liệu (Lược đồ quan hệ, Từ điển) không vẽ canvas nên không có Diagram Paper, Vừa khung và xuất sơ đồ.
+  const isCanvasMode = activeMode?.canvas ?? true
+  // Bốn định dạng sơ đồ (HTML, SVG, Mermaid, SQL) xuất ERD vật lý; ở góc nhìn khác chỉ cho xuất tài liệu để không xuất nhầm.
+  const exportsPhysicalDiagram = mode === 'physical'
+  const refreshKey = `${revision}:${reloadSeq}`
+
   const exportedFile = exportToast?.kind === 'ok' ? (exportToast.result.path || exportToast.result.files?.[0] || '') : ''
 
   return (
@@ -533,16 +548,18 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         </div>
 
         <div className="db-toolbar-right">
-          <button
-            type="button"
-            className="db-tool-btn"
-            aria-pressed={paperMode}
-            title={tr('Chuyển sang nền sáng sắc nét kiểu ấn phẩm (Diagram Paper)')}
-            onClick={togglePaperMode}
-          >
-            <Icon name="sun" size={14} />
-            <span>Diagram Paper</span>
-          </button>
+          {isCanvasMode && (
+            <button
+              type="button"
+              className="db-tool-btn"
+              aria-pressed={paperMode}
+              title={tr('Chuyển sang nền sáng sắc nét kiểu ấn phẩm (Diagram Paper)')}
+              onClick={togglePaperMode}
+            >
+              <Icon name="sun" size={14} />
+              <span>Diagram Paper</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -562,14 +579,16 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
             <span className="db-diag-badge">{diagnostics.length}</span>
           </button>
 
-          <button
-            type="button"
-            className="db-tool-btn"
-            title={tr('Vừa khung xem')}
-            onClick={() => setFitSeq((n) => n + 1)}
-          >
-            {tr('Vừa khung')}
-          </button>
+          {isCanvasMode && (
+            <button
+              type="button"
+              className="db-tool-btn"
+              title={tr('Vừa khung xem')}
+              onClick={() => setFitSeq((n) => n + 1)}
+            >
+              {tr('Vừa khung')}
+            </button>
+          )}
 
           <div className="db-export-wrap" ref={exportWrapRef}>
             <button
@@ -581,25 +600,33 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
               onClick={() => setExportMenuOpen((open) => !open)}
             >
               <Icon name="export" size={14} />
-              <span>{exporting ? tr('Đang xuất…') : tr('Xuất sơ đồ')}</span>
+              <span>{exporting ? tr('Đang xuất…') : exportsPhysicalDiagram ? tr('Xuất sơ đồ') : tr('Xuất tài liệu')}</span>
             </button>
             {exportMenuOpen && (
               <div className="db-export-menu" role="menu" aria-label={tr('Định dạng xuất sơ đồ DB')}>
-                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('html')}>
-                  <span>{tr('HTML độc lập (offline)')}</span>
-                  <span className="db-export-item-ext">.html</span>
-                </button>
-                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('svg')}>
-                  <span>{tr('SVG vector (offline)')}</span>
-                  <span className="db-export-item-ext">.svg</span>
-                </button>
-                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid')}>
-                  <span>Mermaid erDiagram</span>
-                  <span className="db-export-item-ext">.mmd</span>
-                </button>
-                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('sql')}>
-                  <span>SQL DDL</span>
-                  <span className="db-export-item-ext">.sql</span>
+                {exportsPhysicalDiagram && (
+                  <>
+                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('html')}>
+                      <span>{tr('HTML độc lập (offline)')}</span>
+                      <span className="db-export-item-ext">.html</span>
+                    </button>
+                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('svg')}>
+                      <span>{tr('SVG vector (offline)')}</span>
+                      <span className="db-export-item-ext">.svg</span>
+                    </button>
+                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid')}>
+                      <span>Mermaid erDiagram</span>
+                      <span className="db-export-item-ext">.mmd</span>
+                    </button>
+                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('sql')}>
+                      <span>SQL DDL</span>
+                      <span className="db-export-item-ext">.sql</span>
+                    </button>
+                  </>
+                )}
+                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('markdown')}>
+                  <span>{tr('Tài liệu Markdown (lược đồ quan hệ + từ điển)')}</span>
+                  <span className="db-export-item-ext">.md</span>
                 </button>
                 <div className="db-export-sep" role="separator" />
                 <button type="button" role="menuitem" className="db-export-item" onClick={() => void handlePickExportDir()}>
@@ -620,7 +647,9 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
             {exportToast.kind === 'ok' ? (
               <>
                 <strong>
-                  {tr('Đã xuất sơ đồ {format}', { format: exportToast.result.format.toUpperCase() })}
+                  {exportToast.result.format === 'markdown'
+                    ? tr('Đã xuất tài liệu Markdown')
+                    : tr('Đã xuất sơ đồ {format}', { format: exportToast.result.format.toUpperCase() })}
                 </strong>
                 {exportedFile && (
                   <span className="db-toast-path" title={exportedFile}>
@@ -683,6 +712,51 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
             onResetFilters={handleResetFilters}
             onLayoutError={handleLayoutError}
           />
+        )}
+
+        {mode !== 'physical' && (
+          <ErrorBoundary name="db-mode" resetKey={`${projectId}:${mode}`}>
+            <Suspense fallback={<CanvasState kind="loading" message={tr('Đang tải góc nhìn…')} />}>
+              {mode === 'conceptual' && (
+                <ConceptualErdMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  schemaFilter={schemaFilter}
+                  query={query}
+                  selectedTableId={selectedTableId}
+                  paperMode={paperMode}
+                  theme={theme}
+                  fitSeq={fitSeq}
+                  inspectorOpen={inspectorOpen}
+                  onSelectTable={handleSelectTable}
+                  onClearSelection={handleClearSelection}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'relational' && (
+                <RelationalSchemaMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  tables={filteredTables}
+                  relations={filteredRelations}
+                  selectedTableId={selectedTableId}
+                  onSelectTable={handleSelectTable}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'dictionary' && (
+                <DataDictionaryMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  visibleTableIds={visibleTableIds}
+                  selectedTableId={selectedTableId}
+                  onInspectTable={handleSelectTable}
+                  onOpenCode={onOpenCode}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {inspectorOpen && (

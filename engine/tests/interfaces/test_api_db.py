@@ -145,3 +145,110 @@ def test_api_database_respects_source_policy_for_model_audience(api, tmp_path: P
     r_model_diag = api.get(f"/v1/projects/{pid}/database/diagnostics", headers=hdr)
     assert r_model_diag.status_code == 200
     assert all(d["table_id"] != "db:billing.secrets" for d in r_model_diag.json())
+
+
+def test_api_database_conceptual_dictionary_and_markdown_export(api, tmp_path: Path, monkeypatch):
+    repo = tmp_path / "docs_repo"
+    (repo / "db").mkdir(parents=True)
+    (repo / "db" / "schema.sql").write_text(
+        """
+        CREATE TABLE public.users (
+            id uuid PRIMARY KEY,
+            email text NOT NULL UNIQUE
+        );
+        CREATE TABLE public.orders (
+            id uuid PRIMARY KEY,
+            user_id uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+            coupon_id uuid
+        );
+        CREATE TABLE public.products (id uuid PRIMARY KEY, title text NOT NULL);
+        CREATE TABLE public.categories (id uuid PRIMARY KEY, title text NOT NULL);
+        CREATE TABLE public.product_categories (
+            product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+            category_id uuid NOT NULL REFERENCES public.categories(id) ON DELETE CASCADE,
+            created_at timestamp
+        );
+        """,
+        encoding="utf-8",
+    )
+    pid = api.open(repo)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    r_concept = api.get(f"/v1/projects/{pid}/database/conceptual")
+    assert r_concept.status_code == 200, r_concept.text
+    model = r_concept.json()
+    assert model["status"] == "ready"
+    assert [j["table"] for j in model["junctions"]] == ["db:public.product_categories"]
+    assert "db:public.product_categories" not in {e["id"] for e in model["entities"]}
+    by_kind = {r["kind"] for r in model["relationships"]}
+    assert by_kind == {"one_to_many", "many_to_many"}
+    order_user = next(r for r in model["relationships"] if r["from"] == "db:public.orders")
+    assert (order_user["from_card"], order_user["to_card"], order_user["via"]) == ("0..*", "1..1", "user_id")
+    assert order_user["inferred"] is False
+    nn = next(r for r in model["relationships"] if r["kind"] == "many_to_many")
+    assert nn["inferred"] is True and nn["junction"] == "db:public.product_categories"
+
+    r_dict = api.get(f"/v1/projects/{pid}/database/dictionary")
+    assert r_dict.status_code == 200, r_dict.text
+    dictionary = r_dict.json()
+    orders = next(t for t in dictionary["tables"] if t["full_name"] == "public.orders")
+    user_col = next(c for c in orders["columns"] if c["name"] == "user_id")
+    assert user_col["key"] == "FK" and user_col["nullable"] is False
+    assert user_col["references"]["table"] == "users" and user_col["references"]["on_delete"] == "RESTRICT"
+    assert dictionary["stats"]["tables"] == 5
+
+    # Xuất Markdown: ghi tệp .md trong thư mục cho phép và trả nội dung kèm lược đồ quan hệ.
+    allowed = tmp_path / "md_exports"
+    allowed.mkdir()
+    monkeypatch.setenv("NEXGRAPH_EXPORT_ROOT", str(allowed))
+    r_md = api.post(
+        f"/v1/projects/{pid}/database/export-html",
+        json={"format": "markdown", "out_dir": str(allowed), "lang": "en"},
+    )
+    assert r_md.status_code == 200, r_md.text
+    body = r_md.json()
+    assert body["format"] == "markdown" and body["path"].endswith(".md")
+    assert Path(body["path"]).is_file()
+    assert "Relational schema" in body["content"] and "Data dictionary" in body["content"]
+    assert "junction table" in body["content"]
+
+    r_bad = api.post(f"/v1/projects/{pid}/database/export-html", json={"format": "pdf"})
+    assert r_bad.status_code == 400  # định dạng ngoài danh sách bị chặn ở lớp xác thực, không tới bộ xuất
+
+
+def test_api_database_new_views_hide_protected_sources_and_handle_empty_projects(api, tmp_path: Path):
+    repo = tmp_path / "views_policy_repo"
+    (repo / "db").mkdir(parents=True)
+    (repo / "db" / "public.sql").write_text("CREATE TABLE public.items (id uuid PRIMARY KEY);", encoding="utf-8")
+    (repo / "db" / "private_billing.sql").write_text(
+        "CREATE TABLE billing.secrets (id uuid PRIMARY KEY, item_id uuid NOT NULL REFERENCES public.items(id));",
+        encoding="utf-8",
+    )
+    pid = api.open(repo)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (repo / ".gitignore").write_text("db/private_billing.sql\n", encoding="utf-8")
+
+    hdr = {"X-NexGraph-Audience": "model"}
+    user_model = api.get(f"/v1/projects/{pid}/database/conceptual").json()
+    assert {e["full_name"] for e in user_model["entities"]} == {"public.items", "billing.secrets"}
+
+    model = api.get(f"/v1/projects/{pid}/database/conceptual", headers=hdr).json()
+    assert [e["full_name"] for e in model["entities"]] == ["public.items"]
+    assert model["relationships"] == []
+
+    dictionary = api.get(f"/v1/projects/{pid}/database/dictionary", headers=hdr).json()
+    assert [t["full_name"] for t in dictionary["tables"]] == ["public.items"]
+    assert dictionary["tables"][0]["referenced_by"] == []
+
+    export = api.post(f"/v1/projects/{pid}/database/export-html", json={"format": "markdown"}, headers=hdr).json()
+    assert "secrets" not in export["content"] and "billing" not in export["content"]
+
+    empty = tmp_path / "no_db_repo"
+    empty.mkdir()
+    (empty / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
+    epid = api.open(empty)["project_id"]
+    assert api.index(epid)["state"] == "done"
+    for path in ("conceptual", "dictionary"):
+        body = api.get(f"/v1/projects/{epid}/database/{path}").json()
+        assert body["status"] == "empty"
+        assert body.get("entities", body.get("tables")) == []

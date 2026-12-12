@@ -13,7 +13,6 @@ import {
   Controls,
   ReactFlow,
   ReactFlowProvider,
-  useReactFlow,
   type Edge,
   type Node,
   type NodeChange
@@ -27,6 +26,7 @@ import { DbLegendBar } from '../DbLegendBar'
 import { DbMarkerDefs } from '../DbMarkerDefs'
 import { DbSchemaGroupNode } from '../DbSchemaGroupNode'
 import { DbTableNode } from '../DbTableNode'
+import { FitTrigger } from '../FitTrigger'
 import { buildDbFlowElements, layoutDbSchema, type DbLayoutResult } from '../dbElkLayout'
 
 const dbNodeTypes = {
@@ -36,15 +36,6 @@ const dbNodeTypes = {
 
 const dbEdgeTypes = {
   dbFk: DbFkEdge
-}
-
-/** Bộ điều khiển nội bộ để nút "Vừa khung" trên toolbar gọi `fitView()` của React Flow. */
-function FitTrigger({ seq }: { seq: number }) {
-  const { fitView } = useReactFlow()
-  useEffect(() => {
-    if (seq > 0) void fitView({ padding: 0.14, duration: 180 })
-  }, [seq, fitView])
-  return null
 }
 
 export interface PhysicalErdModeProps {
