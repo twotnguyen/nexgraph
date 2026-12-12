@@ -386,6 +386,30 @@ describe('AgentService (phiên giả)', () => {
     expect(e.message).not.toContain('xyz.secret')
     expect(e.message.length).toBeLessThanOrEqual(260)
   })
+
+  it('lỗi có mã ai_* từ lúc tạo phiên (thiếu runtime Nex) giữ nguyên mã thay vì thành ai_error chung', async () => {
+    const { svc, of } = setup()
+    ;(svc as unknown as { deps: { createSession: () => Promise<never> } }).deps.createSession = async () => {
+      throw Object.assign(new Error('Chưa tìm thấy runtime Nex (OpenCode) trên máy này.'), { code: 'ai_runtime_missing' })
+    }
+    await svc.prompt('p1', 'a', TARGET)
+    const e = of('p1', 'error').at(-1) as Extract<AgentEvent, { type: 'error' }>
+    expect(e.code).toBe('ai_runtime_missing')
+    expect(e.message).toContain('runtime Nex')
+  })
+
+  it('tiến trình Nex chết lúc khởi động hiện câu gốc ở detail thay vì chỉ ai_error trống', async () => {
+    const { svc, of } = setup()
+    ;(svc as unknown as { deps: { createSession: () => Promise<never> } }).deps.createSession = async () => {
+      const error = new Error('Tiến trình Nex thoát khi khởi động')
+      error.name = 'NexStartError'
+      throw error
+    }
+    await svc.prompt('p1', 'a', TARGET)
+    const e = of('p1', 'error').at(-1) as Extract<AgentEvent, { type: 'error' }>
+    expect(e.code).toBe('ai_error')
+    expect(e.detail).toContain('Tiến trình Nex thoát')
+  })
 })
 
 describe('AgentService durable conversations and task limits', () => {

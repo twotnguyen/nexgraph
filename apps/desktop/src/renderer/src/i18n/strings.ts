@@ -328,7 +328,8 @@ const viStrings = {
       ai_too_many_rounds: 'Trợ lý gọi công cụ quá nhiều lần mà chưa trả lời. Hãy hỏi cụ thể hơn.', ai_cancelled: 'Đã dừng.',
       ai_runtime_restarted: 'Runtime Nex đã khởi động lại. Hãy gửi lại câu hỏi.',
       ai_tool_rejected: 'Đã từ chối thao tác.',
-      ai_provider_changed: 'Nhà cung cấp hoặc model AI đã thay đổi. Hãy kiểm tra lại rồi gửi câu hỏi.'
+      ai_provider_changed: 'Nhà cung cấp hoặc model AI đã thay đổi. Hãy kiểm tra lại rồi gửi câu hỏi.',
+      ai_runtime_missing: 'Chưa tìm thấy runtime Nex (OpenCode) trên máy này. Bản dev: đặt NEX_OPENCODE_BIN tới opencode.exe, hoặc cài OpenCode vào ~/.opencode/bin, rồi khởi động lại ứng dụng.'
     } as Record<string, string>
   },
   flows: {
@@ -1086,7 +1087,8 @@ const enStrings: typeof viStrings = {
       ai_too_many_rounds: 'The assistant called tools too many times without answering. Please ask a more specific question.', ai_cancelled: 'Stopped.',
       ai_runtime_restarted: 'The Nex runtime restarted. Please send your question again.',
       ai_tool_rejected: 'Action rejected.',
-      ai_provider_changed: 'The AI provider or model changed. Check it and send your question again.'
+      ai_provider_changed: 'The AI provider or model changed. Check it and send your question again.',
+      ai_runtime_missing: 'The Nex runtime (OpenCode) was not found on this machine. Dev build: set NEX_OPENCODE_BIN to opencode.exe, or install OpenCode into ~/.opencode/bin, then restart the app.'
     } as Record<string, string>
   },
   flows: {

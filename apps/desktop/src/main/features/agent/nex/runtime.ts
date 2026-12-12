@@ -49,7 +49,7 @@ export async function createNexSession(spec: SessionSpec, o: NexRuntimeOptions):
   const bin = o.binPath === null ? null : o.binPath ?? resolveNexBinary({
     env: o.env ?? process.env, isPackaged: o.isPackaged, resourcesPath: o.resourcesPath
   })
-  if (!bin) throw coded('ai_not_configured', 'Chưa tìm thấy runtime Nex (OpenCode) trên máy này.')
+  if (!bin) throw coded('ai_runtime_missing', 'Chưa tìm thấy runtime Nex (OpenCode) trên máy này. Bản dev: đặt NEX_OPENCODE_BIN tới opencode.exe, hoặc cài OpenCode vào ~/.opencode/bin, rồi khởi động lại ứng dụng.')
   const builtinEnv = account ? (await o.getBuiltinEnv?.() ?? {}) : {}
   const root = spec.cwd
   const dataRoot = o.nexDataDir ?? join(o.dataDir, 'nex')

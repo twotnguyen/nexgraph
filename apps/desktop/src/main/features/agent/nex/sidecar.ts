@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
 import { signalProcessTree } from '../../../platform/engine/launcher'
 import { safeProcessEnv } from '../../../platform/process-env'
@@ -65,7 +65,10 @@ export type NexSidecarStatus = 'stopped' | 'starting' | 'running' | 'failed'
  * Binary Nex (M-05):
  * - Bản đóng gói (`isPackaged: true`): CHỈ dùng binary đóng gói trong `<resources>/opencode/opencode`,
  *   bỏ qua hoàn toàn `NEX_OPENCODE_BIN` và `~/.opencode/bin/opencode`.
- * - Bản dev (`isPackaged: false`): `NEX_OPENCODE_BIN` → `~/.opencode/bin/opencode`.
+ * - Bản dev (`isPackaged: false`): `NEX_OPENCODE_BIN` → `~/.opencode/bin/opencode` → binary trên
+ *   `PATH` (kể cả bản npm `@opencode/cli` trong `<thư mục PATH>/node_modules/@opencode/cli/bin`)
+ *   → CLI của app OpenCode Desktop (`%APPDATA%/ai.opencode.desktop/cli/<bản>/opencode-cli.exe`, Windows).
+ *   Máy dev cài OpenCode qua npm/Desktop mà không đặt biến môi trường vẫn chạy được trợ lý.
  */
 export function resolveNexBinary(o: {
   env?: NodeJS.ProcessEnv
@@ -84,9 +87,21 @@ export function resolveNexBinary(o: {
     return exists(bundled) ? bundled : null
   }
   const candidates: string[] = []
-  const fromEnv = (o.env ?? process.env)[NEX_BIN_ENV]
+  const envMap = o.env ?? process.env
+  const fromEnv = envMap[NEX_BIN_ENV]
   if (fromEnv) candidates.push(fromEnv)
   candidates.push(join(o.home ?? homedir(), '.opencode', 'bin', exe))
+  for (const dir of (envMap.PATH ?? '').split(delimiter)) {
+    if (!dir) continue
+    candidates.push(join(dir, exe), join(dir, 'node_modules', '@opencode', 'cli', 'bin', exe))
+  }
+  if (platform === 'win32' && envMap.APPDATA) {
+    try {
+      for (const entry of readdirSync(join(envMap.APPDATA, 'ai.opencode.desktop', 'cli'))) {
+        candidates.push(join(envMap.APPDATA, 'ai.opencode.desktop', 'cli', entry, 'opencode-cli.exe'))
+      }
+    } catch { /* không có OpenCode Desktop: bỏ qua */ }
+  }
   return candidates.find((path) => exists(path)) ?? null
 }
 
