@@ -185,10 +185,21 @@ function mount(mode: string | null, over: Record<string, unknown> = {}) {
   return database
 }
 
-function nodeEl(name: string): HTMLElement {
-  const el = document.querySelector<HTMLElement>(`.db-dep-node[data-table-id="db:public.${name}"]`)
-  if (!el) throw new Error(`không thấy bảng ${name} trên sơ đồ`)
-  return el
+/** Chờ bảng hiện trên sơ đồ: React Flow dựng nút sau lượt render đầu của chế độ. */
+async function findNode(name: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const el = document.querySelector<HTMLElement>(`.db-dep-node[data-table-id="db:public.${name}"]`)
+    if (!el) throw new Error(`không thấy bảng ${name} trên sơ đồ`)
+    return el
+  })
+}
+
+/** Chờ sơ đồ có đúng số bảng và số dải mong đợi. */
+async function expectDiagram(tables: number, bands: number): Promise<void> {
+  await waitFor(() => {
+    expect(document.querySelectorAll('.db-dep-node')).toHaveLength(tables)
+    expect(document.querySelectorAll('.db-dep-band')).toHaveLength(bands)
+  })
 }
 
 function stubClipboard(writeText: (text: string) => Promise<void>) {
@@ -202,14 +213,16 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
     expect(database.dependencyOrder).toHaveBeenCalledTimes(1)
     expect(database.dependencyOrder).toHaveBeenCalledWith('p1')
 
+    await expectDiagram(4, 3)
     const ranks = [...document.querySelectorAll('.db-dep-band')].map((b) => b.getAttribute('data-rank'))
     expect(ranks).toEqual(['0', '1', '2'])
     expect(document.querySelector('.db-dep-band[data-rank="0"]')?.textContent).toBe('Hạng 0tạo trước')
-    expect(nodeEl('User').getAttribute('data-rank')).toBe('0')
-    expect(nodeEl('Order').getAttribute('data-rank')).toBe('1')
-    expect(nodeEl('OrderTag').getAttribute('data-rank')).toBe('2')
-    expect(within(nodeEl('Order')).getByText('1 in')).toBeInTheDocument()
-    expect(within(nodeEl('OrderTag')).queryByText(/ in$/)).toBeNull()
+    expect((await findNode('User')).getAttribute('data-rank')).toBe('0')
+    const order = await findNode('Order')
+    expect(order.getAttribute('data-rank')).toBe('1')
+    expect((await findNode('OrderTag')).getAttribute('data-rank')).toBe('2')
+    expect(within(order).getByText('1 in')).toBeInTheDocument()
+    expect(within(await findNode('OrderTag')).queryByText(/ in$/)).toBeNull()
     expect(screen.getByRole('contentinfo', { name: 'Chú giải phụ thuộc và thứ tự' })).toBeInTheDocument()
   })
 
@@ -224,7 +237,7 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
   it('bấm bảng mở Inspector và hiện hạng, số bảng phụ thuộc; "Xem trong ERD vật lý" chuyển sang ERD với bảng đó đang chọn', async () => {
     mount('dependency')
     await screen.findByText(/4 bảng · 3 hạng/)
-    fireEvent.click(nodeEl('Order'))
+    fireEvent.click(await findNode('Order'))
     await waitFor(() => expect(document.querySelector('.db-inspector')).not.toBeNull())
     const summary = document.querySelector('.db-dep-selected')
     expect(summary?.textContent).toContain('Order')
@@ -241,7 +254,7 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
   it('nháy đúp bảng cũng nhảy sang ERD vật lý', async () => {
     mount('dependency')
     await screen.findByText(/4 bảng · 3 hạng/)
-    fireEvent.doubleClick(nodeEl('Tag'))
+    fireEvent.doubleClick(await findNode('Tag'))
     expect(await screen.findByRole('tab', { name: 'ERD vật lý', selected: true })).toBeInTheDocument()
   })
 
@@ -279,8 +292,8 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
     expect(details?.open).toBe(false)
     expect(details?.textContent).toContain('ALTER TABLE')
     expect(screen.getByText(/2 bảng · 1 hạng · 1 vòng khoá ngoại/)).toBeInTheDocument()
-    expect(nodeEl('cycle_a').classList.contains('is-cycle')).toBe(true)
-    expect(nodeEl('cycle_b').classList.contains('is-cycle')).toBe(true)
+    expect((await findNode('cycle_a')).classList.contains('is-cycle')).toBe(true)
+    expect((await findNode('cycle_b')).classList.contains('is-cycle')).toBe(true)
   })
 
   it('không có khoá ngoại thì nói rõ vì sao mọi bảng ở hạng 0', async () => {
@@ -295,7 +308,7 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
     }
     mount('dependency', { dependencyOrder: vi.fn(async () => flat) })
     expect(await screen.findByText('Chưa có khoá ngoại giữa các bảng nên mọi bảng đều ở hạng 0.')).toBeInTheDocument()
-    expect(document.querySelectorAll('.db-dep-band')).toHaveLength(1)
+    await expectDiagram(2, 1)
   })
 
   it('vượt 150 bảng thì chỉ vẽ 150 và báo số đang hiện', async () => {
@@ -312,7 +325,7 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
     }
     mount('dependency', { dependencyOrder: vi.fn(async () => big) })
     expect(await screen.findByText(/Đang hiện 150\/151 bảng/)).toBeInTheDocument()
-    expect(document.querySelectorAll('.db-dep-node').length).toBe(150)
+    await expectDiagram(150, 1)
   })
 
   it('tìm không ra bảng nào thì hiện trạng thái trống với nút Xoá bộ lọc', async () => {
@@ -321,7 +334,7 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
     await userEvent.type(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), 'không-có-bảng-này')
     expect(await screen.findByText('Không tìm thấy bảng hoặc cột phù hợp')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Xoá bộ lọc' }))
-    await waitFor(() => expect(document.querySelectorAll('.db-dep-node').length).toBe(4))
+    await expectDiagram(4, 3)
   })
 
   it('lỗi tải hiện thông báo kèm Thử lại và phục hồi khi gọi lại thành công', async () => {
