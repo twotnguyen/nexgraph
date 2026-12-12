@@ -226,7 +226,7 @@ export const uiEnAgent: Record<string, string> = {
   'Không tìm thấy hội thoại của tác vụ': 'Could not find the conversation for this task',
   'Không xác định được mô hình và khả năng nhận ảnh. Hãy chọn mô hình hỗ trợ ảnh.': 'Could not determine the model or its image support. Choose a model that supports images.',
   'Chưa cấu hình trợ lý AI': 'The AI assistant is not configured',
-  'Chưa tìm thấy runtime Nex (OpenCode) trên máy này. Bản dev: đặt NEX_OPENCODE_BIN tới opencode.exe, hoặc cài OpenCode vào ~/.opencode/bin, rồi khởi động lại ứng dụng.': 'The Nex runtime (OpenCode) was not found on this machine. Dev build: set NEX_OPENCODE_BIN to opencode.exe, or install OpenCode into ~/.opencode/bin, then restart the app.',
+  'Chưa tìm thấy runtime Nex trên máy này. Bản dev: đặt NEX_OPENCODE_BIN tới opencode.exe, hoặc cài runtime vào ~/.opencode/bin, rồi khởi động lại ứng dụng.': 'The Nex runtime was not found on this machine. Dev build: set NEX_OPENCODE_BIN to opencode.exe, or install the runtime into ~/.opencode/bin, then restart the app.',
   'Chưa cấu hình trợ lý AI. Mọi tính năng khác vẫn dùng được.': 'The AI assistant is not configured. All other features still work.',
   'Không cập nhật được chế độ trợ lý. Hãy chọn lại chế độ.': 'Could not update the assistant mode. Please select it again.',
   'Chưa đồng ý gửi dữ liệu tới nhà cung cấp AI': 'Sending data to the AI provider has not been approved',

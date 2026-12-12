@@ -39,7 +39,10 @@ const ALLOWED: { file?: RegExp; value?: RegExp; why: string }[] = [
  * nên "Graphify" đứng riêng trong cùng chuỗi vẫn bị báo.
  */
 const REAL_FILE_TOKENS: { token: RegExp; why: string }[] = [
-  { token: /(?<![\w.-])\.graphifyrc(?![\w-]|\.\w)/g, why: 'tên tệp cấu hình ở gốc dự án mà engine đọc (ánh xạ đuôi tệp → ngôn ngữ)' }
+  { token: /(?<![\w.-])\.graphifyrc(?![\w-]|\.\w)/g, why: 'tên tệp cấu hình ở gốc dự án mà engine đọc (ánh xạ đuôi tệp → ngôn ngữ)' },
+  { token: /NEX_OPENCODE_BIN/g, why: 'tên biến môi trường người dùng bản dev phải đặt để chỉ tới binary runtime' },
+  { token: /opencode\.exe/g, why: 'tên tệp binary runtime thật trên đĩa mà người dùng bản dev phải trỏ tới' },
+  { token: /\.opencode\/bin/g, why: 'đường dẫn thư mục cài đặt runtime mặc định trong hồ sơ người dùng' }
 ]
 
 type SourceFile = { file: string; text: string }
