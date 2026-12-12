@@ -33,7 +33,6 @@ export interface AgentComposerProps {
   busy: boolean
   checking: boolean
   stopping: boolean
-  consentOpen: boolean
   mode: AgentMode | null
   modeLocked: boolean
   composerLocked: boolean
@@ -101,7 +100,6 @@ export function AgentComposer({
   busy,
   checking,
   stopping,
-  consentOpen,
   mode,
   modeLocked,
   composerLocked,
@@ -253,7 +251,7 @@ export function AgentComposer({
                   <span title={item.text}>{item.text.trim() || (item.images.length ? tr('Hình ảnh') : tr('Ngữ cảnh đính kèm'))}</span>
                   <button type="button" className="agent-icon-button" aria-label={tr('Gỡ tin khỏi hàng đợi')} title={tr('Gỡ')} disabled={stopping || stagingImages || !!editingQueue} onClick={() => onRemoveQueued(item.id)}><Icon name="trash" size={13} /></button>
                   <button type="button" className="agent-icon-button" aria-label={tr('Sửa tin trong hàng đợi')} title={tr('Sửa')} disabled={stopping || stagingImages} onClick={() => onEditQueued(item)}><Icon name="pencil" size={13} /></button>
-                  <button type="button" title={tr('Dừng trợ lý và gửi ngay tin này')} disabled={stopping || stagingImages || !!editingQueue || checking || workPending || workLoading || consentOpen} onClick={() => onSendNow(item)}>{tr('Gửi ngay')}</button>
+                  <button type="button" title={tr('Dừng trợ lý và gửi ngay tin này')} disabled={stopping || stagingImages || !!editingQueue || checking || workPending || workLoading} onClick={() => onSendNow(item)}>{tr('Gửi ngay')}</button>
                 </>
               )}
             </div>

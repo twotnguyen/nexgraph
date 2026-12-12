@@ -1,6 +1,5 @@
 import { tr, vi } from '../../i18n/strings'
 import { msgText } from '../../shared/lib/messages'
-import { ConsentDialog } from '../chat/ConsentDialog'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentComposer } from './AgentComposer'
 import { AgentMessageList } from './AgentMessageList'
@@ -140,7 +139,6 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           busy={c.busy}
           checking={c.checking}
           stopping={c.stopping}
-          consentOpen={!!c.consent}
           mode={c.mode}
           modeLocked={c.modeLocked}
           composerLocked={c.composerLocked}
@@ -201,18 +199,6 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           onConnected={c.onConnected}
         />
       )}
-      {c.consent && !hidden && (() => {
-        const pending = c.consent
-        return (
-          <ConsentDialog
-            project={projectName}
-            target={pending.target}
-            model={pending.model}
-            onCancel={c.cancelConsent}
-            onOk={() => { void c.confirmConsent(pending) }}
-          />
-        )
-      })()}
     </aside>
   )
 }
