@@ -262,6 +262,22 @@ const CANCELLED: AgentEvent = { type: 'error', code: 'ai_cancelled', message: '�
 const PROVIDER_CHANGED = { type: 'error', code: 'ai_provider_changed', message: 'Nhà cung cấp AI đã thay đổi. Hãy kiểm tra đích nhận và gửi lại câu hỏi.' } as const
 const providerChanged = () => new AgentError(PROVIDER_CHANGED.code, PROVIDER_CHANGED.message)
 
+/**
+ * Lỗi do chính app tạo ra (AgentError hoặc lỗi có mã `ai_*` gắn kèm, ví dụ runtime Nex thiếu
+ * binary) phải giữ nguyên mã/câu của nó thay vì bị nuốt thành `ai_error` chung chung khi phân
+ * loại chuỗi lỗi thô của provider. Lỗi khởi động tiến trình Nex (NexStartError) giữ câu gốc
+ * ở `detail` để người dùng thấy tiến trình chết vì sao.
+ */
+function codedFailure(error: unknown): Extract<AgentEvent, { type: 'error' }> | null {
+  if (error instanceof AgentError) return { type: 'error', code: error.code, message: scrub(error.message) }
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && code.startsWith('ai_')) return { type: 'error', code, message: scrub(error.message) }
+    if (error.name === 'NexStartError') return { type: 'error', code: 'ai_error', message: 'Trợ lý AI gặp lỗi', detail: scrub(error.message) }
+  }
+  return null
+}
+
 /** Ngân sách token cộng dồn đầu vào của mọi lượt gọi model trong tác vụ; một câu Hỏi dùng ~18 tool đã vượt 120k ([NEX-budget]). */
 export const DEFAULT_RUN_LIMITS: AgentRunLimits = { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 400_000 }
 const LIMITS_FILE = 'agent-limits.json'
@@ -772,7 +788,7 @@ export class AgentService {
       if (closed()) return CANCELLED
       if (entry.limitError) return { type: 'error', code: 'agent_limit', message: entry.limitError }
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED
-      return failure() ?? providerError(error instanceof Error ? error.message : String(error))
+      return failure() ?? codedFailure(error) ?? providerError(error instanceof Error ? error.message : String(error))
     }
   }
 

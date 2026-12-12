@@ -52,15 +52,6 @@ export type AgentMsg =
 export type ImageAttachment = { id: number; name: string; mimeType: string; dataUrl: string }
 export type ComposerDraft = { text: string; context?: FileContext; attachments: AgentContextItem[]; images: ImageAttachment[] }
 export type QueuedPrompt = ComposerDraft & { id: number; target: AiConsentTarget; model: string; sessionId: string | null }
-export type PendingConsent = {
-  question: string
-  target: AiConsentTarget
-  model: string
-  context?: FileContext
-  attachments?: AgentContextItem[]
-  images?: ImageAttachment[]
-  queued?: QueuedPrompt
-}
 
 export const NO_CITATIONS: Citation[] = []
 

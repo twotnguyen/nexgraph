@@ -28,7 +28,6 @@ import {
   type ComposerDraft,
   type FileContext,
   type ImageAttachment,
-  type PendingConsent,
   type QueuedPrompt
 } from './agentPanelModel'
 import { matchProfile, useAgentProfiles, type AgentProfile } from './agentProfiles'
@@ -72,7 +71,6 @@ export function useAgentController({
   const [busy, setBusy] = useState(false)
   const [tool, setTool] = useState<string | null>(null)
   const [error, setError] = useState<Message | null>(null)
-  const [consent, setConsent] = useState<PendingConsent | null>(null)
   const [checking, setChecking] = useState(false)
   const [openTools, setOpenTools] = useState<number | string | null>(null)
   const [draft, setDraft] = useState('')
@@ -113,8 +111,6 @@ export function useAgentController({
   const lastAskNonce = useRef<number | null>(null)
   const editingQueueRef = useRef(editingQueue)
   editingQueueRef.current = editingQueue
-  const consentRef = useRef(consent)
-  consentRef.current = consent
 
   const activate = useCallback(() => {
     setActivated((cur) => {
@@ -336,12 +332,9 @@ export function useAgentController({
 
   useEffect(() => {
     if (!hidden) return
-    const queued = consentRef.current?.queued
-    if (queued) updateQueue((items) => [queued, ...items])
     operation.current = null
-    setConsent(null)
     setChecking(false)
-  }, [hidden, updateQueue])
+  }, [hidden])
 
   const configured = !!cfg && !!targetOf(cfg)
   const availableModels = models.filter((model) => model.provider === cfg?.provider ||
@@ -367,7 +360,7 @@ export function useAgentController({
   }
 
   const pickMode = async (m: AgentMode) => {
-    if (m === modeRef.current || modePending.current || operation.current !== null || consent || !visible.current || work.pending || work.loading) return
+    if (m === modeRef.current || modePending.current || operation.current !== null || !visible.current || work.pending || work.loading) return
     if (m === 'edit' && (turn.current || toolsUnavailable)) return
     if (m === 'edit' && !editWarned.current) {
       if (!(await confirmAction({ message: vi.agent.editWarn, confirmLabel: tr('Chuyển sang Sửa') }))) return
@@ -475,8 +468,27 @@ export function useAgentController({
         return
       }
       if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra tin trong hàng đợi trước khi gửi.'))
-      if (allowed) run(value, target, settings.model, !queued)
-      else setConsent({ question: value.text, target, model: settings.model, context: value.context, attachments: value.attachments, images: value.images, queued })
+      if (!allowed) {
+        // Gửi luôn, không hiện hộp thoại đồng ý: tự cấp consent cho đúng đích vừa đọc ở trên
+        // (backend vẫn bắt buộc consent trước khi gọi model), rồi đọc lại cấu hình một lần nữa —
+        // nếu nhà cung cấp/model đã đổi trong lúc cấp thì dừng, không gửi tới nơi mới.
+        await window.nexgraph.ai.grantConsent(projectId, target)
+        if (!isCurrent(opId)) {
+          if (queued && mounted.current) updateQueue((items) => [queued, ...items])
+          return
+        }
+        if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra lại tin trong hàng đợi.'))
+        const currentSettings = await window.nexgraph.ai.getSettings()
+        if (!isCurrent(opId)) {
+          if (queued && mounted.current) updateQueue((items) => [queued, ...items])
+          return
+        }
+        const current = applySettings(currentSettings)
+        if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra lại tin trong hàng đợi.'))
+        if (!sameConsentTarget(current, target) || currentSettings.model !== settings.model)
+          throw msgError('Nhà cung cấp hoặc model AI đã thay đổi. Hãy kiểm tra lại rồi gửi câu hỏi.')
+      }
+      run(value, target, settings.model, !queued)
     } catch (e) {
       if (isCurrent(opId)) {
         if (queued) updateQueue((items) => [queued, ...items])
@@ -524,7 +536,7 @@ export function useAgentController({
 
   const submit = async () => {
     const value = composerRef.current
-    if (consent || operation.current !== null || !visible.current || stopping || stagingImages) return
+    if (operation.current !== null || !visible.current || stopping || stagingImages) return
     if (!value.text.trim() && !value.context && !value.attachments.length && !value.images.length) return
     if (editingQueue) {
       const existingItem = queueRef.current.find((item) => item.id === editingQueue.id)
@@ -557,32 +569,6 @@ export function useAgentController({
     await sendDraft(value)
   }
 
-  const confirmConsent = async (pending: PendingConsent) => {
-    const opId = begin()
-    if (opId === null) return
-    setConsent(null)
-    const queued = pending.queued
-    try {
-      const settings = await window.nexgraph.ai.getSettings()
-      if (!isCurrent(opId)) { if (queued && mounted.current) updateQueue((items) => [queued, ...items]); return }
-      const current = applySettings(settings)
-      if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra lại tin trong hàng đợi.'))
-      if (!sameConsentTarget(current, pending.target) || settings.model !== pending.model)
-        throw msgError('Nhà cung cấp hoặc model AI đã thay đổi. Hãy kiểm tra lại rồi gửi câu hỏi.')
-      await window.nexgraph.ai.grantConsent(projectId, pending.target)
-      if (queued && queued.sessionId !== sessionIdRef.current) throw new Error(tr('Phiên đã thay đổi. Hãy kiểm tra lại tin trong hàng đợi.'))
-      if (isCurrent(opId)) run({ text: pending.question, context: pending.context, attachments: pending.attachments ?? [], images: pending.images ?? [] }, pending.target, pending.model, !queued)
-      else if (queued && mounted.current) updateQueue((items) => [queued, ...items])
-    } catch (e) {
-      if (isCurrent(opId)) {
-        if (queued) updateQueue((items) => [queued, ...items])
-        setError(errorMessage(e))
-      }
-    } finally {
-      finish(opId)
-    }
-  }
-
   const sendDraftRef = useRef(sendDraft)
   sendDraftRef.current = sendDraft
   const submitRef = useRef(submit)
@@ -594,12 +580,12 @@ export function useAgentController({
   useEffect(() => {
     void ask
     const wanted = pendingModeRef.current
-    if (!wanted || !activated || hidden || changingMode || checking || !!consent || work.loading || work.pending || !mode) return
+    if (!wanted || !activated || hidden || changingMode || checking || work.loading || work.pending || !mode) return
     pendingModeRef.current = null
     if (wanted === modeRef.current) return
     if (wanted === 'edit' && toolsUnavailable) return
     void pickModeRef.current(wanted)
-  }, [ask, activated, hidden, changingMode, checking, consent, work.loading, work.pending, mode, toolsUnavailable])
+  }, [ask, activated, hidden, changingMode, checking, work.loading, work.pending, mode, toolsUnavailable])
 
   useEffect(() => {
     if (!editingQueue) return
@@ -612,13 +598,13 @@ export function useAgentController({
 
   useEffect(() => {
     void queueWake
-    if (!queueReady.current || busy || activeRun.current || operation.current !== null || checking || stopping || consent || hidden || work.pending || work.loading) return
+    if (!queueReady.current || busy || activeRun.current || operation.current !== null || checking || stopping || hidden || work.pending || work.loading) return
     const next = takeQueued(queue.filter((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, scope.current)), editingQueue?.id)
     if (!next) { queueReady.current = false; return }
     queueReady.current = false
     updateQueue((items) => removeQueued(items, next.item.id))
     void sendDraftRef.current(next.item, next.item)
-  }, [queue, queueWake, busy, checking, stopping, consent, hidden, work.pending, work.loading, work.sessionId, editingQueue, updateQueue])
+  }, [queue, queueWake, busy, checking, stopping, hidden, work.pending, work.loading, work.sessionId, editingQueue, updateQueue])
 
   useEffect(() => {
     if (!pendingSubmit.current || !activated || changingMode || work.loading || !mode) return
@@ -708,12 +694,6 @@ export function useAgentController({
       .catch((e) => setError(errorMessage(e)))
   }
 
-  const cancelConsent = () => {
-    const queued = consent?.queued
-    if (queued) updateQueue((items) => [queued, ...items])
-    setConsent(null)
-  }
-
   const editQueued = (item: QueuedPrompt) => {
     const savedDraft = editingQueue?.draft ?? composerRef.current
     setEditingQueue({ id: item.id, draft: savedDraft })
@@ -736,7 +716,7 @@ export function useAgentController({
   }, [lazy, bootstrapped, activated, error, mode, cfg, work.loading])
 
   const bootstrapping = lazy && activated && !bootstrapped && !error
-  const modeLocked = changingMode || checking || !!consent || work.pending || work.loading
+  const modeLocked = changingMode || checking || work.pending || work.loading
   const composerLocked = dormant || bootstrapping ? false : (!configured || !mode || modeLocked || stopping || (mode === 'edit' && toolsUnavailable))
   const workLocked = busy || checking || work.pending || work.loading
   const sessionTitle = work.sessions.find((session) => session.id === work.sessionId)?.title
@@ -749,7 +729,7 @@ export function useAgentController({
     fileContext, setFileContext, attachments, setAttachments, images, setImages, stagingImages, setStagingImages,
     sessionQueue, editingQueue, editQueued, cancelEditQueue, removeQueuedItem: (itemId: number) => updateQueue((items) => removeQueued(items, itemId)),
     stopping, connect, setConnect, savedOpen, setSavedOpen, availableModels, toolsUnavailable,
-    busy, tool, error, setError, consent, cancelConsent, confirmConsent, checking, openTools, setOpenTools,
+    busy, tool, error, setError, checking, openTools, setOpenTools,
     draft, approvals, mode, changingMode, modeLocked, composerLocked, workLocked, bootstrapping,
     profiles, activeProfile, disabledTools, work, sessionTitle, modeHint, attachedFile,
     messagesRef, inputRef, modelSelectRef, followMessages,

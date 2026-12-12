@@ -293,7 +293,7 @@ describe('AgentPanel', () => {
     await waitFor(() => expect(models).toHaveBeenCalledTimes(2))
   })
 
-  it('hiện toàn bộ model OpenCode miễn phí cạnh nhà cung cấp hiện tại và xin đồng ý khi đổi sang OpenCode', async () => {
+  it('hiện toàn bộ model OpenCode miễn phí cạnh nhà cung cấp hiện tại và gửi thẳng khi đổi sang OpenCode', async () => {
     const getSettings = vi.fn(async () => ({ ...target, model: 'm1', hasKey: true }))
     const model = { runtime: 'nex' as const, supportsImages: false, cost: { input: null, output: null } }
     const freeTarget = { runtime: 'nex' as const, provider: 'opencode', baseUrl: 'nex-free:opencode', accountId: 'opencode-free', freeTier: true }
@@ -321,8 +321,9 @@ describe('AgentPanel', () => {
     await waitFor(() => expect(select).toHaveValue('opencode\nnew-model'))
     expect(api.auth.selectModel).toHaveBeenCalledWith('opencode', 'new-model')
     await ask('chào Nex')
-    expect(await screen.findByRole('dialog')).toHaveTextContent('model miễn phí của OpenCode (OpenCode Console, model new-model)')
-    expect(api.agent.prompt).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.agent.prompt).toHaveBeenCalledWith('p1', 'chào Nex', freeTarget))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.ai.grantConsent).toHaveBeenCalledWith('p1', freeTarget)
   })
 
   it('models-changed khi đang có lượt: hoãn tới lúc lượt kết thúc rồi cập nhật (MIN-54)', async () => {
@@ -360,49 +361,43 @@ describe('AgentPanel', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('chưa đồng ý gửi mã → hiện ConsentDialog trước khi gửi; Huỷ thì không gửi', async () => {
+  it('chưa đồng ý gửi mã → gửi thẳng không hiện ConsentDialog, tự cấp consent rồi gửi', async () => {
     const { api } = installNexgraph({ ai: { getSettings: configured, hasConsent: vi.fn(async () => false) } })
     render(<AgentPanel {...props()} projectName="Kho thử nghiệm" />)
     await ask('luồng đăng nhập?')
-    const dlg = await screen.findByRole('dialog')
-    expect(dlg).toHaveTextContent('Kho thử nghiệm')
-    expect(dlg).toHaveTextContent('provider-one')
-    expect(dlg).toHaveTextContent('https://api.example.com/v1')
-    await userEvent.click(screen.getByRole('button', { name: 'Hủy' }))
-    expect(api.agent.prompt).not.toHaveBeenCalled()
-    await userEvent.type(await screen.findByPlaceholderText(/Hỏi về dự án/), '{Enter}') // gửi lại lần nữa
-    await userEvent.click(await screen.findByRole('button', { name: 'Đồng ý và gửi' }))
     await waitFor(() => expect(api.agent.prompt).toHaveBeenCalledWith('p1', 'luồng đăng nhập?', target))
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.ai.grantConsent).toHaveBeenCalledWith('p1', target)
   })
 
-  it('nhà cung cấp đổi lúc hộp thoại mở → giữ câu hỏi, không cấp phép hay gửi tới nơi mới', async () => {
+  it('nhà cung cấp đổi trong lúc tự cấp consent → giữ câu hỏi, không gửi tới nơi mới', async () => {
     let provider = target.provider
     const getSettings = vi.fn(async () => ({ ...target, provider, model: 'm1', hasKey: true }))
-    const { api } = installNexgraph({ ai: { getSettings, hasConsent: vi.fn(async () => false) } })
+    const grantConsent = vi.fn(async () => { provider = 'provider-two' }) // cùng máy chủ nhưng tài khoản khác
+    const { api } = installNexgraph({ ai: { getSettings, hasConsent: vi.fn(async () => false), grantConsent } })
     render(<AgentPanel {...props()} />)
     await ask('câu hỏi cần đồng ý')
-    expect(await screen.findByRole('dialog')).toHaveTextContent('provider-one')
-    provider = 'provider-two' // cùng máy chủ nhưng tài khoản khác
-    await userEvent.click(screen.getByRole('button', { name: 'Đồng ý và gửi' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Nhà cung cấp hoặc model AI đã thay đổi')
     expect(screen.getByPlaceholderText(/Hỏi về dự án/)).toHaveValue('câu hỏi cần đồng ý')
-    expect(api.ai.grantConsent).not.toHaveBeenCalled()
+    expect(grantConsent).toHaveBeenCalledWith('p1', target)
     expect(api.agent.prompt).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
     await userEvent.type(screen.getByPlaceholderText(/Hỏi về dự án/), '{Enter}')
-    expect(await screen.findByRole('dialog')).toHaveTextContent('provider-two')
+    await waitFor(() => expect(api.agent.prompt).toHaveBeenCalledWith('p1', 'câu hỏi cần đồng ý', { ...target, provider: 'provider-two' }))
   })
 
-  it('đổi dự án khi đang chờ đồng ý → đóng hộp thoại và không gửi câu cũ', async () => {
-    const { api } = installNexgraph({ ai: { getSettings: configured, hasConsent: vi.fn(async () => false) } })
+  it('đổi dự án trong lúc tự cấp consent → không gửi câu của dự án cũ', async () => {
+    let resolveGrant!: () => void
+    const grantConsent = vi.fn(() => new Promise<void>((done) => { resolveGrant = done }))
+    const { api } = installNexgraph({ ai: { getSettings: configured, hasConsent: vi.fn(async () => false), grantConsent } })
     const p = props()
     const view = render(<AgentPanel {...p} projectName="Dự án một" />)
     await ask('câu của dự án một')
-    expect(await screen.findByRole('dialog')).toHaveTextContent('Dự án một')
+    await waitFor(() => expect(grantConsent).toHaveBeenCalledWith('p1', target))
     view.rerender(<AgentPanel {...p} projectId="p2" projectName="Dự án hai" />)
+    await act(async () => resolveGrant())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByPlaceholderText(/Hỏi về dự án/)).toHaveValue('')
-    expect(api.ai.grantConsent).not.toHaveBeenCalled()
     expect(api.agent.prompt).not.toHaveBeenCalled()
   })
 
@@ -413,7 +408,6 @@ describe('AgentPanel', () => {
     const p = props()
     const view = render(<AgentPanel {...p} />)
     await ask('câu hỏi bị đóng')
-    await userEvent.click(await screen.findByRole('button', { name: 'Đồng ý và gửi' }))
     await waitFor(() => expect(grantConsent).toHaveBeenCalledWith('p1', target))
     view.rerender(<AgentPanel {...p} hidden />)
     await act(async () => resolve())

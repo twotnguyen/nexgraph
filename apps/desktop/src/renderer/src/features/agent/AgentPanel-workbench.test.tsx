@@ -105,19 +105,18 @@ describe('AgentPanel workbench', () => {
     }] })
   })
 
-  it('đổi accountId cùng provider và endpoint không cấp consent cũ', async () => {
+  it('đổi accountId cùng provider và endpoint trong lúc tự cấp consent → không gửi tới nơi mới', async () => {
     let accountId = 'account-a'
+    const grantConsent = vi.fn(async () => { accountId = 'account-b' })
     const { api } = installNexgraph({ ai: {
-      getSettings: vi.fn(async () => ({ ...settings, accountId })), hasConsent: vi.fn(async () => false)
+      getSettings: vi.fn(async () => ({ ...settings, accountId })), hasConsent: vi.fn(async () => false), grantConsent
     } })
     render(<AgentPanel {...props()} />)
     await ask('Câu hỏi nhạy cảm')
-    await screen.findByRole('dialog')
-    accountId = 'account-b'
-    await userEvent.click(screen.getByRole('button', { name: 'Đồng ý và gửi' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Nhà cung cấp hoặc model AI đã thay đổi')
-    expect(api.ai.grantConsent).not.toHaveBeenCalled()
+    expect(grantConsent).toHaveBeenCalledWith('p1', target)
     expect(api.agent.prompt).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(await input()).toHaveValue('Câu hỏi nhạy cảm')
   })
 

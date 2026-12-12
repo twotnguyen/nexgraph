@@ -278,6 +278,25 @@ describe('NexSidecar', () => {
     expect(resolveNexBinary({ env: {}, isPackaged: false, home: '/nope', exists: () => false })).toBeNull()
   })
 
+  it('[M-05] bản dev tìm binary Nex qua PATH (npm @opencode/cli) và CLI của OpenCode Desktop khi thiếu ~/.opencode/bin', () => {
+    const base = mkdtempSync(join(tmpdir(), 'nex-bin-'))
+    const exe = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
+    const npmBin = join(base, 'node', 'node_modules', '@opencode', 'cli', 'bin', exe)
+    mkdirSync(join(base, 'node', 'node_modules', '@opencode', 'cli', 'bin'), { recursive: true })
+    writeFileSync(npmBin, '')
+    const home = join(base, 'home')
+    mkdirSync(home, { recursive: true })
+    expect(resolveNexBinary({ env: { PATH: join(base, 'node') }, isPackaged: false, home, platform: process.platform })).toBe(npmBin)
+    if (process.platform === 'win32') {
+      const desktopBin = join(base, 'AppData', 'ai.opencode.desktop', 'cli', '2.5.1-x64', 'opencode-cli.exe')
+      mkdirSync(join(base, 'AppData', 'ai.opencode.desktop', 'cli', '2.5.1-x64'), { recursive: true })
+      writeFileSync(desktopBin, '')
+      expect(resolveNexBinary({ env: { APPDATA: join(base, 'AppData') }, isPackaged: false, home, platform: 'win32' })).toBe(desktopBin)
+    }
+    // Bản đóng gói vẫn chỉ dùng binary trong resources, không rơi sang PATH/Desktop.
+    expect(resolveNexBinary({ env: { PATH: join(base, 'node'), APPDATA: join(base, 'AppData') }, isPackaged: true, resourcesPath: join(base, 'res'), home, platform: process.platform })).toBeNull()
+  })
+
   it('onChildExit bỏ qua sự kiện exit muộn của child cũ, không phá trạng thái của child mới', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nex-stale-exit-'))
     const root = mkdtempSync(join(tmpdir(), 'nex-stale-proj-'))
