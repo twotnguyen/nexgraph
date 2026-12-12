@@ -271,9 +271,13 @@ describe('DatabaseView: Phụ thuộc và thứ tự', () => {
 
   it('có vòng khoá ngoại thì báo rõ các bảng trong vòng và cách xử lý bằng ALTER TABLE', async () => {
     mount('dependency', { dependencyOrder: vi.fn(async () => cycleOrder()) })
-    const notice = await screen.findByText(/Có 1 vòng khoá ngoại/)
-    expect(notice.textContent).toContain('cycle_a → cycle_b → cycle_a')
-    expect(notice.textContent).toContain('ALTER TABLE')
+    const summary = await screen.findByText(/Có 1 vòng khoá ngoại/)
+    expect(summary.tagName).toBe('SUMMARY')
+    expect(summary.textContent).toContain('cycle_a → cycle_b → cycle_a')
+    // Thu gọn thành một dòng; cách xử lý nằm trong phần mở ra của cùng khối.
+    const details = summary.closest('details')
+    expect(details?.open).toBe(false)
+    expect(details?.textContent).toContain('ALTER TABLE')
     expect(screen.getByText(/2 bảng · 1 hạng · 1 vòng khoá ngoại/)).toBeInTheDocument()
     expect(nodeEl('cycle_a').classList.contains('is-cycle')).toBe(true)
     expect(nodeEl('cycle_b').classList.contains('is-cycle')).toBe(true)

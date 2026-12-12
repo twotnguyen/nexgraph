@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DbDependencyEdge, DbDependencyTable } from '@nexgraph/contracts/db-types'
 import {
   buildDependencyFlow,
+  DEP_CYCLE_GAP_X,
   DEP_GUTTER,
   DEP_NODE_H,
   DEP_NODE_W,
@@ -117,9 +118,48 @@ describe('bố cục Phụ thuộc và thứ tự', () => {
     expect(pickDepHandles(at(0, 200), at(0, 0))).toEqual({ sourceHandle: 'st', targetHandle: 'tb' })
     // Vòng khoá ngoại có thể đặt bảng con ở trên bảng cha: đáy con -> đỉnh cha.
     expect(pickDepHandles(at(0, 0), at(0, 200))).toEqual({ sourceHandle: 'sb', targetHandle: 'tt' })
-    // Cùng dòng: nối cạnh bên theo hướng.
-    expect(pickDepHandles(at(0, 0), at(300, 0))).toEqual({ sourceHandle: 'sr', targetHandle: 'tl' })
-    expect(pickDepHandles(at(300, 0), at(0, 0))).toEqual({ sourceHandle: 'sl', targetHandle: 'tr' })
+    // Cùng dòng và kề nhau: nối cạnh bên theo hướng.
+    expect(pickDepHandles(at(0, 0), at(DEP_NODE_W + 24, 0))).toEqual({ sourceHandle: 'sr', targetHandle: 'tl' })
+    expect(pickDepHandles(at(DEP_NODE_W + 24, 0), at(0, 0))).toEqual({ sourceHandle: 'sl', targetHandle: 'tr' })
+    expect(pickDepHandles(at(0, 0), at(DEP_NODE_W + DEP_CYCLE_GAP_X, 0))).toEqual({ sourceHandle: 'sr', targetHandle: 'tl' })
+  })
+
+  it('cùng dòng nhưng không kề nhau (vòng từ ba bảng): đi vòng phía trên, không cắt qua bảng ở giữa', () => {
+    const at = (x: number): DepBox => ({ x, y: 0, width: DEP_NODE_W, height: DEP_NODE_H })
+    const far = 2 * DEP_NODE_W + 2 * 24
+    expect(pickDepHandles(at(0), at(far))).toEqual({ sourceHandle: 'st', targetHandle: 'tt' })
+    expect(pickDepHandles(at(far), at(0))).toEqual({ sourceHandle: 'st', targetHandle: 'tt' })
+  })
+
+  it('hai bảng cùng một vòng đứng kề nhau và cách nhau khe rộng hơn bình thường', () => {
+    const cyc = { in_cycle: true, cycle: 0 }
+    const tables = [t('A_plain', 0), t('B_x', 0, cyc), t('C_y', 0, cyc), t('D_plain', 0)]
+    const { boxes } = layoutDependency(tables, [e('B_x', 'C_y', { in_cycle: true }), e('C_y', 'B_x', { in_cycle: true })])
+    const ordered = Object.keys(boxes).sort((p, q) => boxes[p].x - boxes[q].x)
+    const gaps = ordered.slice(1).map((key, i) => ({ pair: [ordered[i], key], gap: boxes[key].x - (boxes[ordered[i]].x + DEP_NODE_W) }))
+    for (const { pair, gap } of gaps) {
+      const sameCycle = pair.includes(id('B_x')) && pair.includes(id('C_y'))
+      expect(gap).toBe(sameCycle ? DEP_CYCLE_GAP_X : 24)
+    }
+    expect(gaps.some(({ gap }) => gap === DEP_CYCLE_GAP_X)).toBe(true)
+  })
+
+  it('thành viên của một vòng luôn đứng liền nhau dù thứ tự tên hay vị trí bảng cha xếp chúng xa nhau', () => {
+    const cyc = { in_cycle: true, cycle: 0 }
+    // M1 (cha ở trái) và M2 (cha ở phải) cùng vòng nhưng có bảng thường N nằm giữa theo trọng tâm cha.
+    const tables = [t('P_left', 0), t('P_mid', 0), t('P_right', 0), t('M1', 1, cyc), t('N', 1), t('M2', 1, cyc)]
+    const edges = [e('M1', 'P_left'), e('N', 'P_mid'), e('M2', 'P_right'), e('M1', 'M2', { in_cycle: true }), e('M2', 'M1', { in_cycle: true })]
+    const { boxes } = layoutDependency(tables, edges)
+    const xs = ['M1', 'N', 'M2'].map((l) => [l, boxes[id(l)].x] as const).sort((a, b) => a[1] - b[1]).map(([l]) => l)
+    expect(Math.abs(xs.indexOf('M1') - xs.indexOf('M2'))).toBe(1)
+  })
+
+  it('bề rộng dải đủ chứa dòng có khe vòng rộng hơn', () => {
+    const cyc = { in_cycle: true, cycle: 0 }
+    const layout = layoutDependency([t('A', 0, cyc), t('B', 0, cyc), t('C', 0, { in_cycle: true, cycle: 1 }), t('D', 0, { in_cycle: true, cycle: 1 })], [])
+    const right = Math.max(...Object.values(layout.boxes).map((b) => b.x + b.width))
+    expect(layout.width).toBeGreaterThanOrEqual(right)
+    expect(Math.min(...Object.values(layout.boxes).map((b) => b.x))).toBeGreaterThanOrEqual(DEP_GUTTER)
   })
 
   it('dựng luồng: dải ở dưới cùng, đường dẫn đúng điểm nối, đường chạm bảng đang chọn được tô', () => {

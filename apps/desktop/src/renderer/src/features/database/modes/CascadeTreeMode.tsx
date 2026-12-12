@@ -59,24 +59,26 @@ function Branch({
     <ul className="db-cascade-branch">
       {nodes.map((node) => (
         <li key={node.key} className={`db-cascade-item is-${node.action}`} data-action={node.action}>
-          <span className="db-cascade-tag">{node.onDelete}</span>
-          <span className="db-cascade-glyph" aria-hidden="true">
-            {node.action === 'blocked' ? '✕' : '→'}
-          </span>
-          <button type="button" className="db-dict-link db-cascade-target" onClick={() => onInspect(node.tableId)} title={node.fullName}>
-            {node.label}.{node.columns.join(', ')}
-          </button>
-          {node.action === 'blocked' && <span className="db-cascade-note">{tr('chặn xoá')}</span>}
-          {node.repeated && <span className="db-cascade-note">{tr('đã hiện ở nhánh trên')}</span>}
-          <button
-            type="button"
-            className="db-cascade-reroot"
-            title={tr('Xem xoá dây chuyền bắt đầu từ bảng này')}
-            aria-label={tr('Xem xoá dây chuyền bắt đầu từ {table}', { table: node.label })}
-            onClick={() => onReroot(node.tableId)}
-          >
-            ↳
-          </button>
+          <div className="db-cascade-line">
+            <span className="db-cascade-tag">{node.onDelete}</span>
+            <span className="db-cascade-glyph" aria-hidden="true">
+              {node.action === 'blocked' ? '✕' : '→'}
+            </span>
+            <button type="button" className="db-dict-link db-cascade-target" onClick={() => onInspect(node.tableId)} title={node.fullName}>
+              {node.label}.{node.columns.join(', ')}
+            </button>
+            {node.action === 'blocked' && <span className="db-cascade-note">{tr('chặn xoá')}</span>}
+            {node.repeated && <span className="db-cascade-note">{tr('đã hiện ở nhánh trên')}</span>}
+            <button
+              type="button"
+              className="db-cascade-reroot"
+              title={tr('Xem xoá dây chuyền bắt đầu từ bảng này')}
+              aria-label={tr('Xem xoá dây chuyền bắt đầu từ {table}', { table: node.label })}
+              onClick={() => onReroot(node.tableId)}
+            >
+              ↳
+            </button>
+          </div>
           {node.children.length > 0 && <Branch nodes={node.children} onInspect={onInspect} onReroot={onReroot} />}
         </li>
       ))}

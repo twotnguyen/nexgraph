@@ -12,8 +12,13 @@ export const DEP_MAX_PER_LINE = 8
 /** Bề rộng cột nhãn "Hạng N" bên trái. */
 export const DEP_GUTTER = 104
 const GAP_X = 24
+/**
+ * Khe giữa hai bảng đứng cạnh nhau trong cùng một vòng khoá ngoại. Hai đường ngược chiều nối thẳng hai mặt đối diện nên cần
+ * đủ chỗ cho hai đầu mũi tên và nhãn `CYCLE` (khe 24px làm hai mũi tên chạm nhau).
+ */
+export const DEP_CYCLE_GAP_X = 72
 const LINE_GAP = 16
-const BAND_GAP = 72
+const BAND_GAP = 56
 const BAND_PAD = 14
 
 export interface DepBox {
@@ -40,7 +45,7 @@ export interface DependencyLayout {
   height: number
 }
 
-type LayoutTable = Pick<DbDependencyTable, 'id' | 'rank' | 'label'>
+type LayoutTable = Pick<DbDependencyTable, 'id' | 'rank' | 'label'> & Partial<Pick<DbDependencyTable, 'cycle'>>
 type LayoutEdge = Pick<DbDependencyEdge, 'from' | 'to'>
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -70,8 +75,18 @@ export function layoutDependency(
     else parents.set(edge.from, [edge.to])
   }
 
-  const lineWidth = (n: number) => n * DEP_NODE_W + (n - 1) * GAP_X
-  const widest = Math.max(0, ...ranks.map((r) => lineWidth(Math.min(byRank.get(r)?.length ?? 0, perLine))))
+  const gapBetween = (a: LayoutTable, b: LayoutTable) => (a.cycle != null && a.cycle === b.cycle ? DEP_CYCLE_GAP_X : GAP_X)
+  const lineWidthOf = (line: readonly LayoutTable[]) =>
+    line.reduce((sum, table, i) => sum + DEP_NODE_W + (i > 0 ? gapBetween(line[i - 1], table) : 0), 0)
+  // Cận trên bề rộng một dòng của hạng (tính trước khi sắp thứ tự để chọn được độ rộng chung): mọi cặp cùng vòng đứng kề nhau.
+  const widestBound = (members: readonly LayoutTable[]) => {
+    const n = Math.min(members.length, perLine)
+    if (n === 0) return 0
+    const inCycle = members.filter((m) => m.cycle != null)
+    const pairs = inCycle.length - new Set(inCycle.map((m) => m.cycle)).size
+    return n * DEP_NODE_W + (n - 1) * GAP_X + (DEP_CYCLE_GAP_X - GAP_X) * Math.min(pairs, n - 1)
+  }
+  const widest = Math.max(0, ...ranks.map((r) => widestBound(byRank.get(r) ?? [])))
 
   const boxes: Record<string, DepBox> = {}
   const centerX: Record<string, number> = {}
@@ -85,7 +100,19 @@ export function layoutDependency(
       return known.length === 0 ? Number.POSITIVE_INFINITY : known.reduce((sum, x) => sum + x, 0) / known.length
     }
     const keyed = members.map((t) => ({ t, key: barycenter(t.id) }))
+    // Các bảng cùng một vòng phải đứng kề nhau (đường nối vòng đi thẳng qua mặt bên): cả nhóm lấy vị trí của thành viên sớm nhất.
+    const groupKey = new Map<number, number>()
+    for (const k of keyed) {
+      if (k.t.cycle != null) groupKey.set(k.t.cycle, Math.min(groupKey.get(k.t.cycle) ?? Number.POSITIVE_INFINITY, k.key))
+    }
+    const slot = (k: { t: LayoutTable; key: number }) => (k.t.cycle != null ? (groupKey.get(k.t.cycle) ?? k.key) : k.key)
     keyed.sort((a, b) => {
+      const sa = slot(a)
+      const sb = slot(b)
+      if (sa !== sb) return sa < sb ? -1 : 1
+      const ca = a.t.cycle ?? -1
+      const cb = b.t.cycle ?? -1
+      if (ca !== cb) return ca - cb
       if (a.key !== b.key) return a.key < b.key ? -1 : 1
       return a.t.label.toLowerCase().localeCompare(b.t.label.toLowerCase()) || (a.t.id < b.t.id ? -1 : 1)
     })
@@ -96,12 +123,13 @@ export function layoutDependency(
     )
     const bandTop = y - BAND_PAD
     lines.forEach((line, li) => {
-      const x0 = DEP_GUTTER + (widest - lineWidth(line.length)) / 2
+      let x = DEP_GUTTER + (widest - lineWidthOf(line)) / 2
       const lineY = y + li * (DEP_NODE_H + LINE_GAP)
       line.forEach((t, i) => {
-        const x = x0 + i * (DEP_NODE_W + GAP_X)
+        if (i > 0) x += gapBetween(line[i - 1], t)
         boxes[t.id] = { x, y: lineY, width: DEP_NODE_W, height: DEP_NODE_H }
         centerX[t.id] = x + DEP_NODE_W / 2
+        x += DEP_NODE_W
       })
     })
     const bandHeight = lines.length * DEP_NODE_H + (lines.length - 1) * LINE_GAP + 2 * BAND_PAD
@@ -124,14 +152,16 @@ export type DepTargetHandle = 'tt' | 'tb' | 'tl' | 'tr'
 
 /**
  * Chọn điểm nối theo vị trí: bảng con nằm dưới bảng cha thì đi từ đỉnh bảng con lên đáy bảng cha (hướng thường gặp);
- * ngược lại (chỉ xảy ra với vòng khoá ngoại, cùng hạng nhưng khác dòng) đi xuống; cùng dòng thì nối cạnh bên.
+ * ngược lại (chỉ xảy ra với vòng khoá ngoại, cùng hạng nhưng khác dòng) đi xuống; cùng dòng thì nối cạnh bên, trừ khi hai bảng
+ * không kề nhau (vòng từ ba bảng): đi vòng phía trên để đường không cắt qua bảng ở giữa.
  */
 export function pickDepHandles(child: DepBox, parent: DepBox): { sourceHandle: DepSourceHandle; targetHandle: DepTargetHandle } {
   if (child.y >= parent.y + parent.height) return { sourceHandle: 'st', targetHandle: 'tb' }
   if (parent.y >= child.y + child.height) return { sourceHandle: 'sb', targetHandle: 'tt' }
-  return child.x + child.width <= parent.x
-    ? { sourceHandle: 'sr', targetHandle: 'tl' }
-    : { sourceHandle: 'sl', targetHandle: 'tr' }
+  const childLeft = child.x + child.width <= parent.x
+  const gap = childLeft ? parent.x - (child.x + child.width) : child.x - (parent.x + parent.width)
+  if (gap > DEP_CYCLE_GAP_X) return { sourceHandle: 'st', targetHandle: 'tt' }
+  return childLeft ? { sourceHandle: 'sr', targetHandle: 'tl' } : { sourceHandle: 'sl', targetHandle: 'tr' }
 }
 
 export interface DepNodeData extends Record<string, unknown> {
