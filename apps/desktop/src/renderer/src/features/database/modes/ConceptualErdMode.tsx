@@ -43,7 +43,6 @@ export interface ConceptualErdModeProps {
   paperMode: boolean
   theme: 'light' | 'dark'
   fitSeq: number
-  inspectorOpen: boolean
   onSelectTable: (tableId: string) => void
   onClearSelection: () => void
   onResetFilters: () => void
@@ -92,7 +91,6 @@ export function ConceptualErdMode({
   paperMode,
   theme,
   fitSeq,
-  inspectorOpen,
   onSelectTable,
   onClearSelection,
   onResetFilters
@@ -197,7 +195,7 @@ export function ConceptualErdMode({
           >
             <Background gap={20} size={1} />
             <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-            <AutoFit insetRight={inspectorOpen ? 360 : 0} />
+            <AutoFit />
             <FitTrigger seq={fitSeq} />
           </ReactFlow>
         </ReactFlowProvider>

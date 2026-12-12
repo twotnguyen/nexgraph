@@ -1678,8 +1678,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  padding: 8px 14px;
+  gap: 4px 16px;
+  padding: 6px 14px;
   border-bottom: 1px solid var(--db-divider);
   background: var(--db-paper);
   color: var(--db-ink);
@@ -1690,11 +1690,13 @@
   color: var(--db-muted);
 }
 
+/* Bảng đang chọn có hàng riêng dưới thống kê và nút: thanh luôn tối đa hai hàng, không đẩy sơ đồ co lại. */
 .db-view .db-dep-selected {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 100%;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: 2px 12px;
 }
 
 .db-view .db-dep-bar-actions {
@@ -1719,6 +1721,24 @@
   color: var(--db-ink);
 }
 
+/* Thu gọn thành một dòng (đủ để thấy có vòng và gồm những bảng nào); mở ra để đọc cách xử lý. */
+.db-view .db-dep-cycles summary {
+  overflow: hidden;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-dep-cycles summary:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-dep-cycles p {
+  margin: 4px 0 0;
+  color: var(--db-muted);
+}
+
 .db-view .db-dep-hint {
   background: var(--db-paper);
   color: var(--db-muted);
@@ -1737,7 +1757,7 @@
   border-radius: 8px;
   background: var(--db-card);
   color: var(--db-ink);
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -1803,7 +1823,7 @@
   gap: 2px;
   color: var(--db-muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -1944,10 +1964,23 @@
   padding: 1px 0;
 }
 
+/* Một nhánh là một dòng flex: nút ↳ luôn ở cuối dòng và ghi chú không bị cắt đôi khi khung hẹp (Inspector đang mở). */
+.db-view .db-cascade-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+}
+
+.db-view .db-cascade-target {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .db-view .db-cascade-tag {
   display: inline-block;
   min-width: 88px;
-  margin-right: 6px;
   padding: 0 6px;
   border: 1px solid var(--db-chip-border);
   border-radius: 3px;
@@ -1974,19 +2007,18 @@
 }
 
 .db-view .db-cascade-glyph {
-  margin-right: 6px;
   color: var(--db-muted);
 }
 
 .db-view .db-cascade-note {
-  margin-left: 8px;
   color: var(--db-muted);
+  white-space: nowrap;
   font-family: var(--font-sans, inherit);
   font-size: 11px;
 }
 
 .db-view button.db-cascade-reroot {
-  margin-left: 8px;
+  margin-left: auto;
   padding: 0 5px;
   border: 1px solid transparent;
   border-radius: 4px;

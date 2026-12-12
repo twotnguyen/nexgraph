@@ -648,4 +648,11 @@ Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mụ
 
 **Cả bộ test trên Windows cục bộ:** engine 1725 đạt, 12 lỗi (3 `test_graphify_import`, 2 `test_pr2b_reliability_and_locks`, 7 `test_check_version_script`), đúng danh sách đã lỗi trên `main` sạch. Desktop 2192 đạt, 15 lỗi ở 9 file: 7 file lỗi vì Windows không cho tạo symlink (13 test, lỗi y hệt trên `main` sạch) và 2 file (`DatabaseView.test.tsx`, `git-history.test.ts`) chỉ hết giờ 5 giây khi cả bộ chạy song song, chạy riêng đều xanh (9/9). CI trên runner thật là xác nhận cuối.
 
-**Chưa kiểm bằng mắt:** chưa mở giao diện Electron thật; mật độ dải, độ rõ đường nối khi nhiều cạnh giao nhau và độ đọc của cây xoá sâu mới kiểm bằng test và typecheck. Cần mở thử tab Cơ sở dữ liệu trên một dự án có vòng khoá ngoại và chuỗi CASCADE nhiều tầng.
+**Đã kiểm bằng app Electron thật** (sau khi merge #205): dựng dự án SQL mẫu 13 bảng (chuỗi CASCADE 5 tầng, RESTRICT, NO ACTION, SET NULL, tự tham chiếu, một vòng `cycle_a` ⇄ `cycle_b`), mở bằng Playwright `_electron` rồi chụp từng góc nhìn. Số đo khớp: 13 bảng, 5 dải, 13 cạnh; cây xoá của `orders` có 5 CASCADE và 2 chặn xoá, đúng bằng tab "Cột & Xoá" của Inspector. Lần chụp đầu thấy bốn vấn đề, đã sửa ở nhánh `fix/db-dependency-visual-polish`:
+
+1. **Sơ đồ co thành hình thu nhỏ khi Inspector mở** (cả ERD vật lý từ #196, ERD khái niệm và Phụ thuộc). Inspector là cột anh em trong flex nên khung vẽ đã tự hẹp, nhưng `AutoFit` còn trừ thêm 360px nên sơ đồ bị nén vào góc khung. Bỏ phần trừ thêm ở cả ba chế độ; test hồi quy `DatabaseView.fit.test.tsx` (cài lại lỗi thì test đỏ).
+2. **Vòng `cycle_a` ⇄ `cycle_b`: hai đầu mũi tên chạm nhau** trong khe 24px. Bảng cùng một vòng nay luôn đứng liền nhau với khe 72px, và vòng từ ba bảng đi vòng phía trên thay vì cắt qua bảng ở giữa.
+3. **Chữ trên sơ đồ nhỏ** khi vừa khung: khe giữa các dải giảm 72 → 56px, chữ bảng 12 → 13px.
+4. **Thanh Phụ thuộc chiếm quá nhiều chỗ**: thông báo vòng thu về một dòng (mở ra để đọc cách xử lý), bảng đang chọn có hàng riêng. Cây xoá: nút `↳` bị rớt xuống dòng riêng khi khung hẹp, nay nằm cuối mỗi dòng.
+
+**Còn tồn tại (không thuộc PR này):** ở cửa sổ 1000×700 mà mở cả cây tệp, khung Trợ lý AI và Inspector thì khung vẽ gần hết chỗ, vì thanh công cụ của tab Cơ sở dữ liệu chiếm ba hàng cho mọi chế độ; bố cục ELK của ERD vật lý cho 13 bảng ra sơ đồ rộng nên chữ nhỏ khi vừa khung.

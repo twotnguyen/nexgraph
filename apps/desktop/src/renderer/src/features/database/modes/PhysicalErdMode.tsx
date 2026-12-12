@@ -54,7 +54,6 @@ export interface PhysicalErdModeProps {
   /** Tăng số này để yêu cầu canvas "Vừa khung". */
   fitSeq: number
   /** Khi Inspector mở, canvas chừa 360px bên phải lúc tự vừa khung. */
-  inspectorOpen: boolean
   onSelectTable: (tableId: string) => void
   onSelectRelation: (relation: DbRelation) => void
   onClearSelection: () => void
@@ -76,7 +75,6 @@ export function PhysicalErdMode({
   paperMode,
   theme,
   fitSeq,
-  inspectorOpen,
   onSelectTable,
   onSelectRelation,
   onClearSelection,
@@ -196,7 +194,7 @@ export function PhysicalErdMode({
             <DbMarkerDefs />
             <Background gap={20} size={1} />
             <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-            <AutoFit insetRight={inspectorOpen ? 360 : 0} />
+            <AutoFit />
             <FitTrigger seq={fitSeq} />
           </ReactFlow>
         </ReactFlowProvider>

@@ -38,7 +38,6 @@ export interface DependencyModeProps {
   paperMode: boolean
   theme: 'light' | 'dark'
   fitSeq: number
-  inspectorOpen: boolean
   onSelectTable: (tableId: string) => void
   /** Chuyển sang ERD vật lý với bảng này đang được chọn. */
   onOpenPhysical: (tableId: string) => void
@@ -81,7 +80,6 @@ export function DependencyMode({
   paperMode,
   theme,
   fitSeq,
-  inspectorOpen,
   onSelectTable,
   onOpenPhysical,
   onClearSelection,
@@ -139,17 +137,6 @@ export function DependencyMode({
             cycleCount: order.stats.cycles
           })}
         </span>
-        {selected && (
-          <span className="db-dep-selected" role="status">
-            <strong>{selected.label}</strong>
-            <span>{tr('Hạng {rank}', { rank: selected.rank })}</span>
-            <span>{tr('{count} bảng phụ thuộc vào bảng này', { count: selected.fan_in })}</span>
-            <span>{tr('Phụ thuộc {count} bảng', { count: selected.fan_out })}</span>
-            <button type="button" className="db-tool-btn" onClick={() => onOpenPhysical(selected.id)}>
-              {tr('Xem trong ERD vật lý')}
-            </button>
-          </span>
-        )}
         <span className="db-dep-bar-actions">
           {copyState?.kind === 'ok' && (
             <span className="db-doc-status" role="status">
@@ -168,15 +155,24 @@ export function DependencyMode({
             {tr('Sao chép thứ tự xoá')}
           </button>
         </span>
+        {selected && (
+          <span className="db-dep-selected" role="status">
+            <strong>{selected.label}</strong>
+            <span>{tr('Hạng {rank}', { rank: selected.rank })}</span>
+            <span>{tr('{count} bảng phụ thuộc vào bảng này', { count: selected.fan_in })}</span>
+            <span>{tr('Phụ thuộc {count} bảng', { count: selected.fan_out })}</span>
+            <button type="button" className="db-tool-btn" onClick={() => onOpenPhysical(selected.id)}>
+              {tr('Xem trong ERD vật lý')}
+            </button>
+          </span>
+        )}
       </div>
 
       {order.cycles.length > 0 && (
-        <p className="db-dep-cycles" role="status">
-          {tr('Có {count} vòng khoá ngoại: {cycles}. Chỉ dựa vào khoá ngoại thì không xếp được thứ tự tạo bảng; hãy tạo bảng trước rồi thêm ràng buộc bằng ALTER TABLE.', {
-            count: order.cycles.length,
-            cycles: cycleText
-          })}
-        </p>
+        <details className="db-dep-cycles">
+          <summary>{tr('Có {count} vòng khoá ngoại: {cycles}', { count: order.cycles.length, cycles: cycleText })}</summary>
+          <p>{tr('Chỉ dựa vào khoá ngoại thì không xếp được thứ tự tạo bảng; hãy tạo bảng trước rồi thêm ràng buộc bằng ALTER TABLE.')}</p>
+        </details>
       )}
       {view.hidden > 0 && (
         <p className="db-concept-notice" role="status">
@@ -228,7 +224,7 @@ export function DependencyMode({
               <DbMarkerDefs />
               <Background gap={20} size={1} />
               <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-              <AutoFit insetRight={inspectorOpen ? 360 : 0} />
+              <AutoFit />
               <FitTrigger seq={fitSeq} />
             </ReactFlow>
           </ReactFlowProvider>
