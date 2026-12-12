@@ -14,8 +14,10 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path'
+import type { GitMergeDriverStatus } from '@nexgraph/contracts/graph-types'
 import type { EngineCommand } from '../../platform/engine/launcher'
 import { safeProcessEnv } from '../../platform/process-env'
+import { resolveInside } from '../../platform/project-fs'
 
 export const BEGIN = '# >>> nexgraph >>>'
 export const END = '# <<< nexgraph <<<'
@@ -24,9 +26,36 @@ export type HookName = (typeof HOOKS)[number]
 const BLOCKS_RE = new RegExp(`${BEGIN}\\n[\\s\\S]*?${END}\\n?`, 'g')
 export type HookStatus = 'no_git' | 'off' | 'on' | 'outdated' | 'outside_repo'
 
+export const MERGE_DRIVER_SECTION = 'merge.nexgraph-json'
+export const MERGE_DRIVER_ATTR = 'merge=nexgraph-json'
+export const MERGE_DRIVER_NAME = 'NexGraph 3-way semantic JSON merge driver'
+export const MERGE_DRIVER_MARKER = '# nexgraph-merge-driver'
+export const DEFAULT_GRAPH_JSON_REL_PATH = 'graphify-out/graph.json'
+
+const ALLOWED_GIT_SUBCOMMANDS = new Set(['rev-parse', 'branch', 'ls-files', 'config'])
 const fail = (code: string, message: string): Error => Object.assign(new Error(message), { code })
 const quote = (s: string): string => `'${s.replace(/\\/g, '/').replace(/'/g, `'\\''`)}'`
 const SHELLS: Record<string, true> = { sh: true, bash: true, dash: true, ksh: true, zsh: true }
+
+/** Chạy lệnh `git` trong danh sách cho phép (tắt `core.fsmonitor` & prompt, không chạy qua shell). */
+function runSafeGit(cwd: string, subcommand: string, args: string[]): string {
+  if (!ALLOWED_GIT_SUBCOMMANDS.has(subcommand)) {
+    throw fail('unsupported_git_cmd', `Lệnh git không được phép: ${subcommand}`)
+  }
+  return execFileSync('git', ['-C', cwd, '-c', 'core.fsmonitor=', '-c', 'core.quotepath=off', subcommand, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+    env: safeProcessEnv(process.env, {
+      LC_ALL: 'C',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ASKPASS: 'false',
+      SSH_ASKPASS: 'false',
+      SSH_ASKPASS_REQUIRE: 'never',
+      GCM_INTERACTIVE: 'Never'
+    })
+  })
+}
 
 function isShellHook(text: string): boolean {
   const shebang = text.match(/^#!\s*(\S+)(?:\s+(.*))?(?:\r?\n|$)/)
@@ -233,4 +262,202 @@ export function uninstallHook(projectPath: string): void {
     if (rest.trim() === '' || rest.trim() === '#!/bin/sh') unlinkSync(file)
     else writeFileSync(file, rest)
   }
+}
+
+// ----- Opt-in 3-way Git merge-driver cho tệp `graph.json` (Trụ cột 1) -----
+
+const CONTROL_CHAR_RE = /[\0\r\n]/
+const UNSAFE_ATTR_PATH_RE = /[\0\s#!*?[\]]/
+
+/**
+ * Chuỗi lệnh `merge.nexgraph-json.driver` an toàn chống injection:
+ * - Chặn ký tự điều khiển (`\0`, `\r`, `\n`).
+ * - Escape `%` → `%%` để Git `strbuf_expand` không thay thế nhầm `%O`/`%A`/`%B` nằm trong đường dẫn binary.
+ * - Bọc single-quote kiểu POSIX (triệt tiêu `$()`, backtick, `;`, `|`, `&`, `"`, `\\`).
+ */
+export function mergeDriverCommand(cmd: EngineCommand): string {
+  const tokens = [cmd.command, ...cmd.args]
+  if (!cmd.command || typeof cmd.command !== 'string') {
+    throw fail('bad_param', 'Đường dẫn engine cho merge-driver không hợp lệ')
+  }
+  const quoted = tokens.map((token) => {
+    if (typeof token !== 'string' || CONTROL_CHAR_RE.test(token)) {
+      throw fail('bad_param', 'Tham số lệnh merge-driver chứa ký tự không hợp lệ')
+    }
+    return quote(token.replace(/%/g, '%%'))
+  })
+  return `${quoted.join(' ')} merge-driver %O %A %B`
+}
+
+function realGitProjectRoot(projectPath: string): string | null {
+  try {
+    const root = realpathSync.native(projectPath)
+    const top = runSafeGit(root, 'rev-parse', ['--show-toplevel']).trim()
+    return top ? root : null
+  } catch {
+    return null
+  }
+}
+
+/** Phát hiện mọi tệp `graph.json` đang được Git theo dõi trong thư mục dự án (`git ls-files -z`). */
+export function detectTrackedGraphJson(projectPath: string): string[] {
+  const root = realGitProjectRoot(projectPath)
+  if (!root) return []
+  try {
+    const raw = runSafeGit(root, 'ls-files', ['-z'])
+    const found = new Set<string>()
+    for (const entry of raw.split('\0')) {
+      const normalized = entry.replace(/\\/g, '/')
+      if (!normalized) continue
+      if (normalized === 'graph.json' || normalized.endsWith('/graph.json')) found.add(normalized)
+    }
+    return [...found].sort()
+  } catch {
+    return []
+  }
+}
+
+function normalizeGraphJsonRelPath(projectPath: string, relPath: string | undefined, trackedPaths: string[]): string {
+  const raw = relPath === undefined ? (trackedPaths[0] ?? DEFAULT_GRAPH_JSON_REL_PATH) : relPath
+  if (typeof raw !== 'string') {
+    throw fail('bad_param', 'Đường dẫn tệp graph.json không hợp lệ')
+  }
+  const normalized = raw.replace(/\\/g, '/').replace(/^(\.\/)+/, '')
+  if (!normalized || UNSAFE_ATTR_PATH_RE.test(normalized)) {
+    throw fail('bad_param', `Đường dẫn tệp graph.json chứa ký tự không an toàn cho .gitattributes: ${raw}`)
+  }
+  if (normalized !== 'graph.json' && !normalized.endsWith('/graph.json')) {
+    throw fail('bad_param', 'Bộ gộp 3-way chỉ áp dụng cho tệp graph.json')
+  }
+  // Khóa tuyệt đối trong gốc dự án (chặn `..`, đường dẫn tuyệt đối, symlink treo và thư mục nhạy cảm `.git`/`.nexgraph`/`.env`).
+  resolveInside(projectPath, normalized)
+  return normalized
+}
+
+function inspectGitAttributesFile(attrPath: string): 'missing' | 'file' {
+  let st: ReturnType<typeof lstatSync>
+  try {
+    st = lstatSync(attrPath)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    throw e
+  }
+  if (st.isSymbolicLink()) throw fail('unsupported_hook', 'Tệp .gitattributes là liên kết tượng trưng')
+  if (!st.isFile()) throw fail('unsupported_hook', '.gitattributes không phải tệp thường')
+  return 'file'
+}
+
+function parseGitAttributes(text: string): { keptLines: string[]; configuredPaths: string[]; hasManaged: boolean } {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  const keptLines: string[] = []
+  const configuredPaths: string[] = []
+  let hasManaged = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (line.trim() === MERGE_DRIVER_MARKER) {
+      hasManaged = true
+      const next = lines[i + 1]
+      if (next !== undefined) {
+        const m = /^(\S+)\s+merge=nexgraph-json\s*$/.exec(next.trim())
+        if (m) {
+          if (!configuredPaths.includes(m[1])) configuredPaths.push(m[1])
+          i++
+        }
+      }
+      continue
+    }
+    if (line.includes(MERGE_DRIVER_MARKER)) {
+      hasManaged = true
+      const m = /^(\S+)\s+merge=nexgraph-json\b/.exec(line.trim())
+      if (m && !configuredPaths.includes(m[1])) configuredPaths.push(m[1])
+      continue
+    }
+    keptLines.push(line)
+  }
+  return { keptLines, configuredPaths, hasManaged }
+}
+
+function readLocalMergeDriver(root: string): string | null {
+  try {
+    const value = runSafeGit(root, 'config', ['--local', '--get', `${MERGE_DRIVER_SECTION}.driver`]).trim()
+    return value || null
+  } catch {
+    return null
+  }
+}
+
+/** Đọc trạng thái opt-in 3-way `merge-driver` cho `graph.json` và danh sách `graph.json` đang được git theo dõi. */
+export function mergeDriverStatus(projectPath: string, cmd?: EngineCommand): GitMergeDriverStatus {
+  const root = realGitProjectRoot(projectPath)
+  if (!root) return { status: 'no_git', trackedPaths: [], configuredPaths: [], driver: null }
+  const trackedPaths = detectTrackedGraphJson(root)
+  const driver = readLocalMergeDriver(root)
+  let configuredPaths: string[] = []
+  try {
+    const attrPath = resolveInside(root, '.gitattributes')
+    if (inspectGitAttributesFile(attrPath) === 'file') {
+      configuredPaths = parseGitAttributes(readFileSync(attrPath, 'utf8')).configuredPaths
+    }
+  } catch {
+    configuredPaths = []
+  }
+  if (!driver && configuredPaths.length === 0) {
+    return { status: 'off', trackedPaths, configuredPaths, driver: null }
+  }
+  const expectedDriver = cmd ? mergeDriverCommand(cmd) : null
+  const matchesDriver = expectedDriver === null || driver === expectedDriver
+  const status = driver && configuredPaths.length > 0 && matchesDriver ? 'on' : 'outdated'
+  return { status, trackedPaths, configuredPaths, driver }
+}
+
+/**
+ * Cài đặt opt-in 3-way `merge-driver` cho `graph.json`:
+ * - Chỉ ghi `.git/config` cục bộ (`git config --local`), tuyệt đối không đụng global git config.
+ * - Thêm khối đánh dấu `# nexgraph-merge-driver` vào `.gitattributes` (kiểm qua `resolveInside` & chặn symlink).
+ */
+export function installJsonMergeDriver(projectPath: string, cmd: EngineCommand, relPath?: string): GitMergeDriverStatus {
+  const root = realGitProjectRoot(projectPath)
+  if (!root) throw fail('no_git', 'Dự án không phải kho Git')
+  const trackedPaths = detectTrackedGraphJson(root)
+  const targetRelPath = normalizeGraphJsonRelPath(root, relPath, trackedPaths)
+  const driver = mergeDriverCommand(cmd)
+  const attrPath = resolveInside(root, '.gitattributes')
+  const kind = inspectGitAttributesFile(attrPath)
+  const existingText = kind === 'file' ? readFileSync(attrPath, 'utf8') : ''
+  const { keptLines, configuredPaths } = parseGitAttributes(existingText)
+  const nextPaths = configuredPaths.includes(targetRelPath) ? configuredPaths : [...configuredPaths, targetRelPath]
+  const outLines = [...keptLines]
+  for (const path of nextPaths) {
+    outLines.push(MERGE_DRIVER_MARKER, `${path} ${MERGE_DRIVER_ATTR}`)
+  }
+  // Ghi cấu hình cục bộ trước rồi ghi `.gitattributes` (kiểm lại symlink để chống TOCTOU).
+  runSafeGit(root, 'config', ['--local', `${MERGE_DRIVER_SECTION}.name`, MERGE_DRIVER_NAME])
+  runSafeGit(root, 'config', ['--local', `${MERGE_DRIVER_SECTION}.driver`, driver])
+  inspectGitAttributesFile(attrPath)
+  writeFileSync(attrPath, `${outLines.join('\n')}\n`, 'utf8')
+  return mergeDriverStatus(root, cmd)
+}
+
+/** Gỡ sạch cấu hình cục bộ `merge.nexgraph-json` và mọi khối `# nexgraph-merge-driver` trong `.gitattributes`. */
+export function uninstallJsonMergeDriver(projectPath: string, cmd?: EngineCommand): GitMergeDriverStatus {
+  const root = realGitProjectRoot(projectPath)
+  if (!root) return { status: 'no_git', trackedPaths: [], configuredPaths: [], driver: null }
+  try {
+    runSafeGit(root, 'config', ['--local', '--remove-section', MERGE_DRIVER_SECTION])
+  } catch {
+    // Mục không tồn tại trong `.git/config` cục bộ: coi như đã sạch.
+  }
+  const attrPath = resolveInside(root, '.gitattributes')
+  const kind = inspectGitAttributesFile(attrPath)
+  if (kind === 'file') {
+    const { keptLines, hasManaged } = parseGitAttributes(readFileSync(attrPath, 'utf8'))
+    if (hasManaged) {
+      inspectGitAttributesFile(attrPath)
+      const rest = keptLines.join('\n')
+      if (rest.trim() === '') unlinkSync(attrPath)
+      else writeFileSync(attrPath, `${rest}\n`, 'utf8')
+    }
+  }
+  return mergeDriverStatus(root, cmd)
 }

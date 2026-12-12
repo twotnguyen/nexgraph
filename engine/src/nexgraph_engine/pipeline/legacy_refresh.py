@@ -13,8 +13,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from nexgraph_engine.analysis.arch.communities import detect_communities
+from nexgraph_engine.pipeline.clustering import detect_communities
+from nexgraph_engine.indexing.cross_layer import enrich_di_bindings, link_config_and_orm, link_http_routes_in_store
 from nexgraph_engine.core.ids import REPOSITORY_ID, directory_node_id, file_node_id
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.indexing.db.builder import build_database_schema, is_db_relevant_file
 from nexgraph_engine.analysis.flows.build import flows_before, rebuild_flows, update_flows
@@ -217,6 +219,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             if any(is_batch_language(lang) for lang in changed_langs):
                 resolved_edges += add_batch_calls(store, root, [(rel, rec.language) for rel, rec in real_file_records(store).items()
                                                                 if is_batch_language(rec.language)])
+            enrich_di_bindings(store, root, [*added, *applied_modified, *dependents])
             rebind_unresolved_refs(
                 store,
                 changed_symbols=new_labels,
@@ -248,6 +251,14 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                 except Exception as exc:
                     store.rollback_to("db_schema")
                     warnings.append(f"build_database_schema lỗi ({type(exc).__name__}: {exc}); giữ lược đồ CSDL cũ")
+            try:
+                store.savepoint("cross_layer")
+                link_http_routes_in_store(store, root)
+                link_config_and_orm(store, root, [*added, *applied_modified])
+                store.release("cross_layer")
+            except Exception as exc:
+                store.rollback_to("cross_layer")
+                warnings.append(f"cross_layer lỗi ({type(exc).__name__}: {exc})")
             if run_global and before_flows is not None:
                 try:
                     store.savepoint("luong")
@@ -319,7 +330,8 @@ def _link_directories(store: GraphStore, rel_path: str) -> None:
     while parent and store.get_node(directory_node_id(parent)) is None:
         grand = parent.rpartition("/")[0]
         store.add_nodes([Node(id=directory_node_id(parent), kind=NodeKind.DIRECTORY,
-                              label=parent.rsplit("/", 1)[-1], qualified_name=parent)])
+                              label=parent.rsplit("/", 1)[-1], qualified_name=parent,
+                              id_graphify=compute_id_graphify(None, parent, NodeKind.DIRECTORY))])
         edges.append(Edge(source=directory_node_id(grand) if grand else REPOSITORY_ID,
                           target=directory_node_id(parent), type=EdgeType.CONTAINS))
         parent = grand

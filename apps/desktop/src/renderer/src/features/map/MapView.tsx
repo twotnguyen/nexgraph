@@ -167,7 +167,13 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
         <aside className="inspector" aria-label={selected.label}>
           <h3>{selected.label}</h3>
           <p>{vi.map.nodeMeta(selected.files, selected.symbols)}</p>
-          {selected.community != null && <p>{vi.map.community(selected.community)}</p>}
+          {selected.community != null && (
+            <p>
+              {selected.community_label
+                ?? data.community_labels?.[String(selected.community)]
+                ?? vi.map.community(selected.community)}
+            </p>
+          )}
           {selected.drillable && <button type="button" className="primary" onClick={() => drill(selected)}>{vi.map.drill}</button>}
           <button type="button" onClick={() => onOpenNode(graphNodeId(selected.id))}>{vi.map.openGraph}</button>
           {onOpenArch && <button type="button" onClick={() => onOpenArch(selected.id)}>{vi.map.openArch}</button>}

@@ -166,17 +166,18 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
     const edges: GraphEdge[] = []
     detail.steps.forEach((s, idx) => {
       const caller = s.caller && nodesById.get(s.caller)
-      if (caller && s.line != null) {
+      if (caller && (s.line != null || s.node.kind === 'route' || caller.kind === 'route')) {
+        const edgeType = s.node.kind === 'route' ? 'HTTP_CALLS' : caller.kind === 'route' ? 'HANDLES' : 'CALLS'
         edges.push({
           id: idx,
           source: caller.id,
           target: s.node.id,
-          type: 'CALLS',
+          type: edgeType,
           subtype: null,
           confidence: 'EXTRACTED',
           confidence_score: 1.0,
           origin: 'ast',
-          evidence: caller.file ? {
+          evidence: caller.file && s.line != null ? {
             file: caller.file,
             line: s.line,
             col: 0

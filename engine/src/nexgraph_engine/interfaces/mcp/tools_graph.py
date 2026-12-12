@@ -11,6 +11,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from nexgraph_engine.adapters.graphify.analysis import god_nodes as vendor_god_nodes
 from nexgraph_engine.analysis import memory
+from nexgraph_engine.analysis.arch.delta import arch_delta_for_project
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
@@ -31,8 +32,9 @@ from nexgraph_engine.analysis.query.contracts import (
 )
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.paths import impact_of
-from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.build import audit_json, report_json, report_markdown
+from nexgraph_engine.analysis.verify.runner import run_verify
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.schema.enums import EdgeType
 from nexgraph_engine.interfaces.mcp.runtime import (
@@ -116,6 +118,62 @@ def _sqlite_god_nodes(
             out.append({"node": node_json(node), "degree": item["degree"]})
         if len(out) >= top_n:
             break
+    return out
+
+
+def _trace_flow_by_id(store: GraphStore, flow_id: int, *, include_http: bool = True) -> dict:
+    if include_http:
+        return flow_json(store, flow_id)
+    row = store.conn.execute(
+        "SELECT ma_luong, ten, loai_vao, mo_ta_vao, ma_nut_vao FROM luong WHERE ma_luong = ?",
+        (flow_id,),
+    ).fetchone()
+    if not row:
+        raise ApiError(404, "unknown_flow", f"Không có luồng {flow_id}")
+    entry_node = store.nodes_by_pk([row["ma_nut_vao"]])[0]
+    traced = trace_from_json(store, entry_node.id, include_http=False)
+    traced["flow"] = {
+        **traced["flow"],
+        "id": row["ma_luong"],
+        "name": row["ten"],
+        "kind": row["loai_vao"],
+        "detail": row["mo_ta_vao"],
+    }
+    return traced
+
+
+def _filter_verify_result(result: dict[str, Any], policy: SourcePolicy, model: ModelGraph) -> dict[str, Any]:
+    """Lọc mọi đường dẫn/chu trình thuộc nguồn bị loại khỏi báo cáo kiểm chứng 4 lớp."""
+    out = dict(result)
+    sd = out.get("structural_delta")
+    if isinstance(sd, dict) and isinstance(sd.get("data"), dict):
+        data = dict(sd["data"])
+        data["touched_files"] = [f for f in data.get("touched_files") or [] if policy.allows(str(f))]
+        data["suppressed_files"] = [f for f in data.get("suppressed_files") or [] if policy.allows(str(f))]
+        data["new_import_cycles"] = [
+            c for c in data.get("new_import_cycles") or []
+            if all(policy.allows(str(f)) for f in c.get("files") or [])
+        ]
+        data["dangling_callers"] = [
+            item for item in data.get("dangling_callers") or []
+            if (not item.get("caller_file") or policy.allows(str(item["caller_file"])))
+            and (not item.get("target_file") or policy.allows(str(item["target_file"])))
+            and (not item.get("caller_id") or model.allows_node(str(item["caller_id"])))
+            and (not item.get("target_id") or model.allows_node(str(item["target_id"])))
+        ]
+        data["dangling_importers"] = [
+            item for item in data.get("dangling_importers") or []
+            if (not item.get("importer_file") or policy.allows(str(item["importer_file"])))
+            and (not item.get("target_file") or policy.allows(str(item["target_file"])))
+        ]
+        out["structural_delta"] = {**sd, "data": data}
+    arch = out.get("architecture_rules")
+    if isinstance(arch, dict):
+        cycles = [
+            c for c in arch.get("new_cycles") or []
+            if all(policy.allows(str(f)) for f in c.get("files") or [])
+        ]
+        out["architecture_rules"] = {**arch, "new_cycles": cycles}
     return out
 
 
@@ -208,6 +266,48 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("tests_for", body, (node_id,))
 
 
+def _register_verify_and_delta_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_architecture_delta(base: str | None = None, head: str | None = None) -> dict:
+        """So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)
+        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`)."""
+        res = await rt.run(
+            "get_architecture_delta",
+            lambda s: arch_delta_for_project(s, rt.root, base=base, head=head),
+        )
+        if isinstance(res, dict) and isinstance(res.get("summary"), dict):
+            summary_keys = (
+                "added_blocks", "removed_blocks", "changed_blocks",
+                "added_links", "removed_links", "changed_links",
+                "new_reverse_links", "new_cycle_links",
+            )
+            res["summary"] = {k: len(res.get(k) or []) for k in summary_keys}
+            res["new_cycle_link"] = len(res.get("new_cycle_links") or []) > 0
+        return res
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def verify_changes(files: list[str] | None = None, include_http: bool = True) -> dict:
+        """Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,
+        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định."""
+        def body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            if files is not None:
+                for rel in files:
+                    cleaned = rel.replace("\\", "/").lstrip("/")
+                    if cleaned and not policy.allows(cleaned):
+                        raise protected_source()
+            raw = run_verify(
+                s,
+                rt.root,
+                files=files,
+                include_http=include_http,
+                db_path=rt.graph_db,
+            )
+            return _filter_verify_result(raw, policy, ModelGraph(s, rt.root, source=policy))
+
+        return await rt.run("verify_changes", body)
+
+
 def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture(parent: str | None = None) -> dict:
@@ -234,17 +334,18 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         )
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_impact(node_id: str | None = None) -> dict:
+    async def get_impact(node_id: str | None = None, include_http: bool = True) -> dict:
         """Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),
         vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng
         tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.
+        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.
         Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại."""
         if node_id is None:
-            return await rt.run("get_impact", lambda s: changes_json(s, rt.root))
+            return await rt.run("get_impact", lambda s: changes_json(s, rt.root, include_http=include_http))
 
         def body(s: GraphStore) -> dict:
             try:
-                return impact_of(s, node_id)
+                return impact_of(s, node_id, include_http=include_http)
             except KeyError as exc:
                 raise ToolError(f"Không có nút {node_id}") from exc
 
@@ -391,28 +492,41 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("list_flows", lambda s: list_flows_json(s, q=query, kind=kind, limit=max(1, min(limit, 200))))
 
     @mcp.tool(annotations=READ_ONLY)
-    async def trace_flow(flow_id: int | None = None, entry: str | None = None) -> dict:
-        """Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng."""
+    async def trace_flow(flow_id: int | None = None, entry: str | None = None,
+                         include_http: bool = True) -> dict:
+        """Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.
+        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`."""
         if (flow_id is None and entry is None) or (flow_id is not None and entry is not None):
             raise ToolError("Phải cung cấp đúng một trong hai tham số: flow_id hoặc entry")
         if flow_id is not None:
-            return await rt.run("trace_flow", lambda s: flow_json(s, flow_id))
+            return await rt.run("trace_flow", lambda s: _trace_flow_by_id(s, flow_id, include_http=include_http))
         assert entry is not None
-        return await rt.run("trace_flow", lambda s: trace_from_json(s, entry))
+        return await rt.run("trace_flow", lambda s: trace_from_json(s, entry, include_http=include_http))
 
 
 def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=WRITES_MEMORY)
     async def remember(kind: Literal["lesson", "decision", "incident", "owner"], text: str,
-                       node_ids: list[str] | None = None) -> dict:
+                       node_ids: list[str] | None = None,
+                       supersedes_id: int | None = None) -> dict:
         """Ghi một bài học / quyết định / sự cố / người phụ trách, neo vào các nút (id). Chỉ ghi bộ nhớ của NexGraph.
-        Trùng nội dung (không phân biệt hoa thường, dấu câu) và cùng tập nút thì trả bản đã có (created=false)."""
+        Trùng nội dung (không phân biệt hoa thường, dấu câu) và cùng tập nút thì trả bản đã có (created=false).
+        Truyền `supersedes_id` để thay thế bản cũ theo hai trục thời gian (đánh dấu bản cũ `het_hieu_luc`)."""
         def work() -> dict:
             try:
                 with memory.writer(rt.graph_db) as conn:
                     store = GraphStore(conn)
                     allows = memory.source_filter(SourcePolicy(rt.root, store.last_exclude()), conn)
-                    return memory.remember(conn, kind, text, node_ids or [], "mcp", allows=allows)
+                    return memory.remember(
+                        conn,
+                        kind,
+                        text,
+                        node_ids or [],
+                        "mcp",
+                        allows=allows,
+                        root=rt.root,
+                        supersedes_id=supersedes_id,
+                    )
             except ApiError as exc:
                 raise ToolError(exc.message) from exc
             except (memory.MemoryBusy, ValueError) as exc:
@@ -423,13 +537,21 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("remember", work)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def recall(query: str | None = None, node_id: str | None = None, limit: int = 20) -> dict:
+    async def recall(query: str | None = None, node_id: str | None = None, limit: int = 20,
+                     include_history: bool = False) -> dict:
         """Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) theo nút và/hoặc từ khoá.
-        Theo nút thì kèm `lesson` (preferred/tentative/contested) và `node_exists`; nút đã mất có trong `missing_node_ids`."""
+        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại
+        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`."""
         def body(s: GraphStore) -> dict:
             try:
-                return memory.recall(s.conn, query=query, node_id=node_id, limit=max(1, min(limit, 200)),
-                                     allows=memory.source_filter(SourcePolicy(rt.root, s.last_exclude()), s.conn))
+                return memory.recall(
+                    s.conn,
+                    query=query,
+                    node_id=node_id,
+                    limit=max(1, min(limit, 200)),
+                    allows=memory.source_filter(SourcePolicy(rt.root, s.last_exclude()), s.conn),
+                    include_history=include_history,
+                )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
 
@@ -499,6 +621,7 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_node_and_neighbor_tools(mcp, rt)
     _register_path_and_arch_tools(mcp, rt)
+    _register_verify_and_delta_tools(mcp, rt)
     _register_summary_and_flow_tools(mcp, rt)
     _register_memory_and_pr_tools(mcp, rt)
 
@@ -526,4 +649,8 @@ def register_resources(mcp: FastMCP, rt: McpRuntime) -> None:
     resource_json("nexgraph://questions", lambda s: report_json(
         s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s), out_dir=rt.storage_dir)["questions"],
         "Câu hỏi gợi ý để khám phá graph.")
-    resource_json("nexgraph://audit", audit_json, "Tỉ lệ cạnh EXTRACTED/INFERRED/AMBIGUOUS và lỗi phân tích.")
+    resource_json(
+        "nexgraph://audit",
+        audit_json,
+        "Tỉ lệ cạnh EXTRACTED/INFERRED/AMBIGUOUS, lỗi phân tích và chẩn đoán đa cạnh multigraph_diagnostics.",
+    )

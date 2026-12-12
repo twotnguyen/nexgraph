@@ -68,11 +68,12 @@ def map_to_nodes(conn: sqlite3.Connection, changes: ChangeSet) -> list[Node]:
     return _nodes(conn, pks[:params.MAX_CHANGED_NODES])
 
 
-def _neighbors(conn: sqlite3.Connection, pks: list[int]) -> tuple[list[tuple[int, int, str]], bool]:
+def _neighbors(conn: sqlite3.Connection, pks: list[int], *, include_http: bool = True) -> tuple[list[tuple[int, int, str]], bool]:
     """(nút xuất phát, nút bị ảnh hưởng, loại cạnh); mỗi nút xuất phát tối đa MAX_FAN_IN cạnh."""
     rows: list[tuple[int, int, str]] = []
     capped = False
-    marks_types = ",".join(f"'{t}'" for t in _REVERSE_TYPES)
+    reverse_types = (*_REVERSE_TYPES, "HTTP_CALLS") if include_http else _REVERSE_TYPES
+    marks_types = ",".join(f"'{t}'" for t in reverse_types)
     count: dict[int, int] = {}
     for chunk in _chunks(pks):
         marks = ",".join("?" * len(chunk))
@@ -92,10 +93,30 @@ def _neighbors(conn: sqlite3.Connection, pks: list[int]) -> tuple[list[tuple[int
                 continue
             count[r[0]] = count.get(r[0], 0) + 1
             rows.append((r[0], r[1], r[2]))
+        if include_http:
+            # handler --HANDLES--> route: route và caller --HTTP_CALLS--> route đều bị ảnh hưởng khi handler đổi (W2.6)
+            for r in conn.execute(
+                    f"SELECT ma_nut_nguon, ma_nut_dich, 'HANDLES' FROM canh WHERE ma_nut_nguon IN ({marks})"
+                    " AND loai_canh = 'HANDLES' ORDER BY ma_canh", chunk):
+                if count.get(r[0], 0) >= params.MAX_FAN_IN:
+                    capped = True
+                    continue
+                count[r[0]] = count.get(r[0], 0) + 1
+                rows.append((r[0], r[1], r[2]))
+            for r in conn.execute(
+                    f"SELECT h.ma_nut_nguon, c.ma_nut_nguon, 'HTTP_CALLS'"
+                    f" FROM canh h JOIN canh c ON c.ma_nut_dich = h.ma_nut_dich"
+                    f" WHERE h.loai_canh = 'HANDLES' AND c.loai_canh = 'HTTP_CALLS'"
+                    f" AND h.ma_nut_nguon IN ({marks}) ORDER BY c.ma_canh", chunk):
+                if count.get(r[0], 0) >= params.MAX_FAN_IN:
+                    capped = True
+                    continue
+                count[r[0]] = count.get(r[0], 0) + 1
+                rows.append((r[0], r[1], r[2]))
     return rows, capped
 
 
-def propagate(conn: sqlite3.Connection, seeds: list[str]) -> tuple[list[Impacted], bool]:
+def propagate(conn: sqlite3.Connection, seeds: list[str], *, include_http: bool = True) -> tuple[list[Impacted], bool]:
     """Điểm của đường dài d = (tích trọng số các cạnh) × DECAY^(d-1); nút giữ điểm lớn nhất. Trả (kết quả, bị cắt)."""
     seed_pks: dict[int, str] = {}
     for chunk in _chunks(list(seeds)):
@@ -107,7 +128,7 @@ def propagate(conn: sqlite3.Connection, seeds: list[str]) -> tuple[list[Impacted
     for depth in range(1, params.MAX_DEPTH + 1):
         if not frontier:
             break
-        rows, capped = _neighbors(conn, list(frontier))
+        rows, capped = _neighbors(conn, list(frontier), include_http=include_http)
         truncated |= capped
         nxt: dict[int, float] = {}
         for at, other, type_ in rows:
@@ -231,14 +252,14 @@ def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
     return sorted(nodes, key=lambda n: (n.file or "", n.line_start or 0, n.id))
 
 
-def analyze(conn: sqlite3.Connection, changes: ChangeSet) -> ImpactReport:
+def analyze(conn: sqlite3.Connection, changes: ChangeSet, *, include_http: bool = True) -> ImpactReport:
     changed = map_to_nodes(conn, changes)
     truncated = len(changed) >= params.MAX_CHANGED_NODES
     # Nút tệp làm hạt giống khi có ký hiệu bị đổi hoặc tệp bị xoá (xoá tệp không ký hiệu vẫn ảnh hưởng người import).
     touched_files = {n.file for n in changed} | {f.path for f in changes.files if f.status == "D"}
     file_seeds = [f"{p}#file" for p in sorted(f for f in touched_files if f)]
     seeds = [n.id for n in changed] + file_seeds
-    propagated, cut = propagate(conn, seeds) if seeds else ([], False)
+    propagated, cut = propagate(conn, seeds, include_http=include_http) if seeds else ([], False)
     truncated |= cut
     impacted = [i for i in propagated if not i.node.is_test]
     if len(impacted) > params.MAX_IMPACTED:

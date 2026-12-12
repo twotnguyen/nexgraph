@@ -137,11 +137,11 @@ def find_paths(store: GraphStore, node_ids: list[str], max_hops: int = 4, direct
             "unconnected": unconnected, "confidence": _confidence(store, edge_ids)}
 
 
-def impact_of(store: GraphStore, node_id: str) -> dict:
+def impact_of(store: GraphStore, node_id: str, *, include_http: bool = True) -> dict:
     node = store.get_node(node_id)
     if node is None:
         raise KeyError(node_id)
-    impacted, truncated = propagate(store.conn, [node_id])
+    impacted, truncated = propagate(store.conn, [node_id], include_http=include_http)
     return {"node": node_json(node),
             "impacted": [{"node": node_json(i.node), "score": i.score, "hops": i.hops} for i in impacted
                          if not i.node.is_test],

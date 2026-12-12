@@ -74,6 +74,7 @@ def test_p1_auto_mode_picks_legacy_for_full_support_languages(api, tmp_path, mon
     ],
 )
 def test_p1_auto_mode_picks_graphify_for_non_full_support_projects(api, tmp_path, monkeypatch, filename, content):
+    """2B (v0.3.1): chế độ mặc định hợp nhất Go/Rust vào đường SQLite thống nhất (`legacy`), 0 tiến trình con `graph.json`."""
     monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
     root = tmp_path / "other_lang_proj"
     target = root / filename
@@ -84,16 +85,17 @@ def test_p1_auto_mode_picks_graphify_for_non_full_support_projects(api, tmp_path
     job = _index_with(api, pid)
 
     assert job["state"] == "done", job
-    assert job["result"]["pipeline"] == "graphify", job["result"]
+    assert job["result"]["pipeline"] == "legacy", job["result"]
     assert job["result"]["fallback_reason"] is None, job["result"]
+    assert not (root / ".nexgraph" / "manifest.json").exists()
     stats = api.get(f"/v1/projects/{pid}/stats").json()
     assert stats["stale"] is False, stats
     assert not stats.get("pipeline_mismatch"), stats
 
-    # Sửa tệp → refresh tăng dần đi tiếp bằng đường Graphify.
+    # Sửa tệp → refresh tăng dần đi tiếp bằng đường SQLite thống nhất.
     target.write_text(content + "\n// edited\n", encoding="utf-8")
     ref = api.post(f"/v1/projects/{pid}/refresh").json()
-    assert ref["status"] == "ok" and ref["pipeline"] == "graphify", ref
+    assert ref["status"] == "ok" and ref["pipeline"] == "legacy", ref
 
 
 def test_p1_graphify_compat_option_overrides_auto_and_persists_until_disabled(api, tmp_path, monkeypatch):

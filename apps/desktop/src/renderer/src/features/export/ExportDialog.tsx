@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ExportFormat, ExportScope } from '@nexgraph/contracts/graph-types'
-import { getLocale } from '../../shared/lib/locale'
-import { vi } from '../../i18n/strings'
+import { formatNumber, getLocale } from '../../shared/lib/locale'
+import { tr, vi } from '../../i18n/strings'
 import { Icon } from '../../shared/ui/icons'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -12,7 +12,7 @@ const FILE_FORMATS: ExportFormat[] = ['html', 'callflow_html', 'tree_html', 'can
 const CHOICES: Choice[] = [...FILE_FORMATS, 'png', 'neo4j', 'falkordb']
 const DEFAULT_URI = { neo4j: 'bolt://localhost:7687', falkordb: 'redis://localhost:6379' }
 
-type Done = { kind: 'files'; files: string[]; truncated: boolean } | { kind: 'push'; nodes: number; edges: number; truncated: boolean }
+type Done = { kind: 'files'; files: string[]; truncated: boolean; collapsed_edges?: number } | { kind: 'push'; nodes: number; edges: number; truncated: boolean }
 
 interface Props {
   projectId: string
@@ -44,6 +44,7 @@ export function ExportDialog({ projectId, projectName, scope: initialScope, scop
   const [uri, setUri] = useState(DEFAULT_URI.neo4j)
   const [user, setUser] = useState('')
   const [password, setPassword] = useState('')
+  const [graphifyIdMode, setGraphifyIdMode] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
   // `onClose` của chỗ dùng là arrow mới mỗi lần cha vẽ lại; giữ trong ref để effect focus chỉ chạy một lần.
   const close = useRef(onClose)
@@ -124,8 +125,10 @@ export function ExportDialog({ projectId, projectName, scope: initialScope, scop
     run(async () => {
       const dir = await window.nexgraph.exporter.pickDir(projectId)
       if (!dir) return null
-      // Tệp HTML callflow do engine sinh theo ngôn ngữ UI đang dùng.
-      const r = await window.nexgraph.exporter.run(projectId, choice as ExportFormat, scope, getLocale())
+      // Tệp HTML callflow do engine sinh theo ngôn ngữ UI đang dùng; JSON hỗ trợ idMode='graphify'.
+      const r = choice === 'json' && graphifyIdMode
+        ? await window.nexgraph.exporter.run(projectId, 'json', scope, getLocale(), { idMode: 'graphify' })
+        : await window.nexgraph.exporter.run(projectId, choice as ExportFormat, scope, getLocale())
       return { kind: 'files', ...r }
     })
   const savePng = () =>
@@ -185,6 +188,13 @@ export function ExportDialog({ projectId, projectName, scope: initialScope, scop
           ))}
         </fieldset>
 
+        {choice === 'json' && (
+          <label className="row small">
+            <input type="checkbox" checked={graphifyIdMode} disabled={busy} onChange={(e) => setGraphifyIdMode(e.target.checked)} />
+            <span>{tr('Dùng ID tương thích công cụ ngoài')}</span>
+          </label>
+        )}
+
         {isPush && (
           <div className="export-push">
             <label>{vi.export.uri}<input value={uri} onChange={(e) => setUri(e.target.value)} /></label>
@@ -196,6 +206,13 @@ export function ExportDialog({ projectId, projectName, scope: initialScope, scop
 
         {error && <p role="alert" className="error">{msgText(error)}</p>}
         {done?.truncated && <p className="warn">{vi.export.truncated}</p>}
+        {done?.kind === 'files' && (done.collapsed_edges ?? 0) > 0 && (
+          <p role="status" className="inline-message">
+            {tr('Đã xuất graph.json (gộp {n} cạnh song song vào thuộc tính types; dữ liệu đầy đủ vẫn giữ nguyên trong SQLite)', {
+              n: formatNumber(done.collapsed_edges ?? 0)
+            })}
+          </p>
+        )}
         {done?.kind === 'files' && (
           <div className="export-done">
             <p>{vi.export.saved}</p>

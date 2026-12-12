@@ -8,6 +8,7 @@ from pathlib import Path
 
 from nexgraph_engine.analysis.arch.cycles import import_cycles
 from nexgraph_engine.analysis.bridge.to_nx import OTHER_COMMUNITY, BridgeGraph, build_nx, write_graph_json
+from nexgraph_engine.analysis.diagnostics.multigraph import diagnose_store
 from nexgraph_engine.analysis.query.common import edges_by_id, nodes_by_pk
 from nexgraph_engine.analysis.query.contracts import edge_json, node_json
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
@@ -105,10 +106,38 @@ def report_json(store: GraphStore, root: Path, source: SourcePolicy | None = Non
         [{"question": q["question"], "why": q.get("why", "")}
          for q in suggest_questions(bg.G, bg.communities, labels, top_n=7)], lang)
     warnings: list[str] = []
+    diagnostics = diagnose_store(store, max_examples=5)
+    raw_hyperedges = store.list_hyperedges()
+    hyperedges: list[dict[str, object]] = []
+    for he in raw_hyperedges:
+        if source is not None and he.file and not source.allows(he.file):
+            continue
+        if source is not None and not all(nid in bg.G for nid in he.nodes):
+            continue
+        hyperedges.append({
+            "id": he.id,
+            "label": he.label,
+            "relation": he.relation,
+            "nodes": list(he.nodes),
+            "confidence": he.confidence.value,
+            "confidence_score": he.confidence_score,
+            "origin": he.origin.value,
+            "rationale": he.rationale,
+            "file": he.file,
+        })
+    if source is not None:
+        diagnostics = {
+            **diagnostics,
+            "top_examples": [
+                ex for ex in diagnostics["top_examples"]
+                if ex["source"] in bg.G and ex["target"] in bg.G
+            ],
+        }
     return {"god_nodes": _god_nodes(store, bg), "communities": communities, "surprising": surprising,
             "questions": questions, "benchmark": _benchmark(bg, warnings, lang), "truncated": bg.truncated,
             "warnings": warnings,
-            "cycles": import_cycles(store.conn), "freshness": freshness(store, root, sources_dir, out_dir=out_dir), "gaps": _gaps(store)}
+            "cycles": import_cycles(store.conn), "freshness": freshness(store, root, sources_dir, out_dir=out_dir), "gaps": _gaps(store),
+            "diagnostics": diagnostics, "hyperedge_count": len(hyperedges), "hyperedges": hyperedges}
 
 
 AUDIT_FILES = 50
@@ -126,7 +155,8 @@ def audit_json(store: GraphStore) -> dict:
         "SELECT t.duong_dan_tuong_doi, l.loai, l.chi_tiet FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
         " ORDER BY t.duong_dan_tuong_doi, l.loai LIMIT ?", (AUDIT_FILES,))]
     return {"edges": total, "by_confidence": by_conf,
-            "parse_errors": {"total": sum(by_kind.values()), "by_kind": by_kind, "files": files}}
+            "parse_errors": {"total": sum(by_kind.values()), "by_kind": by_kind, "files": files},
+            "multigraph_diagnostics": diagnose_store(store, max_examples=5)}
 
 
 def lessons_for_report(

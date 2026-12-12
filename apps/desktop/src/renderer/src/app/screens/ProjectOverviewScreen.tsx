@@ -11,7 +11,7 @@ import { McpCard } from '../../features/overview/McpCard'
 import { SourcesPanel } from '../../features/overview/SourcesPanel'
 import { SemanticDialog } from '../../features/overview/SemanticDialog'
 import { ArchPatternCard } from '../../features/architecture/ArchPatternCard'
-import { formatDate } from '../../shared/lib/locale'
+import { formatDate, formatNumber } from '../../shared/lib/locale'
 import { useCommand } from '../../shared/lib/commands'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { vi, tr } from '../../i18n/strings'
@@ -178,6 +178,15 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
               <strong><AnimatedNumber value={sum(stats.edges_by_type)} /></strong>
               <span>{tr('Quan hệ')}</span>
             </div>
+            {stats.call_resolution_rate != null && (
+              <div className="metric-tile" style={{ '--metric-tone': 'var(--green)' } as CSSProperties}>
+                <strong>{Math.round(stats.call_resolution_rate * 100)}%</strong>
+                <span>
+                  {tr('Phân giải lời gọi')}
+                  {stats.unresolved_ref_count != null ? ` (${formatNumber(stats.unresolved_ref_count)} ${tr('chưa nối')})` : ''}
+                </span>
+              </div>
+            )}
           </div>
         ) : !statsError && <div className="panel-empty"><p className="muted">{vi.overview.loading}</p><div className="skeleton-line" /></div>}
         {statsError && <div className="inline-message error" role="alert">

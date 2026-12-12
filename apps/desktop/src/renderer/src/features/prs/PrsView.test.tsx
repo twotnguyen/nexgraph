@@ -109,4 +109,22 @@ describe('PrsView', () => {
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Chỉ sai nhánh gốc' }))
     expect(listFn).toHaveBeenLastCalledWith('p1', { state: 'closed', base: 'develop', wrongBase: true })
   })
+
+  it('W2.5: nút So với nhánh gốc trong review PR gọi arch.delta với nhánh base của PR', async () => {
+    const deltaFn = vi.fn(async () => ({
+      base_commit: 'a'.repeat(40), head_commit: 'b'.repeat(40),
+      base_source: 'git_show' as const, head_source: 'current' as const,
+      added_blocks: [], removed_blocks: [], changed_blocks: [], added_links: [], removed_links: [], changed_links: [],
+      new_reverse_links: [], new_cycle_link: true,
+      summary: { added_blocks: 2, removed_blocks: 0, changed_blocks: 1, added_links: 3, removed_links: 1, changed_links: 0, new_reverse_links: 1, new_cycle_links: 1 }
+    }))
+    installNexgraph({ prs: { list: vi.fn(async () => list), detail: vi.fn(async () => detail) }, arch: { delta: deltaFn } })
+    render(<PrsView projectId="p1" onOpenNode={vi.fn()} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Xem review của PR #8' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'So với nhánh gốc' }))
+    expect(deltaFn).toHaveBeenCalledWith('p1', { base: 'main' })
+    const deltaBar = await screen.findByRole('region', { name: 'Khác biệt kiến trúc PR' })
+    expect(deltaBar).toHaveTextContent('+2 khối · +3 cạnh')
+    expect(deltaBar).toHaveTextContent('Phát sinh vòng phụ thuộc mới')
+  })
 })

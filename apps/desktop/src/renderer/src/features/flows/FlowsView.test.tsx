@@ -152,4 +152,20 @@ describe('FlowsView', () => {
     render(<FlowsView projectId="p1" onOpenCode={() => {}} onOpenNode={() => {}} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('Không có mạng')
   })
+
+  it('W2.6: hiện huy hiệu HTTP cho bước route/handler trong luồng xuyên dịch vụ', async () => {
+    const httpDetail: FlowDetail = {
+      flow: list.flows[0],
+      steps: [
+        { order: 0, depth: 0, node: node('web.ts::submitOrder#function', 'submitOrder'), caller: null, line: null },
+        { order: 1, depth: 1, node: { ...node('__route__POST__/orders', 'POST /orders'), kind: 'route' }, caller: 'web.ts::submitOrder#function', line: 12 },
+        { order: 2, depth: 2, node: node('orders.controller.ts::createOrder#method', 'createOrder'), caller: '__route__POST__/orders', line: 24 }
+      ]
+    }
+    installNexgraph({ graph: { flows: vi.fn(async () => list), flow: vi.fn(async () => httpDetail), code: vi.fn(async () => slice) } })
+    render(<FlowsView projectId="p1" onOpenCode={() => {}} onOpenNode={() => {}} />)
+    await userEvent.click(await screen.findByRole('button', { name: /login/ }))
+    const badges = await screen.findAllByText('HTTP')
+    expect(badges.length).toBeGreaterThanOrEqual(2)
+  })
 })

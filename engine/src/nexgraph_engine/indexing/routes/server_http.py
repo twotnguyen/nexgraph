@@ -1,0 +1,253 @@
+"""Trích các route server HTTP từ mã nguồn backend và OpenAPI (W2.6, 0 USD, tất định).
+
+Hỗ trợ: NestJS (`@Controller` + `@Get`/`@Post`...), Express/Fastify/Hono (`app.get`, `router.post`),
+FastAPI/Flask (`@app.get`, `@router.post`, `@app.route`), Go (`router.GET`, `http.HandleFunc`),
+ASP.NET Core (`[Route]` + `[HttpGet]`), Spring (`@RequestMapping` + `@GetMapping`), và OpenAPI YAML/JSON.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+
+from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+
+_NEST_CONTROLLER_RE = re.compile(r"""@Controller\s*\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)""")
+_NEST_ROUTE_RE = re.compile(
+    r"""@(Get|Post|Put|Patch|Delete|Head|Options|All)\s*\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)"""
+)
+_TS_METHOD_DEF_RE = re.compile(r"""^\s*(?:public\s+|private\s+|protected\s+)?(?:async\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
+
+_EXPRESS_RE = re.compile(
+    r"""\b(?:app|router|server|fastify|api)\s*\.\s*(get|post|put|patch|delete|head|options|all)\s*\(\s*(['"`])([^'"`\n]+)\2""",
+    re.IGNORECASE,
+)
+
+_PY_ROUTER_PREFIX_RE = re.compile(r"""(?:APIRouter|Blueprint)\s*\([^)]*?\b(?:prefix|url_prefix)\s*=\s*(['"])([^'"\n]+)\1""")
+_PY_FASTAPI_RE = re.compile(
+    r"""@[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(get|post|put|patch|delete|head|options)\s*\(\s*(['"])([^'"\n]*)\2""",
+    re.IGNORECASE,
+)
+_PY_FLASK_ROUTE_RE = re.compile(
+    r"""@[A-Za-z_][A-Za-z0-9_]*\s*\.\s*route\s*\(\s*(['"])([^'"\n]+)\1([^)\n]*)\)"""
+)
+_PY_METHODS_ARG_RE = re.compile(r"""methods\s*=\s*[\[\(]([^\]\)]+)[\]\)]""")
+_PY_DEF_RE = re.compile(r"""^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
+
+_GO_ROUTER_RE = re.compile(
+    r"""\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|HandleFunc)\s*\(\s*"([^"\n]+)"(?:\s*,\s*([A-Za-z_][A-Za-z0-9_.]*))?"""
+)
+
+_CS_ROUTE_ATTR_RE = re.compile(r"""\[Route\s*\(\s*"([^"]*)"\s*\)\]""")
+_CS_HTTP_ATTR_RE = re.compile(
+    r"""\[Http(Get|Post|Put|Patch|Delete|Head|Options)(?:\s*\(\s*"([^"]*)"\s*\))?\s*\]"""
+)
+_CS_CLASS_RE = re.compile(r"""\bclass\s+([A-Za-z_][A-Za-z0-9_]*)""")
+_CS_METHOD_RE = re.compile(
+    r"""^\s*(?:public|private|protected|internal)\s+(?:static\s+)?(?:async\s+)?[A-Za-z0-9_<>,\.\[\]\?\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("""
+)
+
+_SPRING_REQ_MAP_RE = re.compile(r"""@RequestMapping\s*\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\)""")
+_SPRING_MAP_RE = re.compile(
+    r"""@(Get|Post|Put|Patch|Delete)Mapping\s*(?:\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)"\s*\))?"""
+)
+
+
+@dataclass(frozen=True)
+class HttpRouteHandler:
+    file: str
+    line: int
+    method: str
+    canon_path: str
+    route_key: str
+    handler_name: str | None
+    framework: str
+
+
+def _next_def_name(lines: list[str], start_idx: int, pattern: re.Pattern[str], window: int = 8) -> tuple[str | None, int]:
+    for offset in range(1, min(window + 1, len(lines) - start_idx)):
+        line_text = lines[start_idx + offset]
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(("@", "[", "//", "#", "*")):
+            continue
+        m = pattern.match(line_text)
+        if m:
+            return m.group(1), start_idx + offset + 1
+        break
+    return None, start_idx + 1
+
+
+def _extract_ts_js_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    lines = text.splitlines()
+    out: list[HttpRouteHandler] = []
+    controller_prefix = ""
+    for idx, line in enumerate(lines):
+        m_ctrl = _NEST_CONTROLLER_RE.search(line)
+        if m_ctrl:
+            controller_prefix = m_ctrl.group(1) or ""
+            continue
+        m_nest = _NEST_ROUTE_RE.search(line)
+        if m_nest:
+            method = m_nest.group(1).upper()
+            sub = m_nest.group(2) or ""
+            full = join_route_prefix(controller_prefix, sub)
+            canon = canonicalize_route(method, full)
+            if canon:
+                hname, hline = _next_def_name(lines, idx, _TS_METHOD_DEF_RE)
+                out.append(HttpRouteHandler(rel_path, hline, canon.method, canon.path, canon.key, hname, "nestjs"))
+            continue
+        for m_exp in _EXPRESS_RE.finditer(line):
+            canon = canonicalize_route(m_exp.group(1).upper(), m_exp.group(3))
+            if canon:
+                out.append(HttpRouteHandler(rel_path, idx + 1, canon.method, canon.path, canon.key, None, "express"))
+    return out
+
+
+def _extract_python_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    lines = text.splitlines()
+    out: list[HttpRouteHandler] = []
+    m_pref = _PY_ROUTER_PREFIX_RE.search(text)
+    prefix = m_pref.group(2) if m_pref else ""
+    for idx, line in enumerate(lines):
+        m_fast = _PY_FASTAPI_RE.search(line)
+        if m_fast:
+            full = join_route_prefix(prefix, m_fast.group(3))
+            canon = canonicalize_route(m_fast.group(1).upper(), full)
+            if canon:
+                hname, hline = _next_def_name(lines, idx, _PY_DEF_RE)
+                out.append(HttpRouteHandler(rel_path, hline, canon.method, canon.path, canon.key, hname, "fastapi"))
+            continue
+        m_flask = _PY_FLASK_ROUTE_RE.search(line)
+        if m_flask:
+            full = join_route_prefix(prefix, m_flask.group(2))
+            m_meths = _PY_METHODS_ARG_RE.search(m_flask.group(3) or "")
+            methods = re.findall(r"['\"]([A-Za-z]+)['\"]", m_meths.group(1)) if m_meths else ["GET"]
+            hname, hline = _next_def_name(lines, idx, _PY_DEF_RE)
+            for meth in methods:
+                canon = canonicalize_route(meth.upper(), full)
+                if canon:
+                    out.append(HttpRouteHandler(rel_path, hline, canon.method, canon.path, canon.key, hname, "flask"))
+    return out
+
+
+def _extract_go_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    out: list[HttpRouteHandler] = []
+    for idx, line in enumerate(text.splitlines()):
+        for m in _GO_ROUTER_RE.finditer(line):
+            raw_m = m.group(1)
+            method = "ANY" if raw_m == "HandleFunc" else raw_m.upper()
+            canon = canonicalize_route(method, m.group(2))
+            if canon:
+                hname = m.group(3).rsplit(".", 1)[-1] if m.group(3) else None
+                out.append(HttpRouteHandler(rel_path, idx + 1, canon.method, canon.path, canon.key, hname, "go_http"))
+    return out
+
+
+def _extract_csharp_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    lines = text.splitlines()
+    out: list[HttpRouteHandler] = []
+    cls_match = _CS_CLASS_RE.search(text)
+    ctrl_slug = ""
+    if cls_match:
+        cname = cls_match.group(1)
+        ctrl_slug = cname[:-10].lower() if cname.endswith("Controller") else cname.lower()
+    prefix = ""
+    for idx, line in enumerate(lines):
+        m_route = _CS_ROUTE_ATTR_RE.search(line)
+        if m_route:
+            raw_prefix = m_route.group(1).replace("[controller]", ctrl_slug)
+            # Chỉ coi là prefix cấp class nếu đứng trước khai báo class
+            if cls_match is None or idx < text.count("\n", 0, cls_match.start()) + 2:
+                prefix = raw_prefix
+                continue
+        m_http = _CS_HTTP_ATTR_RE.search(line)
+        if m_http:
+            sub = (m_http.group(2) or "").replace("[controller]", ctrl_slug)
+            full = join_route_prefix(prefix, sub)
+            canon = canonicalize_route(m_http.group(1).upper(), full)
+            if canon:
+                hname, hline = _next_def_name(lines, idx, _CS_METHOD_RE)
+                out.append(HttpRouteHandler(rel_path, hline, canon.method, canon.path, canon.key, hname, "aspnet"))
+    return out
+
+
+def _extract_spring_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    lines = text.splitlines()
+    out: list[HttpRouteHandler] = []
+    m_pref = _SPRING_REQ_MAP_RE.search(text)
+    prefix = m_pref.group(1) if m_pref else ""
+    for idx, line in enumerate(lines):
+        m = _SPRING_MAP_RE.search(line)
+        if m:
+            full = join_route_prefix(prefix, m.group(2) or "")
+            canon = canonicalize_route(m.group(1).upper(), full)
+            if canon:
+                hname, hline = _next_def_name(lines, idx, _CS_METHOD_RE)
+                out.append(HttpRouteHandler(rel_path, hline, canon.method, canon.path, canon.key, hname, "spring"))
+    return out
+
+
+def _extract_openapi_routes(rel_path: str, text: str, language: str) -> list[HttpRouteHandler]:
+    if "openapi" not in text.lower() and "swagger" not in text.lower():
+        return []
+    out: list[HttpRouteHandler] = []
+    if language == "json":
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return []
+        paths = doc.get("paths") if isinstance(doc, dict) else None
+        if not isinstance(paths, dict):
+            return []
+        for raw_path, ops in paths.items():
+            if not isinstance(ops, dict):
+                continue
+            for method, meta in ops.items():
+                m_up = str(method).upper()
+                if m_up not in CANON_METHODS:
+                    continue
+                canon = canonicalize_route(m_up, str(raw_path))
+                if canon:
+                    op_id = str(meta.get("operationId")) if isinstance(meta, dict) and meta.get("operationId") else None
+                    out.append(HttpRouteHandler(rel_path, 1, canon.method, canon.path, canon.key, op_id, "openapi"))
+        return out
+    # YAML OpenAPI gọn nhẹ không cần phụ thuộc ngoài
+    in_paths = False
+    cur_path: str | None = None
+    for idx, line in enumerate(text.splitlines()):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_paths = stripped.startswith("paths:")
+            cur_path = None
+            continue
+        if not in_paths:
+            continue
+        if indent <= 2 and stripped.startswith("/") and stripped.endswith(":"):
+            cur_path = stripped[:-1].strip().strip("'\"")
+        elif cur_path and indent >= 4 and ":" in stripped:
+            cand = stripped.split(":", 1)[0].strip().upper()
+            if cand in CANON_METHODS:
+                canon = canonicalize_route(cand, cur_path)
+                if canon:
+                    out.append(HttpRouteHandler(rel_path, idx + 1, canon.method, canon.path, canon.key, None, "openapi"))
+    return out
+
+
+def extract_server_http_routes(rel_path: str, text: str, language: str) -> list[HttpRouteHandler]:
+    """Trích các route server HTTP và tên handler tương ứng từ `text`."""
+    if language in ("typescript", "javascript"):
+        return _extract_ts_js_routes(rel_path, text)
+    if language == "python":
+        return _extract_python_routes(rel_path, text)
+    if language == "go":
+        return _extract_go_routes(rel_path, text)
+    if language == "csharp":
+        return _extract_csharp_routes(rel_path, text)
+    if language in ("java", "kotlin"):
+        return _extract_spring_routes(rel_path, text)
+    if language in ("yaml", "json"):
+        return _extract_openapi_routes(rel_path, text, language)
+    return []

@@ -22,6 +22,7 @@ class Node:
     origin: Origin = Origin.AST
     signature: str | None = None
     doc: str | None = None
+    id_graphify: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,30 @@ class Edge:
     origin: Origin = Origin.AST
     line: int | None = None
     col: int | None = None
+    call_order: int | None = None
+    control_label: str | None = None
+    rationale: str | None = None
+
+
+@dataclass(frozen=True)
+class Hyperedge:
+    id: str
+    label: str
+    relation: str
+    nodes: tuple[str, ...]
+    confidence: Confidence = Confidence.INFERRED
+    confidence_score: float = 0.7
+    origin: Origin = Origin.LLM
+    rationale: str | None = None
+    file: str | None = None
+
+
+@dataclass(frozen=True)
+class ArchSnapshot:
+    id: int
+    commit_sha: str
+    created_at: int
+    arch_json: str
 
 
 @dataclass(frozen=True)

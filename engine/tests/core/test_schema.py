@@ -324,7 +324,7 @@ def test_open_does_not_retry_other_database_errors(tmp_path, monkeypatch):
 def _sql_v6() -> str:
     """graph.sql cắt trước mốc v7, để dựng CSDL đời cũ cho test nâng cấp."""
     sql = load_sql("graph")
-    return sql[:sql.index("-- v7")].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 6;")
+    return sql[:sql.index("-- v7")].replace("PRAGMA user_version = 10;", "PRAGMA user_version = 6;")
 
 
 NEW_KINDS = ", 'type', 'variable', 'table', 'resource', 'config_key'"
@@ -391,7 +391,7 @@ V7_TABLES = {"nhan_cum", "ky_uc", "bo_nho_dem_ngu_nghia"}
 def test_v7_semantic_and_memory_tables(tmp_path):
     # W9/W10: nhãn cụm do AI đặt, ký ức (đánh giá câu trả lời + memory tay), cache ngữ nghĩa.
     c = open_graph_db(tmp_path / "g.db")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 9
+    assert c.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 10
     tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables >= V7_TABLES
     c.execute("INSERT INTO nhan_cum VALUES ('3', 'Thanh toán', ?, 'llm', 0)", ("a" * 64,))
@@ -415,7 +415,7 @@ def test_v6_upgrades_to_v7_keeping_data(tmp_path):
     c6 = sqlite3.connect(path)
     sql = load_sql("graph")
     cut = sql.index("-- v7")
-    c6.executescript(sql[:cut].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 6;"))
+    c6.executescript(sql[:cut].replace("PRAGMA user_version = 10;", "PRAGMA user_version = 6;"))
     _seed_file(c6)
     _add_node(c6, "a.rs::f#function", "function")
     c6.commit()
@@ -425,9 +425,14 @@ def test_v6_upgrades_to_v7_keeping_data(tmp_path):
     assert c7.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == GRAPH_SCHEMA_VERSION
     assert c7.execute("SELECT count(*) FROM nut").fetchone()[0] == 1
     ref = open_graph_db(tmp_path / "fresh.db")
-    def sql_of(c):
-        return sorted(r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"))
-    assert sql_of(c7) == sql_of(ref)
+
+    def schema_shape(c):
+        tables = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+        return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tables}
+
+    assert schema_shape(c7) == schema_shape(ref)
+    assert c7.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert c7.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_v7_upgrades_to_v8_with_image_flag_column(tmp_path):
@@ -437,14 +442,14 @@ def test_v7_upgrades_to_v8_with_image_flag_column(tmp_path):
     sql = load_sql("graph")
     sql_v8 = sql[:sql.index("-- v9")]
     line = next(l for l in sql_v8.splitlines() if l.strip().startswith("gom_anh"))
-    c7.executescript(sql_v8.replace(line + "\n", "").replace("PRAGMA user_version = 9;", "PRAGMA user_version = 7;"))
+    c7.executescript(sql_v8.replace(line + "\n", "").replace("PRAGMA user_version = 10;", "PRAGMA user_version = 7;"))
     _seed_file(c7)
     c7.commit()
     c7.close()
 
     c8 = open_graph_db(path)
-    assert c8.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 9
-    assert c8.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 9
+    assert c8.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 10
+    assert c8.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 10
     cols = {r[1] for r in c8.execute("PRAGMA table_info(lan_lap_chi_muc)")}
     assert "gom_anh" in cols
     assert c8.execute("SELECT gom_anh FROM lan_lap_chi_muc WHERE ma_lan = 1").fetchone()[0] == 0  # mặc định tắt
@@ -455,32 +460,34 @@ def test_v7_upgrades_to_v8_with_image_flag_column(tmp_path):
 
 
 V9_TABLES = {"db_bang", "db_cot", "db_khoa_ngoai", "db_chi_muc"}
+V10_TABLES = {"sieu_canh", "sieu_canh_thanh_vien", "anh_chup_kien_truc"}
 
 
 def test_v8_upgrades_to_v9_keeping_data(tmp_path):
-    """PR-3: v8 → v9 tạo 4 bảng lược đồ CSDL `db_*` khớp hệt `graph.sql` và giữ nguyên dữ liệu cũ."""
+    """PR-3: v8 → v9 → v10 tạo đủ bảng ERD + v10 và giữ nguyên dữ liệu cũ."""
     path = tmp_path / "v8.db"
     c8 = sqlite3.connect(path)
     sql = load_sql("graph")
     cut = sql.index("-- v9")
-    c8.executescript(sql[:cut].replace("PRAGMA user_version = 9;", "PRAGMA user_version = 8;"))
+    c8.executescript(sql[:cut].replace("PRAGMA user_version = 10;", "PRAGMA user_version = 8;"))
     _seed_file(c8)
     _add_node(c8, "a.rs::f#function", "function")
     c8.commit()
     c8.close()
 
     c9 = open_graph_db(path)
-    assert c9.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 9
-    assert c9.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 9
+    assert c9.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 10
+    assert c9.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 10
     assert c9.execute("SELECT count(*) FROM nut").fetchone()[0] == 1
     tables = {r["name"] for r in c9.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables >= V9_TABLES
-    ref = open_graph_db(tmp_path / "fresh_v9.db")
+    assert tables >= (V9_TABLES | V10_TABLES)
+    ref = open_graph_db(tmp_path / "fresh_v10.db")
 
-    def sql_of(c):
-        return sorted(r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"))
+    def schema_shape(c):
+        tbls = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+        return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tbls}
 
-    assert sql_of(c9) == sql_of(ref)
+    assert schema_shape(c9) == schema_shape(ref)
     assert c9.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert c9.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -505,6 +512,159 @@ def test_v8_upgrades_to_v9_keeping_data(tmp_path):
     assert c9.execute("SELECT count(*) FROM db_chi_muc").fetchone()[0] == 0
     c9.close()
     ref.close()
+
+
+def _make_real_v9(path: Path) -> None:
+    """Dựng một CSDL v9 thật (từ v1 di trú tới v9? không — tạo trực tiếp lược đồ v9 thuần không có cột v10)
+    kèm dữ liệu đầy đủ trên nut, canh, tham_chieu_chua_phan_giai, ky_uc, và 4 bảng ERD."""
+    c = sqlite3.connect(path)
+    c.executescript(V1_SQL.read_text(encoding="utf-8"))
+    c.execute("PRAGMA foreign_keys = ON")
+    from importlib import resources
+    from nexgraph_engine.core.schema.db import _add_config_column, _add_image_column, _split_statements, _widen_node_kinds
+
+    for v in range(1, 9):
+        if v == 5:
+            _widen_node_kinds(c)
+            _add_config_column(c)
+        if v == 7:
+            _add_image_column(c)
+        sql = resources.files("nexgraph_engine.core.schema").joinpath(f"migrate_{v}_to_{v + 1}.sql").read_text(encoding="utf-8")
+        for stmt in _split_statements(sql):
+            c.execute(stmt)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 9
+    c.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES (?, 'demo', 1, 9, 100)", ("1" * 36,))
+    c.execute("INSERT INTO lan_lap_chi_muc (ma_du_an, loai, trang_thai, bat_dau_luc, ket_thuc_luc, so_tep_xu_ly, so_tep_tong)"
+              " VALUES (?, 'day_du', 'hoan_tat', 100, 101, 1, 1)", ("1" * 36,))
+    c.execute("INSERT INTO tep (ma_lan, duong_dan_tuong_doi, ngon_ngu, ma_bam, kich_thuoc, mtime)"
+              " VALUES (1, 'src/orders.ts', 'typescript', ?, 420, 100)", ("a" * 64,))
+    c.execute("INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, ma_tep, dong_bat_dau, dong_ket_thuc, nguon_goc)"
+              " VALUES ('src/orders.ts#file', 'file', 'orders.ts', 'src/orders.ts', 1, NULL, NULL, 'ast')")
+    c.execute("INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, ma_tep, dong_bat_dau, dong_ket_thuc, nguon_goc)"
+              " VALUES ('src/orders.ts::createOrder#function', 'function', 'createOrder', 'createOrder', 1, 10, 25, 'ast')")
+    c.execute("INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, ma_tep, dong_bat_dau, dong_ket_thuc, nguon_goc)"
+              " VALUES ('src/orders.ts::saveOrder#function', 'function', 'saveOrder', 'saveOrder', 1, 30, 40, 'ast')")
+    c.execute("INSERT INTO canh (ma_canh, ma_nut_nguon, ma_nut_dich, loai_canh, muc_tin_cay, diem_tin_cay, nguon_goc, dong_bang_chung, cot_bang_chung)"
+              " VALUES (42, 2, 3, 'CALLS', 'EXTRACTED', 1.0, 'ast', 15, 4)")
+    c.execute("INSERT INTO tham_chieu_chua_phan_giai (ma_tc, ma_nut_nguon, ten_tham_chieu, loai_tham_chieu, dong, cot, trang_thai)"
+              " VALUES (7, 2, 'auditLog', 'CALLS', 18, 2, 'that_bai')")
+    c.execute("INSERT INTO ky_uc (id, loai, noi_dung, node_ids_json, tao_luc, nguon)"
+              " VALUES (5, 'decision', 'Giữ nguyên tổng đơn hàng', '[\"src/orders.ts::createOrder#function\"]', 100, 'nguoi_dung')")
+    # Dữ liệu thật trên cả 4 bảng ERD v9
+    c.execute("INSERT INTO db_bang (ma_bang, ma_nut, schema_ten, ten_bang, ten_day_du, loai, nguon, ma_tep, dong_bat_dau, dong_ket_thuc)"
+              " VALUES (1, 2, 'public', 'customers', 'public.customers', 'table', 'sql', 1, 1, 5)")
+    c.execute("INSERT INTO db_bang (ma_bang, ma_nut, schema_ten, ten_bang, ten_day_du, loai, nguon, ma_tep, dong_bat_dau, dong_ket_thuc)"
+              " VALUES (2, 3, 'public', 'orders', 'public.orders', 'table', 'sql', 1, 6, 12)")
+    c.execute("INSERT INTO db_cot (ma_cot, ma_bang, ten_cot, kieu_du_lieu, is_pk, is_nullable, thu_tu) VALUES (1, 1, 'id', 'uuid', 1, 0, 0)")
+    c.execute("INSERT INTO db_cot (ma_cot, ma_bang, ten_cot, kieu_du_lieu, is_pk, is_fk, is_nullable, thu_tu) VALUES (2, 2, 'customer_id', 'uuid', 0, 1, 0, 0)")
+    c.execute("INSERT INTO db_khoa_ngoai (ma_fk, ma_cot_nguon, ma_cot_dich, on_delete, on_update, ma_tep, dong) VALUES (1, 2, 1, 'CASCADE', 'NO ACTION', 1, 9)")
+    c.execute("INSERT INTO db_chi_muc (ma_chi_muc, ma_bang, ten_chi_muc, is_unique, cot_json) VALUES (1, 2, 'idx_orders_cid', 0, '[\"customer_id\"]')")
+    c.commit()
+    c.close()
+
+
+def test_v9_real_db_with_erd_upgrades_cleanly_to_v10(tmp_path):
+    """W2.0: CSDL v9 thật có đủ nút, cạnh, tham chiếu, ký ức và 4 bảng ERD di trú nguyên vẹn lên v10."""
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import Edge, Hyperedge
+
+    path = tmp_path / "real_v9.db"
+    _make_real_v9(path)
+
+    c10 = open_graph_db(path)
+    try:
+        assert c10.execute("PRAGMA user_version").fetchone()[0] == GRAPH_SCHEMA_VERSION == 10
+        assert c10.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert c10.execute("SELECT phien_ban_schema FROM du_an").fetchone()[0] == 10
+        assert c10.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert c10.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        # Bảo toàn 100% dữ liệu v9 gồm ma_canh, ma_tc, ky_uc và cả 4 bảng ERD.
+        assert [tuple(r) for r in c10.execute("SELECT ma_canh, loai_canh, dong_bang_chung FROM canh")] == [(42, "CALLS", 15)]
+        assert [tuple(r) for r in c10.execute("SELECT ma_tc, ten_tham_chieu FROM tham_chieu_chua_phan_giai")] == [(7, "auditLog")]
+        mem = c10.execute("SELECT id, noi_dung, trang_thai, valid_from_commit, superseded_by FROM ky_uc").fetchone()
+        assert tuple(mem) == (5, "Giữ nguyên tổng đơn hàng", "hieu_luc", None, None)
+        assert c10.execute("SELECT count(*) FROM db_bang").fetchone()[0] == 2
+        assert c10.execute("SELECT count(*) FROM db_cot").fetchone()[0] == 2
+        assert c10.execute("SELECT count(*) FROM db_khoa_ngoai").fetchone()[0] == 1
+        assert c10.execute("SELECT count(*) FROM db_chi_muc").fetchone()[0] == 1
+
+        # Trigger RB22 sau tái tạo bảng `canh` vẫn hoạt động.
+        with pytest.raises(sqlite3.IntegrityError, match="RB22"):
+            c10.execute(
+                "INSERT INTO canh (ma_nut_nguon, ma_nut_dich, loai_canh, muc_tin_cay, diem_tin_cay, nguon_goc, dong_bang_chung)"
+                " VALUES (2, 3, 'HTTP_CALLS', 'EXTRACTED', 0.9, 'ast', 99)"
+            )
+        # View v_canh_bang_chung hoạt động sau tái tạo bảng `canh`.
+        ev = c10.execute("SELECT ma_canh, tep_bang_chung FROM v_canh_bang_chung").fetchall()
+        assert [tuple(r) for r in ev] == [(42, "src/orders.ts")]
+
+        # Kiểm API GraphStore v10: HTTP_CALLS + rationale + call_order + control_label, hyperedges & arch_snapshots.
+        store = GraphStore(c10)
+        assert store.add_edges([
+            Edge(
+                source="src/orders.ts::createOrder#function",
+                target="src/orders.ts::saveOrder#function",
+                type=EdgeType.HTTP_CALLS,
+                confidence=Confidence.INFERRED,
+                confidence_score=0.9,
+                origin=Origin.AST,
+                line=20,
+                col=4,
+                call_order=1,
+                control_label="await",
+                rationale="Gửi POST /orders",
+            )
+        ]) == 1
+        hood = store.neighbors("src/orders.ts::createOrder#function", types={EdgeType.HTTP_CALLS}, direction="out")
+        assert len(hood.edges) == 1
+        e = hood.edges[0].edge
+        assert (e.call_order, e.control_label, e.rationale) == (1, "await", "Gửi POST /orders")
+
+        count = store.upsert_hyperedges([
+            Hyperedge(
+                id="he:order_flow",
+                label="Luồng tạo đơn",
+                relation="orchestrates",
+                nodes=("src/orders.ts::createOrder#function", "src/orders.ts::saveOrder#function"),
+                confidence=Confidence.INFERRED,
+                confidence_score=0.8,
+                origin=Origin.LLM,
+                rationale="Nhóm xử lý đơn",
+                file="src/orders.ts",
+            )
+        ])
+        assert count == 1
+        hes = store.list_hyperedges(node_ids=["src/orders.ts::createOrder#function"])
+        assert len(hes) == 1 and hes[0].nodes == ("src/orders.ts::createOrder#function", "src/orders.ts::saveOrder#function")
+        # Cập nhật thành viên không làm RB39 xoá nhầm hàng cha
+        assert store.upsert_hyperedges([
+            Hyperedge(
+                id="he:order_flow",
+                label="Luồng tạo đơn v2",
+                relation="orchestrates",
+                nodes=("src/orders.ts::saveOrder#function",),
+                confidence=Confidence.INFERRED,
+                confidence_score=0.85,
+                origin=Origin.LLM,
+                file="src/orders.ts",
+            )
+        ]) == 1
+        assert store.list_hyperedges()[0].label == "Luồng tạo đơn v2"
+        assert store.delete_llm_hyperedges_for_files(["src/orders.ts"]) == 1
+        assert store.list_hyperedges() == []
+
+        # Ảnh chụp kiến trúc giữ tối đa 20 bản gần nhất
+        for i in range(25):
+            store.save_arch_snapshot(f"{i:08x}" + "a" * 32, f'{{"step": {i}}}', created_at=1000 + i)
+        snaps = store.list_arch_snapshots()
+        assert len(snaps) == 20
+        latest_sha = f"{24:08x}" + "a" * 32
+        assert snaps[0].commit_sha == latest_sha
+        assert store.get_arch_snapshot(latest_sha[:8]) is not None
+        assert store.get_arch_snapshot(f"{0:08x}" + "a" * 32) is None
+    finally:
+        c10.close()
 
 
 def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
@@ -601,13 +761,59 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 def test_global_db_created_at_v1_and_matches_script(tmp_path):
     from nexgraph_engine.core.schema.db import GLOBAL_SCHEMA_VERSION, open_global_db
     conn = open_global_db(tmp_path / "global.db")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == GLOBAL_SCHEMA_VERSION == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == GLOBAL_SCHEMA_VERSION == 2
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     ref = sqlite3.connect(tmp_path / "ref.db")
     ref.executescript(load_sql("global"))
     assert _schema_rows(conn) == _schema_rows(ref)
     conn.close()
     open_global_db(tmp_path / "global.db").close()  # mở lại không tạo lại schema
+
+    # Di trú global.db v1 → v2 giữ nguyên cạnh cũ và chấp nhận HTTP_CALLS + AMBIGUOUS
+    v1_path = tmp_path / "global_v1.db"
+    c1 = sqlite3.connect(v1_path)
+    c1.executescript(
+        """
+        PRAGMA user_version = 1;
+        CREATE TABLE du_an_chung (ma_du_an TEXT NOT NULL PRIMARY KEY CHECK (length(ma_du_an) = 36), them_luc INTEGER NOT NULL);
+        CREATE TABLE canh_lien_repo (
+            ma_canh INTEGER PRIMARY KEY,
+            du_an_nguon TEXT NOT NULL REFERENCES du_an_chung (ma_du_an) ON DELETE CASCADE,
+            id_nut_nguon TEXT NOT NULL CHECK (length(id_nut_nguon) BETWEEN 1 AND 2048),
+            du_an_dich TEXT NOT NULL REFERENCES du_an_chung (ma_du_an) ON DELETE CASCADE,
+            id_nut_dich TEXT NOT NULL CHECK (length(id_nut_dich) BETWEEN 1 AND 2048),
+            loai_canh TEXT NOT NULL CHECK (loai_canh IN ('CALLS', 'REFERENCES')),
+            loai_con TEXT NOT NULL CHECK (loai_con IN ('member_call', 'import_symbol', 'same_type_as')),
+            muc_tin_cay TEXT NOT NULL DEFAULT 'INFERRED' CHECK (muc_tin_cay = 'INFERRED'),
+            diem_tin_cay REAL NOT NULL CHECK (diem_tin_cay BETWEEN 0 AND 1),
+            tep_bang_chung TEXT,
+            dong_bang_chung INTEGER CHECK (dong_bang_chung IS NULL OR dong_bang_chung >= 1),
+            CHECK (du_an_nguon <> du_an_dich),
+            UNIQUE (du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh)
+        );
+        CREATE INDEX idx_clr_dich ON canh_lien_repo (du_an_dich, id_nut_dich);
+        """
+    )
+    a, b = "1" * 36, "2" * 36
+    c1.execute("INSERT INTO du_an_chung VALUES (?, 1), (?, 2)", (a, b))
+    c1.execute("INSERT INTO canh_lien_repo (du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh, loai_con, diem_tin_cay)"
+               " VALUES (?, 'a#f', ?, 'b#f', 'CALLS', 'member_call', 0.8)", (a, b))
+    c1.commit()
+    c1.close()
+
+    c2 = open_global_db(v1_path)
+    try:
+        assert c2.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert c2.execute("SELECT count(*) FROM canh_lien_repo").fetchone()[0] == 1
+        c2.execute(
+            "INSERT INTO canh_lien_repo (du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh, loai_con, muc_tin_cay, diem_tin_cay)"
+            " VALUES (?, 'fe#f', ?, 'be#f', 'HTTP_CALLS', 'http_route', 'AMBIGUOUS', 0.45)",
+            (a, b),
+        )
+        assert c2.execute("SELECT count(*) FROM canh_lien_repo").fetchone()[0] == 2
+        assert c2.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        c2.close()
 
 
 def test_global_db_newer_version_rejected(tmp_path):

@@ -54,6 +54,8 @@ export function FlowStepPanel({
         {steps.map((s, idx) => {
           const isCurrent = idx === currentIndex
           const indent = Math.min(s.depth * 12, 60)
+          const callerStep = s.caller ? steps.find((item) => item.node.id === s.caller) : null
+          const isHttp = s.node.kind === 'route' || callerStep?.node.kind === 'route'
           return (
             <div
               key={`${s.order}-${s.node.id}`}
@@ -67,6 +69,7 @@ export function FlowStepPanel({
             >
               <span className="step-num">{idx + 1}</span>
               <span className="step-name" title={stepLabel(s)}>{stepLabel(s)}</span>
+              {isHttp && <span className="flow-http-badge" title={s.node.kind === 'route' ? 'HTTP_CALLS' : 'HANDLES'}>HTTP</span>}
             </div>
           )
         })}
@@ -74,7 +77,12 @@ export function FlowStepPanel({
 
       {node && (
         <div className="step-detail-card">
-          <div className="detail-node-name" title={stepLabel(currentStep)}>{stepLabel(currentStep)}</div>
+          <div className="detail-node-name" title={stepLabel(currentStep)}>
+            {stepLabel(currentStep)}
+            {(node.kind === 'route' || (currentStep.caller && steps.find((item) => item.node.id === currentStep.caller)?.node.kind === 'route')) && (
+              <span className="flow-http-badge">HTTP</span>
+            )}
+          </div>
           {node.file && (
             <div className="detail-location" title={`${node.file}:${node.line_start ?? 1}`}>
               {node.file}:{node.line_start ?? 1}

@@ -48,4 +48,37 @@ describe('HookCard', () => {
     expect(screen.getByRole('button', { name: /Tự cập nhật theo Git/ })).toBeDisabled()
     expect(screen.queryByRole('alert')).toBeNull()
   })
+
+  it('Wave 2: hiện danh sách graph.json đang theo dõi và bật/tắt bộ gộp Git 3-way opt-in', async () => {
+    const installMergeDriver = vi.fn(async () => ({
+      status: 'on' as const, trackedPaths: ['graphify-out/graph.json'], configuredPaths: ['graphify-out/graph.json'], driver: 'nexgraph-engine merge-driver %O %A %B'
+    }))
+    const uninstallMergeDriver = vi.fn(async () => ({
+      status: 'off' as const, trackedPaths: ['graphify-out/graph.json'], configuredPaths: [], driver: null
+    }))
+    installNexgraph({
+      hook: {
+        status: vi.fn(async () => 'off' as const),
+        preview: vi.fn(async () => PREVIEW),
+        mergeDriverStatus: vi.fn(async () => ({
+          status: 'off' as const, trackedPaths: ['graphify-out/graph.json'], configuredPaths: [], driver: null
+        })),
+        installMergeDriver,
+        uninstallMergeDriver
+      }
+    })
+    render(<HookCard project={project()} />)
+    await userEvent.click(await screen.findByRole('button', { name: /Tự cập nhật theo Git/ }))
+    expect(await screen.findByText('graphify-out/graph.json')).toBeInTheDocument()
+
+    const sw = screen.getByRole('switch', { name: 'Cài bộ gộp Git 3-way cho graph.json' })
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(sw)
+    expect(installMergeDriver).toHaveBeenCalledWith('p1', 'graphify-out/graph.json')
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(sw)
+    expect(uninstallMergeDriver).toHaveBeenCalledWith('p1')
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+  })
 })

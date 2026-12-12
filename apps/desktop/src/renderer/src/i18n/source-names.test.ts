@@ -28,6 +28,7 @@ const ALLOWED: { file?: RegExp; value?: RegExp; why: string }[] = [
     why: 'minh bạch nguồn OpenCode và cảnh báo quyền riêng tư tầng miễn phí theo ADR 0029 (R0 câu 9), chỉ ở uiEn-screens.ts'
   },
   { file: /^\.\.\/\.\.\/packages\/contracts\/src\/integration-types\.ts$/, value: /^opencode$/, why: 'ID nền tảng nội bộ cho khoá cấu hình MCP, không hiển thị' },
+  { file: /^\.\.\/\.\.\/packages\/contracts\/src\/graph-types\.ts$/, value: /^graphify$/, why: 'giá trị nội bộ của ExportIdMode khi xuất graph.json tương thích công cụ ngoài, không hiển thị' },
   { file: /^src\/renderer\/src\/app\/screens\/LicensesScreen\.tsx$/, why: 'màn Giấy phép mã nguồn mở — nơi duy nhất được nêu tên nguồn' }
 ]
 /**

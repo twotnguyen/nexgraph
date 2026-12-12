@@ -101,28 +101,38 @@ class ModelGraph:
                   if all(self.source.allows(name) for name in cycle.get("files", []))]
         return {**payload, "cycles": cycles, "total": len(cycles)}
 
+    def _record_blocked(self, value: dict) -> bool:
+        for key in _PATH_FIELDS:
+            path = value.get(key)
+            if isinstance(path, str) and not self.source.allows(path):
+                return True
+        for key in _NODE_REFS:
+            ref = value.get(key)
+            if isinstance(ref, str) and not self._allows_ref(ref):
+                return True
+        for key in ("id", "from", "to"):
+            ref = value.get(key)
+            if isinstance(ref, str) and not self._allows_block(ref):
+                return True
+        raw_nodes = value.get("nodes")
+        if (
+            isinstance(raw_nodes, list)
+            and raw_nodes
+            and all(isinstance(x, str) for x in raw_nodes)
+            and any(not self.allows_node(nid) for nid in raw_nodes)
+        ):
+            return True
+        node_id = value.get("id")
+        if value.get("kind") == "directory" and isinstance(node_id, str) and not self.allows_node(node_id):
+            return True
+        return "entry" in value and isinstance(node_id, int) and node_id > 0 and not self._allows_flow(node_id)
+
     def _filter(self, value: Any) -> Any:
         if isinstance(value, list):
             return [safe for item in value if (safe := self._filter(item)) is not _OMIT]
         if not isinstance(value, dict):
             return value
-
-        for key in _PATH_FIELDS:
-            path = value.get(key)
-            if isinstance(path, str) and not self.source.allows(path):
-                return _OMIT
-        for key in _NODE_REFS:
-            ref = value.get(key)
-            if isinstance(ref, str) and not self._allows_ref(ref):
-                return _OMIT
-        for key in ("id", "from", "to"):
-            ref = value.get(key)
-            if isinstance(ref, str) and not self._allows_block(ref):
-                return _OMIT
-        node_id = value.get("id")
-        if value.get("kind") == "directory" and isinstance(node_id, str) and not self.allows_node(node_id):
-            return _OMIT
-        if "entry" in value and isinstance(node_id, int) and node_id > 0 and not self._allows_flow(node_id):
+        if self._record_blocked(value):
             return _OMIT
 
         filtered: dict = {}
@@ -139,6 +149,12 @@ class ModelGraph:
 
         if "steps" in value and isinstance(value["steps"], list) and len(filtered["steps"]) != len(value["steps"]):
             return _OMIT  # Luồng có lỗ hổng không phải bằng chứng cho đường thực thi.
+        if (
+            isinstance(filtered.get("hyperedges"), list)
+            and len(filtered["hyperedges"]) != len(value["hyperedges"])
+            and isinstance(value.get("hyperedge_count"), int)
+        ):
+            filtered["hyperedge_count"] = len(filtered["hyperedges"])
         for key in ("nodes", "flows"):
             if isinstance(filtered.get(key), list) and len(filtered[key]) != len(value[key]):
                 if isinstance(value.get("total"), int):

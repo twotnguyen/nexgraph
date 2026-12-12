@@ -14,8 +14,10 @@ from nexgraph_engine.core.text.keywords import search_keywords
 from nexgraph_engine.core.schema.db import GRAPH_SCHEMA_VERSION
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.models import (
+    ArchSnapshot,
     Edge,
     FileRec,
+    Hyperedge,
     Neighborhood,
     Node,
     RunState,
@@ -25,6 +27,7 @@ from nexgraph_engine.storage.store.models import (
 
 _CHUNK = 400
 _END_STATES = ("hoan_tat", "loi", "huy")
+ARCH_SNAPSHOT_LIMIT = 20
 
 
 def _chunks(items: list, size: int = _CHUNK) -> Iterator[list]:
@@ -271,7 +274,7 @@ class GraphStore:
         self.conn.execute(f"RELEASE {name}")
 
     def clear_graph(self) -> None:
-        for table in ("db_bang", "canh", "nut", "tep", "khoi_kien_truc", "luong"):
+        for table in ("sieu_canh", "db_bang", "canh", "nut", "tep", "khoi_kien_truc", "luong"):
             self.conn.execute(f"DELETE FROM {table}")
         self._commit()
         self._file_pk.clear()
@@ -341,16 +344,17 @@ class GraphStore:
         for n in nodes:
             cur = self.conn.execute(
                 "INSERT INTO nut (id_nut, loai_nut, nhan, ten_day_du, dong_bat_dau, dong_ket_thuc, la_kiem_thu,"
-                " nguon_goc, chu_ky, tai_lieu, ma_tep) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " nguon_goc, chu_ky, tai_lieu, ma_tep, id_graphify) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 self._node_values(n))
             rowid = self._rowid(cur)
             self._node_pk[n.id] = rowid
             self._index_fts(rowid, n)
 
     def _node_values(self, n: Node) -> tuple:
+        gid = (n.id_graphify or "").strip()[:512] or None
         return (n.id, n.kind.value, n.label[:255] or "?", n.qualified_name[:1024] or "?", n.line_start,
                 n.line_end, int(n.is_test), n.origin.value, (n.signature or None) and n.signature[:2000],
-                n.doc, self._file(n.file) if n.file else None)
+                n.doc, self._file(n.file) if n.file else None, gid)
 
     def _index_fts(self, pk: int, n: Node) -> None:
         if n.kind != NodeKind.REPOSITORY:  # nút gốc không phải thứ để tìm
@@ -372,11 +376,13 @@ class GraphStore:
         added: list[Edge] = []
         for e in edges:
             try:
+                rationale = (e.rationale or "").strip()[:2000] or None
                 self.conn.execute(
                     "INSERT INTO canh (ma_nut_nguon, ma_nut_dich, loai_canh, loai_con, muc_tin_cay, diem_tin_cay,"
-                    " nguon_goc, dong_bang_chung, cot_bang_chung) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " nguon_goc, dong_bang_chung, cot_bang_chung, thu_tu_goi, nhan_dieu_khien, giai_thich)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (self.pk_of(e.source), self.pk_of(e.target), e.type.value, e.subtype, e.confidence.value,
-                     e.confidence_score, e.origin.value, e.line, e.col),
+                     e.confidence_score, e.origin.value, e.line, e.col, e.call_order, e.control_label, rationale),
                 )
             except sqlite3.IntegrityError as exc:
                 if "UNIQUE constraint failed" in str(exc):  # RB16: cạnh trùng hoàn toàn
@@ -515,7 +521,8 @@ class GraphStore:
                 continue
             v = self._node_values(n)
             c.execute("UPDATE nut SET loai_nut = ?, nhan = ?, ten_day_du = ?, dong_bat_dau = ?, dong_ket_thuc = ?,"
-                      " la_kiem_thu = ?, nguon_goc = ?, chu_ky = ?, tai_lieu = ?, ma_tep = ? WHERE ma_nut = ?",
+                      " la_kiem_thu = ?, nguon_goc = ?, chu_ky = ?, tai_lieu = ?, ma_tep = ?, id_graphify = ?"
+                      " WHERE ma_nut = ?",
                       (*v[1:], pk))
             c.execute("DELETE FROM nut_fts WHERE rowid = ?", (pk,))
             self._index_fts(pk, n)
@@ -605,6 +612,240 @@ class GraphStore:
             "SELECT 1 FROM canh c JOIN nut n ON n.ma_nut = c.ma_nut_nguon JOIN tep t ON t.ma_tep = n.ma_tep"
             " WHERE t.duong_dan_tuong_doi = ? AND c.loai_canh = 'IMPORTS' AND c.loai_con IN ('export', 'part')"
             " LIMIT 1", (rel_path,)).fetchone() is not None
+
+    # --- siêu cạnh 3NF và ảnh chụp kiến trúc (lược đồ v10) -----------------------------------
+    def upsert_hyperedges(self, items: Iterable[Hyperedge]) -> int:
+        """Ghi hoặc cập nhật danh sách siêu cạnh 3NF vào `sieu_canh` + `sieu_canh_thanh_vien`.
+
+        Bỏ qua thành viên không tồn tại trong `nut`; bỏ qua siêu cạnh rỗng để không vi phạm RB39.
+        Chèn/cập nhật thành viên mới TRƯỚC khi xoá thành viên cũ để trigger `RB39` không xoá nhầm hàng cha.
+        """
+        upserted = 0
+        for item in items:
+            hid = (item.id or "").strip()[:512]
+            label = (item.label or "").strip()[:255]
+            relation = (item.relation or "").strip()[:100]
+            if not hid or not label or not relation:
+                continue
+            member_pks: list[int] = []
+            seen_pks: set[int] = set()
+            for node_id in item.nodes:
+                try:
+                    pk = self.pk_of(node_id)
+                except KeyError:
+                    continue
+                if pk not in seen_pks:
+                    seen_pks.add(pk)
+                    member_pks.append(pk)
+            if not member_pks:
+                continue
+            file_pk: int | None = None
+            if item.file:
+                with suppress(KeyError):
+                    file_pk = self._file(item.file)
+            rationale = (item.rationale or "").strip()[:2000] or None
+            score = max(0.0, min(1.0, float(item.confidence_score)))
+            self.conn.execute(
+                "INSERT INTO sieu_canh (id_sieu_canh, nhan, loai_quan_he, muc_tin_cay, diem_tin_cay,"
+                " nguon_goc, giai_thich, ma_tep) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (id_sieu_canh) DO UPDATE SET"
+                " nhan = excluded.nhan, loai_quan_he = excluded.loai_quan_he,"
+                " muc_tin_cay = excluded.muc_tin_cay, diem_tin_cay = excluded.diem_tin_cay,"
+                " nguon_goc = excluded.nguon_goc, giai_thich = excluded.giai_thich,"
+                " ma_tep = excluded.ma_tep",
+                (hid, label, relation, item.confidence.value, score, item.origin.value, rationale, file_pk),
+            )
+            row = self.conn.execute(
+                "SELECT ma_sieu_canh FROM sieu_canh WHERE id_sieu_canh = ?", (hid,)
+            ).fetchone()
+            assert row is not None
+            sc_pk = int(row["ma_sieu_canh"])
+            for order, pk in enumerate(member_pks):
+                self.conn.execute(
+                    "INSERT INTO sieu_canh_thanh_vien (ma_sieu_canh, ma_nut, thu_tu) VALUES (?, ?, ?)"
+                    " ON CONFLICT (ma_sieu_canh, ma_nut) DO UPDATE SET thu_tu = excluded.thu_tu",
+                    (sc_pk, pk, order),
+                )
+            marks = ",".join("?" for _ in member_pks)
+            self.conn.execute(
+                f"DELETE FROM sieu_canh_thanh_vien WHERE ma_sieu_canh = ? AND ma_nut NOT IN ({marks})",
+                [sc_pk, *member_pks],
+            )
+            upserted += 1
+        self._commit()
+        return upserted
+
+    def delete_llm_hyperedges_for_files(self, files: Iterable[str]) -> int:
+        """Xoá siêu cạnh `nguon_goc = 'llm'` gắn với các tệp cho trước (dọn trước khi nạp lại W9)."""
+        paths = sorted({p for p in files if p})
+        if not paths:
+            return 0
+        deleted = 0
+        for chunk in _chunks(paths):
+            marks = ",".join("?" for _ in chunk)
+            cur = self.conn.execute(
+                "DELETE FROM sieu_canh WHERE nguon_goc = 'llm'"
+                f" AND ma_tep IN (SELECT ma_tep FROM tep WHERE duong_dan_tuong_doi IN ({marks}))",
+                chunk,
+            )
+            deleted += cur.rowcount
+        self._commit()
+        return deleted
+
+    def list_hyperedges(
+        self,
+        node_pks: Iterable[int] | None = None,
+        *,
+        node_ids: Iterable[str] | None = None,
+    ) -> list[Hyperedge]:
+        """Đọc siêu cạnh kèm danh sách `id_nut` thành viên theo đúng `thu_tu`.
+
+        Khi truyền `node_pks` hoặc `node_ids`: chỉ trả các siêu cạnh chứa ít nhất một nút thuộc tập đó.
+        """
+        filter_pks: set[int] | None = None
+        if node_pks is not None:
+            filter_pks = {int(pk) for pk in node_pks}
+        if node_ids is not None:
+            resolved_ids: set[int] = set()
+            for nid in node_ids:
+                with suppress(KeyError):
+                    resolved_ids.add(self.pk_of(nid))
+            filter_pks = resolved_ids if filter_pks is None else (filter_pks | resolved_ids)
+
+        if filter_pks is not None:
+            if not filter_pks:
+                return []
+            sc_pks: set[int] = set()
+            for chunk in _chunks(sorted(filter_pks)):
+                marks = ",".join("?" for _ in chunk)
+                for r in self.conn.execute(
+                    f"SELECT DISTINCT ma_sieu_canh FROM sieu_canh_thanh_vien WHERE ma_nut IN ({marks})",
+                    chunk,
+                ):
+                    sc_pks.add(int(r[0]))
+            if not sc_pks:
+                return []
+            sc_rows: list[sqlite3.Row] = []
+            for chunk in _chunks(sorted(sc_pks)):
+                marks = ",".join("?" for _ in chunk)
+                sc_rows.extend(
+                    self.conn.execute(
+                        "SELECT sc.*, t.duong_dan_tuong_doi AS file FROM sieu_canh sc"
+                        " LEFT JOIN tep t ON t.ma_tep = sc.ma_tep"
+                        f" WHERE sc.ma_sieu_canh IN ({marks})",
+                        chunk,
+                    ).fetchall()
+                )
+            sc_rows.sort(key=lambda r: (str(r["id_sieu_canh"]), int(r["ma_sieu_canh"])))
+        else:
+            sc_rows = self.conn.execute(
+                "SELECT sc.*, t.duong_dan_tuong_doi AS file FROM sieu_canh sc"
+                " LEFT JOIN tep t ON t.ma_tep = sc.ma_tep"
+                " ORDER BY sc.id_sieu_canh, sc.ma_sieu_canh"
+            ).fetchall()
+
+        if not sc_rows:
+            return []
+        members_by_sc: dict[int, list[str]] = {int(r["ma_sieu_canh"]): [] for r in sc_rows}
+        for chunk in _chunks(list(members_by_sc)):
+            marks = ",".join("?" for _ in chunk)
+            for m in self.conn.execute(
+                "SELECT v.ma_sieu_canh, n.id_nut FROM sieu_canh_thanh_vien v"
+                " JOIN nut n ON n.ma_nut = v.ma_nut"
+                f" WHERE v.ma_sieu_canh IN ({marks})"
+                " ORDER BY v.ma_sieu_canh, v.thu_tu, v.ma_nut",
+                chunk,
+            ):
+                members_by_sc[int(m[0])].append(str(m[1]))
+
+        return [
+            Hyperedge(
+                id=str(r["id_sieu_canh"]),
+                label=str(r["nhan"]),
+                relation=str(r["loai_quan_he"]),
+                nodes=tuple(members_by_sc[int(r["ma_sieu_canh"])]),
+                confidence=Confidence(str(r["muc_tin_cay"])),
+                confidence_score=float(r["diem_tin_cay"]),
+                origin=Origin(str(r["nguon_goc"])),
+                rationale=r["giai_thich"],
+                file=r["file"],
+            )
+            for r in sc_rows
+            if members_by_sc[int(r["ma_sieu_canh"])]
+        ]
+
+    def save_arch_snapshot(
+        self,
+        commit_sha: str,
+        arch_json: str,
+        *,
+        created_at: int | None = None,
+        max_keep: int = ARCH_SNAPSHOT_LIMIT,
+    ) -> int:
+        """Lưu ảnh chụp kiến trúc cho `commit_sha` và chỉ giữ tối đa `max_keep` (mặc định 20) bản gần nhất."""
+        sha = (commit_sha or "").strip()
+        if not (40 <= len(sha) <= 64):
+            raise ValueError(f"commit_sha không hợp lệ (cần 40–64 ký tự): {commit_sha!r}")
+        ts = int(time.time()) if created_at is None else int(created_at)
+        self.conn.execute("DELETE FROM anh_chup_kien_truc WHERE commit_sha = ?", (sha,))
+        cur = self.conn.execute(
+            "INSERT INTO anh_chup_kien_truc (commit_sha, tao_luc, kien_truc_json) VALUES (?, ?, ?)",
+            (sha, ts, arch_json),
+        )
+        snap_id = self._rowid(cur)
+        keep = max(1, int(max_keep))
+        self.conn.execute(
+            "DELETE FROM anh_chup_kien_truc WHERE ma_anh_chup NOT IN ("
+            " SELECT ma_anh_chup FROM anh_chup_kien_truc ORDER BY tao_luc DESC, ma_anh_chup DESC LIMIT ?"
+            ")",
+            (keep,),
+        )
+        self._commit()
+        return snap_id
+
+    def list_arch_snapshots(self, *, limit: int = ARCH_SNAPSHOT_LIMIT) -> list[ArchSnapshot]:
+        """Liệt kê ảnh chụp kiến trúc mới nhất trước (tối đa `limit`)."""
+        rows = self.conn.execute(
+            "SELECT ma_anh_chup, commit_sha, tao_luc, kien_truc_json FROM anh_chup_kien_truc"
+            " ORDER BY tao_luc DESC, ma_anh_chup DESC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [
+            ArchSnapshot(
+                id=int(r["ma_anh_chup"]),
+                commit_sha=str(r["commit_sha"]),
+                created_at=int(r["tao_luc"]),
+                arch_json=str(r["kien_truc_json"]),
+            )
+            for r in rows
+        ]
+
+    def get_arch_snapshot(self, commit_sha: str) -> ArchSnapshot | None:
+        """Lấy ảnh chụp kiến trúc theo `commit_sha` đầy đủ hoặc tiền tố duy nhất (>= 7 ký tự)."""
+        sha = (commit_sha or "").strip()
+        if not sha:
+            return None
+        row = self.conn.execute(
+            "SELECT ma_anh_chup, commit_sha, tao_luc, kien_truc_json FROM anh_chup_kien_truc"
+            " WHERE commit_sha = ? ORDER BY tao_luc DESC, ma_anh_chup DESC LIMIT 1",
+            (sha,),
+        ).fetchone()
+        if row is None and 7 <= len(sha) < 40:
+            matches = self.conn.execute(
+                "SELECT ma_anh_chup, commit_sha, tao_luc, kien_truc_json FROM anh_chup_kien_truc"
+                " WHERE commit_sha LIKE ? ORDER BY tao_luc DESC, ma_anh_chup DESC LIMIT 2",
+                (sha + "%",),
+            ).fetchall()
+            if len(matches) == 1:
+                row = matches[0]
+        if row is None:
+            return None
+        return ArchSnapshot(
+            id=int(row["ma_anh_chup"]),
+            commit_sha=str(row["commit_sha"]),
+            created_at=int(row["tao_luc"]),
+            arch_json=str(row["kien_truc_json"]),
+        )
 
     # --- đọc --------------------------------------------------------------------------
     def get_node(self, node_id: str) -> Node | None:
@@ -707,12 +948,26 @@ class GraphStore:
 
     def stats(self) -> dict:
         q = self.conn.execute
+        edges_by_type = {r[0]: r[1] for r in q("SELECT loai_canh, count(*) FROM canh GROUP BY loai_canh")}
+        unresolved = q("SELECT count(*) FROM tham_chieu_chua_phan_giai").fetchone()[0]
+        unresolved_failed = q(
+            "SELECT count(*) FROM tham_chieu_chua_phan_giai WHERE trang_thai = 'that_bai'"
+        ).fetchone()[0]
+        unresolved_calls = q(
+            "SELECT count(*) FROM tham_chieu_chua_phan_giai WHERE loai_tham_chieu = 'CALLS' AND trang_thai = 'that_bai'"
+        ).fetchone()[0]
+        resolved_calls = edges_by_type.get("CALLS", 0)
+        total_calls = resolved_calls + unresolved_calls
+        call_resolution_rate = round(resolved_calls / total_calls, 4) if total_calls > 0 else 1.0
         return {
             "files": q("SELECT count(*) FROM tep").fetchone()[0],
             "nodes_by_kind": {r[0]: r[1] for r in q("SELECT loai_nut, count(*) FROM nut GROUP BY loai_nut")},
-            "edges_by_type": {r[0]: r[1] for r in q("SELECT loai_canh, count(*) FROM canh GROUP BY loai_canh")},
+            "edges_by_type": edges_by_type,
             "languages": {r[0]: r[1] for r in q("SELECT ngon_ngu, count(*) FROM tep GROUP BY ngon_ngu")},
-            "unresolved": q("SELECT count(*) FROM tham_chieu_chua_phan_giai").fetchone()[0],
+            "unresolved": unresolved,
+            "unresolved_ref_count": unresolved_failed,
+            "call_resolution_rate": call_resolution_rate,
+            "hyperedges": q("SELECT count(*) FROM sieu_canh").fetchone()[0],
         }
 
     # --- nội bộ -----------------------------------------------------------------------
@@ -778,18 +1033,23 @@ class GraphStore:
     @staticmethod
     def _stored_edge(r: sqlite3.Row) -> StoredEdge:
         """Hàng gồm cột của `canh` kèm `src_id`, `dst_id`, `ev_file` (xem `_edge_rows`)."""
+        keys = r.keys()
         return StoredEdge(id=r["ma_canh"], file=r["ev_file"], edge=Edge(
             source=r["src_id"], target=r["dst_id"], type=EdgeType(r["loai_canh"]), subtype=r["loai_con"],
             confidence=Confidence(r["muc_tin_cay"]), confidence_score=r["diem_tin_cay"],
-            origin=Origin(r["nguon_goc"]), line=r["dong_bang_chung"], col=r["cot_bang_chung"]))
+            origin=Origin(r["nguon_goc"]), line=r["dong_bang_chung"], col=r["cot_bang_chung"],
+            call_order=r["thu_tu_goi"] if "thu_tu_goi" in keys else None,
+            control_label=r["nhan_dieu_khien"] if "nhan_dieu_khien" in keys else None,
+            rationale=r["giai_thich"] if "giai_thich" in keys else None))
 
     row_to_edge = _stored_edge
 
     @staticmethod
     def _node(r: sqlite3.Row) -> Node:
+        keys = r.keys()
         return Node(id=r["id_nut"], kind=NodeKind(r["loai_nut"]), label=r["nhan"], qualified_name=r["ten_day_du"],
                     language=r["language"], file=r["file"], line_start=r["dong_bat_dau"], line_end=r["dong_ket_thuc"],
                     is_test=bool(r["la_kiem_thu"]), origin=Origin(r["nguon_goc"]), signature=r["chu_ky"],
-                    doc=r["tai_lieu"])
+                    doc=r["tai_lieu"], id_graphify=r["id_graphify"] if "id_graphify" in keys else None)
 
     row_to_node = _node  # dùng cho store/search.py (hàng có thêm cột `file`, `language`)

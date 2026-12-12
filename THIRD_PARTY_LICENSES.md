@@ -7,13 +7,14 @@ Mỗi mục ghi nguồn, giấy phép, commit được dùng và phần nào c�
 - Nguồn: https://github.com/Graphify-Labs/graphify
 - Commit: `16127eb30892f997d758efdd894e5e04264edbbb` (v0.9.120, 2026-11-25; trước 2026-11-26 là `c60eea0`, v0.9.112; trước 2026-11-20 là `86c57be`, v0.9.92)
 - Giấy phép: Apache-2.0; phần đóng góp trước 2026-07-22 còn khả dụng theo MIT. Bản đầy đủ ở `engine/third_party/graphify/` (`LICENSE`, `NOTICE`, `LICENSE-MIT`).
-- Dùng ở: `engine/src/graphify/` (chép nguyên, ghim commit, đóng băng ở v0.9.120, chỉ backport bản vá bảo mật).
+- Dùng ở: `engine/src/graphify/` (bản vendor v0.9.120 đã gỡ đóng băng để nâng cấp/vá lỗi khi cần, giữ cổng `adapters/graphify/` và thông báo Apache-2.0 §4(b)).
 - **Tệp đã sửa đổi hoặc kế thừa so với bản gốc (Apache-2.0 §4(b)):**
   - `engine/src/graphify/extract.py` — tệp vendor đã sửa đổi so với bản gốc: chuyển dòng "AST cache:" sang `stderr` để không làm hỏng JSON của `refresh` và kênh MCP stdio (commit `e484705`); giữ dòng đầu `# Modified by NexGraph contributors, 2026`.
   - `engine/src/graphify/detect.py` — bản vá bảo mật (SEC-02/H-01): ép `-c core.fsmonitor= -c core.hooksPath=/dev/null`, lọc token môi trường khi gọi `git`, và kiểm `_is_unc_path()` trên `core.excludesFile`/`XDG_CONFIG_HOME`; mang dòng đầu `# Modified by NexGraph contributors, 2026`.
   - `engine/src/graphify/export.py` — bản vá bảo mật (SEC-02/H-01): ép `-c core.fsmonitor= -c core.hooksPath=/dev/null` và lọc token môi trường trong `_git_head`; mang dòng đầu `# Modified by NexGraph contributors, 2026`.
   - `engine/src/graphify/extractors/fortran.py` — bản vá bảo mật (H-03): tắt gọi binary `cpp` hệ thống mặc định trên tệp Fortran `.F`/`.F90`, phân tích trực tiếp bằng Tree-sitter; mang dòng đầu `# Modified by NexGraph contributors, 2026`.
   - `engine/src/graphify/tree_html.py` — bản vá bảo mật (SEC-10): thay tải CDN `d3js.org` thiếu SRI bằng đường dẫn ngoại tuyến `/_libs/d3.v7.min.js` kèm fallback an toàn; mang dòng đầu `# Modified by NexGraph contributors, 2026`.
+  - `engine/src/graphify/pg_introspect.py` — bổ sung trình kết nối dự phòng thuần Python `pg8000` (DB-API 2.0) song song `psycopg` cho nội soi lược đồ PostgreSQL; mang dòng đầu `# Modified by NexGraph contributors, 2026`.
   - `engine/src/nexgraph_engine/interfaces/mcp/graphify_view.py` — kế thừa và điều chỉnh hàm hiển thị/truy vấn đồ thị MCP từ `graphify/serve.py` (v0.9.120) sang `SourcePolicy`, SQLite và tuyến PR của NexGraph; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
   - `apps/desktop/src/main/features/graph-pages/pages.ts` — kế thừa và điều chỉnh mẫu trang đồ thị HTML/CSS/JS từ `graphify/exporters/html.py` (v0.9.120) sang giao thức ngoại tuyến `nxpage://` không dùng CDN và CSP chặt; có thông báo bản quyền và ghi chú sửa đổi Apache-2.0 §4(b) ở đầu tệp.
   - `apps/desktop/src/main/features/integrations/integrations.ts` — kế thừa và mở rộng danh sách cấu hình tích hợp đa nền tảng (21 nền tảng) từ quy ước cấu hình của Graphify (v0.9.120, Apache-2.0) cho ứng dụng desktop NexGraph; mang ghi chú sửa đổi Apache-2.0 §4(b).
@@ -318,6 +319,17 @@ SOFTWARE.
 - Commit: `a3b13ceac38dfd0f420e0dd9e94447675e1a4a69`
 - Giấy phép: Apache-2.0. Bản đầy đủ và NOTICE ở `engine/third_party/coderag/`.
 - Dùng ở: `engine/src/nexgraph_engine/analysis/query/context.py` — port ý tưởng hợp nhất xếp hạng Reciprocal Rank Fusion (`retrieval/fusion.py`) và dựng ngữ cảnh theo ngân sách token (`context/builder.py`). Viết lại cho NexGraph, không chép nguyên mã.
+
+## Nguồn ý tưởng thiết kế Clean-room (MIT / Apache-2.0, v0.3.0–v0.3.1)
+
+Các hạng mục dưới đây đều được thiết kế và viết mới hoàn toàn trên kiến trúc Tree-sitter + SQLite của NexGraph, tham khảo ý tưởng kiến trúc công khai từ các dự án giấy phép permissive:
+
+- **Treeweft** — Nguồn: https://github.com/Treeweft/treeweft · Commit: `14bc027387530624da9b2ceba4ed3cdf476523de` · Giấy phép: MIT, Copyright (c) 2026 Rodger Brennan · Dùng ở: `engine/src/nexgraph_engine/indexing/preflight.py` (ước lượng thời gian/RAM lập chỉ mục) và định dạng Markdown gọn cho MCP.
+- **codebase-memory-mcp** — Nguồn: https://github.com/DeusData/codebase-memory-mcp · Commit: `9a4da7a314833d8d965b74612e1f25fef5371861` · Giấy phép: MIT, Copyright (c) 2025 DeusData · Dùng ở: `engine/src/nexgraph_engine/indexing/routes/`, `analysis/global_graph/link.py`, `analysis/flows/build.py` và `analysis/impact/analyze.py` (ý tưởng liên kết xuyên dịch vụ `HTTP_CALLS`/`HANDLES` và chuẩn hóa đường dẫn URL).
+- **Archify** — Nguồn: https://github.com/tt-a1i/archify · Commit: `3ca198d867ce4b616332f846ff66e5c8e5e60f95` · Giấy phép: Apache-2.0 / MIT, Copyright (c) 2026 tt-a1i (Archify) · Dùng ở: `engine/src/nexgraph_engine/analysis/arch/builder.py` và `analysis/arch/delta.py` (ảnh chụp kiến trúc gắn `commit_sha` và đối chiếu Architecture Delta).
+- **Graphiti** — Nguồn: https://github.com/getzep/graphiti · Commit: `a61333edfa14cc483365ed7dd1e287ae6096db6c` · Giấy phép: Apache-2.0 · Dùng ở: `engine/src/nexgraph_engine/analysis/memory/__init__.py` (mô hình bộ nhớ hai trục thời gian `valid_from_commit`, `invalid_at`, `expired_at`, `superseded_by`).
+- **code-graph-rag** — Nguồn: https://github.com/vitali87/code-graph-rag · Commit: `c43008407cfb3b35fd1859f39e625a0fb3b1c760` · Giấy phép: MIT, Copyright (c) 2025 Vitali Avagyan · Dùng ở: `engine/src/nexgraph_engine/analysis/changes/structural_delta.py` (kiểm tra bất biến cấu trúc sau chỉnh sửa: ký hiệu bị xóa, lời gọi treo, đổi chữ ký, vòng import mới).
+- **arch-viewer** — Nguồn: https://github.com/axumquant/arch-viewer · Commit: `5c2cdf1a9093f53f4ddf70480f426b7f4752090b` · Giấy phép: MIT, Copyright (c) 2026 AxumQuant · Dùng ở: `engine/src/nexgraph_engine/analysis/report/health.py` (điểm sức khỏe kiến trúc ngoại tuyến 0–100 và phân loại anti-pattern).
 
 ## Monaco Editor
 
@@ -1470,6 +1482,7 @@ Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engi
 | `opentelemetry-api` | `1.46.1` | Apache-2.0 |
 | `packaging` | `26.3` | Apache-2.0 OR BSD-2-Clause |
 | `pathspec` | `1.1.1` | MPL-2.0 (xem mục riêng & `LICENSES/MPL-2.0.txt`) |
+| `pg8000` | `1.31.8` | BSD-3-Clause |
 | `pillow` | `13.0.0` | MIT-CMU |
 | `pycparser` | `3.12` | BSD-3-Clause |
 | `pydantic` | `2.14.1` | MIT |

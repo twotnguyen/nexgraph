@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { SemanticDialog } from '../overview/SemanticDialog'
-import type { GraphNode, PrDetail, PrFilterOptions, PrList } from '@nexgraph/contracts/graph-types'
+import type { ArchDelta, GraphNode, PrDetail, PrFilterOptions, PrList } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -23,17 +23,68 @@ function NodeItems({ nodes, onOpenNode }: { nodes: GraphNode[]; onOpenNode: (id:
   )
 }
 
-function Review({ d, onOpenNode }: { d: PrDetail; onOpenNode: (id: string) => void }) {
+function Review({ projectId, d, onOpenNode }: { projectId: string; d: PrDetail; onOpenNode: (id: string) => void }) {
   const [copied, setCopied] = useState<Message | null>(null)
+  const [showDelta, setShowDelta] = useState(false)
+  const [archDelta, setArchDelta] = useState<ArchDelta | null>(null)
+  const [deltaBusy, setDeltaBusy] = useState(false)
+  const [deltaErr, setDeltaErr] = useState<Message | null>(null)
   const sel = d.test_selection
   const copy = () => void navigator.clipboard.writeText(d.comment).then(() => setCopied(msg('Đã sao chép'))).catch(() => setCopied(msg('Không truy cập được clipboard')))
+
+  useEffect(() => {
+    void projectId
+    void d.pr.number
+    setShowDelta(false)
+    setArchDelta(null)
+    setDeltaErr(null)
+  }, [projectId, d.pr.number])
+
+  const toggleDelta = async () => {
+    if (showDelta) {
+      setShowDelta(false)
+      return
+    }
+    setShowDelta(true)
+    if (archDelta || !window.nexgraph.arch?.delta) return
+    setDeltaBusy(true)
+    setDeltaErr(null)
+    try {
+      setArchDelta(await window.nexgraph.arch.delta(projectId, { base: d.pr.base }))
+    } catch (e) {
+      setDeltaErr(errorMsg(e))
+    } finally {
+      setDeltaBusy(false)
+    }
+  }
+
   return (
     <section aria-label={vi.prs.review(d.pr.number)}>
       <header className="report-head">
         <h3>{vi.prs.review(d.pr.number)}</h3>
+        <button type="button" onClick={() => void toggleDelta()}>
+          {showDelta ? tr('Ẩn khác biệt kiến trúc') : tr('So với nhánh gốc')}
+        </button>
         <button type="button" onClick={copy}>{vi.prs.copy}</button>
         {copied && <span role="status" className="muted small">{msgText(copied)}</span>}
       </header>
+      {showDelta && (
+        <div className="arch-delta-bar" role="region" aria-label={tr('Khác biệt kiến trúc PR')}>
+          {deltaBusy && <span className="muted">{tr('Đang so sánh kiến trúc…')}</span>}
+          {deltaErr && <span role="alert" className="error">{msgText(deltaErr)}</span>}
+          {archDelta && !deltaBusy && (
+            <>
+              <span className="arch-delta-pill is-added">+{archDelta.summary.added_blocks} {tr('khối')} · +{archDelta.summary.added_links} {tr('cạnh')}</span>
+              <span className="arch-delta-pill is-removed">-{archDelta.summary.removed_blocks} {tr('khối')} · -{archDelta.summary.removed_links} {tr('cạnh')}</span>
+              <span className="arch-delta-pill is-changed">~{archDelta.summary.changed_blocks} {tr('khối')} · ~{archDelta.summary.changed_links} {tr('cạnh')}</span>
+              {archDelta.new_cycle_link && <span className="arch-delta-pill is-cycle">{tr('Phát sinh vòng phụ thuộc mới')}</span>}
+              {archDelta.summary.new_reverse_links > 0 && (
+                <span className="arch-delta-pill is-cycle">{tr('{n} cạnh ngược chiều mới', { n: archDelta.summary.new_reverse_links })}</span>
+              )}
+            </>
+          )}
+        </div>
+      )}
       <p><b>{d.pr.title}</b> <span className="muted small">{vi.prs.meta(d.pr.author, d.pr.branch, d.pr.base)}</span></p>
       <p className="muted small">{vi.prs.notPosted}</p>
       {d.truncated && <p className="warn">{vi.prs.truncatedDetail}</p>}
@@ -213,7 +264,7 @@ export function PrsView({ projectId, onOpenNode }: Props) {
       )}
       {picked != null && detailError && <CanvasState kind="error" message={msgText(detailError)} />}
       {picked != null && !detail && !detailError && <CanvasState kind="loading" message={vi.prs.detailLoading(picked)} />}
-      {detail && <Review d={detail} onOpenNode={onOpenNode} />}
+      {detail && <Review projectId={projectId} d={detail} onOpenNode={onOpenNode} />}
     </div>
   )
 }

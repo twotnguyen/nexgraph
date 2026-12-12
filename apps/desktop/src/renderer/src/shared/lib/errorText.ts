@@ -197,6 +197,7 @@ export const codeErrors: Record<string, string> = {
   bad_checksum: 'Tệp tải về sai mã băm.',
   checksum_missing: 'Thiếu mã băm SHA-256 để xác minh tệp model tải về.',
   checksum_mismatch: 'Mã băm SHA-256 của tệp model tải về không khớp.',
+  unsupported_git_cmd: 'Lệnh Git không nằm trong danh sách cho phép.',
   bad_param: 'Tham số không hợp lệ.',
   bad_peer: 'Máy chia sẻ trả lời không hợp lệ.',
   bad_task: 'Task không hợp lệ.',

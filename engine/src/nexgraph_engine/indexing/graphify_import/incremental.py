@@ -24,7 +24,7 @@ from nexgraph_engine.indexing.graphify_import.paths import has_nul, report_path,
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.indexing.index.discovery import is_test_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
-from nexgraph_engine.storage.store.models import Edge, Node
+from nexgraph_engine.storage.store.models import Edge, Hyperedge, Node
 
 
 @dataclass(frozen=True)
@@ -50,14 +50,16 @@ def changed_files_from_manifest(old: dict | None, new: dict | None) -> list[str]
 def _nodes_of(parsed: ParsedGraph, path: str) -> list[Node]:
     return [Node(id=row.node_id, kind=row.kind, label=row.label, qualified_name=row.qualified_name,
                  file=row.file, line_start=row.line_start, line_end=row.line_end,
-                 is_test=is_test_path(row.file), origin=row.origin, signature=None, doc=row.doc)
+                 is_test=is_test_path(row.file), origin=row.origin, signature=None, doc=row.doc,
+                 id_graphify=(row.gid or "").strip()[:512] or None)
             for row in parsed.nodes if row.file == path]
 
 
 def _edges_of(parsed: ParsedGraph, path: str) -> list[Edge]:
     file_of = {row.node_id: row.file for row in parsed.nodes}
     return [Edge(source=edge.source, target=edge.target, type=edge.type, subtype=edge.subtype,
-                 confidence=edge.confidence, confidence_score=edge.score, origin=edge.origin, line=edge.line)
+                 confidence=edge.confidence, confidence_score=edge.score, origin=edge.origin,
+                 line=edge.line, rationale=edge.rationale)
             for edge in parsed.edges if file_of.get(edge.source) == path]
 
 
@@ -71,6 +73,31 @@ def _node_pks_of(store: GraphStore, paths: list[str]) -> list[int]:
             "SELECT n.ma_nut FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
             f" WHERE t.duong_dan_tuong_doi IN ({','.join('?' * len(part))})", part)]
     return pks
+
+
+def _sync_reloaded_hyperedges(
+    store: GraphStore,
+    parsed: ParsedGraph,
+    reload: set[str],
+    file_of: dict[str, str],
+    resolve_id,
+) -> None:
+    """Cập nhật siêu cạnh liên quan các tệp vừa nạp lại, bảo toàn siêu cạnh của tệp không đổi."""
+    if not parsed.hyperedges:
+        return
+    he_updates: list[Hyperedge] = []
+    for he in parsed.hyperedges:
+        if he.file not in reload and not any(file_of.get(m) in reload for m in he.nodes):
+            continue
+        resolved_members = tuple(m_id for m in he.nodes if (m_id := resolve_id(m)) is not None)
+        if resolved_members:
+            he_updates.append(Hyperedge(
+                id=he.id, label=he.label, relation=he.relation, nodes=resolved_members,
+                confidence=he.confidence, confidence_score=he.confidence_score,
+                origin=he.origin, rationale=he.rationale, file=he.file,
+            ))
+    if he_updates:
+        store.upsert_hyperedges(he_updates)
 
 
 def replace_files(store: GraphStore, changed_paths: list[str], graph_json_path: Path, *,
@@ -156,9 +183,11 @@ def replace_files(store: GraphStore, changed_paths: list[str], graph_json_path: 
                 continue
             edges_to_add.append(Edge(
                 source=src, target=dst, type=edge.type, subtype=edge.subtype,
-                confidence=edge.confidence, confidence_score=edge.score, origin=edge.origin, line=edge.line,
+                confidence=edge.confidence, confidence_score=edge.score, origin=edge.origin,
+                line=edge.line, rationale=edge.rationale,
             ))
         inserted = store.add_edges(edges_to_add)
+        _sync_reloaded_hyperedges(store, parsed, reload, file_of, _resolve_id)
 
         sync_communities(store, parsed, prior)
         enrich_missing_fields(store, root, sorted(reload))

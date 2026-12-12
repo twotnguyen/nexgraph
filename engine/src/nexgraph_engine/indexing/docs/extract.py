@@ -11,6 +11,7 @@ from pathlib import Path
 from nexgraph_engine.adapters.graphify.extract import extract_markdown
 
 from nexgraph_engine.indexing.dart.extractor import FileExtraction
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.core.ids import node_id
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
@@ -50,7 +51,8 @@ def extract_document(rel_path: str, text: str, *, file_id: str) -> FileExtractio
         used.add(nid)
         ids[h["id"]] = nid
         nodes.append(Node(id=nid, kind=NodeKind.DOCUMENT, label=label, qualified_name=label, file=rel_path,
-                          line_start=start, line_end=max(start, end), origin=Origin.AST))
+                          line_start=start, line_end=max(start, end), origin=Origin.AST,
+                          id_graphify=compute_id_graphify(rel_path, label, NodeKind.DOCUMENT)))
 
     edges = [Edge(source=ids[e["source"]], target=ids[e["target"]], type=EdgeType.DEFINES)
              for e in result["edges"]

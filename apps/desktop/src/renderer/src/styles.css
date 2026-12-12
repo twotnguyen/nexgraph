@@ -3613,3 +3613,283 @@ dialog.modal > footer { margin: 12px -12px -12px; }
   gap: 6px;
   margin: 6px 0 10px;
 }
+
+/* --- Wave 2 (v0.3.1): HTTP badges, Health/Audit, Bi-temporal Memory, Risk 4-tier, Verification 4L, Arch Delta --- */
+.flow-http-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--teal) 45%, var(--color-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--teal) 14%, var(--color-surface));
+  color: var(--teal);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.react-flow__edge.http-edge .react-flow__edge-text {
+  fill: var(--teal);
+  font-weight: 600;
+}
+
+.report-audit-grid,
+.report-health-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+.report-audit-tile {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.report-audit-tile strong {
+  font-size: 15px;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+.report-audit-tile span {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.report-health-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.health-score-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.health-score-badge[data-grade='A'],
+.health-score-badge[data-grade='B'] {
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--green) 45%, var(--color-border));
+  color: var(--green);
+}
+.health-score-badge[data-grade='C'] {
+  background: var(--amber-soft);
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--color-border));
+  color: var(--amber);
+}
+.health-score-badge[data-grade='D'],
+.health-score-badge[data-grade='F'] {
+  background: var(--error-soft);
+  border-color: color-mix(in srgb, var(--color-error-red) 45%, var(--color-border));
+  color: var(--color-error-red);
+}
+
+.severity-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.severity-pill[data-severity='high'] {
+  background: var(--error-soft);
+  color: var(--color-error-red);
+}
+.severity-pill[data-severity='medium'] {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.severity-pill[data-severity='low'] {
+  background: var(--accent-soft);
+  color: var(--blue);
+}
+
+.memory-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+.memory-tabs button {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+.memory-tabs button[aria-selected='true'] {
+  background: var(--accent-soft);
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 600;
+}
+.memory-review-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--amber) 50%, var(--color-border));
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.memory-expired-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--panel);
+  color: var(--color-muted);
+  font-size: 10.5px;
+}
+.memory-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+.memory-supersede-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--blue) 40%, var(--color-border));
+  border-radius: 6px;
+  background: var(--accent-soft);
+  font-size: 11.5px;
+}
+
+.risk-card,
+.delta-alert-card,
+.verify-card {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+}
+.delta-alert-card {
+  border-color: color-mix(in srgb, var(--color-error-red) 45%, var(--color-border));
+  background: color-mix(in srgb, var(--error-soft) 75%, var(--color-surface));
+}
+.risk-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.risk-badge[data-level='CRITICAL'] {
+  background: var(--error-soft);
+  border: 1px solid color-mix(in srgb, var(--color-error-red) 55%, var(--color-border));
+  color: var(--color-error-red);
+}
+.risk-badge[data-level='HIGH'] {
+  background: color-mix(in srgb, var(--orange) 16%, var(--color-surface));
+  border: 1px solid color-mix(in srgb, var(--orange) 50%, var(--color-border));
+  color: var(--orange);
+}
+.risk-badge[data-level='MEDIUM'] {
+  background: var(--amber-soft);
+  border: 1px solid color-mix(in srgb, var(--amber) 50%, var(--color-border));
+  color: var(--amber);
+}
+.risk-badge[data-level='LOW'] {
+  background: var(--success-soft);
+  border: 1px solid color-mix(in srgb, var(--green) 45%, var(--color-border));
+  color: var(--green);
+}
+
+.verify-layer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+.verify-layer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.verify-status-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.verify-status-pill[data-status='pass'] {
+  background: var(--success-soft);
+  color: var(--green);
+}
+.verify-status-pill[data-status='warn'] {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.verify-status-pill[data-status='fail'] {
+  background: var(--error-soft);
+  color: var(--color-error-red);
+}
+
+.arch-delta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-raised, var(--color-surface)) 94%, transparent);
+  font-size: 11.5px;
+}
+.arch-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.arch-delta-pill.is-added {
+  background: var(--success-soft);
+  color: var(--green);
+}
+.arch-delta-pill.is-removed,
+.arch-delta-pill.is-cycle {
+  background: var(--error-soft);
+  color: var(--color-error-red);
+}
+.arch-delta-pill.is-changed {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.arch-canvas .react-flow__node.arch-delta-removed .box-node {
+  border-style: dashed;
+  opacity: 0.85;
+}
+.hook-merge-section {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
+}

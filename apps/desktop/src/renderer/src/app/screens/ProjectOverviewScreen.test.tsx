@@ -213,4 +213,12 @@ describe('ProjectOverviewScreen', () => {
     expect(screen.getByText('secret/a.py')).toBeInTheDocument()
     expect(screen.getByText('secret/b.py')).toBeInTheDocument()
   })
+
+  it('W2.3: hiển thị tỷ lệ phân giải lời gọi và số tham chiếu chưa phân giải trên màn Tổng quan', async () => {
+    renderOverview({
+      graph: { stats: vi.fn(async () => ({ ...stats, call_resolution_rate: 0.96, unresolved_ref_count: 4 })) }
+    })
+    expect(await screen.findByText('96%')).toBeInTheDocument()
+    expect(screen.getByText(/Phân giải lời gọi \(4 chưa nối\)/)).toBeInTheDocument()
+  })
 })

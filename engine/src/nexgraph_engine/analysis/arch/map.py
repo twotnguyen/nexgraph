@@ -10,7 +10,7 @@ import posixpath
 import sqlite3
 from collections import Counter, defaultdict
 
-from nexgraph_engine.analysis.arch.builder import UnknownBlock, file_pair_counts
+from nexgraph_engine.analysis.arch.builder import UnknownBlock, file_pair_counts, synced_community_names
 from nexgraph_engine.indexing.graphify_import.mapping import EXTERNAL_FILE, EXTERNAL_LABEL
 
 MAX_EDGES = 5000
@@ -125,6 +125,7 @@ def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int =
 
     node_of, members = _assign_file_nodes(files, chosen, base)
     comm = _file_communities(conn)
+    comm_names = synced_community_names(conn)
     out_nodes = []
     for p, d in sorted(chosen, key=lambda it: (-n_files[it[0]] if it[1] else -1, it[0])):
         nid = f"{'dir' if d else 'file'}:{p}"
@@ -132,8 +133,16 @@ def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int =
         votes = Counter(comm[f] for f in fs if f in comm)
         community = min(votes, key=lambda k: (-votes[k], k)) if votes else None
         label = EXTERNAL_LABEL if p == EXTERNAL_FILE else (p[len(base) + 1:] if base else p)
-        out_nodes.append({"id": nid, "label": label, "kind": "directory" if d else "file", "files": len(fs),
-                          "symbols": sum(symbols[f] for f in fs), "community": community, "drillable": d})
+        out_nodes.append({
+            "id": nid,
+            "label": label,
+            "kind": "directory" if d else "file",
+            "files": len(fs),
+            "symbols": sum(symbols[f] for f in fs),
+            "community": community,
+            "community_label": comm_names.get(community) if community is not None else None,
+            "drillable": d,
+        })
 
     agg: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
     for a, b, t, n in file_pair_counts(conn):
@@ -149,4 +158,5 @@ def build_map(conn: sqlite3.Connection, parent: str | None = None, detail: int =
         edges, truncated = edges[:MAX_EDGES], True
     return {"parent": {"id": parent, "label": base.rsplit("/", 1)[-1]} if parent else None,
             "nodes": out_nodes, "edges": edges, "truncated": truncated,
-            "totals": {"files": len(files), "nodes": len(out_nodes)}}
+            "totals": {"files": len(files), "nodes": len(out_nodes)},
+            "community_labels": {str(cid): name for cid, name in sorted(comm_names.items())}}

@@ -78,10 +78,10 @@ def paths(project_id: str, request: Request, body: PathsBody) -> dict:
 
 
 @router.get("/impact")
-def impact(project_id: str, request: Request, node: str = Query(...)) -> dict:
+def impact(project_id: str, request: Request, node: str = Query(...), include_http: bool = Query(True)) -> dict:
     with open_store(request, project_id) as (store, info):
         try:
-            return model_payload(request, store, info, impact_of(store, node))
+            return model_payload(request, store, info, impact_of(store, node, include_http=include_http))
         except KeyError as exc:
             raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
 

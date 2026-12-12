@@ -1,6 +1,6 @@
 import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
-import type { ArchBlock, ArchEvidence, ArchLink, ArchPattern, ArchView } from '@nexgraph/contracts/graph-types'
+import type { ArchBlock, ArchDelta, ArchEvidence, ArchLink, ArchPattern, ArchView } from '@nexgraph/contracts/graph-types'
 import { layoutDiagram } from './layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
@@ -53,9 +53,33 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const [evidence, setEvidence] = useState<EvidenceState | null>(null)
+  const [deltaMode, setDeltaMode] = useState(false)
+  const [deltaBase, setDeltaBase] = useState('')
+  const [delta, setDelta] = useState<ArchDelta | null>(null)
+  const [deltaLoading, setDeltaLoading] = useState(false)
+  const [deltaError, setDeltaError] = useState<Message | null>(null)
   const current = crumbs[crumbs.length - 1].id
 
   useEffect(() => { onParentChange?.(current ?? undefined) }, [current, onParentChange])
+
+  useEffect(() => {
+    void revision
+    if (!deltaMode || !window.nexgraph.arch?.delta) {
+      setDelta(null)
+      setDeltaError(null)
+      setDeltaLoading(false)
+      return
+    }
+    let alive = true
+    setDeltaLoading(true)
+    setDeltaError(null)
+    const opts = deltaBase.trim() ? { base: deltaBase.trim() } : undefined
+    window.nexgraph.arch.delta(projectId, opts)
+      .then((d) => alive && setDelta(d))
+      .catch((err: unknown) => alive && setDeltaError(errorMsg(err)))
+      .finally(() => alive && setDeltaLoading(false))
+    return () => { alive = false }
+  }, [projectId, revision, deltaMode, deltaBase])
 
   useEffect(() => {
     void initialParent
@@ -88,39 +112,123 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
     const matchedBlocks = activeLayer && resolvedPattern
       ? new Set(laid.view.blocks.filter((b) => isBlockInLayer(b.id, activeLayer, resolvedPattern.layers)).map((b) => b.id))
       : null
-    return {
-      nodes: laid.view.blocks.map((b) => {
-        const isMatch = matchedBlocks ? matchedBlocks.has(b.id) : false
-        const isDimmed = matchedBlocks !== null && !isMatch
-        return {
-          id: b.id,
-          type: 'box',
-          selected: b.id === initialParent,
-          className: matchedBlocks ? (isMatch ? 'arch-block-match' : 'arch-block-dimmed') : undefined,
-          style: matchedBlocks ? { opacity: isDimmed ? 0.3 : 1 } : undefined,
-          position: laid.pos[b.id] ?? { x: 0, y: 0 },
-          initialWidth: BOX_W,
-          initialHeight: BOX_H,
-          data: {
-            label: b.label,
-            sub: b.id === 'file:__(graphify-external)' ? tr('Ngoài dự án') : vi.arch.files(b.size),
-            color: isMatch && activeLayer ? layerColor(activeLayer.role) : blockColor(b.kind),
-            strong: isMatch,
-            size: BOX_W,
-            dashed: b.kind === 'group'
-          }
+    const activeDelta = deltaMode ? delta : null
+    const addedBlocks = new Set(activeDelta?.added_blocks.map((b) => b.id) ?? [])
+    const changedBlocks = new Set(activeDelta?.changed_blocks.map((b) => b.id) ?? [])
+    const addedLinks = new Map((activeDelta?.added_links ?? []).map((l) => [`${l.from}->${l.to}`, l]))
+    const changedLinks = new Map((activeDelta?.changed_links ?? []).map((l) => [`${l.from}->${l.to}`, l]))
+
+    const baseNodes = laid.view.blocks.map((b) => {
+      const isMatch = matchedBlocks ? matchedBlocks.has(b.id) : false
+      const isDimmed = matchedBlocks !== null && !isMatch
+      const isAdded = addedBlocks.has(b.id)
+      const isChanged = changedBlocks.has(b.id)
+      const deltaClass = isAdded ? 'arch-delta-added' : isChanged ? 'arch-delta-changed' : ''
+      const layerClass = matchedBlocks ? (isMatch ? 'arch-block-match' : 'arch-block-dimmed') : ''
+      const className = [layerClass, deltaClass].filter(Boolean).join(' ') || undefined
+      const color = isAdded
+        ? 'var(--green)'
+        : isChanged
+          ? 'var(--amber)'
+          : isMatch && activeLayer ? layerColor(activeLayer.role) : blockColor(b.kind)
+      const tag = isAdded ? tr('mới') : isChanged ? tr('đổi') : undefined
+      return {
+        id: b.id,
+        type: 'box',
+        selected: b.id === initialParent,
+        className,
+        style: matchedBlocks ? { opacity: isDimmed ? 0.3 : 1 } : undefined,
+        position: laid.pos[b.id] ?? { x: 0, y: 0 },
+        initialWidth: BOX_W,
+        initialHeight: BOX_H,
+        data: {
+          label: b.label,
+          sub: b.id === 'file:__(graphify-external)' ? tr('Ngoài dự án') : vi.arch.files(b.size),
+          color,
+          tag,
+          strong: isMatch || isAdded || isChanged,
+          size: BOX_W,
+          dashed: b.kind === 'group'
         }
-      }),
-      edges: laid.view.links.map((l) => {
-        const edge = dotEdge({
-          id: `${l.from}->${l.to}`, source: l.from, target: l.to, label: String(l.count), width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),
-          points: laid.routes[`${l.from}->${l.to}`]
-        })
-        const edgeDimmed = matchedBlocks !== null && !matchedBlocks.has(l.from) && !matchedBlocks.has(l.to)
-        return edgeDimmed ? { ...edge, className: 'arch-edge-dimmed' } : edge
+      }
+    })
+
+    const existingIds = new Set(laid.view.blocks.map((b) => b.id))
+    const maxY = Math.max(0, ...Object.values(laid.pos).map((p) => p.y))
+    const removedNodes = (activeDelta?.removed_blocks ?? [])
+      .filter((b) => !existingIds.has(b.id))
+      .map((b, idx) => ({
+        id: b.id,
+        type: 'box',
+        selected: false,
+        className: 'arch-delta-removed',
+        position: { x: idx * (BOX_W + 32), y: maxY + BOX_H + 56 },
+        initialWidth: BOX_W,
+        initialHeight: BOX_H,
+        data: {
+          label: b.label,
+          sub: vi.arch.files(b.size),
+          color: 'var(--color-error-red)',
+          tag: tr('đã xoá'),
+          strong: false,
+          size: BOX_W,
+          dashed: true
+        }
+      }))
+
+    const baseEdges = laid.view.links.map((l) => {
+      const key = `${l.from}->${l.to}`
+      const added = addedLinks.get(key)
+      const changed = changedLinks.get(key)
+      const isCycleOrRev = Boolean(added && (added.creates_cycle || added.is_reverse))
+      const edgeLabel = added
+        ? `${l.count}${added.creates_cycle ? ` · ${tr('vòng mới')}` : added.is_reverse ? ` · ${tr('ngược chiều')}` : ` · ${tr('mới')}`}`
+        : changed
+          ? `${l.count} (${changed.delta >= 0 ? '+' : ''}${changed.delta})`
+          : String(l.count)
+      const edge = dotEdge({
+        id: key,
+        source: l.from,
+        target: l.to,
+        label: edgeLabel,
+        width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),
+        points: laid.routes[key],
+        ...(isCycleOrRev
+          ? { color: 'var(--color-error-red)', markerColor: '#dc2626', strong: true }
+          : added
+            ? { color: 'var(--green)', markerColor: '#16a34a', strong: true }
+            : changed
+              ? { color: 'var(--amber)', markerColor: '#d97706', strong: true }
+              : {})
       })
+      const edgeDimmed = matchedBlocks !== null && !matchedBlocks.has(l.from) && !matchedBlocks.has(l.to)
+      const deltaEdgeClass = isCycleOrRev ? 'arch-delta-cycle' : added ? 'arch-delta-added' : changed ? 'arch-delta-changed' : ''
+      const className = [edgeDimmed ? 'arch-edge-dimmed' : '', deltaEdgeClass].filter(Boolean).join(' ')
+      return className ? { ...edge, className } : edge
+    })
+
+    const allNodeIds = new Set([...existingIds, ...removedNodes.map((n) => n.id)])
+    const existingEdgeKeys = new Set(laid.view.links.map((l) => `${l.from}->${l.to}`))
+    const removedEdges = (activeDelta?.removed_links ?? [])
+      .filter((l) => allNodeIds.has(l.from) && allNodeIds.has(l.to) && !existingEdgeKeys.has(`${l.from}->${l.to}`))
+      .map((l) => ({
+        ...dotEdge({
+          id: `removed:${l.from}->${l.to}`,
+          source: l.from,
+          target: l.to,
+          label: `${l.count} · ${tr('đã xoá')}`,
+          color: 'var(--color-error-red)',
+          markerColor: '#dc2626',
+          dashed: true
+        }),
+        className: 'arch-delta-removed'
+      }))
+
+    return {
+      nodes: [...baseNodes, ...removedNodes],
+      edges: [...baseEdges, ...removedEdges]
     }
-  }, [laid, initialParent, locale, activeLayer, resolvedPattern])
+  }, [laid, initialParent, locale, activeLayer, resolvedPattern, deltaMode, delta])
 
   const openEvidence = useCallback(
     (link: ArchLink) => {
@@ -162,6 +270,44 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
           )
         })}
       </nav>
+      {laid && (
+        <div className="arch-delta-controls">
+          <button
+            type="button"
+            className="arch-layer-filter-btn"
+            aria-pressed={deltaMode}
+            onClick={() => setDeltaMode((v) => !v)}
+          >
+            {tr('So với commit/nhánh gốc')}
+          </button>
+        </div>
+      )}
+      {deltaMode && (
+        <div className="arch-delta-bar" role="region" aria-label={tr('Khác biệt kiến trúc')}>
+          {laid?.view.snapshots && laid.view.snapshots.length > 0 && (
+            <select aria-label={tr('Mốc so sánh kiến trúc')} value={deltaBase} onChange={(e) => setDeltaBase(e.target.value)}>
+              <option value="">{tr('Mốc gần nhất (tự động)')}</option>
+              {laid.view.snapshots.map((snap) => (
+                <option key={snap.id} value={snap.commit_sha}>{snap.commit_sha.slice(0, 7)}</option>
+              ))}
+            </select>
+          )}
+          {deltaLoading && <span className="muted">{tr('Đang so sánh kiến trúc…')}</span>}
+          {deltaError && <span role="alert" className="error">{msgText(deltaError)}</span>}
+          {delta && !deltaLoading && (
+            <>
+              {delta.base_commit && <span className="mono muted">{delta.base_commit.slice(0, 7)} → {delta.head_commit?.slice(0, 7) ?? 'HEAD'}</span>}
+              <span className="arch-delta-pill is-added">+{delta.summary.added_blocks} {tr('khối')} · +{delta.summary.added_links} {tr('cạnh')}</span>
+              <span className="arch-delta-pill is-removed">-{delta.summary.removed_blocks} {tr('khối')} · -{delta.summary.removed_links} {tr('cạnh')}</span>
+              <span className="arch-delta-pill is-changed">~{delta.summary.changed_blocks} {tr('khối')} · ~{delta.summary.changed_links} {tr('cạnh')}</span>
+              {delta.new_cycle_link && <span className="arch-delta-pill is-cycle">{tr('Phát sinh vòng phụ thuộc mới')}</span>}
+              {delta.summary.new_reverse_links > 0 && (
+                <span className="arch-delta-pill is-cycle">{tr('{n} cạnh ngược chiều mới', { n: delta.summary.new_reverse_links })}</span>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {resolvedPattern && resolvedPattern.layers.length > 0 && laid && laid.view.blocks.length > 0 && (
         <div className="arch-layer-bar" role="toolbar" aria-label={tr('Lọc theo tầng mô hình')}>
           <span className="arch-layer-bar-label">{resolvedPattern.primary_name}</span>

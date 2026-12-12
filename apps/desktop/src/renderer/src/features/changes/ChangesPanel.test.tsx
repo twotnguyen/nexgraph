@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { GraphNode } from '@nexgraph/contracts/graph-types'
-import { emptyChanges } from '../../test-utils'
+import { emptyChanges, emptyVerificationReport, installNexgraph } from '../../test-utils'
 import { ChangesPanel } from './ChangesPanel'
 
 const gnode = (id: string, label: string, over: Partial<GraphNode> = {}): GraphNode => ({
@@ -101,5 +101,79 @@ describe('ChangesPanel', () => {
     rerender(<ChangesPanel {...base} onOpenCode={onOpenCode} changes={full} />)
     await userEvent.click(screen.getAllByRole('button', { name: /Mở mã/ })[0])
     expect(onOpenCode).toHaveBeenCalledWith('lib/services/auth_service.dart', undefined)
+  })
+
+  it('Wave 2: hiện cảnh báo vỡ cấu trúc (Structural Delta), badge rủi ro 4 bậc + unused_axes, Git Coupling và Verify 4 lớp', async () => {
+    const verifyReport = emptyVerificationReport({
+      ok: false,
+      status: 'fail',
+      elapsed_ms: 420,
+      structural_delta: {
+        status: 'fail',
+        issue_count: 1,
+        data: {
+          touched_files: ['src/auth.ts'], removed_symbols: [], renamed_symbols: [],
+          dangling_callers: [{ caller_id: 'src/app.ts::boot#function', caller_label: 'boot', caller_file: 'src/app.ts', line: 14, target_id: 'src/auth.ts::login#function', target_label: 'login', target_file: 'src/auth.ts' }],
+          dangling_importers: [], signature_changes: [], new_import_cycles: [], parse_errors: [], suppressed_files: [], elapsed_ms: 12
+        }
+      },
+      lsp_diagnostics: {
+        status: 'fail', error_count: 1, warning_count: 0,
+        items: [{ file: 'src/app.ts', line: 14, severity: 'error', message: 'Cannot find name login' }]
+      },
+      architecture_rules: { status: 'pass', new_cycles: [], new_reverse_links: [], total_cycles: 0 },
+      targeted_tests: {
+        status: 'warn',
+        tests: [gnode('tests/auth.test.ts::testLogin#test', 'testLogin', { kind: 'test', is_test: true })],
+        test_gaps: [],
+        changed_count: 1,
+        impacted_count: 1
+      }
+    })
+    const verifyRun = vi.fn(async () => verifyReport)
+    installNexgraph({ verify: { run: verifyRun } })
+    const onOpenCode = vi.fn()
+    const onRunTargetedTests = vi.fn()
+    const richChanges = emptyChanges({
+      ...full,
+      structural_delta: verifyReport.structural_delta.data,
+      risk_summary: { level: 'HIGH', direct: 2, impacted: 5, flows: 0, modules: 2, unused_axes: ['no_flows', 'no_tests'] },
+      git_coupling: [{ file_a: 'src/auth.ts', file_b: 'src/session.ts', co_changes: 6, changes_a: 10, changes_b: 8, coupling: 0.6 }]
+    })
+
+    render(
+      <ChangesPanel
+        {...base}
+        projectId="p1"
+        changes={richChanges}
+        callResolutionRate={0.94}
+        unresolvedRefCount={3}
+        onOpenCode={onOpenCode}
+        onRunTargetedTests={onRunTargetedTests}
+      />
+    )
+
+    expect(screen.getByText(/Tỷ lệ phân giải lời gọi: 94%/)).toBeInTheDocument()
+    const deltaAlert = screen.getByRole('alert', { name: 'Cảnh báo vỡ cấu trúc' })
+    expect(deltaAlert).toHaveTextContent('Nơi gọi bị đứt (1)')
+    expect(deltaAlert).toHaveTextContent('boot')
+
+    const riskCard = screen.getByRole('region', { name: 'Mức rủi ro ảnh hưởng' })
+    expect(riskCard).toHaveTextContent('HIGH')
+    expect(riskCard).toHaveTextContent('chưa có luồng (no_flows)')
+    expect(riskCard).toHaveTextContent('chưa có test (no_tests)')
+
+    const couplingRegion = screen.getByRole('region', { name: 'Tệp thường sửa cùng nhau (lịch sử Git)' })
+    expect(couplingRegion).toHaveTextContent('src/auth.ts ↔ src/session.ts')
+    expect(couplingRegion).toHaveTextContent('6 lần · 60%')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Chạy kiểm chứng' }))
+    expect(verifyRun).toHaveBeenCalledWith('p1')
+    expect(await screen.findByText('Cannot find name login')).toBeInTheDocument()
+    const verifyRegion = screen.getByRole('region', { name: 'Kiểm chứng 4 lớp' })
+    await userEvent.click(within(verifyRegion).getByRole('button', { name: 'src/app.ts:14' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/app.ts', 14)
+    await userEvent.click(screen.getByRole('button', { name: 'Chạy nhanh tập test bị ảnh hưởng' }))
+    expect(onRunTargetedTests).toHaveBeenCalledOnce()
   })
 })

@@ -100,6 +100,16 @@ const api: NexGraphApi = {
     map: (pid, opts) => call('graph:map', pid, opts),
     cycles: (pid, limit) => call('graph:cycles', pid, limit)
   },
+  report: {
+    health: (pid) => call('report:health', pid),
+    deadCode: (pid) => call('report:dead-code', pid)
+  },
+  arch: {
+    delta: (pid, opts) => call('arch:delta', pid, opts)
+  },
+  verify: {
+    run: (pid, opts) => call('verify:run', pid, opts)
+  },
   graphPages: {
     status: (pid) => call('graph-pages:status', pid),
     onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb)
@@ -228,7 +238,7 @@ const api: NexGraphApi = {
   },
   exporter: {
     pickDir: (pid) => call('export:pick-dir', pid),
-    run: (pid, format, scope, lang) => call('export:run', pid, format, scope, lang),
+    run: (pid, format, scope, lang, opts) => call('export:run', pid, format, scope, lang, opts),
     push: (pid, req) => call('export:push', pid, req),
     png: (pid, rect) => call('export:png', pid, rect),
     reveal: (pid, path) => call('export:reveal', pid, path)
@@ -238,7 +248,10 @@ const api: NexGraphApi = {
     preview: (pid) => call('hook:preview', pid),
     install: (pid) => call('hook:install', pid),
     uninstall: (pid) => call('hook:uninstall', pid),
-    branch: (pid) => call('hook:branch', pid)
+    branch: (pid) => call('hook:branch', pid),
+    mergeDriverStatus: (pid) => call('hook:merge-driver-status', pid),
+    installMergeDriver: (pid, relPath) => call('hook:merge-driver-install', pid, relPath),
+    uninstallMergeDriver: (pid) => call('hook:merge-driver-uninstall', pid)
   },
   ai: {
     getSettings: (opts) => (opts ? call('ai:get-settings', opts) : call('ai:get-settings')),
@@ -339,7 +352,10 @@ const api: NexGraphApi = {
   },
   memory: {
     recall: (pid, q) => call('memory:recall', pid, q),
-    add: (pid, kind, text, nodeIds) => call('memory:add', pid, kind, text, nodeIds),
+    add: (pid, kind, text, nodeIds, opts) => call('memory:add', pid, kind, text, nodeIds, opts),
+    remember: (pid, kind, text, nodeIds, opts) => call('memory:add', pid, kind, text, nodeIds, opts),
+    update: (pid, id, patch) => call('memory:update', pid, id, patch),
+    remove: (pid, id) => call('memory:remove', pid, id),
     rate: (pid, rating) => call('memory:rate', pid, rating),
     lessons: (pid) => call('memory:lessons', pid)
   },

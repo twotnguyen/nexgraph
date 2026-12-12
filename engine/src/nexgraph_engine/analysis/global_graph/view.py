@@ -10,7 +10,7 @@ from nexgraph_engine.analysis.query.contracts import edge_json, node_json, searc
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 GLOBAL_EXPORT_NAME = "nexgraph-global-graph.json"
-_RELATION = {"member_call": "calls", "import_symbol": "calls", "same_type_as": "same_type_as"}
+_RELATION = {"member_call": "calls", "import_symbol": "calls", "same_type_as": "same_type_as", "http_route": "http_calls"}
 
 
 def search_global(members: list[Member], q: str, limit: int) -> list[dict]:
@@ -30,12 +30,13 @@ def _cross_edge_json(i: int, e: dict) -> dict:
 
 
 def graph_global(members: list[Member], cross: list[dict], limit: int) -> dict:
-    """Graph gộp, tối đa `limit` nút: trước hết hai đầu của cạnh liên repo, phần còn lại chia đều cho các dự án
-    theo bậc cao nhất.
+    """Graph gộp, tối đa `limit` nút (`limit <= 0` = không cắt cho Sigma WebGL): trước hết hai đầu của cạnh liên repo,
+    phần còn lại chia đều cho các dự án theo bậc cao nhất.
 
     Id nút có dạng `<project_id>::<id nút>` để hai dự án không đụng nhau.
     """
-    nodes, edges, truncated = [], [], False
+    nodes, edges, hyperedges, truncated = [], [], [], False
+    uncapped = limit <= 0
     budget = limit
     plan = []
     for m in members:  # nút ép (hai đầu cạnh liên repo) cũng tính vào `limit`
@@ -46,18 +47,22 @@ def graph_global(members: list[Member], cross: list[dict], limit: int) -> dict:
         for node_id in dict.fromkeys(forced):
             with suppress(KeyError):  # cạnh cũ trỏ tới nút đã mất sau lần index mới: bỏ, lần relink sau sẽ dọn
                 forced_pks.append(store.pk_of(node_id))
-        truncated |= len(forced_pks) > budget
-        forced_pks = forced_pks[:max(0, budget)]
-        budget -= len(forced_pks)
+        if not uncapped:
+            truncated |= len(forced_pks) > budget
+            forced_pks = forced_pks[:max(0, budget)]
+            budget -= len(forced_pks)
         plan.append((m, store, forced_pks))
-    per = budget // max(1, len(members))
+    per = budget // max(1, len(members)) if not uncapped else 0
     for m, store, forced_pks in plan:
         candidates = [r[0] for r in m.conn.execute(
             "SELECT ma_nut FROM nut WHERE loai_nut NOT IN ('repository', 'directory')")]
-        truncated |= len(candidates) > per + len(forced_pks)
-        forced_set = set(forced_pks)
-        top = [pk for pk in _top_by_degree(store, candidates, per + len(forced_pks)) if pk not in forced_set]
-        pks = [*forced_pks, *top[:per]]
+        if uncapped:
+            pks = candidates
+        else:
+            truncated |= len(candidates) > per + len(forced_pks)
+            forced_set = set(forced_pks)
+            top = [pk for pk in _top_by_degree(store, candidates, per + len(forced_pks)) if pk not in forced_set]
+            pks = [*forced_pks, *top[:per]]
         keep = set(pks)
         nodes += [{**node_json(n), "id": gid(m.project_id, n.id), "project_id": m.project_id}
                   for n in store.nodes_by_pk(pks)]
@@ -65,11 +70,28 @@ def graph_global(members: list[Member], cross: list[dict], limit: int) -> dict:
             if r["ma_nut_dich"] in keep and r["ma_nut_nguon"] != r["ma_nut_dich"]:
                 e = edge_json(store.row_to_edge(r))
                 edges.append({**e, "source": gid(m.project_id, e["source"]), "target": gid(m.project_id, e["target"])})
+        if pks:
+            kept_local_ids = {n["id"].partition("::")[2] for n in nodes if n["project_id"] == m.project_id}
+            for he in store.list_hyperedges(node_pks=pks):
+                he_nodes = [gid(m.project_id, nid) for nid in he.nodes if nid in kept_local_ids]
+                if he_nodes:
+                    hyperedges.append({
+                        "id": gid(m.project_id, he.id),
+                        "label": he.label,
+                        "relation": he.relation,
+                        "nodes": he_nodes,
+                        "confidence": he.confidence.value,
+                        "confidence_score": he.confidence_score,
+                        "origin": he.origin.value,
+                        "rationale": he.rationale,
+                        "file": he.file,
+                        "project_id": m.project_id,
+                    })
     present = {n["id"] for n in nodes}
     edges += [_cross_edge_json(0, e) for e in cross]
     edges = [{**e, "id": i} for i, e in enumerate(edges, 1) if e["source"] in present and e["target"] in present]
     return {"projects": [{"project_id": m.project_id, "name": m.info.name} for m in members],
-            "nodes": nodes, "edges": edges, "truncated": truncated}
+            "nodes": nodes, "edges": edges, "hyperedges": hyperedges, "truncated": truncated}
 
 
 def _tags(members: list[Member]) -> dict[str, str]:
@@ -93,12 +115,14 @@ def export_global(members: list[Member], cross: list[dict], out_dir: Path) -> di
 
     tags = _tags(members)
     merged, offset, truncated = nx.Graph(), 0, False
+    all_hyperedges: list[dict] = []
     for m in members:
         bg = build_nx(GraphStore(m.conn))
         truncated |= bg.truncated
         for _, _, d in bg.G.edges(data=True):
             d["_src"], d["_tgt"] = d.pop("source"), d.pop("target")  # giữ chiều cạnh qua graph vô hướng
         prefixed = prefix_graph_for_global(bg.G, tags[m.project_id], community_offset=offset)
+        all_hyperedges.extend(prefixed.graph.get("hyperedges") or [])
         cids = [d["community"] for _, d in prefixed.nodes(data=True) if isinstance(d.get("community"), int)]
         offset = max([offset, *(c + 1 for c in cids)])
         merged.update(prefixed)
@@ -106,14 +130,15 @@ def export_global(members: list[Member], cross: list[dict], out_dir: Path) -> di
         a = f"{tags[e['du_an_nguon']]}::{e['id_nut_nguon']}"
         b = f"{tags[e['du_an_dich']]}::{e['id_nut_dich']}"
         if a in merged and b in merged and not merged.has_edge(a, b):
-            merged.add_edge(a, b, relation=_RELATION[e["loai_con"]], confidence="INFERRED",
+            merged.add_edge(a, b, relation=_RELATION.get(e["loai_con"], "calls"),
+                            confidence=e.get("muc_tin_cay") or "INFERRED",
                             confidence_score=e["diem_tin_cay"], context="cross_repo",
                             source_file=e["tep_bang_chung"] or "", weight=1.0, _src=a, _tgt=b,
                             source_location=f"L{e['dong_bang_chung']}" if e["dong_bang_chung"] else "")
     data = json_graph.node_link_data(merged, edges="links")
     for link in data["links"]:
         link["source"], link["target"] = link.pop("_src", link["source"]), link.pop("_tgt", link["target"])
-    data["hyperedges"] = []
+    data["hyperedges"] = all_hyperedges
     # Tệp cũ của người dùng không bị ghi đè: ghi tạm rồi link sang tên mới (GFY-09).
     target = write_new_file(Path(out_dir) / GLOBAL_EXPORT_NAME,
                             lambda path: write_json_atomic(path, data, compact=True))

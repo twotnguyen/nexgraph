@@ -408,6 +408,23 @@ export class LspManager {
     return result
   }
 
+  /** Trả toàn bộ chẩn đoán LSP hiện có cho một thư mục dự án (dùng cho Verification tầng 2). */
+  getDiagnostics(root: string): { file: string; diagnostics: LspDiagnostic[] }[] {
+    const byFile = new Map<string, LspDiagnostic[]>()
+    for (const [key, server] of this.servers) {
+      if (!key.startsWith(`${root}\0`) || server.process.exitCode !== null) continue
+      for (const [file, diags] of server.diagnostics) {
+        if (!diags.length) continue
+        const existing = byFile.get(file)
+        if (existing) existing.push(...diags)
+        else byFile.set(file, [...diags])
+      }
+    }
+    return [...byFile.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([file, diagnostics]) => ({ file, diagnostics }))
+  }
+
   /** Mở tài liệu ngay khi editor nạp tệp để server kịp dựng dự án trước lần F12/gợi ý đầu tiên (như Wu mở buffer). */
   async open(root: string, file: string, text: string): Promise<void> {
     await this.withDoc(root, file, text)

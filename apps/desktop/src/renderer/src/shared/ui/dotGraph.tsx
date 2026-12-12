@@ -157,12 +157,29 @@ export const dotNodeTypes = { dot: DotNode, box: BoxNode }
 export const dotEdgeTypes = { dot: DotEdge, routed: RoutedEdge }
 
 /** Dựng một cạnh: thẳng giữa hai nút, hoặc theo tuyến `points` nếu có. `strong` cho cạnh đang tô (đường đi, luồng). */
-export const dotEdge = (e: { id: string; source: string; target: string; label?: string; width?: number; strong?: boolean; points?: Pt[] }): Edge => {
-  const color = e.strong ? 'var(--magenta)' : EDGE_COLOR
+export const dotEdge = (e: {
+  id: string
+  source: string
+  target: string
+  label?: string
+  width?: number
+  strong?: boolean
+  points?: Pt[]
+  color?: string
+  markerColor?: string
+  dashed?: boolean
+}): Edge => {
+  const color = e.color ?? (e.strong ? 'var(--magenta)' : EDGE_COLOR)
+  const markerColor = e.markerColor ?? (e.strong ? '#e23d94' : EDGE_COLOR)
   return {
     id: e.id, source: e.source, target: e.target, type: e.points ? 'routed' : 'dot', data: { points: e.points }, label: e.label, animated: e.strong,
     // userSpaceOnUse: đầu mũi tên giữ cỡ cố định, không phình theo độ dày cạnh.
-    markerEnd: { type: MarkerType.ArrowClosed, markerUnits: 'userSpaceOnUse', width: 11, height: 11, color: e.strong ? '#e23d94' : EDGE_COLOR },
-    style: { stroke: color, strokeWidth: e.width ?? (e.strong ? 2 : 1.2), '--edge-opacity': e.strong ? 1 : 0.8 } as CSSProperties
+    markerEnd: { type: MarkerType.ArrowClosed, markerUnits: 'userSpaceOnUse', width: 11, height: 11, color: markerColor },
+    style: {
+      stroke: color,
+      strokeWidth: e.width ?? (e.strong ? 2 : 1.2),
+      ...(e.dashed ? { strokeDasharray: '6 4' } : {}),
+      '--edge-opacity': e.strong ? 1 : 0.85
+    } as CSSProperties
   }
 }

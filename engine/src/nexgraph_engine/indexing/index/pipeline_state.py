@@ -188,9 +188,12 @@ def project_code_support(root: Path, *, exclude: list[str] | None = None) -> tup
 
 
 def prefers_legacy_for_auto(root: Path, *, exclude: list[str] | None = None) -> bool:
-    """Chế độ kết hợp mặc định (`auto`): chọn LEGACY khi không có mã ngoài hoặc tệp FULL_SUPPORT chiếm đa số (≥ 50%)."""
-    full_count, other_count = project_code_counts(root, exclude=exclude)
-    return other_count == 0 or full_count >= other_count
+    """Pipeline SQLite thống nhất mặc định (2B — v0.3.1): mọi ngôn ngữ chạy trực tiếp vào SQLite v10
+    không qua tiến trình con `graph.json` trung gian (chế độ `graphify_compat=True` / `NEXGRAPH_PIPELINE=graphify`
+    vẫn giữ nguyên để xuất tương thích Graphify khi người dùng yêu cầu).
+    """
+    del root, exclude
+    return True
 
 
 def has_full_support_files(root: Path, *, exclude: list[str] | None = None) -> bool:

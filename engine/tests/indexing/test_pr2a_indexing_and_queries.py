@@ -185,6 +185,9 @@ def test_alias_import_calls_resolve_python_and_ts(tmp_path, index_project):
 # --- BUG-02 & ENG-10 --------------------------------------------------------------------------------
 
 def test_eng10_auto_routing_uses_majority_not_single_py_file(tmp_path, monkeypatch):
+    """Từ v0.3.1 (2B), đường SQLite thống nhất (`legacy`) là mặc định cho mọi ngôn ngữ;
+    `graphify` chỉ kích hoạt khi bật `graphify_compat=True` hoặc `NEXGRAPH_PIPELINE=graphify`.
+    """
     monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
     go_repo = tmp_path / "go_repo"
     for i in range(10):
@@ -195,7 +198,14 @@ def test_eng10_auto_routing_uses_majority_not_single_py_file(tmp_path, monkeypat
         go_repo, subdir=None, sources=None, include_docs=False,
         include_media=False, include_images=False, include_config=False,
     )
-    assert pipeline == "graphify" and reason is None and compat is False
+    assert pipeline == "legacy" and reason is None and compat is False
+
+    pipeline_compat, reason_compat, compat_flag = choose_index_pipeline(
+        go_repo, subdir=None, sources=None, include_docs=False,
+        include_media=False, include_images=False, include_config=False,
+        graphify_compat=True,
+    )
+    assert pipeline_compat == "graphify" and reason_compat is None and compat_flag is True
 
     py_repo = tmp_path / "py_repo"
     for i in range(5):
@@ -212,18 +222,22 @@ def test_eng10_auto_routing_uses_majority_not_single_py_file(tmp_path, monkeypat
 def test_bug02_readonly_project_indexes_and_builds_pages_in_app_dir_both_pipelines(api, tmp_path, monkeypatch):
     monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
 
-    # 1. Kho Python chỉ đọc (legacy pipeline)
+    # 1. Kho Python chỉ đọc (đường SQLite thống nhất)
     py_root = tmp_path / "ro_py"
     _write(py_root, "app.py", "def helper():\n    return 1\n\ndef main():\n    return helper()\n")
     py_root.chmod(0o555)
 
-    # 2. Kho Go chỉ đọc (Graphify pipeline)
+    # 2. Kho Go chỉ đọc (chế độ tương thích Graphify tường minh)
     go_root = tmp_path / "ro_go"
     _write(go_root, "main.go", "package main\nfunc helper() int { return 1 }\nfunc main() { _ = helper() }\n")
     go_root.chmod(0o555)
 
     try:
         for root, expected_pipeline in ((py_root, "legacy"), (go_root, "graphify")):
+            if expected_pipeline == "graphify":
+                monkeypatch.setenv("NEXGRAPH_PIPELINE", "graphify")
+            else:
+                monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
             opened = api.open(root)
             assert opened["storage"] == "app_dir", opened
             pid = opened["project_id"]

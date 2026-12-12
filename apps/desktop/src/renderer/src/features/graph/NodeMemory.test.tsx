@@ -74,4 +74,46 @@ describe('NodeMemory', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Thêm ghi nhớ' }))
     expect(add).toHaveBeenCalledWith('p1', 'decision', 'Hai nút dùng chung phiên', ['a#file', 'b#file'])
   })
+
+  it('W2.1: bộ nhớ hai trục thời gian — badge Cần rà lại, Xác nhận vẫn đúng, Thay thế, Xoá mềm và tab Lịch sử', async () => {
+    const staleMem = {
+      id: 10, kind: 'decision' as const, text: 'Dùng Redis cache', node_ids: ['a#file'], missing_node_ids: [],
+      outcome: null, created_at: 100, source: 'nguoi_dung' as const,
+      valid_from_commit: 'abc1234567890', trang_thai: 'can_ra_lai' as const, needs_review: true
+    }
+    const expiredMem = {
+      id: 5, kind: 'decision' as const, text: 'Bản cũ memcached', node_ids: ['a#file'], missing_node_ids: [],
+      outcome: null, created_at: 50, source: 'nguoi_dung' as const,
+      trang_thai: 'het_hieu_luc' as const, superseded_by: 10, needs_review: false
+    }
+    const recall = vi.fn(async (_pid: string, q: { includeHistory?: boolean }) => ({
+      node_id: 'a#file', node_exists: true,
+      memories: q.includeHistory ? [staleMem, expiredMem] : [staleMem]
+    }))
+    const update = vi.fn(async () => ({ ...staleMem, trang_thai: 'hieu_luc' as const, needs_review: false }))
+    const remove = vi.fn(async () => ({ deleted: true, id: 10, trang_thai: 'het_hieu_luc' as const }))
+    const add = vi.fn(async () => ({ id: 11, created: true }))
+    installNexgraph({ memory: { recall, update, remove, add } })
+    render(<NodeMemory projectId="p1" nodeId="a#file" />)
+
+    expect(await screen.findByText('Cần rà lại (mã đã đổi)')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Xác nhận vẫn đúng' }))
+    expect(update).toHaveBeenCalledWith('p1', 10, { confirm: true, trang_thai: 'hieu_luc' })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Thay thế' }))
+    expect(screen.getByText('Đang tạo bản mới thay thế ghi nhớ #10')).toBeInTheDocument()
+    const textarea = screen.getByLabelText('Nội dung ghi nhớ')
+    await userEvent.clear(textarea)
+    await userEvent.type(textarea, 'Chuyển sang SQLite cache')
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu bản thay thế' }))
+    expect(add).toHaveBeenCalledWith('p1', 'decision', 'Chuyển sang SQLite cache', ['a#file'], { supersedesId: 10 })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Xoá ghi nhớ #10' }))
+    expect(remove).toHaveBeenCalledWith('p1', 10)
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Lịch sử' }))
+    expect(recall).toHaveBeenLastCalledWith('p1', { node: 'a#file', includeHistory: true })
+    expect(await screen.findByText('Hết hiệu lực')).toBeInTheDocument()
+    expect(screen.getByText(/Thay bởi #10/)).toBeInTheDocument()
+  })
 })

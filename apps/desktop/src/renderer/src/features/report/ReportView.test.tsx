@@ -168,4 +168,85 @@ describe('ReportView', () => {
     await userEvent.click(screen.getByRole('button', { name: 'callee' }))
     expect(p.onOpenNode).toHaveBeenCalledWith('src/b.py::callee#function')
   })
+
+  it('Wave 2: hiện kiểm toán đa cạnh, siêu cạnh, điểm sức khoẻ kiến trúc + anti-patterns và mã chết', async () => {
+    const onOpenCode = vi.fn()
+    installNexgraph({
+      graph: {
+        report: vi.fn(async () => report({
+          diagnostics: {
+            schema_version: 1,
+            node_count: 100,
+            raw_edge_count: 250,
+            hyperedge_count: 2,
+            self_loop_edges: 0,
+            unverified_node_count: 3,
+            unresolved_ref_count: 7,
+            parse_error_count: 0,
+            directed_unique_endpoint_pairs: 210,
+            directed_same_endpoint_collapsed_edges: 40,
+            undirected_unique_endpoint_pairs: 200,
+            undirected_same_endpoint_collapsed_edges: 50,
+            same_endpoint_group_count: 12,
+            relation_variant_groups: 5,
+            source_location_variant_groups: 7,
+            top_examples: [{ source: 'src/a.py::fnA#function', target: 'src/b.py::fnB#function', edge_count: 4, relations: ['CALLS', 'IMPORTS'], lines: [10, 20] }]
+          },
+          hyperedge_count: 1,
+          hyperedges: [{
+            id: 'he:checkout', label: 'Luồng thanh toán', relation: 'COORDINATES',
+            nodes: ['src/a.py::fnA#function', 'src/b.py::fnB#function'],
+            confidence: 'INFERRED', confidence_score: 0.85, origin: 'llm', rationale: 'Cùng xử lý đơn hàng', file: 'src/a.py'
+          }]
+        }))
+      },
+      report: {
+        health: vi.fn(async () => ({
+          score: 82,
+          grade: 'B' as const,
+          metrics: {
+            total_files: 20, total_symbols: 100, cycle_count: 1, cycle_file_ratio: 0.1, avg_cohesion: 0.65,
+            god_node_count: 1, god_node_ratio: 0.01, orphan_module_count: 0, orphan_module_ratio: 0, dead_code_count: 2, dead_code_ratio: 0.02
+          },
+          breakdown: {
+            cycles: { score: 85, penalty: 15, weight: 0.25 },
+            cohesion: { score: 80, penalty: 20, weight: 0.2 },
+            god_nodes: { score: 90, penalty: 10, weight: 0.2 },
+            orphan_modules: { score: 100, penalty: 0, weight: 0.15 },
+            dead_code: { score: 92, penalty: 8, weight: 0.2 }
+          },
+          anti_patterns: [{ kind: 'god_node', severity: 'high' as const, title: 'Nút quá tải', message: 'OrderService quá nhiều liên kết', file: 'src/order.ts', line: 15, node_id: 'src/order.ts::OrderService#class' }]
+        })),
+        deadCode: vi.fn(async () => ({
+          items: [{ node_id: 'src/legacy.ts::oldFn#function', label: 'oldFn', qualified_name: 'oldFn', kind: 'function', file: 'src/legacy.ts', line_start: 8, line_end: 14, reason: 'in-degree 0' }],
+          total: 1,
+          scanned_symbols: 100,
+          filtered_out: { tests_and_entrypoints: 10, exported: 20, overrides: 5, implements_and_builtins: 4 }
+        }))
+      }
+    })
+    const p = props()
+    render(<ReportView {...p} onOpenCode={onOpenCode} />)
+
+    const audit = await screen.findByRole('region', { name: 'Kiểm toán đa cạnh & toàn vẹn' })
+    expect(audit).toHaveTextContent('12')
+    expect(audit).toHaveTextContent('40')
+    expect(audit).toHaveTextContent('7')
+    await userEvent.click(screen.getByText('Top 1 cặp nút đa quan hệ'))
+    await userEvent.click(screen.getAllByRole('button', { name: 'fnA' })[0])
+    expect(p.onOpenNode).toHaveBeenCalledWith('src/a.py::fnA#function')
+
+    await userEvent.click(screen.getByText('Quan hệ nhóm (Siêu cạnh) (1)'))
+    expect(screen.getByText('Luồng thanh toán')).toBeInTheDocument()
+
+    const healthRegion = await screen.findByRole('region', { name: 'Điểm sức khoẻ kiến trúc' })
+    expect(healthRegion).toHaveTextContent('82/100')
+    expect(healthRegion).toHaveTextContent('(B)')
+    await userEvent.click(screen.getByRole('button', { name: 'src/order.ts:15' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/order.ts', 15)
+
+    await userEvent.click(await screen.findByText(/Mã chết tiềm năng \(1 \/ 100 symbol quét\)/))
+    await userEvent.click(screen.getByRole('button', { name: 'oldFn' }))
+    expect(onOpenCode).toHaveBeenLastCalledWith('src/legacy.ts', 8)
+  })
 })

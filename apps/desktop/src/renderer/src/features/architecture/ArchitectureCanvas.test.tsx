@@ -185,4 +185,38 @@ describe('ArchitectureCanvas', () => {
     await userEvent.click(within(bar).getByRole('button', { name: 'Tất cả' }))
     expect(nodeByText('test').closest('.react-flow__node')).not.toHaveClass('arch-block-dimmed')
   })
+
+  it('W2.5: bật chế độ So với commit/nhánh gốc gọi arch.delta và tô khối mới/xoá + cảnh báo vòng mới', async () => {
+    const deltaFn = vi.fn(async () => ({
+      base_commit: '1111111111111111111111111111111111111111',
+      head_commit: '2222222222222222222222222222222222222222',
+      base_source: 'snapshot' as const,
+      head_source: 'current' as const,
+      added_blocks: [block('dir:lib', 'lib', 'directory', 8)],
+      removed_blocks: [block('dir:legacy', 'legacy', 'directory', 2)],
+      changed_blocks: [],
+      added_links: [{ from: 'dir:test', to: 'dir:lib', count: 3, types: { CALLS: 3 }, is_reverse: true, creates_cycle: true }],
+      removed_links: [],
+      changed_links: [],
+      new_reverse_links: [{ from: 'dir:test', to: 'dir:lib', count: 3, types: { CALLS: 3 }, is_reverse: true, creates_cycle: true }],
+      new_cycle_link: true,
+      summary: { added_blocks: 1, removed_blocks: 1, changed_blocks: 0, added_links: 1, removed_links: 0, changed_links: 0, new_reverse_links: 1, new_cycle_links: 1 }
+    }))
+    installNexgraph({
+      graph: { architecture: vi.fn(async () => ROOT), archEvidence: vi.fn(async () => []) },
+      arch: { delta: deltaFn }
+    })
+    render(<div style={{ width: 900, height: 600 }}><ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} /></div>)
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+
+    await userEvent.click(screen.getByRole('button', { name: 'So với commit/nhánh gốc' }))
+    expect(deltaFn).toHaveBeenCalledWith('p1', undefined)
+    const bar = await screen.findByRole('region', { name: 'Khác biệt kiến trúc' })
+    expect(bar).toHaveTextContent('+1 khối · +1 cạnh')
+    expect(bar).toHaveTextContent('-1 khối · -0 cạnh')
+    expect(bar).toHaveTextContent('Phát sinh vòng phụ thuộc mới')
+    expect(bar).toHaveTextContent('1 cạnh ngược chiều mới')
+    expect(nodeByText('lib').closest('.react-flow__node')).toHaveClass('arch-delta-added')
+    expect(nodeByText('legacy').closest('.react-flow__node')).toHaveClass('arch-delta-removed')
+  })
 })

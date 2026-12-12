@@ -1,27 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { GlobalGraph, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
+import type { GlobalGraph, GlobalSearchHit, MapEdge, MapNode } from '@nexgraph/contracts/graph-types'
 import { GraphCanvas } from '../../features/graph/GraphCanvas'
 import { kindLabel } from '../../features/graph/kindStyle'
+import { SigmaView } from '../../features/map/SigmaView'
 import { Icon } from '../../shared/ui/icons'
 import { tr, vi } from '../../i18n/strings'
+import { formatNumber } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import './global-view.css'
 import { errorMsg } from '../../shared/lib/errorText'
 
-const LIMIT = 300 // overlay xếp lớp bằng ELK: giữ đồ thị gộp vừa phải
+const FALLBACK_ELK_LIMIT = 300
+const isHttpType = (t: string): boolean => t === 'HTTP_CALLS' || t === 'HANDLES'
 
 interface Props {
   projectIds: string[]
   onBack: () => void
 }
 
-/** "Xem chung" (W8): đồ thị gộp chỉ đọc của nhiều dự án trong graph chung, tìm kiếm chung và xuất graph.json gộp. */
+/** "Xem chung" (W8 + Wave 2 2D): đồ thị gộp đa kho WebGL Sigma (không giới hạn 300 nút), nổi bật cạnh HTTP_CALLS/HANDLES xuyên repo. */
 export function GlobalViewScreen({ projectIds, onBack }: Props) {
   const [graph, setGraph] = useState<GlobalGraph | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<GlobalSearchHit[] | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
+  const [selectedEdge, setSelectedEdge] = useState<{ source: string; target: string } | null>(null)
+  const [crossOnly, setCrossOnly] = useState(false)
+  const [httpOnly, setHttpOnly] = useState(false)
+  const [webglUnsupported, setWebglUnsupported] = useState(false)
   const [notice, setNotice] = useState<Message | null>(null)
   const [exporting, setExporting] = useState(false)
   const key = projectIds.join(',')
@@ -33,7 +40,9 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
     let alive = true
     setGraph(null)
     setError(null)
-    window.nexgraph.globalGraph.graph(projectIdsRef.current, LIMIT).then(
+    setFocus(null)
+    setSelectedEdge(null)
+    window.nexgraph.globalGraph.graph(projectIdsRef.current).then(
       (g) => { if (alive) setGraph(g) },
       (err: unknown) => { if (alive) setError(errorMsg(err)) })
     return () => { alive = false }
@@ -74,10 +83,64 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
     }
   }
 
-  // Cùng một đối tượng giữa các lần vẽ: GraphCanvas xếp lại bố cục mỗi khi overlay đổi.
-  const overlay = useMemo(() => graph && { nodes: graph.nodes, edges: graph.edges }, [graph])
+  const projectNames = useMemo(() => new Map((graph?.projects ?? []).map((p) => [p.project_id, p.name])), [graph])
+  const projectIndex = useMemo(() => new Map((graph?.projects ?? []).map((p, idx) => [p.project_id, idx])), [graph])
+
+  const mapNodes = useMemo<MapNode[]>(() => {
+    if (!graph) return []
+    return graph.nodes.map((n) => ({
+      id: n.id,
+      label: n.label,
+      kind: 'file',
+      files: 1,
+      symbols: 1,
+      community: projectIndex.get(n.project_id) ?? null,
+      drillable: false
+    }))
+  }, [graph, projectIndex])
+
+  const aggregatedEdges = useMemo(() => {
+    if (!graph) return { all: [] as MapEdge[], filtered: [] as MapEdge[] }
+    const pack = (edges: typeof graph.edges): MapEdge[] => {
+      const byPair = new Map<string, MapEdge>()
+      for (const e of edges) {
+        const k = `${e.source}\0${e.target}`
+        const existing = byPair.get(k)
+        if (existing) {
+          existing.weight += 1
+          existing.types[e.type] = (existing.types[e.type] ?? 0) + 1
+        } else {
+          byPair.set(k, { source: e.source, target: e.target, weight: 1, types: { [e.type]: 1 } })
+        }
+      }
+      return [...byPair.values()]
+    }
+    const all = pack(graph.edges)
+    const filteredRaw = graph.edges.filter((e) => {
+      if (crossOnly && !e.cross_repo) return false
+      if (httpOnly && !isHttpType(e.type)) return false
+      return true
+    })
+    return { all, filtered: crossOnly || httpOnly ? pack(filteredRaw) : all }
+  }, [graph, crossOnly, httpOnly])
+
+  const fallbackOverlay = useMemo(() => {
+    if (!graph) return null
+    const kept = graph.nodes.slice(0, FALLBACK_ELK_LIMIT)
+    const keptIds = new Set(kept.map((n) => n.id))
+    const edges = graph.edges.filter((e) => keptIds.has(e.source) && keptIds.has(e.target) && (!crossOnly || e.cross_repo) && (!httpOnly || isHttpType(e.type)))
+    return { nodes: kept, edges }
+  }, [graph, crossOnly, httpOnly])
+
+  const focusedNode = useMemo(() => (focus && graph ? graph.nodes.find((n) => n.id === focus) ?? null : null), [focus, graph])
+  const focusedEdgeDetails = useMemo(() => {
+    if (!selectedEdge || !graph) return []
+    return graph.edges.filter((e) => e.source === selectedEdge.source && e.target === selectedEdge.target)
+  }, [selectedEdge, graph])
+
   const names = graph?.projects.map((p) => p.name).join(', ')
   const cross = graph?.edges.filter((e) => e.cross_repo).length ?? 0
+  const httpCount = graph?.edges.filter((e) => isHttpType(e.type)).length ?? 0
   return (
     <main className="screen global-wu">
       <header className="global-head">
@@ -85,7 +148,15 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
         <Icon name="graph" size={14} />
         <h1>{vi.globalGraph.view}</h1>
         <span className="global-names" title={names}>{names ? `${names} · ${vi.globalGraph.readOnly}` : vi.globalGraph.readOnly}</span>
-        <span className="global-count">{graph ? vi.globalGraph.crossEdges(cross) : vi.globalGraph.loading}</span>
+        {graph && (
+          <span className="global-count">
+            {tr('{n} nút', { n: formatNumber(graph.nodes.length) })} · {vi.globalGraph.crossEdges(cross)}
+          </span>
+        )}
+        {!graph && <span className="global-count">{vi.globalGraph.loading}</span>}
+        {httpCount > 0 && (
+          <span className="global-http-badge">{tr('{n} cạnh HTTP', { n: formatNumber(httpCount) })}</span>
+        )}
         <button type="button" className="global-export" onClick={() => void copyGlobalMcp()}>
           <Icon name="plug" size={14} /> {tr('Sao chép cấu hình MCP toàn cục (--global --data-dir)')}
         </button>
@@ -101,10 +172,45 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
                 value={q} onChange={(e) => setQ(e.target.value)} />
             </label>
           </form>
+          <div className="global-filters" role="group" aria-label={tr('Lọc cạnh đồ thị chung')}>
+            <label className="small">
+              <input type="checkbox" checked={crossOnly} onChange={(e) => setCrossOnly(e.target.checked)} />
+              {' '}{tr('Chỉ cạnh liên repo')}
+            </label>
+            <label className="small">
+              <input type="checkbox" checked={httpOnly} onChange={(e) => setHttpOnly(e.target.checked)} />
+              {' '}{tr('Chỉ cạnh HTTP')}
+            </label>
+          </div>
           {error && <p role="alert" className="inline-message error">{msgText(error)}</p>}
           {notice && <p role="status" className="inline-message">{msgText(notice)}</p>}
           {graph?.truncated && <p className="global-note">{vi.globalGraph.truncated}</p>}
           {graph && graph.skipped.length > 0 && <p className="global-note">{vi.globalGraph.skipped(graph.skipped.length)}</p>}
+          {focusedNode && (
+            <section className="global-detail" aria-label={tr('Chi tiết nút đang chọn')}>
+              <b>{focusedNode.label}</b>
+              <span className="muted small">
+                {projectNames.get(focusedNode.project_id) ?? focusedNode.project_id} · {kindLabel(focusedNode.kind)}
+              </span>
+              {focusedNode.file && (
+                <span className="mono muted small">
+                  {focusedNode.file}{focusedNode.line_start ? `:${focusedNode.line_start}` : ''}
+                </span>
+              )}
+            </section>
+          )}
+          {focusedEdgeDetails.length > 0 && (
+            <section className="global-detail" aria-label={tr('Chi tiết cạnh đang chọn')}>
+              {focusedEdgeDetails.map((e) => (
+                <div key={`${e.id}:${e.type}`} className="global-edge-row">
+                  <span className={isHttpType(e.type) ? 'flow-http-badge' : 'kind'}>
+                    {isHttpType(e.type) ? `HTTP · ${e.type}` : e.type}
+                  </span>
+                  {e.cross_repo && <span className="muted small">{tr('Liên repo')}</span>}
+                </div>
+              ))}
+            </section>
+          )}
           {hits && hits.length === 0 && <p className="global-note">{vi.globalGraph.noHits}</p>}
           {hits && hits.length > 0 && (
             <ul className="global-hits">
@@ -123,8 +229,26 @@ export function GlobalViewScreen({ projectIds, onBack }: Props) {
           )}
         </aside>
         <div className="global-canvas">
-          {overlay && <GraphCanvas projectId={key} startNodeId="" overlay={overlay}
-            highlights={focus ? { [focus]: 'current' } : undefined} />}
+          {graph && !webglUnsupported && (
+            <SigmaView
+              nodes={mapNodes}
+              edges={aggregatedEdges.all}
+              visibleEdges={aggregatedEdges.filtered}
+              focusNodeId={focus}
+              onNodeClick={(id) => { setFocus(id); setSelectedEdge(null) }}
+              onEdgeClick={(source, target) => setSelectedEdge({ source, target })}
+              onStageClick={() => { setFocus(null); setSelectedEdge(null) }}
+              onUnsupported={() => setWebglUnsupported(true)}
+            />
+          )}
+          {graph && webglUnsupported && fallbackOverlay && (
+            <GraphCanvas
+              projectId={key}
+              startNodeId=""
+              overlay={fallbackOverlay}
+              highlights={focus ? { [focus]: 'current' } : undefined}
+            />
+          )}
         </div>
       </div>
     </main>

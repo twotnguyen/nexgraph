@@ -8,7 +8,7 @@ def test_report_excludes_tests_and_files(copy_fixture, index_project):
     store, _, _ = index_project(root)
     r = report_json(store, root)
     assert set(r) == {"god_nodes", "communities", "surprising", "questions", "benchmark", "truncated",
-                      "warnings", "cycles", "freshness", "gaps"}
+                      "warnings", "cycles", "freshness", "gaps", "diagnostics", "hyperedge_count", "hyperedges"}
     assert r["god_nodes"] and all(not g["node"]["is_test"] and g["node"]["kind"] != "file" for g in r["god_nodes"])
     assert r["god_nodes"] == sorted(r["god_nodes"], key=lambda g: -g["degree"])
     assert all(c["id"].startswith("com:") for c in r["communities"])

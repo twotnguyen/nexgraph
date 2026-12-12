@@ -1,13 +1,70 @@
 import { app, dialog } from 'electron'
 import type {
-  AnswerRating, AskOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryKind, MemoryQuery,
-  NeighborQuery, PathsOptions, PrFilterOptions, SourceAddOptions
+  AnswerRating, ArchDeltaOptions, AskOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
+  MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, SourceAddOptions, VerifyOptions
 } from '@nexgraph/contracts/graph-types'
+import { EngineApiError } from '../../platform/engine/api'
 import type { IpcContext } from '../../platform/ipc-context'
+import { collectProjectLspDiagnostics } from '../lsp/ipc'
 
-/** Truy vấn đồ thị qua engine, cùng nguồn ngoài (W6), bộ nhớ làm việc (W10), graph chung (W8) và pull request (W7). */
+const MEMORY_STATUSES = new Set<MemoryStatus>(['hieu_luc', 'can_ra_lai', 'het_hieu_luc'])
+const MAX_VERIFY_FILES = 500
+
+function sanitizeArchDeltaOpts(opts?: ArchDeltaOptions): ArchDeltaOptions | undefined {
+  if (!opts || typeof opts !== 'object') return undefined
+  const out: ArchDeltaOptions = {}
+  if (typeof opts.base === 'string' && opts.base.trim()) out.base = opts.base.trim().slice(0, 256)
+  if (typeof opts.head === 'string' && opts.head.trim()) out.head = opts.head.trim().slice(0, 256)
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeMemoryAddOpts(opts?: MemoryAddOptions): MemoryAddOptions | undefined {
+  if (!opts || typeof opts !== 'object') return undefined
+  if (opts.supersedesId === undefined || opts.supersedesId === null) return undefined
+  if (!Number.isSafeInteger(opts.supersedesId) || opts.supersedesId < 1) {
+    throw new EngineApiError(400, 'bad_param', 'ID ghi nhớ thay thế không hợp lệ')
+  }
+  return { supersedesId: opts.supersedesId }
+}
+
+function sanitizeMemoryPatch(patch: MemoryPatch): MemoryPatch {
+  if (!patch || typeof patch !== 'object') {
+    throw new EngineApiError(400, 'bad_param', 'Dữ liệu cập nhật ghi nhớ không hợp lệ')
+  }
+  const out: MemoryPatch = {}
+  if (patch.text !== undefined) {
+    if (typeof patch.text !== 'string') throw new EngineApiError(400, 'bad_param', 'Nội dung ghi nhớ không hợp lệ')
+    out.text = patch.text
+  }
+  if (patch.trang_thai !== undefined) {
+    if (!MEMORY_STATUSES.has(patch.trang_thai)) throw new EngineApiError(400, 'bad_param', 'Trạng thái ghi nhớ không hợp lệ')
+    out.trang_thai = patch.trang_thai
+  }
+  if (patch.confirm !== undefined) {
+    if (typeof patch.confirm !== 'boolean') throw new EngineApiError(400, 'bad_param', 'Cờ xác nhận không hợp lệ')
+    out.confirm = patch.confirm
+  }
+  return out
+}
+
+function sanitizeVerifyFiles(files: unknown): string[] | undefined {
+  if (files === undefined) return undefined
+  if (!Array.isArray(files) || files.length > MAX_VERIFY_FILES) {
+    throw new EngineApiError(400, 'bad_param', 'Danh sách tệp cần kiểm chứng không hợp lệ')
+  }
+  const out: string[] = []
+  for (const item of files) {
+    if (typeof item !== 'string' || !item.trim() || item.includes('\0') || item.length > 2048) {
+      throw new EngineApiError(400, 'bad_param', 'Đường dẫn tệp cần kiểm chứng không hợp lệ')
+    }
+    out.push(item)
+  }
+  return out
+}
+
+/** Truy vấn đồ thị qua engine, cùng nguồn ngoài (W6), bộ nhớ làm việc (W10), graph chung (W8), pull request (W7) và Verification 4 lớp (2D). */
 export function registerGraphIpc(ctx: IpcContext): void {
-  const { on, api, getWindow } = ctx
+  const { on, onFrom, api, getWindow } = ctx
   on('graph:stats', (pid: string) => api().stats(pid))
   on('graph:neighbors', (pid: string, q: NeighborQuery) => api().neighbors(pid, q))
   on('graph:node', (pid: string, id: string) => api().getNode(pid, id))
@@ -16,8 +73,20 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:architecture', (pid: string, parent?: string) => api().architecture(pid, parent))
   on('graph:arch-evidence', (pid: string, from: string, to: string, limit?: number) => api().archEvidence(pid, from, to, limit))
   on('graph:arch-pattern', (pid: string, lang?: 'vi' | 'en') => api().archPattern(pid, lang))
+  on('arch:delta', (pid: string, opts?: ArchDeltaOptions) => api().archDelta(pid, sanitizeArchDeltaOpts(opts)))
   on('engine:tools', () => api().tools())
   on('graph:report', (pid: string, lang?: 'vi' | 'en') => api().report(pid, lang))
+  on('report:health', (pid: string) => api().reportHealth(pid))
+  on('report:dead-code', (pid: string) => api().reportDeadCode(pid))
+  onFrom('verify:run', async (owner, pid: string, opts?: VerifyOptions) => {
+    const files = sanitizeVerifyFiles(opts?.files)
+    const lspDiagnostics = collectProjectLspDiagnostics(pid, owner)
+    return api().verify(pid, {
+      ...(files ? { files } : {}),
+      lsp_diagnostics: lspDiagnostics,
+      ...(typeof opts?.includeHttp === 'boolean' ? { include_http: opts.includeHttp } : {})
+    })
+  })
   on('graph:explain', (pid: string, nodeId: string, opts?: ExplainOptions) => api().explain(pid, nodeId, opts))
   on('graph:section', (pid: string, nodeId: string) => api().section(pid, nodeId))
   on('graph:paths', (pid: string, ids: string[], o?: PathsOptions) => api().paths(pid, ids, o))
@@ -38,9 +107,12 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('sources:add', async (pid: string, url: string, opts?: SourceAddOptions) => ({ jobId: (await api().addSource(pid, url, opts)).job_id }))
   on('sources:remove', (pid: string, name: string) => api().removeSource(pid, name))
 
-  // Bộ nhớ làm việc (W10): mọi ghi đi qua engine, engine giữ khoá ghi của dự án.
+  // Bộ nhớ làm việc (W10 / W2.1 bi-temporal): mọi ghi đi qua engine, engine giữ khoá ghi của dự án.
   on('memory:recall', (pid: string, q: MemoryQuery) => api().recallMemory(pid, q))
-  on('memory:add', (pid: string, kind: MemoryKind, text: string, nodeIds: string[]) => api().addMemory(pid, kind, text, nodeIds))
+  on('memory:add', (pid: string, kind: MemoryKind, text: string, nodeIds: string[], opts?: MemoryAddOptions) =>
+    api().addMemory(pid, kind, text, nodeIds, sanitizeMemoryAddOpts(opts)))
+  on('memory:update', (pid: string, id: number, patch: MemoryPatch) => api().updateMemory(pid, id, sanitizeMemoryPatch(patch)))
+  on('memory:remove', (pid: string, id: number) => api().removeMemory(pid, id))
   on('memory:rate', (pid: string, rating: AnswerRating) => api().rateAnswer(pid, rating))
   on('memory:lessons', (pid: string) => api().lessons(pid))
   // Graph chung nhiều repo (W8): thư mục xuất chọn ở main, renderer không gửi path.

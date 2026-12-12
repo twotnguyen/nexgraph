@@ -438,7 +438,7 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
     nodes = [
         Node(id=ids[gid], kind=qnames[gid][1], label=qnames[gid][0].split(".")[-1], qualified_name=qnames[gid][0],
              file=rel_path, line_start=_line(raw[gid].get("source_location")) or 1, line_end=end[gid],
-             is_test=is_test, origin=Origin.AST)
+             is_test=is_test, origin=Origin.AST, id_graphify=(gid or "").strip()[:512] or None)
         for gid in raw if gid not in merged
     ]
     lines = source_bytes.decode("utf-8", errors="replace").splitlines()

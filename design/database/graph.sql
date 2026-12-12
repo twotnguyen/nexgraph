@@ -2,7 +2,7 @@
 -- Lược đồ theo docs/srs/csdl/2026-10-24-nexgraph-csdl-chuan-hoa.md. Số RBn là mã ràng buộc toàn vẹn ở tài liệu đó.
 -- Mỗi kết nối phải chạy: PRAGMA foreign_keys = ON;  (SQLite tắt mặc định, không lưu trong tệp)
 
-PRAGMA user_version = 9;
+PRAGMA user_version = 10;
 
 -- 1. DU_AN ---------------------------------------------------------------
 CREATE TABLE du_an (
@@ -120,6 +120,7 @@ CREATE TABLE nut (
     tai_lieu      TEXT,
     ma_tep        INTEGER REFERENCES tep (ma_tep) ON DELETE CASCADE,
     ma_khoi       INTEGER REFERENCES khoi_kien_truc (ma_khoi) ON DELETE SET NULL,
+    id_graphify   TEXT    CHECK (id_graphify IS NULL OR length(id_graphify) BETWEEN 1 AND 512),
     CHECK (dong_bat_dau IS NULL OR dong_ket_thuc IS NULL OR dong_ket_thuc >= dong_bat_dau),
     CHECK (loai_nut NOT IN ('class', 'mixin', 'enum', 'extension', 'function', 'method',
                             'test', 'widget', 'screen', 'route')
@@ -132,6 +133,7 @@ CREATE INDEX idx_nut_tep  ON nut (ma_tep, dong_bat_dau);
 CREATE INDEX idx_nut_loai ON nut (loai_nut);
 CREATE INDEX idx_nut_khoi ON nut (ma_khoi);
 CREATE INDEX idx_nut_nhan ON nut (nhan);
+CREATE INDEX idx_nut_id_graphify ON nut (id_graphify);
 
 -- Tìm kiếm toàn văn: không là quan hệ của mô hình. Bộ lập chỉ mục nạp từ khóa đã tách camelCase.
 CREATE VIRTUAL TABLE nut_fts USING fts5 (nhan, ten_day_du, chu_ky, tai_lieu, tu_khoa,
@@ -147,7 +149,7 @@ CREATE TABLE canh (
     loai_canh       TEXT    NOT NULL CHECK (loai_canh IN
                         ('CONTAINS', 'DEFINES', 'CALLS', 'IMPORTS', 'INHERITS', 'IMPLEMENTS',
                          'REFERENCES', 'USES_TYPE', 'TESTED_BY', 'DOCUMENTS', 'DEPENDS_ON',
-                         'SEMANTIC_RELATED', 'COMPOSES', 'NAVIGATES_TO')),             -- RB7
+                         'SEMANTIC_RELATED', 'COMPOSES', 'NAVIGATES_TO', 'HTTP_CALLS', 'HANDLES')), -- RB7
     loai_con        TEXT    CHECK (loai_con IS NULL OR length(loai_con) <= 50),
     muc_tin_cay     TEXT    NOT NULL CHECK (muc_tin_cay IN
                         ('EXTRACTED', 'INFERRED', 'AMBIGUOUS')),                        -- RB7
@@ -155,9 +157,13 @@ CREATE TABLE canh (
     nguon_goc       TEXT    NOT NULL CHECK (nguon_goc IN ('ast', 'resolver', 'llm')),   -- RB7
     dong_bang_chung INTEGER CHECK (dong_bang_chung IS NULL OR dong_bang_chung >= 1),
     cot_bang_chung  INTEGER CHECK (cot_bang_chung IS NULL OR cot_bang_chung >= 0),
+    thu_tu_goi      INTEGER CHECK (thu_tu_goi IS NULL OR thu_tu_goi >= 0),
+    nhan_dieu_khien TEXT    CHECK (nhan_dieu_khien IS NULL OR nhan_dieu_khien IN
+                        ('await', 'maybe', 'loop', 'await_loop', 'maybe_loop')),
+    giai_thich      TEXT    CHECK (giai_thich IS NULL OR length(giai_thich) <= 2000),
     CHECK (cot_bang_chung IS NULL OR dong_bang_chung IS NOT NULL),                      -- RB12
     CHECK (loai_canh NOT IN ('CALLS', 'IMPORTS', 'INHERITS', 'IMPLEMENTS', 'REFERENCES',
-                             'USES_TYPE', 'COMPOSES', 'NAVIGATES_TO')
+                             'USES_TYPE', 'COMPOSES', 'NAVIGATES_TO', 'HTTP_CALLS', 'HANDLES')
            OR dong_bang_chung IS NOT NULL)                                              -- RB12
 );
 -- RB16: không có hai cạnh trùng; rỗng được so như -1 (SQLite coi mỗi NULL là khác nhau).
@@ -197,7 +203,7 @@ CREATE TABLE tham_chieu_chua_phan_giai (
     loai_tham_chieu TEXT    NOT NULL CHECK (loai_tham_chieu IN
                         ('CONTAINS', 'DEFINES', 'CALLS', 'IMPORTS', 'INHERITS', 'IMPLEMENTS',
                          'REFERENCES', 'USES_TYPE', 'TESTED_BY', 'DOCUMENTS', 'DEPENDS_ON',
-                         'SEMANTIC_RELATED', 'COMPOSES', 'NAVIGATES_TO')),             -- RB8
+                         'SEMANTIC_RELATED', 'COMPOSES', 'NAVIGATES_TO', 'HTTP_CALLS', 'HANDLES')), -- RB8
     dong            INTEGER NOT NULL CHECK (dong >= 1),                                 -- RB8
     cot             INTEGER NOT NULL CHECK (cot >= 0),                                  -- RB8
     trang_thai      TEXT    NOT NULL DEFAULT 'cho' CHECK (trang_thai IN ('cho', 'that_bai')),
@@ -285,16 +291,22 @@ CREATE TABLE nhan_cum (
     tao_luc           INTEGER NOT NULL
 );
 CREATE TABLE ky_uc (
-    id            INTEGER PRIMARY KEY,
-    loai          TEXT    NOT NULL CHECK (loai IN ('danh_gia', 'lesson', 'decision', 'incident', 'owner')),
-    noi_dung      TEXT    NOT NULL CHECK (length(trim(noi_dung)) > 0),
-    node_ids_json TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(node_ids_json) AND json_type(node_ids_json) = 'array'),
-    ket_qua       TEXT    CHECK (ket_qua IS NULL OR ket_qua IN ('huu_ich', 'ngo_cut', 'da_sua')),
-    tao_luc       INTEGER NOT NULL,
-    nguon         TEXT    NOT NULL CHECK (nguon IN ('nguoi_dung', 'tro_ly', 'mcp')),
+    id                INTEGER PRIMARY KEY,
+    loai              TEXT    NOT NULL CHECK (loai IN ('danh_gia', 'lesson', 'decision', 'incident', 'owner')),
+    noi_dung          TEXT    NOT NULL CHECK (length(trim(noi_dung)) > 0),
+    node_ids_json     TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(node_ids_json) AND json_type(node_ids_json) = 'array'),
+    ket_qua           TEXT    CHECK (ket_qua IS NULL OR ket_qua IN ('huu_ich', 'ngo_cut', 'da_sua')),
+    tao_luc           INTEGER NOT NULL,
+    nguon             TEXT    NOT NULL CHECK (nguon IN ('nguoi_dung', 'tro_ly', 'mcp')),
+    valid_from_commit TEXT    CHECK (valid_from_commit IS NULL OR length(valid_from_commit) BETWEEN 40 AND 64),
+    invalid_at        INTEGER,
+    expired_at        INTEGER,
+    superseded_by     INTEGER REFERENCES ky_uc (id) ON DELETE SET NULL,
+    trang_thai        TEXT    NOT NULL DEFAULT 'hieu_luc' CHECK (trang_thai IN ('hieu_luc', 'can_ra_lai', 'het_hieu_luc')),
     CHECK ((loai = 'danh_gia') = (ket_qua IS NOT NULL))
 );
 CREATE INDEX idx_ky_uc_loai ON ky_uc (loai, tao_luc);
+CREATE INDEX idx_ky_uc_trang_thai ON ky_uc (trang_thai, tao_luc);
 CREATE TABLE bo_nho_dem_ngu_nghia (
     khoa         TEXT    NOT NULL PRIMARY KEY CHECK (length(khoa) = 64),
     ket_qua_json TEXT    NOT NULL CHECK (json_valid(ket_qua_json)),
@@ -352,3 +364,45 @@ CREATE TABLE db_chi_muc (
     cot_json    TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(cot_json) AND json_type(cot_json) = 'array')
 );
 CREATE INDEX idx_db_chi_muc_bang ON db_chi_muc (ma_bang);
+
+-- v10: siêu cạnh 3NF (hyperedges), ảnh chụp kiến trúc (W2.5), ký ức hai trục thời gian (W2.1), HTTP_CALLS/HANDLES (W2.6).
+-- 20. SIEU_CANH ----------------------------------------------------------
+CREATE TABLE sieu_canh (
+    ma_sieu_canh  INTEGER PRIMARY KEY,
+    id_sieu_canh  TEXT    NOT NULL UNIQUE CHECK (length(id_sieu_canh) BETWEEN 1 AND 512),  -- RB38
+    nhan          TEXT    NOT NULL CHECK (length(trim(nhan)) BETWEEN 1 AND 255),
+    loai_quan_he  TEXT    NOT NULL CHECK (length(trim(loai_quan_he)) BETWEEN 1 AND 100),
+    muc_tin_cay   TEXT    NOT NULL CHECK (muc_tin_cay IN ('EXTRACTED', 'INFERRED', 'AMBIGUOUS')),
+    diem_tin_cay  REAL    NOT NULL CHECK (diem_tin_cay BETWEEN 0 AND 1),
+    nguon_goc     TEXT    NOT NULL CHECK (nguon_goc IN ('ast', 'resolver', 'llm')),
+    giai_thich    TEXT    CHECK (giai_thich IS NULL OR length(giai_thich) <= 2000),
+    ma_tep        INTEGER REFERENCES tep (ma_tep) ON DELETE CASCADE
+);
+CREATE INDEX idx_sieu_canh_tep ON sieu_canh (ma_tep);
+CREATE INDEX idx_sieu_canh_nguon ON sieu_canh (nguon_goc);
+
+-- 21. SIEU_CANH_THANH_VIEN -----------------------------------------------
+CREATE TABLE sieu_canh_thanh_vien (
+    ma_sieu_canh INTEGER NOT NULL REFERENCES sieu_canh (ma_sieu_canh) ON DELETE CASCADE,
+    ma_nut       INTEGER NOT NULL REFERENCES nut (ma_nut) ON DELETE CASCADE,
+    thu_tu       INTEGER NOT NULL DEFAULT 0 CHECK (thu_tu >= 0),
+    PRIMARY KEY (ma_sieu_canh, ma_nut)
+);
+CREATE INDEX idx_sctv_nut ON sieu_canh_thanh_vien (ma_nut);
+
+-- RB39: tự xóa sieu_canh mồ côi khi không còn thành viên nào sau xóa nút.
+CREATE TRIGGER trg_sieu_canh_don_mo_coi AFTER DELETE ON sieu_canh_thanh_vien
+BEGIN
+    DELETE FROM sieu_canh
+    WHERE ma_sieu_canh = OLD.ma_sieu_canh
+      AND NOT EXISTS (SELECT 1 FROM sieu_canh_thanh_vien WHERE ma_sieu_canh = OLD.ma_sieu_canh);
+END;
+
+-- 22. ANH_CHUP_KIEN_TRUC -------------------------------------------------
+CREATE TABLE anh_chup_kien_truc (
+    ma_anh_chup    INTEGER PRIMARY KEY,
+    commit_sha     TEXT    NOT NULL CHECK (length(commit_sha) BETWEEN 40 AND 64),
+    tao_luc        INTEGER NOT NULL,
+    kien_truc_json TEXT    NOT NULL CHECK (json_valid(kien_truc_json))
+);
+CREATE INDEX idx_anh_chup_sha ON anh_chup_kien_truc (commit_sha, tao_luc DESC);

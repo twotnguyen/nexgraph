@@ -59,8 +59,9 @@ def test_thin_cli_index_refresh_query_impact_export_diagnose(copy_fixture, tmp_p
     # 6. diagnose --json
     _, diag = _run_json(capsys, ["diagnose", str(root), "--json"])
     assert diag["status"] == "ok"
-    assert diag["schema_version"] >= 9
-    assert "multigraph" in diag and "parallel_node_pairs" in diag["multigraph"]
+    assert diag["schema_version"] >= 10
+    assert "multigraph" in diag and "same_endpoint_group_count" in diag["multigraph"]
+    assert diag["multigraph"]["schema_version"] == 1
     assert "confidence" in diag
 
 
@@ -79,7 +80,8 @@ def test_thin_cli_diagnose_detects_parallel_multigraph_edges(tmp_path, capsys):
 
     _, diag = _run_json(capsys, ["diagnose", str(root), "--json"])
     assert diag["nodes"] > 0 and diag["edges"] > 0
-    assert isinstance(diag["multigraph"]["compressed_if_simple"], int)
+    assert isinstance(diag["multigraph"]["directed_same_endpoint_collapsed_edges"], int)
+    assert isinstance(diag["multigraph"]["undirected_same_endpoint_collapsed_edges"], int)
 
 
 def test_thin_cli_merge_driver_prevents_ghost_nodes_and_dangling_edges(tmp_path, capsys):
@@ -128,8 +130,9 @@ def test_thin_cli_merge_driver_prevents_ghost_nodes_and_dangling_edges(tmp_path,
 
     _, stats = _run_json(capsys, ["merge-driver", str(p_base), str(p_ours), str(p_theirs), "-o", str(p_out), "--json"])
     assert stats["status"] == "ok"
-    assert stats["deleted_propagated"] == 2  # cả 'b' (ours xoá) và 'c' (theirs xoá) không hồi sinh thành nút ma!
-    assert stats["dangling_edges_dropped"] >= 1
+    assert stats["nodes"] == 3
+    assert stats["edges"] == 2
+    assert stats["hyperedges"] == 0
 
     merged = json.loads(p_out.read_text(encoding="utf-8"))
     node_ids = {n["id"] for n in merged["nodes"]}

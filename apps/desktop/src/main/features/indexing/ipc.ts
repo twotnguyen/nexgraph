@@ -142,7 +142,15 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   on('index:write-rc', async (pid: string, config: GraphifyRcConfig) => writeProjectGraphifyRc(await rootOf(pid), config))
   on('index:whisper-models', async () => whisperModels.list())
   on('index:download-whisper-model', async (model: WhisperModelName) => whisperModels.download(model))
-  on('graph:changes', (pid: string, opts?: { refresh?: boolean }) => api().changes(pid, opts))
+  on('graph:changes', (pid: string, opts?: { refresh?: boolean; includeHttp?: boolean }) => {
+    const safeOpts = opts && typeof opts === 'object'
+      ? {
+          ...(typeof opts.refresh === 'boolean' ? { refresh: opts.refresh } : {}),
+          ...(typeof opts.includeHttp === 'boolean' ? { includeHttp: opts.includeHttp } : {})
+        }
+      : undefined
+    return api().changes(pid, safeOpts)
+  })
   onFrom('watch:start', async (owner, pid: string) => {
     const subs = watchSubscribers.get(pid) ?? new Map<number, WebContents>()
     const ownerKey = ownerIdOf(owner)

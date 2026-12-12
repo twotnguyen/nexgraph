@@ -35,7 +35,20 @@ from nexgraph_engine.storage.store.search import build_match_query
 
 HUB_FLOOR = 50  # nút có bậc >= max(50, p99) không được mở rộng tiếp (trừ hạt giống), như `_bfs` của Graphify
 _TYPES = ("CALLS", "IMPORTS", "INHERITS", "IMPLEMENTS", "REFERENCES", "USES_TYPE", "TESTED_BY", "DEFINES",
-          "DOCUMENTS", "DEPENDS_ON", "SEMANTIC_RELATED", "COMPOSES", "NAVIGATES_TO")  # bỏ CONTAINS (cây thư mục)
+          "DOCUMENTS", "DEPENDS_ON", "SEMANTIC_RELATED", "COMPOSES", "NAVIGATES_TO",
+          "HTTP_CALLS", "HANDLES")  # bỏ CONTAINS (cây thư mục)
+
+
+def _to_canonical(ids: list[str], ext_to_internal: dict[str, str]) -> list[str]:
+    """Ánh xạ ngược ID Graphify (kể cả hậu tố giải xung đột `_2`, `_3`) về `id_nut` chuẩn không trùng."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for nid in ids:
+        canonical = ext_to_internal.get(nid, nid)
+        if canonical not in seen:
+            seen.add(canonical)
+            out.append(canonical)
+    return out
 
 
 def _cost(label: str, qname: str, file: str | None) -> int:
@@ -91,15 +104,18 @@ def ask_graph(store: GraphStore, question: str, depth: int = 2, budget: int = 20
             return _no_match()
         raise ValueError("Câu hỏi không có từ nào tìm được")
     # shortcut: dựng lại đồ thị cầu nối mỗi câu hỏi (~9 ms/1.000 cạnh); repo trên ~100.000 cạnh thì cache G theo lần index.
-    G = build_nx(store, Scope(limit=10**9)).G
-    seed_ids, rivals = _seed_ids(G, question)
+    # Dùng `id_mode="graphify"` để chấm điểm hạt giống khớp 100% với Graphify rồi ánh xạ ngược về `id_nut` chuẩn.
+    bg = build_nx(store, Scope(limit=10**9), id_mode="graphify")
+    raw_seeds, raw_rivals = _seed_ids(bg.G, question)
+    rivals = _to_canonical(raw_rivals, bg.ext_to_internal)
     if rivals:
         return {"seeds": [], "nodes": [], "edges": [], "flows": [], "truncated": False,
                 "ambiguous": [node_json(n) for n in (store.get_node(r) for r in rivals) if n is not None]}
+    seed_ids = _to_canonical(raw_seeds, bg.ext_to_internal)
     if not seed_ids:
         return _no_match()
     seeds = [n for n in (store.get_node(i) for i in seed_ids) if n is not None]
-    hubs = _hubs(G) - set(seed_ids)
+    hubs = {bg.ext_to_internal.get(nid, nid) for nid in _hubs(bg.G)} - set(seed_ids)
     conn = store.conn
     marks_t = ",".join("?" * len(_TYPES))
     taken: list[int] = []

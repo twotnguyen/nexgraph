@@ -70,6 +70,10 @@ def _build_parser() -> argparse.ArgumentParser:
     guard.add_argument("--project", required=True, type=Path)
     guard.add_argument("--data-dir", type=Path, default=None)
     guard.add_argument("--strict", action="store_true", help="Chặn lần Read đầu tiên mỗi phiên khi chưa hỏi graph")
+    mrg = sub.add_parser("merge-driver", help="Git 3-way merge driver cho graph.json (%O %A %B, chống nút ma #2418)")
+    mrg.add_argument("base", type=Path, help="Bản gốc chung (%O)")
+    mrg.add_argument("ours", type=Path, help="Bản hiện tại (%A, ghi đè nguyên tử khi hợp lệ)")
+    mrg.add_argument("theirs", type=Path, help="Bản nhánh kia (%B)")
     return parser
 
 
@@ -386,6 +390,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             logger.warning("hook-guard bỏ qua do lỗi: %s", type(exc).__name__)  # fail-open: không chặn lần gọi tool
         return 0
+    if args.command == "merge-driver":
+        from nexgraph_engine.analysis.export.merge_driver import merge_graph_json
+        return merge_graph_json(args.base, args.ours, args.theirs)
     return 2
 
 
@@ -454,6 +461,7 @@ def _build_thin_parser() -> argparse.ArgumentParser:
     diag = sub.add_parser("diagnose", help="Chẩn đoán nhanh đồ thị SQLite (đa cạnh song song, tin cậy, chu trình, độ mới)")
     diag.add_argument("project", nargs="?", type=Path, default=Path("."))
     diag.add_argument("--data-dir", type=Path, default=None)
+    diag.add_argument("--max-examples", type=int, default=5, help="Số cặp nút song song tối đa trong top_examples")
     _add_json_flag(diag)
 
     mcp = sub.add_parser("mcp", help="Chạy MCP server chỉ đọc (stdio hoặc Streamable HTTP)")
@@ -674,6 +682,7 @@ def _thin_export(args: argparse.Namespace) -> int:
 def _thin_diagnose(args: argparse.Namespace) -> int:
     from nexgraph_engine.analysis.arch.cycles import import_cycles
     from nexgraph_engine.analysis.changes.freshness import freshness
+    from nexgraph_engine.analysis.diagnostics.multigraph import diagnose_store
     from nexgraph_engine.core.schema.db import open_graph_db
     from nexgraph_engine.storage.store.graph_store import GraphStore
     from nexgraph_engine.storage.store.projects import ProjectNotIndexed, resolve_graph_db
@@ -693,12 +702,7 @@ def _thin_diagnose(args: argparse.Namespace) -> int:
         stats = store.stats()
         conf_rows = conn.execute("SELECT muc_tin_cay, count(*) FROM canh GROUP BY muc_tin_cay").fetchall()
         confidence = {str(r[0]): int(r[1]) for r in conf_rows}
-        # Chẩn đoán đa cạnh song song (multigraph SQL < 5 ms, nền cho v0.3.1 schema v10).
-        parallel_row = conn.execute(
-            "SELECT count(*) AS pairs, coalesce(sum(cnt - 1), 0) AS extra_edges FROM ("
-            " SELECT ma_nut_nguon, ma_nut_dich, count(*) AS cnt FROM canh"
-            " GROUP BY ma_nut_nguon, ma_nut_dich HAVING count(*) > 1)"
-        ).fetchone()
+        diag = diagnose_store(store, max_examples=max(0, int(args.max_examples)))
         orphan_count = int(conn.execute(
             "SELECT count(*) FROM nut n WHERE n.loai_nut NOT IN ('file', 'directory', 'repository')"
             " AND NOT EXISTS (SELECT 1 FROM canh c WHERE c.ma_nut_nguon = n.ma_nut OR c.ma_nut_dich = n.ma_nut)"
@@ -706,18 +710,22 @@ def _thin_diagnose(args: argparse.Namespace) -> int:
         cycles = import_cycles(conn)
         fresh = freshness(store, root)
 
-    parallel_pairs = int(parallel_row["pairs"]) if parallel_row else 0
-    parallel_extra = int(parallel_row["extra_edges"]) if parallel_row else 0
+    parallel_pairs = int(diag["same_endpoint_group_count"])
+    directed_collapsed = int(diag["directed_same_endpoint_collapsed_edges"])
+    undirected_collapsed = int(diag["undirected_same_endpoint_collapsed_edges"])
     warnings: list[str] = []
     if fresh.get("stale"):
         warnings.append("Graph is stale compared to working tree / git HEAD")
-    if parallel_extra > 0:
-        warnings.append(f"{parallel_extra} parallel edges across {parallel_pairs} node pairs would be compressed in simple-graph export")
+    if undirected_collapsed > 0:
+        warnings.append(
+            f"{undirected_collapsed} parallel edges across {parallel_pairs} node pairs"
+            " would be compressed in simple-graph export"
+        )
     if cycles:
         warnings.append(f"Detected {len(cycles)} import cycle(s)")
 
-    total_nodes = sum(stats.get("nodes_by_kind", {}).values())
-    total_edges = sum(stats.get("edges_by_type", {}).values())
+    total_nodes = int(diag["node_count"])
+    total_edges = int(diag["raw_edge_count"])
     payload = {
         "status": "ok",
         "project": str(root),
@@ -725,12 +733,12 @@ def _thin_diagnose(args: argparse.Namespace) -> int:
         "files": stats["files"],
         "nodes": total_nodes,
         "edges": total_edges,
+        "hyperedges": int(diag["hyperedge_count"]),
+        "unresolved_ref_count": int(diag["unresolved_ref_count"]),
+        "call_resolution_rate": stats.get("call_resolution_rate"),
         "stale": bool(fresh.get("stale")),
         "confidence": confidence,
-        "multigraph": {
-            "parallel_node_pairs": parallel_pairs,
-            "compressed_if_simple": parallel_extra,
-        },
+        "multigraph": diag,
         "orphan_nodes": orphan_count,
         "import_cycles": len(cycles),
         "warnings": warnings,
@@ -738,101 +746,57 @@ def _thin_diagnose(args: argparse.Namespace) -> int:
     text = (
         f"Diagnose {root.name} (schema v{schema_version}): "
         f"{stats['files']} files, {total_nodes} nodes, {total_edges} edges, "
-        f"stale={payload['stale']}, parallel_pairs={parallel_pairs} (extra={parallel_extra}), "
+        f"hyperedges={diag['hyperedge_count']}, stale={payload['stale']}, "
+        f"parallel_groups={parallel_pairs} (dir_collapsed={directed_collapsed}, undir_collapsed={undirected_collapsed}), "
         f"orphans={orphan_count}, cycles={len(cycles)}"
     )
     _emit(payload, text, args.as_json)
     return 0
 
 
-def _merge_graph_json_3way(base_data: dict, ours_data: dict, theirs_data: dict) -> tuple[dict, dict]:
-    """Trộn 3 chiều tệp đồ thị JSON theo quy tắc chống nút ma (#2418) và không tạo cạnh treo."""
-    def _edges_of(doc: dict) -> tuple[str, list[dict]]:
-        if "links" in doc:
-            return "links", list(doc.get("links") or [])
-        return "edges", list(doc.get("edges") or [])
-
-    base_nodes = {str(n["id"]): n for n in (base_data.get("nodes") or []) if isinstance(n, dict) and "id" in n}
-    ours_nodes = {str(n["id"]): n for n in (ours_data.get("nodes") or []) if isinstance(n, dict) and "id" in n}
-    theirs_nodes = {str(n["id"]): n for n in (theirs_data.get("nodes") or []) if isinstance(n, dict) and "id" in n}
-
-    merged_nodes: dict[str, dict] = {}
-    deleted_count = 0
-    for nid in sorted(set(base_nodes) | set(ours_nodes) | set(theirs_nodes)):
-        in_base, in_ours, in_theirs = nid in base_nodes, nid in ours_nodes, nid in theirs_nodes
-        if in_ours and in_theirs:
-            # Nếu cả hai sửa cùng nút, giữ bản `ours` đồng thời hợp nhất trường chỉ có ở `theirs`.
-            merged_nodes[nid] = {**theirs_nodes[nid], **ours_nodes[nid]}
-        elif in_ours:
-            if in_base and ours_nodes[nid] == base_nodes[nid]:
-                # `theirs` xoá nút chưa bị `ours` sửa -> giữ trạng thái đã xoá (chống nút ma #2418).
-                deleted_count += 1
-            else:
-                merged_nodes[nid] = ours_nodes[nid]
-        elif in_theirs:
-            if in_base and theirs_nodes[nid] == base_nodes[nid]:
-                # `ours` xoá nút chưa bị `theirs` sửa -> giữ trạng thái đã xoá (chống nút ma #2418).
-                deleted_count += 1
-            else:
-                merged_nodes[nid] = theirs_nodes[nid]
-
-    edge_key_name, ours_edges_list = _edges_of(ours_data)
-    _, base_edges_list = _edges_of(base_data)
-    _, theirs_edges_list = _edges_of(theirs_data)
-
-    def _ekey(e: dict) -> tuple[str, str, str]:
-        return (str(e.get("source", "")), str(e.get("target", "")), str(e.get("relation") or e.get("type") or ""))
-
-    base_edges = {_ekey(e): e for e in base_edges_list if isinstance(e, dict)}
-    ours_edges = {_ekey(e): e for e in ours_edges_list if isinstance(e, dict)}
-    theirs_edges = {_ekey(e): e for e in theirs_edges_list if isinstance(e, dict)}
-
-    merged_edges: list[dict] = []
-    dangling_dropped = 0
-    for key in sorted(set(base_edges) | set(ours_edges) | set(theirs_edges)):
-        src, dst, _ = key
-        if src not in merged_nodes or dst not in merged_nodes:
-            dangling_dropped += 1
-            continue
-        in_base, in_ours, in_theirs = key in base_edges, key in ours_edges, key in theirs_edges
-        if in_ours and in_theirs:
-            merged_edges.append({**theirs_edges[key], **ours_edges[key]})
-        elif in_ours and not (in_base and ours_edges[key] == base_edges[key]):
-            merged_edges.append(ours_edges[key])
-        elif in_theirs and not (in_base and theirs_edges[key] == base_edges[key]):
-            merged_edges.append(theirs_edges[key])
-
-    merged = {**theirs_data, **ours_data}
-    merged["nodes"] = [merged_nodes[k] for k in sorted(merged_nodes)]
-    merged[edge_key_name] = merged_edges
-    stats = {
-        "nodes": len(merged["nodes"]),
-        "edges": len(merged_edges),
-        "deleted_propagated": deleted_count,
-        "dangling_edges_dropped": dangling_dropped,
-    }
-    return merged, stats
-
-
 def _thin_merge_driver(args: argparse.Namespace) -> int:
-    try:
-        base_data = json.loads(args.base.read_text(encoding="utf-8"))
-        ours_data = json.loads(args.ours.read_text(encoding="utf-8"))
-        theirs_data = json.loads(args.theirs.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"Không đọc được tệp đồ thị đầu vào: {exc}", file=sys.stderr)
-        return 2
-    if not all(isinstance(d, dict) for d in (base_data, ours_data, theirs_data)):
-        print("Tệp đồ thị đầu vào phải là đối tượng JSON", file=sys.stderr)
-        return 2
-    merged, stats = _merge_graph_json_3way(base_data, ours_data, theirs_data)
+    import shutil
+    import tempfile
+
+    from nexgraph_engine.analysis.export.merge_driver import merge_graph_json
+
     target = args.output if args.output is not None else args.ours
-    target.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    payload = {"status": "ok", "output": str(target), **stats}
-    text = (
-        f"Merged graph -> {target}: {stats['nodes']} nodes, {stats['edges']} edges "
-        f"(deletions propagated={stats['deleted_propagated']}, dangling dropped={stats['dangling_edges_dropped']})"
-    )
+    if args.output is None or args.output.resolve() == args.ours.resolve():
+        rc = merge_graph_json(args.base, args.ours, args.theirs)
+    else:
+        if not args.ours.is_file():
+            print(f"nexgraph merge-driver: không thấy ours ({args.ours})", file=sys.stderr)
+            return 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".nexgraph-merge-", suffix=".json", dir=target.parent)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            shutil.copyfile(args.ours, tmp_path)
+            rc = merge_graph_json(args.base, tmp_path, args.theirs)
+            if rc == 0:
+                os.replace(tmp_path, target)
+            else:
+                tmp_path.unlink(missing_ok=True)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+    if rc != 0:
+        if args.as_json:
+            print(json.dumps({"status": "error", "exit_code": rc, "output": str(target)}, ensure_ascii=False))
+        return rc
+    merged = json.loads(target.read_text(encoding="utf-8"))
+    nodes_count = len(merged.get("nodes") or [])
+    edges_count = len(merged.get("links") if "links" in merged else (merged.get("edges") or []))
+    hyperedges_count = len(merged.get("hyperedges") or [])
+    payload = {
+        "status": "ok",
+        "output": str(target),
+        "nodes": nodes_count,
+        "edges": edges_count,
+        "hyperedges": hyperedges_count,
+    }
+    text = f"Merged graph -> {target}: {nodes_count} nodes, {edges_count} edges, {hyperedges_count} hyperedges"
     _emit(payload, text, args.as_json)
     return 0
 

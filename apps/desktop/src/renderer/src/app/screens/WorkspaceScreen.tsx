@@ -45,6 +45,7 @@ export function WorkspaceScreen({
   const [integrationsOpen, setIntegrationsOpen] = useState(false)
   const [indexOptionsOpen, setIndexOptionsOpen] = useState(false)
   const [searchModeState, setSearchModeState] = useState<{ mode: 'symbol' | 'ask'; seq: number }>({ mode: 'symbol', seq: 0 })
+  const [verifyRequest, setVerifyRequest] = useState(0)
   // Mọi lỗi/feedback của Workspace cũng vào trung tâm thông báo để chuông trên thanh công cụ đếm đúng.
   const setFeedback = useCallback((message: Message | null) => {
     setFeedbackText(message)
@@ -214,6 +215,7 @@ export function WorkspaceScreen({
       if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
       dockAndTasks.setPanel('changes')
       graph.live.reload()
+      setVerifyRequest((n) => n + 1)
     },
     setFeedback
   })
@@ -263,7 +265,9 @@ export function WorkspaceScreen({
     changesError: graph.live.error,
     reloadChanges: graph.live.reload,
     reloadImpact: () => { if (graph.nodeImpact) void graph.showImpact(graph.nodeImpact.node) },
-    clearImpact: () => graph.setNodeImpact(null)
+    clearImpact: () => graph.setNodeImpact(null),
+    verifyRequest,
+    runTargetedTests: !hosted && window.nexgraph.tasks ? () => dockAndTasks.setTaskPicker(true) : undefined
   }
 
   return (

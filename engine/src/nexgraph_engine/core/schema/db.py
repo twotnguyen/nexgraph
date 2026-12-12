@@ -6,9 +6,9 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-GRAPH_SCHEMA_VERSION = 9
+GRAPH_SCHEMA_VERSION = 10
 APP_SCHEMA_VERSION = 4
-GLOBAL_SCHEMA_VERSION = 1  # <data_dir>/global.db (W8)
+GLOBAL_SCHEMA_VERSION = 2  # <data_dir>/global.db (W8 + W2.6 HTTP_CALLS)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
 
 
@@ -89,28 +89,81 @@ def load_sql(name: Literal["graph", "app", "global"]) -> str:
     return resources.files("nexgraph_engine.core.schema").joinpath(f"{name}.sql").read_text(encoding="utf-8")
 
 
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (name,)).fetchone()
+        is not None
+    )
+
+
+def _run_migration_step(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"], v: int) -> None:
+    prefix = {"app": "migrate_app", "global": "migrate_global"}.get(sql_name, "migrate")
+    if sql_name == "graph" and v == 5:
+        _widen_node_kinds(conn)
+        _add_config_column(conn)
+    if sql_name == "graph" and v == 7:
+        _add_image_column(conn)
+    if sql_name == "graph" and v == 9:
+        _add_v10_columns(conn)
+        if not all(_has_table(conn, tbl) for tbl in ("nut", "canh", "tham_chieu_chua_phan_giai")):
+            # CSDL rút gọn (vd. test di trú schema cũ không có bảng đồ thị cốt lõi): giữ tương thích như _widen_node_kinds.
+            if _has_table(conn, "ky_uc"):
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_ky_uc_trang_thai ON ky_uc (trang_thai, tao_luc)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS anh_chup_kien_truc ("
+                "ma_anh_chup INTEGER PRIMARY KEY, "
+                "commit_sha TEXT NOT NULL CHECK (length(commit_sha) BETWEEN 40 AND 64), "
+                "tao_luc INTEGER NOT NULL, "
+                "kien_truc_json TEXT NOT NULL CHECK (json_valid(kien_truc_json)))"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_anh_chup_sha ON anh_chup_kien_truc (commit_sha, tao_luc DESC)")
+            conn.execute("UPDATE du_an SET phien_ban_schema = 10")
+            conn.execute("PRAGMA user_version = 10")
+            return
+    script = resources.files("nexgraph_engine.core.schema").joinpath(f"{prefix}_{v}_to_{v + 1}.sql")
+    for stmt in _split_statements(script.read_text(encoding="utf-8")):
+        conn.execute(stmt)
+
+
 def _migrate(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"], target: int) -> None:
-    """Nâng cấp từng bậc trong một giao dịch."""
+    """Nâng cấp từng bậc trong giao dịch (bật PRAGMA foreign_keys = OFF ngoài giao dịch khi tái tạo bảng ở v9→v10)."""
     conn.isolation_level = None
+    fk_disabled = False
     try:
-        conn.execute("BEGIN IMMEDIATE")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        for v in range(version, target):
-            prefix = {"app": "migrate_app", "global": "migrate_global"}.get(sql_name, "migrate")
-            if sql_name == "graph" and v == 5:
-                _widen_node_kinds(conn)
-                _add_config_column(conn)
-            if sql_name == "graph" and v == 7:
-                _add_image_column(conn)
-            script = resources.files("nexgraph_engine.core.schema").joinpath(f"{prefix}_{v}_to_{v + 1}.sql")
-            for stmt in _split_statements(script.read_text(encoding="utf-8")):
-                conn.execute(stmt)
-        conn.execute("COMMIT")
+        if version >= target:
+            return
+        pre_steps = [v for v in range(version, target) if not (sql_name == "graph" and v == 9)]
+        run_v9_to_10 = sql_name == "graph" and version <= 9 < target
+
+        if pre_steps:
+            conn.execute("BEGIN IMMEDIATE")
+            actual = conn.execute("PRAGMA user_version").fetchone()[0]
+            for v in range(actual, min(target, 9) if run_v9_to_10 else target):
+                _run_migration_step(conn, sql_name, v)
+            conn.execute("COMMIT")
+
+        if run_v9_to_10:
+            # SQLite chỉ cho phép đổi PRAGMA foreign_keys ngoài giao dịch (quy trình tái tạo bảng 12 bước).
+            conn.execute("PRAGMA foreign_keys = OFF")
+            fk_disabled = True
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("PRAGMA user_version").fetchone()[0] == 9:
+                _run_migration_step(conn, sql_name, 9)
+                fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if fk_violations:
+                    raise sqlite3.IntegrityError(f"Vi phạm khoá ngoại sau di trú v9→v10: {fk_violations[:3]}")
+            conn.execute("COMMIT")
+            conn.execute("PRAGMA foreign_keys = ON")
+            fk_disabled = False
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
     finally:
+        if fk_disabled:
+            with suppress(sqlite3.Error):
+                conn.execute("PRAGMA foreign_keys = ON")
         with suppress(sqlite3.ProgrammingError):
             conn.isolation_level = "DEFERRED"
 
@@ -156,6 +209,30 @@ def _add_image_column(conn: sqlite3.Connection) -> None:
     if cols and "gom_anh" not in cols:
         conn.execute("ALTER TABLE lan_lap_chi_muc ADD COLUMN gom_anh INTEGER NOT NULL DEFAULT 0"
                      " CHECK (gom_anh IN (0, 1))")
+
+
+def _add_v10_columns(conn: sqlite3.Connection) -> None:
+    """v9 → v10: thêm `nut.id_graphify` và 5 cột hai trục thời gian của `ky_uc` một cách luỹ đẳng."""
+    nut_cols = {r[1] for r in conn.execute("PRAGMA table_info(nut)")}
+    if nut_cols and "id_graphify" not in nut_cols:
+        conn.execute(
+            "ALTER TABLE nut ADD COLUMN id_graphify TEXT"
+            " CHECK (id_graphify IS NULL OR length(id_graphify) BETWEEN 1 AND 512)"
+        )
+    ky_uc_cols = {r[1] for r in conn.execute("PRAGMA table_info(ky_uc)")}
+    if ky_uc_cols:
+        additions = (
+            ("valid_from_commit",
+             "TEXT CHECK (valid_from_commit IS NULL OR length(valid_from_commit) BETWEEN 40 AND 64)"),
+            ("invalid_at", "INTEGER"),
+            ("expired_at", "INTEGER"),
+            ("superseded_by", "INTEGER REFERENCES ky_uc (id) ON DELETE SET NULL"),
+            ("trang_thai",
+             "TEXT NOT NULL DEFAULT 'hieu_luc' CHECK (trang_thai IN ('hieu_luc', 'can_ra_lai', 'het_hieu_luc'))"),
+        )
+        for col, ddl in additions:
+            if col not in ky_uc_cols:
+                conn.execute(f"ALTER TABLE ky_uc ADD COLUMN {col} {ddl}")
 
 
 def _create_schema(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"]) -> None:

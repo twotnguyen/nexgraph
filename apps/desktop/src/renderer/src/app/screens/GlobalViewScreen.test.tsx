@@ -2,16 +2,40 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { GraphNode } from '@nexgraph/contracts/graph-types'
+import type { GraphNode, MapEdge, MapNode } from '@nexgraph/contracts/graph-types'
 import { installNexgraph } from '../../test-utils'
 import { GlobalViewScreen } from './GlobalViewScreen'
 
-const canvas = vi.fn()
-vi.mock('../../features/graph/GraphCanvas', () => ({
-  GraphCanvas: (props: { overlay?: { nodes: GraphNode[] } | null; highlights?: Record<string, string> }) => {
-    canvas(props)
-    return <div data-testid="canvas">{props.overlay?.nodes.map((n) => n.label).join(',')}</div>
+const sigma = vi.fn()
+vi.mock('../../features/map/SigmaView', () => ({
+  SigmaView: (props: {
+    nodes: MapNode[]
+    edges: MapEdge[]
+    visibleEdges?: MapEdge[]
+    focusNodeId?: string | null
+    onNodeClick: (id: string) => void
+    onEdgeClick: (source: string, target: string) => void
+    onUnsupported: () => void
+  }) => {
+    sigma(props)
+    return (
+      <div
+        data-testid="sigma-global"
+        data-focus={props.focusNodeId ?? ''}
+        data-visible-edges={(props.visibleEdges ?? props.edges).length}
+      >
+        {props.nodes.map((n) => n.label).join(',')}
+        <button type="button" data-testid="pick-edge" onClick={() => props.onEdgeClick(props.edges[0]?.source ?? '', props.edges[0]?.target ?? '')}>edge</button>
+        <button type="button" data-testid="webgl-off" onClick={props.onUnsupported}>fallback</button>
+      </div>
+    )
   }
+}))
+
+vi.mock('../../features/graph/GraphCanvas', () => ({
+  GraphCanvas: (props: { overlay?: { nodes: GraphNode[] } | null; highlights?: Record<string, string> }) => (
+    <div data-testid="canvas-fallback">{props.overlay?.nodes.map((n) => n.label).join(',')}</div>
+  )
 }))
 
 const node = (id: string, label: string, project_id: string) => ({
@@ -20,12 +44,16 @@ const node = (id: string, label: string, project_id: string) => ({
 })
 
 describe('GlobalViewScreen', () => {
-  it('draws the merged graph, searches across projects and exports', async () => {
+  it('draws the merged graph on WebGL Sigma without 300-node cap, highlights HTTP edges, searches across projects and exports', async () => {
     const graph = vi.fn(async () => ({
       projects: [{ project_id: 'pa', name: 'thư viện' }, { project_id: 'pb', name: 'ứng dụng' }],
       nodes: [node('pa::add', 'add', 'pa'), node('pb::checkout', 'checkout', 'pb')],
-      edges: [{ id: 1, source: 'pb::checkout', target: 'pa::add', type: 'CALLS', subtype: 'member_call', confidence: 'INFERRED' as const,
-        confidence_score: 0.85, origin: 'resolver', evidence: null, cross_repo: true }],
+      edges: [
+        { id: 1, source: 'pb::checkout', target: 'pa::add', type: 'HTTP_CALLS', subtype: null, confidence: 'INFERRED' as const,
+          confidence_score: 0.9, origin: 'resolver', evidence: null, cross_repo: true },
+        { id: 2, source: 'pa::add', target: 'pa::add', type: 'CALLS', subtype: null, confidence: 'EXTRACTED' as const,
+          confidence_score: 1, origin: 'ast', evidence: null, cross_repo: false }
+      ],
       truncated: false, skipped: []
     }))
     const search = vi.fn(async () => [{ project_id: 'pa', project_name: 'thư viện', score: 3, node: node('add', 'add', 'pa') },
@@ -34,24 +62,46 @@ describe('GlobalViewScreen', () => {
     const { api } = installNexgraph({ globalGraph: { graph, search, export: exportFn } })
     const onBack = vi.fn()
     render(<GlobalViewScreen projectIds={['pa', 'pb']} onBack={onBack} />)
-    expect(await screen.findByTestId('canvas')).toHaveTextContent('add,checkout')
-    expect(graph).toHaveBeenCalledWith(['pa', 'pb'], expect.any(Number))
+    expect(await screen.findByTestId('sigma-global')).toHaveTextContent('add,checkout')
+    expect(graph).toHaveBeenCalledWith(['pa', 'pb'])
     expect(screen.getByRole('heading', { name: 'Xem chung' })).toBeInTheDocument()
     expect(screen.getByText(/thư viện, ứng dụng/)).toBeInTheDocument()
-    expect(screen.getByText('1 cạnh liên repo')).toBeInTheDocument()
+    expect(screen.getByText(/1 cạnh liên repo/)).toBeInTheDocument()
+    expect(screen.getByText('1 cạnh HTTP')).toBeInTheDocument()
+
+    // Lọc chỉ cạnh HTTP giảm số cạnh hiển thị từ 2 xuống 1.
+    expect(screen.getByTestId('sigma-global')).toHaveAttribute('data-visible-edges', '2')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Chỉ cạnh HTTP' }))
+    expect(screen.getByTestId('sigma-global')).toHaveAttribute('data-visible-edges', '1')
 
     await userEvent.type(screen.getByRole('searchbox', { name: 'Tìm trong graph chung' }), 'add{Enter}')
     expect(api.globalGraph.search).toHaveBeenCalledWith('add', expect.any(Number), ['pa', 'pb'])
     const hit = await screen.findByRole('button', { name: /add/ })
     expect(screen.queryByText('khác')).not.toBeInTheDocument() // chỉ dự án đang xem
     await userEvent.click(hit)
-    await waitFor(() => expect(canvas).toHaveBeenLastCalledWith(expect.objectContaining({ highlights: { 'pa::add': 'current' } })))
+    await waitFor(() => expect(sigma).toHaveBeenLastCalledWith(expect.objectContaining({ focusNodeId: 'pa::add' })))
 
     await userEvent.click(screen.getByRole('button', { name: 'Xuất graph.json gộp' }))
     expect(exportFn).toHaveBeenCalledWith(['pa', 'pb'])
     expect(await screen.findByText(/nexgraph-global-graph.json/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Dự án/ }))
     expect(onBack).toHaveBeenCalled()
+  })
+
+  it('falls back to GraphCanvas when WebGL is unsupported', async () => {
+    installNexgraph({
+      globalGraph: {
+        graph: vi.fn(async () => ({
+          projects: [{ project_id: 'pa', name: 'thư viện' }],
+          nodes: [node('pa::add', 'add', 'pa')],
+          edges: [],
+          truncated: false, skipped: []
+        }))
+      }
+    })
+    render(<GlobalViewScreen projectIds={['pa']} onBack={() => {}} />)
+    await userEvent.click(await screen.findByTestId('webgl-off'))
+    expect(await screen.findByTestId('canvas-fallback')).toHaveTextContent('add')
   })
 
   it('shows the engine error instead of the canvas', async () => {

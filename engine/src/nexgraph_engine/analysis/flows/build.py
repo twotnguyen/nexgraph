@@ -40,8 +40,8 @@ class Step:
     line: int | None
 
 
-def load_adjacency(conn: sqlite3.Connection) -> dict[int, list[tuple[int, int]]]:
-    """Tải danh sách kề các cạnh CALLS giữa các nút function/method không test."""
+def load_adjacency(conn: sqlite3.Connection, *, include_http: bool = True) -> dict[int, list[tuple[int, int]]]:
+    """Tải danh sách kề các cạnh CALLS (và tuyến HTTP_CALLS -> route <- HANDLES khi `include_http=True`)."""
     sql = """
     SELECT c.ma_nut_nguon, c.ma_nut_dich, c.dong_bang_chung, nd.id_nut
     FROM canh c
@@ -55,6 +55,35 @@ def load_adjacency(conn: sqlite3.Connection) -> dict[int, list[tuple[int, int]]]
     adj: dict[int, list[tuple[int, int]]] = {}
     for r in conn.execute(sql):
         adj.setdefault(r[0], []).append((r[1], r[2]))
+    if include_http:
+        # caller --HTTP_CALLS--> route
+        for r in conn.execute(
+            """
+            SELECT c.ma_nut_nguon, c.ma_nut_dich, c.dong_bang_chung, nd.id_nut
+            FROM canh c
+            JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon
+            JOIN nut nd ON nd.ma_nut = c.ma_nut_dich
+            WHERE c.loai_canh = 'HTTP_CALLS'
+              AND ns.loai_nut IN ('function', 'method') AND ns.la_kiem_thu = 0
+              AND nd.loai_nut = 'route'
+            ORDER BY c.ma_nut_nguon, c.dong_bang_chung ASC, nd.id_nut ASC
+            """
+        ):
+            adj.setdefault(r[0], []).append((r[1], r[2]))
+        # route <--HANDLES-- handler
+        for r in conn.execute(
+            """
+            SELECT h.ma_nut_dich, h.ma_nut_nguon, h.dong_bang_chung, nh.id_nut
+            FROM canh h
+            JOIN nut nr ON nr.ma_nut = h.ma_nut_dich
+            JOIN nut nh ON nh.ma_nut = h.ma_nut_nguon
+            WHERE h.loai_canh = 'HANDLES'
+              AND nr.loai_nut = 'route'
+              AND nh.loai_nut IN ('function', 'method') AND nh.la_kiem_thu = 0
+            ORDER BY h.ma_nut_dich, h.dong_bang_chung ASC, nh.id_nut ASC
+            """
+        ):
+            adj.setdefault(r[0], []).append((r[1], r[2]))
     return adj
 
 
@@ -93,7 +122,7 @@ _META_SQL = """
            ) AS has_test
     FROM nut n
     LEFT JOIN tep t ON t.ma_tep = n.ma_tep
-    WHERE n.loai_nut IN ('function', 'method') AND n.la_kiem_thu = 0
+    WHERE n.loai_nut IN ('function', 'method', 'route') AND n.la_kiem_thu = 0
 """
 _INSERT_FLOW = """
     INSERT INTO luong (ma_nut_vao, ten, loai_vao, mo_ta_vao, so_buoc, so_tep, do_sau, diem, bi_cat)
@@ -131,7 +160,7 @@ def _insert_flow(cur: sqlite3.Cursor, entry: EntryPoint, steps: list[Step], stat
     cur.executemany(_INSERT_STEP, [(ma_luong, idx, s.pk, s.depth, s.caller_pk, s.line) for idx, s in enumerate(steps)])
 
 
-def rebuild_flows(store: GraphStore, root: Path) -> int:
+def rebuild_flows(store: GraphStore, root: Path, *, include_http: bool = True) -> int:
     """Dò điểm vào, dựng BFS, chấm điểm và lưu vào CSDL."""
     entry_points = detect_entry_points(store.conn, root)
     if not entry_points:
@@ -139,7 +168,7 @@ def rebuild_flows(store: GraphStore, root: Path) -> int:
         store.commit()
         return 0
 
-    adj = load_adjacency(store.conn)
+    adj = load_adjacency(store.conn, include_http=include_http)
     nodes_meta = {row["ma_nut"]: row for row in store.conn.execute(_META_SQL)}
     # Tính một lần cho mỗi nút: cùng một nút nằm trong hàng nghìn luồng (6 triệu phép so chuỗi, 1,4 s ở hermes-agent).
     sensitive = {pk: _is_sensitive(m["ten_day_du"]) for pk, m in nodes_meta.items()}
@@ -255,7 +284,7 @@ class _Lazy(dict):
 
 
 def update_flows(store: GraphStore, root: Path, before: FlowsBefore, files: Iterable[str],
-                 new_edges: Iterable[tuple[int, int]] = ()) -> int:
+                 new_edges: Iterable[tuple[int, int]] = (), *, include_http: bool = True) -> int:
     """Cập nhật bảng luồng sau một lần refresh cho ra đúng kết quả của `rebuild_flows` (trừ mã luồng).
 
     `files`: tệp vừa thêm hoặc thay; `new_edges`: (nguồn, đích) của các cạnh bộ phân giải vừa tạo.
@@ -309,13 +338,29 @@ def update_flows(store: GraphStore, root: Path, before: FlowsBefore, files: Iter
     entries = detect_entry_points(conn, root, only_temp_pks=True)
 
     def callees_of(pk: int) -> list[tuple[int, int]]:
-        return [(r[0], r[1]) for r in conn.execute(
+        out = [(r[0], r[1]) for r in conn.execute(
             "SELECT c.ma_nut_dich, c.dong_bang_chung FROM canh c"
             " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
             " WHERE c.ma_nut_nguon = ? AND c.loai_canh = 'CALLS'"
             " AND ns.loai_nut IN ('function', 'method') AND ns.la_kiem_thu = 0"
             " AND nd.loai_nut IN ('function', 'method') AND nd.la_kiem_thu = 0"
             " ORDER BY c.dong_bang_chung ASC, nd.id_nut ASC", (pk,))]
+        if include_http:
+            out.extend((r[0], r[1]) for r in conn.execute(
+                "SELECT c.ma_nut_dich, c.dong_bang_chung FROM canh c"
+                " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+                " WHERE c.ma_nut_nguon = ? AND c.loai_canh = 'HTTP_CALLS'"
+                " AND ns.loai_nut IN ('function', 'method') AND ns.la_kiem_thu = 0"
+                " AND nd.loai_nut = 'route'"
+                " ORDER BY c.dong_bang_chung ASC, nd.id_nut ASC", (pk,)))
+            out.extend((r[0], r[1]) for r in conn.execute(
+                "SELECT h.ma_nut_nguon, h.dong_bang_chung FROM canh h"
+                " JOIN nut nr ON nr.ma_nut = h.ma_nut_dich JOIN nut nh ON nh.ma_nut = h.ma_nut_nguon"
+                " WHERE h.ma_nut_dich = ? AND h.loai_canh = 'HANDLES'"
+                " AND nr.loai_nut = 'route'"
+                " AND nh.loai_nut IN ('function', 'method') AND nh.la_kiem_thu = 0"
+                " ORDER BY h.dong_bang_chung ASC, nh.id_nut ASC", (pk,)))
+        return out
 
     adj = _Lazy(callees_of)
     meta = _Lazy(lambda pk: conn.execute(_META_SQL + " AND n.ma_nut = ?", (pk,)).fetchone())

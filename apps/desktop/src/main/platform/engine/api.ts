@@ -1,13 +1,17 @@
 import type {
   IndexOptions,
-  ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
-  ExplainOptions, ExportFormat, ExportResult, ExportScope,
-  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, ImportCycles, PathsOptions, ProjectMap,
+  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
+  DeadCodeReport, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImportCycles, PathsOptions, ProjectMap,
   DocSection, GraphNode, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
-  SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget
+  SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget,
+  VerificationReport, VerifyLspDiagnostic
 } from '@nexgraph/contracts/graph-types'
-import type { AnswerRating, Lessons, MemoryKind, MemoryQuery, MemoryRecall } from '@nexgraph/contracts/graph-types'
+import type {
+  AnswerRating, Lessons, MemoryAddOptions, MemoryAddResult, MemoryDeleteResult, MemoryItem, MemoryKind, MemoryPatch,
+  MemoryQuery, MemoryRecall
+} from '@nexgraph/contracts/graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from '@nexgraph/contracts/graph-types'
 import type {
@@ -148,6 +152,14 @@ export class EngineApi {
   archPattern(pid: string, lang?: 'vi' | 'en'): Promise<ArchPattern> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/pattern${langQuery(lang)}`)
   }
+  archDelta(pid: string, o?: ArchDeltaOptions): Promise<ArchDelta> {
+    const params = new URLSearchParams()
+    if (o?.base?.trim()) params.set('base', o.base.trim())
+    if (o?.head?.trim()) params.set('head', o.head.trim())
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/delta${q ? `?${q}` : ''}`,
+      undefined, AbortSignal.timeout(30_000))
+  }
   dbSchema(pid: string): Promise<DbSchemaGraph> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/schema`, undefined, AbortSignal.timeout(30_000))
   }
@@ -172,9 +184,18 @@ export class EngineApi {
   refresh(pid: string): Promise<RefreshResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/refresh`)
   }
-  changes(pid: string, o?: { refresh?: boolean }): Promise<Changes> {
-    const qs = o?.refresh === false ? '?refresh=false' : ''
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/changes${qs}`)
+  changes(pid: string, o?: { refresh?: boolean; includeHttp?: boolean }): Promise<Changes> {
+    const params = new URLSearchParams()
+    if (o?.refresh === false) params.set('refresh', 'false')
+    if (o?.includeHttp === false) params.set('include_http', 'false')
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/changes${q ? `?${q}` : ''}`)
+  }
+  verify(
+    pid: string,
+    body?: { files?: string[]; lsp_diagnostics?: VerifyLspDiagnostic[]; include_http?: boolean }
+  ): Promise<VerificationReport> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/verify`, body ?? {}, AbortSignal.timeout(30_000))
   }
   getJob(id: string): Promise<Job> {
     return this.request('GET', `/v1/jobs/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5_000))
@@ -216,6 +237,12 @@ export class EngineApi {
   }
   report(pid: string, lang?: 'vi' | 'en'): Promise<GraphReport> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report${langQuery(lang)}`)
+  }
+  reportHealth(pid: string): Promise<HealthScore> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report/health`, undefined, AbortSignal.timeout(30_000))
+  }
+  reportDeadCode(pid: string): Promise<DeadCodeReport> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report/dead-code`, undefined, AbortSignal.timeout(30_000))
   }
   paths(pid: string, nodeIds: string[], o?: PathsOptions): Promise<PathResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/paths`, {
@@ -265,9 +292,21 @@ export class EngineApi {
   cycles(pid: string, limit?: number): Promise<ImportCycles> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/cycles${limit != null ? `?limit=${limit}` : ''}`)
   }
-  exportGraph(pid: string, format: ExportFormat, scope: ExportScope, outDir: string, lang?: 'vi' | 'en'): Promise<ExportResult> {
-    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export`,
-      { format, scope, out_dir: outDir, ...(lang ? { lang } : {}) })
+  exportGraph(
+    pid: string,
+    format: ExportFormat,
+    scope: ExportScope,
+    outDir: string,
+    lang?: 'vi' | 'en',
+    opts?: ExportOptions
+  ): Promise<ExportResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export`, {
+      format,
+      scope,
+      out_dir: outDir,
+      ...(lang ? { lang } : {}),
+      ...(opts?.idMode ? { id_mode: opts.idMode } : {})
+    })
   }
   pushGraph(pid: string, req: PushRequest): Promise<PushResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/export/push`, req)
@@ -302,11 +341,25 @@ export class EngineApi {
     else if (q.nodeIds?.length === 1) params.set('node', q.nodeIds[0])
     if (q.nodeIds?.length) params.set('node_ids', q.nodeIds.join(','))
     if (q.q) params.set('q', q.q)
+    if (q.includeHistory === true) params.set('include_history', 'true')
     if (q.limit !== undefined) params.set('limit', String(q.limit))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/memory?${params}`)
   }
-  addMemory(pid: string, kind: MemoryKind, text: string, nodeIds: string[]): Promise<{ id: number; created: boolean }> {
-    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/memory`, { kind, text, node_ids: nodeIds })
+  addMemory(pid: string, kind: MemoryKind, text: string, nodeIds: string[], opts?: MemoryAddOptions): Promise<MemoryAddResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/memory`, {
+      kind,
+      text,
+      node_ids: nodeIds,
+      ...(opts?.supersedesId != null ? { supersedes_id: opts.supersedesId } : {})
+    })
+  }
+  async updateMemory(pid: string, id: number, patch: MemoryPatch): Promise<MemoryItem> {
+    if (!Number.isSafeInteger(id) || id < 1) throw new EngineApiError(400, 'bad_param', 'ID ghi nhớ không hợp lệ')
+    return this.request('PATCH', `/v1/projects/${encodeURIComponent(pid)}/memory/${id}`, patch)
+  }
+  async removeMemory(pid: string, id: number): Promise<MemoryDeleteResult> {
+    if (!Number.isSafeInteger(id) || id < 1) throw new EngineApiError(400, 'bad_param', 'ID ghi nhớ không hợp lệ')
+    return this.request('DELETE', `/v1/projects/${encodeURIComponent(pid)}/memory/${id}`)
   }
   rateAnswer(pid: string, r: AnswerRating): Promise<{ id: number; node_ids: string[] }> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/memory/ratings`, r)

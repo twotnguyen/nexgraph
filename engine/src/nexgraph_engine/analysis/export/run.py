@@ -48,6 +48,7 @@ _TARGETS = {
 class ExportResult:
     files: list[str]
     truncated: bool
+    collapsed_edges: int = 0
 
 
 def safe_name(name: str) -> str:
@@ -186,34 +187,38 @@ def validate_push_uri(uri: str) -> str:
 
 
 def export_graph(store: GraphStore, fmt: ExportFormat, scope: Scope, out_dir: Path, project_name: str,
-                 *, lang: str = "en") -> ExportResult:
+                 *, lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph") -> ExportResult:
     from nexgraph_engine.adapters.graphify.export import export as gx
     from nexgraph_engine.analysis.report.i18n import check_lang
     if fmt not in FORMATS:
         raise ValueError(f"Định dạng không hỗ trợ: {fmt}")
     lang = check_lang(lang, "en")  # HTML callflow theo ngôn ngữ của lần xuất (M2, review 23/11)
+    effective_id_mode: Literal["nexgraph", "graphify"] = id_mode if fmt == "json" else "nexgraph"
     directory = fmt in ("obsidian", "wiki")
     base = Path(out_dir) / _TARGETS[fmt].format(p=safe_name(project_name))
     if directory:
         target = unique_dir(base)
         try:
-            return ExportResult([str(target)], _write(store, fmt, scope, target, project_name, gx, lang=lang))
+            truncated, collapsed = _write(store, fmt, scope, target, project_name, gx, lang=lang, id_mode=effective_id_mode)
+            return ExportResult([str(target)], truncated, collapsed)
         except BaseException:
             shutil.rmtree(target, ignore_errors=True)  # không để lại thư mục dở dang
             raise
     # Tệp đã tồn tại thì chọn tên mới; ghi tạm rồi link nên không đè và không để lại tệp 0 byte.
-    holder: dict[str, bool] = {}
+    holder: dict[str, int | bool] = {}
 
     def writer(tmp: Path) -> None:
-        holder["truncated"] = _write(store, fmt, scope, tmp, project_name, gx, lang=lang)
+        truncated, collapsed = _write(store, fmt, scope, tmp, project_name, gx, lang=lang, id_mode=effective_id_mode)
+        holder["truncated"] = truncated
+        holder["collapsed_edges"] = collapsed
 
     target = write_new_file(base, writer)
-    return ExportResult([str(target)], holder["truncated"])
+    return ExportResult([str(target)], bool(holder["truncated"]), int(holder.get("collapsed_edges", 0)))
 
 
 def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, project_name: str, gx,
-           lang: str = "en") -> bool:
-    bg = build_nx(store, scope)
+           lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph") -> tuple[bool, int]:
+    bg = build_nx(store, scope, id_mode=id_mode)
     if fmt == "markdown":
         from nexgraph_engine.analysis.report.build import lessons_for_report, render_report_markdown
         files = store.stats()["files"] if scope.kind == "all" else len({
@@ -266,7 +271,7 @@ def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, pro
         gx.to_cypher(bg.G, str(target))
     elif fmt == "json":
         write_graph_json(bg, target)
-    return bg.truncated
+    return bg.truncated, bg.collapsed_edges
 
 
 def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path, project_name: str, *,

@@ -179,20 +179,21 @@ def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
     }
 
 
-def trace_from_json(store: GraphStore, node_id: str) -> dict[str, Any]:
+def trace_from_json(store: GraphStore, node_id: str, *, include_http: bool = True) -> dict[str, Any]:
     """Lấy chi tiết luồng từ một điểm vào hoặc dựng luồng trực tiếp từ nút bất kỳ."""
     try:
         node_pk = store.pk_of(node_id)
     except KeyError as exc:
         raise ApiError(404, "unknown_node", f"Không có nút {node_id}") from exc
 
-    # 1. Đã có trong bảng luong
-    existing = store.conn.execute("SELECT ma_luong FROM luong WHERE ma_nut_vao = ?", (node_pk,)).fetchone()
-    if existing:
-        return flow_json(store, existing[0])
+    # 1. Đã có trong bảng luong (chỉ tái dùng khi `include_http=True`, khớp bảng đã xây mặc định)
+    if include_http:
+        existing = store.conn.execute("SELECT ma_luong FROM luong WHERE ma_nut_vao = ?", (node_pk,)).fetchone()
+        if existing:
+            return flow_json(store, existing[0])
 
     # 2. Dựng trực tiếp tại chỗ
-    adj = load_adjacency(store.conn)
+    adj = load_adjacency(store.conn, include_http=include_http)
     raw_steps, cut = trace(adj, node_pk)
     target_node = store.nodes_by_pk([node_pk])[0]
 

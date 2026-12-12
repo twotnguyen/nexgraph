@@ -24,6 +24,7 @@ from nexgraph_engine.adapters.graphify.ingest import ingest_scip_json
 
 from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
 from nexgraph_engine.indexing.index.discovery import discover
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node
@@ -135,7 +136,7 @@ def convert(vpath: str, kind_of: Callable[[dict], NodeKind | None], results: lis
     defined = {e.target for e in edges if e.type == EdgeType.DEFINES}
     edges += [Edge(source=fid, target=nid, type=EdgeType.DEFINES) for nid in meta if nid not in defined]
     nodes = [Node(id=nid, kind=k, label=q[:255], qualified_name=q, file=vpath, line_start=start, line_end=end[nid],
-                  origin=Origin.AST) for nid, (k, q, start) in meta.items()]
+                  origin=Origin.AST, id_graphify=compute_id_graphify(vpath, q, k)) for nid, (k, q, start) in meta.items()]
     return nodes, edges
 
 
@@ -304,7 +305,7 @@ def ingest_sources(store: GraphStore, run_id: int, root: Path, sources: ExtraSou
         store.add_file(run_id, FileRec(vpath, f"nguon_{name}", len(blob), int(time.time()),
                                        hashlib.sha256(blob).hexdigest()))
         store.add_nodes([Node(id=file_node_id(vpath), kind=NodeKind.FILE, label=vpath, qualified_name=vpath,
-                              file=vpath), *nodes])
+                              file=vpath, id_graphify=compute_id_graphify(vpath, vpath, NodeKind.FILE)), *nodes])
         store.add_edges([Edge(source=REPOSITORY_ID, target=file_node_id(vpath), type=EdgeType.CONTAINS), *edges])
         if errors:
             store.add_file_error(vpath, "extract", "; ".join(errors)[:2000])

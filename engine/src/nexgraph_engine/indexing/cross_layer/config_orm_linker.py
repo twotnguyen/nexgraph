@@ -1,0 +1,355 @@
+"""Liên kết tĩnh khóa cấu hình (`CONFIG_KEY`) → điểm đọc mã nguồn và bảng SQL/ORM → Entity/Repository (2C).
+
+Bảo mật nghiêm ngặt: với `.env` / `.env.*`, CHỈ trích tên khoá (phần trước `=`), TUYỆT ĐỐI không đọc/lưu
+giá trị bí mật vào đồ thị SQLite hay log.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from collections.abc import Iterable
+from pathlib import Path
+
+from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
+from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
+from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.models import Edge, FileRec, Node
+
+VIRTUAL_CONFIG_FILE = "nguon://config_keys"
+_MAX_SCAN_BYTES = 1 * 1024 * 1024
+
+_ENV_KEY_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,80})\s*=")
+_YAML_KEY_LINE_RE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_-]{1,60})\s*:")
+
+# Điểm đọc cấu hình trong mã nguồn (TS/JS/Python/C#/Dart)
+_CONFIG_READ_PATTERNS = (
+    re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{1,80})\b"),
+    re.compile(r"""\bprocess\.env\s*\[\s*['"]([A-Z][A-Z0-9_]{1,80})['"]\s*\]"""),
+    re.compile(r"""\bos\.getenv\s*\(\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
+    re.compile(r"""\bos\.environ(?:\.get)?\s*[\(\[]\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
+    re.compile(r"""\bconfigService\.get(?:<[^>]+>)?\s*\(\s*['"]([A-Za-z0-9_.:-]{2,80})['"]"""),
+    re.compile(r"""\bConfiguration\s*\[\s*"([A-Za-z0-9_.:-]{2,80})"\s*\]"""),
+    re.compile(r"""\bString\.fromEnvironment\s*\(\s*['"]([A-Z][A-Z0-9_]{1,80})['"]"""),
+)
+
+# Tham chiếu bảng SQL / Prisma / SQLAlchemy / TypeORM trong lớp Entity/Repository
+_ORM_ENTITY_PATTERNS = (
+    re.compile(r"""@Entity\s*\(\s*(?:['"]([A-Za-z_][A-Za-z0-9_]*)['"]|\{\s*name\s*:\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"])"""),
+    re.compile(r"""__tablename__\s*=\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]"""),
+    re.compile(r"""\bTable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]"""),
+    re.compile(r"""\[Table\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)\]"""),
+)
+_ORM_QUERY_PATTERNS = (
+    re.compile(r"""\b(?:FROM|INTO|UPDATE|JOIN)\s+[`"\[]?([A-Za-z_][A-Za-z0-9_]{1,64})[`"\]]?\b""", re.IGNORECASE),
+    re.compile(r"""\bprisma\.([A-Za-z_][A-Za-z0-9_]*)\.(?:findMany|findUnique|findFirst|create|update|delete|upsert|count)\b"""),
+    re.compile(r"""@InjectRepository\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"""),
+)
+_SQL_KEYWORDS = frozenset({"select", "where", "values", "set", "table", "index", "null", "true", "false", "dual"})
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > _MAX_SCAN_BYTES:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _flatten_json_keys(obj: object, prefix: str = "") -> list[str]:
+    keys: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            full = f"{prefix}:{k}" if prefix else str(k)
+            if isinstance(v, dict):
+                keys.extend(_flatten_json_keys(v, full))
+            else:
+                keys.append(full)
+                if ":" in full:
+                    keys.append(str(k))
+    return keys
+
+
+def _extract_yaml_keys(text: str) -> list[str]:
+    keys: list[str] = []
+    stack: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = _YAML_KEY_LINE_RE.match(line)
+        if not m:
+            continue
+        indent, key = len(m.group(1)), m.group(2)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key))
+        keys.append(key)
+        if len(stack) > 1:
+            keys.append(".".join(k for _, k in stack))
+            keys.append(":".join(k for _, k in stack))
+    return keys
+
+
+def _discover_config_keys(root: Path) -> dict[str, tuple[str, int]]:
+    """Thu thập `{ten_khoa: (ten_tep_dinh_nghia, dong)}` từ `.env*`, `config.yaml`, `appsettings.json` (0 giá trị)."""
+    found: dict[str, tuple[str, int]] = {}
+    candidates = [
+        ".env", ".env.example", ".env.sample", ".env.template", ".env.local.example",
+        "config.yaml", "config.yml", "config/config.yaml", "config/config.yml",
+        "appsettings.json", "appsettings.Development.json",
+    ]
+    for rel in candidates:
+        path = root / rel
+        text = _read_text(path)
+        if text is None:
+            continue
+        base = path.name.lower()
+        if base.startswith(".env"):
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                m = _ENV_KEY_LINE_RE.match(line)
+                if m:
+                    # CHỈ giữ tên khoá m.group(1), TUYỆT ĐỐI không lưu phần giá trị sau `=`.
+                    found.setdefault(m.group(1), (rel, lineno))
+        elif base.endswith((".yaml", ".yml")):
+            for key in _extract_yaml_keys(text):
+                found.setdefault(key, (rel, 1))
+        elif base.endswith(".json"):
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            for key in _flatten_json_keys(data):
+                found.setdefault(key, (rel, 1))
+    return found
+
+
+def _ensure_virtual_config_file(store: GraphStore, keys: list[str]) -> str:
+    """Đảm bảo tệp ảo `nguon://config_keys` tồn tại trong `tep` để chứa nút `CONFIG_KEY` (thoả RB11)."""
+    vpath = VIRTUAL_CONFIG_FILE
+    fid = file_node_id(vpath)
+    if store.file_record(vpath) is None:
+        run_row = store.conn.execute("SELECT max(ma_lan) FROM lan_lap_chi_muc").fetchone()
+        run_id = int(run_row[0]) if run_row and run_row[0] is not None else store.begin_run(files_total=0, kind="tang_dan")
+        blob = "\n".join(sorted(keys)).encode("utf-8")
+        store.add_file(run_id, FileRec(vpath, "config", len(blob), int(time.time()), hashlib.sha256(blob).hexdigest()))
+        store.add_nodes([
+            Node(
+                id=fid, kind=NodeKind.FILE, label=vpath, qualified_name=vpath, file=vpath,
+                origin=Origin.AST, id_graphify=compute_id_graphify(vpath, vpath, NodeKind.FILE),
+            )
+        ])
+        if store.get_node(REPOSITORY_ID) is not None:
+            store.add_edges([Edge(source=REPOSITORY_ID, target=fid, type=EdgeType.CONTAINS, origin=Origin.AST)])
+    return vpath
+
+
+def _node_for_line(
+    store: GraphStore,
+    rel_path: str,
+    line: int,
+    *,
+    prefer_class: bool = False,
+) -> tuple[str | None, int]:
+    rows = store.conn.execute(
+        "SELECT n.id_nut, n.loai_nut, n.dong_bat_dau, n.dong_ket_thuc"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE t.duong_dan_tuong_doi = ?",
+        (rel_path,),
+    ).fetchall()
+    fid: str | None = None
+    matches: list[tuple[int, int, str, int]] = []
+    for r in rows:
+        nid, kind, start, end = str(r[0]), str(r[1]), r[2], r[3]
+        if kind == NodeKind.FILE.value:
+            fid = nid
+            continue
+        if start is None or end is None:
+            continue
+        s, e = int(start), int(end)
+        if prefer_class and kind == NodeKind.CLASS.value and s - 5 <= line <= e:
+            matches.append((0, e - s, nid, min(max(line, s), e)))
+        elif s <= line <= e and kind in (NodeKind.FUNCTION.value, NodeKind.METHOD.value, NodeKind.CLASS.value):
+            prio = 1 if (prefer_class and kind == NodeKind.CLASS.value) else (2 if kind != NodeKind.CLASS.value else 3)
+            matches.append((prio, e - s, nid, line))
+    if matches:
+        matches.sort(key=lambda x: (x[0], x[1]))
+        return matches[0][2], matches[0][3]
+    return (fid, max(1, line)) if fid is not None else (None, max(1, line))
+
+
+def _link_config_keys(store: GraphStore, root: Path, code_files: list[str]) -> int:
+    defined = _discover_config_keys(root)
+    if not defined:
+        return 0
+    # Tìm các điểm đọc khớp với khoá đã định nghĩa
+    reads: list[tuple[str, int, str]] = []  # (rel_path, line, key_name)
+    for rel in code_files:
+        text = _read_text(root / rel)
+        if not text:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for pat in _CONFIG_READ_PATTERNS:
+                for m in pat.finditer(line):
+                    key = m.group(1)
+                    if key in defined:
+                        reads.append((rel, lineno, key))
+    if not reads:
+        return 0
+
+    existing_config_nodes = {
+        str(r[1]): str(r[0])
+        for r in store.conn.execute("SELECT id_nut, ten_day_du FROM nut WHERE loai_nut = 'config_key'")
+    }
+    needed_keys = sorted({key for _, _, key in reads})
+    new_nodes: list[Node] = []
+    new_edges: list[Edge] = []
+    vpath: str | None = None
+
+    for key in needed_keys:
+        if key in existing_config_nodes:
+            continue
+        src_rel, lineno = defined[key]
+        if store.file_record(src_rel) is not None:
+            owner_file = src_rel
+        else:
+            if vpath is None:
+                vpath = _ensure_virtual_config_file(store, needed_keys)
+            owner_file = vpath
+        kid = node_id(owner_file, key, NodeKind.CONFIG_KEY)
+        existing_config_nodes[key] = kid
+        if store.get_node(kid) is None:
+            new_nodes.append(
+                Node(
+                    id=kid,
+                    kind=NodeKind.CONFIG_KEY,
+                    label=key[:255],
+                    qualified_name=key,
+                    file=owner_file,
+                    line_start=lineno,
+                    line_end=lineno,
+                    origin=Origin.AST,
+                    id_graphify=compute_id_graphify(owner_file, key, NodeKind.CONFIG_KEY),
+                )
+            )
+            new_edges.append(Edge(source=file_node_id(owner_file), target=kid, type=EdgeType.DEFINES, origin=Origin.AST))
+
+    if new_nodes:
+        store.add_nodes(new_nodes)
+
+    for rel, lineno, key in reads:
+        src_id, ev_line = _node_for_line(store, rel, lineno)
+        target_id = existing_config_nodes.get(key)
+        if src_id is None or target_id is None or src_id == target_id:
+            continue
+        new_edges.append(
+            Edge(
+                source=src_id,
+                target=target_id,
+                type=EdgeType.REFERENCES,
+                subtype="config.key_read",
+                confidence=Confidence.EXTRACTED,
+                confidence_score=0.95,
+                origin=Origin.RESOLVER,
+                line=ev_line,
+            )
+        )
+    return store.add_edges(new_edges)
+
+
+def _table_lookup(store: GraphStore) -> dict[str, str]:
+    """Ánh xạ `{ten_bang_thuong: id_nut}` (hỗ trợ cả dạng số ít/số nhiều đơn giản `user` ↔ `users`)."""
+    out: dict[str, str] = {}
+    for r in store.conn.execute("SELECT id_nut, nhan, ten_day_du FROM nut WHERE loai_nut = 'table'"):
+        nid = str(r[0])
+        for raw in (str(r[1]), str(r[2]).rsplit(".", 1)[-1]):
+            low = raw.strip().lower()
+            if not low:
+                continue
+            out.setdefault(low, nid)
+            if low.endswith("s") and len(low) > 2:
+                out.setdefault(low[:-1], nid)
+            else:
+                out.setdefault(low + "s", nid)
+    return out
+
+
+def _link_orm_tables(store: GraphStore, root: Path, code_files: list[str]) -> int:
+    tables = _table_lookup(store)
+    if not tables:
+        return 0
+    edges: list[Edge] = []
+    for rel in code_files:
+        text = _read_text(root / rel)
+        if not text:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for pat in _ORM_ENTITY_PATTERNS:
+                for m in pat.finditer(line):
+                    tname = (m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else "") or "").lower()
+                    target_id = tables.get(tname)
+                    if not target_id:
+                        continue
+                    src_id, ev_line = _node_for_line(store, rel, lineno, prefer_class=True)
+                    if src_id and src_id != target_id:
+                        edges.append(
+                            Edge(
+                                source=src_id,
+                                target=target_id,
+                                type=EdgeType.USES_TYPE,
+                                subtype="orm.entity_table",
+                                confidence=Confidence.EXTRACTED,
+                                confidence_score=0.95,
+                                origin=Origin.RESOLVER,
+                                line=ev_line,
+                            )
+                        )
+            for pat in _ORM_QUERY_PATTERNS:
+                for m in pat.finditer(line):
+                    tname = m.group(1).lower()
+                    if tname in _SQL_KEYWORDS:
+                        continue
+                    target_id = tables.get(tname)
+                    if not target_id:
+                        continue
+                    src_id, ev_line = _node_for_line(store, rel, lineno)
+                    if src_id and src_id != target_id:
+                        edges.append(
+                            Edge(
+                                source=src_id,
+                                target=target_id,
+                                type=EdgeType.REFERENCES,
+                                subtype="orm.query_table",
+                                confidence=Confidence.INFERRED,
+                                confidence_score=0.85,
+                                origin=Origin.RESOLVER,
+                                line=ev_line,
+                            )
+                        )
+    return store.add_edges(edges)
+
+
+def link_config_and_orm(
+    store: GraphStore,
+    root: Path,
+    rel_paths: Iterable[str] | None = None,
+) -> int:
+    """Chạy đồng thời liên kết Config keys → readers và SQL/Prisma/ORM tables → Entity/Repository."""
+    root = Path(root).resolve()
+    if rel_paths is not None:
+        code_files = sorted({p for p in rel_paths if "://" not in p and p != "<external>"})
+    else:
+        code_files = [
+            str(r[0])
+            for r in store.conn.execute(
+                "SELECT duong_dan_tuong_doi FROM tep"
+                " WHERE ngon_ngu NOT IN ('sql', 'prisma', 'markdown', 'text', 'pdf', 'docx', 'xlsx', 'media', 'image', 'config')"
+                " ORDER BY duong_dan_tuong_doi"
+            )
+            if "://" not in str(r[0]) and str(r[0]) != "<external>"
+        ]
+    if not code_files:
+        return 0
+    return _link_config_keys(store, root, code_files) + _link_orm_tables(store, root, code_files)

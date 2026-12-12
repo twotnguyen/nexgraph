@@ -25,11 +25,27 @@ from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.analysis.changes.freshness import freshness
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.json_v1 import edge_json, node_json
+from nexgraph_engine.storage.store.models import Hyperedge
 from nexgraph_engine.storage.store.search import build_match_query, search
 
 MAX_CODE_LINES = 2000
 MAX_CODE_FILE_BYTES = 2 * 1024 * 1024  # 2 MB — chặn OOM khi đọc tệp quá lớn qua /code (ENG-06)
 CONVERTED_LANGUAGES = ("docx", "xlsx", "pdf", "html")  # HTML index qua bản Markdown: đọc lại cùng bản để khớp dòng
+
+
+def hyperedge_json(he: Hyperedge) -> dict:
+    """Hình dạng JSON v1 cho một siêu cạnh (`sieu_canh`, schema v10)."""
+    return {
+        "id": he.id,
+        "label": he.label,
+        "relation": he.relation,
+        "nodes": list(he.nodes),
+        "confidence": he.confidence.value,
+        "confidence_score": he.confidence_score,
+        "origin": he.origin.value,
+        "rationale": he.rationale,
+        "file": he.file,
+    }
 
 
 def stats_json(store: GraphStore, root: Path, sources_dir: Path | None = None,
@@ -46,14 +62,24 @@ def stats_json(store: GraphStore, root: Path, sources_dir: Path | None = None,
         stats = {**stats, "files": max(0, stats["files"] - 1), "languages": langs}
     generic = sorted(lang for lang in stats["languages"] if lang not in FULL_SUPPORT and lang not in DOC_LANGUAGES
                      and lang != "external" and not is_source_language(lang))
-    return {**stats, "generic_languages": generic, **freshness(store, root, sources_dir, out_dir=out_dir)}
+    return {
+        **stats,
+        "hyperedge_count": int(stats.get("hyperedges", 0)),
+        "generic_languages": generic,
+        **freshness(store, root, sources_dir, out_dir=out_dir),
+    }
 
 
 def get_node_json(store: GraphStore, node_id: str) -> dict:
     node = store.get_node(node_id)
     if node is None:
         raise ApiError(404, "unknown_node", f"Không có nút {node_id}")
-    return node_json(node)
+    hyperedges = [hyperedge_json(he) for he in store.list_hyperedges(node_ids=[node.id])]
+    return {
+        **node_json(node),
+        "hyperedge_count": len(hyperedges),
+        "hyperedges": hyperedges,
+    }
 
 
 def parse_edge_types(names) -> set[EdgeType]:
@@ -223,9 +249,9 @@ def evidence_json(conn, from_: str, to: str, limit: int) -> list[dict]:
     } for it in items]
 
 
-def changes_json(store, root) -> dict:
+def changes_json(store, root, *, include_http: bool = True) -> dict:
     cs = read_changes(root, store)
-    report = analyze(store.conn, cs)
+    report = analyze(store.conn, cs, include_http=include_http)
     return {
         "base": cs.base, "base_commit": cs.base_commit, "note": cs.note,
         "changed_files": [{"path": f.path, "status": f.status, "old_path": f.old_path} for f in cs.files],

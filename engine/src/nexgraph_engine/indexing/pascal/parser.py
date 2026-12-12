@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.dart.extractor import FileExtraction
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
 
 PASCAL_EXTENSIONS = frozenset({".pas", ".pp", ".dpr", ".lpr", ".inc"})
@@ -589,6 +590,7 @@ class _PascalParser:
                 qualified_name=self.module_name, file=self.rel_path,
                 line_start=self.module_line, line_end=max_line,
                 is_test=self.is_test, origin=Origin.AST,
+                id_graphify=compute_id_graphify(self.rel_path, self.module_name, NodeKind.MODULE),
             ))
             edges.append(Edge(source=fid, target=mod_id, type=EdgeType.DEFINES, subtype="ast.defines", origin=Origin.AST))
 
@@ -606,6 +608,7 @@ class _PascalParser:
                 id=tid, kind=NodeKind.CLASS, label=tdecl.name, qualified_name=tdecl.name,
                 file=self.rel_path, line_start=tdecl.line_start, line_end=tdecl.line_end,
                 is_test=self.is_test, origin=Origin.AST, signature=f"{tdecl.name} = {tdecl.kind_kw}",
+                id_graphify=compute_id_graphify(self.rel_path, tdecl.name, NodeKind.CLASS),
             )
             nodes.append(tnode)
             type_nodes_by_lower[tkey] = tnode
@@ -660,6 +663,7 @@ class _PascalParser:
                 id=rid, kind=kind, label=r.name, qualified_name=qname,
                 file=self.rel_path, line_start=r.line_start, line_end=r.line_end,
                 is_test=self.is_test, origin=Origin.AST, signature=r.signature,
+                id_graphify=compute_id_graphify(self.rel_path, qname, kind),
             ))
             parent_id = type_node_ids.get(r.owner.lower(), fid) if r.owner else fid
             edges.append(Edge(source=parent_id, target=rid, type=EdgeType.DEFINES, subtype="ast.defines", origin=Origin.AST))

@@ -1424,10 +1424,11 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     expect(await screen.findByRole('dialog', { name: 'Tích hợp trợ lý AI' })).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
 
-    // 4. Lệnh graph.verify mở panel Vùng ảnh hưởng
+    // 4. Lệnh graph.verify mở panel Vùng ảnh hưởng và tự chạy kiểm chứng 4 lớp
     act(() => { expect(runCommand('graph.verify')).toBe(true) })
     expect(await screen.findByRole('complementary', { name: 'Vùng ảnh hưởng' })).toBeInTheDocument()
     expect(api.graph.changes).toHaveBeenCalled()
+    await waitFor(() => expect(api.verify.run).toHaveBeenCalledWith('p1'))
 
     // 5. Chọn nút nguồn -> chạy graph.shortest_path -> chỉnh maxHops=6, directed=false -> chọn đích -> gọi graph.paths với options
     await userEvent.click(screen.getByRole('button', { name: 'Tìm trong đồ thị' }))

@@ -16,13 +16,15 @@ from typing import Any, Literal
 
 from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 
-from nexgraph_engine.analysis.arch.communities import detect_communities
+from nexgraph_engine.pipeline.clustering import detect_communities
+from nexgraph_engine.indexing.cross_layer import enrich_di_bindings, link_config_and_orm, link_http_routes_in_store
 from nexgraph_engine.indexing.dart.extractor import FileExtraction, extract_dart
 from nexgraph_engine.core.ids import REPOSITORY_ID, directory_node_id, file_node_id
 from nexgraph_engine.indexing.docs import media
 from nexgraph_engine.indexing.docs.extract import extract_document
 from nexgraph_engine.indexing.docs.text import doc_text
 from nexgraph_engine.indexing.index.extra_sources import ExtraSources, ingest_sources
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.discovery import (
     DOC_LANGUAGES,
     DiscoveredFile,
@@ -212,7 +214,8 @@ def extract_file(root: Path, f: DiscoveredFile, *, transcript_dir: Path | None =
     # Băm ngay sau lần ghi (cùng giây) thì chưa chắc là bản cuối: ghi mtime 0 để lần sau băm lại (như git).
     rec = FileRec(f.rel_path, f.language, f.size, f.mtime if time.time() - f.mtime >= RACY_SECONDS else 0, sha, f.is_test)
     file_node = Node(id=file_node_id(f.rel_path), kind=NodeKind.FILE, label=f.rel_path.rsplit("/", 1)[-1],
-                     qualified_name=f.rel_path, file=f.rel_path, is_test=f.is_test)
+                     qualified_name=f.rel_path, file=f.rel_path, is_test=f.is_test,
+                     id_graphify=compute_id_graphify(f.rel_path, f.rel_path, NodeKind.FILE))
     if f.oversized:
         return ExtractedFile(rec, [file_node], [], [], {}, [("oversized", f"{f.size} byte vượt giới hạn")])
     if read_error or (source is None and f.language not in ("media", "image")):
@@ -314,6 +317,8 @@ class Indexer:
                 return self._finish(run_id, "huy", t0, ProgressEvent("cancelled", total, total))
             add_batch_calls(store, self.root, [(f.rel_path, f.language) for f in files if is_batch_language(f.language)],
                             cancel=self.cancel)
+            with suppress(Exception):
+                enrich_di_bindings(store, self.root)
             pubspec = self.root / "pubspec.yaml"
             name = _package_name(pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None)
             resolve_references(store, package_name=name)
@@ -334,6 +339,15 @@ class Indexer:
             except Exception as exc:
                 store.conn.rollback()
                 self.on_progress(ProgressEvent("resolve", total, total, f"Không phân tích được lược đồ CSDL: {exc}"))
+            try:
+                link_http_routes_in_store(store, self.root)
+                link_config_and_orm(store, self.root)
+                store.commit()
+            except sqlite3.Error:
+                raise
+            except Exception as exc:
+                store.conn.rollback()
+                logger.warning("Liên kết xuyên tầng HTTP/Config/ORM gặp lỗi: %s", exc, exc_info=True)
             try:
                 rebuild_flows(store, self.root)
             except sqlite3.Error:
@@ -656,7 +670,8 @@ class Indexer:
         store, root = self.store, self.root
         total = len(files)
         store.add_nodes([Node(id=REPOSITORY_ID, kind=NodeKind.REPOSITORY, label=root.name or "project",
-                              qualified_name=".")])
+                              qualified_name=".",
+                              id_graphify=compute_id_graphify(None, root.name or "project", NodeKind.REPOSITORY))])
         dirs: set[str] = set()
         contains: list[tuple[str, str]] = []
         batch_count = (total + EXTRACTION_BATCH_SIZE - 1) // EXTRACTION_BATCH_SIZE
@@ -684,7 +699,8 @@ class Indexer:
                 dirs.add(parent)
                 grand = parent.rpartition("/")[0]
                 store.add_nodes([Node(id=directory_node_id(parent), kind=NodeKind.DIRECTORY,
-                                      label=parent.rsplit("/", 1)[-1], qualified_name=parent)])
+                                      label=parent.rsplit("/", 1)[-1], qualified_name=parent,
+                                      id_graphify=compute_id_graphify(None, parent, NodeKind.DIRECTORY))])
                 contains.append((directory_node_id(grand) if grand else REPOSITORY_ID, directory_node_id(parent)))
                 parent = grand
             consumed_box[0] += 1

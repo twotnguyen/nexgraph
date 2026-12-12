@@ -395,8 +395,8 @@ def kiem_thu_do_thi():
        "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
 
     # v9: db_bang, db_cot, db_khoa_ngoai, db_chi_muc
-    duong(G, "graph.sql đặt PRAGMA user_version = 9",
-          con.execute("PRAGMA user_version").fetchone()[0] == 9)
+    duong(G, "graph.sql đặt PRAGMA user_version = 10",
+          con.execute("PRAGMA user_version").fetchone()[0] == 10)
     n_tbl = nut("lib/main.dart::public.orders#table", "table", "orders", "public.orders", t_main, 1, 10)
     b_cust = chen(con, "db_bang", schema_ten="public", ten_bang="customers", ten_day_du="public.customers",
                   loai="table", nguon="sql", ma_tep=t_main, dong_bat_dau=1, dong_ket_thuc=5)
@@ -454,6 +454,96 @@ def kiem_thu_do_thi():
           and con.execute("select count(*) from db_khoa_ngoai where ma_fk=?", (fk_ord,)).fetchone()[0] == 0
           and con.execute("select count(*) from db_chi_muc where ma_bang=?", (b_ord,)).fetchone()[0] == 0)
     con.execute("rollback to s_db_bang"); con.execute("release s_db_bang")
+
+    # v10: id_graphify, HTTP_CALLS/HANDLES, thu_tu_goi/nhan_dieu_khien/giai_thich, sieu_canh (RB38/RB39),
+    #      anh_chup_kien_truc và ky_uc hai trục thời gian.
+    duong_chay(G, "v10 ghi nut.id_graphify trùng được (không UNIQUE)", con,
+               "update nut set id_graphify = 'shared_slug' where ma_nut in (?, ?)", (n_build, n_home))
+    am(G, "v10 nut.id_graphify rỗng bị từ chối", con,
+       "update nut set id_graphify = '' where ma_nut = ?", (n_build,), CHECK)
+    am(G, "v10 nut.id_graphify quá 512 ký tự bị từ chối", con,
+       "update nut set id_graphify = ? where ma_nut = ?", ("g" * 513, n_build), CHECK)
+
+    n_route = nut("api/orders.ts::POST_/orders#route", "route", "POST /orders", "__route__POST__/orders", t_main, 1, 1)
+    duong_chay(G, "v10 cạnh HTTP_CALLS kèm thu_tu_goi, nhan_dieu_khien và giai_thich hợp lệ", con,
+               "insert into canh(ma_nut_nguon, ma_nut_dich, loai_canh, muc_tin_cay, diem_tin_cay, nguon_goc,"
+               " dong_bang_chung, cot_bang_chung, thu_tu_goi, nhan_dieu_khien, giai_thich)"
+               " values (?, ?, 'HTTP_CALLS', 'EXTRACTED', 0.9, 'ast', 35, 4, 0, 'await', 'Gọi API tạo đơn')",
+               (n_build, n_route))
+    duong_chay(G, "v10 cạnh HANDLES hợp lệ", con,
+               "insert into canh(ma_nut_nguon, ma_nut_dich, loai_canh, muc_tin_cay, diem_tin_cay, nguon_goc,"
+               " dong_bang_chung, cot_bang_chung) values (?, ?, 'HANDLES', 'EXTRACTED', 1.0, 'ast', 36, 0)",
+               (n_build, n_route))
+    duong_chay(G, "v10 tham_chieu_chua_phan_giai nhận HTTP_CALLS và HANDLES", con,
+               "insert into tham_chieu_chua_phan_giai(ma_nut_nguon, ten_tham_chieu, loai_tham_chieu, dong, cot)"
+               " values (?, '/orders', 'HTTP_CALLS', 37, 2)", (n_build,))
+    for ten, doi, mong in [
+        ("v10 RB12 HTTP_CALLS thiếu dong_bang_chung", dict(loai_canh="HTTP_CALLS", dong_bang_chung=None, cot_bang_chung=None), CHECK),
+        ("v10 RB12 HANDLES thiếu dong_bang_chung", dict(loai_canh="HANDLES", dong_bang_chung=None, cot_bang_chung=None), CHECK),
+        ("v10 canh.thu_tu_goi âm", dict(thu_tu_goi=-1, cot_bang_chung=99), CHECK),
+        ("v10 canh.nhan_dieu_khien không hợp lệ", dict(nhan_dieu_khien="async", cot_bang_chung=98), CHECK),
+        ("v10 canh.giai_thich vượt 2000 ký tự", dict(giai_thich="x" * 2001, cot_bang_chung=97), CHECK),
+    ]:
+        s, p = canh_sql(**doi); am(G, ten, con, s, p, mong)
+
+    # Bảng 20-21: sieu_canh (RB38) + sieu_canh_thanh_vien + trigger RB39 + CASCADE
+    sc_id = chen(con, "sieu_canh", id_sieu_canh="he_auth_flow", nhan="Luồng xác thực 3 bước",
+                 loai_quan_he="collaborates", muc_tin_cay="INFERRED", diem_tin_cay=0.8,
+                 nguon_goc="llm", giai_thich="3 thành phần phối hợp xác thực", ma_tep=t_main)
+    chen(con, "sieu_canh_thanh_vien", ma_sieu_canh=sc_id, ma_nut=n_build, thu_tu=0)
+    chen(con, "sieu_canh_thanh_vien", ma_sieu_canh=sc_id, ma_nut=n_auth, thu_tu=1)
+    chen(con, "sieu_canh_thanh_vien", ma_sieu_canh=sc_id, ma_nut=n_home, thu_tu=2)
+    duong(G, "v10 RB38 ghi sieu_canh và 3 thành viên hợp lệ",
+          sc_id > 0 and con.execute("select count(*) from sieu_canh_thanh_vien where ma_sieu_canh=?", (sc_id,)).fetchone()[0] == 3)
+    for ten, sql, tham_so, mong in [
+        ("v10 RB38 sieu_canh trùng id_sieu_canh",
+         "insert into sieu_canh(id_sieu_canh, nhan, loai_quan_he, muc_tin_cay, diem_tin_cay, nguon_goc)"
+         " values ('he_auth_flow', 'x', 'rel', 'INFERRED', 0.5, 'llm')", (), UNIQUE),
+        ("v10 RB38 sieu_canh nhan toàn khoảng trắng",
+         "insert into sieu_canh(id_sieu_canh, nhan, loai_quan_he, muc_tin_cay, diem_tin_cay, nguon_goc)"
+         " values ('he_2', '   ', 'rel', 'INFERRED', 0.5, 'llm')", (), CHECK),
+        ("v10 RB38 sieu_canh giai_thich vượt 2000 ký tự",
+         "insert into sieu_canh(id_sieu_canh, nhan, loai_quan_he, muc_tin_cay, diem_tin_cay, nguon_goc, giai_thich)"
+         " values ('he_3', 'x', 'rel', 'INFERRED', 0.5, 'llm', ?)", ("y" * 2001,), CHECK),
+        ("v10 sieu_canh_thanh_vien thu_tu âm",
+         "insert into sieu_canh_thanh_vien(ma_sieu_canh, ma_nut, thu_tu) values (?, ?, -1)", (sc_id, n_route), CHECK),
+    ]:
+        am(G, ten, con, sql, tham_so, mong)
+
+    con.execute("savepoint s_rb39")
+    con.execute("delete from sieu_canh_thanh_vien where ma_sieu_canh = ?", (sc_id,))
+    duong(G, "v10 RB39 trigger tự xóa sieu_canh mồ côi khi hết thành viên",
+          con.execute("select count(*) from sieu_canh where ma_sieu_canh = ?", (sc_id,)).fetchone()[0] == 0)
+    con.execute("rollback to s_rb39"); con.execute("release s_rb39")
+
+    con.execute("savepoint s_sc_tep")
+    con.execute("delete from tep where ma_tep = ?", (t_main,))
+    duong(G, "v10 xóa tep xóa dây chuyền sieu_canh và sieu_canh_thanh_vien",
+          con.execute("select count(*) from sieu_canh where ma_sieu_canh = ?", (sc_id,)).fetchone()[0] == 0
+          and con.execute("select count(*) from sieu_canh_thanh_vien where ma_sieu_canh = ?", (sc_id,)).fetchone()[0] == 0)
+    con.execute("rollback to s_sc_tep"); con.execute("release s_sc_tep")
+
+    # Bảng 22: anh_chup_kien_truc
+    snap_id = chen(con, "anh_chup_kien_truc", commit_sha="a" * 40, tao_luc=3000, kien_truc_json='{"blocks":[],"links":[]}')
+    duong(G, "v10 ghi anh_chup_kien_truc hợp lệ", snap_id > 0)
+    am(G, "v10 anh_chup_kien_truc commit_sha ngắn", con,
+       "insert into anh_chup_kien_truc(commit_sha, tao_luc, kien_truc_json) values ('abc', 1, '{}')", (), CHECK)
+    am(G, "v10 anh_chup_kien_truc JSON lỗi", con,
+       "insert into anh_chup_kien_truc(commit_sha, tao_luc, kien_truc_json) values (?, 1, '{bad')", ("b" * 40,), CHECK)
+
+    # ky_uc hai trục thời gian
+    k1 = chen(con, "ky_uc", loai="decision", noi_dung="Dùng SQLite v10", tao_luc=4000, nguon="nguoi_dung",
+              valid_from_commit="c" * 40, trang_thai="hieu_luc")
+    k2 = chen(con, "ky_uc", loai="decision", noi_dung="Thay thế quyết định cũ", tao_luc=4100, nguon="nguoi_dung",
+              valid_from_commit="d" * 40, trang_thai="hieu_luc")
+    duong_chay(G, "v10 ky_uc chuyển trạng thái het_hieu_luc + superseded_by hợp lệ", con,
+               "update ky_uc set trang_thai='het_hieu_luc', invalid_at=4100, expired_at=4100, superseded_by=? where id=?",
+               (k2, k1))
+    am(G, "v10 ky_uc trang_thai không hợp lệ", con,
+       "insert into ky_uc(loai, noi_dung, tao_luc, nguon, trang_thai) values ('lesson', 'x', 1, 'mcp', 'xoa')", (), CHECK)
+    am(G, "v10 ky_uc valid_from_commit ngắn", con,
+       "insert into ky_uc(loai, noi_dung, tao_luc, nguon, valid_from_commit) values ('lesson', 'x', 1, 'mcp', 'short')",
+       (), CHECK)
     con.close()
 
 
@@ -517,8 +607,8 @@ def kiem_thu_global():
     GL = "Graph chung"
     con = mo("global.sql")
 
-    duong(GL, "global.sql đặt PRAGMA user_version = 1",
-          con.execute("PRAGMA user_version").fetchone()[0] == 1)
+    duong(GL, "global.sql đặt PRAGMA user_version = 2",
+          con.execute("PRAGMA user_version").fetchone()[0] == 2)
     da_a, da_b = str(uuid.uuid4()), str(uuid.uuid4())
     chen(con, "du_an_chung", ma_du_an=da_a, them_luc=1000)
     chen(con, "du_an_chung", ma_du_an=da_b, them_luc=1001)
@@ -535,6 +625,11 @@ def kiem_thu_global():
     duong_chay(GL, "canh_lien_repo loai_con = 'same_type_as' hợp lệ", con,
                "insert into canh_lien_repo(du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh, loai_con, diem_tin_cay)"
                " values (?, 'a#t', ?, 'b#t', 'REFERENCES', 'same_type_as', 0.5)", (da_a, da_b))
+    duong_chay(GL, "canh_lien_repo v2 HTTP_CALLS + http_route + AMBIGUOUS hợp lệ", con,
+               "insert into canh_lien_repo(du_an_nguon, id_nut_nguon, du_an_dich, id_nut_dich, loai_canh, loai_con,"
+               " muc_tin_cay, diem_tin_cay, tep_bang_chung, dong_bang_chung)"
+               " values (?, 'ui/api.ts::fetchOrders#function', ?, 'srv/orders.ts::list#method', 'HTTP_CALLS', 'http_route',"
+               " 'AMBIGUOUS', 0.45, 'ui/api.ts', 14)", (da_a, da_b))
 
     con.execute("savepoint s_gl_src")
     con.execute("delete from du_an_chung where ma_du_an=?", (da_a,))
@@ -563,7 +658,7 @@ def kiem_thu_global():
         ("canh_lien_repo id_nut_dich rỗng", dict(id_nut_dich=""), CHECK),
         ("canh_lien_repo loai_canh không hợp lệ", dict(loai_canh="IMPORTS"), CHECK),
         ("canh_lien_repo loai_con không hợp lệ", dict(loai_con="other"), CHECK),
-        ("canh_lien_repo muc_tin_cay phải là INFERRED", dict(muc_tin_cay="EXTRACTED"), CHECK),
+        ("canh_lien_repo muc_tin_cay phải là INFERRED/AMBIGUOUS", dict(muc_tin_cay="EXTRACTED"), CHECK),
         ("canh_lien_repo diem_tin_cay > 1", dict(diem_tin_cay=1.2), CHECK),
         ("canh_lien_repo diem_tin_cay < 0", dict(diem_tin_cay=-0.1), CHECK),
         ("canh_lien_repo dong_bang_chung = 0", dict(dong_bang_chung=0), CHECK),

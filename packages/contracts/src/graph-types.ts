@@ -17,6 +17,8 @@ export interface GraphNode {
   origin: string
   signature: string | null
   community: null
+  /** ID tương thích Graphify (SQLite v10, không UNIQUE; giữ `id` chuẩn bất biến). */
+  id_graphify?: string | null
 }
 
 export interface Evidence {
@@ -24,6 +26,8 @@ export interface Evidence {
   line: number
   col: number | null
 }
+
+export type EdgeControlLabel = 'await' | 'maybe' | 'loop' | 'await_loop' | 'maybe_loop'
 
 export interface GraphEdge {
   id: number
@@ -35,6 +39,25 @@ export interface GraphEdge {
   confidence_score: number
   origin: string
   evidence: Evidence | null
+  /** Giải thích ngữ nghĩa mức cạnh (SQLite v10 `canh.giai_thich`). */
+  rationale?: string | null
+  /** Thứ tự lời gọi trong thân hàm (SQLite v10 `canh.thu_tu_goi`). */
+  call_order?: number | null
+  /** Nhãn luồng điều khiển (SQLite v10 `canh.nhan_dieu_khien`). */
+  control_label?: EdgeControlLabel | null
+}
+
+/** Siêu cạnh 3NF nối nhiều nút thành viên (SQLite v10 `sieu_canh`). */
+export interface Hyperedge {
+  id: string
+  label: string
+  relation: string
+  nodes: string[]
+  confidence: 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS'
+  confidence_score: number
+  origin: string
+  rationale?: string | null
+  file?: string | null
 }
 
 export interface Neighborhood {
@@ -106,6 +129,12 @@ export interface GraphStats {
   edges_by_type: Record<string, number>
   languages: Record<string, number>
   unresolved: number
+  /** Số tham chiếu thất bại trong `tham_chieu_chua_phan_giai` (W2.3). */
+  unresolved_ref_count?: number
+  /** Tỉ lệ lời gọi đã phân giải thành công trong khoảng [0, 1] (W2.3). */
+  call_resolution_rate?: number | null
+  /** Tổng số siêu cạnh trong `sieu_canh` (SQLite v10). */
+  hyperedges?: number
   indexed_at?: number | null
   index_commit?: string | null
   head_commit?: string | null
@@ -114,6 +143,9 @@ export interface GraphStats {
   pipeline_mismatch?: boolean
   generic_languages?: string[]
 }
+
+/** Bí danh tương thích cho `GraphStats` (W2.3). */
+export type ProjectStats = GraphStats
 
 export interface SearchHit {
   node: GraphNode
@@ -138,10 +170,82 @@ export interface ArchLink {
   types: Record<string, number>
 }
 
+export interface ArchSnapshotSummary {
+  id: number
+  commit_sha: string
+  created_at: number
+}
+
 export interface ArchView {
   parent: { id: string; label: string } | null
   blocks: ArchBlock[]
   links: ArchLink[]
+  /** Mã commit 40 ký tự gắn với ảnh chụp kiến trúc hiện tại (W2.5). */
+  commit_sha?: string | null
+  /** Danh sách ảnh chụp kiến trúc đã lưu (`anh_chup_kien_truc`, tối đa 20 bản). */
+  snapshots?: ArchSnapshotSummary[]
+}
+
+export interface ArchDeltaOptions {
+  base?: string
+  head?: string
+}
+
+export interface ArchDeltaLink {
+  from: string
+  to: string
+  count: number
+  types: Record<string, number>
+  is_reverse: boolean
+  creates_cycle: boolean
+}
+
+export interface ArchDeltaChangedBlock {
+  id: string
+  label: string
+  kind: BlockKind
+  old_size: number
+  new_size: number
+  old_symbols: number
+  new_symbols: number
+}
+
+export interface ArchDeltaChangedLink {
+  from: string
+  to: string
+  old_count: number
+  new_count: number
+  delta: number
+  types: Record<string, number>
+}
+
+export interface ArchDeltaSummary {
+  added_blocks: number
+  removed_blocks: number
+  changed_blocks: number
+  added_links: number
+  removed_links: number
+  changed_links: number
+  new_reverse_links: number
+  new_cycle_links: number
+}
+
+/** Khác biệt kiến trúc tất định giữa hai mốc commit/snapshot (W2.5). */
+export interface ArchDelta {
+  base_commit: string | null
+  head_commit: string | null
+  base_source: 'snapshot' | 'git_show' | 'empty'
+  head_source: 'current' | 'snapshot'
+  added_blocks: ArchBlock[]
+  removed_blocks: ArchBlock[]
+  changed_blocks: ArchDeltaChangedBlock[]
+  added_links: ArchDeltaLink[]
+  removed_links: ArchLink[]
+  changed_links: ArchDeltaChangedLink[]
+  new_reverse_links: ArchDeltaLink[]
+  new_cycle_link: boolean
+  new_cycle_links?: ArchDeltaLink[]
+  summary: ArchDeltaSummary
 }
 
 export interface ArchEvidence {
@@ -237,7 +341,94 @@ export interface ImpactedNode {
   hops: number
 }
 
-/** Kết quả `GET /changes`: vùng đổi, vùng ảnh hưởng, test liên quan và test gap (xem roadmap). */
+export interface StructuralRemovedSymbol {
+  node_id: string
+  label: string
+  qualified_name: string
+  kind: string
+  file: string | null
+  line_start: number | null
+}
+
+export interface StructuralRenamedSymbol {
+  old_node_id: string
+  new_node_id: string
+  old_label: string
+  new_label: string
+  kind: string
+  file: string | null
+}
+
+export interface StructuralDanglingCaller {
+  caller_id: string
+  caller_label: string
+  caller_file: string | null
+  line: number | null
+  target_id: string
+  target_label: string
+  target_file: string | null
+}
+
+export interface StructuralDanglingImporter {
+  importer_file: string
+  target_file: string
+  line: number | null
+}
+
+export interface StructuralSignatureChange {
+  node_id: string
+  label: string
+  qualified_name: string
+  file: string | null
+  line_start: number | null
+  old_signature: string | null
+  new_signature: string | null
+}
+
+export interface StructuralParseError {
+  file: string
+  kind: string
+  message: string
+  line: number | null
+}
+
+/** Khác biệt cấu trúc sau khi sửa mã nguồn (W2.2). */
+export interface StructuralDelta {
+  touched_files: string[]
+  removed_symbols: StructuralRemovedSymbol[]
+  renamed_symbols: StructuralRenamedSymbol[]
+  dangling_callers: StructuralDanglingCaller[]
+  dangling_importers: StructuralDanglingImporter[]
+  signature_changes: StructuralSignatureChange[]
+  new_import_cycles: { files: string[]; size: number }[]
+  parse_errors: StructuralParseError[]
+  suppressed_files: string[]
+  elapsed_ms: number
+}
+
+export type RiskLevel = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'
+
+/** Tóm tắt rủi ro 4 bậc kèm các trục thiếu dữ liệu tường minh (`unused_axes`, W2.3). */
+export interface RiskSummary {
+  level: RiskLevel
+  direct: number
+  impacted: number
+  flows: number
+  modules: number
+  unused_axes: string[]
+}
+
+/** Cặp tệp thường sửa cùng nhau theo lịch sử Git (Zimmermann 2005, W2.4). */
+export interface GitCouplingPair {
+  file_a: string
+  file_b: string
+  co_changes: number
+  changes_a: number
+  changes_b: number
+  coupling: number
+}
+
+/** Kết quả `GET /changes`: vùng đổi, vùng ảnh hưởng, test liên quan, test gap, structural delta, rủi ro và git coupling. */
 export interface Changes {
   base: 'git_head' | 'last_index'
   base_commit: string | null
@@ -248,6 +439,63 @@ export interface Changes {
   tests: GraphNode[]
   test_gaps: GraphNode[]
   truncated: boolean
+  structural_delta?: StructuralDelta | null
+  risk_summary?: RiskSummary | null
+  git_coupling?: GitCouplingPair[]
+}
+
+/** Bí danh tương thích cho `Changes` (Wave 2). */
+export type ChangesResult = Changes
+
+export type VerifyLayerStatus = 'pass' | 'warn' | 'fail' | 'skipped'
+
+/** Chẩn đoán biên dịch/kiểu lấy từ LSP trong Desktop để gửi lên tầng 2 của Verification (2D). */
+export interface VerifyLspDiagnostic {
+  file: string
+  line: number
+  column?: number | null
+  end_line?: number | null
+  severity: 'error' | 'warning' | 'info' | 'hint'
+  message: string
+  source?: string | null
+  code?: string | number | null
+}
+
+export interface VerifyOptions {
+  files?: string[]
+  includeHttp?: boolean
+}
+
+/** Báo cáo Deterministic Verification 4 lớp (`POST /v1/projects/{id}/verify`, 2D). */
+export interface VerificationReport {
+  ok: boolean
+  status: 'pass' | 'warn' | 'fail'
+  elapsed_ms: number
+  structural_delta: {
+    status: VerifyLayerStatus
+    issue_count: number
+    data: StructuralDelta
+  }
+  lsp_diagnostics: {
+    status: VerifyLayerStatus
+    error_count: number
+    warning_count: number
+    items: VerifyLspDiagnostic[]
+  }
+  architecture_rules: {
+    status: VerifyLayerStatus
+    new_cycles: { files: string[]; size: number }[]
+    new_reverse_links: ArchDeltaLink[]
+    total_cycles: number
+  }
+  targeted_tests: {
+    status: VerifyLayerStatus
+    tests: GraphNode[]
+    test_gaps: GraphNode[]
+    changed_count: number
+    impacted_count: number
+  }
+  risk_summary: RiskSummary
 }
 
 export interface RefreshResult {
@@ -310,6 +558,102 @@ export interface GraphFreshness {
   pipeline_mismatch?: boolean
 }
 
+export interface MultigraphExample {
+  source: string
+  target: string
+  edge_count: number
+  relations: string[]
+  lines: number[]
+}
+
+/** Chẩn đoán đa cạnh & toàn vẹn tính bằng SQL trực tiếp trên `graph.db` (Trụ cột 1). */
+export interface MultigraphDiagnostics {
+  schema_version: number
+  node_count: number
+  raw_edge_count: number
+  hyperedge_count: number
+  self_loop_edges: number
+  unverified_node_count: number
+  unresolved_ref_count: number
+  parse_error_count: number
+  directed_unique_endpoint_pairs: number
+  directed_same_endpoint_collapsed_edges: number
+  undirected_unique_endpoint_pairs: number
+  undirected_same_endpoint_collapsed_edges: number
+  same_endpoint_group_count: number
+  relation_variant_groups: number
+  source_location_variant_groups: number
+  top_examples: MultigraphExample[]
+}
+
+export interface HealthBreakdownAxis {
+  score: number
+  penalty: number
+  weight: number
+}
+
+export interface HealthAntiPattern {
+  kind: string
+  severity: 'high' | 'medium' | 'low'
+  title: string
+  message: string
+  file?: string | null
+  line?: number | null
+  node_id?: string | null
+  files?: string[]
+}
+
+/** Điểm sức khỏe kiến trúc offline 0–100 (`GET /report/health`, W2.4). */
+export interface HealthScore {
+  score: number
+  grade: 'A' | 'B' | 'C' | 'D' | 'F'
+  metrics: {
+    total_files: number
+    total_symbols: number
+    cycle_count: number
+    cycle_file_ratio: number
+    avg_cohesion: number
+    god_node_count: number
+    god_node_ratio: number
+    orphan_module_count: number
+    orphan_module_ratio: number
+    dead_code_count: number
+    dead_code_ratio: number
+  }
+  breakdown: {
+    cycles: HealthBreakdownAxis
+    cohesion: HealthBreakdownAxis
+    god_nodes: HealthBreakdownAxis
+    orphan_modules: HealthBreakdownAxis
+    dead_code: HealthBreakdownAxis
+  }
+  anti_patterns: HealthAntiPattern[]
+}
+
+export interface DeadCodeItem {
+  node_id: string
+  label: string
+  qualified_name: string
+  kind: NodeKind | string
+  file: string | null
+  line_start: number | null
+  line_end: number | null
+  reason: string
+}
+
+/** Báo cáo mã chết 5 lượt lọc (`GET /report/dead-code`, W2.4). */
+export interface DeadCodeReport {
+  items: DeadCodeItem[]
+  total: number
+  scanned_symbols: number
+  filtered_out: {
+    tests_and_entrypoints: number
+    exported: number
+    overrides: number
+    implements_and_builtins: number
+  }
+}
+
 export interface GraphReport {
   god_nodes: { node: GraphNode; degree: number }[]
   communities: ReportCommunity[]
@@ -323,6 +667,11 @@ export interface GraphReport {
   freshness: GraphFreshness
   /** Lỗ hổng tri thức: node cô lập (không có cạnh ngoài cấu trúc chứa) và cạnh AMBIGUOUS. */
   gaps: { isolated: { total: number; nodes: GraphNode[] }; ambiguous_edges: { total: number; edges: GraphEdge[] } }
+  /** Kiểm toán đa cạnh & toàn vẹn đồ thị (Trụ cột 1). */
+  diagnostics?: MultigraphDiagnostics
+  /** Tổng số siêu cạnh & danh sách siêu cạnh trong đồ thị (Trụ cột 1). */
+  hyperedge_count?: number
+  hyperedges?: Hyperedge[]
 }
 
 /** Độ tin cậy của đường đi = hop yếu nhất; score null khi EXTRACTED. */
@@ -381,9 +730,27 @@ export interface TourStep {
   block_id: string | null
 }
 
-export interface MapNode { id: string; label: string; kind: 'directory' | 'file'; files: number; symbols: number; community: number | null; drillable: boolean }
+export interface MapNode {
+  id: string
+  label: string
+  kind: 'directory' | 'file'
+  files: number
+  symbols: number
+  community: number | null
+  /** Tên cộng đồng AI đã đồng bộ từ `nhan_cum` (`[MIN-P2a]`). */
+  community_label?: string | null
+  drillable: boolean
+}
 export interface MapEdge { source: string; target: string; weight: number; types: Record<string, number> }
-export interface ProjectMap { parent: { id: string; label: string } | null; nodes: MapNode[]; edges: MapEdge[]; truncated: boolean; totals: { files: number; nodes: number } }
+export interface ProjectMap {
+  parent: { id: string; label: string } | null
+  nodes: MapNode[]
+  edges: MapEdge[]
+  truncated: boolean
+  totals: { files: number; nodes: number }
+  /** Ánh xạ mã cộng đồng → nhãn AI đã đồng bộ (`[MIN-P2a]`). */
+  community_labels?: Record<string, string>
+}
 export interface ImportCycles { cycles: { files: string[]; size: number }[]; total: number }
 
 export type FlowKind = 'main' | 'route' | 'cli' | 'event' | 'root'
@@ -435,9 +802,31 @@ export type ExportFormat =
 
 export type ExportScope = { kind: 'all' } | { kind: 'community'; value: string } | { kind: 'node'; value: string }
 
+export type ExportIdMode = 'nexgraph' | 'graphify'
+
+export interface ExportOptions {
+  /** Chế độ ID khi xuất `graph.json` (tương thích 1:1 công cụ ngoài, Trụ cột 1). */
+  idMode?: ExportIdMode
+}
+
 export interface ExportResult {
   files: string[]
   truncated: boolean
+  /** Số cạnh song song đã gộp khi hạ bậc sang đồ thị đơn cạnh (Trụ cột 1). */
+  collapsed_edges?: number
+}
+
+export type MergeDriverState = 'no_git' | 'off' | 'on' | 'outdated'
+
+/** Trạng thái bộ gộp Git 3-way opt-in cho tệp `graph.json` (Trụ cột 1). */
+export interface GitMergeDriverStatus {
+  status: MergeDriverState
+  /** Danh sách tệp `graph.json` (ở mọi thư mục con) đang được git theo dõi (`git ls-files`). */
+  trackedPaths: string[]
+  /** Danh sách đường dẫn đang gắn `merge=nexgraph-json` trong `.gitattributes`. */
+  configuredPaths: string[]
+  /** Chuỗi lệnh driver trong `.git/config` cục bộ (nếu đã cài). */
+  driver: string | null
 }
 
 export interface PushRequest {
@@ -556,20 +945,74 @@ export interface CitationMetrics {
 export interface ContextItem { node: GraphNode; score: number; reasons: string[]; code: { file: string; start: number; end: number; text: string } | null }
 export interface ContextPack { items: ContextItem[]; flows: FlowSummary[]; tokens: number; truncated: boolean }
 
-/** Bộ nhớ làm việc (W10). `kind` và `outcome` giữ đúng giá trị trong CSDL. */
+/** Bộ nhớ làm việc (W10 / W2.1 bi-temporal). `kind`, `outcome` và `trang_thai` giữ đúng giá trị trong CSDL. */
 export type MemoryKind = 'lesson' | 'decision' | 'incident' | 'owner'
 export type RatingOutcome = 'huu_ich' | 'ngo_cut' | 'da_sua'
+export type MemoryStatus = 'hieu_luc' | 'can_ra_lai' | 'het_hieu_luc'
+
 export interface MemoryItem {
-  id: number; kind: MemoryKind | 'danh_gia'; text: string; node_ids: string[]; missing_node_ids: string[]
-  outcome: RatingOutcome | null; created_at: number; source: 'nguoi_dung' | 'tro_ly' | 'mcp'
-  question?: string; answer?: string; correction?: string
+  id: number
+  kind: MemoryKind | 'danh_gia'
+  text: string
+  node_ids: string[]
+  missing_node_ids: string[]
+  outcome: RatingOutcome | null
+  created_at: number
+  source: 'nguoi_dung' | 'tro_ly' | 'mcp'
+  question?: string
+  answer?: string
+  correction?: string
+  /** Mã commit khi ghi nhớ có hiệu lực (W2.1). */
+  valid_from_commit?: string | null
+  /** Thời điểm (epoch giây) hết hiệu lực trên trục nghiệp vụ (W2.1). */
+  invalid_at?: number | null
+  /** Thời điểm (epoch giây) bị thay thế/hết hạn trên trục hệ thống (W2.1). */
+  expired_at?: number | null
+  /** ID ghi nhớ mới thay thế bản ghi này (W2.1). */
+  superseded_by?: number | null
+  /** Trạng thái vòng đời: `hieu_luc` | `can_ra_lai` | `het_hieu_luc` (W2.1). */
+  trang_thai?: MemoryStatus
+  /** `true` khi mã nguồn neo vào ghi nhớ đã đổi và cần người dùng rà lại (W2.1). */
+  needs_review?: boolean
 }
+
+export interface MemoryAddOptions {
+  /** ID ghi nhớ cũ bị thay thế bởi bản ghi mới (W2.1). */
+  supersedesId?: number | null
+}
+
+export interface MemoryAddResult {
+  id: number
+  created: boolean
+  node_ids?: string[]
+  valid_from_commit?: string | null
+  trang_thai?: MemoryStatus
+  superseded_by?: number | null
+}
+
+export interface MemoryPatch {
+  text?: string
+  trang_thai?: MemoryStatus
+  /** `true` xác nhận ghi nhớ vẫn đúng → chuyển về `hieu_luc` ở commit hiện tại. */
+  confirm?: boolean
+}
+
+export interface MemoryDeleteResult {
+  deleted: boolean
+  id: number
+  trang_thai?: MemoryStatus
+  invalid_at?: number | null
+  expired_at?: number | null
+}
+
 export interface LessonEntry { node: string; score: number; n?: number; pos?: number; neg?: number; verdict?: 'useful' | 'dead end' | 'even'; last?: string }
 export interface MemoryQuery {
   node?: string
   q?: string
   /** Hỗ trợ lọc theo nhiều nút neo (tuỳ chọn). */
   nodeIds?: string[]
+  /** Bao gồm cả các phiên bản cũ đã `het_hieu_luc` (W2.1). */
+  includeHistory?: boolean
   limit?: number
 }
 
@@ -609,6 +1052,8 @@ export interface GlobalGraph {
   /** Id nút dạng `<project_id>::<id nút>`. */
   nodes: (GraphNode & { project_id: string })[]
   edges: (GraphEdge & { cross_repo?: boolean })[]
+  /** Siêu cạnh gộp đã gắn tiền tố repo (SQLite v10 / Trụ cột 1). */
+  hyperedges?: Hyperedge[]
   truncated: boolean
   skipped: string[]
 }

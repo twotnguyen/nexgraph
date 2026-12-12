@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import type { GraphReport } from '@nexgraph/contracts/graph-types'
+import type { DeadCodeReport, GraphReport, HealthScore } from '@nexgraph/contracts/graph-types'
 import { vi, tr } from '../../i18n/strings'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
@@ -13,6 +13,8 @@ interface Props {
   projectId: string
   revision?: number
   onOpenNode: (id: string) => void
+  /** Mở thẳng tệp:dòng trong editor cho Anti-pattern và Dead Code (W2.4). */
+  onOpenCode?: (file: string, line?: number) => void
   onAsk: (question: string) => void
   onExportMarkdown: () => void
   /** Xuất đúng cộng đồng của dòng được bấm (P1-F2): id phạm vi `com:<n>` và nhãn để hộp thoại hiện. */
@@ -80,8 +82,10 @@ const formatWhyConfidence = (why: string, locale: string): string => {
     .replace(/\bkết nối AMBIGUOUS\b/g, 'kết nối chưa chắc (AMBIGUOUS)')
 }
 
-export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExportMarkdown, onExportCommunity, onOpenUpgrades }: Props) {
+export function ReportView({ projectId, revision = 0, onOpenNode, onOpenCode, onAsk, onExportMarkdown, onExportCommunity, onOpenUpgrades }: Props) {
   const [report, setReport] = useState<GraphReport | null>(null)
+  const [health, setHealth] = useState<HealthScore | null>(null)
+  const [deadCode, setDeadCode] = useState<DeadCodeReport | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const [showAllCommunities, setShowAllCommunities] = useState(false)
@@ -98,11 +102,19 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
     void retry
     let alive = true
     setReport(null)
+    setHealth(null)
+    setDeadCode(null)
     setError(null)
     window.nexgraph.graph
       .report(projectId, locale)
       .then((r) => alive && setReport(r))
       .catch((e: unknown) => alive && setError(errorMsg(e)))
+    window.nexgraph.report?.health?.(projectId)
+      .then((h) => alive && setHealth(h))
+      .catch(() => {})
+    window.nexgraph.report?.deadCode?.(projectId)
+      .then((d) => alive && setDeadCode(d))
+      .catch(() => {})
     return () => {
       alive = false
     }
@@ -323,6 +335,154 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
         <section>
           <h3>{vi.report.benchmark}</h3>
           <p>{vi.report.benchmarkText(formatNumber(report.benchmark.corpus_tokens), formatNumber(report.benchmark.graph_tokens), formatNumber(Math.round(report.benchmark.reduction)))}</p>
+        </section>
+      )}
+
+      {report.diagnostics && (
+        <section aria-label={tr('Kiểm toán đa cạnh & toàn vẹn')}>
+          <h3>{tr('Kiểm toán đa cạnh & toàn vẹn')}</h3>
+          <div className="report-audit-grid">
+            <div className="report-audit-tile">
+              <strong>{formatNumber(report.diagnostics.same_endpoint_group_count)}</strong>
+              <span>{tr('Nhóm cạnh song song (SQLite)')}</span>
+            </div>
+            <div className="report-audit-tile">
+              <strong>{formatNumber(report.diagnostics.directed_same_endpoint_collapsed_edges)}</strong>
+              <span>{tr('Cạnh gộp khi xuất JSON đơn cạnh')}</span>
+            </div>
+            <div className="report-audit-tile">
+              <strong>{formatNumber(report.diagnostics.unverified_node_count)}</strong>
+              <span>{tr('Nút AI chưa kiểm chứng')}</span>
+            </div>
+            <div className="report-audit-tile">
+              <strong>{formatNumber(report.diagnostics.unresolved_ref_count)}</strong>
+              <span>{tr('Tham chiếu chưa phân giải')}</span>
+            </div>
+          </div>
+          {report.diagnostics.top_examples.length > 0 && (
+            <details className="report-ambiguous-details">
+              <summary>{tr('Top {n} cặp nút đa quan hệ', { n: report.diagnostics.top_examples.length })}</summary>
+              <ul className="report-list">
+                {report.diagnostics.top_examples.map((ex) => (
+                  <li key={`${ex.source}->${ex.target}`}>
+                    <button type="button" className="link mono" title={ex.source} onClick={() => onOpenNode(ex.source)}>
+                      {shortNodeId(ex.source)}
+                    </button>
+                    <span className="muted"> → </span>
+                    <button type="button" className="link mono" title={ex.target} onClick={() => onOpenNode(ex.target)}>
+                      {shortNodeId(ex.target)}
+                    </button>
+                    <span className="kind tabular-num">{tr('{n} cạnh', { n: ex.edge_count })}</span>
+                    {ex.relations.length > 0 && <span className="mono muted small">{ex.relations.join(', ')}</span>}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+      )}
+
+      {report.hyperedges && report.hyperedges.length > 0 && (
+        <section aria-label={tr('Quan hệ nhóm (Siêu cạnh)')}>
+          <details className="report-ambiguous-details">
+            <summary>{tr('Quan hệ nhóm (Siêu cạnh) ({n})', { n: report.hyperedge_count ?? report.hyperedges.length })}</summary>
+            <ul className="report-list">
+              {report.hyperedges.map((he) => (
+                <li key={he.id}>
+                  <b>{he.label}</b>{' '}
+                  <span className="kind">{he.relation}</span>{' '}
+                  <span className="muted small tabular-num">{he.confidence} ({he.confidence_score.toFixed(2)})</span>
+                  {he.rationale && <span className="muted small"> · {he.rationale}</span>}
+                  <div className="row">
+                    {he.nodes.map((nid) => (
+                      <button key={nid} type="button" className="link mono small" title={nid} onClick={() => onOpenNode(nid)}>
+                        {shortNodeId(nid)}
+                      </button>
+                    ))}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </section>
+      )}
+
+      {health && (health.metrics.total_files > 0 || health.metrics.total_symbols > 0 || health.anti_patterns.length > 0) && (
+        <section aria-label={tr('Điểm sức khoẻ kiến trúc')}>
+          <h3>{tr('Điểm sức khoẻ kiến trúc')}</h3>
+          <div className="report-health-head">
+            <span className="health-score-badge" data-grade={health.grade}>
+              <span>{Math.round(health.score)}/100</span>
+              <small>({health.grade})</small>
+            </span>
+            <span className="muted small">
+              {tr('{cycles} vòng · gắn kết {cohesion} · {dead} mã chết tiềm năng', {
+                cycles: formatNumber(health.metrics.cycle_count),
+                cohesion: health.metrics.avg_cohesion.toFixed(2),
+                dead: formatNumber(health.metrics.dead_code_count)
+              })}
+            </span>
+          </div>
+          {health.anti_patterns.length > 0 ? (
+            <ul className="report-list">
+              {health.anti_patterns.map((ap, idx) => (
+                <li key={`${ap.kind}:${ap.file ?? ''}:${ap.line ?? idx}`}>
+                  <span className="severity-pill" data-severity={ap.severity}>{ap.severity.toUpperCase()}</span>{' '}
+                  <b>{ap.title}</b>{' '}
+                  <span className="muted">{ap.message}</span>
+                  {(ap.file || ap.node_id) && (
+                    <button
+                      type="button"
+                      className="link mono small"
+                      onClick={() => {
+                        if (onOpenCode && ap.file) onOpenCode(ap.file, ap.line ?? 1)
+                        else if (ap.node_id) onOpenNode(ap.node_id)
+                      }}
+                    >
+                      {ap.file ? `${ap.file}${ap.line ? `:${ap.line}` : ''}` : shortNodeId(ap.node_id ?? '')}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted small">{tr('Không phát hiện anti-pattern kiến trúc đáng chú ý.')}</p>
+          )}
+        </section>
+      )}
+
+      {deadCode && deadCode.items.length > 0 && (
+        <section aria-label={tr('Mã chết tiềm năng')}>
+          <details className="report-ambiguous-details">
+            <summary>
+              {tr('Mã chết tiềm năng ({n} / {total} symbol quét)', {
+                n: formatNumber(deadCode.total),
+                total: formatNumber(deadCode.scanned_symbols)
+              })}
+            </summary>
+            <ul className="report-list">
+              {deadCode.items.map((item) => (
+                <li key={item.node_id}>
+                  <button
+                    type="button"
+                    className="link mono"
+                    onClick={() => {
+                      if (onOpenCode && item.file) onOpenCode(item.file, item.line_start ?? 1)
+                      else onOpenNode(item.node_id)
+                    }}
+                  >
+                    {item.qualified_name || item.label}
+                  </button>
+                  {item.file && (
+                    <span className="mono muted small">
+                      {item.file}{item.line_start ? `:${item.line_start}` : ''}
+                    </span>
+                  )}
+                  <span className="muted small">{item.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
         </section>
       )}
     </div>

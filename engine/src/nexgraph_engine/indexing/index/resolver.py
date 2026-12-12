@@ -46,9 +46,13 @@ RULE_CALLS_MODULE_MEMBER = "calls.module_member"
 RULE_CALLS_IMPORT_ALIAS = "calls.import_alias"
 RULE_CALLS_IMPORTED = "calls.imported"
 RULE_CALLS_GLOBAL = "calls.global_unique"
+RULE_CALLS_GENERATED_FROMJSON = "calls.generated_fromjson"
 
 RULE_DOCUMENTS_MEMBER = "documents.member"
 RULE_DOCUMENTS_GLOBAL = "documents.global"
+
+_DART_GEN_JSON_RE = re.compile(r"^_\$([A-Z][A-Za-z0-9_]*)(?:FromJson|ToJson)$")
+_GENERIC_CALL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)<([A-Za-z_][A-Za-z0-9_]*)>\(\)$")
 
 
 @dataclass(frozen=True)
@@ -197,12 +201,17 @@ def _candidate_nodes(store: GraphStore, pending: list[tuple[int, UnresolvedRef]]
         for prefix in ("mixin:", "on:"):
             if raw.startswith(prefix):
                 raw = raw[len(prefix):]
-        for form in (raw, raw.replace("()", ""), raw.replace("::", ".")):
+        for form in (raw, raw.replace("()", ""), raw.replace("::", "."), re.sub(r"<[^>]*>|\[\]", "", raw)):
             names.add(form)
             for part in form.split("."):
                 names.add(part)
                 if part and not part.endswith("()"):
                     names.add(f"{part}()")
+            for targ in re.findall(r"<([A-Za-z_][A-Za-z0-9_]*)>", raw):
+                names.add(targ)
+            m_gen = _DART_GEN_JSON_RE.match(raw)
+            if m_gen:
+                names.add(m_gen.group(1))
     for owner in store.pending_ref_owners():
         names.add(owner)
         names.add(owner.rsplit(".", 1)[0])
@@ -307,6 +316,8 @@ class _Resolver:
         return target_rel, rule
 
     def resolve_imports(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
+        explicit_parts: set[tuple[str, str]] = set()
+        resolved_parts: list[tuple[str, str]] = []
         for ref_id, ref in pending:
             if ref.type != EdgeType.IMPORTS:
                 continue
@@ -323,12 +334,32 @@ class _Resolver:
             if target_rel and target_rel in self.idx.files and target_rel != src.file:
                 self._add_edge(ref, self.idx.by_id[f"{target_rel}#file"], EdgeType.IMPORTS, 1.0, subtype or rule_id, exact=True)
                 self.imports[src.file].append((target_rel, subtype or rule_id))
+                if subtype == "part":
+                    explicit_parts.add((src.file, target_rel))
+                    resolved_parts.append((src.file, target_rel))
                 self.resolved.append(ref_id)
+        # W2.3: bảo đảm `part` / `part of` luôn hai chiều nội bộ ngay cả khi tệp con dùng `part of my_lib;`.
+        for src_file, target_rel in resolved_parts:
+            if (target_rel, src_file) not in explicit_parts:
+                rev_src = self.idx.by_id.get(f"{target_rel}#file")
+                rev_dst = self.idx.by_id.get(f"{src_file}#file")
+                if rev_src is not None and rev_dst is not None:
+                    self.new_edges.append(
+                        Edge(
+                            source=rev_src.id, target=rev_dst.id, type=EdgeType.IMPORTS, subtype="part",
+                            confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.RESOLVER, line=1, col=0,
+                        )
+                    )
+                    self.imports[target_rel].append((src_file, "part"))
+                    explicit_parts.add((target_rel, src_file))
 
     def _visible(self, file: str) -> list[str]:
         out = [t for t, _ in self.imports.get(file, [])]
-        for t, _ in list(self.imports.get(file, [])):  # export của tệp đã import (một cấp)
-            out += [x for x, st in self.imports.get(t, []) if st == "export"]
+        for t, st in list(self.imports.get(file, [])):  # export một cấp; tệp `part` chia sẻ import của thư viện gốc
+            if st == "part":
+                out += [x for x, _ in self.imports.get(t, []) if x != file]
+            else:
+                out += [x for x, xst in self.imports.get(t, []) if xst in ("export", "part") and x != file]
         return list(dict.fromkeys(out))
 
     def _module_file(self, file: str, prefix: str) -> str | None:
@@ -485,8 +516,83 @@ class _Resolver:
             type_hit = self._find_type(tname, file) if tname else None
             return (self._member(type_hit, parts[2], rule_id=RULE_CALLS_SELF_FIELD_RECEIVER) if type_hit else None), None
         if len(parts) > 2:
-            return self._module_member(file, ".".join(parts[:-1]), parts[-1]), None  # `app.models.User(...)`
+            mod_hit = self._module_member(file, ".".join(parts[:-1]), parts[-1])  # `app.models.User(...)`
+            if mod_hit is not None:
+                return mod_hit, None
+            return self._resolve_chained_call(src, file, owner, ".".join(parts))
         return None, None
+
+    def _file_binding(self, file: str, key: str) -> str | None:
+        val = self.bindings.get(f"{file}#file", {}).get(key)
+        if val:
+            return val
+        for vis in self._visible(file):
+            val = self.bindings.get(f"{vis}#file", {}).get(key)
+            if val:
+                return val
+        return None
+
+    def _resolve_chain_root(self, src: Node, file: str, owner: str | None, seg: str) -> _Hit | None:
+        if seg in ("this", "self"):
+            return self._find_type(owner, file) if owner else None
+        m_gen = _GENERIC_CALL_RE.match(seg)
+        if m_gen:
+            fn_name, type_arg = m_gen.group(1), m_gen.group(2)
+            # Chỉ tin kiểu tham số `<User>` khi hàm thực sự khai báo trả về tham số kiểu (`ret_tparam:fn`)
+            # hoặc là lời gọi khởi tạo trực tiếp `Type<...>()`.
+            if fn_name[:1].isupper():
+                return self._find_type(fn_name, file)
+            if self._file_binding(file, f"ret_tparam:{fn_name}") is not None:
+                return self._find_type(type_arg, file)
+            return None
+        if seg.endswith("[]"):
+            base = seg[:-2]
+            elem_type = self._receiver_type(src, f"elem:{base}")
+            return self._find_type(elem_type, file) if elem_type else None
+        if seg.endswith("()"):
+            base = seg[:-2]
+            if base[:1].isupper():
+                return self._find_type(base, file)
+            ret_type = self._file_binding(file, f"ret:{base}")
+            return self._find_type(ret_type, file) if ret_type else None
+        tname = seg if seg[:1].isupper() else self._receiver_type(src, seg)
+        return self._find_type(tname, file) if tname else None
+
+    def _advance_chain(self, cur: _Hit, seg: str, fallback_file: str) -> _Hit | None:
+        cls_bindings = self.bindings.get(cur.node.id, {})
+        scope_file = cur.node.file or fallback_file
+        m_gen = _GENERIC_CALL_RE.match(seg)
+        if m_gen:
+            m_name, type_arg = m_gen.group(1), m_gen.group(2)
+            if cls_bindings.get(f"ret_tparam:{m_name}") is not None:
+                return self._find_type(type_arg, fallback_file)
+            return None
+        if seg.endswith("[]"):
+            elem_t = cls_bindings.get(f"elem:{seg[:-2]}")
+            return self._find_type(elem_t, scope_file) if elem_t else None
+        if seg.endswith("()"):
+            ret_t = cls_bindings.get(f"ret:{seg[:-2]}")
+            return self._find_type(ret_t, scope_file) if ret_t else None
+        fld_t = cls_bindings.get(seg)
+        return self._find_type(fld_t, scope_file) if fld_t else None
+
+    def _resolve_chained_call(self, src: Node, file: str, owner: str | None, raw_name: str) -> tuple[_Hit | None, str | None]:
+        """W2.3: giải chuỗi receiver có kiểu xác định (`svc.getRepo().save`, `getTyped<User>().save`, `repos[].save`).
+
+        Nếu bất kỳ mắt xích nào không rõ kiểu trả về/kiểu phần tử → trả None (không đoán mò gây WRONG-TARGET).
+        """
+        segs = raw_name.split(".")
+        if len(segs) < 2:
+            return None, None
+        cur = self._resolve_chain_root(src, file, owner, segs[0])
+        if cur is None:
+            return None, None
+        for seg in segs[1:-1]:
+            cur = self._advance_chain(cur, seg, file)
+            if cur is None:
+                return None, None
+        method = segs[-1].removesuffix("()")
+        return self._member(cur, method, rule_id=RULE_CALLS_TYPED_RECEIVER), None
 
     def resolve_calls(self, pending: list[tuple[int, UnresolvedRef]]) -> None:
         for ref_id, ref in pending:
@@ -495,8 +601,21 @@ class _Resolver:
             src = self.idx.by_id.get(ref.source)
             if src is None or not src.file:
                 continue
-            parts = ref.name.replace("()", "").split(".")
-            hit, subtype = self._resolve_call_parts(src, src.file, _Index.owner_of(src), parts)
+            raw_name = ref.name
+            if raw_name.startswith("await:"):
+                # W2.3: tuyệt đối không đoán mục tiêu trên biểu thức `await` chưa rõ kiểu tĩnh; giữ nguyên trạng thái `that_bai`.
+                continue
+            if any(tok in raw_name for tok in ("()", "<", "[]")) and "." in raw_name:
+                hit, subtype = self._resolve_chained_call(src, src.file, _Index.owner_of(src), raw_name)
+            else:
+                parts = raw_name.replace("()", "").split(".")
+                hit, subtype = self._resolve_call_parts(src, src.file, _Index.owner_of(src), parts)
+                if hit is None and len(parts) == 1 and src.file.endswith(".dart"):
+                    m_gen = _DART_GEN_JSON_RE.match(parts[0])
+                    if m_gen and self.bindings.get(f"{src.file}#file", {}).get("part_g_dart") == "1":
+                        target = _only(self.idx.types.get(src.file, {}).get(m_gen.group(1), []))
+                        if target is not None:
+                            hit, subtype = _Hit(target, SAME_SCOPE, RULE_CALLS_GENERATED_FROMJSON), RULE_CALLS_GENERATED_FROMJSON
             if hit is None:
                 continue
             if hit.node.kind in TYPE_KINDS and subtype is None:

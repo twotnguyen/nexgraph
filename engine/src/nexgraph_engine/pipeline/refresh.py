@@ -32,8 +32,10 @@ from nexgraph_engine.indexing.graphify_import.mapping import (
     parse_location,
     relation_to_edge,
 )
+from nexgraph_engine.indexing.cross_layer import enrich_di_bindings, link_config_and_orm, link_http_routes_in_store
 from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, is_test_path, sha256_file
 from nexgraph_engine.indexing.index.generic import _cache_root, _silence_vendor_io
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.incremental_resolver import (
     extract_unresolved_calls_for_files,
     rebind_unresolved_refs,
@@ -256,6 +258,7 @@ def _extract_changed_bundle(
                 id=row.node_id, kind=row.kind, label=row.label, qualified_name=row.qualified_name,
                 file=row.file, line_start=row.line_start, line_end=row.line_end,
                 is_test=is_test_path(row.file), origin=row.origin, signature=None, doc=row.doc,
+                id_graphify=(row.gid or "").strip()[:512] or None,
             )
         )
     for rel in targets:
@@ -266,6 +269,7 @@ def _extract_changed_bundle(
                 Node(
                     id=fid, kind=NodeKind.FILE, label=rel.rsplit("/", 1)[-1],
                     qualified_name=rel, file=rel, is_test=is_test_path(rel), origin=Origin.AST,
+                    id_graphify=compute_id_graphify(rel, rel, NodeKind.FILE),
                 ),
             )
     return parsed_nodes, raw_edges, raw_node_by_gid, nodes_by_file, failed_sources
@@ -335,10 +339,12 @@ def _collect_edges_for_updated(
         )
         if dst_id is not None and dst_id != src_row.node_id:
             conf = _confidence(link.get("confidence"))
+            raw_rat = link.get("rationale")
+            rationale = str(raw_rat).strip()[:2000] or None if isinstance(raw_rat, str) else None
             edges_to_add.append(Edge(
                 source=src_row.node_id, target=dst_id, type=edge_type, subtype=subtype,
                 confidence=conf, confidence_score=_score(link.get("confidence_score"), conf),
-                origin=origin_of(link.get("_origin")), line=line,
+                origin=origin_of(link.get("_origin")), line=line, rationale=rationale,
             ))
         elif edge_type == EdgeType.CALLS and line is not None:
             raw_target = raw_node_by_gid.get(dst_gid) or {}
@@ -453,9 +459,12 @@ def refresh_pipeline(
 
         extracted_unresolved = extract_unresolved_calls_for_files(store, root, updated_files)
         record_unresolved_calls(store, [*unresolved_refs, *extracted_unresolved], mark_failed=False)
+        enrich_di_bindings(store, root, updated_files)
         new_labels = {n.label for p in updated_files for n in nodes_by_file[p]} - known_labels
         rebind_unresolved_refs(store, changed_symbols=new_labels, removed_symbols=old_labels, imports_added=bool(added))
         derive_tested_by(store)
+        link_http_routes_in_store(store, root)
+        link_config_and_orm(store, root, updated_files)
 
         change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
         store.set_last_run_commit(_git_head(root))

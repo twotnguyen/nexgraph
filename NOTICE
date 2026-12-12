@@ -12,6 +12,7 @@ Modified or derived files carrying Apache-2.0 §4(b) modification notices:
 - engine/src/graphify/export.py
 - engine/src/graphify/extractors/fortran.py
 - engine/src/graphify/tree_html.py
+- engine/src/graphify/pg_introspect.py
 - engine/src/nexgraph_engine/interfaces/mcp/graphify_view.py
 - engine/src/nexgraph_engine/interfaces/hook_guard.py
 - engine/src/nexgraph_engine/analysis/semantic/prompt.py
@@ -36,6 +37,14 @@ This product includes ideas and algorithms adapted from CodeRAG
 (Copyright 2026 CodeRAG contributors), licensed under the Apache License,
 Version 2.0. See engine/third_party/coderag/LICENSE and
 engine/third_party/coderag/NOTICE.
+
+This product includes clean-room architectural designs inspired by:
+- Archify (Copyright (c) 2026 tt-a1i, Apache-2.0 / MIT): Architecture Delta and commit-pinned snapshots.
+- Graphiti (Copyright Zep AI / Graphiti contributors, Apache-2.0): Bi-temporal memory validity model.
+- codebase-memory-mcp (Copyright (c) 2025 DeusData, MIT): Cross-service HTTP route linking concepts.
+- code-graph-rag (Copyright (c) 2025 Vitali Avagyan, MIT): Post-edit Structural Delta invariant checks.
+- arch-viewer (Copyright (c) 2026 AxumQuant, MIT): Offline Architecture Health Score & anti-pattern taxonomy.
+- Treeweft (Copyright (c) 2026 Rodger Brennan, MIT): Index preflight estimation & compact Markdown serialization.
 
 This product includes Monaco Editor (Copyright (c) 2016 - present Microsoft
 Corporation) and OpenCode (Copyright (c) 2025 opencode,

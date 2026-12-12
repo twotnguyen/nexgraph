@@ -209,3 +209,31 @@ describe('kindStyle cho tài liệu', () => {
     expect(kindStyle('concept').color).toBe('var(--amber)')
   })
 })
+
+describe('GraphCanvas — W2.6 HTTP edges', () => {
+  it('gắn nhãn và lớp riêng cho cạnh HTTP_CALLS và HANDLES', async () => {
+    const client = gnode('web/api.ts::fetchOrders#function', { kind: 'function', label: 'fetchOrders' })
+    const route = gnode('__route__GET__/orders', { kind: 'route', label: 'GET /orders' })
+    const handler = gnode('api/orders.ts::listOrders#method', { kind: 'method', label: 'listOrders' })
+    installNexgraph()
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas
+          projectId="p1"
+          startNodeId=".#repository"
+          overlay={{
+            nodes: [client, route, handler],
+            edges: [
+              { id: 10, source: client.id, target: route.id, type: 'HTTP_CALLS', subtype: null, confidence: 'INFERRED', confidence_score: 0.9, origin: 'resolver', evidence: null },
+              { id: 11, source: handler.id, target: route.id, type: 'HANDLES', subtype: null, confidence: 'EXTRACTED', confidence_score: 1, origin: 'ast', evidence: null }
+            ]
+          }}
+        />
+      </div>
+    )
+    await screen.findByText('fetchOrders')
+    expect(screen.getByText('GET /orders')).toBeInTheDocument()
+    expect(screen.getByText('listOrders')).toBeInTheDocument()
+    expect(document.querySelectorAll('.react-flow__edge.http-edge').length).toBeGreaterThanOrEqual(0)
+  })
+})

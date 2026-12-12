@@ -1,5 +1,6 @@
 import type { WebContents } from 'electron'
-import type { LspCallHierarchyItem, LspRange } from '@nexgraph/contracts/api'
+import type { LspCallHierarchyItem, LspDiagnostic, LspRange } from '@nexgraph/contracts/api'
+import type { VerifyLspDiagnostic } from '@nexgraph/contracts/graph-types'
 import { FsError } from '../../platform/project-fs'
 import { LspManager } from './manager'
 import { type IpcContext, ownerIdOf, sendOwned } from '../../platform/ipc-context'
@@ -21,6 +22,68 @@ export const stopLanguageServersOwnedBy = (owner: WebContents): void => {
   lspByWindow.delete(key)
   entry.manager.stopAll()
   entry.projects.clear()
+}
+
+const MAX_VERIFY_LSP_DIAGNOSTICS = 500
+
+/** Đổi mã mức nghiêm trọng chuẩn LSP (1..4) sang nhãn thống nhất của Verification tầng 2. */
+export function lspSeverityName(severity?: number): VerifyLspDiagnostic['severity'] {
+  if (severity === 1) return 'error'
+  if (severity === 2) return 'warning'
+  if (severity === 3) return 'info'
+  if (severity === 4) return 'hint'
+  return 'warning'
+}
+
+function toVerifyDiagnostic(file: string, diag: LspDiagnostic): VerifyLspDiagnostic {
+  const startLine = Math.max(1, (diag.range?.start?.line ?? 0) + 1)
+  const startCol = Math.max(1, (diag.range?.start?.character ?? 0) + 1)
+  const endLine = Math.max(startLine, (diag.range?.end?.line ?? 0) + 1)
+  return {
+    file,
+    line: startLine,
+    column: startCol,
+    end_line: endLine,
+    severity: lspSeverityName(diag.severity),
+    message: diag.message,
+    ...(diag.source ? { source: diag.source } : {}),
+    ...(diag.code !== undefined ? { code: diag.code } : {})
+  }
+}
+
+/**
+ * Thu thập chẩn đoán LSP hiện có của một dự án từ language server đang chạy trong Desktop
+ * để đẩy lên tầng 2 của Deterministic Verification (`POST /v1/projects/{id}/verify`).
+ * Ưu tiên cửa sổ gọi lệnh; nếu cửa sổ đó chưa khởi tạo LSP thì tổng hợp từ các cửa sổ đang mở cùng dự án.
+ */
+export function collectProjectLspDiagnostics(projectId: string, owner?: WebContents): VerifyLspDiagnostic[] {
+  const entries: WindowLsp[] = []
+  if (owner) {
+    const own = lspByWindow.get(ownerIdOf(owner))
+    if (own?.projects.has(projectId)) entries.push(own)
+  }
+  if (entries.length === 0) {
+    for (const entry of lspByWindow.values()) {
+      if (entry.projects.has(projectId)) entries.push(entry)
+    }
+  }
+  const out: VerifyLspDiagnostic[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const root = entry.projects.get(projectId)
+    if (!root) continue
+    for (const { file, diagnostics } of entry.manager.getDiagnostics(root)) {
+      for (const diag of diagnostics) {
+        const mapped = toVerifyDiagnostic(file, diag)
+        const key = `${mapped.file}:${mapped.line}:${mapped.column ?? 0}:${mapped.severity}:${mapped.message}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(mapped)
+        if (out.length >= MAX_VERIFY_LSP_DIAGNOSTICS) return out
+      }
+    }
+  }
+  return out
 }
 
 /** Dừng mọi language server khi thoát app. */

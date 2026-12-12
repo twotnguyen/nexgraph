@@ -1,6 +1,7 @@
 """Kiểm kết quả của model và ghi vào CSDL đồ thị. Caller giữ transaction (mỗi khối một transaction)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -13,7 +14,7 @@ from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.analysis.semantic.transport import ChunkError
 from nexgraph_engine.storage.store.graph_store import GraphStore
-from nexgraph_engine.storage.store.models import Edge, Node
+from nexgraph_engine.storage.store.models import Edge, Hyperedge, Node
 
 DOCUMENTS_RELATIONS = frozenset({"references", "cites", "documents", "describes", "explains", "mentions"})
 _PLACEHOLDER = re.compile(r"^(community|cluster|cụm|group|nhóm)\s*#?\d*$", re.IGNORECASE)
@@ -23,14 +24,16 @@ _SYMBOL_KINDS = ("class", "mixin", "enum", "extension", "function", "method", "t
 
 # --- parse + kiểm -----------------------------------------------------------------------------------
 def parse_fragment(text: str) -> dict:
-    """Fragment `{nodes, edges}` đã kiểm bằng `validate_extraction`; JSON hỏng hoặc thiếu trường thì ChunkError."""
+    """Fragment `{nodes, edges, hyperedges}` đã kiểm bằng `validate_extraction`; JSON hỏng hoặc thiếu trường thì ChunkError."""
     parsed = _parse_llm_json(text)
     if not parsed.get("nodes") and not parsed.get("edges") and '"nodes"' not in text:
         raise ChunkError("Model không trả JSON hợp lệ")  # _parse_llm_json trả fragment rỗng thay vì ném lỗi
     errors = validate_extraction(parsed)
     if errors:
         raise ChunkError(f"Kết quả sai định dạng: {'; '.join(errors[:3])}")
-    return {"nodes": parsed["nodes"], "edges": parsed.get("edges") or []}
+    raw_he = parsed.get("hyperedges")
+    hyperedges = [h for h in raw_he if isinstance(h, dict)] if isinstance(raw_he, list) else []
+    return {"nodes": parsed["nodes"], "edges": parsed.get("edges") or [], "hyperedges": hyperedges}
 
 
 def parse_labels(text: str, ordinals: list[str]) -> dict[str, str]:
@@ -92,6 +95,86 @@ def _confidence(raw, unverified: bool) -> tuple[Confidence, float]:
     return conf, max(0.0, min(1.0, score))
 
 
+def _build_llm_hyperedges(
+    conn,
+    present: list[str],
+    allowed: set[str],
+    ids: dict[str, tuple[str, bool, bool]],
+    raw_hyperedges: list[dict],
+) -> list[Hyperedge]:
+    hyperedges: list[Hyperedge] = []
+    for raw_he in raw_hyperedges:
+        if not isinstance(raw_he, dict):
+            continue
+        raw_members = raw_he.get("nodes")
+        if not isinstance(raw_members, list) or len(raw_members) < 2:
+            continue
+        label = _text(raw_he.get("label"))[:255]
+        relation = _text(raw_he.get("relation")).lower()[:100] or "participates_in"
+        if not label:
+            continue
+        resolved_nodes: list[str] = []
+        any_unverified = False
+        any_in_chunk = False
+        first_chunk_file: str | None = None
+        for member in raw_members:
+            mkey = _key(member)
+            if not mkey:
+                continue
+            mapped = ids.get(mkey)
+            if mapped is not None:
+                nid, unv, in_chunk = mapped
+                any_unverified = any_unverified or unv
+                any_in_chunk = any_in_chunk or in_chunk
+            else:
+                row = conn.execute(
+                    "SELECT n.id_nut, t.duong_dan_tuong_doi FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+                    " WHERE n.id_nut = ? OR n.id_graphify = ? ORDER BY n.ma_nut LIMIT 1",
+                    (mkey, mkey),
+                ).fetchone()
+                if row is None:
+                    continue
+                nid = row[0]
+                if row[1] in allowed:
+                    any_in_chunk = True
+                    first_chunk_file = first_chunk_file or row[1]
+            if nid not in resolved_nodes:
+                resolved_nodes.append(nid)
+        if len(resolved_nodes) < 2 or not any_in_chunk:
+            continue
+        if first_chunk_file is None:
+            row = conn.execute(
+                "SELECT t.duong_dan_tuong_doi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+                f" WHERE n.id_nut IN ({','.join('?' * len(resolved_nodes))})"
+                f" AND t.duong_dan_tuong_doi IN ({','.join('?' * len(present))}) LIMIT 1",
+                (*resolved_nodes, *present),
+            ).fetchone()
+            first_chunk_file = row[0] if row else (present[0] if present else None)
+        raw_hid = _text(raw_he.get("id"))[:512]
+        if not raw_hid:
+            digest = hashlib.sha1(
+                f"{label}|{relation}|{'|'.join(sorted(resolved_nodes))}".encode("utf-8", "replace"),
+                usedforsecurity=False,
+            ).hexdigest()[:16]
+            raw_hid = f"he:{digest}"
+        conf, score = _confidence(raw_he, any_unverified)
+        rationale = _text(raw_he.get("rationale"))[:2000] or None
+        hyperedges.append(
+            Hyperedge(
+                id=raw_hid,
+                label=label,
+                relation=relation,
+                nodes=tuple(resolved_nodes),
+                confidence=conf,
+                confidence_score=score,
+                origin=Origin.LLM,
+                rationale=rationale,
+                file=first_chunk_file,
+            )
+        )
+    return hyperedges
+
+
 def write_fragment(store: GraphStore, files: list[str], fragment: dict, *, replace: bool = True) -> tuple[int, int]:
     """Ghi fragment AI của `files`. Mặc định `replace=True` thay kết quả AI cũ; `replace=False` hợp nhất lát mới (CH-14).
 
@@ -107,6 +190,7 @@ def write_fragment(store: GraphStore, files: list[str], fragment: dict, *, repla
         # Cạnh AI có ít nhất một đầu thuộc tệp của khối (cả cạnh từ symbol ngoài khối trỏ vào tài liệu).
         conn.execute(f"DELETE FROM canh WHERE nguon_goc = 'llm' AND (ma_nut_nguon IN ({in_files})"
                      f" OR ma_nut_dich IN ({in_files}))", present + present)
+        store.delete_llm_hyperedges_for_files(present)
         conn.execute(f"DELETE FROM nut WHERE nguon_goc = 'llm' AND ma_nut IN ({in_files})", present)
         store._node_pk.clear()  # pk cũ có thể đã bị xoá
     allowed = set(present)
@@ -145,11 +229,18 @@ def write_fragment(store: GraphStore, files: list[str], fragment: dict, *, repla
         if source is None or target is None or source[0] == target[0] or not (source[2] or target[2]):
             continue
         relation = _text(raw.get("relation")).lower()[:50] or None
+        rationale = _text(raw.get("rationale"))[:2000] or None
         conf, score = _confidence(raw, source[1] or target[1])
         edges.append(Edge(source=source[0], target=target[0],
                           type=EdgeType.DOCUMENTS if relation in DOCUMENTS_RELATIONS else EdgeType.SEMANTIC_RELATED,
-                          subtype=relation, confidence=conf, confidence_score=score, origin=Origin.LLM))
-    return len(new_nodes), len(store.insert_edges(edges))
+                          subtype=relation, confidence=conf, confidence_score=score, origin=Origin.LLM,
+                          rationale=rationale))
+    inserted_edges = len(store.insert_edges(edges))
+
+    hyperedges = _build_llm_hyperedges(conn, present, allowed, ids, fragment.get("hyperedges") or [])
+    if hyperedges:
+        store.upsert_hyperedges(hyperedges)
+    return len(new_nodes), inserted_edges
 
 
 def write_labels(store: GraphStore, meta: dict, names: dict[str, str]) -> dict[int, str]:
@@ -186,7 +277,7 @@ def dedup_concepts(store: GraphStore, root) -> int:
     deduplicate_entities(nodes, [], communities={}, root=str(root), remap_out=remap)
     for old, survivor in remap.items():
         old_pk, new_pk = store.pk_of(old), store.pk_of(survivor)
-        cols = "loai_canh, loai_con, muc_tin_cay, diem_tin_cay, nguon_goc, dong_bang_chung, cot_bang_chung"
+        cols = "loai_canh, loai_con, muc_tin_cay, diem_tin_cay, nguon_goc, dong_bang_chung, cot_bang_chung, giai_thich"
         conn.execute(f"INSERT OR IGNORE INTO canh (ma_nut_nguon, ma_nut_dich, {cols}) SELECT ?, ma_nut_dich, {cols}"
                      " FROM canh WHERE ma_nut_nguon = ? AND ma_nut_dich <> ?", (new_pk, old_pk, new_pk))
         conn.execute(f"INSERT OR IGNORE INTO canh (ma_nut_nguon, ma_nut_dich, {cols}) SELECT ma_nut_nguon, ?, {cols}"

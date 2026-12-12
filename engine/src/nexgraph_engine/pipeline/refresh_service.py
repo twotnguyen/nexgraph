@@ -13,7 +13,9 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
+from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.indexing.index.events import EventBus
@@ -28,6 +30,92 @@ DEFAULT_LOCAL_DEBOUNCE_SECONDS = 0.25
 MAX_LOCAL_DEBOUNCE_SECONDS = 1.5
 DEFAULT_GLOBAL_DEBOUNCE_SECONDS = 30.0
 logger = logging.getLogger(__name__)
+
+
+def _candidate_touched_files(store: GraphStore, root: Path) -> list[str]:
+    """Lọc nhanh các tệp đã lập chỉ mục bị xoá hoặc đổi `(size, mtime)` trên đĩa (không băm lại)."""
+    touched: list[str] = []
+    for rel, rec in store.file_records().items():
+        if "://" in rel or rel == "<external>":
+            continue
+        path = root / rel
+        try:
+            st = path.stat()
+        except OSError:
+            touched.append(rel)
+            continue
+        if st.st_size != rec.size or int(st.st_mtime) != rec.mtime:
+            touched.append(rel)
+    return sorted(touched)
+
+
+def _snapshot_node_signatures(conn: sqlite3.Connection, rel_paths: list[str]) -> dict[str, tuple[str, str | None, int | None, int | None]]:
+    """Chụp `(loai_nut, chu_ky, dong_bat_dau, dong_ket_thuc)` cho các nút phi-tệp thuộc `rel_paths`."""
+    if not rel_paths:
+        return {}
+    out: dict[str, tuple[str, str | None, int | None, int | None]] = {}
+    for start in range(0, len(rel_paths), 400):
+        chunk = rel_paths[start:start + 400]
+        marks = ",".join("?" for _ in chunk)
+        for r in conn.execute(
+            "SELECT n.id_nut, n.loai_nut, n.chu_ky, n.dong_bat_dau, n.dong_ket_thuc"
+            " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            f" WHERE t.duong_dan_tuong_doi IN ({marks}) AND n.loai_nut != 'file'",
+            chunk,
+        ):
+            out[str(r[0])] = (str(r[1]), r[2], r[3], r[4])
+    return out
+
+
+def _capture_structural_snapshots(conn: sqlite3.Connection, rel_paths: list[str]) -> dict[str, Any] | None:
+    if not rel_paths:
+        return None
+    try:
+        from nexgraph_engine.analysis.changes.structural_delta import capture_file_snapshots
+    except ImportError:
+        return None
+    try:
+        return capture_file_snapshots(conn, rel_paths)
+    except Exception:
+        logger.debug("Bỏ qua chụp StructuralDelta trước refresh", exc_info=True)
+        return None
+
+
+def _reconcile_and_diff_after_refresh(
+    conn: sqlite3.Connection,
+    touched: list[str],
+    before_nodes: dict[str, tuple[str, str | None, int | None, int | None]],
+    before_snaps: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Chạy `reconcile_memory_on_refresh` (W2.1) và tính `StructuralDelta` (W2.2) ngay trong khoá `graph_writer`."""
+    if not touched:
+        return None
+    after_nodes = _snapshot_node_signatures(conn, touched)
+    deleted_ids = sorted(set(before_nodes) - set(after_nodes))
+    changed_ids = sorted(
+        nid for nid in (set(before_nodes) & set(after_nodes)) if before_nodes[nid] != after_nodes[nid]
+    )
+    if changed_ids or deleted_ids:
+        with suppress(ImportError):
+            from nexgraph_engine.analysis.memory import reconcile_memory_on_refresh
+
+            try:
+                reconcile_memory_on_refresh(conn, changed_ids, deleted_ids)
+                conn.commit()
+            except Exception:
+                logger.warning("reconcile_memory_on_refresh lỗi sau refresh", exc_info=True)
+    if before_snaps is None:
+        return None
+    try:
+        from nexgraph_engine.analysis.changes.structural_delta import capture_file_snapshots, diff_snapshots
+
+        after_snaps = capture_file_snapshots(conn, touched)
+        return diff_snapshots(before_snaps, after_snaps, touched, after_conn=conn).to_dict()
+    except ImportError:
+        return None
+    except Exception:
+        logger.debug("Tính StructuralDelta sau refresh thất bại", exc_info=True)
+        return None
 
 
 class NotIndexed(Exception):
@@ -72,15 +160,20 @@ class RefreshService:
         self._active_global: dict[str, int] = {}
         self._running_global = 0
         self._closed = False
+        self._last_structural_delta: dict[str, dict[str, Any]] = {}
         self._jobs.on_index_done.append(lambda pid: self.cancel_watch(pid, wait=False))
+
+    def last_structural_delta(self, project_id: str) -> dict[str, Any] | None:
+        """Trả `StructuralDelta` gần nhất của `project_id` sau một lượt refresh có thay đổi."""
+        return self._last_structural_delta.get(project_id)
 
     @staticmethod
     def _skipped(reason: str) -> dict:
         return {"status": "skipped", "reason": reason, "added": 0, "changed": 0, "removed": 0, "seconds": 0.0}
 
     def recluster(self, project_id: str) -> int:
-        """Gom cụm lại trên đồ thị hiện có (`graphify cluster-only`). Ném IndexAlreadyRunning khi đang index/refresh."""
-        from nexgraph_engine.analysis.arch.communities import detect_communities
+        """Gom cụm lại trên đồ thị hiện có (mặc định Leiden qua `graspologic-native`, fallback Louvain)."""
+        from nexgraph_engine.pipeline.clustering import detect_communities
         from nexgraph_engine.pipeline.job_manager import IndexAlreadyRunning
         if self._registry.get(project_id) is None:
             raise UnknownProject(project_id)
@@ -137,6 +230,7 @@ class RefreshService:
         info = self._registry.get(project_id)
         if info is None:
             raise UnknownProject(project_id)
+        structural_delta: dict[str, Any] | None = None
         try:
             with graph_writer(info.graph_db) as live_path, closing(open_graph_db(live_path)) as conn:
                 store = GraphStore(conn)
@@ -150,6 +244,9 @@ class RefreshService:
                 action = refresh_action(store, info.path, out_dir=storage_dir)
                 if action == "pipeline_mismatch":
                     return self._skipped("pipeline_mismatch")
+                touched_candidates = _candidate_touched_files(store, info.path)
+                before_nodes = _snapshot_node_signatures(conn, touched_candidates)
+                before_snaps = _capture_structural_snapshots(conn, touched_candidates)
                 if action == "graphify":
                     # W1.3: cập nhật tăng dần trực tiếp vào SQLite, không đọc/ghi graph.json và lazy graph.html.
                     if run_global:
@@ -170,6 +267,10 @@ class RefreshService:
                             sources_dir=sources_root(self._registry.app_data_dir, project_id),
                             run_global=False,
                         )
+                if result.added or result.changed or result.removed:
+                    structural_delta = _reconcile_and_diff_after_refresh(
+                        conn, touched_candidates, before_nodes, before_snaps,
+                    )
         except GraphWriteBusy:
             return self._skipped("refresh_running")
         except sqlite3.OperationalError as exc:
@@ -179,9 +280,12 @@ class RefreshService:
 
         global_scheduled = False
         if result.added or result.changed or result.removed:
-            extra = {"warnings": list(result.warnings)} if result.warnings else {}
+            if structural_delta is not None:
+                self._last_structural_delta[project_id] = structural_delta
+            extra: dict[str, Any] = {"warnings": list(result.warnings)} if result.warnings else {}
             self._bus.publish({"type": "graph_updated", "project_id": project_id, **extra})
-            self._bus.publish({"type": "changes_updated", "project_id": project_id, **extra})
+            delta_extra = {**extra, "structural_delta": structural_delta} if structural_delta is not None else extra
+            self._bus.publish({"type": "changes_updated", "project_id": project_id, **delta_extra})
             if schedule_global and result.change_kind == "STRUCTURAL":
                 global_scheduled = self._schedule_global_phase(project_id)
             elif run_global:
@@ -190,7 +294,7 @@ class RefreshService:
             for callback in self.on_refresh_done:
                 callback(project_id)
 
-        payload = {
+        payload: dict[str, Any] = {
             "status": "ok",
             "reason": None,
             "added": result.added,
@@ -202,6 +306,8 @@ class RefreshService:
             "change_kind": result.change_kind,
             "global_pending": global_scheduled or self.is_global_pending(project_id),
         }
+        if structural_delta is not None:
+            payload["structural_delta"] = structural_delta
         if result.warnings:
             # Phần phụ phải fallback: không báo "ok" im lặng khi luồng/cụm được giữ lại hoặc dựng lại.
             payload["warnings"] = list(result.warnings)
@@ -303,8 +409,8 @@ class RefreshService:
                 self._watch_cv.notify_all()
 
     def _run_global_phase(self, project_id: str) -> dict:
-        """Pha 2 toàn cục: tính lại cộng đồng và luồng trên đồ thị đã cập nhật cục bộ."""
-        from nexgraph_engine.analysis.arch.communities import detect_communities
+        """Pha 2 toàn cục: tính lại cộng đồng (Leiden) và luồng trên đồ thị đã cập nhật cục bộ."""
+        from nexgraph_engine.pipeline.clustering import detect_communities
         from nexgraph_engine.analysis.flows.build import rebuild_flows
 
         info = self._registry.get(project_id)

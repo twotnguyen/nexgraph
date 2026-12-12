@@ -143,7 +143,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       )}
       {p.tab === 'prs' && <PrsView projectId={p.projectId} onOpenNode={p.onOpenNodeId} />}
       {p.tab === 'report' && (
-        <ReportView projectId={p.projectId} revision={p.revision} onOpenNode={p.onOpenNodeId} onAsk={p.onAskGraph}
+        <ReportView projectId={p.projectId} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onAsk={p.onAskGraph}
           onExportMarkdown={() => p.onOpenExport({ kind: 'all' }, 'markdown')}
           onExportCommunity={(id, label) => p.onOpenExport({ kind: 'community', value: id }, 'html', label)}
           onOpenUpgrades={() => p.onSelectView('upgrades')} />

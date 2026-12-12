@@ -12,7 +12,7 @@ def test_import_cycles(tmp_path, index_project):
 def test_map_routes(api, pid_flow):
     pid = pid_flow
     m = api.get(f"/v1/projects/{pid}/map").json()
-    assert set(m) == {"parent", "nodes", "edges", "truncated", "totals"} and m["totals"]["files"] == len(m["nodes"])
+    assert set(m) == {"parent", "nodes", "edges", "truncated", "totals", "community_labels"} and m["totals"]["files"] == len(m["nodes"])
     assert api.get(f"/v1/projects/{pid}/map", params={"detail": 10}).status_code == 400
     assert api.get(f"/v1/projects/{pid}/map", params={"detail": 1501}).status_code == 400
     assert api.get(f"/v1/projects/{pid}/map", params={"parent": "dir:nope"}).json()["error"]["code"] == "unknown_block"

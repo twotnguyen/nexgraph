@@ -7,15 +7,18 @@ import type {
 } from './agent-types'
 import type {
   AiSettings,
-  ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice, EngineEvent,
-  ExplainOptions, ExportFormat, ExportResult, ExportScope,
-  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GraphifyRcConfig, ImportCycles, PathsOptions, ProjectMap,
-  DocSection, GraphNode, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood, NodeExplain, NodeImpact, PathResult,
-  ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit, SourceAddOptions, SourceItem,
-  WatcherStatus, WhisperModelInfo, WhisperModelName
+  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
+  DeadCodeReport, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImportCycles,
+  PathsOptions, ProjectMap, DocSection, GraphNode, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
+  NodeExplain, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
+  SourceAddOptions, SourceItem, VerificationReport, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
 } from './graph-types'
 import type { IndexSources } from './graph-types'
-import type { AnswerRating, Lessons, MemoryKind, MemoryQuery, MemoryRecall } from './graph-types'
+import type {
+  AnswerRating, Lessons, MemoryAddOptions, MemoryAddResult, MemoryDeleteResult, MemoryItem, MemoryKind, MemoryPatch,
+  MemoryQuery, MemoryRecall
+} from './graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from './graph-types'
 import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from './graph-types'
 import type { ProjectAiSettings, SemanticEstimate, SemanticTarget } from './graph-types'
@@ -232,8 +235,8 @@ export interface NexGraphApi {
     architecture(projectId: string, parent?: string): Promise<ArchView>
     archEvidence(projectId: string, from: string, to: string, limit?: number): Promise<ArchEvidence[]>
     archPattern(projectId: string, lang?: 'vi' | 'en'): Promise<ArchPattern>
-    /** `refresh: false` chỉ đọc, không cập nhật đồ thị trước. */
-    changes(projectId: string, opts?: { refresh?: boolean }): Promise<Changes>
+    /** `refresh: false` chỉ đọc, không cập nhật đồ thị trước; `includeHttp` mặc định `true` (W2.6). */
+    changes(projectId: string, opts?: { refresh?: boolean; includeHttp?: boolean }): Promise<Changes>
     /** `lang` là ngôn ngữ UI hiện tại: câu hỏi/lý do do engine sinh theo ngôn ngữ đó. */
     report(projectId: string, lang?: 'vi' | 'en'): Promise<GraphReport>
     explain(projectId: string, nodeId: string, opts?: ExplainOptions): Promise<NodeExplain>
@@ -250,6 +253,19 @@ export interface NexGraphApi {
     context(projectId: string, question: string, budget?: number): Promise<ContextPack>
     map(projectId: string, opts?: { parent?: string; detail?: number }): Promise<ProjectMap>
     cycles(projectId: string, limit?: number): Promise<ImportCycles>
+  }
+  /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100) và Dead Code 5 lượt (W2.4). */
+  report: {
+    health(projectId: string): Promise<HealthScore>
+    deadCode(projectId: string): Promise<DeadCodeReport>
+  }
+  /** So sánh biến động kiến trúc giữa hai commit/snapshot (W2.5). */
+  arch: {
+    delta(projectId: string, opts?: ArchDeltaOptions): Promise<ArchDelta>
+  }
+  /** Xác minh tất định 4 lớp sau khi sửa mã nguồn (Structural Delta, LSP, Kiến trúc, Test mục tiêu — 2D). */
+  verify: {
+    run(projectId: string, opts?: VerifyOptions): Promise<VerificationReport>
   }
   /** Các trang HTML trong `<project>/.nexgraph/` (Đồ thị/Cây/Luồng gọi, ADR 0024). */
   graphPages: {
@@ -414,8 +430,8 @@ export interface NexGraphApi {
     /** Hộp thoại chọn thư mục đích; main nhớ theo projectId, `null` khi huỷ. */
     pickDir(projectId: string): Promise<string | null>
     /** Chỉ dùng thư mục đã lưu theo projectId; renderer không gửi path. */
-    /** `lang` áp cho HTML callflow và chuỗi do engine sinh trong tệp xuất. */
-    run(projectId: string, format: ExportFormat, scope: ExportScope, lang?: 'vi' | 'en'): Promise<ExportResult>
+    /** `lang` áp cho HTML callflow và chuỗi do engine sinh trong tệp xuất; `opts.idMode` áp cho `json` (Trụ cột 1). */
+    run(projectId: string, format: ExportFormat, scope: ExportScope, lang?: 'vi' | 'en', opts?: ExportOptions): Promise<ExportResult>
     push(projectId: string, req: PushRequest): Promise<PushResult>
     /** Chụp vùng `rect` của cửa sổ (toạ độ CSS; vắng thì cả cửa sổ) và lưu PNG vào thư mục xuất đã lưu theo projectId; `null` khi huỷ. */
     png(projectId: string, rect?: { x: number; y: number; width: number; height: number }): Promise<string | null>
@@ -429,6 +445,12 @@ export interface NexGraphApi {
     uninstall(projectId: string): Promise<void>
     /** Nhánh git đang checkout, `null` khi không có. */
     branch(projectId: string): Promise<string | null>
+    /** Trạng thái bộ gộp Git 3-way opt-in cho `graph.json` và danh sách `graph.json` đang track (Trụ cột 1). */
+    mergeDriverStatus(projectId: string): Promise<GitMergeDriverStatus>
+    /** Cài bộ gộp 3-way vào `.git/config` cục bộ và `.gitattributes` (opt-in, không đụng global git config). */
+    installMergeDriver(projectId: string, relPath?: string): Promise<GitMergeDriverStatus>
+    /** Gỡ bộ gộp 3-way khỏi `.git/config` cục bộ và `.gitattributes`. */
+    uninstallMergeDriver(projectId: string): Promise<GitMergeDriverStatus>
   }
   ai: {
     /** Cấu hình của đích nhận dữ liệu đang chọn. `passive: true` chỉ đọc trạng thái cục bộ, không khởi chạy sidecar Nex (GUI-06). */
@@ -561,10 +583,16 @@ export interface NexGraphApi {
     /** Lựa chọn nguồn đã nhớ (không gồm DSN) để hộp thoại hiện lại. */
     remembered(projectId: string): Promise<IndexSources | null>
   }
-  /** Bộ nhớ làm việc (W10): đánh giá câu trả lời, Bài học, Memory neo vào node. Ghi bị từ chối (`index_running`) khi đang index. */
+  /** Bộ nhớ làm việc (W10 / W2.1 bi-temporal): đánh giá câu trả lời, Bài học, Memory neo vào node. Ghi bị từ chối (`index_running`) khi đang index. */
   memory: {
     recall(projectId: string, q: MemoryQuery): Promise<MemoryRecall>
-    add(projectId: string, kind: MemoryKind, text: string, nodeIds: string[]): Promise<{ id: number; created: boolean }>
+    add(projectId: string, kind: MemoryKind, text: string, nodeIds: string[], opts?: MemoryAddOptions): Promise<MemoryAddResult>
+    /** Bí danh của `add` hỗ trợ rõ `supersedesId` (W2.1). */
+    remember(projectId: string, kind: MemoryKind, text: string, nodeIds: string[], opts?: MemoryAddOptions): Promise<MemoryAddResult>
+    /** Xác nhận còn hiệu lực (`confirm: true`) hoặc cập nhật nội dung/trạng thái ghi nhớ (W2.1). */
+    update(projectId: string, id: number, patch: MemoryPatch): Promise<MemoryItem>
+    /** Xoá mềm ghi nhớ (chuyển sang `het_hieu_luc`, W2.1). */
+    remove(projectId: string, id: number): Promise<MemoryDeleteResult>
     /** Engine đổi trích dẫn tệp:dòng sang node. */
     rate(projectId: string, rating: AnswerRating): Promise<{ id: number; node_ids: string[] }>
     lessons(projectId: string): Promise<Lessons>

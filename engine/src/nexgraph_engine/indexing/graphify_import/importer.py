@@ -33,7 +33,7 @@ from nexgraph_engine.indexing.index.discovery import is_test_path, language_of
 from nexgraph_engine.core.text.keywords import search_keywords
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.graph_store import GraphStore
-from nexgraph_engine.storage.store.models import FileRec
+from nexgraph_engine.storage.store.models import FileRec, Hyperedge
 
 CHUNK = 2000
 _ZERO_SHA = "0" * 64
@@ -76,6 +76,7 @@ class EdgeRow:
     score: float
     origin: Origin
     line: int | None
+    rationale: str | None = None
 
 
 @dataclass
@@ -86,6 +87,7 @@ class ParsedGraph:
     communities: list[CommunityRow] = field(default_factory=list)
     nodes: list[NodeRow] = field(default_factory=list)
     edges: list[EdgeRow] = field(default_factory=list)
+    hyperedges: list[Hyperedge] = field(default_factory=list)
     kinds: dict[str, int] = field(default_factory=dict)
     built_at_commit: str | None = None
     degraded_no_line: int = 0
@@ -350,12 +352,74 @@ def _parse_edges(raw_links: list[dict], nodes: list[NodeRow]) -> tuple[list[Edge
                 continue
             line = first
         confidence = _confidence(link.get("confidence"))
+        rationale_raw = link.get("rationale")
+        rationale = str(rationale_raw).strip()[:2000] or None if isinstance(rationale_raw, str) else None
         edges.append(EdgeRow(
             source=src_row.node_id, target=dst_row.node_id, type=edge_type, subtype=subtype,
             confidence=confidence, score=_score(link.get("confidence_score"), confidence),
-            origin=origin_of(link.get("_origin")), line=line,
+            origin=origin_of(link.get("_origin")), line=line, rationale=rationale,
         ))
     return edges, skipped_edges
+
+
+def _parse_hyperedges(data: dict, nodes: list[NodeRow], root: Path, known_files: set[str]) -> list[Hyperedge]:
+    """Đọc siêu cạnh từ cả `data['hyperedges']` lẫn `data['graph']['hyperedges']` (v10)."""
+    raw_items = data.get("hyperedges")
+    if not isinstance(raw_items, list):
+        graph_meta = data.get("graph")
+        raw_items = graph_meta.get("hyperedges") if isinstance(graph_meta, dict) else []
+    if not isinstance(raw_items, list):
+        return []
+    by_gid = {row.gid: row for row in nodes}
+    by_nid = {row.node_id: row for row in nodes}
+    out: list[Hyperedge] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        raw_members = item.get("nodes") or item.get("members") or []
+        if not isinstance(raw_members, list):
+            continue
+        member_rows: list[NodeRow] = []
+        seen_members: set[str] = set()
+        for raw_m in raw_members:
+            key = str(raw_m or "")
+            row = by_gid.get(key) or by_nid.get(key)
+            if row is not None and row.node_id not in seen_members:
+                seen_members.add(row.node_id)
+                member_rows.append(row)
+        if not member_rows:  # quy tắc #1916: giữ khi còn >= 1 thành viên hợp lệ
+            continue
+        hid = str(item.get("id") or f"hyperedge_{idx}").strip()[:512]
+        if not hid or hid in seen_ids:
+            continue
+        seen_ids.add(hid)
+        label = str(item.get("label") or hid).strip()[:255] or hid[:255]
+        relation = str(item.get("relation") or item.get("type") or "relates").strip()[:100] or "relates"
+        conf = _confidence(item.get("confidence"))
+        score = _score(item.get("confidence_score"), conf)
+        origin = origin_of(item.get("_origin") or "llm")
+        rat_raw = item.get("rationale")
+        rationale = str(rat_raw).strip()[:2000] or None if isinstance(rat_raw, str) else None
+        src_file = item.get("source_file") or item.get("file")
+        file_ref: str | None = None
+        if isinstance(src_file, str) and src_file.strip():
+            norm = normalise_rel_path(src_file, root)
+            if norm and norm in known_files:
+                file_ref = norm
+        if file_ref is None:
+            member_files = {r.file for r in member_rows if r.file and r.file != EXTERNAL_FILE}
+            if len(member_files) == 1:
+                only_file = next(iter(member_files))
+                if only_file in known_files:
+                    file_ref = only_file
+        out.append(Hyperedge(
+            id=hid, label=label, relation=relation,
+            nodes=tuple(r.node_id for r in member_rows),
+            confidence=conf, confidence_score=score,
+            origin=origin, rationale=rationale, file=file_ref,
+        ))
+    return out
 
 
 def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None = None,
@@ -371,10 +435,11 @@ def parse_graph(graph_json_path: Path, *, root: Path, analysis_path: Path | None
     communities = _collect_communities(raw_nodes, cohesion, analysis_community)
     nodes, kinds, degraded, skipped = _parse_nodes(raw_nodes, raw_links, node_file, analysis_community, sourceless)
     edges, skipped_edges = _parse_edges(raw_links, nodes)
+    hyperedges = _parse_hyperedges(data, nodes, root, files)
 
     commit = data.get("built_at_commit")
     return ParsedGraph(
-        files=sorted(files), communities=communities, nodes=nodes, edges=edges, kinds=kinds,
+        files=sorted(files), communities=communities, nodes=nodes, edges=edges, hyperedges=hyperedges, kinds=kinds,
         built_at_commit=commit if isinstance(commit, str) and 40 <= len(commit) <= 64 else None,
         degraded_no_line=degraded, skipped_nodes=skipped, skipped_edges=skipped_edges,
         rejected_paths=sorted(rejected),
@@ -561,7 +626,7 @@ def edge_insert_rows(parsed: ParsedGraph, pk_of_id: dict[str, int]) -> list[tupl
         if a is None or b is None:
             continue
         rows.append((a, b, edge.type.value, edge.subtype, edge.confidence.value, edge.score,
-                     edge.origin.value, edge.line, None))
+                     edge.origin.value, edge.line, None, edge.rationale))
     return rows
 
 
@@ -608,14 +673,14 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
             is_test = 1 if is_test_path(row.file) else 0
             node_rows.append((pk, row.node_id, row.kind.value, row.label, row.qualified_name,
                               row.line_start, row.line_end, is_test, row.origin.value, None, row.doc,
-                              file_pk[row.file], None))
+                              file_pk[row.file], None, (row.gid or "").strip()[:512] or None))
             fts_rows.append((pk, row.label, row.qualified_name, None, row.doc,
                              search_keywords(row.label, row.qualified_name)))
         for part in _chunks(node_rows):
             conn.executemany(
                 "INSERT INTO nut (ma_nut, id_nut, loai_nut, nhan, ten_day_du, dong_bat_dau, dong_ket_thuc,"
-                " la_kiem_thu, nguon_goc, chu_ky, tai_lieu, ma_tep, ma_khoi)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", part)
+                " la_kiem_thu, nguon_goc, chu_ky, tai_lieu, ma_tep, ma_khoi, id_graphify)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", part)
         for part in _chunks(fts_rows):
             conn.executemany(
                 "INSERT INTO nut_fts (rowid, nhan, ten_day_du, chu_ky, tai_lieu, tu_khoa)"
@@ -627,9 +692,11 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
         for part in _chunks(edge_rows):
             cur = conn.executemany(
                 "INSERT OR IGNORE INTO canh (ma_nut_nguon, ma_nut_dich, loai_canh, loai_con,"
-                " muc_tin_cay, diem_tin_cay, nguon_goc, dong_bang_chung, cot_bang_chung)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", part)
+                " muc_tin_cay, diem_tin_cay, nguon_goc, dong_bang_chung, cot_bang_chung, giai_thich)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", part)
             inserted += cur.rowcount
+        if parsed.hyperedges:
+            store.upsert_hyperedges(parsed.hyperedges)
         enrich = enrich_missing_fields(store, root)
         tested_by = derive_tested_by(store)
         store.snapshot_baseline()

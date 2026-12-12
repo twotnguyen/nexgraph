@@ -49,6 +49,7 @@ RELATION = {
     "DEFINES": "contains", "CONTAINS": "contains", "REFERENCES": "references", "USES_TYPE": "uses",
     "TESTED_BY": "tested_by", "DOCUMENTS": "references", "DEPENDS_ON": "depends_on",
     "SEMANTIC_RELATED": "semantically_similar_to", "COMPOSES": "uses", "NAVIGATES_TO": "calls",
+    "HTTP_CALLS": "http_calls", "HANDLES": "handles",
 }
 _SKIP_KINDS = ("repository", "directory")
 
@@ -67,6 +68,8 @@ class BridgeGraph:
     labels: dict[int, str] = field(default_factory=dict)
     cohesion: dict[int, float] = field(default_factory=dict)
     truncated: bool = False
+    ext_to_internal: dict[str, str] = field(default_factory=dict)
+    collapsed_edges: int = 0
 
 
 def _candidate_pks(store: GraphStore, scope: Scope) -> list[int]:
@@ -104,9 +107,63 @@ def _top_by_degree(store: GraphStore, pks: list[int], limit: int) -> list[int]:
     return sorted(pks, key=lambda pk: (-degree[pk], pk))[:limit]
 
 
+def _project_hyperedges(
+    store: GraphStore,
+    pk_to_id: dict[int, str],
+    internal_to_ext: dict[str, str],
+    keep_file: Callable[[str], bool] | None,
+) -> list[dict[str, object]]:
+    if not pk_to_id:
+        return []
+    projected: list[dict[str, object]] = []
+    for he in store.list_hyperedges(node_pks=pk_to_id.keys()):
+        if keep_file is not None and he.file and not keep_file(he.file):
+            continue
+        members = [internal_to_ext[nid] for nid in he.nodes if nid in internal_to_ext]
+        if not members or (keep_file is not None and len(members) != len(he.nodes)):
+            continue
+        entry: dict[str, object] = {
+            "id": he.id,
+            "label": he.label,
+            "nodes": members,
+            "relation": he.relation,
+            "confidence": he.confidence.value,
+            "confidence_score": he.confidence_score,
+        }
+        if he.rationale:
+            entry["rationale"] = he.rationale
+        if he.file:
+            entry["source_file"] = he.file
+        projected.append(entry)
+    return projected
+
+
+def _choose_ext_id(
+    internal_id: str,
+    graphify_id: str | None,
+    id_mode: Literal["nexgraph", "graphify"],
+    used: set[str],
+) -> str:
+    if id_mode != "graphify":
+        used.add(internal_id)
+        return internal_id
+    base_id = graphify_id or internal_id
+    ext_id = base_id
+    suffix = 2
+    while ext_id in used:
+        ext_id = f"{base_id}_{suffix}"
+        suffix += 1
+    used.add(ext_id)
+    return ext_id
+
+
 def build_nx(store: GraphStore, scope: Scope | None = None,
-             keep_file: Callable[[str], bool] | None = None) -> BridgeGraph:
-    """`keep_file`: bỏ nút của tệp bị chặn với AI (resource MCP); cộng đồng có nút bị bỏ mất nhãn để tên không lộ."""
+             keep_file: Callable[[str], bool] | None = None, *,
+             id_mode: Literal["nexgraph", "graphify"] = "nexgraph") -> BridgeGraph:
+    """`keep_file`: bỏ nút của tệp bị chặn với AI (resource MCP); cộng đồng có nút bị bỏ mất nhãn để tên không lộ.
+    `id_mode="graphify"`: dùng `nut.id_graphify` (giải xung đột `_2`, `_3` tất định theo `ma_nut`) và trả
+    `ext_to_internal` ánh xạ ngược về `id_nut` chuẩn của SQLite.
+    """
     if scope is None:
         scope = Scope()
     conn = store.conn
@@ -119,10 +176,14 @@ def build_nx(store: GraphStore, scope: Scope | None = None,
     blocks = {r["ma_khoi"]: r for r in conn.execute("SELECT ma_khoi, ten, do_gan_ket FROM khoi_kien_truc")}
     G = nx.Graph()
     pk_to_id: dict[int, str] = {}
+    internal_to_ext: dict[str, str] = {}
+    ext_to_internal: dict[str, str] = {}
+    used_ext_ids: set[str] = set()
     communities: dict[int, list[str]] = {}
     rows = conn.execute(
-        "SELECT n.ma_nut, n.id_nut, n.loai_nut, n.nhan, n.dong_bat_dau, n.la_kiem_thu, n.ma_khoi,"
-        " t.duong_dan_tuong_doi AS tep, t.ngon_ngu FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep")
+        "SELECT n.ma_nut, n.id_nut, n.id_graphify, n.loai_nut, n.nhan, n.dong_bat_dau, n.la_kiem_thu, n.ma_khoi,"
+        " t.duong_dan_tuong_doi AS tep, t.ngon_ngu FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " ORDER BY n.ma_nut ASC")
     hidden_communities: set[int] = set()
     for r in rows:
         if r["ma_nut"] not in keep:
@@ -131,32 +192,51 @@ def build_nx(store: GraphStore, scope: Scope | None = None,
         if keep_file is not None and r["tep"] and not keep_file(r["tep"]):
             hidden_communities.add(cid)
             continue
+        internal_id = r["id_nut"]
+        ext_id = _choose_ext_id(internal_id, r["id_graphify"], id_mode, used_ext_ids)
+        internal_to_ext[internal_id] = ext_id
+        ext_to_internal[ext_id] = internal_id
         # Node ngoài dự án của Graphify nằm dưới tệp giả trong `graph.db`; Graphify ghi chúng không có tệp.
-        G.add_node(r["id_nut"], id=r["id_nut"], label=r["nhan"],
+        G.add_node(ext_id, id=ext_id, label=r["nhan"],
                    source_file="" if r["tep"] == EXTERNAL_FILE else r["tep"] or "",
                    source_location=_location(r["loai_nut"], r["dong_bat_dau"]),
                    file_type=_file_type(r["loai_nut"], r["ngon_ngu"], r["tep"]),
                    community=cid, kind=r["loai_nut"], is_test=bool(r["la_kiem_thu"]))
-        pk_to_id[r["ma_nut"]] = r["id_nut"]
-        communities.setdefault(cid, []).append(r["id_nut"])
+        pk_to_id[r["ma_nut"]] = ext_id
+        communities.setdefault(cid, []).append(ext_id)
 
+    collapsed_edges = 0
     for r in conn.execute(
             "SELECT c.ma_nut_nguon, c.ma_nut_dich, c.loai_canh, c.muc_tin_cay, c.diem_tin_cay, c.dong_bang_chung,"
-            " t.duong_dan_tuong_doi AS tep FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+            " c.giai_thich, t.duong_dan_tuong_doi AS tep FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
             " LEFT JOIN tep t ON t.ma_tep = ns.ma_tep"):
         a, b = pk_to_id.get(r["ma_nut_nguon"]), pk_to_id.get(r["ma_nut_dich"])
         if a is None or b is None or a == b:
             continue
         data = G.get_edge_data(a, b)
         if data is None:  # hàm Graphify nhận nx.Graph đơn cạnh: gộp đa cạnh, giữ loại trong `types` (spec F10 §4.6)
-            G.add_edge(a, b, source=a, target=b, _src=a, _tgt=b, relation=RELATION[r["loai_canh"]], confidence=r["muc_tin_cay"],
-                       confidence_score=r["diem_tin_cay"], source_file=r["tep"] or "",
-                       source_location=f"L{r['dong_bang_chung']}" if r["dong_bang_chung"] else "",
-                       weight=1.0, types=[r["loai_canh"]])
+            edge_attrs: dict[str, object] = {
+                "source": a, "target": b, "_src": a, "_tgt": b,
+                "relation": RELATION.get(r["loai_canh"], str(r["loai_canh"]).lower()),
+                "confidence": r["muc_tin_cay"],
+                "confidence_score": r["diem_tin_cay"],
+                "source_file": r["tep"] or "",
+                "source_location": f"L{r['dong_bang_chung']}" if r["dong_bang_chung"] else "",
+                "weight": 1.0,
+                "types": [r["loai_canh"]],
+            }
+            if r["giai_thich"]:
+                edge_attrs["rationale"] = r["giai_thich"]
+            G.add_edge(a, b, **edge_attrs)
         else:
+            collapsed_edges += 1
             data["weight"] += 1
             if r["loai_canh"] not in data["types"]:
                 data["types"] = sorted([*data["types"], r["loai_canh"]])
+            if r["giai_thich"] and "rationale" not in data:
+                data["rationale"] = r["giai_thich"]
+
+    G.graph["hyperedges"] = _project_hyperedges(store, pk_to_id, internal_to_ext, keep_file)
 
     labels = {cid: blocks[cid]["ten"] if cid not in hidden_communities else f"Cộng đồng {cid}"
               for cid in communities if cid in blocks}
@@ -164,7 +244,15 @@ def build_nx(store: GraphStore, scope: Scope | None = None,
     if OTHER_COMMUNITY in communities:
         labels[OTHER_COMMUNITY] = "Khác"
         cohesion[OTHER_COMMUNITY] = 0.0
-    return BridgeGraph(G=G, communities=communities, labels=labels, cohesion=cohesion, truncated=truncated)
+    return BridgeGraph(
+        G=G,
+        communities=communities,
+        labels=labels,
+        cohesion=cohesion,
+        truncated=truncated,
+        ext_to_internal=ext_to_internal,
+        collapsed_edges=collapsed_edges,
+    )
 
 
 def write_graph_json(bg: BridgeGraph, path: Path, *, project_name: str | None = None,

@@ -49,6 +49,20 @@ describe('MapView', () => {
     expect(screen.getByText('Cụm 2')).toBeInTheDocument()
   })
 
+  it('[MIN-P2a] hiển thị tên cộng đồng AI (community_label) khi đã đồng bộ từ nhan_cum', async () => {
+    const labeledMap: ProjectMap = {
+      ...rootMap,
+      community_labels: { '2': 'Xác thực & Phiên' },
+      nodes: [
+        node('dir:src', 'src', { files: 1000, symbols: 8400, community: 2, community_label: 'Xác thực & Phiên' }),
+        node('dir:app', 'app', { files: 199 })
+      ]
+    }
+    setup({ map: vi.fn(async () => labeledMap) })
+    await userEvent.click(await screen.findByRole('button', { name: 'src' }))
+    expect(screen.getByText('Xác thực & Phiên')).toBeInTheDocument()
+  })
+
   it('"Phóng vào" gọi map với parent, thêm breadcrumb; bấm "Gốc" quay lại', async () => {
     const { api } = setup()
     await userEvent.click(await screen.findByRole('button', { name: 'src' }))

@@ -58,6 +58,8 @@ export interface WorkbenchPanelContext {
   reloadChanges: ChangesProps['onReload']
   reloadImpact: () => void
   clearImpact: () => void
+  verifyRequest?: number
+  runTargetedTests?: () => void
 }
 
 export type WorkbenchPanelGroup = 'explore' | 'inspect' | 'run' | 'dock'
@@ -137,10 +139,13 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
         ? h('button', { type: 'button', className: 'link back', onClick: ctx.clearImpact }, vi.impact.back)
         : null,
       h(ChangesPanel, {
+        projectId: ctx.projectId,
+        verifyRequest: ctx.verifyRequest,
         changes: ctx.changes, loading: ctx.impactPending || (!ctx.nodeImpact && ctx.changesLoading),
         error: ctx.nodeImpact || ctx.impactPending ? null : ctx.changesError,
         onReload: ctx.nodeImpact ? ctx.reloadImpact : ctx.reloadChanges,
-        onOpenNode: ctx.openNodeId, onOpenCode: ctx.openCode
+        onOpenNode: ctx.openNodeId, onOpenCode: ctx.openCode,
+        onRunTargetedTests: ctx.runTargetedTests
       }))
   },
   {

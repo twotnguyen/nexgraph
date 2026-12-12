@@ -1,6 +1,9 @@
 import { vi } from 'vitest'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
-import type { ArchPattern, Changes, EngineEvent, Job, JobState, ProjectSummary } from '@nexgraph/contracts/graph-types'
+import type {
+  ArchDelta, ArchPattern, Changes, DeadCodeReport, EngineEvent, GitMergeDriverStatus, HealthScore, Job, JobState,
+  MemoryAddResult, MemoryDeleteResult, MemoryItem, ProjectSummary, VerificationReport
+} from '@nexgraph/contracts/graph-types'
 import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
@@ -82,6 +85,131 @@ export const emptyAdvisorReport = (over: Partial<AdvisorReport> = {}): AdvisorRe
   ...over
 })
 
+export const emptyHealthScore = (over: Partial<HealthScore> = {}): HealthScore => ({
+  score: 92,
+  grade: 'A',
+  metrics: {
+    total_files: 10,
+    total_symbols: 40,
+    cycle_count: 0,
+    cycle_file_ratio: 0,
+    avg_cohesion: 0.85,
+    god_node_count: 0,
+    god_node_ratio: 0,
+    orphan_module_count: 0,
+    orphan_module_ratio: 0,
+    dead_code_count: 0,
+    dead_code_ratio: 0
+  },
+  breakdown: {
+    cycles: { score: 100, penalty: 0, weight: 0.25 },
+    cohesion: { score: 85, penalty: 15, weight: 0.25 },
+    god_nodes: { score: 100, penalty: 0, weight: 0.2 },
+    orphan_modules: { score: 100, penalty: 0, weight: 0.15 },
+    dead_code: { score: 100, penalty: 0, weight: 0.15 }
+  },
+  anti_patterns: [],
+  ...over
+})
+
+export const emptyDeadCodeReport = (over: Partial<DeadCodeReport> = {}): DeadCodeReport => ({
+  items: [],
+  total: 0,
+  scanned_symbols: 0,
+  filtered_out: {
+    tests_and_entrypoints: 0,
+    exported: 0,
+    overrides: 0,
+    implements_and_builtins: 0
+  },
+  ...over
+})
+
+export const emptyArchDelta = (over: Partial<ArchDelta> = {}): ArchDelta => ({
+  base_commit: null,
+  head_commit: null,
+  base_source: 'empty',
+  head_source: 'current',
+  added_blocks: [],
+  removed_blocks: [],
+  changed_blocks: [],
+  added_links: [],
+  removed_links: [],
+  changed_links: [],
+  new_reverse_links: [],
+  new_cycle_link: false,
+  new_cycle_links: [],
+  summary: {
+    added_blocks: 0,
+    removed_blocks: 0,
+    changed_blocks: 0,
+    added_links: 0,
+    removed_links: 0,
+    changed_links: 0,
+    new_reverse_links: 0,
+    new_cycle_links: 0
+  },
+  ...over
+})
+
+export const emptyVerificationReport = (over: Partial<VerificationReport> = {}): VerificationReport => ({
+  ok: true,
+  status: 'pass',
+  elapsed_ms: 12,
+  structural_delta: {
+    status: 'pass',
+    issue_count: 0,
+    data: {
+      touched_files: [],
+      removed_symbols: [],
+      renamed_symbols: [],
+      dangling_callers: [],
+      dangling_importers: [],
+      signature_changes: [],
+      new_import_cycles: [],
+      parse_errors: [],
+      suppressed_files: [],
+      elapsed_ms: 4
+    }
+  },
+  lsp_diagnostics: {
+    status: 'pass',
+    error_count: 0,
+    warning_count: 0,
+    items: []
+  },
+  architecture_rules: {
+    status: 'pass',
+    new_cycles: [],
+    new_reverse_links: [],
+    total_cycles: 0
+  },
+  targeted_tests: {
+    status: 'pass',
+    tests: [],
+    test_gaps: [],
+    changed_count: 0,
+    impacted_count: 0
+  },
+  risk_summary: {
+    level: 'LOW',
+    direct: 0,
+    impacted: 0,
+    flows: 0,
+    modules: 0,
+    unused_axes: []
+  },
+  ...over
+})
+
+export const emptyMergeDriverStatus = (over: Partial<GitMergeDriverStatus> = {}): GitMergeDriverStatus => ({
+  status: 'off',
+  trackedPaths: [],
+  configuredPaths: [],
+  driver: null,
+  ...over
+})
+
 /** Dựng `window.nexgraph` giả; `emit` bắn sự kiện engine, `emitAgent` bắn sự kiện agent tới mọi người đăng ký. */
 export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGraphApi[K]> } = {}) {
   const handlers = new Set<(e: EngineEvent) => void>()
@@ -131,6 +259,19 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
       ...over.graph },
+    report: {
+      health: vi.fn(async () => emptyHealthScore()),
+      deadCode: vi.fn(async () => emptyDeadCodeReport()),
+      ...over.report
+    },
+    arch: {
+      delta: vi.fn(async () => emptyArchDelta()),
+      ...over.arch
+    },
+    verify: {
+      run: vi.fn(async () => emptyVerificationReport()),
+      ...over.verify
+    },
     database: {
       schema: vi.fn(async () => emptyDbSchema()),
       tableUsage: vi.fn(async () => ({
@@ -198,7 +339,21 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     exporter: { pickDir: vi.fn(async () => '/Đồ án/xuất'), run: vi.fn(async () => ({ files: [], truncated: false })),
       push: vi.fn(async () => ({ nodes: 0, edges: 0, truncated: false })), png: vi.fn(async () => null),
       reveal: vi.fn(async () => {}), ...over.exporter },
-    hook: { status: vi.fn(async () => 'off' as const), preview: vi.fn(async () => '# >>> nexgraph >>>'), install: vi.fn(async () => {}), uninstall: vi.fn(async () => {}), branch: vi.fn(async () => 'main'), ...over.hook },
+    hook: {
+      status: vi.fn(async () => 'off' as const),
+      preview: vi.fn(async () => '# >>> nexgraph >>>'),
+      install: vi.fn(async () => {}),
+      uninstall: vi.fn(async () => {}),
+      branch: vi.fn(async () => 'main'),
+      mergeDriverStatus: vi.fn(async () => emptyMergeDriverStatus()),
+      installMergeDriver: vi.fn(async (_pid: string, relPath?: string) => emptyMergeDriverStatus({
+        status: 'on',
+        configuredPaths: [relPath ?? 'graphify-out/graph.json'],
+        driver: `'engine' merge-driver %O %A %B`
+      })),
+      uninstallMergeDriver: vi.fn(async () => emptyMergeDriverStatus()),
+      ...over.hook
+    },
     ai: { getSettings: vi.fn(async () => ({ baseUrl: '', model: '', hasKey: false })), getRuntime: vi.fn(async () => ({ runtime: 'nex' as const, nexAvailable: true, nexReady: true })), setRuntime: vi.fn(async () => {}), hasConsent: vi.fn(async () => false), grantConsent: vi.fn(async () => {}), ...over.ai },
     auth: {
       list: vi.fn(async () => []), setKey: vi.fn(async () => {}), removeKey: vi.fn(async () => {}),
@@ -239,10 +394,28 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     sources: { clone: vi.fn(async () => ({ jobId: 'c1' })), list: vi.fn(async () => []), add: vi.fn(async () => ({ jobId: 's1' })),
       remove: vi.fn(async () => {}), ...over.sources },
     indexSources: { hasDsn: vi.fn(async () => false), saveDsn: vi.fn(async () => {}), pickFile: vi.fn(async () => null), remembered: vi.fn(async () => null), ...over.indexSources },
-    memory: { recall: vi.fn(async (): Promise<MemoryRecall> => ({ memories: [] })), add: vi.fn(async () => ({ id: 1, created: true })),
+    memory: {
+      recall: vi.fn(async (): Promise<MemoryRecall> => ({ memories: [] })),
+      add: vi.fn(async (): Promise<MemoryAddResult> => ({ id: 1, created: true, trang_thai: 'hieu_luc' })),
+      remember: vi.fn(async (): Promise<MemoryAddResult> => ({ id: 1, created: true, trang_thai: 'hieu_luc' })),
+      update: vi.fn(async (_pid: string, id: number): Promise<MemoryItem> => ({
+        id,
+        kind: 'decision',
+        text: 'updated',
+        node_ids: [],
+        missing_node_ids: [],
+        outcome: null,
+        created_at: 1_700_000_000,
+        source: 'nguoi_dung',
+        trang_thai: 'hieu_luc',
+        needs_review: false
+      })),
+      remove: vi.fn(async (_pid: string, id: number): Promise<MemoryDeleteResult> => ({ deleted: true, id, trang_thai: 'het_hieu_luc' })),
       rate: vi.fn(async () => ({ id: 1, node_ids: [] })),
       lessons: vi.fn(async () => ({ total: 0, min_corroboration: 2, counts: { useful: 0, dead_end: 0, corrected: 0, unmarked: 0 },
-        preferred: [], tentative: [], contested: [], dead_ends: [], corrections: [], labels: {} })), ...over.memory },
+        preferred: [], tentative: [], contested: [], dead_ends: [], corrections: [], labels: {} })),
+      ...over.memory
+    },
     globalGraph: { list: vi.fn(async () => []), add: vi.fn(async () => ({ jobId: 'g1' })), remove: vi.fn(async () => {}),
       search: vi.fn(async () => []), graph: vi.fn(async () => ({ projects: [], nodes: [], edges: [], truncated: false, skipped: [] })),
       export: vi.fn(async () => null), ...over.globalGraph },

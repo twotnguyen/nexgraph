@@ -14,7 +14,8 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from nexgraph_engine.interfaces.mcp.server import ProjectNotIndexed, build_server
 from support import call, payload
 
-TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pattern", "get_evidence", "get_impact", "read_code",
+TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pattern", "get_architecture_delta",
+         "get_evidence", "get_impact", "verify_changes", "read_code",
          "query_graph", "shortest_path", "god_nodes", "graph_stats", "get_community", "list_flows", "trace_flow", "get_context",
          "get_section", "get_callers", "tests_for", "find", "remember", "recall",
          "list_prs", "get_pr_impact", "triage_prs", "review_status", "read_file", "grep", "glob",

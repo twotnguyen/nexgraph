@@ -156,4 +156,19 @@ describe('ExportDialog', () => {
     expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'tree_html', { kind: 'all' }, 'vi')
     expect(await screen.findByText('/tmp/out/demo.tree.html')).toBeInTheDocument()
   })
+
+  it('Wave 2: xuất JSON với idMode="graphify" và hiển thị thông báo số cạnh song song đã gộp', async () => {
+    const run = vi.fn(async () => ({ files: ['/tmp/out/graph.json'], truncated: false, collapsed_edges: 135 }))
+    const { api } = installNexgraph({ exporter: { pickDir: vi.fn(async () => '/tmp/out'), run } })
+    render(<ExportDialog {...props} />)
+
+    expect(screen.queryByRole('checkbox', { name: 'Dùng ID tương thích công cụ ngoài' })).toBeNull()
+    await userEvent.click(screen.getByLabelText('JSON đồ thị'))
+    const idModeBox = screen.getByRole('checkbox', { name: 'Dùng ID tương thích công cụ ngoài' })
+    await userEvent.click(idModeBox)
+    await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
+
+    expect(api.exporter.run).toHaveBeenCalledWith('p1', 'json', { kind: 'all' }, 'vi', { idMode: 'graphify' })
+    expect(await screen.findByRole('status')).toHaveTextContent('gộp 135 cạnh song song vào thuộc tính types; dữ liệu đầy đủ vẫn giữ nguyên trong SQLite')
+  })
 })

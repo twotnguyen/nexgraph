@@ -43,6 +43,12 @@ _JS = frozenset({"typescript", "javascript"})
 _JS_IMPORT = re.compile(r"""\bimport\s+(?:type\s+)?([^'";]*?)\s*\bfrom\s*['"]([^'"]+)['"]""", re.S)
 _JS_REQUIRE = re.compile(r"""\b(?:const|let|var)\s+(\{[^}]*\})\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)""")
 _PY_FROM = re.compile(r"^[ \t]*from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
+_TOML_PKG_NAME = re.compile(r'(?m)^\s*name\s*=\s*["\']([^"\']+)["\']')
+_YAML_PKG_NAME = re.compile(r"(?m)^\s*name\s*:\s*([A-Za-z0-9_.\-/]+)")
+_ROUTE_QNAME_RE = re.compile(r"^__route__([A-Z]+)__(.+)$")
+_PARAM_SEG_RE = re.compile(r"(?:\{[^}]*\}|:[\w-]+|<[^>]+>|\$\{[^}]+\})")
+_GENERIC_HTTP_PATHS = frozenset({"/", "/health", "/healthz", "/ping", "/status", "/ready", "/live", "/metrics"})
+_API_PREFIX_RE = re.compile(r"^/(?:api(?:/v\d+)?|v\d+)(?=/|$)", re.IGNORECASE)
 _MAX_SOURCE = 1024 * 1024
 _MAX_GRAPH_JSON = 256 * 1024 * 1024  # graph.json lớn hơn: bỏ nhánh vendor, không giữ khoá relink lâu
 _LOCK = threading.Lock()  # một lần relink tại một thời điểm trong tiến trình
@@ -99,17 +105,37 @@ def open_members(data_dir: Path, registry: ProjectRegistry, project_ids: list[st
 
 
 def package_names(root: Path) -> set[str]:
-    """Tên mà dự án khác dùng để import dự án này: `name` của `package.json`; không có tệp đó thì tên thư mục.
-
-    shortcut: chưa đọc pyproject/go.mod/pubspec; dự án Python dùng tên thư mục (thường trùng tên package).
-    """
-    try:
-        name = json.loads((root / "package.json").read_text(encoding="utf-8")).get("name")
-    except FileNotFoundError:
-        return {root.name}
-    except (OSError, ValueError, AttributeError):
-        return set()
-    return {name} if isinstance(name, str) and name else set()
+    """Tên mà dự án khác dùng để import dự án này: `package.json`, `pyproject.toml`, `pubspec.yaml`, hoặc tên thư mục."""
+    names: set[str] = set()
+    pkg_json = root / "package.json"
+    if pkg_json.is_file():
+        try:
+            name = json.loads(pkg_json.read_text(encoding="utf-8")).get("name")
+            if isinstance(name, str) and name.strip():
+                names.add(name.strip())
+        except (OSError, ValueError, AttributeError):
+            pass
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            m = _TOML_PKG_NAME.search(pyproject.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                raw = m.group(1).strip()
+                names.add(raw)
+                names.add(raw.replace("-", "_"))
+        except OSError:
+            pass
+    pubspec = root / "pubspec.yaml"
+    if pubspec.is_file():
+        try:
+            m = _YAML_PKG_NAME.search(pubspec.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                names.add(m.group(1).strip())
+        except OSError:
+            pass
+    if not names:
+        names.add(root.name)
+    return names
 
 
 def _module_matches(module: str, name: str, js: bool) -> bool:
@@ -245,13 +271,80 @@ def _top_level(c: sqlite3.Connection) -> dict[str, list[str]]:
     return top
 
 
+def _caller_at_line(line_no: int, sym_spans: list[tuple[str, int, int | None]], fallback_caller: str) -> str:
+    best = fallback_caller
+    best_span = 10**9
+    for nid, ls, le in sym_spans:
+        end = le if le is not None else ls
+        if ls <= line_no <= end and (end - ls) < best_span:
+            best = nid
+            best_span = end - ls
+    return best
+
+
+def _scan_vendor_bare_imports(m: Member) -> tuple[dict[str, dict[str, tuple[str, str]]], list[tuple[str, str, str, int, str]]]:
+    """[ENG-global-import] Quét import & lời gọi tên trần trên repo dùng pipeline/unified (khi không có `tham_chieu_chua_phan_giai`)."""
+    c = m.conn
+    imported: dict[str, dict[str, tuple[str, str]]] = {}
+    bare: list[tuple[str, str, str, int, str]] = []
+    file_rows = c.execute(
+        "SELECT ma_tep, duong_dan_tuong_doi, ngon_ngu FROM tep"
+        " WHERE ngon_ngu IN ('typescript', 'javascript', 'python')"
+        " ORDER BY duong_dan_tuong_doi"
+    ).fetchall()
+    for ma_tep, rel, lang in file_rows:
+        text = _read_source(m.info.path, rel)
+        if not text:
+            continue
+        imp = {
+            local: (mod, exp)
+            for local, (mod, exp) in imported_names(text, lang).items()
+            if not mod.startswith(".")
+        }
+        if not imp:
+            continue
+        imported[rel] = imp
+        sym_spans = [
+            (str(r[0]), int(r[1]), int(r[2]) if r[2] is not None else None)
+            for r in c.execute(
+                "SELECT id_nut, dong_bat_dau, dong_ket_thuc FROM nut"
+                " WHERE ma_tep = ? AND loai_nut IN ('function', 'method', 'class', 'widget', 'screen')"
+                " AND dong_bat_dau IS NOT NULL ORDER BY dong_bat_dau ASC, ma_nut ASC",
+                (ma_tep,),
+            ).fetchall()
+        ]
+        file_row = c.execute(
+            "SELECT id_nut FROM nut WHERE ma_tep = ? AND loai_nut = 'file' LIMIT 1",
+            (ma_tep,),
+        ).fetchone()
+        fallback_caller = file_row[0] if file_row else (sym_spans[0][0] if sym_spans else None)
+        if not fallback_caller:
+            continue
+
+        lines = text.splitlines()
+        seen_calls: set[tuple[str, str]] = set()
+        for local in imp:
+            pat = re.compile(rf"(?<![\w.])(?:new\s+)?{re.escape(local)}\s*\(")
+            for idx, line_text in enumerate(lines, 1):
+                stripped = line_text.lstrip()
+                if stripped.startswith(("import ", "from ", "//", "#")):
+                    continue
+                if pat.search(line_text):
+                    caller_id = _caller_at_line(idx, sym_spans, fallback_caller)
+                    if (caller_id, local) not in seen_calls:
+                        seen_calls.add((caller_id, local))
+                        bare.append((caller_id, local, rel, idx, lang))
+    return imported, bare
+
+
 def member_graph(m: Member) -> tuple[nx.Graph, dict]:
     """Graph gọn của một thành viên cho lượt vendor, kèm dữ kiện cho lượt import (`imports`, `bare`, `top`)."""
     c, pid = m.conn, m.project_id
     if not c.execute("SELECT 1 FROM tham_chieu_chua_phan_giai LIMIT 1").fetchone():
         vendor = _vendor_member_graph(m)
-        if vendor is not None:  # lập chỉ mục bằng pipeline: chưa có lời gọi tên trần cho lượt import
-            return vendor, {"imported": {}, "bare": [], "top": _top_level(c)}
+        if vendor is not None:  # lập chỉ mục bằng pipeline: vẫn quét import tên trần ([ENG-global-import])
+            v_imported, v_bare = _scan_vendor_bare_imports(m)
+            return vendor, {"imported": v_imported, "bare": v_bare, "top": _top_level(c)}
     G = nx.Graph()
     marks = ",".join("?" * len(SYMBOL_KINDS))
     rows = c.execute(
@@ -311,11 +404,172 @@ def member_graph(m: Member) -> tuple[nx.Graph, dict]:
     return G, {"imported": imported, "bare": bare, "top": top}
 
 
-def _row(src: str, dst: str, type_: str, sub: str, score: float, file: str | None, line) -> dict:
+def _row(
+    src: str,
+    dst: str,
+    type_: str,
+    sub: str,
+    score: float,
+    file: str | None,
+    line,
+    *,
+    confidence: str = "INFERRED",
+) -> dict:
     (sp, sn), (dp, dn) = split_gid(src), split_gid(dst)
     return {"du_an_nguon": sp, "id_nut_nguon": sn, "du_an_dich": dp, "id_nut_dich": dn, "loai_canh": type_,
-            "loai_con": sub, "diem_tin_cay": score, "tep_bang_chung": file or None,
+            "loai_con": sub, "muc_tin_cay": confidence, "diem_tin_cay": score, "tep_bang_chung": file or None,
             "dong_bang_chung": line if isinstance(line, int) and line >= 1 else None}
+
+
+def _canon_http_path(raw: str) -> str:
+    path = raw.strip().split("?", 1)[0].split("#", 1)[0]
+    path = re.sub(r"^https?://[^/]+", "", path, flags=re.IGNORECASE)
+    if not path.startswith("/"):
+        path = "/" + path
+    path = re.sub(r"/{2,}", "/", path)
+    path = _PARAM_SEG_RE.sub("{}", path)
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+    return path.lower()
+
+
+def _parse_route_key(qname: str, label: str) -> tuple[str, str] | None:
+    m = _ROUTE_QNAME_RE.match(qname or "")
+    if m:
+        return m.group(1).upper(), _canon_http_path(m.group(2))
+    parts = (label or "").strip().split(None, 1)
+    if len(parts) == 2 and parts[0].isalpha():
+        return parts[0].upper(), _canon_http_path(parts[1])
+    if parts and parts[0].startswith("/"):
+        return "ANY", _canon_http_path(parts[0])
+    return None
+
+
+def _strip_api_prefix(path: str) -> str:
+    stripped = _API_PREFIX_RE.sub("", path)
+    return stripped if stripped.startswith("/") else ("/" + stripped if stripped else "/")
+
+
+def _methods_compatible(caller_method: str, handler_method: str) -> bool:
+    return caller_method == handler_method or caller_method == "ANY" or handler_method == "ANY"
+
+
+def _match_http_handlers(
+    src_pid: str,
+    c_method: str,
+    c_path: str,
+    handlers_by_repo: dict[str, list[tuple[str, str, str]]],
+) -> tuple[float, list[tuple[str, str]]] | None:
+    c_stripped = _strip_api_prefix(c_path)
+    c_segs = [s for s in c_stripped.split("/") if s]
+    tier1: dict[tuple[str, str], None] = {}
+    tier2: dict[tuple[str, str], None] = {}
+    tier3: dict[tuple[str, str], None] = {}
+
+    for dst_pid, handlers in handlers_by_repo.items():
+        if dst_pid == src_pid:
+            continue
+        for handler_id, h_method, h_path in handlers:
+            if not _methods_compatible(c_method, h_method):
+                continue
+            key = (dst_pid, handler_id)
+            if h_path == c_path:
+                if c_method != "ANY" and h_method == c_method and c_path not in _GENERIC_HTTP_PATHS:
+                    tier1[key] = None
+                else:
+                    tier2[key] = None
+                continue
+            h_stripped = _strip_api_prefix(h_path)
+            if h_stripped == c_stripped and c_stripped != "/":
+                tier2[key] = None
+                continue
+            h_segs = [s for s in h_stripped.split("/") if s]
+            if (
+                len(c_segs) >= 2
+                and len(h_segs) == len(c_segs)
+                and c_segs[0] == h_segs[0]
+                and all(a == b or a == "{}" or b == "{}" for a, b in zip(c_segs, h_segs, strict=True))
+            ):
+                tier3[key] = None
+
+    if tier1:
+        return 0.9, list(tier1)
+    if tier2:
+        return 0.7, list(tier2)
+    if tier3:
+        return 0.55, list(tier3)
+    return None
+
+
+def link_http_routes(members: list[Member]) -> list[dict]:
+    """Nối `caller --HTTP_CALLS--> route` ở repo A với `handler --HANDLES--> route` ở repo B (W2.6).
+
+    - Caller-local floor: nếu chính repo A đã có handler cục bộ cho `(method, path)`, không nối xuyên repo.
+    - Xếp hạng độ tin cậy 3 tầng: `0.9` (khớp exact method + path cụ thể), `0.7` (method ANY / route chung như
+      `/health` / khớp sau khi bỏ tiền tố `/api/v1`), `0.55` (khớp cùng hậu tố phân đoạn chuẩn hoá).
+    - Nhiều backend cùng phục vụ một route (`k > 1`): nhân `min(1, 1/k)` và đánh `muc_tin_cay = 'AMBIGUOUS'`.
+    """
+    handlers_by_repo: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    local_handled: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    local_handled_paths: dict[str, set[str]] = defaultdict(set)
+    callers_by_repo: dict[str, list[tuple[str, str, str, str | None, int | None]]] = defaultdict(list)
+
+    for m in members:
+        for r in m.conn.execute(
+            "SELECT nh.id_nut, nr.ten_day_du, nr.nhan FROM canh h"
+            " JOIN nut nh ON nh.ma_nut = h.ma_nut_nguon"
+            " JOIN nut nr ON nr.ma_nut = h.ma_nut_dich"
+            " WHERE h.loai_canh = 'HANDLES' AND nr.loai_nut = 'route'"
+        ):
+            parsed = _parse_route_key(r[1], r[2])
+            if parsed is None:
+                continue
+            method, path = parsed
+            handlers_by_repo[m.project_id].append((r[0], method, path))
+            local_handled[m.project_id].add((method, path))
+            local_handled_paths[m.project_id].add(path)
+
+        for r in m.conn.execute(
+            "SELECT nc.id_nut, nr.ten_day_du, nr.nhan, t.duong_dan_tuong_doi, c.dong_bang_chung FROM canh c"
+            " JOIN nut nc ON nc.ma_nut = c.ma_nut_nguon"
+            " JOIN nut nr ON nr.ma_nut = c.ma_nut_dich"
+            " LEFT JOIN tep t ON t.ma_tep = nc.ma_tep"
+            " WHERE c.loai_canh = 'HTTP_CALLS' AND nr.loai_nut = 'route'"
+        ):
+            parsed = _parse_route_key(r[1], r[2])
+            if parsed is None:
+                continue
+            method, path = parsed
+            callers_by_repo[m.project_id].append((r[0], method, path, r[3], r[4]))
+
+    rows: list[dict] = []
+    for src_pid, calls in callers_by_repo.items():
+        for caller_id, c_method, c_path, c_file, c_line in calls:
+            if (c_method, c_path) in local_handled[src_pid] or (
+                c_method == "ANY" and c_path in local_handled_paths[src_pid]
+            ):
+                continue
+            found = _match_http_handlers(src_pid, c_method, c_path, handlers_by_repo)
+            if found is None:
+                continue
+            base, matched = found
+            k = len(matched)
+            score = round(base * min(1.0, 1.0 / k), 4)
+            conf = "AMBIGUOUS" if k > 1 else "INFERRED"
+            for dst_pid, handler_id in sorted(matched):
+                rows.append(
+                    _row(
+                        gid(src_pid, caller_id),
+                        gid(dst_pid, handler_id),
+                        "HTTP_CALLS",
+                        "http_route",
+                        score,
+                        c_file,
+                        c_line,
+                        confidence=conf,
+                    )
+                )
+    return rows
 
 
 def compute_links(members: list[Member]) -> list[dict]:
@@ -352,6 +606,7 @@ def compute_links(members: list[Member]) -> list[dict]:
                        for nid in facts[pid]["top"].get(exported, ())]
             if len(targets) == 1:  # một định nghĩa duy nhất trong package được import, như vendor
                 rows.append(_row(gid(m.project_id, caller), gid(*targets[0]), "CALLS", "import_symbol", 0.7, file, line))
+    rows.extend(link_http_routes(members))
     return rows
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
 
 if TYPE_CHECKING:
@@ -109,23 +110,83 @@ def _string_value(n: TsNode) -> str:
     return _txt(n).strip().strip("'\"")
 
 
+_COLLECTION_TYPES = frozenset({"List", "Iterable", "Set", "Queue"})
+_NON_CONCRETE_RETURNS = frozenset({"void", "dynamic", "Object", "Never", "Null", "Future", "FutureOr", "Stream"})
+
+
+def _unwrap_parens(node: TsNode) -> TsNode:
+    cur = node
+    while cur.type == "parenthesized_expression":
+        inner = next((c for c in cur.children if c.is_named), None)
+        if inner is None:
+            break
+        cur = inner
+    return cur
+
+
+def _find_await_inner(node: TsNode) -> TsNode | None:
+    cur = _unwrap_parens(node)
+    if cur.type == "await_expression":
+        return cur
+    if cur.type == "unary_expression":
+        aw = _child(cur, "await_expression")
+        if aw is not None:
+            return aw
+    return None
+
+
+def _type_args_label(arg_part: TsNode) -> str:
+    targs = _child(arg_part, "type_arguments")
+    if targs is None:
+        return ""
+    first = _child(targs, "type_identifier")
+    return f"<{_txt(first)}>" if first is not None else ""
+
+
 def _receiver_name(start: TsNode | None) -> str | None:
-    """Chuỗi tên người nhận đứng trước `selector` hoặc `cascade_section` (vd `buf`, `a.b`, `Type()`)."""
+    """Chuỗi tên người nhận đứng trước `selector` hoặc `cascade_section` (vd `buf`, `a.b`, `svc.getRepo()`, `repos[]`, `getTyped<User>()`)."""
     parts: list[str] = []
     prev = start
     while prev is not None:
         if prev.type == "selector":
-            if _child(prev, "argument_part") is not None:
-                before = prev.prev_sibling  # `Type(...).m(...)` / `Type(...)..m(...)`
-                if before is not None and before.type == "identifier" and _txt(before)[:1].isupper():
-                    parts.append(f"{_txt(before)}()")
+            arg_part = _child(prev, "argument_part")
+            if arg_part is not None:
+                targ_suffix = _type_args_label(arg_part)
+                before = prev.prev_sibling
+                if before is not None and before.type == "identifier":
+                    parts.append(f"{_txt(before)}{targ_suffix}()")
                     break
+                if before is not None and before.type == "selector":
+                    parts.append(f"{targ_suffix}()")
+                    prev = before
+                    continue
                 return None
             t = _txt(prev).strip()
+            if t == "!":
+                # Bóc toán tử khẳng định khác null `svc!.save()` → `svc.save()`
+                prev = prev.prev_sibling
+                continue
+            if _child(prev, "unconditional_assignable_selector") is not None and "[" in t:
+                parts.append("[]")
+                prev = prev.prev_sibling
+                continue
             if "[" in t or not t.startswith((".", "?.")):
                 return None
             parts.append(t.lstrip("?"))
             prev = prev.prev_sibling
+        elif prev.type == "parenthesized_expression":
+            aw = _find_await_inner(prev)
+            if aw is not None:
+                # Ghi nhận rõ tiền tố `await:` để resolver TUYỆT ĐỐI không đoán sai lớp trên biểu thức `await`.
+                aw_target = next((c for c in aw.children if c.type == "identifier"), None)
+                label = f"{_txt(aw_target)}()" if aw_target is not None else "expr"
+                parts.append(f"await:{label}")
+                break
+            inner = _unwrap_parens(prev)
+            if inner.type in ("identifier", "this", "super"):
+                parts.append(_txt(inner))
+                break
+            return None
         elif prev.type in ("const_object_expression", "new_expression"):
             tid = _child(prev, "type_identifier")
             if tid is None:
@@ -217,6 +278,20 @@ def _infer_type(expr_nodes: list[TsNode]) -> str | None:
     return None
 
 
+def _elem_type_of(parent: TsNode, type_node: TsNode) -> str | None:
+    """Trích kiểu phần tử của `List<Repo>` / `Iterable<Repo>` / `Set<Repo>` / `Map<K, V>`."""
+    tname = _txt(type_node)
+    targs = _child(parent, "type_arguments")
+    if targs is None:
+        return None
+    arg_types = [c for c in targs.children if c.type == "type_identifier"]
+    if tname in _COLLECTION_TYPES and len(arg_types) >= 1:
+        return _txt(arg_types[0])
+    if tname == "Map" and len(arg_types) >= 2:
+        return _txt(arg_types[1])
+    return None
+
+
 def _declared_or_inferred(parent: TsNode, name_node: TsNode, after: list[TsNode]) -> str | None:
     t = _child(parent, "type_identifier")
     if t is not None and t.start_byte < name_node.start_byte:
@@ -233,7 +308,11 @@ def _param_bindings(sig: TsNode) -> dict[str, str]:
         if p.type == "formal_parameter":
             t, ident = _child(p, "type_identifier"), [c for c in p.children if c.type == "identifier"]
             if t is not None and ident:
-                out[_txt(ident[-1])] = _txt(t)
+                var_name = _txt(ident[-1])
+                out[var_name] = _txt(t)
+                elem = _elem_type_of(p, t)
+                if elem:
+                    out[f"elem:{var_name}"] = elem
     return out
 
 
@@ -247,7 +326,13 @@ def _local_bindings(body: TsNode) -> dict[str, str]:
             after = [c for c in n.children if c.start_byte > ident.start_byte]
             t = _declared_or_inferred(n, ident, after)
             if t:
-                out[_txt(ident)] = t
+                var_name = _txt(ident)
+                out[var_name] = t
+                t_node = _child(n, "type_identifier")
+                if t_node is not None and t_node.start_byte < ident.start_byte:
+                    elem = _elem_type_of(n, t_node)
+                    if elem:
+                        out[f"elem:{var_name}"] = elem
     return out
 
 
@@ -259,6 +344,7 @@ def _field_bindings(class_body: TsNode) -> dict[str, str]:
         lst = _child(decl, "initialized_identifier_list")
         if lst is None:
             continue
+        t_node = _child(decl, "type_identifier")
         for init in lst.children:
             if init.type != "initialized_identifier":
                 continue
@@ -268,8 +354,42 @@ def _field_bindings(class_body: TsNode) -> dict[str, str]:
             after = [c for c in init.children if c.start_byte > ident.start_byte]
             t = _declared_or_inferred(decl, ident, after)
             if t:
-                out[_txt(ident)] = t
+                var_name = _txt(ident)
+                out[var_name] = t
+                if t_node is not None and t_node.start_byte < init.start_byte:
+                    elem = _elem_type_of(decl, t_node)
+                    if elem:
+                        out[f"elem:{var_name}"] = elem
     return out
+
+
+def _callable_return_binding(sig: TsNode, name: str, owner: str | None) -> tuple[str, str] | None:
+    """Trích kiểu trả về khai báo của hàm/phương thức/getter/factory để nối chuỗi `a.b().c()` chính xác."""
+    if sig.type in ("factory_constructor_signature", "redirecting_factory_constructor_signature") and owner:
+        return f"ret:{name}", owner
+    if sig.type == "getter_signature":
+        ret = _child(sig, "type_identifier")
+        if ret is not None and _txt(ret) not in _NON_CONCRETE_RETURNS and _child(sig, "type_arguments") is None:
+            return name, _txt(ret)
+        return None
+    if sig.type == "function_signature":
+        ident = _child(sig, "identifier")
+        ret = _child(sig, "type_identifier")
+        if ident is None or ret is None or ret.start_byte >= ident.start_byte:
+            return None
+        ret_name = _txt(ret)
+        tparams = _child(sig, "type_parameters")
+        if tparams is not None:
+            tp_names = [
+                _txt(tp_id)
+                for tp in tparams.children
+                if tp.type == "type_parameter" and (tp_id := _child(tp, "type_identifier")) is not None
+            ]
+            if ret_name in tp_names:
+                return f"ret_tparam:{name}", str(tp_names.index(ret_name))
+        if ret_name not in _NON_CONCRETE_RETURNS and _child(sig, "type_arguments") is None:
+            return f"ret:{name}", ret_name
+    return None
 
 
 _TOP_TYPE_KINDS = {
@@ -323,7 +443,8 @@ class _DartExtractor:
         self.used_ids.add(nid)
         self.nodes.append(Node(id=nid, kind=kind, label=label, qualified_name=qname, file=self.rel_path,
                                line_start=n_start.start_point[0] + 1, line_end=_end_line(n_end),
-                               is_test=self.is_test, signature=sig, doc=_doc_for(n_start)))
+                               is_test=self.is_test, signature=sig, doc=_doc_for(n_start),
+                               id_graphify=compute_id_graphify(self.rel_path, qname, kind)))
         self.edges.append(Edge(source=parent_id, target=nid, type=EdgeType.DEFINES))
         return nid
 
@@ -353,6 +474,9 @@ class _DartExtractor:
         end_node = body if body is not None else sig_holder
         nid = self._add_node(kind, qname, name, sig_holder, end_node,
                              _signature_text(sig_holder, body, self.source), parent_id)
+        ret_binding = _callable_return_binding(sig, name, owner)
+        if ret_binding is not None:
+            self.bindings.setdefault(parent_id, {})[ret_binding[0]] = ret_binding[1]
         inits = _child(sig_holder, "initializers")
         if inits is not None:
             self.scopes[inits.start_byte] = nid
@@ -431,11 +555,14 @@ class _DartExtractor:
         directive = _child(n, "library_import", "library_export") or n
         if directive.type == "library_export":
             kind_prefix = "export:"
-        elif n.type == "part_directive":
+        elif n.type in ("part_directive", "part_of_directive"):
             kind_prefix = "part:"
         lit = next((x for x in _walk(directive) if x.type == "string_literal"), None)
         if lit is not None:
-            self._add_ref(self.fid, kind_prefix + _string_value(lit), EdgeType.IMPORTS, n)
+            uri = _string_value(lit)
+            self._add_ref(self.fid, kind_prefix + uri, EdgeType.IMPORTS, n)
+            if n.type == "part_directive" and uri.endswith(".g.dart"):
+                self.bindings.setdefault(self.fid, {})["part_g_dart"] = "1"
 
     def _collect_top_level(self, root: TsNode) -> None:
         top = root.children
@@ -445,7 +572,7 @@ class _DartExtractor:
             elif n.type in _TOP_CALLABLE_SIGS:
                 body = top[i + 1] if i + 1 < len(top) and top[i + 1].type == "function_body" else None
                 self._add_callable(None, n, n, body, self.fid)
-            elif n.type in ("import_or_export", "part_directive"):
+            elif n.type in ("import_or_export", "part_directive", "part_of_directive"):
                 self._handle_directive(n)
 
     def _collect_tests(self, root: TsNode) -> None:
@@ -464,7 +591,8 @@ class _DartExtractor:
             nid, qname = self._unique_id(desc, NodeKind.TEST, base.start_point[0] + 1)
             self.nodes.append(Node(id=nid, kind=NodeKind.TEST, label=desc,
                                    qualified_name=qname, file=self.rel_path,
-                                   line_start=base.start_point[0] + 1, line_end=_end_line(sel), is_test=True))
+                                   line_start=base.start_point[0] + 1, line_end=_end_line(sel), is_test=True,
+                                   id_graphify=compute_id_graphify(self.rel_path, qname, NodeKind.TEST)))
             self.used_ids.add(nid)
             self.edges.append(Edge(source=self.fid, target=self.nodes[-1].id, type=EdgeType.DEFINES))
             self.test_ranges.append((base.start_byte, sel.end_byte, self.nodes[-1].id))

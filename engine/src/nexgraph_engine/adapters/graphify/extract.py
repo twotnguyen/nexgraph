@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from graphify.extractors.base import _LANGUAGE_BUILTIN_GLOBALS
     from graphify.extractors.json_config import _CONFIG_JSON_NAMES
     from graphify.extractors.markdown import extract_markdown
+    from graphify.ids import _file_stem, make_id, normalize_id
     from graphify.rcfile import activate_language_overrides
 
 #: tên cổng → (module vendor, thuộc tính; None = chính module)
@@ -28,6 +29,7 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "_CREDENTIAL_STORE_DIRS": ("graphify.detect", "_CREDENTIAL_STORE_DIRS"),
     "_LANGUAGE_BUILTIN_GLOBALS": ("graphify.extractors.base", "_LANGUAGE_BUILTIN_GLOBALS"),
     "_file_node_id": ("graphify.extract", "_file_node_id"),
+    "_file_stem": ("graphify.ids", "_file_stem"),
     "_get_extractor": ("graphify.extract", "_get_extractor"),
     "_is_sensitive": ("graphify.detect", "_is_sensitive"),
     "_safe_extract_with_xaml_root": ("graphify.extract", "_safe_extract_with_xaml_root"),
@@ -36,10 +38,12 @@ NAMES: dict[str, tuple[str, str | None]] = {
     "extract": ("graphify.extract", "extract"),
     "extract_markdown": ("graphify.extractors.markdown", "extract_markdown"),
     "extract_pdf_text": ("graphify.detect", "extract_pdf_text"),
+    "make_id": ("graphify.ids", "make_id"),
+    "normalize_id": ("graphify.ids", "normalize_id"),
     "xlsx_to_markdown": ("graphify.detect", "xlsx_to_markdown"),
 }
 
-__all__ = ["DOC_EXTENSIONS", "_AMBIGUOUS_SENSITIVE_DIRS", "_CONFIG_JSON_NAMES", "_CREDENTIAL_STORE_DIRS", "_LANGUAGE_BUILTIN_GLOBALS", "_file_node_id", "_get_extractor", "_is_sensitive", "_safe_extract_with_xaml_root", "activate_language_overrides", "docx_to_markdown", "extract", "extract_markdown", "extract_pdf_text", "xlsx_to_markdown"]
+__all__ = ["DOC_EXTENSIONS", "_AMBIGUOUS_SENSITIVE_DIRS", "_CONFIG_JSON_NAMES", "_CREDENTIAL_STORE_DIRS", "_LANGUAGE_BUILTIN_GLOBALS", "_file_node_id", "_file_stem", "_get_extractor", "_is_sensitive", "_safe_extract_with_xaml_root", "activate_language_overrides", "docx_to_markdown", "extract", "extract_markdown", "extract_pdf_text", "make_id", "normalize_id", "xlsx_to_markdown"]
 
 
 def __getattr__(name: str) -> Any:

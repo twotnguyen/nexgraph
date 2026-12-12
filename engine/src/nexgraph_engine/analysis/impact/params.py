@@ -7,8 +7,8 @@
 """Tham số lan truyền ảnh hưởng (spec §5.6). Tinh chỉnh bằng dữ liệu ở kế hoạch con 7; đây là nơi duy nhất chứa trọng số."""
 
 WEIGHTS: dict[str, float] = {
-    "CALLS": 1.0, "INHERITS": 0.9, "IMPLEMENTS": 0.9, "TESTED_BY": 0.7,
-    "REFERENCES": 0.6, "USES_TYPE": 0.6, "IMPORTS": 0.5,
+    "CALLS": 1.0, "INHERITS": 0.9, "IMPLEMENTS": 0.9, "HTTP_CALLS": 0.85, "HANDLES": 0.85,
+    "TESTED_BY": 0.7, "REFERENCES": 0.6, "USES_TYPE": 0.6, "IMPORTS": 0.5,
 }
 DECAY = 0.6
 MAX_DEPTH = 2

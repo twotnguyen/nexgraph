@@ -3,7 +3,10 @@ import { join } from 'node:path'
 import type { AgentId, IntegrationOptions } from '@nexgraph/contracts/integration-types'
 import { writeJson } from '../../platform/settings'
 import { EngineApiError } from '../../platform/engine/api'
-import { gitBranch, hookPreview, hookStatus, installHook, uninstallHook } from './git-hook'
+import {
+  gitBranch, hookPreview, hookStatus, installHook, installJsonMergeDriver, mergeDriverStatus, uninstallHook,
+  uninstallJsonMergeDriver
+} from './git-hook'
 import { applyPlatform, applyUninstall, planPlatform, planUninstall } from './integrations'
 import { McpHttpManager, mcpGlobalStdioConfig, mcpStdioConfig, type McpKeyStore, type McpPortStore } from './mcp-http'
 import type { IpcContext } from '../../platform/ipc-context'
@@ -69,6 +72,9 @@ export function registerIntegrationsIpc(ctx: IpcContext): void {
   on('hook:install', async (pid: string) => installHook(await rootOf(pid), getCommand(), dataDir))
   on('hook:uninstall', async (pid: string) => uninstallHook(await rootOf(pid)))
   on('hook:branch', async (pid: string) => gitBranch(await rootOf(pid)))
+  on('hook:merge-driver-status', async (pid: string) => mergeDriverStatus(await rootOf(pid), getCommand()))
+  on('hook:merge-driver-install', async (pid: string, relPath?: string) => installJsonMergeDriver(await rootOf(pid), getCommand(), relPath))
+  on('hook:merge-driver-uninstall', async (pid: string) => uninstallJsonMergeDriver(await rootOf(pid), getCommand()))
   on('mcp:plan', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => planPlatform(agent, await rootOf(pid), getCommand(), dataDir, sanitizeOpts(opts)))
   on('mcp:apply', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => applyPlatform(agent, await rootOf(pid), getCommand(), dataDir, sanitizeOpts(opts)))
   on('mcp:plan-remove', async (agent: AgentId, pid: string, opts?: IntegrationOptions) => planUninstall(agent, await rootOf(pid), getCommand(), dataDir, sanitizeOpts(opts)))

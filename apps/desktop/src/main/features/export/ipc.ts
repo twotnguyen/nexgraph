@@ -1,7 +1,7 @@
 import { app, dialog, shell } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { ExportFormat, ExportScope, PushRequest } from '@nexgraph/contracts/graph-types'
+import type { ExportFormat, ExportOptions, ExportScope, PushRequest } from '@nexgraph/contracts/graph-types'
 import { AgentError } from '../agent/session'
 import { writeJson } from '../../platform/settings'
 import { FsError, isWithin } from '../../platform/project-fs'
@@ -34,12 +34,21 @@ export function registerExportIpc(ctx: IpcContext): void {
     writeJson(file, { ...readJson(file), [exportDirKey(pid)]: r.filePaths[0] })
     return r.filePaths[0]
   })
-  on('export:run', async (pid: string, format: ExportFormat, scope: ExportScope, lang?: 'vi' | 'en') => {
+  on('export:run', async (pid: string, format: ExportFormat, scope: ExportScope, lang?: 'vi' | 'en', opts?: ExportOptions) => {
     await rootOf(pid)
     const dir = savedExportDir(pid)
     if (!dir) throw new AgentError('bad_param', 'Chưa chọn thư mục lưu kết quả xuất')
-    // Chỉ nhận đúng hai giá trị; tham số lạ của renderer không được chuyển xuống engine.
-    const result = await (lang === 'vi' || lang === 'en' ? api().exportGraph(pid, format, scope, dir, lang) : api().exportGraph(pid, format, scope, dir))
+    // Chỉ nhận các giá trị hợp lệ; tham số lạ của renderer không được chuyển xuống engine.
+    const safeLang = lang === 'vi' || lang === 'en' ? lang : undefined
+    const safeOpts: ExportOptions | undefined =
+      opts && typeof opts === 'object' && (opts.idMode === 'nexgraph' || opts.idMode === 'graphify')
+        ? { idMode: opts.idMode }
+        : undefined
+    const result = await (safeOpts
+      ? api().exportGraph(pid, format, scope, dir, safeLang, safeOpts)
+      : safeLang
+        ? api().exportGraph(pid, format, scope, dir, safeLang)
+        : api().exportGraph(pid, format, scope, dir))
     // HTML mở được khi không có mạng (MIN-P1a, CH-19): thư viện chép kèm thay cho CDN (gồm cả `tree_html`).
     // Phần phụ: lỗi ở đây không làm hỏng lần xuất, tệp giữ URL CDN như trước.
     if (format === 'html' || format === 'callflow_html' || format === 'tree_html') {

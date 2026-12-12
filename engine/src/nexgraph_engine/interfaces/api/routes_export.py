@@ -24,6 +24,7 @@ class ExportBody(BaseModel):
     scope: ScopeBody = ScopeBody()
     out_dir: str
     lang: Literal["vi", "en"] = "en"  # HTML callflow + chuỗi do engine sinh (mặc định giữ hành vi cũ)
+    id_mode: Literal["nexgraph", "graphify"] = "nexgraph"
 
 
 class PushBody(BaseModel):
@@ -61,12 +62,14 @@ def export(project_id: str, request: Request, body: ExportBody) -> dict:
     out_dir = _writable_dir(body.out_dir)
     with open_store(request, project_id) as (store, info):
         try:
-            r = export_graph(store, body.format, _scope(body.scope), out_dir, info.name, lang=body.lang)
+            r = export_graph(
+                store, body.format, _scope(body.scope), out_dir, info.name, lang=body.lang, id_mode=body.id_mode
+            )
         except KeyError as exc:
             raise ApiError(404, "unknown_scope", f"Không có phạm vi {body.scope.value}") from exc
         except Exception as exc:  # lỗi trong exporter của Graphify: trả lỗi JSON thay vì 500 trần
             raise ApiError(500, "export_failed", f"Xuất {body.format} thất bại: {type(exc).__name__}: {exc}") from exc
-        return {"files": r.files, "truncated": r.truncated}
+        return {"files": r.files, "truncated": r.truncated, "collapsed_edges": r.collapsed_edges}
 
 
 @router.post("/export/push")

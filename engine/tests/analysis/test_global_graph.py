@@ -134,7 +134,7 @@ def test_same_type_as_only_for_namespaced_languages(api, tmp_path):
     a = _project(api, tmp_path / "svc-a", java)
     b = _project(api, tmp_path / "svc-b", java)
     same = [r for r in _relinked(api, a, b) if r["loai_con"] == "same_type_as"]
-    assert [(r["id_nut_nguon"], r["id_nut_dich"]) for r in same] == [("src_main_java_com_acme_event_event#class",) * 2]
+    assert [(r["id_nut_nguon"], r["id_nut_dich"]) for r in same] == [("src/main/java/com/acme/Event.java::Event#class",) * 2]
 
 
 UTILS_LIB = {"package.json": '{ "name": "utils" }',

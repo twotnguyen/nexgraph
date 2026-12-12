@@ -10,7 +10,7 @@ from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.schema.db import SchemaVersionError, open_global_db
 
 EDGE_COLUMNS = ("du_an_nguon", "id_nut_nguon", "du_an_dich", "id_nut_dich", "loai_canh", "loai_con",
-                "diem_tin_cay", "tep_bang_chung", "dong_bang_chung")
+                "muc_tin_cay", "diem_tin_cay", "tep_bang_chung", "dong_bang_chung")
 
 
 class GlobalStore:
@@ -53,7 +53,14 @@ class GlobalStore:
             keep = [r for r in rows if r["du_an_nguon"] in members and r["du_an_dich"] in members]
             c.executemany(
                 f"INSERT OR IGNORE INTO canh_lien_repo ({', '.join(EDGE_COLUMNS)}) VALUES ({', '.join('?' * len(EDGE_COLUMNS))})",
-                [tuple(r.get(k) for k in EDGE_COLUMNS) for r in keep])
+                [
+                    tuple(
+                        (r.get("muc_tin_cay") or "INFERRED") if k == "muc_tin_cay" else r.get(k)
+                        for k in EDGE_COLUMNS
+                    )
+                    for r in keep
+                ],
+            )
             return len(keep)
 
     def edges(self, project_ids: list[str] | None = None, *, read_only: bool = False) -> list[dict]:
@@ -62,7 +69,7 @@ class GlobalStore:
         with closing(self._conn(read_only)) as c:
             try:
                 rows = [dict(r) for r in c.execute(
-                    f"SELECT {', '.join(EDGE_COLUMNS)}, muc_tin_cay FROM canh_lien_repo ORDER BY ma_canh")]
+                    f"SELECT {', '.join(EDGE_COLUMNS)} FROM canh_lien_repo ORDER BY ma_canh")]
             except sqlite3.OperationalError:
                 if read_only:
                     return []

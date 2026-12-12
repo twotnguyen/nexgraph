@@ -19,7 +19,7 @@ def test_root_view_shape(indexed):
     r = api.get(f"/v1/projects/{pid}/architecture")
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"parent", "blocks", "links"} and body["parent"] is None
+    assert set(body) == {"parent", "blocks", "links", "commit_sha", "snapshots"} and body["parent"] is None
     assert {b["id"] for b in body["blocks"]} == {"dir:lib", "dir:test"}
     assert set(body["blocks"][0]) == {"id", "label", "kind", "size", "symbols", "drillable"}
     assert set(body["links"][0]) == {"from", "to", "count", "types"}

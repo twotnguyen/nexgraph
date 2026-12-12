@@ -1,6 +1,8 @@
 """Graph chung nhiều repo (W8): thành viên, tìm kiếm chung, graph gộp chỉ đọc, xuất graph.json gộp."""
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
@@ -29,8 +31,14 @@ def _filter_graph(payload: dict, models: dict[str, ModelGraph]) -> dict:
         if model is None or model.allows_node(node_id):
             nodes.append(node)
     keep = {node["id"] for node in nodes}
+    filtered_he = []
+    for he in payload.get("hyperedges") or []:
+        he_nodes = he.get("nodes") or []
+        if he_nodes and all(nid in keep for nid in he_nodes):
+            filtered_he.append(he)
     return {**payload, "nodes": nodes,
             "edges": [edge for edge in payload["edges"] if edge["source"] in keep and edge["target"] in keep],
+            "hyperedges": filtered_he,
             "truncated": payload.get("truncated") or len(nodes) != len(payload["nodes"])}
 
 
@@ -88,7 +96,11 @@ def global_search(request: Request, q: str = Query(...), limit: int = Query(20, 
 
 
 @router.get("/graph")
-def global_graph(request: Request, projects: str | None = None, limit: int = Query(400, ge=1, le=2000)) -> dict:
+def global_graph(
+    request: Request,
+    projects: str | None = None,
+    limit: Annotated[int, Query(ge=0, le=50000)] = 5000,
+) -> dict:
     services = request.app.state.services
     with open_members(services.data_dir, services.registry, _ids(projects)) as (members, skipped):
         cross = GlobalStore(services.data_dir).edges([m.project_id for m in members])

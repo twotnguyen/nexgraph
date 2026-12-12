@@ -42,6 +42,8 @@ class EdgeType(StrEnum):
     SEMANTIC_RELATED = "SEMANTIC_RELATED"
     COMPOSES = "COMPOSES"
     NAVIGATES_TO = "NAVIGATES_TO"
+    HTTP_CALLS = "HTTP_CALLS"
+    HANDLES = "HANDLES"
 
 
 class Confidence(StrEnum):

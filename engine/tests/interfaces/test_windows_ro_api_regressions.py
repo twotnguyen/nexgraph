@@ -221,7 +221,7 @@ def test_chmod_555_readonly_project_cli_refresh_and_mcp(api, tmp_path, monkeypat
         opened = api.open(ro_root)
         assert opened["storage"] == "app_dir"
         pid = opened["project_id"]
-        job = _wait_index(api, api.post(f"/v1/projects/{pid}/index").json()["job_id"])
+        job = _wait_index(api, api.post(f"/v1/projects/{pid}/index", json={"graphify_compat": True}).json()["job_id"])
         assert job["state"] == "done" and job["result"]["pipeline"] == "graphify"
 
         services = api.app.state.services
