@@ -235,6 +235,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.graph', () => o.selectView('graph'))
   useCommand('view.tree', () => o.selectView('tree'))
   useCommand('view.report', () => o.selectView('report'))
+  useCommand('view.upgrades', () => o.selectView('upgrades'))
   useCommand('graph.export', () => o.exportCurrent())
   useCommand('project.overview', () => o.guardLeave(o.onBack)?.(), !!o.onBack)
   useCommand('settings.open', () => o.openWorkspaceSettings?.(), !!o.openWorkspaceSettings)

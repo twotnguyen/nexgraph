@@ -200,6 +200,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
         />
         <Card title={vi.workspace.graphTab} icon="graph" tone={VIEW_TONE.graph} desc={vi.overview.graphDesc} onClick={() => onOpenWorkspace('graph')} />
         <Card title={vi.workspace.reportTab} icon="report" tone={VIEW_TONE.report} desc={vi.overview.reportDesc} onClick={() => onOpenWorkspace('report')} />
+        <Card title={vi.workspace.upgradesTab} icon="upgrades" tone={VIEW_TONE.upgrades} desc={vi.overview.upgradesDesc} onClick={() => onOpenWorkspace('upgrades')} />
       </div>
 
       <h2>{vi.overview.exportGroup}</h2>

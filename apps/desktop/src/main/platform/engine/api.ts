@@ -10,6 +10,7 @@ import type { AnswerRating, Lessons, MemoryKind, MemoryRecall } from '@nexgraph/
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import type { PrAvailability, PrDetail, PrList } from '@nexgraph/contracts/graph-types'
 import type { DbDiagnostic, DbExportOptions, DbExportResult, DbSchemaGraph, DbTableUsage } from '@nexgraph/contracts/db-types'
+import type { AdvisorSignalsPayload } from '@nexgraph/contracts/advisor-types'
 import type { EngineHandle } from './launcher'
 
 /** Khối do `GET /v1/jobs/{id}/llm/next` trả về (đặt ở tầng platform để tránh đảo tầng sang features). */
@@ -336,5 +337,13 @@ export class EngineApi {
   }
   async llmAnswer(jobId: string, chunkId: string, body: { text: string } | { error: string }): Promise<void> {
     await this.request('POST', `/v1/jobs/${encodeURIComponent(jobId)}/llm/${encodeURIComponent(chunkId)}`, body, AbortSignal.timeout(30_000))
+  }
+  // ----- AI Upgrade Advisor (PR-4) -----
+  advisorSignals(pid: string, opts?: { scope?: string; lang?: 'vi' | 'en' }): Promise<AdvisorSignalsPayload> {
+    const params = new URLSearchParams()
+    if (opts?.scope) params.set('scope', opts.scope)
+    if (opts?.lang) params.set('lang', opts.lang)
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/advisor/signals${q ? `?${q}` : ''}`, undefined, AbortSignal.timeout(30_000))
   }
 }

@@ -106,6 +106,12 @@ const api: NexGraphApi = {
     diagnostics: (pid) => call('db:diagnostics', pid),
     export: (pid, opts) => call('db:export', pid, opts)
   },
+  advisor: {
+    get: (pid, opts) => call('advisor:get', pid, opts),
+    analyze: (pid, opts) => call('advisor:analyze', pid, opts),
+    cancel: (pid) => call('advisor:cancel', pid),
+    setStatus: (pid, suggestionId, status, opts) => call('advisor:set-status', pid, suggestionId, status, opts)
+  },
   fs: {
     list: (pid, directory) => call('fs:list', pid, directory),
     read: (pid, relPath) => call('fs:read', pid, relPath),

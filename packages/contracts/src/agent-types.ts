@@ -145,6 +145,8 @@ export type AgentContextItem =
   | { kind: 'node'; nodeId: string; label?: string }
   | { kind: 'flow'; flowId: number; label?: string }
   | { kind: 'architecture'; blockId: string; label?: string }
+  | { kind: 'database'; tableId: string; label?: string }
+  | { kind: 'advisor'; suggestionId: string; label?: string }
 
 export type AgentPromptOptions = { context?: AgentContextItem[]; images?: { mimeType: string; data: string }[] }
 export type AgentEditorState = { file: string; dirty: boolean; version?: string }

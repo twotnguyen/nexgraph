@@ -1,4 +1,5 @@
 import type { ArchPattern, ExportFormat, ExportScope, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
 import type { EditorContextGetter } from '../../../features/editor/EditorTab'
@@ -13,6 +14,7 @@ import { GitDiffView } from '../../../features/git/GitDiffView'
 import { CollabTab } from '../../../features/collab/CollabUi'
 import { TaskInspector } from '../../../features/agent/TaskInspector'
 import { ArchitectureCanvas } from '../../../features/architecture/ArchitectureCanvas'
+import { UpgradeAdvisorView } from '../../../features/advisor/UpgradeAdvisorView'
 import { DatabaseView } from '../../../features/database/DatabaseView'
 import { GraphCanvas } from '../../../features/graph/GraphCanvas'
 import { GraphPagesView } from '../../../features/pages/GraphPagesView'
@@ -28,6 +30,7 @@ import { diffKey, isMarkdownFile, type DiffTab, type OpenFile, type Overlay, typ
 
 interface WorkspaceMainViewsProps {
   projectId: string
+  projectName: string
   revision: number
   hidden: boolean
   tab: Tab
@@ -66,9 +69,11 @@ interface WorkspaceMainViewsProps {
   onOpenNodeId: (id: string) => void
   onOpenCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
   onOpenArch: (blockId: string) => void
+  onSelectView: (view: 'database' | 'upgrades') => void
+  onOpenSettings?: (page?: string) => void
   onImpactById: (nodeId: string) => void
   onImpactNode: (node: GraphNode) => void
-  onAskNex: (text: string) => void
+  onAskNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
   onAskGraph: (question: string) => void
   onSelectGraphNode: (node: GraphNode) => void
   onNodeContextMenu: (node: GraphNode, x: number, y: number) => void
@@ -140,7 +145,20 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       {p.tab === 'report' && (
         <ReportView projectId={p.projectId} revision={p.revision} onOpenNode={p.onOpenNodeId} onAsk={p.onAskGraph}
           onExportMarkdown={() => p.onOpenExport({ kind: 'all' }, 'markdown')}
-          onExportCommunity={(id, label) => p.onOpenExport({ kind: 'community', value: id }, 'html', label)} />
+          onExportCommunity={(id, label) => p.onOpenExport({ kind: 'community', value: id }, 'html', label)}
+          onOpenUpgrades={() => p.onSelectView('upgrades')} />
+      )}
+      {p.tab === 'upgrades' && (
+        <UpgradeAdvisorView
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onOpenNode={p.onOpenNodeId}
+          onOpenDatabase={() => p.onSelectView('database')}
+          onOpenSettings={p.onOpenSettings ? () => p.onOpenSettings?.('ai') : undefined}
+          onAskNex={p.onAskNex}
+        />
       )}
       {p.files.map((f) => (
         <FileView key={f.file} projectId={p.projectId} file={f.file} line={f.line} column={f.column} lineEnd={f.lineEnd} revealRequest={f.seq}

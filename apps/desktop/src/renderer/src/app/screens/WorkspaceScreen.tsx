@@ -291,7 +291,7 @@ export function WorkspaceScreen({
             aria-labelledby={tabId(editorTabs.tab)} tabIndex={0}>
             <ErrorBoundary name={tr('Vùng làm việc chính')} resetKey={`${project.project_id}:${editorTabs.tab}`}>
               <WorkspaceMainViews
-                projectId={project.project_id} revision={projectState.revision} hidden={hidden} tab={editorTabs.tab}
+                projectId={project.project_id} projectName={project.name} revision={projectState.revision} hidden={hidden} tab={editorTabs.tab}
                 openSeq={editorTabs.openSeq} pagesStatus={projectState.pagesStatus} hasPages={projectState.hasPages}
                 archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId} focus={graph.focus} highlights={graph.highlights}
                 overlay={graph.overlay} notice={graph.notice} selected={graph.selected} menu={graph.menu}
@@ -303,7 +303,8 @@ export function WorkspaceScreen({
                 onOpenProjects={onOpenProjects ? editorTabs.guardLeave(onOpenProjects) : undefined}
                 onArchContextChange={graph.setArchContext} onArchLayerChange={graph.setArchLayerId} onFlowContextChange={graph.setFlowContext}
                 onOpenNode={graph.openNode} onOpenNodeId={graph.openNodeId} onOpenCode={editorTabs.openCode}
-                onOpenArch={graph.openArch} onImpactById={(nodeId) => void graph.showImpactById(nodeId)}
+                onOpenArch={graph.openArch} onSelectView={selectView} onOpenSettings={openWorkspaceSettings}
+                onImpactById={(nodeId) => void graph.showImpactById(nodeId)}
                 onImpactNode={(node) => void graph.showImpact(node)} onAskNex={dockAndTasks.askNex}
                 onAskGraph={(q) => void graph.askOnGraph(q)} onSelectGraphNode={graph.selectGraphNode}
                 onNodeContextMenu={(node, x, y) => graph.setMenu({ node, x, y })} onClearOverlay={graph.clearOverlay}

@@ -153,6 +153,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'view.graph', category: 'Xem', title: 'Graph' },
   { id: 'view.tree', category: 'Xem', title: 'Cây' },
   { id: 'view.report', category: 'Xem', title: 'Báo cáo' },
+  { id: 'view.upgrades', category: 'Xem', title: 'Nâng cấp' },
   { id: 'view.zoom_pane', category: 'Xem', title: 'Phóng to cửa sổ đang chọn', key: 'mod+shift+enter' },
   { id: 'view.centered_layout', category: 'Xem', title: 'Bố cục giữa' },
   { id: 'graph.export', category: 'Đồ thị', title: 'Xuất đồ thị' },

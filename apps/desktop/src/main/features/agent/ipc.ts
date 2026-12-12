@@ -234,6 +234,39 @@ const accounts = (getWindow: () => BrowserWindow | null, dataDir: string, devHoo
 /** Tài khoản AI của app (Nex) cho tính năng khác cần model đã chọn (phân tích ngữ nghĩa W9). */
 export const aiAccounts = (ctx: IpcContext): Promise<AccountService> => accounts(ctx.getWindow, ctx.dataDir, ctx.devHooks)
 
+const consentTargetFor = async (a: AccountService): Promise<AiConsentTarget | null> => {
+  await a.ensureSelectionReady?.()
+  const dest = nexDestination(a)
+  if (dest) {
+    return {
+      runtime: 'nex',
+      provider: dest.provider,
+      baseUrl: dest.baseUrl,
+      ...(dest.accountId ? { accountId: dest.accountId } : {}),
+      ...(dest.freeTier ? { freeTier: true } : {})
+    }
+  }
+  return a.getConsentTarget()
+}
+
+/** Kiểm tra cấu hình AI và quyền đồng ý gửi dữ liệu của dự án; dùng chung cho `git:suggest-message` và `advisor:analyze`. */
+export async function requireAiConsent(ctx: IpcContext, pid: string): Promise<{ accounts: AccountService; target: AiConsentTarget; modelLabel: string }> {
+  await ctx.rootOf(pid)
+  const a = await aiAccounts(ctx)
+  const target = await consentTargetFor(a)
+  if (!target) throw new AgentError('ai_not_configured', 'Chưa chọn model AI. Hãy chọn trong Cài đặt.')
+  const consentStore = activeNexConsent ?? new NexConsentStore(ctx.rootOf)
+  const allowed = target.runtime === 'nex'
+    ? await consentStore.hasConsent(pid, target)
+    : await a.hasConsent(pid, target)
+  if (!allowed) throw new AgentError('consent_required', 'Chưa đồng ý gửi dữ liệu tới nhà cung cấp AI.')
+  const dest = nexDestination(a)
+  const selected = a.getSelectedModel()
+  const modelId = dest?.model || selected?.id || ''
+  const modelLabel = modelId ? `${target.provider} / ${modelId}` : target.provider
+  return { accounts: a, target, modelLabel }
+}
+
 /** Nex dùng được khi có model đã chọn (kể cả model miễn phí OpenCode) hoặc nhà cung cấp tuỳ chỉnh. */
 const nexReadyFor = (a: AccountService | null): boolean => nexReady(a)
 
@@ -365,20 +398,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
   const nexRuntime = (): boolean => nexAvailable({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
   const nexConsent = (activeNexConsent = new NexConsentStore(rootOf))
 
-  const currentConsentTarget = async (a: AccountService): Promise<AiConsentTarget | null> => {
-    await a.ensureSelectionReady?.()
-    const dest = nexDestination(a)
-    if (dest) {
-      return {
-        runtime: 'nex',
-        provider: dest.provider,
-        baseUrl: dest.baseUrl,
-        ...(dest.accountId ? { accountId: dest.accountId } : {}),
-        ...(dest.freeTier ? { freeTier: true } : {})
-      }
-    }
-    return a.getConsentTarget()
-  }
+  const currentConsentTarget = (a: AccountService): Promise<AiConsentTarget | null> => consentTargetFor(a)
 
   const derivedSettings = async (opts?: { passive?: boolean }): Promise<AiSettings> => {
     const a = await acc()
@@ -442,13 +462,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const diff = await git(root, ['diff', '--cached', '--relative', '--no-ext-diff', '--no-color', '--', '.'])
     if (!diff.trim()) throw new AgentError('bad_param', 'Cần stage thay đổi trước khi viết thông điệp commit.')
     if (diff.length > 150_000) throw new AgentError('bad_param', 'Diff đã stage quá lớn để gửi cho model; hãy stage ít thay đổi hơn.')
-    const a = await acc()
-    const target = await currentConsentTarget(a)
-    if (!target) throw new AgentError('ai_not_configured', 'Chưa chọn model AI. Hãy chọn trong Cài đặt.')
-    const allowed = target.runtime === 'nex'
-      ? await nexConsent.hasConsent(pid, target)
-      : await a.hasConsent(pid, target)
-    if (!allowed) throw new AgentError('consent_required', 'Chưa đồng ý gửi dữ liệu tới nhà cung cấp AI.')
+    const { accounts: a } = await requireAiConsent(ctx, pid)
     try {
       const result = await nexComplete(a)({
         chunk_id: 'git-commit',

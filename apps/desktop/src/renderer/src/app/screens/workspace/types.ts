@@ -10,6 +10,7 @@ export type Tab =
   | 'database'
   | 'graph'
   | 'report'
+  | 'upgrades'
   | 'prs'
   | 'collab'
   | `file:${string}`
@@ -25,7 +26,7 @@ export type SplitSide = 'right' | 'left' | 'up' | 'down'
 export type DiffTab = { file: string; staged: boolean; rev?: string; from?: string }
 export const diffKey = (d: DiffTab): Tab => `diff:${d.rev ?? (d.staged ? 's' : 'u')}:${d.from ?? ''}:${d.file}`
 
-export const MAIN_TABS = ['arch', 'pages', 'map', 'flows', 'database', 'graph', 'report'] as const
+export const MAIN_TABS = ['arch', 'pages', 'map', 'flows', 'database', 'graph', 'report', 'upgrades'] as const
 export type MainTab = (typeof MAIN_TABS)[number]
 
 /** Nhãn thẻ đọc tại chỗ render: đổi ngôn ngữ phải áp dụng ngay, không giữ bản dịch lúc nạp module. */
@@ -36,7 +37,8 @@ export const tabLabels = (): Record<MainTab, string> => ({
   flows: vi.workspace.flowsTab,
   database: vi.workspace.databaseTab,
   graph: vi.workspace.graphTab,
-  report: vi.workspace.reportTab
+  report: vi.workspace.reportTab,
+  upgrades: vi.workspace.upgradesTab
 })
 
 /** `seq`: mỗi lần mở một số mới, để mở lại đúng dòng cũ (đã cuộn đi chỗ khác) vẫn cuộn về. */

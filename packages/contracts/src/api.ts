@@ -19,6 +19,7 @@ import type { PrAvailability, PrDetail, PrList } from './graph-types'
 import type { ProjectAiSettings, SemanticEstimate, SemanticTarget } from './graph-types'
 import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type { DbDiagnostic, DbExportOptions, DbExportResult, DbSchemaGraph, DbTableUsage } from './db-types'
+import type { AdvisorAnalyzeOptions, AdvisorReport, UpgradeStatus } from './advisor-types'
 
 export type FileRevision = { mtimeMs: number; version: string }
 export type FileContent = FileRevision & {
@@ -245,6 +246,13 @@ export interface NexGraphApi {
     diagnostics(projectId: string): Promise<DbDiagnostic[]>
     /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL); main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
     export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
+  }
+  /** Gợi ý nâng cấp dự án 3 cấp độ: Health Score 4 trục, baseline offline và tổng hợp AI (PR-4). */
+  advisor: {
+    get(projectId: string, opts?: { scope?: string; lang?: 'vi' | 'en' }): Promise<AdvisorReport>
+    analyze(projectId: string, opts?: AdvisorAnalyzeOptions): Promise<AdvisorReport>
+    cancel(projectId: string): Promise<void>
+    setStatus(projectId: string, suggestionId: string, status: UpgradeStatus, opts?: { scope?: string; lang?: 'vi' | 'en' }): Promise<AdvisorReport>
   }
   fs: {
     /** Liệt kê một cấp trong thư mục dự án, dùng đường dẫn tương đối hoặc `.` cho gốc. */

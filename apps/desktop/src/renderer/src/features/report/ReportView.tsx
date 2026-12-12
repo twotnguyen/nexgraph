@@ -17,6 +17,8 @@ interface Props {
   onExportMarkdown: () => void
   /** Xuất đúng cộng đồng của dòng được bấm (P1-F2): id phạm vi `com:<n>` và nhãn để hộp thoại hiện. */
   onExportCommunity: (id: string, label: string) => void
+  /** Chuyển nhanh sang tab Cố vấn nâng cấp dự án (PR-4). */
+  onOpenUpgrades?: () => void
 }
 
 /** Chèn điểm ngắt sau dấu `/` để đường dẫn dài xuống dòng theo đoạn, không bẻ giữa tên tệp. */
@@ -72,7 +74,7 @@ const formatWhyConfidence = (why: string, locale: string): string => {
     .replace(/\bkết nối AMBIGUOUS\b/g, 'kết nối chưa chắc (AMBIGUOUS)')
 }
 
-export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExportMarkdown, onExportCommunity }: Props) {
+export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExportMarkdown, onExportCommunity, onOpenUpgrades }: Props) {
   const [report, setReport] = useState<GraphReport | null>(null)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
@@ -131,6 +133,17 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onAsk, onExpor
       <p className="muted small report-scope-note" role="note">
         {tr('Lưu ý: Số nút và cạnh trong Báo cáo và Sơ đồ chỉ tính các thực thể mã nguồn và tài liệu tham gia phân tích (không gồm nút kho mã, thư mục và cạnh chứa cấu trúc), nên có thể nhỏ hơn tổng số nút/quan hệ trong CSDL ở màn Tổng quan.')}
       </p>
+      {onOpenUpgrades && (
+        <div className="report-advisor-banner">
+          <div className="report-advisor-banner-text">
+            <strong>{tr('Muốn biến các chỉ số này thành lộ trình cải thiện cụ thể?')}</strong>
+            <span>{tr('Xem điểm sức khỏe 4 trục và gợi ý nâng cấp 3 cấp độ cùng trợ lý AI Nex.')}</span>
+          </div>
+          <button type="button" className="report-advisor-cta" onClick={onOpenUpgrades}>
+            {tr('Mở tab Nâng cấp →')}
+          </button>
+        </div>
+      )}
       {report.truncated && <p className="warn">{vi.report.truncated}</p>}
       {report.warnings?.map((warning) => <p className="warn" role="status" key={warning}>{warning}</p>)}
 

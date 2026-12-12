@@ -19,7 +19,14 @@ function setup() {
     getNode: vi.fn(async (_pid: string, id: string) => ({ id, label: 'login', file: 'src/a.ts' })),
     neighbors: vi.fn(async () => ({ nodes: [], edges: [], truncated: false })),
     flow: vi.fn(async () => ({ id: 5, steps: [{ file: 'src/a.ts', line: 2 }] })),
-    architecture: vi.fn(async () => ({ parent: 'src', blocks: [], links: [] }))
+    architecture: vi.fn(async () => ({ parent: 'src', blocks: [], links: [] })),
+    dbTableUsage: vi.fn(async () => ({ table: { id: 'db:public.orders', full_name: 'public.orders' }, orm_models: [], readers: [], writers: [], tests: [], delete_impact: { cascades_to: [], blocked_by: [], nullifies: [] } })),
+    advisorSignals: vi.fn(async () => ({
+      project_id: 'p1', scope: 'all', lang: 'vi', index_commit: null, indexed_at: null,
+      health: { overall_score: 80, axes: { architecture: 80, modularity: 80, database: null, testing: 80 }, metrics: { god_nodes: 0, cycles: 0, isolated_nodes: 0, layer_violations: 0, test_gaps: 1, db_issues: 0 } },
+      baseline_suggestions: [{ id: 'rule:t1:test_gaps', tier: 1, source: 'graph_rule', category: 'testing', priority: 'P1', effort: 'S', title: 'Add tests', problem: 'p', recommendation: 'r', steps: ['s'], expected_impact: 'e', evidence: [], status: 'open' }],
+      context_summary: { arch_pattern: { primary_id: 'layered_ntier', primary_name: 'Layered' } }
+    }))
   }
   api.forModel.mockReturnValue(api as unknown as EngineApi)
   return { root, api, deps: { root, api: api as unknown as EngineApi, projectId: 'p1' } }
@@ -90,6 +97,21 @@ describe('explicit AI context', () => {
     expect(f.api.architecture).toHaveBeenCalledWith('p1', 'src')
     expect(f.api.stats).toHaveBeenCalledWith('p1')
     expect(json(result.prompt).attachments.map((item: { kind: string }) => item.kind)).toEqual(['node', 'flow', 'architecture'])
+  })
+
+  it('supports database and advisor context attachments via model graph API', async () => {
+    const f = setup()
+    const result = await prepareAgentContext({ ...f.deps, items: [
+      { kind: 'database', tableId: 'db:public.orders', label: 'public.orders' },
+      { kind: 'advisor', suggestionId: 'rule:t1:test_gaps' }
+    ] })
+    expect(f.api.dbTableUsage).toHaveBeenCalledWith('p1', 'db:public.orders')
+    expect(f.api.advisorSignals).toHaveBeenCalledWith('p1', { scope: 'all', lang: 'vi' })
+    expect(json(result.prompt).attachments.map((item: { kind: string }) => item.kind)).toEqual(['database', 'advisor'])
+    expect(result.items).toEqual([
+      { kind: 'database', tableId: 'db:public.orders', label: 'public.orders' },
+      { kind: 'advisor', suggestionId: 'rule:t1:test_gaps', label: 'Add tests' }
+    ])
   })
 
   it('blocks explicitly excluded drafts and maps root architecture to the real API root', async () => {
