@@ -21,7 +21,10 @@ import type {
 } from './graph-types'
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from './graph-types'
 import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from './graph-types'
-import type { ProjectAiSettings, SemanticEstimate, SemanticTarget } from './graph-types'
+import type {
+  ModelRoutingView, NarrativeOptions, NarrativeResult, NarrativeTarget, ProjectAiSettings, SemanticEstimate,
+  SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderResult
+} from './graph-types'
 import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type {
   DbConceptualModel,
@@ -253,6 +256,8 @@ export interface NexGraphApi {
     context(projectId: string, question: string, budget?: number): Promise<ContextPack>
     map(projectId: string, opts?: { parent?: string; detail?: number }): Promise<ProjectMap>
     cycles(projectId: string, limit?: number): Promise<ImportCycles>
+    /** Thứ tự đọc topo hai chiều (W3.1); `limit` mặc định 200, engine kẹp 1..2000. */
+    topoOrder(projectId: string, order: TopoOrderDirection, limit?: number): Promise<TopoOrderResult>
   }
   /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100) và Dead Code 5 lượt (W2.4). */
   report: {
@@ -619,9 +624,17 @@ export interface NexGraphApi {
   semantic: {
     getSettings(projectId: string): Promise<ProjectAiSettings>
     setSettings(projectId: string, settings: ProjectAiSettings): Promise<ProjectAiSettings>
-    estimate(projectId: string, target: SemanticTarget, noCache?: boolean): Promise<SemanticEstimate>
+    estimate(projectId: string, target: SemanticTarget, noCache?: boolean, opts?: SemanticRunOptions): Promise<SemanticEstimate>
     /** Main chọn đường theo cấu hình dự án. Đường A: main tự kéo khối và gọi model đang chọn. Đường B: main gửi key xuống engine. */
-    start(projectId: string, target: SemanticTarget, budget?: number, noCache?: boolean): Promise<{ jobId: string }>
+    start(projectId: string, target: SemanticTarget, budget?: number, noCache?: boolean, opts?: SemanticRunOptions): Promise<{ jobId: string }>
+    /**
+     * Tường thuật AI tuỳ chọn đã kiểm chứng trích dẫn (W3.6), mặc định tắt (0 gọi LLM khi chưa bấm).
+     * Cache đọc trước; thiếu cache cần đường B (engine chỉ sinh bản mới với transport trực tiếp).
+     */
+    narrative(projectId: string, target: NarrativeTarget, opts?: NarrativeOptions): Promise<NarrativeResult>
+    /** Định tuyến mô hình theo vai trò (W3.6) kèm cảnh báo cửa sổ ngữ cảnh cho model đang chọn. */
+    getModelRouting(): Promise<ModelRoutingView>
+    setModelRouting(config: ModelRoutingView): Promise<ModelRoutingView>
     /** Token usage đường A do main đếm (engine chỉ cộng usage cho đường B); null khi job chưa chạy xong hoặc chạy đường B. */
     usage(jobId: string): Promise<{ input_tokens: number; output_tokens: number } | null>
     cancel(jobId: string): Promise<void>

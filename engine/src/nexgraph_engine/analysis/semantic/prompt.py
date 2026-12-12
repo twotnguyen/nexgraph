@@ -28,6 +28,23 @@ def extraction_system(*, deep: bool = False) -> str:
     return _extraction_system(deep=deep)
 
 
+def code_semantic_system(*, mode: str) -> str:
+    """System prompt for opt-in `code_semantic` (`local_full` or `cloud_skeleton`)."""
+    scope_note = (
+        "You are given structural code skeletons (declarations, type signatures, docstrings, and callee names only; "
+        "bodies and secret literals have been stripped)."
+        if mode == "cloud_skeleton"
+        else "You are given local source code files from a loopback-only session."
+    )
+    return (
+        _extraction_system(deep=False)
+        + "\n\n"
+        + scope_note
+        + " Extract domain concepts, architectural rationales, and multi-node hyperedges (`hyperedges`) "
+        "connecting real symbols/concepts. Never invent symbols that are not present in the provided files."
+    )
+
+
 def slice_doc_unit(
     rel: str,
     text: str,

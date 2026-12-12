@@ -148,4 +148,27 @@ describe('ConnectionDialog', () => {
     expect(api.ai.grantConsent).toHaveBeenCalledWith('p1', { runtime: 'nex', provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com' })
     expect(done).toHaveBeenCalledOnce()
   })
+
+  it('Wave 3: khối định tuyến model nạp cấu hình, hiện cảnh báo Ollama và lưu qua setModelRouting', async () => {
+    const { api } = installNexgraph({
+      semantic: {
+        getModelRouting: vi.fn(async () => ({
+          chatModel: 'chat-x', backgroundModel: null, ollamaContextWarningTokens: 32000,
+          ollamaWarning: 'Model local vượt cửa sổ ngữ cảnh'
+        }))
+      }
+    })
+    render(<ConnectionDialog onConnected={vi.fn()} onClose={vi.fn()} />)
+    expect(await screen.findByLabelText('Model cho Chat / Kế hoạch / Sửa')).toHaveValue('chat-x')
+    expect(screen.getByLabelText('Ngưỡng cảnh báo ngữ cảnh Ollama (token)')).toHaveValue(32000)
+    expect(screen.getByRole('alert')).toHaveTextContent('Model local vượt cửa sổ ngữ cảnh')
+
+    await userEvent.type(screen.getByLabelText('Model cho tác vụ nền'), 'bg-y')
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu định tuyến model' }))
+    expect(api.semantic.setModelRouting).toHaveBeenCalledWith({
+      chatModel: 'chat-x', backgroundModel: 'bg-y', ollamaContextWarningTokens: 32000,
+      ollamaWarning: 'Model local vượt cửa sổ ngữ cảnh'
+    })
+    expect(await screen.findByText('Đã lưu định tuyến model.'))
+  })
 })

@@ -19,7 +19,7 @@ TOOLS = {"search", "get_node", "get_neighbors", "get_architecture", "get_arch_pa
          "query_graph", "shortest_path", "god_nodes", "graph_stats", "get_community", "list_flows", "trace_flow", "get_context",
          "get_section", "get_callers", "tests_for", "find", "remember", "recall",
          "list_prs", "get_pr_impact", "triage_prs", "review_status", "read_file", "grep", "glob",
-         "affected", "nexgraph_explore"}
+         "affected", "nexgraph_explore", "get_reading_order"}
 
 
 @pytest.fixture
@@ -99,6 +99,14 @@ def test_search_and_node(indexed):
     assert hits and hits[0]["node"]["label"] == "AuthService"
     node = payload(call(server, "get_node", {"node_id": hits[0]["node"]["id"]}))
     assert node["id"] == hits[0]["node"]["id"]
+
+
+def test_reading_order_tool(indexed):
+    server = build_server(*indexed)
+    body = payload(call(server, "get_reading_order", {"order": "build", "limit": 5}))
+    assert body["order"] == "build" and 0 < len(body["items"]) <= 5
+    assert body["total"] >= len(body["items"]) and body["scc_count"] >= 0
+    assert set(body["items"][0]) == {"id", "label", "kind", "file", "depth", "in_cycle", "scc_id"}
 
 
 def test_neighbors_match_http_contract(indexed):

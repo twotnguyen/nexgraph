@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ArchEvidence, ImportCycles, MapNode, ProjectMap } from '@nexgraph/contracts/graph-types'
+import type { ArchEvidence, Changes, ImportCycles, MapNode, ProjectMap } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
+import { buildFileDiffMap, diffKindForBlockId, summarizeFileDiffMap, type DiffBadgeKind } from '../../shared/lib/diffOverlay'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { EvidencePopover } from '../architecture/EvidencePopover'
 import { CanvasState } from '../../shared/ui/CanvasState'
+import { TopoOrderPanel } from '../../shared/ui/TopoOrderPanel'
 import { CyclesPopover } from './CyclesPopover'
 import { SigmaView } from './SigmaView'
 
@@ -15,6 +17,8 @@ const EVIDENCE_LIMIT = 50
 interface Props {
   projectId: string
   revision?: number
+  /** Trạng thái thay đổi/ảnh hưởng hiện tại để đẩy Diff Overlay toàn cục lên bản đồ (W3.2). */
+  changes?: Changes | null
   onOpenNode: (nodeId: string) => void
   onOpenCode: (file: string, line: number) => void
   onOpenArch?: (blockId: string) => void
@@ -34,7 +38,7 @@ const inNode = (node: MapNode, file: string): boolean => {
   return node.kind === 'file' ? file === path : file.startsWith(`${path}/`)
 }
 
-export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpenArch }: Props) {
+export function MapView({ projectId, revision = 0, changes = null, onOpenNode, onOpenCode, onOpenArch }: Props) {
   // Nhãn dịch đọc lúc render (breadcrumb gốc, tiêu đề bằng chứng), không giữ chuỗi đã dịch trong state.
   useLocale()
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null }])
@@ -44,8 +48,11 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
   const [selected, setSelected] = useState<MapNode | null>(null)
   const [types, setTypes] = useState({ IMPORTS: true, CALLS: true })
   const [minWeight, setMinWeight] = useState(1)
+  const [communityFilter, setCommunityFilter] = useState<number | null>(null)
+  const [diffOverlayOn, setDiffOverlayOn] = useState(true)
   const [cycles, setCycles] = useState<ImportCycles | null>(null)
   const [showCycles, setShowCycles] = useState(false)
+  const [showTopo, setShowTopo] = useState(false)
   const [activeCycle, setActiveCycle] = useState<number | null>(null)
   const [evidence, setEvidence] = useState<EvidenceState | null>(null)
   const evidenceRequest = useRef(0)
@@ -59,6 +66,7 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
     setData(null)
     setError(null)
     setSelected(null)
+    setCommunityFilter(null)
     evidenceRequest.current += 1
     setEvidence(null)
     window.nexgraph.graph.map(projectId, { parent: parent ?? undefined, detail: DETAIL })
@@ -79,19 +87,56 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
 
   const weightedEdges = useMemo(() => (data?.edges ?? []).flatMap((e) => {
     const weight = Object.entries(e.types)
-      .filter(([t]) => types[t as 'IMPORTS' | 'CALLS']).reduce((a, [, n]) => a + n, 0)
+      .filter(([t]) => (t === 'IMPORTS' || t === 'CALLS' ? types[t] : true))
+      .reduce((a, [, n]) => a + n, 0)
     return weight > 0 ? [{ ...e, weight }] : []
   }), [data, types])
   const maxWeight = useMemo(() => Math.max(1, ...weightedEdges.map((e) => e.weight)), [weightedEdges])
   const minimum = Math.min(minWeight, maxWeight)
   const edges = useMemo(() => weightedEdges.filter((e) => e.weight >= minimum), [weightedEdges, minimum])
 
+  const communities = useMemo(() => {
+    if (!data) return [] as { id: number; label: string; count: number }[]
+    const map = new Map<number, { label: string; count: number }>()
+    for (const n of data.nodes) {
+      if (n.community == null) continue
+      const prev = map.get(n.community)
+      const label = n.community_label ?? data.community_labels?.[String(n.community)] ?? vi.map.community(n.community)
+      map.set(n.community, { label: prev?.label ?? label, count: (prev?.count ?? 0) + 1 })
+    }
+    return [...map.entries()]
+      .map(([id, meta]) => ({ id, ...meta }))
+      .sort((a, b) => b.count - a.count || a.id - b.id)
+  }, [data])
+
   const dimmed = useMemo(() => {
-    if (activeCycle == null || !cycles || !data) return undefined
-    const files = cycles.cycles[activeCycle]?.files
-    if (!files) return undefined
-    return new Set(data.nodes.filter((n) => !files.some((f) => inNode(n, f))).map((n) => n.id))
-  }, [activeCycle, cycles, data])
+    if (!data) return undefined
+    const hasCycle = activeCycle != null && cycles != null && Boolean(cycles.cycles[activeCycle]?.files)
+    const hasCommunity = communityFilter !== null
+    if (!hasCycle && !hasCommunity) return undefined
+    const cycleFiles = hasCycle ? cycles?.cycles[activeCycle ?? -1]?.files ?? null : null
+    return new Set(
+      data.nodes
+        .filter((n) => {
+          if (cycleFiles && !cycleFiles.some((f) => inNode(n, f))) return true
+          if (hasCommunity && n.community !== communityFilter) return true
+          return false
+        })
+        .map((n) => n.id)
+    )
+  }, [activeCycle, cycles, communityFilter, data])
+
+  const fileDiffMap = useMemo(() => buildFileDiffMap(changes), [changes])
+  const diffSummary = useMemo(() => summarizeFileDiffMap(fileDiffMap), [fileDiffMap])
+  const diffHighlights = useMemo<Record<string, DiffBadgeKind> | undefined>(() => {
+    if (!data || !diffOverlayOn || fileDiffMap.size === 0) return undefined
+    const out: Record<string, DiffBadgeKind> = {}
+    for (const n of data.nodes) {
+      const kind = diffKindForBlockId(n.id, fileDiffMap)
+      if (kind) out[n.id] = kind
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+  }, [data, diffOverlayOn, fileDiffMap])
 
   const onEdgeClick = useCallback((source: string, target: string) => {
     const weight = data?.edges.find((e) => e.source === source && e.target === target)?.weight ?? 0
@@ -106,14 +151,7 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
   const drill = (n: MapNode) => setCrumbs((c) => [...c, { id: n.id, label: n.label }])
   const nodeLabel = (id: string): string => data?.nodes.find((n) => n.id === id)?.label ?? id
 
-  const communityCount = useMemo(() => {
-    if (!data) return 0
-    const seen = new Set<number>()
-    for (const n of data.nodes) {
-      if (n.community != null) seen.add(n.community)
-    }
-    return seen.size
-  }, [data])
+  const communityCount = communities.length
 
   return (
     <div className="map-view" aria-busy={!data && !error}>
@@ -135,15 +173,73 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
         <label className="map-weight">{vi.map.minWeight}
           <input type="range" min={1} max={maxWeight} value={minimum} onChange={(e) => setMinWeight(Number(e.target.value))} />
         </label>
+        {communities.length > 0 && (
+          <label className="map-community-filter">
+            <select
+              aria-label={tr('Lọc theo cộng đồng Leiden')}
+              value={communityFilter ?? ''}
+              onChange={(e) => setCommunityFilter(e.target.value === '' ? null : Number(e.target.value))}
+            >
+              <option value="">{tr('Mọi cộng đồng ({n})', { n: communities.length })}</option>
+              {communities.map((c) => (
+                <option key={c.id} value={c.id}>{`${c.label} (${c.count})`}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        {diffSummary.total > 0 && (
+          <button
+            type="button"
+            className={`badge diff-overlay-toggle${diffOverlayOn ? ' active' : ''}`}
+            aria-pressed={diffOverlayOn}
+            onClick={() => setDiffOverlayOn((v) => !v)}
+          >
+            {tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
+          </button>
+        )}
         {cycles && cycles.total > 0 && (
           <button type="button" className="badge" onClick={() => setShowCycles(!showCycles)}>{vi.map.cycles(cycles.total)}</button>
         )}
+        <button
+          type="button"
+          className={`badge topo-toggle-btn${showTopo ? ' active' : ''}`}
+          aria-pressed={showTopo}
+          onClick={() => setShowTopo((v) => !v)}
+        >
+          {tr('Thứ tự đọc Topo')}
+        </button>
       </div>
+      {showTopo && (
+        <TopoOrderPanel
+          projectId={projectId}
+          revision={revision}
+          onOpenNode={onOpenNode}
+          onOpenCode={onOpenCode}
+          onClose={() => setShowTopo(false)}
+        />
+      )}
+      {diffOverlayOn && diffSummary.total > 0 && (
+        <div className="diff-overlay-legend" role="status" aria-label={tr('Chú giải lớp phủ thay đổi')}>
+          {diffSummary.changed > 0 && <span className="diff-pill is-changed">{tr('Đổi')}: {diffSummary.changed}</span>}
+          {diffSummary.impacted > 0 && <span className="diff-pill is-impacted">{tr('Ảnh hưởng')}: {diffSummary.impacted}</span>}
+          {diffSummary.test > 0 && <span className="diff-pill is-test">{tr('Test')}: {diffSummary.test}</span>}
+          {diffSummary.gap > 0 && <span className="diff-pill is-gap">{tr('Thiếu test')}: {diffSummary.gap}</span>}
+        </div>
+      )}
       {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
       {!data && !error && <CanvasState kind="loading" message={tr('Đang tải bản đồ…')} />}
       {data && (
       <>
-      {showCycles && cycles && <CyclesPopover data={cycles} active={activeCycle} onPick={setActiveCycle} />}
+      {showCycles && cycles && (
+        <CyclesPopover
+          data={cycles}
+          active={activeCycle}
+          onPick={setActiveCycle}
+          projectId={projectId}
+          onOpenCode={onOpenCode}
+          onOpenNode={onOpenNode}
+        />
+      )}
       {data.nodes.length === 0 ? <p className="muted map-empty">{vi.map.empty}</p>
         : unsupported ? (
           <div className="canvas-state" data-state="error">
@@ -153,8 +249,17 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
             </div>
           </div>
         )
-        : <SigmaView nodes={data.nodes} edges={data.edges} visibleEdges={edges} dimmed={dimmed} onNodeClick={onNodeClick} onEdgeClick={onEdgeClick}
-            onStageClick={() => setSelected(null)} onUnsupported={() => setUnsupported(true)} />}
+        : <SigmaView
+            nodes={data.nodes}
+            edges={data.edges}
+            visibleEdges={edges}
+            dimmed={dimmed}
+            diffHighlights={diffHighlights}
+            onNodeClick={onNodeClick}
+            onEdgeClick={onEdgeClick}
+            onStageClick={() => setSelected(null)}
+            onUnsupported={() => setUnsupported(true)}
+          />}
       <p role="status" className="map-status muted">
         {vi.map.status(data.totals.nodes, data.totals.files)}{data.truncated ? ` · ${vi.map.truncated}` : ''}
       </p>
@@ -172,6 +277,11 @@ export function MapView({ projectId, revision = 0, onOpenNode, onOpenCode, onOpe
               {selected.community_label
                 ?? data.community_labels?.[String(selected.community)]
                 ?? vi.map.community(selected.community)}
+            </p>
+          )}
+          {diffHighlights?.[selected.id] && (
+            <p className={`diff-pill is-${diffHighlights[selected.id]}`}>
+              {vi.changes.tag[diffHighlights[selected.id]]}
             </p>
           )}
           {selected.drillable && <button type="button" className="primary" onClick={() => drill(selected)}>{vi.map.drill}</button>}

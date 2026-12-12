@@ -19,6 +19,13 @@ export interface DotData extends Record<string, unknown> {
   color: string
   /** Đường kính hình tròn. */
   size: number
+  /** Chiều rộng / cao tuỳ chỉnh cho ô container mở rộng tại chỗ (W3.5). */
+  width?: number
+  height?: number
+  /** Trạng thái mở rộng tại chỗ của khối kiến trúc (W3.5). */
+  expanded?: boolean
+  expandLabel?: string
+  onToggleExpand?: () => void
   /** Nút được nhấn mạnh (tâm, bước hiện tại, nút đã đổi): thêm quầng. */
   strong?: boolean
   dashed?: boolean
@@ -69,12 +76,33 @@ export function DotNode({ data, selected }: NodeProps<Node<DotData>>) {
 }
 
 export function BoxNode({ data, selected }: NodeProps<Node<DotData>>) {
+  const width = data.width ?? BOX_W
+  const height = data.height ?? BOX_H
   return (
-    <div className={`box-node${data.strong || selected ? ' strong' : ''}${data.dashed ? ' dashed' : ''}`}
-      style={{ width: BOX_W, height: BOX_H, '--node-c': data.color } as CSSProperties} title={data.label}>
+    <div
+      className={`box-node${data.strong || selected ? ' strong' : ''}${data.dashed ? ' dashed' : ''}${data.expanded ? ' is-expanded-container' : ''}`}
+      style={{ width, height, '--node-c': data.color } as CSSProperties}
+      title={data.label}
+    >
       <Handle type="target" position={Position.Top} style={hidden} isConnectable={false} />
       <Handle type="source" position={Position.Bottom} style={hidden} isConnectable={false} />
-      <b>{data.label}</b>
+      <div className="box-node-head">
+        <b>{data.label}</b>
+        {data.onToggleExpand && (
+          <button
+            type="button"
+            className="box-expand-btn nodrag"
+            aria-expanded={Boolean(data.expanded)}
+            aria-label={data.expandLabel ?? data.label}
+            onClick={(e) => {
+              e.stopPropagation()
+              data.onToggleExpand?.()
+            }}
+          >
+            {data.expanded ? '−' : '+'}
+          </button>
+        )}
+      </div>
       <small className="kind">
         {data.sub}
         {data.tag && <span className="tag" style={{ color: data.color }}> · {data.tag}</span>}

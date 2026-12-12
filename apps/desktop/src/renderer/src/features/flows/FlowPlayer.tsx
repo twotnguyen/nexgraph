@@ -5,6 +5,8 @@ export interface Props {
   count: number
   index: number
   onChange: (index: number) => void
+  /** Lý do hoặc ngữ cảnh của bước hiện tại (caller, dòng gọi, nhãn điều khiển). */
+  rationale?: string | null
 }
 
 export const SPEEDS = [
@@ -13,7 +15,7 @@ export const SPEEDS = [
   { label: '2×', ms: 750 }
 ]
 
-export function FlowPlayer({ count, index, onChange }: Props) {
+export function FlowPlayer({ count, index, onChange, rationale }: Props) {
   const [playing, setPlaying] = useState(false)
   const [speedMs, setSpeedMs] = useState(1500)
   const indexRef = useRef(index)
@@ -70,9 +72,22 @@ export function FlowPlayer({ count, index, onChange }: Props) {
       tabIndex={0}
       onKeyDown={onKeyDown}
     >
-      <div className="player-progress" aria-hidden="true">
+      <div
+        className="player-progress"
+        role="progressbar"
+        aria-label={tr('Tiến trình luồng')}
+        aria-valuemin={1}
+        aria-valuemax={Math.max(1, count)}
+        aria-valuenow={count > 0 ? Math.min(count, index + 1) : 0}
+        aria-valuetext={`${stepLabel} (${pct}%)`}
+      >
         <span style={{ width: `${pct}%` }} />
       </div>
+      {rationale && (
+        <div className="player-rationale muted small" role="status" title={rationale}>
+          {rationale}
+        </div>
+      )}
       <div className="player-controls">
         <button
           type="button"

@@ -229,6 +229,8 @@ export const uiEnAgent: Record<string, string> = {
   'Chưa cấu hình trợ lý AI. Mọi tính năng khác vẫn dùng được.': 'The AI assistant is not configured. All other features still work.',
   'Không cập nhật được chế độ trợ lý. Hãy chọn lại chế độ.': 'Could not update the assistant mode. Please select it again.',
   'Chưa đồng ý gửi dữ liệu tới nhà cung cấp AI': 'Sending data to the AI provider has not been approved',
+  'Phân tích ngữ nghĩa mã nguồn tắt mặc định; cần đồng ý và chọn chế độ local_full hoặc cloud_skeleton.': 'Code semantic analysis is off by default; consent and a local_full or cloud_skeleton mode are required.',
+  'Tường thuật AI cần đường kết nối trực tiếp để sinh bản mới; hãy đổi đường kết nối trong cài đặt AI (bản đã lưu vẫn xem được).': 'AI narrative needs a direct connection to generate new text; switch the connection in AI settings (saved text remains viewable).',
   'Mô hình đang chọn không hỗ trợ ảnh hoặc chưa xác định được khả năng nhận ảnh.': 'The selected model does not support images or its image support could not be determined.',
   'Không khởi động được tác vụ': 'Could not start the task',
   'Đã đóng dự án': 'The project was closed',
@@ -291,5 +293,15 @@ export const uiEnAgent: Record<string, string> = {
   'Đăng nhập bằng công cụ chính thức của nhà cung cấp.': 'Sign in with the provider’s official tool.',
   'Mã xác nhận thủ công': 'Manual verification code',
   'Gửi mã': 'Submit code',
-  'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.': 'This legacy conversation is partially corrupted and opened in read-only mode. Start a new conversation or fork it.'
+  'Hội thoại cũ bị hỏng một phần và đang mở ở chế độ chỉ đọc. Hãy tạo hội thoại mới hoặc tách nhánh.': 'This legacy conversation is partially corrupted and opened in read-only mode. Start a new conversation or fork it.',
+  // Wave 3 (W3.6): định tuyến model theo vai trò trong hộp thoại kết nối.
+  'Định tuyến model': 'Model routing',
+  'Model nền áp dụng cho tác vụ nền qua kết nối trực tiếp; ô Chat chỉ ghi chỉ định, model thật vẫn do kết nối phía trên quyết định.': 'The background model applies to background tasks over a direct connection; the Chat field only records a preference — the actual model is still decided by the connection above.',
+  'Model cho Chat / Kế hoạch / Sửa': 'Model for Chat / Plan / Edit',
+  'Model cho tác vụ nền': 'Model for background tasks',
+  'Để trống để dùng model đang chọn': 'Leave empty to use the selected model',
+  'Ngưỡng cảnh báo ngữ cảnh Ollama (token)': 'Ollama context warning threshold (tokens)',
+  'Đã lưu định tuyến model.': 'Model routing saved.',
+  'Đang lưu…': 'Saving…',
+  'Lưu định tuyến model': 'Save model routing'
 }

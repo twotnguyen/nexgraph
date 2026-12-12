@@ -4,7 +4,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { AuthEventView, AuthPromptView, LocalModelInfo, ModelInfo, ProviderInfo } from '@nexgraph/contracts/agent-types'
 import { consentTargetForSettings, sameConsentTarget } from '@nexgraph/contracts/agent-types'
-import type { AiSettings } from '@nexgraph/contracts/graph-types'
+import type { AiSettings, ModelRoutingView } from '@nexgraph/contracts/graph-types'
 import { Icon } from '../../shared/ui/icons'
 import { AuthLinks } from './AuthLinks'
 import { ConnectionProviderPicker, type ConnectionProvider } from './ConnectionProviderPicker'
@@ -44,6 +44,7 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
     <header className="connection-heading"><div><h2 id="connection-title">{tr('Kết nối trợ lý AI')}</h2><p className="muted">{tr('Chọn nhà cung cấp phù hợp với tài khoản của bạn.')}</p></div>
       <button type="button" className="icon-button" aria-label={tr('Đóng kết nối AI')} onClick={onClose}><Icon name="close" size={18} /></button></header>
     <ConnectionProviderPicker value={provider} disabled={busy} onChange={setProvider} />
+    <ModelRoutingSection />
     <div className="connection-provider-detail">
       {provider === 'nex'
         ? <NexAccountsPane onConnected={onConnected} onClose={onClose} onBusyChange={setBusy} />
@@ -51,6 +52,92 @@ export function ConnectionDialog({ projectId, onConnected, onClose, initialMetho
             initialMethod={provider === 'local' ? 'local' : provider === 'gemini' || provider === 'other' ? 'api_key' : initialMethod === 'api_key' ? 'api_key' : 'oauth'} onBusyChange={setBusy} />}
     </div>
   </section></div>
+}
+
+/**
+ * Định tuyến model theo vai trò (W3.6): model nền cho tác vụ nền trên đường kết nối trực tiếp;
+ * ô Chat chỉ lưu chỉ định — lựa chọn thật của tài khoản vẫn do form kết nối quyết định.
+ * Ẩn hoàn toàn khi API vắng (bản cũ/test cũ không có `semantic.getModelRouting`).
+ */
+function ModelRoutingSection() {
+  const [routing, setRouting] = useState<ModelRoutingView | null>(null)
+  const [chatModel, setChatModel] = useState('')
+  const [backgroundModel, setBackgroundModel] = useState('')
+  const [warningTokens, setWarningTokens] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<Message | null>(null)
+  const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    const api = window.nexgraph?.semantic
+    if (typeof api?.getModelRouting !== 'function') return
+    let alive = true
+    api.getModelRouting().then((view) => {
+      if (!alive) return
+      setRouting(view)
+      setChatModel(view.chatModel ?? '')
+      setBackgroundModel(view.backgroundModel ?? '')
+      setWarningTokens(view.ollamaContextWarningTokens != null ? String(view.ollamaContextWarningTokens) : '')
+    }, () => { if (alive) setRouting(null) })
+    return () => { alive = false }
+  }, [])
+
+  if (!routing) return null
+
+  const save = async () => {
+    const setRoutingApi = window.nexgraph?.semantic?.setModelRouting
+    if (typeof setRoutingApi !== 'function' || busy) return
+    setBusy(true)
+    setError(null)
+    setSaved(false)
+    const tokens = warningTokens.trim() ? Number(warningTokens) : undefined
+    try {
+      const view = await setRoutingApi({
+        chatModel: chatModel.trim() || null,
+        backgroundModel: backgroundModel.trim() || null,
+        ...(routing.projectOverrides ? { projectOverrides: routing.projectOverrides } : {}),
+        ...(tokens != null && Number.isFinite(tokens) && tokens > 0 ? { ollamaContextWarningTokens: tokens } : {}),
+        ollamaWarning: routing.ollamaWarning
+      })
+      setRouting(view)
+      setChatModel(view.chatModel ?? '')
+      setBackgroundModel(view.backgroundModel ?? '')
+      setWarningTokens(view.ollamaContextWarningTokens != null ? String(view.ollamaContextWarningTokens) : '')
+      setSaved(true)
+    } catch (e) {
+      setError(errorMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="model-routing-block" aria-label={tr('Định tuyến model')}>
+      <h3>{tr('Định tuyến model')}</h3>
+      <p className="muted small">{tr('Model nền áp dụng cho tác vụ nền qua kết nối trực tiếp; ô Chat chỉ ghi chỉ định, model thật vẫn do kết nối phía trên quyết định.')}</p>
+      <div className="field">
+        <label htmlFor="model-routing-chat">{tr('Model cho Chat / Kế hoạch / Sửa')}</label>
+        <input id="model-routing-chat" value={chatModel} disabled={busy} placeholder={tr('Để trống để dùng model đang chọn')}
+          onChange={(e) => { setChatModel(e.target.value); setSaved(false) }} />
+      </div>
+      <div className="field">
+        <label htmlFor="model-routing-background">{tr('Model cho tác vụ nền')}</label>
+        <input id="model-routing-background" value={backgroundModel} disabled={busy} placeholder={tr('Để trống để dùng model đang chọn')}
+          onChange={(e) => { setBackgroundModel(e.target.value); setSaved(false) }} />
+      </div>
+      <div className="field">
+        <label htmlFor="model-routing-ollama-tokens">{tr('Ngưỡng cảnh báo ngữ cảnh Ollama (token)')}</label>
+        <input id="model-routing-ollama-tokens" type="number" min={0} inputMode="numeric" value={warningTokens} disabled={busy}
+          onChange={(e) => { setWarningTokens(e.target.value); setSaved(false) }} />
+      </div>
+      {routing.ollamaWarning && <p role="alert" className="inline-message warning">{routing.ollamaWarning}</p>}
+      {error && <p role="alert" className="error small">{msgText(error)}</p>}
+      {saved && <p role="status">{tr('Đã lưu định tuyến model.')}</p>}
+      <div className="row">
+        <button type="button" disabled={busy} onClick={() => void save()}>{busy ? tr('Đang lưu…') : tr('Lưu định tuyến model')}</button>
+      </div>
+    </section>
+  )
 }
 
 function ProviderConnectionForm({ projectId, onConnected, onClose, initialMethod = 'oauth', providerGroup, onBusyChange }: Props & {

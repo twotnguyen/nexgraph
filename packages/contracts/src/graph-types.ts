@@ -19,6 +19,10 @@ export interface GraphNode {
   community: null
   /** ID tương thích Graphify (SQLite v10, không UNIQUE; giữ `id` chuẩn bất biến). */
   id_graphify?: string | null
+  /** Cộng đồng Leiden của nút (SQLite v10 `nut.ma_khoi`); null khi chưa phân cụm hoặc bị lọc theo mô hình. */
+  community_id?: number | null
+  /** Nhãn cộng đồng đã đồng bộ (AI/người dùng duyệt); null khi chưa có nhãn. */
+  community_label?: string | null
 }
 
 export interface Evidence {
@@ -776,6 +780,38 @@ export interface FlowStep {
   line: number | null
   display_label?: string
   caller_label?: string | null
+  /** Thứ tự lời gọi trong thân hàm gọi (W3.4); null khi engine không suy được. */
+  call_order?: number | null
+  /** Nhãn luồng điều khiển của lời gọi (W3.4). */
+  control_label?: EdgeControlLabel | null
+  /** Số lần lời gọi lặp lại tại cùng bước (×N khi > 1). */
+  repeat_count?: number
+  /** Loại cạnh tạo bước này trong luồng. */
+  edge_type?: string | null
+  /** Độ tin cậy của cạnh tạo bước (W3.4). */
+  confidence?: 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS' | null
+  confidence_score?: number | null
+}
+
+export type TopoOrderDirection = 'execution' | 'build'
+
+export interface TopoOrderItem {
+  id: string
+  label: string
+  kind: string
+  file: string | null
+  depth: number
+  in_cycle: boolean
+  scc_id?: number | null
+}
+
+/** Thứ tự đọc topo hai chiều (W3.1): execution Gốc → Lá, build Lá → Gốc. */
+export interface TopoOrderResult {
+  order: TopoOrderDirection
+  items: TopoOrderItem[]
+  total: number
+  truncated: boolean
+  scc_count: number
 }
 
 export interface FlowList {
@@ -799,6 +835,7 @@ export interface FlowQuery {
 
 export type ExportFormat =
   | 'html' | 'callflow_html' | 'tree_html' | 'canvas' | 'obsidian' | 'wiki' | 'svg' | 'graphml' | 'cypher' | 'json' | 'markdown'
+  | 'mermaid' | 'svg_deterministic'
 
 export type ExportScope = { kind: 'all' } | { kind: 'community'; value: string } | { kind: 'node'; value: string }
 
@@ -1115,7 +1152,14 @@ export interface PrDetail {
 }
 
 // ----- Phân tích ngữ nghĩa bằng AI (W9) -----
-export type SemanticTarget = 'docs' | 'images' | 'deep' | 'labels' | 'dedup' | 'pr_triage'
+export type SemanticTarget = 'docs' | 'images' | 'deep' | 'labels' | 'dedup' | 'pr_triage' | 'code_semantic'
+/** Chế độ ngữ nghĩa mã nguồn opt-in (W3.6): tắt mặc định; local_full chỉ loopback, cloud_skeleton chỉ gửi khung chữ ký. */
+export type CodeSemanticMode = 'off' | 'local_full' | 'cloud_skeleton'
+/** Tuỳ chọn chạy ngữ nghĩa mã nguồn kèm theo từng lệnh start/estimate; vắng thì lấy từ cài đặt dự án. */
+export interface SemanticRunOptions {
+  codeSemanticMode?: CodeSemanticMode
+  codeSemanticConsent?: boolean
+}
 export type SemanticProvider = 'openai_compat' | 'anthropic' | 'gemini'
 /** Cấu hình AI theo dự án (engine `ai_theo_du_an`): mặc định tắt. `app` = đường A, `direct` = đường B. */
 export interface ProjectAiSettings {
@@ -1126,12 +1170,72 @@ export interface ProjectAiSettings {
   provider?: SemanticProvider | null
   /** Opt-in ghi sổ chi phí ước tính `.nexgraph/cost.json` ở đường B (1B). */
   trackCost?: boolean
+  /** Chế độ ngữ nghĩa mã nguồn đã lưu theo dự án (W3.6); vắng = `off`. Chỉ main lưu, engine nhận theo từng lệnh chạy. */
+  codeSemanticMode?: CodeSemanticMode
+  /** Đồng ý gửi ngữ nghĩa mã nguồn đã lưu theo dự án (W3.6); vắng = chưa đồng ý. */
+  codeSemanticConsent?: boolean
 }
 export interface SemanticEstimate {
   files: string[]; chunks: number; cached_chunks: number; input_tokens: number; output_tokens: number
   /** Model sẽ dùng thật nếu chạy bây giờ (`provider / model`), do main điền; `null` khi chưa chọn model. */
   model?: string | null
 }
+/** Định tuyến mô hình theo vai trò (W3.6): model nền nhẹ cho tác vụ nền, model đã chọn của tài khoản cho Chat/Kế hoạch/Sửa. */
+export interface ModelRoutingConfig {
+  /** Model chỉ định cho Chat/Kế hoạch/Sửa (id trong nhà cung cấp đang chọn); null = dùng lựa chọn hiện tại của tài khoản. */
+  chatModel: string | null
+  /** Model chỉ định cho tác vụ nền (ngữ nghĩa W9, tường thuật) trên đường B; null = dùng model đang chọn. */
+  backgroundModel: string | null
+  /** Ghi đè nhanh theo dự án: nhà cung cấp + model (chỉ áp dụng khi nhà cung cấp khớp lựa chọn hiện tại). */
+  projectOverrides?: Record<string, { provider: string; model: string }>
+  /** Ngưỡng cảnh báo vượt cửa sổ ngữ cảnh khi chọn model local; vắng = ngưỡng tối thiểu mặc định. */
+  ollamaContextWarningTokens?: number
+}
+
+/** Cấu hình định tuyến kèm cảnh báo cửa sổ ngữ cảnh tính tại main cho model đang chọn. */
+export interface ModelRoutingView extends ModelRoutingConfig {
+  ollamaWarning: string | null
+}
+
+/** Mục tiêu tường thuật AI tuỳ chọn (W3.6), tắt mặc định. */
+export type NarrativeTarget = 'tour_narrative' | 'overview_narrative' | 'arch_labels'
+
+export interface NarrativeCitation {
+  node_id?: string | null
+  file?: string | null
+  line?: number | null
+  end_line?: number | null
+  label?: string | null
+  raw?: string | null
+  /** Chỉ true khi trích dẫn khớp nút/tệp thật trong SQLite (engine kiểm chứng; main kiểm lại trước khi trả renderer). */
+  verified: boolean
+}
+
+export interface NarrativeSection {
+  title: string
+  body: string
+  citations: NarrativeCitation[]
+}
+
+/** Kết quả tường thuật đã kiểm chứng trích dẫn trên SQLite (W3.6). */
+export interface NarrativeResult {
+  target: NarrativeTarget
+  lang: string
+  commit_sha: string | null
+  cached: boolean
+  text: string
+  sections: NarrativeSection[]
+  labels: Record<string, string>
+  citations: NarrativeCitation[]
+  evidence_ratio: { verified: number; total: number }
+}
+
+export interface NarrativeOptions {
+  lang?: 'vi' | 'en'
+  noCache?: boolean
+  maxTokensBudget?: number
+}
+
 export interface SemanticResult {
   target: SemanticTarget
   nodes_added: number

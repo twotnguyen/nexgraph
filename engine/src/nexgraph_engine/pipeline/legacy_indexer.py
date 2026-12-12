@@ -37,6 +37,7 @@ from nexgraph_engine.indexing.db.builder import build_database_schema
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.indexing.index.generic import extract_generic
 from nexgraph_engine.indexing.index.batch_calls import batch_cross_file_calls
+from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.indexing.index.generic import reset_cache_root
 from nexgraph_engine.indexing.index.resolver import _package_name, resolve_references
 from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head
@@ -322,6 +323,14 @@ class Indexer:
             pubspec = self.root / "pubspec.yaml"
             name = _package_name(pubspec.read_text(encoding="utf-8", errors="replace") if pubspec.is_file() else None)
             resolve_references(store, package_name=name)
+            try:
+                apply_call_order_to_store(store, self.root)
+                store.commit()
+            except sqlite3.Error:
+                raise
+            except Exception as exc:
+                store.conn.rollback()
+                logger.warning("Phân tích thứ tự thực thi CALLS gặp lỗi: %s", exc, exc_info=True)
             derive_tested_by(store)
             try:
                 build_database_schema(

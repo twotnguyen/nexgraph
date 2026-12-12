@@ -5,17 +5,27 @@ import os
 from contextlib import closing
 from typing import Annotated, Literal, get_args
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from nexgraph_engine.interfaces.api.errors import ApiError, error_response, open_graph_readonly
-from nexgraph_engine.pipeline.job_manager import IndexAlreadyRunning, UnknownProject
-from nexgraph_engine.analysis.semantic.chunks import TARGETS, Sources, plan
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.semantic.chunks import CodeSemanticMode, TARGETS, Sources, plan
+from nexgraph_engine.analysis.semantic.narrative import NarrativeTarget, generate_narrative, get_cached_narrative
 from nexgraph_engine.analysis.semantic.run import Request as SemanticRequest
 from nexgraph_engine.analysis.semantic.run import estimate, make_work
-from nexgraph_engine.analysis.semantic.transport import DirectTransport, LlmQueue, ProviderKind, check_base_url
+from nexgraph_engine.analysis.semantic.transport import (
+    ChunkError,
+    DirectTransport,
+    LlmQueue,
+    ProviderKind,
+    check_base_url,
+    check_loopback_base_url,
+)
 from nexgraph_engine.indexing.sources import sources_root
+from nexgraph_engine.interfaces.api.errors import ApiError, error_response, open_graph_readonly
+from nexgraph_engine.pipeline.job_manager import IndexAlreadyRunning, UnknownProject
 from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.publication import GraphWriteBusy
 
 router = APIRouter(prefix="/v1")
 
@@ -51,7 +61,7 @@ class PrItem(BaseModel):
     blast_radius: str = Field(default="", max_length=100)
 
 
-Target = Literal["docs", "images", "deep", "labels", "dedup", "pr_triage"]
+Target = Literal["docs", "images", "deep", "labels", "dedup", "pr_triage", "code_semantic"]
 assert set(get_args(Target)) == set(TARGETS)
 Transport = Annotated[DirectBody | AppBody, Field(discriminator="kind")]
 
@@ -62,6 +72,8 @@ class SemanticBody(BaseModel):
     max_tokens_budget: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     prs: list[PrItem] = Field(default_factory=list, max_length=200)
     no_cache: bool = False  # chạy lại không dùng kết quả đã lưu
+    code_semantic_mode: CodeSemanticMode = "off"
+    code_semantic_consent: bool = False
 
 
 class EstimateBody(BaseModel):
@@ -70,6 +82,17 @@ class EstimateBody(BaseModel):
     max_tokens_budget: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     prs: list[PrItem] = Field(default_factory=list, max_length=200)
     no_cache: bool = False  # chạy lại không dùng kết quả đã lưu
+    code_semantic_mode: CodeSemanticMode = "off"
+    code_semantic_consent: bool = False
+
+
+class NarrativeBody(BaseModel):
+    target: NarrativeTarget
+    transport: DirectBody | None = None
+    lang: Literal["vi", "en"] = "vi"
+    no_cache: bool = False
+    max_tokens_budget: int = Field(default=16_000, ge=512, le=200_000)
+    commit_sha: str | None = Field(default=None, max_length=64)
 
 
 class AnswerBody(BaseModel):
@@ -138,20 +161,59 @@ def _load_prs(info):
     return load
 
 
+def _check_code_semantic_gate(
+    targets: str,
+    mode: CodeSemanticMode,
+    consent: bool,
+    transport: DirectBody | AppBody | None,
+) -> None:
+    if targets != "code_semantic":
+        return
+    if not consent or mode == "off":
+        raise ApiError(
+            403,
+            "code_semantic_consent_required",
+            "Phân tích ngữ nghĩa mã nguồn tắt mặc định; cần xác nhận đồng ý và chọn chế độ local_full hoặc cloud_skeleton",
+        )
+    if mode == "local_full" and transport is not None:
+        if transport.kind != "direct":
+            raise ApiError(
+                400,
+                "bad_url",
+                "Chế độ local_full chỉ hỗ trợ kết nối trực tiếp tới endpoint loopback cục bộ (127.0.0.1, localhost, ::1)",
+            )
+        try:
+            check_loopback_base_url(transport.base_url)
+        except ValueError as exc:
+            raise ApiError(400, "bad_url", str(exc)) from exc
+
+
 @router.post("/projects/{project_id}/semantic/estimate")
 def semantic_estimate(project_id: str, body: EstimateBody, request: Request) -> dict:
     services, info = _project(request, project_id)
+    _check_code_semantic_gate(body.targets, body.code_semantic_mode, body.code_semantic_consent, body.transport)
     with closing(open_graph_readonly(info.graph_db)) as conn:
         store = GraphStore(conn)
         if not store.has_published_graph():
             raise ApiError(409, "not_indexed", "Dự án chưa được lập chỉ mục")
-        return estimate(plan(body.targets, store, _sources(services, info), _prs(body, store, info)), store,
-                        no_cache=body.no_cache)
+        return estimate(
+            plan(
+                body.targets,
+                store,
+                _sources(services, info),
+                _prs(body, store, info),
+                code_semantic_mode=body.code_semantic_mode,
+                code_semantic_consent=body.code_semantic_consent,
+            ),
+            store,
+            no_cache=body.no_cache,
+        )
 
 
 @router.post("/projects/{project_id}/semantic", status_code=202)
 def semantic_start(project_id: str, body: SemanticBody, request: Request):
     services, info = _project(request, project_id)
+    _check_code_semantic_gate(body.targets, body.code_semantic_mode, body.code_semantic_consent, body.transport)
     # `dedup` chỉ chạy trên máy (gộp khái niệm trùng), không gửi gì cho model nên không đòi bật AI.
     if body.targets != "dedup" and not services.registry.ai_settings(project_id)["enabled"]:
         raise ApiError(403, "ai_disabled", "Chưa bật phân tích bằng AI cho dự án này")
@@ -161,11 +223,15 @@ def semantic_start(project_id: str, body: SemanticBody, request: Request):
             raise ApiError(409, "not_indexed", "Dự án chưa được lập chỉ mục")
         prs = [] if _needs_gh(body) else _prs(body, store, info)
     transport: DirectTransport | LlmQueue
+    require_loopback = body.targets == "code_semantic" and body.code_semantic_mode == "local_full"
     if body.transport.kind == "direct":
         env_cost = os.environ.get("NEXGRAPH_COST_LEDGER", "").strip().lower() in ("1", "true", "yes", "on")
         cost_path = (info.graph_db.parent / "cost.json") if (body.transport.track_cost or env_cost) else None
         try:
-            check_base_url(body.transport.base_url)
+            if require_loopback:
+                check_loopback_base_url(body.transport.base_url)
+            else:
+                check_base_url(body.transport.base_url)
             transport = DirectTransport(
                 body.transport.base_url,
                 body.transport.api_key,
@@ -174,17 +240,27 @@ def semantic_start(project_id: str, body: SemanticBody, request: Request):
                 cost_ledger_path=cost_path,
                 auto_record_cost=False,
                 cost_target=body.targets,
+                require_loopback=require_loopback,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_url", str(exc)) from exc
     else:
         transport = LlmQueue()
-    work = make_work(graph_db=info.graph_db, src=_sources(services, info),
-                     req=SemanticRequest(body.targets, body.max_tokens_budget, prs,
-                                         body.no_cache),
-                     transport=transport,
-                     on_written=lambda: services.bus.publish({"type": "graph_updated", "project_id": project_id}),
-                     load_prs=_load_prs(info) if _needs_gh(body) else None)
+    work = make_work(
+        graph_db=info.graph_db,
+        src=_sources(services, info),
+        req=SemanticRequest(
+            body.targets,
+            body.max_tokens_budget,
+            prs,
+            body.no_cache,
+            code_semantic_mode=body.code_semantic_mode,
+            code_semantic_consent=body.code_semantic_consent,
+        ),
+        transport=transport,
+        on_written=lambda: services.bus.publish({"type": "graph_updated", "project_id": project_id}),
+        load_prs=_load_prs(info) if _needs_gh(body) else None,
+    )
     holder: dict = {}
 
     def tracked(ctx):
@@ -230,3 +306,71 @@ def llm_answer(job_id: str, chunk_id: str, body: AnswerBody, request: Request) -
     if status == "unknown":
         raise ApiError(404, "unknown_chunk", f"Không có khối {chunk_id} đang chờ")
     return {"accepted": True}
+
+
+@router.get("/projects/{project_id}/semantic/narrative")
+def semantic_narrative_cached(
+    project_id: str,
+    request: Request,
+    target: Annotated[NarrativeTarget, Query()] = "overview_narrative",
+    lang: Annotated[Literal["vi", "en"], Query()] = "vi",
+    commit_sha: Annotated[str | None, Query(max_length=64)] = None,
+) -> dict:
+    """Đọc bản tường thuật đã lưu theo `commit_sha` (0 gọi LLM)."""
+    _services, info = _project(request, project_id)
+    with closing(open_graph_readonly(info.graph_db)) as conn:
+        store = GraphStore(conn)
+        if not store.has_published_graph():
+            raise ApiError(409, "not_indexed", "Dự án chưa được lập chỉ mục")
+        source = SourcePolicy(info.path, store.last_exclude())
+        cached = get_cached_narrative(store, info.path, target, lang=lang, commit_sha=commit_sha, source=source)
+        return {"cached": cached is not None, "narrative": cached}
+
+
+@router.post("/projects/{project_id}/semantic/narrative")
+def semantic_narrative_run(project_id: str, body: NarrativeBody, request: Request) -> dict:
+    """Sinh tường thuật AI tùy chọn (tắt mặc định) có kiểm chứng trích dẫn trên SQLite (W3.6)."""
+    services, info = _project(request, project_id)
+    if not services.registry.ai_settings(project_id)["enabled"]:
+        raise ApiError(403, "ai_disabled", "Chưa bật phân tích bằng AI cho dự án này")
+    transport: DirectTransport | None = None
+    if body.transport is not None:
+        env_cost = os.environ.get("NEXGRAPH_COST_LEDGER", "").strip().lower() in ("1", "true", "yes", "on")
+        cost_path = (info.graph_db.parent / "cost.json") if (body.transport.track_cost or env_cost) else None
+        try:
+            check_base_url(body.transport.base_url)
+            transport = DirectTransport(
+                body.transport.base_url,
+                body.transport.api_key,
+                body.transport.model,
+                provider=body.transport.provider,
+                cost_ledger_path=cost_path,
+                auto_record_cost=True,
+                cost_target=body.target,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_url", str(exc)) from exc
+    with closing(open_graph_readonly(info.graph_db)) as conn:
+        store = GraphStore(conn)
+        if not store.has_published_graph():
+            raise ApiError(409, "not_indexed", "Dự án chưa được lập chỉ mục")
+        source = SourcePolicy(info.path, store.last_exclude())
+        try:
+            return generate_narrative(
+                store,
+                info.path,
+                body.target,
+                transport=transport,
+                lang=body.lang,
+                no_cache=body.no_cache,
+                commit_sha=body.commit_sha,
+                max_tokens_budget=body.max_tokens_budget,
+                source=source,
+                graph_db=info.graph_db,
+            )
+        except GraphWriteBusy as exc:
+            raise ApiError(409, "index_running", "Dự án đang được lập chỉ mục, thử lại khi xong") from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        except ChunkError as exc:
+            raise ApiError(502, "llm_error", str(exc)) from exc

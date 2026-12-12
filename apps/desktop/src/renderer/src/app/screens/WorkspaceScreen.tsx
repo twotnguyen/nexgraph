@@ -335,7 +335,7 @@ export function WorkspaceScreen({
               <WorkspaceMainViews
                 projectId={project.project_id} projectName={project.name} revision={projectState.revision} hidden={hidden} tab={editorTabs.tab}
                 openSeq={editorTabs.openSeq} pagesStatus={projectState.pagesStatus} hasPages={projectState.hasPages}
-                archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId} focus={graph.focus} highlights={graph.highlights}
+                archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId} focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
                 overlay={graph.overlay} notice={graph.notice} selected={graph.selected} menu={graph.menu}
                 files={editorTabs.files} multiBuffers={editorTabs.multiBuffers} previewFile={editorTabs.previewFile}
                 previewSide={editorTabs.previewSide} previewSideShown={editorTabs.previewSideShown}

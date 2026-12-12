@@ -448,7 +448,7 @@ def _build_thin_parser() -> argparse.ArgumentParser:
     imp.add_argument("--exclude-hubs", action="store_true")
     _add_json_flag(imp)
 
-    exp = sub.add_parser("export", help="Xuất đồ thị ra tệp (json, markdown, html, graphml, cypher, svg, wiki, obsidian, callflow_html...)")
+    exp = sub.add_parser("export", help="Xuất đồ thị ra tệp (json, markdown, html, graphml, cypher, svg, wiki, obsidian, callflow_html, mermaid, svg_deterministic...)")
     exp.add_argument("format", type=str)
     exp.add_argument("--project", type=Path, default=Path("."))
     exp.add_argument("--data-dir", type=Path, default=None)
@@ -674,7 +674,8 @@ def _thin_export(args: argparse.Namespace) -> int:
         except (ValueError, KeyError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
-    payload = {"status": "ok", "format": args.format, "files": res.files, "truncated": res.truncated}
+    payload = {"status": "ok", "format": args.format, "files": res.files, "truncated": res.truncated,
+               "collapsed_edges": res.collapsed_edges}
     _emit(payload, "\n".join(res.files), args.as_json)
     return 0
 

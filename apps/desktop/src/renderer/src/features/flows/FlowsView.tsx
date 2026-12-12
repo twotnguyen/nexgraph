@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { FlowDetail, FlowKind, FlowList as FlowListType, GraphEdge } from '@nexgraph/contracts/graph-types'
+import type { EdgeControlLabel, FlowDetail, FlowKind, FlowList as FlowListType, FlowStep, GraphEdge } from '@nexgraph/contracts/graph-types'
 import type { HighlightKind } from '../graph/kindStyle'
 import { tr, vi } from '../../i18n/strings'
 import { useDebounced } from '../../shared/lib/useDebounced'
@@ -11,6 +11,15 @@ import { FlowList } from './FlowList'
 import { FlowPlayer } from './FlowPlayer'
 import { FlowStepPanel } from './FlowStepPanel'
 
+type OrderedStep = FlowStep & {
+  call_order?: number | null
+  control_label?: EdgeControlLabel | null
+  repeat_count?: number
+  edge_type?: string | null
+  confidence?: GraphEdge['confidence'] | null
+  confidence_score?: number | null
+}
+
 interface Props {
   projectId: string
   revision?: number
@@ -20,6 +29,15 @@ interface Props {
   /** Đổi mỗi lần nơi khác yêu cầu mở luồng, để mở lại cùng `initialFlowId` vẫn chọn lại nó. */
   openRequest?: number
   onSelectedFlowChange?: (id?: number) => void
+}
+
+const formatFlowEdgeLabel = (step: OrderedStep, baseType: string): string => {
+  const parts: string[] = []
+  if (step.call_order != null) parts.push(`#${step.call_order + 1}`)
+  parts.push(baseType)
+  if (step.control_label) parts.push(step.control_label)
+  if (step.repeat_count && step.repeat_count > 1) parts.push(`×${step.repeat_count}`)
+  return parts.join(' · ')
 }
 
 export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, initialFlowId, openRequest, onSelectedFlowChange }: Props) {
@@ -156,7 +174,7 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
     }
   }, [projectId, detail, stepIndex])
 
-  // Tạo overlay và highlights cho GraphCanvas
+  // Tạo overlay và highlights cho GraphCanvas (kèm nhãn thứ tự thực thi & control_label W3.4).
   const overlay = useMemo(() => {
     if (!detail || detail.steps.length === 0) return null
     const nodesById = new Map(detail.steps.map((s) => [
@@ -164,19 +182,22 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
       s.display_label ? { ...s.node, label: s.display_label } : s.node
     ]))
     const edges: GraphEdge[] = []
-    detail.steps.forEach((s, idx) => {
+    detail.steps.forEach((rawStep, idx) => {
+      const s = rawStep as OrderedStep
       const caller = s.caller && nodesById.get(s.caller)
       if (caller && (s.line != null || s.node.kind === 'route' || caller.kind === 'route')) {
-        const edgeType = s.node.kind === 'route' ? 'HTTP_CALLS' : caller.kind === 'route' ? 'HANDLES' : 'CALLS'
+        const baseType = s.edge_type ?? (s.node.kind === 'route' ? 'HTTP_CALLS' : caller.kind === 'route' ? 'HANDLES' : 'CALLS')
         edges.push({
           id: idx,
           source: caller.id,
           target: s.node.id,
-          type: edgeType,
+          type: formatFlowEdgeLabel(s, baseType),
           subtype: null,
-          confidence: 'EXTRACTED',
-          confidence_score: 1.0,
+          confidence: s.confidence ?? 'EXTRACTED',
+          confidence_score: s.confidence_score ?? 1.0,
           origin: 'ast',
+          call_order: s.call_order ?? null,
+          control_label: s.control_label ?? null,
           evidence: caller.file && s.line != null ? {
             file: caller.file,
             line: s.line,
@@ -199,6 +220,24 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
       }
     })
     return h
+  }, [detail, stepIndex])
+
+  const stepRationale = useMemo(() => {
+    if (!detail) return null
+    const step = detail.steps[stepIndex] as OrderedStep | undefined
+    if (!step) return null
+    const targetName = step.display_label ?? step.node.label
+    const extras: string[] = []
+    if (step.control_label) extras.push(step.control_label)
+    if (step.repeat_count && step.repeat_count > 1) extras.push(`×${step.repeat_count}`)
+    const suffix = extras.length > 0 ? ` · ${extras.join(' · ')}` : ''
+    if (!step.caller) {
+      return `${tr('Điểm vào luồng: {name}', { name: targetName })}${suffix}`
+    }
+    const callerStep = detail.steps.find((item) => item.node.id === step.caller)
+    const callerName = step.caller_label ?? callerStep?.display_label ?? callerStep?.node.label ?? step.caller.split('::').pop()?.split('#')[0] ?? step.caller
+    const loc = step.line != null ? ` (L${step.line})` : ''
+    return `${callerName} → ${targetName}${loc}${suffix}`
   }, [detail, stepIndex])
 
   const handleSelectFlow = useCallback((id: number) => {
@@ -257,6 +296,7 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
               count={detail.steps.length}
               index={stepIndex}
               onChange={setStepIndex}
+              rationale={stepRationale}
             />
           </>
         )}

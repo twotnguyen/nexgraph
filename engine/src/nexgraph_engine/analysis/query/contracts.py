@@ -9,7 +9,7 @@ import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nexgraph_engine.analysis.arch.builder import UnknownBlock, build_view
+from nexgraph_engine.analysis.arch.builder import UnknownBlock, build_view, synced_community_names
 from nexgraph_engine.analysis.arch.evidence import evidence_items
 from nexgraph_engine.analysis.changes.model import read_changes
 from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
@@ -24,13 +24,59 @@ from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, has_words
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.analysis.changes.freshness import freshness
 from nexgraph_engine.storage.store.graph_store import GraphStore
-from nexgraph_engine.storage.store.json_v1 import edge_json, node_json
-from nexgraph_engine.storage.store.models import Hyperedge
+from nexgraph_engine.storage.store.json_v1 import edge_json as _edge_json_base
+from nexgraph_engine.storage.store.json_v1 import node_json as _node_json_base
+from nexgraph_engine.storage.store.models import Hyperedge, Node, StoredEdge
 from nexgraph_engine.storage.store.search import build_match_query, search
 
 MAX_CODE_LINES = 2000
 MAX_CODE_FILE_BYTES = 2 * 1024 * 1024  # 2 MB — chặn OOM khi đọc tệp quá lớn qua /code (ENG-06)
 CONVERTED_LANGUAGES = ("docx", "xlsx", "pdf", "html")  # HTML index qua bản Markdown: đọc lại cùng bản để khớp dòng
+
+
+def node_json(n: Node) -> dict:
+    """JSON v1 của nút kèm `community_id`/`community_label` (None ở tầng không có store).
+
+    Giữ nguyên khoá cũ `community` của `json_v1`; các hàm có `store` điền cộng đồng thật
+    qua `_node_dicts` (từ `ma_khoi` + `synced_community_names`, tôn trọng `nhan_cum`).
+    """
+    return {**_node_json_base(n), "community_id": None, "community_label": None}
+
+
+def edge_json(se: StoredEdge) -> dict:
+    """JSON v1 của cạnh; `call_order`/`control_label` do `json_v1` phát, chỉ bổ sung khi thiếu."""
+    out = _edge_json_base(se)
+    out.setdefault("call_order", se.edge.call_order)
+    out.setdefault("control_label", se.edge.control_label)
+    return out
+
+
+def _node_dicts(store: GraphStore, nodes: list[Node], source: SourcePolicy | None = None) -> list[dict]:
+    """`node_json` cho cả danh sách, điền `community_id`/`community_label` thật từ `ma_khoi`.
+
+    Khi có `source`: cộng đồng chứa tệp bị chính sách loại thì che nhãn thành None
+    (khán giả model không thấy tên cụm dựng từ nguồn bị loại).
+    """
+    members: dict[str, int] = {}
+    for nid, cid in store.conn.execute("SELECT id_nut, ma_khoi FROM nut WHERE ma_khoi IS NOT NULL"):
+        members[nid] = int(cid)
+    names = synced_community_names(store.conn) if members else {}
+    masked: set[int] = set()
+    if source is not None:
+        for cid in set(members.values()):
+            paths = [r[0] for r in store.conn.execute(
+                "SELECT DISTINCT t.duong_dan_tuong_doi FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+                " WHERE n.ma_khoi = ?", (cid,))]
+            if any(not source.allows(p) for p in paths):
+                masked.add(cid)
+    out: list[dict] = []
+    for n in nodes:
+        d = node_json(n)
+        cid = members.get(n.id)
+        d["community_id"] = cid
+        d["community_label"] = names.get(cid) if cid is not None and cid not in masked else None
+        out.append(d)
+    return out
 
 
 def hyperedge_json(he: Hyperedge) -> dict:
@@ -70,13 +116,13 @@ def stats_json(store: GraphStore, root: Path, sources_dir: Path | None = None,
     }
 
 
-def get_node_json(store: GraphStore, node_id: str) -> dict:
+def get_node_json(store: GraphStore, node_id: str, *, source: SourcePolicy | None = None) -> dict:
     node = store.get_node(node_id)
     if node is None:
         raise ApiError(404, "unknown_node", f"Không có nút {node_id}")
     hyperedges = [hyperedge_json(he) for he in store.list_hyperedges(node_ids=[node.id])]
     return {
-        **node_json(node),
+        **_node_dicts(store, [node], source)[0],
         "hyperedge_count": len(hyperedges),
         "hyperedges": hyperedges,
     }
@@ -90,12 +136,12 @@ def parse_edge_types(names) -> set[EdgeType]:
 
 
 def neighbors_json(store: GraphStore, node: str, types: set[EdgeType] | None, direction: str, depth: int,
-                   limit: int) -> dict:
+                   limit: int, *, source: SourcePolicy | None = None) -> dict:
     try:
         hood = store.neighbors(node, types=types, direction=direction, depth=depth, limit=limit)  # type: ignore[arg-type]
     except KeyError as exc:
         raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
-    return {"nodes": [node_json(n) for n in hood.nodes], "edges": [edge_json(e) for e in hood.edges],
+    return {"nodes": _node_dicts(store, hood.nodes, source), "edges": [edge_json(e) for e in hood.edges],
             "truncated": hood.truncated, "total": hood.total}
 
 
@@ -204,7 +250,7 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
             "truncated": truncated}
 
 
-def search_json(store: GraphStore, q: str, kinds, limit: int) -> list[dict]:
+def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourcePolicy | None = None) -> list[dict]:
     if not q.strip():
         raise ApiError(400, "bad_param", "Cần ít nhất một từ để tìm kiếm")
     try:
@@ -218,7 +264,8 @@ def search_json(store: GraphStore, q: str, kinds, limit: int) -> list[dict]:
         # Truy vấn chỉ gồm ký tự đặc biệt FTS5 (`"`, `*`, `()`…): trả rỗng 200 OK thay vì HTTP 400.
         return []
     hits = search(store.conn, q, kinds=wanted, limit=limit)
-    return [{"node": node_json(n), "score": score} for n, score in hits]
+    nodes_by_id = {d["id"]: d for d in _node_dicts(store, [n for n, _ in hits], source)}
+    return [{"node": nodes_by_id[n.id], "score": score} for n, score in hits]
 
 
 def architecture_json(conn, parent: str | None) -> dict:
@@ -249,15 +296,18 @@ def evidence_json(conn, from_: str, to: str, limit: int) -> list[dict]:
     } for it in items]
 
 
-def changes_json(store, root, *, include_http: bool = True) -> dict:
+def changes_json(store, root, *, include_http: bool = True, source: SourcePolicy | None = None) -> dict:
     cs = read_changes(root, store)
     report = analyze(store.conn, cs, include_http=include_http)
+    changed = _node_dicts(store, list(report.changed_nodes), source)
+    impacted = _node_dicts(store, [i.node for i in report.impacted], source)
     return {
         "base": cs.base, "base_commit": cs.base_commit, "note": cs.note,
         "changed_files": [{"path": f.path, "status": f.status, "old_path": f.old_path} for f in cs.files],
-        "changed_nodes": [node_json(n) for n in report.changed_nodes],
-        "impacted": [{"node": node_json(i.node), "score": i.score, "hops": i.hops} for i in report.impacted],
-        "tests": [node_json(n) for n in report.tests],
-        "test_gaps": [node_json(n) for n in report.test_gaps],
+        "changed_nodes": changed,
+        "impacted": [{"node": node, "score": i.score, "hops": i.hops}
+                     for node, i in zip(impacted, report.impacted, strict=True)],
+        "tests": _node_dicts(store, list(report.tests), source),
+        "test_gaps": _node_dicts(store, list(report.test_gaps), source),
         "truncated": cs.truncated or report.truncated,
     }

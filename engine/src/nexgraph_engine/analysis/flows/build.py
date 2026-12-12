@@ -50,7 +50,7 @@ def load_adjacency(conn: sqlite3.Connection, *, include_http: bool = True) -> di
     WHERE c.loai_canh = 'CALLS'
       AND ns.loai_nut IN ('function', 'method') AND ns.la_kiem_thu = 0
       AND nd.loai_nut IN ('function', 'method') AND nd.la_kiem_thu = 0
-    ORDER BY c.ma_nut_nguon, c.dong_bang_chung ASC, nd.id_nut ASC
+    ORDER BY c.ma_nut_nguon, COALESCE(c.thu_tu_goi, 2147483647) ASC, c.dong_bang_chung ASC, nd.id_nut ASC
     """
     adj: dict[int, list[tuple[int, int]]] = {}
     for r in conn.execute(sql):
@@ -344,7 +344,7 @@ def update_flows(store: GraphStore, root: Path, before: FlowsBefore, files: Iter
             " WHERE c.ma_nut_nguon = ? AND c.loai_canh = 'CALLS'"
             " AND ns.loai_nut IN ('function', 'method') AND ns.la_kiem_thu = 0"
             " AND nd.loai_nut IN ('function', 'method') AND nd.la_kiem_thu = 0"
-            " ORDER BY c.dong_bang_chung ASC, nd.id_nut ASC", (pk,))]
+            " ORDER BY COALESCE(c.thu_tu_goi, 2147483647) ASC, c.dong_bang_chung ASC, nd.id_nut ASC", (pk,))]
         if include_http:
             out.extend((r[0], r[1]) for r in conn.execute(
                 "SELECT c.ma_nut_dich, c.dong_bang_chung FROM canh c"

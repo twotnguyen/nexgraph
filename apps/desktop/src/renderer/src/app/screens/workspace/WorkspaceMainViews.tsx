@@ -1,4 +1,5 @@
-import type { ArchPattern, ExportFormat, ExportScope, GraphNode } from '@nexgraph/contracts/graph-types'
+import { useState } from 'react'
+import type { ArchPattern, Changes, ExportFormat, ExportScope, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
@@ -43,6 +44,7 @@ interface WorkspaceMainViewsProps {
   flowId?: number
   focus: string | null
   highlights: Record<string, HighlightKind>
+  changes?: Changes | null
   overlay: Overlay | null
   notice: Message | null
   selected: GraphNode | null
@@ -100,6 +102,7 @@ interface WorkspaceMainViewsProps {
 
 /** Nội dung thẻ vùng giữa (đồ thị, kiến trúc, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer và toast phản hồi). */
 export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
+  const [graphEdges, setGraphEdges] = useState<GraphEdge[]>([])
   return (
     <>
       {p.tab === 'pages' && p.pagesStatus && p.hasPages && (
@@ -110,11 +113,12 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       )}
       {p.tab === 'arch' && (
         <ArchitectureCanvas key={`${p.archParent ?? 'root'}:${p.openSeq}`} projectId={p.projectId} revision={p.revision}
+          changes={p.changes}
           initialParent={p.archParent} onParentChange={p.onArchContextChange} onOpenNode={p.onOpenNodeId}
           onOpenCode={p.onOpenCode} onOpenProjects={p.onOpenProjects}
           pattern={p.archPattern} initialLayerId={p.archLayerId} onLayerChange={p.onArchLayerChange} />
       )}
-      {p.tab === 'map' && <MapView projectId={p.projectId} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onOpenArch={p.onOpenArch} />}
+      {p.tab === 'map' && <MapView projectId={p.projectId} revision={p.revision} changes={p.changes} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onOpenArch={p.onOpenArch} />}
       {p.tab === 'flows' && (
         <FlowsView projectId={p.projectId} revision={p.revision} initialFlowId={p.flowId} openRequest={p.openSeq}
           onSelectedFlowChange={p.onFlowContextChange} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
@@ -130,9 +134,11 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
             overlay={p.overlay} onClearOverlay={p.onClearOverlay}
             onPaneClick={p.onClearSelected}
             onBackToRoot={p.onBackToRoot}
+            onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
+            onEdgesLoaded={setGraphEdges}
             insetRight={p.selected ? 312 : 0} />
           {p.notice && <p role="status" className="path-notice">{msgText(p.notice)}</p>}
-          {p.selected && <NodeInspector node={p.selected} onOpenCode={p.onOpenCode} projectId={p.projectId} onOpenNode={p.onOpenNode} onClose={p.onClearSelected} />}
+          {p.selected && <NodeInspector node={p.selected} onOpenCode={p.onOpenCode} projectId={p.projectId} edges={graphEdges} onOpenNode={p.onOpenNode} onClose={p.onClearSelected} />}
           {p.menu && (
             <NodeContextMenu node={p.menu.node} x={p.menu.x} y={p.menu.y} onClose={p.onCloseNodeMenu}
               onFindPath={p.onFindPathFrom}

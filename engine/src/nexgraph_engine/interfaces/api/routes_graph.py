@@ -60,10 +60,14 @@ def stats(project_id: str, request: Request) -> dict:
                           out_dir=storage_dir)
 
 
+def _model_source(request: Request, store: GraphStore, info: ProjectInfo) -> SourcePolicy | None:
+    return SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+
+
 @router.get("/nodes/{node_id:path}")
 def get_node(project_id: str, node_id: str, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
-        return model_payload(request, store, info, get_node_json(store, node_id))
+        return model_payload(request, store, info, get_node_json(store, node_id, source=_model_source(request, store, info)))
 
 
 @router.get("/neighbors")
@@ -77,7 +81,8 @@ def neighbors(project_id: str, request: Request, node: str = Query(...), types: 
         model = ModelGraph(store, info.path)
         if not model.allows_node(node):
             raise protected_source()
-        return model.filter(neighbors_json(store, node, wanted, direction, depth, limit))
+        source = SourcePolicy(info.path, store.last_exclude())
+        return model.filter(neighbors_json(store, node, wanted, direction, depth, limit, source=source))
 
 
 @router.get("/code")
@@ -95,5 +100,5 @@ def code(project_id: str, request: Request, file: str = Query(...), start: int |
 def search_nodes(project_id: str, request: Request, q: str = Query(...), kinds: str | None = None,
                  limit: int = Query(20, ge=1, le=100)) -> list[dict]:
     with open_store(request, project_id) as (store, info):
-        hits = search_json(store, q, kinds.split(",") if kinds else None, limit)
+        hits = search_json(store, q, kinds.split(",") if kinds else None, limit, source=_model_source(request, store, info))
         return model_payload(request, store, info, hits)

@@ -32,7 +32,7 @@ from nexgraph_engine.adapters.graphify.llm import (
 )
 
 from nexgraph_engine.analysis.semantic.chunks import Chunk
-from nexgraph_engine.analysis.semantic.url_guard import validate_provider_url
+from nexgraph_engine.analysis.semantic.url_guard import validate_loopback_url, validate_provider_url
 
 ProviderKind = Literal["openai_compat", "anthropic", "gemini"]
 PROVIDERS: tuple[str, ...] = ("openai_compat", "anthropic", "gemini")
@@ -79,6 +79,13 @@ def check_base_url(base_url: str) -> str:
     if not url or not provider_base_url_ok(url, "direct", warn=False):
         raise ValueError("base_url phải là http(s)://")
     return validate_provider_url(url)
+
+
+def check_loopback_base_url(base_url: str) -> str:
+    url = base_url.strip().rstrip("/")
+    if not url or not provider_base_url_ok(url, "direct", warn=False):
+        raise ValueError("base_url phải là http(s)://")
+    return validate_loopback_url(url)
 
 
 def _normalize_gemini_model(model: str) -> str:
@@ -275,10 +282,12 @@ class DirectTransport:
         price_table: Mapping[str, Any] | None = None,
         auto_record_cost: bool = True,
         cost_target: str = "",
+        require_loopback: bool = False,
     ) -> None:
         if provider not in PROVIDERS:
             raise ValueError(f"Provider không được hỗ trợ: {provider!r}; cho phép: {', '.join(PROVIDERS)}")
-        self.base_url = check_base_url(base_url)
+        self.require_loopback = bool(require_loopback)
+        self.base_url = check_loopback_base_url(base_url) if self.require_loopback else check_base_url(base_url)
         self.provider: ProviderKind = provider
         self.model = _normalize_gemini_model(model) if provider == "gemini" else model
         self.timeout = timeout
@@ -293,6 +302,8 @@ class DirectTransport:
         return f"DirectTransport(provider={self.provider!r}, base_url={self.base_url!r}, model={self.model!r})"
 
     def _post_json(self, url: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        if self.require_loopback:
+            check_loopback_base_url(url)
         request = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),

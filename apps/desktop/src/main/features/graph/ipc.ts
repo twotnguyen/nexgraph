@@ -1,7 +1,8 @@
 import { app, dialog } from 'electron'
 import type {
   AnswerRating, ArchDeltaOptions, AskOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
-  MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, SourceAddOptions, VerifyOptions
+  MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, SourceAddOptions, TopoOrderDirection,
+  VerifyOptions
 } from '@nexgraph/contracts/graph-types'
 import { EngineApiError } from '../../platform/engine/api'
 import type { IpcContext } from '../../platform/ipc-context'
@@ -16,6 +17,14 @@ function sanitizeArchDeltaOpts(opts?: ArchDeltaOptions): ArchDeltaOptions | unde
   if (typeof opts.base === 'string' && opts.base.trim()) out.base = opts.base.trim().slice(0, 256)
   if (typeof opts.head === 'string' && opts.head.trim()) out.head = opts.head.trim().slice(0, 256)
   return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeTopoOrder(order: unknown, limit: unknown): { order: TopoOrderDirection; limit: number } {
+  if (order !== 'execution' && order !== 'build') {
+    throw new EngineApiError(400, 'bad_param', 'Thứ tự đọc phải là execution hoặc build')
+  }
+  const n = typeof limit === 'number' && Number.isFinite(limit) ? Math.floor(limit) : 200
+  return { order, limit: Math.min(2000, Math.max(1, n)) }
 }
 
 function sanitizeMemoryAddOpts(opts?: MemoryAddOptions): MemoryAddOptions | undefined {
@@ -100,6 +109,10 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:context', (pid: string, q: string, budget?: number) => api().context(pid, q, budget))
   on('graph:map', (pid: string, o?: { parent?: string; detail?: number }) => api().map(pid, o))
   on('graph:cycles', (pid: string, limit?: number) => api().cycles(pid, limit))
+  on('graph:topo-order', (pid: string, order: TopoOrderDirection, limit?: number) => {
+    const t = sanitizeTopoOrder(order, limit)
+    return api().topoOrder(pid, t.order, t.limit)
+  })
 
   // Nguồn ngoài thư mục (W6): engine kiểm URL (chỉ GitHub/GitLab khi clone; guard SSRF khi tải).
   on('sources:clone', async (url: string, opts?: CloneOptions) => ({ jobId: (await api().cloneProject(url, opts)).job_id }))

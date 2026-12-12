@@ -9,7 +9,7 @@ import { setTheme } from '../../shared/lib/useTheme'
 import { GraphPagesView } from './GraphPagesView'
 
 const status = (over: Partial<GraphPagesStatus> = {}): GraphPagesStatus => ({
-  dir: '/tmp/demo/.nexgraph', graph: true, tree: true, callflow: 'demo-callflow.html',
+  dir: '/tmp/demo/.nexgraph', graph: true, tree: true, callflow: 'demo-callflow.html', wiki: [],
   partition: 'nexgraph-pages', preload: 'file:///preload/graphPage.js', ...over
 })
 
@@ -183,5 +183,42 @@ describe('chế độ xem trang đồ thị', () => {
     expect(screen.getByRole('tab', { name: 'Graph' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: 'Tree' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: 'Call flow' })).toBeTruthy()
+  })
+
+  it('wiki rỗng: không có tab Wiki, giao diện cũ nguyên vẹn', () => {
+    render(<GraphPagesView projectId="pid-1" status={status({ wiki: [] })} revision={0} />)
+    expect(screen.queryByRole('tab', { name: 'Wiki' })).toBeNull()
+    expect(screen.queryByLabelText('Trang wiki')).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Đồ thị' }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('wiki không rỗng: tab Wiki mở trong cùng khung, chọn trang đổi src nhưng vẫn một khung', async () => {
+    const { container } = render(<GraphPagesView projectId="pid-1"
+      status={status({ wiki: ['demo-wiki/index.html', 'demo-wiki/auth.html'] })} revision={0} />)
+    expect(screen.getByRole('tab', { name: 'Wiki' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('tab', { name: 'Wiki' }))
+    expect(screen.getByRole('tab', { name: 'Wiki' }).getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelectorAll('webview')).toHaveLength(1)
+    expect(frame().getAttribute('src')).toBe('nxpage://pid-1/demo-wiki%2Findex.html')
+    expect(frame().getAttribute('partition')).toBe('nexgraph-pages')
+    expect(frame().getAttribute('preload')).toBe('file:///preload/graphPage.js')
+
+    await userEvent.selectOptions(screen.getByLabelText('Trang wiki'), 'demo-wiki/auth.html')
+    expect(container.querySelectorAll('webview')).toHaveLength(1)
+    expect(frame().getAttribute('src')).toBe('nxpage://pid-1/demo-wiki%2Fauth.html')
+  })
+
+  it('chỉ có wiki (không có trang đồ thị): mặc định mở trang wiki đầu tiên', () => {
+    render(<GraphPagesView projectId="pid-1"
+      status={status({ graph: false, tree: false, callflow: null, wiki: ['demo-wiki/index.html'] })} revision={0} />)
+    expect(screen.getByRole('tab', { name: 'Wiki' }).getAttribute('aria-selected')).toBe('true')
+    expect(frame().getAttribute('src')).toBe('nxpage://pid-1/demo-wiki%2Findex.html')
+  })
+
+  it('EN: tab Wiki và ô chọn trang wiki', async () => {
+    setLocale('en')
+    render(<GraphPagesView projectId="pid-1" status={status({ wiki: ['demo-wiki/index.html'] })} revision={0} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Wiki' }))
+    expect(screen.getByLabelText('Wiki page')).toBeTruthy()
   })
 })

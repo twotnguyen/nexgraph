@@ -78,3 +78,46 @@ def validate_provider_url(url: str) -> str:
         if reason is not None:
             raise ValueError(f"base_url trỏ vào {reason}: {host} → {address}")
     return url
+
+
+_STRICT_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_STRICT_LOOPBACK_IPS = frozenset({ipaddress.IPv4Address("127.0.0.1"), ipaddress.IPv6Address("::1")})
+
+
+def validate_loopback_url(url: str) -> str:
+    """Ràng buộc cứng cho chế độ `code_semantic` (`local_full`): CHỈ cho phép loopback cục bộ.
+
+    Không bao giờ bị bỏ qua bởi `NEXGRAPH_ALLOW_HTTP_PROVIDER`. Từ chối mọi host ngoài
+    `127.0.0.1`, `localhost`, `::1`, từ chối userinfo (`@`), tên miền giả (`localhost.evil.com`),
+    dải LAN (`192.168.*`), và kiểm tra DNS để mọi địa chỉ phân giải đều là loopback thật.
+    """
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Chế độ local_full yêu cầu base_url dạng http(s):// trên loopback cục bộ")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Chế độ local_full không cho phép thông tin đăng nhập trong URL")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("base_url thiếu host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("base_url có cổng không hợp lệ") from exc
+    if host not in _STRICT_LOOPBACK_HOSTS:
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            raise ValueError(
+                f"Chế độ local_full chỉ cho phép endpoint loopback cục bộ (127.0.0.1, localhost, ::1), không chấp nhận {host}"
+            ) from None
+        if literal not in _STRICT_LOOPBACK_IPS:
+            raise ValueError(
+                f"Chế độ local_full chỉ cho phép endpoint loopback cục bộ (127.0.0.1, localhost, ::1), không chấp nhận {host}"
+            )
+        return url
+    if host == "localhost":
+        port = port or (443 if parsed.scheme == "https" else 80)
+        addresses = _resolve(host, port)
+        if not addresses or not all(addr.is_loopback for addr in addresses):
+            raise ValueError("Hostname localhost không phân giải thuần về địa chỉ loopback")
+    return url

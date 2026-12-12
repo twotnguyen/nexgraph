@@ -145,3 +145,7 @@
 }
 
 .graph-pages-community-name { color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* W3.2: chọn trang wiki trong cùng khung nhúng nxpage:// */
+.graph-pages-wiki-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--color-border); font-size: 12.5px; color: var(--color-muted); }
+.graph-pages-wiki-bar select { margin-left: 6px; max-width: min(420px, 70vw); }

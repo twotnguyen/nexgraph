@@ -320,9 +320,9 @@ SOFTWARE.
 - Giấy phép: Apache-2.0. Bản đầy đủ và NOTICE ở `engine/third_party/coderag/`.
 - Dùng ở: `engine/src/nexgraph_engine/analysis/query/context.py` — port ý tưởng hợp nhất xếp hạng Reciprocal Rank Fusion (`retrieval/fusion.py`) và dựng ngữ cảnh theo ngân sách token (`context/builder.py`). Viết lại cho NexGraph, không chép nguyên mã.
 
-## Nguồn ý tưởng thiết kế Clean-room (MIT / Apache-2.0, v0.3.0–v0.3.1)
+## Nguồn ý tưởng thiết kế Clean-room (MIT / Apache-2.0, v0.3.0–v0.3.2)
 
-Các hạng mục dưới đây đều được thiết kế và viết mới hoàn toàn trên kiến trúc Tree-sitter + SQLite của NexGraph, tham khảo ý tưởng kiến trúc công khai từ các dự án giấy phép permissive:
+Các hạng mục dưới đây đều được thiết kế và viết mới hoàn toàn trên kiến trúc Tree-sitter + SQLite + Electron của NexGraph, tham khảo ý tưởng kiến trúc công khai từ các dự án giấy phép permissive:
 
 - **Treeweft** — Nguồn: https://github.com/Treeweft/treeweft · Commit: `14bc027387530624da9b2ceba4ed3cdf476523de` · Giấy phép: MIT, Copyright (c) 2026 Rodger Brennan · Dùng ở: `engine/src/nexgraph_engine/indexing/preflight.py` (ước lượng thời gian/RAM lập chỉ mục) và định dạng Markdown gọn cho MCP.
 - **codebase-memory-mcp** — Nguồn: https://github.com/DeusData/codebase-memory-mcp · Commit: `9a4da7a314833d8d965b74612e1f25fef5371861` · Giấy phép: MIT, Copyright (c) 2025 DeusData · Dùng ở: `engine/src/nexgraph_engine/indexing/routes/`, `analysis/global_graph/link.py`, `analysis/flows/build.py` và `analysis/impact/analyze.py` (ý tưởng liên kết xuyên dịch vụ `HTTP_CALLS`/`HANDLES` và chuẩn hóa đường dẫn URL).
@@ -330,6 +330,12 @@ Các hạng mục dưới đây đều được thiết kế và viết mới ho
 - **Graphiti** — Nguồn: https://github.com/getzep/graphiti · Commit: `a61333edfa14cc483365ed7dd1e287ae6096db6c` · Giấy phép: Apache-2.0 · Dùng ở: `engine/src/nexgraph_engine/analysis/memory/__init__.py` (mô hình bộ nhớ hai trục thời gian `valid_from_commit`, `invalid_at`, `expired_at`, `superseded_by`).
 - **code-graph-rag** — Nguồn: https://github.com/vitali87/code-graph-rag · Commit: `c43008407cfb3b35fd1859f39e625a0fb3b1c760` · Giấy phép: MIT, Copyright (c) 2025 Vitali Avagyan · Dùng ở: `engine/src/nexgraph_engine/analysis/changes/structural_delta.py` (kiểm tra bất biến cấu trúc sau chỉnh sửa: ký hiệu bị xóa, lời gọi treo, đổi chữ ký, vòng import mới).
 - **arch-viewer** — Nguồn: https://github.com/axumquant/arch-viewer · Commit: `5c2cdf1a9093f53f4ddf70480f426b7f4752090b` · Giấy phép: MIT, Copyright (c) 2026 AxumQuant · Dùng ở: `engine/src/nexgraph_engine/analysis/report/health.py` (điểm sức khỏe kiến trúc ngoại tuyến 0–100 và phân loại anti-pattern).
+- **diagram-design** — Nguồn: https://github.com/cathrynlavery/diagram-design · Commit: `0eeda75a708f419560d5e032693618bb9954f17b` · Giấy phép: MIT, Copyright (c) 2025 Cathryn Lavery · Dùng ở: `engine/src/nexgraph_engine/analysis/export/svg_deterministic.py` (bộ phát SVG tất định lưới trực giao 4px, ngân sách khối, kiểm hình học & a11y).
+- **gitdiagram** — Nguồn: https://github.com/ahmedkhaleel2004/gitdiagram · Commit: `dae121cd2e52ecf28f58a77b65e776ad5cd092a2` · Giấy phép: MIT, Copyright (c) 2024 Ahmed Khaleel · Dùng ở: `engine/src/nexgraph_engine/analysis/export/mermaid_arch.py` và `analysis/semantic/narrative.py` (xuất Mermaid tất định và tường thuật kiến trúc kiểm chứng).
+- **understand-anything** — Nguồn: https://github.com/Egonex-AI/Understand-Anything · Commit: `8ec75de1de8c9d2eef685d8d6cbc50782ad31fbb` · Giấy phép: MIT, Copyright (c) 2026 Yuxiang Lin & Infinite Universe, Inc. · Dùng ở: UX khám phá đồ thị (`Diff Overlay`, `Persona`, `Capability Lens`, `FlowPlayer`, tường thuật có trích dẫn kiểm chứng).
+- **RepoTrace** — Nguồn: https://github.com/somcpp/RepoTrace · Commit: `a7c7cc5aa02358c64e693f73d44fae5820d2b524` · Giấy phép: MIT, Copyright (c) 2026 RepoTrace Contributors · Dùng ở: UX tô sáng incoming/outgoing, Focus 1-click trên `GraphCanvas` và thứ tự đọc Topo 2 chiều (`analysis/query/topo.py`).
+- **codeview** — Nguồn: https://github.com/stonekey908/codeview · Commit: `56dc028bb46a60cd16286eeebbba0cbab1a498d1` · Giấy phép: MIT, Copyright (c) 2026 Nick Elias · Dùng ở: mở/thu gọn khối tại chỗ trên `ArchitectureCanvas` và thẻ tóm tắt có kiểm chứng bằng chứng.
+- **LightRAG** — Nguồn: https://github.com/HKUDS/LightRAG · Commit: `7169588d0a27f86d30e5de48c60301a899e61b93` · Giấy phép: MIT, Copyright (c) 2025 LightRAG Team · Dùng ở: thiết kế định tuyến model theo vai trò (Role-specific Model Routing) giữa model nền và model Chat/Sửa.
 
 ## Monaco Editor
 

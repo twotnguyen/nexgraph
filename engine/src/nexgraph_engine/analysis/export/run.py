@@ -23,7 +23,7 @@ os.environ.setdefault("GRAPHIFY_BACKEND", "none")  # không bao giờ để Grap
 
 ExportFormat = Literal[
     "html", "callflow_html", "obsidian", "wiki", "svg", "graphml", "cypher", "json", "markdown",
-    "canvas", "tree_html",
+    "canvas", "tree_html", "mermaid", "svg_deterministic",
 ]
 FORMATS: tuple[str, ...] = get_args(ExportFormat)
 TREE_HTML_TOP_K_EDGES = 12
@@ -41,6 +41,8 @@ _TARGETS = {
     "markdown": "{p}-GRAPH_REPORT.md",
     "canvas": "{p}.canvas",
     "tree_html": "{p}-tree.html",
+    "mermaid": "{p}-architecture.mmd",
+    "svg_deterministic": "{p}-architecture.svg",
 }
 
 
@@ -218,6 +220,21 @@ def export_graph(store: GraphStore, fmt: ExportFormat, scope: Scope, out_dir: Pa
 
 def _write(store: GraphStore, fmt: ExportFormat, scope: Scope, target: Path, project_name: str, gx,
            lang: str = "en", id_mode: Literal["nexgraph", "graphify"] = "nexgraph") -> tuple[bool, int]:
+    if fmt in ("mermaid", "svg_deterministic"):
+        from nexgraph_engine.analysis.arch.builder import build_view
+        from nexgraph_engine.analysis.export.mermaid_arch import render_mermaid_arch
+        from nexgraph_engine.analysis.export.svg_deterministic import render_deterministic_svg
+
+        parent = scope.value if scope.kind == "community" else None
+        view = build_view(store.conn, parent, commit_sha=_graph_commit(store))
+        if fmt == "mermaid":
+            target.write_text(render_mermaid_arch(view, project_name, lang=lang), encoding="utf-8")
+        else:
+            target.write_text(
+                render_deterministic_svg(view, project_name, conn=store.conn, lang=lang),
+                encoding="utf-8",
+            )
+        return False, 0
     bg = build_nx(store, scope, id_mode=id_mode)
     if fmt == "markdown":
         from nexgraph_engine.analysis.report.build import lessons_for_report, render_report_markdown

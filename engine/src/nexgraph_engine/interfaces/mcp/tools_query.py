@@ -11,6 +11,7 @@ from nexgraph_engine.analysis.query.context import build_context
 from nexgraph_engine.analysis.query.contracts import node_json, search_json
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.section import section_json
+from nexgraph_engine.analysis.query.topo import TopoOrder, topo_json
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
@@ -135,12 +136,27 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def search(query: str, kinds: list[str] | None = None, limit: int = 20) -> list[dict]:
         """Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá, xếp hạng giảm dần. kinds lọc theo NodeKind."""
-        return await rt.run("search", lambda s: search_json(s, query, kinds, max(1, min(limit, 100))))
+        return await rt.run("search", lambda s: search_json(
+            s, query, kinds, max(1, min(limit, 100)), source=SourcePolicy(rt.root, s.last_exclude())))
 
     @mcp.tool(annotations=READ_ONLY)
     async def find(query: str, kind: str | None = None, limit: int = 20) -> list[dict]:
         """Như search, lọc theo một loại nút (class, function, method, document...)."""
-        return await rt.run("find", lambda s: search_json(s, query, [kind] if kind else None, max(1, min(limit, 100))))
+        return await rt.run("find", lambda s: search_json(
+            s, query, [kind] if kind else None, max(1, min(limit, 100)),
+            source=SourcePolicy(rt.root, s.last_exclude())))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_reading_order(order: TopoOrder = "execution", limit: int = 100) -> dict:
+        """Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.
+
+        Mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.
+        """
+        def body(s: GraphStore) -> dict:
+            return topo_json(s, order=order, limit=max(1, min(limit, 2000)),
+                             source=SourcePolicy(rt.root, s.last_exclude()))
+
+        return await rt.run("get_reading_order", body)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_context(question: str, budget: int = 4000) -> dict:

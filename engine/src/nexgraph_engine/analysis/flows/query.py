@@ -131,6 +131,78 @@ def list_flows_json(
     }
 
 
+def _step_edge_meta(
+    conn: sqlite3.Connection,
+    pairs: list[tuple[int, int]],
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """Tra cứu `call_order`, `control_label`, `repeat_count`, `edge_type`, `confidence` cho từng bước gọi (W3.4)."""
+    meta: dict[tuple[int, int], dict[str, Any]] = {}
+    seen: set[tuple[int, int]] = set()
+    for caller_pk, callee_pk in pairs:
+        key = (caller_pk, callee_pk)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows = conn.execute(
+            "SELECT loai_canh, thu_tu_goi, nhan_dieu_khien, muc_tin_cay, diem_tin_cay"
+            " FROM canh"
+            " WHERE ma_nut_nguon = ? AND ma_nut_dich = ? AND loai_canh IN ('CALLS', 'HTTP_CALLS')"
+            " ORDER BY COALESCE(thu_tu_goi, 2147483647) ASC, dong_bang_chung ASC, ma_canh ASC",
+            (caller_pk, callee_pk),
+        ).fetchall()
+        if not rows:
+            # Cầu route <-HANDLES- handler trong luồng xuyên HTTP
+            rows = conn.execute(
+                "SELECT loai_canh, thu_tu_goi, nhan_dieu_khien, muc_tin_cay, diem_tin_cay"
+                " FROM canh"
+                " WHERE ma_nut_nguon = ? AND ma_nut_dich = ? AND loai_canh = 'HANDLES'"
+                " ORDER BY COALESCE(thu_tu_goi, 2147483647) ASC, dong_bang_chung ASC, ma_canh ASC",
+                (callee_pk, caller_pk),
+            ).fetchall()
+        if not rows:
+            continue
+        orders = [int(r[1]) for r in rows if r[1] is not None]
+        controls = [str(r[2]) for r in rows if r[2]]
+        first = rows[0]
+        meta[key] = {
+            "call_order": min(orders) if orders else None,
+            "control_label": controls[0] if controls else None,
+            "repeat_count": len(rows),
+            "edge_type": str(first[0]),
+            "confidence": str(first[3]),
+            "confidence_score": float(first[4]),
+        }
+    return meta
+
+
+def _step_payload(
+    *,
+    order: int,
+    depth: int,
+    node_obj: Any,
+    display_label: str,
+    caller_id: str | None,
+    caller_label: str | None,
+    line: int | None,
+    edge_meta: dict[str, Any] | None,
+) -> dict[str, Any]:
+    return {
+        "order": order,
+        "depth": depth,
+        "node": node_json(node_obj),
+        "display_label": display_label,
+        "caller": caller_id,
+        "caller_label": caller_label,
+        "line": line,
+        "call_order": edge_meta["call_order"] if edge_meta else None,
+        "control_label": edge_meta["control_label"] if edge_meta else None,
+        "repeat_count": edge_meta["repeat_count"] if edge_meta else 1,
+        "edge_type": edge_meta["edge_type"] if edge_meta else None,
+        "confidence": edge_meta["confidence"] if edge_meta else None,
+        "confidence_score": edge_meta["confidence_score"] if edge_meta else None,
+    }
+
+
 def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
     """Chi tiết một luồng cùng danh sách các bước."""
     row = store.conn.execute("SELECT * FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
@@ -155,21 +227,30 @@ def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
     caller_pks = [r["ma_nut_goi"] for r in step_rows if r["ma_nut_goi"] is not None]
     nodes_by_pk = dict(zip(node_pks, store.nodes_by_pk(node_pks), strict=True)) if node_pks else {}
     owners = _owners_by_pk(store.conn, [*node_pks, *caller_pks])
+    edge_meta = _step_edge_meta(
+        store.conn,
+        [(int(r["ma_nut_goi"]), int(r["ma_nut"])) for r in step_rows if r["ma_nut_goi"] is not None],
+    )
 
     steps = [
-        {
-            "order": r["thu_tu"],
-            "depth": r["do_sau"],
-            "node": node_json(nodes_by_pk[r["ma_nut"]]),
-            "display_label": _display_label(nodes_by_pk[r["ma_nut"]].label, owners.get(r["ma_nut"])),
-            "caller": r["caller_id"],
-            "caller_label": (
+        _step_payload(
+            order=r["thu_tu"],
+            depth=r["do_sau"],
+            node_obj=nodes_by_pk[r["ma_nut"]],
+            display_label=_display_label(nodes_by_pk[r["ma_nut"]].label, owners.get(r["ma_nut"])),
+            caller_id=r["caller_id"],
+            caller_label=(
                 _display_label(r["caller_nhan"], owners.get(r["ma_nut_goi"]))
                 if r["caller_nhan"]
                 else None
             ),
-            "line": r["dong_bang_chung"],
-        }
+            line=r["dong_bang_chung"],
+            edge_meta=(
+                edge_meta.get((int(r["ma_nut_goi"]), int(r["ma_nut"])))
+                if r["ma_nut_goi"] is not None
+                else None
+            ),
+        )
         for r in step_rows
     ]
 
@@ -216,20 +297,26 @@ def trace_from_json(store: GraphStore, node_id: str, *, include_http: bool = Tru
         "truncated": cut,
     }
 
+    edge_meta = _step_edge_meta(
+        store.conn,
+        [(s.caller_pk, s.pk) for s in raw_steps if s.caller_pk is not None],
+    )
+
     steps = [
-        {
-            "order": idx,
-            "depth": s.depth,
-            "node": node_json(nodes_map[s.pk]),
-            "display_label": _display_label(nodes_map[s.pk].label, owners.get(s.pk)),
-            "caller": nodes_map[s.caller_pk].id if s.caller_pk is not None and s.caller_pk in nodes_map else None,
-            "caller_label": (
+        _step_payload(
+            order=idx,
+            depth=s.depth,
+            node_obj=nodes_map[s.pk],
+            display_label=_display_label(nodes_map[s.pk].label, owners.get(s.pk)),
+            caller_id=nodes_map[s.caller_pk].id if s.caller_pk is not None and s.caller_pk in nodes_map else None,
+            caller_label=(
                 _display_label(nodes_map[s.caller_pk].label, owners.get(s.caller_pk))
                 if s.caller_pk is not None and s.caller_pk in nodes_map
                 else None
             ),
-            "line": s.line,
-        }
+            line=s.line,
+            edge_meta=edge_meta.get((s.caller_pk, s.pk)) if s.caller_pk is not None else None,
+        )
         for idx, s in enumerate(raw_steps)
     ]
 

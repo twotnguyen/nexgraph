@@ -20,4 +20,4 @@ def edge_json(se: StoredEdge) -> dict:
     evidence = {"file": se.file, "line": e.line, "col": e.col} if e.line is not None else None
     return {"id": se.id, "source": e.source, "target": e.target, "type": e.type.value, "subtype": e.subtype,
             "confidence": e.confidence.value, "confidence_score": e.confidence_score, "origin": e.origin.value,
-            "evidence": evidence}
+            "evidence": evidence, "call_order": e.call_order, "control_label": e.control_label}

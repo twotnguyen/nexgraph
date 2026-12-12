@@ -195,7 +195,8 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
             if not raw:
                 raise ToolError("Cần label hoặc node_id")
             node: str = raw
-            return rt.run_sync("get_node", lambda s: get_node_json(s, node), (node,))
+            return rt.run_sync(
+                "get_node", lambda s: get_node_json(s, node, source=SourcePolicy(rt.root, s.last_exclude())), (node,))
 
         return await offload("get_node", work)
 
@@ -242,6 +243,7 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                     return {"nodes": [node_json(found)], "edges": [], "truncated": False, "total": 1}
                 hood = neighbors_json(
                     s, node, wanted, direction, max(1, min(depth, 3)), max(1, min(limit, 2000)),
+                    source=SourcePolicy(rt.root, s.last_exclude()),
                 )
                 return _trim_neighbors_to_budget(hood, node, int(token_budget))
 
@@ -253,7 +255,8 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     async def get_callers(node_id: str, depth: int = 1, limit: int = 200) -> dict:
         """Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3."""
         return await rt.run("get_callers", lambda s: neighbors_json(
-            s, node_id, {EdgeType.CALLS}, "in", max(1, min(depth, 3)), max(1, min(limit, 2000))), (node_id,))
+            s, node_id, {EdgeType.CALLS}, "in", max(1, min(depth, 3)), max(1, min(limit, 2000)),
+            source=SourcePolicy(rt.root, s.last_exclude())), (node_id,))
 
     @mcp.tool(annotations=READ_ONLY)
     async def tests_for(node_id: str) -> list[dict]:

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphNode, TourStep } from '@nexgraph/contracts/graph-types'
 import { installNexgraph } from '../../test-utils'
 import { setLocale } from '../../shared/lib/locale'
+import { setPersona } from '../../shared/lib/persona'
 import { TourPanel } from './TourPanel'
 
 const node = (id: string): GraphNode => ({ id, kind: 'file', label: id, qualified_name: id, language: null, file: id, line_start: null, line_end: null,
@@ -23,7 +24,7 @@ const setup = (tour: (p: string) => Promise<{ steps: TourStep[] }>) => {
 }
 
 describe('TourPanel', () => {
-  afterEach(() => setLocale('vi'))
+  afterEach(() => { setLocale('vi'); setPersona('deep') })
 
   it('DESK-LANG: tải tour theo ngôn ngữ giao diện và tải lại khi đổi ngôn ngữ', async () => {
     setLocale('vi')
@@ -74,5 +75,29 @@ describe('TourPanel', () => {
   it('lỗi tải: role=alert', async () => {
     setup(vi.fn(async () => { throw { code: 'not_indexed', message: 'Chưa lập chỉ mục' } }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Chưa lập chỉ mục')
+  })
+
+  it('Wave 3: nút mở bảng Topo và thẻ Giải thích bằng AI (chưa bấm thì chưa gọi narrative)', async () => {
+    const { api } = installNexgraph({ graph: { tour: vi.fn(async () => ({ steps })) } })
+    render(<TourPanel projectId="p1" projectName="demo" {...handlers()} />)
+    await screen.findByText('Tham quan demo · 3 bước')
+    expect(api.semantic.narrative).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Thứ tự đọc Topo' }))
+    expect(await screen.findByText('Chưa có nút để sắp xếp thứ tự đọc.')).toBeInTheDocument()
+    expect(api.graph.topoOrder).toHaveBeenCalledWith('p1', 'execution', 200)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Giải thích bằng AI' }))
+    await waitFor(() => expect(api.semantic.narrative).toHaveBeenCalledWith('p1', 'tour_narrative', { lang: 'vi', noCache: false }))
+  })
+
+  it('Wave 3: persona Tổng quan lọc bước theo kind, giữ các bước entry/community/hub', async () => {
+    setPersona('overview')
+    const withTests: TourStep[] = [...steps,
+      { order: 4, kind: 'tests', title: 'Kiểm thử liên quan', body: 'test', node: null, flow_id: null, block_id: null }]
+    setup(vi.fn(async () => ({ steps: withTests })))
+    expect(await screen.findByText('Tham quan demo · 3 bước')).toBeInTheDocument()
+    expect(screen.queryByText('Kiểm thử liên quan')).toBeNull()
+    expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Điểm khởi động')
   })
 })

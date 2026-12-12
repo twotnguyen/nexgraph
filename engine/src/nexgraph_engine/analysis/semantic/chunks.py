@@ -1,4 +1,4 @@
-"""Chia khối theo target. Chỉ đọc CSDL đồ thị và tệp tài liệu/ảnh; code không bao giờ vào khối."""
+"""Chia khối theo target. Chỉ đọc CSDL đồ thị và tệp tài liệu/ảnh; mã nguồn chỉ vào khối khi `code_semantic` opt-in rõ ràng."""
 from __future__ import annotations
 
 import base64
@@ -6,20 +6,27 @@ import hashlib
 import posixpath
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from nexgraph_engine.adapters.graphify.extract import _is_sensitive
 from nexgraph_engine.adapters.graphify.llm import _FILE_CHAR_CAP, _IMAGE_MEDIA_TYPES, _IMAGE_TOKEN_ESTIMATE, _MAX_IMAGE_BYTES, _estimate_prompt_tokens
+from nexgraph_engine.core.ids import EXTERNAL_FILE, membership_signature
 from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
-
 from nexgraph_engine.indexing.docs.text import doc_text
-from nexgraph_engine.core.ids import membership_signature
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.analysis.semantic import prompt
+from nexgraph_engine.analysis.semantic.code_skeleton import extract_code_skeleton
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
-TARGETS = ("docs", "images", "deep", "labels", "dedup", "pr_triage")
+TARGETS = ("docs", "images", "deep", "labels", "dedup", "pr_triage", "code_semantic")
+CodeSemanticMode = Literal["off", "local_full", "cloud_skeleton"]
+CODE_SEMANTIC_MODES: tuple[str, ...] = ("off", "local_full", "cloud_skeleton")
 # Ngôn ngữ tài liệu được gửi: chữ của tài liệu, PDF, bản chép lời. Không có ngôn ngữ code nào ở đây.
 DOC_TEXT_LANGUAGES = ("markdown", "text", "html", "docx", "xlsx", "pdf", "media", "google_workspace")
+NON_CODE_LANGUAGES = frozenset({
+    *DOC_TEXT_LANGUAGES, "image", "external", "json", "yaml", "toml", "ini", "xml", "csv",
+})
+MAX_CODE_FILE_BYTES = 512 * 1024
 MAX_FILES, MAX_LINES, SOLO_LINES = 20, 6_000, 2_000  # quy tắc chia khối trong skill của graphify
 LABEL_BATCH, LABEL_TOP_K, LABEL_MAXLEN = 100, 12, 60  # như `_LABEL_BATCH_SIZE`, `_LABEL_TOP_K`, `_LABEL_MAXLEN`
 OUTPUT_TOKENS = 8_192
@@ -208,9 +215,85 @@ def _labels(store: GraphStore, src: Sources) -> list[Chunk]:
     return chunks
 
 
-def plan(target: str, store: GraphStore, src: Sources, prs: list[dict] | None = None) -> list[Chunk]:
+def _code_units(store: GraphStore, src: Sources, *, mode: CodeSemanticMode) -> list[tuple[str, str]]:
+    """Đọc tệp mã nguồn đã lọc `SourcePolicy` + `_is_sensitive` cho `code_semantic` opt-in.
+
+    - `cloud_skeleton`: bắt buộc đi qua `extract_code_skeleton` (0 thân hàm, 0 hằng chuỗi/bí mật).
+    - `local_full`: giữ mã nguồn đầy đủ sau khi lọc `SourcePolicy` + `_is_sensitive` (chỉ chạy loopback).
+    """
+    if mode not in ("local_full", "cloud_skeleton"):
+        raise ValueError(f"Chế độ code_semantic không hợp lệ: {mode!r}")
+    rows = store.conn.execute(
+        "SELECT duong_dan_tuong_doi, ngon_ngu FROM tep"
+        " WHERE duong_dan_tuong_doi <> ? AND la_kiem_thu = 0 ORDER BY duong_dan_tuong_doi",
+        (EXTERNAL_FILE,),
+    ).fetchall()
+    sendable = _sendable(store, src)
+    units: list[tuple[str, str]] = []
+    for rel, language in rows:
+        if language in NON_CODE_LANGUAGES or not sendable(rel):
+            continue
+        path = file_path(src, rel)
+        try:
+            if not path.is_file() or path.stat().st_size > MAX_CODE_FILE_BYTES:
+                continue
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        if not text.strip():
+            continue
+        content = extract_code_skeleton(rel, text, language) if mode == "cloud_skeleton" else text
+        if content.strip():
+            units.append((rel, content))
+    return units
+
+
+def _code_semantic(store: GraphStore, src: Sources, *, mode: CodeSemanticMode, consent: bool) -> list[Chunk]:
+    if not consent or mode == "off":
+        raise ValueError("code_semantic tắt mặc định và yêu cầu xác nhận rõ ràng (code_semantic_consent=True)")
+    if mode not in ("local_full", "cloud_skeleton"):
+        raise ValueError(f"Chế độ code_semantic không hợp lệ: {mode!r}")
+    system = prompt.code_semantic_system(mode=mode)
+    units = _code_units(store, src, mode=mode)
+    regular = [(rel, text) for rel, text in units if len(text) <= _FILE_CHAR_CAP]
+    oversized = [(rel, text) for rel, text in units if len(text) > _FILE_CHAR_CAP]
+    chunks: list[Chunk] = []
+    for group in _pack(regular):
+        chunks.append(Chunk(
+            id=f"c{len(chunks) + 1}",
+            files=[rel for rel, _ in group],
+            system=system,
+            user=prompt.docs_user(group),
+            meta={"code_semantic_mode": mode},
+        ))
+    for rel, text in sorted(oversized, key=lambda u: (posixpath.dirname(u[0]), u[0])):
+        for slice_rel, slice_text, idx, total in prompt.slice_doc_unit(rel, text, max_chars=_FILE_CHAR_CAP):
+            chunks.append(Chunk(
+                id=f"c{len(chunks) + 1}",
+                files=[slice_rel],
+                system=system,
+                user=prompt.format_doc_slice(slice_rel, slice_text, idx, total),
+                meta={"slice_parent": slice_rel, "slice_index": idx, "slice_total": total, "code_semantic_mode": mode},
+            ))
+    return chunks
+
+
+def plan(
+    target: str,
+    store: GraphStore,
+    src: Sources,
+    prs: list[dict] | None = None,
+    *,
+    code_semantic_mode: CodeSemanticMode = "off",
+    code_semantic_consent: bool = False,
+) -> list[Chunk]:
     if target in ("docs", "deep"):
         return _docs(store, src, deep=target == "deep")
+    if target == "code_semantic":
+        return _code_semantic(store, src, mode=code_semantic_mode, consent=code_semantic_consent)
     if target == "images":
         return _images(store, src)
     if target == "labels":

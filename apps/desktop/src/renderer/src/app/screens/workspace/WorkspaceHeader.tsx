@@ -3,6 +3,7 @@ import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadg
 import { CollabBar } from '../../../features/collab/CollabUi'
 import { QuickActionBar } from '../../layout/WorkbenchBar'
 import { Icon } from '../../../shared/ui/icons'
+import { PersonaToggle } from '../../../shared/ui/PersonaToggle'
 import { shortPath } from '../../../shared/lib/formatPath'
 import { tr, vi } from '../../../i18n/strings'
 
@@ -64,6 +65,7 @@ export function WorkspaceHeader({
           onAskNex={!hosted ? onAskNex : undefined}
         />
         <QuickActionBar />
+        <PersonaToggle compact />
         <span className="ws-actions">
           {!hosted && (
             <button type="button" aria-label={vi.chat.toggle} title={`${vi.chat.toggle} · Ctrl+L`} aria-pressed={chatOpen}

@@ -106,28 +106,54 @@ export async function resolvePagesDir(root: string): Promise<string | null> {
 export async function discoverGraphPages(root: string): Promise<GraphPagesFiles> {
   const dir = graphPagesDir(root)
   let names: string[] = []
+  let realDir: string | null = null
   try {
-    const realDir = await resolvePagesDir(root)
-    if (!realDir) return { dir, graph: false, tree: false, callflow: null }
+    realDir = await resolvePagesDir(root)
+    if (!realDir) return { dir, graph: false, tree: false, callflow: null, wiki: [] }
     names = await readdir(realDir)
   } catch {
-    return { dir, graph: false, tree: false, callflow: null }
+    return { dir, graph: false, tree: false, callflow: null, wiki: [] }
   }
   const callflow = names.filter((name) => name.endsWith(CALLFLOW_SUFFIX)).sort()[0] ?? null
-  return { dir, graph: names.includes(GRAPH_FILE), tree: names.includes(TREE_FILE), callflow }
+  // W3.2: trang wiki đã xuất nằm trong thư mục con `<tên>-wiki/` của .nexgraph; chỉ liệt kê
+  // tên tương đối `.html` trong thư mục thật còn neo trong .nexgraph (symlink ra ngoài → bỏ qua).
+  const wiki: string[] = []
+  if (realDir) {
+    for (const entry of names.filter((n) => n.endsWith('-wiki') && n.length > '-wiki'.length).sort()) {
+      try {
+        const realSub: string = await realpath(join(realDir, entry))
+        if (!isInside(realDir, realSub) || realSub === realDir) continue
+        if (!(await stat(realSub)).isDirectory()) continue
+        const files = (await readdir(realSub)).filter((f) => f.toLowerCase().endsWith('.html')).sort()
+        for (const f of files.slice(0, 200)) wiki.push(`${entry}/${f}`)
+      } catch { /* thư mục wiki hỏng không chặn các trang còn lại */ }
+    }
+    wiki.sort()
+  }
+  return { dir, graph: names.includes(GRAPH_FILE), tree: names.includes(TREE_FILE), callflow, wiki }
 }
 
 /**
- * Đường dẫn thật của một tệp trong .nexgraph. `name` là một đoạn đường dẫn duy nhất;
- * thư mục phải neo trong gốc dự án và tệp phải nằm trong thư mục đó (chặn cả symlink).
+ * Đường dẫn thật của một tệp trong .nexgraph. `name` là một đoạn duy nhất, hoặc đúng hai đoạn
+ * `<thư-mục>-wiki/<tệp>` cho trang wiki đã xuất (W3.2); thư mục phải neo trong gốc dự án và tệp
+ * phải nằm trong thư mục đó (chặn cả symlink).
  */
 export async function resolveGraphPage(root: string, name: string): Promise<string | null> {
-  if (!name || name.includes('/') || name.includes('\\') || name.includes('\0') || name === '.' || name === '..') return null
+  if (!name || name.includes('\\') || name.includes('\0') || name === '.' || name === '..') return null
+  const segments = name.split('/')
+  const isWikiPath =
+    segments.length === 2 &&
+    segments[0].endsWith('-wiki') &&
+    segments[0].length > '-wiki'.length &&
+    segments[0] !== '..' &&
+    segments[1] !== '.' &&
+    segments[1] !== '..'
+  if (segments.length !== 1 && !isWikiPath) return null
   if (!SERVED_EXT.has(extname(name).toLowerCase())) return null
   const dir = await resolvePagesDir(root)
   if (!dir) return null
   try {
-    const realFile = await realpath(join(dir, name))
+    const realFile = await realpath(join(dir, ...segments))
     if (!isInside(dir, realFile)) return null
     return (await stat(realFile)).isFile() ? realFile : null
   } catch {
@@ -288,7 +314,11 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
       return text('library missing', 500)
     }
   }
-  if (!name || name.includes('/') || name.includes('\\') || name.split('/').includes('..')) return text('forbidden', 403)
+  const nameSegments = name.split('/')
+  const isWikiName = nameSegments.length === 2 && nameSegments[0].endsWith('-wiki') && nameSegments[0].length > '-wiki'.length
+  if (!name || name.includes('\\') || (!isWikiName && name.includes('/')) || nameSegments.includes('..')) {
+    return text('forbidden', 403)
+  }
   // NG-ACT-2: trang cộng đồng sinh từ graph.json, không có tệp trên đĩa.
   if (name === COMMUNITY_PAGE_FILE) {
     const raw = parsed.searchParams.get('c')

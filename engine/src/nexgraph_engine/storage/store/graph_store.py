@@ -366,6 +366,17 @@ class GraphStore:
     def add_edges(self, edges: Iterable[Edge]) -> int:
         return len(self.insert_edges(edges))
 
+    def update_call_order(self, updates: Iterable[tuple[int, int | None, str | None]]) -> int:
+        """Cập nhật hàng loạt `thu_tu_goi` và `nhan_dieu_khien` cho cạnh CALLS theo `ma_canh` (W3.4)."""
+        rows = [(order, label, edge_pk) for edge_pk, order, label in updates]
+        if not rows:
+            return 0
+        self.conn.executemany(
+            "UPDATE canh SET thu_tu_goi = ?, nhan_dieu_khien = ? WHERE ma_canh = ?",
+            rows,
+        )
+        return len(rows)
+
     def insert_edges(self, edges: Iterable[Edge]) -> list[Edge]:
         """Ghi từng cạnh và trả về đúng các cạnh đã chèn.
 

@@ -98,7 +98,8 @@ const api: NexGraphApi = {
     locate: (pid, file, line) => call('graph:locate', pid, file, line),
     context: (pid, q, budget) => call('graph:context', pid, q, budget),
     map: (pid, opts) => call('graph:map', pid, opts),
-    cycles: (pid, limit) => call('graph:cycles', pid, limit)
+    cycles: (pid, limit) => call('graph:cycles', pid, limit),
+    topoOrder: (pid, order, limit) => call('graph:topo-order', pid, order, limit)
   },
   report: {
     health: (pid) => call('report:health', pid),
@@ -375,8 +376,11 @@ const api: NexGraphApi = {
   semantic: {
     getSettings: (pid) => call('semantic:get-settings', pid),
     setSettings: (pid, settings) => call('semantic:set-settings', pid, settings),
-    estimate: (pid, target, noCache) => call('semantic:estimate', pid, target, noCache),
-    start: (pid, target, budget, noCache) => call('semantic:start', pid, target, budget, noCache),
+    estimate: (pid, target, noCache, opts) => call('semantic:estimate', pid, target, noCache, opts),
+    start: (pid, target, budget, noCache, opts) => call('semantic:start', pid, target, budget, noCache, opts),
+    narrative: (pid, target, opts) => call('semantic:narrative', pid, target, opts),
+    getModelRouting: () => call('semantic:get-model-routing'),
+    setModelRouting: (config) => call('semantic:set-model-routing', config),
     usage: (jobId) => call('semantic:usage', jobId),
     cancel: (jobId) => call('semantic:cancel', jobId)
   }

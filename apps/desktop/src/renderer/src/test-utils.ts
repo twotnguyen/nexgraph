@@ -258,6 +258,7 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       tour: vi.fn(async () => ({ steps: [] })), locate: vi.fn(), context: vi.fn(),
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
+      topoOrder: vi.fn(async (_p: string, order: string) => ({ order, items: [], total: 0, truncated: false, scc_count: 0 })),
       ...over.graph },
     report: {
       health: vi.fn(async () => emptyHealthScore()),
@@ -423,7 +424,11 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       list: vi.fn(), detail: vi.fn(), ...over.prs },
     semantic: { getSettings: vi.fn(async () => ({ enabled: false, transport: null, model: null })), setSettings: vi.fn(async (_pid: string, s: { enabled: boolean; transport: 'app' | 'direct' | null }) => ({ ...s, model: s.enabled ? 'openai / gpt-test' : null })),
       estimate: vi.fn(async () => ({ files: ['README.md'], chunks: 1, cached_chunks: 0, input_tokens: 1200, output_tokens: 300, model: 'openai / gpt-test' })),
-      start: vi.fn(async () => ({ jobId: 'sem1' })), usage: vi.fn(async () => null), cancel: vi.fn(async () => {}), ...over.semantic }
+      start: vi.fn(async () => ({ jobId: 'sem1' })), usage: vi.fn(async () => null), cancel: vi.fn(async () => {}),
+      narrative: vi.fn(async () => ({ target: 'overview_narrative', lang: 'vi', commit_sha: null, cached: false, text: '', sections: [], labels: {}, citations: [], evidence_ratio: { verified: 0, total: 0 } })),
+      getModelRouting: vi.fn(async () => ({ chatModel: null, backgroundModel: null, ollamaWarning: null })),
+      setModelRouting: vi.fn(async (c: { chatModel: string | null; backgroundModel: string | null }) => ({ ...c, ollamaWarning: null })),
+      ...over.semantic }
   }
   ;(window as unknown as { nexgraph: unknown }).nexgraph = api
   return { api, emit: (e: EngineEvent) => handlers.forEach((h) => h(e)), emitAgent: (pid: string, e: AgentEvent) => agentHandlers.forEach((h) => h(pid, e)),

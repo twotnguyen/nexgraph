@@ -648,5 +648,15 @@ export const uiEnScreens: Record<string, string> = {
   'Bạn có thể chạy phân tích sâu bằng AI để Nex gợi ý thêm các cải tiến dài hạn về kiến trúc, hiệu năng và bảo mật.': 'Run AI deep analysis to let Nex propose strategic architecture, performance, and security improvements.',
   'Muốn biến các chỉ số này thành lộ trình cải thiện cụ thể?': 'Want to turn these metrics into a concrete upgrade roadmap?',
   'Xem điểm sức khỏe 4 trục và gợi ý nâng cấp 3 cấp độ cùng trợ lý AI Nex.': 'View your 4-axis health score and 3-tier upgrade plan with Nex AI.',
-  'Mở tab Nâng cấp →': 'Open Upgrades tab →'
+  'Mở tab Nâng cấp →': 'Open Upgrades tab →',
+  // Wave 3 (W3.6): đồng ý ngữ nghĩa mã nguồn theo dự án trong hộp thoại ngữ nghĩa.
+  'Ngữ nghĩa mã nguồn': 'Code semantics',
+  'Chế độ này chỉ gửi dữ liệu khi bạn chạy tác vụ ngữ nghĩa và đã đồng ý.': 'This mode only sends data when you run a semantic task and have consented.',
+  'Chế độ ngữ nghĩa mã nguồn': 'Code semantics mode',
+  'Tắt': 'Off',
+  'Toàn bộ mã trên máy này (local)': 'Full code on this machine (local)',
+  'Chỉ khung chữ ký gửi lên đám mây': 'Signatures only, sent to the cloud',
+  'Đồng ý gửi ngữ nghĩa mã nguồn theo chế độ đã chọn': 'Agree to send code semantics in the selected mode',
+  'Đã lưu chế độ ngữ nghĩa mã nguồn.': 'Code semantics mode saved.',
+  'Lưu chế độ ngữ nghĩa mã nguồn': 'Save code semantics mode'
 }

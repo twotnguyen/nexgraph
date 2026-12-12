@@ -7,6 +7,11 @@ export interface GraphPagesStatus {
   tree: boolean
   /** Tên tệp `<project>-callflow.html` thật, null nếu chưa xuất. */
   callflow: string | null
+  /**
+   * Các trang wiki đã xuất (`<thư-mục>-wiki/<tệp>.html`, đường dẫn tương đối posix), rỗng khi chưa xuất wiki.
+   * Chỉ tên tương đối được trả cho renderer; main phục vụ qua cùng scheme `nxpage://` với containment thật.
+   */
+  wiki: string[]
   /** Partition + preload mà khung nhúng phải dùng (main kiểm lại khi gắn webview). */
   partition: string
   preload: string
@@ -30,6 +35,10 @@ export interface GraphPageSelection {
 /** Scheme + URL của khung nhúng; main đăng ký `nxpage` là scheme chuẩn (protocol.ts). */
 export const GRAPH_PAGE_SCHEME = 'nxpage'
 export const graphPageUrl = (projectId: string, file: string): string =>
+  `${GRAPH_PAGE_SCHEME}://${projectId}/${encodeURIComponent(file)}`
+
+/** URL trang wiki trong cùng scheme, cùng containment `nxpage://` (W3.2). */
+export const wikiPageUrl = (projectId: string, file: string): string =>
   `${GRAPH_PAGE_SCHEME}://${projectId}/${encodeURIComponent(file)}`
 
 /** NG-ACT-2: trang cộng đồng sinh từ graph.json, cùng scheme để dùng lại cầu nối chọn nút. */

@@ -1,14 +1,18 @@
 import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
-import type { ArchBlock, ArchDelta, ArchEvidence, ArchLink, ArchPattern, ArchView } from '@nexgraph/contracts/graph-types'
+import type { ArchBlock, ArchDelta, ArchEvidence, ArchLink, ArchPattern, ArchView, Changes, FlowSummary } from '@nexgraph/contracts/graph-types'
 import { layoutDiagram } from './layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
+import { usePersona } from '../../shared/lib/persona'
+import { buildFileDiffMap, DIFF_BADGE_COLORS, diffKindForBlockId, summarizeFileDiffMap } from '../../shared/lib/diffOverlay'
 import { useTheme } from '../../shared/lib/useTheme'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
-import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes } from '../../shared/ui/dotGraph'
+import { NarrativeCard } from '../../shared/ui/NarrativeCard'
+import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes, type DotData } from '../../shared/ui/dotGraph'
 import { blockColor } from './blockStyle'
+import { CapabilityLens, buildCapabilities } from './CapabilityLens'
 import { EvidencePopover } from './EvidencePopover'
 import { isBlockInLayer, layerColor, useArchPattern } from './archPatternModel'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -16,27 +20,67 @@ import { msgText, type Message } from '../../shared/lib/messages'
 import './archPattern.css'
 
 const EVIDENCE_LIMIT = 50
+const CONTAINER_PAD_X = 16
+const CONTAINER_HEADER_H = 54
+const CONTAINER_GAP_X = 14
+const CONTAINER_GAP_Y = 12
 
 interface Crumb { id: string | null; label?: string }
-interface Props { projectId: string; revision?: number; onOpenNode: (nodeId: string) => void; onOpenCode?: (file: string, line: number) => void; initialParent?: string; onParentChange?: (parent?: string) => void
+interface Props {
+  projectId: string
+  revision?: number
+  /** Trạng thái thay đổi/ảnh hưởng để phủ Diff Overlay toàn cục lên khối kiến trúc (W3.2). */
+  changes?: Changes | null
+  onOpenNode: (nodeId: string) => void
+  onOpenCode?: (file: string, line: number) => void
+  initialParent?: string
+  onParentChange?: (parent?: string) => void
   /** Bấm mốc "Dự án" ở gốc đường dẫn khối: về danh sách dự án. Không có thì mốc gốc khoá như cũ. */
   onOpenProjects?: () => void
   /** Kết quả nhận diện mô hình kiến trúc từ Workspace (nếu bỏ trống, tự tải qua engine). */
   pattern?: ArchPattern | null
   /** ID tầng mô hình cần tô sáng sẵn khi chuyển từ Tổng quan hoặc popover header. */
   initialLayerId?: string | null
-  onLayerChange?: (layerId: string | null) => void }
+  onLayerChange?: (layerId: string | null) => void
+}
 interface Pt { x: number; y: number }
 interface Laid { view: ArchView; pos: Record<string, Pt>; routes: Record<string, Pt[]> }
 interface EvidenceState { link: ArchLink; items: ArchEvidence[]; loading: boolean; error: Message | null }
 
-export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpenCode, initialParent, onParentChange, onOpenProjects, pattern, initialLayerId, onLayerChange }: Props) {
+function containerSizeFor(childCount: number): { width: number; height: number; cols: number } {
+  const cols = Math.min(2, Math.max(1, childCount))
+  const rows = Math.max(1, Math.ceil(childCount / cols))
+  const width = Math.max(BOX_W + 32, cols * BOX_W + (cols - 1) * CONTAINER_GAP_X + CONTAINER_PAD_X * 2)
+  const height = CONTAINER_HEADER_H + rows * BOX_H + (rows - 1) * CONTAINER_GAP_Y + 16
+  return { width, height, cols }
+}
+
+export function ArchitectureCanvas({
+  projectId,
+  revision = 0,
+  changes = null,
+  onOpenNode,
+  onOpenCode,
+  initialParent,
+  onParentChange,
+  onOpenProjects,
+  pattern,
+  initialLayerId,
+  onLayerChange
+}: Props) {
   const theme = useTheme()
   // Nhãn tiếng Việt/Anh đọc lúc render: không chốt nhãn đã dịch trong state hay deps của effect tải dữ liệu.
   const locale = useLocale()
+  const persona = usePersona()
   const fetchedPattern = useArchPattern(projectId, revision, pattern === undefined)
   const resolvedPattern = pattern === undefined ? fetchedPattern.pattern : pattern
   const [activeLayerId, setActiveLayerId] = useState<string | null>(initialLayerId ?? null)
+  const [activeCapId, setActiveCapId] = useState<string | null>(null)
+  const [flows, setFlows] = useState<FlowSummary[]>([])
+  const [expandedViews, setExpandedViews] = useState<Record<string, ArchView>>({})
+  const [expandingIds, setExpandingIds] = useState<Set<string>>(() => new Set())
+  const [diffOverlayOn, setDiffOverlayOn] = useState(true)
+
   useEffect(() => {
     if (initialLayerId !== undefined) setActiveLayerId(initialLayerId)
   }, [initialLayerId])
@@ -61,6 +105,20 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
   const current = crumbs[crumbs.length - 1].id
 
   useEffect(() => { onParentChange?.(current ?? undefined) }, [current, onParentChange])
+
+  useEffect(() => {
+    void revision
+    let alive = true
+    const readFlows = window.nexgraph?.graph?.flows
+    if (typeof readFlows !== 'function') {
+      setFlows([])
+      return
+    }
+    readFlows(projectId, { limit: 30 })
+      .then((res) => alive && setFlows(res?.flows ?? []))
+      .catch(() => alive && setFlows([]))
+    return () => { alive = false }
+  }, [projectId, revision])
 
   useEffect(() => {
     void revision
@@ -89,6 +147,9 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
     setLaid(null)
     setError(null)
     setEvidence(null)
+    setExpandedViews({})
+    setExpandingIds(new Set())
+    setActiveCapId(null)
     ;(async () => {
       const view = await window.nexgraph.graph.architecture(projectId, current ?? undefined)
       // Sơ đồ khối: ô xếp theo lớp từ trên xuống, thẳng hàng; cạnh đi vuông góc theo tuyến ELK tính nên không cắt qua ô.
@@ -105,58 +166,173 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
     }
   }, [projectId, current, initialParent, revision, retry])
 
+  // Mở rộng / thu gọn khối trực tiếp tại chỗ (W3.5), giữ song song đường breadcrumb & EvidencePopover.
+  const toggleExpandBlock = useCallback((block: ArchBlock) => {
+    if (!block.drillable) return
+    setExpandedViews((prev) => {
+      if (block.id in prev) {
+        const next = { ...prev }
+        delete next[block.id]
+        return next
+      }
+      return prev
+    })
+    if (block.id in expandedViews || expandingIds.has(block.id)) return
+    setExpandingIds((prev) => new Set(prev).add(block.id))
+    window.nexgraph.graph
+      .architecture(projectId, block.id)
+      .then((childView) => {
+        setExpandedViews((prev) => ({ ...prev, [block.id]: childView }))
+      })
+      .catch((err: unknown) => setError(errorMsg(err)))
+      .finally(() => {
+        setExpandingIds((prev) => {
+          const next = new Set(prev)
+          next.delete(block.id)
+          return next
+        })
+      })
+  }, [projectId, expandedViews, expandingIds])
+
+  const capabilities = useMemo(
+    () => (laid ? buildCapabilities(laid.view.blocks, laid.view.links, flows) : []),
+    [laid, flows]
+  )
+  const activeCapability = useMemo(
+    () => capabilities.find((c) => c.id === activeCapId) ?? null,
+    [capabilities, activeCapId]
+  )
+
+  const fileDiffMap = useMemo(() => buildFileDiffMap(changes), [changes])
+  const diffSummary = useMemo(() => summarizeFileDiffMap(fileDiffMap), [fileDiffMap])
+
   // `laid` chỉ giữ dữ liệu; nhãn (kể cả phụ đề "N tệp") dựng ở đây để đổi ngôn ngữ là đổi ngay, không gọi lại engine.
   const graph = useMemo(() => {
     void locale
     if (!laid) return null
-    const matchedBlocks = activeLayer && resolvedPattern
-      ? new Set(laid.view.blocks.filter((b) => isBlockInLayer(b.id, activeLayer, resolvedPattern.layers)).map((b) => b.id))
+
+    // Persona "Tổng quan" ẩn nhóm phụ "Khác (...)" nếu có khối kiến trúc chính, nhưng luôn giữ khối đang chọn/mở rộng.
+    const hasPrimary = laid.view.blocks.some((b) => b.kind !== 'group')
+    const visibleBlocks = laid.view.blocks.filter((b) => {
+      if (persona === 'overview' && hasPrimary && b.kind === 'group' && b.id !== initialParent && !(b.id in expandedViews)) {
+        return false
+      }
+      return true
+    })
+    const visibleBlockIds = new Set(visibleBlocks.map((b) => b.id))
+
+    const matchedByLayer = activeLayer && resolvedPattern
+      ? new Set(visibleBlocks.filter((b) => isBlockInLayer(b.id, activeLayer, resolvedPattern.layers)).map((b) => b.id))
       : null
+    const matchedByCap = activeCapability ? new Set(activeCapability.blockIds) : null
+    const matchedBlocks = matchedByLayer && matchedByCap
+      ? new Set([...matchedByLayer].filter((id) => matchedByCap.has(id)))
+      : (matchedByLayer ?? matchedByCap)
+
     const activeDelta = deltaMode ? delta : null
     const addedBlocks = new Set(activeDelta?.added_blocks.map((b) => b.id) ?? [])
     const changedBlocks = new Set(activeDelta?.changed_blocks.map((b) => b.id) ?? [])
     const addedLinks = new Map((activeDelta?.added_links ?? []).map((l) => [`${l.from}->${l.to}`, l]))
     const changedLinks = new Map((activeDelta?.changed_links ?? []).map((l) => [`${l.from}->${l.to}`, l]))
 
-    const baseNodes = laid.view.blocks.map((b) => {
+    const baseNodes: Node<DotData>[] = []
+    const childNodes: Node<DotData>[] = []
+    const childEdges: Edge[] = []
+
+    for (const b of visibleBlocks) {
+      const childView = expandedViews[b.id]
+      const isExpanded = Boolean(childView)
       const isMatch = matchedBlocks ? matchedBlocks.has(b.id) : false
       const isDimmed = matchedBlocks !== null && !isMatch
       const isAdded = addedBlocks.has(b.id)
       const isChanged = changedBlocks.has(b.id)
+      const diffKind = !activeDelta && diffOverlayOn ? diffKindForBlockId(b.id, fileDiffMap) : null
       const deltaClass = isAdded ? 'arch-delta-added' : isChanged ? 'arch-delta-changed' : ''
+      const diffClass = diffKind ? `arch-diff-${diffKind}` : ''
       const layerClass = matchedBlocks ? (isMatch ? 'arch-block-match' : 'arch-block-dimmed') : ''
-      const className = [layerClass, deltaClass].filter(Boolean).join(' ') || undefined
+      const className = [layerClass, deltaClass, diffClass, isExpanded ? 'arch-container-expanded' : ''].filter(Boolean).join(' ') || undefined
       const color = isAdded
         ? 'var(--green)'
         : isChanged
           ? 'var(--amber)'
-          : isMatch && activeLayer ? layerColor(activeLayer.role) : blockColor(b.kind)
-      const tag = isAdded ? tr('mới') : isChanged ? tr('đổi') : undefined
-      return {
+          : diffKind
+            ? DIFF_BADGE_COLORS[diffKind]
+            : isMatch && activeLayer ? layerColor(activeLayer.role) : blockColor(b.kind)
+      const tag = isAdded ? tr('mới') : isChanged ? tr('đổi') : diffKind ? vi.changes.tag[diffKind] : undefined
+
+      const dims = isExpanded ? containerSizeFor(childView.blocks.length) : { width: BOX_W, height: BOX_H, cols: 1 }
+
+      baseNodes.push({
         id: b.id,
         type: 'box',
         selected: b.id === initialParent,
         className,
-        style: matchedBlocks ? { opacity: isDimmed ? 0.3 : 1 } : undefined,
+        style: {
+          ...(matchedBlocks ? { opacity: isDimmed ? 0.3 : 1 } : {}),
+          ...(isExpanded ? { width: dims.width, height: dims.height } : {})
+        },
         position: laid.pos[b.id] ?? { x: 0, y: 0 },
-        initialWidth: BOX_W,
-        initialHeight: BOX_H,
+        initialWidth: dims.width,
+        initialHeight: dims.height,
         data: {
           label: b.label,
           sub: b.id === 'file:__(graphify-external)' ? tr('Ngoài dự án') : vi.arch.files(b.size),
           color,
           tag,
-          strong: isMatch || isAdded || isChanged,
-          size: BOX_W,
+          strong: isMatch || isAdded || isChanged || diffKind === 'changed' || diffKind === 'gap',
+          size: dims.width,
+          width: dims.width,
+          height: dims.height,
+          expanded: isExpanded,
+          expandLabel: isExpanded ? tr('Thu gọn khối {name}', { name: b.label }) : tr('Mở rộng khối {name} tại chỗ', { name: b.label }),
+          onToggleExpand: b.drillable ? () => toggleExpandBlock(b) : undefined,
           dashed: b.kind === 'group'
         }
-      }
-    })
+      })
 
-    const existingIds = new Set(laid.view.blocks.map((b) => b.id))
+      if (childView) {
+        childView.blocks.forEach((child, idx) => {
+          const col = idx % dims.cols
+          const row = Math.floor(idx / dims.cols)
+          const childDiff = !activeDelta && diffOverlayOn ? diffKindForBlockId(child.id, fileDiffMap) : null
+          childNodes.push({
+            id: `${b.id}::child::${child.id}`,
+            type: 'box',
+            parentId: b.id,
+            extent: 'parent',
+            className: ['arch-expanded-child', childDiff ? `arch-diff-${childDiff}` : ''].filter(Boolean).join(' '),
+            position: {
+              x: CONTAINER_PAD_X + col * (BOX_W + CONTAINER_GAP_X),
+              y: CONTAINER_HEADER_H + row * (BOX_H + CONTAINER_GAP_Y)
+            },
+            initialWidth: BOX_W,
+            initialHeight: BOX_H,
+            data: {
+              label: child.label,
+              sub: vi.arch.files(child.size),
+              color: childDiff ? DIFF_BADGE_COLORS[childDiff] : blockColor(child.kind),
+              tag: childDiff ? vi.changes.tag[childDiff] : undefined,
+              size: BOX_W,
+              dashed: child.kind === 'group'
+            }
+          })
+        })
+        for (const cl of childView.links) {
+          childEdges.push(
+            dotEdge({
+              id: `${b.id}::child-edge::${cl.from}->${cl.to}`,
+              source: `${b.id}::child::${cl.from}`,
+              target: `${b.id}::child::${cl.to}`,
+              label: String(cl.count)
+            })
+          )
+        }
+      }
+    }
+
     const maxY = Math.max(0, ...Object.values(laid.pos).map((p) => p.y))
-    const removedNodes = (activeDelta?.removed_blocks ?? [])
-      .filter((b) => !existingIds.has(b.id))
+    const removedNodes: Node<DotData>[] = (activeDelta?.removed_blocks ?? [])
+      .filter((b) => !visibleBlockIds.has(b.id))
       .map((b, idx) => ({
         id: b.id,
         type: 'box',
@@ -176,38 +352,40 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
         }
       }))
 
-    const baseEdges = laid.view.links.map((l) => {
-      const key = `${l.from}->${l.to}`
-      const added = addedLinks.get(key)
-      const changed = changedLinks.get(key)
-      const isCycleOrRev = Boolean(added && (added.creates_cycle || added.is_reverse))
-      const edgeLabel = added
-        ? `${l.count}${added.creates_cycle ? ` · ${tr('vòng mới')}` : added.is_reverse ? ` · ${tr('ngược chiều')}` : ` · ${tr('mới')}`}`
-        : changed
-          ? `${l.count} (${changed.delta >= 0 ? '+' : ''}${changed.delta})`
-          : String(l.count)
-      const edge = dotEdge({
-        id: key,
-        source: l.from,
-        target: l.to,
-        label: edgeLabel,
-        width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),
-        points: laid.routes[key],
-        ...(isCycleOrRev
-          ? { color: 'var(--color-error-red)', markerColor: '#dc2626', strong: true }
-          : added
-            ? { color: 'var(--green)', markerColor: '#16a34a', strong: true }
-            : changed
-              ? { color: 'var(--amber)', markerColor: '#d97706', strong: true }
-              : {})
+    const baseEdges = laid.view.links
+      .filter((l) => visibleBlockIds.has(l.from) && visibleBlockIds.has(l.to))
+      .map((l) => {
+        const key = `${l.from}->${l.to}`
+        const added = addedLinks.get(key)
+        const changed = changedLinks.get(key)
+        const isCycleOrRev = Boolean(added && (added.creates_cycle || added.is_reverse))
+        const edgeLabel = added
+          ? `${l.count}${added.creates_cycle ? ` · ${tr('vòng mới')}` : added.is_reverse ? ` · ${tr('ngược chiều')}` : ` · ${tr('mới')}`}`
+          : changed
+            ? `${l.count} (${changed.delta >= 0 ? '+' : ''}${changed.delta})`
+            : String(l.count)
+        const edge = dotEdge({
+          id: key,
+          source: l.from,
+          target: l.to,
+          label: edgeLabel,
+          width: 1 + Math.min(1.5, Math.log2(l.count + 1) / 3),
+          points: laid.routes[key],
+          ...(isCycleOrRev
+            ? { color: 'var(--color-error-red)', markerColor: '#dc2626', strong: true }
+            : added
+              ? { color: 'var(--green)', markerColor: '#16a34a', strong: true }
+              : changed
+                ? { color: 'var(--amber)', markerColor: '#d97706', strong: true }
+                : {})
+        })
+        const edgeDimmed = matchedBlocks !== null && (!matchedBlocks.has(l.from) || !matchedBlocks.has(l.to))
+        const deltaEdgeClass = isCycleOrRev ? 'arch-delta-cycle' : added ? 'arch-delta-added' : changed ? 'arch-delta-changed' : ''
+        const className = [edgeDimmed ? 'arch-edge-dimmed' : '', deltaEdgeClass].filter(Boolean).join(' ')
+        return className ? { ...edge, className } : edge
       })
-      const edgeDimmed = matchedBlocks !== null && !matchedBlocks.has(l.from) && !matchedBlocks.has(l.to)
-      const deltaEdgeClass = isCycleOrRev ? 'arch-delta-cycle' : added ? 'arch-delta-added' : changed ? 'arch-delta-changed' : ''
-      const className = [edgeDimmed ? 'arch-edge-dimmed' : '', deltaEdgeClass].filter(Boolean).join(' ')
-      return className ? { ...edge, className } : edge
-    })
 
-    const allNodeIds = new Set([...existingIds, ...removedNodes.map((n) => n.id)])
+    const allNodeIds = new Set([...visibleBlockIds, ...removedNodes.map((n) => n.id)])
     const existingEdgeKeys = new Set(laid.view.links.map((l) => `${l.from}->${l.to}`))
     const removedEdges = (activeDelta?.removed_links ?? [])
       .filter((l) => allNodeIds.has(l.from) && allNodeIds.has(l.to) && !existingEdgeKeys.has(`${l.from}->${l.to}`))
@@ -225,10 +403,10 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
       }))
 
     return {
-      nodes: [...baseNodes, ...removedNodes],
-      edges: [...baseEdges, ...removedEdges]
+      nodes: [...baseNodes, ...childNodes, ...removedNodes],
+      edges: [...baseEdges, ...childEdges, ...removedEdges]
     }
-  }, [laid, initialParent, locale, activeLayer, resolvedPattern, deltaMode, delta])
+  }, [laid, initialParent, locale, persona, activeLayer, activeCapability, resolvedPattern, deltaMode, delta, diffOverlayOn, fileDiffMap, expandedViews, toggleExpandBlock])
 
   const openEvidence = useCallback(
     (link: ArchLink) => {
@@ -242,16 +420,41 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
   )
 
   const onNodeClick = (_: unknown, n: Node): void => {
+    if (n.id.includes('::child::')) {
+      const [parentId, childId] = n.id.split('::child::')
+      const child = expandedViews[parentId]?.blocks.find((x) => x.id === childId)
+      if (!child) return
+      if (child.kind === 'file') onOpenNode(`${child.id.slice('file:'.length)}#file`)
+      else if (child.drillable) setCrumbs((c) => [...c, { id: child.id, label: child.label }])
+      return
+    }
     const b = laid?.view.blocks.find((x) => x.id === n.id)
     if (!b) return
     if (b.kind === 'file') onOpenNode(`${b.id.slice('file:'.length)}#file`)
     else if (b.drillable) setCrumbs((c) => [...c, { id: b.id, label: b.label }])
   }
   const onEdgeClick = (_: unknown, e: Edge): void => {
+    if (e.id.includes('::child-edge::')) {
+      const [parentId, edgeKey] = e.id.split('::child-edge::')
+      const link = expandedViews[parentId]?.links.find((l) => `${l.from}->${l.to}` === edgeKey)
+      if (link) openEvidence(link)
+      return
+    }
     const link = laid?.view.links.find((l) => `${l.from}->${l.to}` === e.id)
     if (link) openEvidence(link)
   }
-  const labelOf = (id: string): string => laid?.view.blocks.find((b: ArchBlock) => b.id === id)?.label ?? id
+  const labelOf = (id: string): string => {
+    const direct = laid?.view.blocks.find((b: ArchBlock) => b.id === id)?.label
+    if (direct) return direct
+    for (const view of Object.values(expandedViews)) {
+      const found = view.blocks.find((b) => b.id === id)?.label
+      if (found) return found
+    }
+    return id
+  }
+
+  const evidenceLinksCount = laid ? laid.view.links.filter((l) => l.count > 0).length : 0
+  const totalLinksCount = laid ? laid.view.links.length : 0
 
   return (
     <div className="arch-canvas" aria-busy={!laid && !error}>
@@ -280,6 +483,24 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
           >
             {tr('So với commit/nhánh gốc')}
           </button>
+          {diffSummary.total > 0 && !deltaMode && (
+            <button
+              type="button"
+              className="arch-layer-filter-btn"
+              aria-pressed={diffOverlayOn}
+              onClick={() => setDiffOverlayOn((v) => !v)}
+            >
+              {tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
+            </button>
+          )}
+        </div>
+      )}
+      {!deltaMode && diffOverlayOn && diffSummary.total > 0 && (
+        <div className="diff-overlay-legend" role="status" aria-label={tr('Chú giải lớp phủ thay đổi')}>
+          {diffSummary.changed > 0 && <span className="diff-pill is-changed">{tr('Đổi')}: {diffSummary.changed}</span>}
+          {diffSummary.impacted > 0 && <span className="diff-pill is-impacted">{tr('Ảnh hưởng')}: {diffSummary.impacted}</span>}
+          {diffSummary.test > 0 && <span className="diff-pill is-test">{tr('Test')}: {diffSummary.test}</span>}
+          {diffSummary.gap > 0 && <span className="diff-pill is-gap">{tr('Thiếu test')}: {diffSummary.gap}</span>}
         </div>
       )}
       {deltaMode && (
@@ -339,7 +560,27 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
           })}
         </div>
       )}
-      <div className="legend muted"><span>{vi.arch.legendArrow}</span><span>{vi.arch.legendCount}</span></div>
+      {laid && laid.view.blocks.length > 0 && capabilities.length > 0 && (
+        <CapabilityLens capabilities={capabilities} activeId={activeCapId} onSelect={setActiveCapId} />
+      )}
+      <NarrativeCard
+        projectId={projectId}
+        target="arch_labels"
+        title={tr('Nhãn khối AI')}
+        triggerLabel={tr('Tạo nhãn khối bằng AI')}
+        onOpenNode={onOpenNode}
+        onOpenCode={onOpenCode}
+        compact
+      />
+      <div className="legend muted">
+        <span>{vi.arch.legendArrow}</span>
+        <span>{vi.arch.legendCount}</span>
+        {totalLinksCount > 0 && (
+          <span className="arch-evidence-ratio">
+            {tr('Kết nối — {x}/{y} có bằng chứng', { x: evidenceLinksCount, y: totalLinksCount })}
+          </span>
+        )}
+      </div>
       {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
       {!laid && !error && <CanvasState kind="loading" message={tr('Đang tải kiến trúc…')} />}
       {laid?.view.blocks.length === 0 && !error && <CanvasState kind="empty" message={vi.arch.empty} />}
@@ -355,8 +596,19 @@ export function ArchitectureCanvas({ projectId, revision = 0, onOpenNode, onOpen
         </ul>
       )}
       {laid && laid.view.blocks.length > 0 && graph && (
-        <ReactFlow className="dot-graph show-edge-labels" colorMode={theme} key={current ?? 'root'} nodes={graph.nodes} edges={graph.edges} nodeTypes={dotNodeTypes} edgeTypes={dotEdgeTypes} minZoom={0.2} onNodeClick={onNodeClick} onEdgeClick={onEdgeClick}
-                   nodesDraggable={false}>
+        <ReactFlow
+          className="dot-graph show-edge-labels"
+          colorMode={theme}
+          key={current ?? 'root'}
+          nodes={graph.nodes}
+          edges={graph.edges}
+          nodeTypes={dotNodeTypes}
+          edgeTypes={dotEdgeTypes}
+          minZoom={0.2}
+          onNodeClick={onNodeClick}
+          onEdgeClick={onEdgeClick}
+          nodesDraggable={false}
+        >
           <Background />
           <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
           <AutoFit />

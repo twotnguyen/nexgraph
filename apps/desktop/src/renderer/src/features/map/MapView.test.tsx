@@ -156,6 +156,15 @@ describe('MapView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Chưa lập chỉ mục')
   })
 
+  it('Wave 3: nút Thứ tự đọc Topo mở bảng topo với đúng projectId', async () => {
+    const { api } = setup()
+    await screen.findByText('Hiện 3 nút cho 1.200 tệp')
+    expect(api.graph.topoOrder).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Thứ tự đọc Topo' }))
+    expect(await screen.findByText('Chưa có nút để sắp xếp thứ tự đọc.')).toBeInTheDocument()
+    expect(api.graph.topoOrder).toHaveBeenCalledWith('p1', 'execution', 200)
+  })
+
   it('đổi ngôn ngữ áp dụng ngay cho breadcrumb gốc và tiêu đề bằng chứng đang mở', async () => {
     setup({ archEvidence: vi.fn(async () => []) })
     const nav = await screen.findByRole('navigation', { name: 'Đường dẫn bản đồ' })

@@ -6,6 +6,7 @@ import type {
   DocSection, GraphNode, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
   SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget,
+  NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
   VerificationReport, VerifyLspDiagnostic
 } from '@nexgraph/contracts/graph-types'
 import type {
@@ -292,6 +293,10 @@ export class EngineApi {
   cycles(pid: string, limit?: number): Promise<ImportCycles> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/cycles${limit != null ? `?limit=${limit}` : ''}`)
   }
+  topoOrder(pid: string, order: TopoOrderDirection, limit = 200): Promise<TopoOrderResult> {
+    const params = new URLSearchParams({ order, limit: String(limit) })
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/topo?${params}`)
+  }
   exportGraph(
     pid: string,
     format: ExportFormat,
@@ -415,12 +420,44 @@ export class EngineApi {
   setAiSettings(pid: string, s: ProjectAiSettings): Promise<ProjectAiSettings> {
     return this.request('PUT', `/v1/projects/${encodeURIComponent(pid)}/ai`, s, AbortSignal.timeout(15_000))
   }
-  semanticEstimate(pid: string, target: SemanticTarget, noCache = false): Promise<SemanticEstimate> {
-    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic/estimate`, { targets: target, no_cache: noCache }, AbortSignal.timeout(60_000))
+  semanticEstimate(
+    pid: string,
+    target: SemanticTarget,
+    noCache = false,
+    codeSemantic?: { code_semantic_mode?: 'off' | 'local_full' | 'cloud_skeleton'; code_semantic_consent?: boolean }
+  ): Promise<SemanticEstimate> {
+    return this.request(
+      'POST',
+      `/v1/projects/${encodeURIComponent(pid)}/semantic/estimate`,
+      { targets: target, no_cache: noCache, ...(codeSemantic ?? {}) },
+      AbortSignal.timeout(60_000)
+    )
   }
   /** `transport.api_key` (đường B) chỉ do main đọc từ kho khoá; renderer không bao giờ thấy nó. */
-  startSemantic(pid: string, body: { targets: SemanticTarget; transport: { kind: 'app'; model_label: string } | { kind: 'direct'; base_url: string; api_key: string; model: string; provider?: SemanticProvider; track_cost?: boolean }; max_tokens_budget?: number; prs?: unknown[]; no_cache?: boolean }): Promise<{ job_id: string }> {
+  startSemantic(pid: string, body: { targets: SemanticTarget; transport: { kind: 'app'; model_label: string } | { kind: 'direct'; base_url: string; api_key: string; model: string; provider?: SemanticProvider; track_cost?: boolean }; max_tokens_budget?: number; prs?: unknown[]; no_cache?: boolean; code_semantic_mode?: 'off' | 'local_full' | 'cloud_skeleton'; code_semantic_consent?: boolean }): Promise<{ job_id: string }> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic`, body, AbortSignal.timeout(15_000))
+  }
+  /** Bản tường thuật đã lưu theo commit (0 gọi LLM); `narrative` null khi chưa có. */
+  narrativeCached(
+    pid: string,
+    target: NarrativeTarget,
+    lang: 'vi' | 'en' = 'vi'
+  ): Promise<{ cached: boolean; narrative: NarrativeResult | null }> {
+    const params = new URLSearchParams({ target, lang })
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/semantic/narrative?${params}`, undefined, AbortSignal.timeout(30_000))
+  }
+  /** Sinh tường thuật mới qua transport trực tiếp (đường B); main đã gắn đồng ý/model nền trước khi gọi. */
+  narrativeGenerate(
+    pid: string,
+    body: {
+      target: NarrativeTarget
+      transport: { kind: 'direct'; base_url: string; api_key: string; model: string; provider?: SemanticProvider; track_cost?: boolean }
+      lang?: 'vi' | 'en'
+      no_cache?: boolean
+      max_tokens_budget?: number
+    }
+  ): Promise<NarrativeResult> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic/narrative`, body, AbortSignal.timeout(180_000))
   }
   async llmNext(jobId: string): Promise<LlmChunk | null> {
     const res = await fetch(`${this.h.baseUrl}/v1/jobs/${encodeURIComponent(jobId)}/llm/next`, {

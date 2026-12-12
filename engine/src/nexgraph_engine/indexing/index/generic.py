@@ -27,6 +27,7 @@ from nexgraph_engine.adapters.graphify.extract import (
 )
 
 from nexgraph_engine.indexing.dart.extractor import FileExtraction
+from nexgraph_engine.indexing.index.call_order import annotate_extraction_edges
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, LANGUAGE_BY_EXT, is_batch_language
 from nexgraph_engine.indexing.index.extract_cache import owned_prefix, sweep_orphan_caches
 from nexgraph_engine.core.ids import file_node_id, node_id
@@ -453,6 +454,7 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
     ]
     if suffix in _TS_SUFFIXES:
         _append_ts_heritage_refs(raw, qnames, ids, first, lines, edges, refs)
+    edges = annotate_extraction_edges(rel_path, language, source_bytes, nodes, edges)
 
     file_bindings = dict(type_table)
     for local_name, target_spec in import_aliases.items():

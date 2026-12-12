@@ -171,4 +171,20 @@ describe('ExportDialog', () => {
     expect(api.exporter.run).toHaveBeenCalledWith('p1', 'json', { kind: 'all' }, 'vi', { idMode: 'graphify' })
     expect(await screen.findByRole('status')).toHaveTextContent('gộp 135 cạnh song song vào thuộc tính types; dữ liệu đầy đủ vẫn giữ nguyên trong SQLite')
   })
+
+  it('Wave 3: có thêm hai định dạng mermaid và svg_deterministic', async () => {
+    const run = vi.fn(async (_pid: string, format: string) => ({ files: [`/tmp/out/demo.${format}`], truncated: false }))
+    const { api } = installNexgraph({ exporter: { pickDir: vi.fn(async () => '/tmp/out'), run } })
+    render(<ExportDialog {...props} />)
+
+    await userEvent.click(screen.getByLabelText('Sơ đồ Mermaid'))
+    await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
+    expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'mermaid', { kind: 'all' }, 'vi')
+    expect(await screen.findByText('/tmp/out/demo.mermaid')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByLabelText('SVG kiến trúc xác định'))
+    await userEvent.click(screen.getByRole('button', { name: 'Chọn thư mục và xuất' }))
+    expect(api.exporter.run).toHaveBeenLastCalledWith('p1', 'svg_deterministic', { kind: 'all' }, 'vi')
+    expect(await screen.findByText('/tmp/out/demo.svg_deterministic')).toBeInTheDocument()
+  })
 })

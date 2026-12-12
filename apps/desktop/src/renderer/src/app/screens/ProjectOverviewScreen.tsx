@@ -11,6 +11,7 @@ import { McpCard } from '../../features/overview/McpCard'
 import { SourcesPanel } from '../../features/overview/SourcesPanel'
 import { SemanticDialog } from '../../features/overview/SemanticDialog'
 import { ArchPatternCard } from '../../features/architecture/ArchPatternCard'
+import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import { formatDate, formatNumber } from '../../shared/lib/locale'
 import { useCommand } from '../../shared/lib/commands'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
@@ -213,6 +214,15 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
         disabled={noGraph}
         onSelectLayer={(layerId) => (layerId ? onOpenWorkspace('arch', layerId) : onOpenWorkspace('arch'))}
       />
+      {!noGraph && (
+        <NarrativeCard
+          projectId={pid}
+          target="overview_narrative"
+          title={tr('Tóm tắt bằng AI')}
+          triggerLabel={tr('Giải thích bằng AI')}
+          compact
+        />
+      )}
       {stats?.generic_languages?.length ? <p className="muted" role="note">{vi.overview.genericLanguages(stats.generic_languages.join(', '))}</p> : null}
 
       <h2>{vi.overview.build}</h2>

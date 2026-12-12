@@ -16,6 +16,7 @@ from pathlib import Path
 from nexgraph_engine.adapters.graphify.extract import _file_node_id
 
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
 
@@ -639,7 +640,13 @@ class _Resolver:
                 self.resolved.append(ref_id)
 
 
-def resolve_references(store: GraphStore, *, package_name: str | None, created_out: list[Edge] | None = None) -> tuple[int, int]:
+def resolve_references(
+    store: GraphStore,
+    *,
+    package_name: str | None,
+    created_out: list[Edge] | None = None,
+    root: Path | None = None,
+) -> tuple[int, int]:
     bindings = store.bindings()
     import_aliases = _import_aliases(bindings)
     pending = store.pending_refs()
@@ -657,5 +664,15 @@ def resolve_references(store: GraphStore, *, package_name: str | None, created_o
         created_out.extend(inserted)
     store.delete_refs(resolver.resolved)
     remaining = store.fail_pending_refs()
+    if root is not None:
+        caller_files = {
+            src.file
+            for e in inserted
+            if e.type == EdgeType.CALLS
+            and (src := idx.by_id.get(e.source)) is not None
+            and src.file
+        }
+        if caller_files:
+            apply_call_order_to_store(store, root, files=caller_files)
     store.commit()
     return created, remaining

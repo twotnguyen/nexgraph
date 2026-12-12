@@ -221,4 +221,12 @@ describe('ProjectOverviewScreen', () => {
     expect(await screen.findByText('96%')).toBeInTheDocument()
     expect(screen.getByText(/Phân giải lời gọi \(4 chưa nối\)/)).toBeInTheDocument()
   })
+
+  it('Wave 3: thẻ tóm tắt AI chỉ gọi narrative khi bấm Giải thích bằng AI', async () => {
+    const { api } = renderOverview()
+    await screen.findByLabelText('12 tệp · 42 node · 48 cạnh')
+    expect(api.semantic.narrative).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Giải thích bằng AI' }))
+    await waitFor(() => expect(api.semantic.narrative).toHaveBeenCalledWith('p1', 'overview_narrative', { lang: 'vi', noCache: false }))
+  })
 })

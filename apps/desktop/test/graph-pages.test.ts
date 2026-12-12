@@ -49,7 +49,7 @@ const roots = (pid: string, root: string) => new Map([[pid, root]])
 describe('khám phá trang trong .nexgraph', () => {
   it('báo trang nào có mặt; tên callflow lấy theo tệp thật', async () => {
     const { root } = fixture()
-    await expect(discoverGraphPages(root)).resolves.toEqual({ graph: true, tree: true, callflow: 'demo-callflow.html', dir: join(root, '.nexgraph') })
+    await expect(discoverGraphPages(root)).resolves.toEqual({ graph: true, tree: true, callflow: 'demo-callflow.html', wiki: [], dir: join(root, '.nexgraph') })
   })
 
   it('dự án chưa có .nexgraph → không trang nào (R-N3)', async () => {

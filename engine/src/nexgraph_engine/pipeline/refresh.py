@@ -33,6 +33,7 @@ from nexgraph_engine.indexing.graphify_import.mapping import (
     relation_to_edge,
 )
 from nexgraph_engine.indexing.cross_layer import enrich_di_bindings, link_config_and_orm, link_http_routes_in_store
+from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, is_test_path, sha256_file
 from nexgraph_engine.indexing.index.generic import _cache_root, _silence_vendor_io
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
@@ -439,6 +440,8 @@ def refresh_pipeline(
         updated_files = sorted([*added, *applied_modified])
         run_id = store.begin_run(files_total=len(updated_files) + len(removed), commit_sha=_git_head(root), kind="tang_dan")
         existing = set(known)
+        removed_pks = [pk for p in removed for pk in store.node_ids_of_file(p).values()]
+        removed_callers = store.files_with_edges_into(removed_pks) if removed_pks else set()
         for p in removed:
             store.remove_file(p)
         for p in updated_files:
@@ -461,7 +464,22 @@ def refresh_pipeline(
         record_unresolved_calls(store, [*unresolved_refs, *extracted_unresolved], mark_failed=False)
         enrich_di_bindings(store, root, updated_files)
         new_labels = {n.label for p in updated_files for n in nodes_by_file[p]} - known_labels
-        rebind_unresolved_refs(store, changed_symbols=new_labels, removed_symbols=old_labels, imports_added=bool(added))
+        resolved_edges: list[Edge] = []
+        rebind_unresolved_refs(
+            store,
+            changed_symbols=new_labels,
+            removed_symbols=old_labels,
+            imports_added=bool(added),
+            created_out=resolved_edges,
+        )
+        call_order_files: set[str] = {*updated_files, *(f for f in removed_callers if f not in removed)}
+        for e in resolved_edges:
+            if e.type == EdgeType.CALLS:
+                src_node = store.get_node(e.source)
+                if src_node is not None and src_node.file:
+                    call_order_files.add(src_node.file)
+        with suppress(Exception):
+            apply_call_order_to_store(store, root, files=call_order_files)
         derive_tested_by(store)
         link_http_routes_in_store(store, root)
         link_config_and_orm(store, root, updated_files)

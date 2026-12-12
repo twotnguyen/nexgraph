@@ -19,7 +19,7 @@ from nexgraph_engine.adapters.graphify.llm import _LLM_JSON_MAX_BYTES
 from nexgraph_engine.core.tasks import TaskCancelled, TaskContext
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.analysis.semantic import cache, ingest
-from nexgraph_engine.analysis.semantic.chunks import Chunk, Sources, plan
+from nexgraph_engine.analysis.semantic.chunks import Chunk, CodeSemanticMode, Sources, plan
 from nexgraph_engine.analysis.semantic.transport import ChunkError, DirectTransport, LlmQueue
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.publication import GraphWriteBusy, graph_writer
@@ -38,6 +38,8 @@ class Request:
     budget: int
     prs: list[dict] = field(default_factory=list)
     no_cache: bool = False  # chạy lại: vẫn ghi cache mới nhưng không đọc cache cũ
+    code_semantic_mode: CodeSemanticMode = "off"
+    code_semantic_consent: bool = False
 
 
 def estimate(chunks: list[Chunk], store: GraphStore, *, no_cache: bool = False) -> dict:
@@ -57,7 +59,7 @@ def _apply(
     replace_fragment: bool = True,
 ) -> None:
     """Ghi kết quả đã kiểm của một khối (caller giữ transaction)."""
-    if req.target in ("docs", "deep", "images"):
+    if req.target in ("docs", "deep", "images", "code_semantic"):
         nodes, edges = ingest.write_fragment(store, chunk.files, value, replace=replace_fragment)
         result["nodes_added"] += nodes
         result["edges_added"] += edges
@@ -173,7 +175,14 @@ class _Runner:
                 if self.result["merged"]:
                     self.on_written()
                 return None
-            chunks = plan(self.req.target, store, self.src, self.req.prs)
+            chunks = plan(
+                self.req.target,
+                store,
+                self.src,
+                self.req.prs,
+                code_semantic_mode=self.req.code_semantic_mode,
+                code_semantic_consent=self.req.code_semantic_consent,
+            )
             self.total = len(chunks)
             self.stats["total"] = self.total
             todo: list[Chunk] = []

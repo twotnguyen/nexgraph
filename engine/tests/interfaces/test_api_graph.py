@@ -58,12 +58,13 @@ def test_neighbors_of_file_node(indexed):
     targets = {e["target"] for e in body["edges"]}
     assert targets == {"lib/services/auth_service.dart#file", "lib/widgets/primary_button.dart#file"}
     e = body["edges"][0]
-    assert set(e) == {"id", "source", "target", "type", "subtype", "confidence", "confidence_score", "origin", "evidence"}
+    assert set(e) == {"id", "source", "target", "type", "subtype", "confidence", "confidence_score", "origin", "evidence",
+                      "call_order", "control_label"}
     assert e["evidence"]["file"] == "lib/screens/login_screen.dart" and e["evidence"]["line"] >= 1
     assert {n["id"] for n in body["nodes"]} >= targets
     n = next(n for n in body["nodes"] if n["id"] == "lib/services/auth_service.dart#file")
     assert set(n) == {"id", "kind", "label", "qualified_name", "language", "file", "line_start", "line_end",
-                      "is_test", "origin", "signature", "community"}
+                      "is_test", "origin", "signature", "community", "community_id", "community_label"}
 
 
 def test_neighbors_param_validation(indexed):

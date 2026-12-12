@@ -37,6 +37,20 @@ export function visibleEvidence(items: ArchEvidence[]): ArchEvidence[] {
   ))
 }
 
+const confidenceTitle = (level: ArchEvidence['edge']['confidence'], score?: number): string => {
+  const pct = typeof score === 'number' && Number.isFinite(score) ? ` (${Math.round(score * 100)}%)` : ''
+  if (level === 'EXTRACTED') return `${tr('Trích xuất trực tiếp từ AST')}${pct}`
+  if (level === 'INFERRED') return `${tr('Suy luận từ phân giải kiểu hoặc ngữ nghĩa')}${pct}`
+  return `${tr('Mơ hồ — có thể nhiều đích khớp')}${pct}`
+}
+
+const confidenceBadgeText = (level: ArchEvidence['edge']['confidence'], score?: number): string => {
+  if (level !== 'EXTRACTED' && typeof score === 'number' && Number.isFinite(score)) {
+    return `${level} ${Math.round(score * 100)}%`
+  }
+  return level
+}
+
 export function EvidencePopover({ items, loading, error, title, onOpenNode, onOpenCode, onClose }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -67,8 +81,17 @@ export function EvidencePopover({ items, loading, error, title, onOpenNode, onOp
                 <button type="button" onClick={() => (onOpenCode ? onOpenCode(it.file, it.line) : onOpenNode(it.edge.source))}>
                   <span className="mono">{`${it.file}:${it.line}`}</span>
                   <span className="kind">{it.edge.type}</span>
+                  {it.edge.confidence && (
+                    <span
+                      className={`confidence-badge is-${it.edge.confidence.toLowerCase()}`}
+                      title={confidenceTitle(it.edge.confidence, it.edge.confidence_score)}
+                    >
+                      {confidenceBadgeText(it.edge.confidence, it.edge.confidence_score)}
+                    </span>
+                  )}
                   <span className="evidence-pair">{`${srcLabel} → ${dstLabel}`}</span>
                 </button>
+                {it.edge.rationale && <p className="muted small evidence-rationale">{it.edge.rationale}</p>}
                 {onOpenCode && (
                   <button type="button" className="link" onClick={() => onOpenNode(it.edge.source)}>{vi.code.viewNode}</button>
                 )}

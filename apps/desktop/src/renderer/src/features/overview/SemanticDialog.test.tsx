@@ -193,3 +193,36 @@ describe('SemanticDialog — sửa sau kiểm thử', () => {
     })
   })
 })
+
+describe('SemanticDialog — ngữ nghĩa mã nguồn opt-in (W3.6)', () => {
+  it('lưu chế độ + đồng ý riêng qua setSettings và truyền opts vào estimate khi đã bật', async () => {
+    const { api } = installNexgraph({
+      semantic: {
+        getSettings: vi.fn(async () => ({
+          enabled: true, transport: 'app' as const, model: 'openai / gpt-test',
+          codeSemanticMode: 'cloud_skeleton' as const, codeSemanticConsent: true
+        }))
+      }
+    })
+    render(<SemanticDialog projectId="p1" onClose={() => {}} />)
+    const modeSelect = await screen.findByRole('combobox', { name: 'Chế độ ngữ nghĩa mã nguồn' })
+    expect(modeSelect).toHaveValue('cloud_skeleton')
+    expect((screen.getByLabelText(/Đồng ý gửi ngữ nghĩa mã nguồn/) as HTMLInputElement).checked).toBe(true)
+    expect(api.semantic.estimate).toHaveBeenCalledWith('p1', 'docs', false, { codeSemanticMode: 'cloud_skeleton', codeSemanticConsent: true })
+
+    await userEvent.selectOptions(modeSelect, 'local_full')
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu chế độ ngữ nghĩa mã nguồn' }))
+    expect(api.semantic.setSettings).toHaveBeenCalledWith('p1', expect.objectContaining({
+      codeSemanticMode: 'local_full', codeSemanticConsent: true
+    }))
+    expect(await screen.findByText('Đã lưu chế độ ngữ nghĩa mã nguồn.')).toBeInTheDocument()
+  })
+
+  it('mặc định off/chưa đồng ý, ô đồng ý bị khoá', async () => {
+    installNexgraph()
+    render(<SemanticDialog projectId="p1" onClose={() => {}} />)
+    const modeSelect = await screen.findByRole('combobox', { name: 'Chế độ ngữ nghĩa mã nguồn' })
+    expect(modeSelect).toHaveValue('off')
+    expect((screen.getByLabelText(/Đồng ý gửi ngữ nghĩa mã nguồn/) as HTMLInputElement).checked).toBe(false)
+  })
+})

@@ -20,6 +20,7 @@ from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.indexing.db.builder import build_database_schema, is_db_relevant_file
 from nexgraph_engine.analysis.flows.build import flows_before, rebuild_flows, update_flows
+from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, sha256_file
 from nexgraph_engine.indexing.index.discovery import SOURCES_PREFIX, is_batch_language
 from nexgraph_engine.indexing.index.incremental_resolver import rebind_unresolved_refs
@@ -127,6 +128,28 @@ def _apply_file_changes(
     _prune_directories(store, removed)
 
 
+def _refresh_call_order(
+    store: GraphStore,
+    root: Path,
+    base_files: list[str],
+    resolved_edges: list[Edge],
+    warnings: list[str],
+) -> None:
+    call_order_files: set[str] = set(base_files)
+    for e in resolved_edges:
+        if e.type == EdgeType.CALLS:
+            src_node = store.get_node(e.source)
+            if src_node is not None and src_node.file:
+                call_order_files.add(src_node.file)
+    try:
+        store.savepoint("call_order")
+        apply_call_order_to_store(store, root, files=call_order_files)
+        store.release("call_order")
+    except Exception as exc:
+        store.rollback_to("call_order")
+        warnings.append(f"call_order lỗi ({type(exc).__name__}: {exc})")
+
+
 def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | None = None,
                     sources_dir: Path | None = None, keep_sources: bool = False,
                     run_global: bool = True) -> RefreshResult:
@@ -228,6 +251,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                 package_name=pkg_name,
                 created_out=resolved_edges,
             )
+            _refresh_call_order(store, root, [*added, *applied_modified, *dependents], resolved_edges, warnings)
             derive_tested_by(store)
 
             if added or removed:

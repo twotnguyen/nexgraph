@@ -159,6 +159,8 @@ export const codeErrors: Record<string, string> = {
   git_failed: 'Thao tác Git không thành công',
   conflict: 'Tệp đang có bản nháp chưa lưu trong trình soạn thảo. Lưu hoặc đóng bản nháp trước khi trợ lý sửa.',
   consent_required: 'Chưa đồng ý gửi dữ liệu tới nhà cung cấp AI',
+  code_semantic_consent_required: 'Phân tích ngữ nghĩa mã nguồn tắt mặc định; cần đồng ý và chọn chế độ local_full hoặc cloud_skeleton.',
+  ai_transport_unavailable: 'Tường thuật AI cần đường kết nối trực tiếp để sinh bản mới; hãy đổi đường kết nối trong cài đặt AI (bản đã lưu vẫn xem được).',
   task_not_found: 'Không tìm thấy hội thoại của tác vụ',
   image_not_supported: 'Mô hình đang chọn không hỗ trợ ảnh hoặc chưa xác định được khả năng nhận ảnh.',
   agent_busy: 'Trợ lý đang trả lời',

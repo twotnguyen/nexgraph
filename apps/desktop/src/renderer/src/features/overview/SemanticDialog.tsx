@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Job, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticResult, SemanticTarget } from '@nexgraph/contracts/graph-types'
+import type { CodeSemanticMode, Job, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticResult, SemanticTarget } from '@nexgraph/contracts/graph-types'
 import { waitJob } from '../../shared/lib/waitJob'
 import { formatNumber } from '../../shared/lib/locale'
 import { tr, vi } from '../../i18n/strings'
@@ -42,26 +42,41 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
   const [error, setError] = useState<Message | null>(null)
   const [busy, setBusy] = useState(false)
   const [noCache, setNoCache] = useState(false)
+  const [codeMode, setCodeMode] = useState<CodeSemanticMode>('off')
+  const [codeConsent, setCodeConsent] = useState(false)
+  const [codeSaved, setCodeSaved] = useState(false)
 
   const onSettingsRef = useRef(onSettings)
   onSettingsRef.current = onSettings
   const apply = useCallback((s: ProjectAiSettings) => {
     setSettings(s)
     if (s.provider !== undefined) setDirectProvider(s.provider ?? null)
+    setCodeMode(s.codeSemanticMode ?? 'off')
+    setCodeConsent(s.codeSemanticConsent ?? false)
     onSettingsRef.current?.(s)
   }, [])
   useEffect(() => {
     window.nexgraph.semantic.getSettings(projectId).then(apply, (e) => setError(errorMsg(e)))
   }, [projectId, apply])
+  // Chỉ truyền opts ngữ nghĩa mã nguồn khi đã lưu chế độ khác `off`; luồng cũ giữ nguyên chữ ký gọi.
+  const codeSemanticOpts = settings?.codeSemanticMode && settings.codeSemanticMode !== 'off'
+    ? { codeSemanticMode: settings.codeSemanticMode, codeSemanticConsent: settings.codeSemanticConsent ?? false }
+    : undefined
   useEffect(() => {
     void settings?.model
     if (!settings?.enabled) return
     let live = true
     setEstimate(null)
     setError(null)
-    window.nexgraph.semantic.estimate(projectId, target, noCache).then((e) => live && setEstimate(e), (e) => live && setError(errorMsg(e)))
+    const opts = settings?.codeSemanticMode && settings.codeSemanticMode !== 'off'
+      ? { codeSemanticMode: settings.codeSemanticMode, codeSemanticConsent: settings.codeSemanticConsent ?? false }
+      : undefined
+    const pending = opts
+      ? window.nexgraph.semantic.estimate(projectId, target, noCache, opts)
+      : window.nexgraph.semantic.estimate(projectId, target, noCache)
+    pending.then((e) => live && setEstimate(e), (e) => live && setError(errorMsg(e)))
     return () => { live = false }
-  }, [projectId, target, settings?.enabled, settings?.model, noCache])
+  }, [projectId, target, settings?.enabled, settings?.model, settings?.codeSemanticMode, settings?.codeSemanticConsent, noCache])
 
   const act = async (fn: () => Promise<void>) => {
     if (busy) return
@@ -93,10 +108,19 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
     ...(settings?.transport === 'direct' && settings.provider ? { provider: settings.provider } : {})
   })))
   const disable = () => act(async () => apply(await window.nexgraph.semantic.setSettings(projectId, { enabled: false, transport: null, model: null })))
+  const saveCodeSemantic = () => act(async () => {
+    if (!settings) return
+    apply(await window.nexgraph.semantic.setSettings(projectId, {
+      ...settings, codeSemanticMode: codeMode, codeSemanticConsent: codeConsent
+    }))
+    setCodeSaved(true)
+  })
   const run = () => act(async () => {
     setResult(null)
     setAppUsage(null)
-    const { jobId } = await window.nexgraph.semantic.start(projectId, target, undefined, noCache)
+    const { jobId } = codeSemanticOpts
+      ? await window.nexgraph.semantic.start(projectId, target, undefined, noCache, codeSemanticOpts)
+      : await window.nexgraph.semantic.start(projectId, target, undefined, noCache)
     try {
       const done = await waitJob(jobId, setJob, 500)
       const semantic = done.result as unknown as SemanticResult
@@ -181,6 +205,32 @@ export function SemanticDialog({ projectId, target: fixed, onClose, onSettings }
             )}
             {empty && <p className="inline-message">{vi.semantic.noFiles}</p>}
           </>
+        )}
+        {settings && (
+          <fieldset className="code-semantic-block">
+            <legend>{tr('Ngữ nghĩa mã nguồn')}</legend>
+            <p className="muted small">{tr('Chế độ này chỉ gửi dữ liệu khi bạn chạy tác vụ ngữ nghĩa và đã đồng ý.')}</p>
+            <label className="field">
+              <span>{tr('Chế độ ngữ nghĩa mã nguồn')}</span>
+              <select aria-label={tr('Chế độ ngữ nghĩa mã nguồn')} value={codeMode} disabled={busy}
+                onChange={(e) => { setCodeMode(e.target.value as CodeSemanticMode); setCodeSaved(false) }}>
+                <option value="off">{tr('Tắt')}</option>
+                <option value="local_full">{tr('Toàn bộ mã trên máy này (local)')}</option>
+                <option value="cloud_skeleton">{tr('Chỉ khung chữ ký gửi lên đám mây')}</option>
+              </select>
+            </label>
+            <label>
+              <input type="checkbox" checked={codeConsent} disabled={busy || codeMode === 'off'}
+                onChange={(e) => { setCodeConsent(e.target.checked); setCodeSaved(false) }} />{' '}
+              {tr('Đồng ý gửi ngữ nghĩa mã nguồn theo chế độ đã chọn')}
+            </label>
+            {codeSaved && <p role="status" className="inline-message">{tr('Đã lưu chế độ ngữ nghĩa mã nguồn.')}</p>}
+            <div>
+              <button type="button" disabled={busy || (codeMode !== 'off' && !codeConsent)} onClick={() => void saveCodeSemantic()}>
+                {tr('Lưu chế độ ngữ nghĩa mã nguồn')}
+              </button>
+            </div>
+          </fieldset>
         )}
         {job && <p role="status">{job.state === 'waiting_llm' ? vi.semantic.waiting : vi.semantic.running(job.files_done, job.files_total)}</p>}
         {result && (

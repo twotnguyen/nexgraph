@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, cast
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
@@ -13,6 +13,7 @@ from nexgraph_engine.analysis.query.explain import explain_json
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.paths import find_paths, impact_of
 from nexgraph_engine.analysis.query.section import section_json
+from nexgraph_engine.analysis.query.topo import TopoOrder, TopoScope, topo_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.indexing.sources import sources_root
@@ -195,3 +196,16 @@ def section(project_id: str, request: Request, node: str = Query(...)) -> dict:
 def explain(project_id: str, request: Request, node: str = Query(...), limit: int = Query(20, ge=1, le=200)) -> dict:
     with open_store(request, project_id) as (store, info):
         return model_payload(request, store, info, explain_json(store, node, limit))
+
+
+@router.get("/topo")
+def topo(project_id: str, request: Request,
+         order: str = Query("execution", pattern="^(execution|build)$"),
+         limit: int = Query(200, ge=1, le=2000),
+         scope: str = Query("file", pattern="^(file|symbol)$"),
+         include_tests: bool = Query(False)) -> dict:
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        return model_payload(request, store, info, topo_json(
+            store, order=cast(TopoOrder, order), limit=limit, scope=cast(TopoScope, scope),
+            include_tests=include_tests, source=source))
