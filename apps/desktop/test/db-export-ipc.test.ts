@@ -34,6 +34,7 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     listProjects() { return h.projects }
     dbConceptual(pid: string) { return Promise.resolve({ status: 'ready', pid, entities: [] }) }
     dbDictionary(pid: string) { return Promise.resolve({ status: 'ready', pid, tables: [] }) }
+    dbDependencyOrder(pid: string) { return Promise.resolve({ status: 'ready', pid, tables: [] }) }
     dbExport(pid: string, opts: DbExportOptions) {
       h.dbExports.push({ pid, opts })
       const file = join(opts.out_dir ?? '', `demo-db-schema.${opts.format ?? 'html'}`)
@@ -154,8 +155,9 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     expect(h.dbExports[0].opts.lang).toBe('en')
   })
 
-  it('chuyển db:conceptual và db:dictionary tới engine theo id dự án', async () => {
+  it('chuyển db:conceptual, db:dictionary và db:dependency-order tới engine theo id dự án', async () => {
     await expect(invoke('db:conceptual', 'p-normal')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal' } })
     await expect(invoke('db:dictionary', 'p-normal')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal' } })
+    await expect(invoke('db:dependency-order', 'p-normal')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal' } })
   })
 })

@@ -3,7 +3,7 @@
 - **Ngày lập kế hoạch:** 2026-12-12
 - **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
 - **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
-- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6) và PR-A (#203, mục 10.7) đã merge; PR-B đã triển khai (mục 10.8)**; các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7) và PR-B (#204, mục 10.8) đã merge; PR-C1 đã triển khai (mục 10.9)**; các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
 
 ---
 
@@ -355,7 +355,7 @@ Lược đồ quan hệ và Cây xoá dây chuyền **không cần endpoint mớ
 | PR-A | 2-3 ngày | **Đã làm xong** (mục 10.7); phần lớn là di chuyển mã và giữ test cũ xanh |
 | PR-0 | 2-3 ngày | **Đã làm xong** (mục 10.6); parser Prisma đã tự xử lý `@@map` nên không phải nối thêm |
 | PR-B | 3-4 ngày | **Đã làm xong** (mục 10.8); bản số + bảng trung gian là phần khó nhất |
-| PR-C1 | 2 ngày | Dữ liệu và thuật toán SCC đã có; chủ yếu là trình bày |
+| PR-C1 | 2 ngày | **Đã làm xong** (mục 10.9); bộ phát hiện vòng `fk_cycle` cũ (Tarjan, chạy trên bản ghi trong store) chỉ trả danh sách vòng nên viết `dependency.py` mới trên đồ thị `get_db_schema` (có hạng, fan-in/out) và đối chiếu hai bên bằng test |
 | PR-C2 | 2-3 ngày | CRUD matrix và hiệu năng nhóm hàng |
 | PR-D | 5-7 ngày | Có điều kiện dừng ở dưới |
 | PR-E | 2-4 ngày | Tuỳ chọn |
@@ -609,3 +609,43 @@ Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mụ
 **Cả bộ test trên Windows cục bộ:** engine 1701 đạt, 12 lỗi (3 `test_graphify_import`, 2 `test_pr2b_reliability_and_locks`, 7 `test_check_version_script`), đúng danh sách đã lỗi trên `main` sạch (symlink, thư mục staging, tag/phiên bản). Desktop 2129 đạt, 18 lỗi ở 11 file: 7 file lỗi vì Windows không cho tạo symlink (13 test, lỗi y hệt trên `main` sạch), 4 file (`git-history`, `git-permalink`, `DatabaseView`, `ImageViewer`) chỉ hết giờ 5 giây khi cả bộ chạy song song và xanh khi chạy riêng (60/60). CI trên runner thật là xác nhận cuối.
 
 **Chưa kiểm bằng mắt:** chưa mở giao diện Electron thật; bố cục canvas ERD khái niệm, vị trí nhãn bản số và độ đọc ở dự án lớn mới kiểm bằng test và typecheck. Cần mở thử tab Cơ sở dữ liệu trên một dự án có bảng trung gian.
+
+### 10.9. Kết quả PR-C1 (nhánh `feat/db-dependency-cascade`)
+
+**Mục tiêu:** thêm hai góc nhìn chỉ cần khoá ngoại: **Phụ thuộc và thứ tự** (bảng nào tạo trước, xoá trước, bảng trung tâm, vòng khoá ngoại) và **Xoá dây chuyền** (xoá một bản ghi thì dữ liệu liên quan ra sao). Thanh chọn có 6 chế độ, cả hai nằm nhóm Cấu trúc.
+
+| Lớp | Cách làm |
+|---|---|
+| Engine | [`analysis/db/dependency.py`](../../engine/src/nexgraph_engine/analysis/db/dependency.py): `build_dependency_order` là **hàm thuần trên kết quả `get_db_schema`** (như PR-B), nên `SourcePolicy` áp sẵn, không đổi schema v9, không thêm công cụ MCP. Tarjan lặp (không đệ quy) cho 3000 bảng nối chuỗi và vòng 2000 bảng |
+| API | `GET /database/dependency-order`. **Không có endpoint cho cây xoá**: `delete_impact` của `GET /database/table/{id}/usage` được bổ sung (cộng thêm, không phá bản cũ) `parent_id` và `on_delete` cho mỗi mục, đủ để dựng cây ở renderer |
+| Nối 4 lớp | Hợp đồng (`DbDependencyOrder`, `DbDeleteImpactItem`, `DbCascadeImpactItem`), `EngineApi.dbDependencyOrder`, kênh `db:dependency-order`, preload, mock `installNexgraph` |
+| Renderer | `modes/DependencyMode` (canvas), `modes/CascadeTreeMode` (HTML, không canvas), `DependencyNode`/`DependencyEdge`; hàm thuần có test riêng: `lib/dependencyView` (lọc, giới hạn, văn bản sao chép), `lib/dependencyLayout` (bố cục dải), `lib/cascadeTree` (dựng cây, kết luận, văn bản) |
+
+**Quy tắc đã cài (và test):**
+
+- Cạnh đi từ bảng con (giữ khoá ngoại) tới bảng cha. **Hạng** = 1 + hạng lớn nhất của các bảng cha; hạng 0 = tạo trước. Các bảng trong một vòng dùng chung hạng.
+- **Tự tham chiếu không phải vòng** và không ảnh hưởng hạng (đánh dấu `↺`). Vòng là thành phần liên thông mạnh từ 2 bảng trở lên; hiện nét đứt màu cảnh báo kèm chữ `CYCLE`, và thông báo nêu cách xử lý (tạo bảng trước, thêm ràng buộc bằng `ALTER TABLE`).
+- **View không tham gia** (`stats.views_skipped`). Khoá ngoại trỏ tới bảng không có trong lược đồ bị bỏ qua. `fan_in`/`fan_out` đếm số bảng *khác*, không đếm số khoá ngoại.
+- Nhiều khoá ngoại giữa một cặp bảng gộp thành một cạnh: gộp tên cột, các hành vi ON DELETE xếp mạnh nhất trước (CASCADE, SET NULL, SET DEFAULT, RESTRICT, NO ACTION, lạ để cuối).
+- **Cây xoá** dựng từ `delete_impact` của engine, cùng nguồn với tab "Cột & Mô phỏng Xoá" của Inspector, nên không có luật xoá thứ hai ở renderer. Chỉ CASCADE mở rộng tiếp; bảng gặp lại ở nhánh khác thành nút `repeated` ("đã hiện ở nhánh trên") để cây không phình ra. RESTRICT/NO ACTION (chặn xoá) và SET NULL/SET DEFAULT là lá. Kết luận ưu tiên: chặn xoá > kéo theo xoá > đặt NULL > không ảnh hưởng.
+- Hành vi hiển thị bằng **chữ** (`CASCADE`, `RESTRICT ✕ chặn xoá`, `SET NULL`), không chỉ màu.
+
+**Khác với plan (đều có lý do):**
+
+1. **Bố cục dải tự viết, không dùng ELK.** Mục 4.4 phác thảo "mỗi hạng một dải"; ELK layered không đảm bảo hạng = hàng, trong khi hạng là thông tin chính của góc nhìn. Bố cục tự viết xếp mỗi hạng một dải, sắp trong dải theo trọng tâm của bảng cha, xuống dòng khi quá 8 bảng/dòng. Hệ quả: chế độ này không phụ thuộc worker ELK.
+2. **Cây xoá không có endpoint riêng** (mục 5.2 dự kiến `/database/cascade-tree`): dùng lại `delete_impact` kèm `parent_id` và `on_delete`; ít bề mặt API hơn và luôn khớp Inspector.
+3. **Endpoint đặt tên `dependency-order`** (không phải `dependencies`): trả cả thứ tự tạo, thứ tự xoá và vòng, không chỉ danh sách cạnh.
+4. **Nhảy sang ERD vật lý bằng nháy đúp hoặc nút "Xem trong ERD vật lý"**, không phải một cú bấm: bấm một lần đã dành cho chọn bảng và mở Inspector. Tắt `zoomOnDoubleClick` để nháy đúp không đồng thời phóng to sơ đồ (test bắt được lỗi này).
+5. **Hạng giữ nguyên khi lọc**: tính trên toàn lược đồ rồi mới lọc, để lọc theo schema hay từ khoá không làm bảng "nhảy hạng". Dải rỗng không vẽ.
+6. **Giới hạn 150 bảng bằng vùng lân cận**: vượt thì có bảng đang chọn lấy vùng lân cận theo chiều rộng, ngược lại lấy bảng nhiều bảng phụ thuộc nhất, kèm "Đang hiện N/M".
+7. **Có danh sách thứ tự tạo bảng bằng nút** (`<details>` dưới sơ đồ) làm bản tương đương dùng được không cần canvas, và hai nút sao chép thứ tự tạo/xoá (văn bản đánh số, kèm dòng cảnh báo vòng).
+8. Cạnh phụ thuộc **không tô màu CASCADE**: sơ đồ này nói về thứ tự, không nói về hành vi xoá; hành vi xoá nằm ở tooltip của cạnh và ở góc nhìn Xoá dây chuyền.
+9. Bảng gốc mặc định của Xoá dây chuyền là bảng được **nhiều bảng khác trỏ tới nhất** khi chưa chọn gì (cây có nhiều thứ để xem nhất); nút `↳` cạnh mỗi nhánh đặt bảng con làm gốc mới để lần theo chuỗi.
+
+**Kiểm chứng:** engine `test_db_dependency.py` (13 test thuần: hạng đường dài nhất, thứ tự tạo/xoá, tự tham chiếu, fan-in/out, cạnh gộp, vòng cùng bảng phụ thuộc vào vòng, nhiều vòng độc lập, view, khoá ngoại trỏ ngoài lược đồ, hành vi lạ, 3000 bảng nối chuỗi, vòng 2000 bảng), 2 test trong `test_db_analysis.py` (mục `delete_impact` mang `parent_id`/`on_delete`; hạng trên lược đồ thật khớp chẩn đoán `fk_cycle` cũ) và 1 test API đầu-cuối (SQL thật, `SourcePolicy` ẩn bảng `billing.secrets` khỏi bảng và `fan_in`, dự án rỗng trả `empty`). Renderer: 3 tệp test hàm thuần (32 test), `DependencyParts.test.tsx` (nút, cạnh, dải), `DatabaseView.deps.test.tsx` (19 test qua vỏ thật: dải và huy hiệu, danh sách, chọn và nhảy sang ERD, sao chép và lỗi clipboard, vòng, không có khoá ngoại, vượt 150 bảng, lọc hết, lỗi và thử lại; cây xoá: bảng gốc mặc định, đổi gốc, RESTRICT, sao chép, lỗi), cộng IPC. `DatabaseView.test.tsx` cũ vẫn **không sửa dòng nào**; chỉ `DatabaseView.docs.test.tsx` đổi một kỳ vọng (4 → 6 chế độ). `typecheck`, `biome --error-on-warnings`, `rules:strict`, `ruff`, `mypy`, kiểm tra i18n (`CHECK_I18N=1`) sạch.
+
+**Kiểm đột biến:** engine: hạng lấy `min` thay `max` (3 test đỏ), đếm tự tham chiếu thành cạnh (3 đỏ), không loại view (1 đỏ), `fan_in` đếm khoá ngoại thay vì bảng (1 đỏ). Renderer: bảng gốc mặc định đảo chiều (6 đỏ), nút "thứ tự tạo" sao chép thứ tự xoá (1 đỏ), vòng không khép về bảng đầu (1 đỏ), để nháy đúp phóng to (1 đỏ), cạnh vòng không nét đứt (1 đỏ). Mọi đột biến đã hoàn nguyên và so sánh nguyên văn với bản gốc.
+
+**Cả bộ test trên Windows cục bộ:** engine 1725 đạt, 12 lỗi (3 `test_graphify_import`, 2 `test_pr2b_reliability_and_locks`, 7 `test_check_version_script`), đúng danh sách đã lỗi trên `main` sạch. Desktop 2192 đạt, 15 lỗi ở 9 file: 7 file lỗi vì Windows không cho tạo symlink (13 test, lỗi y hệt trên `main` sạch) và 2 file (`DatabaseView.test.tsx`, `git-history.test.ts`) chỉ hết giờ 5 giây khi cả bộ chạy song song, chạy riêng đều xanh (9/9). CI trên runner thật là xác nhận cuối.
+
+**Chưa kiểm bằng mắt:** chưa mở giao diện Electron thật; mật độ dải, độ rõ đường nối khi nhiều cạnh giao nhau và độ đọc của cây xoá sâu mới kiểm bằng test và typecheck. Cần mở thử tab Cơ sở dữ liệu trên một dự án có vòng khoá ngoại và chuỗi CASCADE nhiều tầng.

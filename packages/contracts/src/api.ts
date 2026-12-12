@@ -21,6 +21,7 @@ import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type {
   DbConceptualModel,
   DbDataDictionary,
+  DbDependencyOrder,
   DbDiagnostic,
   DbExportOptions,
   DbExportResult,
@@ -256,6 +257,8 @@ export interface NexGraphApi {
     conceptual(projectId: string): Promise<DbConceptualModel>
     /** Từ điển dữ liệu: cột, kiểu, NULL, khoá, mặc định, tham chiếu xuôi/ngược và chỉ mục của từng bảng. */
     dictionary(projectId: string): Promise<DbDataDictionary>
+    /** Phụ thuộc và thứ tự: hạng topo, thứ tự tạo/xoá bảng, vòng khoá ngoại, fan-in/fan-out (chỉ cần khoá ngoại). */
+    dependencyOrder(projectId: string): Promise<DbDependencyOrder>
     /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL) hoặc tài liệu Markdown; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
     export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
   }

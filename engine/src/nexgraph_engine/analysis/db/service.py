@@ -223,7 +223,11 @@ def _simulate_delete_impact(
     root_full_name: str,
     fks: list[DbForeignKeyRecord],
 ) -> dict[str, list[dict[str, Any]]]:
-    """Mô phỏng đệ quy ảnh hưởng khi xoá 1 bản ghi ở `root_full_name` (an toàn với chu trình FK)."""
+    """Mô phỏng đệ quy ảnh hưởng khi xoá 1 bản ghi ở `root_full_name` (an toàn với chu trình FK).
+
+    Mỗi mục có `parent_id` (bảng cha trực tiếp của khoá ngoại đó) và `on_delete` để góc nhìn "Xoá dây chuyền" dựng được
+    *cây* từ ba danh sách phẳng; mỗi khoá ngoại chỉ có một bảng cha nên cây luôn xác định.
+    """
     children_of: dict[str, list[DbForeignKeyRecord]] = {}
     for fk in fks:
         children_of.setdefault(fk.target_table, []).append(fk)
@@ -252,6 +256,8 @@ def _simulate_delete_impact(
                         "full_name": child,
                         "depth": depth + 1,
                         "via_column": fk.source_column,
+                        "parent_id": table_contract_id(current),
+                        "on_delete": action,
                     })
                 if child not in visited_nodes:
                     visited_nodes.add(child)
@@ -264,6 +270,8 @@ def _simulate_delete_impact(
                         "table_id": table_contract_id(child),
                         "full_name": child,
                         "via_column": fk.source_column,
+                        "parent_id": table_contract_id(current),
+                        "on_delete": action,
                     })
             elif action in ("SET NULL", "SET DEFAULT"):
                 nk = (child, fk.source_column)
@@ -273,6 +281,8 @@ def _simulate_delete_impact(
                         "table_id": table_contract_id(child),
                         "full_name": child,
                         "via_column": fk.source_column,
+                        "parent_id": table_contract_id(current),
+                        "on_delete": action,
                     })
 
     cascades_to.sort(key=lambda x: (x["depth"], x["full_name"], x["via_column"]))

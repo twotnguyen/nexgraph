@@ -157,6 +157,16 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         stats: { entities: 0, relationships: 0, junctions: 0, inferred: 0 }
       })),
       dictionary: vi.fn(async () => ({ status: 'empty' as const, tables: [], stats: { tables: 0, columns: 0 } })),
+      dependencyOrder: vi.fn(async () => ({
+        status: 'empty' as const,
+        tables: [],
+        edges: [],
+        ranks: [],
+        create_order: [],
+        drop_order: [],
+        cycles: [],
+        stats: { tables: 0, edges: 0, ranks: 0, cycles: 0, self_references: 0, views_skipped: 0 }
+      })),
       export: vi.fn(async (_pid: string, opts?: { format?: DbExportFormat; theme?: 'light' | 'dark' }) => ({
         path: '/Đồ án/xuất/demo-db-schema.html',
         format: opts?.format ?? 'html',

@@ -98,6 +98,22 @@ export interface DbUsageRef {
   line: number | null
 }
 
+/** Một bảng con bị ảnh hưởng khi xoá một bản ghi của bảng gốc, qua đúng một khoá ngoại. */
+export interface DbDeleteImpactItem {
+  table_id: string
+  full_name: string
+  via_column: string
+  /** Bảng cha trực tiếp của khoá ngoại này: bảng gốc hoặc một bảng đã bị xoá lan truyền. Engine từ PR-C1 luôn gửi; thiếu thì coi bảng gốc là cha. */
+  parent_id?: string
+  /** Hành vi ON DELETE gốc (`CASCADE`, `RESTRICT`, `NO ACTION`, `SET NULL`, `SET DEFAULT`). */
+  on_delete?: DbReferentialAction
+}
+
+export interface DbCascadeImpactItem extends DbDeleteImpactItem {
+  /** Độ sâu lan truyền tính từ bảng gốc (bảng con trực tiếp là 1). */
+  depth: number
+}
+
 export interface DbTableUsage {
   table: DbTable
   orm_models: DbUsageRef[]
@@ -105,9 +121,9 @@ export interface DbTableUsage {
   writers: DbUsageRef[]
   tests: DbUsageRef[]
   delete_impact: {
-    cascades_to: { table_id: string; full_name: string; depth: number; via_column: string }[]
-    blocked_by: { table_id: string; full_name: string; via_column: string }[]
-    nullifies: { table_id: string; full_name: string; via_column: string }[]
+    cascades_to: DbCascadeImpactItem[]
+    blocked_by: DbDeleteImpactItem[]
+    nullifies: DbDeleteImpactItem[]
   }
 }
 
@@ -226,4 +242,53 @@ export interface DbDataDictionary {
   status: DbSchemaGraph['status']
   tables: DbDictionaryTable[]
   stats: { tables: number; columns: number }
+}
+
+// ── Góc nhìn Phụ thuộc và thứ tự (PR-C1). Khớp `analysis/db/dependency.py`. ──
+
+export interface DbDependencyTable {
+  id: string
+  label: string
+  schema: string
+  full_name: string
+  kind: DbTableKind
+  /** 0 = tạo trước (không phụ thuộc bảng nào); các bảng trong cùng một vòng khoá ngoại dùng chung một hạng. */
+  rank: number
+  /** Số bảng *khác* tham chiếu tới bảng này. */
+  fan_in: number
+  /** Số bảng *khác* mà bảng này tham chiếu tới. */
+  fan_out: number
+  in_cycle: boolean
+  /** Chỉ số trong `cycles` khi `in_cycle`, ngược lại `null`. */
+  cycle: number | null
+  /** Tự tham chiếu (ví dụ cây danh mục `parentID`): không phải vòng và không ảnh hưởng hạng. */
+  self_reference: boolean
+}
+
+export interface DbDependencyEdge {
+  id: string
+  /** Bảng con (giữ khoá ngoại). */
+  from: string
+  /** Bảng cha (được tham chiếu); phải tạo trước `from`. */
+  to: string
+  /** Tên các cột khoá ngoại của `from` trỏ tới `to` (gộp mọi khoá ngoại giữa cặp bảng). */
+  columns: string[]
+  /** Các hành vi ON DELETE khác nhau của cặp, mạnh nhất (CASCADE) trước. */
+  on_delete: DbReferentialAction[]
+  in_cycle: boolean
+}
+
+export interface DbDependencyOrder {
+  status: DbSchemaGraph['status']
+  /** Sắp theo (hạng, tên). View không tham gia. */
+  tables: DbDependencyTable[]
+  edges: DbDependencyEdge[]
+  /** Id bảng theo từng hạng, bắt đầu từ hạng 0. */
+  ranks: string[][]
+  create_order: string[]
+  /** Bảng con trước bảng cha. */
+  drop_order: string[]
+  /** Mỗi vòng khoá ngoại (từ hai bảng) là danh sách id bảng. */
+  cycles: string[][]
+  stats: { tables: number; edges: number; ranks: number; cycles: number; self_references: number; views_skipped: number }
 }
