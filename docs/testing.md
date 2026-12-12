@@ -3,11 +3,11 @@
 ## 1. Lệnh kiểm thử cơ bản ở máy
 
 ```sh
-# Engine (Python)
-cd engine && env -u PYTHONPATH uv run --locked pytest -q -n auto
+# Engine (Python) — bọc trong subshell để chạy liền mạch từ gốc nexgraph/
+(cd engine && env -u PYTHONPATH uv run --locked pytest -q -n auto)
 
 # Kiểm thử ràng buộc lược đồ SQLite (Graph v9 + App v4 + Global v1)
-cd engine && env -u PYTHONPATH uv run --locked python -X utf8 ../design/database/kiem_thu.py
+(cd engine && env -u PYTHONPATH uv run --locked python -X utf8 ../design/database/kiem_thu.py)
 
 # Desktop (Vitest) + typecheck
 env -u PYTHONPATH pnpm test

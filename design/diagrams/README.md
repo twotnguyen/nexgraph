@@ -1,6 +1,6 @@
 # Sơ đồ kiến trúc, UML 2.5.1 và ERD hiện hành của NexGraph
 
-Các tệp HTML/SVG độc lập trong thư mục này phản ánh kiến trúc và mã nguồn hiện hành (cập nhật 09/12/2026: **pipeline kết hợp**, trợ lý AI **Nex**, CSDL đồ thị **schema v8 — 15 bảng**, CSDL ứng dụng **app.db v4 — 2 bảng**, đồ thị chung **global.db v1 — 2 bảng**, và hệ ca sử dụng thống nhất **UC01–UC18**). Tất cả dùng chung [`uml.css`](uml.css) với phông cục bộ ngoại tuyến, phong cách đơn sắc in ấn chuẩn UML 2.5.1 / ERD.
+Các tệp HTML/SVG độc lập trong thư mục này mô tả kiến trúc và CSDL của NexGraph (cập nhật: **pipeline kết hợp**, trợ lý AI **Nex**, CSDL đồ thị **Graph v9 — 19 bảng** [lưu ý `erd-do-thi.html` hiện chụp 15 bảng lõi v8, xem chi tiết 4 bảng ERD v9 tại `docs/data-model.md`], CSDL ứng dụng **app.db v4 — 2 bảng**, đồ thị chung **global.db v1 — 2 bảng**). Tất cả dùng chung [`uml.css`](uml.css) với phông cục bộ ngoại tuyến.
 
 | Tệp | Nội dung | Đối chiếu tài liệu |
 |---|---|---|

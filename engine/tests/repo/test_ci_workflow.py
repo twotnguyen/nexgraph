@@ -1,10 +1,9 @@
-"""Bất biến của .github/workflows/ci.yml (CI-1, phần an toàn tách từ #75).
+"""Bất biến của .github/workflows/ci.yml.
 
-`package` chạy song song với test để rút đường găng CI của mọi PR (13 → ~7,5 phút), nhưng
-phát hành vẫn chỉ xảy ra khi test xanh: `release` phải chờ `engine`, `desktop` và `package`.
-Tên 6 check bắt buộc của ruleset `main-guard` không được đổi: `lint`, `module-rules` (ADR 0026 pha 4e),
-`engine`/`desktop` trên macOS và Windows. `package` không còn bắt buộc ở PR từ CI-02 (27/11/2026) nhưng giữ
-tên để lịch sử check và job `release` không đổi.
+`package` chạy song song với test khi push tag v* hoặc workflow_dispatch, và `release` phải
+chờ `version-check`, `lint`, `module-rules`, `engine`, `desktop` và `package`.
+Tên các job chính (`lint`, `module-rules`, `engine`/`desktop`/`package` trên macOS và Windows)
+được giữ cố định để lịch sử CI và cấu hình phát hành không bị lệch.
 """
 
 from pathlib import Path
@@ -43,7 +42,7 @@ def test_required_check_names_unchanged():
 
 
 def test_module_rules_job_blocks():
-    """ADR 0026 pha 4e: luật phụ thuộc là check bắt buộc thứ 8 (`module-rules`), chạy chế độ chặn, release chờ nó."""
+    """Luật phụ thuộc chạy ở chế độ chặn (`pnpm rules:strict`) và job `release` phải chờ nó."""
     jobs = _jobs()
     job = jobs["module-rules"]
     assert job["name"] == "module-rules"

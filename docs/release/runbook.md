@@ -31,7 +31,7 @@ git tag -a "v<version>" -m "NexGraph <version>"
 git push origin "v<version>"
 ```
 
-CI sẽ tự chạy đầy đủ `version-check`, `lint`, `module-rules`, `engine`×2, `desktop`×2, `e2e`×2, `package`×2 (giới hạn kích thước bộ cài `< 2 GiB` khớp giới hạn GitHub Releases trong `apps/desktop/scripts/check-installer.mjs`) và tạo GitHub Release với đủ bộ asset (`.dmg`, `.exe`, 2 `.build.json`, `latest.yml`, `.blockmap`).
+CI sẽ tự chạy `version-check`, `lint`, `module-rules`, `engine`×2, `desktop`×2, `e2e`×2, `package`×2 (giới hạn kích thước bộ cài `< 2 GiB` khớp giới hạn GitHub Releases trong `apps/desktop/scripts/check-installer.mjs`) và tạo GitHub Release với đủ bộ asset (`.dmg`, `.exe`, 2 `.build.json`, `latest.yml`, `.blockmap`). Lưu ý: job `release` chờ `version-check`, `lint`, `module-rules`, `engine`, `desktop`, `package` — còn `e2e`/`e2e-windows` chạy song song để quan sát, cố ý không chặn `release` tránh kẹt bản thử nghiệm khi runner Windows chập chờn.
 
 ## 4. Lưu ý mở bộ cài chưa ký số
 

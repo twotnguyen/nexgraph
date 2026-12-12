@@ -13,10 +13,9 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
-  # CI-02: chọn phần việc nặng cần chạy theo tệp đổi của PR (tools/ci/changes.mjs, luật và lý do ở đầu tệp).
-  # Push lên main/tag luôn chạy đủ (`--all`), nên thứ lọt bộ lọc của PR vẫn bị bắt trên commit merge.
-  # Job bắt buộc (engine, desktop) KHÔNG bị bỏ ở cấp job (6 check của `main-guard` phải luôn có kết quả);
-  # chỉ các bước nặng có `if`. `package` không bắt buộc nên bỏ cả job khi PR không đổi tệp đóng gói.
+  # Chọn phần CI cần chạy cho PR theo danh sách tệp đổi (tools/ci/changes.mjs).
+  # Push lên main/tag và workflow_dispatch luôn chạy `--all` cho engine/desktop.
+  # Job `engine` và `desktop` lọc ở cấp từng bước (không bỏ cấp job) để PR luôn nhận đủ kết quả.
   # Lỗi lấy danh sách tệp hoặc PR > 3000 tệp (giới hạn API) đều rơi về chạy đủ.
   changes:
     name: changes
@@ -83,8 +82,7 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           node tools/ci/check-licenses.mjs
 
-  # Luật phụ thuộc giữa module (ADR 0026 pha 4e): check bắt buộc thứ 8 của ruleset `main-guard`.
-  # `rules:strict` thoát 1 khi còn bất kỳ vi phạm (kể cả cảnh báo vòng phụ thuộc); summary của job vẫn có bảng chi tiết.
+  # Luật phụ thuộc giữa module: chạy `pnpm rules:strict` ở chế độ chặn, job `release` chờ nó.
   module-rules:
     name: module-rules
     runs-on: ubuntu-latest
