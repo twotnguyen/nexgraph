@@ -46,6 +46,7 @@ vi.mock('../../features/editor/monaco', () => ({
 }))
 
 import { WorkspaceScreen } from './WorkspaceScreen'
+import { WorkbenchBar } from '../layout/WorkbenchBar'
 import { WorkspaceTabsProvider } from './workspace/workspaceTabsStore'
 import { installKeymap, runCommand } from '../../shared/lib/commands'
 import { setLocale, useLocale } from '../../shared/lib/locale'
@@ -518,6 +519,81 @@ describe('WorkspaceScreen: editor tabs', () => {
     fireEvent.dragOver(screen.getByRole('tab', { name: 'c.ts' }).closest('.file-tab') as HTMLElement, { dataTransfer })
     fireEvent.drop(screen.getByRole('tab', { name: 'c.ts' }).closest('.file-tab') as HTMLElement, { dataTransfer })
     expect(tabNames()).toEqual(['b.ts', 'c.ts', 'a.ts'])
+  })
+  it('thứ tự hàng: Tổng quan + đường dẫn trên cùng, tính năng ở giữa, tệp đang mở ở hàng riêng bên dưới', async () => {
+    const entries = [{ path: 'a.ts', name: 'a.ts', kind: 'file' as const }]
+    installNexgraph({ fs: { list: vi.fn(async () => ({ entries, truncated: false })) } })
+    render(<WorkspaceScreen project={project()} onBack={() => {}} />)
+    expect(await screen.findByRole('tab', { name: 'Kiến trúc' })).toBeInTheDocument()
+    const head = document.querySelector('.ws-head') as HTMLElement
+    expect(within(head).getByRole('button', { name: '← Tổng quan' })).toBeInTheDocument()
+    expect(head.querySelector('.ws-path')?.textContent).toContain('demo')
+    // Chưa mở tệp nào: chỉ có hàng tính năng, không có hàng thẻ tệp.
+    expect(document.querySelector('.ws-file-row')).toBeNull()
+    await userEvent.dblClick(await screen.findByRole('treeitem', { name: 'a.ts' }))
+    expect(await screen.findByRole('tab', { name: 'a.ts', selected: true })).toBeInTheDocument()
+    const featureTabs = document.querySelector('.ws-feature-tabs') as HTMLElement
+    const fileTabs = document.querySelector('.ws-file-tabs') as HTMLElement
+    expect(featureTabs).not.toBeNull()
+    expect(fileTabs).not.toBeNull()
+    // Tệp mở nằm ở hàng dưới, không ngang hàng với các tính năng.
+    expect(within(fileTabs).getByRole('tab', { name: 'a.ts' })).toBeInTheDocument()
+    expect(within(featureTabs).queryByRole('tab', { name: 'a.ts' })).toBeNull()
+    expect(within(featureTabs).getByRole('tab', { name: 'Kiến trúc' })).toBeInTheDocument()
+    expect(within(fileTabs).queryByRole('tab', { name: 'Kiến trúc' })).toBeNull()
+    // Thứ tự DOM: header (Tổng quan + đường dẫn) → hàng tính năng → hàng tệp → nội dung.
+    const panel = screen.getByRole('tabpanel', { name: 'a.ts' })
+    expect(head.compareDocumentPosition(featureTabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(featureTabs.compareDocumentPosition(fileTabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(fileTabs.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+  it('hàng Tổng quan + đường dẫn portal lên thanh trên cùng cùng hàng với project/nhánh khi có WorkbenchBar', async () => {
+    installNexgraph()
+    const tree = (hidden = false) => (
+      <div style={{ width: 1000, height: 700 }}>
+        <WorkbenchBar project={project()} />
+        <WorkspaceScreen project={project()} onBack={() => {}} hidden={hidden} />
+      </div>
+    )
+    const view = render(tree())
+    expect(await screen.findByRole('tab', { name: 'Kiến trúc' })).toBeInTheDocument()
+    const bar = document.querySelector('.workbench-bar') as HTMLElement
+    await waitFor(() => expect(bar.querySelector('.workbench-branch')?.textContent).toContain('main'))
+    // ← Tổng quan + đường dẫn nằm trong thanh trên cùng, cùng hàng với project/nhánh.
+    const head = bar.querySelector('[data-workbench-center-actions] .ws-head') as HTMLElement
+    expect(head).not.toBeNull()
+    expect(within(head).getByRole('button', { name: '← Tổng quan' })).toBeInTheDocument()
+    expect(head.querySelector('.ws-path')?.textContent).toContain('demo')
+    expect(document.querySelector('.workspace-shell .ws-head')).toBeNull()
+    // Hàng tính năng vẫn ở đầu vùng giữa, dưới thanh trên cùng.
+    expect(document.querySelector('.workspace-shell .ws-feature-tabs')).not.toBeNull()
+    // Workspace đang ẩn (màn khác phủ lên): hàng Tổng quan về lại inline trong vùng giữa đã ẩn,
+    // không nằm lại trên thanh trên cùng.
+    view.rerender(tree(true))
+    expect(document.querySelector('.workbench-bar .ws-head')).toBeNull()
+    expect(document.querySelector('.workspace-shell .ws-head')).not.toBeNull()
+  })
+  it('chữ Tổng quan thẳng hàng với chữ Kiến trúc bên dưới khi portal lên thanh trên cùng', async () => {
+    // jsdom không có layout thật: giả lập rect để “Tổng quan” ở x=100, chữ thẻ đầu tiên ở x=150;
+    // canh thẳng dòng phải bù đúng 50px vào padding-left của vùng chứa trên thanh trên cùng.
+    const rect = (left: number): DOMRect => ({
+      x: left, y: 0, width: left === 0 ? 0 : 10, height: left === 0 ? 0 : 10,
+      top: 0, right: left + 10, bottom: 10, left, toJSON: () => ({})
+    } as DOMRect)
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.classList?.contains('ws-back-text')) return rect(100)
+      if (this.tagName === 'SPAN' && this.closest('.ws-feature-tabs')) return rect(150)
+      return rect(0)
+    })
+    try {
+      installNexgraph()
+      render(<div style={{ width: 1000, height: 700 }}><WorkbenchBar project={project()} /><WorkspaceScreen project={project()} onBack={() => {}} /></div>)
+      expect(await screen.findByRole('tab', { name: 'Kiến trúc' })).toBeInTheDocument()
+      const slot = document.querySelector<HTMLElement>('[data-workbench-center-actions]') as HTMLElement
+      await waitFor(() => expect(slot.style.paddingLeft).toBe('50px'))
+    } finally {
+      spy.mockRestore()
+    }
   })
   it('click giữa đóng đúng thẻ tệp', async () => {
     const entries = ['a.ts', 'b.ts', 'c.ts'].map((name) => ({ path: name, name, kind: 'file' as const }))
