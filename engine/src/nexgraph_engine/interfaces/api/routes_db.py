@@ -6,6 +6,8 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from nexgraph_engine.analysis.db.conceptual import build_conceptual_model
+from nexgraph_engine.analysis.db.dictionary import build_data_dictionary
 from nexgraph_engine.analysis.db.service import (
     ProtectedTableError,
     get_db_diagnostics,
@@ -35,6 +37,22 @@ def database_schema(project_id: str, request: Request) -> dict:
         return get_db_schema(store, info.path, keep_file=keep)
 
 
+@router.get("/conceptual")
+def database_conceptual(project_id: str, request: Request) -> dict:
+    """ERD khái niệm: thực thể, quan hệ kèm bản số, bảng trung gian gộp thành N-N (suy ra, có cờ `inferred`)."""
+    with open_store(request, project_id) as (store, info):
+        keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
+        return build_conceptual_model(get_db_schema(store, info.path, keep_file=keep))
+
+
+@router.get("/dictionary")
+def database_dictionary(project_id: str, request: Request) -> dict:
+    """Từ điển dữ liệu: mỗi bảng với cột, kiểu, NULL, khoá, mặc định, tham chiếu xuôi/ngược và chỉ mục."""
+    with open_store(request, project_id) as (store, info):
+        keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
+        return build_data_dictionary(get_db_schema(store, info.path, keep_file=keep))
+
+
 @router.get("/table/{table_id:path}/usage")
 def database_table_usage(project_id: str, table_id: str, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
@@ -62,6 +80,6 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
         keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
         schema = get_db_schema(store, info.path, keep_file=keep)
         try:
-            return export_db_schema(schema, info.name, fmt=body.format, theme=body.theme, out_dir=out_dir)
+            return export_db_schema(schema, info.name, fmt=body.format, theme=body.theme, out_dir=out_dir, lang=body.lang)
         except Exception as exc:
             raise ApiError(500, "export_failed", f"Xuất sơ đồ DB ({body.format}) thất bại: {type(exc).__name__}: {exc}") from exc

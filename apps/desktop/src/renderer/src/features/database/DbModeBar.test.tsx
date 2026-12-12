@@ -4,13 +4,13 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setLocale } from '../../shared/lib/locale'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
-import type { DbModeDef } from './dbModes'
+import type { DbModeBarItem } from './dbModes'
 
 afterEach(() => setLocale('vi'))
 
 type FakeId = 'a' | 'b' | 'c'
 
-const mk = (id: FakeId, group: DbModeDef<FakeId>['group'], label: string): DbModeDef<FakeId> => ({
+const mk = (id: FakeId, group: DbModeBarItem<FakeId>['group'], label: string): DbModeBarItem<FakeId> => ({
   id,
   group,
   icon: 'database',
@@ -18,13 +18,13 @@ const mk = (id: FakeId, group: DbModeDef<FakeId>['group'], label: string): DbMod
   hint: () => `Dùng khi: ${label}`
 })
 
-const MODES: DbModeDef<FakeId>[] = [
+const MODES: DbModeBarItem<FakeId>[] = [
   mk('a', 'structure', 'Sơ đồ A'),
   mk('b', 'structure', 'Sơ đồ B'),
   mk('c', 'docs', 'Sơ đồ C')
 ]
 
-function setup(active: FakeId = 'a', modes: readonly DbModeDef<FakeId>[] = MODES) {
+function setup(active: FakeId = 'a', modes: readonly DbModeBarItem<FakeId>[] = MODES) {
   const onSelect = vi.fn()
   const view = render(<DbModeBar idBase="db-test" modes={modes} active={active} onSelect={onSelect} />)
   return { onSelect, ...view }

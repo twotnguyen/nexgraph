@@ -18,7 +18,15 @@ import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } f
 import type { PrAvailability, PrDetail, PrList } from './graph-types'
 import type { ProjectAiSettings, SemanticEstimate, SemanticTarget } from './graph-types'
 import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
-import type { DbDiagnostic, DbExportOptions, DbExportResult, DbSchemaGraph, DbTableUsage } from './db-types'
+import type {
+  DbConceptualModel,
+  DbDataDictionary,
+  DbDiagnostic,
+  DbExportOptions,
+  DbExportResult,
+  DbSchemaGraph,
+  DbTableUsage
+} from './db-types'
 import type { AdvisorAnalyzeOptions, AdvisorReport, UpgradeStatus } from './advisor-types'
 
 export type FileRevision = { mtimeMs: number; version: string }
@@ -244,7 +252,11 @@ export interface NexGraphApi {
     schema(projectId: string): Promise<DbSchemaGraph>
     tableUsage(projectId: string, tableId: string): Promise<DbTableUsage>
     diagnostics(projectId: string): Promise<DbDiagnostic[]>
-    /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL); main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
+    /** ERD khái niệm: thực thể, quan hệ kèm bản số, bảng trung gian gộp thành N-N (suy ra, có cờ `inferred`). */
+    conceptual(projectId: string): Promise<DbConceptualModel>
+    /** Từ điển dữ liệu: cột, kiểu, NULL, khoá, mặc định, tham chiếu xuôi/ngược và chỉ mục của từng bảng. */
+    dictionary(projectId: string): Promise<DbDataDictionary>
+    /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL) hoặc tài liệu Markdown; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
     export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
   }
   /** Gợi ý nâng cấp dự án 3 cấp độ: Health Score 4 trục, baseline offline và tổng hợp AI (PR-4). */

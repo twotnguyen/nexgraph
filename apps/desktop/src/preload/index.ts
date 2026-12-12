@@ -104,6 +104,8 @@ const api: NexGraphApi = {
     schema: (pid) => call('db:schema', pid),
     tableUsage: (pid, tableId) => call('db:table-usage', pid, tableId),
     diagnostics: (pid) => call('db:diagnostics', pid),
+    conceptual: (pid) => call('db:conceptual', pid),
+    dictionary: (pid) => call('db:dictionary', pid),
     export: (pid, opts) => call('db:export', pid, opts)
   },
   advisor: {

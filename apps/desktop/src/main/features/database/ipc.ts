@@ -6,7 +6,7 @@ import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
 import { isWithin } from '../../platform/project-fs'
 
-const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql'])
+const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql', 'markdown'])
 const VALID_THEMES = new Set<DbExportTheme>(['light', 'dark'])
 
 function lstatOrNull(path: string) {
@@ -75,6 +75,8 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
   on('db:schema', (pid: string) => api().dbSchema(pid))
   on('db:table-usage', (pid: string, tableId: string) => api().dbTableUsage(pid, tableId))
   on('db:diagnostics', (pid: string) => api().dbDiagnostics(pid))
+  on('db:conceptual', (pid: string) => api().dbConceptual(pid))
+  on('db:dictionary', (pid: string) => api().dbDictionary(pid))
   on('db:export', async (pid: string, opts?: Omit<DbExportOptions, 'out_dir'>) => {
     const root = await rootOf(pid)
     const format: DbExportFormat = opts?.format && VALID_FORMATS.has(opts.format) ? opts.format : 'html'
