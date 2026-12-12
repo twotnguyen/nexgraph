@@ -7,7 +7,7 @@ import type { IconName } from '../../shared/ui/icons'
  *
  * Nhãn và gợi ý là hàm để đổi theo ngôn ngữ ngay lúc vẽ (`tr()` đọc ngôn ngữ hiện tại).
  */
-export type DbModeId = 'physical'
+export type DbModeId = 'physical' | 'conceptual' | 'relational' | 'dictionary'
 
 export type DbModeGroupId = 'structure' | 'behavior' | 'docs'
 
@@ -15,10 +15,15 @@ export interface DbModeDef<T extends string = DbModeId> {
   id: T
   group: DbModeGroupId
   icon: IconName
+  /** Vẽ trên canvas (React Flow): hiện "Diagram Paper" và "Vừa khung". Chế độ tài liệu thì không. */
+  canvas: boolean
   label: () => string
   /** Một câu bắt đầu bằng "Dùng khi:" giúp sinh viên chọn đúng sơ đồ; hiện ở tooltip. */
   hint: () => string
 }
+
+/** Phần của định nghĩa chế độ mà thanh chọn cần; tách riêng để thanh không phụ thuộc vào khả năng riêng của vỏ (như `canvas`). */
+export type DbModeBarItem<T extends string = DbModeId> = Omit<DbModeDef<T>, 'canvas'>
 
 /** Thứ tự nhóm trên thanh chế độ; nhóm không có chế độ nào thì không hiện. */
 export const DB_MODE_GROUPS: readonly { id: DbModeGroupId; label: () => string }[] = [
@@ -32,8 +37,33 @@ export const DB_MODES: readonly DbModeDef[] = [
     id: 'physical',
     group: 'structure',
     icon: 'database',
+    canvas: true,
     label: () => tr('ERD vật lý'),
     hint: () => tr('Dùng khi: xem đúng bảng, cột và khoá ngoại như trong cơ sở dữ liệu thật')
+  },
+  {
+    id: 'conceptual',
+    group: 'structure',
+    icon: 'graph',
+    canvas: true,
+    label: () => tr('ERD khái niệm'),
+    hint: () => tr('Dùng khi: vẽ ERD đúng kiểu giáo trình, chỉ thực thể, quan hệ và bản số')
+  },
+  {
+    id: 'relational',
+    group: 'docs',
+    icon: 'report',
+    canvas: false,
+    label: () => tr('Lược đồ quan hệ'),
+    hint: () => tr('Dùng khi: viết báo cáo, cần dạng SinhVien(MaSV, HoTen, #MaLop)')
+  },
+  {
+    id: 'dictionary',
+    group: 'docs',
+    icon: 'bookmark',
+    canvas: false,
+    label: () => tr('Từ điển dữ liệu'),
+    hint: () => tr('Dùng khi: mô tả từng cột (kiểu, NULL, khoá, mặc định) trong báo cáo hoặc đồ án')
   }
 ]
 

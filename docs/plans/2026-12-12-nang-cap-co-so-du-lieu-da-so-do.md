@@ -3,7 +3,7 @@
 - **Ngày lập kế hoạch:** 2026-12-12
 - **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
 - **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
-- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 đã merge (#202, mục 10.6) và PR-A đã triển khai (mục 10.7)**; các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6) và PR-A (#203, mục 10.7) đã merge; PR-B đã triển khai (mục 10.8)**; các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
 
 ---
 
@@ -354,7 +354,7 @@ Lược đồ quan hệ và Cây xoá dây chuyền **không cần endpoint mớ
 |---|---|---|
 | PR-A | 2-3 ngày | **Đã làm xong** (mục 10.7); phần lớn là di chuyển mã và giữ test cũ xanh |
 | PR-0 | 2-3 ngày | **Đã làm xong** (mục 10.6); parser Prisma đã tự xử lý `@@map` nên không phải nối thêm |
-| PR-B | 3-4 ngày | Bản số + bảng trung gian là phần khó nhất |
+| PR-B | 3-4 ngày | **Đã làm xong** (mục 10.8); bản số + bảng trung gian là phần khó nhất |
 | PR-C1 | 2 ngày | Dữ liệu và thuật toán SCC đã có; chủ yếu là trình bày |
 | PR-C2 | 2-3 ngày | CRUD matrix và hiệu năng nhóm hàng |
 | PR-D | 5-7 ngày | Có điều kiện dừng ở dưới |
@@ -578,3 +578,34 @@ Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mụ
 **Khác với plan:** `dbModes.ts` không liệt kê sẵn 8 chế độ chưa làm (tránh nhãn và chuỗi dịch cho thứ chưa có) và chưa có cờ khả năng (`search`, `fit`); cả hai thêm cùng chế độ đầu tiên cần đến chúng.
 
 **Kiểm chứng:** `DatabaseView.test.tsx` cũ chạy nguyên vẹn (không sửa dòng nào); thêm `dbModes.test.ts`, `DbModeBar.test.tsx`, `dbModeBar.css.test.ts` và `DatabaseView.modes.test.tsx` (mô phỏng chế độ thứ hai để kiểm đường nối thật: thanh hiện, tabpanel, ghi nhớ theo dự án, đổi dự án); bỏ dòng lưu chế độ thì test đỏ đúng chỗ. `typecheck`, `biome --error-on-warnings`, `rules:strict` sạch. Test dài của ERD chạy 1,6 giây trên nhánh so với 1,7 giây trên `main`. Cả bộ desktop trên Windows: 13 test lỗi ở 7 file (symlink và đường dẫn Windows trong tiến trình chính) lỗi y hệt trên `main` sạch; 4 file khác chỉ hết giờ 5 giây khi chạy song song cả bộ và xanh khi chạy riêng.
+
+### 10.8. Kết quả PR-B (nhánh `feat/db-conceptual-docs`)
+
+**Mục tiêu:** thêm ba góc nhìn chỉ cần khoá ngoại: ERD khái niệm, Lược đồ quan hệ, Từ điển dữ liệu, kèm xuất Markdown. Đây là PR đầu tiên người dùng **thấy** thanh chọn (4 chế độ, hai nhóm Cấu trúc và Tài liệu).
+
+| Lớp | Cách làm |
+|---|---|
+| Engine | [`analysis/db/conceptual.py`](../../engine/src/nexgraph_engine/analysis/db/conceptual.py) (bản số, bảng trung gian), [`dictionary.py`](../../engine/src/nexgraph_engine/analysis/db/dictionary.py), [`export/db_docs.py`](../../engine/src/nexgraph_engine/analysis/export/db_docs.py) (Markdown). Cả ba là **hàm thuần trên kết quả `get_db_schema`**, nên `SourcePolicy` áp sẵn và không đổi schema v9 |
+| API | `GET /database/conceptual`, `GET /database/dictionary`; `POST /database/export-html` nhận thêm `format: "markdown"` và **lần đầu chuyển `lang` xuống bộ xuất** (trước đó `lang` bị nhận rồi bỏ) |
+| Nối 4 lớp | Hợp đồng (`db-types.ts`, `api.ts`), `EngineApi`, kênh `db:conceptual` và `db:dictionary`, preload, mock `installNexgraph` |
+| Renderer | `modes/ConceptualErdMode`, `RelationalSchemaMode`, `DataDictionaryMode`; tải lười bằng `React.lazy` trong `ErrorBoundary` + `Suspense`; `lib/conceptualView`, `conceptualLayout`, `relationalSchema`, `useDbData` là hàm thuần có test riêng |
+
+**Quy tắc suy luận đã cài (và test):** FK `NOT NULL` → `1..1`, có cột cho phép NULL → `0..1`; cột FK là cả khoá chính, `UNIQUE`, hoặc trùng đúng một chỉ mục duy nhất → 1-1, còn lại `0..*`; khoá chính ghép chỉ *chứa* FK vẫn là 1-N; khoá ngoại ghép (nhiều cột cùng tên ràng buộc) là **một** quan hệ. Hai FK bị bộ phân tích gán cùng tên nhưng khác cột (ví dụ `senderID`, `receiverID` cùng trỏ `User`) không bị dính thành khoá ghép.
+
+**Khác với plan (đều có lý do):**
+
+1. **Bảng trung gian chặt hơn mục 3.1.** Ngoài "đúng 2 FK tới 2 bảng khác nhau, cột còn lại chỉ là cột kiểm toán hoặc `id` thay thế", PR-B thêm: (a) không bảng nào khác tham chiếu nó, vì gộp thành đường N-N sẽ làm mất cạnh đó; (b) cả hai FK đều `NOT NULL`, vì FK tuỳ chọn đổi nghĩa của N-N. Không thoả thì giữ là thực thể: mất tiện lợi chứ không mất thông tin. Quan hệ N-N luôn `inferred: true` và hiện nhãn "suy ra".
+2. **Logic ở engine, không ở `lib/cardinality.ts` của renderer** (mục 4.2 và 5.2 của plan mâu thuẫn nhau; theo 5.2). Lợi: `SourcePolicy` tự áp, và Markdown dùng chung cùng mã.
+3. **Không có cột "Mô tả" trong Từ điển**: engine không lưu mô tả theo cột, nên chỉ hiện mô tả cấp bảng khi nguồn có; không đoán nội dung.
+4. **Thực thể không có dòng khoá ngoại**; khoá chính gạch chân (không dùng `#` như phác thảo, vì `#` đã là ký hiệu khoá ngoại ở Lược đồ quan hệ). Cột khoá ngoại thể hiện bằng đường quan hệ.
+5. **Giới hạn 150 thực thể** cài bằng lọc: có thực thể đang chọn thì lấy vùng lân cận theo chiều rộng, ngược lại lấy bảng nhiều quan hệ nhất, kèm thông báo "Đang hiện N/M". Chưa có ô "bảng gốc + độ sâu" riêng; chọn một thực thể đã làm việc đó.
+6. **Chưa ảo hoá danh sách**: Lược đồ quan hệ dùng `content-visibility: auto`; Từ điển chỉ dựng cột của một bảng. Đo lại khi có dự án thật trên 200 bảng.
+7. **"Xuất sơ đồ" chỉ ở ERD vật lý.** Bốn định dạng cũ (HTML, SVG, Mermaid, SQL) xuất ERD vật lý, nên ở các chế độ khác menu chỉ còn **Markdown** để không xuất nhầm sơ đồ khác với cái đang xem. Bản xuất Diagram Paper cho ERD khái niệm (ngân sách 8 thực thể) để PR sau.
+8. Đường quan hệ ở ERD khái niệm **chưa bấm chọn được** (chọn thực thể mở Inspector); chi tiết nằm ở tooltip của đường.
+9. Dữ liệu khái niệm được tải riêng bởi từng chế độ cần nó (ERD khái niệm và nhãn bảng trung gian của Lược đồ quan hệ). Lược đồ quan hệ vẫn hiện đủ nếu lần tải này lỗi, chỉ thiếu nhãn.
+
+**Kiểm chứng:** engine `test_db_views.py` (27 test: bản số, 1-1 qua khoá chính/duy nhất/chỉ mục, khoá ghép, tự tham chiếu, các luật bảng trung gian, từ điển, Markdown vi/en, thoát `|`) và 2 test API mới (đầu-cuối từ SQL thật; `SourcePolicy` ẩn bảng bị chặn khỏi cả hai endpoint lẫn Markdown; dự án không có bảng trả `empty`). Renderer: 3 tệp test hàm thuần, `ConceptualParts.test.tsx` (nút và đường), `DatabaseView.docs.test.tsx` (14 test qua vỏ thật, gồm menu xuất theo từng góc nhìn), cộng IPC. `DatabaseView.test.tsx` cũ vẫn **không sửa dòng nào**. Kiểm đột biến: phá luật "bảng được tham chiếu" hoặc luôn `1..1` ở engine làm đúng test liên quan đỏ; để chế độ tài liệu hiện nút canvas hoặc sao chép sai nội dung làm đúng test đỏ.
+
+**Cả bộ test trên Windows cục bộ:** engine 1701 đạt, 12 lỗi (3 `test_graphify_import`, 2 `test_pr2b_reliability_and_locks`, 7 `test_check_version_script`), đúng danh sách đã lỗi trên `main` sạch (symlink, thư mục staging, tag/phiên bản). Desktop 2129 đạt, 18 lỗi ở 11 file: 7 file lỗi vì Windows không cho tạo symlink (13 test, lỗi y hệt trên `main` sạch), 4 file (`git-history`, `git-permalink`, `DatabaseView`, `ImageViewer`) chỉ hết giờ 5 giây khi cả bộ chạy song song và xanh khi chạy riêng (60/60). CI trên runner thật là xác nhận cuối.
+
+**Chưa kiểm bằng mắt:** chưa mở giao diện Electron thật; bố cục canvas ERD khái niệm, vị trí nhãn bản số và độ đọc ở dự án lớn mới kiểm bằng test và typecheck. Cần mở thử tab Cơ sở dữ liệu trên một dự án có bảng trung gian.

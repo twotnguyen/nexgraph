@@ -1,4 +1,4 @@
-"""Xuất lược đồ Database Schema 100% offline theo chuẩn `diagram-design` (MIT): HTML, SVG, Mermaid, SQL DDL."""
+"""Xuất lược đồ Database Schema 100% offline theo chuẩn `diagram-design` (MIT): HTML, SVG, Mermaid, SQL DDL, Markdown."""
 from __future__ import annotations
 
 import html
@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-DbExportFormat = Literal["html", "svg", "mermaid", "sql"]
+from nexgraph_engine.analysis.export.db_docs import render_db_markdown
+
+DbExportFormat = Literal["html", "svg", "mermaid", "sql", "markdown"]
 DbExportTheme = Literal["light", "dark"]
 
 _FONT_SANS = "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
@@ -655,8 +657,11 @@ def export_db_schema(
     fmt: DbExportFormat = "html",
     theme: DbExportTheme = "light",
     out_dir: Path | None = None,
+    lang: Literal["vi", "en"] = "vi",
 ) -> dict[str, Any]:
-    """Sinh nội dung và ghi tệp (nếu `out_dir` được truyền) cho 4 định dạng: `html`, `svg`, `mermaid`, `sql`."""
+    """Sinh nội dung và ghi tệp (nếu `out_dir` được truyền) cho 5 định dạng: `html`, `svg`, `mermaid`, `sql`, `markdown`.
+
+    `lang` chỉ ảnh hưởng `markdown` (tiêu đề và nhãn cột); bốn định dạng sơ đồ vẫn dùng nhãn cố định như trước."""
     slug = _slugify(project_name)
     if fmt == "html":
         content = render_db_html(schema, project_name, theme=theme, slug=slug)
@@ -667,6 +672,9 @@ def export_db_schema(
     elif fmt == "mermaid":
         content = render_db_mermaid(schema)
         ext = "mmd"
+    elif fmt == "markdown":
+        content = render_db_markdown(schema, project_name, lang=lang)
+        ext = "md"
     else:
         content = render_db_sql(schema)
         ext = "sql"

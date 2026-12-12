@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from 'react'
 import { tr } from '../../i18n/strings'
 import { Icon } from '../../shared/ui/icons'
-import { DB_MODE_GROUPS, type DbModeDef } from './dbModes'
+import { DB_MODE_GROUPS, type DbModeBarItem } from './dbModes'
 
 export const modeTabId = (idBase: string, modeId: string): string => `${idBase}-tab-${modeId}`
 export const modePanelId = (idBase: string): string => `${idBase}-panel`
@@ -9,7 +9,7 @@ export const modePanelId = (idBase: string): string => `${idBase}-panel`
 interface DbModeBarProps<T extends string> {
   /** Tiền tố id để tab trỏ tới vùng nội dung bằng `aria-controls`. */
   idBase: string
-  modes: readonly DbModeDef<T>[]
+  modes: readonly DbModeBarItem<T>[]
   active: T
   onSelect: (id: T) => void
 }

@@ -4,7 +4,7 @@
 export type DbTableKind = 'table' | 'view' | 'collection'
 export type DbSourceKind = 'sql' | 'prisma' | 'orm' | 'sqlite' | 'postgres'
 export type DbReferentialAction = 'CASCADE' | 'RESTRICT' | 'SET NULL' | 'NO ACTION' | 'SET DEFAULT'
-export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql'
+export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql' | 'markdown'
 export type DbExportTheme = 'light' | 'dark'
 export type DbDiagnosticRule =
   | 'missing_fk_index'
@@ -126,4 +126,104 @@ export interface DbExportResult {
   theme?: DbExportTheme
   files?: string[]
   content?: string
+}
+
+// ── Góc nhìn tài liệu (PR-B): ERD khái niệm và Từ điển dữ liệu. Khớp `analysis/db/conceptual.py` và `dictionary.py`. ──
+
+/** Bản số theo kiểu giáo trình; chỉ ba giá trị vì engine không suy ra cận trên khác `*`. */
+export type DbCardinality = '0..1' | '1..1' | '0..*'
+export type DbRelationshipKind = 'one_to_one' | 'one_to_many' | 'many_to_many'
+
+export interface DbConceptualEntity {
+  id: string
+  label: string
+  schema: string
+  full_name: string
+  kind: DbTableKind
+  /** Tên các cột khoá chính (rỗng với view). */
+  key: string[]
+  /** Cột không phải khoá chính và không phải khoá ngoại; khoá ngoại đã được thể hiện bằng quan hệ. */
+  attributes: string[]
+}
+
+export interface DbConceptualRelationship {
+  id: string
+  /** Bảng con (giữ khoá ngoại); với N-N là bảng đầu của cặp. */
+  from: string
+  /** Bảng cha (được tham chiếu); với N-N là bảng thứ hai của cặp. */
+  to: string
+  /** Bản số đặt cạnh `from`: một dòng của `to` liên quan tới bao nhiêu dòng `from`. */
+  from_card: DbCardinality
+  /** Bản số đặt cạnh `to`: một dòng của `from` liên quan tới bao nhiêu dòng `to`. */
+  to_card: DbCardinality
+  kind: DbRelationshipKind
+  /** Tên cột khoá ngoại (nối bằng ", "); với N-N là tên bảng trung gian. */
+  via: string
+  /** Id bảng trung gian khi `kind === 'many_to_many'`, ngược lại `null`. */
+  junction: string | null
+  on_delete: DbReferentialAction | null
+  self_reference: boolean
+  /** `true` khi suy từ heuristic (bảng trung gian), `false` khi là ràng buộc khai báo. */
+  inferred: boolean
+}
+
+export interface DbConceptualJunction {
+  table: string
+  label: string
+  /** Hai bảng được nối, theo thứ tự cột của bảng trung gian. */
+  joins: [string, string]
+  via: [string, string]
+}
+
+export interface DbConceptualModel {
+  status: DbSchemaGraph['status']
+  entities: DbConceptualEntity[]
+  relationships: DbConceptualRelationship[]
+  junctions: DbConceptualJunction[]
+  stats: { entities: number; relationships: number; junctions: number; inferred: number }
+}
+
+export interface DbDictionaryReference {
+  table_id: string
+  table: string
+  column: string
+  on_delete: DbReferentialAction
+}
+
+export interface DbDictionaryColumn {
+  name: string
+  data_type: string
+  nullable: boolean
+  default: string | null
+  is_pk: boolean
+  is_fk: boolean
+  is_unique: boolean
+  /** `PK`, `FK`, `PK, FK` hoặc rỗng. */
+  key: string
+  /** Bảng/cột mà khoá ngoại này trỏ tới. */
+  references: DbDictionaryReference | null
+}
+
+export interface DbDictionaryTable {
+  id: string
+  schema: string
+  name: string
+  full_name: string
+  kind: DbTableKind
+  source: DbSourceKind
+  source_file: string | null
+  line_start: number | null
+  description: string | null
+  primary_key: string[]
+  columns: DbDictionaryColumn[]
+  indexes: DbIndex[]
+  foreign_key_count: number
+  /** Cột của bảng khác đang trỏ tới bảng này. */
+  referenced_by: DbDictionaryReference[]
+}
+
+export interface DbDataDictionary {
+  status: DbSchemaGraph['status']
+  tables: DbDictionaryTable[]
+  stats: { tables: number; columns: number }
 }
