@@ -1,0 +1,561 @@
+# Kế hoạch nâng cấp thẻ Cơ sở dữ liệu: từ 1 sơ đồ ERD thành bộ 9 góc nhìn cho sinh viên
+
+- **Ngày lập kế hoạch:** 2026-12-12
+- **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
+- **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 đã triển khai** trên nhánh `feat/db-code-link-coverage` (xem mục 10.6); các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+
+---
+
+## 1. Hiện trạng và vấn đề
+
+Bấm thẻ **Cơ sở dữ liệu** hiện chỉ mở một chế độ duy nhất: canvas ERD vật lý (bảng + cột + FK) dựng bằng React Flow và ELK, kèm Inspector, Chẩn đoán và xuất HTML/SVG/Mermaid/SQL.
+
+| Thành phần | Vị trí | Ghi chú |
+|---|---|---|
+| Khung và toolbar | [DatabaseView.tsx](../../apps/desktop/src/renderer/src/features/database/DatabaseView.tsx) (825 dòng) | Một tệp gánh tải dữ liệu, toolbar, canvas, toast xuất, zero-state |
+| Bố cục | [dbElkLayout.ts](../../apps/desktop/src/renderer/src/features/database/dbElkLayout.ts) | ELK phân cấp theo schema |
+| Dữ liệu | `window.nexgraph.database.{schema,tableUsage,diagnostics,export}` | Kênh `db:*` ở [ipc.ts](../../apps/desktop/src/main/features/database/ipc.ts) |
+| Engine | [analysis/db/service.py](../../engine/src/nexgraph_engine/analysis/db/service.py), [routes_db.py](../../engine/src/nexgraph_engine/interfaces/api/routes_db.py), [export/db_html.py](../../engine/src/nexgraph_engine/analysis/export/db_html.py) | `get_db_schema`, `get_table_usage` (kèm `delete_impact`), `get_db_diagnostics` (6 luật) |
+| Lưu trữ | `db_bang`, `db_cot`, `db_khoa_ngoai`, `db_chi_muc`, cạnh `REFERENCES` có `loai_con` ∈ `orm_model`, `reads_table`, `writes_table`, `migrates_table` | `loai_con` là TEXT tự do (≤ 50 ký tự), không có CHECK danh sách |
+
+Vấn đề với người học:
+
+1. Chỉ có một cách nhìn (ERD vật lý). Sinh viên học CSDL cần phân biệt ERD khái niệm, lược đồ quan hệ, từ điển dữ liệu, CRUD matrix, DFD, sequence diagram, và hiện không có thẻ nào dùng được cho báo cáo đồ án.
+2. Dữ liệu cấu trúc (FK, cột, chỉ mục) **đã có sẵn** trong v9, chỉ thiếu lớp trình bày. Dữ liệu DB↔Code (đọc/ghi, luồng chạm bảng) **có nhưng gần như rỗng** do lỗi nhận diện hiện tại (mục 10), nên các góc nhìn dựa trên mã nguồn cần sửa engine trước.
+3. Ở ảnh chụp (20 bảng), chữ trong bảng gần như không đọc được khi vừa khung; sơ đồ nhỏ so với vùng trống.
+
+---
+
+## 2. Nghiên cứu nguồn tham khảo
+
+Đã đọc: trang chủ [diagramdesign.dev](https://diagramdesign.dev/), README, `SKILL.md` (v2.6) và `references/style-guide.md` của [cathrynlavery/diagram-design](https://github.com/cathrynlavery/diagram-design).
+
+**Đã đọc thêm ở lần rà soát 3:** `type-er.md`, `type-db-schema.md`, `type-dependency.md`, `type-sequence.md`, `type-data-flow.md`, `type-heatmap.md`, `type-tree.md`, `layout-budget.md`, `primitives-core.md`. Chưa đọc: các `type-*.md` còn lại (không liên quan thẻ này).
+
+**Ngân sách theo từng loại (từ `layout-budget.md` và các tệp type):**
+
+| Loại | Giới hạn của diagram-design | Ghi chú |
+|---|---|---|
+| ER | tối đa **8 thực thể** | Cardinality dạng **nhãn chữ** (`1`, `N`, `0..1`, `1..*`) đặt cách mép 10-12 px, **không dùng ký hiệu chân chim**; "không dành cho schema vật lý" |
+| Database schema | **5 bảng**, 8 cột/bảng, 6 FK | Mỗi FK nối đúng hàng cột; nhãn `ON DELETE ...` trên cạnh |
+| Dependency | 9 nút / **14 cạnh**, 4 hạng, 1 vòng | Vòng vẽ bằng cạnh nét đứt `5,4` màu nhấn nhãn `CYCLE`; huy hiệu fan-in `N in` |
+| Sequence | **5 lifeline, 12 thông điệp**, 1 fragment | Vượt thì tách "tổng quan + chi tiết" |
+| Data flow | 4 làn × 6 bước | Đúng 1 bước/nút/mũi tên nhấn |
+| Heatmap | 3-7 hàng, 3-8 cột (tệp tự mâu thuẫn: "tối đa 6 × 5") | Một dải màu mực + đúng 1 ô nhấn |
+| Tree | độ sâu 4, rộng 5 mỗi cấp | |
+| Chung | 9 nút / 12 mũi tên; góc nối vuông bo r=8 (tối thiểu r=6) | |
+
+**Hệ quả cho thiết kế:** các ngân sách này viết cho sơ đồ biên tập tĩnh. Dự án mẫu có 20 bảng, dự án khác có 100 bảng, nên không thể ép canvas tương tác vào 5-8 thực thể. Chính sách của plan: **(a)** khung nhìn **tập trung** (một bảng gốc + độ sâu, hoặc một luồng) và **bản xuất "Diagram Paper"** tuân ngân sách của diagram-design; **(b)** chế độ khám phá toàn bộ cho phép vượt, kèm thông báo "đang hiển thị N/M bảng". Xem lại bảng giới hạn ở mục 3.4.
+
+### 2.1. Điều rút ra được
+
+- Đây là skill sinh HTML + SVG tĩnh, **54 loại sơ đồ**, giấy phép **MIT** (© 2025 Cathryn Lavery). Nó không phải thư viện để import; giá trị nằm ở luật thiết kế và phân loại sơ đồ.
+- Triết lý: "xoá là nước đi tốt nhất". Ngân sách mỗi sơ đồ: tối đa 9 nút, 12 mũi tên, 2 điểm nhấn, 2 chú thích.
+- Lưới 4 px; bo góc 4/6/8; viền 0,8/1/1,2 px; không đổ bóng; một màu nhấn duy nhất.
+- 6 luật nối dây: góc vuông bo r=8, nhãn mũi tên tối đa 14 ký tự IN HOA trên nền che, không chồng nét, điểm gắn cách đều, không đi xuyên hộp khác.
+- Token (sáng/tối): `paper #f5f5f5/#2d3142`, `ink #2d3142/#f5f5f5`, `muted #4f5d75/#bfc0c0`, `accent #bf4520/#f08a59`, `link #2e5aa8/#739fdf`. Chữ: Instrument Serif (tiêu đề), Geist (tên nút), Geist Mono (kiểu dữ liệu).
+- Loại sơ đồ liên quan trực tiếp tới CSDL: **ER / data model**, **Database schema**, **Dependency graph**, **Sequence**, **Data flow**, **UML class**, **Heatmap**, **Tree**, **Bar chart/Treemap**, **Swimlane**, **State machine**.
+
+### 2.2. Ràng buộc giấy phép
+
+- MIT cho phép dùng lại, **với điều kiện giữ nguyên thông báo bản quyền khi sao chép mã/mẫu/markup đáng kể**.
+- Cài đặt lại ý tưởng và luật thiết kế bằng mã của chính dự án thì không phải sao chép biểu thức, nhưng nên ghi công.
+- Hiện `THIRD_PARTY_LICENSES.md` và `NOTICE` **chưa nhắc diagram-design**, dù `db_html.py` đã ghi "theo chuẩn `diagram-design` (MIT)". Plan này thêm một mục ghi công (xem PR-A).
+- Không dùng tên/thương hiệu diagram-design như của mình; chỉ ghi "lấy cảm hứng từ".
+
+---
+
+## 3. Đề xuất: 9 góc nhìn
+
+Chọn theo hai tiêu chí: (a) sinh viên thực sự cần trong môn CSDL, Phân tích thiết kế hệ thống, đồ án tốt nghiệp; (b) dựng được từ dữ liệu NexGraph đã có, không bịa.
+
+| # | Góc nhìn (nhãn tiếng Việt) | Loại diagram-design | Sinh viên dùng để | Dữ liệu nguồn | Mới/Có sẵn | Pha |
+|---|---|---|---|---|---|---|
+| 1 | **ERD vật lý** | Database schema | Xem bảng, cột, kiểu, khoá, FK | `db_*` | Có sẵn, giữ nguyên | - |
+| 2 | **ERD khái niệm** | ER / data model | Vẽ ERD đúng kiểu giáo trình: chỉ thực thể + quan hệ (1-1, 1-N, N-N) + bản số | `db_*` + suy luận bản số | Mới | 1 |
+| 3 | **Lược đồ quan hệ** | (bảng/văn bản) | Viết `SinhVien(**MaSV**, HoTen, #MaLop)` cho báo cáo | `db_*` | Mới | 1 |
+| 4 | **Từ điển dữ liệu** | (bảng) | Bảng mô tả cột: kiểu, NULL, khoá, mặc định, mô tả | `db_*` | Mới | 1 |
+| 5 | **Phụ thuộc và thứ tự** | Dependency graph | Biết bảng nào tạo trước/xoá trước, phát hiện vòng FK, bảng "trung tâm" | `db_khoa_ngoai` | Mới (đã có Tarjan SCC ở `_find_fk_cycles`; còn phải ngưng tụ SCC thành đồ thị không vòng để xếp hạng topo) | 2 |
+| 6 | **Xoá dây chuyền** | Tree | Thấy cây `CASCADE / RESTRICT / SET NULL` khi xoá một bản ghi | `delete_impact` | Mới (dữ liệu đã có) | 2 |
+| 7 | **Ma trận CRUD** | Heatmap | Bảng module/hàm × bảng với C, R, U, D; bài tập kinh điển | cạnh `REFERENCES` + dòng bằng chứng | Mới | 2 |
+| 8 | **Luồng truy cập dữ liệu** | Sequence | Từ API → controller → service → repository → bảng | `luong` + `buoc_luong` + `REFERENCES` | Mới | 3 |
+| 9 | **Sơ đồ luồng dữ liệu (DFD)** | Data flow | Tác nhân ngoài → tiến trình → kho dữ liệu | luồng nhóm theo khối kiến trúc + bảng | Mới | 3 |
+
+Cân nhắc nhưng **chưa đưa vào** (ghi để quyết định sau):
+
+- **Thống kê** (Bar/Treemap: bảng nhiều cột nhất, fan-in FK, bảng mồ côi). Giá trị vừa phải; có thể gộp thành thanh tóm tắt ở trang Từ điển. Đề xuất làm sau nếu còn thời gian.
+- **UML class từ model ORM**: đã có `uml.css` trong `design/`, nhưng trùng nhiều với ERD khái niệm; để Pha 4.
+- **Chuẩn hoá 1NF/2NF/3NF**: heuristic dễ cho cảnh báo giả khi không có dữ liệu thật. Nếu làm thì đưa vào **luật chẩn đoán mức `info`** (cột `phone1, phone2`, cột kiểu JSON/danh sách), không làm thành sơ đồ.
+- **State machine cho cột `status`/enum**: schema không chứa chuyển trạng thái; bỏ.
+- **Timeline migration**: cần lịch sử Git/migration, vượt phạm vi.
+
+### 3.1. Quy tắc suy luận (để không bịa dữ liệu)
+
+- **Bản số ERD khái niệm:** FK `NOT NULL` → phía con "1..1" tới cha; FK nullable → "0..1"; cột FK có `UNIQUE` hoặc là PK → quan hệ 1-1; bảng có đúng 2 FK trỏ tới 2 bảng khác nhau và mọi cột còn lại chỉ là cột kiểm toán (`id` thay thế, `createdAt`, `updatedAt`, `deletedAt`, `createdBy`, `updatedBy`) → **bảng trung gian**, vẽ thành một quan hệ N-N; bảng có thêm cột nghiệp vụ (ví dụ `status`, `quantity`) vẫn là thực thể thường vì mang dữ liệu riêng (ví dụ `OrderItem`, `UserSystemRole` ở dự án mẫu). Mọi suy luận gắn nhãn "suy ra" khi chưa chắc.
+- **CRUD:** engine chỉ lưu `reads_table` / `writes_table` / `migrates_table`. C/U/D chi tiết tính **lúc truy vấn** bằng luật R6 (mục 10.3) trên **dòng bằng chứng**, đọc qua `read_contained_text`, nên **không đổi schema v9**. Ô ghi mà không khớp nhóm C/U/D nào hiển thị `W` (ghi chung) thay vì đoán. Lưu ý: bản thân các cạnh đọc/ghi chỉ có sau PR-0 và lập chỉ mục lại (mục 10).
+- **Độ tin cậy:** hiển thị `EXTRACTED` / `INFERRED` có sẵn trên cạnh; mọi thứ suy ra từ heuristic được gắn nhãn "suy ra".
+
+### 3.2. Thuật toán cho hai góc nhìn khó nhất (đã đối chiếu với mã hiện tại)
+
+Điểm cần biết: `analysis/flows/build.py::load_adjacency` chỉ nạp cạnh `CALLS` giữa nút `function`/`method` không phải test. **Bảng không nằm trong luồng**; liên kết hàm→bảng là cạnh `REFERENCES` riêng (do `indexing/db/code_links.py` tạo, nguồn là hàm/lớp bao quanh dòng, `loai_con` ∈ `orm_model|reads_table|writes_table|migrates_table`, bằng chứng ở `dong_bang_chung`). Vì vậy:
+
+**Luồng truy cập dữ liệu (Sequence):**
+1. Với mỗi `luong` (điểm vào `loai_vao`), lấy `buoc_luong` theo `thu_tu` (đã có `ma_nut_goi` là bên gọi).
+2. Với mỗi `ma_nut` ở bước, truy `canh` `REFERENCES` tới nút `loai_nut='table'` (loại tệp bị `keep_file` chặn). Chỉ giữ luồng có ≥ 1 bảng.
+3. Lifeline = nhóm theo tệp/lớp của từng bước (từ `ten_day_du`), cộng một lifeline cuối "CSDL: <bảng>". Thông điệp = cạnh gọi; thông điệp cuối là `loai_con` đã Việt hoá (đọc / ghi / di trú).
+4. Giới hạn hiển thị theo `type-sequence.md`: tối đa **5 lifeline** và **12 thông điệp** mỗi sơ đồ; vượt thì thu gọn các bước trung gian cùng tệp thành một mũi tên có nhãn "N bước", hoặc tách thành sơ đồ tổng quan + chi tiết.
+
+**DFD:**
+- **Tác nhân ngoài** suy từ `luong.loai_vao`: `route` → "Máy khách HTTP", `cli` → "Người dùng dòng lệnh", `event` → "Nguồn sự kiện", `main`/`root` → "Người dùng". Gắn nhãn "suy ra từ loại điểm vào"; không đặt tên tác nhân nghiệp vụ (Khách hàng, Admin...) vì dữ liệu không có.
+- **Tiến trình** = khối kiến trúc của nút điểm vào (`nut.ma_khoi` → `khoi_kien_truc.ten`; cột này nullable nên cần nhánh rơi về bên dưới); luồng cùng khối gộp thành một tiến trình.
+- **Kho dữ liệu** = bảng. Hướng mũi tên: `reads_table` → kho đến tiến trình; `writes_table`/`migrates_table` → tiến trình đến kho.
+- Dự án không có khối kiến trúc: rơi về nhóm theo thư mục cấp 1 của tệp.
+
+### 3.3. Hợp đồng mẫu (rút gọn)
+
+```jsonc
+// GET /database/crud-matrix
+{ "status": "ready" | "empty",
+  "tables": [{ "id": "db:public.Order", "label": "Order" }],
+  "rows":   [{ "id": "src/apps/orders/orders.service.ts", "kind": "file", "block": "<tên khối>",
+               "cells": { "db:public.Order": { "ops": ["C","U"], "confidence": "INFERRED",
+                          "refs": [{ "file": "src/apps/orders/orders.service.ts", "line": 129, "op": "C" }] } } }],
+  "truncated": false }
+
+// GET /database/conceptual
+{ "entities": [{ "id": "db:public.Order", "label": "Order", "key": ["id"] }],
+  "relationships": [{ "from": "db:public.Order", "to": "db:public.User",
+                      "from_card": "0..*", "to_card": "1..1", "inferred": false,
+                      "via": "userID" }],
+  "junctions": [{ "table": "db:public.ProductCategory", "joins": ["db:public.Product", "db:public.Category"] }] }
+```
+
+### 3.4. Giới hạn kích thước (chống treo UI)
+
+| Góc nhìn | Giới hạn mặc định | Khi vượt |
+|---|---|---|
+| ERD khái niệm / Phụ thuộc / Cây xoá, **chế độ khám phá** | 150 bảng | Yêu cầu lọc schema hoặc chọn bảng gốc + độ sâu; hiện số bảng bị ẩn |
+| Cùng các mode trên, **bản xuất Diagram Paper** | 8 thực thể (ER), 9 nút / 14 cạnh (Phụ thuộc), độ sâu 4 (Cây) | Tự chọn tập con quanh bảng đang chọn; chú thích "N/M bảng"; tách thành nhiều sơ đồ khi cần |
+| Ma trận CRUD, khám phá | 200 hàng × 60 cột | Nhóm hàng theo khối kiến trúc, cột theo schema; `truncated: true` kèm thông báo |
+| Ma trận CRUD, bản xuất | 7 hàng × 8 cột | Theo ngân sách heatmap; một ô nhấn |
+| Sequence | **5 lifeline, 12 thông điệp** | Thu gọn bước (xem 3.2); tách "tổng quan + chi tiết"; danh sách luồng phân trang 20 luồng |
+| DFD | 4 làn (tiến trình), 6 bước | Gộp theo khối cấp trên |
+| Từ điển / Lược đồ quan hệ | Không giới hạn dựng | Ảo hoá danh sách (chỉ dựng dòng đang thấy) |
+
+---
+
+## 4. Thiết kế giao diện
+
+### 4.1. Thanh chọn góc nhìn
+
+Khi bấm thẻ **Cơ sở dữ liệu**, thêm một hàng **thanh chế độ** ngay dưới thanh thẻ chính và trên toolbar hiện tại. ERD vật lý vẫn là mặc định để không đổi thói quen.
+
+```
+┌ Kiến trúc │ Bản đồ │ Luồng │ [Cơ sở dữ liệu] │ Graph │ Báo cáo │ Nâng cấp ┐
+├──────────────────────────────────────────────────────────────────────────────┤
+│ CẤU TRÚC            │ HÀNH VI & MÃ NGUỒN         │ TÀI LIỆU                    │
+│ ◉ ERD vật lý        │ ○ Ma trận CRUD             │ ○ Từ điển dữ liệu           │
+│ ○ ERD khái niệm     │ ○ Luồng truy cập dữ liệu   │ ○ Lược đồ quan hệ           │
+│ ○ Phụ thuộc         │ ○ Luồng dữ liệu (DFD)      │                             │
+│ ○ Xoá dây chuyền    │                            │                             │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ toolbar riêng của góc nhìn (tìm kiếm, lọc schema, Diagram Paper, Xuất…)      │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ vùng sơ đồ                                                                   │
+```
+
+- Ba nhóm giúp sinh viên tìm đúng thứ cần; mỗi mục có biểu tượng và tooltip một câu ("Dùng khi: viết báo cáo, vẽ ERD theo giáo trình").
+- Dùng `role="tablist"` và điều hướng bằng phím mũi tên (cùng mẫu với [WorkspaceTabBar](../../apps/desktop/src/renderer/src/app/screens/workspace/WorkspaceTabBar.tsx)).
+- Ghi nhớ lựa chọn theo dự án ở `localStorage` (`nexgraph.db.mode:<projectId>`), như cách đang lưu `paperMode`.
+- Dự án chưa có bảng: giữ nguyên zero-state hiện tại, ẩn thanh chế độ.
+- **Phương án thay thế** (nếu không thích thanh ngang): màn "Thư viện sơ đồ" dạng lưới thẻ có ảnh xem trước nhỏ. Đẹp hơn cho người mới nhưng thêm một cú bấm; đề xuất thanh ngang trước, thư viện làm sau nếu cần.
+
+### 4.2. Cấu trúc mã renderer
+
+Tách `DatabaseView.tsx` (825 dòng) để mỗi góc nhìn độc lập, không làm phình tệp:
+
+```
+features/database/
+  DatabaseView.tsx          # vỏ: tải dữ liệu, thanh chế độ, trạng thái chung, toast xuất
+  DbModeBar.tsx             # thanh chọn góc nhìn
+  dbModes.ts                # danh sách chế độ: id, nhóm, nhãn i18n, biểu tượng, khả năng (tìm kiếm? xuất?)
+  modes/
+    PhysicalErdMode.tsx     # chuyển phần canvas hiện tại vào đây, không đổi hành vi
+    ConceptualErdMode.tsx
+    RelationalSchemaMode.tsx
+    DataDictionaryMode.tsx
+    DependencyMode.tsx
+    CascadeTreeMode.tsx
+    CrudMatrixMode.tsx
+    AccessFlowMode.tsx
+    DfdMode.tsx
+  lib/
+    cardinality.ts          # suy luận bản số, nhận diện bảng trung gian
+    topoOrder.ts            # thứ tự tạo bảng, hạng, vòng
+    tokens.ts               # token màu/chữ theo diagram-design, dùng chung các mode
+```
+
+- Dùng lại ELK ([dbElkLayout.ts](../../apps/desktop/src/renderer/src/features/database/dbElkLayout.ts)) cho ERD khái niệm, Phụ thuộc, Cây xoá và DFD; Sequence tự dựng SVG vì bố cục là lưới thời gian đơn giản.
+- Mỗi mode được bọc `ErrorBoundary` (đã có ở `shared/ui`), lỗi một mode không làm sập thẻ.
+- Quy tắc dependency-cruiser: mọi thứ nằm trong `features/database/`, chỉ import `shared/` và `i18n/`; không import `features/` khác.
+
+### 4.3. Phong cách diagram-design
+
+- Gom token vào `lib/tokens.ts` và biến CSS `--db-*` (đã có trong [database.css](../../apps/desktop/src/renderer/src/features/database/database.css)); giữ **Diagram Paper** làm giao diện sáng.
+- Tuân ngân sách: mỗi sơ đồ chỉ 1-2 điểm nhấn (bảng đang chọn, đường CASCADE). Khi > 9 bảng: không ép, mà **lọc theo schema / theo bảng gốc + độ sâu** (đã có bộ lọc schema).
+- Tuân 6 luật nối dây cho các sơ đồ mới; ELK dùng `elk.edgeRouting=ORTHOGONAL`.
+- Gợi ý nhỏ cho chính ERD hiện tại (không thuộc pha nào): nút **"Vừa đọc được"** zoom về ngưỡng chữ đọc được rồi cuộn tới bảng đang chọn, vì ở 20 bảng thì vừa khung làm chữ quá nhỏ.
+
+### 4.4. Phác thảo từng góc nhìn
+
+Số liệu trong các phác thảo lấy từ `graph.db` thật của dự án mẫu `ecommerce-backend-nestjs` (20 bảng, 26 FK; đọc ở chế độ chỉ đọc), trừ ma trận CRUD, luồng truy cập và DFD, vốn lấy từ bản thử PR-0 ở mục 10. Toolbar chung (tìm kiếm, lọc schema, Diagram Paper, Xuất) giữ ở trên; dưới đây chỉ là phần riêng của từng mode.
+
+**ERD khái niệm** (nhãn bản số bằng chữ theo `type-er.md`; bảng trung gian thu thành đường N-N):
+
+```
+┌─ ENTITY ──────┐ 1        0..*  ┌─ ENTITY ─────┐  N        N  ┌─ ENTITY ──────┐
+│ User          ├────── đặt ─────┤ Order        │              │ Category      │
+│ # id          │                │ # id         │              │ # id          │
+│ email         │                │ → userID     │   Product ───┤ (qua ProductCategory)
+└───────────────┘                └──────────────┘              └───────────────┘
+ Bảng trung gian nhận diện được: ProductCategory (categoryID, productID) và
+ RolePermission (roleID, permissionID + cột kiểm toán createdAt, createdBy).
+ UserSystemRole, UserVendorRole có cột riêng nên vẫn là thực thể.
+```
+
+**Lược đồ quan hệ** (văn bản, sao chép được vào báo cáo):
+
+```
+Order(id, orderNumber, #userID, status, subtotal, …, paymentMethod)  ← khoá chính gạch chân, # là khoá ngoại
+CartItem(id, #cartID, #productVariantID, …)
+ProductCategory(#productID, #categoryID)                              ← [bảng trung gian]
+[Sao chép tất cả]  [Xuất Markdown]
+```
+
+**Từ điển dữ liệu** (danh sách bảng bên trái, bảng cột bên phải):
+
+```
+│ Bảng (20)      │ Order — 19 cột · 1 FK · nguồn: prisma/migrations/<…>_init/migration.sql │
+│ ▸ Cart         │ Cột        │ Kiểu                  │ NULL │ Khoá       │ Mặc định  │
+│ ▾ Order        │ id         │ TEXT                  │  ✗   │ PK         │           │
+│   OrderItem    │ userID     │ TEXT                  │  ✗   │ FK→User.id │           │
+│   …            │ status     │ "public"."OrderStatus"│  ✗   │            │ 'pending' │
+│                │ currency   │ TEXT                  │  ✗   │            │ 'VND'     │
+```
+
+**Phụ thuộc và thứ tự** (hạng 0 ở trên = tạo trước; huy hiệu fan-in; vòng nét đứt nhãn `CYCLE`):
+
+```
+Hạng 0   [User 5 in]  [Role 3 in]  [Category 2 in]  [Permission]  [Promotion]
+Hạng 1   [Vendor 3 in]  [Order 4 in]  [Cart 1 in]  [UserSystemRole]  [RolePermission]
+Hạng 2   [Product 3 in]  [Payment]  [OrderAddress]  [OrderPromotion]  [UserVendorRole]
+Hạng 3   [ProductVariant 3 in]  [ProductCategory]
+Hạng 4   [OrderItem]  [CartItem]  [ProductImage]
+Category.parentID tự tham chiếu → không tính là vòng. Dự án không có vòng FK.
+5 hạng > ngân sách 4 hạng của bản xuất → bản xuất tách theo bảng đang chọn.  [Sao chép thứ tự]
+```
+
+**Xoá dây chuyền** (chọn bảng gốc; cây theo `delete_impact`):
+
+```
+Xoá 1 bản ghi Product
+├─ RESTRICT ✋ ProductVariant.productID   (chặn xoá)
+├─ RESTRICT ✋ ProductCategory.productID  (chặn xoá)
+└─ SET NULL → ProductImage.productID
+Kết luận: không xoá được khi còn biến thể/danh mục
+
+Xoá 1 bản ghi Cart
+└─ CASCADE → CartItem.cartID   (CASCADE duy nhất của dự án)
+```
+
+**Ma trận CRUD** (một dải màu mực; ô bấm được mở `tệp:dòng`):
+
+```
+                       Order  OrderItem  Payment  Product  ProductVariant  User
+orders.service.ts      C U    D          C        ·        U               R
+payments.service.ts    R U    ·          C R U    ·        ·               ·
+products.service.ts    ·      ·          ·        C U      C R U           ·
+(Product không có D: mã có dấu hiệu xoá mềm, `deletedProduct = await tx.product.updateMany(` ở
+ products.service.ts:319, nên ma trận ghi U. Ma trận phản ánh đúng mã, không đoán ý định.)
+Nhóm hàng theo: [Tệp ▾] Khối kiến trúc · Hàm        [Xuất CSV]
+```
+
+**Luồng truy cập dữ liệu** (≤ 5 lifeline, ≤ 12 thông điệp):
+
+```
+Chọn luồng: [<route tạo đơn> ▾]  (ước lượng 26 luồng chạm bảng; tên luồng thật lấy từ `luong`)
+Controller      OrdersService        CSDL: Order     CSDL: Payment   CSDL: ProductVariant
+    │ ─────────────▶│                     │               │                │
+    │               │ ── tạo (C) ────────▶│               │                │
+    │               │ ── tạo (C) ────────────────────────▶│                │
+    │               │ ── cập nhật (U) ────────────────────────────────────▶│
+    │◀──────────────│                     │               │                │
+ (5 lifeline = đúng ngân sách; các thao tác lấy từ orders.service.ts trong bản thử)
+```
+
+**DFD** (tác nhân suy ra từ loại điểm vào; tiến trình theo khối kiến trúc):
+
+```
+[Máy khách HTTP] ──▶ (khối orders)   ──ghi──▶ ═ Order ═, ═ Payment ═, ═ ProductVariant ═
+                            ◀──đọc── ═ User ═
+[Máy khách HTTP] ──▶ (khối payments) ──ghi──▶ ═ Payment ═, ═ Order ═
+ (157/169 điểm vào là route → tác nhân "Máy khách HTTP"; tên tiến trình = tên khối kiến trúc thật)
+```
+
+---
+
+## 5. Thiết kế engine và hợp đồng
+
+### 5.1. Nguyên tắc
+
+- **Không đổi schema SQLite** (giữ v9). Mọi thứ suy ra lúc truy vấn từ bảng sẵn có; cạnh `loai_con` vẫn tương thích.
+- Mọi endpoint mới nhận `keep_file` và đi qua `SourcePolicy` (`X-NexGraph-Audience: model`), đọc tệp qua `read_contained_text` (chống symlink, giới hạn kích thước).
+- **Không thêm công cụ MCP** trong đợt này để không làm lệch con số "29/30 công cụ" ở README, `architecture.md` và các test đếm. Nếu cần cho Nex, làm PR riêng cập nhật đồng bộ.
+- Tuân 6 tầng `import-linter`: logic mới đặt ở `analysis/db/`, route ở `interfaces/api/routes_db.py`.
+
+### 5.2. Endpoint mới (đều `GET /v1/projects/{id}/database/...`)
+
+| Endpoint | Hàm engine (tệp mới trong `analysis/db/`) | Trả về |
+|---|---|---|
+| `/database/conceptual` | `conceptual.py::get_conceptual_model` | Thực thể, quan hệ kèm bản số, bảng trung gian đã gộp thành N-N, cờ `inferred` |
+| `/database/dependency-order` | `dependency.py::get_dependency_order` | Hạng topo, thứ tự tạo bảng, thứ tự xoá, các SCC (vòng), fan-in/fan-out |
+| `/database/crud-matrix` | `crud_matrix.py::get_crud_matrix` | Hàng (tệp/khối kiến trúc/hàm), cột (bảng), ô `{C,R,U,D}` kèm tệp:dòng và độ tin cậy |
+| `/database/access-flows` | `access_flows.py::get_access_flows` | Danh sách luồng chạm bảng; mỗi luồng gồm lifeline (lớp/tệp) và thông điệp có thứ tự |
+| `/database/dfd` | `dfd.py::get_dfd` | Tác nhân ngoài, tiến trình (theo khối), kho dữ liệu, luồng có hướng đọc/ghi |
+| `/database/dictionary` | `dictionary.py::get_data_dictionary` | Mỗi bảng: cột, kiểu, NULL, khoá, mặc định, mô tả, chỉ mục |
+
+Lược đồ quan hệ và Cây xoá dây chuyền **không cần endpoint mới**: dùng `db:schema` và `db:table-usage` (đã có `delete_impact`).
+
+### 5.3. Hợp đồng và IPC
+
+- Thêm kiểu vào [db-types.ts](../../packages/contracts/src/db-types.ts): `DbConceptualModel`, `DbDependencyOrder`, `DbCrudMatrix`, `DbAccessFlow`, `DbDfd`, `DbDataDictionary`; mở rộng `DbExportFormat` thêm `'markdown' | 'csv'` (từ điển dữ liệu, ma trận CRUD) và `'plantuml'` hoặc `'mermaid-seq'` (Sequence).
+- Chuỗi nối đủ 4 lớp, thiếu lớp nào là gãy: (1) route engine trong `routes_db.py` (prefix hiện có là `/v1/projects/{project_id}/database`); (2) phương thức mới trong [`EngineApi`](../../apps/desktop/src/main/platform/engine/api.ts) cạnh `dbSchema`/`dbDiagnostics`; (3) kênh IPC trong [ipc.ts](../../apps/desktop/src/main/features/database/ipc.ts) qua `on(...)`: `db:conceptual`, `db:dependency-order`, `db:crud-matrix`, `db:access-flows`, `db:dfd`, `db:dictionary`; (4) nhóm `database` trong `preload/index.ts` và kiểu trong `contracts/src/api.ts`.
+- Cập nhật mock `installNexgraph` trong `renderer/src/test-utils.ts`. `apps/desktop/test/ipc-channels.test.ts` kiểm tra tổng quát không trùng/mất kênh (không có danh sách `db:*` cố định), nên chỉ cần chạy nó để xác nhận, không phải sửa.
+- Xuất mới (`export/db_html.py` hoặc tệp con `db_docs.py`): `markdown` (từ điển + lược đồ quan hệ), `csv` (CRUD matrix), `mermaid` sequence. Đường ghi tệp tiếp tục đi qua `resolveDbExportDir` (chặn symlink).
+
+---
+
+## 6. Lộ trình chia PR
+
+| PR | Nội dung | Phụ thuộc | Rủi ro |
+|---|---|---|---|
+| **PR-A (nền)** | Pha 0 + tách `DatabaseView` thành vỏ + `modes/PhysicalErdMode`; thanh chế độ; `dbModes.ts`; `tokens.ts`; ghi công MIT; **không đổi hành vi ERD** | Không | Thấp; test hiện có phải xanh nguyên vẹn |
+| **PR-B (Pha 1)** | ERD khái niệm, Lược đồ quan hệ, Từ điển dữ liệu + xuất Markdown | PR-A | Thấp; chủ yếu trình bày |
+| **PR-0 (mới, chặn PR-C2/D)** | Sửa độ phủ liên kết DB↔Code trong `indexing/db/code_links.py` (mục 10); thêm test hồi quy; **cần lập chỉ mục lại** dự án để thấy hiệu quả | Không | Trung bình: đổi nhận diện tăng cạnh `REFERENCES`, có thể sinh dương tính giả |
+| **PR-C1 (Pha 2a)** | Phụ thuộc và thứ tự, Cây xoá dây chuyền (chỉ dùng FK) | PR-A | Thấp |
+| **PR-C2 (Pha 2b)** | Ma trận CRUD + xuất CSV | PR-A, **PR-0** | Trung bình: phân loại C/U/D bằng từ khoá |
+| **PR-D (Pha 3)** | Luồng truy cập dữ liệu (Sequence), DFD + xuất Mermaid sequence | PR-A, **PR-0**, PR-C2 | Cao nhất: hiện 0 luồng chạm bảng; ước lượng sau PR-0 là 26/169 và 5/36 (mục 10.3) |
+| **PR-E (tuỳ chọn)** | Thống kê, UML class, luật chuẩn hoá `info`, nút "Vừa đọc được" | PR-B | Thấp |
+
+**Ước lượng công sức** (một kỹ sư quen codebase, gồm test và i18n; ước lượng thô, chưa đo):
+
+| PR | Cỡ | Ghi chú |
+|---|---|---|
+| PR-A | 2-3 ngày | Phần lớn là di chuyển mã và giữ test cũ xanh |
+| PR-0 | 2-3 ngày | **Đã làm xong** (mục 10.6); parser Prisma đã tự xử lý `@@map` nên không phải nối thêm |
+| PR-B | 3-4 ngày | Bản số + bảng trung gian là phần khó nhất |
+| PR-C1 | 2 ngày | Dữ liệu và thuật toán SCC đã có; chủ yếu là trình bày |
+| PR-C2 | 2-3 ngày | CRUD matrix và hiệu năng nhóm hàng |
+| PR-D | 5-7 ngày | Có điều kiện dừng ở dưới |
+| PR-E | 2-4 ngày | Tuỳ chọn |
+| **Tổng** | **18-26 ngày** | Không tính PR-E: 16-22 ngày; PR-0 chạy song song có thể rút ngắn lịch |
+
+**Điều kiện dừng/đi tiếp:** xem mục 10.5. Số đo hiện tại là **0 luồng chạm bảng** vì lỗi độ phủ trong `code_links.py` (mục 10.2); bản thử PR-0 nâng ước lượng lên 26/169 và 5/36 (mục 10.3), nên PR-0 là điều kiện tiên quyết cho PR-C2 và PR-D. **PR-0: 2-3 ngày** (mục 10.4).
+
+PR-B, PR-C1 và PR-0 làm song song được sau PR-A (khác tệp). Thứ tự khuyến nghị: **PR-A → PR-B → PR-C1** (đều chỉ cần FK, giá trị tức thì cho sinh viên), **PR-0 chạy song song**; PR-C2 và PR-D chỉ bắt đầu khi PR-0 qua cổng đo ở mục 10.5.
+
+### Pha 0 (đầu PR-A): ghi luật nguồn vào mã
+
+- Việc đọc `type-er.md`, `type-db-schema.md`, `type-dependency.md`, `type-sequence.md`, `type-data-flow.md`, `type-heatmap.md`, `type-tree.md`, `layout-budget.md`, `primitives-core.md` đã xong ở lần rà soát 3 (xem mục 2.1).
+- Ghi luật cấu trúc từng loại vào đầu mỗi `modes/*.tsx` (chú thích ngắn).
+- Nếu sao chép bất kỳ markup/mẫu nào: thêm đoạn MIT đầy đủ vào `THIRD_PARTY_LICENSES.md`.
+
+---
+
+## 7. Ràng buộc bắt buộc (giữ xanh CI)
+
+1. **i18n:** mọi chuỗi mới truyền vào `tr()/msg()` phải có bản tiếng Anh trong `uiEn-*.ts` (`i18n/keys.test.ts`). Nhãn chế độ, tooltip, tiêu đề cột đều đi qua `tr`.
+2. **Dependency-cruiser:** thư mục `features/database/` không import `app/` hay `features/` khác; preload chỉ dùng `@nexgraph/contracts`.
+3. **`import-linter`:** `analysis/db/*` không import ngược lên `pipeline`/`interfaces`.
+4. **SourcePolicy:** endpoint mới lọc theo `keep_file`; thử với tệp `.env`/bí mật không lộ ra ma trận CRUD hay luồng.
+5. **CSS guardrails:** giữ `.report-view td.mono { word-break: normal; }` và `@media (max-width: 1100px) { .tabs { flex-wrap: wrap; } }` ([layout-css.test.ts](../../apps/desktop/src/renderer/src/app/screens/layout-css.test.ts)); thanh chế độ cũng phải xuống dòng khi hẹp.
+6. **Số liệu tài liệu:** không đổi 29/30 MCP, 19 bảng v9, 12/14 job CI. Khi xong, cập nhật `docs/architecture.md` (nút "Phân tích" trong sơ đồ mermaid, hiện ghi "Database ERD & DB↔Code", và câu mô tả thẻ Cơ sở dữ liệu ở danh sách renderer) và dòng `engine/` trong bảng cấu trúc của `README.md`. Tài liệu hiện không có mục riêng cho Database.
+7. **Hiệu năng:** dự án 200+ bảng không được treo UI; dựng ELK trong `useEffect` có hủy (`alive`) như hiện tại, mode nặng tải lười (`React.lazy`).
+
+---
+
+## 8. Kiểm thử và nghiệm thu
+
+**Engine** (`engine/tests/analysis/test_db_analysis.py` + tệp mới `test_db_views.py`):
+
+- Bản số: FK not-null → 1..1, nullable → 0..1, unique → 1-1, bảng trung gian → N-N; bảng có 3 FK thì **không** coi là trung gian.
+- Thứ tự topo đúng trên đồ thị có vòng (trả SCC, không lặp vô hạn); tự tham chiếu không tính là vòng.
+- CRUD: dòng `prisma.order.create` → C; `.update` → U; `.delete` → D; không nhận ra → `W`; không đọc tệp ngoài gốc dự án (symlink bị từ chối).
+- Access flows và DFD chỉ chứa luồng chạm bảng; dự án không có luồng trả danh sách rỗng và trạng thái `empty`, không lỗi.
+- Tệp bị `SourcePolicy` chặn không xuất hiện ở bất kỳ endpoint mới nào.
+
+**Renderer** (Vitest + Testing Library, theo mẫu [DatabaseView.test.tsx](../../apps/desktop/src/renderer/src/features/database/DatabaseView.test.tsx)):
+
+- Thanh chế độ: mặc định ERD vật lý, đổi chế độ bằng chuột và phím mũi tên, ghi nhớ theo dự án.
+- Mỗi mode có test trạng thái: đang tải, lỗi, rỗng, có dữ liệu.
+- Hồi quy: toàn bộ test ERD cũ chạy nguyên vẹn sau khi tách vỏ (tiêu chí nghiệm thu của PR-A).
+
+**E2E** (Playwright, `apps/desktop/e2e/views-and-search.spec.ts`): mở dự án mẫu có Prisma, bấm Cơ sở dữ liệu, chuyển qua từng góc nhìn, xuất một tệp Markdown.
+
+**Thủ công, bằng dự án thật:** dùng chính dự án trong ảnh (`ecommerce-backend-nestjs`, 20 bảng, 26 FK, 1 CASCADE) làm kịch bản: kiểm bảng trung gian `ProductCategory`/`RolePermission` hiện thành N-N ở ERD khái niệm; kiểm Ma trận CRUD có hàng cho các service NestJS.
+
+**Nghiệm thu theo từng góc nhìn** (mỗi dòng phải đúng trên dự án mẫu 20 bảng trong ảnh):
+
+| Góc nhìn | Đạt khi |
+|---|---|
+| ERD khái niệm | Bảng trung gian hiện là 1 đường N-N, không hiện thành thực thể; FK nullable có bản số `0..1`; có chú thích "suy ra" khi dùng heuristic |
+| Lược đồ quan hệ | Mỗi bảng một dòng `Bang(PK, cot, #FK)`; khoá chính in đậm/gạch chân; sao chép được cả khối; xuất Markdown |
+| Từ điển dữ liệu | Đủ cột: tên, kiểu, NULL, khoá, mặc định, mô tả; tìm kiếm và lọc theo bảng; xuất Markdown và CSV |
+| Phụ thuộc | 5 hạng khớp phác thảo 4.4 (User, Role, Category, Permission, Promotion ở hạng 0; OrderItem, CartItem, ProductImage ở hạng 4); `Category.parentID` không bị báo vòng; bấm bảng chuyển sang ERD vật lý đúng bảng đó. Vòng FK (dự án mẫu không có) kiểm bằng fixture trong test engine |
+| Xoá dây chuyền | Chọn bảng gốc thấy cây CASCADE/RESTRICT/SET NULL khớp `delete_impact`; `Product` cho 2 RESTRICT + 1 SET NULL, `Cart` cho 1 CASCADE tới `CartItem` (phác thảo 4.4) |
+| Ma trận CRUD | ≥ 18/20 bảng có ít nhất một ô; 3 hàng mẫu ở phác thảo 4.4 khớp; bấm ô mở đúng `tệp:dòng`; ô `W` khi không phân loại được; xuất CSV |
+| Luồng truy cập dữ liệu | Chọn luồng, thấy ≥ 1 mũi tên tới bảng, tôn trọng giới hạn 3.4; xuất Mermaid sequence |
+| DFD | Tác nhân suy ra có nhãn; hướng mũi tên đọc/ghi khớp `loai_con` |
+
+**Chất lượng chung cho mọi góc nhìn mới:**
+
+- **Khả năng truy cập:** thanh chế độ và ma trận điều hướng được bằng bàn phím; ô CRUD có `aria-label` ("OrderService ghi vào Order: C, U"); không dùng màu làm tín hiệu duy nhất (kèm chữ C/R/U/D hoặc kiểu nét); độ tương phản theo bảng token (chữ ≥ 4,5:1).
+- **Giao diện:** hỗ trợ cả nền tối và Diagram Paper; thanh chế độ xuống dòng khi cửa sổ < 1100 px.
+- **Xuất:** mỗi góc nhìn có ít nhất một đường xuất hoặc sao chép nội dung.
+
+**Tiêu chí nghiệm thu chung:** 9 chế độ truy cập được từ thanh chế độ; ERD vật lý không đổi hành vi; `pnpm typecheck`, `pnpm test`, `pnpm lint`, `pnpm rules:strict` và `uv run pytest engine/tests` xanh; mỗi chế độ có ít nhất một đường xuất hoặc sao chép nội dung phục vụ báo cáo.
+
+---
+
+## 9. Rủi ro và câu hỏi mở
+
+| # | Vấn đề | Ảnh hưởng | Đề xuất |
+|---|---|---|---|
+| 1 | Phân loại C/U/D bằng từ khoá có thể sai với ORM lạ hoặc truy vấn thô | Ma trận CRUD gây hiểu nhầm | Hiển thị độ tin cậy, ô không chắc dùng `W`; cho bấm vào ô để mở đúng dòng mã |
+| 2 | Dự án không dùng ORM/không có luồng → Sequence và DFD rỗng | Hai chế độ vô dụng ở dự án nhỏ | Trạng thái rỗng giải thích lý do và gợi ý cách có dữ liệu (mục vẫn hiện, không ẩn, để người dùng biết tính năng tồn tại); cổng đi/dừng ở mục 10.5 chặn việc làm khi dữ liệu quá thưa |
+| 3 | Suy luận bản số sai khi FK được khai báo ở tầng ứng dụng thay vì CSDL | ERD khái niệm thiếu quan hệ | Nhãn "suy ra", ghi chú nguồn; không vẽ quan hệ khi không có FK |
+| 4 | Sinh viên mong ERD kiểu **Chen** (hình thoi, elip thuộc tính) hoặc chân chim | Notation khác giáo trình | Theo `type-er.md`: **nhãn cardinality bằng chữ** (`1`, `N`, `0..1`, `1..*`) trên đường nối; thêm Chen hoặc chân chim ở PR-E nếu có nhu cầu |
+| 5 | Tách `DatabaseView` đụng nhiều test | PR-A dễ vỡ | Làm PR-A riêng, không thêm tính năng, đảm bảo test cũ xanh trước |
+| 6 | ~~Bản đọc diagram-design chưa đủ~~ | Đã đọc 9 tệp liên quan ở lần rà soát 3 | Đã xử lý; xem mục 2.1 |
+| 7 | **Độ phủ liên kết DB↔Code của engine quá thấp** (xem mục 10) | CRUD, Sequence, DFD rỗng trên chính dự án mẫu | PR-0 sửa độ phủ trước PR-C2/D (bản thử: 1/20 → 18/20 bảng, độ chính xác 79/80); cổng đi/dừng ở mục 10.5 |
+
+**Cần bạn quyết định trước khi bắt đầu:**
+
+1. Thanh chế độ ngang (đề xuất) hay màn "Thư viện sơ đồ" dạng lưới thẻ?
+2. Có đưa **Thống kê** và **UML class** vào đợt đầu, hay để PR-E?
+3. Ngôn ngữ nhãn trong sơ đồ xuất: theo `lang` đã có (vi/en) là đủ?
+4. Có đồng ý mở **PR-0** (sửa lỗi nhận diện DB↔Code có sẵn trong engine) chạy song song với PR-A/B không? Nó còn sửa luôn tab Inspector "Đọc/Ghi" hiện đang gần như rỗng, kể cả khi bỏ Sequence/DFD.
+
+---
+
+## 10. Kết quả đo dữ liệu thật và PR-0 (độ phủ liên kết DB↔Code)
+
+### 10.1. Số đo (lần rà soát 3, đọc `graph.db` ở chế độ chỉ đọc, không sửa dữ liệu)
+
+Truy vấn: đếm `luong` có ít nhất một bước (`buoc_luong.ma_nut`) là nguồn của cạnh `REFERENCES` tới nút `loai_nut = 'table'`.
+
+| Dự án | Bảng | Luồng | Luồng chạm bảng | `REFERENCES` theo `loai_con` |
+|---|---|---|---|---|
+| `ecommerce-backend-nestjs` (dự án trong ảnh) | 20 | 169 (157 route) | **0** | `orm_model` 20, `writes_table` **1**, `reads_table` **0**, (null) 17 |
+| `VoDong_PharmaAssis` | 100 | 36 (4 route) | **0** | `orm_model` 2, `writes_table` 1, `reads_table` 0, (null) 230 |
+| `demo_ecommerce_prisma`, `filmvodong`, `XIANGQI` | không đo được | | | `graph.db` chưa có bảng `db_bang` (lập trước v9; cần lập chỉ mục lại) |
+
+Mới có **2/5** dự án đo được, nhưng cả hai cùng cho kết quả 0. Cạnh `(null)` đã được giải thích: **toàn bộ** là cạnh bảng→bảng (17 và 230), tức FK được biểu diễn trên đồ thị, không phải liên kết mã→bảng bị thiếu phân loại.
+
+### 10.2. Nguyên nhân gốc (đã xác minh bằng cách chạy các regex hiện có)
+
+Trong [`indexing/db/code_links.py`](../../engine/src/nexgraph_engine/indexing/db/code_links.py):
+
+1. **`\b` sau dấu `(`.** `_READ_HINT_RE` và `_WRITE_HINT_RE` kết thúc bằng `\b` sau các mẫu như `\.findMany\(`. `\b` chỉ khớp nếu ký tự kế tiếp là ký tự chữ-số, nên `findMany({`, `findFirst(` xuống dòng, `create({ data })` **không khớp**; chỉ `create(data)` khớp. Đã thử: 4/5 dòng mẫu kiểu Prisma không nhận ra.
+2. **So khớp tên bảng phân biệt hoa thường.** `_build_table_patterns` dựng regex không có cờ `IGNORECASE`, trong khi Prisma truy cập bằng accessor chữ thường đầu (`this.prisma.userSystemRole`) còn bảng là `UserSystemRole`. Đã thử: không khớp.
+3. **Từ khoá và tên bảng phải cùng một dòng** (`_scan_file_table_refs` quét từng dòng). Chuỗi gọi nhiều dòng (`this.prisma.order\n  .findMany(...)`) bị bỏ sót.
+4. **Không ánh xạ tên model Prisma sang tên bảng SQL.** `VoDong_PharmaAssis` có bảng `products`, `product_variants` (số nhiều, snake_case từ migration SQL) nhưng mã gọi `prisma.product`, `prisma.productVariant`.
+
+Hệ quả: tab Inspector "Đọc/Ghi" hiện cũng gần như rỗng trên dự án mẫu. Đây là lỗi có sẵn của engine, **chưa được sửa trong phiên này**.
+
+### 10.3. Bản thử PR-0 đã kiểm chứng (scratchpad, không sửa repo)
+
+Đã viết và chạy bản thử luật nhận diện mới trên mã nguồn thật của 2 dự án, rồi đánh giá tay một mẫu ngẫu nhiên 40 kết quả mỗi dự án. Luật cuối cùng:
+
+| # | Luật | Sửa nguyên nhân |
+|---|---|---|
+| R1 | Chuỗi truy cập ORM: `(?:\.|\b)<tên>(?:Repository|Repo|Model)?\s*\.\s*<thao tác>\s*\(` — không có `\b` sau `(` | 1, 2 |
+| R2 | Biến thể tên bảng: nguyên gốc, chữ thường đầu (`userSystemRole`), snake_case, và với bảng snake/số nhiều: camelCase số ít (`product_variants` → `productVariant`) | 2, 4 |
+| R3 | Chuỗi gọi 2 dòng: dòng trước kết thúc bằng `.<tên>`, dòng này bắt đầu bằng `.<thao tác>(` | 3 |
+| R4 | SQL thô: từ khoá **viết HOA, phân biệt hoa thường** (`INSERT INTO`, `UPDATE`, `DELETE FROM`, `FROM`, `JOIN`) + tên bảng có thể kèm schema và dấu nháy | Loại dương tính giả từ câu tiếng Anh |
+| R5 | Bỏ qua dòng comment (`//`, `#`, `*`, `/*`) | Loại dương tính giả từ comment |
+| R6 | Thao tác theo nhóm: C = `create|createMany|insert*|save|AddAsync|bulk_create`; U = `update*|upsert|increment|decrement|bulk_update`; D = `delete*|remove|destroy|softDelete`; R = `find*|count|aggregate|groupBy|createQueryBuilder` | Phân loại CRUD |
+
+Kết quả:
+
+| Chỉ số | `ecommerce-backend-nestjs` | `VoDong_PharmaAssis` |
+|---|---|---|
+| Bảng có ≥ 1 liên kết đọc/ghi: **cũ → mới** | **1/20 → 18/20** | **1/100 → 19/100** |
+| Độ phủ so với accessor thực sự xuất hiện trong mã (grep `prisma|prismaService|tx.<model>.<op>(`) | 18/18 | 19/19 |
+| Độ chính xác (mẫu 40, chấm tay) | 40/40 | 39/40 (sai: `users.find(` trên một mảng JS) |
+| Phân bố thao tác | R 34, C 23, U 22, D 10 | R 19, C 14, U 12, D 3 |
+| Luồng chạm bảng (ước lượng, xem dưới) | **26/169** | **5/36** |
+
+- Bảng không phủ (`Cart`, `Vendor`; 81 bảng của PharmaAssis) **đúng là không được mã truy cập trực tiếp qua ORM**, nên con số thấp ở PharmaAssis phản ánh dự án (phần lớn mã DB nằm trong `prisma/seed*.ts`), không phải lỗi bỏ sót.
+- **Ước lượng luồng:** ánh xạ mỗi kết quả vào hàm/phương thức hẹp nhất chứa nó trong `graph.db` hiện có, rồi đếm `luong` có bước đi qua các hàm đó. Đây là ước lượng: số thật chỉ biết sau khi lập chỉ mục lại.
+- **Dương tính giả còn lại đã biết:** biến cục bộ trùng tên bảng số nhiều (`users.find(`). Đề xuất trong PR-0: với khớp chỉ dựa trên tên số nhiều mà không có tiền tố `prisma.`, `tx.`, `this.`, `Repository`, gắn độ tin cậy `INFERRED` thấp hơn (0,5) thay vì loại hẳn.
+
+### 10.4. PR-0: phạm vi
+
+- Thay `_READ_HINT_RE`, `_WRITE_HINT_RE` và `_build_table_patterns` trong `code_links.py` bằng luật R1-R6. `_scan_file_table_refs` thêm R3 (nhìn 1 dòng trước) và R5.
+- Ánh xạ tên: `prisma_parser.py` đã xử lý `@@map` và gán `ParsedTable.model_name`, builder đã gộp `model_name` khi bảng đến từ SQL; PR-0 chỉ dùng lại `model_name` và dùng R2 làm phương án dự phòng.
+- **Giữ nguyên** các `loai_con` hiện có (`reads_table`, `writes_table`, `migrates_table`): C/U/D chi tiết vẫn tính lúc truy vấn như mục 3.1, để không đổi hợp đồng và không đổi schema v9.
+- Test hồi quy trong `engine/tests/indexing/test_db_code_links.py` (cạnh `test_db_schema.py`, cùng fixture `index_project`): các dòng mẫu đã dùng ở bản thử (Prisma 1 dòng, nhiều dòng, accessor `tx.`, `this.prismaService.`, TypeORM `orderRepository.save(`, SQL thô) và các ca âm tính (`'should update category'`, `// update order status`, `users.find(`).
+- Ghi chú phát hành: dự án đã lập chỉ mục phải **lập chỉ mục lại**.
+- Công sức dự kiến: **2-3 ngày**.
+
+### 10.5. Cổng đi/dừng: trạng thái theo số đo hiện tại
+
+| Cổng | Ngưỡng | Ước lượng sau PR-0 | Trạng thái |
+|---|---|---|---|
+| Đi PR-C2 (CRUD) | ≥ 50% bảng của `ecommerce-backend-nestjs` có liên kết đọc/ghi | 18/20 = 90% | **Dự kiến đạt** |
+| Đi Sequence | ≥ 3 luồng chạm bảng ở ≥ 2 dự án | 26 và 5 | **Dự kiến đạt** (trên 2 dự án; dự án thứ 3 cần lập chỉ mục lại) |
+| Đi DFD | Đạt cổng Sequence **và** ≥ 70% luồng chạm bảng có điểm vào thuộc khối kiến trúc, tính **gộp** các dự án | 26/26 và 3/5 → 29/31 = 94% | **Dự kiến đạt**; riêng PharmaAssis 60%, nên giữ nhánh rơi về thư mục cấp 1 |
+| Dừng | Nếu đo lại sau PR-0 không đạt | | Bỏ Sequence và DFD, chuyển sang PR-E; PR-A, B, C1 không bị ảnh hưởng |
+
+Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mục lại**; các con số trên là ước lượng từ bản thử.
+
+### 10.6. Kết quả PR-0 đã triển khai (nhánh `feat/db-code-link-coverage`)
+
+**Thay đổi:** [`code_links.py`](../../engine/src/nexgraph_engine/indexing/db/code_links.py) và test mới [`test_db_code_links.py`](../../engine/tests/indexing/test_db_code_links.py). Không đổi schema v9, không đổi `loai_con`, không đổi API.
+
+| Hạng mục | Cách làm trong mã |
+|---|---|
+| Đường A (accessor ORM) | `_ACCESS_RE` tìm `<ident>.<op>(` rồi tra `_TableIndex` bằng từ điển (O(số dòng), thay cho vòng lặp dòng × bảng). Có neo (sau dấu `.` hoặc hậu tố `Repository/Repo/Model`) → điểm 0,8 và nhận mọi biến thể tên; không neo → chỉ nhận tên nguyên gốc, điểm 0,5 |
+| Chuỗi gọi nhiều dòng | `_TAIL_IDENT_RE` (dòng trước) + `_HEAD_OP_RE` (dòng này bắt đầu bằng `.op(`) |
+| Biến thể tên | `UserSystemRole` → `userSystemRole`; `product_variants` → `productVariant`, `categories` → `category` (số ít đơn giản) |
+| SQL thô | Từ khoá đứng **sát** tên bảng (`INSERT INTO x`, `UPDATE x SET`, `DELETE FROM x`, `CREATE TABLE x`); `FROM/JOIN` viết thường chỉ nhận khi có `SELECT` cùng dòng; `FROM/JOIN` viết HOA nhận riêng (SQL nhiều dòng) |
+| Đường B (cũ) | Giữ cho `objects.filter`, `ToList`, `op.create_table`...; đã bỏ `\b` sau `(` |
+| Dương tính giả | Bỏ qua dòng comment (`//`, `#`, `*`, `/*`, `--`); bỏ dòng dài hơn 2000 ký tự (file minify); mỗi (nguồn, bảng, dòng) chỉ phát **một** cạnh, tránh đụng ràng buộc duy nhất `uq_canh` (không chứa `loai_con`) |
+
+**Kiểm chứng:**
+
+- 4 test mới (3 đỏ trước khi sửa, 4 xanh sau): Prisma/TypeORM với tham số object, accessor chữ thường đầu, số ít/số nhiều, chuỗi gọi nhiều dòng, SQL một dòng và nhiều dòng, các ca âm tính (comment, tên test, câu tiếng Anh, `this.userService.extended.findFirst(`), và điểm tin cậy neo so với không neo.
+- `ruff` và `mypy` sạch trên tệp đã sửa.
+- Toàn bộ `tests/indexing/test_db_schema.py` (gồm test lập chỉ mục đầy đủ + `refresh_project`) vẫn xanh.
+- Suite engine đầy đủ (trừ e2e), chạy trên Windows: **1672 đạt, 33 bỏ qua, 12 lỗi**. Cùng đúng 12 test đó lỗi trên `main` sạch (HEAD `7bcaf42`) nên không do PR-0: 3 test `test_graphify_import.py` và `test_pipeline_state_markers_reject_symlinks` (Windows không cấp quyền symlink, `WinError 1314`), `test_failed_graphify_index_does_not_overwrite_live_html` (thư mục staging không được dọn trên Windows), và 7 test `test_check_version_script.py` (so khớp tag/phiên bản).
+- **Lập chỉ mục lại thật** trên **bản sao** của 2 dự án (trong thư mục tạm; dự án gốc không bị chạm):
+
+| Chỉ số | `ecommerce-backend-nestjs` | `VoDong_PharmaAssis` |
+|---|---|---|
+| Bảng có ≥ 1 liên kết đọc/ghi | 1/20 → **18/20** | 1/100 → **19/100** |
+| Cạnh `reads_table` / `writes_table` | 0 / 1 → **34 / 57** | 0 / 1 → **19 / 29** |
+| Cạnh điểm tin cậy ≤ 0,5 | 0 | 1 (`users.find(` trong `seed.ts`, đúng ca không neo đã biết) |
+| **Luồng chạm bảng** | 0 → **38/169** (ước lượng trước: 26) | 0 → **5/36** (ước lượng trước: 5) |
+| Điểm vào của luồng chạm bảng có khối kiến trúc | 38/38 | 3/5 |
+| `integrity_check` / `foreign_key_check` | ok / 0 lỗi | ok / 0 lỗi |
+
+**Cổng đi/dừng (mục 10.5) theo số đo thật:** CRUD 18/20 = 90% (≥ 50%: **đạt**); Sequence 38 và 5 luồng ở 2 dự án (≥ 3 ở ≥ 2 dự án: **đạt**); DFD (38+3)/(38+5) = 95% (≥ 70%: **đạt**). Dự án thứ 3 vẫn cần lập chỉ mục lại để xác nhận độ tổng quát.
+
+**Còn lại / hạn chế đã biết:**
+
+- Dự án đã lập chỉ mục phải **lập chỉ mục lại** để có cạnh mới.
+- `users.find(` trên mảng JS vẫn tạo cạnh điểm 0,5; PR-C2/D nên lọc theo điểm khi hiển thị (đề xuất ngưỡng ≥ 0,8 mặc định, có công tắc hiện cạnh yếu).
+- Chỉ phủ kiểu truy cập có accessor hoặc SQL sát tên bảng; Query Builder tách nhiều dòng (`.from('x')` ở dòng riêng), C# `_context.Orders.Add(` và `session.add(obj)` chưa được phủ ngoài đường B cũ.
+- 12 test lỗi trên máy Windows cục bộ (liệt kê ở phần Kiểm chứng) cũng lỗi y hệt trên `main`; kết quả CI trên runner thật là nguồn xác nhận cuối.
