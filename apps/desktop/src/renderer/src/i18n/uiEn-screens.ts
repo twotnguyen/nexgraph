@@ -85,6 +85,7 @@ export const uiEnScreens: Record<string, string> = {
   'Cài đặt': 'Settings',
   'Chọn chủ đề màu…': 'Choose theme…',
   'Các thẻ không gian làm việc': 'Workspace tabs',
+  'Các thẻ tệp đang mở': 'Open file tabs',
   'Bỏ ghim {name}': 'Unpin {name}',
   'Bỏ ghim': 'Unpin',
   'Đóng {name}': 'Close {name}',

@@ -98,6 +98,9 @@ export function WorkbenchBar({ project }: { project?: { project_id: string; name
         {project ? <span className="workbench-project" title={project.name}>{project.name}</span> : <span>NexGraph</span>}
         {branch && <span className="workbench-branch" title={tr('Nhánh {name}', { name: branch })}><Icon name="branch" size={13} />{branch}</span>}
       </div>
+      {/* Vùng giữa thanh trên cùng: WorkspaceScreen portal hàng ← Tổng quan + đường dẫn lên đây
+          để cùng hàng với tên dự án/nhánh. Màn khác (Dự án, Tổng quan, Cài đặt…) và hosted để trống. */}
+      <div className="workbench-center-actions" data-workbench-center-actions="" />
       <div className="workbench-actions">
         <NotificationCenter />
         <button type="button" className="theme-toggle" data-theme-id={themeId} aria-label={tr('Giao diện: {name}', { name: themeName })} title={tr('Chọn chủ đề màu · ⌘K ⌘T')} aria-haspopup="dialog" onClick={openThemePicker}>
