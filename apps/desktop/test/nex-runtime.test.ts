@@ -38,12 +38,12 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 describe('nex-runtime: tệp ghim runtime Nex (PKG-NEX-1)', () => {
   const config = loadNexRuntime()
 
-  it('ghim OpenCode 2.4.1 với đủ hai nền tảng và sha256 64 ký tự', () => {
-    expect(config.version).toBe('2.4.1')
+  it('ghim OpenCode 2.5.1 với đủ hai nền tảng và sha256 64 ký tự', () => {
+    expect(config.version).toBe('2.5.1')
     for (const key of ['darwin-arm64', 'windows-x64']) {
       const asset = config.assets[key]
       expect(asset, `thiếu asset ${key}`).toBeTruthy()
-      expect(asset.url).toMatch(/^https:\/\/github\.com\/anomalyco\/opencode\/releases\/download\/v2\.4\.1\//)
+      expect(asset.url).toMatch(/^https:\/\/github\.com\/anomalyco\/opencode\/releases\/download\/v2\.5\.1\//)
       expect(asset.sha256).toMatch(/^[0-9a-f]{64}$/)
       expect(asset.binarySha256).toMatch(/^[0-9a-f]{64}$/)
       expect(asset.bytes).toBeGreaterThan(100 * 1000 * 1000)

@@ -1,6 +1,6 @@
 # Trợ lý AI trong không gian làm việc NexGraph
 
-NexGraph sử dụng **Nex** (sidecar **OpenCode 2.4.1**, giấy phép MIT, đóng gói sẵn cùng bộ cài và ghim SHA-256 trong [`apps/desktop/nex-runtime.json`](../apps/desktop/nex-runtime.json)) làm **runtime trợ lý AI duy nhất**. Các runtime cũ (Pi và Antigravity CLI / Gemini ACP) đã được gỡ bỏ hoàn toàn để thống nhất mô hình bảo mật, lưu trữ phiên và trải nghiệm cấu hình.
+NexGraph sử dụng **Nex** (sidecar **OpenCode 2.5.1**, giấy phép MIT, đóng gói sẵn cùng bộ cài và ghim SHA-256 trong [`apps/desktop/nex-runtime.json`](../apps/desktop/nex-runtime.json)) làm **runtime trợ lý AI duy nhất**. Các runtime cũ (Pi và Antigravity CLI / Gemini ACP) đã được gỡ bỏ hoàn toàn để thống nhất mô hình bảo mật, lưu trữ phiên và trải nghiệm cấu hình.
 
 Trong không gian làm việc ba cột của NexGraph: cây tệp nằm bên trái, trình soạn thảo Monaco và các thẻ sơ đồ ở giữa, trợ lý AI nằm bên phải. Sidecar Nex chạy cô lập trong thư mục riêng `<userData>/nex/` (`HOME`, `XDG_*`, `OPENCODE_CONFIG_DIR`), chỉ nạp máy chủ MCP cục bộ của NexGraph với chính sách nguồn `SourcePolicy` và `--file-guard strict`.
 
@@ -19,15 +19,15 @@ pnpm dev
 
 ## 1. Kết nối nhà cung cấp AI và model miễn phí mặc định
 
-Khi người dùng chưa đăng nhập hoặc chưa thêm khoá API nào, NexGraph chọn mặc định tầng **model miễn phí của OpenCode** (*OpenCode Console*, đọc danh sách động qua `GET /api/model` và `GET /api/model/default`, ưu tiên `opencode/big-pickle`) chạy trực tiếp bằng chính binary OpenCode 2.4.1 chính thức — không dùng bất kỳ cơ chế giả danh client nào.
+Khi người dùng chưa đăng nhập hoặc chưa thêm khoá API nào, NexGraph chọn mặc định tầng **model miễn phí của OpenCode** (*OpenCode Console*, đọc danh sách động qua `GET /api/model` và `GET /api/model/default`, ưu tiên `opencode/big-pickle`) chạy trực tiếp bằng chính binary OpenCode 2.5.1 chính thức — không dùng bất kỳ cơ chế giả danh client nào.
 
-Lần đầu mở Nex, đợi ứng dụng nạp danh sách model. Không cần vào Cài đặt để nhập khoá hoặc đăng nhập; trước lần gửi đầu, Nex sẽ hỏi xác nhận gửi dữ liệu đến OpenCode. Bộ chọn **Mô hình AI** trong khung chat liệt kê mọi model miễn phí có trong danh mục OpenCode hiện tại. Nếu Big Pickle không còn trong danh sách, Nex chọn một model miễn phí khác do OpenCode cung cấp.
+Lần đầu mở Nex, đợi ứng dụng nạp danh sách model. Không cần vào Cài đặt để nhập khoá hoặc đăng nhập; ở lần gửi đầu tới một đích mới, hệ thống tự ghi nhận đồng ý cho đúng đích đó rồi đọc lại cấu hình trước khi gửi (không còn hộp thoại xác nhận riêng). Bộ chọn **Mô hình AI** trong khung chat liệt kê mọi model miễn phí có trong danh mục OpenCode hiện tại. Nếu Big Pickle không còn trong danh sách, Nex chọn một model miễn phí khác do OpenCode cung cấp.
 
 Để thêm hoặc đổi nhà cung cấp, mở **Kết nối** trong khung trợ lý hoặc **Cài đặt → Tài khoản AI**, xác thực, chọn **Model**, chạy **Kiểm tra kết nối** rồi kích hoạt.
 
 | Phương thức | Cách kết nối | Ghi chú và giới hạn |
 | --- | --- | --- |
-| **OpenCode · Miễn phí (mặc định)** | Không cần API key; chọn sẵn khi chưa cấu hình tài khoản nào. Khi gateway giới hạn lượt ẩn danh (429), đăng nhập Console miễn phí trong Cài đặt → Tài khoản AI để dùng theo quota tài khoản | Chạy trực tiếp qua binary OpenCode 2.4.1. Có hạn mức theo chính sách dịch vụ và **không dành cho mã nguồn bí mật** (xem cảnh báo quyền riêng tư bên dưới). Luôn chuẩn bị thêm một nhà cung cấp dự phòng khi cần độ ổn định cao. |
+| **OpenCode · Miễn phí (mặc định)** | Không cần API key; chọn sẵn khi chưa cấu hình tài khoản nào. Khi gateway giới hạn lượt ẩn danh (429), đăng nhập Console miễn phí trong Cài đặt → Tài khoản AI để dùng theo quota tài khoản | Chạy trực tiếp qua binary OpenCode 2.5.1. Có hạn mức theo chính sách dịch vụ và **không dành cho mã nguồn bí mật** (xem cảnh báo quyền riêng tư bên dưới). Luôn chuẩn bị thêm một nhà cung cấp dự phòng khi cần độ ổn định cao. |
 | **API key** (Anthropic, OpenAI, Gemini API, OpenRouter, OpenCode Console…) | **Cài đặt → Tài khoản AI → API key nhà cung cấp** | Khoá API được mã hoá trong kho khoá hệ điều hành (`safeStorage`) và chỉ bơm qua biến môi trường khi khởi chạy sidecar; **không ghi vào bảng `credential` dạng bản rõ của `opencode.db`**. |
 | **Đăng nhập OAuth** (ChatGPT, GitHub Copilot, OpenCode Console, OpenCode Go…) | **Cài đặt → Tài khoản AI → Tài khoản đăng nhập** | Hỗ trợ trình duyệt, mã thiết bị và dán mã hoàn tất (`completeOAuth` cho luồng `chatgpt-token-sharing`). Token OAuth do OpenCode tự quản lý và xoay vòng trong `$XDG_DATA_HOME/opencode/opencode.db` (quyền tệp `0600` trên POSIX). |
 | **Ollama cục bộ** | Tự khám phá tại `http://localhost:11434` (qua `/api/tags` và `/api/show`) | Không cần API key; tự đọc cửa sổ ngữ cảnh, hỗ trợ tool và ảnh từ máy chủ Ollama đang chạy. |
