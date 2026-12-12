@@ -135,10 +135,9 @@ sequenceDiagram
     UI->>Main: IPC agent:prompt (projectId, mode, context, images)
     Main->>Main: Kiểm tra NexConsentStore theo (project, provider, baseUrl, accountId, freeTier)
     alt Chưa có đồng ý
-        Main-->>UI: Yêu cầu mở ConsentDialog (cảnh báo quyền riêng tư nếu freeTier)
-        User->>UI: Xác nhận hoặc Hủy
-        opt Đã xác nhận
-            UI->>Main: Lưu đồng ý & tiếp tục lượt hỏi
+        Main->>Main: Tự ghi đồng ý cho đích vừa đọc & đọc lại cấu hình
+        opt Đích đổi trong lúc ghi nhận
+            Main-->>UI: Dừng lượt, giữ nguyên câu hỏi (ai_provider_changed)
         end
     end
     opt Đã đồng ý

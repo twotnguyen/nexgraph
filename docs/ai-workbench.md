@@ -35,8 +35,8 @@ Lần đầu mở Nex, đợi ứng dụng nạp danh sách model. Không cần 
 
 ### Đồng ý gửi dữ liệu (Consent) và minh bạch quyền riêng tư
 
-- **Đồng ý theo định danh tài khoản (`provider + account`):** Trước lần gửi đầu tiên tới một đích mới, hộp thoại đồng ý (`ConsentDialog`) hiển thị dự án, nhà cung cấp, điểm đến và danh tính tài khoản. `NexConsentStore` lưu trạng thái đồng ý theo bộ `(projectId, realRoot, provider, baseUrl, accountId, freeTier)` nên hai tài khoản khác nhau của cùng nhà cung cấp (hoặc tầng miễn phí và tài khoản trả phí) không dùng chung quyền đồng ý. Đăng xuất hoặc đổi/xoá khoá sẽ tự động thu hồi toàn bộ đồng ý của nhà cung cấp đó (`revokeProvider`).
-- **Minh bạch cho tầng miễn phí OpenCode:** Khi sử dụng model miễn phí (`opencode/*`), `ConsentDialog` nêu rõ yêu cầu được gửi tới dịch vụ miễn phí của **OpenCode** (*OpenCode Console*), chịu Terms of Use và Privacy Policy của OpenCode cùng nhà cung cấp model thượng nguồn, đồng thời cảnh báo **không gửi mã nguồn bí mật lên model miễn phí** (vì `big-pickle` và đa số model `*-free` có thể thu thập dữ liệu để cải thiện mô hình).
+- **Đồng ý theo định danh tài khoản (`provider + account`):** Khi gửi tới một đích chưa có đồng ý, hệ thống tự ghi nhận đồng ý cho đúng đích vừa đọc từ cấu hình hiện tại rồi đọc lại cấu hình một lần nữa trước khi gửi; nếu nhà cung cấp/model/phiên đã đổi trong lúc ghi nhận thì lượt gửi dừng lại, câu hỏi được giữ nguyên và không gửi tới nơi mới. `NexConsentStore` lưu trạng thái đồng ý theo bộ `(projectId, realRoot, provider, baseUrl, accountId, freeTier)` nên hai tài khoản khác nhau của cùng nhà cung cấp (hoặc tầng miễn phí và tài khoản trả phí) không dùng chung quyền đồng ý. Đăng xuất hoặc đổi/xoá khoá sẽ tự động thu hồi toàn bộ đồng ý của nhà cung cấp đó (`revokeProvider`).
+- **Minh bạch cho tầng miễn phí OpenCode:** Khi sử dụng model miễn phí (`opencode/*`), yêu cầu được gửi tới dịch vụ miễn phí của **OpenCode** (*OpenCode Console*), chịu Terms of Use và Privacy Policy của OpenCode cùng nhà cung cấp model thượng nguồn; **không gửi mã nguồn bí mật lên model miễn phí** (vì `big-pickle` và đa số model `*-free` có thể thu thập dữ liệu để cải thiện mô hình). Cảnh báo này nằm ở mô tả nhà cung cấp trong **Cài đặt → Tài khoản AI** thay vì hộp thoại riêng lúc gửi.
 - **Bảo vệ bí mật trong lớp giao tiếp:** `NexClient` không bao giờ ghi log phần thân phản hồi của `/api/credential`, `/api/provider`, `/api/model`, và lọc bỏ các trường `settings`, `headers`, `body` khi nạp danh mục model (chỉ giữ `providerID`, `id`, `name`, `limit`, `capabilities`, `cost`).
 
 ## 2. Chế độ làm việc, phạm vi tệp và cổng duyệt bảo mật
@@ -106,7 +106,7 @@ Các tác vụ sinh văn bản một lượt không cần vòng agent (như **Ph
 
 - **`401/403`:** Kiểm tra lại API key, phiên đăng nhập OAuth hoặc quyền dùng model đã chọn.
 - **`429` (`provider.free-limit` hoặc hết hạn mức):** Tầng miễn phí OpenCode có hạn mức theo thời điểm; thử lại sau, chuyển sang model miễn phí khác trong danh sách hoặc chọn nhà cung cấp dự phòng (API key, OAuth, Ollama).
-- **Đích nhận thay đổi (`ai_provider_changed`):** Đăng xuất, đổi tài khoản hoặc đổi Base URL làm consent cũ hết hiệu lực; xác nhận lại hộp thoại đồng ý trước khi gửi tiếp.
+- **Đích nhận thay đổi (`ai_provider_changed`):** Đăng xuất, đổi tài khoản hoặc đổi Base URL làm consent cũ hết hiệu lực. Lần gửi tiếp theo tự ghi nhận đồng ý cho đích mới (sau khi đọc lại cấu hình); nếu đích đổi ngay trong lúc ghi nhận/gửi thì lượt đó dừng lại và câu hỏi được giữ nguyên.
 - **Tệp bị chặn hoặc xung đột checkpoint:** Không cho phép ghi `.env`/`.git/hooks`/đường dẫn ngoài dự án; khi có xung đột chỉnh sửa, đối chiếu diff thủ công thay vì ghi đè.
 
 Các tệp kiểm thử tự động chính cho runtime Nex và bảo mật trợ lý AI:
