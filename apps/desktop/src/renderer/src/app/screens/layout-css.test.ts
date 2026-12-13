@@ -1,61 +1,61 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { findAtRule, parseCss, splitSelectorList, valueOf } from '../../../../../test/css-contract'
-import type { Rule } from '../../../../../test/css-contract'
+import { compounds, effective, matchesClass, parseSheet } from '../../../../../test/css-contract'
+import type { StyleRule } from '../../../../../test/css-contract'
 
 /**
  * Hợp đồng CSS cho các sửa lỗi tràn chữ (review PR #45, mục I2/I3).
  * jsdom không tính layout nên không đo được `wordBreak` thật; bằng chứng đo nằm ở ui/F5/checks.md.
- * Test bóc CSS thành rule + khai báo rồi kiểm hợp đồng hành vi — không khoá trích dẫn/khoảng trắng/thứ tự rule.
+ * Parse riêng từng sheet bằng CSSOM; kiểm cascade thật (bản sau / !important thắng) để không bỏ lọt override.
  */
 const read = (path: string): string => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
-const css = `${read('../../styles.css')}\n${read('./workspace.css')}`
+const stylesCss = read('../../styles.css')
+const workspaceCss = read('./workspace.css')
+const rules: StyleRule[] = [...parseSheet(stylesCss, 'styles.css').rules, ...parseSheet(workspaceCss, 'workspace.css').rules]
 
-/** Rule có selector chứa `.report-view` rồi hợp chất `td.mono` (ô đường dẫn) cùng một selector. */
-function reportPathCell(rule: Rule): boolean {
-  const view = rule.selector.indexOf('.report-view')
-  const cell = rule.selector.indexOf('td.mono')
+/** Rule có compound `.report-view` và compound `td.mono` (ô đường dẫn) cùng selector, td.mono đứng sau. */
+function isReportPathCell(rule: StyleRule): boolean {
+  const parts = compounds(rule.selector)
+  const view = parts.findIndex((c) => matchesClass(c, 'report-view'))
+  const cell = parts.findIndex((c) => /^td\./.test(c) && matchesClass(c, 'mono'))
   return view >= 0 && cell > view
 }
 
-/** Kiểm cả hai hợp đồng trên css bất kỳ; trả danh sách lỗi (rỗng = đạt). */
-function checkLayout(cssText: string): string[] {
+/** Rule `.tabs` (chính xác, không phải `.tab`) nằm trong @media max-width:1100px. */
+function isNarrowTabs(rule: StyleRule): boolean {
+  return rule.media !== null && /max-width\s*:\s*1100px/.test(rule.media) && rule.selector.split(',').some((s) => s.trim() === '.tabs')
+}
+
+function checkLayout(rs: StyleRule[]): string[] {
   const errors: string[] = []
-  const doc = parseCss(cssText)
+  const cells = rs.filter(isReportPathCell)
+  if (cells.length === 0) errors.push('thiếu rule .report-view … td.mono đặt word-break: normal')
+  else if (effective(cells, 'word-break')?.value !== 'normal') errors.push('word-break hiệu lực trên ô đường dẫn không còn normal')
 
-  const cell = doc.rules.find(reportPathCell)
-  if (!cell) {
-    errors.push('thiếu rule .report-view … td.mono đặt word-break: normal')
-  } else if (valueOf(cell, 'word-break') !== 'normal') {
-    errors.push(`rule "${cell.selector}" không đặt word-break: normal`)
-  }
-
-  const media = findAtRule(doc, 'media', /max-width\s*:\s*1100px/)
-  if (!media) {
-    errors.push('thiếu @media (max-width: 1100px)')
-  } else {
-    const tabs = media.rules.find((rule) => splitSelectorList(rule.selector).includes('.tabs'))
-    if (!tabs) {
-      errors.push('thiếu rule .tabs trong @media 1100px')
-    } else if (valueOf(tabs, 'flex-wrap') !== 'wrap') {
-      errors.push('rule .tabs trong @media 1100px không đặt flex-wrap: wrap')
-    }
-  }
+  const tabs = rs.filter(isNarrowTabs)
+  if (tabs.length === 0) errors.push('thiếu rule .tabs trong @media max-width:1100px')
+  else if (effective(tabs, 'flex-wrap')?.value !== 'wrap') errors.push('flex-wrap hiệu lực của .tabs ở ≤1100px không còn wrap')
   return errors
 }
 
 describe('CSS bảng Báo cáo (I2)', () => {
   it('ô đường dẫn trong bảng Báo cáo không bị .mono bẻ giữa từ', () => {
-    const doc = parseCss(css)
-    const cell = doc.rules.find(reportPathCell)
-    expect(cell, 'cần rule .report-view … td.mono đặt word-break: normal').toBeDefined()
-    expect(valueOf(cell, 'word-break')).toBe('normal')
+    expect(checkLayout(rules)).toEqual([])
   })
 
-  it('không khoá trích dẫn/khoảng trắng: biến thể viết khác vẫn đạt', () => {
+  it('đối chứng R1: rule word-break:break-all chèn SAU rule gốc phải làm guard đỏ', () => {
+    const override = parseSheet('.workspace-shell .report-view td.mono { word-break: break-all }').rules
+    expect(checkLayout([...rules, ...override]).some((e) => e.includes('word-break'))).toBe(true)
+  })
+
+  it('đối chứng R2: đổi tên class td.mono → td.monospace phải làm guard đỏ (không khớp substring)', () => {
+    const renamed = parseSheet(workspaceCss.replace('td.mono', 'td.monospace'), 'workspace.css').rules
+    expect(checkLayout([...parseSheet(stylesCss, 'styles.css').rules, ...renamed]).some((e) => e.includes('word-break'))).toBe(true)
+  })
+
+  it('không khoá khoảng trắng/thứ tự: biến thể xuống dòng và đổi thứ tự vẫn đạt', () => {
     const variant = [
-      '.report-view table.report-nodes { word-break: normal }',
       '.workspace-shell .report-view',
       '  td.mono { word-break : normal; overflow-wrap: anywhere }',
       '@media(max-width:1100px) {',
@@ -63,27 +63,17 @@ describe('CSS bảng Báo cáo (I2)', () => {
       '  .tabs { flex-wrap : wrap; overflow-x: visible }',
       '}',
     ].join('\n')
-    expect(checkLayout(variant)).toEqual([])
-  })
-
-  it('đối chứng hỏng thật: xoá word-break: normal ở ô đường dẫn thì báo lỗi', () => {
-    const broken = css.replace('td.mono { word-break: normal; }', 'td.mono { }')
-    expect(checkLayout(broken).some((error) => error.includes('word-break'))).toBe(true)
+    expect(checkLayout(parseSheet(variant).rules)).toEqual([])
   })
 })
 
 describe('CSS thanh thẻ workspace (I3)', () => {
   it('ở ≤1100px thanh thẻ cho xuống dòng thay vì cắt nhãn thẻ cuối', () => {
-    const doc = parseCss(css)
-    const media = findAtRule(doc, 'media', /max-width\s*:\s*1100px/)
-    expect(media, 'cần @media (max-width: 1100px)').toBeDefined()
-    const tabs = media?.rules.find((rule) => splitSelectorList(rule.selector).includes('.tabs'))
-    expect(tabs, 'cần rule .tabs trong @media 1100px').toBeDefined()
-    expect(valueOf(tabs, 'flex-wrap')).toBe('wrap')
+    expect(checkLayout(rules)).toEqual([])
   })
 
-  it('đối chứng hỏng thật: bỏ flex-wrap: wrap ở .tabs trong @media 1100px thì báo lỗi', () => {
-    const broken = css.replace(/(\.tabs\s*\{[^}]*)flex-wrap\s*:\s*wrap;?\s*/, '$1')
-    expect(checkLayout(broken).some((error) => error.includes('flex-wrap'))).toBe(true)
+  it('đối chứng R4: .tabs bị ghi đè flex-wrap:nowrap phía sau trong @media 1100 phải làm guard đỏ', () => {
+    const override = parseSheet('@media (max-width: 1100px) { .tabs { flex-wrap: nowrap } }').rules
+    expect(checkLayout([...rules, ...override]).some((e) => e.includes('flex-wrap'))).toBe(true)
   })
 })

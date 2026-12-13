@@ -4,88 +4,81 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { collectRules, findAtRule, parseCss, splitSelectorList, valueOf } from './css-contract'
+import { compounds, parseSheet } from './css-contract'
+import type { ParsedSheet } from './css-contract'
 
 const css = readFileSync(resolve(__dirname, '../src/renderer/src/styles/tab-motion.css'), 'utf8')
+const sheet = parseSheet(css, 'tab-motion.css')
 
-/** Mọi selector của css (kể cả trong at-rule) đã tách theo dấu phẩy. */
-function selectorsOf(cssText: string): string[] {
-  return collectRules(parseCss(cssText)).flatMap((rule) => splitSelectorList(rule.selector))
+/** Mọi selector con (tách theo dấu phẩy + combinator) trong sheet. */
+function allSelectors(s: ParsedSheet): string[] {
+  return s.rules.flatMap((rule) => compounds(rule.selector))
 }
 
-/** Kiểm hợp đồng an toàn Monaco + reduced-motion trên css bất kỳ; trả danh sách lỗi (rỗng = đạt). */
-function checkTabMotion(cssText: string): string[] {
+/** Rule vạch trượt `.ws-tabs::after` nằm trong khối @media prefers-reduced-motion: reduce. */
+function reducedSlider(s: ParsedSheet) {
+  return s.rules.find((r) => r.media !== null && /prefers-reduced-motion\s*:\s*reduce/.test(r.media) && r.selector.includes('.ws-tabs::after'))
+}
+
+function checkTabMotion(s: ParsedSheet): string[] {
   const errors: string[] = []
-  const doc = parseCss(cssText)
-
-  for (const selector of selectorsOf(cssText)) {
-    if (selector.includes('.monaco-editor')) errors.push(`selector "${selector}" chạm cây editor`)
-    if (selector === '*') errors.push(`selector "${selector}" là luật toàn cục`)
-    if (selector.includes('canvas-wrap')) errors.push(`selector "${selector}" animate container của editor`)
+  for (const part of allSelectors(s)) {
+    if (part.includes('.monaco-editor')) errors.push(`chạm cây editor: ${part}`)
+    if (part === '*') errors.push(`luật toàn cục *: ${part}`)
+    if (part.includes('canvas-wrap')) errors.push(`animate container editor: ${part}`)
   }
-  if (findAtRule(doc, 'keyframes', /(^|\s)tab-panel-in(\s|$)/)) errors.push('tái hiện @keyframes tab-panel-in (BUG-B)')
-
-  const reduced = findAtRule(doc, 'media', /prefers-reduced-motion\s*:\s*reduce/)
-  if (!reduced) {
-    errors.push('thiếu @media (prefers-reduced-motion: reduce)')
+  if (s.keyframes.includes('tab-panel-in')) errors.push('tái hiện @keyframes tab-panel-in')
+  if (!s.media.some((m) => /prefers-reduced-motion\s*:\s*reduce/.test(m))) errors.push('thiếu @media (prefers-reduced-motion: reduce)')
+  const slider = reducedSlider(s)
+  if (!slider) {
+    errors.push('thiếu rule .ws-tabs::after trong khối reduced-motion')
   } else {
-    const slider = reduced.rules.find((rule) => rule.selector.includes('.ws-tabs::after'))
-    if (!slider) {
-      errors.push('thiếu rule .ws-tabs::after trong khối reduced-motion')
-    } else {
-      const animation = valueOf(slider, 'animation')
-      const transition = valueOf(slider, 'transition')
-      if (!animation?.includes('none') || !animation.includes('!important')) {
-        errors.push('vạch trượt còn animation khi prefers-reduced-motion')
-      }
-      if (!transition?.includes('none') || !transition.includes('!important')) {
-        errors.push('vạch trượt còn transition khi prefers-reduced-motion')
-      }
-    }
+    if (slider.value('animation') !== 'none' || !slider.important('animation')) errors.push('vạch trượt còn animation khi reduced-motion')
+    if (slider.value('transition') !== 'none' || !slider.important('transition')) errors.push('vạch trượt còn transition khi reduced-motion')
   }
   return errors
 }
 
 describe('tab-motion.css: an toàn cho cây Monaco', () => {
   it('không đụng .monaco-editor hay luật toàn cục *', () => {
-    for (const selector of selectorsOf(css)) {
-      expect(selector, `selector ${selector} chạm cây editor`).not.toContain('.monaco-editor')
-      expect(selector, `selector ${selector} là luật toàn cục`).not.toBe('*')
+    for (const part of allSelectors(sheet)) {
+      expect(part, `selector ${part} chạm cây editor`).not.toContain('.monaco-editor')
+      expect(part, `selector ${part} là luật toàn cục`).not.toBe('*')
     }
   })
 
   it('không animate tổ tiên của editor: .canvas-wrap > * chứa .code-viewer.editor-tab', () => {
-    for (const selector of selectorsOf(css)) {
-      expect(selector, `selector ${selector} animate container của editor`).not.toContain('canvas-wrap')
+    for (const part of allSelectors(sheet)) {
+      expect(part, `selector ${part} animate container của editor`).not.toContain('canvas-wrap')
     }
-    expect(findAtRule(parseCss(css), 'keyframes', /(^|\s)tab-panel-in(\s|$)/)).toBeUndefined()
+    expect(sheet.keyframes).not.toContain('tab-panel-in')
   })
 
-  it('phần chuyển động còn lại tắt khi prefers-reduced-motion: reduce', () => {
-    const doc = parseCss(css)
-    const reduced = findAtRule(doc, 'media', /prefers-reduced-motion\s*:\s*reduce/)
-    expect(reduced, 'thiếu khối prefers-reduced-motion').toBeDefined()
-    const slider = reduced?.rules.find((rule) => rule.selector.includes('.ws-tabs::after'))
+  it('phần chuyển động còn lại tắt khi prefers-reduced-motion: reduce (none + !important)', () => {
+    const slider = reducedSlider(sheet)
     expect(slider, 'thiếu rule .ws-tabs::after trong khối reduced-motion').toBeDefined()
-    expect(valueOf(slider, 'animation')).toContain('none')
-    expect(valueOf(slider, 'animation')).toContain('!important')
-    expect(valueOf(slider, 'transition')).toContain('none')
-    expect(valueOf(slider, 'transition')).toContain('!important')
+    expect(slider?.value('animation')).toBe('none')
+    expect(slider?.important('animation')).toBe(true)
+    expect(slider?.value('transition')).toBe('none')
+    expect(slider?.important('transition')).toBe(true)
   })
 
-  it('không khoá khoảng trắng: viết `@media(prefers-reduced-motion:reduce)` vẫn đạt', () => {
-    const variant = css.replace('@media (prefers-reduced-motion: reduce) {', '@media(prefers-reduced-motion:reduce){')
+  it('không khoá khoảng trắng: viết @media(prefers-reduced-motion:reduce) vẫn đạt', () => {
+    const variant = parseSheet(css.replace('@media (prefers-reduced-motion: reduce) {', '@media(prefers-reduced-motion:reduce){'), 'tab-motion.css')
     expect(checkTabMotion(variant)).toEqual([])
   })
 
-  it('đối chứng hỏng thật: bỏ !important và thêm @keyframes tab-panel-in thì báo lỗi', () => {
-    const broken = css
-      .replace('animation: none !important;', 'animation: none;')
-      .replace('transition: none !important;', 'transition: none;')
-      .concat('\n@keyframes tab-panel-in { from { opacity: 0 } to { opacity: 1 } }')
+  it('đối chứng: bỏ !important và thêm @keyframes tab-panel-in phải làm guard đỏ', () => {
+    const broken = parseSheet(
+      css
+        .replace('animation: none !important;', 'animation: none;')
+        .replace('transition: none !important;', 'transition: none;')
+        .concat('\n@keyframes tab-panel-in { from { opacity: 0 } to { opacity: 1 } }'),
+      'tab-motion.css',
+    )
     const errors = checkTabMotion(broken)
-    expect(errors.filter((error) => error.includes('animation'))).toHaveLength(1)
-    expect(errors.filter((error) => error.includes('transition'))).toHaveLength(1)
-    expect(errors.filter((error) => error.includes('tab-panel-in'))).toHaveLength(1)
+    expect(errors.filter((e) => e.includes('animation'))).toHaveLength(1)
+    expect(errors.filter((e) => e.includes('transition'))).toHaveLength(1)
+    expect(errors.filter((e) => e.includes('tab-panel-in'))).toHaveLength(1)
   })
 })
