@@ -186,6 +186,19 @@ describe('ArchitectureCanvas', () => {
     expect(nodeByText('test').closest('.react-flow__node')).not.toHaveClass('arch-block-dimmed')
   })
 
+  it('thanh điều khiển nằm trên khung vẽ, không chung lớp với sơ đồ và danh sách quan hệ', async () => {
+    setup()
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+    const top = document.querySelector('.arch-top') as HTMLElement
+    const stage = document.querySelector('.arch-stage') as HTMLElement
+    expect(top).toContainElement(screen.getByRole('navigation', { name: 'Đường dẫn khối' }))
+    expect(top).toContainElement(screen.getByRole('button', { name: 'So với commit/nhánh gốc' }))
+    expect(top).toContainElement(screen.getByRole('region', { name: 'Nhãn khối AI' }))
+    expect(stage).toContainElement(screen.getByRole('list', { name: 'Quan hệ giữa các khối' }))
+    expect(stage).toContainElement(document.querySelector<HTMLElement>('.react-flow'))
+    expect(stage).toContainElement(screen.getByText('Mũi tên = quan hệ có thật trong code'))
+  })
+
   it('W2.5: bật chế độ So với commit/nhánh gốc gọi arch.delta và tô khối mới/xoá + cảnh báo vòng mới', async () => {
     const deltaFn = vi.fn(async () => ({
       base_commit: '1111111111111111111111111111111111111111',

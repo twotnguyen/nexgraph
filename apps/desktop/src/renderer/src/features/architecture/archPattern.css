@@ -357,13 +357,53 @@ button.arch-layer-row-btn:hover:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
-/* Touchpoint 3: ArchitectureCanvas layer filter bar below .breadcrumb */
-.arch-layer-bar {
-  position: absolute;
-  z-index: 5;
-  top: 46px;
-  left: 10px;
-  max-width: calc(100% - 20px);
+/* Thẻ Kiến trúc: vùng điều khiển ở trên, khung vẽ chiếm phần còn lại.
+   Không thanh nào đặt nổi theo toạ độ cố định, nên chip xuống dòng cũng không che thanh khác. */
+.arch-canvas {
+  display: flex;
+  flex-direction: column;
+  container: arch / inline-size;
+}
+
+.arch-top {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.arch-top > * {
+  flex-shrink: 0;
+}
+
+.arch-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.arch-top .breadcrumb {
+  position: static;
+}
+
+.arch-delta-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.arch-top .diff-overlay-legend {
+  padding: 0;
+}
+
+.arch-layer-bar,
+.capability-lens-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -371,15 +411,35 @@ button.arch-layer-row-btn:hover:not(:disabled) {
   padding: 4px 6px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--panel-raised, var(--color-surface)) 94%, transparent);
-  box-shadow: var(--ws-float-shadow, var(--shadow));
+  background: var(--panel-raised, var(--color-surface));
 }
 
-.arch-canvas:has(.relations) .arch-layer-bar {
-  max-width: calc(100% - 252px);
+.arch-top .narrative-card {
+  max-height: 140px;
+  overflow-y: auto;
+  margin: 0;
 }
 
-.arch-layer-bar-label {
+.arch-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* Chú giải là một hàng riêng dưới sơ đồ, không nằm đè lên khối. */
+.arch-canvas .arch-stage > .react-flow {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.arch-canvas .arch-stage .canvas-state {
+  inset: 0;
+}
+
+.arch-layer-bar-label,
+.capability-lens-label {
   color: var(--color-muted);
   font-size: 11px;
   font-weight: 600;
@@ -417,6 +477,10 @@ button.arch-layer-filter-btn[aria-pressed='true']:hover:not(:disabled) {
   font-weight: 600;
 }
 
+.arch-delta-controls .arch-layer-filter-btn {
+  border-color: var(--color-border);
+}
+
 .arch-canvas .react-flow__node.arch-block-dimmed {
   opacity: 0.3;
   transition: opacity .15s ease;
@@ -432,9 +496,28 @@ button.arch-layer-filter-btn[aria-pressed='true']:hover:not(:disabled) {
   transition: opacity .15s ease;
 }
 
-@media (max-width: 1120px) {
-  .arch-canvas:has(.relations) .arch-layer-bar {
-    max-width: calc(100% - 20px);
+/* Khung hẹp (đo theo bề ngang khung, không theo cửa sổ: hai bảng bên mở thì khung hẹp dù cửa sổ rộng):
+   danh sách quan hệ thành hàng riêng dưới sơ đồ. */
+@container arch (max-width: 760px) {
+  .arch-canvas:has(.relations) .arch-stage > .react-flow {
+    max-width: 100%;
+  }
+
+  .workspace-shell .arch-canvas .arch-stage > .relations {
+    position: static;
+    order: 2;
+    flex: none;
+    width: auto;
+    max-height: 30%;
+    margin: 0 10px 10px;
+  }
+
+  .workspace-shell .arch-canvas:has(.relations) .arch-stage > .legend {
+    margin-right: 10px;
+  }
+
+  .workspace-shell .arch-canvas .arch-stage > .evidence-popover {
+    right: 10px;
   }
 }
 

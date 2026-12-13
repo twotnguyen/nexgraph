@@ -37,3 +37,18 @@ describe('CSS thanh thẻ workspace (I3)', () => {
     expect(narrow, 'cần @media (max-width: 1100px) cho .tabs { flex-wrap: wrap }').toBe(true)
   })
 })
+
+describe('CSS thẻ Kiến trúc: thanh điều khiển không đè nhau', () => {
+  const arch = read('../../features/architecture/archPattern.css')
+
+  it('thanh tầng và thanh năng lực nằm trong dòng chảy, không đặt nổi theo toạ độ cố định', () => {
+    const bars = /\.arch-layer-bar,\s*\.capability-lens-bar\s*\{([^}]*)\}/.exec(arch)
+    expect(bars, 'cần một rule chung cho .arch-layer-bar và .capability-lens-bar').not.toBeNull()
+    expect(bars?.[1]).not.toMatch(/position\s*:\s*(absolute|fixed)/)
+  })
+
+  it('chú giải là một hàng riêng dưới sơ đồ', () => {
+    const legend = declarations('position', /\.arch-canvas \.legend$/)
+    expect(legend.map((rule) => rule.value)).toEqual(['static'])
+  })
+})
