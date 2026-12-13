@@ -525,3 +525,45 @@ def link_tables_to_code(
 
     inserted = store.insert_edges(edges_to_insert)
     return len(inserted)
+
+
+# Phân loại thao tác ghi thành C/U/D (dùng cho ma trận CRUD). Engine chỉ lưu `writes_table`; chữ cái cụ thể được tính lúc
+# truy vấn từ chính dòng bằng chứng, bằng đúng các bảng tên thao tác mà bộ quét ở trên dùng, nên hai nơi không lệch nhau.
+_OP_LETTER: dict[str, str] = {
+    **dict.fromkeys(
+        ("create", "createMany", "createManyAndReturn", "insert", "insertOne", "insertMany", "save", "bulk_create"), "C"
+    ),
+    **dict.fromkeys(("update", "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update"), "U"),
+    **dict.fromkeys(("delete", "deleteMany", "deleteOne", "remove", "destroy", "softDelete", "softRemove"), "D"),
+}
+_METHOD_CALL_RE = re.compile(r"\.\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_DOTNET_LETTER: dict[str, str] = {"AddAsync": "C", "Remove": "D", "RemoveRange": "D"}
+_DOTNET_CALL_RE = re.compile(r"\b(?P<op>AddAsync|RemoveRange|Remove)\s*\(")
+
+
+def _sql_write_letter(keyword: str) -> str:
+    head = keyword.lstrip().upper()
+    if head.startswith("INSERT"):
+        return "C"
+    if head.startswith(("DELETE", "TRUNCATE")):
+        return "D"
+    return "U"
+
+
+def classify_write_ops(line_text: str) -> tuple[str, ...]:
+    """Các chữ cái `C`/`U`/`D` mà một dòng mã ghi vào bảng; rỗng nếu không nhận ra (người gọi hiển thị `W`).
+
+    Nhận cả chuỗi gọi xuống dòng (`.create(` đứng đầu dòng), SQL thô (`INSERT INTO`, `UPDATE ... SET`, `DELETE FROM`,
+    `TRUNCATE`) và `AddAsync`/`Remove` của EF. `SaveChanges` không phân loại được nên không sinh chữ cái.
+    """
+    letters: set[str] = set()
+    for m in _METHOD_CALL_RE.finditer(line_text):
+        letter = _OP_LETTER.get(m.group("op"))
+        if letter is not None:
+            letters.add(letter)
+    for m in _DOTNET_CALL_RE.finditer(line_text):
+        letters.add(_DOTNET_LETTER[m.group("op")])
+    for pattern in (_SQL_WRITE_RE, _SQL_UPDATE_RE):
+        for m in pattern.finditer(line_text):
+            letters.add(_sql_write_letter(m.group(0)))
+    return tuple(c for c in "CUD" if c in letters)

@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from nexgraph_engine.analysis.export.db_docs import render_db_markdown
 
-DbExportFormat = Literal["html", "svg", "mermaid", "sql", "markdown"]
+DbExportFormat = Literal["html", "svg", "mermaid", "sql", "markdown", "csv"]
 DbExportTheme = Literal["light", "dark"]
 
 _FONT_SANS = "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
@@ -662,6 +662,9 @@ def export_db_schema(
     """Sinh nội dung và ghi tệp (nếu `out_dir` được truyền) cho 5 định dạng: `html`, `svg`, `mermaid`, `sql`, `markdown`.
 
     `lang` chỉ ảnh hưởng `markdown` (tiêu đề và nhãn cột); bốn định dạng sơ đồ vẫn dùng nhãn cố định như trước."""
+    if fmt == "csv":
+        # CSV là của Ma trận CRUD (cần dữ liệu ma trận, không phải lược đồ): đi qua `export_crud_csv`, không qua hàm này.
+        raise ValueError("csv chỉ dành cho Ma trận CRUD")
     slug = _slugify(project_name)
     if fmt == "html":
         content = render_db_html(schema, project_name, theme=theme, slug=slug)

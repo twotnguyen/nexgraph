@@ -29,6 +29,8 @@ import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type {
   DbConceptualModel,
   DbDataDictionary,
+  DbCrudGroup,
+  DbCrudMatrix,
   DbDependencyOrder,
   DbDiagnostic,
   DbExportOptions,
@@ -292,6 +294,8 @@ export interface NexGraphApi {
     dictionary(projectId: string): Promise<DbDataDictionary>
     /** Phụ thuộc và thứ tự: hạng topo, thứ tự tạo/xoá bảng, vòng khoá ngoại, fan-in/fan-out (chỉ cần khoá ngoại). */
     dependencyOrder(projectId: string): Promise<DbDependencyOrder>
+    /** Ma trận CRUD: hàng (tệp/khối/hàm) × bảng, ô là các thao tác C/R/U/D kèm dòng bằng chứng; hàng gộp theo `group` (mặc định `file`). */
+    crudMatrix(projectId: string, group?: DbCrudGroup): Promise<DbCrudMatrix>
     /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL) hoặc tài liệu Markdown; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
     export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
   }

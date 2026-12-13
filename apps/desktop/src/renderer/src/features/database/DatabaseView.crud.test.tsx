@@ -1,0 +1,297 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type {
+  DbColumn,
+  DbCrudCell,
+  DbCrudMatrix,
+  DbCrudOp,
+  DbCrudRow,
+  DbCrudTable,
+  DbSchemaGraph,
+  DbTable,
+  DbTableUsage
+} from '@nexgraph/contracts/db-types'
+import { installNexgraph } from '../../test-utils'
+import { DatabaseView } from './DatabaseView'
+
+beforeAll(() => {
+  class RO {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('ResizeObserver', RO)
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
+})
+
+afterEach(() => {
+  localStorage.clear()
+})
+
+function col(table: string, name: string, order: number): DbColumn {
+  return {
+    id: `db:${table}.${name}`,
+    name,
+    data_type: 'text',
+    is_pk: name === 'id',
+    is_fk: false,
+    is_unique: false,
+    is_nullable: name !== 'id',
+    default_value: null,
+    order
+  }
+}
+
+function tbl(fullName: string): DbTable {
+  const [schema, name] = fullName.split('.')
+  return {
+    id: `db:${fullName}`,
+    node_id: null,
+    schema,
+    name,
+    full_name: fullName,
+    kind: 'table',
+    source: 'sql',
+    file: 'db/schema.sql',
+    line_start: 1,
+    line_end: 4,
+    description: null,
+    columns: [col(fullName, 'id', 0)],
+    indexes: [],
+    has_cascade_in: false
+  }
+}
+
+const User = tbl('public.User')
+const Order = tbl('public.Order')
+const Tag = tbl('public.Tag')
+const OrderTag = tbl('public.OrderTag')
+
+const SCHEMA: DbSchemaGraph = {
+  status: 'ready',
+  schemas: ['public'],
+  tables: [User, Order, Tag, OrderTag],
+  relations: [],
+  stats: { tables: 4, views: 0, columns: 4, foreign_keys: 0, cascade_edges: 0, sources_detected: ['sql'] }
+}
+
+function ct(name: string, covered: boolean): DbCrudTable {
+  return { id: `db:public.${name}`, label: name, full_name: `public.${name}`, schema: 'public', kind: 'table', covered }
+}
+
+function cell(ops: DbCrudOp[], file: string, line: number, over: Partial<DbCrudCell> = {}): DbCrudCell {
+  return {
+    ops,
+    confidence: 'INFERRED',
+    score: 0.8,
+    ref_count: 1,
+    refs: [{ file, line, op: ops.join('') }],
+    ...over
+  }
+}
+
+function row(id: string, kind: string, label: string, file: string | null, cells: Record<string, DbCrudCell>, members = 1): DbCrudRow {
+  return { id, kind, label, file, line: null, block: null, members, cells }
+}
+
+const STATS = { tables: 4, tables_covered: 2, rows: 2, cells: 3, reads: 2, writes: 1, unclassified_writes: 0, test_refs_skipped: 0 }
+
+const BY_FILE: DbCrudMatrix = {
+  status: 'ready',
+  group: 'file',
+  tables: [ct('User', true), ct('Order', true), ct('Tag', false), ct('OrderTag', false)],
+  rows: [
+    row(
+      'file:src/orders/orders.service.ts',
+      'file',
+      'src/orders/orders.service.ts',
+      'src/orders/orders.service.ts',
+      {
+        'db:public.Order': {
+          ...cell(['C', 'U'], 'src/orders/orders.service.ts', 9),
+          ref_count: 3,
+          refs: [
+            { file: 'src/orders/orders.service.ts', line: 9, op: 'C' },
+            { file: 'src/orders/orders.service.ts', line: 21, op: 'U' }
+          ]
+        },
+        'db:public.User': cell(['R'], 'src/orders/orders.service.ts', 4)
+      },
+      3
+    ),
+    row('file:src/users/users.service.ts', 'file', 'src/users/users.service.ts', 'src/users/users.service.ts', {
+      'db:public.User': cell(['R'], 'src/users/users.service.ts', 7),
+      'db:public.Order': cell(['W'], 'src/users/users.service.ts', 12, { score: 0.5 })
+    })
+  ],
+  truncated: false,
+  stats: STATS
+}
+
+const BY_FUNCTION: DbCrudMatrix = {
+  ...BY_FILE,
+  group: 'function',
+  rows: [
+    row('fn:place', 'method', 'place', 'src/orders/orders.service.ts', { 'db:public.Order': cell(['C'], 'src/orders/orders.service.ts', 9) }),
+    row('fn:list', 'method', 'list', 'src/orders/orders.service.ts', { 'db:public.Order': cell(['R'], 'src/orders/orders.service.ts', 4) })
+  ]
+}
+
+function usage(table: DbTable): DbTableUsage {
+  return { table, orm_models: [], readers: [], writers: [], tests: [], delete_impact: { cascades_to: [], blocked_by: [], nullifies: [] } }
+}
+
+function mount(matrix: DbCrudMatrix | ((group?: string) => DbCrudMatrix) | Error = BY_FILE, onOpenCode = vi.fn()) {
+  localStorage.setItem('nexgraph.db.mode:p1', 'crud')
+  const database = {
+    schema: vi.fn(async () => SCHEMA),
+    diagnostics: vi.fn(async () => []),
+    tableUsage: vi.fn(async (_pid: string, tableId: string) => usage(SCHEMA.tables.find((t) => t.id === tableId) ?? User)),
+    crudMatrix: vi.fn(async (_pid: string, group?: string) => {
+      if (matrix instanceof Error) throw matrix
+      return typeof matrix === 'function' ? matrix(group) : matrix
+    })
+  }
+  installNexgraph({ database })
+  render(
+    <div style={{ width: 1100, height: 700 }}>
+      <DatabaseView projectId="p1" onOpenCode={onOpenCode} onOpenNode={() => {}} />
+    </div>
+  )
+  return { database, onOpenCode }
+}
+
+async function table(): Promise<HTMLElement> {
+  return screen.findByRole('table', { name: /Ma trận CRUD/ })
+}
+
+describe('DatabaseView: Ma trận CRUD', () => {
+  it('chỉ có cột cho bảng có mã truy cập; mỗi ô có chữ cái thao tác và nhãn đọc được bằng lời', async () => {
+    const { database } = mount()
+    const matrix = await table()
+    expect(database.crudMatrix).toHaveBeenCalledWith('p1', 'file')
+
+    const headers = within(matrix).getAllByRole('columnheader').map((h) => h.textContent)
+    expect(headers).toEqual(['Tệp', 'User', 'Order'])
+
+    const ordersRow = within(matrix).getByRole('row', { name: /orders\.service\.ts/ })
+    // Ghi mà dòng mã nói rõ loại thì có chữ cái cụ thể; hiển thị cách nhau bằng dấu cách.
+    expect(within(ordersRow).getByRole('button', { name: 'src/orders/orders.service.ts ghi vào Order: Tạo, Sửa' })).toHaveTextContent('C U')
+    expect(within(ordersRow).getByRole('button', { name: 'src/orders/orders.service.ts đọc User: Đọc' })).toHaveTextContent('R')
+    expect(within(ordersRow).getByText('3 hàm')).toBeInTheDocument()
+    expect(screen.getByText(/2 hàng · 2 bảng có mã truy cập · 3 ô/)).toBeInTheDocument()
+    expect(screen.getByText(/2 bảng chưa có mã truy cập/)).toBeInTheDocument()
+  })
+
+  it('bấm một ô hiện đúng dòng mã bằng chứng và mở tệp tại dòng đó', async () => {
+    const { onOpenCode } = mount()
+    const matrix = await table()
+    const user = userEvent.setup()
+    await user.click(within(matrix).getByRole('button', { name: 'src/orders/orders.service.ts ghi vào Order: Tạo, Sửa' }))
+
+    const detail = screen.getByRole('region', { name: 'Dòng mã tạo nên ô đang chọn' })
+    expect(within(detail).getByText(/Tạo/)).toBeInTheDocument()
+    expect(within(detail).getByText('Còn 1 dòng nữa không hiện ở đây.')).toBeInTheDocument()
+    await user.click(within(detail).getByRole('button', { name: 'src/orders/orders.service.ts:21' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders/orders.service.ts', 21)
+
+    // Bấm lại cùng ô thì đóng chi tiết.
+    await user.click(within(matrix).getByRole('button', { name: 'src/orders/orders.service.ts ghi vào Order: Tạo, Sửa' }))
+    expect(screen.queryByRole('region', { name: 'Dòng mã tạo nên ô đang chọn' })).toBeNull()
+  })
+
+  it('ghi không phân loại được hiện W kèm dấu "~" khi chỉ khớp theo tên, không bị đoán thành C/U/D', async () => {
+    mount()
+    const matrix = await table()
+    const w = within(matrix).getByRole('button', { name: 'src/users/users.service.ts ghi vào Order: Ghi chung (chưa phân loại được) (suy ra từ tên, chắc chắn thấp)' })
+    expect(w).toHaveTextContent('W~')
+    expect(w.className).toContain('is-weak')
+    expect(screen.getByRole('contentinfo', { name: 'Chú giải ma trận CRUD' })).toHaveTextContent('Suy ra từ tên, chắc chắn thấp')
+  })
+
+  it('đổi cách gộp hàng tải lại đúng nhóm; menu Xuất có CSV và xuất theo nhóm đang xem', async () => {
+    const { database } = mount((group) => (group === 'function' ? BY_FUNCTION : BY_FILE))
+    await table()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Hàm' }))
+    await waitFor(() => expect(database.crudMatrix).toHaveBeenLastCalledWith('p1', 'function'))
+    const matrix = await screen.findByRole('rowheader', { name: /place/ })
+    expect(matrix).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hàm' })).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await user.click(screen.getByRole('menuitem', { name: /Ma trận CRUD \(bảng tính\)/ }))
+    const exportMock = (window.nexgraph.database.export as unknown as ReturnType<typeof vi.fn>)
+    await waitFor(() => expect(exportMock).toHaveBeenCalled())
+    expect(exportMock.mock.calls[0][1]).toMatchObject({ format: 'csv', group: 'function' })
+    expect(await screen.findByText('Đã xuất ma trận CRUD (CSV)')).toBeInTheDocument()
+  })
+
+  it('"Hiện cả bảng chưa có mã truy cập" thêm cột của bảng chưa phủ', async () => {
+    mount()
+    const matrix = await table()
+    expect(within(matrix).queryByRole('button', { name: 'Tag' })).toBeNull()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('checkbox', { name: 'Hiện cả bảng chưa có mã truy cập' }))
+    expect(within(matrix).getByRole('button', { name: 'Tag' })).toBeInTheDocument()
+    expect(within(matrix).getByRole('button', { name: 'OrderTag' })).toBeInTheDocument()
+  })
+
+  it('ô tìm kiếm của toolbar thu gọn cột; bấm tên bảng mở Inspector', async () => {
+    const { database } = mount()
+    const matrix = await table()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), { target: { value: 'User' } })
+    await waitFor(() => expect(within(matrix).queryByRole('button', { name: 'Order' })).toBeNull())
+    expect(within(matrix).getByRole('button', { name: 'User' })).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.click(within(matrix).getByRole('button', { name: 'User' }))
+    await waitFor(() => expect(document.querySelector('.db-inspector')).not.toBeNull())
+    expect(database.tableUsage).toHaveBeenCalledWith('p1', 'db:public.User')
+  })
+
+  it('chưa có mã nào đọc/ghi bảng thì giải thích vì sao và gợi ý lập chỉ mục lại', async () => {
+    mount({ ...BY_FILE, status: 'empty', rows: [], tables: BY_FILE.tables.map((t) => ({ ...t, covered: false })), stats: { ...STATS, tables_covered: 0, rows: 0, cells: 0 } })
+    expect(await screen.findByText('Chưa có mã nguồn nào đọc hoặc ghi các bảng này')).toBeInTheDocument()
+    expect(screen.getByText(/lập chỉ mục lại dự án/)).toBeInTheDocument()
+    expect(screen.queryByRole('table')).toBeNull()
+  })
+
+  it('lỗi tải hiện thông báo và nút thử lại gọi engine lần nữa', async () => {
+    const { database } = mount(new Error('engine lỗi'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('engine lỗi')
+    database.crudMatrix.mockImplementation(async () => BY_FILE)
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }))
+    await table()
+    expect(database.crudMatrix).toHaveBeenCalledTimes(2)
+  })
+
+  it('vượt 200 hàng thì chỉ vẽ 200 và nói rõ còn ẩn bao nhiêu; engine cắt hàng thì có thông báo riêng', async () => {
+    const many: DbCrudRow[] = Array.from({ length: 250 }, (_, i) =>
+      row(`file:f${i}`, 'file', `src/f${String(i).padStart(3, '0')}.ts`, `src/f${i}.ts`, { 'db:public.Order': cell(['R'], `src/f${i}.ts`, 1) })
+    )
+    mount({ ...BY_FILE, rows: many, truncated: true, stats: { ...STATS, rows: 250 } })
+    const matrix = await table()
+    expect(within(matrix).getAllByRole('rowheader')).toHaveLength(200)
+    expect(screen.getByText(/Đang hiện 200\/250 hàng và 2\/2 cột/)).toBeInTheDocument()
+    expect(screen.getByText(/Engine chỉ trả phần đầu của ma trận/)).toBeInTheDocument()
+  })
+
+  it('báo số thao tác ghi chưa phân loại và số liên kết từ mã kiểm thử bị bỏ qua', async () => {
+    mount({ ...BY_FILE, stats: { ...STATS, unclassified_writes: 2, test_refs_skipped: 5 } })
+    await table()
+    expect(screen.getByText(/2 thao tác ghi chưa phân loại được nên hiện là W/)).toBeInTheDocument()
+    expect(screen.getByText(/đã bỏ qua 5 liên kết từ mã kiểm thử/)).toBeInTheDocument()
+  })
+
+  it('không có ô nào chạm bảng đang hiện (lọc quá chặt) thì có nút xoá bộ lọc', async () => {
+    mount()
+    await table()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), { target: { value: 'khong-co-bang-nay' } })
+    expect(await screen.findByText('Không tìm thấy bảng hoặc cột phù hợp')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Xoá bộ lọc' }))
+    await table()
+  })
+})

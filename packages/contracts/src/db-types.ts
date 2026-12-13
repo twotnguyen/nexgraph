@@ -4,7 +4,7 @@
 export type DbTableKind = 'table' | 'view' | 'collection'
 export type DbSourceKind = 'sql' | 'prisma' | 'orm' | 'sqlite' | 'postgres'
 export type DbReferentialAction = 'CASCADE' | 'RESTRICT' | 'SET NULL' | 'NO ACTION' | 'SET DEFAULT'
-export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql' | 'markdown'
+export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql' | 'markdown' | 'csv'
 export type DbExportTheme = 'light' | 'dark'
 export type DbDiagnosticRule =
   | 'missing_fk_index'
@@ -132,6 +132,8 @@ export interface DbExportOptions {
   theme?: DbExportTheme
   out_dir?: string
   lang?: 'vi' | 'en'
+  /** Chỉ dùng cho `csv` (Ma trận CRUD): hàng gộp theo tệp, khối kiến trúc hay hàm. Mặc định `file`. */
+  group?: DbCrudGroup
 }
 
 export interface DbExportResult {
@@ -291,4 +293,75 @@ export interface DbDependencyOrder {
   /** Mỗi vòng khoá ngoại (từ hai bảng) là danh sách id bảng. */
   cycles: string[][]
   stats: { tables: number; edges: number; ranks: number; cycles: number; self_references: number; views_skipped: number }
+}
+
+// ── Ma trận CRUD (PR-C2). Khớp `analysis/db/crud_matrix.py`. ──
+
+/** Cách gộp hàng: `file` (mặc định, như bài tập CRUD matrix kinh điển), `block` (khối kiến trúc) hoặc `function` (từng hàm/lớp). */
+export type DbCrudGroup = 'file' | 'block' | 'function'
+/** C tạo, R đọc, U sửa, D xoá, W ghi nhưng không phân loại được (engine không đoán). */
+export type DbCrudOp = 'C' | 'R' | 'U' | 'D' | 'W'
+
+export interface DbCrudRef {
+  file: string | null
+  line: number | null
+  /** Chữ cái thao tác của riêng dòng này (có thể ghép như `CU` khi một dòng làm nhiều việc). */
+  op: string
+}
+
+export interface DbCrudCell {
+  /** Theo thứ tự C, R, U, D, W. */
+  ops: DbCrudOp[]
+  confidence: string
+  /** Điểm tin cậy thấp nhất trong các liên kết của ô (0,8 = có neo ORM/SQL; 0,5 = chỉ khớp tên). */
+  score: number
+  ref_count: number
+  /** Tối đa 12 dòng bằng chứng đầu tiên; `ref_count` là tổng thật. */
+  refs: DbCrudRef[]
+}
+
+export interface DbCrudTable {
+  id: string
+  label: string
+  full_name: string
+  schema: string
+  kind: DbTableKind
+  /** Có ít nhất một ô; bảng chưa có mã nào truy cập thì không có cột trong ma trận và CSV. */
+  covered: boolean
+}
+
+export interface DbCrudRow {
+  /** `file:<đường dẫn>`, `block:<tên>` hoặc id nút của hàm/lớp. */
+  id: string
+  /** `file` | `block` hoặc loại nút của hàm (`function`, `method`, `class`...). */
+  kind: string
+  /** Rỗng khi tệp/khối không rõ (khối rỗng là mã chưa thuộc khối kiến trúc nào). */
+  label: string
+  file: string | null
+  line: number | null
+  block: string | null
+  /** Số hàm/lớp được gộp vào hàng này (1 ở `group=function`). */
+  members: number
+  /** Khoá là id bảng. */
+  cells: Record<string, DbCrudCell>
+}
+
+export interface DbCrudMatrix {
+  /** `empty`: không có bảng hoặc chưa có mã nào đọc/ghi bảng (thường cần lập chỉ mục lại). */
+  status: DbSchemaGraph['status']
+  group: DbCrudGroup
+  tables: DbCrudTable[]
+  rows: DbCrudRow[]
+  /** Hàng bị cắt ở giới hạn của engine (3000). */
+  truncated: boolean
+  stats: {
+    tables: number
+    tables_covered: number
+    rows: number
+    cells: number
+    reads: number
+    writes: number
+    unclassified_writes: number
+    test_refs_skipped: number
+  }
 }

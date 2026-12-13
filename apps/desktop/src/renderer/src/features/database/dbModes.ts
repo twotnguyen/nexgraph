@@ -7,7 +7,7 @@ import type { IconName } from '../../shared/ui/icons'
  *
  * Nhãn và gợi ý là hàm để đổi theo ngôn ngữ ngay lúc vẽ (`tr()` đọc ngôn ngữ hiện tại).
  */
-export type DbModeId = 'physical' | 'conceptual' | 'dependency' | 'cascade' | 'relational' | 'dictionary'
+export type DbModeId = 'physical' | 'conceptual' | 'dependency' | 'cascade' | 'crud' | 'relational' | 'dictionary'
 
 export type DbModeGroupId = 'structure' | 'behavior' | 'docs'
 
@@ -64,6 +64,14 @@ export const DB_MODES: readonly DbModeDef[] = [
     canvas: false,
     label: () => tr('Xoá dây chuyền'),
     hint: () => tr('Dùng khi: xem điều gì xảy ra với dữ liệu liên quan khi xoá một bản ghi (CASCADE, RESTRICT, SET NULL)')
+  },
+  {
+    id: 'crud',
+    group: 'behavior',
+    icon: 'cluster',
+    canvas: false,
+    label: () => tr('Ma trận CRUD'),
+    hint: () => tr('Dùng khi: biết tệp, khối hoặc hàm nào tạo, đọc, sửa, xoá dữ liệu của bảng nào (bài tập ma trận CRUD)')
   },
   {
     id: 'relational',

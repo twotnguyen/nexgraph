@@ -328,3 +328,80 @@ def test_api_database_dependency_order_and_delete_tree_data(api, tmp_path: Path)
     assert api.index(epid)["state"] == "done"
     body = api.get(f"/v1/projects/{epid}/database/dependency-order").json()
     assert body["status"] == "empty" and body["tables"] == [] and body["create_order"] == []
+
+
+def test_api_database_crud_matrix_reads_evidence_and_hides_protected_sources(api, tmp_path: Path, monkeypatch):
+    repo = tmp_path / "crud_repo"
+    (repo / "db").mkdir(parents=True)
+    (repo / "src").mkdir(parents=True)
+    (repo / "db" / "schema.sql").write_text(
+        "CREATE TABLE public.orders (id uuid PRIMARY KEY);\nCREATE TABLE public.users (id uuid PRIMARY KEY);\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "orders.ts").write_text(
+        "export class OrdersService {\n"
+        "  async place(data: any) {\n"
+        "    return this.prisma.order.create({ data });\n"
+        "  }\n"
+        "  async list() {\n"
+        "    return this.prisma.order.findMany({});\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "private_users.ts").write_text(
+        "export function purge(prisma: any) {\n  return prisma.users.deleteMany({});\n}\n", encoding="utf-8"
+    )
+    pid = api.open(repo)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    r = api.get(f"/v1/projects/{pid}/database/crud-matrix?group=function")
+    assert r.status_code == 200, r.text
+    matrix = r.json()
+    assert matrix["status"] == "ready" and matrix["group"] == "function"
+    ops = {(row["label"], tid): cell["ops"] for row in matrix["rows"] for tid, cell in row["cells"].items()}
+    assert ops[("place", "db:public.orders")] == ["C"]
+    assert ops[("list", "db:public.orders")] == ["R"]
+    assert ops[("purge", "db:public.users")] == ["D"]
+
+    # Mặc định gộp theo tệp; nhóm lạ bị từ chối ở ranh giới API.
+    by_file = api.get(f"/v1/projects/{pid}/database/crud-matrix").json()
+    assert by_file["group"] == "file"
+    assert {row["label"]: row["cells"]["db:public.orders"]["ops"] for row in by_file["rows"] if "db:public.orders" in row["cells"]} == {
+        "src/orders.ts": ["C", "R"]
+    }
+    assert api.get(f"/v1/projects/{pid}/database/crud-matrix?group=nonsense").status_code == 400
+
+    # Xuất CSV đi qua cùng đường xuất với thư mục gốc bị chặn như các định dạng khác.
+    allowed = tmp_path / "csv_exports"
+    allowed.mkdir()
+    monkeypatch.setenv("NEXGRAPH_EXPORT_ROOT", str(allowed))
+    exp = api.post(
+        f"/v1/projects/{pid}/database/export-html",
+        json={"format": "csv", "group": "file", "out_dir": str(allowed), "lang": "en"},
+    )
+    assert exp.status_code == 200, exp.text
+    body = exp.json()
+    assert body["format"] == "csv" and Path(body["path"]).name.endswith("-crud-matrix.csv")
+    assert body["content"].lstrip("\ufeff").splitlines()[0].startswith("Row,File,Architecture block,")
+    assert body["tables"] == 2
+    outside = tmp_path / "csv_outside"
+    outside.mkdir()
+    bad = api.post(f"/v1/projects/{pid}/database/export-html", json={"format": "csv", "out_dir": str(outside)})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_path"
+
+    # SourcePolicy: tệp mã bị chặn không còn làm hàng, và không để lại dấu vết ở bảng nào.
+    (repo / ".gitignore").write_text("src/private_users.ts\n", encoding="utf-8")
+    hidden = api.get(
+        f"/v1/projects/{pid}/database/crud-matrix?group=function", headers={"X-NexGraph-Audience": "model"}
+    ).json()
+    assert "private_users" not in str(hidden) and "purge" not in str(hidden)
+    assert {row["label"] for row in hidden["rows"]} == {"place", "list"}
+
+    empty = tmp_path / "no_db_repo_crud"
+    empty.mkdir()
+    (empty / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
+    epid = api.open(empty)["project_id"]
+    assert api.index(epid)["state"] == "done"
+    body = api.get(f"/v1/projects/{epid}/database/crud-matrix").json()
+    assert body["status"] == "empty" and body["tables"] == [] and body["rows"] == []

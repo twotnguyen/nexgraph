@@ -123,6 +123,7 @@ const api: NexGraphApi = {
     conceptual: (pid) => call('db:conceptual', pid),
     dictionary: (pid) => call('db:dictionary', pid),
     dependencyOrder: (pid) => call('db:dependency-order', pid),
+    crudMatrix: (pid, group) => call('db:crud-matrix', pid, group),
     export: (pid, opts) => call('db:export', pid, opts)
   },
   advisor: {

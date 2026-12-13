@@ -18,6 +18,8 @@ import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from '@nexgrap
 import type {
   DbConceptualModel,
   DbDataDictionary,
+  DbCrudGroup,
+  DbCrudMatrix,
   DbDependencyOrder,
   DbDiagnostic,
   DbExportOptions,
@@ -179,6 +181,9 @@ export class EngineApi {
   }
   dbDependencyOrder(pid: string): Promise<DbDependencyOrder> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/dependency-order`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbCrudMatrix(pid: string, group: DbCrudGroup = 'file'): Promise<DbCrudMatrix> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/crud-matrix?group=${group}`, undefined, AbortSignal.timeout(30_000))
   }
   dbExport(pid: string, opts: DbExportOptions): Promise<DbExportResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/database/export-html`, opts, AbortSignal.timeout(60_000))
