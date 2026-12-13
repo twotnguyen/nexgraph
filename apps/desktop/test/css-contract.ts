@@ -14,6 +14,19 @@ export interface StyleRule {
   declCount: number
   value(property: string): string
   important(property: string): boolean
+  /** Selector có khớp `el` không (Element.matches; selector không hỗ trợ/lỗi → false). */
+  matches(el: Element): boolean
+  /** @media bao ngoài có áp dụng ở viewport `width`px không (chỉ hiểu min/max-width px; còn lại → false). */
+  appliesAt(width: number): boolean
+}
+
+/** Đánh giá điều kiện @media chỉ gồm `(min|max-width: Npx)` nối bằng `and`; điều kiện khác coi là không áp dụng. */
+function mediaApplies(cond: string | null, width: number): boolean {
+  if (cond === null) return true
+  const feats = [...cond.matchAll(/\((max|min)-width\s*:\s*(\d+(?:\.\d+)?)px\)/g)]
+  const rest = cond.replace(/\((?:max|min)-width\s*:[^)]*\)/g, '').replace(/\band\b/g, '').trim()
+  if (feats.length === 0 || rest !== '') return false
+  return feats.every(([, kind, px]) => (kind === 'max' ? width <= Number(px) : width >= Number(px)))
 }
 
 export interface ParsedSheet {
@@ -53,6 +66,14 @@ export function parseSheet(src: string, label = 'css'): ParsedSheet {
     declCount: rule.style.length,
     value: (property) => rule.style.getPropertyValue(property),
     important: (property) => rule.style.getPropertyPriority(property) === 'important',
+    matches: (el) => {
+      try {
+        return el.matches(rule.selectorText)
+      } catch {
+        return false
+      }
+    },
+    appliesAt: (width) => mediaApplies(mediaCtx, width),
   })
 
   const walk = (list: CSSRuleList, mediaCtx: string | null): void => {
@@ -78,7 +99,7 @@ export function parseSheet(src: string, label = 'css'): ParsedSheet {
   return { rules, media, keyframes }
 }
 
-/** Giá trị hiệu lực của một thuộc tính qua các rule khớp: `!important` thắng, rồi bản sau thắng. */
+/** Giá trị hiệu lực của một thuộc tính qua các rule đã lọc: `!important` thắng, rồi bản sau thắng. */
 export function effective(rs: StyleRule[], property: string): { value: string; important: boolean } | null {
   let normal: { value: string; important: boolean } | null = null
   let important: { value: string; important: boolean } | null = null
@@ -89,6 +110,20 @@ export function effective(rs: StyleRule[], property: string): { value: string; i
     else normal = { value, important: false }
   }
   return important ?? normal
+}
+
+/** DOM đại diện (jsdom) để khớp selector thật bằng `Element.matches`, không tự tách chuỗi selector. */
+export function domFrom(html: string): Document {
+  const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { virtualConsole: new VirtualConsole() })
+  return dom.window.document
+}
+
+/**
+ * Giá trị hiệu lực của `property` trên `el` ở viewport rộng `width`px, theo thứ tự nguồn của `rs`:
+ * chỉ tính rule khớp `el` và có @media áp dụng. Chưa tính specificity (bản sau/`!important` thắng).
+ */
+export function computed(rs: StyleRule[], el: Element, property: string, width: number): { value: string; important: boolean } | null {
+  return effective(rs.filter((r) => r.appliesAt(width) && r.matches(el)), property)
 }
 
 /** Tách selector thành các compound theo combinator/dấu phẩy, tôn trọng `[…]`, `(…)`, chuỗi. */
@@ -119,9 +154,4 @@ export function compounds(selector: string): string[] {
   const last = selector.slice(start).trim()
   if (last) parts.push(last)
   return parts
-}
-
-/** Hợp chất có chứa class chính xác `name` (không khớp `name-…`/`namexyz`). */
-export function matchesClass(compound: string, name: string): boolean {
-  return new RegExp(`\\.${name}(?![\\w-])`).test(compound)
 }
