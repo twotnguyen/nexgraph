@@ -10,6 +10,7 @@ import type { IconName } from '../../shared/ui/icons'
 export type DbModeId =
   | 'physical'
   | 'conceptual'
+  | 'uml'
   | 'dependency'
   | 'cascade'
   | 'crud'
@@ -17,6 +18,7 @@ export type DbModeId =
   | 'dfd'
   | 'relational'
   | 'dictionary'
+  | 'stats'
 
 export type DbModeGroupId = 'structure' | 'behavior' | 'docs'
 
@@ -57,6 +59,14 @@ export const DB_MODES: readonly DbModeDef[] = [
     canvas: true,
     label: () => tr('ERD khái niệm'),
     hint: () => tr('Dùng khi: vẽ ERD đúng kiểu giáo trình, chỉ thực thể, quan hệ và bản số')
+  },
+  {
+    id: 'uml',
+    group: 'structure',
+    icon: 'arch',
+    canvas: true,
+    label: () => tr('UML class'),
+    hint: () => tr('Dùng khi: vẽ sơ đồ lớp UML từ các bảng, mỗi lớp có thuộc tính kèm kiểu và các đường kết hợp có bội số')
   },
   {
     id: 'dependency',
@@ -113,6 +123,14 @@ export const DB_MODES: readonly DbModeDef[] = [
     canvas: false,
     label: () => tr('Từ điển dữ liệu'),
     hint: () => tr('Dùng khi: mô tả từng cột (kiểu, NULL, khoá, mặc định) trong báo cáo hoặc đồ án')
+  },
+  {
+    id: 'stats',
+    group: 'docs',
+    icon: 'chart',
+    canvas: false,
+    label: () => tr('Thống kê'),
+    hint: () => tr('Dùng khi: cần con số tổng quan và biết bảng nào nhiều cột nhất, là trung tâm, đứng riêng hay thiếu khoá chính')
   }
 ]
 

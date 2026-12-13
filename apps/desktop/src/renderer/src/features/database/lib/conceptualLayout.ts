@@ -38,6 +38,14 @@ export interface ConceptualEdgeData extends Record<string, unknown> {
   /** Tên hiển thị hai đầu, để đọc được nghĩa của đường nối (tooltip, trình đọc màn hình). */
   fromLabel: string
   toLabel: string
+  /** Ký pháp vẽ bản số: `erd` (1..1, 0..1, 0..*) hoặc `uml` (1, 0..1, *). Mặc định `erd`. */
+  notation?: 'erd' | 'uml'
+}
+
+/** Chiều của hộp thực thể trên canvas; ERD khái niệm và UML class đo khác nhau nhưng bố cục ELK dùng chung. */
+export interface EntitySize {
+  width: number
+  height: number
 }
 
 export interface ConceptualBox {
@@ -62,7 +70,7 @@ export function measureEntity(entity: DbConceptualEntity): MeasuredEntity {
 export function buildConceptualElkGraph(
   entities: readonly DbConceptualEntity[],
   relationships: readonly DbConceptualRelationship[],
-  sizes: ReadonlyMap<string, MeasuredEntity>
+  sizes: ReadonlyMap<string, EntitySize>
 ): ElkNode {
   const ids = new Set(entities.map((e) => e.id))
   return {
@@ -91,8 +99,17 @@ export async function layoutConceptual(
   relationships: readonly DbConceptualRelationship[],
   runner: ElkLayoutRunner = runElkLayout
 ): Promise<Record<string, ConceptualBox>> {
+  return layoutEntities(entities, relationships, new Map(entities.map((e) => [e.id, measureEntity(e)])), runner)
+}
+
+/** Bố cục ELK `layered` cho thực thể đã biết kích thước; ERD khái niệm và UML class cùng dùng. */
+export async function layoutEntities(
+  entities: readonly DbConceptualEntity[],
+  relationships: readonly DbConceptualRelationship[],
+  sizes: ReadonlyMap<string, EntitySize>,
+  runner: ElkLayoutRunner = runElkLayout
+): Promise<Record<string, ConceptualBox>> {
   if (entities.length === 0) return {}
-  const sizes = new Map(entities.map((e) => [e.id, measureEntity(e)]))
   const out = await runner(buildConceptualElkGraph(entities, relationships, sizes))
   const boxes: Record<string, ConceptualBox> = {}
   for (const child of out.children ?? []) {
@@ -146,6 +163,17 @@ export function buildConceptualFlow(params: {
       zIndex: 10
     })
   }
+  return { nodes, edges: buildConceptualEdges(entities, relationships, boxes, selectedId, 'erd') }
+}
+
+/** Dây quan hệ giữa các thực thể đã có vị trí; bỏ dây có đầu nào chưa được đặt (bị lọc hay vượt giới hạn). */
+export function buildConceptualEdges(
+  entities: readonly DbConceptualEntity[],
+  relationships: readonly DbConceptualRelationship[],
+  boxes: Readonly<Record<string, ConceptualBox>>,
+  selectedId: string | null,
+  notation: 'erd' | 'uml'
+): Edge[] {
   const labels = new Map(entities.map((e) => [e.id, e.label]))
   const edges: Edge[] = []
   for (const rel of relationships) {
@@ -158,9 +186,10 @@ export function buildConceptualFlow(params: {
       selfLoop,
       highlighted: selectedId !== null && (rel.from === selectedId || rel.to === selectedId),
       fromLabel: labels.get(rel.from) ?? rel.from,
-      toLabel: labels.get(rel.to) ?? rel.to
+      toLabel: labels.get(rel.to) ?? rel.to,
+      notation
     }
     edges.push({ id: rel.id, type: 'conceptualRel', source: rel.from, target: rel.to, ...pickHandles(from, to, selfLoop), data })
   }
-  return { nodes, edges }
+  return edges
 }

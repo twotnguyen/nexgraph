@@ -217,19 +217,21 @@ function mount(mode: string | null, over: Record<string, unknown> = {}) {
 }
 
 describe('DatabaseView: các góc nhìn', () => {
-  it('thanh chọn có chín chế độ chia ba nhóm Cấu trúc, Hành vi & mã nguồn và Tài liệu', async () => {
+  it('thanh chọn có mười một chế độ chia ba nhóm Cấu trúc, Hành vi & mã nguồn và Tài liệu', async () => {
     mount(null)
     const tablist = await screen.findByRole('tablist', { name: 'Chọn góc nhìn sơ đồ cơ sở dữ liệu' })
     expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual([
       'ERD vật lý',
       'ERD khái niệm',
+      'UML class',
       'Phụ thuộc',
       'Xoá dây chuyền',
       'Ma trận CRUD',
       'Luồng truy cập dữ liệu',
       'Luồng dữ liệu (DFD)',
       'Lược đồ quan hệ',
-      'Từ điển dữ liệu'
+      'Từ điển dữ liệu',
+      'Thống kê'
     ])
     expect(within(tablist).getByText('Cấu trúc')).toBeInTheDocument()
     expect(within(tablist).getByText('Tài liệu')).toBeInTheDocument()
@@ -274,6 +276,7 @@ describe('DatabaseView: Từ điển dữ liệu', () => {
     await screen.findByRole('navigation', { name: 'Danh sách bảng' })
     expect(screen.queryByRole('button', { name: /Diagram Paper/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Vừa khung' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Vừa đọc được' })).toBeNull()
 
     await userEvent.type(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), 'tag')
     const list = screen.getByRole('navigation', { name: 'Danh sách bảng' })
@@ -314,6 +317,7 @@ describe('DatabaseView: menu xuất theo góc nhìn', () => {
     await screen.findByText('Order')
     expect(screen.getByRole('button', { name: /Diagram Paper/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Vừa khung' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Vừa đọc được' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
     expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: /SVG/ })).toBeNull()
     expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: /Markdown/ })).toBeInTheDocument()

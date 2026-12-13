@@ -16,6 +16,7 @@ from nexgraph_engine.analysis.advisor.baseline import (
 from nexgraph_engine.analysis.arch.cycles import import_cycles
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import OTHER_COMMUNITY, Scope, build_nx
+from nexgraph_engine.analysis.db.normalization import NORMALIZATION_RULES
 from nexgraph_engine.analysis.db.service import get_db_diagnostics, get_db_schema
 from nexgraph_engine.analysis.report.i18n import community_label, translate_surprising
 from nexgraph_engine.core.ids import EXTERNAL_FILE
@@ -494,7 +495,8 @@ def _collect_db_signals(
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]], list[str], list[dict[str, Any]]]:
     db_keep = sf.keep_file if sf.scope.kind == "all" else sf.allows_file
     schema = get_db_schema(store, root, keep_file=db_keep)
-    diagnostics = get_db_diagnostics(store, root, keep_file=db_keep)
+    # Gợi ý chuẩn hoá (info) là bài học thiết kế, không phải vấn đề: không tính vào điểm và số vấn đề CSDL của advisor.
+    diagnostics = [d for d in get_db_diagnostics(store, root, keep_file=db_keep) if d["rule"] not in NORMALIZATION_RULES]
 
     tables = list(schema.get("tables", []))
     relations = list(schema.get("relations", []))
