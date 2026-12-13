@@ -7,6 +7,8 @@ import pytest
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
+pytestmark = pytest.mark.slow  # toàn tệp là tích hợp API có index thật; -m "not slow" bỏ qua
+
 
 @pytest.fixture
 def indexed(api, copy_fixture):
@@ -49,8 +51,8 @@ def test_legacy_cancelled_rebuild_does_not_report_old_success_as_ready(indexed):
     assert project["last_indexed_at"] is None
 
 
-def test_neighbors_of_file_node(indexed):
-    api, pid, _ = indexed
+def test_neighbors_of_file_node(indexed_ro):
+    api, pid, _ = indexed_ro
     r = api.get(f"/v1/projects/{pid}/neighbors?node={q('lib/screens/login_screen.dart#file')}&types=IMPORTS&direction=out")
     assert r.status_code == 200
     body = r.json()
@@ -67,8 +69,8 @@ def test_neighbors_of_file_node(indexed):
                       "is_test", "origin", "signature", "community", "community_id", "community_label"}
 
 
-def test_neighbors_param_validation(indexed):
-    api, pid, _ = indexed
+def test_neighbors_param_validation(indexed_ro):
+    api, pid, _ = indexed_ro
     base = f"/v1/projects/{pid}/neighbors?node={q('.#repository')}"
     for bad in ("&depth=0", "&depth=4", "&limit=0", "&limit=2001", "&direction=sideways", "&types=NOPE", "&depth=abc"):
         r = api.get(base + bad)
@@ -78,8 +80,8 @@ def test_neighbors_param_validation(indexed):
     assert r.status_code == 404 and r.json()["error"]["code"] == "unknown_node"
 
 
-def test_neighbors_truncated(indexed):
-    api, pid, _ = indexed
+def test_neighbors_truncated(indexed_ro):
+    api, pid, _ = indexed_ro
     r = api.get(f"/v1/projects/{pid}/neighbors?node={q('.#repository')}&depth=3&limit=5").json()
     assert r["truncated"] is True and len(r["nodes"]) <= 5
 
@@ -102,16 +104,16 @@ def test_code_reports_truncation(indexed):
     assert tail["truncated"] is False and tail["end"] == total
 
 
-def test_node_by_path_id(indexed):
-    api, pid, _ = indexed
+def test_node_by_path_id(indexed_ro):
+    api, pid, _ = indexed_ro
     node_id = "lib/services/auth_service.dart::AuthService.login#method"
     r = api.get(f"/v1/projects/{pid}/nodes/{q(node_id)}")
     assert r.status_code == 200 and r.json()["id"] == node_id and r.json()["kind"] == "method"
     assert api.get(f"/v1/projects/{pid}/nodes/{q('nope#x')}").status_code == 404
 
 
-def test_code_returns_lines_and_language(indexed):
-    api, pid, _ = indexed
+def test_code_returns_lines_and_language(indexed_ro):
+    api, pid, _ = indexed_ro
     r = api.get(f"/v1/projects/{pid}/code?file=lib/services/auth_service.dart&start=10&end=11")
     body = r.json()
     assert r.status_code == 200 and body["language"] == "dart" and body["start"] == 10 and body["end"] == 11
@@ -135,14 +137,14 @@ def test_code_rejects_path_escape(indexed):
         assert r.status_code in (403, 404) and "Secret" not in r.text
 
 
-def test_code_rejects_nul_byte_in_path(indexed):
-    api, pid, _ = indexed
+def test_code_rejects_nul_byte_in_path(indexed_ro):
+    api, pid, _ = indexed_ro
     r = api.get(f"/v1/projects/{pid}/code", params={"file": "lib/main.dart\x00.txt"})
     assert r.status_code == 400 and r.json()["error"]["code"] == "bad_path"
 
 
-def test_code_only_serves_indexed_files(indexed):
-    api, pid, root = indexed
+def test_code_only_serves_indexed_files(indexed_ro):
+    api, pid, root = indexed_ro
     assert api.get(f"/v1/projects/{pid}/code?file=pubspec.yaml").status_code == 404
     assert api.get(f"/v1/projects/{pid}/code?file=.nexgraph/graph.db").status_code == 404
 

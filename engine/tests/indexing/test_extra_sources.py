@@ -14,7 +14,7 @@ from nexgraph_engine.analysis.changes.freshness import freshness
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 SECRET = "matkhau-bi-mat"
-DSN = f"postgresql://u:{SECRET}@db.local/shop"
+DSN = f"postgresql://u:{SECRET}@db.invalid/shop"  # .invalid (RFC 2606) NXDOMAIN tức thì; .local mDNS mất ~5 s mỗi ca
 
 
 @pytest.fixture
@@ -52,6 +52,7 @@ def _error(store, path):
     return row[0] if row else None
 
 
+@pytest.mark.slow
 def test_scip_cargo_mcp(run, copy_fixture):
     root = copy_fixture("extra_sources")
     store = run(root, ExtraSources(cargo=True, scip_files=("index.scip.json",), mcp_files=(str(root / ".mcp.json"),)))
@@ -67,6 +68,7 @@ def test_scip_cargo_mcp(run, copy_fixture):
     assert store.conn.execute("SELECT count(*) FROM tep WHERE duong_dan_tuong_doi LIKE 'nguon://%'").fetchone()[0] == 3
 
 
+@pytest.mark.slow
 def test_manifests_link_across_files(run, tmp_path):
     root = tmp_path / "mono"
     for name, deps in (("alpha", '["beta>=1", "requests"]'), ("beta", "[]")):
@@ -78,6 +80,7 @@ def test_manifests_link_across_files(run, tmp_path):
     assert store.file_record("alpha/pyproject.toml") is None  # "Tệp cấu hình" tắt: tệp thật không vào đồ thị
 
 
+@pytest.mark.slow
 def test_postgres_with_mocked_introspect(run, tmp_path, monkeypatch):
     from graphify.extract import extract_sql
     ddl = ('CREATE TABLE "public"."users" (id INT);\nCREATE TABLE "public"."orders" (id INT);\n'
@@ -93,6 +96,7 @@ def test_postgres_with_mocked_introspect(run, tmp_path, monkeypatch):
     assert SECRET not in repr(ExtraSources(postgres_dsn=DSN))
 
 
+@pytest.mark.slow
 def test_failing_sources_are_file_errors_not_job_errors(run, tmp_path, monkeypatch):
     def boom(dsn):
         raise ConnectionError(f"could not connect: {dsn}")
@@ -121,6 +125,7 @@ def test_rb22_edge_lines_widen_node_range():
     assert len(refs) == 2 and all(e.line for e in refs)
 
 
+@pytest.mark.slow
 def test_refresh_and_freshness_keep_virtual_files(run, copy_fixture):
     root = copy_fixture("extra_sources")
     store = run(root, ExtraSources(cargo=True))
@@ -148,6 +153,7 @@ def _virtual(api, pid):
     return {lang for lang in langs if lang.startswith("nguon_")}
 
 
+@pytest.mark.slow
 def test_index_route_sources(api, copy_fixture):
     pid = api.open(copy_fixture("extra_sources"))["project_id"]
     assert _wait(api, api.post(f"/v1/projects/{pid}/index", json={}).json()["job_id"])["state"] == "done"
@@ -158,6 +164,7 @@ def test_index_route_sources(api, copy_fixture):
     assert "nguon_cargo" not in api.get(f"/v1/projects/{pid}/stats").json()["generic_languages"]
 
 
+@pytest.mark.slow
 def test_dsn_never_reaches_disk_or_job(api, copy_fixture, tmp_path, monkeypatch):
     def boom(dsn):
         raise RuntimeError(f"invalid dsn {dsn}")
@@ -184,6 +191,7 @@ class _ProgrammingError(Exception):
 
 
 @pytest.mark.parametrize("dsn", LEAKY_DSNS)
+@pytest.mark.slow
 def test_postgres_errors_never_leak_password(run, tmp_path, monkeypatch, dsn):
     def boom(d):
         raise _ProgrammingError(f'invalid dsn: missing "=" after "{d.split()[-1]}" in {d} / p@SECRET')
@@ -197,6 +205,7 @@ def test_postgres_errors_never_leak_password(run, tmp_path, monkeypatch, dsn):
             assert b"SECRET" not in f.read_bytes(), f
 
 
+@pytest.mark.slow
 def test_postgres_keeps_vendor_sanitised_messages(run, tmp_path, monkeypatch):
     seen = []
 
@@ -217,6 +226,7 @@ def test_connect_timeout_added_once():
     assert t("host=h connect_timeout=3") == "host=h connect_timeout=3"
 
 
+@pytest.mark.slow
 def test_scip_bom_and_bad_shapes(run, tmp_path, copy_fixture):
     root = copy_fixture("extra_sources")
     (root / "bom.json").write_bytes(b"\xef\xbb\xbf" + (root / "index.scip.json").read_bytes())
@@ -232,6 +242,7 @@ def test_scip_size_cap_is_16mb():
     assert extra_sources.MAX_FILE_BYTES == 16 * 1024 * 1024
 
 
+@pytest.mark.slow
 def test_code_route_explains_virtual_nodes(api, copy_fixture):
     pid = api.open(copy_fixture("extra_sources"))["project_id"]
     r = api.post(f"/v1/projects/{pid}/index", json={"sources": {"cargo": True}})

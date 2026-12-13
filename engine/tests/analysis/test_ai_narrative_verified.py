@@ -5,6 +5,8 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import pytest
+
 from nexgraph_engine.analysis.semantic.narrative import verify_citations
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -39,6 +41,7 @@ def _start_mock_llm(responses: list[dict]):
     return server, f"http://127.0.0.1:{server.server_port}/v1", calls
 
 
+@pytest.mark.slow
 def test_ai_narrative_off_by_default_verified_citations_and_commit_cache(api, copy_fixture):
     root = copy_fixture("py_mini")
     pid = api.open(root)["project_id"]

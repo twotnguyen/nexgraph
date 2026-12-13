@@ -15,6 +15,7 @@ import subprocess
     ("obsidian", "py_mini app-obsidian"), ("wiki", "py_mini app-wiki"), ("svg", "py_mini app-graph.svg"),
     ("graphml", "py_mini app.graphml"), ("cypher", "py_mini app-cypher.txt"), ("json", "py_mini app-graph.json"),
     ("markdown", "py_mini app-GRAPH_REPORT.md")])
+@pytest.mark.slow
 def test_export_each_format(copy_fixture, index_project, tmp_path, fmt, expect):
     store, _, _ = index_project(copy_fixture("py_mini"))
     r = export_graph(store, fmt, Scope(), tmp_path, "py_mini app")
@@ -24,6 +25,7 @@ def test_export_each_format(copy_fixture, index_project, tmp_path, fmt, expect):
     assert r.truncated is False
 
 
+@pytest.mark.slow
 def test_export_does_not_call_llm(copy_fixture, index_project, tmp_path, monkeypatch):
     import shutil
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: pytest.fail(f"không được dò {name}"))
@@ -31,6 +33,7 @@ def test_export_does_not_call_llm(copy_fixture, index_project, tmp_path, monkeyp
     export_graph(store, "wiki", Scope(), tmp_path, "x")
 
 
+@pytest.mark.slow
 def test_export_community_scope(copy_fixture, index_project, tmp_path):
     store, _, _ = index_project(copy_fixture("py_mini"))
     cid = store.communities()[0]["id"] if store.communities() else None
@@ -46,12 +49,14 @@ def _indexed(api, copy_fixture):
     return pid
 
 
+@pytest.mark.slow
 def test_export_route_ok(api, copy_fixture, tmp_path):
     pid = _indexed(api, copy_fixture)
     r = api.post(f"/v1/projects/{pid}/export", json={"format": "json", "scope": {"kind": "all"}, "out_dir": str(tmp_path)})
     assert r.status_code == 200 and r.json()["files"] and r.json()["truncated"] is False
 
 
+@pytest.mark.slow
 def test_markdown_export_uses_requested_node_scope(api, tmp_path):
     root = tmp_path / "Đồ án nguồn"
     root.mkdir()
@@ -80,6 +85,7 @@ def test_markdown_export_uses_requested_node_scope(api, tmp_path):
     {"kind": "community", "value": "com:999999"},
     {"kind": "community", "value": "com:" + "9" * 30},
 ])
+@pytest.mark.slow
 def test_invalid_markdown_scope_does_not_write_full_report(api, copy_fixture, tmp_path, scope):
     pid = _indexed(api, copy_fixture)
     output = tmp_path / "exports"
@@ -90,6 +96,7 @@ def test_invalid_markdown_scope_does_not_write_full_report(api, copy_fixture, tm
 
 
 @pytest.mark.parametrize("out_dir", ["relative/dir", "/nonexistent/nexgraph-x"])
+@pytest.mark.slow
 def test_export_route_bad_out_dir(api, copy_fixture, out_dir):
     pid = _indexed(api, copy_fixture)
     r = api.post(f"/v1/projects/{pid}/export", json={"format": "json", "scope": {"kind": "all"}, "out_dir": out_dir})
@@ -108,6 +115,7 @@ def test_export_route_unindexed(api, tmp_path):
     "http://127.0.0.1:7474", "https://example.com", "file:///etc/passwd",
     "http://169.254.169.254/latest/meta-data", "khong-co-scheme", "javascript:alert(1)",
 ])
+@pytest.mark.slow
 def test_push_rejects_unsupported_scheme(api, copy_fixture, uri):
     pid = _indexed(api, copy_fixture)
     r = api.post(f"/v1/projects/{pid}/export/push",
@@ -122,6 +130,7 @@ def test_validate_push_uri_allows_driver_schemes(uri):
     assert validate_push_uri(uri) == uri.split("://")[0]
 
 
+@pytest.mark.slow
 def test_export_route_obeys_export_root(api, copy_fixture, tmp_path, monkeypatch):
     pid = _indexed(api, copy_fixture)
     allowed = tmp_path / "allowed"
@@ -134,6 +143,7 @@ def test_export_route_obeys_export_root(api, copy_fixture, tmp_path, monkeypatch
     assert r.status_code == 400 and r.json()["error"]["code"] == "bad_path"
 
 
+@pytest.mark.slow
 def test_push_unreachable_server(api, copy_fixture):
     pid = _indexed(api, copy_fixture)
     r = api.post(f"/v1/projects/{pid}/export/push",
@@ -142,6 +152,7 @@ def test_push_unreachable_server(api, copy_fixture):
     assert "s3cret-pw" not in r.text  # mật khẩu không lộ trong thông điệp
 
 
+@pytest.mark.slow
 def test_svg_export_of_graph_over_500_nodes(index_project, tmp_path):
     # networkx.spring_layout chuyển sang ma trận thưa (scipy) khi đồ thị >= 500 nút: lỗi thật trên dự án NestJS.
     root = tmp_path / "big"
@@ -153,6 +164,7 @@ def test_svg_export_of_graph_over_500_nodes(index_project, tmp_path):
     assert (tmp_path / "big-graph.svg").stat().st_size > 0 and r.files
 
 
+@pytest.mark.slow
 def test_export_route_unexpected_error_is_json(api, copy_fixture, tmp_path, monkeypatch):
     pid = _indexed(api, copy_fixture)
     import nexgraph_engine.interfaces.api.routes_export as routes
@@ -161,6 +173,7 @@ def test_export_route_unexpected_error_is_json(api, copy_fixture, tmp_path, monk
     assert r.status_code == 500 and r.json()["error"]["code"] == "export_failed" and "boom" in r.json()["error"]["message"]
 
 
+@pytest.mark.slow
 def test_export_twice_does_not_overwrite_the_first_file(index_project, copy_fixture, tmp_path):
     store, _, _ = index_project(copy_fixture("py_mini"))
     first = Path(export_graph(store, "json", Scope(), tmp_path, "py_mini app").files[0])
@@ -170,6 +183,7 @@ def test_export_twice_does_not_overwrite_the_first_file(index_project, copy_fixt
     assert first.read_bytes() == b"nguoi dung da sua"  # không ghi đè im lặng
 
 
+@pytest.mark.slow
 def test_directory_export_twice_keeps_both_dirs(index_project, copy_fixture, tmp_path):
     store, _, _ = index_project(copy_fixture("py_mini"))
     first = Path(export_graph(store, "wiki", Scope(), tmp_path, "app").files[0])
@@ -178,6 +192,7 @@ def test_directory_export_twice_keeps_both_dirs(index_project, copy_fixture, tmp
     assert any(first.iterdir()) and any(second.iterdir())
 
 
+@pytest.mark.slow
 def test_failed_export_leaves_no_placeholder_file(index_project, copy_fixture, tmp_path, monkeypatch):
     from nexgraph_engine.analysis.export import run as run_mod
 
@@ -207,6 +222,7 @@ def _no_hard_links(monkeypatch):
 
 
 @pytest.mark.parametrize("fmt,expect", _FMT_TARGETS)
+@pytest.mark.slow
 def test_export_each_format_on_filesystem_without_hard_links(copy_fixture, index_project, tmp_path, monkeypatch, fmt, expect):
     store, _, _ = index_project(copy_fixture("py_mini"))
     _no_hard_links(monkeypatch)
@@ -217,6 +233,7 @@ def test_export_each_format_on_filesystem_without_hard_links(copy_fixture, index
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".") and p.name.endswith(".tmp")] == []
 
 
+@pytest.mark.slow
 def test_export_without_hard_links_still_does_not_overwrite(copy_fixture, index_project, tmp_path, monkeypatch):
     store, _, _ = index_project(copy_fixture("py_mini"))
     _no_hard_links(monkeypatch)
@@ -227,6 +244,7 @@ def test_export_without_hard_links_still_does_not_overwrite(copy_fixture, index_
     assert first.read_bytes() == b"nguoi dung da sua" and second.stat().st_size > 0
 
 
+@pytest.mark.slow
 def test_hard_kill_during_write_leaves_no_destination_file(copy_fixture, index_project, tmp_path):
     """SIGKILL giữa lúc ghi (mất điện): tên đích chưa được tạo, không có tệp dở 0 byte/dở dang.
 
@@ -267,6 +285,7 @@ def test_hard_kill_during_write_leaves_no_destination_file(copy_fixture, index_p
     assert [p.name for p in out.iterdir() if not p.name.startswith(".")] == []
 
 
+@pytest.mark.slow
 def test_export_cleans_stale_temp_files_left_by_killed_runs(copy_fixture, index_project, tmp_path):
     """Tệp `.{tên}.*.tmp` còn lại do lần xuất bị kill phải được dọn khi xuất lần sau vào cùng thư mục."""
     import os
@@ -283,6 +302,7 @@ def test_export_cleans_stale_temp_files_left_by_killed_runs(copy_fixture, index_
     assert fresh.exists(), "tệp tạm mới (< 1 giờ) có thể của tiến trình khác đang ghi, không được xoá"
 
 
+@pytest.mark.slow
 def test_callflow_export_forwards_lang(copy_fixture, index_project, tmp_path, monkeypatch):
     """M2 (review 23/11): HTML callflow phải nhận `lang` của lần xuất, không luôn ép 'en'."""
     import graphify.callflow_html as callflow
@@ -302,6 +322,7 @@ def test_callflow_export_forwards_lang(copy_fixture, index_project, tmp_path, mo
     assert seen["lang"] == "en"
 
 
+@pytest.mark.slow
 def test_callflow_html_in_vietnamese(copy_fixture, index_project, tmp_path):
     """MIN-47-eng: `lang=vi` phải dịch nội dung HTML callflow (pick_text vendored chỉ có zh/en)."""
     store, _, _ = index_project(copy_fixture("py_mini"))
@@ -353,6 +374,7 @@ def _git_init(root: Path) -> str:
                           check=True).stdout.strip()
 
 
+@pytest.mark.slow
 def test_html_export_title_is_project_name(copy_fixture, index_project, tmp_path):
     """F3 (A3b-P1): `<title>` HTML đồ thị phải là tên dự án, không phải tệp tạm `.<uuid>.tmp`."""
     store, _, _ = index_project(copy_fixture("py_mini"))
@@ -364,6 +386,7 @@ def test_html_export_title_is_project_name(copy_fixture, index_project, tmp_path
 
 
 @pytest.mark.parametrize("name", [r"QA\Desktop", "A$B&C", r"team\1 $&"])
+@pytest.mark.slow
 def test_html_export_title_keeps_regex_special_chars(copy_fixture, index_project, tmp_path, name):
     """E9b-2 (review-62 Important 2): tên dự án có `\\`, `$`, `&` từng làm `re.subn` báo `bad escape` → 500."""
     from html import escape as html_escape
@@ -377,6 +400,7 @@ def test_html_export_title_keeps_regex_special_chars(copy_fixture, index_project
     assert title == f"{html_escape(name)} — NexGraph"
 
 
+@pytest.mark.slow
 def test_callflow_uses_project_name_and_git_commit(copy_fixture, index_project, tmp_path):
     """P1-F1: tiêu đề callflow lấy tên dự án thật + commit HEAD, không phải thư mục tạm và "unknown"."""
     root = copy_fixture("py_mini")
@@ -389,6 +413,7 @@ def test_callflow_uses_project_name_and_git_commit(copy_fixture, index_project, 
     assert f"Commit: {head[:7]}" in html
 
 
+@pytest.mark.slow
 def test_callflow_sections_are_real_communities(copy_fixture, index_project, tmp_path):
     """P1-F1: mục lục theo cộng đồng thật của đồ thị, không theo archetype cứng của graphify."""
     store, _, _ = index_project(copy_fixture("polyglot"))
@@ -401,6 +426,7 @@ def test_callflow_sections_are_real_communities(copy_fixture, index_project, tmp
     assert set(labels) <= set(links)
 
 
+@pytest.mark.slow
 def test_callflow_section_labels_follow_lang(copy_fixture, index_project, tmp_path):
     """Nhãn cụm lưu tiếng Việt (`Cụm quanh X`) phải dịch khi xuất callflow tiếng Anh."""
     store, _, _ = index_project(copy_fixture("py_mini"))
@@ -422,6 +448,7 @@ def _arrow_chain(html: str) -> str:
     return match.group(1)
 
 
+@pytest.mark.slow
 def test_callflow_has_no_flow_without_inter_community_edges(copy_fixture, index_project, tmp_path):
     """E9b-1 (review-62 Important 1): 0 cạnh giữa cộng đồng thì không in "Luồng chính" hay mũi tên nối mục."""
     store, _, _ = index_project(copy_fixture("polyglot"))
@@ -440,6 +467,7 @@ def test_callflow_has_no_flow_without_inter_community_edges(copy_fixture, index_
     assert "<h4>Core Flow</h4>" not in en and "<h4>Luồng chính</h4>" not in vi
 
 
+@pytest.mark.slow
 def test_callflow_flow_uses_only_real_inter_community_edges(copy_fixture, index_project, tmp_path):
     """E9b-1: có cạnh thật 1→2 thì chuỗi chỉ gồm hai mục đó, không nối tiếp mục "Khác" không có cạnh."""
     store, _, _ = index_project(copy_fixture("bookstore_app"))
@@ -492,6 +520,7 @@ def test_apply_callflow_flow_follows_real_edges_only():
     assert " -.-> " not in out
 
 
+@pytest.mark.slow
 def test_markdown_export_follows_lang(copy_fixture, index_project, tmp_path):
     """F4 (A3b-P1): báo cáo Markdown nhận `lang` như callflow, không luôn tiếng Anh."""
     store, _, _ = index_project(copy_fixture("polyglot"))
@@ -528,6 +557,7 @@ def test_markdown_vi_translates_negative_community_id_and_more_suffix():
     assert "Community -1" not in out and "more)" not in out
 
 
+@pytest.mark.slow
 def test_markdown_export_translates_other_community_heading(copy_fixture, index_project, tmp_path):
     """E9b-3: docs_app chỉ có cộng đồng -1 ("Khác") — tiêu đề dịch, ID và nhãn giữ nguyên."""
     store, _, _ = index_project(copy_fixture("docs_app"))
@@ -639,6 +669,7 @@ def test_callflow_mermaid_node_label_with_section_name_is_kept():
     assert '"Phục vụ API<br/><small>12 nút</small>"' in out, out
 
 
+@pytest.mark.slow
 def test_export_route_accepts_lang(api, copy_fixture, tmp_path):
     pid = _indexed(api, copy_fixture)
     ok = api.post(f"/v1/projects/{pid}/export",
