@@ -1,7 +1,7 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import { addDataDirOwner, prepareDataDir } from './data-dir'
@@ -9,11 +9,28 @@ import { addDataDirOwner, prepareDataDir } from './data-dir'
 const APP_DIR = join(__dirname, '..')
 const electronPath = require('electron') as string
 
-function bundledNexBinary(): string | null {
+export function bundledNexBinary(): string | null {
   const exe = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
   const candidate = join(APP_DIR, 'build-resources', 'opencode', exe)
   return existsSync(candidate) ? candidate : null
 }
+
+/**
+ * Che thông tin nhạy cảm trước khi đưa vào thông báo lỗi/log CI: đường dẫn home/tmp, token dài, giá trị `KEY=...`
+ * của biến có tên bí mật và header Authorization. Không bao giờ in nguyên env hay stderr thô.
+ */
+export function scrubDiagnostics(text: string): string {
+  let out = text
+  for (const dir of [homedir(), tmpdir(), process.env.RUNNER_TEMP ?? '']) {
+    if (dir && dir.length > 3) out = out.split(dir).join('<dir>')
+  }
+  return out
+    .replace(/(authorization:?\s*(?:basic|bearer)\s+)\S+/gi, '$1<redacted>')
+    .replace(/\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*)=\S+/g, '$1=<redacted>')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '<redacted>')
+}
+
+const MAIN_LOG_LIMIT = 16_000
 
 export const DEFAULT_PROJECT_NAME = 'ng-e2e-project'
 
@@ -55,6 +72,8 @@ export interface E2ESession {
   projectDir: string
   projectPath: string
   projectName: string
+  /** Đuôi stdout/stderr của tiến trình main (đã che bí mật) để chẩn đoán khi sidecar/engine lỗi. */
+  mainLog: () => string
   close: () => Promise<void>
 }
 
@@ -128,6 +147,13 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
   const appPid = app.process().pid
   if (appPid !== undefined) addDataDirOwner(engineDataDir, appPid)
 
+  let mainLogTail = ''
+  const collect = (chunk: Buffer | string) => {
+    mainLogTail = (mainLogTail + chunk.toString()).slice(-MAIN_LOG_LIMIT)
+  }
+  app.process().stdout?.on('data', collect)
+  app.process().stderr?.on('data', collect)
+
   const page = await app.firstWindow()
   page.setDefaultTimeout(30_000)
   await page.waitForLoadState('domcontentloaded')
@@ -150,6 +176,7 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
     projectDir,
     projectPath,
     projectName,
+    mainLog: () => scrubDiagnostics(mainLogTail),
     close: async () => {
       await closeApp(app)
       rmSync(root, { recursive: true, force: true, maxRetries: 3 })

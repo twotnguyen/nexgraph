@@ -5,7 +5,7 @@ import { launchApp } from './helpers'
  * E2E Chủ đề màu (GUI-08 không lặp Tối Tối / Sáng Sáng), Cài đặt các trang, và Giấy phép Markdown (GUI-07).
  */
 // biome-ignore lint/correctness/noEmptyPattern: Playwright yêu cầu destructuring ở tham số đầu.
-test('Chủ đề màu không lặp nhãn, Cài đặt các mục và Giấy phép mã nguồn mở dựng Markdown chuẩn', async ({}) => {
+test('[E2E-SETTINGS] Chủ đề màu không lặp nhãn, Cài đặt các mục và Giấy phép mã nguồn mở dựng Markdown chuẩn', { tag: '@observation' }, async ({}) => {
   const session = await launchApp({ projectName: 'ng-e2e-settings' })
   try {
     const { page } = session
