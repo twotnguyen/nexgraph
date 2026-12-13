@@ -7,10 +7,11 @@
  * Giới hạn 150 lớp như ERD khái niệm; vượt thì lọc theo schema hoặc chọn một lớp để xem vùng lân cận.
  */
 import { Background, Controls, ReactFlow, ReactFlowProvider } from '@xyflow/react'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import type { DbConceptualEntity, DbConceptualRelationship, DbTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
-import { msgText } from '../../../shared/lib/messages'
+import { errorMsg } from '../../../shared/lib/errorText'
+import { msgText, type Message } from '../../../shared/lib/messages'
 import { AutoFit } from '../../../shared/ui/AutoFit'
 import { CanvasState } from '../../../shared/ui/CanvasState'
 import { ConceptualRelEdge } from '../ConceptualRelEdge'
@@ -20,6 +21,7 @@ import { UmlClassNode } from '../UmlClassNode'
 import type { ConceptualBox } from '../lib/conceptualLayout'
 import { CONCEPTUAL_ENTITY_CAP } from '../lib/conceptualView'
 import { buildUmlFlow, layoutUml } from '../lib/umlLayout'
+import { umlToMermaid } from '../lib/umlMermaid'
 import { useConceptualCanvas } from '../lib/useConceptualCanvas'
 
 const umlNodeTypes = { umlClass: UmlClassNode }
@@ -43,27 +45,33 @@ export interface UmlClassModeProps {
   onResetFilters: () => void
 }
 
-function UmlLegend() {
+type CopyState = { kind: 'ok' } | { kind: 'error'; message: Message } | null
+
+function UmlLegend({ copyState, onCopy }: { copyState: CopyState; onCopy: () => void }) {
   return (
     <footer className="db-legend-bar" aria-label={tr('Chú giải UML class')}>
       <span className="db-legend-eyebrow">LEGEND</span>
       <span className="db-legend-item">
         <code>«table»</code>
-        <span>{tr('Lớp = bảng')}</span>
+        <span>{tr('Lớp = bảng, cột kèm kiểu')}</span>
       </span>
-      <span className="db-legend-item">
-        <span>{tr('Cột kèm kiểu; khoá ngoại là đường nối')}</span>
-      </span>
-      <span className="db-legend-item">
+      <span className="db-legend-item" title={tr('Bội số: một, không hoặc một, nhiều')}>
         <code>1 · 0..1 · *</code>
-        <span>{tr('Bội số: một, không hoặc một, nhiều')}</span>
+        <span>{tr('Bội số')}</span>
       </span>
       <span className="db-legend-item">
         <span className="db-legend-line is-set-null" aria-hidden="true" />
-        <span>{tr('Quan hệ N-N suy ra từ bảng trung gian')}</span>
+        <span>{tr('N-N suy ra từ bảng trung gian')}</span>
       </span>
-      <span className="db-legend-item">
-        <span>{tr('Không có phương thức (CSDL không lưu hành vi)')}</span>
+      <span className="db-legend-item" title={tr('Lược đồ CSDL không lưu hành vi nên lớp không có phương thức')}>
+        <span>{tr('Không có phương thức')}</span>
+      </span>
+      {/* Nhãn nút tự đổi thành "Đã sao chép Mermaid" thay vì thêm một dòng trạng thái: chú giải đã chiếm nhiều chỗ của khung vẽ. */}
+      <span className="db-legend-actions" role="status">
+        {copyState?.kind === 'error' && <span className="db-doc-status is-error">{msgText(copyState.message)}</span>}
+        <button type="button" className="db-tool-btn" onClick={onCopy}>
+          {copyState?.kind === 'ok' ? tr('Đã sao chép Mermaid') : tr('Sao chép Mermaid')}
+        </button>
       </span>
     </footer>
   )
@@ -84,6 +92,7 @@ export function UmlClassMode({
   onClearSelection,
   onResetFilters
 }: UmlClassModeProps) {
+  const [copyState, setCopyState] = useState<CopyState>(null)
   const layout = useCallback(
     (entities: readonly DbConceptualEntity[], relationships: readonly DbConceptualRelationship[]) =>
       layoutUml(entities, relationships, tablesById),
@@ -112,6 +121,14 @@ export function UmlClassMode({
   if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={reload} />
   if (layoutError) return <CanvasState kind="error" message={msgText(layoutError)} onRetry={reload} />
   if (!model || !view) return null
+
+  // Chép đúng các lớp đang hiện (sau lọc và giới hạn 150), nhưng đủ cột: cắt 8 dòng chỉ để canvas còn đọc được.
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(umlToMermaid(view.entities, view.relationships, tablesById)).then(
+      () => setCopyState({ kind: 'ok' }),
+      (err: unknown) => setCopyState({ kind: 'error', message: errorMsg(err) })
+    )
+  }
 
   return (
     <div className="db-canvas-area">
@@ -161,7 +178,7 @@ export function UmlClassMode({
           </ReactFlow>
         </ReactFlowProvider>
       )}
-      <UmlLegend />
+      <UmlLegend copyState={copyState} onCopy={handleCopy} />
     </div>
   )
 }

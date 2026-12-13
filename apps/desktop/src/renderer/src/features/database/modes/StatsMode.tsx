@@ -4,9 +4,13 @@
  * một màu mực, chỉ bảng đang chọn dùng màu nhấn. Bấm tên bảng để chọn và mở Inspector như các góc nhìn khác.
  * Số liệu tính trên bảng đang lọc (xem `statsView.ts`).
  */
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { DbRelation, DbTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
+import { errorMsg } from '../../../shared/lib/errorText'
+import { msgText, type Message } from '../../../shared/lib/messages'
+import { statsToMarkdown } from '../lib/statsMarkdown'
+import { statsSections, statsTiles } from '../lib/statsSections'
 import { buildDbStats, type StatsList, type StatsRanking } from '../lib/statsView'
 
 export interface StatsModeProps {
@@ -108,6 +112,14 @@ function ListCard({
 
 export function StatsMode({ tables, relations, selectedTableId, onSelectTable, onResetFilters }: StatsModeProps) {
   const stats = useMemo(() => buildDbStats(tables, relations), [tables, relations])
+  const [copyState, setCopyState] = useState<{ kind: 'ok' } | { kind: 'error'; message: Message } | null>(null)
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(statsToMarkdown(stats)).then(
+      () => setCopyState({ kind: 'ok' }),
+      (err: unknown) => setCopyState({ kind: 'error', message: errorMsg(err) })
+    )
+  }
 
   if (tables.length === 0) {
     return (
@@ -125,16 +137,7 @@ export function StatsMode({ tables, relations, selectedTableId, onSelectTable, o
     )
   }
 
-  const { summary } = stats
-  const tiles: { label: string; value: string }[] = [
-    { label: tr('Bảng'), value: String(summary.tables) },
-    { label: tr('View'), value: String(summary.views) },
-    { label: tr('Cột'), value: String(summary.columns) },
-    { label: tr('Khoá ngoại'), value: String(summary.foreignKeys) },
-    { label: tr('Cột trung bình mỗi bảng'), value: String(summary.avgColumns) },
-    { label: tr('Bảng không có khoá chính'), value: String(summary.withoutPk) },
-    { label: tr('Bảng đứng riêng'), value: String(summary.standalone) }
-  ]
+  const tiles = statsTiles(stats.summary)
   const shared = { selectedTableId, onSelectTable }
 
   return (
@@ -143,6 +146,21 @@ export function StatsMode({ tables, relations, selectedTableId, onSelectTable, o
         <div>
           <h2 className="db-doc-title">{tr('Thống kê lược đồ')}</h2>
           <p className="db-doc-hint">{tr('Số liệu tính trên các bảng đang lọc. Bấm tên bảng để xem chi tiết và liên kết với mã nguồn.')}</p>
+        </div>
+        <div className="db-doc-actions">
+          {copyState?.kind === 'ok' && (
+            <span className="db-doc-status" role="status">
+              {tr('Đã sao chép thống kê')}
+            </span>
+          )}
+          {copyState?.kind === 'error' && (
+            <span className="db-doc-status is-error" role="alert">
+              {msgText(copyState.message)}
+            </span>
+          )}
+          <button type="button" className="db-tool-btn" onClick={handleCopy}>
+            {tr('Sao chép Markdown')}
+          </button>
         </div>
       </header>
       <dl className="db-stats-tiles">
@@ -154,41 +172,27 @@ export function StatsMode({ tables, relations, selectedTableId, onSelectTable, o
         ))}
       </dl>
       <div className="db-stats-grid">
-        <BarsCard
-          title={tr('Bảng nhiều cột nhất')}
-          note={tr('Số cột của mỗi bảng. Bảng quá rộng thường gánh nhiều việc cùng lúc.')}
-          empty={tr('Chưa có bảng nào có cột.')}
-          ranking={stats.mostColumns}
-          {...shared}
-        />
-        <BarsCard
-          title={tr('Được tham chiếu nhiều nhất')}
-          note={tr('Số bảng khác có khoá ngoại trỏ tới bảng này: thường là bảng trung tâm của lược đồ.')}
-          empty={tr('Chưa có khoá ngoại nào nối các bảng trong phạm vi này.')}
-          ranking={stats.mostReferenced}
-          {...shared}
-        />
-        <BarsCard
-          title={tr('Tham chiếu nhiều bảng nhất')}
-          note={tr('Số bảng khác mà bảng này có khoá ngoại trỏ tới: càng nhiều càng phụ thuộc.')}
-          empty={tr('Chưa có khoá ngoại nào nối các bảng trong phạm vi này.')}
-          ranking={stats.mostReferencing}
-          {...shared}
-        />
-        <ListCard
-          title={tr('Bảng đứng riêng')}
-          note={tr('Không có khoá ngoại đi hay đến bảng khác trong phạm vi đang xem.')}
-          empty={tr('Mọi bảng đều nối với ít nhất một bảng khác.')}
-          list={stats.standalone}
-          {...shared}
-        />
-        <ListCard
-          title={tr('Bảng không có khoá chính')}
-          note={tr('Nên kiểm tra: không có khoá chính thì khó xác định từng dòng của bảng.')}
-          empty={tr('Mọi bảng đều có khoá chính.')}
-          list={stats.withoutPk}
-          {...shared}
-        />
+        {statsSections(stats).map((section) =>
+          section.kind === 'bars' ? (
+            <BarsCard
+              key={section.title}
+              title={section.title}
+              note={section.note}
+              empty={section.empty}
+              ranking={section.ranking}
+              {...shared}
+            />
+          ) : (
+            <ListCard
+              key={section.title}
+              title={section.title}
+              note={section.note}
+              empty={section.empty}
+              list={section.list}
+              {...shared}
+            />
+          )
+        )}
       </div>
     </section>
   )

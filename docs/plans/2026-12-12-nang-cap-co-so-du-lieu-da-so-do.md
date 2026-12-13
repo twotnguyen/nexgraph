@@ -3,7 +3,7 @@
 - **Ngày lập kế hoạch:** 2026-12-12
 - **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
 - **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
-- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7), PR-B (#204, mục 10.8), PR-C1 (#205, kèm sửa giao diện #206, mục 10.9) và PR-C2 (#207, mục 10.10) và PR-D (#208, mục 10.11) đã merge; PR-E đã triển khai (mục 10.12)**, đây là PR cuối của kế hoạch. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7), PR-B (#204, mục 10.8), PR-C1 (#205, kèm sửa giao diện #206, mục 10.9) và PR-C2 (#207, mục 10.10) và PR-D (#208, mục 10.11) đã merge; PR-E (#211, mục 10.12) cùng hai sửa giao diện #209 và #210 đã merge; PR-F đã triển khai (mục 10.13)**: đo lại cổng 10.5 trên dự án thật và đóng các việc nhỏ còn thiếu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
 
 ---
 
@@ -519,7 +519,7 @@ Kết quả:
 | Đi DFD | Đạt cổng Sequence **và** ≥ 70% luồng chạm bảng có điểm vào thuộc khối kiến trúc, tính **gộp** các dự án | 26/26 và 3/5 → 29/31 = 94% | **Dự kiến đạt**; riêng PharmaAssis 60%, nên giữ nhánh rơi về thư mục cấp 1 |
 | Dừng | Nếu đo lại sau PR-0 không đạt | | Bỏ Sequence và DFD, chuyển sang PR-E; PR-A, B, C1 không bị ảnh hưởng |
 
-Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mục lại**; các con số trên là ước lượng từ bản thử.
+Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mục lại**; các con số trên là ước lượng từ bản thử. **Đã đo lại ở mục 10.13: cả ba cổng đạt.**
 
 ### 10.6. Kết quả PR-0 đã triển khai (nhánh `feat/db-code-link-coverage`)
 
@@ -788,3 +788,45 @@ Mở Inspector ở cửa sổ 1600×1000 và thu cửa sổ về 1000×700: bả
 **Đã kiểm bằng app Electron thật** (dữ liệu tạm, không mở thư mục mã nguồn): dự án mẫu 16 bảng, thêm bảng `contacts` (`phone1, phone2, address_1, address_2`, cột `JSON`, cột `TEXT[]`) và hai bảng không khoá chính. Thống kê ra **16 bảng, 45 cột, 15 khoá ngoại, 2,8 cột/bảng, 2 bảng không khoá chính, 2 bảng đứng riêng**, khớp lược đồ; `contacts` (8 cột) đứng đầu, `customers` và `orders` được tham chiếu nhiều nhất. UML class vẽ 15 lớp (`order_items` thu thành đường N-N), bản số chỉ có `1`, `0..1`, `*`, kiểu cột đúng (`+id : INTEGER {PK}`, `+tags : TEXT[]`). "Vừa khung" cho zoom **0,37** (16 bảng, chữ vài pixel), "Vừa đọc được" đưa zoom lên **0,9** và đặt `shipment_items` (đang chọn) hoặc `payments` (UML) vào giữa; chưa chọn thì tới bảng nhiều quan hệ nhất. Chẩn đoán liệt kê `nhóm cột lặp «phone»`, `«address»` và "cột chứa nhiều giá trị (JSON hoặc mảng)" ở cuối danh sách. 6 lỗi console đều là cảnh báo nạp phông `data:` của app, không liên quan.
 
 **Chưa kiểm / còn lại:** (a) chưa thử với lược đồ NestJS/Prisma thật; luật chuẩn hoá dựa vào tên và kiểu cột nên kết quả phụ thuộc cách engine đọc kiểu của từng nguồn (SQL, Prisma, ORM). (b) Chưa có xuất Mermaid `classDiagram` cho UML. (c) Thanh chú giải UML vẫn xuống khoảng bốn dòng khi mở Inspector (cửa sổ 1600×1000 có Trợ lý AI), lấy bớt chiều cao khung vẽ. (d) Thông báo xuất vẫn không tự tắt (có từ trước, xem 10.11).
+
+### 10.13. Kết quả PR-F (nhánh `feat/db-plan-closeout`): đo lại cổng và đóng các việc còn thiếu
+
+**Mục tiêu:** sau khi PR-0 đến PR-E đã merge, PR này (1) đo lại cổng đi/dừng của mục 10.5 trên dự án thật, (2) thử các tính năng trên lược đồ NestJS/Prisma và Supabase thật, (3) đóng các việc nhỏ mà 10.11 và 10.12 còn ghi: thông báo xuất không tự tắt, thiếu đường sao chép cho UML và Thống kê, chú giải UML còn quá cao. Chỉ sửa renderer; không đổi engine, API, kênh IPC hay dữ liệu.
+
+**Đo lại cổng 10.5** (engine ở `main` sau PR-E; mỗi dự án được sao chép sang thư mục tạm, bỏ `node_modules`/`.git`/`dist`, lập chỉ mục vào `graph.db` tạm, không ghi gì vào dự án gốc):
+
+| Dự án | Bảng | Bảng có liên kết mã | Luồng | Luồng chạm bảng | Điểm vào thuộc khối kiến trúc |
+|---|---|---|---|---|---|
+| `ecommerce-backend-nestjs` | 20 | 18 (90%) | 169 | 38 | 38/38 |
+| `VoDong_PharmaAssis` | 100 | 19 (19%) | 36 | 5 | 3/5 (60%) |
+| `demo_ecommerce_prisma` | 19 | 2 (11%) | 150 | 2 | 2/2 |
+| Dự án thứ ba (Supabase/Postgres) | 79 | 56 (71%) | 325 | 211 | 211/211 |
+| `filmvodong` | 0 | không có CSDL (giao diện Vite) | 1 | 0 | |
+| `XIANGQI` | 0 | không có lược đồ SQL/ORM được nhận ra | 58 | 0 | |
+
+- **CRUD (≥ 50% bảng của `ecommerce-backend-nestjs`): 18/20 = 90%, đạt**, đúng bằng số đo ở 10.6.
+- **Sequence (≥ 3 luồng chạm bảng ở ≥ 2 dự án): 38, 5 và 211 luồng ở ba dự án, đạt.** Dự án thứ ba mà 10.6 còn thiếu nay đã có (Supabase, lập chỉ mục lần đầu).
+- **DFD (≥ 70% luồng chạm bảng có điểm vào thuộc khối): gộp 254/256 = 99%, đạt**; riêng PharmaAssis vẫn 60% nên giữ nhánh rơi về thư mục cấp 1.
+- **Hai kết quả thấp, không làm hỏng cổng nhưng đáng biết.** `demo_ecommerce_prisma` chỉ nối được 2/19 bảng vì các dịch vụ kế thừa `PrismaBaseService<'cartItem'>` và gọi `this.client.findUnique(...)`, trong đó `client` trả về `prismaService[this.model]`: tên model nằm ở tham số kiểu và đối số `super(...)` chứ không nằm ở chỗ gọi, nên bộ nhận diện dựa trên `<đối tượng>.<model>.<thao tác>` không thấy. Đây là mẫu "dịch vụ nền dùng chung" rất phổ biến ở NestJS; chưa làm trong PR này vì cần thêm một luật nhận diện riêng cho engine. `VoDong_PharmaAssis` chỉ chạm 19/100 bảng; chưa điều tra xem phần còn lại là bảng thật sự không được mã dùng hay là mẫu truy cập chưa được nhận ra.
+
+**Luật chuẩn hoá `info` (mục 10.12) trên lược đồ thật:** bốn dự án có lược đồ cho 2, 4, 2 và 16 gợi ý, **toàn bộ là `non_atomic_column`** (cột JSON/JSONB như `metadata`, `audit` hay tải trọng thanh toán) và **không có gợi ý `repeating_columns` nào**, nên không thấy dương tính giả. Một hạn chế: ở dự án Supabase, ít nhất 9 trong 16 gợi ý là bảng của schema `auth` do nền tảng quản lý, người dùng không sửa được. Gợi ý chỉ ở mức `info` và lọc bỏ được bằng bộ lọc schema, nên giữ nguyên; nếu gây phiền thì có thể bỏ qua các schema do nền tảng quản lý ở một PR sau.
+
+**Việc đã làm (chỉ renderer):**
+
+| Việc | Cách làm |
+|---|---|
+| Xuất UML thành Mermaid | `lib/umlMermaid.ts`: `classDiagram`, lớp `<<table>>`/`<<view>>`, thuộc tính `+kiểu tên` (khoá chính thêm `PK`), đường nối `Cha "1" -- "*" Con : cột` và N-N nét đứt `A "*" .. "*" B`. In **đủ cột** (canvas cắt 8 dòng chỉ để đọc được), đúng các lớp đang hiện sau lọc. Định danh được làm sạch cho Mermaid (`NUMERIC(10,2)` thành `NUMERIC_10_2`, `TEXT[]` thành `TEXT_array`), tên gốc giữ làm nhãn; trùng tên khác schema được tách; đường nối tới lớp bị lọc bỏ qua. Nút **Sao chép Mermaid** nằm trong chú giải UML |
+| Sao chép Thống kê | `lib/statsMarkdown.ts` + `lib/statsSections.ts` (một bộ tiêu đề, ghi chú, câu "trống" dùng chung cho màn hình và Markdown): bảng chỉ số, mỗi thẻ một đề mục, giữ giới hạn top 10 kèm "Hiện x/y bảng.". Nút **Sao chép Markdown** ở đầu góc nhìn, theo phạm vi đang lọc |
+| Thông báo xuất tự tắt | Thông báo thành công và thông tin tự tắt sau **10 giây**; **thông báo lỗi không tự tắt**; rê chuột hoặc đưa tiêu điểm bàn phím vào thì tạm dừng, rời ra thì chạy lại, nên kịp bấm "Mở thư mục" hay "Sao chép nội dung" |
+| Chú giải UML gọn hơn | Bỏ câu thừa, giải thích bội số chuyển sang tooltip, nhãn nút tự đổi thành "Đã sao chép Mermaid" thay vì thêm một dòng trạng thái |
+| **Sửa lỗi có sẵn:** menu Xuất bị Inspector che | Thanh công cụ có `z-index: 6` còn Inspector `8`, mà menu Xuất nằm trong thanh công cụ, nên khi Inspector đang mở (đã chọn một bảng) thì menu hiện sau Inspector và **không bấm được**. Nay thanh công cụ là `20` (vẫn thấp hơn thông báo `35`). Lỗi này lộ ra khi chạy app thật để thử thông báo tự tắt |
+
+**Khác với plan (đều có lý do):** (1) Mermaid `classDiagram` là **sao chép vào clipboard**, không ghi tệp qua menu xuất như `erDiagram`: toàn bộ dữ liệu đã có ở renderer nên không cần kênh IPC hay endpoint mới. (2) Chưa chạy bộ phân tích Mermaid thật trên kết quả: bản nhúng trong repo không có, và việc nạp thư viện Mermaid từ mạng để thử bị từ chối trong môi trường làm việc; cú pháp bám đúng tài liệu Mermaid (`class A["nhãn"] {…}`, `A "1" -- "*" B : nhãn`, `..` cho nét đứt) nhưng **chưa được máy xác nhận**; nếu dán vào Mermaid mà lỗi thì sửa ở `umlMermaid.ts` kèm test.
+
+**Kiểm chứng:** `lib/umlMermaid.test.ts` (15 test: làm sạch kiểu và tên, bản số cha/con đúng phía, N-N nét đứt, đủ cột, kiểu chưa biết, tên lạ/trùng/bắt đầu bằng số, nháy kép, nhãn có dấu hai chấm, đường nối tới lớp bị lọc), `lib/statsMarkdown.test.ts` (8 test: bảng chỉ số, xếp hạng, danh sách, thẻ rỗng, cắt top 10, escape `|`), `DatabaseView.statsuml.test.tsx` (+11 test: sao chép Markdown/Mermaid, theo phạm vi lọc, clipboard bị chặn; thông báo tự tắt, dừng khi rê chuột và khi có tiêu điểm, lỗi không tự tắt, thông báo sau không kẹt ở trạng thái tạm dừng) và `dbModeBar.css.test.ts` (+3 test thứ tự chồng lớp). **Kiểm đột biến: 29 đột biến (28 logic và 1 CSS), bắt được hết.**
+
+**Cả bộ test trên Windows cục bộ:** desktop 2502 đạt, 26 lỗi: 16 lỗi quen thuộc do Windows không cho tạo symlink (EPERM; chạy riêng vẫn lỗi như cũ) và 10 lỗi hết giờ chỉ khi chạy song song toàn bộ (9 tệp, `DatabaseView.test` và các test git; chạy riêng 111/111 xanh). Engine không đổi nên giữ kết quả 10.12 (2004 đạt, 12 lỗi quen thuộc của Windows). `pnpm typecheck`, `pnpm lint` (Biome `--error-on-warnings`, ruff, mypy), `pnpm rules:strict` (0 vi phạm) và `CHECK_I18N=1` các test `keys`, `plural` xanh.
+
+**Đã kiểm bằng app Electron thật** (dữ liệu tạm, không mở thư mục mã nguồn): Sao chép Mermaid ra 89 dòng bắt đầu bằng `classDiagram`; Sao chép Markdown của Thống kê ra 81 dòng; thông báo xuất **tự tắt sau 10,2 giây**, rê chuột 12 giây thì **vẫn còn**, rời chuột thì tắt sau 10,2 giây; menu Xuất bấm được khi Inspector đang mở (trước khi sửa thì bị che). Chú giải UML cao **67px (2 dòng) khi không mở Inspector và 90px (3 dòng) khi mở Inspector và Trợ lý AI**, trước đó 112px (4 dòng). 6 lỗi console đều là cảnh báo nạp phông `data:` có sẵn.
+
+**Còn lại sau PR này:** (a) luật nhận diện mẫu "dịch vụ nền dùng chung" (`PrismaBaseService<'model'>`) để nối mã với bảng ở các dự án NestJS/Prisma kiểu đó; (b) kiểm cú pháp Mermaid bằng bộ phân tích thật; (c) chưa thử dự án có hơn 1000 luồng (lớn nhất đã thử: 325 luồng); (d) DFD nhiều cấp và luật chuẩn hoá 2NF/3NF vẫn chưa làm theo đúng quyết định ở 10.11 và 10.12 (cần thêm dữ liệu thật hay suy luận nghiệp vụ, heuristic dễ gợi ý sai); (e) có thể bỏ qua các schema do nền tảng quản lý (như `auth` của Supabase) khỏi luật chuẩn hoá.
