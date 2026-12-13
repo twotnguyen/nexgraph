@@ -42,6 +42,8 @@ export interface DatabaseViewProps {
 }
 
 const PAPER_STORAGE_KEY = 'nexgraph.db.paperMode'
+/** Thời gian thông báo xuất (thành công hoặc thông tin) tự tắt; thông báo lỗi không tự tắt. */
+const TOAST_TIMEOUT_MS = 10_000
 
 const SUPPORTED_SOURCES = [
   'SQL DDL / Migrations',
@@ -122,6 +124,19 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     | { kind: 'error'; message: Message }
     | null
   >(null)
+
+  // Thông báo xuất tự tắt sau 10 giây (lỗi thì giữ cho tới khi bấm ×); rê chuột hay đưa tiêu điểm vào thì tạm dừng
+  // để người dùng kịp bấm "Mở thư mục" hay "Sao chép nội dung".
+  const [toastPaused, setToastPaused] = useState(false)
+  useEffect(() => {
+    if (!exportToast) {
+      setToastPaused(false)
+      return
+    }
+    if (exportToast.kind === 'error' || toastPaused) return
+    const timer = window.setTimeout(() => setExportToast(null), TOAST_TIMEOUT_MS)
+    return () => window.clearTimeout(timer)
+  }, [exportToast, toastPaused])
 
   const [reindexing, setReindexing] = useState(false)
   const [reindexError, setReindexError] = useState<Message | null>(null)
@@ -705,6 +720,10 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         <div
           className={`db-toast${exportToast.kind === 'error' ? ' is-error' : ''}`}
           role={exportToast.kind === 'error' ? 'alert' : 'status'}
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          onFocus={() => setToastPaused(true)}
+          onBlur={() => setToastPaused(false)}
         >
           <div className="db-toast-body">
             {exportToast.kind === 'ok' ? (

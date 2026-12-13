@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type {
@@ -375,5 +375,183 @@ describe('DatabaseView: gợi ý chuẩn hoá trong Chẩn đoán', () => {
     await userEvent.click(screen.getByRole('button', { name: /Chẩn đoán/ }))
     expect(await screen.findByText('Bảng public.Audit có nhóm cột lặp «msg»')).toBeInTheDocument()
     expect(screen.getByText('Các cột `msg1`, `msg2` cùng tên gốc.')).toBeInTheDocument()
+  })
+})
+
+function stubClipboard(writeText: (text: string) => Promise<void>) {
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+}
+
+describe('DatabaseView: sao chép Markdown và Mermaid để đưa vào báo cáo', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  it('Thống kê: nút Sao chép Markdown chép đúng số liệu đang hiện và báo đã chép', async () => {
+    const writeText = vi.fn(async () => {})
+    stubClipboard(writeText)
+    mount('stats')
+    await screen.findByRole('region', { name: 'Thống kê lược đồ' })
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép Markdown' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+    const text = (writeText.mock.calls[0] as unknown as [string])[0]
+    expect(text.startsWith('## Thống kê lược đồ\n')).toBe(true)
+    expect(text).toContain('| Bảng | 5 |')
+    expect(text).toContain('| Khoá ngoại | 3 |')
+    expect(text).toContain('### Bảng nhiều cột nhất')
+    expect(await screen.findByText('Đã sao chép thống kê')).toBeInTheDocument()
+  })
+
+  it('Thống kê: bản chép theo phạm vi đang lọc, không phải toàn lược đồ', async () => {
+    const writeText = vi.fn(async () => {})
+    stubClipboard(writeText)
+    mount('stats')
+    await screen.findByRole('region', { name: 'Thống kê lược đồ' })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), { target: { value: 'Order' } })
+    await waitFor(() => expect(tiles().Bảng).toBe('2'))
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép Markdown' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalled())
+    const text = (writeText.mock.calls[0] as unknown as [string])[0]
+    expect(text).toContain('| Bảng | 2 |')
+    expect(text).not.toContain('| Bảng | 5 |')
+  })
+
+  it('Thống kê: clipboard bị chặn thì báo lỗi, không báo đã chép', async () => {
+    stubClipboard(vi.fn(async () => Promise.reject(new Error('clipboard bị chặn'))))
+    mount('stats')
+    await screen.findByRole('region', { name: 'Thống kê lược đồ' })
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép Markdown' }))
+    expect(await screen.findByText(/clipboard bị chặn/)).toBeInTheDocument()
+    expect(screen.queryByText('Đã sao chép thống kê')).toBeNull()
+  })
+
+  it('UML class: nút Sao chép Mermaid chép classDiagram của các lớp đang hiện, đủ cột kèm kiểu', async () => {
+    const writeText = vi.fn(async () => {})
+    stubClipboard(writeText)
+    mount('uml')
+    await screen.findByText('Order')
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép Mermaid' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+    const text = (writeText.mock.calls[0] as unknown as [string])[0]
+    expect(text.startsWith('classDiagram\n')).toBe(true)
+    expect(text).toContain('  class User {\n    <<table>>\n    +uuid id PK\n    +varchar_255 email\n  }')
+    expect(text).toContain('  User "1" -- "*" Order : userID')
+    expect(text).toContain('  Order "*" .. "*" Tag : OrderTag')
+    // Khoá ngoại là đường nối nên không lặp thành thuộc tính của lớp.
+    expect(text).not.toMatch(/\+\w+ userID/)
+    expect(await screen.findByText('Đã sao chép Mermaid')).toBeInTheDocument()
+  })
+
+  it('UML class: lọc bớt lớp thì bản chép cũng bớt theo, đường nối tới lớp bị lọc biến mất', async () => {
+    const writeText = vi.fn(async () => {})
+    stubClipboard(writeText)
+    mount('uml')
+    await screen.findByText('Order')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), { target: { value: 'Audit' } })
+    await waitFor(() => expect(document.querySelectorAll('.db-uml-node').length).toBe(1))
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép Mermaid' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalled())
+    const text = (writeText.mock.calls[0] as unknown as [string])[0]
+    expect(text).toContain('class Audit {')
+    expect(text).not.toContain('class Order')
+    expect(text).not.toContain('--')
+  })
+
+  it('UML class: clipboard bị chặn thì báo lỗi', async () => {
+    stubClipboard(vi.fn(async () => Promise.reject(new Error('không ghi được clipboard'))))
+    mount('uml')
+    await screen.findByText('Order')
+    await userEvent.click(screen.getByRole('button', { name: 'Sao chép Mermaid' }))
+    expect(await screen.findByText(/không ghi được clipboard/)).toBeInTheDocument()
+    expect(screen.queryByText('Đã sao chép Mermaid')).toBeNull()
+  })
+})
+
+describe('DatabaseView: thông báo xuất tự tắt', () => {
+  const TIMEOUT = 10_000
+  const armed = new Map<number, () => void>()
+
+  // Chặn riêng đồng hồ 10 giây của thông báo để điều khiển được thời điểm tắt mà không phải chờ thật hay dùng giả lập đồng hồ toàn cục.
+  function interceptToastTimer() {
+    armed.clear()
+    let nextId = 90_000
+    const realSet = window.setTimeout.bind(window)
+    const realClear = window.clearTimeout.bind(window)
+    vi.spyOn(window, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === TIMEOUT) {
+        nextId += 1
+        armed.set(nextId, fn)
+        return nextId
+      }
+      return realSet(fn, ms, ...rest)
+    }) as unknown as typeof window.setTimeout)
+    vi.spyOn(window, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (id !== undefined && armed.has(id)) {
+        armed.delete(id)
+        return
+      }
+      realClear(id)
+    }) as typeof window.clearTimeout)
+  }
+
+  async function exportMarkdown(over: Record<string, unknown> = {}) {
+    interceptToastTimer()
+    mount('stats', over)
+    await screen.findByRole('region', { name: 'Thống kê lược đồ' })
+    await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /Tài liệu Markdown/ }))
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    armed.clear()
+  })
+
+  it('thông báo thành công tự tắt sau 10 giây', async () => {
+    await exportMarkdown()
+    expect(await screen.findByText('Đã xuất tài liệu Markdown')).toBeInTheDocument()
+    expect(armed.size).toBe(1)
+    act(() => {
+      for (const fn of armed.values()) fn()
+    })
+    await waitFor(() => expect(screen.queryByText('Đã xuất tài liệu Markdown')).toBeNull())
+  })
+
+  it('rê chuột vào thông báo thì dừng đồng hồ, rời ra thì chạy lại', async () => {
+    await exportMarkdown()
+    const toast = (await screen.findByText('Đã xuất tài liệu Markdown')).closest('.db-toast') as HTMLElement
+    expect(armed.size).toBe(1)
+    fireEvent.mouseEnter(toast)
+    await waitFor(() => expect(armed.size).toBe(0))
+    fireEvent.mouseLeave(toast)
+    await waitFor(() => expect(armed.size).toBe(1))
+  })
+
+  it('đưa tiêu điểm bàn phím vào nút trong thông báo cũng dừng đồng hồ', async () => {
+    await exportMarkdown()
+    const toast = (await screen.findByText('Đã xuất tài liệu Markdown')).closest('.db-toast') as HTMLElement
+    fireEvent.focus(toast)
+    await waitFor(() => expect(armed.size).toBe(0))
+    fireEvent.blur(toast)
+    await waitFor(() => expect(armed.size).toBe(1))
+  })
+
+  it('thông báo lỗi không tự tắt', async () => {
+    await exportMarkdown({ export: vi.fn(async () => Promise.reject(new Error('đĩa đầy'))) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('đĩa đầy')
+    expect(armed.size).toBe(0)
+  })
+
+  it('thông báo mới sau khi tắt lại có đồng hồ riêng, không bị kẹt ở trạng thái tạm dừng', async () => {
+    await exportMarkdown()
+    const toast = (await screen.findByText('Đã xuất tài liệu Markdown')).closest('.db-toast') as HTMLElement
+    fireEvent.mouseEnter(toast)
+    await waitFor(() => expect(armed.size).toBe(0))
+    await userEvent.click(screen.getByRole('button', { name: 'Đóng thông báo' }))
+    await waitFor(() => expect(screen.queryByText('Đã xuất tài liệu Markdown')).toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /Tài liệu Markdown/ }))
+    expect(await screen.findByText('Đã xuất tài liệu Markdown')).toBeInTheDocument()
+    await waitFor(() => expect(armed.size).toBe(1))
   })
 })
