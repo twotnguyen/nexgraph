@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { isAbsolute, join, parse, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 
 /**
  * Quản lý `NEXGRAPH_E2E_DATA_DIR` — thư mục dữ liệu engine dùng lại giữa các lượt E2E.
@@ -9,7 +9,9 @@ import { isAbsolute, join, parse, relative, resolve } from 'node:path'
  * Mỗi lượt phải bắt đầu từ trạng thái sạch, nhưng biến này do người chạy đặt nên có thể trỏ nhầm vào thư mục
  * thật: chỉ xoá khi thư mục là thư mục con thật sự của thư mục tạm **hoặc** có marker do chính E2E ghi ở lượt
  * trước; gốc ổ đĩa, home và chính thư mục tạm thì luôn từ chối. Trước khi xoá còn chờ tiến trình của lượt trước
- * còn giữ khoá SQLite thì `rmSync` trên Windows sẽ `EBUSY/EPERM`.
+ * còn giữ khoá SQLite thì `rmSync` trên Windows sẽ `EBUSY/EPERM`. Cũng chờ PID của Nex sidecar
+ * (`opencode serve`, đọc từ `<user-data|user>/nex/pids/*.json` cạnh dataDir) vì sidecar sống sót sẽ gây lỗi
+ * `sqlite-locked-or-migration` ở lượt sau.
  */
 export const DATA_DIR_MARKER = '.nexgraph-e2e-data-dir.json'
 
@@ -116,11 +118,44 @@ export function enginePids(dataDir: string): number[] {
   return found
 }
 
+const MAX_SIDECAR_RECORDS = 50
+
+/**
+ * PID của Nex sidecar (`opencode serve`) còn sống từ lượt trước. Sidecar có HOME nằm dưới userDataDir (thư mục anh
+ * em của dataDir: `user-data` hoặc `user`) và ghi bản ghi `{pid}` vào `nex/pids/*.json`. Chỉ dùng fs (an toàn trên
+ * Windows); thiếu thư mục/tệp hoặc JSON hỏng thì bỏ qua. Không kill gì cả.
+ */
+export function nexSidecarPids(dataDir: string): number[] {
+  const parent = dirname(resolve(dataDir))
+  const found: number[] = []
+  for (const sibling of ['user-data', 'user']) {
+    try {
+      const pidsDir = join(parent, sibling, 'nex', 'pids')
+      const files = readdirSync(pidsDir)
+        .filter((name) => name.endsWith('.json'))
+        .slice(0, MAX_SIDECAR_RECORDS)
+      for (const name of files) {
+        try {
+          const raw = JSON.parse(readFileSync(join(pidsDir, name), 'utf8')) as { pid?: unknown }
+          if (typeof raw.pid === 'number' && Number.isInteger(raw.pid) && raw.pid > 1 && isAlive(raw.pid)) {
+            found.push(raw.pid)
+          }
+        } catch {
+          // tệp hỏng/biến mất giữa chừng: bỏ qua
+        }
+      }
+    } catch {
+      // thư mục không tồn tại: bỏ qua
+    }
+  }
+  return found
+}
+
 async function waitForPreviousRun(dataDir: string, timeoutMs: number): Promise<void> {
   const pids = readDataDirMarker(dataDir)?.pids ?? []
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const holders = [...new Set([...pids.filter(isAlive), ...enginePids(dataDir)])]
+    const holders = [...new Set([...pids.filter(isAlive), ...enginePids(dataDir), ...nexSidecarPids(dataDir)])]
     if (holders.length === 0) return
     if (Date.now() >= deadline) {
       throw new Error(

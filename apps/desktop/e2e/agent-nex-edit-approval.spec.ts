@@ -14,6 +14,8 @@ test('[E2E-NEX-EDIT] Nex Sửa: duyệt, từ chối và hoàn tác checkpoint',
     await openAndIndexProject(session)
     const { page, projectDir } = session
     const composer = await openAgentComposer(page)
+    // Kích hoạt lazy-start nạp cấu hình (đúng như kịch bản trích dẫn): chỉ bấm vào ô chat mới hiện nhãn model thật.
+    await composer.click()
     await expect(composer).toBeEnabled()
     await expect(page.locator('aside.agent-panel')).not.toContainText('Chưa chọn model')
     await expect(page.locator('aside.agent-panel .agent-composer-actions .agent-model, aside.agent-panel .agent-composer-actions .agent-model-select')).toContainText('e2e-model', { timeout: 30_000 })

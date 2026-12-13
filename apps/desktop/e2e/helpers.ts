@@ -154,19 +154,26 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
   app.process().stdout?.on('data', collect)
   app.process().stderr?.on('data', collect)
 
-  const page = await app.firstWindow()
-  page.setDefaultTimeout(30_000)
-  await page.waitForLoadState('domcontentloaded')
+  let page: Page
+  try {
+    page = await app.firstWindow()
+    page.setDefaultTimeout(30_000)
+    await page.waitForLoadState('domcontentloaded')
 
-  await expect
-    .poll(
-      () =>
-        page.evaluate(async () =>
-          (window as unknown as { nexgraph: NexGraphApi }).nexgraph.engine.status().then((s) => s.state)
-        ),
-      { timeout: 120_000, intervals: [500] }
-    )
-    .toBe('ready')
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () =>
+            (window as unknown as { nexgraph: NexGraphApi }).nexgraph.engine.status().then((s) => s.state)
+          ),
+        { timeout: 120_000, intervals: [500] }
+      )
+      .toBe('ready')
+  } catch (error) {
+    // Không để app/sidecar mồ côi và thư mục tạm khi launch thất bại sau electron.launch; ném lại đúng lỗi gốc.
+    try { await closeApp(app) } finally { rmSync(root, { recursive: true, force: true, maxRetries: 3 }) }
+    throw error
+  }
 
   return {
     app,

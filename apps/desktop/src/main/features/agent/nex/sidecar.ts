@@ -19,6 +19,26 @@ const READY_POLL_MS = 100
 const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 3000
 const WIN_TERMINATE_TIMEOUT_MS = 5_000
+const GROUP_EMPTY_TIMEOUT_MS = 2_000
+const GROUP_EMPTY_POLL_MS = 25
+
+/**
+ * Chờ nhóm tiến trình POSIX `pid` trống (`kill(-pid, 0)` báo ESRCH) tối đa `timeoutMs`, thăm dò mỗi 25ms.
+ * Không bao giờ ném lỗi; hết hạn thì trả về để stop() không treo.
+ */
+async function waitForProcessGroupEmpty(pid: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    try {
+      process.kill(-pid, 0)
+    } catch (error) {
+      // ESRCH: nhóm đã trống. Lỗi khác EPERM là bất thường: thôi chờ thay vì quay vô hạn.
+      if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') return
+    }
+    if (Date.now() >= deadline) return
+    await new Promise<void>((resolve) => setTimeout(resolve, GROUP_EMPTY_POLL_MS))
+  }
+}
 /**
  * Tên tệp phụ trong thư mục cấu hình: không bắt đầu bằng dấu chấm (chặn `..`), không dấu phân cách, trừ
  * đúng một tiền tố `plugins/` (OpenCode chỉ nạp plugin cục bộ từ thư mục này).
@@ -433,8 +453,24 @@ export class NexSidecar {
       clearTimeout(timer)
       if (onExit) child.removeListener('exit', onExit)
     }
-    // Sidecar có thể đã thoát nhưng worker cùng nhóm vẫn bỏ qua SIGTERM.
-    try { process.kill(-pid, 'SIGKILL') } catch { /* nhóm đã trống */ }
+    // Wrapper (leader nhóm) có thể thoát trước khi tiến trình opencode thật chết (wrapper chỉ chuyển SIGTERM
+    // cho con trực tiếp rồi process.exit sau ~1.5s), để lại survivor trong nhóm không còn leader. Một lần
+    // SIGKILL có thể đua với dọn dẹp lúc wrapper thoát hoặc bỏ sót survivor, nên gửi SIGKILL cả nhóm lặp lại
+    // mỗi 50ms cho tới khi nhóm trống (ESRCH), tối đa GROUP_EMPTY_TIMEOUT_MS kể từ lúc leader thoát, để
+    // không còn worker giữ khoá SQLite WAL khi lần spawn kế tiếp bắt đầu và stop() không treo.
+    const groupDeadline = Date.now() + GROUP_EMPTY_TIMEOUT_MS
+    while (true) {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch (error) {
+        // ESRCH: nhóm đã trống. EPERM: chưa thể kill, tiếp tục thử cho tới hạn.
+        if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') break
+      }
+      if (Date.now() >= groupDeadline) break
+      await new Promise<void>((resolve) => setTimeout(resolve, 50))
+    }
+    // Kiểm tra lần cuối (không chờ thêm, giữ nguyên giới hạn thời gian).
+    await waitForProcessGroupEmpty(pid, 0)
   }
 
   /** Chờ dòng `server listening on …` hoặc tiến trình thoát/lỗi spawn. */

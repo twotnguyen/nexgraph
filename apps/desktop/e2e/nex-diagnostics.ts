@@ -50,33 +50,52 @@ export const formatNexChildReport = (r: NexChildReport): string =>
 
 /**
  * Mã wrapper (CommonJS) đặt thay `NEX_OPENCODE_BIN`: chạy ĐÚNG binary thật với cùng argv/env mà app truyền,
- * chuyển tiếp stdout/stderr nguyên vẹn, ghi stderr thô vào tệp tạm (chỉ đọc bởi test, bị xoá sau test, KHÔNG in)
- * và ghi exit code/signal khi con thoát. Không đổi hành vi của binary.
+ * chuyển tiếp stdout/stderr nguyên vẹn, giữ đuôi stderr (≤ 64 KiB) CHỈ trong bộ nhớ của wrapper để phân loại,
+ * rồi khi con đóng (sự kiện `close`, pipe đã xả hết) chỉ ghi JSON đã sanitize {pid, code, signal, lifetimeMs,
+ * stderrBytes, category}. Không bao giờ ghi stderr thô ra đĩa. Không đổi hành vi của binary.
  */
 export function nexWrapperSource(shebang: string, realBin: string, diagDir: string): string {
+  const rules = JSON.stringify(CATEGORY_RULES.map(([category, pattern]) => [category, pattern.source, pattern.flags]))
   return `${shebang}
 'use strict'
 const { spawn } = require('node:child_process')
-const { appendFileSync, writeFileSync } = require('node:fs')
+const { writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const REAL = ${JSON.stringify(realBin)}
 const DIR = ${JSON.stringify(diagDir)}
+const RULES = ${rules}.map(([category, source, flags]) => [category, new RegExp(source, flags)])
 const LIMIT = 65536
 const startedAt = Date.now()
-let written = 0
+let tail = Buffer.alloc(0)
+let stderrBytes = 0
+let done = false
+const classify = (text) => {
+  if (!text.trim()) return 'empty-stderr'
+  for (const [category, pattern] of RULES) if (pattern.test(text)) return category
+  return 'unclassified'
+}
 const child = spawn(REAL, process.argv.slice(2), { stdio: ['ignore', 'pipe', 'pipe'], env: process.env, windowsHide: true })
 child.stdout.on('data', (c) => { process.stdout.write(c) })
 child.stderr.on('data', (c) => {
   process.stderr.write(c)
-  if (written < LIMIT) { written += c.length; try { appendFileSync(join(DIR, 'stderr-' + process.pid + '.log'), c) } catch {} }
+  stderrBytes += c.length
+  tail = Buffer.concat([tail, c])
+  if (tail.length > LIMIT) tail = tail.subarray(tail.length - LIMIT)
 })
-for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { try { child.kill(s) } catch {} })
+for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => {
+  try { child.kill(s) } catch {}
+  // Con không đóng kịp thì wrapper tự thoát (qua finish, có done-guard) để không mồ côi giữ pipe/port/SQLite.
+  setTimeout(() => finish(null, s), 1500).unref()
+})
 const finish = (code, signal) => {
-  try { writeFileSync(join(DIR, 'exit-' + process.pid + '.json'), JSON.stringify({ pid: process.pid, code, signal, lifetimeMs: Date.now() - startedAt })) } catch {}
+  if (done) return
+  done = true
+  const category = classify(tail.toString('utf8'))
+  try { writeFileSync(join(DIR, 'exit-' + process.pid + '.json'), JSON.stringify({ pid: process.pid, code, signal, lifetimeMs: Date.now() - startedAt, stderrBytes, category })) } catch {}
   process.exit(code === null ? 1 : code)
 }
 child.on('error', () => finish(127, null))
-child.on('exit', (code, signal) => finish(code, signal))
+child.on('close', (code, signal) => finish(code, signal))
 `
 }
 
@@ -95,21 +114,20 @@ export function readNexChildReports(diagDir: string | null): NexChildReport[] {
   if (!diagDir || !existsSync(diagDir)) return []
   const pids = new Set<number>()
   for (const name of readdirSync(diagDir)) {
-    const m = /^(?:stderr|exit)-(\d+)\.(?:log|json)$/.exec(name)
+    const m = /^exit-(\d+)\.json$/.exec(name)
     if (m) pids.add(Number(m[1]))
   }
+  const known = new Set<string>([...CATEGORY_RULES.map(([category]) => category), 'empty-stderr', 'unclassified'])
   return [...pids].sort((a, b) => a - b).map((pid) => {
-    let exit: { code?: number | null; signal?: string | null; lifetimeMs?: number } = {}
-    let stderr = ''
+    let exit: { code?: number | null; signal?: string | null; lifetimeMs?: number; stderrBytes?: number; category?: string } = {}
     try { exit = JSON.parse(readFileSync(join(diagDir, `exit-${pid}.json`), 'utf8')) } catch { /* chưa thoát hoặc bị kill */ }
-    try { stderr = readFileSync(join(diagDir, `stderr-${pid}.log`), 'utf8') } catch { /* không có stderr */ }
     return {
       pid,
       exitCode: typeof exit.code === 'number' ? exit.code : null,
       signal: typeof exit.signal === 'string' ? exit.signal : null,
       lifetimeMs: typeof exit.lifetimeMs === 'number' ? exit.lifetimeMs : null,
-      stderrBytes: Buffer.byteLength(stderr),
-      category: classifyNexFailure(stderr)
+      stderrBytes: typeof exit.stderrBytes === 'number' ? exit.stderrBytes : 0,
+      category: typeof exit.category === 'string' && known.has(exit.category) ? (exit.category as NexFailureCategory) : classifyNexFailure('')
     }
   })
 }

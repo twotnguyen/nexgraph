@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { spawn, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import http, { type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -203,8 +203,8 @@ export async function snapshotAgentAlerts(page: Page): Promise<string[]> {
 }
 
 /**
- * Chẩn đoán đã sanitize của sidecar Nex: loại lỗi + exit/signal (wrapper POSIX), hoặc — khi không có wrapper
- * (Windows) — chạy lại đúng binary trên bản sao cấu hình/HOME app đã sinh để lấy loại lỗi. Không in stderr thô.
+ * Chẩn đoán đã sanitize của sidecar Nex: loại lỗi + exit/signal (wrapper POSIX). Khi không có wrapper (Windows)
+ * chỉ trả ghi chú ngắn kèm số tệp PID đang hoạt động; KHÔNG chạy lại binary trên bản sao trạng thái app.
  */
 async function nexSidecarDiagnostics(session: E2ESession): Promise<string> {
   const dir = diagDirs.get(session) ?? null
@@ -212,12 +212,7 @@ async function nexSidecarDiagnostics(session: E2ESession): Promise<string> {
     const reports = readNexChildReports(dir)
     return reports.length > 0 ? reports.map(formatNexChildReport).join('\n') : '(wrapper không ghi nhận tiến trình sidecar nào)'
   }
-  try {
-    const replay = await replayNexOnAppState(session.userDataDir, session.projectDir)
-    return `replay trên cấu hình app đã sinh: ${replay}`
-  } catch (error) {
-    return `không chẩn đoán được: ${scrubDiagnostics(error instanceof Error ? error.message : String(error)).slice(0, 200)}`
-  }
+  return `(chẩn đoán wrapper không khả dụng trên nền tảng này; số tệp PID sidecar đang hoạt động: ${activeNexPidFiles(session.userDataDir).length})`
 }
 
 /**
@@ -350,27 +345,5 @@ async function runNexServe(
     return { listening: false, elapsedMs: Date.now() - startedAt, version, summary: `${state}; stderr=${Buffer.byteLength(err)}B loại=${category}` }
   } finally {
     stop()
-  }
-}
-
-/**
- * Chẩn đoán khi không có wrapper (Windows): chạy lại đúng binary trên BẢN SAO HOME + cấu hình Nex mà app vừa sinh
- * (không đụng thư mục thật, không mồi cache trước assertion vì chỉ chạy sau khi test đã thất bại).
- */
-async function replayNexOnAppState(userDataDir: string, projectDir: string): Promise<string> {
-  const bin = process.env.NEX_OPENCODE_BIN || bundledNexBinary()
-  if (!bin) return 'thiếu binary Nex'
-  const nexRoot = join(userDataDir, 'nex')
-  const projectsDir = join(nexRoot, 'projects')
-  const keys = existsSync(projectsDir) ? readdirSync(projectsDir) : []
-  if (keys.length === 0 || !existsSync(join(nexRoot, 'home'))) return 'app chưa sinh cấu hình Nex để replay'
-  const root = mkdtempSync(join(tmpdir(), 'ng-nex-replay-'))
-  try {
-    cpSync(join(nexRoot, 'home'), join(root, 'home'), { recursive: true })
-    cpSync(join(projectsDir, keys[0], 'config'), join(root, 'config'), { recursive: true })
-    const run = await runNexServe(bin, { root, home: join(root, 'home'), configDir: join(root, 'config'), cwd: projectDir, timeoutMs: 30_000 })
-    return run.summary
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
