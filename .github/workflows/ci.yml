@@ -415,11 +415,14 @@ jobs:
           case "$GITHUB_REF_NAME" in
             *-*) prerelease=(--prerelease) ;;
           esac
+          # dist/ còn chứa thư mục artifact của e2e hỏng (trace/error-context): chỉ tải tệp bộ cài ở gốc dist.
+          assets=()
+          while IFS= read -r f; do assets+=("$f"); done < <(find dist -maxdepth 1 -type f | sort)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
             if [ "${#prerelease[@]}" -gt 0 ]; then
               gh release edit "$GITHUB_REF_NAME" --prerelease
             fi
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "NexGraph $GITHUB_REF_NAME" --generate-notes "${prerelease[@]}"
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --title "NexGraph $GITHUB_REF_NAME" --generate-notes "${prerelease[@]}"
           fi
