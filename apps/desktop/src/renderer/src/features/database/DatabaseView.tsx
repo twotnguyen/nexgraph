@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   DbCrudGroup,
+  DbDfdLevel,
   DbDiagnostic,
   DbExportFormat,
   DbExportResult,
@@ -115,6 +116,16 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   // Luồng và chế độ gọn/đủ của Luồng truy cập dữ liệu cũng nằm ở vỏ: lệnh xuất Mermaid sequence phải xuất đúng sơ đồ đang xem.
   const [flowId, setFlowId] = useState<number | null>(null)
   const [flowFull, setFlowFull] = useState(false)
+  // DFD nhiều cấp: mức đang xem và (ở mức 2) tiến trình mức 1 đang chia nhỏ. Nằm ở vỏ để menu Xuất biết đang xuất mức nào.
+  const [dfdNav, setDfdNav] = useState<{ project: string; level: DbDfdLevel; processId: string | null }>({
+    project: projectId,
+    level: 1,
+    processId: null
+  })
+  // Lựa chọn của dự án khác không áp dụng cho dự án đang mở. Tính ngay khi vẽ (không đợi effect) để không kịp xin sơ đồ mức 2 của
+  // một tiến trình không tồn tại ở dự án mới.
+  const dfdLevel: DbDfdLevel = dfdNav.project === projectId ? dfdNav.level : 1
+  const dfdProcessId = dfdNav.project === projectId ? dfdNav.processId : null
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -149,6 +160,11 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     setFlowId(null)
     setFlowFull(false)
   }, [projectId])
+
+  const handleDfdLevelChange = useCallback(
+    (level: DbDfdLevel, processId?: string) => setDfdNav({ project: projectId, level, processId: level === 2 ? (processId ?? null) : null }),
+    [projectId]
+  )
 
   // Tải lược đồ DB và danh sách chẩn đoán mỗi khi đổi dự án hoặc đồ thị cập nhật.
   useEffect(() => {
@@ -366,7 +382,10 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         theme: exportTheme,
         lang: locale,
         ...(format === 'csv' ? { group: crudGroup } : {}),
-        ...(format === 'mermaid-seq' && flowId !== null ? { flow_id: flowId, full: flowFull } : {})
+        ...(format === 'mermaid-seq' && flowId !== null ? { flow_id: flowId, full: flowFull } : {}),
+        // Mức 2 không có tiến trình cha thì giao diện đang vẽ mức 1, nên xuất mức 1 (không gửi gì).
+        ...(format === 'mermaid-dfd' && dfdLevel === 0 ? { dfd_level: 0 as const } : {}),
+        ...(format === 'mermaid-dfd' && dfdLevel === 2 && dfdProcessId ? { dfd_level: 2 as const, process_id: dfdProcessId } : {})
       })
       setExportToast({ kind: 'ok', result })
     } catch (err: unknown) {
@@ -698,7 +717,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                 )}
                 {mode === 'dfd' && (
                   <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid-dfd')}>
-                    <span>{tr('Mermaid DFD (flowchart)')}</span>
+                    <span>{tr('Mermaid DFD (flowchart, mức đang xem)')}</span>
                     <span className="db-export-item-ext">.mmd</span>
                   </button>
                 )}
@@ -906,6 +925,9 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   onSelectTable={handleSelectTable}
                   onOpenCode={onOpenCode}
                   onResetFilters={handleResetFilters}
+                  level={dfdLevel}
+                  processId={dfdProcessId}
+                  onLevelChange={handleDfdLevelChange}
                 />
               )}
               {mode === 'relational' && (

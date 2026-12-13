@@ -239,4 +239,15 @@ describe('EngineApi: F10 wave 1 routes', () => {
     const r = await echo(api.flow('p1', 7))
     expect(r.path).toBe('/v1/projects/p1/flows/7')
   })
+
+  it('dbDfd chỉ thêm tham số khi khác mức 1 và mã hoá id tiến trình', async () => {
+    const plain = await echo(api.dbDfd('p1'))
+    expect(plain.path).toBe('/v1/projects/p1/database/dfd')
+    expect(plain.query).toEqual({})
+    expect((await echo(api.dbDfd('p1', 1))).query).toEqual({})
+    expect((await echo(api.dbDfd('p1', 0))).query).toEqual({ level: '0' })
+    const split = await echo(api.dbDfd('p 1', 2, 'proc:dir:src/api&x'))
+    expect(split.path).toBe('/v1/projects/p%201/database/dfd')
+    expect(split.query).toEqual({ level: '2', process: 'proc:dir:src/api&x' })
+  })
 })

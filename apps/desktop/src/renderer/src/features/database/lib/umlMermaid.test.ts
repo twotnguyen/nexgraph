@@ -65,6 +65,10 @@ describe('mermaidType', () => {
     expect(mermaidType('  uuid ')).toBe('uuid')
   })
 
+  it('kiểu có chữ ở dạng tổ hợp được chuẩn hoá về dạng dựng sẵn', () => {
+    expect(mermaidType('kiểu_số'.normalize('NFD'))).toBe('kiểu_số')
+  })
+
   it('kiểu chưa biết hoặc rỗng thì không in gì để khỏi gây hiểu nhầm', () => {
     expect(mermaidType('')).toBe('')
     expect(mermaidType('unknown')).toBe('')
@@ -179,6 +183,65 @@ describe('umlToMermaid', () => {
   it('nhãn đường nối không chứa dấu hai chấm hay xuống dòng', () => {
     const text = umlToMermaid([user, order], [rel('public.Order', 'public.User', { via: 'a:b\nc, d' })], tables)
     expect(text).toContain(' : a b c, d')
+  })
+
+  it('nhãn đường nối không chứa chấm phẩy: đó là dấu ngăn câu lệnh của Mermaid', () => {
+    const text = umlToMermaid([user, order], [rel('public.Order', 'public.User', { via: 'a;b' })], tables)
+    expect(text).toContain(' : a,b')
+    expect(text).not.toContain(';')
+  })
+
+  it('tên trùng từ khoá của classDiagram được thêm gạch dưới và giữ tên gốc làm nhãn', () => {
+    const reserved = ['note', 'link', 'click', 'callback', 'cssClass', 'href', 'call', 'style', 'classDef', 'namespace', 'class', 'o', 'classDiagram', 'accTitle']
+    for (const name of reserved) {
+      const e = entity(`public.${name}`, ['id'], [])
+      const text = umlToMermaid([e, order], [rel('public.Order', `public.${name}`)], new Map())
+      expect(text, name).toContain(`  class ${name}_["${name}"] {`)
+      expect(text, name).toContain(`  ${name}_ "1" -- "*" Order : userID`)
+    }
+  })
+
+  it('từ khoá chỉ bị đổi khi đúng chữ hoa thường; tên chứa từ khoá hay có số đi kèm giữ nguyên', () => {
+    for (const name of ['Note', 'NOTE', 'notes', 'note_', 'note2', 'Class', 'order', 'user', 'O', 'On', 'o2']) {
+      expect(umlToMermaid([entity(`public.${name}`, ['id'], [])], [], new Map()), name).toContain(`  class ${name} {`)
+    }
+  })
+
+  it('hai bảng cùng tên từ khoá, một có schema một không, vẫn ra hai định danh hợp lệ', () => {
+    const text = umlToMermaid([entity('a.note', ['id'], []), entity('note', ['id'], [])], [], new Map())
+    expect(text).toContain('class note_["note"] {')
+    expect(text).toContain('class note__2["note"] {')
+  })
+
+  it('tên bảng trùng cả từ khoá lẫn tên đã thêm gạch dưới vẫn ra hai định danh khác nhau', () => {
+    const text = umlToMermaid([entity('public.note', ['id'], []), entity('public.note_', ['id'], [])], [], new Map())
+    expect(text).toContain('class note_["note"] {')
+    expect(text).toContain('class public_note["note_"] {')
+  })
+
+  it('chữ Latin có dấu (tiếng Việt) được giữ ở tên lớp, cột và kiểu; dạng tổ hợp được chuẩn hoá về dạng dựng sẵn', () => {
+    const decomposed = 'đơn_hàng'.normalize('NFD')
+    expect(decomposed).not.toBe('đơn_hàng')
+    const e = entity('public.đơn_hàng', ['mã'], ['tên_khách', 'số_lượng'])
+    const text = umlToMermaid([e], [], tablesOf(table('public.đơn_hàng', { mã: 'int', tên_khách: 'text' })))
+    expect(text).toContain('  class đơn_hàng {')
+    expect(text).toContain('    +int mã PK')
+    expect(text).toContain('    +text tên_khách')
+    // Chữ nằm ở khoảng Latin Extended Additional (ố, ợ, ạ, ế) cũng được giữ, không thành gạch dưới.
+    expect(text).toContain('    +số_lượng')
+    expect(umlToMermaid([entity('public.t', ['id'], ['ạ_ế'])], [], new Map())).toContain('    +ạ_ế')
+    expect(umlToMermaid([entity(`public.${decomposed}`, ['id'], [])], [], new Map())).toContain('  class đơn_hàng {')
+  })
+
+  it('chữ ngoài các khoảng Latin đã kiểm (CJK, số La Mã) rơi về gạch dưới và giữ tên gốc làm nhãn', () => {
+    const text = umlToMermaid([entity('public.日本語', ['id'], ['Ⅻ'])], [], new Map())
+    expect(text).toContain('class _["日本語"] {')
+    expect(text).toContain('    +_')
+  })
+
+  it('không có lớp nào thì vẫn là sơ đồ hợp lệ (classDiagram đứng một mình là lỗi cú pháp)', () => {
+    expect(umlToMermaid([], [], new Map())).toBe('classDiagram\n  direction TB')
+    expect(umlToMermaid([], [rel('public.Order', 'public.User')], new Map())).toBe('classDiagram\n  direction TB')
   })
 
   it('không có đường nối nhãn thì không in dấu hai chấm thừa', () => {

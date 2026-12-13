@@ -394,3 +394,230 @@ def test_non_data_operations_and_comments_do_not_link(tmp_path: Path, index_proj
     store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/vendors.service.ts": svc})
 
     assert _refs(store, "Vendor") == set()
+
+
+# ---- model đến từ hằng, biểu thức tên, trường chuỗi của lớp, hoặc delegate gán trong constructor -----------------------
+
+
+def _svc(header: str, ctor_body: str = "", extra: str = "") -> str:
+    """Một dịch vụ NestJS nhỏ: `list()` gọi `this.client.findMany` (dòng cần kiểm là dòng chứa `findMany`)."""
+    return (
+        f"{header}\n"
+        f"  constructor(p: PrismaService) {{ {ctor_body} }}\n"
+        f"{extra}"
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+
+
+def test_model_passed_through_a_constant_resolves_to_its_string(tmp_path: Path, index_project):
+    same_file = "const CART_MODEL = 'cartItem';\n" + _svc("export class A extends PrismaBaseService {", "super(p, CART_MODEL);")
+    obj = "export const MODELS = { vendor: 'vendor', promo: 'promotion' } as const;\n" + _svc(
+        "export class B extends PrismaBaseService {", "super(p, MODELS.promo);"
+    )
+    enum = "enum Key { Cart = 'cart' }\n" + _svc("export class C extends PrismaBaseService {", "super(p, Key.Cart);")
+    prisma_enum = _svc("export class D extends PrismaBaseService {", "super(p, Prisma.ModelName.Vendor);")
+    store = _build(
+        tmp_path,
+        index_project,
+        {"src/base.ts": BASE_TS, "src/a.ts": same_file, "src/b.ts": obj, "src/c.ts": enum, "src/d.ts": prisma_enum},
+    )
+
+    assert _refs(store, "CartItem") == {("reads_table", "list", _line(same_file, "findMany"))}
+    assert _refs(store, "Promotion") == {("reads_table", "list", _line(obj, "findMany"))}
+    assert _refs(store, "Cart") == {("reads_table", "list", _line(enum, "findMany"))}
+    assert _refs(store, "Vendor") == {("reads_table", "list", _line(prisma_enum, "findMany"))}
+    # Suy luận gián tiếp như khai báo bằng chuỗi: INFERRED 0,6.
+    assert {score for _, score in _scores(store, "Promotion")} == {0.6}
+
+
+def test_constant_defined_in_another_file_resolves_only_when_unambiguous(tmp_path: Path, index_project):
+    consts = "export const VENDOR_MODEL = 'vendor';\nexport const SHARED = 'cart';\n"
+    other = "export const SHARED = 'promotion';\n"  # cùng tên, khác giá trị: không biết đâu là đâu
+    vendors = "import { VENDOR_MODEL } from './consts';\n" + _svc(
+        "export class VendorsService extends PrismaBaseService {", "super(p, VENDOR_MODEL);"
+    )
+    shared = _svc("export class SharedService extends PrismaBaseService {", "super(p, SHARED);")
+    store = _build(
+        tmp_path,
+        index_project,
+        {
+            "src/base.ts": BASE_TS,
+            "src/consts.ts": consts,
+            "src/other.ts": other,
+            "src/vendors.ts": vendors,
+            "src/shared.ts": shared,
+        },
+    )
+
+    assert _refs(store, "Vendor") == {("reads_table", "list", _line(vendors, "findMany"))}
+    assert _refs(store, "Cart") == set()
+    assert _refs(store, "Promotion") == set()
+
+
+def test_static_member_of_another_class_resolves(tmp_path: Path, index_project):
+    tokens = "export class Tokens {\n  static readonly VENDOR: string = 'vendor';\n}\n"
+    svc = _svc("export class VendorsService extends PrismaBaseService {", "super(p, Tokens.VENDOR);")
+    store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/tokens.ts": tokens, "src/vendors.ts": svc})
+
+    assert _refs(store, "Vendor") == {("reads_table", "list", _line(svc, "findMany"))}
+
+
+def test_unresolvable_model_expression_is_not_guessed(tmp_path: Path, index_project):
+    param = (
+        "export class DynService extends PrismaBaseService {\n"
+        "  constructor(p: PrismaService, model: string) { super(p, model); }\n"  # tham số: không biết giá trị
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+    call = _svc("export class CallService extends PrismaBaseService {", "super(p, pick('vendor'));")
+    conflict = "const OTHER = 'vendor';\n" + (
+        "export class MixedService extends PrismaBaseService<'cart'> {\n"
+        "  readonly model = 'promotion';\n"  # có cả trường chuỗi: vẫn không đoán khi hai khai báo mâu thuẫn
+        "  constructor(p: PrismaService) { super(p, OTHER); }\n"  # kiểu nói 'cart', hằng nói 'vendor'
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+    store = _build(
+        tmp_path, index_project, {"src/base.ts": BASE_TS, "src/p.ts": param, "src/c.ts": call, "src/m.ts": conflict}
+    )
+
+    for label in ("Cart", "Vendor", "CartItem", "Promotion"):
+        assert _refs(store, label) == set(), label
+
+
+def test_model_from_a_string_field_that_the_base_getter_indexes_by(tmp_path: Path, index_project):
+    readonly = (
+        "export class A extends PrismaBaseService {\n"
+        "  protected readonly model = 'promotion';\n"
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+    typed = (
+        "export class B extends PrismaBaseService {\n"
+        "  private model: string = \"vendor\";\n"
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+    in_ctor = _svc("export class C extends PrismaBaseService {", "super(p); this.model = 'cart';")
+    store = _build(
+        tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": readonly, "src/b.ts": typed, "src/c.ts": in_ctor}
+    )
+
+    assert _refs(store, "Promotion") == {("reads_table", "list", _line(readonly, "findMany"))}
+    assert _refs(store, "Vendor") == {("reads_table", "list", _line(typed, "findMany"))}
+    assert _refs(store, "Cart") == {("reads_table", "list", _line(in_ctor, "findMany"))}
+
+
+def test_string_field_is_used_only_for_the_field_the_getter_indexes_by(tmp_path: Path, index_project):
+    base = (
+        "export class OtherBase {\n"
+        "  protected get client() { return this.prismaService[this.collection]; }\n"  # chỉ mục bằng `collection`, không phải `model`
+        "}\n"
+    )
+    svc = (
+        "export class VendorsService extends OtherBase {\n"
+        "  protected readonly model = 'vendor';\n"  # không phải trường mà getter dùng
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+    ok = (
+        "export class PromotionsService extends OtherBase {\n"
+        "  protected readonly collection = 'promotion';\n"
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+    store = _build(tmp_path, index_project, {"src/base.ts": base, "src/v.ts": svc, "src/p.ts": ok})
+
+    assert _refs(store, "Vendor") == set()
+    assert _refs(store, "Promotion") == {("reads_table", "list", _line(ok, "findMany"))}
+
+
+def test_delegate_assigned_in_the_base_constructor(tmp_path: Path, index_project):
+    by_field = (
+        "export class CtorBase {\n"
+        "  protected client: any;\n"
+        "  constructor(protected prismaService: PrismaService, protected model: string) {\n"
+        "    this.client = this.prismaService[this.model];\n"
+        "  }\n"
+        "}\n"
+    )
+    by_param = (
+        "export class ParamBase {\n"
+        "  protected client: any;\n"
+        "  constructor(prisma: PrismaService, model: string) {\n"
+        "    this.client = prisma[model];\n"
+        "  }\n"
+        "}\n"
+    )
+    a = _svc("export class A extends CtorBase {", "super(p, 'promotion');")
+    b = _svc("export class B extends ParamBase {", "super(p, 'vendor');")
+    c = (
+        "export class C extends CtorBase {\n"
+        "  readonly model = 'cart';\n"
+        "  list() { return this.client.findMany({}); }\n"
+        "}\n"
+    )
+    store = _build(
+        tmp_path,
+        index_project,
+        {"src/cb.ts": by_field, "src/pb.ts": by_param, "src/a.ts": a, "src/b.ts": b, "src/c.ts": c},
+    )
+
+    assert _refs(store, "Promotion") == {("reads_table", "list", _line(a, "findMany"))}
+    assert _refs(store, "Vendor") == {("reads_table", "list", _line(b, "findMany"))}
+    assert _refs(store, "Cart") == {("reads_table", "list", _line(c, "findMany"))}
+    assert {score for _, score in _scores(store, "Promotion")} == {0.6}
+
+
+def test_constructor_property_that_is_not_indexed_is_not_a_delegate(tmp_path: Path, index_project):
+    base = (
+        "export class HttpBase {\n"
+        "  protected client: any;\n"
+        "  constructor() { this.client = axios.create({}); }\n"  # không chỉ mục theo model
+        "}\n"
+    )
+    svc = _svc("export class VendorsService extends HttpBase {", "super(); /* model 'vendor' */", "  readonly model = 'vendor';\n")
+    store = _build(tmp_path, index_project, {"src/base.ts": base, "src/v.ts": svc})
+
+    assert _refs(store, "Vendor") == set()
+
+
+def test_class_with_its_own_delegate_getter_and_model_field(tmp_path: Path, index_project):
+    own = (
+        "export class PromotionsService {\n"
+        "  private readonly model = 'promotion';\n"
+        "  constructor(private prisma: PrismaService) {}\n"
+        "  private get db() { return this.prisma[this.model]; }\n"
+        "  list() { return this.db.findMany({}); }\n"
+        "  remove(id: string) { return this.db.delete({ where: { id } }); }\n"
+        "}\n"
+    )
+    plain = (
+        "export class VendorsService {\n"  # có trường model nhưng không có delegate: `this.db` là thứ khác
+        "  private readonly model = 'vendor';\n"
+        "  private db = makeDb();\n"
+        "  list() { return this.db.findMany({}); }\n"
+        "}\n"
+    )
+    store = _build(tmp_path, index_project, {"src/p.ts": own, "src/v.ts": plain})
+
+    assert _refs(store, "Promotion") == {
+        ("reads_table", "list", _line(own, "this.db.findMany(")),
+        ("writes_table", "remove", _line(own, "this.db.delete(")),
+    }
+    assert _refs(store, "Vendor") == set()
+
+
+def test_class_that_assigns_its_own_delegate_in_the_constructor(tmp_path: Path, index_project):
+    own = (
+        "export class CartsService {\n"
+        "  private readonly model = 'cart';\n"
+        "  private db: any;\n"
+        "  constructor(private prisma: PrismaService) { this.db = this.prisma[this.model]; }\n"
+        "  list() { return this.db.findMany({}); }\n"
+        "}\n"
+    )
+    store = _build(tmp_path, index_project, {"src/c.ts": own})
+
+    assert _refs(store, "Cart") == {("reads_table", "list", _line(own, "this.db.findMany("))}

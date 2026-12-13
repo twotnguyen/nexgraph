@@ -38,7 +38,7 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     dbCrudMatrix(pid: string, group: string) { return Promise.resolve({ status: 'ready', pid, group, rows: [] }) }
     dbAccessFlows(pid: string) { return Promise.resolve({ status: 'ready', pid, flows: [] }) }
     dbAccessFlow(pid: string, flowId: number, full: boolean) { return Promise.resolve({ pid, flowId, full }) }
-    dbDfd(pid: string) { return Promise.resolve({ status: 'ready', pid, processes: [] }) }
+    dbDfd(pid: string, level = 1, processId?: string) { return Promise.resolve({ status: 'ready', pid, level, processId, processes: [] }) }
     dbExport(pid: string, opts: DbExportOptions) {
       h.dbExports.push({ pid, opts })
       const file = join(opts.out_dir ?? '', `demo-db-schema.${opts.format ?? 'html'}`)
@@ -211,6 +211,45 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     for (const bad of [0, -3, 2.5, '12', '12/../x', null, undefined]) {
       await expect(invoke('db:access-flow', 'p-normal', bad)).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
     }
+  })
+
+  it('db:dfd nhận mức 0/1/2: mức 1 là mặc định, mức 2 bắt buộc có tiến trình và các mức khác không được kèm tiến trình', async () => {
+    await expect(invoke('db:dfd', 'p-normal')).resolves.toMatchObject({ ok: true, data: { level: 1, processId: undefined } })
+    await expect(invoke('db:dfd', 'p-normal', 0)).resolves.toMatchObject({ ok: true, data: { level: 0 } })
+    await expect(invoke('db:dfd', 'p-normal', 1)).resolves.toMatchObject({ ok: true, data: { level: 1 } })
+    await expect(invoke('db:dfd', 'p-normal', 2, 'proc:block:api')).resolves.toMatchObject({
+      ok: true,
+      data: { level: 2, processId: 'proc:block:api' }
+    })
+    for (const bad of [3, -1, 1.5, '1', null, Number.NaN]) {
+      await expect(invoke('db:dfd', 'p-normal', bad)).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+    for (const missing of [undefined, '', 5, null, 'x'.repeat(401)]) {
+      await expect(invoke('db:dfd', 'p-normal', 2, missing)).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+    // Tiến trình chỉ có nghĩa ở mức 2.
+    await expect(invoke('db:dfd', 'p-normal', 0, 'proc:block:api')).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    await expect(invoke('db:dfd', 'p-normal', undefined, 'proc:block:api')).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
+  })
+
+  it('db:export mermaid-dfd chỉ gửi mức khác 1 và id tiến trình của mức 2; định dạng khác không mang mức', async () => {
+    await invoke('db:export', 'p-normal', { format: 'mermaid-dfd' })
+    await invoke('db:export', 'p-normal', { format: 'mermaid-dfd', dfd_level: 1 })
+    await invoke('db:export', 'p-normal', { format: 'mermaid-dfd', dfd_level: 0 })
+    await invoke('db:export', 'p-normal', { format: 'mermaid-dfd', dfd_level: 2, process_id: 'proc:dir:src' })
+    await invoke('db:export', 'p-normal', { format: 'markdown', dfd_level: 0 })
+    const [plain, one, zero, two, other] = h.dbExports.map((e) => e.opts)
+    expect(plain).not.toHaveProperty('dfd_level')
+    expect(one).not.toHaveProperty('dfd_level')
+    expect(zero).toMatchObject({ format: 'mermaid-dfd', dfd_level: 0 })
+    expect(zero).not.toHaveProperty('process_id')
+    expect(two).toMatchObject({ format: 'mermaid-dfd', dfd_level: 2, process_id: 'proc:dir:src' })
+    expect(other).not.toHaveProperty('dfd_level')
+    h.dbExports.length = 0
+    for (const bad of [{ dfd_level: 3 }, { dfd_level: 2 }, { dfd_level: 0, process_id: 'proc:x' }, { dfd_level: 'a' }]) {
+      await expect(invoke('db:export', 'p-normal', { format: 'mermaid-dfd', ...bad })).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+    expect(h.dbExports).toHaveLength(0)
   })
 
   it('chuyển db:conceptual, db:dictionary và db:dependency-order tới engine theo id dự án', async () => {
