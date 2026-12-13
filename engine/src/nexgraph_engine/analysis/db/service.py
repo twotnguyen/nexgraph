@@ -512,7 +512,7 @@ def get_db_diagnostics(
     keep_file: Callable[[str], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Chạy 6 luật chẩn đoán Schema (missing_fk_index, deep_cascade_chain, missing_primary_key, unused_table, fk_cycle, schema_conflict)
-    và 2 gợi ý chuẩn hoá mức `info` (repeating_columns, non_atomic_column; xem `normalization.py`)."""
+    và 4 gợi ý chuẩn hoá mức `info` (repeating_columns, non_atomic_column, partial_dependency, transitive_dependency; xem `normalization.py`)."""
     _ = root
     snap = DbStore(store.conn).load_snapshot()
     tables, fks = _filter_snapshot(snap, keep_file)
@@ -642,8 +642,8 @@ def get_db_diagnostics(
                 "line": conflict.line or tbl.line_start,
             })
 
-    # 7. gợi ý chuẩn hoá 1NF (mức info)
-    diagnostics.extend(normalization_hints(tables))
+    # 7. gợi ý chuẩn hoá 1NF/2NF/3NF (mức info)
+    diagnostics.extend(normalization_hints(tables, fks))
 
     severity_rank = {"error": 0, "warning": 1, "info": 2}
     diagnostics.sort(key=lambda d: (severity_rank.get(d["severity"], 9), d["rule"], d["table_id"], d["id"]))

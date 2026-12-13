@@ -2604,6 +2604,23 @@
   cursor: pointer;
 }
 
+/* Mức 0: tiến trình "cả hệ thống" và kho "cả CSDL" chỉ để đọc, không chọn được. */
+.db-view .db-dfd-proc.is-static,
+.db-view .db-dfd-store.is-static {
+  cursor: default;
+}
+
+.db-view .db-dfd-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.db-view .db-crud-detail header .db-tool-btn {
+  margin-top: 8px;
+}
+
 .db-view .db-dfd-proc.is-selected rect,
 .db-view .db-dfd-store.is-selected rect {
   stroke: var(--db-accent);

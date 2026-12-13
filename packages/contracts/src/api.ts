@@ -35,6 +35,7 @@ import type {
   DbCrudMatrix,
   DbDependencyOrder,
   DbDfd,
+  DbDfdLevel,
   DbDiagnostic,
   DbExportOptions,
   DbExportResult,
@@ -303,8 +304,11 @@ export interface NexGraphApi {
     accessFlows(projectId: string): Promise<DbAccessFlowList>
     /** Sơ đồ tuần tự của một luồng chạm bảng; `full` bỏ giới hạn 5 lifeline / 12 thông điệp của chế độ gọn. */
     accessFlow(projectId: string, flowId: number, full?: boolean): Promise<DbAccessFlowDetail>
-    /** DFD: tác nhân ngoài (suy ra từ loại điểm vào) → tiến trình (khối kiến trúc) → kho dữ liệu (bảng). */
-    dfd(projectId: string): Promise<DbDfd>
+    /**
+     * DFD: tác nhân ngoài (suy ra từ loại điểm vào) → tiến trình (khối kiến trúc) → kho dữ liệu (bảng). `level` 0 là ngữ cảnh,
+     * 1 (mặc định) theo khối kiến trúc, 2 chia nhỏ tiến trình `processId` (id của mức 1) thành các điểm vào.
+     */
+    dfd(projectId: string, level?: DbDfdLevel, processId?: string): Promise<DbDfd>
     /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL), tài liệu Markdown, CSV Ma trận CRUD hoặc Mermaid Sequence/DFD; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
     export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
   }

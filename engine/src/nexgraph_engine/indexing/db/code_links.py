@@ -411,6 +411,7 @@ def _scan_file_table_refs(
     max_file_bytes: int,
     emit,
     classes: list[_ClassFacts] | None = None,
+    consts_by_file: dict[str, dict[str, str]] | None = None,
 ) -> None:
     try:
         _, text = read_contained_text(root, rel_path, max_bytes=max_file_bytes)
@@ -419,6 +420,10 @@ def _scan_file_table_refs(
     lines = text.splitlines()
     if classes is not None and os.path.splitext(rel_path)[1].lower() in _TS_JS_EXTS:
         classes.extend(_collect_class_facts(rel_path, text, lines, spans))
+        if consts_by_file is not None:
+            consts = _collect_string_constants(text)
+            if consts:
+                consts_by_file[rel_path] = consts
     prev = ""
     for lineno, line_text in enumerate(lines, 1):
         stripped = line_text.strip()
@@ -489,6 +494,11 @@ def _scan_file_table_refs(
 #
 # Đường A không thấy được vì `this.client.findMany(` không chứa tên model. Luật này đọc model từ khai báo lớp rồi gán nó
 # cho các lời gọi `this.<getter>.<thao tác>(` trong chính lớp đó. Đây là suy luận gián tiếp nên điểm luôn thấp hơn đường A.
+#
+# Tên model được nhận từ (theo thứ tự ưu tiên): tham số kiểu của lớp nền (`<'cartItem'>`), đối số thứ hai của `super(...)`
+# (chuỗi, hoặc một hằng tra được thành chuỗi: `CART_MODEL`, `MODELS.cart`, `Prisma.ModelName.Cart`), và trường chuỗi của lớp mà getter của
+# lớp nền dùng để chỉ mục (`readonly model = 'cartItem'` khi lớp nền có `this.prisma[this.model]`). Delegate có thể là getter
+# hoặc thuộc tính gán trong constructor (`this.client = this.prisma[this.model]`); một lớp tự có getter và trường model cũng được nhận.
 _TS_JS_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
 # Lớp nền có trong dự án và có getter trả về delegate (`get client() { return this.prisma[this.model]; }`): bằng chứng cấu trúc.
 _SHARED_BASE_SCORE = 0.6
@@ -502,13 +512,45 @@ _CLASS_DECL_RE = re.compile(r"\bclass\s+(?P<name>[A-Za-z_$][\w$]*)")
 _EXTENDS_RE = re.compile(r"\s*extends\s+(?P<base>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)")
 # Tham số kiểu đầu tiên phải là một chuỗi đơn (`<'cartItem'>`, `<'cartItem', Dto>`); hợp (`'a' | 'b'`) thì không xác định được model.
 _TYPE_ARG_MODEL_RE = re.compile(r"""\s*(?P<q>['"])(?P<model>[A-Za-z_]\w*)(?P=q)\s*(?:,|$)""")
-# `super(prismaService, 'cartItem')`: đối số thứ hai là chuỗi đơn.
-_SUPER_MODEL_RE = re.compile(r"""\bsuper\s*\(\s*[A-Za-z_$][\w$.]*\s*,\s*(?P<q>['"])(?P<model>[A-Za-z_]\w*)(?P=q)\s*[,)]""")
+# `super(prismaService, 'cartItem')`: đối số thứ hai là chuỗi đơn, hoặc một tên/biểu thức (`CART_MODEL`, `MODELS.cart`) mà bước liên kết
+# tra lại thành chuỗi; tra không ra thì bỏ qua, không đoán.
+_SUPER_ARG_RE = re.compile(
+    r"""\bsuper\s*\(\s*[A-Za-z_$][\w$.]*\s*,\s*"""
+    r"""(?:(?P<q>['"])(?P<lit>[A-Za-z_]\w*)(?P=q)|(?P<ref>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*))\s*[,)]"""
+)
+# `Prisma.ModelName.CartItem` (hằng sinh ra của Prisma): tên model nằm ngay trong biểu thức.
+_MODEL_NAME_ENUM_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)?ModelName\.(?P<model>[A-Za-z_]\w*)$")
 # Getter của lớp nền trả về delegate: thân chỉ cần có `[this.<trường>]`, vd `return this.prismaService[this.model];`.
 _DELEGATE_GETTER_RE = re.compile(
     r"\bget\s+(?P<name>[A-Za-z_$][\w$]*)\s*\(\s*\)\s*(?::[^{;]{0,200})?\{(?P<body>[^{}]{0,400})\}"
 )
-_INDEXED_BY_THIS_RE = re.compile(r"\[\s*this\s*\.\s*[A-Za-z_$][\w$]*\s*\]")
+_INDEXED_BY_THIS_RE = re.compile(r"\[\s*this\s*\.\s*(?P<field>[A-Za-z_$][\w$]*)\s*\]")
+# Delegate là thuộc tính gán trong constructor: `this.client = this.prismaService[this.model]` hoặc `this.client = prisma[model]`
+# (chỉ mục là tham số constructor; model khi đó đến từ `super(...)`).
+_DELEGATE_ASSIGN_RE = re.compile(
+    r"\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*"
+    r"\s*\[\s*(?P<idx>(?:this\s*\.\s*)?[A-Za-z_$][\w$]*)\s*\]"
+)
+# Hằng chuỗi đứng ở đầu dòng (không thụt): `const CART_MODEL = 'cartItem'`, `export const MODELS = { cart: 'cartItem' }`, `enum M { Cart = 'cart' }`.
+_TOP_CONST_RE = re.compile(
+    r"""^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)""",
+    re.M,
+)
+_TOP_OBJECT_RE = re.compile(
+    r"^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*\{(?P<body>[^{}]{0,2000})\}",
+    re.M | re.S,
+)
+_ENUM_RE = re.compile(r"^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+(?P<name>[A-Za-z_$][\w$]*)\s*\{(?P<body>[^{}]{0,2000})\}", re.M | re.S)
+_ENTRY_RE = re.compile(r"""(?P<key>[A-Za-z_$][\w$]*)\s*[:=]\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)""")
+# Trường chuỗi của lớp: `readonly model = 'cart'`, `model: string = 'cart'`, `this.model = 'cart'` trong constructor; và `static NAME = 'cart'`.
+_INSTANCE_MEMBER_RE = re.compile(
+    r"""^[ \t]*(?:(?:public|private|protected|readonly|override)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*;?[ \t]*$""",
+    re.M,
+)
+_THIS_LITERAL_RE = re.compile(r"""\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)""")
+_STATIC_MEMBER_RE = re.compile(
+    r"""\bstatic\s+(?:readonly\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)"""
+)
 _THIS_ACCESS_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*\.\s*(?P<op>[A-Za-z_][\w$]*)\s*\(")
 _THIS_TAIL_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*$")
 # Thành viên do chính lớp khai báo (tham số có từ khoá phạm vi, hoặc gán `this.x = ...`): `this.client` khi đó là của lớp, không phải delegate.
@@ -524,9 +566,12 @@ class _ClassFacts:
 
     name: str
     base: str | None
-    model: str | None  # model khai báo qua tham số kiểu của lớp nền hoặc đối số thứ hai của `super(...)`
+    models: tuple[str, ...]  # model viết thẳng: tham số kiểu của lớp nền và/hoặc đối số thứ hai của `super(...)`
+    refs: tuple[str, ...]  # đối số thứ hai của `super(...)` là một tên/biểu thức (tra thành chuỗi ở bước liên kết)
     file: str
-    getters: frozenset[str]  # getter của lớp trả về `...[this.<trường>]`
+    getters: dict[str, str | None]  # delegate của lớp (getter hoặc thuộc tính gán) -> trường chỉ mục `[this.<trường>]` (None: tham số)
+    fields: dict[str, str]  # trường chuỗi của lớp (`readonly model = 'cart'`)
+    statics: dict[str, str]  # `<Lớp>.<TÊN>` -> chuỗi, cho `static readonly MODEL = 'cart'`
     own_members: frozenset[str]
     calls: tuple[tuple[str, str, int], ...]  # (accessor, subtype, dòng) của `this.<accessor>.<thao tác>(`
 
@@ -564,6 +609,37 @@ def _class_span(class_spans: Sequence[_CodeSymbolSpan], name: str, header_line: 
     return best
 
 
+def _member_strings(text: str, rx: re.Pattern[str]) -> dict[str, str]:
+    return {m.group("name"): m.group("val") for m in rx.finditer(text)}
+
+
+def _delegate_members(body: str) -> dict[str, str | None]:
+    """Getter hoặc thuộc tính gán trong constructor trả về delegate bằng chỉ mục `[this.<trường>]` (hoặc `[<tham số>]` -> None)."""
+    out: dict[str, str | None] = {}
+    if "get " in body:
+        for g in _DELEGATE_GETTER_RE.finditer(body):
+            idx = _INDEXED_BY_THIS_RE.search(g.group("body"))
+            if idx is not None:
+                out[g.group("name")] = idx.group("field")
+    if "[" in body:  # `this.client = this.prisma[this.model]` hoặc `this.client = prisma[model]`
+        for g in _DELEGATE_ASSIGN_RE.finditer(body):
+            idx_expr = re.sub(r"\s+", "", g.group("idx"))
+            out.setdefault(g.group("name"), idx_expr[len("this.") :] if idx_expr.startswith("this.") else None)
+    return out
+
+
+def _collect_string_constants(text: str) -> dict[str, str]:
+    """Hằng chuỗi cấp tệp: `NAME` -> chuỗi, và `OBJ.khoá` / `ENUM.thành_viên` -> chuỗi."""
+    if "'" not in text and '"' not in text:
+        return {}
+    out = _member_strings(text, _TOP_CONST_RE)
+    for rx in (_TOP_OBJECT_RE, _ENUM_RE):
+        for m in rx.finditer(text):
+            for e in _ENTRY_RE.finditer(m.group("body")):
+                out[f"{m.group('name')}.{e.group('key')}"] = e.group("val")
+    return out
+
+
 def _collect_class_facts(
     rel_path: str,
     text: str,
@@ -597,23 +673,23 @@ def _collect_class_facts(
                 lit = _TYPE_ARG_MODEL_RE.match(text[targs[0] + 1 : targs[1] - 1])
                 type_model = lit.group("model") if lit is not None else None
         body = "\n".join(lines[first - 1 : last])
-        getters: frozenset[str] = frozenset()
-        if "get " in body:
-            getters = frozenset(
-                g.group("name") for g in _DELEGATE_GETTER_RE.finditer(body) if _INDEXED_BY_THIS_RE.search(g.group("body"))
-            )
+        getters = _delegate_members(body)
+        models: list[str] = [type_model] if type_model else []
+        refs: list[str] = []
+        sup = _SUPER_ARG_RE.search(body) if base is not None else None
+        if sup is not None:
+            if sup.group("lit"):
+                models.append(sup.group("lit"))
+            else:
+                refs.append(re.sub(r"\s+", "", sup.group("ref")))
+        fields = {**_member_strings(body, _INSTANCE_MEMBER_RE), **_member_strings(body, _THIS_LITERAL_RE)}
+        statics = {f"{name}.{k}": v for k, v in _member_strings(body, _STATIC_MEMBER_RE).items()}
 
-        model: str | None = None
         own: frozenset[str] = frozenset()
         calls: list[tuple[str, str, int]] = []
-        if base is not None:
-            sup = _SUPER_MODEL_RE.search(body)
-            super_model = sup.group("model") if sup is not None else None
-            if type_model and super_model and type_model != super_model:
-                model = None  # hai nơi khai báo hai model khác nhau thì không đoán
-            else:
-                model = type_model or super_model
-        if model is not None:
+        # Chỉ quét các lời gọi khi lớp có nguồn cho model (khai báo, hằng hoặc trường chuỗi) và có nơi để lấy delegate
+        # (lớp nền, hoặc chính lớp có getter delegate): phần lớn lớp không thoả nên không tốn thêm việc.
+        if (base is not None or getters) and (models or refs or fields):
             own = frozenset(g.group("name") for rx in (_OWN_MEMBER_RE, _OWN_ASSIGN_RE) for g in rx.finditer(body))
             for lineno in range(first, last + 1):
                 line_text = lines[lineno - 1]
@@ -631,16 +707,18 @@ def _collect_class_facts(
                     if subtype is not None and tail is not None:
                         calls.append((tail.group("acc"), subtype, lineno))
         # Mọi lớp đều được ghi lại (kể cả lớp trơn): để biết lớp nền có nằm trong dự án hay là thư viện bên ngoài.
-        out.append(_ClassFacts(name, base, model, rel_path, getters, own, tuple(calls)))
+        out.append(_ClassFacts(name, base, tuple(models), tuple(refs), rel_path, getters, fields, statics, own, tuple(calls)))
     return out
 
 
-def _inherited_delegate_getters(base: str, by_name: dict[str, list[_ClassFacts]]) -> tuple[frozenset[str], bool]:
-    """Getter delegate của chuỗi lớp nền bắt đầu ở `base`, và cờ "chuỗi kết thúc ở lớp nằm ngoài dự án"."""
-    getters: set[str] = set()
+def _inherited_delegate_getters(cf: _ClassFacts, by_name: dict[str, list[_ClassFacts]]) -> tuple[dict[str, str | None], bool]:
+    """Delegate của chính lớp và của chuỗi lớp nền (lớp con thắng), và cờ "chuỗi kết thúc ở lớp nằm ngoài dự án"."""
+    getters: dict[str, str | None] = dict(cf.getters)
     external_root = False
+    if cf.base is None:
+        return getters, external_root
     seen: set[str] = set()
-    frontier = [base]
+    frontier = [cf.base]
     for _ in range(_MAX_BASE_CHAIN):
         nxt: list[str] = []
         for cls_name in frontier:
@@ -651,14 +729,31 @@ def _inherited_delegate_getters(base: str, by_name: dict[str, list[_ClassFacts]]
             if not known:
                 external_root = True
                 continue
-            for cf in known:
-                getters |= cf.getters
-                if cf.base:
-                    nxt.append(cf.base)
+            for parent in known:
+                for acc, field in parent.getters.items():
+                    getters.setdefault(acc, field)
+                if parent.base:
+                    nxt.append(parent.base)
         frontier = nxt
         if not frontier:
             break
-    return frozenset(getters), external_root
+    return getters, external_root
+
+
+def _resolve_declared_model(
+    cf: _ClassFacts, consts_by_file: dict[str, dict[str, str]], global_consts: dict[str, set[str]]
+) -> str | None:
+    """Model mà lớp khai báo (tham số kiểu, `super(...)`); hai nơi khai báo hai model khác nhau thì không đoán."""
+    found = set(cf.models)
+    for ref in cf.refs:
+        enum = _MODEL_NAME_ENUM_RE.match(ref)
+        value: str | None = enum.group("model") if enum is not None else consts_by_file.get(cf.file, {}).get(ref)
+        if value is None:
+            values = global_consts.get(ref)  # hằng ở tệp khác: chỉ nhận khi toàn dự án chỉ có một giá trị cho tên đó
+            value = next(iter(values)) if values is not None and len(values) == 1 else None
+        if value is not None:
+            found.add(value)
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def _link_shared_service_refs(
@@ -666,28 +761,42 @@ def _link_shared_service_refs(
     index: _TableIndex,
     symbols_by_file: dict[str, list[_CodeSymbolSpan]],
     file_nodes: dict[str, str],
+    consts_by_file: dict[str, dict[str, str]],
     emit: _Emit,
 ) -> None:
     by_name: dict[str, list[_ClassFacts]] = {}
+    consts = {f: dict(c) for f, c in consts_by_file.items()}
     for cf in classes:
         by_name.setdefault(cf.name, []).append(cf)
+        if cf.statics:
+            consts.setdefault(cf.file, {}).update(cf.statics)
+    global_consts: dict[str, set[str]] = {}
+    for per_file in consts.values():
+        for key, value in per_file.items():
+            global_consts.setdefault(key, set()).add(value)
     for cf in classes:
-        if cf.model is None or cf.base is None or not cf.calls:
+        if not cf.calls:
             continue
-        refs, _ = _lookup_accessor(index, cf.model, True)
-        if not refs:
-            continue  # model không ứng với bảng nào: không đoán
-        getters, external_root = _inherited_delegate_getters(cf.base, by_name)
+        getters, external_root = _inherited_delegate_getters(cf, by_name)
+        accessors: dict[str, str | None]
         if getters:
             accessors, score = getters, _SHARED_BASE_SCORE
-        elif external_root:
-            accessors, score = _DEFAULT_DELEGATE_ACCESSORS, _SHARED_BASE_GUESS_SCORE
+        elif cf.base is not None and external_root:
+            accessors, score = dict.fromkeys(_DEFAULT_DELEGATE_ACCESSORS), _SHARED_BASE_GUESS_SCORE
         else:
-            continue  # lớp nền nằm trong dự án nhưng không có getter delegate: `this.client` là thứ khác
+            continue  # không có getter delegate (lớp nền trong dự án không có, hoặc lớp không kế thừa): `this.client` là thứ khác
+        declared = _resolve_declared_model(cf, consts, global_consts)
         file_spans = symbols_by_file.get(cf.file, ())
         for acc, subtype, lineno in cf.calls:
-            if acc not in accessors or acc in cf.own_members:
+            if acc not in accessors or (acc in cf.own_members and acc not in cf.getters):
                 continue
+            field = accessors[acc]
+            model = declared or (cf.fields.get(field) if field is not None and not (cf.models or cf.refs) else None)
+            if model is None:
+                continue
+            refs, _ = _lookup_accessor(index, model, True)
+            if not refs:
+                continue  # model không ứng với bảng nào: không đoán
             enclosing = _enclosing_symbol(file_spans, lineno)
             src_id = enclosing.node_id if enclosing is not None else file_nodes.get(cf.file)
             if src_id is None:
@@ -738,12 +847,13 @@ def link_tables_to_code(
     index = _build_table_index(tables, table_node_ids)
     if index:
         classes: list[_ClassFacts] = []
+        consts_by_file: dict[str, dict[str, str]] = {}
         for rel_path, fid in sorted(file_nodes.items()):
             if os.path.splitext(rel_path)[1].lower() in _CODE_EXTS:
                 _scan_file_table_refs(
-                    root, rel_path, fid, symbols_by_file.get(rel_path, ()), index, max_file_bytes, _emit, classes
+                    root, rel_path, fid, symbols_by_file.get(rel_path, ()), index, max_file_bytes, _emit, classes, consts_by_file
                 )
-        _link_shared_service_refs(classes, index, symbols_by_file, file_nodes, _emit)
+        _link_shared_service_refs(classes, index, symbols_by_file, file_nodes, consts_by_file, _emit)
 
     inserted = store.insert_edges(edges_to_insert)
     return len(inserted)

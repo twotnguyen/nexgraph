@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DbCrudGroup, DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
+import type { DbCrudGroup, DbDfdLevel, DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
 import { UserError } from '../../platform/user-error'
@@ -14,6 +14,27 @@ const VALID_THEMES = new Set<DbExportTheme>(['light', 'dark'])
 /** Mã luồng đi vào URL của engine nên chỉ nhận số nguyên dương. */
 function isFlowId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function isDfdLevel(value: unknown): value is DbDfdLevel {
+  return value === 0 || value === 1 || value === 2
+}
+
+/** Id tiến trình đi vào URL của engine: chuỗi ngắn, không rỗng (engine tự báo nếu không có tiến trình đó). */
+function isProcessId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 400
+}
+
+/** `level` và `process` của DFD: mức 2 bắt buộc có tiến trình, các mức khác không được kèm tiến trình. */
+function dfdQuery(level: unknown, processId: unknown): { level: DbDfdLevel; processId?: string } {
+  const lv = level === undefined ? 1 : level
+  if (!isDfdLevel(lv)) throw new UserError('bad_param', 'Mức DFD không hợp lệ.')
+  if (lv === 2) {
+    if (!isProcessId(processId)) throw new UserError('bad_param', 'Thiếu tiến trình để chia nhỏ DFD mức 2.')
+    return { level: lv, processId }
+  }
+  if (processId !== undefined) throw new UserError('bad_param', 'Chỉ DFD mức 2 mới có tiến trình.')
+  return { level: lv }
 }
 
 function lstatOrNull(path: string) {
@@ -93,7 +114,10 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
     if (!isFlowId(flowId)) throw new UserError('bad_param', 'Mã luồng không hợp lệ.')
     return api().dbAccessFlow(pid, flowId, full === true)
   })
-  on('db:dfd', (pid: string) => api().dbDfd(pid))
+  on('db:dfd', (pid: string, level?: number, processId?: string) => {
+    const q = dfdQuery(level, processId)
+    return api().dbDfd(pid, q.level, q.processId)
+  })
   on('db:export', async (pid: string, opts?: Omit<DbExportOptions, 'out_dir'>) => {
     const root = await rootOf(pid)
     const format: DbExportFormat = opts?.format && VALID_FORMATS.has(opts.format) ? opts.format : 'html'
@@ -104,6 +128,9 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
     const group = opts?.group && VALID_GROUPS.has(opts.group) ? { group: opts.group } : {}
     // `flow_id`/`full` chỉ đi kèm `mermaid-seq` và chỉ khi hợp lệ (mã luồng là số nguyên dương).
     const flow = format === 'mermaid-seq' && isFlowId(opts?.flow_id) ? { flow_id: opts.flow_id, ...(opts.full === true ? { full: true } : {}) } : {}
-    return api().dbExport(pid, { format, theme, out_dir: outDir, lang, ...group, ...flow })
+    // `dfd_level`/`process_id` chỉ đi kèm `mermaid-dfd`; mức ngoài 0..2 hoặc mức 2 thiếu tiến trình là lỗi, không đoán.
+    const dfd = format === 'mermaid-dfd' && opts?.dfd_level !== undefined ? dfdQuery(opts.dfd_level, opts.process_id) : null
+    const dfdBody = dfd && dfd.level !== 1 ? { dfd_level: dfd.level, ...(dfd.processId ? { process_id: dfd.processId } : {}) } : {}
+    return api().dbExport(pid, { format, theme, out_dir: outDir, lang, ...group, ...flow, ...dfdBody })
   })
 }

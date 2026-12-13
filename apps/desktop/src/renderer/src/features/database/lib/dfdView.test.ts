@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { flowTable, sampleDfd } from './flowFixtures'
+import { flowTable, sampleDfd, sampleDfdLevel0, sampleDfdLevel2 } from './flowFixtures'
 import {
   buildDfdView,
+  DFD_ENTRY_CAP,
   DFD_PADDING,
   DFD_PROCESS_BOX,
+  DFD_PROCESS_CAP,
   DFD_STORE_BOX,
   edgeRuns,
+  isDatabaseStore,
   layoutDfd,
   processSourceLabel,
-  processTitle
+  processTitle,
+  storeTitle
 } from './dfdView'
 
 const ALL = (names: string[]) => new Set(names.map((n) => `db:public.${n}`))
@@ -55,10 +59,85 @@ describe('buildDfdView', () => {
   })
 })
 
+describe('DFD mức 0 và mức 2', () => {
+  it('mức 0 giữ kho "cả CSDL" dù bộ lọc bảng loại hết bảng, vì kho đó không phải một bảng', () => {
+    const dfd = sampleDfdLevel0()
+    const view = buildDfdView(dfd, { visibleTableIds: new Set() })
+    expect(view.processes.map((p) => p.id)).toEqual(['proc:system'])
+    expect(view.stores.map((s) => s.id)).toEqual(['db:*'])
+    expect(view.edges).toHaveLength(2)
+    expect(view.tableCount).toBe(3)
+    expect(view.externals.map((e) => e.kind)).toEqual(['route', 'cli'])
+  })
+
+  it('mức 1 vẫn lọc theo bảng nên cùng bộ lọc rỗng làm mất mọi tiến trình', () => {
+    expect(buildDfdView(sampleDfd(), { visibleTableIds: new Set() }).processes).toEqual([])
+  })
+
+  it('mức 2 lọc theo bảng như mức 1 và chỉ giữ tiến trình còn nối tới một kho thấy được', () => {
+    const dfd = sampleDfdLevel2()
+    const onlyOrders = buildDfdView(dfd, { visibleTableIds: new Set(['db:public.orders']) })
+    expect(onlyOrders.processes.map((p) => p.label)).toEqual(['place_order', 'list_orders'])
+    const onlyCustomers = buildDfdView(dfd, { visibleTableIds: new Set(['db:public.customers']) })
+    expect(onlyCustomers.processes.map((p) => p.label)).toEqual(['place_order'])
+  })
+
+  it('giới hạn tiến trình rộng hơn ở mức 2 (xem đủ điểm vào) và view báo đúng giới hạn đã áp', () => {
+    expect(DFD_ENTRY_CAP).toBeGreaterThan(DFD_PROCESS_CAP)
+    const entries = Array.from({ length: DFD_ENTRY_CAP + 5 }, (_, i) => ({
+      id: `proc:entry:${i}`,
+      label: `h${i}`,
+      source: 'entry' as const,
+      flows: 1,
+      tables: 1,
+      kinds: ['route' as const],
+      file: 'src/app.py',
+      line: i + 1
+    }))
+    const base = sampleDfdLevel2()
+    const dfd = sampleDfdLevel2({
+      processes: entries,
+      entries: entries.map((p) => ({ from: 'ext:route', to: p.id, flows: 1 })),
+      flows: entries.map((p) => ({ ...base.flows[2], id: `${p.id}>db:public.orders:read`, process: p.id }))
+    })
+    const view = buildDfdView(dfd, { visibleTableIds: new Set(['db:public.orders']) })
+    expect(view.processes).toHaveLength(DFD_ENTRY_CAP)
+    expect(view.processesTotal).toBe(DFD_ENTRY_CAP + 5)
+    expect(view.processCap).toBe(DFD_ENTRY_CAP)
+    const level1 = buildDfdView(sampleDfd(), { visibleTableIds: everything })
+    expect(level1.processCap).toBe(DFD_PROCESS_CAP)
+  })
+
+  it('kho gom nói rõ số bảng thật; bảng thường giữ tên rút gọn', () => {
+    const [database] = sampleDfdLevel0().stores
+    expect(isDatabaseStore(database)).toBe(true)
+    expect(storeTitle(database, 3)).toBe('Cơ sở dữ liệu (3 bảng)')
+    expect(isDatabaseStore(flowTable('orders'))).toBe(false)
+    expect(storeTitle(flowTable('orders'), 3)).toBe('orders')
+  })
+
+  it('tên và nguồn của tiến trình hệ thống và điểm vào', () => {
+    expect(processTitle({ label: '', source: 'system' })).toBe('Hệ thống')
+    expect(processTitle({ label: 'place_order', source: 'entry' })).toBe('place_order')
+    expect(processSourceLabel('system')).toBe('toàn hệ thống')
+    expect(processSourceLabel('entry')).toBe('điểm vào')
+  })
+
+  it('bố cục mức 0 và mức 2 dùng cùng ba cột nên không cần nhánh riêng', () => {
+    const level0 = layoutDfd(buildDfdView(sampleDfdLevel0(), { visibleTableIds: new Set() }))
+    expect(level0.processes).toHaveLength(1)
+    expect(level0.stores).toHaveLength(1)
+    expect(level0.edges).toHaveLength(2)
+    const level2 = layoutDfd(buildDfdView(sampleDfdLevel2(), { visibleTableIds: new Set(['db:public.orders', 'db:public.customers']) }))
+    expect(level2.processes).toHaveLength(2)
+    expect(level2.edges).toHaveLength(3)
+  })
+})
+
 describe('nhãn tiến trình và hướng mũi tên', () => {
   it('tiến trình ở gốc dự án có nhãn rỗng nên có tên thay thế; nguồn tên nói rõ khối hay thư mục', () => {
-    expect(processTitle({ id: 'proc:root', label: '', source: 'root', flows: 1, tables: 1, kinds: [] })).toBe('(gốc dự án)')
-    expect(processTitle({ id: 'p', label: 'api', source: 'block', flows: 1, tables: 1, kinds: [] })).toBe('api')
+    expect(processTitle({ label: '', source: 'root' })).toBe('(gốc dự án)')
+    expect(processTitle({ label: 'api', source: 'block' })).toBe('api')
     expect(processSourceLabel('block')).toBe('khối kiến trúc')
     expect(processSourceLabel('directory')).toBe('thư mục')
     expect(processSourceLabel('root')).toBe('gốc dự án')

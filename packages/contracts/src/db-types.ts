@@ -17,6 +17,10 @@ export type DbDiagnosticRule =
   | 'repeating_columns'
   /** Gợi ý chuẩn hoá 1NF (mức info): cột JSON hoặc mảng chứa nhiều giá trị. */
   | 'non_atomic_column'
+  /** Gợi ý chuẩn hoá 2NF (mức info): cột chép lại thuộc tính của bảng đích khoá ngoại nằm trong khoá chính ghép. */
+  | 'partial_dependency'
+  /** Gợi ý chuẩn hoá 3NF (mức info): cột chép lại thuộc tính của bảng đích khoá ngoại (phụ thuộc bắc cầu). */
+  | 'transitive_dependency'
 
 export interface DbColumn {
   id: string
@@ -142,6 +146,10 @@ export interface DbExportOptions {
   flow_id?: number
   /** Chỉ dùng cho `mermaid-seq`: xuất đủ bước, bỏ giới hạn 5 lifeline / 12 thông điệp. */
   full?: boolean
+  /** Chỉ dùng cho `mermaid-dfd`: mức DFD cần xuất (mặc định 1). */
+  dfd_level?: DbDfdLevel
+  /** Chỉ dùng cho `mermaid-dfd` mức 2: tiến trình mức 1 cần chia nhỏ. */
+  process_id?: string
 }
 
 export interface DbExportResult {
@@ -482,6 +490,8 @@ export interface DbAccessFlowDetail {
 }
 
 export type DbDfdDirection = 'read' | 'write' | 'migrate'
+/** Mức DFD: 0 ngữ cảnh (một hệ thống, một CSDL), 1 theo khối kiến trúc, 2 chia nhỏ một tiến trình thành các điểm vào. */
+export type DbDfdLevel = 0 | 1 | 2
 
 export interface DbDfdExternal {
   id: string
@@ -495,10 +505,14 @@ export interface DbDfdProcess {
   id: string
   /** Rỗng với `source: 'root'` (mã nằm ở gốc dự án). */
   label: string
-  source: 'block' | 'directory' | 'root'
+  /** `system`: mức 0 (cả hệ thống); `entry`: mức 2 (một điểm vào); còn lại là mức 1. */
+  source: 'block' | 'directory' | 'root' | 'system' | 'entry'
   flows: number
   tables: number
   kinds: DbFlowKind[]
+  /** Chỉ `source: 'entry'`: nơi khai báo điểm vào, để mở mã. */
+  file: string | null
+  line: number | null
 }
 
 export interface DbDfdEntry {
@@ -523,6 +537,9 @@ export interface DbDfdFlow {
 export interface DbDfd {
   status: DbSchemaGraph['status']
   reason: 'no_flows' | 'no_links' | null
+  level: DbDfdLevel
+  /** Mức 2: tiến trình mức 1 đang được chia nhỏ; các mức khác `null`. */
+  parent: { id: string; label: string; source: DbDfdProcess['source'] } | null
   externals: DbDfdExternal[]
   processes: DbDfdProcess[]
   stores: DbFlowTable[]

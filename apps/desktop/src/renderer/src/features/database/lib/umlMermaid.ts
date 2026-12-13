@@ -10,12 +10,42 @@ import { umlMultiplicity } from './umlLayout'
  *
  * Mermaid kén ký tự trong tên và kiểu, nên mọi định danh được làm sạch (chỉ chữ, số, gạch dưới). Kiểu bị rút gọn theo cùng cách:
  * `NUMERIC(10,2)` thành `NUMERIC_10_2`, `TEXT[]` thành `TEXT_array`. Tên gốc vẫn giữ làm nhãn khi khác định danh.
+ *
+ * Các luật dưới đây đều kiểm bằng bộ phân tích Mermaid thật (12.4.1), không đoán từ tài liệu: xem mục 10.15 của kế hoạch.
  */
 
-const NOT_IDENT = /[^A-Za-z0-9_]+/g
+/**
+ * Ký tự được giữ trong định danh: ASCII và chữ Latin có dấu (Latin-1, Latin Extended-A/B và Latin Extended Additional, nơi có đủ
+ * chữ tiếng Việt). Từng ký tự trong các khoảng này đã được thử với bộ phân tích; chữ ngoài chúng (số La Mã, chữ toàn chiều rộng...)
+ * bị từ chối nên vẫn đổi thành gạch dưới. Tên CJK hay Kirin vì vậy mất chữ ở định danh nhưng vẫn còn nguyên ở nhãn của lớp.
+ */
+const NOT_IDENT = /[^A-Za-z0-9_\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF]+/g
+
+/**
+ * Từ khoá của ngữ pháp `classDiagram`: một lớp tên đúng như vậy làm vỡ cả sơ đồ (`class note {` hay `note "1" -- "*" A` đều là lỗi cú
+ * pháp). Phân biệt hoa thường: `Note` hay `NOTE` vẫn dùng được. `o` là toán tử gộp (`o--`). Gặp tên trùng thì thêm gạch dưới và giữ
+ * tên gốc làm nhãn. (`_self`, `_blank`... cũng là từ khoá nhưng định danh không bao giờ bắt đầu bằng gạch dưới trừ khi bắt đầu bằng số.)
+ */
+const RESERVED_IDS: ReadonlySet<string> = new Set([
+  'style',
+  'classDef',
+  'namespace',
+  'class',
+  'cssClass',
+  'callback',
+  'link',
+  'click',
+  'note',
+  'href',
+  'call',
+  'classDiagram',
+  'accTitle',
+  'accDescr',
+  'o'
+])
 
 function ident(raw: string): string {
-  const cleaned = raw.replace(NOT_IDENT, '_').replace(/^_+|_+$/g, '')
+  const cleaned = raw.normalize('NFC').replace(NOT_IDENT, '_').replace(/^_+|_+$/g, '')
   if (cleaned === '') return '_'
   return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned
 }
@@ -24,13 +54,23 @@ function ident(raw: string): string {
 export function mermaidType(raw: string): string {
   const t = raw.trim()
   if (t === '' || t.toLowerCase() === 'unknown') return ''
-  const cleaned = t.replace(/\[\]/g, '_array').replace(NOT_IDENT, '_').replace(/^_+|_+$/g, '')
+  const cleaned = t
+    .normalize('NFC')
+    .replace(/\[\]/g, '_array')
+    .replace(NOT_IDENT, '_')
+    .replace(/^_+|_+$/g, '')
   return cleaned === '' ? '' : cleaned
 }
 
-/** Nhãn sau dấu hai chấm của một đường nối: bỏ xuống dòng và dấu hai chấm để không vỡ cú pháp. */
+/** Nhãn sau dấu hai chấm của một đường nối: bỏ xuống dòng, dấu hai chấm và chấm phẩy (dấu ngăn câu lệnh) để không vỡ cú pháp. */
 function edgeLabel(raw: string): string {
-  return raw.replace(/[\r\n:]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return raw.replace(/[\r\n:]+/g, ' ').replace(/;/g, ',').replace(/\s+/g, ' ').trim()
+}
+
+/** Định danh của một lớp: tên bị trùng từ khoá được thêm gạch dưới. */
+function classId(raw: string): string {
+  const id = ident(raw)
+  return RESERVED_IDS.has(id) ? `${id}_` : id
 }
 
 function typeOf(table: DbTable | undefined, name: string): string {
@@ -42,7 +82,7 @@ function assignIds(entities: readonly DbConceptualEntity[]): Map<string, string>
   const ids = new Map<string, string>()
   const taken = new Set<string>()
   for (const entity of entities) {
-    const candidates = [ident(entity.label), ident(entity.full_name)]
+    const candidates = [classId(entity.label), classId(entity.full_name)]
     let id = candidates.find((c) => !taken.has(c))
     if (id === undefined) {
       const base = candidates[1] as string
@@ -61,14 +101,17 @@ export function umlToMermaid(
   relationships: readonly DbConceptualRelationship[],
   tablesById: ReadonlyMap<string, DbTable>
 ): string {
+  // `classDiagram` đứng một mình (không lớp nào) là lỗi cú pháp; `direction` là dòng hợp lệ ngắn nhất và vẽ ra sơ đồ trống.
+  if (entities.length === 0) return 'classDiagram\n  direction TB'
   const ids = assignIds(entities)
   const lines: string[] = ['classDiagram']
 
   for (const entity of entities) {
     const id = ids.get(entity.id) as string
     const table = tablesById.get(entity.id)
-    const label = entity.label.replace(/"/g, "'")
-    lines.push(id === entity.label ? `  class ${id} {` : `  class ${id}["${label}"] {`)
+    const name = entity.label.normalize('NFC')
+    const label = name.replace(/"/g, "'")
+    lines.push(id === name ? `  class ${id} {` : `  class ${id}["${label}"] {`)
     lines.push(`    <<${entity.kind}>>`)
     for (const name of entity.key) {
       const type = typeOf(table, name)
