@@ -405,3 +405,96 @@ def test_api_database_crud_matrix_reads_evidence_and_hides_protected_sources(api
     assert api.index(epid)["state"] == "done"
     body = api.get(f"/v1/projects/{epid}/database/crud-matrix").json()
     assert body["status"] == "empty" and body["tables"] == [] and body["rows"] == []
+
+
+def test_api_database_access_flows_dfd_and_mermaid_export(api, tmp_path: Path, monkeypatch):
+    repo = tmp_path / "flows_repo"
+    (repo / "db").mkdir(parents=True)
+    (repo / "src").mkdir(parents=True)
+    (repo / "db" / "schema.sql").write_text(
+        "CREATE TABLE public.orders (id uuid PRIMARY KEY);\nCREATE TABLE public.customers (id uuid PRIMARY KEY);\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "app.py").write_text(
+        "from fastapi import FastAPI\nfrom service import place\nfrom private_repo import purge_customers\n\n"
+        "app = FastAPI()\n\n\n"
+        "@app.post('/orders')\ndef place_order(body):\n    return place(body)\n\n\n"
+        "@app.delete('/customers')\ndef drop_customers():\n    return purge_customers()\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "service.py").write_text(
+        "from repo import insert_order\n\n\ndef place(body):\n    return insert_order(body)\n", encoding="utf-8"
+    )
+    (repo / "src" / "repo.py").write_text(
+        "def insert_order(conn, body):\n    conn.execute(\"INSERT INTO orders (id) VALUES (?)\", body)\n", encoding="utf-8"
+    )
+    (repo / "src" / "private_repo.py").write_text(
+        "def purge_customers(conn=None):\n    conn.execute(\"DELETE FROM customers\")\n", encoding="utf-8"
+    )
+    pid = api.open(repo)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    base = f"/v1/projects/{pid}/database"
+
+    listing = api.get(f"{base}/access-flows").json()
+    assert listing["status"] == "ready"
+    flows = {f["name"]: f for f in listing["flows"]}
+    assert set(flows) == {"place_order", "drop_customers"}
+    assert flows["drop_customers"]["writes"] == 1 and flows["drop_customers"]["tables"] == ["db:public.customers"]
+
+    detail = api.get(f"{base}/access-flows/{flows['place_order']['id']}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert [m["kind"] for m in body["messages"]] == ["call", "call", "write"]
+    assert body["messages"][-1]["ops"] == ["C"] and body["messages"][-1]["table_label"] == "orders"
+    assert body["compact"] is True
+    assert api.get(f"{base}/access-flows/{flows['place_order']['id']}?full=true").json()["compact"] is False
+
+    missing = api.get(f"{base}/access-flows/99999")
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "unknown_flow"
+    assert api.get(f"{base}/access-flows/abc").status_code == 400
+
+    dfd = api.get(f"{base}/dfd").json()
+    assert dfd["status"] == "ready" and [e["kind"] for e in dfd["externals"]] == ["route"]
+    assert {(f["store"], f["direction"]) for f in dfd["flows"]} == {("db:public.orders", "write"), ("db:public.customers", "write")}
+
+    # Xuất Mermaid đi qua cùng đường xuất, cùng thư mục gốc bị chặn.
+    allowed = tmp_path / "mmd_exports"
+    allowed.mkdir()
+    monkeypatch.setenv("NEXGRAPH_EXPORT_ROOT", str(allowed))
+    seq = api.post(
+        f"{base}/export-html",
+        json={"format": "mermaid-seq", "flow_id": flows["place_order"]["id"], "out_dir": str(allowed), "lang": "en"},
+    )
+    assert seq.status_code == 200, seq.text
+    out = seq.json()
+    assert out["format"] == "mermaid-seq" and Path(out["path"]).suffix == ".mmd" and Path(out["path"]).is_file()
+    assert out["content"].startswith("sequenceDiagram\n") and "create (C)" in out["content"]
+    fdiag = api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "out_dir": str(allowed)}).json()
+    assert fdiag["content"].startswith("flowchart LR\n") and fdiag["tables"] == 2
+    assert api.post(f"{base}/export-html", json={"format": "mermaid-seq", "out_dir": str(allowed)}).status_code == 400
+    unknown = api.post(f"{base}/export-html", json={"format": "mermaid-seq", "flow_id": 99999, "out_dir": str(allowed)})
+    assert unknown.status_code == 404 and unknown.json()["error"]["code"] == "unknown_flow"
+    outside = tmp_path / "mmd_outside"
+    outside.mkdir()
+    bad = api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "out_dir": str(outside)})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_path"
+
+    # SourcePolicy: tệp mã bị chặn không để lại luồng, thông điệp, kho dữ liệu hay nội dung xuất nào.
+    (repo / ".gitignore").write_text("src/private_repo.py\n", encoding="utf-8")
+    model = {"X-NexGraph-Audience": "model"}
+    hidden = api.get(f"{base}/access-flows", headers=model).json()
+    assert {f["name"] for f in hidden["flows"]} == {"place_order"}
+    assert "customers" not in str(hidden) and "private_repo" not in str(hidden)
+    assert api.get(f"{base}/access-flows/{flows['drop_customers']['id']}", headers=model).status_code == 404
+    hidden_dfd = api.get(f"{base}/dfd", headers=model).json()
+    assert "customers" not in str(hidden_dfd) and "private_repo" not in str(hidden_dfd)
+    hidden_export = api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "out_dir": str(allowed)}, headers=model).json()
+    assert "customers" not in hidden_export["content"] and hidden_export["tables"] == 1
+
+    empty = tmp_path / "no_flows_repo"
+    empty.mkdir()
+    (empty / "util.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    epid = api.open(empty)["project_id"]
+    assert api.index(epid)["state"] == "done"
+    assert api.get(f"/v1/projects/{epid}/database/access-flows").json()["status"] == "empty"
+    assert api.get(f"/v1/projects/{epid}/database/dfd").json()["status"] == "empty"

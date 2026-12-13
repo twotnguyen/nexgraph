@@ -3,7 +3,7 @@
 - **Ngày lập kế hoạch:** 2026-12-12
 - **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
 - **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
-- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7), PR-B (#204, mục 10.8) và PR-C1 (#205, kèm sửa giao diện #206, mục 10.9) đã merge; PR-C2 đã triển khai (mục 10.10)**; PR-D và PR-E chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7), PR-B (#204, mục 10.8), PR-C1 (#205, kèm sửa giao diện #206, mục 10.9) và PR-C2 (#207, mục 10.10) đã merge; PR-D đã triển khai (mục 10.11)**; PR-E chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
 
 ---
 
@@ -702,3 +702,52 @@ Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mụ
 Mở Inspector ở cửa sổ 1600×1000 và thu cửa sổ về 1000×700: bảng vẫn đọc được và cuộn ngang được. 6 lỗi console đều là cảnh báo nạp phông `data:` của app, không liên quan ma trận.
 
 **Chưa kiểm:** chưa đo lại độ phủ trên hai dự án mẫu thật của mục 10.1 (cổng 10.5 vẫn là "dự kiến đạt": 18/20 bảng); chưa thử ma trận với dự án thật có hàng nghìn hàm.
+
+### 10.11. Kết quả PR-D (nhánh `feat/db-access-flows`)
+
+**Mục tiêu:** thêm hai góc nhìn vào nhóm **Hành vi & mã nguồn**: **Luồng truy cập dữ liệu** (sơ đồ tuần tự: một điểm vào đi qua những hàm nào rồi tạo/đọc/sửa/xoá bảng nào, bấm mũi tên mở đúng dòng mã) và **Luồng dữ liệu (DFD)** (tác nhân → tiến trình → kho dữ liệu, mũi tên theo đọc/ghi). Cả hai xuất được Mermaid. Thanh chọn nay có 9 chế độ.
+
+| Lớp | Cách làm |
+|---|---|
+| Engine | [`analysis/db/access_flows.py`](../../engine/src/nexgraph_engine/analysis/db/access_flows.py): ghép **luồng gọi hàm có sẵn** (`luong`, `buoc_luong`) với cạnh `REFERENCES` (`reads_table`, `writes_table`, `migrates_table`) của PR-0, nên không đổi schema v9, không thêm công cụ MCP, không phải lập chỉ mục lại. [`analysis/db/dfd.py`](../../engine/src/nexgraph_engine/analysis/db/dfd.py) gộp các luồng đó thành tác nhân/tiến trình/kho |
+| Xuất | [`analysis/export/db_flow_mermaid.py`](../../engine/src/nexgraph_engine/analysis/export/db_flow_mermaid.py): `sequenceDiagram` cho một luồng, `flowchart LR` cho DFD |
+| API | `GET /database/access-flows`, `GET /database/access-flows/{flow_id}?full=`, `GET /database/dfd`. Xuất đi qua **đường sẵn có** `POST /database/export-html` với `format: "mermaid-seq"` (kèm `flow_id`, `full`) hoặc `"mermaid-dfd"`, nên giữ kiểm tra thư mục đích `NEXGRAPH_EXPORT_ROOT` |
+| Nối 4 lớp | Hợp đồng (`DbAccessFlowList/Detail`, `DbSequenceLifeline/Message`, `DbDfd*`; `DbExportFormat` thêm 2 giá trị; `DbExportOptions` thêm `flow_id`, `full`), `EngineApi.dbAccessFlows/dbAccessFlow/dbDfd`, kênh `db:access-flows`, `db:access-flow`, `db:dfd`, preload, mock `installNexgraph` |
+| Renderer | `modes/AccessFlowMode` (danh sách + sơ đồ), `modes/DfdMode`, `SequenceDiagram` (SVG), hàm thuần `lib/flowView`, `lib/sequenceLayout`, `lib/dfdView`; `useDbData` thêm loại `accessFlows`, `accessFlow`, `dfd` và tham số thứ hai |
+
+**Quy tắc đã cài (và test):**
+
+- **Chỉ luồng thật sự chạm bảng mới vào danh sách.** Luồng một bước (route không gọi gì) engine không tạo; luồng không chạm bảng nào được **đếm** ("N luồng khác không chạm bảng nào") chứ không liệt kê. Hai trạng thái rỗng có lời giải thích riêng: `no_flows` (chưa có luồng, gợi ý lập chỉ mục lại) và `no_links` (có luồng nhưng không hàm nào đọc/ghi bảng, gợi ý Ma trận CRUD).
+- **Chữ cái C/R/U/D suy từ dòng bằng chứng** như PR-C2 (`classify_write_ops`); di trú không có chữ cái; ghi không nhận ra → `W`. Đọc dòng qua `read_contained_text`.
+- **Sơ đồ tuần tự gọn theo mặc định:** tối đa **5 lifeline** và **12 thông điệp**. Khi quá chỗ: các lifeline CSDL gộp thành một (tên bảng chuyển sang nhãn mũi tên), lifeline lớp giữa ít truy cập nhất bị bỏ và các lời gọi qua nó thu thành "+N bước ẩn" trên mũi tên, phần cuối luồng bị cắt kèm số thông điệp còn lại. Mọi cắt bớt đều được nói trên giao diện; nút **Hiện đủ** gọi lại engine với `full=true` (không giới hạn lifeline, tối đa 60 bước). Mermaid xuất đúng chế độ đang xem.
+- **`SourcePolicy` áp ở engine**: bước dưới một hàm bị chặn biến mất cả nhánh, bảng bị chặn mất khỏi luồng, kể cả khi gọi với `X-NexGraph-Audience: model`. Luồng chỉ còn bước không chạm bảng thì trả 404 `unknown_flow` như luồng không tồn tại.
+- **Liên kết yếu được đánh dấu, không giấu:** điểm dưới 0,8 hiện dấu `~` ở mũi tên, ở đường nối DFD và trong Mermaid.
+- **DFD: tác nhân là loại điểm vào, ghi rõ "suy ra"** (Máy khách HTTP, Người dùng dòng lệnh…), không phải tên nghiệp vụ. Tiến trình là **khối kiến trúc** của điểm vào; nếu chưa thuộc khối nào thì rơi về thư mục cấp đầu, rồi về "(gốc dự án)". Tên khối do engine sinh nên không ổn định giữa các lần lập chỉ mục; giao diện ghi nguồn gốc ("khối kiến trúc" / "thư mục"). DFD **chỉ tính truy cập đi qua một luồng**; mã chạy ngoài luồng (script, seed) chỉ có ở Ma trận CRUD, và giao diện nói điều này.
+- **Giới hạn:** danh sách tối đa 1000 luồng (có `truncated`), giao diện phân trang 20; DFD vẽ tối đa 12 tiến trình × 24 kho và nói còn ẩn bao nhiêu.
+- **Mermaid an toàn:** nhãn lấy từ mã nguồn bị thoát `# ; < > " %` bằng một lần thay duy nhất (không thể chèn câu lệnh), xuống dòng bị làm phẳng; tên tệp theo `<tên>-flow-<id>.mmd` và `<tên>-dfd.mmd`.
+- **Trợ năng:** sơ đồ có `role` + nhãn tóm tắt và **bản chữ tương đương** (`<details>` liệt kê từng thông điệp / từng tiến trình kèm nút mở mã); tiến trình và kho trong DFD điều khiển được bằng bàn phím.
+
+**Khác với plan (đều có lý do):**
+
+1. **Tên định dạng xuất `mermaid-seq` / `mermaid-dfd`** và hai tuỳ chọn `flow_id`, `full` trên đường `export-html` sẵn có, thay vì thêm endpoint ghi tệp thứ hai.
+2. **Danh sách luồng + sơ đồ một luồng tải riêng** (`access-flows` rồi `access-flows/{id}`): danh sách không mang theo hàng nghìn thông điệp; khung sơ đồ có lỗi/tải riêng nên danh sách vẫn dùng được khi một luồng hỏng.
+3. **DFD không có cấp độ chi tiết**: chỉ một mức, 12 tiến trình × 24 kho, thay vì cây DFD nhiều cấp mà mục 3 gợi ý; DFD cần cho đồ án thường là mức ngữ cảnh/mức 1.
+4. **Sơ đồ co theo bề rộng khung nhưng không dưới 80%**, hẹp hơn thì cuộn ngang (phát hiện khi chạy app thật, xem dưới).
+5. **Lỗi mã luồng không hợp lệ** ở IPC là `UserError('bad_param')` để bản tiếng Anh dịch được (test `ipc-errors` bắt được lúc đầu).
+
+**Kiểm chứng:** engine `test_db_access_flows.py` (20 test: chuỗi gọi, thông điệp và chữ cái CRUD, luồng đọc, chỉ bảng bị chạm, luồng lạ/không chạm bảng → `None`, `SourcePolicy`, dự án rỗng, chuỗi dài bị gọn đúng giới hạn, cắt thông điệp, lifeline CSDL gộp, `W` dự phòng, liên kết yếu, thứ tự và giới hạn danh sách, tiến trình rơi về thư mục/gốc, hướng DFD, Mermaid không chèn được câu lệnh, `cap_dfd`, ghi tệp) và 1 test API đầu-cuối (3 endpoint, 404 `unknown_flow`, 400 khi mã luồng không phải số, thư mục đích ngoài gốc xuất, `SourcePolicy` với header `model`, dự án rỗng). Desktop: `DatabaseView.flows.test.tsx` (29 test: danh sách, tự chọn luồng đầu, đổi luồng, mở mã từ mũi tên và bản chữ, Hiện gọn/đủ, ghi chú cắt bớt, lọc loại/từ khoá/bảng, phân trang, Inspector, hai trạng thái rỗng, lỗi + thử lại, đổi dự án; DFD: nhãn "suy ra", hướng và chữ cái đường nối, chọn tiến trình làm mờ phần còn lại, bàn phím, giới hạn 12 tiến trình, tên "(gốc dự án)", rỗng/lỗi, xuất Mermaid và thông báo), `lib/flowView`, `lib/sequenceLayout`, `lib/dfdView` (12 test: kể cả tổng kho trước khi cắt, hướng mũi tên và độ lệch ±6px của cặp đọc+ghi), `db-export-ipc` (+2) và test đếm chế độ ở `DatabaseView.docs.test.tsx` (9 chế độ).
+
+**Kiểm đột biến:** engine (17): bước dưới nút bị chặn vẫn hiện, không giữ tổ tiên của bước chạm bảng, di trú có chữ cái, `SourcePolicy` không chặn bước, không gộp lifeline CSDL, không cắt 12 thông điệp, không đếm bước ẩn, ngưỡng liên kết yếu, danh sách không cắt, không sắp theo độ quan trọng, đếm ghi sai, hướng DFD đảo, tiến trình không rơi về thư mục, Mermaid không thoát nhãn, DFD Mermaid không giới hạn tiến trình / đọc-ghi cùng hướng, `mermaid-seq` không cần `flow_id`: cả 17 đều làm test đỏ. Renderer (12): lọc luồng theo bảng, hướng mũi tên đọc, tổng kho, dấu `~`, IPC nhận mã luồng bất kỳ, hook bỏ tham số thứ ba, xuất mất `flow_id`, trang không kẹp, chọn lại luồng khi bị lọc mất, mất lời "suy ra", nhãn dài không cắt, lifeline CSDL gộp không nhận ra: cả 12 đều làm test đỏ. Ba đột biến đầu tiên **sống sót** và dẫn tới sửa: thứ tự danh sách chưa được test (thêm test đặt điểm rõ ràng), nhận biết lifeline gộp theo "số bảng > 1" thay vì theo id `D` (sửa mã, test lifeline một bảng), và một điều kiện loại mã kiểm thử trong truy vấn của PR-D hoá ra thừa vì đồ thị luồng đã loại nút kiểm thử (gỡ điều kiện).
+
+**Cả bộ test trên Windows cục bộ:** engine 1988 đạt, 22 lỗi: 12 lỗi quen thuộc (3 `test_graphify_import`, 2 `test_pr2b_reliability_and_locks`, 7 `test_check_version_script`) và 10 lỗi chỉ hết giờ khi chạy song song với bản build + app thật (6 `test_ast_search`, `test_export_api_static_site`, 2 `test_mcp`, `test_prs_review`); chạy riêng 60/60 đều xanh. Desktop 2413 đạt, 18 lỗi ở 11 file: 16 lỗi ở 9 file do Windows không cho tạo symlink (`EPERM`, không liên quan PR) và 2 lỗi (`DatabaseView.test.tsx`, `nex-sidecar.test.ts`) chỉ hết giờ khi chạy song song; chạy riêng đều xanh. `pnpm typecheck`, `pnpm lint` (Biome `--error-on-warnings`, ruff, mypy), `pnpm rules:strict`, `check-licenses`, `CHECK_I18N=1 … keys plural` đều xanh.
+
+**Đã kiểm bằng app Electron thật** (dữ liệu tạm, không mở thư mục mã nguồn): dự án mẫu 13 bảng kèm 5 route FastAPI (`create_order`, `get_orders`, `cancel`, `do_checkout`, `do_refund`) đi qua `*_service.py` → `*_repo.py` có SQL thô, và một lệnh `main`. Số đo khớp mã: **6 luồng chạm 7 bảng**, 1 luồng không chạm bảng (`health`) được đếm; `do_checkout` gọn = 4 lifeline (`app`, `billing_service`, `billing_repo`, `CSDL`) / 9 thông điệp, "Hiện đủ" = 7 lifeline; `create_order` ra `đọc (R) customers`, `tạo (C) orders`, `tạo (C) order_items`; bấm mũi tên mở `orders_repo.py` trong trình soạn thảo; lọc theo loại điểm vào và tìm "refund" đúng; xuất Mermaid ra `shop-demo-flow-3.mmd` và `shop-demo-dfd.mmd` đúng cú pháp. DFD: 2 tiến trình, 7 kho, tác nhân "Máy khách HTTP" và "Người dùng" đều ghi "suy ra từ loại điểm vào". Lỗi giao diện thấy được và đã sửa:
+
+1. Nút "Hiện đủ" xuống dòng thành hai hàng (nay không xuống dòng).
+2. Cửa sổ 1600×1000 có mở Trợ lý AI: sơ đồ tuần tự cắt mất lifeline CSDL và DFD cắt cột kho dữ liệu. Nay cột hẹp hơn (tuần tự 188→168px, DFD khoảng cách cột 128→104px), sơ đồ co theo khung (không dưới 80%) nên cả bốn lifeline và cả ba cột thấy ngay.
+3. Chữ cái đọc/ghi của DFD dồn lên nhau gần tiến trình; nay đặt ở khoảng 3/4 đường cong phía kho, nơi các đường đã toả ra.
+4. Sơ đồ tuần tự có thanh cuộn dọc riêng lồng trong vùng cuộn của trang; nay chỉ trang cuộn dọc, sơ đồ chỉ cuộn ngang.
+
+6 lỗi console đều là cảnh báo nạp phông `data:` của app, không liên quan.
+
+**Chưa kiểm / còn lại:** (a) thông báo xuất (toast) **không tự tắt** và nằm đè lên thanh chọn chế độ cho tới khi bấm ×; hành vi có từ trước (thấy lại khi tự động hoá), chưa đổi trong PR này. (b) Chưa thử với dự án thật có hàng nghìn luồng (giới hạn 1000 luồng và phân trang mới được test bằng dữ liệu giả). (c) DFD vẫn một mức; nếu sinh viên cần cây DFD nhiều cấp thì thêm sau. (d) Cổng 10.5 (độ phủ liên kết trên hai dự án mẫu thật) vẫn chưa đo lại.

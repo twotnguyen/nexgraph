@@ -335,6 +335,53 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
           test_refs_skipped: 0
         }
       })),
+      accessFlows: vi.fn(async () => ({
+        status: 'empty' as const,
+        reason: 'no_flows' as const,
+        flows: [],
+        tables: [],
+        truncated: false,
+        stats: {
+          flows_total: 0,
+          flows_with_access: 0,
+          tables: 0,
+          tables_touched: 0,
+          by_kind: { route: 0, cli: 0, event: 0, main: 0, root: 0 }
+        }
+      })),
+      accessFlow: vi.fn(async (_pid: string, flowId: number, full?: boolean) => ({
+        flow: {
+          id: flowId,
+          name: 'flow',
+          kind: 'route' as const,
+          detail: null,
+          file: null,
+          line: null,
+          block: null,
+          steps: 0,
+          access_steps: 0,
+          tables: [],
+          reads: 0,
+          writes: 0,
+          criticality: 0,
+          truncated: false
+        },
+        lifelines: [],
+        messages: [],
+        compact: full !== true,
+        truncated: false,
+        stats: { messages_total: 0, messages_shown: 0, messages_hidden: 0, lifelines_shown: 0, tables: 0, steps_total: 0, access_steps: 0 }
+      })),
+      dfd: vi.fn(async () => ({
+        status: 'empty' as const,
+        reason: 'no_flows' as const,
+        externals: [],
+        processes: [],
+        stores: [],
+        entries: [],
+        flows: [],
+        stats: { flows_total: 0, flows_with_access: 0, flows_in_block: 0, processes: 0, stores: 0, externals: 0 }
+      })),
       export: vi.fn(async (_pid: string, opts?: { format?: DbExportFormat; theme?: 'light' | 'dark' }) => ({
         path: '/Đồ án/xuất/demo-db-schema.html',
         format: opts?.format ?? 'html',

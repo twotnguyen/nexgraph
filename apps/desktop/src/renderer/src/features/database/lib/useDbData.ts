@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { DbConceptualModel, DbCrudMatrix, DbDataDictionary, DbDependencyOrder } from '@nexgraph/contracts/db-types'
+import type {
+  DbAccessFlowDetail,
+  DbAccessFlowList,
+  DbConceptualModel,
+  DbCrudMatrix,
+  DbDataDictionary,
+  DbDependencyOrder,
+  DbDfd
+} from '@nexgraph/contracts/db-types'
 import { errorMsg } from '../../../shared/lib/errorText'
 import type { Message } from '../../../shared/lib/messages'
 
@@ -9,7 +17,14 @@ export interface DbDataKinds {
   dictionary: DbDataDictionary
   dependencyOrder: DbDependencyOrder
   crudMatrix: DbCrudMatrix
+  accessFlows: DbAccessFlowList
+  /** Cần `flowId` (số) và tuỳ chọn `full` (boolean) làm tham số thêm. */
+  accessFlow: DbAccessFlowDetail
+  dfd: DbDfd
 }
+
+/** Tham số thêm của lệnh (nhóm hàng, mã luồng, cờ `full`...). */
+export type DbDataArg = string | number | boolean
 
 export interface DbData<T> {
   data: T | null
@@ -20,14 +35,15 @@ export interface DbData<T> {
 
 /**
  * Tải dữ liệu của một góc nhìn: tải lại khi đổi dự án hoặc `refreshKey` (đồ thị cập nhật / vỏ bấm thử lại) và bỏ kết quả
- * của yêu cầu cũ (`alive`), nên chuyển dự án nhanh không hiện nhầm dữ liệu. `arg` là tham số thứ hai tuỳ chọn của lệnh (vd nhóm
- * hàng của ma trận CRUD); đổi `arg` cũng tải lại.
+ * của yêu cầu cũ (`alive`), nên chuyển dự án nhanh không hiện nhầm dữ liệu. `arg` và `arg2` là tham số thứ hai và thứ ba tuỳ chọn
+ * của lệnh (vd nhóm hàng của ma trận CRUD; mã luồng và cờ `full` của sơ đồ tuần tự); đổi một trong hai cũng tải lại.
  */
 export function useDbData<K extends keyof DbDataKinds>(
   kind: K,
   projectId: string,
   refreshKey: string | number,
-  arg?: string
+  arg?: DbDataArg,
+  arg2?: DbDataArg
 ): DbData<DbDataKinds[K]> {
   const [data, setData] = useState<DbDataKinds[K] | null>(null)
   const [loading, setLoading] = useState(true)
@@ -41,8 +57,10 @@ export function useDbData<K extends keyof DbDataKinds>(
     setLoading(true)
     setError(null)
     // Không truyền `undefined` thừa làm đối số: các lệnh một tham số vẫn được gọi đúng như trước.
-    const call = window.nexgraph.database[kind] as (pid: string, extra?: string) => Promise<DbDataKinds[K]>
-    ;(arg === undefined ? call(projectId) : call(projectId, arg))
+    const call = window.nexgraph.database[kind] as (pid: string, ...extra: DbDataArg[]) => Promise<DbDataKinds[K]>
+    const extra = [arg, arg2]
+    while (extra.length > 0 && extra[extra.length - 1] === undefined) extra.pop()
+    call(projectId, ...(extra as DbDataArg[]))
       .then((result) => {
         if (!alive) return
         setData(result)
@@ -56,7 +74,7 @@ export function useDbData<K extends keyof DbDataKinds>(
     return () => {
       alive = false
     }
-  }, [kind, projectId, refreshKey, seq, arg])
+  }, [kind, projectId, refreshKey, seq, arg, arg2])
 
   const reload = useCallback(() => setSeq((n) => n + 1), [])
   return { data, loading, error, reload }

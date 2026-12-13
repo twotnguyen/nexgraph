@@ -19,8 +19,11 @@ import type {
   DbConceptualModel,
   DbDataDictionary,
   DbCrudGroup,
+  DbAccessFlowDetail,
+  DbAccessFlowList,
   DbCrudMatrix,
   DbDependencyOrder,
+  DbDfd,
   DbDiagnostic,
   DbExportOptions,
   DbExportResult,
@@ -184,6 +187,20 @@ export class EngineApi {
   }
   dbCrudMatrix(pid: string, group: DbCrudGroup = 'file'): Promise<DbCrudMatrix> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/crud-matrix?group=${group}`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbAccessFlows(pid: string): Promise<DbAccessFlowList> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/access-flows`, undefined, AbortSignal.timeout(30_000))
+  }
+  dbAccessFlow(pid: string, flowId: number, full = false): Promise<DbAccessFlowDetail> {
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/database/access-flows/${flowId}${full ? '?full=true' : ''}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+  }
+  dbDfd(pid: string): Promise<DbDfd> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/dfd`, undefined, AbortSignal.timeout(30_000))
   }
   dbExport(pid: string, opts: DbExportOptions): Promise<DbExportResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/database/export-html`, opts, AbortSignal.timeout(60_000))

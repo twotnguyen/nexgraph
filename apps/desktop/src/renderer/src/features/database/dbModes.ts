@@ -7,7 +7,16 @@ import type { IconName } from '../../shared/ui/icons'
  *
  * Nhãn và gợi ý là hàm để đổi theo ngôn ngữ ngay lúc vẽ (`tr()` đọc ngôn ngữ hiện tại).
  */
-export type DbModeId = 'physical' | 'conceptual' | 'dependency' | 'cascade' | 'crud' | 'relational' | 'dictionary'
+export type DbModeId =
+  | 'physical'
+  | 'conceptual'
+  | 'dependency'
+  | 'cascade'
+  | 'crud'
+  | 'flows'
+  | 'dfd'
+  | 'relational'
+  | 'dictionary'
 
 export type DbModeGroupId = 'structure' | 'behavior' | 'docs'
 
@@ -72,6 +81,22 @@ export const DB_MODES: readonly DbModeDef[] = [
     canvas: false,
     label: () => tr('Ma trận CRUD'),
     hint: () => tr('Dùng khi: biết tệp, khối hoặc hàm nào tạo, đọc, sửa, xoá dữ liệu của bảng nào (bài tập ma trận CRUD)')
+  },
+  {
+    id: 'flows',
+    group: 'behavior',
+    icon: 'share',
+    canvas: false,
+    label: () => tr('Luồng truy cập dữ liệu'),
+    hint: () => tr('Dùng khi: theo dõi một yêu cầu đi từ route hay lệnh qua các hàm tới bảng nào (sơ đồ tuần tự)')
+  },
+  {
+    id: 'dfd',
+    group: 'behavior',
+    icon: 'map',
+    canvas: false,
+    label: () => tr('Luồng dữ liệu (DFD)'),
+    hint: () => tr('Dùng khi: vẽ DFD cho đồ án, cần thấy tác nhân, tiến trình và kho dữ liệu đọc ghi bảng nào')
   },
   {
     id: 'relational',
