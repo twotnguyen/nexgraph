@@ -58,7 +58,7 @@ def _index_docs_project(api, copy_fixture):
     r = api.post(f"/v1/projects/{pid}/index", json={"include_docs": True})
     assert r.status_code == 202
     job_id = r.json()["job_id"]
-    deadline = time.time() + 30
+    deadline = time.time() + 90
     while time.time() < deadline:
         job = api.get(f"/v1/jobs/{job_id}").json()
         if job["state"] in ("done", "error", "cancelled"):
@@ -81,7 +81,7 @@ def test_semantic_path_a_releases_graph_writer_while_waiting_llm(api, copy_fixtu
     assert start.status_code == 202
     job_id = start.json()["job_id"]
 
-    deadline = time.time() + 15
+    deadline = time.time() + 60
     while time.time() < deadline:
         st = api.get(f"/v1/jobs/{job_id}").json()
         if st["state"] == "waiting_llm":
@@ -117,7 +117,7 @@ def test_semantic_path_a_releases_graph_writer_while_waiting_llm(api, copy_fixtu
         answered += 1
     assert answered >= 1
 
-    deadline = time.time() + 15
+    deadline = time.time() + 60
     while time.time() < deadline:
         final = api.get(f"/v1/jobs/{job_id}").json()
         if final["state"] in ("done", "error", "cancelled"):

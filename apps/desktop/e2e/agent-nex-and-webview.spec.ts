@@ -235,12 +235,10 @@ test('Trợ lý AI Nex (lazy-start, Hỏi/trích dẫn, Sửa có duyệt/từ c
     // Chờ model hiển thị sẵn sàng (`e2e-model`).
     await expect(page.locator('aside.agent-panel .agent-composer-actions .agent-model, aside.agent-panel .agent-composer-actions .agent-model-select')).toContainText('e2e-model', { timeout: 30_000 })
 
-    // 3. Luồng Hỏi + ConsentDialog + kiểm chứng trích dẫn thật & giả.
+    // 3. Luồng Hỏi + kiểm chứng trích dẫn thật & giả. Từ PR #201, chat gửi ngay không qua
+    // hộp thoại consent (auto-grant ở main) nên không còn bước bấm "Đồng ý và gửi".
     await composer.press('Enter')
-    const consentDialog = page.getByRole('dialog', { name: 'Gửi dữ liệu tới nhà cung cấp AI' })
-    await expect(consentDialog).toBeVisible({ timeout: 30_000 })
-    await consentDialog.getByRole('button', { name: 'Đồng ý và gửi' }).click()
-    await expect(consentDialog).toBeHidden()
+    await expect(page.getByRole('dialog', { name: 'Gửi dữ liệu tới nhà cung cấp AI' })).toBeHidden()
 
     const validCite = page.locator('aside.agent-panel button.cite:not(.bad)', { hasText: 'service.py:5–7' })
     const badCite = page.locator('aside.agent-panel button.cite.bad', { hasText: 'khong-ton-tai.py:1–2' })

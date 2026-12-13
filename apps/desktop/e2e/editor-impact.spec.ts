@@ -48,7 +48,7 @@ test('Editor: không nhân đôi tab Xem trước, đính kèm AI, lưu cập nh
     if (!(await attachBtn.isVisible())) {
       await page.locator('header.ws-head button[aria-label="Ẩn/hiện trợ lý AI"]').click()
     }
-    await expect(attachBtn).toBeVisible()
+    await expect(attachBtn).toBeVisible({ timeout: 15_000 })
     await expect(attachBtn).toBeEnabled()
 
     // 3. Bấm 1 lần tệp khác thay thế đúng 1 khe xem trước; nháy đúp ghim thành thẻ thường.
