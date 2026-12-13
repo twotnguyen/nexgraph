@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -410,13 +410,17 @@ def _scan_file_table_refs(
     index: _TableIndex,
     max_file_bytes: int,
     emit,
+    classes: list[_ClassFacts] | None = None,
 ) -> None:
     try:
         _, text = read_contained_text(root, rel_path, max_bytes=max_file_bytes)
     except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
         return
+    lines = text.splitlines()
+    if classes is not None and os.path.splitext(rel_path)[1].lower() in _TS_JS_EXTS:
+        classes.extend(_collect_class_facts(rel_path, text, lines, spans))
     prev = ""
-    for lineno, line_text in enumerate(text.splitlines(), 1):
+    for lineno, line_text in enumerate(lines, 1):
         stripped = line_text.strip()
         prev_line, prev = prev, line_text
         if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
@@ -476,6 +480,222 @@ def _scan_file_table_refs(
             emit(src_id, tid, subtype, lineno, Confidence.INFERRED, score)
 
 
+# --- Dịch vụ nền dùng chung (NestJS/Prisma): tên model nằm ở khai báo lớp, không nằm ở chỗ gọi -------------------------
+#
+#   class CartItemsService extends PrismaBaseService<'cartItem'> {
+#     constructor(prismaService: PrismaService) { super(prismaService, 'cartItem'); }
+#     list() { return this.client.findMany({}); }        // `client` là getter của lớp nền: `prismaService[this.model]`
+#   }
+#
+# Đường A không thấy được vì `this.client.findMany(` không chứa tên model. Luật này đọc model từ khai báo lớp rồi gán nó
+# cho các lời gọi `this.<getter>.<thao tác>(` trong chính lớp đó. Đây là suy luận gián tiếp nên điểm luôn thấp hơn đường A.
+_TS_JS_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
+# Lớp nền có trong dự án và có getter trả về delegate (`get client() { return this.prisma[this.model]; }`): bằng chứng cấu trúc.
+_SHARED_BASE_SCORE = 0.6
+# Lớp nền nằm ngoài dự án (thư viện) nên chỉ đoán theo tên getter quen thuộc.
+_SHARED_BASE_GUESS_SCORE = 0.5
+_DEFAULT_DELEGATE_ACCESSORS = frozenset({"client", "delegate"})
+_MAX_BASE_CHAIN = 6
+_MAX_HEADER_ANGLE_CHARS = 600
+
+_CLASS_DECL_RE = re.compile(r"\bclass\s+(?P<name>[A-Za-z_$][\w$]*)")
+_EXTENDS_RE = re.compile(r"\s*extends\s+(?P<base>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)")
+# Tham số kiểu đầu tiên phải là một chuỗi đơn (`<'cartItem'>`, `<'cartItem', Dto>`); hợp (`'a' | 'b'`) thì không xác định được model.
+_TYPE_ARG_MODEL_RE = re.compile(r"""\s*(?P<q>['"])(?P<model>[A-Za-z_]\w*)(?P=q)\s*(?:,|$)""")
+# `super(prismaService, 'cartItem')`: đối số thứ hai là chuỗi đơn.
+_SUPER_MODEL_RE = re.compile(r"""\bsuper\s*\(\s*[A-Za-z_$][\w$.]*\s*,\s*(?P<q>['"])(?P<model>[A-Za-z_]\w*)(?P=q)\s*[,)]""")
+# Getter của lớp nền trả về delegate: thân chỉ cần có `[this.<trường>]`, vd `return this.prismaService[this.model];`.
+_DELEGATE_GETTER_RE = re.compile(
+    r"\bget\s+(?P<name>[A-Za-z_$][\w$]*)\s*\(\s*\)\s*(?::[^{;]{0,200})?\{(?P<body>[^{}]{0,400})\}"
+)
+_INDEXED_BY_THIS_RE = re.compile(r"\[\s*this\s*\.\s*[A-Za-z_$][\w$]*\s*\]")
+_THIS_ACCESS_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*\.\s*(?P<op>[A-Za-z_][\w$]*)\s*\(")
+_THIS_TAIL_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*$")
+# Thành viên do chính lớp khai báo (tham số có từ khoá phạm vi, hoặc gán `this.x = ...`): `this.client` khi đó là của lớp, không phải delegate.
+_OWN_MEMBER_RE = re.compile(r"\b(?:private|protected|public|readonly)\s+(?:readonly\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*[?:=;,)]")
+_OWN_ASSIGN_RE = re.compile(r"\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=(?!=)")
+
+_Emit = Callable[[str, str, str, int, Confidence, float], None]
+
+
+@dataclass(frozen=True)
+class _ClassFacts:
+    """Dữ kiện của một lớp TS/JS, thu trong lúc quét tệp rồi giải quyết sau khi đã thấy mọi lớp nền."""
+
+    name: str
+    base: str | None
+    model: str | None  # model khai báo qua tham số kiểu của lớp nền hoặc đối số thứ hai của `super(...)`
+    file: str
+    getters: frozenset[str]  # getter của lớp trả về `...[this.<trường>]`
+    own_members: frozenset[str]
+    calls: tuple[tuple[str, str, int], ...]  # (accessor, subtype, dòng) của `this.<accessor>.<thao tác>(`
+
+
+def _angle_group(text: str, pos: int) -> tuple[int, int] | None:
+    """Nhóm `<...>` (lồng được) bắt đầu ở `pos` sau khoảng trắng: trả (chỉ số `<`, chỉ số ngay sau `>`), hoặc None."""
+    i, n = pos, len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    if i >= n or text[i] != "<":
+        return None
+    start, depth = i, 0
+    limit = min(n, start + _MAX_HEADER_ANGLE_CHARS)
+    while i < limit:
+        ch = text[i]
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and text[i - 1] != "=":  # bỏ qua `=>` của kiểu hàm
+            depth -= 1
+            if depth == 0:
+                return start, i + 1
+        elif ch in "{;":  # tiêu đề lớp không chứa khối hay lệnh: coi như không phân tích được
+            return None
+        i += 1
+    return None
+
+
+def _class_span(class_spans: Sequence[_CodeSymbolSpan], name: str, header_line: int) -> _CodeSymbolSpan | None:
+    best: _CodeSymbolSpan | None = None
+    for sp in class_spans:
+        if sp.label != name or sp.line_start is None or sp.line_end is None:
+            continue
+        if sp.line_start <= header_line <= sp.line_end and (best is None or sp.line_start > (best.line_start or 0)):
+            best = sp
+    return best
+
+
+def _collect_class_facts(
+    rel_path: str,
+    text: str,
+    lines: Sequence[str],
+    spans: Sequence[_CodeSymbolSpan],
+) -> list[_ClassFacts]:
+    if "class" not in text:
+        return []
+    class_spans = [sp for sp in spans if sp.kind == NodeKind.CLASS]
+    if not class_spans:
+        return []
+    out: list[_ClassFacts] = []
+    for m in _CLASS_DECL_RE.finditer(text):
+        name = m.group("name")
+        header_line = text.count("\n", 0, m.start()) + 1
+        span = _class_span(class_spans, name, header_line)
+        if span is None or span.line_start is None or span.line_end is None:
+            continue
+        first, last = span.line_start, span.line_end
+        pos = m.end()
+        generics = _angle_group(text, pos)  # `class Base<K extends keyof X>` có `extends` của tham số kiểu, không phải lớp nền
+        if generics is not None:
+            pos = generics[1]
+        base: str | None = None
+        type_model: str | None = None
+        ext = _EXTENDS_RE.match(text, pos)
+        if ext is not None:
+            base = re.sub(r"\s+", "", ext.group("base")).rsplit(".", 1)[-1]
+            targs = _angle_group(text, ext.end())
+            if targs is not None:
+                lit = _TYPE_ARG_MODEL_RE.match(text[targs[0] + 1 : targs[1] - 1])
+                type_model = lit.group("model") if lit is not None else None
+        body = "\n".join(lines[first - 1 : last])
+        getters: frozenset[str] = frozenset()
+        if "get " in body:
+            getters = frozenset(
+                g.group("name") for g in _DELEGATE_GETTER_RE.finditer(body) if _INDEXED_BY_THIS_RE.search(g.group("body"))
+            )
+
+        model: str | None = None
+        own: frozenset[str] = frozenset()
+        calls: list[tuple[str, str, int]] = []
+        if base is not None:
+            sup = _SUPER_MODEL_RE.search(body)
+            super_model = sup.group("model") if sup is not None else None
+            if type_model and super_model and type_model != super_model:
+                model = None  # hai nơi khai báo hai model khác nhau thì không đoán
+            else:
+                model = type_model or super_model
+        if model is not None:
+            own = frozenset(g.group("name") for rx in (_OWN_MEMBER_RE, _OWN_ASSIGN_RE) for g in rx.finditer(body))
+            for lineno in range(first, last + 1):
+                line_text = lines[lineno - 1]
+                stripped = line_text.strip()
+                if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
+                    continue
+                for a in _THIS_ACCESS_RE.finditer(line_text):
+                    subtype = _op_subtype(a.group("op"))
+                    if subtype is not None:
+                        calls.append((a.group("acc"), subtype, lineno))
+                head = _HEAD_OP_RE.match(line_text)  # chuỗi gọi xuống dòng: `this.client` ở dòng trước, `.findMany(` ở dòng này
+                if head is not None and lineno > first:
+                    subtype = _op_subtype(head.group("op"))
+                    tail = _THIS_TAIL_RE.search(lines[lineno - 2].rstrip()) if subtype else None
+                    if subtype is not None and tail is not None:
+                        calls.append((tail.group("acc"), subtype, lineno))
+        # Mọi lớp đều được ghi lại (kể cả lớp trơn): để biết lớp nền có nằm trong dự án hay là thư viện bên ngoài.
+        out.append(_ClassFacts(name, base, model, rel_path, getters, own, tuple(calls)))
+    return out
+
+
+def _inherited_delegate_getters(base: str, by_name: dict[str, list[_ClassFacts]]) -> tuple[frozenset[str], bool]:
+    """Getter delegate của chuỗi lớp nền bắt đầu ở `base`, và cờ "chuỗi kết thúc ở lớp nằm ngoài dự án"."""
+    getters: set[str] = set()
+    external_root = False
+    seen: set[str] = set()
+    frontier = [base]
+    for _ in range(_MAX_BASE_CHAIN):
+        nxt: list[str] = []
+        for cls_name in frontier:
+            if cls_name in seen:
+                continue
+            seen.add(cls_name)
+            known = by_name.get(cls_name)
+            if not known:
+                external_root = True
+                continue
+            for cf in known:
+                getters |= cf.getters
+                if cf.base:
+                    nxt.append(cf.base)
+        frontier = nxt
+        if not frontier:
+            break
+    return frozenset(getters), external_root
+
+
+def _link_shared_service_refs(
+    classes: Sequence[_ClassFacts],
+    index: _TableIndex,
+    symbols_by_file: dict[str, list[_CodeSymbolSpan]],
+    file_nodes: dict[str, str],
+    emit: _Emit,
+) -> None:
+    by_name: dict[str, list[_ClassFacts]] = {}
+    for cf in classes:
+        by_name.setdefault(cf.name, []).append(cf)
+    for cf in classes:
+        if cf.model is None or cf.base is None or not cf.calls:
+            continue
+        refs, _ = _lookup_accessor(index, cf.model, True)
+        if not refs:
+            continue  # model không ứng với bảng nào: không đoán
+        getters, external_root = _inherited_delegate_getters(cf.base, by_name)
+        if getters:
+            accessors, score = getters, _SHARED_BASE_SCORE
+        elif external_root:
+            accessors, score = _DEFAULT_DELEGATE_ACCESSORS, _SHARED_BASE_GUESS_SCORE
+        else:
+            continue  # lớp nền nằm trong dự án nhưng không có getter delegate: `this.client` là thứ khác
+        file_spans = symbols_by_file.get(cf.file, ())
+        for acc, subtype, lineno in cf.calls:
+            if acc not in accessors or acc in cf.own_members:
+                continue
+            enclosing = _enclosing_symbol(file_spans, lineno)
+            src_id = enclosing.node_id if enclosing is not None else file_nodes.get(cf.file)
+            if src_id is None:
+                continue
+            for ref in refs:
+                emit(src_id, ref.tid, subtype, lineno, Confidence.INFERRED, score)
+
+
 def link_tables_to_code(
     store: GraphStore,
     root: Path,
@@ -517,11 +737,13 @@ def link_tables_to_code(
 
     index = _build_table_index(tables, table_node_ids)
     if index:
+        classes: list[_ClassFacts] = []
         for rel_path, fid in sorted(file_nodes.items()):
             if os.path.splitext(rel_path)[1].lower() in _CODE_EXTS:
                 _scan_file_table_refs(
-                    root, rel_path, fid, symbols_by_file.get(rel_path, ()), index, max_file_bytes, _emit
+                    root, rel_path, fid, symbols_by_file.get(rel_path, ()), index, max_file_bytes, _emit, classes
                 )
+        _link_shared_service_refs(classes, index, symbols_by_file, file_nodes, _emit)
 
     inserted = store.insert_edges(edges_to_insert)
     return len(inserted)
