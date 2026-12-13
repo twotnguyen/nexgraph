@@ -13,6 +13,10 @@ export type DbDiagnosticRule =
   | 'unused_table'
   | 'fk_cycle'
   | 'schema_conflict'
+  /** Gợi ý chuẩn hoá 1NF (mức info): nhóm cột lặp như phone1, phone2. */
+  | 'repeating_columns'
+  /** Gợi ý chuẩn hoá 1NF (mức info): cột JSON hoặc mảng chứa nhiều giá trị. */
+  | 'non_atomic_column'
 
 export interface DbColumn {
   id: string

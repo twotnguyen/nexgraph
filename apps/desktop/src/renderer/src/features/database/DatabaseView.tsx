@@ -23,6 +23,8 @@ import { PhysicalErdMode } from './modes/PhysicalErdMode'
 import './database.css'
 
 // Các chế độ ngoài ERD vật lý tải lười: người chỉ xem ERD vật lý không phải nạp mã của chúng.
+const UmlClassMode = lazy(() => import('./modes/UmlClassMode').then((m) => ({ default: m.UmlClassMode })))
+const StatsMode = lazy(() => import('./modes/StatsMode').then((m) => ({ default: m.StatsMode })))
 const ConceptualErdMode = lazy(() => import('./modes/ConceptualErdMode').then((m) => ({ default: m.ConceptualErdMode })))
 const RelationalSchemaMode = lazy(() => import('./modes/RelationalSchemaMode').then((m) => ({ default: m.RelationalSchemaMode })))
 const DataDictionaryMode = lazy(() => import('./modes/DataDictionaryMode').then((m) => ({ default: m.DataDictionaryMode })))
@@ -104,6 +106,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<DbInspectorTab>('columns')
   const [fitSeq, setFitSeq] = useState(0)
+  // "Vừa đọc được": phóng tới mức chữ đọc được rồi đưa bảng đang chọn vào giữa khung (khác "Vừa khung" là nhìn cả sơ đồ).
+  const [readableSeq, setReadableSeq] = useState(0)
   // Nhóm hàng của Ma trận CRUD nằm ở vỏ vì lệnh xuất CSV (ở menu Xuất) phải xuất đúng cách gộp đang xem.
   const [crudGroup, setCrudGroup] = useState<DbCrudGroup>('file')
   // Luồng và chế độ gọn/đủ của Luồng truy cập dữ liệu cũng nằm ở vỏ: lệnh xuất Mermaid sequence phải xuất đúng sơ đồ đang xem.
@@ -614,6 +618,16 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
               {tr('Vừa khung')}
             </button>
           )}
+          {isCanvasMode && (
+            <button
+              type="button"
+              className="db-tool-btn"
+              title={tr('Phóng tới mức chữ đọc được và đưa bảng đang chọn (hoặc bảng nhiều quan hệ nhất) vào giữa khung')}
+              onClick={() => setReadableSeq((n) => n + 1)}
+            >
+              {tr('Vừa đọc được')}
+            </button>
+          )}
 
           <div className="db-export-wrap" ref={exportWrapRef}>
             <button
@@ -759,6 +773,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
             paperMode={paperMode}
             theme={theme}
             fitSeq={fitSeq}
+            readableSeq={readableSeq}
             onSelectTable={handleSelectTable}
             onSelectRelation={handleSelectRelation}
             onClearSelection={handleClearSelection}
@@ -781,6 +796,24 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   paperMode={paperMode}
                   theme={theme}
                   fitSeq={fitSeq}
+                  readableSeq={readableSeq}
+                  onSelectTable={handleSelectTable}
+                  onClearSelection={handleClearSelection}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'uml' && (
+                <UmlClassMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  schemaFilter={schemaFilter}
+                  query={query}
+                  selectedTableId={selectedTableId}
+                  tablesById={tablesById}
+                  paperMode={paperMode}
+                  theme={theme}
+                  fitSeq={fitSeq}
+                  readableSeq={readableSeq}
                   onSelectTable={handleSelectTable}
                   onClearSelection={handleClearSelection}
                   onResetFilters={handleResetFilters}
@@ -796,6 +829,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   paperMode={paperMode}
                   theme={theme}
                   fitSeq={fitSeq}
+                  readableSeq={readableSeq}
                   onSelectTable={handleSelectTable}
                   onOpenPhysical={handleOpenPhysical}
                   onClearSelection={handleClearSelection}
@@ -874,6 +908,15 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   selectedTableId={selectedTableId}
                   onInspectTable={handleSelectTable}
                   onOpenCode={onOpenCode}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'stats' && (
+                <StatsMode
+                  tables={filteredTables}
+                  relations={filteredRelations}
+                  selectedTableId={selectedTableId}
+                  onSelectTable={handleSelectTable}
                   onResetFilters={handleResetFilters}
                 />
               )}
