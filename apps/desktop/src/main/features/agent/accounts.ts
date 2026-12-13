@@ -10,7 +10,7 @@ import type { SemanticProvider } from '@nexgraph/contracts/graph-types'
 import { readJson, writeJson, type SecretStore } from '../../platform/settings'
 import type { AccountDevHooks } from '../../platform/ipc-context'
 import { contextTooSmall } from './context-window'
-import type { NexAttemptState, NexIntegration, NexModelEntry, NexOAuthAttempt } from './nex/client'
+import { NexHttpError, type NexAttemptState, type NexIntegration, type NexModelEntry, type NexOAuthAttempt } from './nex/client'
 import type { NexProvider } from './nex/config'
 import { NEX_FREE_ACCOUNT_ID, NEX_FREE_ENDPOINT, nexAccountEndpoint } from './nex/destination'
 import type { NexGenerateRequest, NexGenerateResult } from './nex/generate'
@@ -879,6 +879,12 @@ export class AccountService {
     this.deps.modelsChanged(providerId)
   }
 
+  /** Provider báo key hết hạn: xoá key đã lưu (và consent liên quan) để lượt sau không kẹt 401 vô thời hạn. */
+  async clearExpiredApiKey(providerId: string): Promise<void> {
+    if (!this.deps.secrets.get(providerId)) return
+    await this.removeApiKey(providerId)
+  }
+
   async discoverLocal(baseUrl = OLLAMA_DEFAULT): Promise<LocalModelInfo[]> {
     const url = localBaseUrl(baseUrl)
     try {
@@ -1131,11 +1137,20 @@ export class AccountService {
     if (!sel) throw new AgentError('ai_not_configured', 'Chưa chọn model AI. Hãy chọn trong Cài đặt.')
     const custom = this.nexProviderFor(sel)
     const freeOpencode = !custom && this.isFreeOpencodeModel(sel)
-    return this.deps.nex.generate({
-      ...req,
-      model: { providerID: custom ? 'nexgraph' : sel.provider, id: sel.id },
-      freeOpencode
-    }, custom)
+    try {
+      return await this.deps.nex.generate({
+        ...req,
+        model: { providerID: custom ? 'nexgraph' : sel.provider, id: sel.id },
+        freeOpencode
+      }, custom)
+    } catch (error) {
+      // Key hết hạn: dọn ngay để lượt sau rơi về model miễn phí/đăng nhập thay vì kẹt 401.
+      if (error instanceof NexHttpError && (error.status === 401 || error.status === 403)
+        && /expired|hết hạn/i.test(error.body ?? '')) {
+        await this.clearExpiredApiKey(sel.provider)
+      }
+      throw error
+    }
   }
 
   /**

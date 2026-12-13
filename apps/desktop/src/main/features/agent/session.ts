@@ -27,6 +27,7 @@ import { CheckpointStore } from './checkpoints'
 import { prepareAgentContext } from './context'
 import { contextTooSmall, smallContextMessage } from './context-window'
 import type { NexProvider } from './nex/config'
+import { NexHttpError } from './nex/client'
 
 /** Lỗi có mã kế thừa `UserError` để `toIpcResult` chuyển nguyên về renderer mà tầng platform không cần import `features/`. */
 export class AgentError extends UserError {
@@ -108,6 +109,8 @@ export type AgentAccounts = {
   selectedModelWindowKnown?(): boolean
   /** Nhà cung cấp OpenAI-compatible đang chọn cho runtime Nex; null khi là OAuth/built-in (N1-A1 chỉ hỗ trợ custom). */
   nexProvider?(): NexProvider | null
+  /** Xoá API key đã lưu khi provider báo key hết hạn (chống kẹt 401 vô thời hạn); vắng = không hỗ trợ. */
+  clearExpiredApiKey?(providerId: string): Promise<void>
 }
 
 export type AgentDeps = {
@@ -247,6 +250,12 @@ const FREE_LIMIT_MESSAGE = 'Model miễn phí OpenCode đã chạm hạn mức t
 export function classifyProviderError(raw: string): ProviderFailure {
   // Cổng model miễn phí của OpenCode (Nex): hết hạn mức thật hoặc chưa đăng nhập; nói rõ cách xử lý ([NEX-free-limit-msg]).
   if (/FreeUsageLimit|free usage limit|provider\.free-limit/i.test(raw)) return { code: 'ai_rate_limited', message: FREE_LIMIT_MESSAGE }
+  // Key hết hạn thường không kèm mã HTTP trong chuỗi lỗi của SDK: nhận diện theo câu chữ để phân loại đúng và dọn key kẹt.
+  if (/api[_ ]key has expired|key has expired|api key.*hết hạn|hết hạn.*api key/i.test(raw)) {
+    const detail = providerDetail(raw)
+    const failure: ProviderFailure = { code: 'ai_unauthorized', message: 'API key đã hết hạn. Hãy lấy key mới trong Cài đặt rồi gửi lại.' }
+    return detail ? { ...failure, detail } : failure
+  }
   const status = statusOf(raw)
   if (status) return classifyProviderStatus(status, raw)
   if (NETWORK.test(raw)) return { code: 'ai_unreachable', message: 'Không kết nối được tới nhà cung cấp AI.' }
@@ -254,7 +263,7 @@ export function classifyProviderError(raw: string): ProviderFailure {
 }
 
 /** Ánh xạ lỗi nhà cung cấp sang mã/câu tiếng Việt, dùng lại mã của chat.ts cũ. */
-function providerError(raw: string, failure?: ProviderFailure): AgentEvent {
+function providerError(raw: string, failure?: ProviderFailure): Extract<AgentEvent, { type: 'error' }> {
   if (failure) return { type: 'error', ...failure }
   return { type: 'error', ...classifyProviderError(raw) }
 }
@@ -760,10 +769,19 @@ export class AgentService {
     void entry.session.then((session) => session.abort()).catch(() => {})
   }
 
+  /** Key hết hạn làm mọi lượt sau đều 401: xoá key đã lưu để lượt sau rơi về model miễn phí/đăng nhập thay vì kẹt mãi. */
+  private async clearExpiredKey(model: Model, failure: Extract<AgentEvent, { type: 'error' }>): Promise<void> {
+    if (failure.code !== 'ai_unauthorized') return
+    if (!/expired|hết hạn/i.test(`${failure.detail ?? ''} ${failure.message}`)) return
+    try {
+      await (await this.deps.accounts()).clearExpiredApiKey?.(model.provider)
+    } catch { /* dọn key hỏng là best-effort, không che lỗi gốc của lượt */ }
+  }
+
   private async run(projectId: string, entry: Entry, model: Model, text: string, active: () => boolean, images: NonNullable<AgentPromptOptions['images']>): Promise<AgentEvent> {
     const closed = () => !active() || this.entries.get(projectId) !== entry
     /** Lỗi app đã phát hiện ở lượt này thắng chuỗi thô của SDK (SDK bọc 4xx thành "Connection error."). */
-    const failure = (): AgentEvent | null => entry.providerFailure ? { type: 'error', ...entry.providerFailure } : null
+    const failure = (): Extract<AgentEvent, { type: 'error' }> | null => entry.providerFailure ? { type: 'error', ...entry.providerFailure } : null
     try {
       const session = await entry.session
       if (closed()) return CANCELLED
@@ -781,14 +799,23 @@ export class AgentService {
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED
       const last = session.messages.filter((message) => message.role === 'assistant').at(-1) as { stopReason?: string; errorMessage?: string } | undefined
       if (last?.stopReason === 'aborted') return CANCELLED
-      if (last?.stopReason === 'error') return failure() ?? providerError(last.errorMessage ?? '')
+      if (last?.stopReason === 'error') {
+        const failureEvent = failure() ?? providerError(last.errorMessage ?? '')
+        await this.clearExpiredKey(model, failureEvent)
+        return failureEvent
+      }
       const citations = await verifyCitations(this.deps.api, projectId, entry.text)
       return closed() ? CANCELLED : { type: 'done', text: entry.text, citations }
     } catch (error) {
       if (closed()) return CANCELLED
       if (entry.limitError) return { type: 'error', code: 'agent_limit', message: entry.limitError }
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED
-      return failure() ?? codedFailure(error) ?? providerError(error instanceof Error ? error.message : String(error))
+      const httpFailure = error instanceof NexHttpError
+        ? { type: 'error' as const, ...classifyProviderStatus(error.status, error.body) }
+        : undefined
+      const failureEvent = httpFailure ?? failure() ?? codedFailure(error) ?? providerError(error instanceof Error ? error.message : String(error))
+      await this.clearExpiredKey(model, failureEvent)
+      return failureEvent
     }
   }
 

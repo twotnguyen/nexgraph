@@ -15,7 +15,7 @@ import { captureWorkspaceSnapshot } from '../process-tools'
 import type { ProviderFailure } from '../session'
 import { TOOL_DEFS } from '../tools'
 import type { AgentMessage, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from '../types'
-import type { NexMcpServer, NexPermissionRule, NexPromptFile, NexSessionInfo } from './client'
+import { NexHttpError, type NexMcpServer, type NexPermissionRule, type NexPromptFile, type NexSessionInfo } from './client'
 import { NEX_PROVIDER_ID, nexBasePermissionRules } from './config'
 
 /** Tối thiểu của client HTTP mà adapter cần; test truyền bản giả. */
@@ -355,6 +355,8 @@ export class NexSession implements AgentSession {
   private toolNames = new Map<string, string>()
   private unwatch: (() => void) | null = null
   private pending: { resolve: () => void; reject: (error: Error) => void; stopReason: StopReason; error?: string; settled?: boolean } | null = null
+  /** Lỗi HTTP cụ thể của lần gửi đang chạy (nếu có) để tầng trên phân loại thay vì nhãn khởi động lại chung. */
+  private promptHttpError: NexHttpError | null = null
   private synthetic: AgentMessage[] = []
   private disposed = false
   private currentModel: { provider: string; id: string }
@@ -576,6 +578,7 @@ export class NexSession implements AgentSession {
     this.stepTurnCounted = false
     this.waitingPermission = 0
     this.consecutiveRetries = 0
+    this.promptHttpError = null
     this.crlfFixupsByCall.clear()
     this.pendingEditsByCall.clear()
     this.synthetic.push({ role: 'user' })
@@ -600,6 +603,13 @@ export class NexSession implements AgentSession {
           const retry = await this.ensureOcSession(text)
           payloadText = this.buildPromptText(text, retry.createdFresh)
           await this.o.client.prompt(retry.ocId, payloadText, files)
+        } else if (error instanceof NexHttpError && error.status >= 400 && error.status < 500) {
+          // Lỗi HTTP cụ thể (401 hết key, 429…) — giữ nguyên để tầng trên phân loại, không gắn nhãn khởi động lại.
+          this.promptHttpError = error
+          if (this.pending && !this.pending.settled) {
+            this.finish('error', 'Không gửi được câu hỏi tới runtime Nex.')
+          }
+          if (!this.pending || this.pending.stopReason === 'stop') throw error
         } else {
           if (this.pending && !this.pending.settled) {
             const message = 'Không gửi được câu hỏi tới runtime Nex. Tiến trình có thể đã dừng; hãy gửi lại.'
@@ -614,9 +624,14 @@ export class NexSession implements AgentSession {
         // Phòng trường hợp `abort()` chạy song song lúc `POST /prompt` chưa kịp mở execution trên server.
         this.interruptCurrentOnServer()
       }
-      await done
+      try {
+        await done
+      } catch (error) {
+        // finish() có thể reject done bằng lỗi thường — lỗi HTTP cụ thể (nếu có) luôn thắng để tầng trên phân loại đúng.
+        throw this.promptHttpError ?? error
+      }
       await this.flushCheckpoints()
-      if (this.pending?.stopReason === 'error') throw new Error(this.pending.error ?? 'Nex trả lỗi')
+      if (this.pending?.stopReason === 'error') throw this.promptHttpError ?? new Error(this.pending.error ?? 'Nex trả lỗi')
     } finally {
       this.clearIdleTimer()
       this.crlfFixupsByCall.clear()

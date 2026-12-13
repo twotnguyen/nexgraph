@@ -89,7 +89,7 @@ export type NexClientOptions = {
 }
 
 export class NexHttpError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(public readonly status: number, message: string, public readonly body?: string) {
     super(message)
     this.name = 'NexHttpError'
   }
@@ -118,7 +118,11 @@ export class NexClient {
       ...init,
       headers: { Authorization: basic(this.password), 'Content-Type': 'application/json', ...(init.headers ?? {}) }
     })
-    if (!response.ok) throw new NexHttpError(response.status, `Nex trả lỗi HTTP ${response.status} cho ${path.split('?')[0]}`)
+    if (!response.ok) {
+      // Thân lỗi chỉ để phân loại ở tầng trên (đã che key khi hiển thị), không log.
+      const body = await response.text().then((t) => t.slice(0, 4096)).catch(() => '')
+      throw new NexHttpError(response.status, `Nex trả lỗi HTTP ${response.status} cho ${path.split('?')[0]}`, body || undefined)
+    }
     if (response.status === 204) return undefined as T
     const body = (await response.json()) as { data?: T } | T
     return body && typeof body === 'object' && 'data' in (body as Record<string, unknown>)

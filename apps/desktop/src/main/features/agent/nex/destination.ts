@@ -214,6 +214,7 @@ export function nexAgentAccounts<T extends NexDestinationSource>(a: T, consent: 
     nexProvider: () => {
       const dest = current()
       return dest ? a.nexProviderFor({ provider: dest.provider, id: dest.model }) : null
-    }
+    },
+    clearExpiredApiKey: async (providerId: string) => { await a.clearExpiredApiKey?.(providerId) }
   }
 }
