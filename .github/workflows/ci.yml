@@ -6,25 +6,26 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
-  # CI-03: regression định kỳ tuần (Chủ nhật 03:00 UTC) chạy đủ kiểm lõi: lint, module-rules,
-  # engine + desktop trên cả 2 OS (kèm coverage) và audit. Không đóng gói, không e2e, không
-  # release — "lịch không publish": e2e/package/release vẫn chờ tag v* hoặc workflow_dispatch.
+  # CI-03: regression định kỳ tuần (Chủ nhật 03:00 UTC) — chạy đủ kiểm lõi + e2e trên cả 2 OS,
+  # KHÔNG đóng gói, KHÔNG release ("lịch không publish"): package/release vẫn chờ tag v* hoặc
+  # workflow_dispatch. Cổng critical E2E sẽ do TEST-04 gắn sau.
   schedule:
     - cron: '0 3 * * 0'
 
 concurrency:
-  # Hủy lượt chạy cũ trên main/PR khi push liên tiếp; riêng tag phát hành v* chạy đủ không hủy.
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+  # Tách nhóm theo sự kiện: push/PR hủy lượt cũ khi push liên tiếp; tag v*, schedule, manual chạy
+  # đủ và không hủy lẫn nhau hay hủy push đang chạy.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
-  # Chọn phần CI cần chạy theo sự kiện:
-  #  - PR: theo danh sách tệp đổi (tools/ci/changes.mjs). Lỗi lấy danh sách hoặc PR > 3000 tệp
-  #    (giới hạn API) đều rơi về chạy đủ.
-  #  - push main/tag, schedule, workflow_dispatch: luôn `--all` (chạy đủ) cho engine/desktop/package.
-  #    `--all` trên main là CÁCH AN TOÀN tương đương "diff theo SHA successful gần nhất": concurrency
-  #    cancel-in-progress có thể hủy lượt test của commit trước (`event.before` chưa được chạy), nên
-  #    diff theo `event.before` có thể bỏ sót test. Chạy đủ trên main không bao giờ bỏ sót (CI-03).
+  # Chọn phần CI cần chạy theo sự kiện (tools/ci/changes.mjs):
+  #  - pull_request: theo danh sách tệp đổi của PR (`--files`); lỗi lấy danh sách/PR > 3000 tệp → `--all`.
+  #  - push main: `--base <sha>` = SHA lượt push main THÀNH CÔNG gần nhất của đúng workflow này
+  #    (gh api + `git merge-base --is-ancestor`). KHÔNG tin `event.before` vì cancel-in-progress
+  #    có thể hủy test của commit trước. Thiếu base/lỗi API/lạ/force-push → `--all`. Diff `-z --no-renames`
+  #    gom đủ rename CẢ HAI phía và cả tệp bị xoá.
+  #  - tag v*, schedule, workflow_dispatch: `--all` (chạy đủ).
   # Job `engine` và `desktop` lọc ở cấp từng bước (không bỏ cấp job) để mọi sự kiện luôn có đủ kết quả.
   changes:
     name: changes
@@ -32,14 +33,15 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       engine: ${{ steps.pick.outputs.engine }}
       desktop: ${{ steps.pick.outputs.desktop }}
-      package: ${{ steps.pick.outputs.package }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          sparse-checkout: tools/ci
+          # Cần đủ lịch sử + toàn bộ tree để `git diff <base>..HEAD` cho push main.
+          fetch-depth: 0
       - name: Danh sách tệp đổi của PR
         if: github.event_name == 'pull_request'
         env:
@@ -50,14 +52,27 @@ jobs:
           gh api "repos/$REPO/pulls/$PR/files" --paginate
           --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
           || rm -f "$RUNNER_TEMP/changed.txt"
+      - name: Mốc push main thành công gần nhất
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          base="$(gh api "repos/$REPO/actions/runs?branch=main&status=success&event=push&per_page=1" --jq '.workflow_runs[0].head_sha' 2>/dev/null || echo "")"
+          if [ -n "$base" ] && git merge-base --is-ancestor "$base" "$GITHUB_SHA" 2>/dev/null; then
+            printf '%s' "$base" > "$RUNNER_TEMP/base.txt"
+          else
+            rm -f "$RUNNER_TEMP/base.txt"
+          fi
       - name: Chọn phần CI cần chạy
         id: pick
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          list="$RUNNER_TEMP/changed.txt"
-          if [ "$EVENT" = pull_request ] && [ -s "$list" ] && [ "$(wc -l < "$list")" -lt 3000 ]; then
-            node tools/ci/changes.mjs --files "$list"
+          if [ "$EVENT" = pull_request ] && [ -s "$RUNNER_TEMP/changed.txt" ] && [ "$(wc -l < "$RUNNER_TEMP/changed.txt")" -lt 3000 ]; then
+            node tools/ci/changes.mjs --files "$RUNNER_TEMP/changed.txt"
+          elif [ "$EVENT" = push ] && [ -s "$RUNNER_TEMP/base.txt" ]; then
+            node tools/ci/changes.mjs --base "$(cat "$RUNNER_TEMP/base.txt")"
           else
             node tools/ci/changes.mjs --all
           fi
@@ -242,10 +257,10 @@ jobs:
         if: needs.changes.outputs.desktop != 'true'
         run: echo "PR không đổi tệp nào mà test desktop đọc; push lên main vẫn chạy đủ."
 
-  # E2E Electron thật trên macOS: chỉ chạy khi push tag v* hoặc kích hoạt tay (workflow_dispatch).
+  # E2E Electron thật trên macOS: chạy khi push tag v*, kích hoạt tay (workflow_dispatch) hoặc regression định kỳ (schedule).
   e2e:
     name: e2e (macos-latest)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -277,10 +292,10 @@ jobs:
           path: apps/desktop/test-results/
           if-no-files-found: ignore
 
-  # E2E Electron thật trên Windows: chỉ chạy khi push tag v* hoặc kích hoạt tay (workflow_dispatch).
+  # E2E Electron thật trên Windows: chạy khi push tag v*, kích hoạt tay (workflow_dispatch) hoặc regression định kỳ (schedule).
   e2e-windows:
     name: e2e (windows-latest)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

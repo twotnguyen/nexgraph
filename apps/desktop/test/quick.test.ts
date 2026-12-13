@@ -1,10 +1,20 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ALL } from '../../../tools/ci/changes.mjs'
-import { buildCommands, cleanEnv, collectChangedFiles, resolveBase } from '../../../tools/ci/quick.mjs'
+import {
+  buildCommands,
+  cleanEnv,
+  collectChangedFiles,
+  desktopVitestTargets,
+  enginePytestTargets,
+  fullCommands,
+  pnpmBin,
+  resolveBase,
+  siblingTestFor,
+} from '../../../tools/ci/quick.mjs'
 
 const rm = (path: string) => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 
@@ -18,35 +28,30 @@ function makeRepo() {
   return { dir, git }
 }
 
-describe('tools/ci/quick.mjs: collectChangedFiles bao phủ mọi dạng tệp đổi cục bộ', () => {
-  it('untracked, staged và đổi đang có đều được gom; base rõ tính thêm commit local', () => {
+describe('quick.mjs: collectChangedFiles gom đủ mọi dạng, kể cả rename CẢ HAI phía và xoá', () => {
+  it('untracked, staged, đổi đang có và tên tệp unicode đều được gom', () => {
     const { dir, git } = makeRepo()
     try {
-      mkdirSync(join(dir, 'apps', 'desktop'), { recursive: true })
       writeFileSync(join(dir, 'a.txt'), 'a\n')
       git('add', 'a.txt')
       git('commit', '-m', 'init')
-
-      // untracked
       writeFileSync(join(dir, 'untracked.ts'), 'x\n')
-      // staged
-      writeFileSync(join(dir, 'staged.ts'), 's\n')
-      git('add', 'staged.ts')
-      // modified (unstaged)
-      writeFileSync(join(dir, 'a.txt'), 'a2\n')
+      writeFileSync(join(dir, 'tệp-đặc-biệt.ts'), 'u\n') // unicode, giữ nguyên qua `-z`
+      git('add', 'tệp-đặc-biệt.ts')
+      writeFileSync(join(dir, 'a.txt'), 'a2\n') // modified (unstaged)
 
-      const got = collectChangedFiles({ base: 'main', cwd: dir })
+      const got = collectChangedFiles({ base: null, cwd: dir })
       expect(got.ok).toBe(true)
       const set = new Set(got.files)
       expect(set.has('untracked.ts')).toBe(true)
-      expect(set.has('staged.ts')).toBe(true)
+      expect(set.has('tệp-đặc-biệt.ts')).toBe(true)
       expect(set.has('a.txt')).toBe(true)
     } finally {
       rm(dir)
     }
   })
 
-  it('đổi tên (staged) lấy tên mới, không lấy tên cũ đã mất', () => {
+  it('đổi tên (staged) giữ ĐỦ tên cũ và tên mới (không bỏ xoá)', () => {
     const { dir, git } = makeRepo()
     try {
       writeFileSync(join(dir, 'old-name.ts'), 'x\n')
@@ -56,7 +61,21 @@ describe('tools/ci/quick.mjs: collectChangedFiles bao phủ mọi dạng tệp �
       const got = collectChangedFiles({ base: null, cwd: dir })
       expect(got.ok).toBe(true)
       expect(got.files).toContain('new-name.ts')
-      expect(got.files).not.toContain('old-name.ts')
+      expect(got.files).toContain('old-name.ts')
+    } finally {
+      rm(dir)
+    }
+  })
+
+  it('xoá tệp (D) vẫn được gom, không bị --diff-filter loại bỏ', () => {
+    const { dir, git } = makeRepo()
+    try {
+      writeFileSync(join(dir, 'gone.ts'), 'x\n')
+      git('add', 'gone.ts')
+      git('commit', '-m', 'init')
+      git('rm', 'gone.ts')
+      const got = collectChangedFiles({ base: null, cwd: dir })
+      expect(got.files).toContain('gone.ts')
     } finally {
       rm(dir)
     }
@@ -68,22 +87,17 @@ describe('tools/ci/quick.mjs: collectChangedFiles bao phủ mọi dạng tệp �
       writeFileSync(join(dir, 'a.ts'), 'export const a = 1\n')
       git('add', 'a.ts')
       git('commit', '-m', 'init')
-      git('switch', '-c', 'feat')
+      git('switch', '-c', 'feat', '--discard-changes')
       writeFileSync(join(dir, 'a.ts'), 'export const a = 2\n')
       git('commit', '-am', 'thay đổi local')
-
-      const withBase = collectChangedFiles({ base: 'main', cwd: dir })
-      expect(withBase.files).toContain('a.ts')
-
-      const noBase = collectChangedFiles({ base: null, cwd: dir })
-      expect(noBase.ok).toBe(true)
-      expect(noBase.files).toEqual([]) // cây sạch, không tệp chưa commit
+      expect(collectChangedFiles({ base: 'main', cwd: dir }).files).toContain('a.ts')
+      expect(collectChangedFiles({ base: null, cwd: dir }).files).toEqual([])
     } finally {
       rm(dir)
     }
   })
 
-  it('không phải kho git (lỗi git): ok=false để chạy ĐỦ, không qua xanh giả', () => {
+  it('không phải kho git: ok=false để fallback chạy ĐỦ, không "qua xanh" giả', () => {
     const dir = mkdtempSync(join(tmpdir(), 'nexgraph-quick-notrepo-'))
     try {
       const got = collectChangedFiles({ base: null, cwd: dir })
@@ -95,8 +109,8 @@ describe('tools/ci/quick.mjs: collectChangedFiles bao phủ mọi dạng tệp �
   })
 })
 
-describe('tools/ci/quick.mjs: resolveBase', () => {
-  it('QUICK_BASE rõ được ưu tiên; kho đơn lẻ không upstream/remote trả về không xác định', () => {
+describe('quick.mjs: resolveBase và env chạy không shell', () => {
+  it('QUICK_BASE rõ được ưu tiên; kho đơn lẻ trả về không xác định', () => {
     const { dir } = makeRepo()
     try {
       const prev = process.env.QUICK_BASE
@@ -107,44 +121,104 @@ describe('tools/ci/quick.mjs: resolveBase', () => {
         if (prev === undefined) delete process.env.QUICK_BASE
         else process.env.QUICK_BASE = prev
       }
-      // kho vừa init: không @{upstream}, không origin/main/main → không xác định
       expect(resolveBase(dir).ok).toBe(false)
     } finally {
       rm(dir)
     }
   })
-})
 
-describe('tools/ci/quick.mjs: buildCommands ánh xạ nhu cầu sang lệnh test ≤2 worker, không chạy app', () => {
-  it('chạy đủ (ALL): engine pytest -n 2 + desktop vitest --maxWorkers 2; package không có lệnh máy', () => {
-    const cmds = buildCommands(ALL)
-    expect(cmds.map((c) => c.label)).toEqual(['engine (pytest full)', 'desktop (vitest)'])
-    expect(cmds[0].args).toEqual(['run', '--locked', 'pytest', '-q', '-n', '2'])
-    expect(cmds[1].args).toEqual(['--filter', '@nexgraph/desktop', 'exec', 'vitest', 'run', '--maxWorkers', '2'])
-    // không có lệnh nào gọi electron/dev/smoke
-    for (const c of cmds) expect(c.args).not.toContain('dev')
-  })
-
-  it('chỉ tài liệu: engine chạy mỗi test_docs_secrets.py, không desktop', () => {
-    const cmds = buildCommands({ engine: 'docs', desktop: false, package: false })
-    expect(cmds.map((c) => c.label)).toEqual(['engine (chỉ nhóm đọc tài liệu)'])
-    expect(cmds[0].args).toContain('tests/indexing/test_docs_secrets.py')
-  })
-
-  it('chỉ desktop: không engine, không package', () => {
-    const cmds = buildCommands({ engine: 'skip', desktop: true, package: false })
-    expect(cmds.map((c) => c.label)).toEqual(['desktop (vitest)'])
-  })
-
-  it('toàn no-op: không có lệnh nào', () => {
-    expect(buildCommands({ engine: 'skip', desktop: false, package: false })).toEqual([])
-  })
-})
-
-describe('tools/ci/quick.mjs: cleanEnv gỡ PYTHONPATH để không import nhầm gói', () => {
-  it('env con không còn PYTHONPATH/PYTHONHOME', () => {
+  it('cleanEnv gỡ PYTHONPATH/PYTHONHOME; pnpmBin dùng node + npm_execpath', () => {
     const env = cleanEnv()
     expect(env.PYTHONPATH).toBeUndefined()
     expect(env.PYTHONHOME).toBeUndefined()
+    expect(pnpmBin().node).toBeTruthy()
+  })
+})
+
+describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', () => {
+  it('engine src/<pkg> → thư mục tests/<pkg>; tệp test → chính nó', () => {
+    expect(enginePytestTargets(['engine/src/nexgraph_engine/indexing/doc_loaders.py']))
+      .toEqual({ targets: ['engine/tests/indexing'], full: false })
+    expect(enginePytestTargets(['engine/tests/interfaces/test_mcp.py']))
+      .toEqual({ targets: ['engine/tests/interfaces/test_mcp.py'], full: false })
+  })
+
+  it('engine chung/chưa chắc chắn → fallback đủ (conftest, uv.lock, cli.py gốc src)', () => {
+    expect(enginePytestTargets(['engine/tests/conftest.py']).full).toBe(true)
+    expect(enginePytestTargets(['engine/uv.lock']).full).toBe(true)
+    expect(enginePytestTargets(['engine/src/nexgraph_engine/cli.py']).full).toBe(true)
+  })
+
+  it('design/database → kiem_thu.py + test_schema (hợp đồng lược đồ)', () => {
+    const r = enginePytestTargets(['design/database/graph-v7.sql'])
+    expect(r.full).toBe(false)
+    expect(r.targets).toEqual(expect.arrayContaining(['../design/database/kiem_thu.py', 'engine/tests/core/test_schema.py']))
+  })
+
+  it('1 file renderer có test sát → chạy mỗi test sát đó, KHÔNG chạy 292', () => {
+    const src = 'apps/desktop/src/renderer/src/features/chat/CitationText.tsx'
+    expect(siblingTestFor(src)).toBe('apps/desktop/src/renderer/src/features/chat/CitationText.test.tsx')
+    const r = desktopVitestTargets([src])
+    expect(r.full).toBe(false)
+    expect(r.targets).toEqual(['apps/desktop/src/renderer/src/features/chat/CitationText.test.tsx'])
+  })
+
+  it('tệp nguồn không có test sát → fallback chạy đủ (không false green)', () => {
+    expect(desktopVitestTargets(['apps/desktop/src/renderer/src/features/xyz/NoTest.tsx']).full).toBe(true)
+    expect(desktopVitestTargets(['apps/desktop/vitest.config.mts']).full).toBe(true)
+  })
+
+  it('đổi config/CI → chạy nhóm test tổng hợp, không chạy toàn bộ desktop', () => {
+    const r = desktopVitestTargets(['tools/ci/quick.mjs'])
+    expect(r.full).toBe(false)
+    for (const t of ['ci-changes.test.ts', 'ci-tier.test.ts', 'lint-script.test.ts', 'ci-action.test.ts', 'quick.test.ts']) {
+      expect(r.targets, t).toContain(`apps/desktop/test/${t}`)
+    }
+  })
+})
+
+describe('quick.mjs: buildCommands => spec kind uv/pnpm/node, ≤2 worker, không chạy app', () => {
+  it('chạy đủ (ALL): engine pytest -n 2 + desktop vitest --maxWorkers 2; không spawn .cmd, không `dev`', () => {
+    const cmds = buildCommands(ALL, [])
+    expect(cmds).toHaveLength(2)
+    expect(cmds[0].kind).toBe('uv')
+    expect(cmds[0].args).toContain('pytest')
+    expect(cmds[0].args).toContain('2')
+    expect(cmds[1].kind).toBe('pnpm')
+    expect(cmds[1].args.join(' ')).toContain('vitest')
+    expect(cmds[1].args).toContain('--maxWorkers')
+    for (const c of cmds) expect(c.args).not.toContain('dev')
+  })
+
+  it('engine đổi module: nhắm thư mục (targeted), không phải -n 2 toàn bộ', () => {
+    const cmds = buildCommands({ engine: 'full', desktop: false, package: false }, ['engine/src/nexgraph_engine/indexing/x.py'])
+    expect(cmds).toHaveLength(1)
+    expect(cmds[0].label).toContain('targeted')
+    expect(cmds[0].args.join(' ')).toContain('engine/tests/indexing')
+    expect(cmds[0].args).not.toContain('-n')
+  })
+
+  it('chỉ tài liệu: chạy mỗi test_docs_secrets.py', () => {
+    const cmds = buildCommands({ engine: 'docs', desktop: false, package: false }, ['docs/a.md'])
+    expect(cmds).toHaveLength(1)
+    expect(cmds[0].args.join(' ')).toContain('test_docs_secrets.py')
+  })
+
+  it('toàn no-op: không có lệnh nào', () => {
+    expect(buildCommands({ engine: 'skip', desktop: false, package: false }, ['docs/data/summary.csv'])).toEqual([])
+  })
+})
+
+describe('quick.mjs: fullCommands (test:full) gồm đủ SQLite + lint/typecheck/rules/licenses', () => {
+  it('có kiem_thu.py, pytest -n 2, typecheck, lint, rules:strict, check-licenses', () => {
+    const cmds = fullCommands()
+    const kinds = new Set(cmds.map((c) => c.kind))
+    expect(kinds).toEqual(new Set(['uv', 'pnpm', 'node']))
+    expect(cmds.some((c) => c.args.some((a) => a.endsWith('kiem_thu.py')))).toBe(true)
+    expect(cmds.some((c) => c.args.includes('pytest') && c.args.includes('2'))).toBe(true)
+    expect(cmds.some((c) => c.args.includes('typecheck'))).toBe(true)
+    expect(cmds.some((c) => c.args.includes('lint'))).toBe(true)
+    expect(cmds.some((c) => c.args.includes('rules:strict'))).toBe(true)
+    expect(cmds.some((c) => c.args.some((a) => a.endsWith('check-licenses.mjs')))).toBe(true)
   })
 })

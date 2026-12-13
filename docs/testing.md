@@ -21,16 +21,17 @@ node tools/ci/check-licenses.mjs
 
 ### Lệnh nhanh cho thay đổi nhỏ (TEST-03)
 
-`pnpm test:quick` chọn tập kiểm thử theo **tập tệp đổi cục bộ** (untracked, staged, đổi đang có — kể cả
-đổi tên — và commit local so với nhánh cơ sở, mặc định nhánh upstream rồi `origin/main`), rồi tự chạy
-phần liên quan. Không chạy app, giới hạn ≤ 2 worker (`pytest -n 2`, `vitest --maxWorkers 2`), không đóng
-gói; thất bại ở bất kỳ bước nào lan ra mã exit (không nuốt lỗi). An toàn như CI: không xác định được phạm vi
-(lỗi git, thiếu base) thì chạy ĐỦ, không để phạm vi trống "qua xanh" giả.
+`pnpm test:quick` gom tập tệp đổi cục bộ (untracked, staged, đổi đang có, commit local so với nhánh cơ sở
+mặc định upstream rồi `origin/main`; đổi tên và tệp bị xoá giữ ĐỦ cả hai phía, tên unicode an toàn nhờ
+`git -z --no-renames`) rồi chạy **fast lane** theo module: test sát cạnh cho tệp nguồn desktop, thư mục
+`tests/<pkg>` cho engine. Không chắc nhắm đúng thì fallback chạy ĐỦ bảo thủ (không "qua xanh" giả). Không
+chạy app, giới hạn ≤ 2 worker, không đóng gói; thất bại ở bất kỳ bước nào lan ra mã exit (không nuốt lỗi).
 
 ```sh
-pnpm test:quick            # chọn theo diff rồi chạy
+pnpm test:quick            # chọn theo diff rồi chạy (fast lane)
 pnpm test:quick:plan       # chỉ in kế hoạch (dry-run), không chạy
-pnpm test:full             # chạy đủ: engine pytest -n 2 + desktop vitest --maxWorkers 2
+pnpm test:full             # đủ: engine pytest -n 2 + SQLite kiem_thu.py + desktop vitest
+                           #      + typecheck + lint + rules:strict + check-licenses
 QUICK_BASE=<ref> pnpm test:quick   # cơ sở so sánh commit local tường minh
 ```
 
@@ -47,10 +48,10 @@ QUICK_BASE=<ref> pnpm test:quick   # cơ sở so sánh commit local tường min
 
 ## 3. Hành vi CI (`.github/workflows/ci.yml`)
 
-- **Push lên `main`:** tự động hủy lượt cũ nếu push liên tiếp (`cancel-in-progress: true`) và chạy **đủ** phần lõi: `lint`, `module-rules`, `engine` (macOS + Windows), `desktop` (macOS + Windows), `audit` (báo cáo không chặn). Chạy đủ trên `main` là cách an toàn tương đương "diff theo SHA successful gần nhất" — vì `cancel-in-progress` có thể hủy lượt test của commit trước nên diff theo `event.before` có thể bỏ sót test; chạy đủ thì không bao giờ bỏ sót.
+- **Push lên `main`:** tự hủy lượt cũ nếu push liên tiếp, và chọn phần chạy nặng theo **diff so với SHA của lượt push main thành công gần nhất** của đúng workflow này (`--base`, lấy qua `gh api` rồi kiểm `git merge-base --is-ancestor`). Không tin `event.before` vì `cancel-in-progress` có thể đã hủy lượt test của commit trước; thiếu base, lỗi API, force-push hoặc lạ → chạy đủ (`--all`). Diff `git log --name-only -z --no-renames` gom đủ tên cũ/mới của rename và tệp bị xoá.
 - **Push tag `v*` hoặc chạy tay `workflow_dispatch`:** chạy đủ toàn bộ, bao gồm thêm `e2e` (macOS + Windows), `package` (đóng gói + smoke bộ cài macOS/Windows), `version-check` và `release` (khi là tag `v*`).
-- **Regression định kỳ (`schedule`, Chủ nhật 03:00 UTC):** chạy đủ kiểm lõi với coverage cả 2 OS (lint, module-rules, engine×2, desktop×2, audit), KHÔNG đóng gói, không e2e, không release — lịch không publish.
-- **Pull Request (nếu mở PR):** lọc phần chạy nặng theo tệp đổi qua [`tools/ci/changes.mjs`](../tools/ci/changes.mjs). Job `changes` ghi `GITHUB_STEP_SUMMARY` phân biệt job thật và no-op.
+- **Regression định kỳ (`schedule`, Chủ nhật 03:00 UTC):** chạy đủ kiểm lõi + `e2e` cả 2 OS với coverage, KHÔNG đóng gói, không release — lịch không publish.
+- **Pull Request (nếu mở PR):** lọc phần chạy nặng theo tệp đổi qua [`tools/ci/changes.mjs`](../tools/ci/changes.mjs). Job `changes` ghi `GITHUB_STEP_SUMMARY` phân biệt job thật và no-op, báo package theo điều kiện thật của sự kiện.
 
 ## 4. Chạy trên bản đóng gói
 

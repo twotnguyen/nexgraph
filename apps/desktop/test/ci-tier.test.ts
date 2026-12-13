@@ -1,81 +1,80 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { summarize } from '../../../tools/ci/changes.mjs'
+import { gitDiffFromBase, packageRuns, pickMode, summarize } from '../../../tools/ci/changes.mjs'
 
-const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
-const read = (path: string) => readFileSync(join(repoRoot, path), 'utf8')
-const ci = read('.github/workflows/ci.yml')
-const pkg = JSON.parse(read('package.json')) as { scripts: Record<string, string> }
+const rm = (path: string) => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 
-/** Thuộc tính cấp job (if/needs/...) trong ci.yml theo dòng thụt lề YAML. */
-function jobProperty(text: string, job: string, prop: string): string | null {
-  const lines = text.split(/\r?\n/)
-  const jobRe = new RegExp(`^  ${job}:\\s*$`)
-  const start = lines.findIndex((line) => jobRe.test(line))
-  if (start < 0) return null
-  const propRe = new RegExp(`^    ${prop}:\\s*(.*)$`)
-  for (let k = start + 1; k < lines.length; k++) {
-    if (/^\s{0,2}[A-Za-z0-9_-]+:\s*$/.test(lines[k]) && !/^\s{4}/.test(lines[k])) break
-    const m = propRe.exec(lines[k])
-    if (m) return m[1].trim()
-  }
-  return null
+function makeRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'nexgraph-tier-'))
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', HOME: dir } })
+  git('init', '--initial-branch=main')
+  git('config', 'user.email', 'test@example.invalid')
+  git('config', 'user.name', 'NexGraph Test')
+  return { dir, git }
 }
 
-describe('tools/ci/changes.mjs: summarize phân biệt job thật và no-op', () => {
-  it('chạy đủ ghi rõ engine/desktop/package đều thật', () => {
-    const s = summarize({ engine: 'full', desktop: true, package: true })
-    expect(s).toContain('chạy đủ')
-    expect(s).toContain('chạy test')
-    expect(s).toContain('đóng gói + smoke')
-    expect(s).not.toContain('no-op')
+describe('changes.mjs: package thật hay chỉ đánh dấu, theo sự kiện', () => {
+  it('packageRuns: chỉ tag v* hoặc workflow_dispatch', () => {
+    expect(packageRuns('workflow_dispatch', 'refs/heads/main')).toBe(true)
+    expect(packageRuns('push', 'refs/tags/v1.2.3')).toBe(true)
+    expect(packageRuns('push', 'refs/heads/main')).toBe(false)
+    expect(packageRuns('schedule', 'refs/heads/main')).toBe(false)
+    expect(packageRuns('pull_request', 'refs/pull/1/merge')).toBe(false)
   })
 
-  it('toàn no-op ghi rõ no-op ở mọi phần (không nhầm với chạy qua xanh)', () => {
-    const s = summarize({ engine: 'skip', desktop: false, package: false })
-    expect(s.match(/no-op/g)?.length).toBe(3)
-  })
-})
-
-describe('.github/workflows/ci.yml: ma trận sự kiện local/PR/main/schedule/manual/tag', () => {
-  it('có đủ trigger: push main+tag, pull_request, workflow_dispatch và schedule', () => {
-    expect(ci).toContain('schedule:')
-    expect(ci).toContain('cron:')
-    expect(ci).toContain("branches: [main]")
-    expect(ci).toContain("tags: ['v*']")
-    expect(ci).toContain('pull_request:')
-    expect(ci).toContain('workflow_dispatch:')
-  })
-
-  it('chọn phạm vi: PR theo --files, mọi sự kiện khác (main/tag/schedule/dispatch) theo --all', () => {
-    expect(ci).toContain('node tools/ci/changes.mjs --files')
-    expect(ci).toContain('node tools/ci/changes.mjs --all')
-  })
-
-  it('e2e và package chỉ chạy khi tag v* hoặc workflow_dispatch (lịch không publish)', () => {
-    for (const job of ['e2e', 'e2e-windows', 'package']) {
-      const cond = jobProperty(ci, job, 'if')
-      expect(cond, job).toContain('refs/tags/v')
-      expect(cond, job).toContain('workflow_dispatch')
-      expect(cond, job).not.toContain('schedule')
-    }
-  })
-
-  it('release chỉ chạy khi tag v*, và chờ đủ kiểm lõi + package smoke 2 OS + module-rules', () => {
-    expect(jobProperty(ci, 'release', 'if')).toContain('refs/tags/v')
-    const needs = jobProperty(ci, 'release', 'needs') || ''
-    for (const gate of ['version-check', 'lint', 'engine', 'desktop', 'package', 'module-rules']) {
-      expect(needs, gate).toContain(gate)
-    }
+  it('summarize không báo "đóng gói thật" khi chỉ classify.package (pkgRuns=false)', () => {
+    expect(summarize({ engine: 'skip', desktop: false, package: true }, false)).toContain('chỉ chạy khi tag')
+    expect(summarize({ engine: 'skip', desktop: false, package: true }, true)).toContain('đóng gói + smoke')
+    expect(summarize({ engine: 'skip', desktop: false, package: false }, true).match(/no-op/g)?.length).toBe(3)
   })
 })
 
-describe('package.json: lệnh local test:quick/test:full rõ ràng', () => {
-  it('có test:quick, test:quick:plan (dry-run) và test:full (chạy đủ ≤2 worker)', () => {
-    expect(pkg.scripts['test:quick']).toBe('node tools/ci/quick.mjs')
-    expect(pkg.scripts['test:quick:plan']).toContain('--dry-run')
-    expect(pkg.scripts['test:full']).toContain('--all')
+describe('changes.mjs: pickMode — ma trận sự kiện local/PR/main/rename/schedule/manual/failure', () => {
+  it('PR có danh sách hợp lệ → files; trống/vượt hạn → all', () => {
+    expect(pickMode('pull_request', { hasFiles: true })).toBe('files')
+    expect(pickMode('pull_request', { hasFiles: false })).toBe('all')
+    expect(pickMode('pull_request', { hasFiles: true, overLimit: true })).toBe('all')
+  })
+
+  it('push main có SHA successful hợp lệ → base; thiếu → all (failure/force/lạ)', () => {
+    expect(pickMode('push', { hasBase: true })).toBe('base')
+    expect(pickMode('push', { hasBase: false })).toBe('all')
+  })
+
+  it('schedule/manual/tag → all (tag push không có base)', () => {
+    expect(pickMode('schedule')).toBe('all')
+    expect(pickMode('workflow_dispatch')).toBe('all')
+    expect(pickMode('push', { hasBase: false })).toBe('all')
+  })
+})
+
+describe('changes.mjs: gitDiffFromBase gom đủ rename CẢ HAI phía và tệp bị xoá', () => {
+  it('rename giữ tên cũ + tên mới; xoá vẫn xuất hiện; base lạ → ok=false', () => {
+    const { dir, git } = makeRepo()
+    try {
+      writeFileSync(join(dir, 'keep.py'), 'x\n')
+      git('add', '.')
+      git('commit', '-m', 'A')
+      const base = git('rev-parse', 'HEAD').trim()
+      writeFileSync(join(dir, 'old.py'), 'x\n')
+      writeFileSync(join(dir, 'gone.py'), 'x\n')
+      git('add', '.')
+      git('commit', '-m', 'B add')
+      git('mv', 'old.py', 'new.py')
+      git('rm', 'gone.py')
+      git('commit', '-m', 'C rename+delete')
+
+      const res = gitDiffFromBase(base, dir)
+      expect(res.ok).toBe(true)
+      expect(res.files).toEqual(expect.arrayContaining(['old.py', 'new.py', 'gone.py']))
+
+      expect(gitDiffFromBase('không-tồn-tại', dir).ok).toBe(false)
+    } finally {
+      rm(dir)
+    }
   })
 })

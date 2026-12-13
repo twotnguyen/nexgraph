@@ -4,7 +4,7 @@ export const root: string
 
 export interface ShortCmd {
   label: string
-  cmd: string
+  kind: 'uv' | 'pnpm' | 'node'
   args: string[]
   cwd: string
 }
@@ -14,6 +14,12 @@ export function collectChangedFiles(options?: {
   base?: string | null
   cwd?: string
 }): { files: string[]; ok: boolean; error: string | null }
-export function buildCommands(needs: import('./changes.mjs').CiNeeds): ShortCmd[]
+export function isDesktopTestFile(f: string): boolean
+export function siblingTestFor(f: string): string | null
+export function desktopVitestTargets(files: string[]): { targets: string[]; full: boolean }
+export function enginePytestTargets(files: string[]): { targets: string[]; full: boolean }
+export function buildCommands(needs: import('./changes.mjs').CiNeeds, files?: string[]): ShortCmd[]
+export function fullCommands(): ShortCmd[]
 export function cleanEnv(): Record<string, string | undefined>
+export function pnpmBin(): { node: string; pnpm: string }
 export function main(argv?: string[]): number

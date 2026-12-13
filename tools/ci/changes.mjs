@@ -1,25 +1,26 @@
 #!/usr/bin/env node
-// Chọn phần CI cần chạy cho một PR theo danh sách tệp đổi (job `changes` của .github/workflows/ci.yml).
+// Chọn phần CI cần chạy theo danh sách tệp đổi (job `changes` của .github/workflows/ci.yml).
 //
-// Nguyên tắc: chỉ BỎ phần việc khi chắc tệp đổi không ảnh hưởng tới nó; đường dẫn chưa biết thì chạy đủ.
-// Push lên main và tag luôn chạy đủ (job truyền `--all`), nên thứ lọt qua bộ lọc của PR vẫn bị bắt
-// ngay trên commit merge. Job bắt buộc (engine, desktop) không bị bỏ, chỉ bỏ các bước nặng, để 6 check
-// của ruleset `main-guard` luôn có kết quả.
+// Nguyên tắc: chỉ BỎ phần việc khi chắc tệp đổi không ảnh hưởng tới nó; đường dẫn chưa biết/hỏng/lỗi
+// thì chạy đủ (`--all`). Job bắt buộc (engine, desktop) không bị bỏ, chỉ bỏ các bước nặng, để mọi sự
+// kiện luôn có đủ kết quả.
 //
-// `package` (đóng gói + smoke bộ cài, 7–11 phút) KHÔNG còn là check bắt buộc của PR (CI-02, Tình đồng ý
-// 27/11/2026): PR chỉ đóng gói khi đổi tệp chuyên về đóng gói (PACKAGING) hoặc dependency; mọi commit
-// trên main vẫn đóng gói, release vẫn chờ package xanh.
+// Chọn phạm vi theo sự kiện (CI-03):
+//   - pull_request: theo danh sách tệp của PR (`--files`, lấy từ gh api). Lỗi lấy danh sách hoặc
+//     PR > 3000 tệp → `--all`.
+//   - push main: `--base <sha>` = SHA của lượt push main THÀNH CÔNG gần nhất của đúng workflow này.
+//     Shell (job changes) kiểm `git merge-base --is-ancestor <sha> HEAD` trước khi dùng; thiếu base,
+//     lỗi API, lịch sử lạ/force-push, quá hạn → `--all`. KHÔNG tin `event.before` khi cancel-in-progress.
+//   - tag v*, schedule, workflow_dispatch: `--all` (chạy đủ).
 //
-// Đầu vào của test nằm ngoài thư mục của chính nó (đã kiểm khi viết luật):
-//   - engine/tests/indexing/test_docs_secrets.py quét MỌI tệp *.md của repo  → .md bật engine 'docs'
-//   - engine/tests/core/test_schema.py và design/database/kiem_thu.py đọc design/database/* → engine 'full'
-//   - engine/tests/repo/test_version_consistency.py đọc package.json gốc và của desktop
-//   - test desktop đọc .github/workflows/ci.yml, tools/ci/*, engine/tests/fixtures/** (E2E),
-//     ảnh trong docs/ và design/ (agent-images.test.ts)                         → chỉ tệp ảnh ở đó bật desktop
+// `package` chỉ thực sự CHẠY khi tag v* hoặc workflow_dispatch; `classify(...).package` chỉ ĐÁNH DẤU
+// "tệp này cần đóng gói", không tự chạy (tên ghi rõ trong summarize theo sự kiện). Chỉ ảnh trong docs/
+// và design/, fixture E2E, và các tệp config/CI là đầu vào chéo của test (đã kiểm khi viết luật).
 //
-// Dùng: node tools/ci/changes.mjs --files <tệp danh sách> | --all
+// Dùng: node tools/ci/changes.mjs --files <tệp danh sách> | --base <sha> | --all
 //   Ghi engine=full|docs|skip, desktop|package=true|false vào $GITHUB_OUTPUT (nếu có) và in JSON.
 import { appendFileSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
 export const ALL = Object.freeze({ engine: 'full', desktop: true, package: true })
@@ -27,7 +28,7 @@ export const ALL = Object.freeze({ engine: 'full', desktop: true, package: true 
 const ENGINE_LEVEL = { skip: 0, docs: 1, full: 2 }
 
 /** Tệp chỉ có tác dụng khi đóng gói: cấu hình electron-builder, spec PyInstaller, runtime Nex ghim,
- *  script kiểm/smoke bộ cài, đường smoke trong main process. Đổi những tệp này thì PR đóng gói. */
+ *  script kiểm/smoke bộ cài, đường smoke trong main process. Chỉ được DÙNG khi tag v* / dispatch. */
 const PACKAGING = [
   /^engine\/packaging\//,
   /^engine\/(pyproject\.toml|uv\.lock)$/,
@@ -76,12 +77,44 @@ function needOf(file) {
   return md && base.engine === 'skip' ? { ...base, engine: 'docs' } : base
 }
 
+/** Danh sách tệp đổi từ `<base>..HEAD`: dùng `git log --name-only -z --no-renames` để gom MỌI path
+ *  được chạm trong khoảng commit (rename CẢ HAI phía + tệp bị xoá + unicode), không như tree-diff
+ *  (`git diff base..HEAD`) chỉ thấy thay đổi net và bỏ rename/delete xảy ra sau base. */
+export function gitDiffFromBase(base, cwd = process.cwd()) {
+  const r = spawnSync('git', ['log', '--name-only', '-z', '--no-renames', '--format=', `${base}..HEAD`], { cwd, encoding: 'utf8' })
+  if (r.status !== 0 || r.error) {
+    return { files: [], ok: false, error: r.error?.message || `git log exit ${r.status}` }
+  }
+  const seen = new Set()
+  for (const p of String(r.stdout || '').split('\0')) {
+    const f = p.trim()
+    if (f) seen.add(f)
+  }
+  return { files: [...seen].sort(), ok: true }
+}
+
+/** `package` có chạy thật hay chỉ "được đánh dấu": chỉ tag v* hoặc dispatch mới đóng gói. */
+export function packageRuns(event = process.env.EVENT, ref = process.env.GITHUB_REF) {
+  return event === 'workflow_dispatch' || /^refs\/tags\/v/.test(ref || '')
+}
+
+/** Quyết định phạm vi theo sự kiện (song song với shell của job `changes`):
+ *  PR có danh sách tệp hợp lệ → `--files`; push main có SHA successful hợp lệ → `--base`; còn lại → `--all`. */
+export function pickMode(event, { hasFiles = false, overLimit = false, hasBase = false } = {}) {
+  if (event === 'pull_request') return hasFiles && !overLimit ? 'files' : 'all'
+  if (event === 'push') return hasBase ? 'base' : 'all'
+  return 'all' // schedule, workflow_dispatch, tag (push tag không có base vì job chỉ lấy base cho main)
+}
+
 /** Tóm tắt phạm vi cho GITHUB_STEP_SUMMARY: phân biệt job thật chạy test và no-op (bị bỏ vì
- *  không có tệp ảnh hưởng), để người xem CI không nhầm no-op với "chạy qua xanh". */
-export function summarize(result) {
+ *  không có tệp ảnh hưởng), báo package theo điều kiện thực của sự kiện (không báo "chạy" nếu chỉ classify). */
+export function summarize(result, pkgRuns = false) {
   const engine = result.engine === 'full' ? 'chạy đủ (pytest + kiem_thu.py)'
     : result.engine === 'docs' ? 'chỉ nhóm đọc tài liệu (test_docs_secrets.py)'
     : 'no-op (không tệp engine đọc)'
+  const pkg = !result.package ? 'no-op'
+    : pkgRuns ? 'đóng gói + smoke bộ cài (thật)'
+    : 'cần đóng gói — chỉ chạy khi tag v*/dispatch'
   return [
     '## Phạm vi CI theo tệp đổi',
     '',
@@ -89,7 +122,7 @@ export function summarize(result) {
     '|---|---|',
     `| engine | ${engine} |`,
     `| desktop | ${result.desktop ? 'chạy test (vitest + smoke checkout)' : 'no-op'} |`,
-    `| package | ${result.package ? 'đóng gói + smoke bộ cài' : 'no-op'} |`,
+    `| package | ${pkg} |`,
   ].join('\n')
 }
 
@@ -109,19 +142,27 @@ export function classify(files) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
   const at = args.indexOf('--files')
+  const bi = args.indexOf('--base')
   let result = { ...ALL }
-  if (!args.includes('--all') && at >= 0) {
+  let pkgRuns = packageRuns()
+  if (at >= 0 && !args.includes('--all')) {
     try {
       result = classify(readFileSync(args[at + 1], 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean))
     } catch (error) {
       console.error(`Không đọc được danh sách tệp, chạy tất cả: ${error.message}`)
+    }
+  } else if (bi >= 0 && !args.includes('--all')) {
+    const d = gitDiffFromBase(args[bi + 1])
+    if (d.ok && d.files.length) result = classify(d.files)
+    else {
+      console.error(`Diff so với base ${args[bi + 1]} rỗng/không chạy được, chạy tất cả`)
     }
   }
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([k, v]) => `${k}=${v}\n`).join(''))
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summarize(result)}\n`)
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summarize(result, pkgRuns)}\n`)
   }
   console.log(JSON.stringify(result))
 }

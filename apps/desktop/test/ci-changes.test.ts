@@ -50,13 +50,13 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
       .toEqual({ engine: 'skip', desktop: true, package: false })
   })
 
-  it('main process, preload, contracts: test desktop, không đóng gói ở PR (main vẫn đóng gói sau merge)', () => {
+  it('main process, preload, contracts: test desktop; đóng gói chỉ tag v*/dispatch', () => {
     expect(classify(['apps/desktop/src/main/features/agent/nex/sidecar.ts'])).toEqual({ engine: 'skip', desktop: true, package: false })
     expect(classify(['apps/desktop/src/preload/index.ts']).package).toBe(false)
     expect(classify(['packages/contracts/src/agent-types.ts']).package).toBe(false)
   })
 
-  it('tệp chuyên về đóng gói: PR đóng gói và smoke bộ cài', () => {
+  it('tệp chuyên về đóng gói: đánh dấu cần đóng gói (chỉ chạy khi tag v*/dispatch)', () => {
     for (const file of ['apps/desktop/electron-builder.yml', 'apps/desktop/nex-runtime.json', 'apps/desktop/build/icon.png',
       'apps/desktop/scripts/smoke-packaged.mjs', 'apps/desktop/src/main/app/smoke-desktop.ts']) {
       expect(classify([file]), file).toEqual({ engine: 'skip', desktop: true, package: true })
@@ -64,7 +64,7 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
     expect(classify(['engine/packaging/nexgraph-engine.spec'])).toEqual({ engine: 'skip', desktop: false, package: true })
   })
 
-  it('dependency (lockfile, pyproject): chạy đủ test và đóng gói', () => {
+  it('dependency (lockfile, pyproject): đánh dấu đủ test + cần đóng gói', () => {
     expect(classify(['engine/uv.lock'])).toEqual({ engine: 'full', desktop: true, package: true })
     expect(classify(['engine/pyproject.toml']).package).toBe(true)
     expect(classify(['pnpm-lock.yaml'])).toEqual(ALL)
