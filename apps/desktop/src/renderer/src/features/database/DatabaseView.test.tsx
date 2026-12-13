@@ -270,7 +270,7 @@ describe('DatabaseView', () => {
     expect(screen.getByText('Xoá lan truyền (CASCADE)')).toBeInTheDocument()
 
     // Bật chế độ Diagram Paper sáng sắc nét.
-    const paperBtn = screen.getByRole('button', { name: 'Diagram Paper' })
+    const paperBtn = screen.getByRole('button', { name: 'Nền giấy' })
     expect(paperBtn).toHaveAttribute('aria-pressed', 'false')
     await userEvent.click(paperBtn)
     expect(paperBtn).toHaveAttribute('aria-pressed', 'true')

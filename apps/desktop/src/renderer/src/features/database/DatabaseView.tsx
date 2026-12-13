@@ -582,7 +582,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
               onClick={togglePaperMode}
             >
               <Icon name="sun" size={14} />
-              <span>Diagram Paper</span>
+              <span>{tr('Nền giấy')}</span>
             </button>
           )}
 

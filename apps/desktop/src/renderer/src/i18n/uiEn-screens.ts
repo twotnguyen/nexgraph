@@ -550,6 +550,7 @@ export const uiEnScreens: Record<string, string> = {
   'Xoá từ khoá tìm kiếm': 'Clear search query',
   'Lọc theo schema': 'Filter by schema',
   '{tables} bảng · {fks} FK · {cascades} CASCADE': '{tables} {tables, plural, one {table} other {tables}} · {fks} FK · {cascades} CASCADE',
+  'Nền giấy': 'Diagram Paper',
   'Chuyển sang nền sáng sắc nét kiểu ấn phẩm (Diagram Paper)': 'Toggle crisp editorial light paper mode (Diagram Paper)',
   'Vừa khung xem': 'Fit to view',
   'Vừa khung': 'Fit view',
