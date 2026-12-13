@@ -5,7 +5,14 @@ import json
 from pathlib import Path
 import tomllib
 
-from nexgraph_engine.interfaces.cli import _build_thin_parser, thin_main
+from nexgraph_engine.interfaces.cli import _build_parser, _build_thin_parser, thin_main
+
+
+def test_cli_help_formats_without_percent_crash():
+    # Help chứa mẫu Git `%O %A %B` phải thoát thành `%%` kẻo argparse nổ khi in help (CI setup:dev).
+    text = _build_parser().format_help()
+    assert "%O" in text and "%A" in text and "%B" in text
+    _build_thin_parser().format_help()
 
 
 def _run_json(capsys, argv: list[str]) -> tuple[int, dict]:

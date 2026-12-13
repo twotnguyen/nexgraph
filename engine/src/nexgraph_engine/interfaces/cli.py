@@ -70,10 +70,10 @@ def _build_parser() -> argparse.ArgumentParser:
     guard.add_argument("--project", required=True, type=Path)
     guard.add_argument("--data-dir", type=Path, default=None)
     guard.add_argument("--strict", action="store_true", help="Chặn lần Read đầu tiên mỗi phiên khi chưa hỏi graph")
-    mrg = sub.add_parser("merge-driver", help="Git 3-way merge driver cho graph.json (%O %A %B, chống nút ma #2418)")
-    mrg.add_argument("base", type=Path, help="Bản gốc chung (%O)")
-    mrg.add_argument("ours", type=Path, help="Bản hiện tại (%A, ghi đè nguyên tử khi hợp lệ)")
-    mrg.add_argument("theirs", type=Path, help="Bản nhánh kia (%B)")
+    mrg = sub.add_parser("merge-driver", help="Git 3-way merge driver cho graph.json (%%O %%A %%B, chống nút ma #2418)")
+    mrg.add_argument("base", type=Path, help="Bản gốc chung (%%O)")
+    mrg.add_argument("ours", type=Path, help="Bản hiện tại (%%A, ghi đè nguyên tử khi hợp lệ)")
+    mrg.add_argument("theirs", type=Path, help="Bản nhánh kia (%%B)")
     return parser
 
 
@@ -478,9 +478,9 @@ def _build_thin_parser() -> argparse.ArgumentParser:
     _add_json_flag(mcp)
 
     mrg = sub.add_parser("merge-driver", help="Trộn 3 chiều tệp đồ thị JSON (chống nút ma #2418, nền cho Git merge driver)")
-    mrg.add_argument("base", type=Path, help="Bản gốc chung (%O)")
-    mrg.add_argument("ours", type=Path, help="Bản hiện tại (%A, ghi đè nếu không đặt --output)")
-    mrg.add_argument("theirs", type=Path, help="Bản nhánh kia (%B)")
+    mrg.add_argument("base", type=Path, help="Bản gốc chung (%%O)")
+    mrg.add_argument("ours", type=Path, help="Bản hiện tại (%%A, ghi đè nếu không đặt --output)")
+    mrg.add_argument("theirs", type=Path, help="Bản nhánh kia (%%B)")
     mrg.add_argument("--output", "-o", type=Path, default=None, help="Tệp đích; mặc định ghi đè `ours` theo chuẩn Git")
     _add_json_flag(mrg)
 

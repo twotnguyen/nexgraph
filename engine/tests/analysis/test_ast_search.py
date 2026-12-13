@@ -72,6 +72,7 @@ def test_limit_truncates_and_zero_timeout(tmp_path):
         body = ast_search(store, root, "exec($CMD)", limit=2)
         assert len(body["matches"]) == 2 and body["truncated"] is True
         timed_out = ast_search(store, root, "exec($CMD)", timeout_s=0.0)
+        # timeout 0 = hết hạn tức thì trên mọi nền tảng: không một tệp nào được quét.
         assert timed_out["matches"] == [] and timed_out["truncated"] is True
     finally:
         conn.close()

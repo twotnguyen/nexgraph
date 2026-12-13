@@ -743,9 +743,14 @@
   .workspace-shell .arch-canvas:has(.relations) .evidence-popover { right: 10px; }
 }
 
-@container workspace-header (max-width: 480px) {
+/* Hàng header chật (cửa sổ ~1024 khi cả hai panel mở): bỏ nhãn chữ và cụm ít thiết yếu để
+   nút Xuất/AI luôn nằm trong hàng thay vì tràn khỏi mép phải. */
+@container workspace-header (max-width: 760px) {
   .ws-head .ws-back-text,
-  .ws-head .ws-actions button > span { display: none; }
+  .ws-head .ws-actions button > span,
+  .ws-head .ws-path,
+  .ws-head .persona-toggle { display: none; }
+  .ws-head .arch-pattern-chip { max-width: 140px; }
 }
 
 @media (max-width: 780px) {

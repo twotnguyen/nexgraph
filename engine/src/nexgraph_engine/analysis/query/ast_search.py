@@ -142,7 +142,8 @@ def ast_search(store: GraphStore, root: Path, pattern: str, *, lang: str | None 
     matches: list[dict] = []
     truncated = False
     for rel in sorted(graph_lang):
-        if time.monotonic() > deadline:
+        # `>=`: timeout_s=0 hết hạn ngay cả khi đồng hồ chưa nhích tick nào (Windows).
+        if time.monotonic() >= deadline:
             truncated = True
             break
         if source is not None and not source.allows(rel):
