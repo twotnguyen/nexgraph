@@ -291,8 +291,18 @@ export class WhisperModelManager {
         downloadedAt: Date.now()
       }, null, 2))
 
-      rmSync(finalDir, { recursive: true, force: true })
-      renameSync(tmpDir, finalDir)
+      // Windows: đích vừa xoá có thể còn khoá thoáng qua (AV/indexer) nên rename dễ EPERM; thử lại kèm xoá đích mỗi lượt.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          rmSync(finalDir, { recursive: true, force: true })
+          renameSync(tmpDir, finalDir)
+          break
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code
+          if (attempt >= 4 || (code !== 'EPERM' && code !== 'EBUSY')) throw err
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (attempt + 1))
+        }
+      }
       return this.inspect(entry)
     } catch (err) {
       rmSync(tmpDir, { recursive: true, force: true })
