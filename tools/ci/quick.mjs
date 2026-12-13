@@ -126,50 +126,72 @@ function isMetaInput(f) {
   )
 }
 
+/** Tệp thuộc phạm vi "chạy test desktop": source/test desktop, packages, config/CI, ảnh nghiệm thu. */
+function isDesktopRelevant(f) {
+  if (f.startsWith(APPS_DESKTOP) || f.startsWith(PACKAGES)) return true
+  if (f.startsWith('.github/') || f.startsWith('tools/ci/') || f.startsWith('tools/ci-action/')) return true
+  if (['package.json', 'biome.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'].includes(f)) return true
+  if (/^tsconfig.*\.json$/.test(f)) return true
+  if ((f.startsWith('docs/') || f.startsWith('design/')) && /\.(png|jpe?g|webp|gif|svg|ico|icns)$/i.test(f)) return true
+  return false
+}
+
+/** Tệp thuộc phạm vi "chạy test engine": engine, design/database, version ở package.json, *.md. */
+function isEngineRelevant(f) {
+  if (f.startsWith('engine/') || f.startsWith('design/database/')) return true
+  if (f === 'package.json' || f === 'apps/desktop/package.json') return true
+  if (f.endsWith('.md')) return true
+  return false
+}
+
 const META_TESTS = ['ci-changes.test.ts', 'ci-tier.test.ts', 'lint-script.test.ts', 'ci-action.test.ts']
 
-/** Tập tệp test Vitest cần chạy cho một lần đổi desktop; `full=true` nếu phải chạy đủ. */
+/** Tập tệp test Vitest cần chạy cho một lần đổi desktop; `relevant=false` = không có tệp desktop (bỏ qua). */
 export function desktopVitestTargets(files) {
+  const relevant = files.some(isDesktopRelevant)
   const targets = new Set()
   const metaChanged = files.some(isMetaInput)
   const quickChanged = files.includes('tools/ci/quick.mjs') || files.includes('tools/ci/quick.d.mts')
+  let full = false
   for (const f of files) {
     if (isDesktopTestFile(f)) targets.add(f)
     else if (isDesktopSource(f)) {
       const sib = siblingTestFor(f)
       if (sib) targets.add(sib)
-      else return { targets: [], full: true } // tệp nguồn không có test sát → bảo thủ chạy đủ
+      else full = true // tệp nguồn không có test sát → bảo thủ chạy đủ
     } else if (/^(apps\/desktop\/(package\.json|vitest\.config\.mts)|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig.*\.json)$/.test(f)) {
-      return { targets: [], full: true } // cấu hình ảnh hưởng toàn bộ vitest → chạy đủ
+      full = true // cấu hình ảnh hưởng toàn bộ vitest → chạy đủ
     }
   }
+  if (full) return { targets: [], full: true, relevant: true }
   if (metaChanged) for (const t of META_TESTS) targets.add(APPS_DESKTOP + 'test/' + t)
   if (quickChanged) targets.add(APPS_DESKTOP + 'test/quick.test.ts')
-  return { targets: [...targets].sort(), full: false }
+  return { targets: [...targets].sort(), full: false, relevant }
 }
 
-/** Tập mục tiêu pytest cho một lần đổi engine; `full=true` nếu phải chạy đủ. */
+/** Tập mục tiêu pytest cho một lần đổi engine; `relevant=false` = không có tệp engine (bỏ qua). */
 export function enginePytestTargets(files) {
+  const relevant = files.some(isEngineRelevant)
   const targets = new Set()
   let full = false
   for (const f of files) {
     if (f === 'engine/tests/conftest.py' || f === 'engine/tests/support.py' || f === 'engine/tests/gh_fake.py' || f.startsWith('engine/tests/fixtures/')) {
       full = true
     } else if (f.startsWith('engine/tests/')) {
-      targets.add(f)
+      targets.add(f.slice('engine/'.length)) // thân tệp relative với cwd engine
     } else if (f.startsWith('engine/src/nexgraph_engine/')) {
       const seg = f.slice('engine/src/nexgraph_engine/'.length).split('/')[0]
-      if (ENGINE_MODULES.includes(seg)) targets.add(`engine/tests/${seg}`)
+      if (ENGINE_MODULES.includes(seg)) targets.add(`tests/${seg}`)
       else full = true // cli.py/__init__ ở gốc src → bảo thủ đủ
     } else if (f.startsWith('design/database/')) {
       targets.add('../design/database/kiem_thu.py')
-      targets.add('engine/tests/core/test_schema.py')
+      targets.add('tests/core/test_schema.py')
     } else if (f.startsWith('engine/')) {
       full = true // pyproject/uv.lock/packaging → đủ
     }
   }
-  if (full) return { targets: [], full: true }
-  return { targets: [...targets].sort(), full: false }
+  if (full) return { targets: [], full: true, relevant: true }
+  return { targets: [...targets].sort(), full: false, relevant }
 }
 
 // ---------------- lệnh (spec kind uv/pnpm/node, chạy không shell) ----------------
@@ -180,15 +202,15 @@ export function buildCommands(needs, files = []) {
   const eng = enginePytestTargets(files)
   if (needs.engine === 'docs') {
     cmds.push({ label: 'engine (chỉ nhóm đọc tài liệu)', kind: 'uv', args: ['run', '--locked', 'pytest', 'tests/indexing/test_docs_secrets.py', '-q'], cwd: join(root, 'engine') })
-  } else if (needs.engine === 'full') {
+  } else if (needs.engine === 'full' && eng.relevant) {
     if (!eng.full && eng.targets.length) {
       cmds.push({ label: `engine (targeted: ${eng.targets.join(', ')})`, kind: 'uv', args: ['run', '--locked', 'pytest', ...eng.targets, '-q'], cwd: join(root, 'engine') })
     } else {
       cmds.push({ label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', '-n', '2'], cwd: join(root, 'engine') })
     }
   }
-  if (needs.desktop) {
-    const desk = desktopVitestTargets(files)
+  const desk = desktopVitestTargets(files)
+  if (desk.relevant) {
     if (!desk.full && desk.targets.length) {
       cmds.push({ label: `desktop (targeted: ${desk.targets.length} tệp test)`, kind: 'pnpm', args: ['--filter', '@nexgraph/desktop', 'exec', 'vitest', 'run', ...desk.targets, '--maxWorkers', '2'], cwd: root })
     } else {
@@ -257,7 +279,7 @@ export function main(argv = process.argv.slice(2)) {
     return 0
   }
 
-  const cmds = all ? fullCommands() : buildCommands(scope.needs, scope.files)
+  const cmds = scope.mode === 'all' ? fullCommands() : buildCommands(scope.needs, scope.files)
   if (dryRun) {
     if (cmds.length) {
       console.log(all ? 'Sẽ chạy (test:full, dry-run):' : 'Sẽ chạy (dry-run, không thực thi):')

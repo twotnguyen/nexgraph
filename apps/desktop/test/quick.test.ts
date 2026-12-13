@@ -136,11 +136,11 @@ describe('quick.mjs: resolveBase và env chạy không shell', () => {
 })
 
 describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', () => {
-  it('engine src/<pkg> → thư mục tests/<pkg>; tệp test → chính nó', () => {
+  it('engine src/<pkg> → thư mục tests/<pkg> (relative với cwd engine); tệp test → chính nó', () => {
     expect(enginePytestTargets(['engine/src/nexgraph_engine/indexing/doc_loaders.py']))
-      .toEqual({ targets: ['engine/tests/indexing'], full: false })
+      .toEqual({ targets: ['tests/indexing'], full: false, relevant: true })
     expect(enginePytestTargets(['engine/tests/interfaces/test_mcp.py']))
-      .toEqual({ targets: ['engine/tests/interfaces/test_mcp.py'], full: false })
+      .toEqual({ targets: ['tests/interfaces/test_mcp.py'], full: false, relevant: true })
   })
 
   it('engine chung/chưa chắc chắn → fallback đủ (conftest, uv.lock, cli.py gốc src)', () => {
@@ -152,7 +152,7 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
   it('design/database → kiem_thu.py + test_schema (hợp đồng lược đồ)', () => {
     const r = enginePytestTargets(['design/database/graph-v7.sql'])
     expect(r.full).toBe(false)
-    expect(r.targets).toEqual(expect.arrayContaining(['../design/database/kiem_thu.py', 'engine/tests/core/test_schema.py']))
+    expect(r.targets).toEqual(expect.arrayContaining(['../design/database/kiem_thu.py', 'tests/core/test_schema.py']))
   })
 
   it('1 file renderer có test sát → chạy mỗi test sát đó, KHÔNG chạy 292', () => {
@@ -178,27 +178,39 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
 })
 
 describe('quick.mjs: buildCommands => spec kind uv/pnpm/node, ≤2 worker, không chạy app', () => {
-  it('chạy đủ (ALL): engine pytest -n 2 + desktop vitest --maxWorkers 2; không spawn .cmd, không `dev`', () => {
-    const cmds = buildCommands(ALL, [])
-    expect(cmds).toHaveLength(2)
+  it('engine đổi module: 1 lệnh targeted engine, KHÔNG kéo desktop (không chạy 292 vitest)', () => {
+    const cmds = buildCommands(ALL, ['engine/src/nexgraph_engine/indexing/x.py'])
+    expect(cmds).toHaveLength(1)
+    expect(cmds[0].kind).toBe('uv')
+    expect(cmds[0].label).toContain('targeted')
+    expect(cmds[0].args.join(' ')).toContain('tests/indexing')
+  })
+
+  it('engine cần đủ (uv.lock): 1 lệnh pytest -n 2, không desktop', () => {
+    const cmds = buildCommands({ engine: 'full', desktop: false, package: false }, ['engine/uv.lock'])
+    expect(cmds).toHaveLength(1)
     expect(cmds[0].kind).toBe('uv')
     expect(cmds[0].args).toContain('pytest')
     expect(cmds[0].args).toContain('2')
-    expect(cmds[1].kind).toBe('pnpm')
-    expect(cmds[1].args.join(' ')).toContain('vitest')
-    expect(cmds[1].args).toContain('--maxWorkers')
-    for (const c of cmds) expect(c.args).not.toContain('dev')
   })
 
-  it('engine đổi module: nhắm thư mục (targeted), không phải -n 2 toàn bộ', () => {
-    const cmds = buildCommands({ engine: 'full', desktop: false, package: false }, ['engine/src/nexgraph_engine/indexing/x.py'])
+  it('1 file renderer: 1 lệnh desktop vitest targeted --maxWorkers 2, không `dev`', () => {
+    const cmds = buildCommands({ engine: 'skip', desktop: true, package: false }, ['apps/desktop/src/renderer/src/features/chat/CitationText.tsx'])
     expect(cmds).toHaveLength(1)
-    expect(cmds[0].label).toContain('targeted')
-    expect(cmds[0].args.join(' ')).toContain('engine/tests/indexing')
-    expect(cmds[0].args).not.toContain('-n')
+    expect(cmds[0].kind).toBe('pnpm')
+    expect(cmds[0].args.join(' ')).toContain('CitationText.test.tsx')
+    expect(cmds[0].args).toContain('--maxWorkers')
+    expect(cmds[0].args).not.toContain('dev')
   })
 
-  it('chỉ tài liệu: chạy mỗi test_docs_secrets.py', () => {
+  it('renderer không có test sát → fallback desktop full (không false green)', () => {
+    const cmds = buildCommands({ engine: 'skip', desktop: true, package: false }, ['apps/desktop/src/renderer/src/features/xyz/NoTest.tsx'])
+    expect(cmds).toHaveLength(1)
+    expect(cmds[0].kind).toBe('pnpm')
+    expect(cmds[0].label).toContain('full')
+  })
+
+  it('chỉ tài liệu: 1 lệnh test_docs_secrets.py, không desktop', () => {
     const cmds = buildCommands({ engine: 'docs', desktop: false, package: false }, ['docs/a.md'])
     expect(cmds).toHaveLength(1)
     expect(cmds[0].args.join(' ')).toContain('test_docs_secrets.py')

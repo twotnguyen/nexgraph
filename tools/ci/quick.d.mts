@@ -16,8 +16,8 @@ export function collectChangedFiles(options?: {
 }): { files: string[]; ok: boolean; error: string | null }
 export function isDesktopTestFile(f: string): boolean
 export function siblingTestFor(f: string): string | null
-export function desktopVitestTargets(files: string[]): { targets: string[]; full: boolean }
-export function enginePytestTargets(files: string[]): { targets: string[]; full: boolean }
+export function desktopVitestTargets(files: string[]): { targets: string[]; full: boolean; relevant: boolean }
+export function enginePytestTargets(files: string[]): { targets: string[]; full: boolean; relevant: boolean }
 export function buildCommands(needs: import('./changes.mjs').CiNeeds, files?: string[]): ShortCmd[]
 export function fullCommands(): ShortCmd[]
 export function cleanEnv(): Record<string, string | undefined>
