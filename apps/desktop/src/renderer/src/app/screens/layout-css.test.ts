@@ -41,10 +41,11 @@ describe('CSS thanh thẻ workspace (I3)', () => {
 describe('CSS thẻ Kiến trúc: thanh điều khiển không đè nhau', () => {
   const arch = read('../../features/architecture/archPattern.css')
 
-  it('thanh tầng và thanh năng lực nằm trong dòng chảy, không đặt nổi theo toạ độ cố định', () => {
-    const bars = /\.arch-layer-bar,\s*\.capability-lens-bar\s*\{([^}]*)\}/.exec(arch)
-    expect(bars, 'cần một rule chung cho .arch-layer-bar và .capability-lens-bar').not.toBeNull()
-    expect(bars?.[1]).not.toMatch(/position\s*:\s*(absolute|fixed)/)
+  it('hàng điều khiển nằm trong dòng chảy, không đặt nổi theo toạ độ cố định', () => {
+    const tools = /\.arch-tools\s*\{([^}]*)\}/.exec(arch)
+    expect(tools, 'cần rule .arch-tools').not.toBeNull()
+    expect(tools?.[1]).not.toMatch(/position\s*:\s*(absolute|fixed)/)
+    expect(tools?.[1]).toMatch(/flex-wrap\s*:\s*wrap/)
   })
 
   it('chú giải là một hàng riêng dưới sơ đồ', () => {

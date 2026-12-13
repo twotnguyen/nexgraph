@@ -1456,8 +1456,8 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
 
     // Nhảy về tab Kiến trúc và tô sáng đúng tầng đã chọn.
     expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
-    const bar = await screen.findByRole('toolbar', { name: 'Lọc theo tầng mô hình' })
-    expect(within(bar).getByRole('button', { name: /Mô-đun tính năng/ })).toHaveAttribute('aria-pressed', 'true')
+    const select = await screen.findByRole('combobox', { name: 'Lọc theo tầng mô hình' })
+    await waitFor(() => expect(within(select).getByRole<HTMLOptionElement>('option', { name: /Mô-đun tính năng/ }).selected).toBe(true))
 
     // Bấm "Hỏi Nex về kiến trúc" mở khung trợ lý AI với câu hỏi điền sẵn.
     await userEvent.click(chip)

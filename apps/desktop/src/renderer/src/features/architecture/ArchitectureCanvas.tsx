@@ -1,5 +1,5 @@
 import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ArchBlock, ArchDelta, ArchEvidence, ArchLink, ArchPattern, ArchView, Changes, FlowSummary } from '@nexgraph/contracts/graph-types'
 import { layoutDiagram } from './layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
@@ -15,6 +15,7 @@ import { blockColor } from './blockStyle'
 import { CapabilityLens, buildCapabilities } from './CapabilityLens'
 import { EvidencePopover } from './EvidencePopover'
 import { isBlockInLayer, layerColor, useArchPattern } from './archPatternModel'
+import { useDismiss } from './useDismiss'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import './archPattern.css'
@@ -102,6 +103,8 @@ export function ArchitectureCanvas({
   const [delta, setDelta] = useState<ArchDelta | null>(null)
   const [deltaLoading, setDeltaLoading] = useState(false)
   const [deltaError, setDeltaError] = useState<Message | null>(null)
+  const moreRef = useDismiss()
+  const helpRef = useDismiss()
   const current = crumbs[crumbs.length - 1].id
 
   useEffect(() => { onParentChange?.(current ?? undefined) }, [current, onParentChange])
@@ -477,33 +480,49 @@ export function ArchitectureCanvas({
             })}
           </nav>
           {laid && (
-            <div className="arch-delta-controls">
-              <button
-                type="button"
-                className="arch-layer-filter-btn"
-                aria-pressed={deltaMode}
-                onClick={() => setDeltaMode((v) => !v)}
-              >
-                {tr('So với commit/nhánh gốc')}
-              </button>
+            <div className="arch-tools">
+              {resolvedPattern && resolvedPattern.layers.length > 0 && laid.view.blocks.length > 0 && (
+                <label className="arch-filter">
+                  <span>{tr('Tầng')}</span>
+                  <select aria-label={tr('Lọc theo tầng mô hình')} title={resolvedPattern.primary_name}
+                    value={activeLayerId ?? ''} onChange={(e) => selectLayer(e.target.value || null)}>
+                    <option value="">{tr('Tất cả')}</option>
+                    {resolvedPattern.layers.map((layer) => (
+                      <option key={layer.id} value={layer.id}>{`${layer.label} (${layer.files})`}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {laid.view.blocks.length > 0 && <CapabilityLens capabilities={capabilities} activeId={activeCapId} onSelect={setActiveCapId} />}
               {diffSummary.total > 0 && !deltaMode && (
                 <button
                   type="button"
-                  className="arch-layer-filter-btn"
+                  className="arch-tool-btn"
                   aria-pressed={diffOverlayOn}
+                  title={tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
                   onClick={() => setDiffOverlayOn((v) => !v)}
                 >
-                  {tr('Phủ thay đổi ({n})', { n: diffSummary.total })}
+                  {tr('Thay đổi ({n})', { n: diffSummary.total })}
                 </button>
               )}
-            </div>
-          )}
-          {!deltaMode && diffOverlayOn && diffSummary.total > 0 && (
-            <div className="diff-overlay-legend" role="status" aria-label={tr('Chú giải lớp phủ thay đổi')}>
-              {diffSummary.changed > 0 && <span className="diff-pill is-changed">{tr('Đổi')}: {diffSummary.changed}</span>}
-              {diffSummary.impacted > 0 && <span className="diff-pill is-impacted">{tr('Ảnh hưởng')}: {diffSummary.impacted}</span>}
-              {diffSummary.test > 0 && <span className="diff-pill is-test">{tr('Test')}: {diffSummary.test}</span>}
-              {diffSummary.gap > 0 && <span className="diff-pill is-gap">{tr('Thiếu test')}: {diffSummary.gap}</span>}
+              <details className="arch-pop arch-more" ref={moreRef}>
+                <summary className="arch-tool-btn">{tr('Thêm')}</summary>
+                <div className="arch-pop-body">
+                  <button type="button" className="arch-tool-btn" aria-pressed={deltaMode}
+                    onClick={() => { setDeltaMode((v) => !v); if (moreRef.current) moreRef.current.open = false }}>
+                    {tr('So với commit/nhánh gốc')}
+                  </button>
+                  <NarrativeCard
+                    projectId={projectId}
+                    target="arch_labels"
+                    title={tr('Nhãn khối AI')}
+                    triggerLabel={tr('Tạo nhãn khối bằng AI')}
+                    onOpenNode={onOpenNode}
+                    onOpenCode={onOpenCode}
+                    compact
+                  />
+                </div>
+              </details>
             </div>
           )}
         </div>
@@ -517,6 +536,7 @@ export function ArchitectureCanvas({
                 ))}
               </select>
             )}
+            <button type="button" className="arch-tool-btn" onClick={() => setDeltaMode(false)}>{tr('Đóng so sánh')}</button>
             {deltaLoading && <span className="muted">{tr('Đang so sánh kiến trúc…')}</span>}
             {deltaError && <span role="alert" className="error">{msgText(deltaError)}</span>}
             {delta && !deltaLoading && (
@@ -533,59 +553,29 @@ export function ArchitectureCanvas({
             )}
           </div>
         )}
-        {resolvedPattern && resolvedPattern.layers.length > 0 && laid && laid.view.blocks.length > 0 && (
-          <div className="arch-layer-bar" role="toolbar" aria-label={tr('Lọc theo tầng mô hình')}>
-            <span className="arch-layer-bar-label">{resolvedPattern.primary_name}</span>
-            <button
-              type="button"
-              className="arch-layer-filter-btn"
-              aria-pressed={activeLayerId === null}
-              onClick={() => selectLayer(null)}
-            >
-              {tr('Tất cả')}
-            </button>
-            {resolvedPattern.layers.map((layer) => {
-              const pressed = activeLayerId === layer.id
-              return (
-                <button
-                  key={layer.id}
-                  type="button"
-                  className="arch-layer-filter-btn"
-                  style={{ '--layer-c': layerColor(layer.role) } as CSSProperties}
-                  aria-pressed={pressed}
-                  title={vi.arch.files(layer.files)}
-                  onClick={() => selectLayer(pressed ? null : layer.id)}
-                >
-                  <span className="arch-layer-dot" />
-                  <span>{layer.label}</span>
-                  <span className="muted">{layer.files}</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-        {laid && laid.view.blocks.length > 0 && capabilities.length > 0 && (
-          <CapabilityLens capabilities={capabilities} activeId={activeCapId} onSelect={setActiveCapId} />
-        )}
-        <NarrativeCard
-          projectId={projectId}
-          target="arch_labels"
-          title={tr('Nhãn khối AI')}
-          triggerLabel={tr('Tạo nhãn khối bằng AI')}
-          onOpenNode={onOpenNode}
-          onOpenCode={onOpenCode}
-          compact
-        />
       </div>
       <div className="arch-stage">
         <div className="legend muted">
-          <span>{vi.arch.legendArrow}</span>
-          <span>{vi.arch.legendCount}</span>
-          {totalLinksCount > 0 && (
-            <span className="arch-evidence-ratio">
-              {tr('Kết nối — {x}/{y} có bằng chứng', { x: evidenceLinksCount, y: totalLinksCount })}
-            </span>
+          {!deltaMode && diffOverlayOn && diffSummary.total > 0 && (
+            <div className="diff-overlay-legend" role="status" aria-label={tr('Chú giải lớp phủ thay đổi')}>
+              {diffSummary.changed > 0 && <span className="diff-pill is-changed">{tr('Đổi')}: {diffSummary.changed}</span>}
+              {diffSummary.impacted > 0 && <span className="diff-pill is-impacted">{tr('Ảnh hưởng')}: {diffSummary.impacted}</span>}
+              {diffSummary.test > 0 && <span className="diff-pill is-test">{tr('Test')}: {diffSummary.test}</span>}
+              {diffSummary.gap > 0 && <span className="diff-pill is-gap">{tr('Thiếu test')}: {diffSummary.gap}</span>}
+            </div>
           )}
+          <details className="arch-pop arch-help" ref={helpRef}>
+            <summary className="arch-tool-btn" aria-label={tr('Chú giải')} title={tr('Chú giải')}>?</summary>
+            <div className="arch-pop-body">
+              <span>{vi.arch.legendArrow}</span>
+              <span>{vi.arch.legendCount}</span>
+              {totalLinksCount > 0 && (
+                <span className="arch-evidence-ratio">
+                  {tr('Kết nối — {x}/{y} có bằng chứng', { x: evidenceLinksCount, y: totalLinksCount })}
+                </span>
+              )}
+            </div>
+          </details>
         </div>
         {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
         {!laid && !error && <CanvasState kind="loading" message={tr('Đang tải kiến trúc…')} />}

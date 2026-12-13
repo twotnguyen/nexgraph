@@ -553,10 +553,13 @@
   display: flex;
   flex: none;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 2px 14px;
   margin: 6px 10px;
   font-size: 11px;
 }
+.workspace-shell .arch-canvas .legend .diff-overlay-legend { padding: 0; }
 .workspace-shell .arch-canvas:has(.relations) .legend { margin-right: 242px; }
 .workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow {
   max-width: calc(100% - 296px);
