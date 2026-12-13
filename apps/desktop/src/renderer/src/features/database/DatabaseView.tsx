@@ -29,6 +29,8 @@ const DataDictionaryMode = lazy(() => import('./modes/DataDictionaryMode').then(
 const DependencyMode = lazy(() => import('./modes/DependencyMode').then((m) => ({ default: m.DependencyMode })))
 const CascadeTreeMode = lazy(() => import('./modes/CascadeTreeMode').then((m) => ({ default: m.CascadeTreeMode })))
 const CrudMatrixMode = lazy(() => import('./modes/CrudMatrixMode').then((m) => ({ default: m.CrudMatrixMode })))
+const AccessFlowMode = lazy(() => import('./modes/AccessFlowMode').then((m) => ({ default: m.AccessFlowMode })))
+const DfdMode = lazy(() => import('./modes/DfdMode').then((m) => ({ default: m.DfdMode })))
 
 export interface DatabaseViewProps {
   projectId: string
@@ -104,6 +106,9 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [fitSeq, setFitSeq] = useState(0)
   // Nhóm hàng của Ma trận CRUD nằm ở vỏ vì lệnh xuất CSV (ở menu Xuất) phải xuất đúng cách gộp đang xem.
   const [crudGroup, setCrudGroup] = useState<DbCrudGroup>('file')
+  // Luồng và chế độ gọn/đủ của Luồng truy cập dữ liệu cũng nằm ở vỏ: lệnh xuất Mermaid sequence phải xuất đúng sơ đồ đang xem.
+  const [flowId, setFlowId] = useState<number | null>(null)
+  const [flowFull, setFlowFull] = useState(false)
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -121,6 +126,9 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   // Mỗi dự án nhớ chế độ riêng; đổi dự án thì đọc lại.
   useEffect(() => {
     setMode(readStoredMode(projectId, DB_MODES, DEFAULT_DB_MODE))
+    // Luồng đang xem thuộc về dự án cũ: bỏ để dự án mới không xin sơ đồ của một mã luồng không tồn tại.
+    setFlowId(null)
+    setFlowFull(false)
   }, [projectId])
 
   // Tải lược đồ DB và danh sách chẩn đoán mỗi khi đổi dự án hoặc đồ thị cập nhật.
@@ -338,7 +346,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         format,
         theme: exportTheme,
         lang: locale,
-        ...(format === 'csv' ? { group: crudGroup } : {})
+        ...(format === 'csv' ? { group: crudGroup } : {}),
+        ...(format === 'mermaid-seq' && flowId !== null ? { flow_id: flowId, full: flowFull } : {})
       })
       setExportToast({ kind: 'ok', result })
     } catch (err: unknown) {
@@ -646,6 +655,24 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                     <span className="db-export-item-ext">.csv</span>
                   </button>
                 )}
+                {mode === 'flows' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="db-export-item"
+                    disabled={flowId === null}
+                    onClick={() => void handleExport('mermaid-seq')}
+                  >
+                    <span>{tr('Mermaid sequenceDiagram (luồng đang xem)')}</span>
+                    <span className="db-export-item-ext">.mmd</span>
+                  </button>
+                )}
+                {mode === 'dfd' && (
+                  <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid-dfd')}>
+                    <span>{tr('Mermaid DFD (flowchart)')}</span>
+                    <span className="db-export-item-ext">.mmd</span>
+                  </button>
+                )}
                 <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('markdown')}>
                   <span>{tr('Tài liệu Markdown (lược đồ quan hệ + từ điển)')}</span>
                   <span className="db-export-item-ext">.md</span>
@@ -673,7 +700,11 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                     ? tr('Đã xuất tài liệu Markdown')
                     : exportToast.result.format === 'csv'
                       ? tr('Đã xuất ma trận CRUD (CSV)')
-                      : tr('Đã xuất sơ đồ {format}', { format: exportToast.result.format.toUpperCase() })}
+                      : exportToast.result.format === 'mermaid-seq'
+                        ? tr('Đã xuất sơ đồ tuần tự (Mermaid)')
+                        : exportToast.result.format === 'mermaid-dfd'
+                          ? tr('Đã xuất DFD (Mermaid)')
+                          : tr('Đã xuất sơ đồ {format}', { format: exportToast.result.format.toUpperCase() })}
                 </strong>
                 {exportedFile && (
                   <span className="db-toast-path" title={exportedFile}>
@@ -788,6 +819,35 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   refreshKey={refreshKey}
                   group={crudGroup}
                   onGroupChange={setCrudGroup}
+                  visibleTableIds={visibleTableIds}
+                  selectedTableId={selectedTableId}
+                  onSelectTable={handleSelectTable}
+                  onOpenCode={onOpenCode}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'flows' && (
+                <AccessFlowMode
+                  // key theo dự án: dữ liệu của dự án cũ không còn hiện (và không bị dùng để xin sơ đồ) trong khung hình đầu sau khi đổi dự án.
+                  key={projectId}
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  visibleTableIds={visibleTableIds}
+                  flowId={flowId}
+                  onFlowChange={setFlowId}
+                  full={flowFull}
+                  onFullChange={setFlowFull}
+                  selectedTableId={selectedTableId}
+                  onSelectTable={handleSelectTable}
+                  onOpenCode={onOpenCode}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'dfd' && (
+                <DfdMode
+                  key={projectId}
+                  projectId={projectId}
+                  refreshKey={refreshKey}
                   visibleTableIds={visibleTableIds}
                   selectedTableId={selectedTableId}
                   onSelectTable={handleSelectTable}

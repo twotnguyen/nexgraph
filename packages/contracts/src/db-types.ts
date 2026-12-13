@@ -4,7 +4,7 @@
 export type DbTableKind = 'table' | 'view' | 'collection'
 export type DbSourceKind = 'sql' | 'prisma' | 'orm' | 'sqlite' | 'postgres'
 export type DbReferentialAction = 'CASCADE' | 'RESTRICT' | 'SET NULL' | 'NO ACTION' | 'SET DEFAULT'
-export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql' | 'markdown' | 'csv'
+export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql' | 'markdown' | 'csv' | 'mermaid-seq' | 'mermaid-dfd'
 export type DbExportTheme = 'light' | 'dark'
 export type DbDiagnosticRule =
   | 'missing_fk_index'
@@ -134,6 +134,10 @@ export interface DbExportOptions {
   lang?: 'vi' | 'en'
   /** Chỉ dùng cho `csv` (Ma trận CRUD): hàng gộp theo tệp, khối kiến trúc hay hàm. Mặc định `file`. */
   group?: DbCrudGroup
+  /** Chỉ dùng cho `mermaid-seq` (Luồng truy cập dữ liệu): luồng cần xuất. Bắt buộc với định dạng này. */
+  flow_id?: number
+  /** Chỉ dùng cho `mermaid-seq`: xuất đủ bước, bỏ giới hạn 5 lifeline / 12 thông điệp. */
+  full?: boolean
 }
 
 export interface DbExportResult {
@@ -363,5 +367,169 @@ export interface DbCrudMatrix {
     writes: number
     unclassified_writes: number
     test_refs_skipped: number
+  }
+}
+
+// ── Luồng truy cập dữ liệu và DFD (PR-D). Khớp `analysis/db/access_flows.py` và `dfd.py`. ──
+
+/** Loại điểm vào của luồng (`luong.loai_vao`). */
+export type DbFlowKind = 'route' | 'cli' | 'event' | 'main' | 'root'
+/** Chữ cái thao tác: C/U/D lấy từ dòng bằng chứng, `W` là ghi chưa phân loại được, `R` là đọc. */
+export type DbAccessOp = 'C' | 'R' | 'U' | 'D' | 'W'
+
+/** Bảng mà ít nhất một luồng chạm tới (id dạng `db:<schema.bảng>`, cùng id với `DbSchemaGraph`). */
+export interface DbFlowTable {
+  id: string
+  label: string
+  full_name: string
+  schema: string | null
+  kind: string
+}
+
+export interface DbAccessFlowSummary {
+  /** `luong.ma_luong`: dùng để lấy sơ đồ tuần tự và để xuất Mermaid. */
+  id: number
+  name: string
+  kind: DbFlowKind
+  /** Mô tả điểm vào (ví dụ decorator của route) nếu có. */
+  detail: string | null
+  file: string | null
+  line: number | null
+  /** Khối kiến trúc của điểm vào; `null` khi mã chưa thuộc khối nào. */
+  block: string | null
+  /** Số bước của cả luồng gọi hàm (không chỉ nhánh dẫn tới bảng). */
+  steps: number
+  /** Số hàm trong luồng trực tiếp chạm bảng. */
+  access_steps: number
+  tables: string[]
+  reads: number
+  writes: number
+  criticality: number
+  /** Luồng gọi hàm gốc bị cắt ở giới hạn độ sâu/số bước. */
+  truncated: boolean
+}
+
+export interface DbAccessFlowList {
+  /** `empty`: chưa có luồng nào chạm bảng (xem `reason`). */
+  status: DbSchemaGraph['status']
+  /** `no_flows`: dự án chưa có luồng nào; `no_links`: có luồng nhưng không hàm nào đọc/ghi bảng đã biết. */
+  reason: 'no_flows' | 'no_links' | null
+  flows: DbAccessFlowSummary[]
+  tables: DbFlowTable[]
+  /** Danh sách bị cắt ở giới hạn của engine (1000 luồng, theo độ quan trọng). */
+  truncated: boolean
+  stats: {
+    flows_total: number
+    flows_with_access: number
+    tables: number
+    tables_touched: number
+    by_kind: Record<DbFlowKind, number>
+  }
+}
+
+export interface DbSequenceLifeline {
+  /** `L<n>` (mã), `T:<id bảng>` (một bảng) hoặc `D` (một lifeline CSDL gộp khi quá 5 lifeline). */
+  id: string
+  kind: 'code' | 'db'
+  /** Lớp hoặc tên tệp (mã); tên bảng (CSDL một bảng); rỗng với lifeline CSDL gộp. */
+  label: string
+  file: string | null
+  /** Chỉ với `kind: 'db'`: các bảng nằm trên lifeline này. */
+  tables?: string[]
+}
+
+export interface DbSequenceMessage {
+  index: number
+  kind: 'call' | 'read' | 'write' | 'migrate'
+  from: string
+  to: string
+  /** Tên hàm được gọi (`call`); rỗng với thông điệp tới bảng (dùng `ops` và `table_label`). */
+  label: string
+  table: string | null
+  table_label: string | null
+  ops: DbAccessOp[]
+  /** Tệp và dòng để mở mã: dòng gọi (`call`) hoặc dòng bằng chứng đọc/ghi bảng. */
+  file: string | null
+  line: number | null
+  /** Số bước trung gian bị ẩn nằm giữa hai lifeline còn hiện (chỉ khi `compact`). */
+  collapsed: number
+  confidence: string | null
+  /** Liên kết chỉ khớp theo tên (chắc chắn thấp). */
+  weak: boolean
+}
+
+export interface DbAccessFlowDetail {
+  flow: DbAccessFlowSummary
+  lifelines: DbSequenceLifeline[]
+  messages: DbSequenceMessage[]
+  /** `true`: đã áp giới hạn 5 lifeline / 12 thông điệp; `false` khi xin `full`. */
+  compact: boolean
+  /** Còn thông điệp bị cắt ở cuối (xem `stats.messages_hidden`). */
+  truncated: boolean
+  stats: {
+    messages_total: number
+    messages_shown: number
+    messages_hidden: number
+    lifelines_shown: number
+    tables: number
+    steps_total: number
+    access_steps: number
+  }
+}
+
+export type DbDfdDirection = 'read' | 'write' | 'migrate'
+
+export interface DbDfdExternal {
+  id: string
+  kind: DbFlowKind
+  flows: number
+  /** Luôn `true`: tác nhân suy ra từ loại điểm vào, không phải tên nghiệp vụ. */
+  inferred: true
+}
+
+export interface DbDfdProcess {
+  id: string
+  /** Rỗng với `source: 'root'` (mã nằm ở gốc dự án). */
+  label: string
+  source: 'block' | 'directory' | 'root'
+  flows: number
+  tables: number
+  kinds: DbFlowKind[]
+}
+
+export interface DbDfdEntry {
+  from: string
+  to: string
+  flows: number
+}
+
+export interface DbDfdFlow {
+  id: string
+  process: string
+  store: string
+  /** `read`: kho → tiến trình; `write`/`migrate`: tiến trình → kho. */
+  direction: DbDfdDirection
+  flows: number
+  ops: DbAccessOp[]
+  ref_count: number
+  refs: { file: string | null; line: number | null }[]
+  weak: boolean
+}
+
+export interface DbDfd {
+  status: DbSchemaGraph['status']
+  reason: 'no_flows' | 'no_links' | null
+  externals: DbDfdExternal[]
+  processes: DbDfdProcess[]
+  stores: DbFlowTable[]
+  entries: DbDfdEntry[]
+  flows: DbDfdFlow[]
+  stats: {
+    flows_total: number
+    flows_with_access: number
+    flows_in_block: number
+    processes: number
+    stores: number
+    externals: number
   }
 }

@@ -217,7 +217,7 @@ function mount(mode: string | null, over: Record<string, unknown> = {}) {
 }
 
 describe('DatabaseView: các góc nhìn', () => {
-  it('thanh chọn có bảy chế độ chia ba nhóm Cấu trúc, Hành vi & mã nguồn và Tài liệu', async () => {
+  it('thanh chọn có chín chế độ chia ba nhóm Cấu trúc, Hành vi & mã nguồn và Tài liệu', async () => {
     mount(null)
     const tablist = await screen.findByRole('tablist', { name: 'Chọn góc nhìn sơ đồ cơ sở dữ liệu' })
     expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual([
@@ -226,6 +226,8 @@ describe('DatabaseView: các góc nhìn', () => {
       'Phụ thuộc',
       'Xoá dây chuyền',
       'Ma trận CRUD',
+      'Luồng truy cập dữ liệu',
+      'Luồng dữ liệu (DFD)',
       'Lược đồ quan hệ',
       'Từ điển dữ liệu'
     ])

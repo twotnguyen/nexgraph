@@ -27,11 +27,14 @@ import type {
 } from './graph-types'
 import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type {
+  DbAccessFlowDetail,
+  DbAccessFlowList,
   DbConceptualModel,
   DbDataDictionary,
   DbCrudGroup,
   DbCrudMatrix,
   DbDependencyOrder,
+  DbDfd,
   DbDiagnostic,
   DbExportOptions,
   DbExportResult,
@@ -296,7 +299,13 @@ export interface NexGraphApi {
     dependencyOrder(projectId: string): Promise<DbDependencyOrder>
     /** Ma trận CRUD: hàng (tệp/khối/hàm) × bảng, ô là các thao tác C/R/U/D kèm dòng bằng chứng; hàng gộp theo `group` (mặc định `file`). */
     crudMatrix(projectId: string, group?: DbCrudGroup): Promise<DbCrudMatrix>
-    /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL) hoặc tài liệu Markdown; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
+    /** Luồng truy cập dữ liệu: các luồng (điểm vào → hàm → bảng) chạm ít nhất một bảng, theo độ quan trọng. */
+    accessFlows(projectId: string): Promise<DbAccessFlowList>
+    /** Sơ đồ tuần tự của một luồng chạm bảng; `full` bỏ giới hạn 5 lifeline / 12 thông điệp của chế độ gọn. */
+    accessFlow(projectId: string, flowId: number, full?: boolean): Promise<DbAccessFlowDetail>
+    /** DFD: tác nhân ngoài (suy ra từ loại điểm vào) → tiến trình (khối kiến trúc) → kho dữ liệu (bảng). */
+    dfd(projectId: string): Promise<DbDfd>
+    /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL), tài liệu Markdown, CSV Ma trận CRUD hoặc Mermaid Sequence/DFD; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
     export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
   }
   /** Gợi ý nâng cấp dự án 3 cấp độ: Health Score 4 trục, baseline offline và tổng hợp AI (PR-4). */

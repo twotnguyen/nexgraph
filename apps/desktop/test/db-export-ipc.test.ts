@@ -36,6 +36,9 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     dbDictionary(pid: string) { return Promise.resolve({ status: 'ready', pid, tables: [] }) }
     dbDependencyOrder(pid: string) { return Promise.resolve({ status: 'ready', pid, tables: [] }) }
     dbCrudMatrix(pid: string, group: string) { return Promise.resolve({ status: 'ready', pid, group, rows: [] }) }
+    dbAccessFlows(pid: string) { return Promise.resolve({ status: 'ready', pid, flows: [] }) }
+    dbAccessFlow(pid: string, flowId: number, full: boolean) { return Promise.resolve({ pid, flowId, full }) }
+    dbDfd(pid: string) { return Promise.resolve({ status: 'ready', pid, processes: [] }) }
     dbExport(pid: string, opts: DbExportOptions) {
       h.dbExports.push({ pid, opts })
       const file = join(opts.out_dir ?? '', `demo-db-schema.${opts.format ?? 'html'}`)
@@ -172,6 +175,42 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     await expect(invoke('db:crud-matrix', 'p-normal', 'function')).resolves.toMatchObject({ ok: true, data: { group: 'function' } })
     await expect(invoke('db:crud-matrix', 'p-normal')).resolves.toMatchObject({ ok: true, data: { group: 'file' } })
     await expect(invoke('db:crud-matrix', 'p-normal', 'x/../y')).resolves.toMatchObject({ ok: true, data: { group: 'file' } })
+  })
+
+  it('chấp nhận định dạng mermaid-dfd và chỉ gửi flow_id/full của mermaid-seq khi hợp lệ', async () => {
+    await invoke('db:export', 'p-normal', { format: 'mermaid-dfd', flow_id: 3, full: true })
+    expect(h.dbExports[0].opts.format).toBe('mermaid-dfd')
+    expect(h.dbExports[0].opts).not.toHaveProperty('flow_id') // mermaid-dfd không mang mã luồng
+    expect(h.dbExports[0].opts).not.toHaveProperty('full')
+
+    await invoke('db:export', 'p-normal', { format: 'mermaid-seq', flow_id: 7, full: true, lang: 'en' })
+    expect(h.dbExports[1].opts).toMatchObject({ format: 'mermaid-seq', flow_id: 7, full: true, lang: 'en' })
+    await invoke('db:export', 'p-normal', { format: 'mermaid-seq', flow_id: 7 })
+    expect(h.dbExports[2].opts).toMatchObject({ format: 'mermaid-seq', flow_id: 7 })
+    expect(h.dbExports[2].opts).not.toHaveProperty('full')
+    // Mã luồng sai kiểu hoặc không dương bị bỏ để engine báo thiếu thay vì nhận chuỗi tuỳ ý.
+    for (const bad of [0, -1, 1.5, Number.NaN, '7', null]) {
+      h.dbExports.length = 0
+      await invoke('db:export', 'p-normal', { format: 'mermaid-seq', flow_id: bad as never })
+      expect(h.dbExports[0].opts).not.toHaveProperty('flow_id')
+    }
+    // Các định dạng cũ không bao giờ mang flow_id/full.
+    h.dbExports.length = 0
+    await invoke('db:export', 'p-normal', { format: 'markdown', flow_id: 7, full: true })
+    expect(h.dbExports[0].opts).not.toHaveProperty('flow_id')
+    expect(h.dbExports[0].opts).not.toHaveProperty('full')
+  })
+
+  it('db:access-flows, db:access-flow và db:dfd chuyển tới engine; mã luồng phải là số nguyên dương', async () => {
+    await expect(invoke('db:access-flows', 'p-normal')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal' } })
+    await expect(invoke('db:dfd', 'p-normal')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal' } })
+    await expect(invoke('db:access-flow', 'p-normal', 12)).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal', flowId: 12, full: false } })
+    await expect(invoke('db:access-flow', 'p-normal', 12, true)).resolves.toMatchObject({ ok: true, data: { flowId: 12, full: true } })
+    // `full` chỉ nhận đúng `true`: giá trị lạ rơi về chế độ gọn.
+    await expect(invoke('db:access-flow', 'p-normal', 12, 'yes')).resolves.toMatchObject({ ok: true, data: { full: false } })
+    for (const bad of [0, -3, 2.5, '12', '12/../x', null, undefined]) {
+      await expect(invoke('db:access-flow', 'p-normal', bad)).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
   })
 
   it('chuyển db:conceptual, db:dictionary và db:dependency-order tới engine theo id dự án', async () => {

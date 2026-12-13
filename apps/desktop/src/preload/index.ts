@@ -124,6 +124,9 @@ const api: NexGraphApi = {
     dictionary: (pid) => call('db:dictionary', pid),
     dependencyOrder: (pid) => call('db:dependency-order', pid),
     crudMatrix: (pid, group) => call('db:crud-matrix', pid, group),
+    accessFlows: (pid) => call('db:access-flows', pid),
+    accessFlow: (pid, flowId, full) => call('db:access-flow', pid, flowId, full),
+    dfd: (pid) => call('db:dfd', pid),
     export: (pid, opts) => call('db:export', pid, opts)
   },
   advisor: {

@@ -2285,3 +2285,414 @@
   align-items: baseline;
   gap: 8px;
 }
+
+/* ---------- Luồng truy cập dữ liệu (sơ đồ tuần tự) và DFD (PR-D) ---------- */
+.db-view .db-flows,
+.db-view .db-dfd {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Cả vùng tài liệu cuộn; từng khối giữ chiều cao tự nhiên (cùng lý do với Ma trận CRUD). */
+.db-view .db-flows > *,
+.db-view .db-dfd > * {
+  flex: none;
+}
+
+.db-view .db-flows-search {
+  min-width: 160px;
+  padding: 3px 8px;
+  border: 1px solid var(--db-border);
+  border-radius: 4px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.db-view .db-flows-search:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 1px;
+}
+
+.db-view .db-flows-body {
+  display: grid;
+  grid-template-columns: minmax(170px, 220px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.db-view .db-flows-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.db-view .db-flows-list ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(66vh, 600px);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.db-view button.db-flow-item {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--db-border);
+  border-left: 3px solid var(--db-hairline);
+  border-radius: 4px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-view button.db-flow-item:hover {
+  border-left-color: var(--db-muted);
+}
+
+.db-view button.db-flow-item[aria-current='true'] {
+  border-left-color: var(--db-accent);
+  background: var(--db-head-bg);
+}
+
+.db-view button.db-flow-item:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 1px;
+}
+
+.db-view .db-flow-kind {
+  color: var(--db-muted);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.db-view .db-flow-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-flow-meta {
+  color: var(--db-muted);
+  font-size: 11px;
+}
+
+.db-view .db-flows-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-flows-detail {
+  min-width: 0;
+}
+
+.db-view .db-flow-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--db-border);
+  border-radius: 6px;
+  background: var(--db-card);
+}
+
+.db-view .db-flow-panel > * {
+  flex: none;
+}
+
+.db-view .db-flow-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.db-view .db-flow-head > .db-pill-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.db-view .db-flow-title {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-flow-tables {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-flow-tables button.db-crud-col {
+  border-color: var(--db-hairline);
+}
+
+/* Sơ đồ tuần tự: nền thẻ, mực và một điểm nhấn; cuộn ngang khi nhiều lifeline. */
+.db-view .db-seq-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.db-view .db-seq-scroll,
+.db-view .db-dfd-scroll {
+  overflow: auto;
+  border: 1px solid var(--db-hairline);
+  border-radius: 6px;
+  background: var(--db-paper);
+}
+
+.db-view .db-dfd-scroll {
+  max-height: min(70vh, 640px);
+}
+
+/* Sơ đồ co theo bề rộng khung nhưng không nhỏ hơn 80% (chữ còn đọc được), không phóng to quá cỡ gốc; hẹp hơn nữa thì cuộn ngang. */
+.db-view .db-seq,
+.db-view .db-dfd-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.db-view .db-seq text,
+.db-view .db-dfd-svg text {
+  fill: var(--db-ink);
+  font-size: 12px;
+}
+
+.db-view .db-seq-lifeline {
+  stroke: var(--db-chip-border);
+  stroke-dasharray: 4 4;
+}
+
+.db-view .db-seq-head {
+  fill: var(--db-card);
+  stroke: var(--db-border);
+}
+
+.db-view .db-seq-life.is-db .db-seq-head {
+  fill: var(--db-head-bg);
+  stroke-width: 1.5;
+}
+
+.db-view .db-seq-head-text {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.db-view .db-seq-arrow {
+  fill: none;
+  stroke: var(--db-ink);
+  stroke-width: 1.4;
+}
+
+.db-view .db-seq-arrowhead,
+.db-view .db-dfd-arrowhead {
+  fill: var(--db-ink);
+}
+
+.db-view .db-seq-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  paint-order: stroke;
+  stroke: var(--db-paper);
+  stroke-width: 4px;
+}
+
+.db-view .db-seq-msg.is-write .db-seq-arrow,
+.db-view .db-seq-msg.is-migrate .db-seq-arrow {
+  stroke: var(--db-accent);
+  stroke-width: 2;
+}
+
+.db-view .db-seq-msg.is-write .db-seq-label,
+.db-view .db-seq-msg.is-migrate .db-seq-label {
+  font-weight: 700;
+}
+
+/* Chỉ khớp theo tên: nét đứt, đồng bộ với ô "~" của Ma trận CRUD. */
+.db-view .db-seq-msg.is-weak .db-seq-arrow {
+  stroke-dasharray: 5 3;
+}
+
+.db-view .db-seq-hit {
+  fill: transparent;
+}
+
+.db-view .db-seq-msg.is-link {
+  cursor: pointer;
+}
+
+.db-view .db-seq-msg.is-link:hover .db-seq-arrow {
+  stroke: var(--db-focus);
+}
+
+.db-view .db-seq-text {
+  font-size: 12px;
+}
+
+.db-view .db-seq-text summary {
+  color: var(--db-muted);
+  cursor: pointer;
+}
+
+.db-view .db-seq-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding-left: 22px;
+}
+
+.db-view .db-seq-steps li {
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-seq-steps li button {
+  margin-left: 8px;
+}
+
+/* DFD: ba cột (tác nhân | tiến trình | kho dữ liệu). */
+.db-view .db-dfd-ext rect {
+  fill: var(--db-card);
+  stroke: var(--db-muted);
+  stroke-dasharray: 3 3;
+}
+
+.db-view .db-dfd-proc rect {
+  fill: var(--db-card);
+  stroke: var(--db-ink);
+  stroke-width: 1.6;
+}
+
+.db-view .db-dfd-store rect {
+  fill: var(--db-head-bg);
+  stroke: var(--db-ink);
+}
+
+.db-view .db-dfd-store line {
+  stroke: var(--db-ink);
+}
+
+.db-view .db-dfd-proc,
+.db-view .db-dfd-store {
+  cursor: pointer;
+}
+
+.db-view .db-dfd-proc.is-selected rect,
+.db-view .db-dfd-store.is-selected rect {
+  stroke: var(--db-accent);
+  stroke-width: 2.2;
+}
+
+.db-view .db-dfd-proc:focus-visible,
+.db-view .db-dfd-store:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-dfd-name {
+  font-weight: 600;
+}
+
+.db-view .db-dfd-store .db-dfd-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.db-view .db-dfd-sub {
+  fill: var(--db-muted);
+  font-size: 10px;
+}
+
+.db-view .db-dfd-svg .db-dfd-sub {
+  fill: var(--db-muted);
+}
+
+.db-view .db-dfd-edge path,
+.db-view .db-dfd-entry {
+  fill: none;
+  stroke: var(--db-ink);
+  stroke-width: 1.4;
+}
+
+.db-view .db-dfd-entry {
+  stroke: var(--db-muted);
+  stroke-width: 1.1;
+}
+
+.db-view .db-dfd-edge.is-write path,
+.db-view .db-dfd-edge.is-migrate path {
+  stroke: var(--db-accent);
+  stroke-width: 1.9;
+}
+
+.db-view .db-dfd-edge.is-migrate path,
+.db-view .db-dfd-edge.is-weak path {
+  stroke-dasharray: 5 3;
+}
+
+.db-view .db-dfd-edge-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--db-paper);
+  stroke-width: 4px;
+}
+
+.db-view .db-dfd-edge.is-dim,
+.db-view .db-dfd-entry.is-dim,
+.db-view .db-dfd-proc.is-dim {
+  opacity: 0.28;
+}
+
+.db-view .db-dfd-text {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.db-view .db-dfd-key {
+  display: inline-block;
+  width: 18px;
+  height: 11px;
+  border: 1.5px solid var(--db-ink);
+  background: var(--db-card);
+}
+
+.db-view .db-dfd-key.is-external {
+  border-style: dashed;
+  border-radius: 2px;
+}
+
+.db-view .db-dfd-key.is-process {
+  border-radius: 6px;
+}
+
+.db-view .db-dfd-key.is-store {
+  border-radius: 1px;
+  background: var(--db-head-bg);
+}

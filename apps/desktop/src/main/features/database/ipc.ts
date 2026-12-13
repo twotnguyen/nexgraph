@@ -4,11 +4,17 @@ import { join } from 'node:path'
 import type { DbCrudGroup, DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
+import { UserError } from '../../platform/user-error'
 import { isWithin } from '../../platform/project-fs'
 
-const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql', 'markdown', 'csv'])
+const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql', 'markdown', 'csv', 'mermaid-seq', 'mermaid-dfd'])
 const VALID_GROUPS = new Set<DbCrudGroup>(['file', 'block', 'function'])
 const VALID_THEMES = new Set<DbExportTheme>(['light', 'dark'])
+
+/** Mã luồng đi vào URL của engine nên chỉ nhận số nguyên dương. */
+function isFlowId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
 
 function lstatOrNull(path: string) {
   try {
@@ -82,6 +88,12 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
   on('db:crud-matrix', (pid: string, group?: DbCrudGroup) =>
     api().dbCrudMatrix(pid, group && VALID_GROUPS.has(group) ? group : 'file')
   )
+  on('db:access-flows', (pid: string) => api().dbAccessFlows(pid))
+  on('db:access-flow', (pid: string, flowId: number, full?: boolean) => {
+    if (!isFlowId(flowId)) throw new UserError('bad_param', 'Mã luồng không hợp lệ.')
+    return api().dbAccessFlow(pid, flowId, full === true)
+  })
+  on('db:dfd', (pid: string) => api().dbDfd(pid))
   on('db:export', async (pid: string, opts?: Omit<DbExportOptions, 'out_dir'>) => {
     const root = await rootOf(pid)
     const format: DbExportFormat = opts?.format && VALID_FORMATS.has(opts.format) ? opts.format : 'html'
@@ -90,6 +102,8 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
     const outDir = resolveDbExportDir(root, pid, dataDir)
     // `group` chỉ đi kèm khi hợp lệ nên các lệnh xuất cũ giữ nguyên nội dung gửi tới engine.
     const group = opts?.group && VALID_GROUPS.has(opts.group) ? { group: opts.group } : {}
-    return api().dbExport(pid, { format, theme, out_dir: outDir, lang, ...group })
+    // `flow_id`/`full` chỉ đi kèm `mermaid-seq` và chỉ khi hợp lệ (mã luồng là số nguyên dương).
+    const flow = format === 'mermaid-seq' && isFlowId(opts?.flow_id) ? { flow_id: opts.flow_id, ...(opts.full === true ? { full: true } : {}) } : {}
+    return api().dbExport(pid, { format, theme, out_dir: outDir, lang, ...group, ...flow })
   })
 }
