@@ -14,7 +14,7 @@ import {
 } from '@nexgraph/contracts/agent-types'
 import { FsError, resolveInside } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
-import { verifyCitations } from './citations'
+import { snapCitationsToSymbols, verifyCitations, verifySymbolRanges } from './citations'
 import type { EngineApi } from '../../platform/engine/api'
 import { createApprovalGate, toProjectRelative, type ApprovalGate } from './approval'
 import { previewWrite, toolsFor } from './tool-profiles'
@@ -804,7 +804,8 @@ export class AgentService {
         await this.clearExpiredKey(model, failureEvent)
         return failureEvent
       }
-      const citations = await verifyCitations(this.deps.api, projectId, entry.text)
+      const verified = await verifyCitations(this.deps.api, projectId, entry.text)
+      const citations = snapCitationsToSymbols(await verifySymbolRanges(this.deps.api, projectId, verified))
       return closed() ? CANCELLED : { type: 'done', text: entry.text, citations }
     } catch (error) {
       if (closed()) return CANCELLED

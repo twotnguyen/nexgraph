@@ -35,14 +35,19 @@ const keyOf = (file: string, start: number, end: number): string => `${file}\u00
  * của câu (“Theo flow app/x.py”) khi engine xác nhận tệp, nên cùng một trích dẫn có thể có `raw`
  * dài ngắn khác nhau giữa lúc đếm và lúc renderer thấy text node.
  */
-function resolve(scanned: ScannedCitation, _citations: Citation[], byKey: Map<string, number>): { index: number; keep: number } | null {
+function resolve(scanned: ScannedCitation, citations: Citation[], byKey: Map<string, number>): { index: number; keep: number } | null {
   const direct = byKey.get(keyOf(scanned.file, scanned.start, scanned.end))
   if (direct !== undefined) return { index: direct, keep: 0 }
   const parts = scanned.file.split(' ')
-  for (let i = 1; i < parts.length; i++) {
-    const file = parts.slice(i).join(' ')
+  const variants = [scanned.file, ...parts.slice(1).map((_, i) => parts.slice(i + 1).join(' '))]
+  for (const file of variants.slice(1)) {
     const found = byKey.get(keyOf(file, scanned.start, scanned.end))
     if (found !== undefined) return { index: found, keep: scanned.file.length - file.length }
+  }
+  // Main chiếu khoảng về ranh giới symbol nên end có thể khác nguyên văn: khớp theo tệp + dòng đầu duy nhất.
+  for (const file of variants) {
+    const hits = citations.map((c, i) => ({ c, i })).filter(({ c }) => c.file === file && c.start === scanned.start)
+    if (hits.length === 1) return { index: hits[0].i, keep: scanned.file.length - file.length }
   }
   return null
 }
@@ -132,7 +137,7 @@ export function CitationText({ text, citations, onOpen }: Props) {
         const index = node?.properties.dataNexgraphCitation
         const citation = typeof index === 'string' ? citations[Number(index)] : undefined
         if (citation) return citation.valid ? (
-          <button type="button" className="cite" onClick={() => open.current(citation.file, citation.start, citation.end)}>{label(citation)}</button>
+          <button type="button" className="cite" title={citation.symbolLabel ?? undefined} onClick={() => open.current(citation.file, citation.start, citation.end)}>{label(citation)}</button>
         ) : (
           <button type="button" className="cite bad" disabled title={citation.reason ? vi.chat.reason[citation.reason] : undefined}
             aria-label={`${label(citation)} ${vi.chat.unverified}`}>{label(citation)}</button>

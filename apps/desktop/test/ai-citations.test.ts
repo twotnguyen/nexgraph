@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EngineApiError, type EngineApi } from '../src/main/platform/engine/api'
 import {
-  computeCitationMetrics, evaluateCitations, isAbstentionResponse, parseCitations, verifyCitations, verifySymbolRanges
+  computeCitationMetrics, evaluateCitations, isAbstentionResponse, parseCitations, snapCitationsToSymbols, verifyCitations, verifySymbolRanges
 } from '../src/main/features/agent/citations'
 import { NEXGRAPH_RULES } from '../src/main/features/agent/skill'
 
@@ -48,6 +48,24 @@ describe('citations', () => {
   it('AI-01: chỉ dẫn hệ thống dạy đúng dạng có ngoặc mà parser đọc được', () => {
     expect(NEXGRAPH_RULES).toContain('[[đường_dẫn:dòng_đầu–dòng_cuối]]')
     expect(NEXGRAPH_RULES).not.toContain('[[file:start-end]]')
+    // Chuẩn hoá khoảng: đúng dòng khai báo tới dòng đóng của symbol, không đoán số dòng.
+    expect(NEXGRAPH_RULES).toContain('không đoán số dòng')
+    expect(NEXGRAPH_RULES).toContain('không trích nguyên tệp')
+  })
+
+  it('snapCitationsToSymbols: kẹp khoảng tràn vừa phải về ranh giới symbol, giữ khoảng rộng ôm nhiều symbol', () => {
+    const base = { raw: '', file: 'a.ts', valid: true, reason: null, symbolMatched: false, symbolLabel: 'pay', symbolRange: [10, 30] as [number, number] }
+    // Tràn cuối vừa phải (span 36 <= 2*21): kẹp end về 30.
+    expect(snapCitationsToSymbols([{ ...base, start: 10, end: 45 }])[0]).toMatchObject({ start: 10, end: 30 })
+    // Tràn đầu vừa phải: kẹp start về 10.
+    expect(snapCitationsToSymbols([{ ...base, start: 4, end: 30 }])[0]).toMatchObject({ start: 10, end: 30 })
+    // Khoảng con nằm trọn trong symbol: giữ nguyên (đã chuẩn, không nới lên cả thân hàm).
+    expect(snapCitationsToSymbols([{ ...base, start: 12, end: 18 }])[0]).toMatchObject({ start: 12, end: 18 })
+    // Ôm nhiều symbol cố ý (span 327 > 2*18): giữ nguyên.
+    expect(snapCitationsToSymbols([{ ...base, start: 100, end: 426, symbolRange: [100, 117] }])[0]).toMatchObject({ start: 100, end: 426 })
+    // Không hợp lệ hoặc không có symbol: giữ nguyên.
+    expect(snapCitationsToSymbols([{ ...base, start: 10, end: 45, valid: false }])[0]).toMatchObject({ start: 10, end: 45 })
+    expect(snapCitationsToSymbols([{ ...base, start: 10, end: 45, symbolRange: null }])[0]).toMatchObject({ start: 10, end: 45 })
   })
 
   it('AI-02: đường dẫn có dấu cách — trong ngoặc đọc trọn, không ngoặc thì engine xác định lại', async () => {

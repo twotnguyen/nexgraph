@@ -82,6 +82,26 @@ export async function verifySymbolRanges(
   }))
 }
 
+/**
+ * Chiếu khoảng trích dẫn về ranh giới symbol chứa dòng đầu khi AI trích tràn ra ngoài symbol:
+ * end vượt cuối symbol (hoặc start vượt đầu symbol) tối đa một lần kích thước symbol thì kẹp lại
+ * đúng ranh giới. Khoảng ôm nhiều symbol cố ý (vd liệt kê mọi model trong schema) và khoảng đã nằm
+ * trọn trong symbol giữ nguyên — khoảng con hẹp vốn đã chuẩn, không nới lên cả thân hàm.
+ */
+export function snapCitationsToSymbols(citations: readonly Citation[]): Citation[] {
+  return citations.map((c): Citation => {
+    if (!c.valid || !c.symbolRange) return c
+    const [s0, s1] = c.symbolRange
+    const size = Math.max(1, s1 - s0 + 1)
+    const span = c.end - c.start + 1
+    if (span > 2 * size) return c
+    const start = c.start < s0 ? s0 : c.start
+    const end = c.end > s1 ? s1 : c.end
+    if ((start === c.start && end === c.end) || end < start) return c
+    return { ...c, start, end }
+  })
+}
+
 const ABSTENTION_RE = /(?:không đủ bằng chứng|chưa đủ bằng chứng|không tìm thấy bằng chứng|chưa tìm thấy bằng chứng|insufficient evidence|not enough evidence|no direct evidence)/i
 const CODE_CLAIM_SIGNAL_RE = /(?:\[\[[^\]]+:\d+|`[^`\n]+`|\b[A-Za-z_][A-Za-z0-9_]*\s*\(|\b(?:hàm|phương thức|lớp|biến|route|endpoint|module|tệp|file|function|method|class|handler|service|controller|calls|gọi|trả về|xử lý|định nghĩa|lưu|ghi|đọc)\b)/i
 

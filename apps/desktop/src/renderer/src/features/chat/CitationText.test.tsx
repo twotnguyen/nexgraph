@@ -5,6 +5,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { CitationText } from './CitationText'
 
 describe('CitationText', () => {
+  it('main đã chiếu khoảng về symbol (end khác nguyên văn) vẫn thành chip, nhãn theo khoảng đã chiếu', async () => {
+    const onOpen = vi.fn()
+    render(<CitationText onOpen={onOpen} text="Xem [[a.ts:10-45]] ở đây"
+      citations={[{ raw: '[[a.ts:10-45]]', file: 'a.ts', start: 10, end: 30, valid: true, reason: null, symbolLabel: 'pay', symbolRange: [10, 30] }]} />)
+    const chip = screen.getByRole('button', { name: 'a.ts:10–30' })
+    expect(chip).toHaveAttribute('title', 'pay')
+    await userEvent.click(chip)
+    expect(onOpen).toHaveBeenCalledWith('a.ts', 10, 30)
+  })
   it('chip hợp lệ bấm được; chip sai gạch ngang, khoá, có lý do; code thành <code>', async () => {
     const onOpen = vi.fn()
     const { container } = render(<CitationText onOpen={onOpen} text="Xem [[a.ts:3-9]] và [[b.ts:80-95]] với `login()`"
