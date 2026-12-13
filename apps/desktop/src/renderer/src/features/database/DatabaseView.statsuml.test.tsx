@@ -229,7 +229,7 @@ describe('DatabaseView: Thống kê', () => {
     expect(within(card('Bảng đứng riêng')).getAllByRole('button').map((b) => b.textContent)).toEqual(['Audit'])
     expect(within(card('Bảng không có khoá chính')).getAllByRole('button').map((b) => b.textContent)).toEqual(['Audit', 'OrderTag'])
     expect(database.conceptual).not.toHaveBeenCalled()
-    // Góc nhìn tài liệu: không có Diagram Paper, Vừa khung, Vừa đọc được.
+    // Góc nhìn tài liệu: không có Nền giấy, Vừa khung, Vừa đọc được.
     expect(screen.queryByRole('button', { name: 'Vừa khung' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Vừa đọc được' })).toBeNull()
   })
@@ -276,10 +276,10 @@ describe('DatabaseView: UML class', () => {
     expect(document.querySelector('.db-uml-node[data-entity-id="db:public.OrderTag"]')).toBeNull()
   })
 
-  it('bấm lớp mở Inspector của bảng; có Diagram Paper, Vừa khung và Vừa đọc được; chú giải nói rõ không có phương thức', async () => {
+  it('bấm lớp mở Inspector của bảng; có Nền giấy, Vừa khung và Vừa đọc được; chú giải nói rõ không có phương thức', async () => {
     mount('uml')
     await screen.findByText('Order')
-    expect(screen.getByRole('button', { name: /Diagram Paper/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Nền giấy/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Vừa khung' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Vừa đọc được' })).toBeInTheDocument()
     expect(screen.getByRole('contentinfo', { name: 'Chú giải UML class' })).toHaveTextContent('Không có phương thức')

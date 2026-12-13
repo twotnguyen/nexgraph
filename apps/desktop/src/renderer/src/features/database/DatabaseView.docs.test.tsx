@@ -274,7 +274,7 @@ describe('DatabaseView: Từ điển dữ liệu', () => {
   it('ô tìm kiếm của toolbar lọc danh sách bảng và bỏ nút của chế độ canvas', async () => {
     mount('dictionary')
     await screen.findByRole('navigation', { name: 'Danh sách bảng' })
-    expect(screen.queryByRole('button', { name: /Diagram Paper/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Nền giấy/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Vừa khung' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Vừa đọc được' })).toBeNull()
 
@@ -315,7 +315,7 @@ describe('DatabaseView: menu xuất theo góc nhìn', () => {
   it('ở ERD khái niệm vẫn còn Diagram Paper và Vừa khung nhưng nút xuất đổi thành "Xuất tài liệu"', async () => {
     mount('conceptual')
     await screen.findByText('Order')
-    expect(screen.getByRole('button', { name: /Diagram Paper/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Nền giấy/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Vừa khung' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Vừa đọc được' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))

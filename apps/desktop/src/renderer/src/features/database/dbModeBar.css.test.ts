@@ -24,3 +24,17 @@ describe('CSS thanh chế độ', () => {
     expect(css).toMatch(/\.db-modebar-tab:focus-visible/)
   })
 })
+
+describe('CSS thanh gọn', () => {
+  it('tên nhóm chỉ ẩn khỏi mắt, không bị gỡ bằng display: none', () => {
+    const rule = /\.db-view\s+\.db-modebar-group-label\s*\{([^}]*clip-path[^}]*)\}/.exec(css)
+    expect(rule, 'cần rule ẩn tên nhóm bằng clip-path').not.toBeNull()
+    expect(rule?.[1]).not.toMatch(/display:\s*none/)
+  })
+
+  it('nút đang bật dùng màu theme, không dùng màu sáng cố định', () => {
+    const rule = /\.db-view\s+button\.db-tool-btn\[aria-pressed='true'\]\s*\{([^}]*)\}/.exec(css)
+    expect(rule, 'cần rule cho nút đang bật').not.toBeNull()
+    expect(rule?.[1]).not.toMatch(/#[0-9a-f]{3,6}/i)
+  })
+})

@@ -19,6 +19,7 @@
   --db-focus: var(--blue);
 
   position: relative;
+  container: db-view / inline-size;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -56,8 +57,8 @@
   flex: none;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 6px 20px;
-  padding: 6px 12px 0;
+  gap: 2px 0;
+  padding: 4px 8px 0;
   border-bottom: 1px solid var(--color-border);
   background: var(--panel-raised, var(--color-surface));
   color: var(--color-text);
@@ -67,7 +68,7 @@
 .db-view .db-modebar-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  position: relative;
   min-width: 0;
 }
 
@@ -83,15 +84,15 @@
 .db-view .db-modebar-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: 0;
 }
 
 .db-view button.db-modebar-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 7px;
   border: 1px solid transparent;
   border-bottom: 2px solid transparent;
   border-radius: 6px 6px 0 0;
@@ -128,7 +129,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--color-border);
   background: var(--panel-raised, var(--color-surface));
   color: var(--color-text);
@@ -263,9 +264,9 @@
 }
 
 .db-view button.db-tool-btn[aria-pressed='true'] {
-  border-color: #2d3142;
-  background: #f5f5f5;
-  color: #2d3142;
+  border-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--blue);
   font-weight: 600;
 }
 
@@ -1679,7 +1680,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 16px;
-  padding: 6px 14px;
+  padding: 3px 12px;
   border-bottom: 1px solid var(--db-divider);
   background: var(--db-paper);
   color: var(--db-ink);
@@ -2695,6 +2696,35 @@
 .db-view .db-dfd-key.is-store {
   border-radius: 1px;
   background: var(--db-head-bg);
+}
+
+/* ---------- Thanh gọn ---------- */
+/* Tên nhóm góc nhìn chỉ còn trong DOM; trên màn hình các nhóm cách nhau bằng vạch dọc để thanh gọn thành một hàng. */
+.db-view .db-modebar-group-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.db-view .db-modebar-group + .db-modebar-group {
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--color-border);
+}
+
+/* Đo theo bề ngang khung (hai bảng bên mở thì khung hẹp dù cửa sổ rộng). */
+@container db-view (max-width: 1050px) {
+  .db-view .db-stats-summary {
+    display: none;
+  }
+}
+
+@container db-view (max-width: 700px) {
+  .db-view input.db-search-input {
+    width: 150px;
+  }
 }
 
 /* ---------- UML class và Thống kê (PR-E) ---------- */
