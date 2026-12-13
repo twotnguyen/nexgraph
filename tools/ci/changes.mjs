@@ -76,6 +76,23 @@ function needOf(file) {
   return md && base.engine === 'skip' ? { ...base, engine: 'docs' } : base
 }
 
+/** Tóm tắt phạm vi cho GITHUB_STEP_SUMMARY: phân biệt job thật chạy test và no-op (bị bỏ vì
+ *  không có tệp ảnh hưởng), để người xem CI không nhầm no-op với "chạy qua xanh". */
+export function summarize(result) {
+  const engine = result.engine === 'full' ? 'chạy đủ (pytest + kiem_thu.py)'
+    : result.engine === 'docs' ? 'chỉ nhóm đọc tài liệu (test_docs_secrets.py)'
+    : 'no-op (không tệp engine đọc)'
+  return [
+    '## Phạm vi CI theo tệp đổi',
+    '',
+    '| Phần | Phạm vi |',
+    '|---|---|',
+    `| engine | ${engine} |`,
+    `| desktop | ${result.desktop ? 'chạy test (vitest + smoke checkout)' : 'no-op'} |`,
+    `| package | ${result.package ? 'đóng gói + smoke bộ cài' : 'no-op'} |`,
+  ].join('\n')
+}
+
 /** Hợp phần CI cần của mọi tệp. Không có danh sách (lỗi API, PR rỗng) thì chạy tất cả. */
 export function classify(files) {
   if (!Array.isArray(files) || files.length === 0) return { ...ALL }
@@ -102,6 +119,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([k, v]) => `${k}=${v}\n`).join(''))
+  }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summarize(result)}\n`)
   }
   console.log(JSON.stringify(result))
 }

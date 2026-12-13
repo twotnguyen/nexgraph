@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  # CI-03: regression định kỳ tuần (Chủ nhật 03:00 UTC) chạy đủ kiểm lõi: lint, module-rules,
+  # engine + desktop trên cả 2 OS (kèm coverage) và audit. Không đóng gói, không e2e, không
+  # release — "lịch không publish": e2e/package/release vẫn chờ tag v* hoặc workflow_dispatch.
+  schedule:
+    - cron: '0 3 * * 0'
 
 concurrency:
   # Hủy lượt chạy cũ trên main/PR khi push liên tiếp; riêng tag phát hành v* chạy đủ không hủy.
@@ -13,10 +18,14 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
-  # Chọn phần CI cần chạy cho PR theo danh sách tệp đổi (tools/ci/changes.mjs).
-  # Push lên main/tag và workflow_dispatch luôn chạy `--all` cho engine/desktop.
-  # Job `engine` và `desktop` lọc ở cấp từng bước (không bỏ cấp job) để PR luôn nhận đủ kết quả.
-  # Lỗi lấy danh sách tệp hoặc PR > 3000 tệp (giới hạn API) đều rơi về chạy đủ.
+  # Chọn phần CI cần chạy theo sự kiện:
+  #  - PR: theo danh sách tệp đổi (tools/ci/changes.mjs). Lỗi lấy danh sách hoặc PR > 3000 tệp
+  #    (giới hạn API) đều rơi về chạy đủ.
+  #  - push main/tag, schedule, workflow_dispatch: luôn `--all` (chạy đủ) cho engine/desktop/package.
+  #    `--all` trên main là CÁCH AN TOÀN tương đương "diff theo SHA successful gần nhất": concurrency
+  #    cancel-in-progress có thể hủy lượt test của commit trước (`event.before` chưa được chạy), nên
+  #    diff theo `event.before` có thể bỏ sót test. Chạy đủ trên main không bao giờ bỏ sót (CI-03).
+  # Job `engine` và `desktop` lọc ở cấp từng bước (không bỏ cấp job) để mọi sự kiện luôn có đủ kết quả.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -394,7 +403,11 @@ jobs:
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    # REL-06: release chỉ chạy khi version-check, lint, test, package và module-rules đều xanh.
+    # REL-06: release chỉ chạy khi version-check, lint, engine, desktop, package và module-rules đều xanh.
+    # Cổng này đã chờ đủ kiểm lõi + package smoke cả 2 OS (job `package` matrix macOS+Windows).
+    # Cổng "E2E lõi" sẽ do TEST-04 thêm: khi phân vùng Playwright @critical xong, release sẽ chặn nếu
+    # bất kỳ critical nào fail/missing. Chưa nối e2e vào `needs` ở đây vì full e2e còn chập chờn và
+    # chưa có tag @critical (tránh chặn release bằng test không thuộc lõi).
     needs: [version-check, lint, engine, desktop, package, module-rules]
     runs-on: ubuntu-latest
     permissions:

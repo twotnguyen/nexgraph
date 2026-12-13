@@ -19,6 +19,21 @@ pnpm lint
 node tools/ci/check-licenses.mjs
 ```
 
+### Lệnh nhanh cho thay đổi nhỏ (TEST-03)
+
+`pnpm test:quick` chọn tập kiểm thử theo **tập tệp đổi cục bộ** (untracked, staged, đổi đang có — kể cả
+đổi tên — và commit local so với nhánh cơ sở, mặc định nhánh upstream rồi `origin/main`), rồi tự chạy
+phần liên quan. Không chạy app, giới hạn ≤ 2 worker (`pytest -n 2`, `vitest --maxWorkers 2`), không đóng
+gói; thất bại ở bất kỳ bước nào lan ra mã exit (không nuốt lỗi). An toàn như CI: không xác định được phạm vi
+(lỗi git, thiếu base) thì chạy ĐỦ, không để phạm vi trống "qua xanh" giả.
+
+```sh
+pnpm test:quick            # chọn theo diff rồi chạy
+pnpm test:quick:plan       # chỉ in kế hoạch (dry-run), không chạy
+pnpm test:full             # chạy đủ: engine pytest -n 2 + desktop vitest --maxWorkers 2
+QUICK_BASE=<ref> pnpm test:quick   # cơ sở so sánh commit local tường minh
+```
+
 > Luôn dùng `env -u PYTHONPATH` nếu máy có nhiều môi trường Python (xem mục 4).
 
 ## 2. Nhóm kiểm thử tuỳ chọn (opt-in)
@@ -32,9 +47,10 @@ node tools/ci/check-licenses.mjs
 
 ## 3. Hành vi CI (`.github/workflows/ci.yml`)
 
-- **Push lên `main`:** tự động hủy lượt cũ nếu push liên tiếp (`cancel-in-progress: true`), chạy nhanh gồm `lint` (Ruff, Mypy, Biome, `check-licenses.mjs`), `module-rules`, `engine` (macOS + Windows), `desktop` (macOS + Windows) và `audit` (báo cáo không chặn).
+- **Push lên `main`:** tự động hủy lượt cũ nếu push liên tiếp (`cancel-in-progress: true`) và chạy **đủ** phần lõi: `lint`, `module-rules`, `engine` (macOS + Windows), `desktop` (macOS + Windows), `audit` (báo cáo không chặn). Chạy đủ trên `main` là cách an toàn tương đương "diff theo SHA successful gần nhất" — vì `cancel-in-progress` có thể hủy lượt test của commit trước nên diff theo `event.before` có thể bỏ sót test; chạy đủ thì không bao giờ bỏ sót.
 - **Push tag `v*` hoặc chạy tay `workflow_dispatch`:** chạy đủ toàn bộ, bao gồm thêm `e2e` (macOS + Windows), `package` (đóng gói + smoke bộ cài macOS/Windows), `version-check` và `release` (khi là tag `v*`).
-- **Pull Request (nếu mở PR):** lọc phần chạy nặng theo tệp đổi qua [`tools/ci/changes.mjs`](../tools/ci/changes.mjs).
+- **Regression định kỳ (`schedule`, Chủ nhật 03:00 UTC):** chạy đủ kiểm lõi với coverage cả 2 OS (lint, module-rules, engine×2, desktop×2, audit), KHÔNG đóng gói, không e2e, không release — lịch không publish.
+- **Pull Request (nếu mở PR):** lọc phần chạy nặng theo tệp đổi qua [`tools/ci/changes.mjs`](../tools/ci/changes.mjs). Job `changes` ghi `GITHUB_STEP_SUMMARY` phân biệt job thật và no-op.
 
 ## 4. Chạy trên bản đóng gói
 
