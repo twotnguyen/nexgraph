@@ -318,6 +318,23 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         cycles: [],
         stats: { tables: 0, edges: 0, ranks: 0, cycles: 0, self_references: 0, views_skipped: 0 }
       })),
+      crudMatrix: vi.fn(async (_pid: string, group?: 'file' | 'block' | 'function') => ({
+        status: 'empty' as const,
+        group: group ?? ('file' as const),
+        tables: [],
+        rows: [],
+        truncated: false,
+        stats: {
+          tables: 0,
+          tables_covered: 0,
+          rows: 0,
+          cells: 0,
+          reads: 0,
+          writes: 0,
+          unclassified_writes: 0,
+          test_refs_skipped: 0
+        }
+      })),
       export: vi.fn(async (_pid: string, opts?: { format?: DbExportFormat; theme?: 'light' | 'dark' }) => ({
         path: '/Đồ án/xuất/demo-db-schema.html',
         format: opts?.format ?? 'html',

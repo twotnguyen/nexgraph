@@ -217,7 +217,7 @@ function mount(mode: string | null, over: Record<string, unknown> = {}) {
 }
 
 describe('DatabaseView: các góc nhìn', () => {
-  it('thanh chọn có sáu chế độ chia hai nhóm Cấu trúc và Tài liệu', async () => {
+  it('thanh chọn có bảy chế độ chia ba nhóm Cấu trúc, Hành vi & mã nguồn và Tài liệu', async () => {
     mount(null)
     const tablist = await screen.findByRole('tablist', { name: 'Chọn góc nhìn sơ đồ cơ sở dữ liệu' })
     expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual([
@@ -225,12 +225,13 @@ describe('DatabaseView: các góc nhìn', () => {
       'ERD khái niệm',
       'Phụ thuộc',
       'Xoá dây chuyền',
+      'Ma trận CRUD',
       'Lược đồ quan hệ',
       'Từ điển dữ liệu'
     ])
     expect(within(tablist).getByText('Cấu trúc')).toBeInTheDocument()
     expect(within(tablist).getByText('Tài liệu')).toBeInTheDocument()
-    expect(within(tablist).queryByText('Hành vi & mã nguồn')).toBeNull()
+    expect(within(tablist).getByText('Hành vi & mã nguồn')).toBeInTheDocument()
   })
 
   it('chỉ tải dữ liệu riêng của góc nhìn khi người dùng mở nó', async () => {

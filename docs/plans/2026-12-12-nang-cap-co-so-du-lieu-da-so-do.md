@@ -3,7 +3,7 @@
 - **Ngày lập kế hoạch:** 2026-12-12
 - **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
 - **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
-- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7) và PR-B (#204, mục 10.8) đã merge; PR-C1 đã triển khai (mục 10.9)**; các PR còn lại chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7), PR-B (#204, mục 10.8) và PR-C1 (#205, kèm sửa giao diện #206, mục 10.9) đã merge; PR-C2 đã triển khai (mục 10.10)**; PR-D và PR-E chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
 
 ---
 
@@ -656,3 +656,49 @@ Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mụ
 4. **Thanh Phụ thuộc chiếm quá nhiều chỗ**: thông báo vòng thu về một dòng (mở ra để đọc cách xử lý), bảng đang chọn có hàng riêng. Cây xoá: nút `↳` bị rớt xuống dòng riêng khi khung hẹp, nay nằm cuối mỗi dòng.
 
 **Còn tồn tại (không thuộc PR này):** ở cửa sổ 1000×700 mà mở cả cây tệp, khung Trợ lý AI và Inspector thì khung vẽ gần hết chỗ, vì thanh công cụ của tab Cơ sở dữ liệu chiếm ba hàng cho mọi chế độ; bố cục ELK của ERD vật lý cho 13 bảng ra sơ đồ rộng nên chữ nhỏ khi vừa khung.
+
+### 10.10. Kết quả PR-C2 (nhánh `feat/db-crud-matrix`)
+
+**Mục tiêu:** thêm góc nhìn **Ma trận CRUD**: hàng là nơi truy cập dữ liệu (tệp, khối kiến trúc hoặc hàm), cột là bảng, ô ghi `C`/`R`/`U`/`D` cho biết mã nguồn tạo, đọc, sửa hay xoá dữ liệu của bảng đó; bấm một ô thấy đúng dòng mã làm bằng chứng; xuất CSV để dán vào báo cáo. Thanh chọn có 7 chế độ; nhóm **Hành vi & mã nguồn** xuất hiện lần đầu (PR-D sẽ thêm vào cùng nhóm).
+
+| Lớp | Cách làm |
+|---|---|
+| Engine | [`analysis/db/crud_matrix.py`](../../engine/src/nexgraph_engine/analysis/db/crud_matrix.py): `get_crud_matrix(store, root, keep_file=, group=)` đọc cạnh `REFERENCES` loại `reads_table`/`writes_table` mà PR-0 đã sinh, rồi **suy chữ cái C/U/D từ chính dòng bằng chứng** (`dong_bang_chung`) ở lúc truy vấn. Không đổi schema v9, không thêm công cụ MCP, không phải lập chỉ mục lại. `classify_write_ops` nằm cạnh các regex của PR-0 trong `indexing/db/code_links.py` |
+| Xuất | [`analysis/export/db_crud_csv.py`](../../engine/src/nexgraph_engine/analysis/export/db_crud_csv.py): UTF-8 có BOM (Excel đọc đúng tiếng Việt), CRLF, tiêu đề song ngữ theo `lang` |
+| API | `GET /database/crud-matrix?group=file\|block\|function` (mặc định `file`; giá trị lạ trả 400). CSV đi qua **đường xuất sẵn có** `POST /database/export-html` với `format: "csv"` và `group`, nên giữ nguyên kiểm tra thư mục đích `NEXGRAPH_EXPORT_ROOT` |
+| Nối 4 lớp | Hợp đồng (`DbCrudMatrix`, `DbCrudRow`, `DbCrudCell`, `DbCrudGroup`; `DbExportFormat` thêm `'csv'`), `EngineApi.dbCrudMatrix`, kênh `db:crud-matrix`, preload, mock `installNexgraph` |
+| Renderer | `modes/CrudMatrixMode` (bảng HTML, **không canvas**, không phụ thuộc ELK), `lib/crudView` (hàm thuần: lọc, giới hạn, nhãn đọc), mở rộng `useDbData` thêm loại `crudMatrix` và tham số nhóm |
+
+**Quy tắc đã cài (và test):**
+
+- **Chữ cái suy từ dòng mã, không đoán.** Đọc → `R`. Ghi → chữ cái của thao tác nhận ra được: `create`/`insert`/`save`/`bulk_create` → `C`; `update`/`upsert`/`increment` → `U`; `delete`/`remove`/`destroy`/`softDelete` → `D`; SQL `INSERT`/`UPDATE`/`DELETE`; EF Core `AddAsync`, `Remove`. `TRUNCATE` → `D`. Một dòng làm nhiều việc thì liệt kê đủ (`delete` và `save` cùng dòng → `C`, `D`); một hàm vừa đọc vừa ghi cùng bảng gộp thành một ô (`C R`). **Ghi mà không nhận ra thao tác thì hiện `W` (ghi chung)**, không bị gán đại cho `C`/`U`/`D`; `SaveChanges` cố ý không phân loại vì nó chỉ lưu thay đổi đã theo dõi. Tệp bằng chứng không đọc được (symlink, quá 1 MB, đã xoá) thì ô ghi rơi về `W`, ô đọc vẫn đúng.
+- **Đọc tệp bằng `read_contained_text`** nên symlink hoặc đường dẫn ra ngoài gốc dự án không bao giờ bị đọc.
+- **`SourcePolicy` áp ở engine**: tệp bị chặn mất cả hàng, bảng bị chặn mất cả cột (cùng cách các góc nhìn khác, kể cả khi gọi với `X-NexGraph-Audience: model`).
+- **Mã kiểm thử không tính** (`la_kiem_thu`): ma trận nói về hành vi của ứng dụng, không phải của test; số liên kết bị bỏ qua hiện thành ghi chú (`stats.test_refs_skipped`). `orm_model` và `migrates_table` cũng không vào ma trận (khai báo mô hình và di trú không phải truy cập dữ liệu).
+- **Ô yếu không bị giấu mà bị đánh dấu**: liên kết điểm dưới 0,8 (chỉ khớp theo tên, chưa neo vào ORM/SQL) hiện viền đứt, dấu `~` trên mặt ô, câu "chắc chắn thấp" trong nhãn đọc cho trình đọc màn hình, và dấu `~` sau chữ cái trong CSV (`R~`). Điểm của ô gộp là điểm thấp nhất của các liên kết tạo nên nó.
+- **Gộp hàng do engine làm** (`group`): `file` gộp mọi hàm của một tệp, `block` gộp theo khối kiến trúc (tệp chưa thuộc khối nào vào một hàng riêng), `function` giữ nguyên. Ô gộp lấy hợp các chữ cái, tổng số dòng bằng chứng, tối đa 12 dòng mỗi ô.
+- **CSV chống "CSV injection"**: ô bắt đầu bằng `=`, `+`, `-`, `@`, tab hoặc CR bị thêm `'` ở đầu. Chỉ bảng có mã truy cập mới có cột.
+- Giới hạn: engine trả tối đa 3000 hàng (kèm `truncated`); giao diện vẽ 200 hàng × 60 cột và nói rõ còn ẩn bao nhiêu. Bảng chưa có mã nào truy cập mặc định ẩn, có công tắc "Hiện cả bảng chưa có mã truy cập".
+
+**Khác với plan (đều có lý do):**
+
+1. **Ô yếu đánh dấu chứ không ẩn mặc định** (mục 10.6 từng đề xuất ngưỡng ≥ 0,8 kèm công tắc). Ẩn mặc định làm màn hình và CSV lệch nhau, hoặc phải thêm tham số lọc xuyên cả 4 lớp; mà bỏ sót một truy cập thật là lỗi tệ hơn cho bài tập CRUD so với một ô đánh dấu rõ "suy ra từ tên". Nếu thực tế cho thấy ô yếu nhiều, thêm công tắc lọc là việc nhỏ vì điểm đã nằm sẵn trong dữ liệu.
+2. **Gộp hàng ở engine, không ở renderer** (bảng ước lượng ở mục 6 chỉ ghi "hiệu năng nhóm hàng"): một cài đặt dùng chung cho màn hình và CSV nên hai bên không thể lệch, và renderer không phải gộp hàng nghìn hàm.
+3. **Không có endpoint xuất CSV riêng**: dùng lại `export-html` (thêm `format: "csv"` và `group`), nên không có đường ghi tệp thứ hai cần bảo vệ.
+4. **Vỏ `DatabaseView` giữ trạng thái nhóm hàng** (`crudGroup`) để lệnh xuất CSV xuất đúng cách gộp đang xem.
+5. **Chữ cái thứ năm `W` (ghi chung)** ngoài CRUD, để không ép thao tác chưa rõ thành `C`/`U`/`D`.
+
+**Kiểm chứng:** engine `test_db_crud_matrix.py` (12 test: phân loại theo bảng thao tác, phân loại trên mã thật đã lập chỉ mục gồm đọc/tạo/xoá mềm/xoá cứng/SQL thô, ghi không nhận ra → `W`, mã kiểm thử bị bỏ và được đếm, `SourcePolicy`, tệp không đọc được, symlink (bỏ qua trên Windows), dự án rỗng, giới hạn hàng và `truncated`, gộp theo tệp và theo khối, CSV: BOM, cột, chống công thức, dấu `~`, ghi tệp) và 1 test API đầu-cuối (`?group=`, 400 khi nhóm sai, CSV qua `export-html` trong và ngoài `NEXGRAPH_EXPORT_ROOT`, `SourcePolicy` với header audience model, dự án rỗng). Renderer: `lib/crudView.test.ts` (hàm thuần), `DatabaseView.crud.test.tsx` (11 test qua vỏ thật: cột và nhãn ô, bấm ô mở dòng mã và mở tệp tại dòng đó, ô yếu, đổi nhóm tải lại đúng nhóm và xuất CSV đúng nhóm, công tắc bảng chưa phủ, lọc từ thanh công cụ và mở Inspector, trạng thái rỗng, lỗi và thử lại, giới hạn 200 hàng, ghi chú, lọc hết), cộng IPC. `DatabaseView.test.tsx` cũ **không sửa dòng nào**; `DatabaseView.docs.test.tsx` đổi kỳ vọng 6 → 7 chế độ và 2 → 3 nhóm. `typecheck`, `biome --error-on-warnings`, `rules:strict`, `ruff`, `mypy`, kiểm tra i18n (`CHECK_I18N=1`) sạch.
+
+**Kiểm đột biến:** engine (8): `updateMany` thành `D`, giữ mã kiểm thử, bỏ lọc `SourcePolicy`, ghi lạ thành `C` thay vì `W`, gộp hàng không hợp các chữ cái, CSV không chống công thức, không đọc dòng bằng chứng, CSV có cả cột bảng chưa phủ: cả 8 đều làm test đỏ. Renderer (9): không truyền nhóm hàng khi tải, bỏ lọc theo thanh công cụ, `W` không tính là ghi, CSV không gửi nhóm đang xem, bỏ dấu ô yếu, bỏ giới hạn 200 hàng, giữ hàng không chạm cột nào, bấm lại ô không đóng chi tiết, bảng chưa phủ luôn hiện: cả 9 đều làm test đỏ. Mọi đột biến đã hoàn nguyên và chạy lại xanh.
+
+**Cả bộ test trên Windows cục bộ:** engine 1737 đạt, 12 lỗi (3 `test_graphify_import`, 2 `test_pr2b_reliability_and_locks`, 7 `test_check_version_script`), đúng danh sách đã lỗi trên `main` sạch. Desktop 2218 đạt, 18 lỗi ở 10 file: 14 lỗi ở 7 file do Windows không cho tạo symlink (`EPERM`, như trên `main` sạch) và 4 lỗi ở 3 file (`DatabaseView.test.tsx`, `git-history.test.ts`, `git-permalink.test.ts`) chỉ hết giờ 5 giây khi cả bộ chạy song song với bộ test engine; chạy riêng cả ba file đều xanh (55/55). CI trên runner thật là xác nhận cuối.
+
+**Đã kiểm bằng app Electron thật** (trước khi mở PR): dựng dự án mẫu 13 bảng kèm `orders_service.py`, `billing_service.py` (SQL thô), `catalog.ts` (kiểu Prisma, có `updateMany` và `ctx.SaveChanges(...)`) và một test; mở bằng Playwright `_electron`, vào tab Cơ sở dữ liệu → Ma trận CRUD, chụp từng bước. Số đo khớp mã: theo tệp 3 hàng × 9 bảng có mã truy cập (4 bảng chưa phủ), 10 ô; theo hàm 11 hàng; `orders` bị `orders_service.py` ghi `C R U`, `categories` bị `catalog.ts` xoá `D`, `audit_log` hiện `W` kèm ghi chú "1 thao tác ghi chưa phân loại được", test bị bỏ qua và đếm (1). CSV ghi ra đúng thư mục xuất, bắt đầu bằng BOM, một cột mỗi bảng có mã truy cập. Lần chụp đầu thấy hai vấn đề, đã sửa trong PR này:
+
+1. **Mở chi tiết ô thì bảng bị bóp còn một hàng**: khối cuộn của bảng là phần tử flex co lại khi có thêm khối chi tiết bên dưới. Nay các khối giữ chiều cao tự nhiên và cả vùng tài liệu cuộn; khối bảng tự giới hạn `min(70vh, 640px)`.
+2. **Ô `C R U` xuống dòng thành 3 hàng** ở cột hẹp: ô không xuống dòng và cột có chiều rộng tối thiểu.
+
+Mở Inspector ở cửa sổ 1600×1000 và thu cửa sổ về 1000×700: bảng vẫn đọc được và cuộn ngang được. 6 lỗi console đều là cảnh báo nạp phông `data:` của app, không liên quan ma trận.
+
+**Chưa kiểm:** chưa đo lại độ phủ trên hai dự án mẫu thật của mục 10.1 (cổng 10.5 vẫn là "dự kiến đạt": 18/20 bảng); chưa thử ma trận với dự án thật có hàng nghìn hàm.

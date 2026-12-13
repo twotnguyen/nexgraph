@@ -1,12 +1,13 @@
 import { app } from 'electron'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
+import type { DbCrudGroup, DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
 import { isWithin } from '../../platform/project-fs'
 
-const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql', 'markdown'])
+const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql', 'markdown', 'csv'])
+const VALID_GROUPS = new Set<DbCrudGroup>(['file', 'block', 'function'])
 const VALID_THEMES = new Set<DbExportTheme>(['light', 'dark'])
 
 function lstatOrNull(path: string) {
@@ -78,12 +79,17 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
   on('db:conceptual', (pid: string) => api().dbConceptual(pid))
   on('db:dictionary', (pid: string) => api().dbDictionary(pid))
   on('db:dependency-order', (pid: string) => api().dbDependencyOrder(pid))
+  on('db:crud-matrix', (pid: string, group?: DbCrudGroup) =>
+    api().dbCrudMatrix(pid, group && VALID_GROUPS.has(group) ? group : 'file')
+  )
   on('db:export', async (pid: string, opts?: Omit<DbExportOptions, 'out_dir'>) => {
     const root = await rootOf(pid)
     const format: DbExportFormat = opts?.format && VALID_FORMATS.has(opts.format) ? opts.format : 'html'
     const theme: DbExportTheme = opts?.theme && VALID_THEMES.has(opts.theme) ? opts.theme : 'light'
     const lang: 'vi' | 'en' = opts?.lang === 'en' ? 'en' : 'vi'
     const outDir = resolveDbExportDir(root, pid, dataDir)
-    return api().dbExport(pid, { format, theme, out_dir: outDir, lang })
+    // `group` chỉ đi kèm khi hợp lệ nên các lệnh xuất cũ giữ nguyên nội dung gửi tới engine.
+    const group = opts?.group && VALID_GROUPS.has(opts.group) ? { group: opts.group } : {}
+    return api().dbExport(pid, { format, theme, out_dir: outDir, lang, ...group })
   })
 }

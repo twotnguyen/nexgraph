@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  DbCrudGroup,
   DbDiagnostic,
   DbExportFormat,
   DbExportResult,
@@ -27,6 +28,7 @@ const RelationalSchemaMode = lazy(() => import('./modes/RelationalSchemaMode').t
 const DataDictionaryMode = lazy(() => import('./modes/DataDictionaryMode').then((m) => ({ default: m.DataDictionaryMode })))
 const DependencyMode = lazy(() => import('./modes/DependencyMode').then((m) => ({ default: m.DependencyMode })))
 const CascadeTreeMode = lazy(() => import('./modes/CascadeTreeMode').then((m) => ({ default: m.CascadeTreeMode })))
+const CrudMatrixMode = lazy(() => import('./modes/CrudMatrixMode').then((m) => ({ default: m.CrudMatrixMode })))
 
 export interface DatabaseViewProps {
   projectId: string
@@ -100,6 +102,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<DbInspectorTab>('columns')
   const [fitSeq, setFitSeq] = useState(0)
+  // Nhóm hàng của Ma trận CRUD nằm ở vỏ vì lệnh xuất CSV (ở menu Xuất) phải xuất đúng cách gộp đang xem.
+  const [crudGroup, setCrudGroup] = useState<DbCrudGroup>('file')
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -333,7 +337,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
       const result = await window.nexgraph.database.export(projectId, {
         format,
         theme: exportTheme,
-        lang: locale
+        lang: locale,
+        ...(format === 'csv' ? { group: crudGroup } : {})
       })
       setExportToast({ kind: 'ok', result })
     } catch (err: unknown) {
@@ -635,6 +640,12 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                     </button>
                   </>
                 )}
+                {mode === 'crud' && (
+                  <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('csv')}>
+                    <span>{tr('Ma trận CRUD (bảng tính)')}</span>
+                    <span className="db-export-item-ext">.csv</span>
+                  </button>
+                )}
                 <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('markdown')}>
                   <span>{tr('Tài liệu Markdown (lược đồ quan hệ + từ điển)')}</span>
                   <span className="db-export-item-ext">.md</span>
@@ -660,7 +671,9 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                 <strong>
                   {exportToast.result.format === 'markdown'
                     ? tr('Đã xuất tài liệu Markdown')
-                    : tr('Đã xuất sơ đồ {format}', { format: exportToast.result.format.toUpperCase() })}
+                    : exportToast.result.format === 'csv'
+                      ? tr('Đã xuất ma trận CRUD (CSV)')
+                      : tr('Đã xuất sơ đồ {format}', { format: exportToast.result.format.toUpperCase() })}
                 </strong>
                 {exportedFile && (
                   <span className="db-toast-path" title={exportedFile}>
@@ -766,6 +779,19 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   relations={filteredRelations}
                   selectedTableId={selectedTableId}
                   onSelectTable={handleSelectTable}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'crud' && (
+                <CrudMatrixMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  group={crudGroup}
+                  onGroupChange={setCrudGroup}
+                  visibleTableIds={visibleTableIds}
+                  selectedTableId={selectedTableId}
+                  onSelectTable={handleSelectTable}
+                  onOpenCode={onOpenCode}
                   onResetFilters={handleResetFilters}
                 />
               )}

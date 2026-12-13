@@ -35,6 +35,7 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     dbConceptual(pid: string) { return Promise.resolve({ status: 'ready', pid, entities: [] }) }
     dbDictionary(pid: string) { return Promise.resolve({ status: 'ready', pid, tables: [] }) }
     dbDependencyOrder(pid: string) { return Promise.resolve({ status: 'ready', pid, tables: [] }) }
+    dbCrudMatrix(pid: string, group: string) { return Promise.resolve({ status: 'ready', pid, group, rows: [] }) }
     dbExport(pid: string, opts: DbExportOptions) {
       h.dbExports.push({ pid, opts })
       const file = join(opts.out_dir ?? '', `demo-db-schema.${opts.format ?? 'html'}`)
@@ -153,6 +154,24 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     expect(res.ok).toBe(true)
     expect(h.dbExports[0].opts.format).toBe('markdown')
     expect(h.dbExports[0].opts.lang).toBe('en')
+  })
+
+  it('chấp nhận định dạng csv của Ma trận CRUD và chỉ chuyển nhóm hàng hợp lệ', async () => {
+    const csv = await invoke('db:export', 'p-normal', { format: 'csv', group: 'block', lang: 'en' })
+    expect(csv.ok).toBe(true)
+    expect(h.dbExports[0].opts).toMatchObject({ format: 'csv', group: 'block', lang: 'en' })
+    // Nhóm lạ bị bỏ (không gửi tới engine), các lệnh xuất cũ không bao giờ có khoá `group`.
+    await invoke('db:export', 'p-normal', { format: 'csv', group: 'nonsense' as never })
+    expect(h.dbExports[1].opts).not.toHaveProperty('group')
+    await invoke('db:export', 'p-normal', { format: 'markdown' })
+    expect(h.dbExports[2].opts).not.toHaveProperty('group')
+  })
+
+  it('db:crud-matrix chuyển nhóm hàng hợp lệ tới engine và rơi về "file" khi nhóm lạ hoặc thiếu', async () => {
+    await expect(invoke('db:crud-matrix', 'p-normal', 'block')).resolves.toMatchObject({ ok: true, data: { pid: 'p-normal', group: 'block' } })
+    await expect(invoke('db:crud-matrix', 'p-normal', 'function')).resolves.toMatchObject({ ok: true, data: { group: 'function' } })
+    await expect(invoke('db:crud-matrix', 'p-normal')).resolves.toMatchObject({ ok: true, data: { group: 'file' } })
+    await expect(invoke('db:crud-matrix', 'p-normal', 'x/../y')).resolves.toMatchObject({ ok: true, data: { group: 'file' } })
   })
 
   it('chuyển db:conceptual, db:dictionary và db:dependency-order tới engine theo id dự án', async () => {

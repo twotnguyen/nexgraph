@@ -2051,3 +2051,237 @@
     transition: none;
   }
 }
+
+/* ---------- Ma trận CRUD (PR-C2) ---------- */
+.db-view .db-crud {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Cả vùng tài liệu cuộn; từng khối giữ chiều cao tự nhiên, không bị bóp lại khi mở phần chi tiết bên dưới. */
+.db-view .db-crud > * {
+  flex: none;
+}
+
+.db-view .db-crud-groups {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.db-view .db-crud-groups-label {
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-crud-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--db-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.db-view .db-crud-summary,
+.db-view .db-crud-note {
+  margin: 0;
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-crud-note {
+  padding: 5px 10px;
+  border: 1px solid var(--db-border);
+  border-left: 3px solid var(--db-warn);
+  border-radius: 4px;
+  background: var(--db-card);
+  color: var(--db-ink);
+}
+
+.db-view .db-crud-scroll {
+  max-height: min(70vh, 640px);
+  overflow: auto;
+  border: 1px solid var(--db-border);
+  border-radius: 6px;
+  background: var(--db-card);
+}
+
+.db-view .db-crud-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+}
+
+.db-view .db-crud-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.db-view .db-crud-table th,
+.db-view .db-crud-table td {
+  min-width: 56px;
+  padding: 4px 6px;
+  border-right: 1px solid var(--db-border);
+  border-bottom: 1px solid var(--db-border);
+  text-align: center;
+  vertical-align: middle;
+}
+
+.db-view .db-crud-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--db-card);
+}
+
+.db-view .db-crud-table .db-crud-corner,
+.db-view .db-crud-table .db-crud-rowhead {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 180px;
+  max-width: 320px;
+  background: var(--db-card);
+  text-align: left;
+}
+
+.db-view .db-crud-table thead .db-crud-corner {
+  z-index: 3;
+  color: var(--db-muted);
+  font-weight: 600;
+}
+
+.db-view .db-crud-rowname {
+  display: block;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.db-view .db-crud-rowmeta {
+  display: block;
+  color: var(--db-muted);
+  font-size: 11px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.db-view button.db-crud-col {
+  max-width: 120px;
+  padding: 2px 4px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--db-ink);
+  font: inherit;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-view button.db-crud-col:hover,
+.db-view button.db-crud-col[aria-current='true'] {
+  border-color: var(--db-accent);
+}
+
+.db-view .db-crud-empty {
+  color: var(--db-border);
+}
+
+.db-view button.db-crud-cell {
+  min-width: 36px;
+  padding: 2px 6px;
+  border: 1px solid var(--db-ink);
+  border-radius: 4px;
+  background: var(--db-ink);
+  color: var(--db-card);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* Đọc nhẹ hơn ghi: cùng một dải màu mực, chỉ đổi độ đậm, và luôn kèm chữ cái. */
+.db-view button.db-crud-cell.is-read {
+  background: transparent;
+  color: var(--db-ink);
+  font-weight: 500;
+}
+
+/* Chỉ khớp theo tên (chưa neo vào ORM/SQL): viền đứt, vẫn đọc được bằng chữ "~". */
+.db-view button.db-crud-cell.is-weak {
+  border-style: dashed;
+}
+
+.db-view button.db-crud-cell[aria-pressed='true'] {
+  outline: 2px solid var(--db-accent);
+  outline-offset: 1px;
+}
+
+.db-view button.db-crud-cell:focus-visible,
+.db-view button.db-crud-col:focus-visible,
+.db-view .db-crud-toggle input:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-crud-chip {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--db-ink);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.db-view .db-crud-chip.is-r {
+  font-weight: 500;
+}
+
+.db-view .db-crud-chip.is-w,
+.db-view .db-crud-chip.is-weak {
+  border-style: dashed;
+}
+
+.db-view .db-crud-detail {
+  padding: 10px 12px;
+  border: 1px solid var(--db-border);
+  border-radius: 6px;
+  background: var(--db-card);
+}
+
+.db-view .db-crud-detail h3 {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-crud-refs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-crud-refs li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
