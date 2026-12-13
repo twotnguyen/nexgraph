@@ -39,10 +39,13 @@ const PACKAGING = [
 ]
 const DOC_DESIGN_IMAGE = /\.(png|jpe?g|webp|gif|svg|ico|icns)$/i
 const need = (engine, desktop, pkg) => ({ engine, desktop, package: pkg })
+/** Giá trị ALL riêng (khác danh tính với ALL) cho đường dẫn không luật nào biết. */
+const UNKNOWN = Object.freeze({ ...ALL })
 
-/** Phần CI một tệp cần. Thứ tự luật quan trọng: luật cụ thể trước, tệp lạ rơi về ALL. */
+/** Phần CI một tệp cần. Thứ tự luật quan trọng: luật cụ thể trước, tệp lạ rơi về ALL.
+ *  Không đổi `\` thành `/`: git/gh luôn xuất `/`; tên có `\` là tên lạ → chạy đủ. */
 function needOf(file) {
-  const f = file.replaceAll('\\', '/')
+  const f = file
   const md = f.endsWith('.md')
   const base = (() => {
     if (f.startsWith('.github/') || f.startsWith('tools/ci/')) return ALL
@@ -71,26 +74,40 @@ function needOf(file) {
     if (f.startsWith('docs/') || f.startsWith('design/')) {
       return need('skip', DOC_DESIGN_IMAGE.test(f), false)
     }
-    return ALL
+    return UNKNOWN
   })()
   // Mọi .md đều là đầu vào của test_docs_secrets.
   return md && base.engine === 'skip' ? { ...base, engine: 'docs' } : base
 }
 
-/** Danh sách tệp đổi từ `<base>..HEAD`: dùng `git log --name-only -z --no-renames` để gom MỌI path
- *  được chạm trong khoảng commit (rename CẢ HAI phía + tệp bị xoá + unicode), không như tree-diff
- *  (`git diff base..HEAD`) chỉ thấy thay đổi net và bỏ rename/delete xảy ra sau base. */
+/** Tách đầu ra `-z` (NUL) của git. KHÔNG trim đường dẫn (tên tệp có thể có khoảng trắng đầu/cuối). */
+export function splitNul(text) {
+  return String(text || '').split('\0').filter((p) => p !== '')
+}
+
+/** Danh sách tệp đổi NET từ merge-base(<base>, HEAD) đến HEAD (không lấy phía remote/base đã đi tiếp,
+ *  không lấy commit merge-resolution của base): `git diff --name-only -z --no-renames <mb> HEAD` nên rename
+ *  có đủ CẢ HAI path, tệp xoá vẫn có, tên unicode/khoảng trắng nguyên vẹn. Ref không hợp lệ → ok=false. */
 export function gitDiffFromBase(base, cwd = process.cwd()) {
-  const r = spawnSync('git', ['log', '--name-only', '-z', '--no-renames', '--format=', `${base}..HEAD`], { cwd, encoding: 'utf8' })
-  if (r.status !== 0 || r.error) {
-    return { files: [], ok: false, error: r.error?.message || `git log exit ${r.status}` }
+  const fail = (error) => ({ files: [], ok: false, error })
+  if (typeof base !== 'string' || !base.trim() || base.startsWith('-') || /[\0\r\n]/.test(base)) {
+    return fail('ref cơ sở không hợp lệ')
   }
-  const seen = new Set()
-  for (const p of String(r.stdout || '').split('\0')) {
-    const f = p.trim()
-    if (f) seen.add(f)
-  }
-  return { files: [...seen].sort(), ok: true }
+  const run = (args) => spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  const ok = (r) => r.status === 0 && !r.error
+  const v = run(['rev-parse', '--verify', '--quiet', `${base}^{commit}`])
+  if (!ok(v)) return fail(`ref cơ sở không tồn tại: ${base}`)
+  const mb = run(['merge-base', base, 'HEAD'])
+  const mbSha = String(mb.stdout || '').trim() // chỉ trim SHA/ref, không trim path
+  if (!ok(mb) || !mbSha) return fail(`không có merge-base với ${base}`)
+  const d = run(['diff', '--name-only', '-z', '--no-renames', mbSha, 'HEAD', '--'])
+  if (!ok(d)) return fail(d.error?.message || `git diff exit ${d.status}`)
+  return { files: [...new Set(splitNul(d.stdout))].sort(), ok: true }
+}
+
+/** Tệp mà không luật nào biết (rơi về ALL cuối `needOf`) — nơi quick phải chạy đủ, không được "rỗng". */
+export function unknownFiles(files) {
+  return (Array.isArray(files) ? files : []).filter((f) => needOf(f) === UNKNOWN)
 }
 
 /** `package` có chạy thật hay chỉ "được đánh dấu": chỉ tag v* hoặc dispatch mới đóng gói. */
@@ -147,7 +164,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let pkgRuns = packageRuns()
   if (at >= 0 && !args.includes('--all')) {
     try {
-      result = classify(readFileSync(args[at + 1], 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean))
+      // Không trim path; chỉ bỏ dòng trống. Thiếu đối số/đọc lỗi → catch → chạy tất cả.
+      result = classify(readFileSync(args[at + 1], 'utf8').split(/\r?\n/).filter((l) => l !== ''))
     } catch (error) {
       console.error(`Không đọc được danh sách tệp, chạy tất cả: ${error.message}`)
     }
@@ -155,7 +173,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const d = gitDiffFromBase(args[bi + 1])
     if (d.ok && d.files.length) result = classify(d.files)
     else {
-      console.error(`Diff so với base ${args[bi + 1]} rỗng/không chạy được, chạy tất cả`)
+      console.error(`Diff so với base ${args[bi + 1]} rỗng/không chạy được (${d.error || 'rỗng'}), chạy tất cả`)
     }
   }
   if (process.env.GITHUB_OUTPUT) {

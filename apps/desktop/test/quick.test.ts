@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ALL } from '../../../tools/ci/changes.mjs'
+import { ALL, classify } from '../../../tools/ci/changes.mjs'
 import {
   buildCommands,
   cleanEnv,
@@ -11,9 +11,12 @@ import {
   desktopVitestTargets,
   enginePytestTargets,
   fullCommands,
+  needsSqlite,
   pnpmBin,
+  pnpmCommand,
   resolveBase,
   siblingTestFor,
+  vitestPath,
 } from '../../../tools/ci/quick.mjs'
 
 const rm = (path: string) => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
@@ -97,6 +100,43 @@ describe('quick.mjs: collectChangedFiles gom đủ mọi dạng, kể cả renam
     }
   })
 
+  it('base đã đi tiếp: chỉ net diff từ merge-base, không lẫn thay đổi bên base; rename commit giữ cả hai path', () => {
+    const { dir, git } = makeRepo()
+    try {
+      writeFileSync(join(dir, 'old.ts'), 'x\n')
+      git('add', 'old.ts')
+      git('commit', '-m', 'init')
+      git('switch', '-c', 'feat')
+      git('mv', 'old.ts', 'new.ts')
+      git('commit', '-m', 'rename local')
+      git('switch', 'main')
+      writeFileSync(join(dir, 'only-on-main.ts'), 'y\n')
+      git('add', 'only-on-main.ts')
+      git('commit', '-m', 'main đi tiếp')
+      git('switch', 'feat')
+      const got = collectChangedFiles({ base: 'main', cwd: dir })
+      expect(got.ok).toBe(true)
+      expect(got.files).toEqual(['new.ts', 'old.ts'])
+    } finally {
+      rm(dir)
+    }
+  })
+
+  it('tên tệp có khoảng trắng đầu không bị trim; ref lỗi/bắt đầu bằng "-" → ok=false (fallback đủ)', () => {
+    const { dir, git } = makeRepo()
+    try {
+      writeFileSync(join(dir, 'a.txt'), 'a\n')
+      git('add', 'a.txt')
+      git('commit', '-m', 'init')
+      writeFileSync(join(dir, ' lead space.ts'), 'u\n')
+      expect(collectChangedFiles({ base: null, cwd: dir }).files).toContain(' lead space.ts')
+      expect(collectChangedFiles({ base: 'khong-co-ref', cwd: dir }).ok).toBe(false)
+      expect(collectChangedFiles({ base: '--output=/tmp/x', cwd: dir }).ok).toBe(false)
+    } finally {
+      rm(dir)
+    }
+  })
+
   it('không phải kho git: ok=false để fallback chạy ĐỦ, không "qua xanh" giả', () => {
     const dir = mkdtempSync(join(tmpdir(), 'nexgraph-quick-notrepo-'))
     try {
@@ -149,10 +189,12 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     expect(enginePytestTargets(['engine/src/nexgraph_engine/cli.py']).full).toBe(true)
   })
 
-  it('design/database → kiem_thu.py + test_schema (hợp đồng lược đồ)', () => {
+  it('design/database → test_schema trong pytest; kiem_thu.py KHÔNG nằm trong đích pytest', () => {
     const r = enginePytestTargets(['design/database/graph-v7.sql'])
     expect(r.full).toBe(false)
-    expect(r.targets).toEqual(expect.arrayContaining(['../design/database/kiem_thu.py', 'tests/core/test_schema.py']))
+    expect(r.targets).toEqual(['tests/core/test_schema.py'])
+    expect(needsSqlite(['design/database/graph-v7.sql'])).toBe(true)
+    expect(needsSqlite(['engine/src/nexgraph_engine/core/x.py'])).toBe(false)
   })
 
   it('1 file renderer có test sát → chạy mỗi test sát đó, KHÔNG chạy 292', () => {
@@ -160,7 +202,8 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     expect(siblingTestFor(src)).toBe('apps/desktop/src/renderer/src/features/chat/CitationText.test.tsx')
     const r = desktopVitestTargets([src])
     expect(r.full).toBe(false)
-    expect(r.targets).toEqual(['apps/desktop/src/renderer/src/features/chat/CitationText.test.tsx'])
+    // Đường dẫn tương đối theo cwd của `pnpm --filter @nexgraph/desktop exec` (apps/desktop), không có tiền tố apps/desktop/.
+    expect(r.targets).toEqual(['src/renderer/src/features/chat/CitationText.test.tsx'])
   })
 
   it('tệp nguồn không có test sát → fallback chạy đủ (không false green)', () => {
@@ -172,8 +215,288 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     const r = desktopVitestTargets(['tools/ci/quick.mjs'])
     expect(r.full).toBe(false)
     for (const t of ['ci-changes.test.ts', 'ci-tier.test.ts', 'lint-script.test.ts', 'ci-action.test.ts', 'quick.test.ts']) {
-      expect(r.targets, t).toContain(`apps/desktop/test/${t}`)
+      expect(r.targets, t).toContain(`test/${t}`)
     }
+  })
+})
+
+describe('quick.mjs: đích nhắm phải tồn tại và hợp lệ (xoá/conftest lồng/helper/contracts)', () => {
+  it('test engine đã xoá hoặc conftest lồng nhau: thư mục còn tồn tại, không đường dẫn ma', () => {
+    expect(enginePytestTargets(['engine/tests/core/test_da_xoa_zzz.py']).targets).toEqual(['tests/core'])
+    expect(enginePytestTargets(['engine/tests/core/conftest.py']).targets).toEqual(['tests/core'])
+    expect(enginePytestTargets(['engine/tests/khong_ton_tai_zzz/conftest.py']).targets).toEqual(['tests'])
+  })
+
+  it('module src chưa có thư mục test → chạy đủ (không đưa tests/<seg> ma)', () => {
+    expect(enginePytestTargets(['engine/src/nexgraph_engine/adapters/x.py']).targets.every((t) => t.startsWith('tests/'))).toBe(true)
+  })
+
+  it('md + engine src: giữ CẢ test module lẫn test_docs_secrets; package.json gốc → engine đủ', () => {
+    const r = enginePytestTargets(['engine/src/nexgraph_engine/core/x.py', 'docs/a.md'])
+    expect(r.targets).toEqual(['tests/core', 'tests/indexing/test_docs_secrets.py'])
+    expect(enginePytestTargets(['package.json', 'docs/a.md']).full).toBe(true)
+    expect(enginePytestTargets(['engine/README.md']).full).toBe(false)
+  })
+
+  it('desktop: test đã xoá không thành đích; helper dưới test/ → đủ; contracts dùng ../../', () => {
+    const gone = desktopVitestTargets(['apps/desktop/test/zzz-da-xoa.test.ts'])
+    expect(gone.targets).toEqual([])
+    expect(gone.relevant).toBe(true)
+    expect(desktopVitestTargets(['apps/desktop/test/setup.ts']).full).toBe(true)
+    expect(vitestPath('packages/contracts/src/a.test.ts')).toBe('../../packages/contracts/src/a.test.ts')
+    expect(vitestPath('apps/desktop/test/a.test.ts')).toBe('test/a.test.ts')
+    expect(desktopVitestTargets(['LICENSE']).full).toBe(true)
+  })
+
+  it('test desktop đã xoá + đích duy nhất rỗng → buildCommands rơi về vitest full, không pass đường dẫn ma', () => {
+    const cmds = buildCommands(classify(['apps/desktop/test/zzz-da-xoa.test.ts']), ['apps/desktop/test/zzz-da-xoa.test.ts'])
+    expect(cmds).toHaveLength(1)
+    expect(cmds[0].label).toContain('full')
+    expect(cmds[0].args.join(' ')).not.toContain('zzz-da-xoa')
+  })
+})
+
+describe('quick.mjs: đường dẫn chưa biết và thay đổi hỗn hợp không mất kiểm', () => {
+  it('đường dẫn lạ → fullCommands (không rỗng), cả khi lẫn tệp khác', () => {
+    const labels = (cmds: { label: string }[]) => cmds.map((c) => c.label)
+    expect(labels(buildCommands(ALL, ['newdir/x.txt']))).toEqual(labels(fullCommands()))
+    expect(labels(buildCommands(ALL, ['docs/a.md', 'newdir/x.txt']))).toEqual(labels(fullCommands()))
+    expect(labels(buildCommands(ALL, ['a\\b.ts']))).toEqual(labels(fullCommands()))
+  })
+
+  it('design/database: kiem_thu.py là lệnh `uv run python` RIÊNG, pytest không nhận nó', () => {
+    const cmds = buildCommands(classify(['design/database/graph-v7.sql']), ['design/database/graph-v7.sql'])
+    const pytest = cmds.find((c) => c.args.includes('pytest'))
+    const sqlite = cmds.find((c) => c.args.includes('python'))
+    expect(pytest?.args.some((a) => a.endsWith('kiem_thu.py'))).toBe(false)
+    expect(pytest?.args).toContain('tests/core/test_schema.py')
+    expect(sqlite?.kind).toBe('uv')
+    expect(sqlite?.args.some((a) => a.endsWith('kiem_thu.py'))).toBe(true)
+    expect(sqlite?.args).not.toContain('pytest')
+  })
+
+  it('hỗn hợp renderer + md: có CẢ lệnh desktop lẫn test_docs_secrets', () => {
+    const files = ['apps/desktop/src/renderer/src/features/chat/CitationText.tsx', 'docs/a.md']
+    const cmds = buildCommands(classify(files), files)
+    expect(cmds.map((c) => c.kind).sort()).toEqual(['pnpm', 'uv'])
+    expect(cmds.find((c) => c.kind === 'uv')?.args).toContain('tests/indexing/test_docs_secrets.py')
+  })
+})
+
+describe('quick.mjs: tệp dùng chung kích hoạt CẢ HAI suite, không mất engine/SQLite', () => {
+  const kindsOf = (files: string[]) => {
+    const cmds = buildCommands(classify(files), files)
+    return {
+      cmds,
+      hasEngine: cmds.some((c) => c.args.includes('pytest')),
+      hasSqlite: cmds.some((c) => c.args.some((a) => a.endsWith('kiem_thu.py'))),
+      hasDesktop: cmds.some((c) => c.kind === 'pnpm'),
+    }
+  }
+
+  it.each(['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.github/workflows/ci.yml'])('%s → engine + SQLite + desktop', (f) => {
+    const r = kindsOf([f])
+    expect(r.hasEngine, 'engine').toBe(true)
+    expect(r.hasSqlite, 'sqlite').toBe(true)
+    expect(r.hasDesktop, 'desktop').toBe(true)
+    expect(enginePytestTargets([f]).full).toBe(true)
+    expect(needsSqlite([f])).toBe(true)
+  })
+
+  // Không chỉ "có lệnh pnpm" (meta test cũng là pnpm): phải là desktop ĐỦ, engine ĐỦ và SQLite riêng.
+  it.each(['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.github/workflows/ci.yml'])('%s → desktop vitest FULL + engine pytest FULL + SQLite', (f) => {
+    expect(desktopVitestTargets([f])).toEqual({ targets: [], full: true, relevant: true })
+    const { cmds } = kindsOf([f])
+    const desktop = cmds.filter((c) => c.kind === 'pnpm')
+    expect(desktop).toHaveLength(1)
+    expect(desktop[0].label).toContain('full')
+    expect(desktop[0].args).not.toContain('test/ci-changes.test.ts')
+    expect(desktop[0].args.some((a) => /\.test\.[cm]?[jt]sx?$/.test(a))).toBe(false)
+    const pytest = cmds.filter((c) => c.args.includes('pytest'))
+    expect(pytest).toHaveLength(1)
+    expect(pytest[0].label).toContain('full')
+    expect(pytest[0].args).toEqual(['run', '--locked', 'pytest', '-q', '-n', '2'])
+    const sqlite = cmds.filter((c) => c.args.some((a) => a.endsWith('kiem_thu.py')))
+    expect(sqlite).toHaveLength(1)
+    expect(sqlite[0].kind).toBe('uv')
+  })
+
+  it('.gitignore (đường dẫn chưa biết) → full: đủ engine, SQLite, desktop và kiểm lint/license', () => {
+    const labels = buildCommands(ALL, ['.gitignore']).map((c) => c.label)
+    expect(labels).toEqual(fullCommands().map((c) => c.label))
+    expect(labels.some((l) => l.includes('SQLite'))).toBe(true)
+    expect(labels.some((l) => l.includes('desktop'))).toBe(true)
+  })
+
+  it('hỗn hợp engine + design/database + renderer: giữ pytest, SQLite RIÊNG và desktop; needs.engine=skip không làm mất', () => {
+    const files = ['design/database/graph-v7.sql', 'apps/desktop/src/renderer/src/features/chat/CitationText.tsx']
+    const forced = buildCommands({ engine: 'skip', desktop: true, package: false }, files)
+    expect(forced.some((c) => c.args.includes('pytest'))).toBe(true)
+    expect(forced.some((c) => c.args.some((a) => a.endsWith('kiem_thu.py')))).toBe(true)
+    expect(forced.some((c) => c.kind === 'pnpm')).toBe(true)
+  })
+
+  it('kiem_thu.py được yêu cầu: lệnh SQLite luôn có (thiếu tệp thì lệnh thất bại, không bị bỏ qua)', () => {
+    const cmds = buildCommands(classify(['design/database/graph-v7.sql']), ['design/database/graph-v7.sql'])
+    const sqlite = cmds.find((c) => c.args.some((a) => a.endsWith('kiem_thu.py')))
+    expect(sqlite).toBeDefined()
+    expect(sqlite?.kind).toBe('uv')
+  })
+
+  it('đầu vào đơn giản vẫn nhắm đích: engine module → 1 lệnh, renderer có test sát → 1 lệnh targeted', () => {
+    expect(buildCommands(ALL, ['engine/src/nexgraph_engine/indexing/x.py'])).toHaveLength(1)
+    const d = buildCommands(ALL, ['apps/desktop/src/renderer/src/features/chat/CitationText.tsx'])
+    expect(d).toHaveLength(1)
+    expect(d[0].label).toContain('targeted')
+  })
+})
+
+interface CiStep {
+  name: string
+  cond: string
+  run: string
+  env: Record<string, string>
+}
+
+/** Bóc các bước của job `desktop` (không cần thư viện YAML): chuẩn hoá CRLF, bỏ dòng chú thích, chỉ giữ bước có `run:`. */
+function desktopSteps(yml: string): CiStep[] {
+  const lines = yml
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((l) => !/^\s*#/.test(l))
+  const start = lines.findIndex((l) => /^ {2}desktop:\s*$/.test(l))
+  if (start < 0) return []
+  let end = lines.length
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^ {2}\S/.test(lines[i])) {
+      end = i
+      break
+    }
+  }
+  const unquote = (v: string) => v.trim().replace(/^(['"])(.*)\1$/, '$2')
+  const steps: string[][] = []
+  for (const l of lines.slice(start + 1, end)) {
+    if (/^ {6}- /.test(l)) steps.push([l.replace(/^( {6})- /, '$1  ')])
+    else if (steps.length) steps[steps.length - 1].push(l)
+  }
+  const out: CiStep[] = []
+  for (const body of steps) {
+    const step: CiStep = { name: '', cond: '', run: '', env: {} }
+    for (let i = 0; i < body.length; i++) {
+      const m = /^ {8}([\w-]+):\s*(.*)$/.exec(body[i])
+      if (!m) continue
+      const [, key, rawVal] = m
+      const nested: string[] = []
+      while (i + 1 < body.length && (/^ {9,}\S/.test(body[i + 1]) || body[i + 1].trim() === '')) nested.push(body[++i])
+      if (key === 'name') step.name = unquote(rawVal)
+      else if (key === 'if') step.cond = rawVal.trim()
+      else if (key === 'run') {
+        step.run = /^[|>][+-]?$/.test(rawVal.trim()) ? nested.map((x) => x.trim()).filter(Boolean).join('\n') : unquote(rawVal)
+      } else if (key === 'env') {
+        for (const n of nested) {
+          const e = /^\s+([\w-]+):\s*(.*)$/.exec(n)
+          if (e) step.env[e[1]] = unquote(e[2])
+        }
+      }
+    }
+    if (step.run) out.push(step)
+  }
+  return out
+}
+
+describe('ci.yml: chọn phạm vi và coverage đúng sự kiện', () => {
+  const ci = readFileSync(join(__dirname, '../../../.github/workflows/ci.yml'), 'utf8')
+
+  const desktopVitest = (yml: string) => desktopSteps(yml).filter((s) => /\bvitest\s+run\b/.test(s.run))
+  const noCoverage = (yml: string) => desktopVitest(yml).filter((s) => !/--coverage\b/.test(s.run))
+  const withCoverage = (yml: string) => desktopVitest(yml).filter((s) => /--coverage\b/.test(s.run))
+  const brokenCoverage = (yml: string) => desktopSteps(yml).filter((s) => /\btest\s+--\s+--coverage\b/.test(s.run))
+
+  it('không dùng `test -- --coverage` (không bật coverage); coverage qua `exec vitest run --coverage`', () => {
+    expect(brokenCoverage(ci)).toEqual([])
+    const cov = withCoverage(ci)
+    expect(cov).toHaveLength(1)
+    expect(cov[0].run).toBe('pnpm --filter @nexgraph/desktop exec vitest run --coverage')
+    expect(cov[0].cond).toMatch(/schedule[\s\S]*workflow_dispatch[\s\S]*refs\/tags\/v/)
+    expect(cov[0].cond).toContain("needs.changes.outputs.desktop == 'true'")
+  })
+
+  it('PR/main thường chạy Vitest không coverage; NEXGRAPH_E2E giữ ở cả hai bước', () => {
+    const plain = noCoverage(ci)
+    expect(plain).toHaveLength(1)
+    expect(plain[0].run).toBe('pnpm --filter @nexgraph/desktop exec vitest run')
+    expect(plain[0].cond).toContain("needs.changes.outputs.desktop == 'true'")
+    expect(plain[0].cond).toContain("github.event_name != 'schedule'")
+    expect(plain[0].cond).toContain("github.event_name != 'workflow_dispatch'")
+    expect(plain[0].cond).toContain("!startsWith(github.ref, 'refs/tags/v')")
+    // Mỗi biến thể (không coverage + coverage) đều phải tự có NEXGRAPH_E2E='1' trong env của chính nó.
+    for (const s of desktopVitest(ci)) expect(s.env.NEXGRAPH_E2E, s.run).toBe('1')
+    expect(desktopVitest(ci)).toHaveLength(2)
+  })
+
+  it('kiểm tra ngữ nghĩa bỏ qua chú thích/CRLF: comment nhắc `test -- --coverage` không gây lỗi giả', () => {
+    const doc = [
+      'jobs:',
+      '  desktop:',
+      '    steps:',
+      '      # `pnpm test -- --coverage` KHÔNG bật coverage',
+      '      - name: Vitest (không coverage)',
+      "        if: needs.changes.outputs.desktop == 'true'",
+      '        run: pnpm --filter @nexgraph/desktop exec vitest run',
+      '        env:',
+      "          NEXGRAPH_E2E: '1'",
+      '',
+    ].join('\r\n')
+    expect(brokenCoverage(doc)).toEqual([])
+    expect(noCoverage(doc)).toHaveLength(1)
+    expect(noCoverage(doc)[0].env.NEXGRAPH_E2E).toBe('1')
+  })
+
+  it('phản ví dụ: lệnh THẬT `pnpm test -- --coverage` (một dòng hay khối) và thiếu env đều bị bắt', () => {
+    const bad = [
+      'jobs:',
+      '  desktop:',
+      '    steps:',
+      '      - name: hỏng',
+      '        run: pnpm test -- --coverage',
+      '      - name: hỏng khối',
+      '        run: |',
+      '          echo x',
+      '          pnpm --filter @nexgraph/desktop test -- --coverage',
+      '      - name: thiếu env',
+      '        run: pnpm --filter @nexgraph/desktop exec vitest run --coverage',
+      '',
+    ].join('\n')
+    expect(brokenCoverage(bad)).toHaveLength(2)
+    expect(withCoverage(bad)[0].env.NEXGRAPH_E2E).toBeUndefined()
+  })
+
+  it('force-push main luôn --all (bỏ base.txt dù SHA cũ là tổ tiên)', () => {
+    expect(ci).toContain('FORCED: ${{ github.event.forced }}')
+    expect(ci).toMatch(/"\$FORCED" = true[\s\S]*rm -f "\$RUNNER_TEMP\/base\.txt"/)
+  })
+
+  it('tên tệp PR chứa CR/LF → thay bằng đường dẫn lạ để rơi về full', () => {
+    expect(ci).toContain('unsafe-delimiter-path')
+    expect(classify(['unsafe-delimiter-path'])).toEqual(ALL)
+  })
+})
+
+describe('quick.mjs: pnpmCommand không qua shell, kể cả Windows', () => {
+  it('có npm_execpath của pnpm → node + pnpm.cjs; npm_execpath không phải pnpm bị bỏ qua', () => {
+    const a = pnpmCommand(['x'], { env: { npm_execpath: '/u/pnpm.cjs' }, platform: 'linux', nodePath: 'node' })
+    expect(a).toEqual({ command: 'node', args: ['/u/pnpm.cjs', 'x'] })
+    const b = pnpmCommand(['x'], { env: { npm_execpath: '/u/npm-cli.js' }, platform: 'linux', nodePath: 'node' })
+    expect(b).toEqual({ command: 'pnpm', args: ['x'] })
+  })
+
+  it('Windows không có npm_execpath: dùng pnpm.cjs nếu có, nếu không báo lỗi rõ thay vì spawn pnpm.cmd', () => {
+    const found = pnpmCommand(['x'], { env: { APPDATA: 'C:\\A' }, platform: 'win32', exists: () => true, nodePath: 'node.exe' })
+    expect(found.command).toBe('node.exe')
+    expect(found.args?.[0]).toContain('pnpm.cjs')
+    const missing = pnpmCommand(['x'], { env: {}, platform: 'win32', exists: () => false })
+    expect(missing.error).toBeTruthy()
+    expect(missing.command).toBeUndefined()
   })
 })
 

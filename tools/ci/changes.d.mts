@@ -7,4 +7,6 @@ export function pickMode(
   event?: string,
   opts?: { hasFiles?: boolean; overLimit?: boolean; hasBase?: boolean }
 ): 'files' | 'base' | 'all'
+export function splitNul(text: string | null | undefined): string[]
+export function unknownFiles(files: string[] | null | undefined): string[]
 export function gitDiffFromBase(base: string, cwd?: string): { files: string[]; ok: boolean; error?: string }

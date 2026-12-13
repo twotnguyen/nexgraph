@@ -16,10 +16,10 @@
 //   node tools/ci/quick.mjs --all         # = pnpm test:full
 //   QUICK_BASE=<ref> pnpm test:quick      # nhánh cơ sở tường minh cho commit local
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ALL, classify } from './changes.mjs'
+import { ALL, classify, gitDiffFromBase, splitNul, unknownFiles } from './changes.mjs'
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -39,21 +39,43 @@ export function pnpmBin() {
   }
 }
 
+/**
+ * Lệnh thật để chạy pnpm không qua shell. Có `npm_execpath` trỏ tới pnpm → `node <pnpm.cjs>`.
+ * Windows không có (chạy `node tools/ci/quick.mjs` trực tiếp): `pnpm` chỉ là `pnpm.cmd` nên spawn trần
+ * lỗi ENOENT/EINVAL → thử `%APPDATA%\npm\node_modules\pnpm\bin\pnpm.cjs`, không có thì báo lỗi rõ (không đoán shell,
+ * vì tên tệp trong đối số có thể chứa ký tự đặc biệt của cmd.exe).
+ */
+export function pnpmCommand(args, { env = process.env, platform = process.platform, exists = existsSync, nodePath = process.execPath } = {}) {
+  const node = env.npm_node_execpath || nodePath
+  const execpath = env.npm_execpath || ''
+  if (execpath && /pnpm/i.test(basename(execpath.replaceAll('\\', '/')))) return { command: node, args: [execpath, ...args] }
+  if (platform === 'win32') {
+    const cjs = env.APPDATA ? `${env.APPDATA}\\npm\\node_modules\\pnpm\\bin\\pnpm.cjs` : ''
+    if (cjs && exists(cjs)) return { command: node, args: [cjs, ...args] }
+    return { error: 'Windows: không tìm thấy pnpm.cjs; hãy chạy qua `pnpm test:quick` (có npm_execpath).' }
+  }
+  return { command: 'pnpm', args }
+}
+
 function git(args, cwd) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   return { ok: r.status === 0 && !r.error, out: String(r.stdout || ''), code: r.status }
 }
 
-/** Tách đầu ra `-z` (NUL) của git — an toàn với tên tệp có khoảng trắng/unicode. */
-const nul = (text) => text.split('\0').map((l) => l.trim()).filter(Boolean)
+/** Ref có trỏ tới commit thật không (từ chối ref bắt đầu bằng `-`). */
+function refExists(ref, cwd) {
+  return !!ref && !ref.startsWith('-') && git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd).ok
+}
 
 /** Nhánh cơ sở cho commit local: QUICK_BASE rõ, rồi upstream, rồi origin/main/main. */
 export function resolveBase(cwd = process.cwd()) {
   const explicit = (process.env.QUICK_BASE || '').trim()
   if (explicit) return { base: explicit, ok: true }
   const up = git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], cwd)
-  if (up.ok && up.out && up.out !== 'HEAD') return { base: up.out, ok: true }
+  const upRef = up.out.trim() // chỉ trim ref (rev-parse in thêm newline), không đụng path ở nơi khác
+  if (up.ok && upRef && upRef !== 'HEAD' && refExists(upRef, cwd)) return { base: upRef, ok: true }
   for (const cand of ['origin/main', 'main']) {
+    if (!refExists(cand, cwd)) continue
     const mb = git(['merge-base', 'HEAD', cand], cwd)
     if (mb.ok && mb.out.trim()) return { base: cand, ok: true }
   }
@@ -72,15 +94,17 @@ export function collectChangedFiles({ base = null, cwd = process.cwd() } = {}) {
       error = error || `không chạy được git ${what}`
       return
     }
-    for (const f of nul(r.out)) files.add(f)
+    for (const f of splitNul(r.out)) files.add(f) // không trim path
   }
   add(git(['ls-files', '--others', '--exclude-standard', '-z'], cwd), 'ls-files --others')
   add(git(['diff', '--cached', '--name-only', '-z', '--no-renames'], cwd), 'diff --cached')
   add(git(['diff', '--name-only', '-z', '--no-renames'], cwd), 'diff')
   if (base) {
-    // 3 chấm: chỉ commit local kể từ merge-base. `git log --name-only -z --no-renames` gom MỌI path
-    // được chạm trong khoảng commit (rename CẢ HAI phía + tệp bị xoá + unicode), không như tree-diff bỏ pha trung gian.
-    add(git(['log', '--name-only', '-z', '--no-renames', '--format=', `${base}...HEAD`], cwd), `log ${base}...HEAD`)
+    // Net diff merge-base(base, HEAD)→HEAD: không lẫn phía remote/base đã đi tiếp hay merge-resolution của base.
+    // Ref sai/không có merge-base → error → main fallback chạy ĐỦ.
+    const d = gitDiffFromBase(base, cwd)
+    if (d.ok) for (const f of d.files) files.add(f)
+    else error = error || `không lấy được diff so với ${base}: ${d.error}`
   }
   return { files: [...files].sort(), ok: !error, error }
 }
@@ -137,8 +161,14 @@ function isDesktopRelevant(f) {
 }
 
 /** Tệp thuộc phạm vi "chạy test engine": engine, design/database, version ở package.json, *.md. */
+/** Tệp dùng chung cho CẢ engine lẫn desktop: lockfile/workspace và workflow CI → chạy đủ hai suite. */
+function isSharedInput(f) {
+  return f === 'pnpm-lock.yaml' || f === 'pnpm-workspace.yaml' || f.startsWith('.github/workflows/')
+}
+
 function isEngineRelevant(f) {
   if (f.startsWith('engine/') || f.startsWith('design/database/')) return true
+  if (isSharedInput(f)) return true
   if (f === 'package.json' || f === 'apps/desktop/package.json') return true
   if (f.endsWith('.md')) return true
   return false
@@ -147,25 +177,41 @@ function isEngineRelevant(f) {
 const META_TESTS = ['ci-changes.test.ts', 'ci-tier.test.ts', 'lint-script.test.ts', 'ci-action.test.ts']
 
 /** Tập tệp test Vitest cần chạy cho một lần đổi desktop; `relevant=false` = không có tệp desktop (bỏ qua). */
+/**
+ * Đường dẫn gốc repo → bộ lọc vitest hợp lệ khi chạy `pnpm --filter @nexgraph/desktop exec` (cwd = apps/desktop).
+ * Vitest so bộ lọc với đường dẫn tương đối theo cwd đó: `apps/desktop/test/x.test.ts` KHÔNG khớp (`test/x.test.ts` mới khớp);
+ * packages/contracts nằm ngoài root nên dùng `../../packages/...`.
+ */
+export function vitestPath(f) {
+  return f.startsWith(APPS_DESKTOP) ? f.slice(APPS_DESKTOP.length) : `../../${f}`
+}
+
+const SPEC_RE = /\.(test|spec)\.[cm]?[jt]sx?$/
+/** Tệp bắt buộc chạy đủ desktop: giấy phép đi kèm bộ cài do test desktop kiểm. */
+const LICENSE_FILES = ['THIRD_PARTY_LICENSES.md', 'NOTICE', 'LICENSE']
+
 export function desktopVitestTargets(files) {
-  const relevant = files.some(isDesktopRelevant)
+  const relevant = files.some(isDesktopRelevant) || files.some((f) => LICENSE_FILES.includes(f))
   const targets = new Set()
   const metaChanged = files.some(isMetaInput)
   const quickChanged = files.includes('tools/ci/quick.mjs') || files.includes('tools/ci/quick.d.mts')
-  let full = false
+  let full = files.some((f) => LICENSE_FILES.includes(f) || isSharedInput(f)) // lockfile/workspace/workflow dùng chung → desktop đủ
   for (const f of files) {
-    if (isDesktopTestFile(f)) targets.add(f)
-    else if (isDesktopSource(f)) {
+    if (isDesktopTestFile(f)) {
+      if (!SPEC_RE.test(f)) full = true // setup/helper dưới test/ không phải test: ảnh hưởng mọi test
+      else if (existsSync(join(root, f))) targets.add(vitestPath(f))
+      // test đã bị xoá/đổi tên đi: không đưa đường dẫn không tồn tại cho vitest
+    } else if (isDesktopSource(f)) {
       const sib = siblingTestFor(f)
-      if (sib) targets.add(sib)
-      else full = true // tệp nguồn không có test sát → bảo thủ chạy đủ
+      if (sib) targets.add(vitestPath(sib))
+      else full = true // tệp nguồn không có test sát (kể cả đã xoá) → bảo thủ chạy đủ
     } else if (/^(apps\/desktop\/(package\.json|vitest\.config\.mts)|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig.*\.json)$/.test(f)) {
       full = true // cấu hình ảnh hưởng toàn bộ vitest → chạy đủ
     }
   }
   if (full) return { targets: [], full: true, relevant: true }
-  if (metaChanged) for (const t of META_TESTS) targets.add(APPS_DESKTOP + 'test/' + t)
-  if (quickChanged) targets.add(APPS_DESKTOP + 'test/quick.test.ts')
+  if (metaChanged) for (const t of META_TESTS) targets.add(vitestPath(APPS_DESKTOP + 'test/' + t))
+  if (quickChanged) targets.add(vitestPath(APPS_DESKTOP + 'test/quick.test.ts'))
   return { targets: [...targets].sort(), full: false, relevant }
 }
 
@@ -174,18 +220,38 @@ export function enginePytestTargets(files) {
   const relevant = files.some(isEngineRelevant)
   const targets = new Set()
   let full = false
+  /** Thư mục tồn tại gần nhất (trong engine/tests) của đường dẫn tương đối với engine; không có → `tests`. */
+  const nearestDir = (rel) => {
+    let d = rel
+    while (d.includes('/')) {
+      d = d.slice(0, d.lastIndexOf('/'))
+      if (d.startsWith('tests') && existsSync(join(root, 'engine', d)) && statSync(join(root, 'engine', d)).isDirectory()) return d
+    }
+    return 'tests'
+  }
   for (const f of files) {
     if (f === 'engine/tests/conftest.py' || f === 'engine/tests/support.py' || f === 'engine/tests/gh_fake.py' || f.startsWith('engine/tests/fixtures/')) {
       full = true
     } else if (f.startsWith('engine/tests/')) {
-      targets.add(f.slice('engine/'.length)) // thân tệp relative với cwd engine
+      const rel = f.slice('engine/'.length) // relative với cwd engine
+      const name = rel.slice(rel.lastIndexOf('/') + 1)
+      const isTest = /^test_.*\.py$|_test\.py$/.test(name)
+      // Tệp test còn tồn tại → chính nó. Test đã xoá, conftest lồng nhau, tệp dữ liệu/helper → thư mục gần nhất còn tồn tại.
+      if (isTest && existsSync(join(root, 'engine', rel))) targets.add(rel)
+      else targets.add(nearestDir(rel))
     } else if (f.startsWith('engine/src/nexgraph_engine/')) {
       const seg = f.slice('engine/src/nexgraph_engine/'.length).split('/')[0]
-      if (ENGINE_MODULES.includes(seg)) targets.add(`tests/${seg}`)
-      else full = true // cli.py/__init__ ở gốc src → bảo thủ đủ
+      if (ENGINE_MODULES.includes(seg) && existsSync(join(root, 'engine', 'tests', seg))) targets.add(`tests/${seg}`)
+      else full = true // cli.py/__init__ ở gốc src hoặc module chưa có thư mục test → bảo thủ đủ
     } else if (f.startsWith('design/database/')) {
-      targets.add('../design/database/kiem_thu.py')
-      targets.add('tests/core/test_schema.py')
+      // kiem_thu.py là script uv python riêng (xem needsSqlite/buildCommands), KHÔNG đưa vào pytest.
+      if (existsSync(join(root, 'engine/tests/core/test_schema.py'))) targets.add('tests/core/test_schema.py')
+      else full = true
+    } else if (f.endsWith('.md')) {
+      if (existsSync(join(root, 'engine/tests/indexing/test_docs_secrets.py'))) targets.add('tests/indexing/test_docs_secrets.py')
+      else full = true
+    } else if (f === 'package.json' || f === 'apps/desktop/package.json' || isSharedInput(f)) {
+      full = true // version/lockfile/workflow dùng chung → engine đủ
     } else if (f.startsWith('engine/')) {
       full = true // pyproject/uv.lock/packaging → đủ
     }
@@ -194,20 +260,32 @@ export function enginePytestTargets(files) {
   return { targets: [...targets].sort(), full: false, relevant }
 }
 
+/** Có đổi design/database → phải chạy kiem_thu.py như script `uv run python` riêng (không phải pytest). */
+export function needsSqlite(files) {
+  return files.some((f) => f.startsWith('design/database/') || isSharedInput(f))
+}
+
 // ---------------- lệnh (spec kind uv/pnpm/node, chạy không shell) ----------------
 
 /** Lệnh test (fast lane) theo nhu cầu + tập tệp đổi. `package` không bao giờ chạy ở máy. */
 export function buildCommands(needs, files = []) {
+  // Đường dẫn chưa biết (needOf rơi về ALL): không được ra lệnh rỗng hay đánh mất kiểm nào → chạy đủ.
+  if (unknownFiles(files).length) return fullCommands()
   const cmds = []
   const eng = enginePytestTargets(files)
-  if (needs.engine === 'docs') {
-    cmds.push({ label: 'engine (chỉ nhóm đọc tài liệu)', kind: 'uv', args: ['run', '--locked', 'pytest', 'tests/indexing/test_docs_secrets.py', '-q'], cwd: join(root, 'engine') })
-  } else if (needs.engine === 'full' && eng.relevant) {
+  const engineCwd = join(root, 'engine')
+  const sqliteCmd = { label: 'SQLite (kiem_thu.py)', kind: 'uv', args: ['run', '--locked', 'python', '-X', 'utf8', '../design/database/kiem_thu.py'], cwd: engineCwd }
+  // Dựa vào tệp thật (eng.relevant), không vào needs.engine: input hỗn hợp không được mất engine/SQLite.
+  if (eng.relevant) {
     if (!eng.full && eng.targets.length) {
-      cmds.push({ label: `engine (targeted: ${eng.targets.join(', ')})`, kind: 'uv', args: ['run', '--locked', 'pytest', ...eng.targets, '-q'], cwd: join(root, 'engine') })
+      cmds.push({ label: `engine (targeted: ${eng.targets.join(', ')})`, kind: 'uv', args: ['run', '--locked', 'pytest', ...eng.targets, '-q'], cwd: engineCwd })
     } else {
-      cmds.push({ label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', '-n', '2'], cwd: join(root, 'engine') })
+      cmds.push({ label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', '-n', '2'], cwd: engineCwd })
     }
+    // Cần SQLite thì luôn đưa lệnh vào; thiếu kiem_thu.py → lệnh THẤT BẠI (không âm thầm bỏ qua).
+    if (needsSqlite(files)) cmds.push(sqliteCmd)
+  } else if (needs.engine === 'docs') {
+    cmds.push({ label: 'engine (chỉ nhóm đọc tài liệu)', kind: 'uv', args: ['run', '--locked', 'pytest', 'tests/indexing/test_docs_secrets.py', '-q'], cwd: engineCwd })
   }
   const desk = desktopVitestTargets(files)
   if (desk.relevant) {
@@ -237,9 +315,9 @@ function runSpec(spec) {
   const env = cleanEnv()
   if (spec.kind === 'uv') return spawnSync('uv', spec.args, { cwd: spec.cwd, stdio: 'inherit', env })
   if (spec.kind === 'node') return spawnSync(process.execPath, spec.args, { cwd: spec.cwd, stdio: 'inherit', env })
-  const { node, pnpm } = pnpmBin()
-  if (pnpm) return spawnSync(node, [pnpm, ...spec.args], { cwd: spec.cwd, stdio: 'inherit', env })
-  return spawnSync('pnpm', spec.args, { cwd: spec.cwd, stdio: 'inherit', env })
+  const p = pnpmCommand(spec.args)
+  if (p.error) return { status: null, error: new Error(p.error) }
+  return spawnSync(p.command, p.args, { cwd: spec.cwd, stdio: 'inherit', env })
 }
 
 function describe(needs) {
@@ -261,7 +339,12 @@ export function main(argv = process.argv.slice(2)) {
     if (!baseOk) scope = { mode: 'all', needs: { ...ALL }, files: col.files, reason: 'không xác định được nhánh cơ sở → chạy đủ' }
     else if (!col.ok) scope = { mode: 'all', needs: { ...ALL }, files: col.files, reason: col.error }
     else if (col.files.length === 0) scope = { mode: 'clean', needs: classify([]) /* không dùng */, files: [] }
-    else scope = { mode: 'diff', needs: classify(col.files), files: col.files }
+    else {
+      const unknown = unknownFiles(col.files)
+      if (unknown.length) {
+        scope = { mode: 'all', needs: { ...ALL }, files: col.files, reason: `đường dẫn chưa có luật (${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? '…' : ''}) → chạy đủ` }
+      } else scope = { mode: 'diff', needs: classify(col.files), files: col.files }
+    }
   }
 
   console.log(`Phạm vi (${scope.mode === 'clean' ? 'cây sạch' : scope.mode === 'all' ? 'đủ (full)' : 'theo diff'}):`)
@@ -280,15 +363,14 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   const cmds = scope.mode === 'all' ? fullCommands() : buildCommands(scope.needs, scope.files)
-  if (dryRun) {
-    if (cmds.length) {
-      console.log(all ? 'Sẽ chạy (test:full, dry-run):' : 'Sẽ chạy (dry-run, không thực thi):')
-      for (const c of cmds) console.log(`  - ${c.label}: ${c.args.join(' ')}`)
-    } else {
-      console.log('  - không có test cần chạy (toàn no-op)')
-    }
-    return 0
+  // Báo lựa chọn THỰC (lệnh sẽ chạy), không chỉ phân loại, cả khi chạy thật lẫn dry-run.
+  if (cmds.length) {
+    console.log(dryRun ? (all ? 'Sẽ chạy (test:full, dry-run):' : 'Sẽ chạy (dry-run, không thực thi):') : 'Lựa chọn thực tế:')
+    for (const c of cmds) console.log(`  - ${c.label}: ${c.args.join(' ')}`)
+  } else {
+    console.log('  - không có test cần chạy (toàn no-op)')
   }
+  if (dryRun) return 0
   if (!cmds.length) return 0
   let failed = 0
   for (const c of cmds) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ALL, classify } from '../../../tools/ci/changes.mjs'
+import { ALL, classify, unknownFiles } from '../../../tools/ci/changes.mjs'
 
 describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi của PR', () => {
   it('danh sách rỗng hoặc không lấy được danh sách: chạy tất cả (an toàn hơn bỏ sót)', () => {
@@ -95,6 +95,13 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
   it('đường dẫn lạ (thư mục mới, examples/) rơi về chạy đủ', () => {
     expect(classify(['examples/demo/main.dart'])).toEqual(ALL)
     expect(classify(['newdir/x.txt'])).toEqual(ALL)
+  })
+
+  it('unknownFiles chỉ nhận tệp không luật nào biết; tên có `\\` không bị đổi thành `/`', () => {
+    expect(unknownFiles(['newdir/x.txt', 'docs/a.md', '.github/workflows/ci.yml', 'tools/ci/quick.mjs'])).toEqual(['newdir/x.txt'])
+    expect(unknownFiles(['apps\\desktop\\src\\a.ts'])).toEqual(['apps\\desktop\\src\\a.ts'])
+    expect(classify(['apps\\desktop\\src\\a.ts'])).toEqual(ALL)
+    expect(unknownFiles(null)).toEqual([])
   })
 
   it('PR nhiều loại tệp lấy hợp của từng loại', () => {
