@@ -225,6 +225,7 @@ export const uiEnAgent: Record<string, string> = {
   'Tác vụ không thuộc hội thoại của tài khoản và dự án hiện tại': 'The task does not belong to the conversation of the current account and project',
   'Không tìm thấy hội thoại của tác vụ': 'Could not find the conversation for this task',
   'Không xác định được mô hình và khả năng nhận ảnh. Hãy chọn mô hình hỗ trợ ảnh.': 'Could not determine the model or its image support. Choose a model that supports images.',
+  'API key đã hết hạn. Hãy lấy key mới trong Cài đặt rồi gửi lại.': 'The API key has expired. Get a new key in Settings and send again.',
   'Chưa cấu hình trợ lý AI': 'The AI assistant is not configured',
   'Chưa tìm thấy runtime Nex trên máy này. Bản dev: đặt NEX_OPENCODE_BIN tới opencode.exe, hoặc cài runtime vào ~/.opencode/bin, rồi khởi động lại ứng dụng.': 'The Nex runtime was not found on this machine. Dev build: set NEX_OPENCODE_BIN to opencode.exe, or install the runtime into ~/.opencode/bin, then restart the app.',
   'Đăng nhập Console miễn phí': 'Sign in to Console (free)',

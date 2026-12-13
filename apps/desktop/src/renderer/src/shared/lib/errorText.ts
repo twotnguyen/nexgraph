@@ -5,6 +5,7 @@ import { getLocale } from './locale'
 const knownErrors: Record<string, true> = {
   'API key bị từ chối': true,
   'API key bị từ chối. Kiểm tra lại trong Cài đặt.': true,
+  'API key đã hết hạn. Hãy lấy key mới trong Cài đặt rồi gửi lại.': true,
   'Không tìm thấy mô hình ở nhà cung cấp. Kiểm tra tên mô hình trong Cài đặt.': true,
   'Nhà cung cấp AI từ chối yêu cầu.': true,
   'Nhà cung cấp AI tạm thời gặp lỗi.': true,
