@@ -548,17 +548,19 @@
   color: var(--color-muted);
 }
 .workspace-shell .arch-canvas .legend {
-  left: 54px;
-  right: 92px;
-  max-width: calc(100% - 146px);
+  position: static;
+  order: 1;
+  display: flex;
+  flex: none;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 2px 14px;
+  margin: 6px 10px;
   font-size: 11px;
 }
-.workspace-shell .arch-canvas:has(.relations) .legend {
-  right: 244px;
-  max-width: calc(100% - 298px);
-}
+.workspace-shell .arch-canvas .legend .diff-overlay-legend { padding: 0; }
+.workspace-shell .arch-canvas:has(.relations) .legend { margin-right: 242px; }
 .workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow {
   max-width: calc(100% - 296px);
 }
@@ -736,11 +738,7 @@
 }
 
 @media (max-width: 1120px) {
-  .workspace-shell .arch-canvas:has(.relations) .react-flow { max-width: 100%; }
-  .workspace-shell .arch-canvas:has(.relations) .legend { right: 92px; max-width: calc(100% - 146px); }
   .workspace-shell .canvas-wrap:has(> .inspector:not(.is-empty)) .graph-canvas .react-flow { max-width: 100%; }
-  .workspace-shell .arch-canvas .relations { inset: auto 10px 10px; width: auto; max-height: 30%; }
-  .workspace-shell .arch-canvas:has(.relations) .evidence-popover { right: 10px; }
 }
 
 /* Hàng header chật (cửa sổ ~1024 khi cả hai panel mở): bỏ nhãn chữ và cụm ít thiết yếu để

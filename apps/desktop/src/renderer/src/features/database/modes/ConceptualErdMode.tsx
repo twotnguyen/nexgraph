@@ -8,27 +8,18 @@
  *  - Chế độ khám phá giới hạn 150 thực thể (kế hoạch mục 3.4); vượt thì lọc schema hoặc chọn một thực thể để xem lân cận.
  * Mọi suy luận (bản số 1-1, bảng trung gian) do engine tính từ ràng buộc khai báo; phần heuristic mang nhãn "suy ra".
  */
-import {
-  Background,
-  Controls,
-  ReactFlow,
-  ReactFlowProvider,
-  type Edge,
-  type Node,
-  type NodeChange
-} from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Background, Controls, ReactFlow, ReactFlowProvider } from '@xyflow/react'
 import { tr } from '../../../i18n/strings'
-import { errorMsg } from '../../../shared/lib/errorText'
-import { msgText, type Message } from '../../../shared/lib/messages'
+import { msgText } from '../../../shared/lib/messages'
 import { AutoFit } from '../../../shared/ui/AutoFit'
 import { CanvasState } from '../../../shared/ui/CanvasState'
 import { ConceptualEntityNode } from '../ConceptualEntityNode'
 import { ConceptualRelEdge } from '../ConceptualRelEdge'
 import { FitTrigger } from '../FitTrigger'
-import { CONCEPTUAL_ENTITY_CAP, filterConceptualModel } from '../lib/conceptualView'
-import { buildConceptualFlow, layoutConceptual, type ConceptualBox } from '../lib/conceptualLayout'
-import { useDbData } from '../lib/useDbData'
+import { ReadableTrigger } from '../ReadableTrigger'
+import { CONCEPTUAL_ENTITY_CAP } from '../lib/conceptualView'
+import { buildConceptualFlow, layoutConceptual } from '../lib/conceptualLayout'
+import { useConceptualCanvas } from '../lib/useConceptualCanvas'
 
 const conceptNodeTypes = { conceptualEntity: ConceptualEntityNode }
 const conceptEdgeTypes = { conceptualRel: ConceptualRelEdge }
@@ -43,6 +34,8 @@ export interface ConceptualErdModeProps {
   paperMode: boolean
   theme: 'light' | 'dark'
   fitSeq: number
+  /** Tăng để phóng tới mức chữ đọc được và đưa bảng đang chọn vào giữa khung (nút "Vừa đọc được"). */
+  readableSeq?: number
   onSelectTable: (tableId: string) => void
   onClearSelection: () => void
   onResetFilters: () => void
@@ -91,62 +84,20 @@ export function ConceptualErdMode({
   paperMode,
   theme,
   fitSeq,
+  readableSeq = 0,
   onSelectTable,
   onClearSelection,
   onResetFilters
 }: ConceptualErdModeProps) {
-  const { data: model, loading, error, reload } = useDbData('conceptual', projectId, refreshKey)
-  const [boxes, setBoxes] = useState<Record<string, ConceptualBox> | null>(null)
-  const [dragged, setDragged] = useState<Record<string, { x: number; y: number }>>({})
-  const [layoutError, setLayoutError] = useState<Message | null>(null)
-
-  // Chỉ phụ thuộc thực thể được chọn khi vượt giới hạn: chọn bảng khác chỉ đổi vùng lân cận, không đổi bố cục khi còn dưới giới hạn.
-  const overCap = (model?.entities.length ?? 0) > CONCEPTUAL_ENTITY_CAP
-  const focusId = overCap ? selectedTableId : null
-  const view = useMemo(
-    () => (model ? filterConceptualModel(model, { schemaFilter, query, selectedId: focusId }) : null),
-    [model, schemaFilter, query, focusId]
-  )
-
-  useEffect(() => {
-    setDragged({})
-    setLayoutError(null)
-    if (!view || view.entities.length === 0) {
-      setBoxes(null)
-      return
-    }
-    let alive = true
-    void layoutConceptual(view.entities, view.relationships)
-      .then((result) => {
-        if (alive) setBoxes(result)
-      })
-      .catch((err: unknown) => {
-        if (alive) setLayoutError(errorMsg(err))
-      })
-    return () => {
-      alive = false
-    }
-  }, [view])
-
-  const handleNodesChange = useCallback((changes: NodeChange[]) => {
-    const moved: Record<string, { x: number; y: number }> = {}
-    for (const change of changes) {
-      if (change.type === 'position' && change.position) moved[change.id] = change.position
-    }
-    if (Object.keys(moved).length > 0) setDragged((prev) => ({ ...prev, ...moved }))
-  }, [])
-
-  const flow = useMemo(() => {
-    if (!view || !boxes) return { nodes: [] as Node[], edges: [] as Edge[] }
-    const placed: Record<string, ConceptualBox> = {}
-    for (const [id, box] of Object.entries(boxes)) placed[id] = dragged[id] ? { ...box, ...dragged[id] } : box
-    return buildConceptualFlow({
-      entities: view.entities,
-      relationships: view.relationships,
-      boxes: placed,
-      selectedId: selectedTableId
-    })
-  }, [view, boxes, dragged, selectedTableId])
+  const { model, view, loading, error, reload, layoutError, flow, handleNodesChange } = useConceptualCanvas({
+    projectId,
+    refreshKey,
+    schemaFilter,
+    query,
+    selectedTableId,
+    layout: layoutConceptual,
+    build: buildConceptualFlow
+  })
 
   if (loading) return <CanvasState kind="loading" message={tr('Đang dựng ERD khái niệm…')} />
   if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={reload} />
@@ -197,6 +148,7 @@ export function ConceptualErdMode({
             <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
             <AutoFit />
             <FitTrigger seq={fitSeq} />
+            <ReadableTrigger seq={readableSeq} selectedId={selectedTableId} />
           </ReactFlow>
         </ReactFlowProvider>
       )}

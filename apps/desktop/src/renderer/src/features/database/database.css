@@ -2726,3 +2726,227 @@
     width: 150px;
   }
 }
+
+/* ---------- UML class và Thống kê (PR-E) ---------- */
+.db-view .db-uml-node {
+  overflow: hidden;
+  border: 1px solid var(--db-border);
+  border-radius: 2px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font-size: 12px;
+}
+
+.db-view .db-uml-node.is-selected {
+  border-color: var(--db-accent);
+  box-shadow: 0 0 0 1px var(--db-accent);
+}
+
+/* Đầu lớp UML: tiền kiểu nhỏ (mono) ở trên, tên lớp in đậm ở dưới, cùng căn giữa như bản vẽ trong design/diagrams. */
+.db-view .db-uml-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--db-border);
+  background: var(--db-head-bg);
+}
+
+.db-view .db-uml-stereo {
+  color: var(--db-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 14px;
+}
+
+.db-view .db-uml-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-uml-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-uml-row,
+.db-view .db-uml-more,
+.db-view .db-uml-empty {
+  height: 22px;
+  padding: 0 10px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-uml-vis {
+  margin-right: 6px;
+  color: var(--db-muted);
+}
+
+.db-view .db-uml-type,
+.db-view .db-uml-tag {
+  color: var(--db-muted);
+}
+
+.db-view .db-uml-row.is-key .db-uml-attr {
+  font-weight: 700;
+}
+
+.db-view .db-uml-more,
+.db-view .db-uml-empty {
+  color: var(--db-muted);
+  font-family: inherit;
+}
+
+.db-view .db-stats {
+  display: flex;
+  flex-direction: column;
+}
+
+.db-view .db-stats-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 0 0 18px;
+}
+
+.db-view .db-stats-tile {
+  padding: 10px 12px;
+  border: 1px solid var(--db-border);
+  border-radius: 2px;
+  background: var(--db-card);
+}
+
+.db-view .db-stats-tile dt {
+  color: var(--db-muted);
+  font-size: 11px;
+}
+
+.db-view .db-stats-tile dd {
+  margin: 2px 0 0;
+  font-family: var(--font-mono);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.db-view .db-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.db-view .db-stats-card {
+  min-width: 0;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--db-border);
+  border-radius: 2px;
+  background: var(--db-card);
+}
+
+.db-view .db-stats-card-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.db-view .db-stats-note {
+  margin: 3px 0 10px;
+  color: var(--db-muted);
+  font-size: 11px;
+}
+
+.db-view .db-stats-empty,
+.db-view .db-stats-capped {
+  margin: 0;
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-stats-capped {
+  margin-top: 8px;
+  font-size: 11px;
+}
+
+.db-view .db-stats-bars,
+.db-view .db-stats-names {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-stats-bar {
+  display: grid;
+  grid-template-columns: minmax(80px, 38%) 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+}
+
+.db-view .db-stats-names li {
+  padding: 2px 0;
+}
+
+.db-view button.db-stats-name {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--db-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-view button.db-stats-name:hover {
+  text-decoration: underline;
+}
+
+.db-view button.db-stats-name:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-stats-track {
+  height: 10px;
+  background: var(--db-head-bg);
+}
+
+.db-view .db-stats-fill {
+  display: block;
+  height: 100%;
+  background: var(--db-ink);
+}
+
+.db-view .db-stats-value {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: right;
+}
+
+.db-view .db-stats-bar.is-selected .db-stats-fill {
+  background: var(--db-accent);
+}
+
+.db-view .db-stats-bar.is-selected .db-stats-name,
+.db-view .db-stats-names li.is-selected .db-stats-name {
+  color: var(--db-accent);
+  font-weight: 700;
+}

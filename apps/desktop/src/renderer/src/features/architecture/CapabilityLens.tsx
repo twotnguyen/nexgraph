@@ -116,32 +116,16 @@ export function CapabilityLens({ capabilities, activeId, onSelect }: Props) {
   useLocale()
   if (capabilities.length === 0) return null
   return (
-    <div className="capability-lens-bar" role="toolbar" aria-label={tr('Lăng kính năng lực')}>
-      <span className="capability-lens-label">{tr('Năng lực')}</span>
-      <button
-        type="button"
-        className="arch-layer-filter-btn"
-        aria-pressed={activeId === null}
-        onClick={() => onSelect(null)}
-      >
-        {tr('Tất cả')}
-      </button>
-      {capabilities.map((cap) => {
-        const active = activeId === cap.id
-        return (
-          <button
-            key={cap.id}
-            type="button"
-            className="arch-layer-filter-btn"
-            aria-pressed={active}
-            title={tr('{n} khối tham gia năng lực {name}', { n: cap.blockIds.length, name: cap.label })}
-            onClick={() => onSelect(active ? null : cap.id)}
-          >
-            <span>{cap.label}</span>
-            <span className="muted tabular-num">{cap.blockIds.length}</span>
-          </button>
-        )
-      })}
-    </div>
+    <label className="arch-filter">
+      <span>{tr('Năng lực')}</span>
+      <select aria-label={tr('Lăng kính năng lực')} value={activeId ?? ''} onChange={(e) => onSelect(e.target.value || null)}>
+        <option value="">{tr('Tất cả')}</option>
+        {capabilities.map((cap) => (
+          <option key={cap.id} value={cap.id} title={tr('{n} khối tham gia năng lực {name}', { n: cap.blockIds.length, name: cap.label })}>
+            {`${cap.label} (${cap.blockIds.length})`}
+          </option>
+        ))}
+      </select>
+    </label>
   )
 }

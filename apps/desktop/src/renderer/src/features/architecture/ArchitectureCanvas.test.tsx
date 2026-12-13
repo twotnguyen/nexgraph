@@ -174,16 +174,49 @@ describe('ArchitectureCanvas', () => {
     }
     setup({ archPattern: vi.fn(async () => pattern) })
     await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
-    const bar = await screen.findByRole('toolbar', { name: 'Lọc theo tầng mô hình' })
-    await userEvent.click(within(bar).getByRole('button', { name: /Ứng dụng & Dịch vụ/ }))
+    const select = await screen.findByRole('combobox', { name: 'Lọc theo tầng mô hình' })
+    await userEvent.selectOptions(select, 'layer:application')
 
     expect(nodeByText('lib').closest('.react-flow__node')).toHaveClass('arch-block-match')
     expect(nodeByText('test').closest('.react-flow__node')).toHaveClass('arch-block-dimmed')
     expect(nodeByText('test').closest('.react-flow__node')).toHaveStyle({ opacity: '0.3' })
 
-    // Bấm "Tất cả" để bỏ lọc.
-    await userEvent.click(within(bar).getByRole('button', { name: 'Tất cả' }))
+    // Chọn "Tất cả" để bỏ lọc.
+    await userEvent.selectOptions(select, '')
     expect(nodeByText('test').closest('.react-flow__node')).not.toHaveClass('arch-block-dimmed')
+  })
+
+  it('thanh điều khiển nằm trên khung vẽ, không chung lớp với sơ đồ và danh sách quan hệ', async () => {
+    setup()
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+    const top = document.querySelector('.arch-top') as HTMLElement
+    const stage = document.querySelector('.arch-stage') as HTMLElement
+    expect(top).toContainElement(screen.getByRole('navigation', { name: 'Đường dẫn khối' }))
+    expect(top).toContainElement(screen.getByRole('button', { name: 'So với commit/nhánh gốc' }))
+    expect(top).toContainElement(screen.getByRole('region', { name: 'Nhãn khối AI' }))
+    expect(stage).toContainElement(screen.getByRole('list', { name: 'Quan hệ giữa các khối' }))
+    expect(stage).toContainElement(document.querySelector<HTMLElement>('.react-flow'))
+    expect(stage).toContainElement(screen.getByText('Mũi tên = quan hệ có thật trong code'))
+  })
+
+  it('việc ít dùng nằm trong "Thêm" và chú giải trong "?"; bấm ra ngoài hoặc Escape thì đóng', async () => {
+    setup()
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4))
+    const more = screen.getByText('Thêm').closest('details') as HTMLDetailsElement
+    const help = screen.getByText('?').closest('details') as HTMLDetailsElement
+    expect(more.open).toBe(false)
+    expect(more).toContainElement(screen.getByRole('button', { name: 'So với commit/nhánh gốc' }))
+    expect(help).toContainElement(screen.getByText('Số trên mũi tên = số bằng chứng'))
+
+    await userEvent.click(screen.getByText('Thêm'))
+    expect(more.open).toBe(true)
+    await userEvent.keyboard('{Escape}')
+    expect(more.open).toBe(false)
+
+    await userEvent.click(screen.getByText('?'))
+    expect(help.open).toBe(true)
+    await userEvent.click(screen.getByRole('navigation', { name: 'Đường dẫn khối' }))
+    expect(help.open).toBe(false)
   })
 
   it('W2.5: bật chế độ So với commit/nhánh gốc gọi arch.delta và tô khối mới/xoá + cảnh báo vòng mới', async () => {
@@ -218,5 +251,8 @@ describe('ArchitectureCanvas', () => {
     expect(bar).toHaveTextContent('1 cạnh ngược chiều mới')
     expect(nodeByText('lib').closest('.react-flow__node')).toHaveClass('arch-delta-added')
     expect(nodeByText('legacy').closest('.react-flow__node')).toHaveClass('arch-delta-removed')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Đóng so sánh' }))
+    expect(screen.queryByRole('region', { name: 'Khác biệt kiến trúc' })).not.toBeInTheDocument()
   })
 })

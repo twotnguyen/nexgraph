@@ -20,6 +20,7 @@ import { DbMarkerDefs } from '../DbMarkerDefs'
 import { DependencyEdge } from '../DependencyEdge'
 import { DependencyBandNode, DependencyNode } from '../DependencyNode'
 import { FitTrigger } from '../FitTrigger'
+import { ReadableTrigger } from '../ReadableTrigger'
 import { displayTableName } from '../lib/cascadeTree'
 import { buildDependencyFlow, layoutDependency } from '../lib/dependencyLayout'
 import { DEPENDENCY_TABLE_CAP, dependencyOrderToText, filterDependencyOrder } from '../lib/dependencyView'
@@ -38,6 +39,8 @@ export interface DependencyModeProps {
   paperMode: boolean
   theme: 'light' | 'dark'
   fitSeq: number
+  /** Tăng để phóng tới mức chữ đọc được và đưa bảng đang chọn vào giữa khung (nút "Vừa đọc được"). */
+  readableSeq?: number
   onSelectTable: (tableId: string) => void
   /** Chuyển sang ERD vật lý với bảng này đang được chọn. */
   onOpenPhysical: (tableId: string) => void
@@ -80,6 +83,7 @@ export function DependencyMode({
   paperMode,
   theme,
   fitSeq,
+  readableSeq = 0,
   onSelectTable,
   onOpenPhysical,
   onClearSelection,
@@ -226,6 +230,7 @@ export function DependencyMode({
               <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
               <AutoFit />
               <FitTrigger seq={fitSeq} />
+              <ReadableTrigger seq={readableSeq} selectedId={selectedTableId} />
             </ReactFlow>
           </ReactFlowProvider>
           <details className="db-dep-list">
