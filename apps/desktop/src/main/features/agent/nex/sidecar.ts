@@ -20,25 +20,8 @@ const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 3000
 const WIN_TERMINATE_TIMEOUT_MS = 5_000
 const GROUP_EMPTY_TIMEOUT_MS = 2_000
-const GROUP_EMPTY_POLL_MS = 25
+const GROUP_EMPTY_POLL_MS = 50
 
-/**
- * Chờ nhóm tiến trình POSIX `pid` trống (`kill(-pid, 0)` báo ESRCH) tối đa `timeoutMs`, thăm dò mỗi 25ms.
- * Không bao giờ ném lỗi; hết hạn thì trả về để stop() không treo.
- */
-async function waitForProcessGroupEmpty(pid: number, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (true) {
-    try {
-      process.kill(-pid, 0)
-    } catch (error) {
-      // ESRCH: nhóm đã trống. Lỗi khác EPERM là bất thường: thôi chờ thay vì quay vô hạn.
-      if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') return
-    }
-    if (Date.now() >= deadline) return
-    await new Promise<void>((resolve) => setTimeout(resolve, GROUP_EMPTY_POLL_MS))
-  }
-}
 /**
  * Tên tệp phụ trong thư mục cấu hình: không bắt đầu bằng dấu chấm (chặn `..`), không dấu phân cách, trừ
  * đúng một tiền tố `plugins/` (OpenCode chỉ nạp plugin cục bộ từ thư mục này).
@@ -255,29 +238,37 @@ export class NexSidecar {
    * Chuỗi khởi động theo HOME: mọi NexSidecar chia sẻ `homeDir` (chat, tài khoản, generate) đều nối
    * vào cùng một chuỗi, nên hai tiến trình `opencode serve` không bao giờ spawn đồng thời trên cùng
    * một `opencode.db` — spawn chồng nhau sẽ đua migration ở lần chạy đầu và một bên chết ngay.
-   * `cancelled` cho phép stop() gỡ lần spawn đang CHỜ tới lượt của chính instance đó khỏi chuỗi,
-   * để lỗi muộn của lần cũ không chặn lần start mới (và không ghi đè trạng thái của nó).
+   * stop() từ chối ngay các lượt của chính instance đó; lượt đã huỷ khi còn chờ không bao giờ spawn,
+   * lượt đang spawn vẫn giữ chỗ trong chuỗi tới khi tiến trình của nó được thu hồi xong.
    */
   private static startupChains = new Map<string, Promise<unknown>>()
   private pendingStartupCancels = new Set<() => void>()
 
-  private async withHomeStartupLock<T>(run: () => Promise<T>): Promise<T> {
+  private withHomeStartupLock<T>(run: () => Promise<T>): Promise<T> {
     const key = this.home
     const prev = NexSidecar.startupChains.get(key) ?? Promise.resolve()
+    let aborted = false
     let cancel!: () => void
-    const cancelled = new Promise<never>((_resolve, reject) => { cancel = () => reject(new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)) })
-    const next = prev.catch(() => undefined).then(() => Promise.race([run(), cancelled]))
-    NexSidecar.startupChains.set(key, next)
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      cancel = () => {
+        aborted = true
+        reject(new NexStartError('Đã dừng tiến trình Nex', this.stderrTail))
+      }
+    })
     this.pendingStartupCancels.add(cancel)
-    try { return await next } finally {
+    const turn = prev.then(() => (aborted ? cancelled : run()))
+    const settled: Promise<void> = turn.then(() => undefined, () => undefined).then(() => {
       this.pendingStartupCancels.delete(cancel)
-      if (NexSidecar.startupChains.get(key) === next) NexSidecar.startupChains.delete(key)
-    }
+      if (NexSidecar.startupChains.get(key) === settled) NexSidecar.startupChains.delete(key)
+    })
+    NexSidecar.startupChains.set(key, settled)
+    return Promise.race([turn, cancelled])
   }
 
-  /** Gỡ mọi lần spawn đang chờ tới lượt của instance này (chỉ chính instance đó, không đụng instance khác). */
+  /** Huỷ mọi lượt khởi động đang chờ/đang chạy của riêng instance này. */
   private cancelPendingStartup(): void {
     for (const cancel of this.pendingStartupCancels) cancel()
+    this.pendingStartupCancels.clear()
   }
 
   constructor(private readonly o: NexSidecarOptions) {}
@@ -487,7 +478,7 @@ export class NexSidecar {
     // Wrapper (leader nhóm) có thể thoát trước khi tiến trình opencode thật chết (wrapper chỉ chuyển SIGTERM
     // cho con trực tiếp rồi process.exit sau ~1.5s), để lại survivor trong nhóm không còn leader. Một lần
     // SIGKILL có thể đua với dọn dẹp lúc wrapper thoát hoặc bỏ sót survivor, nên gửi SIGKILL cả nhóm lặp lại
-    // mỗi 50ms cho tới khi nhóm trống (ESRCH), tối đa GROUP_EMPTY_TIMEOUT_MS kể từ lúc leader thoát, để
+    // mỗi GROUP_EMPTY_POLL_MS cho tới khi nhóm trống (ESRCH), tối đa GROUP_EMPTY_TIMEOUT_MS kể từ lúc leader thoát, để
     // không còn worker giữ khoá SQLite WAL khi lần spawn kế tiếp bắt đầu và stop() không treo.
     const groupDeadline = Date.now() + GROUP_EMPTY_TIMEOUT_MS
     while (true) {
@@ -498,10 +489,8 @@ export class NexSidecar {
         if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') break
       }
       if (Date.now() >= groupDeadline) break
-      await new Promise<void>((resolve) => setTimeout(resolve, 50))
+      await new Promise<void>((resolve) => setTimeout(resolve, GROUP_EMPTY_POLL_MS))
     }
-    // Kiểm tra lần cuối (không chờ thêm, giữ nguyên giới hạn thời gian).
-    await waitForProcessGroupEmpty(pid, 0)
   }
 
   /** Chờ dòng `server listening on …` hoặc tiến trình thoát/lỗi spawn. */

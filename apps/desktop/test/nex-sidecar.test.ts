@@ -23,12 +23,12 @@ const server = createServer((req, res) => {
   if (req.url === '/api/info') { res.setHeader('content-type', 'application/json'); res.end('{"ok":true}') }
   else { res.statusCode = 404; res.end('{}') }
 })
-server.listen(0, '127.0.0.1', () => {
+setTimeout(() => server.listen(0, '127.0.0.1', () => {
   console.log('server listening on http://127.0.0.1:' + server.address().port)
   if (mode === 'exit') setTimeout(() => process.exit(1), 80)
   const once = process.env.FAKE_NEX_ONCE
   if (mode === 'exit-once' && once && !existsSync(once)) { writeFileSync(once, ''); setTimeout(() => process.exit(1), 80) }
-})
+}), Number(process.env.FAKE_NEX_DELAY || 0))
 `
 
 function fixture(): { bin: string; dir: string; spawnImpl?: typeof spawn } {
@@ -171,23 +171,57 @@ describe('NexSidecar', () => {
     await sidecar.stop()
   }, 30_000)
 
-  it('[NEX-home-lock] hai instance cùng homeDir khởi động đồng thời không spawn chồng nhau', async () => {
+  const homeLockPair = () => {
     const { bin, dir, spawnImpl } = fixture()
     const root = mkdtempSync(join(tmpdir(), 'n1a1-project-'))
-    const log = join(dir, 'launches.txt')
     const homeDir = join(dir, 'nex-home')
-    const mk = (projectKey: string) => new NexSidecar({
-      bin, dataDir: join(dir, 'nex'), projectKey, cwd: root, config: () => config(root),
-      homeDir, spawnImpl, env: { FAKE_NEX_LOG: log }
-    })
-    const a = mk('p-a')
-    const b = mk('p-b')
+    /** Mỗi lần spawn ghi: instance nào, và lúc đó đã có instance nào sẵn sàng chưa. */
+    const spawns: { key: string; otherReady: boolean }[] = []
+    const all: NexSidecar[] = []
+    const mk = (key: string) => {
+      const recording = ((file: string, args: string[], opts: object) => {
+        spawns.push({ key, otherReady: all.some((s) => s.isRunning) })
+        return (spawnImpl ?? spawn)(file, args, opts)
+      }) as typeof spawn
+      const sidecar = new NexSidecar({
+        bin, dataDir: join(dir, 'nex'), projectKey: key, cwd: root, config: () => config(root),
+        homeDir, spawnImpl: recording, env: { FAKE_NEX_DELAY: '300' }
+      })
+      all.push(sidecar)
+      return sidecar
+    }
+    return { a: mk('p-a'), b: mk('p-b'), spawns }
+  }
 
-    const [ra, rb] = await Promise.all([a.start(), b.start()])
+  it('[NEX-home-lock] hai instance cùng homeDir: lần spawn sau chỉ bắt đầu khi lần trước đã sẵn sàng', async () => {
+    const { a, b, spawns } = homeLockPair()
+    await Promise.all([a.start(), b.start()])
+    expect(spawns).toEqual([{ key: 'p-a', otherReady: false }, { key: 'p-b', otherReady: true }])
+    await a.stop()
+    await b.stop()
+  }, 30_000)
 
-    expect(ra.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
-    expect(rb.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
-    expect(readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(2)
+  it('[NEX-home-lock] stop() lần đang chờ lượt thì từ chối ngay, không spawn', async () => {
+    const { a, b, spawns } = homeLockPair()
+    const first = a.start()
+    const waiting = expect(b.start()).rejects.toThrow('Đã dừng tiến trình Nex')
+    await b.stop()
+    await waiting
+    expect(a.isRunning).toBe(false) // không phải đợi instance đang giữ lượt
+    await first
+    expect(spawns.map((s) => s.key)).toEqual(['p-a'])
+    await a.stop()
+  }, 30_000)
+
+  it('[NEX-home-lock] stop() rồi start() lại khi đang chờ: lượt đã huỷ không sống lại, chỉ spawn một lần', async () => {
+    const { a, b, spawns } = homeLockPair()
+    const first = a.start()
+    const cancelled = expect(b.start()).rejects.toThrow('Đã dừng tiến trình Nex')
+    await b.stop()
+    const again = b.start()
+    await Promise.all([first, cancelled, again])
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(spawns).toEqual([{ key: 'p-a', otherReady: false }, { key: 'p-b', otherReady: true }])
     await a.stop()
     await b.stop()
   }, 30_000)
@@ -222,6 +256,7 @@ describe('NexSidecar', () => {
     // Gắn handler ngay: trên Windows taskkill chậm hơn nhịp poll của waitReady nên `first` có thể
     // bị từ chối trước khi stop() xong, gắn muộn thì Vitest báo Unhandled Rejection.
     const firstSettled = sidecar.start().catch(() => {})
+    await waitFor(() => spawned === 1) // lần đầu đã spawn thật rồi mới dừng
     await sidecar.stop()
     const second = sidecar.start()
     await firstSettled

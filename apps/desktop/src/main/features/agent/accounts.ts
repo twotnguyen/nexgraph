@@ -429,14 +429,20 @@ export class AccountService {
     return svc
   }
 
-  /** Nạp lại danh mục integration, model và model mặc định từ OpenCode sidecar (best-effort). */
+  /**
+   * Nạp lại danh mục integration, model và model mặc định từ OpenCode sidecar (best-effort).
+   * Thường được gọi ngay sau khi đổi credential/cấu hình, nên lượt đang chạy (đọc trạng thái cũ) không
+   * được tính: chờ nó xong rồi nạp lượt mới, các lời gọi cùng chờ dùng chung lượt mới đó.
+   */
   async refreshCatalog(): Promise<void> {
-    // Nhiều đường IPC gọi cùng lúc (get-settings + auth.models khi panel kích hoạt): chờ chung
-    // một lần nạp đang chạy thay vì đua nhau — mỗi lần nạp thừa đều chạm client() của sidecar.
-    if (this.catalogRefresh) return this.catalogRefresh
-    const run = this.refreshCatalogOnce()
-    this.catalogRefresh = run
-    try { await run } finally { if (this.catalogRefresh === run) this.catalogRefresh = null }
+    if (this.catalogRefresh) await this.catalogRefresh
+    await this.loadCatalog()
+  }
+
+  /** Single-flight: chỉ cần "có danh mục" thì bám vào lượt đang chạy. */
+  private loadCatalog(): Promise<void> {
+    this.catalogRefresh ??= this.refreshCatalogOnce().finally(() => { this.catalogRefresh = null })
+    return this.catalogRefresh
   }
 
   private async refreshCatalogOnce(): Promise<void> {
@@ -975,9 +981,10 @@ export class AccountService {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    // Đã nạp danh mục thì dùng lại cache: gọi lại backend mỗi lần panel refresh sẽ khởi động
+    // Đã có model thì dùng lại cache: gọi lại backend mỗi lần panel refresh sẽ khởi động
     // sidecar tài khoản trùng với sidecar phiên chat (cùng HOME/SQLite) và có thể làm nó chết lúc khởi động.
-    if (!this.catalogLoaded) await this.refreshCatalog()
+    // Chưa lấy được model nào (backend lỗi lúc trước) thì nạp lại.
+    if (!this.catalogLoaded || this.nexModels.length === 0) await this.loadCatalog()
     const out: ModelInfo[] = []
     const seen = new Set<string>()
     for (const custom of this.safeCustoms.values()) {

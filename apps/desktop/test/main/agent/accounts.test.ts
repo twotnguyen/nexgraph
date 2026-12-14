@@ -301,14 +301,48 @@ describe('AccountService (Nex / OpenCode 2.4.1 — R2c)', () => {
     expect(state.models.length).toBeGreaterThan(0)
   })
 
-  it('refreshCatalog đồng thời: hai lời gọi song song chỉ nạp danh mục một lần', async () => {
+  it('listModels đồng thời (panel kích hoạt): chỉ nạp danh mục một lần', async () => {
     const { backend } = makeFakeNex()
     const listIntegrations = vi.spyOn(backend, 'listIntegrations')
     const { svc } = await make({ nex: backend })
 
-    await Promise.all([svc.refreshCatalog(), svc.refreshCatalog()])
+    await Promise.all([svc.listModels(), svc.listModels()])
 
     expect(listIntegrations.mock.calls.length).toBe(1)
+  })
+
+  it('refreshCatalog gọi sau thay đổi không bám vào lượt nạp cũ đang chạy', async () => {
+    const { backend } = makeFakeNex()
+    const listModels = backend.listModels.bind(backend)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const spy = vi.spyOn(backend, 'listModels').mockImplementationOnce(async () => {
+      const before = await listModels()
+      await gate
+      return before
+    })
+    const { svc } = await make({ nex: backend })
+
+    const stale = svc.refreshCatalog()
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled())
+    spy.mockImplementation(async () => [...(await listModels()), { providerID: 'opencode', id: 'sau-thay-doi', name: 'Sau thay đổi' }])
+    const fresh = svc.refreshCatalog()
+    release()
+    await Promise.all([stale, fresh])
+
+    expect((await svc.listModels()).map((m) => m.id)).toContain('sau-thay-doi')
+  })
+
+  it('listModels nạp lại khi lần trước chưa lấy được model nào', async () => {
+    const { backend } = makeFakeNex()
+    const listModels = backend.listModels.bind(backend)
+    const spy = vi.spyOn(backend, 'listModels').mockRejectedValue(new Error('sidecar chưa sẵn sàng'))
+    const { svc } = await make({ nex: backend })
+
+    await svc.listModels()
+    spy.mockImplementation(listModels)
+
+    expect((await svc.listModels()).length).toBeGreaterThan(0)
   })
 
   it('chặn HTTP công khai và IP link-local/private, kể cả khi có cờ dev cho localhost', async () => {
