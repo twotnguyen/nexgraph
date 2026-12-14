@@ -460,7 +460,7 @@ describe('ci.yml: chọn phạm vi và coverage đúng sự kiện', () => {
   it('PR/main thường chạy Vitest không coverage; NEXGRAPH_E2E giữ ở cả hai bước', () => {
     const plain = noCoverage(ci)
     expect(plain).toHaveLength(1)
-    expect(plain[0].run).toBe('pnpm --filter @nexgraph/desktop exec vitest run')
+    expect(plain[0].run).toBe('pnpm --filter @nexgraph/desktop exec vitest run --shard=${{ matrix.shard }}/2')
     expect(plain[0].cond).toContain("needs.changes.outputs.desktop == 'true'")
     expect(plain[0].cond).toContain("github.event_name != 'schedule'")
     expect(plain[0].cond).toContain("github.event_name != 'workflow_dispatch'")

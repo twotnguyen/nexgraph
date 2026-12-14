@@ -36,8 +36,10 @@ def test_required_check_names_unchanged():
     jobs = _jobs()
     assert jobs["lint"]["name"] == "lint"
     for job in ("engine", "desktop", "package"):
-        assert jobs[job]["name"] == f"{job} (${{{{ matrix.os }}}})"
         assert jobs[job]["strategy"]["matrix"]["os"] == ["macos-latest", "windows-latest"]
+    for job in ("engine", "package"):
+        assert jobs[job]["name"] == f"{job} (${{{{ matrix.os }}}})"
+    assert jobs["desktop"]["name"] == "desktop (${{ matrix.os }}, ${{ matrix.shard }}/2)"
     assert jobs["module-rules"]["name"] == "module-rules"
 
 
@@ -113,6 +115,15 @@ def test_every_heavy_step_is_gated_by_changes():
             if label in exempt:
                 continue
             assert flag in step.get("if", ""), f"{job}: {label}"
+
+
+def test_desktop_vitest_shards_cover_the_whole_suite():
+    """Số phần trong matrix phải khớp mẫu số của `--shard`, nếu không sẽ có test không bao giờ chạy."""
+    job = _jobs()["desktop"]
+    shards = job["strategy"]["matrix"]["shard"]
+    assert shards == list(range(1, len(shards) + 1))
+    sharded = [s["run"] for s in job["steps"] if "--shard" in s.get("run", "")]
+    assert sharded == [f"pnpm --filter @nexgraph/desktop exec vitest run --shard=${{{{ matrix.shard }}}}/{len(shards)}"]
 
 
 def test_engine_tests_run_in_parallel():
