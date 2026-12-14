@@ -152,9 +152,10 @@ describe.skipIf(process.platform === 'win32')('runScipTypescript', () => {
       .rejects.toThrow(/boom from scip/)
   })
 
-  it('binary ngủ quá timeout nhỏ → reject scip_timeout và tiến trình bị giết', async () => {
+  it('binary ngủ quá timeout → reject scip_timeout và tiến trình bị giết', async () => {
     const f = makeFixture()
-    await expect(runScipTypescript(f.root, { binary: f.fake, env: fakeEnv(f, 'sleep'), timeoutMs: 300 }))
+    // Đủ dài để Node của tiến trình giả kịp khởi động và ghi heartbeat cả khi máy bận; nó ngủ mãi nên vẫn quá hạn.
+    await expect(runScipTypescript(f.root, { binary: f.fake, env: fakeEnv(f, 'sleep'), timeoutMs: 2000 }))
       .rejects.toMatchObject({ code: 'scip_timeout' })
     await expectHeartbeatStopped(f)
   })
