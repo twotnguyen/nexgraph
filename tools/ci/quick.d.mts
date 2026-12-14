@@ -15,8 +15,10 @@ export function collectChangedFiles(options?: {
   cwd?: string
 }): { files: string[]; ok: boolean; error: string | null }
 export function isDesktopTestFile(f: string): boolean
-export function siblingTestFor(f: string): string | null
-export function desktopVitestTargets(files: string[]): { targets: string[]; full: boolean; relevant: boolean }
+export const SOURCE_GUARDS: string[]
+export const CSS_GUARDS: string[]
+export function workerLimit(env?: Record<string, string | undefined>): string
+export function desktopVitestTargets(files: string[]): { targets: string[]; full: boolean; related: boolean; relevant: boolean }
 export function enginePytestTargets(files: string[]): { targets: string[]; full: boolean; relevant: boolean }
 export function buildCommands(needs: import('./changes.mjs').CiNeeds, files?: string[]): ShortCmd[]
 export function fullCommands(): ShortCmd[]

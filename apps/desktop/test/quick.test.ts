@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -15,7 +15,9 @@ import {
   pnpmBin,
   pnpmCommand,
   resolveBase,
-  siblingTestFor,
+  CSS_GUARDS,
+  SOURCE_GUARDS,
+  workerLimit,
   vitestPath,
 } from '../../../tools/ci/quick.mjs'
 
@@ -194,7 +196,7 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     expect(enginePytestTargets([file])).toEqual({ targets: [], full: true, relevant: true })
     const cmds = buildCommands(classify([file]), [file])
     expect(cmds).toHaveLength(1)
-    expect(cmds[0].args).toEqual(['run', '--locked', 'pytest', '-q', '-n', '2'])
+    expect(cmds[0].args).toEqual(['run', '--locked', 'pytest', '-q', '-n', 'auto'])
   })
 
   it('design/database → test_schema trong pytest; kiem_thu.py KHÔNG nằm trong đích pytest', () => {
@@ -205,18 +207,44 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     expect(needsSqlite(['engine/src/nexgraph_engine/core/x.py'])).toBe(false)
   })
 
-  it('1 file renderer có test sát → chạy mỗi test sát đó, KHÔNG chạy 292', () => {
+  it('tệp nguồn → vitest related (theo import) + test đọc mã nguồn, KHÔNG chạy toàn bộ', () => {
     const src = 'apps/desktop/src/renderer/src/features/chat/CitationText.tsx'
-    expect(siblingTestFor(src)).toBe('apps/desktop/src/renderer/src/features/chat/CitationText.test.tsx')
     const r = desktopVitestTargets([src])
-    expect(r.full).toBe(false)
+    expect(r).toMatchObject({ full: false, related: true })
     // Đường dẫn tương đối theo cwd của `pnpm --filter @nexgraph/desktop exec` (apps/desktop), không có tiền tố apps/desktop/.
-    expect(r.targets).toEqual(['src/renderer/src/features/chat/CitationText.test.tsx'])
+    expect(r.targets).toContain('src/renderer/src/features/chat/CitationText.tsx')
+    expect(r.targets).toEqual(expect.arrayContaining(SOURCE_GUARDS))
+    const cmd = buildCommands(classify([src]), [src])[0]
+    expect(cmd.args.slice(3, 6)).toEqual(['vitest', 'related', '--run'])
   })
 
-  it('tệp nguồn không có test sát → fallback chạy đủ (không false green)', () => {
-    expect(desktopVitestTargets(['apps/desktop/src/renderer/src/features/xyz/NoTest.tsx']).full).toBe(true)
-    expect(desktopVitestTargets(['apps/desktop/vitest.config.mts']).full).toBe(true)
+  it('đổi CSS → chỉ nhóm guard CSS', () => {
+    const r = desktopVitestTargets(['apps/desktop/src/renderer/src/styles.css'])
+    expect(r).toMatchObject({ full: false, related: false })
+    expect(r.targets).toEqual([...CSS_GUARDS].sort())
+  })
+
+  it('mọi test trong danh sách guard đều còn tồn tại', () => {
+    for (const t of [...SOURCE_GUARDS, ...CSS_GUARDS]) expect(existsSync(join(__dirname, '..', t)), t).toBe(true)
+  })
+
+  it('tệp nguồn đã xoá, contracts, cấu hình, script, hoặc lẫn với tệp nguồn → chạy đủ', () => {
+    const ok = 'apps/desktop/src/renderer/src/App.tsx'
+    for (const f of [
+      'apps/desktop/src/renderer/src/features/xyz/DaXoa.tsx',
+      'packages/contracts/src/api.ts',
+      'apps/desktop/vitest.config.mts',
+      'apps/desktop/scripts/check-installer.mjs',
+    ]) {
+      expect(desktopVitestTargets([f]).full, f).toBe(true)
+      expect(desktopVitestTargets([ok, f]).full, f).toBe(true)
+    }
+  })
+
+  it('số worker: mặc định tự chọn; QUICK_WORKERS hạ cho máy yếu, giá trị sai bị bỏ qua', () => {
+    expect(workerLimit({})).toBe('')
+    expect(workerLimit({ QUICK_WORKERS: '2' })).toBe('2')
+    expect(workerLimit({ QUICK_WORKERS: '0; rm' })).toBe('')
   })
 
   it('đổi config/CI → chạy nhóm test tổng hợp, không chạy toàn bộ desktop', () => {
@@ -313,7 +341,7 @@ describe('quick.mjs: tệp dùng chung kích hoạt CẢ HAI suite, không mất
 
   // Không chỉ "có lệnh pnpm" (meta test cũng là pnpm): phải là desktop ĐỦ, engine ĐỦ và SQLite riêng.
   it.each(['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.github/workflows/ci.yml'])('%s → desktop vitest FULL + engine pytest FULL + SQLite', (f) => {
-    expect(desktopVitestTargets([f])).toEqual({ targets: [], full: true, relevant: true })
+    expect(desktopVitestTargets([f])).toEqual({ targets: [], full: true, related: false, relevant: true })
     const { cmds } = kindsOf([f])
     const desktop = cmds.filter((c) => c.kind === 'pnpm')
     expect(desktop).toHaveLength(1)
@@ -323,7 +351,7 @@ describe('quick.mjs: tệp dùng chung kích hoạt CẢ HAI suite, không mất
     const pytest = cmds.filter((c) => c.args.includes('pytest'))
     expect(pytest).toHaveLength(1)
     expect(pytest[0].label).toContain('full')
-    expect(pytest[0].args).toEqual(['run', '--locked', 'pytest', '-q', '-n', '2'])
+    expect(pytest[0].args).toEqual(['run', '--locked', 'pytest', '-q', '-n', 'auto'])
     const sqlite = cmds.filter((c) => c.args.some((a) => a.endsWith('kiem_thu.py')))
     expect(sqlite).toHaveLength(1)
     expect(sqlite[0].kind).toBe('uv')
@@ -351,11 +379,11 @@ describe('quick.mjs: tệp dùng chung kích hoạt CẢ HAI suite, không mất
     expect(sqlite?.kind).toBe('uv')
   })
 
-  it('đầu vào đơn giản vẫn nhắm đích: engine module → 1 lệnh, renderer có test sát → 1 lệnh targeted', () => {
+  it('đầu vào đơn giản vẫn nhắm đích: engine module → 1 lệnh, renderer → 1 lệnh test liên quan', () => {
     expect(buildCommands(ALL, ['engine/src/nexgraph_engine/indexing/x.py'])).toHaveLength(1)
     const d = buildCommands(ALL, ['apps/desktop/src/renderer/src/features/chat/CitationText.tsx'])
     expect(d).toHaveLength(1)
-    expect(d[0].label).toContain('targeted')
+    expect(d[0].label).toContain('liên quan')
   })
 })
 
@@ -508,34 +536,34 @@ describe('quick.mjs: pnpmCommand không qua shell, kể cả Windows', () => {
   })
 })
 
-describe('quick.mjs: buildCommands => spec kind uv/pnpm/node, ≤2 worker, không chạy app', () => {
+describe('quick.mjs: buildCommands => spec kind uv/pnpm/node, worker tự chọn, không chạy app', () => {
   it('engine đổi module: 1 lệnh targeted engine, KHÔNG kéo desktop (không chạy 292 vitest)', () => {
     const cmds = buildCommands(ALL, ['engine/src/nexgraph_engine/indexing/x.py'])
     expect(cmds).toHaveLength(1)
     expect(cmds[0].kind).toBe('uv')
     expect(cmds[0].label).toContain('targeted')
     expect(cmds[0].args.join(' ')).toContain('tests/indexing')
-    expect(cmds[0].args.slice(-2)).toEqual(['-n', '2'])
+    expect(cmds[0].args.slice(-2)).toEqual(['-n', 'auto'])
   })
 
-  it('engine cần đủ (uv.lock): 1 lệnh pytest -n 2, không desktop', () => {
+  it('engine cần đủ (uv.lock): 1 lệnh pytest -n auto, không desktop', () => {
     const cmds = buildCommands({ engine: 'full', desktop: false, package: false }, ['engine/uv.lock'])
     expect(cmds).toHaveLength(1)
     expect(cmds[0].kind).toBe('uv')
     expect(cmds[0].args).toContain('pytest')
-    expect(cmds[0].args).toContain('2')
+    expect(cmds[0].args.slice(-2)).toEqual(['-n', 'auto'])
   })
 
-  it('1 file renderer: 1 lệnh desktop vitest targeted --maxWorkers 2, không `dev`', () => {
+  it('1 file renderer: 1 lệnh vitest related, không ép số worker, không `dev`', () => {
     const cmds = buildCommands({ engine: 'skip', desktop: true, package: false }, ['apps/desktop/src/renderer/src/features/chat/CitationText.tsx'])
     expect(cmds).toHaveLength(1)
     expect(cmds[0].kind).toBe('pnpm')
-    expect(cmds[0].args.join(' ')).toContain('CitationText.test.tsx')
-    expect(cmds[0].args).toContain('--maxWorkers')
+    expect(cmds[0].args).toContain('related')
+    expect(cmds[0].args).not.toContain('--maxWorkers')
     expect(cmds[0].args).not.toContain('dev')
   })
 
-  it('renderer không có test sát → fallback desktop full (không false green)', () => {
+  it('renderer đã xoá/đổi tên → fallback desktop full (không false green)', () => {
     const cmds = buildCommands({ engine: 'skip', desktop: true, package: false }, ['apps/desktop/src/renderer/src/features/xyz/NoTest.tsx'])
     expect(cmds).toHaveLength(1)
     expect(cmds[0].kind).toBe('pnpm')
@@ -554,12 +582,12 @@ describe('quick.mjs: buildCommands => spec kind uv/pnpm/node, ≤2 worker, khôn
 })
 
 describe('quick.mjs: fullCommands (test:full) gồm đủ SQLite + lint/typecheck/rules/licenses', () => {
-  it('có kiem_thu.py, pytest -n 2, typecheck, lint, rules:strict, check-licenses', () => {
+  it('có kiem_thu.py, pytest -n auto, typecheck, lint, rules:strict, check-licenses', () => {
     const cmds = fullCommands()
     const kinds = new Set(cmds.map((c) => c.kind))
     expect(kinds).toEqual(new Set(['uv', 'pnpm', 'node']))
     expect(cmds.some((c) => c.args.some((a) => a.endsWith('kiem_thu.py')))).toBe(true)
-    expect(cmds.some((c) => c.args.includes('pytest') && c.args.includes('2'))).toBe(true)
+    expect(cmds.some((c) => c.args.includes('pytest') && c.args.includes('auto'))).toBe(true)
     expect(cmds.some((c) => c.args.includes('typecheck'))).toBe(true)
     expect(cmds.some((c) => c.args.includes('lint'))).toBe(true)
     expect(cmds.some((c) => c.args.includes('rules:strict'))).toBe(true)

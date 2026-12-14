@@ -23,14 +23,21 @@ node tools/ci/check-licenses.mjs
 
 `pnpm test:quick` gom tập tệp đổi cục bộ (untracked, staged, đổi đang có, commit local so với nhánh cơ sở
 mặc định upstream rồi `origin/main`; đổi tên và tệp bị xoá giữ ĐỦ cả hai phía, tên unicode an toàn nhờ
-`git -z --no-renames`) rồi chạy **fast lane** theo module: test sát cạnh cho tệp nguồn desktop, thư mục
-`tests/<pkg>` cho engine (riêng `core/` và `storage/` là tầng nền nên chạy đủ pytest engine). Không chắc nhắm đúng thì fallback chạy ĐỦ bảo thủ (không "qua xanh" giả). Không
-chạy app, giới hạn ≤ 2 worker, không đóng gói; thất bại ở bất kỳ bước nào lan ra mã exit (không nuốt lỗi).
+`git -z --no-renames`) rồi chạy **fast lane**:
+
+- **Desktop:** `vitest related` chọn test theo đồ thị import của tệp đổi, cộng nhóm test đọc thẳng mã nguồn
+  (`SOURCE_GUARDS` trong `tools/ci/quick.mjs`). Đổi CSS chỉ chạy `CSS_GUARDS`. Test mới đọc tệp nguồn bằng
+  `readFileSync` phải được thêm vào danh sách tương ứng.
+- **Engine:** thư mục `tests/<pkg>`; riêng `core/` và `storage/` là tầng nền nên chạy đủ pytest engine.
+
+Không chắc nhắm đúng (tệp bị xoá, `packages/contracts`, cấu hình, script…) thì chạy đủ. Không chạy app, không
+đóng gói; thất bại ở bất kỳ bước nào lan ra mã exit. Số worker tự chọn theo số lõi; máy yếu đặt
+`QUICK_WORKERS=2`. `test:quick` không chạy typecheck.
 
 ```sh
 pnpm test:quick            # chọn theo diff rồi chạy (fast lane)
 pnpm test:quick:plan       # chỉ in kế hoạch (dry-run), không chạy
-pnpm test:full             # đủ: engine pytest -n 2 + SQLite kiem_thu.py + desktop vitest
+pnpm test:full             # đủ: engine pytest -n auto + SQLite kiem_thu.py + desktop vitest
                            #      + typecheck + lint + rules:strict + check-licenses
 QUICK_BASE=HEAD pnpm test:quick   # macOS: chỉ xét thay đổi chưa commit trên nhánh lớn
 # PowerShell: $env:QUICK_BASE='HEAD'; try { pnpm test:quick } finally { Remove-Item Env:QUICK_BASE }

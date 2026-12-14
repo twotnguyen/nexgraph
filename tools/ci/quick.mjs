@@ -3,10 +3,10 @@
 //
 // Chọn tập lệnh kiểm thử theo tập tệp đổi cục bộ (untracked, staged, đổi đang có, commit local)
 // rồi chạy **fast lane**: gom đủ CẢ HAI phía của rename và cả tệp bị xoá (git `-z --no-renames`),
-// nhắm theo module (test sát sibling, thư mục pytest tương ứng) thay vì chạy ngay toàn bộ suite.
+// nhắm theo đồ thị import (`vitest related`) và thư mục pytest tương ứng thay vì chạy ngay toàn bộ suite.
 // Không chắc nhắm đúng thì **fallback chạy ĐỦ bảo thủ** — không để phạm vi trống "qua xanh" giả.
 //
-// Không chạy app; engine ≤ 2 worker, desktop `--maxWorkers 2`; không đóng gói (chỉ CI tag/dispatch).
+// Không chạy app; số worker tự chọn theo số lõi (`QUICK_WORKERS=2` để hạ); không đóng gói (chỉ CI tag/dispatch).
 // Chạy không qua shell và không spawn `.cmd` trực tiếp (Node `process.execPath` + `npm_execpath` khi có).
 // Thất bại ở bất kỳ bước nào lan ra mã exit (không nuốt lỗi).
 //
@@ -129,17 +129,36 @@ function isDesktopSource(f) {
   return (f.startsWith(APPS_DESKTOP + 'src/') || f.startsWith(PACKAGES + 'src/')) && !isDesktopTestFile(f)
 }
 
-/** Tệp test sát cạnh tệp nguồn (cùng basename, đuôi .test/.spec .ts(.x)). */
-export function siblingTestFor(f) {
-  const dot = f.lastIndexOf('.')
-  if (dot <= 0) return null
-  const base = f.slice(0, dot)
-  for (const ext of ['.test.ts', '.test.tsx', '.spec.ts', '.spec.tsx']) {
-    const cand = base + ext
-    if (existsSync(join(root, cand))) return cand
-  }
-  return null
+const R = 'src/renderer/src/'
+/**
+ * Test đọc thẳng mã nguồn/CSS bằng `readFileSync` nên đồ thị import của `vitest related` không thấy:
+ * phải liệt kê ở đây (đường dẫn theo cwd apps/desktop). Thêm test kiểu này thì thêm vào danh sách.
+ */
+export const SOURCE_GUARDS = [
+  `${R}app/ipc-errors.test.ts`,
+  `${R}i18n/keys.test.ts`,
+  `${R}i18n/labels.test.ts`,
+  `${R}i18n/plural.test.ts`,
+  `${R}i18n/source-names.test.ts`,
+  `${R}i18n/strings.test.ts`,
+  `${R}shared/lib/errorText.test.ts`,
+  'test/ipc-channels.test.ts',
+]
+export const CSS_GUARDS = [
+  `${R}app/screens/layout-css.test.ts`,
+  `${R}features/database/dbModeBar.css.test.ts`,
+  'test/monaco-overflow.test.ts',
+  'test/tab-motion.test.ts',
+]
+const E2E_GUARDS = ['test/ci-tier.test.ts']
+
+/** Số worker: mặc định để công cụ tự chọn theo số lõi; máy yếu đặt `QUICK_WORKERS=2`. */
+export function workerLimit(env = process.env) {
+  const value = (env.QUICK_WORKERS || '').trim()
+  return /^[1-9]\d*$/.test(value) ? value : ''
 }
+const pytestWorkers = () => ['-n', workerLimit() || 'auto']
+const vitestWorkers = () => (workerLimit() ? ['--maxWorkers', workerLimit()] : [])
 
 /** Tệp config/CI mà nhóm test tổng hợp đọc (quét nội dung ci.yml/package.json/tools/ci). */
 function isMetaInput(f) {
@@ -192,29 +211,46 @@ const SPEC_RE = /\.(test|spec)\.[cm]?[jt]sx?$/
 /** Tệp bắt buộc chạy đủ desktop: giấy phép đi kèm bộ cài do test desktop kiểm. */
 const LICENSE_FILES = ['THIRD_PARTY_LICENSES.md', 'NOTICE', 'LICENSE']
 
+/**
+ * Chọn test desktop. `related=true`: `targets` gồm tệp nguồn + tệp test cho `vitest related` (chọn theo đồ thị import);
+ * ngược lại `targets` là danh sách tệp test cho `vitest run`. Tệp không biết cách ánh xạ → `full`.
+ */
 export function desktopVitestTargets(files) {
   const relevant = files.some(isDesktopRelevant) || files.some((f) => LICENSE_FILES.includes(f))
-  const targets = new Set()
-  const metaChanged = files.some(isMetaInput)
-  const quickChanged = files.includes('tools/ci/quick.mjs') || files.includes('tools/ci/quick.d.mts')
+  const sources = new Set()
+  const tests = new Set()
+  const guard = (list) => {
+    for (const t of list) tests.add(t)
+  }
   let full = files.some((f) => LICENSE_FILES.includes(f) || isSharedInput(f)) // lockfile/workspace/workflow dùng chung → desktop đủ
   for (const f of files) {
-    if (isDesktopTestFile(f)) {
+    const exists = existsSync(join(root, f))
+    if (f.startsWith(APPS_DESKTOP + 'e2e/')) {
+      guard(E2E_GUARDS)
+      if (!SPEC_RE.test(f)) {
+        if (exists) sources.add(vitestPath(f))
+        else full = true
+      }
+    } else if (isDesktopTestFile(f)) {
       if (!SPEC_RE.test(f)) full = true // setup/helper dưới test/ không phải test: ảnh hưởng mọi test
-      else if (existsSync(join(root, f))) targets.add(vitestPath(f))
+      else if (exists) tests.add(vitestPath(f))
       // test đã bị xoá/đổi tên đi: không đưa đường dẫn không tồn tại cho vitest
     } else if (isDesktopSource(f)) {
-      const sib = siblingTestFor(f)
-      if (sib) targets.add(vitestPath(sib))
-      else full = true // tệp nguồn không có test sát (kể cả đã xoá) → bảo thủ chạy đủ
-    } else if (/^(apps\/desktop\/(package\.json|vitest\.config\.mts)|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig.*\.json)$/.test(f)) {
-      full = true // cấu hình ảnh hưởng toàn bộ vitest → chạy đủ
+      // contracts chủ yếu là kiểu (import type bị xoá khi chạy) nên đồ thị import không thấy → đủ.
+      if (f.startsWith(PACKAGES) || !exists) full = true
+      else if (f.endsWith('.css')) guard(CSS_GUARDS)
+      else {
+        sources.add(vitestPath(f))
+        guard(SOURCE_GUARDS)
+      }
+    } else if (isDesktopRelevant(f) && !isMetaInput(f)) {
+      full = true // cấu hình, script, tài nguyên, ảnh nghiệm thu… → chạy đủ
     }
   }
-  if (full) return { targets: [], full: true, relevant: true }
-  if (metaChanged) for (const t of META_TESTS) targets.add(vitestPath(APPS_DESKTOP + 'test/' + t))
-  if (quickChanged) targets.add(vitestPath(APPS_DESKTOP + 'test/quick.test.ts'))
-  return { targets: [...targets].sort(), full: false, relevant }
+  if (full) return { targets: [], full: true, related: false, relevant: true }
+  if (files.some(isMetaInput)) for (const t of META_TESTS) tests.add(vitestPath(APPS_DESKTOP + 'test/' + t))
+  if (files.includes('tools/ci/quick.mjs') || files.includes('tools/ci/quick.d.mts')) tests.add('test/quick.test.ts')
+  return { targets: [...sources, ...tests].sort(), full: false, related: sources.size > 0, relevant }
 }
 
 /** Tập mục tiêu pytest cho một lần đổi engine; `relevant=false` = không có tệp engine (bỏ qua). */
@@ -281,9 +317,9 @@ export function buildCommands(needs, files = []) {
   // Dựa vào tệp thật (eng.relevant), không vào needs.engine: input hỗn hợp không được mất engine/SQLite.
   if (eng.relevant) {
     if (!eng.full && eng.targets.length) {
-      cmds.push({ label: `engine (targeted: ${eng.targets.join(', ')})`, kind: 'uv', args: ['run', '--locked', 'pytest', ...eng.targets, '-q', '-n', '2'], cwd: engineCwd })
+      cmds.push({ label: `engine (targeted: ${eng.targets.join(', ')})`, kind: 'uv', args: ['run', '--locked', 'pytest', ...eng.targets, '-q', ...pytestWorkers()], cwd: engineCwd })
     } else {
-      cmds.push({ label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', '-n', '2'], cwd: engineCwd })
+      cmds.push({ label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', ...pytestWorkers()], cwd: engineCwd })
     }
     // Cần SQLite thì luôn đưa lệnh vào; thiếu kiem_thu.py → lệnh THẤT BẠI (không âm thầm bỏ qua).
     if (needsSqlite(files)) cmds.push(sqliteCmd)
@@ -293,9 +329,12 @@ export function buildCommands(needs, files = []) {
   const desk = desktopVitestTargets(files)
   if (desk.relevant) {
     if (!desk.full && desk.targets.length) {
-      cmds.push({ label: `desktop (targeted: ${desk.targets.length} tệp test)`, kind: 'pnpm', args: ['--filter', '@nexgraph/desktop', 'exec', 'vitest', 'run', ...desk.targets, '--maxWorkers', '2'], cwd: root })
+      // `related` không thấy test nào (tệp chỉ có kiểu) vẫn là hợp lệ; typecheck/CI kiểm phần đó.
+      const mode = desk.related ? ['related', '--run', '--passWithNoTests'] : ['run']
+      const label = desk.related ? 'desktop (test liên quan theo import)' : `desktop (targeted: ${desk.targets.length} tệp test)`
+      cmds.push({ label, kind: 'pnpm', args: ['--filter', '@nexgraph/desktop', 'exec', 'vitest', ...mode, ...desk.targets, ...vitestWorkers()], cwd: root })
     } else {
-      cmds.push({ label: 'desktop (vitest full)', kind: 'pnpm', args: ['--filter', '@nexgraph/desktop', 'exec', 'vitest', 'run', '--maxWorkers', '2'], cwd: root })
+      cmds.push({ label: 'desktop (vitest full)', kind: 'pnpm', args: ['--filter', '@nexgraph/desktop', 'exec', 'vitest', 'run', ...vitestWorkers()], cwd: root })
     }
   }
   return cmds
@@ -304,9 +343,9 @@ export function buildCommands(needs, files = []) {
 /** `pnpm test:full` (--all): đủ engine + SQLite + desktop + lint/typecheck/rules/licenses. */
 export function fullCommands() {
   return [
-    { label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', '-n', '2'], cwd: join(root, 'engine') },
+    { label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', ...pytestWorkers()], cwd: join(root, 'engine') },
     { label: 'SQLite (kiem_thu.py)', kind: 'uv', args: ['run', '--locked', 'python', '-X', 'utf8', '../design/database/kiem_thu.py'], cwd: join(root, 'engine') },
-    { label: 'desktop (vitest full)', kind: 'pnpm', args: ['--filter', '@nexgraph/desktop', 'exec', 'vitest', 'run', '--maxWorkers', '2'], cwd: root },
+    { label: 'desktop (vitest full)', kind: 'pnpm', args: ['--filter', '@nexgraph/desktop', 'exec', 'vitest', 'run', ...vitestWorkers()], cwd: root },
     { label: 'typecheck', kind: 'pnpm', args: ['typecheck'], cwd: root },
     { label: 'lint (ruff+mypy+biome)', kind: 'pnpm', args: ['lint'], cwd: root },
     { label: 'luật module (rules:strict)', kind: 'pnpm', args: ['rules:strict'], cwd: root },

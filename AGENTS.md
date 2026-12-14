@@ -17,6 +17,11 @@ Giao tiếp với người dùng bằng tiếng Việt, giữ thuật ngữ kỹ
 4. **Không tự mở app kiểm UI** (CDP / GUI automation) trừ khi người dùng yêu cầu.
 5. **CI GitHub Actions (`.github/workflows/ci.yml`):** push `main` tự hủy lượt cũ (`cancel-in-progress: true`) và chạy nhanh (`lint`, `module-rules`, `engine`×2, `desktop`×2, `audit`); Push `main` chỉ chạy bước nặng của phần bị đổi so với lượt xanh gần nhất. `package` chỉ chạy khi push tag `v*` hoặc chạy tay `workflow_dispatch`; `e2e` thêm lịch Chủ nhật, và kịch bản `@critical` (macOS + Windows) chặn `release`.
 
+**Viết test ở giai đoạn phát triển nhanh:**
+- Vẫn viết test cho logic, dữ liệu, hợp đồng IPC/API/MCP và bảo mật.
+- Không viết test chỉ để khoá câu chữ, bố cục hay CSS; giao diện còn đổi liên tục.
+- Bỏ hoặc đổi một tính năng, bước hay hộp thoại thì xoá hoặc sửa luôn test của nó trong cùng commit. Không giữ lại hành vi cũ chỉ để test xanh.
+
 ## Hàng rào kỹ thuật & Bảo mật (giữ cứng)
 
 - **Kho public:** tuyệt đối không đưa đường dẫn máy cá nhân, API key/bí mật hay tài liệu nội bộ vào repo.
@@ -27,6 +32,7 @@ Giao tiếp với người dùng bằng tiếng Việt, giữ thuật ngữ kỹ
 
 ## Lệnh kiểm thử nhanh
 
+- **Khi đang code:** `pnpm test:quick` (chọn test theo diff; máy yếu đặt `QUICK_WORKERS=2`). Trước khi push: `pnpm test:full`.
 - **Engine (trong `engine/`):**
   - 1 tệp: `env -u PYTHONPATH uv run --locked pytest tests/<đường-dẫn> -q`
   - Full: `env -u PYTHONPATH uv run --locked pytest -q -n auto`
