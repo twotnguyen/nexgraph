@@ -111,3 +111,22 @@ describe('CSS thanh thẻ workspace (I3)', () => {
     expect(checkLayout([...rules, ...override])).toEqual([])
   })
 })
+
+describe('CSS thẻ Kiến trúc: thanh điều khiển không đè nhau', () => {
+  const arch = read('../../features/architecture/archPattern.css')
+
+  it('hàng điều khiển nằm trong dòng chảy, không đặt nổi theo toạ độ cố định', () => {
+    const tools = /\.arch-tools\s*\{([^}]*)\}/.exec(arch)
+    expect(tools, 'cần rule .arch-tools').not.toBeNull()
+    expect(tools?.[1]).not.toMatch(/position\s*:\s*(absolute|fixed)/)
+    expect(tools?.[1]).toMatch(/flex-wrap\s*:\s*wrap/)
+  })
+
+  it('chú giải là một hàng riêng dưới sơ đồ', () => {
+    const positions = rules
+      .filter((rule) => /\.arch-canvas \.legend$/.test(rule.selector))
+      .map((rule) => rule.value('position'))
+      .filter(Boolean)
+    expect(positions).toEqual(['static'])
+  })
+})

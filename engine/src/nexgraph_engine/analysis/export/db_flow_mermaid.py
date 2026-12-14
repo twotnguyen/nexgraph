@@ -34,6 +34,10 @@ _TEXT = {
         "steps": "bước ẩn",
         "head_seq": "NexGraph: luồng truy cập dữ liệu (suy ra từ mã nguồn, không phải đặc tả)",
         "head_dfd": "NexGraph: sơ đồ luồng dữ liệu. Tác nhân suy ra từ loại điểm vào, tiến trình theo khối kiến trúc (suy ra)",
+        "head_dfd0": "NexGraph: sơ đồ luồng dữ liệu mức 0 (ngữ cảnh): toàn hệ thống và cơ sở dữ liệu. Tác nhân suy ra từ loại điểm vào",
+        "head_dfd2": "NexGraph: sơ đồ luồng dữ liệu mức 2 của «{name}»: mỗi tiến trình là một điểm vào (suy ra từ mã nguồn)",
+        "system": "Hệ thống",
+        "database": "Cơ sở dữ liệu ({n} bảng)",
         "cut": "đang hiện {a}/{b} tiến trình và {c}/{d} kho dữ liệu",
         "hidden": "còn ẩn {n} thông điệp",
     },
@@ -43,6 +47,10 @@ _TEXT = {
         "steps": "hidden steps",
         "head_seq": "NexGraph: data access flow (inferred from source code, not a specification)",
         "head_dfd": "NexGraph: data flow diagram. Actors inferred from entry kind, processes from architecture blocks (inferred)",
+        "head_dfd0": "NexGraph: level 0 (context) data flow diagram: the whole system and its database. Actors inferred from entry kind",
+        "head_dfd2": "NexGraph: level 2 data flow diagram of \"{name}\": each process is one entry point (inferred from source code)",
+        "system": "System",
+        "database": "Database ({n} tables)",
         "cut": "showing {a}/{b} processes and {c}/{d} data stores",
         "hidden": "{n} more messages hidden",
     },
@@ -116,10 +124,17 @@ def cap_dfd(dfd: dict[str, Any]) -> dict[str, Any]:
 
 
 def render_dfd_mermaid(dfd: dict[str, Any], *, lang: Literal["vi", "en"] = "vi") -> str:
-    """`DbDfd` → `flowchart LR` (đã áp `cap_dfd`)."""
+    """`DbDfd` (mức 0, 1 hoặc 2) → `flowchart LR` (đã áp `cap_dfd`)."""
     text = _TEXT[lang]
     view = cap_dfd(dfd)
-    lines = ["flowchart LR", f"    %% {_esc(text['head_dfd'])}"]
+    level = dfd.get("level", 1)
+    if level == 0:
+        head = text["head_dfd0"]
+    elif level == 2:
+        head = text["head_dfd2"].format(name=(dfd.get("parent") or {}).get("label") or text["root"])
+    else:
+        head = text["head_dfd"]
+    lines = ["flowchart LR", f"    %% {_esc(head)}"]
     if len(view["processes"]) < len(dfd["processes"]) or len(view["stores"]) < len(dfd["stores"]):
         cut = text["cut"].format(a=len(view["processes"]), b=len(dfd["processes"]), c=len(view["stores"]), d=len(dfd["stores"]))
         lines.append(f"    %% {_esc(cut)}")
@@ -130,10 +145,12 @@ def render_dfd_mermaid(dfd: dict[str, Any], *, lang: Literal["vi", "en"] = "vi")
         lines.append(f'    E{i}["{_esc(_EXTERNAL[lang][ext["kind"]])}"]')
     for i, proc in enumerate(view["processes"]):
         ids[proc["id"]] = f"P{i}"
-        lines.append(f'    P{i}(["{_esc(proc["label"] or text["root"])}"])')
+        fallback = text["system"] if proc["source"] == "system" else text["root"]
+        lines.append(f'    P{i}(["{_esc(proc["label"] or fallback)}"])')
     for i, store in enumerate(view["stores"]):
         ids[store["id"]] = f"S{i}"
-        lines.append(f'    S{i}[("{_esc(store["full_name"])}")]')
+        name = text["database"].format(n=dfd["stats"]["stores"]) if store["kind"] == "database" else store["full_name"]
+        lines.append(f'    S{i}[("{_esc(name)}")]')
     for entry in view["entries"]:
         lines.append(f"    {ids[entry['from']]} --> {ids[entry['to']]}")
     for flow in view["flows"]:
@@ -152,11 +169,15 @@ def export_flow_mermaid(
     tables: int,
     flow_id: int | None = None,
     out_dir: Path | None = None,
+    variant: str = "",
 ) -> dict[str, Any]:
-    """Cùng hình dạng kết quả với `export_db_schema` để giao diện dùng chung một luồng thông báo."""
+    """Cùng hình dạng kết quả với `export_db_schema` để giao diện dùng chung một luồng thông báo.
+
+    `variant` chỉ dành cho DFD ngoài mức 1 (`level0`, `level2-<tiến trình>`) để tệp mức khác nhau không đè lên nhau."""
     written: list[str] = []
     if out_dir is not None:
-        stem = f"{_slugify(project_name)}-flow-{flow_id}" if kind == "mermaid-seq" else f"{_slugify(project_name)}-dfd"
+        dfd_stem = f"{_slugify(project_name)}-dfd" + (f"-{_slugify(variant)}" if variant else "")
+        stem = f"{_slugify(project_name)}-flow-{flow_id}" if kind == "mermaid-seq" else dfd_stem
         out_path = Path(out_dir) / f"{stem}.mmd"
         with out_path.open("w", encoding="utf-8", newline="\n") as fh:
             fh.write(content)

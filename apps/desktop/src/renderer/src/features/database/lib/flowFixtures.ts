@@ -126,13 +126,15 @@ export function sampleDfd(over: Partial<DbDfd> = {}): DbDfd {
   return {
     status: 'ready',
     reason: null,
+    level: 1,
+    parent: null,
     externals: [
       { id: 'ext:route', kind: 'route', flows: 3, inferred: true },
       { id: 'ext:cli', kind: 'cli', flows: 1, inferred: true }
     ],
     processes: [
-      { id: 'proc:block:api', label: 'api', source: 'block', flows: 3, tables: 2, kinds: ['route'] },
-      { id: 'proc:dir:jobs', label: 'jobs', source: 'directory', flows: 1, tables: 1, kinds: ['cli'] }
+      { id: 'proc:block:api', label: 'api', source: 'block', flows: 3, tables: 2, kinds: ['route'], file: null, line: null },
+      { id: 'proc:dir:jobs', label: 'jobs', source: 'directory', flows: 1, tables: 1, kinds: ['cli'], file: null, line: null }
     ],
     stores,
     entries: [
@@ -146,6 +148,59 @@ export function sampleDfd(over: Partial<DbDfd> = {}): DbDfd {
       { id: 'proc:dir:jobs>db:public.audit_log:write', process: 'proc:dir:jobs', store: 'db:public.audit_log', direction: 'write', flows: 1, ops: ['W'], ref_count: 1, refs: [{ file: 'jobs/purge.py', line: 4 }], weak: false }
     ],
     stats: { flows_total: 5, flows_with_access: 4, flows_in_block: 3, processes: 2, stores: 3, externals: 2 },
+    ...over
+  }
+}
+
+/** DFD mức 0 mẫu: một hệ thống, một kho "cả CSDL" (3 bảng thật), tác nhân và hướng đọc/ghi gộp. */
+export function sampleDfdLevel0(over: Partial<DbDfd> = {}): DbDfd {
+  return {
+    status: 'ready',
+    reason: null,
+    level: 0,
+    parent: null,
+    externals: [
+      { id: 'ext:route', kind: 'route', flows: 3, inferred: true },
+      { id: 'ext:cli', kind: 'cli', flows: 1, inferred: true }
+    ],
+    processes: [{ id: 'proc:system', label: '', source: 'system', flows: 4, tables: 3, kinds: ['route', 'cli'], file: null, line: null }],
+    stores: [{ id: 'db:*', label: '', full_name: '', schema: null, kind: 'database' }],
+    entries: [
+      { from: 'ext:route', to: 'proc:system', flows: 3 },
+      { from: 'ext:cli', to: 'proc:system', flows: 1 }
+    ],
+    flows: [
+      { id: 'proc:system>db:*:read', process: 'proc:system', store: 'db:*', direction: 'read', flows: 2, ops: ['R'], ref_count: 2, refs: [{ file: 'src/repo.py', line: 10 }], weak: false },
+      { id: 'proc:system>db:*:write', process: 'proc:system', store: 'db:*', direction: 'write', flows: 2, ops: ['C', 'U'], ref_count: 2, refs: [{ file: 'src/repo.py', line: 2 }], weak: false }
+    ],
+    stats: { flows_total: 5, flows_with_access: 4, flows_in_block: 3, processes: 1, stores: 3, externals: 2 },
+    ...over
+  }
+}
+
+/** DFD mức 2 mẫu: tiến trình `api` chia thành hai điểm vào (route) kèm tệp và dòng khai báo. */
+export function sampleDfdLevel2(over: Partial<DbDfd> = {}): DbDfd {
+  return {
+    status: 'ready',
+    reason: null,
+    level: 2,
+    parent: { id: 'proc:block:api', label: 'api', source: 'block' },
+    externals: [{ id: 'ext:route', kind: 'route', flows: 2, inferred: true }],
+    processes: [
+      { id: 'proc:entry:2', label: 'place_order', source: 'entry', flows: 1, tables: 2, kinds: ['route'], file: 'src/app.py', line: 8 },
+      { id: 'proc:entry:3', label: 'list_orders', source: 'entry', flows: 1, tables: 1, kinds: ['route'], file: 'src/app.py', line: 13 }
+    ],
+    stores: [flowTable('orders'), flowTable('customers')],
+    entries: [
+      { from: 'ext:route', to: 'proc:entry:2', flows: 1 },
+      { from: 'ext:route', to: 'proc:entry:3', flows: 1 }
+    ],
+    flows: [
+      { id: 'proc:entry:2>db:public.orders:write', process: 'proc:entry:2', store: 'db:public.orders', direction: 'write', flows: 1, ops: ['C'], ref_count: 1, refs: [{ file: 'src/repo.py', line: 2 }], weak: false },
+      { id: 'proc:entry:2>db:public.customers:write', process: 'proc:entry:2', store: 'db:public.customers', direction: 'write', flows: 1, ops: ['U'], ref_count: 1, refs: [{ file: 'src/repo.py', line: 6 }], weak: false },
+      { id: 'proc:entry:3>db:public.orders:read', process: 'proc:entry:3', store: 'db:public.orders', direction: 'read', flows: 1, ops: ['R'], ref_count: 1, refs: [{ file: 'src/repo.py', line: 10 }], weak: false }
+    ],
+    stats: { flows_total: 5, flows_with_access: 2, flows_in_block: 2, processes: 2, stores: 2, externals: 1 },
     ...over
   }
 }

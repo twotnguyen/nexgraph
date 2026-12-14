@@ -3,7 +3,7 @@
 - **Ngày lập kế hoạch:** 2026-12-12
 - **Nhánh gốc tham chiếu:** `main` (`7bcaf42`)
 - **Tiếp nối:** PR-3 của kế hoạch 2026-12-11 (đã hoàn thành: SQLite v9, canvas ERD, DB↔Code, chẩn đoán, xuất offline). Tệp kế hoạch cũ đã bị xoá ở `7bcaf42`, xem lại bằng `git show 7bcaf42^:docs/plans/2026-12-11-nang-cap-ux-kien-truc-database-ai-advisor.md`.
-- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7), PR-B (#204, mục 10.8), PR-C1 (#205, kèm sửa giao diện #206, mục 10.9) và PR-C2 (#207, mục 10.10) đã merge; PR-D đã triển khai (mục 10.11)**; PR-E chưa bắt đầu. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
+- **Trạng thái:** đã qua 4 lần tự rà soát. **PR-0 (#202, mục 10.6), PR-A (#203, mục 10.7), PR-B (#204, mục 10.8), PR-C1 (#205, kèm sửa giao diện #206, mục 10.9) và PR-C2 (#207, mục 10.10) và PR-D (#208, mục 10.11) đã merge; PR-E (#211, mục 10.12) cùng hai sửa giao diện #209 và #210 đã merge; PR-F (#212, mục 10.13) đo lại cổng 10.5 và đóng các việc nhỏ; #213 (mục 10.14) sửa độ phủ mẫu "dịch vụ nền dùng chung"; PR-G (mục 10.15) đóng nốt mọi việc còn lại: DFD ba mức, luật chuẩn hoá 2NF/3NF, bỏ qua schema nền tảng, mẫu liên kết mã qua biến/hằng/thuộc tính, đo dự án trên 1000 luồng và kiểm Mermaid bằng bộ phân tích thật**. Mọi hạng mục của kế hoạch đã xong; những gì cố ý không làm được liệt kê ở cuối mục 10.15. Số liệu ở mục 4.4 và 10 đo trên `graph.db` và mã nguồn thật của 2 dự án mẫu (chỉ đọc).
 
 ---
 
@@ -519,7 +519,7 @@ Kết quả:
 | Đi DFD | Đạt cổng Sequence **và** ≥ 70% luồng chạm bảng có điểm vào thuộc khối kiến trúc, tính **gộp** các dự án | 26/26 và 3/5 → 29/31 = 94% | **Dự kiến đạt**; riêng PharmaAssis 60%, nên giữ nhánh rơi về thư mục cấp 1 |
 | Dừng | Nếu đo lại sau PR-0 không đạt | | Bỏ Sequence và DFD, chuyển sang PR-E; PR-A, B, C1 không bị ảnh hưởng |
 
-Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mục lại**; các con số trên là ước lượng từ bản thử.
+Cổng vẫn phải **đo lại sau khi PR-0 được merge và lập chỉ mục lại**; các con số trên là ước lượng từ bản thử. **Đã đo lại ở mục 10.13: cả ba cổng đạt.**
 
 ### 10.6. Kết quả PR-0 đã triển khai (nhánh `feat/db-code-link-coverage`)
 
@@ -731,7 +731,7 @@ Mở Inspector ở cửa sổ 1600×1000 và thu cửa sổ về 1000×700: bả
 
 1. **Tên định dạng xuất `mermaid-seq` / `mermaid-dfd`** và hai tuỳ chọn `flow_id`, `full` trên đường `export-html` sẵn có, thay vì thêm endpoint ghi tệp thứ hai.
 2. **Danh sách luồng + sơ đồ một luồng tải riêng** (`access-flows` rồi `access-flows/{id}`): danh sách không mang theo hàng nghìn thông điệp; khung sơ đồ có lỗi/tải riêng nên danh sách vẫn dùng được khi một luồng hỏng.
-3. **DFD không có cấp độ chi tiết**: chỉ một mức, 12 tiến trình × 24 kho, thay vì cây DFD nhiều cấp mà mục 3 gợi ý; DFD cần cho đồ án thường là mức ngữ cảnh/mức 1.
+3. **DFD không có cấp độ chi tiết**: chỉ một mức, 12 tiến trình × 24 kho, thay vì cây DFD nhiều cấp mà mục 3 gợi ý; DFD cần cho đồ án thường là mức ngữ cảnh/mức 1. ~~Chưa làm~~ **Đã làm ở mục 10.15**: mức 0 (ngữ cảnh), mức 1 và mức 2 (chia một tiến trình thành các điểm vào).
 4. **Sơ đồ co theo bề rộng khung nhưng không dưới 80%**, hẹp hơn thì cuộn ngang (phát hiện khi chạy app thật, xem dưới).
 5. **Lỗi mã luồng không hợp lệ** ở IPC là `UserError('bad_param')` để bản tiếng Anh dịch được (test `ipc-errors` bắt được lúc đầu).
 
@@ -751,3 +751,230 @@ Mở Inspector ở cửa sổ 1600×1000 và thu cửa sổ về 1000×700: bả
 6 lỗi console đều là cảnh báo nạp phông `data:` của app, không liên quan.
 
 **Chưa kiểm / còn lại:** (a) thông báo xuất (toast) **không tự tắt** và nằm đè lên thanh chọn chế độ cho tới khi bấm ×; hành vi có từ trước (thấy lại khi tự động hoá), chưa đổi trong PR này. (b) Chưa thử với dự án thật có hàng nghìn luồng (giới hạn 1000 luồng và phân trang mới được test bằng dữ liệu giả). (c) DFD vẫn một mức; nếu sinh viên cần cây DFD nhiều cấp thì thêm sau. (d) Cổng 10.5 (độ phủ liên kết trên hai dự án mẫu thật) vẫn chưa đo lại.
+
+### 10.12. Kết quả PR-E (nhánh `feat/db-stats-uml`)
+
+**Mục tiêu:** bốn việc nhỏ của PR cuối (tuỳ chọn): **Thống kê** (thêm vào nhóm Tài liệu), **UML class** (thêm vào nhóm Cấu trúc, ngay sau ERD khái niệm), hai **luật chuẩn hoá mức `info`** trong Chẩn đoán, và nút **"Vừa đọc được"** trên các sơ đồ canvas. Thanh chọn nay có **11 chế độ**. Không thêm endpoint, kênh IPC hay công cụ MCP, không đổi schema SQLite, không phải lập chỉ mục lại.
+
+| Lớp | Cách làm |
+|---|---|
+| Engine | [`analysis/db/normalization.py`](../../engine/src/nexgraph_engine/analysis/db/normalization.py): hai luật `repeating_columns` và `non_atomic_column`, nối vào `get_db_diagnostics` (`service.py`). `advisor/signals.py` **loại hai luật này** khỏi bộ tín hiệu (hằng `NORMALIZATION_RULES`) nên điểm CSDL, số vấn đề, độ ưu tiên gợi ý của advisor **không đổi** |
+| Hợp đồng | `DbDiagnosticRule` thêm 2 giá trị; không kênh IPC mới nên mock `installNexgraph` không đổi |
+| Thống kê | `lib/statsView.ts` (hàm thuần) + `modes/StatsMode.tsx`; tính hoàn toàn ở renderer từ `schema` mà vỏ đã tải, **không gọi thêm engine** |
+| UML class | `modes/UmlClassMode.tsx`, `UmlClassNode.tsx`, `lib/umlLayout.ts`. **Dùng chung mô hình khái niệm** của PR-B (thực thể, quan hệ, bản số, bảng trung gian N-N), tra kiểu cột từ `schema`. Phần tải, lọc, giới hạn 150, bố cục ELK và kéo thả nút được tách thành hook `lib/useConceptualCanvas.ts` dùng chung với ERD khái niệm (`ConceptualErdMode` chuyển sang dùng hook, hành vi không đổi); `ConceptualRelEdge` có cờ `notation` (`erd` | `uml`) |
+| Vừa đọc được | `ReadableTrigger.tsx` (cùng kiểu `FitTrigger`) + `lib/readableView.ts` (hàm thuần); nút ở vỏ `DatabaseView`, hiện cùng "Vừa khung" ở mọi chế độ canvas (ERD vật lý, ERD khái niệm, UML class, Phụ thuộc) |
+
+**Quy tắc đã cài (và test):**
+
+- **Luật chuẩn hoá là gợi ý học tập, không phải lỗi.** `repeating_columns`: từ hai cột cùng tên gốc (từ 3 chữ cái, không phân biệt hoa thường) và chỉ khác số thứ tự 1-2 chữ số (`phone1, phone2`, `address_1, address_2`); `sha256, sha512` không tính vì số quá dài. `non_atomic_column`: kiểu JSON/JSONB, mảng (`text[]`, `Array<…>`, `simple-array`), `hstore`, `SET(…)`. Mỗi nhóm một chẩn đoán, mức `info`, lời giải thích nói rõ "theo tên/kiểu cột, không phải lỗi" và **khi nào giữ nguyên vẫn hợp lý**. Bỏ qua view và collection (tài liệu lồng nhau là thiết kế bình thường). `SourcePolicy` áp như các luật khác (bảng bị chặn không sinh gợi ý).
+- **Advisor không bị ảnh hưởng.** Nếu không loại, mỗi dự án có cột JSON sẽ tự nhiên bị tính thêm "vấn đề CSDL", đổi điểm và có thể bật gợi ý "schema_evolution" (≥ 2 vấn đề) hay nâng lên P1 (≥ 5). Test `test_advisor_does_not_count_normalization_hints_as_database_issues` giữ điều này.
+- **Thống kê tính trên bảng đang lọc.** Bảng đứng riêng nghĩa là "không nối với bảng nào *trong phạm vi đang xem*" (ghi rõ ở tiêu đề và chú thích), vì lọc hẹp có thể làm một bảng trông đứng riêng. Số bảng khác nhau trỏ tới (fan-in) và đi tới (fan-out) đếm theo **bảng** (khoá ngoại ghép chỉ tính một lần), tự tham chiếu không tính; view chỉ vào tổng quan chứ không vào xếp hạng; mỗi bảng xếp hạng tối đa 10 dòng kèm "Hiện N/M bảng" khi cắt. Thanh ngang HTML một màu mực, bảng đang chọn dùng màu nhấn; bấm tên bảng mở Inspector.
+- **UML class không bịa ra thứ CSDL không có.** Tên lớp = tên bảng; thuộc tính = cột kèm kiểu (`+ id : uuid {PK}`); khoá ngoại **không lặp thành thuộc tính** mà là đường kết hợp (như ERD khái niệm); kiểu `unknown` để trống; **không có ngăn phương thức** và chú giải nói thẳng điều đó. Bội số theo ký pháp UML: `1`, `0..1`, `*`. Tiền kiểu `«table»` / `«view»`. Bảng trung gian N-N vẫn thu thành một đường nét đứt "suy ra". Mỗi lớp tối đa 8 thuộc tính rồi "+ N thuộc tính nữa". Giới hạn 150 lớp và xem vùng lân cận của lớp đang chọn giống ERD khái niệm.
+- **"Vừa đọc được" khác "Vừa khung"**: phóng tới ít nhất **0,9** (nếu đang phóng to hơn thì giữ, trần 2) rồi đưa **bảng đang chọn** vào giữa khung; chưa chọn thì lấy **bảng nhiều quan hệ nhất** (hoà thì bảng đứng trước); khung nhóm schema không bao giờ là đích. Tính theo **toạ độ tuyệt đối** vì bảng nằm trong nhóm schema có toạ độ tương đối. Chỉ phản ứng khi bấm nút (đổi sang chế độ canvas khác không tự phóng).
+
+**Khác với plan (đều có lý do):**
+
+1. **Thống kê không dùng engine**: mọi số liệu suy ra được từ `schema` đã có, nên không thêm endpoint. Đổi lại phạm vi là bảng đang lọc, không phải toàn dự án (đã ghi rõ trên giao diện).
+2. **UML class ngang hàng ERD khái niệm về dữ liệu**, chỉ khác cách vẽ. Plan ở mục 3 đã ghi "trùng nhiều với ERD khái niệm"; lợi ích thật là kiểu dữ liệu từng cột, tiền kiểu và ký pháp bội số của UML. Chưa có xuất Mermaid `classDiagram`.
+3. **Luật chuẩn hoá chỉ có hai luật** (nhóm cột lặp, cột nhiều giá trị). Các luật khó hơn (phụ thuộc hàm riêng phần cho 2NF, bắc cầu cho 3NF) cần dữ liệu thật hoặc suy luận về nghiệp vụ nên không làm bằng heuristic để khỏi gợi ý sai. ~~Chưa làm~~ **Đã làm ở mục 10.15** theo dạng chỉ gợi ý `info`, đòi hai bằng chứng độc lập (khoá ngoại và tiền tố cột trùng thuộc tính của bảng đích), không suy luận nghiệp vụ.
+4. **Thanh chú giải UML được rút gọn** sau khi chạy app thật (gộp ba chú thích bản số thành một, câu chữ ngắn hơn) vì bản đầu chiếm quá nhiều chỗ của khung vẽ.
+
+**Kiểm chứng:** engine `test_db_normalization.py` (6 test: nhóm cột lặp cần hai số khác nhau và tên gốc thật; các tên trông giống nhưng không tính như `sha256, sha512, a1, a2, id1, id2, phone01`; kiểu JSON/mảng/tập không bắt nhầm `text`, `subset`; mỗi nhóm một chẩn đoán `info`, bỏ view và collection; qua `get_db_diagnostics` và `SourcePolicy`; advisor không đếm) và `test_db_analysis.py` (+1 luật trong fixture). Desktop: `lib/readableView`, `ReadableTrigger`, `lib/statsView`, `lib/umlLayout`, `UmlParts`, `DatabaseView.statsuml.test.tsx` (13 test: tổng quan, xếp hạng, chọn bảng, lọc và trạng thái rỗng, lớp UML và kiểu cột, giới hạn 150 và kéo lớp liền kề vào, lỗi + thử lại, nút Vừa đọc được ở ba chế độ canvas và vắng mặt ở chế độ tài liệu, gợi ý `info` trong Chẩn đoán), cộng cập nhật `DatabaseView.docs.test.tsx` và `dbModes.test.ts` (11 chế độ). Tổng cộng 54 test renderer và 6 test engine mới.
+
+**Kiểm đột biến:** 31 đột biến (9 engine, 22 renderer): số thứ tự dài vẫn là nhóm lặp, một cột cũng là nhóm lặp, view bị gợi ý, mảng `[]` không bắt, tên gốc quá ngắn, hoa thường, gợi ý không vào chẩn đoán, advisor vẫn đếm, sai mức độ; phóng thu nhỏ, bỏ qua bảng chọn, khung nhóm làm đích, phóng ngay khi gắn, toạ độ tương đối, tự tham chiếu vào fan-in, xếp hạng giữ giá trị 0, view tính vào bảng, khoá ngoại ghép đếm đôi, trung bình chia cho cả view, bản số UML không đổi (hai kiểu), dây UML dùng ký pháp ERD, không dùng kiểu cột, in `unknown`, không cắt 8 dòng, nút hiện ở chế độ tài liệu, UML không nhận `readableSeq`, Thống kê thành chế độ canvas, mất giới hạn 150 khi chọn, tra kiểu bằng bảng rỗng, không cắt top 10. **Lần đầu 1 đột biến sống sót** (mất việc lấy lân cận khi vượt 150 lớp): đó là khoảng trống test có từ PR-B ở ERD khái niệm, nay hook dùng chung có test cho UML (150 lớp, chọn lớp kéo `Zx` đang bị ẩn vào, đẩy lớp cuối ra) nên bị bắt.
+
+**Cả bộ test trên Windows cục bộ:** engine 2004 đạt, 12 lỗi quen thuộc (3 `test_graphify_import`, 2 `test_pr2b_reliability_and_locks`, 7 `test_check_version_script`). Desktop 2464 đạt, 20 lỗi: 16 lỗi quen thuộc do Windows không cho tạo symlink (EPERM) ở 9 tệp, và 4 lỗi chỉ hết giờ khi chạy song song (`DatabaseView.test` 1, `git-history` 1, `git-permalink` 2); chạy riêng 55/55 đều xanh. `pnpm typecheck`, `pnpm lint` (Biome `--error-on-warnings`, ruff, mypy), `pnpm rules:strict` (0 vi phạm) và `check-licenses` xanh; `CHECK_I18N=1` các test `keys`, `plural` xanh.
+
+**Đã kiểm bằng app Electron thật** (dữ liệu tạm, không mở thư mục mã nguồn): dự án mẫu 16 bảng, thêm bảng `contacts` (`phone1, phone2, address_1, address_2`, cột `JSON`, cột `TEXT[]`) và hai bảng không khoá chính. Thống kê ra **16 bảng, 45 cột, 15 khoá ngoại, 2,8 cột/bảng, 2 bảng không khoá chính, 2 bảng đứng riêng**, khớp lược đồ; `contacts` (8 cột) đứng đầu, `customers` và `orders` được tham chiếu nhiều nhất. UML class vẽ 15 lớp (`order_items` thu thành đường N-N), bản số chỉ có `1`, `0..1`, `*`, kiểu cột đúng (`+id : INTEGER {PK}`, `+tags : TEXT[]`). "Vừa khung" cho zoom **0,37** (16 bảng, chữ vài pixel), "Vừa đọc được" đưa zoom lên **0,9** và đặt `shipment_items` (đang chọn) hoặc `payments` (UML) vào giữa; chưa chọn thì tới bảng nhiều quan hệ nhất. Chẩn đoán liệt kê `nhóm cột lặp «phone»`, `«address»` và "cột chứa nhiều giá trị (JSON hoặc mảng)" ở cuối danh sách. 6 lỗi console đều là cảnh báo nạp phông `data:` của app, không liên quan.
+
+**Chưa kiểm / còn lại:** (a) chưa thử với lược đồ NestJS/Prisma thật; luật chuẩn hoá dựa vào tên và kiểu cột nên kết quả phụ thuộc cách engine đọc kiểu của từng nguồn (SQL, Prisma, ORM). (b) Chưa có xuất Mermaid `classDiagram` cho UML. (c) Thanh chú giải UML vẫn xuống khoảng bốn dòng khi mở Inspector (cửa sổ 1600×1000 có Trợ lý AI), lấy bớt chiều cao khung vẽ. (d) Thông báo xuất vẫn không tự tắt (có từ trước, xem 10.11).
+
+### 10.13. Kết quả PR-F (nhánh `feat/db-plan-closeout`): đo lại cổng và đóng các việc còn thiếu
+
+**Mục tiêu:** sau khi PR-0 đến PR-E đã merge, PR này (1) đo lại cổng đi/dừng của mục 10.5 trên dự án thật, (2) thử các tính năng trên lược đồ NestJS/Prisma và Supabase thật, (3) đóng các việc nhỏ mà 10.11 và 10.12 còn ghi: thông báo xuất không tự tắt, thiếu đường sao chép cho UML và Thống kê, chú giải UML còn quá cao. Chỉ sửa renderer; không đổi engine, API, kênh IPC hay dữ liệu.
+
+**Đo lại cổng 10.5** (engine ở `main` sau PR-E; mỗi dự án được sao chép sang thư mục tạm, bỏ `node_modules`/`.git`/`dist`, lập chỉ mục vào `graph.db` tạm, không ghi gì vào dự án gốc):
+
+| Dự án | Bảng | Bảng có liên kết mã | Luồng | Luồng chạm bảng | Điểm vào thuộc khối kiến trúc |
+|---|---|---|---|---|---|
+| `ecommerce-backend-nestjs` | 20 | 18 (90%) | 169 | 38 | 38/38 |
+| `VoDong_PharmaAssis` | 100 | 19 (19%) | 36 | 5 | 3/5 (60%) |
+| `demo_ecommerce_prisma` | 19 | 2 (11%) | 150 | 2 | 2/2 |
+| Dự án thứ ba (Supabase/Postgres) | 79 | 56 (71%) | 325 | 211 | 211/211 |
+| `filmvodong` | 0 | không có CSDL (giao diện Vite) | 1 | 0 | |
+| `XIANGQI` | 0 | không có lược đồ SQL/ORM được nhận ra | 58 | 0 | |
+
+- **CRUD (≥ 50% bảng của `ecommerce-backend-nestjs`): 18/20 = 90%, đạt**, đúng bằng số đo ở 10.6.
+- **Sequence (≥ 3 luồng chạm bảng ở ≥ 2 dự án): 38, 5 và 211 luồng ở ba dự án, đạt.** Dự án thứ ba mà 10.6 còn thiếu nay đã có (Supabase, lập chỉ mục lần đầu).
+- **DFD (≥ 70% luồng chạm bảng có điểm vào thuộc khối): gộp 254/256 = 99%, đạt**; riêng PharmaAssis vẫn 60% nên giữ nhánh rơi về thư mục cấp 1.
+- **Hai kết quả thấp, không làm hỏng cổng nhưng đáng biết.** `demo_ecommerce_prisma` chỉ nối được 2/19 bảng vì các dịch vụ kế thừa `PrismaBaseService<'cartItem'>` và gọi `this.client.findUnique(...)`, trong đó `client` trả về `prismaService[this.model]`: tên model nằm ở tham số kiểu và đối số `super(...)` chứ không nằm ở chỗ gọi, nên bộ nhận diện dựa trên `<đối tượng>.<model>.<thao tác>` không thấy. Đây là mẫu "dịch vụ nền dùng chung" rất phổ biến ở NestJS; chưa làm trong PR này vì cần thêm một luật nhận diện riêng cho engine. `VoDong_PharmaAssis` chỉ chạm 19/100 bảng; chưa điều tra xem phần còn lại là bảng thật sự không được mã dùng hay là mẫu truy cập chưa được nhận ra.
+
+**Luật chuẩn hoá `info` (mục 10.12) trên lược đồ thật:** bốn dự án có lược đồ cho 2, 4, 2 và 16 gợi ý, **toàn bộ là `non_atomic_column`** (cột JSON/JSONB như `metadata`, `audit` hay tải trọng thanh toán) và **không có gợi ý `repeating_columns` nào**, nên không thấy dương tính giả. Một hạn chế: ở dự án Supabase, ít nhất 9 trong 16 gợi ý là bảng của schema `auth` do nền tảng quản lý, người dùng không sửa được. Gợi ý chỉ ở mức `info` và lọc bỏ được bằng bộ lọc schema, nên giữ nguyên; nếu gây phiền thì có thể bỏ qua các schema do nền tảng quản lý ở một PR sau.
+
+**Việc đã làm (chỉ renderer):**
+
+| Việc | Cách làm |
+|---|---|
+| Xuất UML thành Mermaid | `lib/umlMermaid.ts`: `classDiagram`, lớp `<<table>>`/`<<view>>`, thuộc tính `+kiểu tên` (khoá chính thêm `PK`), đường nối `Cha "1" -- "*" Con : cột` và N-N nét đứt `A "*" .. "*" B`. In **đủ cột** (canvas cắt 8 dòng chỉ để đọc được), đúng các lớp đang hiện sau lọc. Định danh được làm sạch cho Mermaid (`NUMERIC(10,2)` thành `NUMERIC_10_2`, `TEXT[]` thành `TEXT_array`), tên gốc giữ làm nhãn; trùng tên khác schema được tách; đường nối tới lớp bị lọc bỏ qua. Nút **Sao chép Mermaid** nằm trong chú giải UML |
+| Sao chép Thống kê | `lib/statsMarkdown.ts` + `lib/statsSections.ts` (một bộ tiêu đề, ghi chú, câu "trống" dùng chung cho màn hình và Markdown): bảng chỉ số, mỗi thẻ một đề mục, giữ giới hạn top 10 kèm "Hiện x/y bảng.". Nút **Sao chép Markdown** ở đầu góc nhìn, theo phạm vi đang lọc |
+| Thông báo xuất tự tắt | Thông báo thành công và thông tin tự tắt sau **10 giây**; **thông báo lỗi không tự tắt**; rê chuột hoặc đưa tiêu điểm bàn phím vào thì tạm dừng, rời ra thì chạy lại, nên kịp bấm "Mở thư mục" hay "Sao chép nội dung" |
+| Chú giải UML gọn hơn | Bỏ câu thừa, giải thích bội số chuyển sang tooltip, nhãn nút tự đổi thành "Đã sao chép Mermaid" thay vì thêm một dòng trạng thái |
+| **Sửa lỗi có sẵn:** menu Xuất bị Inspector che | Thanh công cụ có `z-index: 6` còn Inspector `8`, mà menu Xuất nằm trong thanh công cụ, nên khi Inspector đang mở (đã chọn một bảng) thì menu hiện sau Inspector và **không bấm được**. Nay thanh công cụ là `20` (vẫn thấp hơn thông báo `35`). Lỗi này lộ ra khi chạy app thật để thử thông báo tự tắt |
+
+**Khác với plan (đều có lý do):** (1) Mermaid `classDiagram` là **sao chép vào clipboard**, không ghi tệp qua menu xuất như `erDiagram`: toàn bộ dữ liệu đã có ở renderer nên không cần kênh IPC hay endpoint mới. (2) Chưa chạy bộ phân tích Mermaid thật trên kết quả: bản nhúng trong repo không có, và việc nạp thư viện Mermaid từ mạng để thử bị từ chối trong môi trường làm việc; cú pháp bám đúng tài liệu Mermaid (`class A["nhãn"] {…}`, `A "1" -- "*" B : nhãn`, `..` cho nét đứt) nhưng **chưa được máy xác nhận**; nếu dán vào Mermaid mà lỗi thì sửa ở `umlMermaid.ts` kèm test.
+
+**Kiểm chứng:** `lib/umlMermaid.test.ts` (15 test: làm sạch kiểu và tên, bản số cha/con đúng phía, N-N nét đứt, đủ cột, kiểu chưa biết, tên lạ/trùng/bắt đầu bằng số, nháy kép, nhãn có dấu hai chấm, đường nối tới lớp bị lọc), `lib/statsMarkdown.test.ts` (8 test: bảng chỉ số, xếp hạng, danh sách, thẻ rỗng, cắt top 10, escape `|`), `DatabaseView.statsuml.test.tsx` (+11 test: sao chép Markdown/Mermaid, theo phạm vi lọc, clipboard bị chặn; thông báo tự tắt, dừng khi rê chuột và khi có tiêu điểm, lỗi không tự tắt, thông báo sau không kẹt ở trạng thái tạm dừng) và `dbModeBar.css.test.ts` (+3 test thứ tự chồng lớp). **Kiểm đột biến: 29 đột biến (28 logic và 1 CSS), bắt được hết.**
+
+**Cả bộ test trên Windows cục bộ:** desktop 2502 đạt, 26 lỗi: 16 lỗi quen thuộc do Windows không cho tạo symlink (EPERM; chạy riêng vẫn lỗi như cũ) và 10 lỗi hết giờ chỉ khi chạy song song toàn bộ (9 tệp, `DatabaseView.test` và các test git; chạy riêng 111/111 xanh). Engine không đổi nên giữ kết quả 10.12 (2004 đạt, 12 lỗi quen thuộc của Windows). `pnpm typecheck`, `pnpm lint` (Biome `--error-on-warnings`, ruff, mypy), `pnpm rules:strict` (0 vi phạm) và `CHECK_I18N=1` các test `keys`, `plural` xanh.
+
+**Đã kiểm bằng app Electron thật** (dữ liệu tạm, không mở thư mục mã nguồn): Sao chép Mermaid ra 89 dòng bắt đầu bằng `classDiagram`; Sao chép Markdown của Thống kê ra 81 dòng; thông báo xuất **tự tắt sau 10,2 giây**, rê chuột 12 giây thì **vẫn còn**, rời chuột thì tắt sau 10,2 giây; menu Xuất bấm được khi Inspector đang mở (trước khi sửa thì bị che). Chú giải UML cao **67px (2 dòng) khi không mở Inspector và 90px (3 dòng) khi mở Inspector và Trợ lý AI**, trước đó 112px (4 dòng). 6 lỗi console đều là cảnh báo nạp phông `data:` có sẵn.
+
+**Còn lại sau PR này:** (a) ~~luật nhận diện mẫu "dịch vụ nền dùng chung" (`PrismaBaseService<'model'>`)~~ **đã làm ở mục 10.14**: `demo_ecommerce_prisma` 2/19 → 19/19 bảng và `ecommerce-backend-nestjs` 18/20 → 20/20; Supabase và PharmaAssis giữ nguyên; (b) kiểm cú pháp Mermaid bằng bộ phân tích thật; (c) chưa thử dự án có hơn 1000 luồng (lớn nhất đã thử: 325 luồng); (d) DFD nhiều cấp và luật chuẩn hoá 2NF/3NF vẫn chưa làm theo đúng quyết định ở 10.11 và 10.12 (cần thêm dữ liệu thật hay suy luận nghiệp vụ, heuristic dễ gợi ý sai); (e) có thể bỏ qua các schema do nền tảng quản lý (như `auth` của Supabase) khỏi luật chuẩn hoá. **Cả (b) đến (e) và việc điều tra `VoDong_PharmaAssis` đã xong ở mục 10.15.**
+
+### 10.14. Kết quả sửa độ phủ mẫu "dịch vụ nền dùng chung" (nhánh `feat/db-link-shared-base-service`)
+
+**Mục tiêu:** đóng việc "Còn lại (a)" của 10.13: `demo_ecommerce_prisma` chỉ nối 2/19 bảng vì các dịch vụ kế thừa `PrismaBaseService<'cartItem'>` rồi gọi `this.client.findUnique(...)`, tên model nằm ở khai báo lớp chứ không ở chỗ gọi. Chỉ sửa engine ([`code_links.py`](../../engine/src/nexgraph_engine/indexing/db/code_links.py)); không đổi schema v9, `loai_con`, API hay renderer. Dự án đã lập chỉ mục phải **lập chỉ mục lại** để có cạnh mới.
+
+| Bước | Cách làm trong mã |
+|---|---|
+| Thu dữ kiện lớp | Khi quét mỗi tệp TS/JS, `_collect_class_facts` ghi cho từng lớp: lớp nền (`extends X`), **model** (tham số kiểu đầu tiên là một chuỗi đơn `<'cartItem'>`, hoặc đối số thứ hai là chuỗi đơn của `super(prismaService, 'cartItem')`), các getter trả về `...[this.<trường>]`, thành viên do chính lớp khai báo, và các lời gọi `this.<accessor>.<thao tác>(` (kể cả khi `.thao_tác(` xuống dòng). Phạm vi lớp lấy từ nút `class` của đồ thị (RB22), không tự đếm ngoặc |
+| Tìm getter delegate | Getter của lớp nền có thân chứa `[this.<trường>]` (vd `get client() { return this.prismaService[this.model]; }`, `get extended() { return this.prismaService.extended[this.model]; }`) là accessor. Tên **không** hard-code: dự án mẫu có cả `client` lẫn `extended`, và `extended` mới là accessor dùng nhiều nhất. Đi ngược chuỗi kế thừa tối đa 6 bậc |
+| Gán model | Sau khi đã quét xong mọi tệp (lớp nền có thể nằm sau lớp con), mỗi lời gọi `this.<getter>.<thao tác>(` trong lớp khai báo model được nối tới bảng ứng với model đó bằng đúng bảng tra tên của đường A (`'cartItem'` ↔ `CartItem`, `'productVariant'` ↔ `product_variants`); đọc/ghi phân loại bằng `_READ_OPS`/`_WRITE_OPS` như các luật có sẵn nên CRUD (`classify_write_ops`) dùng lại được |
+| Độ tin cậy | `INFERRED`, điểm **0,6** khi lớp nền có trong dự án và có getter delegate (bằng chứng cấu trúc); **0,5** khi lớp nền nằm ngoài dự án (thư viện) và chỉ đoán theo tên quen thuộc `client`/`delegate`. Cả hai dưới ngưỡng 0,8 nên màn hình CRUD và Sequence đánh dấu `~` ("suy ra từ tên, chắc chắn thấp") |
+| Không đoán | Không nối khi: lớp không kế thừa; model không ứng với bảng nào; tham số kiểu là hợp (`'a' \| 'b'`) hoặc tham số chưa gán (`<K>`); hai nơi khai báo hai model khác nhau; lớp nền **có trong dự án nhưng không có getter delegate** (`this.client` là thứ khác, vd HTTP client); lớp tự khai báo `client` (tham số `private readonly client: HttpClient`, hay `this.client = ...`); accessor không phải getter của lớp nền; thao tác không phải đọc/ghi (`$transaction`, `get`, `toString`); lời gọi nằm ngoài lớp khai báo model; dòng comment |
+
+**Đo trước/sau** (cùng bộ đo `measure.py` của 10.13; mỗi dự án được sao chép sang thư mục tạm, bỏ `node_modules`/`.git`/`dist`, lập chỉ mục vào `graph.db` tạm; "trước" chạy với `code_links.py` của `main`, "sau" với nhánh này):
+
+| Dự án | Bảng có liên kết mã | Cạnh đọc / ghi | Luồng chạm bảng | Điểm vào thuộc khối kiến trúc |
+|---|---|---|---|---|
+| `demo_ecommerce_prisma` | 2/19 (11%) → **19/19 (100%)** | 0 / 5 → **78 / 76** | 3/173 → **141/173** | 3/3 → 141/141 |
+| `ecommerce-backend-nestjs` | 18/20 → **20/20** | 34 / 57 → **121 / 108** | 38/169 → **144/169** | 38/38 → 144/144 |
+| Dự án Supabase/Postgres | 56/79 → 56/79 | 373 / 222, không đổi | 211/325, không đổi | 211/211 |
+| `VoDong_PharmaAssis` | 19/100 → 19/100 | 19 / 29, không đổi | 5/36, không đổi | 3/5 |
+
+Hai dự án không dùng mẫu này (Supabase, PharmaAssis) **giữ nguyên từng con số**, nên luật không sinh cạnh ngoài ý muốn. **Độ chính xác trên hai dự án có mẫu:** mọi cạnh điểm 0,6 (149 ở `demo_ecommerce_prisma`, 138 ở `ecommerce-backend-nestjs`) được soát bằng script: dòng bằng chứng đều là `this.client.<op>(` hoặc `this.extended.<op>(`, nằm đúng dịch vụ của bảng tương ứng; không có cạnh sai.
+
+**Kiểm chứng:** [`test_db_code_links_shared_service.py`](../../engine/tests/indexing/test_db_code_links_shared_service.py) (14 test): khớp (kiểu tham số + `super(...)`, cả getter `client` và `extended`, `'cartItem'` ↔ `CartItem`, `"Cart"` viết hoa đầu ↔ `Cart`, `'productVariant'` ↔ `product_variants`, chuỗi gọi xuống dòng, lớp nền ngoài dự án, chuỗi kế thừa 2 bậc, điểm 0,6/0,5 và mức `INFERRED`) và không khớp (lớp không kế thừa, `this.client` là HTTP client dạng tham số/gán/trường, lớp nền trong dự án không có getter delegate hoặc getter không trả `[this.<trường>]`, accessor không phải getter của lớp nền, model không xác định/hợp/chưa gán/mâu thuẫn, thao tác không phải đọc/ghi, comment, lời gọi ngoài lớp). 8 đột biến (tắt luật, luôn đoán, không bao giờ đoán, bỏ kiểm thành viên của lớp, đổi điểm, nới điều kiện getter, bỏ kiểm mâu thuẫn model, nới tham số kiểu): bắt được hết; một đột biến sống sót ở lần đầu (getter bất kỳ) nên thêm test getter không trả `[this.<trường>]`. `ruff`, `mypy` (250 tệp) và `rules:strict` phần engine (0 hợp đồng vỡ) sạch.
+
+**Còn lại / hạn chế:**
+
+- ~~Model phải là chuỗi hằng viết thẳng~~ **Đã mở rộng ở mục 10.15** (hằng, enum, `Prisma.ModelName.X`, trường của lớp). Phần còn lại: model truyền bằng biến hay hằng (`super(prismaService, MODELS.cart)`), tham số kiểu chưa gán (`class A<K> extends Base<K>`, lớp trung gian không biết model) hay hợp chuỗi thì không nối; lớp con `extends A<'cart'>` thì nối được (đi ngược chuỗi kế thừa để tìm getter).
+- Lớp nền ngoài dự án chỉ đoán theo tên `client`/`delegate` (điểm 0,5). Một lớp kế thừa lớp thư viện không phải ORM mà có tham số kiểu trùng tên bảng và gọi `this.client.delete(...)` vẫn có thể bị nối nhầm; đã được điểm thấp nhất để hiển thị `~`.
+- ~~Getter delegate được nhận qua dạng `[this.<trường>]`; lớp nền gán `this.client = prisma[model]` trong constructor chưa được nhận.~~ **Đã làm ở mục 10.15.**
+- `VoDong_PharmaAssis` vẫn chỉ chạm 19/100 bảng; việc điều tra phần còn lại (bảng thật sự không dùng hay còn mẫu truy cập khác) vẫn để mở như ở 10.13. **Đã điều tra ở mục 10.15: không phải lỗi của engine.**
+
+### 10.15. Kết quả PR-G (nhánh `feat/db-plan-final`): hoàn tất các việc còn lại của kế hoạch
+
+**Mục tiêu:** đóng toàn bộ danh sách "Còn lại" của 10.13 và 10.14 trong một PR: điều tra độ phủ của `VoDong_PharmaAssis`, mở rộng nhận diện liên kết mã–bảng, bỏ qua schema nền tảng khỏi luật chuẩn hoá, thêm luật 2NF/3NF, DFD nhiều cấp, thử dự án trên 1000 luồng và kiểm cú pháp Mermaid bằng bộ phân tích thật. Dự án đã lập chỉ mục cần **lập chỉ mục lại** để có cạnh liên kết mới; schema SQLite v9 không đổi.
+
+#### a) `VoDong_PharmaAssis` chỉ nối 19/100 bảng: không phải lỗi của engine
+
+Đếm ngược từ mã: phần mềm phía sau (`backend/src`, 23 tệp `.ts` gồm các mô-đun `auth`, `products`, `roles`, `users`) chỉ dùng **19 model Prisma khác nhau**, và engine nối đúng 19 bảng ấy. `schema.prisma` có **100 `model`**; 81 bảng còn lại có trong lược đồ nhưng **chưa có dòng mã nào dùng**. Kết luận: độ phủ 19% phản ánh dự án (lược đồ đi trước mã), không phải mẫu truy cập bị bỏ sót. Không đổi mã engine cho việc này.
+
+#### b) Liên kết mã–bảng: model qua hằng/enum và delegate gán trong constructor
+
+Mở rộng luật "dịch vụ nền dùng chung" của 10.14 ([`code_links.py`](../../engine/src/nexgraph_engine/indexing/db/code_links.py)). Tên model nay có thể đến từ:
+
+| Dạng khai báo | Ví dụ |
+|---|---|
+| Tham số kiểu / đối số `super(...)` là chuỗi (đã có ở 10.14) | `extends Base<'cart'>`, `super(prisma, 'cart')` |
+| Hằng cùng tệp hoặc hằng duy nhất trong dự án | `super(prisma, CART_MODEL)` |
+| Thành viên tĩnh, thuộc tính đối tượng, thành viên enum | `Models.CART`, `MODELS.cart`, `ModelName.Cart` |
+| `Prisma.ModelName.X` | `super(prisma, Prisma.ModelName.Cart)` |
+| Trường chuỗi của lớp mà getter nền dùng làm chỉ mục | `get client() { return this.prisma[this.model] }` với `model = 'cart'` hoặc `private readonly model = CART` |
+| Delegate gán trong constructor thay vì getter | `this.client = this.prisma[this.model]` hay `this.client = prisma[model]` |
+
+Không đoán khi hằng trùng tên ở nhiều tệp mà không tra được duy nhất, khi giá trị tính lúc chạy (`getModel()`), hoặc khi lớp nền có trong dự án mà không có delegate. Điểm vẫn là `INFERRED` 0,6 (0,5 khi lớp nền ngoài dự án) nên giao diện vẫn đánh dấu `~`.
+
+**Đo lại bốn dự án thật** (cùng cách đo 10.13; không dự án nào tụt):
+
+| Dự án | Bảng có liên kết mã | Luồng chạm bảng |
+|---|---|---|
+| `demo_ecommerce_prisma` | 19/19 | 141/173 |
+| `ecommerce-backend-nestjs` | 20/20 | 144/169 |
+| Dự án Supabase/Postgres | 56/79 | 211/325 |
+| `VoDong_PharmaAssis` | 19/100 | 5/36 |
+
+**Kiểm chứng:** [`test_db_code_links_shared_service.py`](../../engine/tests/indexing/test_db_code_links_shared_service.py) từ 14 lên **24 test** (mỗi dạng ở bảng trên có ca khớp; các ca không khớp: hằng định nghĩa ở hai tệp nên mơ hồ, biểu thức không phân giải được, trường chuỗi không phải trường mà getter nền dùng làm chỉ mục, thuộc tính constructor không lấy từ `[model]`, lớp tự gán delegate của riêng nó). **Đột biến: 12/12 đều làm test đỏ.**
+
+#### c) Chuẩn hoá: bỏ qua schema nền tảng và thêm luật 2NF/3NF
+
+[`normalization.py`](../../engine/src/nexgraph_engine/analysis/db/normalization.py) nay có **4 luật** (`NORMALIZATION_RULES`), tất cả ở mức `info`:
+
+| Luật | Bằng chứng |
+|---|---|
+| `repeating_columns` (1NF) | như 10.12 |
+| `non_atomic_column` (1NF) | như 10.12 |
+| `partial_dependency` (2NF) | khoá ngoại nằm trong **khoá chính ghép** (từ hai cột trở lên) |
+| `transitive_dependency` (3NF) | khoá ngoại không thuộc khoá chính ghép |
+
+Cả hai luật chỉ báo khi có **đủ hai bằng chứng**: tên cột bắt đầu bằng gốc của khoá ngoại ở ranh giới từ (`customer_name`, `customerName`; `username` không tính là "user" + "name") **và** phần còn lại trùng tên một cột không phải khoá của bảng đích (loại các cột chung như `id`, `created_at`, `updated_at`, `deleted_at`, `created_by`, `updated_by`). Chỉ giống tên mà không có khoá ngoại thì không báo. Câu chẩn đoán nói thẳng đây có thể là **bản chụp cố ý** (giá hay tên tại thời điểm đặt hàng) để người học tự quyết, và không tính vào điểm CSDL hay số vấn đề của advisor.
+
+**Schema nền tảng:** `platform_managed_schemas(tables)` loại các schema do dịch vụ quản lý khỏi mọi luật chuẩn hoá: `information_schema`, `pgbouncer`, tiền tố `supabase_`, `pgsodium`, `graphql`, `pg_`, `_realtime`, `_analytics`; và các tên chung chỉ khi có **bảng đặc trưng** (`auth` cần `users` cùng một trong `sessions`/`refresh_tokens`/`identities`/`audit_log_entries`/`mfa_factors`/`instances`; `storage` cần `buckets`+`objects`; `realtime` cần `subscription`; `vault` cần `secrets`). Nhờ vậy một dự án có schema tên `auth` của riêng mình vẫn được xét.
+
+**Trên 4 lược đồ thật:** 0 gợi ý 2NF/3NF (không có dương tính giả); gợi ý 1NF của nestjs 2, PharmaAssis 4, prisma 2; dự án Supabase **16 → 7** vì 9 gợi ý của schema `auth` bị bỏ.
+
+**Kiểm chứng:** `test_db_normalization.py` 6 → **18 test**. **Đột biến: 13/13 bị bắt** (có đột biến sống sót ở lần đầu, đã thêm test cho tới khi bắt hết).
+
+#### d) DFD nhiều cấp
+
+| Mức | Nội dung | API |
+|---|---|---|
+| 0 (ngữ cảnh) | một tiến trình `proc:system` ("Hệ thống") và một kho `db:*` ("Cơ sở dữ liệu (N bảng)"); tác nhân ngoài như cũ; hai đường nối theo hướng đọc và ghi, chữ cái C/R/U/D gộp | `GET .../dfd?level=0` |
+| 1 (mặc định) | tiến trình theo khối kiến trúc, như PR-D | `GET .../dfd` |
+| 2 | một tiến trình của mức 1 chia thành **điểm vào** (`proc:entry:<mã luồng>`), kèm `file` và `line` để mở mã; kho là các bảng mà những điểm vào đó chạm | `GET .../dfd?level=2&process=<id mức 1>` |
+
+Kết quả có thêm `level` và `parent` (mức 2: tiến trình cha). Lỗi: `level` ngoài 0/1/2, mức 2 thiếu `process`, hoặc `process` kèm mức khác 2 → 400 `bad_param`; tiến trình không có (hoặc bị `SourcePolicy` chặn hết) → 404 `unknown_process`. Mức 0 và 1 áp dụng `SourcePolicy` như trước, `stats.stores` vẫn là số bảng thật nên không lộ bảng của tệp bị chặn. Xuất Mermaid: định dạng `mermaid-dfd` nhận thêm `dfd_level` và `process_id`; tên tệp thêm hậu tố (`-dfd-level0.mmd`, `-dfd-level2-<tiến trình>.mmd`) để các mức không ghi đè nhau.
+
+**Giao diện:** ba nút **Mức 0 · Ngữ cảnh / Mức 1 · Tiến trình / Mức 2 · Điểm vào**; mức 2 chỉ mở khi đã chọn một tiến trình ở mức 1 (nút **Chia nhỏ thành điểm vào (mức 2)** trong khung chi tiết). Mức 0 là bản chỉ đọc: tiến trình và kho không bấm được, bộ lọc bảng của thanh công cụ không áp dụng (ghi rõ trong chú thích). Mức 2 có đường dẫn **Về mức 1 › tên tiến trình** và nút mở mã đúng `tệp:dòng` của điểm vào; giới hạn vẽ 30 điểm vào (mức 1 vẫn 12 tiến trình × 24 kho) và vẫn nói rõ còn ẩn bao nhiêu. Tiến trình của mức 2 biến mất (lập chỉ mục lại) thì tự về mức 1; đổi dự án thì trở về mức 1; menu Xuất gửi đúng mức đang xem. Không thêm kênh IPC: `db:dfd` nhận thêm hai đối số tuỳ chọn và được kiểm tra ở tiến trình chính (`ipc-channels.test.ts` giữ xanh, mock `installNexgraph` cập nhật hình dạng `DbDfd`).
+
+**Kiểm chứng:** engine `test_db_dfd_levels.py` (11 test: ba mức, mức 2 cô lập tiến trình khác, tiến trình lạ/bị chặn, `SourcePolicy`, mức không hợp lệ, dự án rỗng, Mermaid mức 0/2 và làm sạch nhãn, tên tệp theo mức) + các ca mới của `test_api_db.py` (mức, 400/404, xuất theo mức, `SourcePolicy` ở mức 0); renderer `modes/DfdMode.test.tsx` (7 test), `DatabaseView.flows.test.tsx` (+6 cho DFD, +1 cho 1000 luồng), `lib/dfdView.test.ts` (+7), IPC `db-export-ipc.test.ts` (+2) và `engine-api.test.ts` (+1). **Đột biến: engine 20/20, renderer và IPC 23/23** (hai đột biến sống sót ở lần đầu chỉ bị bắt sau khi thêm `DfdMode.test.tsx`).
+
+#### e) Dự án trên 1000 luồng
+
+Không dự án thật nào có quá 325 luồng, nên sinh dự án NestJS + Prisma tổng hợp trong thư mục tạm (mỗi mô-đun một controller và một service gọi `this.prisma.<model>.<thao tác>`), lập chỉ mục bằng engine thật rồi đo (bộ nhớ là đỉnh khi phân tích, không tính lập chỉ mục):
+
+| Dự án | Lập chỉ mục | Danh sách luồng | 1 sơ đồ tuần tự | Ma trận CRUD | DFD mức 0 / 1 / 2 |
+|---|---|---|---|---|---|
+| 80 mô-đun × 20 route = **1600 luồng**, 80 bảng | 12,3 s | 0,11 s, 3,6 MB; trả **1000/1600**, `truncated: true` | 0,07 s | 0,31 s | 0,30 / 0,33 / 0,08 s |
+| 150 mô-đun × 20 route = **3000 luồng**, 150 bảng | 22,0 s | 0,21 s, 5,1 MB | 0,18 s | 0,66 s | 0,57 / 0,57 / 0,20 s |
+
+Giới hạn 1000 luồng của danh sách (xếp theo độ quan trọng) hoạt động đúng. DFD mức 1 của dự án 80 mô-đun có 80 tiến trình, 80 kho và 160 đường nối; Mermaid vẫn bị cắt còn 64 dòng như thiết kế. Phía giao diện: danh sách luồng phân trang 20 luồng mỗi trang nên 1000 luồng không thành 1000 nút trong DOM; thêm test `DatabaseView.flows.test.tsx` (1000 luồng: 20 mục mỗi trang, "Trang 1/50", ghi chú "Engine chỉ trả 1000 luồng quan trọng nhất", chuyển trang, tìm theo tên thu còn 11 luồng).
+
+#### f) Kiểm Mermaid bằng bộ phân tích thật
+
+Cài `mermaid` 12.4.1 (giấy phép MIT) cùng `jsdom` bằng npm vào **thư mục tạm ngoài repo** (không thêm phụ thuộc, không đổi lockfile; kiểm một lần, không đưa vào CI) rồi gọi `mermaid.parse` trong `jsdom` với `securityLevel: 'strict'`. Kiểm hai nhóm:
+
+- **`classDiagram` của UML:** các ca khó (từ khoá, tên lạ, kiểu, nhãn, bản số, N-N, tự tham chiếu, trùng tên, nhiều lớp). Lần chạy đầu **11 trong 14 nhóm ca bị bộ phân tích từ chối**; thử từng phần tử riêng lẻ để tìm nguyên nhân, sửa, rồi chạy lại: **141/141 ca hợp lệ**.
+- **Mermaid của engine:** 44 đoạn (tuần tự gọn/đủ, DFD mức 0/1/2, ERD; tiếng Việt và tiếng Anh; dự án mẫu và dự án 150 mô-đun) **44/44 hợp lệ**, kể cả các đầu ra mới của DFD.
+
+Bốn lỗi thật của `umlMermaid.ts` mà bản dán vào Mermaid sẽ gặp (PR-F đã ghi là chưa xác nhận bằng máy):
+
+| Lỗi | Sửa |
+|---|---|
+| Bảng tên đúng từ khoá của ngữ pháp (`note`, `link`, `click`, `callback`, `cssClass`, `href`, `call`, `style`, `classDef`, `namespace`, `class`, `classDiagram`, `accTitle`, `accDescr`, và `o`) làm vỡ cả sơ đồ; từng từ được thử ở vị trí khai báo, đầu và cuối đường nối. Phân biệt hoa thường: `Note` dùng được | thêm `_` vào định danh, giữ tên gốc làm nhãn (`class note_["note"] {`) |
+| Chấm phẩy trong nhãn đường nối là lỗi từ vựng (dấu ngăn câu lệnh) | đổi thành `,` |
+| `classDiagram` đứng một mình (không có lớp nào) là lỗi cú pháp, mà nút Sao chép vẫn bấm được khi lọc hết lớp | trả `classDiagram` + `direction TB` |
+| Mọi chữ không phải ASCII bị đổi thành `_` nên cột `tên_khách` thành `t_n_kh_ch` | giữ chữ Latin có dấu (Latin-1, Latin Extended-A/B, Latin Extended Additional); **thử từng ký tự trong 654 chữ của các khoảng này, bộ phân tích nhận hết**; chuẩn hoá NFC trước. Chữ ngoài các khoảng (CJK, số La Mã, chữ Latin toàn chiều rộng: bộ phân tích từ chối 259 mã Latin khác) vẫn rơi về `_` |
+
+`umlMermaid.test.ts` từ 15 lên **24 test** ghi lại từng ràng buộc trên; **đột biến 12/12 bị bắt** (ba đột biến sống sót ở lần đầu đã thêm test). Việc kiểm là thủ công một lần với Mermaid 12.4.1; bản Mermaid mới có thể đổi ngữ pháp, nên các test đơn vị giữ lại các ràng buộc đã biết thay vì thêm phụ thuộc nặng vào repo.
+
+#### g) Kết quả chạy toàn bộ
+
+| Cổng | Kết quả |
+|---|---|
+| Engine (`pytest -n auto`) | **2059 đạt**, 35 bỏ qua, 12 lỗi: đúng 12 lỗi đã có sẵn trên Windows (`test_graphify_import` ×3, `test_check_version_script` ×7, `test_pr2b_reliability_and_locks` ×2), tên trùng khớp với lần chạy trước |
+| Desktop (`vitest`) | **2540 đạt**, 54 bỏ qua, 21 lỗi ở 14 tệp; tên của cả 21 đã đỏ ở lần chạy trước khi sửa (liên kết tượng trưng không tạo được trên Windows, git, LSP, trang `nxpage://`), không có tệp nào của thẻ Cơ sở dữ liệu. `DatabaseView.test`, `ImageViewer.test` và `git-merge-driver` đỏ khi chạy song song nhưng **đạt khi chạy riêng** |
+| Kiểu và lint | `pnpm typecheck` sạch; Biome sạch (626 tệp); `ruff` và `mypy` (250 tệp) sạch |
+| Ranh giới và giấy phép | `pnpm rules:strict` 0 vi phạm; `check-licenses.mjs` 0 vi phạm; `ipc-channels.test.ts` xanh; kiểm khoá dịch `CHECK_I18N=1` (31 test) xanh |
+| App thật (Electron, dữ liệu tạm cô lập) | ba mức DFD chuyển được; mức 0 chỉ đọc (Inspector không mở khi bấm kho); mức 1 → chọn tiến trình → mức 2 ra 5 điểm vào kèm `src/app.py:24`; **Về mức 1** hoạt động; xuất ba tệp `.mmd` (`-dfd-level0`, `-dfd`, `-dfd-level2-…`) đúng theo mức đang xem; console chỉ còn 6 cảnh báo font `data:` đã có từ PR-E |
+
+**Kiểm đột biến của PR:** liên kết mã 12/12, chuẩn hoá 13/13, DFD engine 20/20, renderer và IPC 23/23, UML Mermaid 12/12; mọi đột biến sống sót ở lần đầu đều đã được thêm test.
+
+#### Còn lại / hạn chế
+
+- **Liên kết mã:** model tính lúc chạy (`getModel()`, tham số hàm) hoặc hằng trùng tên ở nhiều tệp mà không tra duy nhất được thì vẫn không nối (cố ý, để không nối sai). Dự án Supabase còn 23/79 bảng không có mã nào chạm tới theo các mẫu đã biết, chưa điều tra từng bảng.
+- **DFD:** mức 2 là mức chi tiết nhất (điểm vào); không có mức theo từng hàm. Mức 2 xin tiến trình bằng id của mức 1 nên đổi lập chỉ mục có thể làm id đổi (giao diện tự về mức 1).
+- **Chuẩn hoá 2NF/3NF** vẫn là heuristic ở mức `info`: cần khoá ngoại và tiền tố cột trùng thuộc tính bảng đích, nên không bắt được trường hợp thiếu khoá ngoại hay đặt tên khác; không thay cho phân tích phụ thuộc hàm với dữ liệu thật.
+- **Dự án trên 1000 luồng** chỉ đo trên dự án tổng hợp (chưa có dự án thật lớn như vậy); danh sách vẫn giới hạn 1000 luồng quan trọng nhất theo thiết kế.
+- **Mermaid:** kiểm một lần với 12.4.1, không có kiểm tự động bằng bộ phân tích thật trong CI.

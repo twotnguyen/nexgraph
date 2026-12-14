@@ -193,7 +193,7 @@ def test_diagnostics_all_six_rules_and_delete_impact_cycle_safety(tmp_path: Path
     assert usage_cyc is not None
     assert [x["full_name"] for x in usage_cyc["delete_impact"]["cascades_to"]] == ["public.cycle_b"]
 
-    # Đủ 6 luật chẩn đoán
+    # Đủ 6 luật chẩn đoán, cộng gợi ý chuẩn hoá 1NF (cột `payload` kiểu jsonb của `audit_nopk`).
     diags = get_db_diagnostics(store, root)
     rules_found = {d["rule"] for d in diags}
     assert rules_found == {
@@ -203,6 +203,7 @@ def test_diagnostics_all_six_rules_and_delete_impact_cycle_safety(tmp_path: Path
         "unused_table",
         "fk_cycle",
         "schema_conflict",
+        "non_atomic_column",
     }
     # `orders.customer_id` đã có index nên KHÔNG bị báo `missing_fk_index`; `order_items.order_id` bị báo.
     missing_idx_cols = {(d["table_id"], d.get("column_name")) for d in diags if d["rule"] == "missing_fk_index"}

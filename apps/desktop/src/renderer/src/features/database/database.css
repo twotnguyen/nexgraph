@@ -19,6 +19,7 @@
   --db-focus: var(--blue);
 
   position: relative;
+  container: db-view / inline-size;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -56,8 +57,8 @@
   flex: none;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 6px 20px;
-  padding: 6px 12px 0;
+  gap: 2px 0;
+  padding: 4px 8px 0;
   border-bottom: 1px solid var(--color-border);
   background: var(--panel-raised, var(--color-surface));
   color: var(--color-text);
@@ -67,7 +68,7 @@
 .db-view .db-modebar-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  position: relative;
   min-width: 0;
 }
 
@@ -83,15 +84,15 @@
 .db-view .db-modebar-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: 0;
 }
 
 .db-view button.db-modebar-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 7px;
   border: 1px solid transparent;
   border-bottom: 2px solid transparent;
   border-radius: 6px 6px 0 0;
@@ -128,11 +129,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--color-border);
   background: var(--panel-raised, var(--color-surface));
   color: var(--color-text);
-  z-index: 6;
+  /* Phải cao hơn Inspector (z-index: 8): menu Xuất nằm trong thanh này, thấp hơn thì bị Inspector che và không bấm được. */
+  z-index: 20;
 }
 
 .db-view .db-toolbar-left,
@@ -263,9 +265,9 @@
 }
 
 .db-view button.db-tool-btn[aria-pressed='true'] {
-  border-color: #2d3142;
-  background: #f5f5f5;
-  color: #2d3142;
+  border-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--blue);
   font-weight: 600;
 }
 
@@ -1679,7 +1681,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 16px;
-  padding: 6px 14px;
+  padding: 3px 12px;
   border-bottom: 1px solid var(--db-divider);
   background: var(--db-paper);
   color: var(--db-ink);
@@ -2602,6 +2604,23 @@
   cursor: pointer;
 }
 
+/* Mức 0: tiến trình "cả hệ thống" và kho "cả CSDL" chỉ để đọc, không chọn được. */
+.db-view .db-dfd-proc.is-static,
+.db-view .db-dfd-store.is-static {
+  cursor: default;
+}
+
+.db-view .db-dfd-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.db-view .db-crud-detail header .db-tool-btn {
+  margin-top: 8px;
+}
+
 .db-view .db-dfd-proc.is-selected rect,
 .db-view .db-dfd-store.is-selected rect {
   stroke: var(--db-accent);
@@ -2695,4 +2714,265 @@
 .db-view .db-dfd-key.is-store {
   border-radius: 1px;
   background: var(--db-head-bg);
+}
+
+/* ---------- Thanh gọn ---------- */
+/* Tên nhóm góc nhìn chỉ còn trong DOM; trên màn hình các nhóm cách nhau bằng vạch dọc để thanh gọn thành một hàng. */
+.db-view .db-modebar-group-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.db-view .db-modebar-group + .db-modebar-group {
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--color-border);
+}
+
+/* Đo theo bề ngang khung (hai bảng bên mở thì khung hẹp dù cửa sổ rộng). */
+@container db-view (max-width: 1050px) {
+  .db-view .db-stats-summary {
+    display: none;
+  }
+}
+
+@container db-view (max-width: 700px) {
+  .db-view input.db-search-input {
+    width: 150px;
+  }
+}
+
+/* ---------- UML class và Thống kê (PR-E) ---------- */
+.db-view .db-uml-node {
+  overflow: hidden;
+  border: 1px solid var(--db-border);
+  border-radius: 2px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font-size: 12px;
+}
+
+.db-view .db-uml-node.is-selected {
+  border-color: var(--db-accent);
+  box-shadow: 0 0 0 1px var(--db-accent);
+}
+
+/* Đầu lớp UML: tiền kiểu nhỏ (mono) ở trên, tên lớp in đậm ở dưới, cùng căn giữa như bản vẽ trong design/diagrams. */
+.db-view .db-uml-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--db-border);
+  background: var(--db-head-bg);
+}
+
+.db-view .db-uml-stereo {
+  color: var(--db-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 14px;
+}
+
+.db-view .db-uml-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-uml-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-uml-row,
+.db-view .db-uml-more,
+.db-view .db-uml-empty {
+  height: 22px;
+  padding: 0 10px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-view .db-uml-vis {
+  margin-right: 6px;
+  color: var(--db-muted);
+}
+
+.db-view .db-uml-type,
+.db-view .db-uml-tag {
+  color: var(--db-muted);
+}
+
+.db-view .db-uml-row.is-key .db-uml-attr {
+  font-weight: 700;
+}
+
+.db-view .db-uml-more,
+.db-view .db-uml-empty {
+  color: var(--db-muted);
+  font-family: inherit;
+}
+
+.db-view .db-stats {
+  display: flex;
+  flex-direction: column;
+}
+
+.db-view .db-stats-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 0 0 18px;
+}
+
+.db-view .db-stats-tile {
+  padding: 10px 12px;
+  border: 1px solid var(--db-border);
+  border-radius: 2px;
+  background: var(--db-card);
+}
+
+.db-view .db-stats-tile dt {
+  color: var(--db-muted);
+  font-size: 11px;
+}
+
+.db-view .db-stats-tile dd {
+  margin: 2px 0 0;
+  font-family: var(--font-mono);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.db-view .db-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.db-view .db-stats-card {
+  min-width: 0;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--db-border);
+  border-radius: 2px;
+  background: var(--db-card);
+}
+
+.db-view .db-stats-card-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.db-view .db-stats-note {
+  margin: 3px 0 10px;
+  color: var(--db-muted);
+  font-size: 11px;
+}
+
+.db-view .db-stats-empty,
+.db-view .db-stats-capped {
+  margin: 0;
+  color: var(--db-muted);
+  font-size: 12px;
+}
+
+.db-view .db-stats-capped {
+  margin-top: 8px;
+  font-size: 11px;
+}
+
+.db-view .db-stats-bars,
+.db-view .db-stats-names {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-stats-bar {
+  display: grid;
+  grid-template-columns: minmax(80px, 38%) 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+}
+
+.db-view .db-stats-names li {
+  padding: 2px 0;
+}
+
+.db-view button.db-stats-name {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--db-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-view button.db-stats-name:hover {
+  text-decoration: underline;
+}
+
+.db-view button.db-stats-name:focus-visible {
+  outline: 2px solid var(--db-focus);
+  outline-offset: 2px;
+}
+
+.db-view .db-stats-track {
+  height: 10px;
+  background: var(--db-head-bg);
+}
+
+.db-view .db-stats-fill {
+  display: block;
+  height: 100%;
+  background: var(--db-ink);
+}
+
+.db-view .db-stats-value {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: right;
+}
+
+.db-view .db-stats-bar.is-selected .db-stats-fill {
+  background: var(--db-accent);
+}
+
+.db-view .db-stats-bar.is-selected .db-stats-name,
+.db-view .db-stats-names li.is-selected .db-stats-name {
+  color: var(--db-accent);
+  font-weight: 700;
+}
+
+/* Nút sao chép trong chú giải UML: đẩy sang mép phải, nằm cùng hàng với chú thích khi còn chỗ. */
+.db-view .db-legend-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }

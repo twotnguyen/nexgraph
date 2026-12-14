@@ -1,9 +1,12 @@
 import type { DbDfd, DbDfdDirection, DbDfdEntry, DbDfdExternal, DbDfdFlow, DbDfdProcess, DbFlowTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
+import { displayTableName } from './cascadeTree'
 
 /** Giới hạn chế độ khám phá (kế hoạch mục 3.4, khoảng trống ghi ở 10.11): 12 tiến trình × 24 kho, chọn theo số luồng. */
 export const DFD_PROCESS_CAP = 12
 export const DFD_STORE_CAP = 24
+/** Mức 2 chia một tiến trình thành các điểm vào; người dùng vào đây để thấy đủ điểm vào nên giới hạn rộng hơn mức 1. */
+export const DFD_ENTRY_CAP = 30
 
 export interface DfdViewOptions {
   /** Id các bảng còn lại sau bộ lọc tìm kiếm và schema của thanh công cụ. */
@@ -21,10 +24,26 @@ export interface DfdView {
   /** Số tiến trình/kho thoả bộ lọc trước khi áp giới hạn. */
   processesTotal: number
   storesTotal: number
+  /** Giới hạn đã áp (mức 2 rộng hơn mức 1), để giao diện biết khi nào cần báo "còn ẩn". */
+  processCap: number
+  storeCap: number
+  /** Số bảng thật của dự án: mức 0 gom cả CSDL vào một kho nên nhãn kho cần con số này. */
+  tableCount: number
+}
+
+/** Kho "cả cơ sở dữ liệu" của DFD mức 0: không phải một bảng cụ thể nên không mở được Inspector. */
+export function isDatabaseStore(store: DbFlowTable): boolean {
+  return store.kind === 'database'
+}
+
+/** Tên hiển thị của kho: tên bảng, hoặc "Cơ sở dữ liệu (N bảng)" cho kho gom ở mức 0. */
+export function storeTitle(store: DbFlowTable, tableCount: number): string {
+  return isDatabaseStore(store) ? tr('Cơ sở dữ liệu ({count} bảng)', { count: tableCount }) : displayTableName(store.full_name)
 }
 
 /** Tên hiển thị của tiến trình: tiến trình ở gốc dự án có nhãn rỗng nên nói thẳng thay vì để ô trống. */
-export function processTitle(process: DbDfdProcess): string {
+export function processTitle(process: Pick<DbDfdProcess, 'label' | 'source'>): string {
+  if (process.source === 'system') return tr('Hệ thống')
   return process.label || tr('(gốc dự án)')
 }
 
@@ -32,18 +51,20 @@ export function processTitle(process: DbDfdProcess): string {
 export function processSourceLabel(source: DbDfdProcess['source']): string {
   if (source === 'block') return tr('khối kiến trúc')
   if (source === 'directory') return tr('thư mục')
+  if (source === 'system') return tr('toàn hệ thống')
+  if (source === 'entry') return tr('điểm vào')
   return tr('gốc dự án')
 }
 
 /**
  * Chọn phần DFD để vẽ. Bộ lọc bảng của thanh công cụ cắt kho trước; tiến trình không còn nối tới kho nào thì bỏ; rồi giữ
  * `processCap` tiến trình đông luồng nhất và `storeCap` kho có nhiều luồng nhất với chúng. Kho xếp theo trọng tâm các tiến trình
- * nối với nó để các đường nối ít cắt nhau; thứ tự ổn định giữa các lần vẽ.
+ * nối với nó để các đường nối ít cắt nhau; thứ tự ổn định giữa các lần vẽ. Mức 0 chỉ có một kho "cả CSDL" nên không lọc theo bảng.
  */
 export function buildDfdView(dfd: DbDfd, options: DfdViewOptions): DfdView {
-  const processCap = options.processCap ?? DFD_PROCESS_CAP
+  const processCap = options.processCap ?? (dfd.level === 2 ? DFD_ENTRY_CAP : DFD_PROCESS_CAP)
   const storeCap = options.storeCap ?? DFD_STORE_CAP
-  const visibleStores = new Set(dfd.stores.filter((s) => options.visibleTableIds.has(s.id)).map((s) => s.id))
+  const visibleStores = new Set(dfd.stores.filter((s) => dfd.level === 0 || options.visibleTableIds.has(s.id)).map((s) => s.id))
   const visibleEdges = dfd.flows.filter((e) => visibleStores.has(e.store))
   const touched = new Set(visibleEdges.map((e) => e.process))
   const eligible = dfd.processes.filter((p) => touched.has(p.id))
@@ -82,7 +103,10 @@ export function buildDfdView(dfd: DbDfd, options: DfdViewOptions): DfdView {
     entries,
     edges,
     processesTotal: eligible.length,
-    storesTotal: new Set(visibleEdges.map((e) => e.store)).size
+    storesTotal: new Set(visibleEdges.map((e) => e.store)).size,
+    processCap,
+    storeCap,
+    tableCount: dfd.stats.stores
   }
 }
 

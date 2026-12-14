@@ -114,3 +114,42 @@ describe('CSS thanh chế độ', () => {
     expect(checkDbModeBar(none).some((e) => e.includes('focus-visible'))).toBe(true)
   })
 })
+
+describe('CSS thanh gọn', () => {
+  it('tên nhóm chỉ ẩn khỏi mắt, không bị gỡ bằng display: none', () => {
+    const rule = /\.db-view\s+\.db-modebar-group-label\s*\{([^}]*clip-path[^}]*)\}/.exec(css)
+    expect(rule, 'cần rule ẩn tên nhóm bằng clip-path').not.toBeNull()
+    expect(rule?.[1]).not.toMatch(/display:\s*none/)
+  })
+
+  it('nút đang bật dùng màu theme, không dùng màu sáng cố định', () => {
+    const rule = /\.db-view\s+button\.db-tool-btn\[aria-pressed='true'\]\s*\{([^}]*)\}/.exec(css)
+    expect(rule, 'cần rule cho nút đang bật').not.toBeNull()
+    expect(rule?.[1]).not.toMatch(/#[0-9a-f]{3,6}/i)
+  })
+})
+
+describe('CSS thứ tự chồng lớp', () => {
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const zIndexOf = (selector: string): number => {
+    // Đọc trên bản đã bỏ chú thích để con số trong lời giải thích không bị tính nhầm là z-index.
+    const escaped = selector.replace(/[.[\]]/g, '\\$&')
+    const rule = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(cssWithoutComments)
+    expect(rule, `cần rule ${selector}`).not.toBeNull()
+    const z = /z-index:\s*(\d+)/.exec(rule?.[1] ?? '')
+    expect(z, `rule ${selector} cần z-index`).not.toBeNull()
+    return Number(z?.[1])
+  }
+
+  it('thanh công cụ (chứa menu Xuất) cao hơn Inspector để menu không bị che', () => {
+    expect(zIndexOf('.db-view .db-toolbar')).toBeGreaterThan(zIndexOf('.db-view .db-inspector'))
+  })
+
+  it('thông báo xuất cao hơn thanh công cụ', () => {
+    expect(zIndexOf('.db-view .db-toast')).toBeGreaterThan(zIndexOf('.db-view .db-toolbar'))
+  })
+
+  it('menu Xuất cao hơn mọi thứ bên trong thanh công cụ', () => {
+    expect(zIndexOf('.db-view .db-export-menu')).toBeGreaterThan(0)
+  })
+})

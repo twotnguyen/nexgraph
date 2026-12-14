@@ -1,6 +1,8 @@
 /**
- * Góc nhìn "Sơ đồ luồng dữ liệu" (DFD, mức 0): tác nhân ngoài → tiến trình → kho dữ liệu. Trả lời "phần nào của hệ thống
+ * Góc nhìn "Sơ đồ luồng dữ liệu" (DFD, ba mức): tác nhân ngoài → tiến trình → kho dữ liệu. Trả lời "phần nào của hệ thống
  * đọc hay ghi bảng nào, và ai kích hoạt nó". Dạng sơ đồ này có trong giáo trình phân tích thiết kế hệ thống.
+ * Mức 0 là sơ đồ ngữ cảnh (cả hệ thống là một tiến trình, cả CSDL là một kho), mức 1 chia theo khối kiến trúc, mức 2 chia một
+ * tiến trình của mức 1 thành từng điểm vào kèm tệp và dòng khai báo.
  *
  * Luật trình bày (kế hoạch mục 3.2, 3.4 và 7):
  *  - Mọi thứ đều là suy ra, không bịa tên nghiệp vụ: tác nhân ngoài chỉ là loại điểm vào (máy khách HTTP, người dùng dòng lệnh,
@@ -12,14 +14,13 @@
  *  - Chế độ khám phá giới hạn 12 tiến trình × 24 kho; vượt thì nói rõ còn ẩn bao nhiêu.
  * Bản chữ ngay dưới sơ đồ là cách đọc bằng bàn phím và trình đọc màn hình.
  */
-import type { DbDfd, DbDfdFlow, DbDfdProcess, DbFlowTable } from '@nexgraph/contracts/db-types'
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import type { DbDfd, DbDfdFlow, DbDfdLevel, DbDfdProcess, DbFlowTable } from '@nexgraph/contracts/db-types'
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { tr } from '../../../i18n/strings'
 import { msgText } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
-import { displayTableName } from '../lib/cascadeTree'
 import { CRUD_OP_LABEL, CRUD_OPS } from '../lib/crudView'
-import { buildDfdView, DFD_PROCESS_CAP, DFD_STORE_CAP, layoutDfd, processSourceLabel, processTitle } from '../lib/dfdView'
+import { buildDfdView, isDatabaseStore, layoutDfd, processSourceLabel, processTitle, storeTitle } from '../lib/dfdView'
 import { EXTERNAL_LABEL, opsLabel } from '../lib/flowView'
 import { truncateLabel } from '../lib/sequenceLayout'
 import { useDbData } from '../lib/useDbData'
@@ -34,6 +35,73 @@ export interface DfdModeProps {
   onSelectTable: (tableId: string) => void
   onOpenCode: (file: string, line?: number) => void
   onResetFilters: () => void
+  /** Mức DFD đang xem; mức 2 cần `processId` (tiến trình mức 1 đang chia nhỏ). */
+  level: DbDfdLevel
+  processId: string | null
+  /** Đổi mức: lên mức 2 kèm id tiến trình mức 1; về mức 0 hoặc 1 thì bỏ id. */
+  onLevelChange: (level: DbDfdLevel, processId?: string) => void
+}
+
+const LEVELS: { id: DbDfdLevel; label: () => string }[] = [
+  { id: 0, label: () => tr('Mức 0 · Ngữ cảnh') },
+  { id: 1, label: () => tr('Mức 1 · Tiến trình') },
+  { id: 2, label: () => tr('Mức 2 · Điểm vào') }
+]
+
+function dfdHint(level: DbDfdLevel): string {
+  if (level === 0) {
+    return tr(
+      'Sơ đồ ngữ cảnh: cả hệ thống là một tiến trình và cả cơ sở dữ liệu là một kho. Mũi tên cho biết ai kích hoạt hệ thống và hệ thống đọc hay ghi cơ sở dữ liệu. Chuyển sang mức 1 để thấy từng khối kiến trúc.'
+    )
+  }
+  if (level === 2) {
+    return tr(
+      'Một tiến trình của mức 1 chia thành từng điểm vào (route, lệnh, sự kiện) và các bảng mỗi điểm vào đọc hay ghi. Bấm một điểm vào để xem dòng khai báo của nó trong mã.'
+    )
+  }
+  return tr(
+    'Ai kích hoạt phần nào của hệ thống và phần đó đọc hay ghi bảng nào. Mũi tên đọc đi từ bảng tới tiến trình, mũi tên ghi đi từ tiến trình tới bảng. Bấm một tiến trình để làm nổi các đường nối của nó.'
+  )
+}
+
+function dfdNote(level: DbDfdLevel): string {
+  if (level === 0) {
+    return tr(
+      'Tác nhân ngoài chỉ là loại điểm vào (suy ra, không phải tên nghiệp vụ). Mức 0 gom mọi khối kiến trúc thành một hệ thống và mọi bảng thành một cơ sở dữ liệu nên bộ lọc bảng không áp dụng ở mức này.'
+    )
+  }
+  if (level === 2) {
+    return tr(
+      'Mỗi tiến trình là một điểm vào của khối đang chia nhỏ; kho dữ liệu là các bảng mà luồng từ điểm vào đó đọc hoặc ghi, kể cả qua các hàm gọi nhau. Chỉ tính truy cập đi qua một luồng từ điểm vào.'
+    )
+  }
+  return tr(
+    'Tác nhân ngoài chỉ là loại điểm vào (suy ra, không phải tên nghiệp vụ) và tiến trình là khối kiến trúc của điểm vào. Chỉ tính truy cập đi qua một luồng từ điểm vào; mã chạy ngoài luồng (script, seed) chỉ hiện ở Ma trận CRUD.'
+  )
+}
+
+/** Chọn mức DFD. Mức 2 chỉ bật khi đang ở mức 2 hoặc đã chọn một tiến trình ở mức 1 để chia nhỏ. */
+function DfdLevelSwitch({ level, canSplit, onChoose }: { level: DbDfdLevel; canSplit: boolean; onChoose: (level: DbDfdLevel) => void }) {
+  return (
+    <div className="db-crud-groups" role="group" aria-label={tr('Mức DFD')}>
+      {LEVELS.map((item) => {
+        const blocked = item.id === 2 && level !== 2 && !canSplit
+        return (
+          <button
+            key={item.id}
+            type="button"
+            className="db-pill-btn"
+            aria-pressed={level === item.id}
+            disabled={blocked}
+            title={blocked ? tr('Chọn một tiến trình ở mức 1 rồi bấm Chia nhỏ để xem mức 2') : undefined}
+            onClick={() => onChoose(item.id)}
+          >
+            {item.label()}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 const DIRECTION_LABEL = {
@@ -48,9 +116,9 @@ function edgeLetters(edge: DbDfdFlow): string {
   return edge.weak ? `${base} ~` : base
 }
 
-function describeEdge(edge: DbDfdFlow, stores: ReadonlyMap<string, DbFlowTable>): string {
+function describeEdge(edge: DbDfdFlow, stores: ReadonlyMap<string, DbFlowTable>, tableCount: number): string {
   const store = stores.get(edge.store)
-  const name = store ? displayTableName(store.full_name) : edge.store
+  const name = store ? storeTitle(store, tableCount) : edge.store
   const what = edge.direction === 'migrate' ? DIRECTION_LABEL.migrate() : opsLabel(edge.ops) || DIRECTION_LABEL[edge.direction]()
   return `${what}: ${name}${edge.weak ? ` (${tr('suy ra từ tên, chắc chắn thấp')})` : ''}`
 }
@@ -62,7 +130,7 @@ function activate(event: KeyboardEvent, run: () => void) {
   }
 }
 
-function DfdLegend() {
+function DfdLegend({ level }: { level: DbDfdLevel }) {
   return (
     <footer className="db-legend-bar" aria-label={tr('Chú giải sơ đồ luồng dữ liệu')}>
       <span className="db-legend-eyebrow">LEGEND</span>
@@ -72,11 +140,13 @@ function DfdLegend() {
       </span>
       <span className="db-legend-item">
         <span className="db-dfd-key is-process" aria-hidden="true" />
-        <span>{tr('Tiến trình (khối kiến trúc)')}</span>
+        <span>
+          {level === 2 ? tr('Tiến trình (điểm vào)') : level === 0 ? tr('Tiến trình (toàn hệ thống)') : tr('Tiến trình (khối kiến trúc)')}
+        </span>
       </span>
       <span className="db-legend-item">
         <span className="db-dfd-key is-store" aria-hidden="true" />
-        <span>{tr('Kho dữ liệu (bảng)')}</span>
+        <span>{level === 0 ? tr('Kho dữ liệu (cả cơ sở dữ liệu)') : tr('Kho dữ liệu (bảng)')}</span>
       </span>
       {CRUD_OPS.map((op) => (
         <span key={op} className="db-legend-item">
@@ -116,9 +186,34 @@ function ZeroState({ dfd }: { dfd: DbDfd }) {
   )
 }
 
-export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableId, onSelectTable, onOpenCode, onResetFilters }: DfdModeProps) {
-  const { data, loading, error, reload } = useDbData('dfd', projectId, refreshKey)
+export function DfdMode({
+  projectId,
+  refreshKey,
+  visibleTableIds,
+  selectedTableId,
+  onSelectTable,
+  onOpenCode,
+  onResetFilters,
+  level,
+  processId,
+  onLevelChange
+}: DfdModeProps) {
+  // Mức 2 không có tiến trình cha thì không có gì để chia nhỏ: coi như mức 1.
+  const effLevel: DbDfdLevel = level === 2 && !processId ? 1 : level
+  // Mức 1 gọi như trước (chỉ `pid`) nên hợp đồng cũ không đổi; mức 0 và 2 thêm tham số.
+  const { data, loading, error, reload } = useDbData(
+    'dfd',
+    projectId,
+    refreshKey,
+    effLevel === 1 ? undefined : effLevel,
+    effLevel === 2 ? (processId ?? undefined) : undefined
+  )
   const [selectedProcessId, setSelectedProcessId] = useState<string | null>(null)
+
+  // Tiến trình của mức 2 không còn (lập chỉ mục lại): về mức 1 thay vì kẹt ở một lỗi mà người dùng không có cách gỡ.
+  useEffect(() => {
+    if (error && effLevel === 2) onLevelChange(1)
+  }, [error, effLevel, onLevelChange])
 
   const view = useMemo(() => (data ? buildDfdView(data, { visibleTableIds }) : null), [data, visibleTableIds])
   const layout = useMemo(() => (view ? layoutDfd(view) : null), [view])
@@ -131,13 +226,21 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
   if (data.status === 'empty') {
     return (
       <section className="db-doc-area db-dfd" aria-label={tr('Sơ đồ luồng dữ liệu')}>
+        {effLevel !== 1 && (
+          <div className="db-doc-actions">
+            <DfdLevelSwitch level={effLevel} canSplit={false} onChoose={(next) => onLevelChange(next)} />
+          </div>
+        )}
         <ZeroState dfd={data} />
       </section>
     )
   }
 
   // Tiến trình đã chọn dựng từ id: dữ liệu mới (lọc, dự án, lập chỉ mục lại) không còn tiến trình đó thì lựa chọn tự biến mất.
-  const selected: DbDfdProcess | undefined = view.processes.find((p) => p.id === selectedProcessId)
+  // Mức 0 chỉ có một tiến trình "cả hệ thống": chọn nó không làm nổi gì nên không cho chọn.
+  const selectable = effLevel !== 0
+  const selected: DbDfdProcess | undefined = selectable ? view.processes.find((p) => p.id === selectedProcessId) : undefined
+  const describe = (edge: DbDfdFlow) => describeEdge(edge, stores, view.tableCount)
   const selectedEdges = selected ? view.edges.filter((e) => e.process === selected.id) : []
   const touchesSelected = (edge: DbDfdFlow) => !selected || edge.process === selected.id
   const refsOf = (edge: DbDfdFlow) => edge.refs.filter((ref): ref is { file: string; line: number | null } => ref.file !== null)
@@ -147,30 +250,46 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
       <header className="db-doc-head">
         <div>
           <h2 className="db-doc-title">{tr('Sơ đồ luồng dữ liệu (DFD)')}</h2>
-          <p className="db-doc-hint">
-            {tr(
-              'Ai kích hoạt phần nào của hệ thống và phần đó đọc hay ghi bảng nào. Mũi tên đọc đi từ bảng tới tiến trình, mũi tên ghi đi từ tiến trình tới bảng. Bấm một tiến trình để làm nổi các đường nối của nó.'
-            )}
-          </p>
+          <p className="db-doc-hint">{dfdHint(effLevel)}</p>
+        </div>
+        <div className="db-doc-actions">
+          <DfdLevelSwitch
+            level={effLevel}
+            canSplit={Boolean(selected)}
+            onChoose={(next) => (next === 2 ? selected && onLevelChange(2, selected.id) : onLevelChange(next))}
+          />
         </div>
       </header>
 
+      {effLevel === 2 && data.parent && (
+        <nav className="db-crud-note db-dfd-trail" aria-label={tr('Đường dẫn mức DFD')}>
+          <button type="button" className="db-dict-link" onClick={() => onLevelChange(1)}>
+            {tr('Về mức 1')}
+          </button>
+          <span aria-hidden="true"> › </span>
+          <strong>{processTitle(data.parent)}</strong>
+          <span> · {processSourceLabel(data.parent.source)}</span>
+        </nav>
+      )}
       <p className="db-crud-summary" role="status">
-        {tr('{processes} tiến trình · {stores} kho dữ liệu · {flows} luồng chạm bảng', {
-          processes: view.processes.length,
-          stores: view.stores.length,
-          flows: data.stats.flows_with_access,
-          processCount: view.processes.length,
-          storeCount: view.stores.length,
-          flowCount: data.stats.flows_with_access
-        })}
+        {effLevel === 0
+          ? tr('Toàn hệ thống · {tables} bảng · {flows} luồng chạm bảng', {
+              tables: view.tableCount,
+              flows: data.stats.flows_with_access,
+              tableCount: view.tableCount,
+              flowCount: data.stats.flows_with_access
+            })
+          : tr('{processes} tiến trình · {stores} kho dữ liệu · {flows} luồng chạm bảng', {
+              processes: view.processes.length,
+              stores: view.stores.length,
+              flows: data.stats.flows_with_access,
+              processCount: view.processes.length,
+              storeCount: view.stores.length,
+              flowCount: data.stats.flows_with_access
+            })}
       </p>
-      <p className="db-crud-note">
-        {tr(
-          'Tác nhân ngoài chỉ là loại điểm vào (suy ra, không phải tên nghiệp vụ) và tiến trình là khối kiến trúc của điểm vào. Chỉ tính truy cập đi qua một luồng từ điểm vào; mã chạy ngoài luồng (script, seed) chỉ hiện ở Ma trận CRUD.'
-        )}
-      </p>
-      {(view.processesTotal > DFD_PROCESS_CAP || view.storesTotal > DFD_STORE_CAP) && (
+      <p className="db-crud-note">{dfdNote(effLevel)}</p>
+      {(view.processesTotal > view.processCap || view.storesTotal > view.storeCap) && (
         <p className="db-crud-note" role="status">
           {tr('Đang hiện {processes}/{totalProcesses} tiến trình và {stores}/{totalStores} kho dữ liệu; lọc theo schema hoặc tìm bảng để thu hẹp.', {
             processes: view.processes.length,
@@ -226,7 +345,7 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
             ))}
             {layout.edges.map(({ edge, path, labelX, labelY }) => (
               <g key={edge.id} className={`db-dfd-edge is-${edge.direction}${edge.weak ? ' is-weak' : ''}${touchesSelected(edge) ? '' : ' is-dim'}`}>
-                <title>{describeEdge(edge, stores)}</title>
+                <title>{describe(edge)}</title>
                 <path d={path} fill="none" markerEnd="url(#db-dfd-arrow)" />
                 <text x={labelX} y={labelY - 4} textAnchor="middle" className="db-dfd-edge-label">
                   {edgeLetters(edge)}
@@ -250,16 +369,17 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
             {layout.processes.map(({ item, x, y, w, h }) => {
               const pressed = item.id === selected?.id
               const toggle = () => setSelectedProcessId(pressed ? null : item.id)
+              const label = `${processTitle(item)} — ${tr('{count} luồng', { count: item.flows })}`
               return (
                 <g
                   key={item.id}
-                  className={`db-dfd-proc${pressed ? ' is-selected' : ''}${selected && !pressed ? ' is-dim' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={pressed}
-                  aria-label={`${processTitle(item)} — ${tr('{count} luồng', { count: item.flows })}`}
-                  onClick={toggle}
-                  onKeyDown={(event) => activate(event, toggle)}
+                  className={`db-dfd-proc${selectable ? '' : ' is-static'}${pressed ? ' is-selected' : ''}${selected && !pressed ? ' is-dim' : ''}`}
+                  role={selectable ? 'button' : 'img'}
+                  tabIndex={selectable ? 0 : undefined}
+                  aria-pressed={selectable ? pressed : undefined}
+                  aria-label={label}
+                  onClick={selectable ? toggle : undefined}
+                  onKeyDown={selectable ? (event) => activate(event, toggle) : undefined}
                 >
                   <title>{`${processTitle(item)} (${processSourceLabel(item.source)})`}</title>
                   <rect x={x} y={y} width={w} height={h} rx={h / 2} />
@@ -275,22 +395,25 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
 
             {layout.stores.map(({ item, x, y, w, h }) => {
               const choose = () => onSelectTable(item.id)
+              // Kho "cả cơ sở dữ liệu" của mức 0 không phải một bảng nên không mở được Inspector.
+              const whole = isDatabaseStore(item)
+              const title = storeTitle(item, view.tableCount)
               return (
                 <g
                   key={item.id}
-                  className={`db-dfd-store${item.id === selectedTableId ? ' is-selected' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={item.id === selectedTableId}
-                  aria-label={tr('Kho dữ liệu {name}', { name: displayTableName(item.full_name) })}
-                  onClick={choose}
-                  onKeyDown={(event) => activate(event, choose)}
+                  className={`db-dfd-store${whole ? ' is-static' : ''}${item.id === selectedTableId ? ' is-selected' : ''}`}
+                  role={whole ? 'img' : 'button'}
+                  tabIndex={whole ? undefined : 0}
+                  aria-pressed={whole ? undefined : item.id === selectedTableId}
+                  aria-label={tr('Kho dữ liệu {name}', { name: title })}
+                  onClick={whole ? undefined : choose}
+                  onKeyDown={whole ? undefined : (event) => activate(event, choose)}
                 >
-                  <title>{item.full_name}</title>
+                  <title>{whole ? title : item.full_name}</title>
                   <rect x={x} y={y} width={w} height={h} rx={3} />
                   <line x1={x + 12} y1={y} x2={x + 12} y2={y + h} />
                   <text x={x + 20} y={y + h / 2 + 4} className="db-dfd-name">
-                    {truncateLabel(displayTableName(item.full_name), 24)}
+                    {truncateLabel(title, 24)}
                   </text>
                 </g>
               )
@@ -306,6 +429,20 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
             <p className="db-doc-hint">
               {processSourceLabel(selected.source)} · {tr('{count} luồng', { count: selected.flows })}
             </p>
+            {effLevel === 1 && (
+              <button type="button" className="db-tool-btn" onClick={() => onLevelChange(2, selected.id)}>
+                {tr('Chia nhỏ thành điểm vào (mức 2)')}
+              </button>
+            )}
+            {selected.file && (
+              <p className="db-doc-hint">
+                {tr('Điểm vào:')}{' '}
+                <button type="button" className="db-dict-link mono" onClick={() => onOpenCode(selected.file ?? '', selected.line ?? undefined)}>
+                  {selected.file}
+                  {selected.line ? `:${selected.line}` : ''}
+                </button>
+              </p>
+            )}
           </header>
           <ul className="db-crud-refs">
             {selectedEdges.map((edge) => (
@@ -313,7 +450,7 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
                 <span className={`db-crud-chip ${edge.direction === 'read' ? 'is-r' : 'is-w'}`} aria-hidden="true">
                   {edge.direction === 'migrate' ? 'DDL' : edge.ops.join('')}
                 </span>
-                <span>{describeEdge(edge, stores)}</span>
+                <span>{describe(edge)}</span>
                 {refsOf(edge).map((ref) => (
                   <button
                     key={`${ref.file}:${ref.line ?? 0}`}
@@ -348,14 +485,14 @@ export function DfdMode({ projectId, refreshKey, visibleTableIds, selectedTableI
                       return ext ? EXTERNAL_LABEL[ext.kind]() : e.from
                     })
                     .join(', ')} (${tr('suy ra từ loại điểm vào')}); `}
-                {edges.map((edge) => describeEdge(edge, stores)).join('; ')}
+                {edges.map((edge) => describe(edge)).join('; ')}
               </li>
             )
           })}
         </ul>
       </details>
 
-      <DfdLegend />
+      <DfdLegend level={effLevel} />
     </section>
   )
 }

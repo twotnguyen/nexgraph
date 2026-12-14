@@ -375,6 +375,8 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       dfd: vi.fn(async () => ({
         status: 'empty' as const,
         reason: 'no_flows' as const,
+        level: 1 as const,
+        parent: null,
         externals: [],
         processes: [],
         stores: [],

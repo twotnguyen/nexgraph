@@ -27,6 +27,7 @@ import { DbMarkerDefs } from '../DbMarkerDefs'
 import { DbSchemaGroupNode } from '../DbSchemaGroupNode'
 import { DbTableNode } from '../DbTableNode'
 import { FitTrigger } from '../FitTrigger'
+import { ReadableTrigger } from '../ReadableTrigger'
 import { buildDbFlowElements, layoutDbSchema, type DbLayoutResult } from '../dbElkLayout'
 
 const dbNodeTypes = {
@@ -53,6 +54,8 @@ export interface PhysicalErdModeProps {
   theme: 'light' | 'dark'
   /** Tăng số này để yêu cầu canvas "Vừa khung". */
   fitSeq: number
+  /** Tăng để phóng tới mức chữ đọc được và đưa bảng đang chọn vào giữa khung (nút "Vừa đọc được"). */
+  readableSeq?: number
   /** Khi Inspector mở, canvas chừa 360px bên phải lúc tự vừa khung. */
   onSelectTable: (tableId: string) => void
   onSelectRelation: (relation: DbRelation) => void
@@ -75,6 +78,7 @@ export function PhysicalErdMode({
   paperMode,
   theme,
   fitSeq,
+  readableSeq = 0,
   onSelectTable,
   onSelectRelation,
   onClearSelection,
@@ -196,6 +200,7 @@ export function PhysicalErdMode({
             <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
             <AutoFit />
             <FitTrigger seq={fitSeq} />
+            <ReadableTrigger seq={readableSeq} selectedId={selectedTableId} />
           </ReactFlow>
         </ReactFlowProvider>
       )}

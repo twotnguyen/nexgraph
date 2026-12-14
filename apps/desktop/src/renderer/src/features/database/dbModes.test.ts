@@ -28,6 +28,15 @@ describe('danh sách chế độ (DB_MODES)', () => {
     for (const mode of DB_MODES) expect(groups.has(mode.group), mode.id).toBe(true)
   })
 
+  it('UML class nằm ngay sau ERD khái niệm (nhóm Cấu trúc, vẽ canvas); Thống kê ở cuối nhóm Tài liệu (không canvas)', () => {
+    const ids = DB_MODES.map((m) => m.id)
+    expect(ids.indexOf('uml')).toBe(ids.indexOf('conceptual') + 1)
+    expect(ids[ids.length - 1]).toBe('stats')
+    const byId = (id: string) => DB_MODES.find((m) => m.id === id)
+    expect(byId('uml')).toMatchObject({ group: 'structure', canvas: true })
+    expect(byId('stats')).toMatchObject({ group: 'docs', canvas: false })
+  })
+
   it('nhãn và gợi ý theo ngôn ngữ hiện tại (vi/en), gợi ý bắt đầu bằng "Dùng khi"', () => {
     const physical = DB_MODES.find((m) => m.id === 'physical')
     expect(physical).toBeDefined()

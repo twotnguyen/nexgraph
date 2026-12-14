@@ -2,6 +2,7 @@ import { BaseEdge, getSmoothStepPath, Position, type Edge, type EdgeProps } from
 import { memo } from 'react'
 import { tr } from '../../i18n/strings'
 import type { ConceptualEdgeData } from './lib/conceptualLayout'
+import { umlMultiplicity } from './lib/umlLayout'
 
 /** Đặt nhãn bản số sát đầu dây, lệch ra ngoài thân bảng theo hướng handle. */
 function endLabelPosition(x: number, y: number, side: Position): { x: number; y: number; anchor: 'start' | 'end' } {
@@ -45,7 +46,10 @@ export const ConceptualRelEdge = memo(function ConceptualRelEdge({
   const from = endLabelPosition(sourceX, sourceY, sourcePosition)
   const to = endLabelPosition(targetX, targetY, targetPosition)
   const label = relationshipLabel(data)
-  const description = `${data.fromLabel} ${rel.from_card} — ${rel.to_card} ${data.toLabel}`
+  // UML class dùng `1`, `0..1`, `*`; ERD giữ nguyên `1..1`, `0..1`, `0..*` của engine.
+  const fromCard = data.notation === 'uml' ? umlMultiplicity(rel.from_card) : rel.from_card
+  const toCard = data.notation === 'uml' ? umlMultiplicity(rel.to_card) : rel.to_card
+  const description = `${data.fromLabel} ${fromCard} — ${toCard} ${data.toLabel}`
 
   return (
     <g
@@ -60,10 +64,10 @@ export const ConceptualRelEdge = memo(function ConceptualRelEdge({
         style={{ strokeWidth: data.highlighted ? 2 : 1.3, strokeDasharray: rel.inferred ? '5 3' : undefined }}
       />
       <text className="db-concept-card" x={from.x} y={from.y} textAnchor={from.anchor} data-end="from">
-        {rel.from_card}
+        {fromCard}
       </text>
       <text className="db-concept-card" x={to.x} y={to.y} textAnchor={to.anchor} data-end="to">
-        {rel.to_card}
+        {toCard}
       </text>
       {label && (
         <text className="db-concept-via" x={labelX} y={labelY - 5} textAnchor="middle">

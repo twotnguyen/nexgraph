@@ -13,7 +13,8 @@ import type {
 } from '@nexgraph/contracts/db-types'
 import { installNexgraph } from '../../test-utils'
 import { DatabaseView } from './DatabaseView'
-import { flowList, flowSummary, message, placeOrderDetail, sampleDfd } from './lib/flowFixtures'
+import { FLOW_PAGE_SIZE } from './lib/flowView'
+import { flowList, flowSummary, message, placeOrderDetail, sampleDfd, sampleDfdLevel0, sampleDfdLevel2 } from './lib/flowFixtures'
 
 beforeAll(() => {
   class RO {
@@ -74,7 +75,8 @@ function usage(table: DbTable): DbTableUsage {
 interface Over {
   list?: DbAccessFlowList | Error
   detail?: (flowId: number, full?: boolean) => DbAccessFlowDetail
-  dfd?: DbDfd | Error
+  /** Một sơ đồ cố định, một lỗi, hoặc hàm chọn sơ đồ theo mức (và tiến trình) mà giao diện xin. */
+  dfd?: DbDfd | Error | ((level: number, processId?: string) => DbDfd)
   onOpenCode?: (file: string, line?: number) => void
 }
 
@@ -93,10 +95,10 @@ function mount(mode: 'flows' | 'dfd', over: Over = {}) {
     accessFlow: vi.fn(async (_pid: string, flowId: number, full?: boolean) =>
       over.detail ? over.detail(flowId, full) : placeOrderDetail({ flow: LIST.flows.find((f) => f.id === flowId) ?? LIST.flows[0], compact: full !== true })
     ),
-    dfd: vi.fn(async () => {
+    dfd: vi.fn(async (_pid: string, level = 1, processId?: string) => {
       const dfd = over.dfd ?? sampleDfd()
       if (dfd instanceof Error) throw dfd
-      return dfd
+      return typeof dfd === 'function' ? dfd(level, processId) : dfd
     })
   }
   installNexgraph({ database })
@@ -123,6 +125,30 @@ describe('DatabaseView: Luồng truy cập dữ liệu', () => {
     await waitFor(() => expect(database.accessFlow).toHaveBeenCalledWith('p1', 1, false))
     expect(within(list).getByRole('button', { name: /list_orders/ })).toHaveAttribute('aria-current', 'true')
     expect(screen.getByText(/3 luồng chạm bảng · 3 bảng được chạm/)).toBeInTheDocument()
+  })
+
+  it('dự án lớn: engine trả đủ 1000 luồng (giới hạn), giao diện hiện đủ, báo bị cắt và tìm theo tên thu hẹp lại', async () => {
+    const flows = Array.from({ length: 1000 }, (_, i) =>
+      flowSummary(i + 1, `handler_${i}`, ['orders'], { file: `src/mod${i % 80}/handler.ts`, line: i + 1, criticality: 1 - i / 1000 })
+    )
+    const big = flowList(flows, {
+      truncated: true,
+      stats: { flows_total: 1600, flows_with_access: 1600, tables: 80, tables_touched: 1, by_kind: { route: 1600, cli: 0, event: 0, main: 0, root: 0 } }
+    })
+    mount('flows', { list: big })
+    const list = await screen.findByRole('navigation', { name: 'Danh sách luồng' })
+    // Danh sách phân trang nên 1000 luồng không biến thành 1000 nút trong DOM.
+    const itemsOnPage = () => list.querySelectorAll('.db-flow-item').length
+    expect(itemsOnPage()).toBe(FLOW_PAGE_SIZE)
+    expect(within(list).getByRole('status')).toHaveTextContent(`Trang 1/${Math.ceil(1000 / FLOW_PAGE_SIZE)}`)
+    expect(screen.getByText('Engine chỉ trả 1000 luồng quan trọng nhất; hãy lọc theo điểm vào hoặc tìm theo tên.')).toBeInTheDocument()
+    expect(screen.getByText(/1000 luồng chạm bảng/)).toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('button', { name: 'Sau' }))
+    expect(within(list).getByRole('status')).toHaveTextContent(`Trang 2/${Math.ceil(1000 / FLOW_PAGE_SIZE)}`)
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm luồng' }), { target: { value: 'handler_99' } })
+    // handler_99 và handler_990..handler_999: 11 luồng nằm gọn trong một trang, hết nút phân trang.
+    await waitFor(() => expect(itemsOnPage()).toBe(11))
+    expect(within(list).queryByRole('status')).toBeNull()
   })
 
   it('bấm luồng khác tải sơ đồ của luồng đó; mũi tên tới bảng luôn có chữ thao tác và bản chữ liệt kê từng thông điệp', async () => {
@@ -428,7 +454,7 @@ describe('DatabaseView: Luồng dữ liệu (DFD)', () => {
   })
 
   it('vượt giới hạn 12 tiến trình thì chỉ vẽ 12 và nói rõ còn ẩn bao nhiêu', async () => {
-    const processes = Array.from({ length: 15 }, (_, i) => ({ id: `proc:block:b${i}`, label: `b${i}`, source: 'block' as const, flows: 20 - i, tables: 1, kinds: ['route' as const] }))
+    const processes = Array.from({ length: 15 }, (_, i) => ({ id: `proc:block:b${i}`, label: `b${i}`, source: 'block' as const, flows: 20 - i, tables: 1, kinds: ['route' as const], file: null, line: null }))
     const dfd = sampleDfd({
       processes,
       entries: processes.map((p) => ({ from: 'ext:route', to: p.id, flows: 1 })),
@@ -440,7 +466,7 @@ describe('DatabaseView: Luồng dữ liệu (DFD)', () => {
   })
 
   it('tiến trình ở gốc dự án có tên thay thế', async () => {
-    const dfd = sampleDfd({ processes: [{ id: 'proc:root', label: '', source: 'root', flows: 2, tables: 1, kinds: ['main'] }], entries: [{ from: 'ext:main', to: 'proc:root', flows: 2 }], externals: [{ id: 'ext:main', kind: 'main', flows: 2, inferred: true }], flows: [{ id: 'proc:root>db:public.orders:read', process: 'proc:root', store: 'db:public.orders', direction: 'read', flows: 2, ops: ['R'], ref_count: 1, refs: [], weak: false }] })
+    const dfd = sampleDfd({ processes: [{ id: 'proc:root', label: '', source: 'root', flows: 2, tables: 1, kinds: ['main'], file: null, line: null }], entries: [{ from: 'ext:main', to: 'proc:root', flows: 2 }], externals: [{ id: 'ext:main', kind: 'main', flows: 2, inferred: true }], flows: [{ id: 'proc:root>db:public.orders:read', process: 'proc:root', store: 'db:public.orders', direction: 'read', flows: 2, ops: ['R'], ref_count: 1, refs: [], weak: false }] })
     mount('dfd', { dfd })
     const svg = await screen.findByRole('group', { name: /Sơ đồ luồng dữ liệu:/ })
     expect(within(svg as unknown as HTMLElement).getByRole('button', { name: /\(gốc dự án\) — 2 luồng/ })).toBeInTheDocument()
@@ -464,5 +490,120 @@ describe('DatabaseView: Luồng dữ liệu (DFD)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }))
     await screen.findByRole('group', { name: /Sơ đồ luồng dữ liệu:/ })
     expect(database.dfd).toHaveBeenCalledTimes(2)
+  })
+})
+
+const byLevel = (level: number) => (level === 0 ? sampleDfdLevel0() : level === 2 ? sampleDfdLevel2() : sampleDfd())
+
+describe('DatabaseView: DFD nhiều cấp', () => {
+  const levelPill = (name: RegExp) => screen.getByRole('button', { name })
+
+  it('mức 1 là mặc định, gọi engine như trước và mức 2 bị khoá tới khi chọn một tiến trình', async () => {
+    const { database } = mount('dfd', { dfd: byLevel })
+    await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    expect(database.dfd).toHaveBeenCalledWith('p1')
+    expect(levelPill(/Mức 1 · Tiến trình/)).toHaveAttribute('aria-pressed', 'true')
+    expect(levelPill(/Mức 2 · Điểm vào/)).toBeDisabled()
+    const svg = screen.getByRole('group', { name: /Sơ đồ luồng dữ liệu:/ }) as unknown as HTMLElement
+    fireEvent.click(within(svg).getByRole('button', { name: /api — 3 luồng/ }))
+    expect(levelPill(/Mức 2 · Điểm vào/)).toBeEnabled()
+  })
+
+  it('mức 0: một hệ thống và một kho "cả CSDL" không mở được Inspector, bộ lọc bảng không áp dụng', async () => {
+    const { database } = mount('dfd', { dfd: byLevel })
+    await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    await userEvent.setup().click(levelPill(/Mức 0 · Ngữ cảnh/))
+    const svg = (await screen.findByRole('group', { name: /1 tiến trình, 1 kho dữ liệu/ })) as unknown as HTMLElement
+    expect(database.dfd).toHaveBeenLastCalledWith('p1', 0)
+    expect(within(svg).getByRole('img', { name: 'Hệ thống — 4 luồng' })).toBeInTheDocument()
+    const store = within(svg).getByRole('img', { name: 'Kho dữ liệu Cơ sở dữ liệu (3 bảng)' })
+    fireEvent.click(store)
+    expect(database.tableUsage).not.toHaveBeenCalled()
+    expect(screen.getByText('Toàn hệ thống · 3 bảng · 4 luồng chạm bảng')).toBeInTheDocument()
+    expect(levelPill(/Mức 2 · Điểm vào/)).toBeDisabled()
+    // Bộ lọc không loại bảng nào ở mức 0 vì chỉ có một kho gom.
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), { target: { value: 'khong-co-bang-nay' } })
+    expect(within(svg).getByRole('img', { name: 'Kho dữ liệu Cơ sở dữ liệu (3 bảng)' })).toBeInTheDocument()
+    expect(screen.queryByText('Không tìm thấy bảng hoặc tiến trình phù hợp')).toBeNull()
+  })
+
+  it('chia nhỏ một tiến trình thành điểm vào: đường dẫn, mở mã đúng dòng và quay về mức 1', async () => {
+    const { database, onOpenCode } = mount('dfd', { dfd: byLevel })
+    const user = userEvent.setup()
+    const level1 = (await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })) as unknown as HTMLElement
+    fireEvent.click(within(level1).getByRole('button', { name: /api — 3 luồng/ }))
+    await user.click(screen.getByRole('button', { name: 'Chia nhỏ thành điểm vào (mức 2)' }))
+
+    const level2 = (await screen.findByRole('group', { name: /2 tiến trình, 2 kho dữ liệu/ })) as unknown as HTMLElement
+    expect(database.dfd).toHaveBeenLastCalledWith('p1', 2, 'proc:block:api')
+    expect(levelPill(/Mức 2 · Điểm vào/)).toHaveAttribute('aria-pressed', 'true')
+    const trail = screen.getByRole('navigation', { name: 'Đường dẫn mức DFD' })
+    expect(trail).toHaveTextContent('api')
+    expect(within(level2).getByRole('button', { name: /place_order — 1 luồng/ })).toBeInTheDocument()
+    fireEvent.click(within(level2).getByRole('button', { name: /place_order — 1 luồng/ }))
+    const link = screen.getByRole('button', { name: 'src/app.py:8' })
+    await user.click(link)
+    expect(onOpenCode).toHaveBeenCalledWith('src/app.py', 8)
+    // Ở mức 2 không còn nút chia nhỏ tiếp: điểm vào đã là mức chi tiết nhất.
+    expect(screen.queryByRole('button', { name: 'Chia nhỏ thành điểm vào (mức 2)' })).toBeNull()
+
+    await user.click(within(trail).getByRole('button', { name: 'Về mức 1' }))
+    await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    expect(database.dfd).toHaveBeenLastCalledWith('p1')
+  })
+
+  it('tiến trình của mức 2 không còn (lỗi tải) thì tự về mức 1 thay vì kẹt ở lỗi', async () => {
+    const { database } = mount('dfd', {
+      dfd: (level) => {
+        if (level === 2) throw new Error('unknown_process')
+        return sampleDfd()
+      }
+    })
+    const user = userEvent.setup()
+    const svg = (await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })) as unknown as HTMLElement
+    fireEvent.click(within(svg).getByRole('button', { name: /api — 3 luồng/ }))
+    await user.click(screen.getByRole('button', { name: 'Chia nhỏ thành điểm vào (mức 2)' }))
+    await waitFor(() => expect(database.dfd).toHaveBeenCalledWith('p1', 2, 'proc:block:api'))
+    await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(levelPill(/Mức 1 · Tiến trình/)).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('đổi dự án trả về mức 1 và không xin mức 0/2 của dự án cũ', async () => {
+    const { database, switchProject } = mount('dfd', { dfd: byLevel })
+    await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    await userEvent.setup().click(levelPill(/Mức 0 · Ngữ cảnh/))
+    await screen.findByRole('group', { name: /1 tiến trình, 1 kho dữ liệu/ })
+    database.dfd.mockClear()
+    localStorage.setItem('nexgraph.db.mode:p2', 'dfd')
+    switchProject('p2')
+    await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    // Đổi dự án có thể tải lại sơ đồ nhiều lần (đồ thị cập nhật), nhưng không lần nào mang mức hay tiến trình của dự án cũ.
+    expect(database.dfd.mock.calls.length).toBeGreaterThan(0)
+    for (const call of database.dfd.mock.calls) expect(call).toEqual(['p2'])
+  })
+
+  it('menu Xuất Mermaid DFD gửi đúng mức đang xem', async () => {
+    mount('dfd', { dfd: byLevel })
+    const user = userEvent.setup()
+    await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    const exportDfd = async () => {
+      await user.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+      await user.click(screen.getByRole('menuitem', { name: /Mermaid DFD/ }))
+      await waitFor(() => expect(exportMock()).toHaveBeenCalled())
+      const options = exportMock().mock.calls.at(-1)?.[1]
+      exportMock().mockClear()
+      return options
+    }
+    expect(await exportDfd()).not.toHaveProperty('dfd_level')
+    await user.click(levelPill(/Mức 0 · Ngữ cảnh/))
+    await screen.findByRole('group', { name: /1 tiến trình, 1 kho dữ liệu/ })
+    expect(await exportDfd()).toMatchObject({ format: 'mermaid-dfd', dfd_level: 0 })
+    await user.click(levelPill(/Mức 1 · Tiến trình/))
+    const level1 = (await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })) as unknown as HTMLElement
+    fireEvent.click(within(level1).getByRole('button', { name: /api — 3 luồng/ }))
+    await user.click(levelPill(/Mức 2 · Điểm vào/))
+    await screen.findByRole('group', { name: /2 tiến trình, 2 kho dữ liệu/ })
+    expect(await exportDfd()).toMatchObject({ format: 'mermaid-dfd', dfd_level: 2, process_id: 'proc:block:api' })
   })
 })

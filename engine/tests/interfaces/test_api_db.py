@@ -457,6 +457,21 @@ def test_api_database_access_flows_dfd_and_mermaid_export(api, tmp_path: Path, m
     assert dfd["status"] == "ready" and [e["kind"] for e in dfd["externals"]] == ["route"]
     assert {(f["store"], f["direction"]) for f in dfd["flows"]} == {("db:public.orders", "write"), ("db:public.customers", "write")}
 
+    # DFD nhiều cấp: mức 0 là ngữ cảnh, mức 2 chia nhỏ một tiến trình thành điểm vào; tham số sai bị từ chối.
+    assert dfd["level"] == 1 and dfd["parent"] is None
+    context = api.get(f"{base}/dfd?level=0").json()
+    assert context["level"] == 0 and [p["id"] for p in context["processes"]] == ["proc:system"]
+    assert [s["kind"] for s in context["stores"]] == ["database"] and context["stats"]["stores"] == 2
+    parent_id = dfd["processes"][0]["id"]
+    split = api.get(f"{base}/dfd", params={"level": 2, "process": parent_id}).json()
+    assert split["level"] == 2 and split["parent"]["id"] == parent_id
+    assert {p["label"] for p in split["processes"]} == {"place_order", "drop_customers"}
+    assert api.get(f"{base}/dfd?level=3").status_code == 400
+    assert api.get(f"{base}/dfd?level=2").status_code == 400
+    assert api.get(f"{base}/dfd", params={"process": parent_id}).status_code == 400
+    no_process = api.get(f"{base}/dfd", params={"level": 2, "process": "proc:block:nope"})
+    assert no_process.status_code == 404 and no_process.json()["error"]["code"] == "unknown_process"
+
     # Xuất Mermaid đi qua cùng đường xuất, cùng thư mục gốc bị chặn.
     allowed = tmp_path / "mmd_exports"
     allowed.mkdir()
@@ -471,6 +486,14 @@ def test_api_database_access_flows_dfd_and_mermaid_export(api, tmp_path: Path, m
     assert out["content"].startswith("sequenceDiagram\n") and "create (C)" in out["content"]
     fdiag = api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "out_dir": str(allowed)}).json()
     assert fdiag["content"].startswith("flowchart LR\n") and fdiag["tables"] == 2
+    level0 = api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "dfd_level": 0, "out_dir": str(allowed), "lang": "en"}).json()
+    assert "Database (2 tables)" in level0["content"] and Path(level0["path"]).name.endswith("-dfd-level0.mmd")
+    level2 = api.post(
+        f"{base}/export-html",
+        json={"format": "mermaid-dfd", "dfd_level": 2, "process_id": parent_id, "out_dir": str(allowed), "lang": "en"},
+    ).json()
+    assert '(["place_order"])' in level2["content"] and "-dfd-level2-" in Path(level2["path"]).name
+    assert api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "dfd_level": 2, "out_dir": str(allowed)}).status_code == 400
     assert api.post(f"{base}/export-html", json={"format": "mermaid-seq", "out_dir": str(allowed)}).status_code == 400
     unknown = api.post(f"{base}/export-html", json={"format": "mermaid-seq", "flow_id": 99999, "out_dir": str(allowed)})
     assert unknown.status_code == 404 and unknown.json()["error"]["code"] == "unknown_flow"
@@ -488,6 +511,8 @@ def test_api_database_access_flows_dfd_and_mermaid_export(api, tmp_path: Path, m
     assert api.get(f"{base}/access-flows/{flows['drop_customers']['id']}", headers=model).status_code == 404
     hidden_dfd = api.get(f"{base}/dfd", headers=model).json()
     assert "customers" not in str(hidden_dfd) and "private_repo" not in str(hidden_dfd)
+    # Mức 0 không có tên bảng, nhưng số bảng vẫn phải bỏ bảng của tệp bị chặn.
+    assert api.get(f"{base}/dfd?level=0", headers=model).json()["stats"]["stores"] == 1
     hidden_export = api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "out_dir": str(allowed)}, headers=model).json()
     assert "customers" not in hidden_export["content"] and hidden_export["tables"] == 1
 

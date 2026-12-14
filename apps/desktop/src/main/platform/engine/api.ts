@@ -24,6 +24,7 @@ import type {
   DbCrudMatrix,
   DbDependencyOrder,
   DbDfd,
+  DbDfdLevel,
   DbDiagnostic,
   DbExportOptions,
   DbExportResult,
@@ -199,8 +200,17 @@ export class EngineApi {
       AbortSignal.timeout(30_000)
     )
   }
-  dbDfd(pid: string): Promise<DbDfd> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/dfd`, undefined, AbortSignal.timeout(30_000))
+  dbDfd(pid: string, level: DbDfdLevel = 1, processId?: string): Promise<DbDfd> {
+    const params = new URLSearchParams()
+    if (level !== 1) params.set('level', String(level))
+    if (processId !== undefined) params.set('process', processId)
+    const query = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/database/dfd${query ? `?${query}` : ''}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
   }
   dbExport(pid: string, opts: DbExportOptions): Promise<DbExportResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/database/export-html`, opts, AbortSignal.timeout(60_000))

@@ -1,7 +1,9 @@
 """API HTTP cho Database Schema (ERD), DB↔Code usage/cascade impact, chẩn đoán và xuất offline."""
 from __future__ import annotations
 
-from typing import Literal
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
@@ -10,7 +12,7 @@ from nexgraph_engine.analysis.db.access_flows import get_access_flow, list_acces
 from nexgraph_engine.analysis.db.conceptual import build_conceptual_model
 from nexgraph_engine.analysis.db.crud_matrix import CrudGroup, get_crud_matrix
 from nexgraph_engine.analysis.db.dependency import build_dependency_order
-from nexgraph_engine.analysis.db.dfd import build_dfd
+from nexgraph_engine.analysis.db.dfd import build_dfd, build_dfd_process
 from nexgraph_engine.analysis.db.dictionary import build_data_dictionary
 from nexgraph_engine.analysis.db.service import (
     ProtectedTableError,
@@ -38,6 +40,9 @@ class DbExportBody(BaseModel):
     # Chỉ dùng cho `mermaid-seq`: luồng cần xuất và có bỏ giới hạn 5 lifeline / 12 thông điệp hay không.
     flow_id: int | None = None
     full: bool = False
+    # Chỉ dùng cho `mermaid-dfd`: mức DFD (0 ngữ cảnh, 1 theo khối, 2 chia nhỏ một tiến trình) và tiến trình của mức 2.
+    dfd_level: int = 1
+    process_id: str | None = None
 
 
 @router.get("/schema")
@@ -98,12 +103,30 @@ def database_access_flow(project_id: str, flow_id: int, request: Request, full: 
         return detail
 
 
+def _dfd_at(store: Any, root: Path, keep: Callable[[str], bool] | None, level: int, process: str | None) -> dict:
+    """DFD ở mức `level`: 0 ngữ cảnh, 1 theo khối kiến trúc, 2 chia nhỏ tiến trình `process` thành các điểm vào."""
+    if level not in (0, 1, 2):
+        raise ApiError(400, "bad_param", "level phải là 0, 1 hoặc 2")
+    if level == 2:
+        if not process:
+            raise ApiError(400, "bad_param", "Thiếu process: DFD mức 2 chia nhỏ một tiến trình cụ thể")
+        detail = build_dfd_process(store, root, process, keep_file=keep)
+        if detail is None:
+            raise ApiError(404, "unknown_process", f"Không có tiến trình {process} chạm bảng")
+        return detail
+    if process is not None:
+        raise ApiError(400, "bad_param", "process chỉ dùng với level=2")
+    return build_dfd(store, root, keep_file=keep, level=level)
+
+
 @router.get("/dfd")
-def database_dfd(project_id: str, request: Request) -> dict:
-    """Sơ đồ luồng dữ liệu (DFD): tác nhân ngoài → tiến trình (khối kiến trúc) → kho dữ liệu, suy ra từ các luồng chạm bảng."""
+def database_dfd(project_id: str, request: Request, level: int = 1, process: str | None = None) -> dict:
+    """Sơ đồ luồng dữ liệu (DFD): tác nhân ngoài → tiến trình (khối kiến trúc) → kho dữ liệu, suy ra từ các luồng chạm bảng.
+
+    `level`: 0 ngữ cảnh (cả hệ thống và CSDL), 1 mặc định (theo khối kiến trúc), 2 chia nhỏ tiến trình `process` thành điểm vào."""
     with open_store(request, project_id) as (store, info):
         keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
-        return build_dfd(store, info.path, keep_file=keep)
+        return _dfd_at(store, info.path, keep, level, process)
 
 
 @router.get("/table/{table_id:path}/usage")
@@ -138,6 +161,7 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
             except Exception as exc:
                 raise ApiError(500, "export_failed", f"Xuất ma trận CRUD (csv) thất bại: {type(exc).__name__}: {exc}") from exc
         if body.format in ("mermaid-seq", "mermaid-dfd"):
+            variant = ""
             if body.format == "mermaid-seq":
                 if body.flow_id is None:
                     raise ApiError(400, "bad_param", "Thiếu flow_id: mermaid-seq xuất một luồng cụ thể")
@@ -146,10 +170,16 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
                     raise ApiError(404, "unknown_flow", f"Không có luồng chạm bảng {body.flow_id}")
                 content, tables = render_sequence_mermaid(detail, lang=body.lang), int(detail["stats"]["tables"])
             else:
-                dfd = build_dfd(store, info.path, keep_file=keep)
+                dfd = _dfd_at(store, info.path, keep, body.dfd_level, body.process_id)
                 content, tables = render_dfd_mermaid(dfd, lang=body.lang), int(dfd["stats"]["stores"])
+                if body.dfd_level == 0:
+                    variant = "level0"
+                elif body.dfd_level == 2:
+                    variant = f"level2-{(dfd.get('parent') or {}).get('label') or 'root'}"
             try:
-                return export_flow_mermaid(content, info.name, kind=body.format, tables=tables, flow_id=body.flow_id, out_dir=out_dir)
+                return export_flow_mermaid(
+                    content, info.name, kind=body.format, tables=tables, flow_id=body.flow_id, out_dir=out_dir, variant=variant
+                )
             except Exception as exc:
                 raise ApiError(500, "export_failed", f"Xuất {body.format} thất bại: {type(exc).__name__}: {exc}") from exc
         schema = get_db_schema(store, info.path, keep_file=keep)

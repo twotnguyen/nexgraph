@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   DbCrudGroup,
+  DbDfdLevel,
   DbDiagnostic,
   DbExportFormat,
   DbExportResult,
@@ -23,6 +24,8 @@ import { PhysicalErdMode } from './modes/PhysicalErdMode'
 import './database.css'
 
 // Các chế độ ngoài ERD vật lý tải lười: người chỉ xem ERD vật lý không phải nạp mã của chúng.
+const UmlClassMode = lazy(() => import('./modes/UmlClassMode').then((m) => ({ default: m.UmlClassMode })))
+const StatsMode = lazy(() => import('./modes/StatsMode').then((m) => ({ default: m.StatsMode })))
 const ConceptualErdMode = lazy(() => import('./modes/ConceptualErdMode').then((m) => ({ default: m.ConceptualErdMode })))
 const RelationalSchemaMode = lazy(() => import('./modes/RelationalSchemaMode').then((m) => ({ default: m.RelationalSchemaMode })))
 const DataDictionaryMode = lazy(() => import('./modes/DataDictionaryMode').then((m) => ({ default: m.DataDictionaryMode })))
@@ -40,6 +43,8 @@ export interface DatabaseViewProps {
 }
 
 const PAPER_STORAGE_KEY = 'nexgraph.db.paperMode'
+/** Thời gian thông báo xuất (thành công hoặc thông tin) tự tắt; thông báo lỗi không tự tắt. */
+const TOAST_TIMEOUT_MS = 10_000
 
 const SUPPORTED_SOURCES = [
   'SQL DDL / Migrations',
@@ -104,11 +109,23 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<DbInspectorTab>('columns')
   const [fitSeq, setFitSeq] = useState(0)
+  // "Vừa đọc được": phóng tới mức chữ đọc được rồi đưa bảng đang chọn vào giữa khung (khác "Vừa khung" là nhìn cả sơ đồ).
+  const [readableSeq, setReadableSeq] = useState(0)
   // Nhóm hàng của Ma trận CRUD nằm ở vỏ vì lệnh xuất CSV (ở menu Xuất) phải xuất đúng cách gộp đang xem.
   const [crudGroup, setCrudGroup] = useState<DbCrudGroup>('file')
   // Luồng và chế độ gọn/đủ của Luồng truy cập dữ liệu cũng nằm ở vỏ: lệnh xuất Mermaid sequence phải xuất đúng sơ đồ đang xem.
   const [flowId, setFlowId] = useState<number | null>(null)
   const [flowFull, setFlowFull] = useState(false)
+  // DFD nhiều cấp: mức đang xem và (ở mức 2) tiến trình mức 1 đang chia nhỏ. Nằm ở vỏ để menu Xuất biết đang xuất mức nào.
+  const [dfdNav, setDfdNav] = useState<{ project: string; level: DbDfdLevel; processId: string | null }>({
+    project: projectId,
+    level: 1,
+    processId: null
+  })
+  // Lựa chọn của dự án khác không áp dụng cho dự án đang mở. Tính ngay khi vẽ (không đợi effect) để không kịp xin sơ đồ mức 2 của
+  // một tiến trình không tồn tại ở dự án mới.
+  const dfdLevel: DbDfdLevel = dfdNav.project === projectId ? dfdNav.level : 1
+  const dfdProcessId = dfdNav.project === projectId ? dfdNav.processId : null
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -118,6 +135,19 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     | { kind: 'error'; message: Message }
     | null
   >(null)
+
+  // Thông báo xuất tự tắt sau 10 giây (lỗi thì giữ cho tới khi bấm ×); rê chuột hay đưa tiêu điểm vào thì tạm dừng
+  // để người dùng kịp bấm "Mở thư mục" hay "Sao chép nội dung".
+  const [toastPaused, setToastPaused] = useState(false)
+  useEffect(() => {
+    if (!exportToast) {
+      setToastPaused(false)
+      return
+    }
+    if (exportToast.kind === 'error' || toastPaused) return
+    const timer = window.setTimeout(() => setExportToast(null), TOAST_TIMEOUT_MS)
+    return () => window.clearTimeout(timer)
+  }, [exportToast, toastPaused])
 
   const [reindexing, setReindexing] = useState(false)
   const [reindexError, setReindexError] = useState<Message | null>(null)
@@ -130,6 +160,11 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     setFlowId(null)
     setFlowFull(false)
   }, [projectId])
+
+  const handleDfdLevelChange = useCallback(
+    (level: DbDfdLevel, processId?: string) => setDfdNav({ project: projectId, level, processId: level === 2 ? (processId ?? null) : null }),
+    [projectId]
+  )
 
   // Tải lược đồ DB và danh sách chẩn đoán mỗi khi đổi dự án hoặc đồ thị cập nhật.
   useEffect(() => {
@@ -347,7 +382,10 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         theme: exportTheme,
         lang: locale,
         ...(format === 'csv' ? { group: crudGroup } : {}),
-        ...(format === 'mermaid-seq' && flowId !== null ? { flow_id: flowId, full: flowFull } : {})
+        ...(format === 'mermaid-seq' && flowId !== null ? { flow_id: flowId, full: flowFull } : {}),
+        // Mức 2 không có tiến trình cha thì giao diện đang vẽ mức 1, nên xuất mức 1 (không gửi gì).
+        ...(format === 'mermaid-dfd' && dfdLevel === 0 ? { dfd_level: 0 as const } : {}),
+        ...(format === 'mermaid-dfd' && dfdLevel === 2 && dfdProcessId ? { dfd_level: 2 as const, process_id: dfdProcessId } : {})
       })
       setExportToast({ kind: 'ok', result })
     } catch (err: unknown) {
@@ -582,7 +620,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
               onClick={togglePaperMode}
             >
               <Icon name="sun" size={14} />
-              <span>Diagram Paper</span>
+              <span>{tr('Nền giấy')}</span>
             </button>
           )}
 
@@ -612,6 +650,16 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
               onClick={() => setFitSeq((n) => n + 1)}
             >
               {tr('Vừa khung')}
+            </button>
+          )}
+          {isCanvasMode && (
+            <button
+              type="button"
+              className="db-tool-btn"
+              title={tr('Phóng tới mức chữ đọc được và đưa bảng đang chọn (hoặc bảng nhiều quan hệ nhất) vào giữa khung')}
+              onClick={() => setReadableSeq((n) => n + 1)}
+            >
+              {tr('Vừa đọc được')}
             </button>
           )}
 
@@ -669,7 +717,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                 )}
                 {mode === 'dfd' && (
                   <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid-dfd')}>
-                    <span>{tr('Mermaid DFD (flowchart)')}</span>
+                    <span>{tr('Mermaid DFD (flowchart, mức đang xem)')}</span>
                     <span className="db-export-item-ext">.mmd</span>
                   </button>
                 )}
@@ -691,6 +739,10 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         <div
           className={`db-toast${exportToast.kind === 'error' ? ' is-error' : ''}`}
           role={exportToast.kind === 'error' ? 'alert' : 'status'}
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          onFocus={() => setToastPaused(true)}
+          onBlur={() => setToastPaused(false)}
         >
           <div className="db-toast-body">
             {exportToast.kind === 'ok' ? (
@@ -759,6 +811,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
             paperMode={paperMode}
             theme={theme}
             fitSeq={fitSeq}
+            readableSeq={readableSeq}
             onSelectTable={handleSelectTable}
             onSelectRelation={handleSelectRelation}
             onClearSelection={handleClearSelection}
@@ -781,6 +834,24 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   paperMode={paperMode}
                   theme={theme}
                   fitSeq={fitSeq}
+                  readableSeq={readableSeq}
+                  onSelectTable={handleSelectTable}
+                  onClearSelection={handleClearSelection}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'uml' && (
+                <UmlClassMode
+                  projectId={projectId}
+                  refreshKey={refreshKey}
+                  schemaFilter={schemaFilter}
+                  query={query}
+                  selectedTableId={selectedTableId}
+                  tablesById={tablesById}
+                  paperMode={paperMode}
+                  theme={theme}
+                  fitSeq={fitSeq}
+                  readableSeq={readableSeq}
                   onSelectTable={handleSelectTable}
                   onClearSelection={handleClearSelection}
                   onResetFilters={handleResetFilters}
@@ -796,6 +867,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   paperMode={paperMode}
                   theme={theme}
                   fitSeq={fitSeq}
+                  readableSeq={readableSeq}
                   onSelectTable={handleSelectTable}
                   onOpenPhysical={handleOpenPhysical}
                   onClearSelection={handleClearSelection}
@@ -853,6 +925,9 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   onSelectTable={handleSelectTable}
                   onOpenCode={onOpenCode}
                   onResetFilters={handleResetFilters}
+                  level={dfdLevel}
+                  processId={dfdProcessId}
+                  onLevelChange={handleDfdLevelChange}
                 />
               )}
               {mode === 'relational' && (
@@ -874,6 +949,15 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   selectedTableId={selectedTableId}
                   onInspectTable={handleSelectTable}
                   onOpenCode={onOpenCode}
+                  onResetFilters={handleResetFilters}
+                />
+              )}
+              {mode === 'stats' && (
+                <StatsMode
+                  tables={filteredTables}
+                  relations={filteredRelations}
+                  selectedTableId={selectedTableId}
+                  onSelectTable={handleSelectTable}
                   onResetFilters={handleResetFilters}
                 />
               )}
