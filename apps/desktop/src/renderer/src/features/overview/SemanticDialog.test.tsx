@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -208,7 +208,8 @@ describe('SemanticDialog — ngữ nghĩa mã nguồn opt-in (W3.6)', () => {
     const modeSelect = await screen.findByRole('combobox', { name: 'Chế độ ngữ nghĩa mã nguồn' })
     expect(modeSelect).toHaveValue('cloud_skeleton')
     expect((screen.getByLabelText(/Đồng ý gửi ngữ nghĩa mã nguồn/) as HTMLInputElement).checked).toBe(true)
-    expect(api.semantic.estimate).toHaveBeenCalledWith('p1', 'docs', false, { codeSemanticMode: 'cloud_skeleton', codeSemanticConsent: true })
+    // `estimate` được gọi trong useEffect, có thể chạy sau khi ô chọn đã hiện.
+    await waitFor(() => expect(api.semantic.estimate).toHaveBeenCalledWith('p1', 'docs', false, { codeSemanticMode: 'cloud_skeleton', codeSemanticConsent: true }))
 
     await userEvent.selectOptions(modeSelect, 'local_full')
     await userEvent.click(screen.getByRole('button', { name: 'Lưu chế độ ngữ nghĩa mã nguồn' }))
