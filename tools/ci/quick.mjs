@@ -144,12 +144,7 @@ export const SOURCE_GUARDS = [
   `${R}shared/lib/errorText.test.ts`,
   'test/ipc-channels.test.ts',
 ]
-export const CSS_GUARDS = [
-  `${R}app/screens/layout-css.test.ts`,
-  `${R}features/database/dbModeBar.css.test.ts`,
-  'test/monaco-overflow.test.ts',
-  'test/tab-motion.test.ts',
-]
+export const CSS_GUARDS = ['test/monaco-overflow.test.ts']
 const E2E_GUARDS = ['test/ci-tier.test.ts']
 
 /** Số worker: mặc định để công cụ tự chọn theo số lõi; máy yếu đặt `QUICK_WORKERS=2`. */

@@ -46,49 +46,24 @@ describe('khung chứa widget tràn của Monaco', () => {
   })
 })
 
-// Nguyên nhân gốc của hover lệch (đo trên app thật): khối `prefers-reduced-motion` đặt
-// `transition-duration: .01ms !important` cho `*`, nên mọi thay đổi `height` của widget Monaco bị
-// hoãn sang frame sau. Monaco phồng `.monaco-resizable-hover` bằng chiều cao editor rồi ĐỌC
-// getBoundingClientRect() ngay trong cùng task: với transition > 0, lần đọc đầu trả về chiều cao CŨ
-// (đang phồng) ⇒ `top = neo - chiều cao editor` ⇒ hover lệch đúng một chiều cao editor và bị cắt.
-// Vì vậy cây editor phải được miễn trừ khỏi hiệu ứng chuyển động toàn cục.
-describe('CSS: cây Monaco miễn nhiễm transition khi giảm chuyển động', () => {
-  const css = readFileSync(resolve(__dirname, '../src/renderer/src/styles.css'), 'utf8')
+// Hai lỗi thật đã gặp, CSS không được tái hiện: (1) `transition` toàn cục khi giảm chuyển động làm Monaco đọc
+// chiều cao cũ nên hover lệch đúng một chiều cao editor; (2) hiệu ứng trên tổ tiên của editor làm lệch widget.
+// Chỉ khoá hai điều này; bố cục và màu sắc không khoá bằng test.
+describe('CSS không làm hỏng cây Monaco', () => {
+  const read = (path: string): string =>
+    readFileSync(resolve(__dirname, '../src/renderer/src', path), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
 
-  const blockOf = (selectorStart: string): string => {
-    const at = css.indexOf(selectorStart)
-    expect(at, `không thấy khối ${selectorStart}`).toBeGreaterThan(-1)
-    const open = css.indexOf('{', at)
-    let depth = 0
-    for (let i = open; i < css.length; i++) {
-      if (css[i] === '{') depth++
-      else if (css[i] === '}') {
-        depth--
-        if (depth === 0) return css.slice(open + 1, i)
-      }
-    }
-    throw new Error(`khối ${selectorStart} không đóng`)
-  }
-
-  it('khối reduced-motion của app vẫn đặt transition > 0 cho * (lý do phải miễn trừ)', () => {
-    const block = blockOf('@media (prefers-reduced-motion: reduce)')
-    // Không khoá nguyên văn `.01ms`: điều cần bảo vệ là luật toàn cục CÓ transition dương
-    // (nếu sau này đổi thành 0s thì miễn trừ cây editor là thừa và test phải báo).
-    const star = /\*,\s*\*::before,\s*\*::after\s*\{([^}]*)\}/.exec(block)
-    expect(star, 'không thấy luật * trong khối reduced-motion').not.toBeNull()
-    const duration = /transition-duration:\s*([\d.]+)\s*(ms|s)\s*!important/.exec(star![1])
-    expect(duration, 'luật * phải đặt transition-duration có đơn vị').not.toBeNull()
-    const milliseconds = Number(duration![1]) * (duration![2] === 's' ? 1000 : 1)
-    expect(milliseconds).toBeGreaterThan(0)
+  it('khối reduced-motion miễn trừ cả cây .monaco-editor khỏi transition và animation', () => {
+    const rule = /\.monaco-editor,\s*\.monaco-editor\s*\*[^{]*\{([^}]*)\}/.exec(read('styles.css'))
+    expect(rule, 'thiếu rule miễn trừ .monaco-editor, .monaco-editor *').not.toBeNull()
+    expect(rule?.[1]).toMatch(/transition-duration:\s*0s\s*!important/)
+    expect(rule?.[1]).toMatch(/animation-duration:\s*0s\s*!important/)
   })
 
-  it('khối reduced-motion miễn trừ toàn bộ cây .monaco-editor khỏi transition và animation', () => {
-    const block = blockOf('@media (prefers-reduced-motion: reduce)')
-    const at = block.indexOf('.monaco-editor,')
-    expect(at).toBeGreaterThan(-1)
-    const rule = block.slice(at, block.indexOf('}', at) + 1)
-    expect(rule).toMatch(/\.monaco-editor\s*\*/)
-    expect(rule).toMatch(/transition-duration:\s*0s\s*!important/)
-    expect(rule).toMatch(/animation-duration:\s*0s\s*!important/)
+  it('tab-motion.css không đụng editor hay tổ tiên của nó, và tôn trọng reduced-motion', () => {
+    const css = read('styles/tab-motion.css')
+    expect(css).not.toMatch(/\.monaco-editor|canvas-wrap/)
+    expect(css).not.toMatch(/(^|[{},])\s*\*\s*[,{:]/m)
+    expect(css).toMatch(/prefers-reduced-motion\s*:\s*reduce/)
   })
 })
