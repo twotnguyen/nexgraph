@@ -1,7 +1,7 @@
 """Bất biến của .github/workflows/ci.yml.
 
 `package` chạy song song với test khi push tag v* hoặc workflow_dispatch, và `release` phải
-chờ `version-check`, `lint`, `module-rules`, `engine`, `desktop` và `package`.
+chờ `version-check`, `lint`, `module-rules`, `engine`, `desktop`, `package`, `e2e` và `e2e-windows`.
 Tên các job chính (`lint`, `module-rules`, `engine`/`desktop`/`package` trên macOS và Windows)
 được giữ cố định để lịch sử CI và cấu hình phát hành không bị lệch.
 """
@@ -29,7 +29,7 @@ def test_package_runs_in_parallel_with_tests():
 def test_release_still_waits_for_tests_and_package():
     release = _jobs()["release"]
     assert {"version-check", "lint", "engine", "desktop", "package", "module-rules"} <= _needs(release)
-    assert release["if"] == "startsWith(github.ref, 'refs/tags/v')"
+    assert release["if"] == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
 
 
 def test_required_check_names_unchanged():
@@ -79,16 +79,26 @@ def test_workflow_dispatch_and_concurrency():
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     on_block = workflow.get("on") or workflow.get(True)
     assert "workflow_dispatch" in on_block
-    assert workflow["concurrency"]["cancel-in-progress"] == "${{ !startsWith(github.ref, 'refs/tags/v') }}"
+    assert workflow["concurrency"]["group"] == "ci-${{ github.event_name }}-${{ github.ref }}"
+    assert workflow["concurrency"]["cancel-in-progress"] == (
+        "${{ (github.event_name == 'push' || github.event_name == 'pull_request') "
+        "&& !startsWith(github.ref, 'refs/tags/v') }}"
+    )
 
 
-def test_changes_job_runs_everything_outside_pull_requests():
-    """Push lên main/tag luôn chạy đủ: thứ lọt bộ lọc của PR bị bắt trên commit merge, release luôn có đủ bộ cài."""
+def test_changes_job_falls_back_to_everything():
+    """PR lọc theo danh sách tệp; push main so với lượt thành công gần nhất; còn lại và mọi ca thiếu mốc chạy đủ."""
     jobs = _jobs()
-    pick = next(s for s in jobs["changes"]["steps"] if s.get("id") == "pick")
-    assert "node tools/ci/changes.mjs --all" in pick["run"]
-    assert '[ "$EVENT" = pull_request ]' in pick["run"]
-    assert set(jobs["changes"]["outputs"]) == {"engine", "desktop", "package"}
+    steps = jobs["changes"]["steps"]
+    pick = next(s for s in steps if s.get("id") == "pick")["run"]
+    assert "node tools/ci/changes.mjs --all" in pick
+    assert '[ "$EVENT" = pull_request ]' in pick
+    assert '[ "$EVENT" = push ] && [ -s "$RUNNER_TEMP/base.txt" ]' in pick
+    base = next(s for s in steps if "base.txt" in s.get("run", "") and s.get("id") != "pick")
+    assert base["if"] == "github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')"
+    assert "status=success" in base["run"]
+    assert "merge-base --is-ancestor" in base["run"]
+    assert set(jobs["changes"]["outputs"]) == {"engine", "desktop"}
     assert (WORKFLOW.parents[2] / "tools" / "ci" / "changes.mjs").is_file()
 
 
@@ -137,17 +147,25 @@ def test_engine_runs_database_constraint_tests():
     assert "-X utf8" in step["run"]
 
 
-def test_e2e_jobs_run_on_tags_or_manual_dispatch():
-    """E2E Electron (macOS + Windows) chỉ chạy khi push tag v* hoặc workflow_dispatch; release không chờ."""
+def test_critical_e2e_blocks_release():
+    """E2E @critical (macOS + Windows) chạy trên tag v*, dispatch, schedule; fail-closed và chặn release."""
     jobs = _jobs()
-    expected_if = "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'"
+    expected_if = (
+        "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' "
+        "|| github.event_name == 'schedule'"
+    )
     for name, expected_os in (("e2e", "macos-latest"), ("e2e-windows", "windows-latest")):
         job = jobs[name]
         assert job["runs-on"] == expected_os
         assert job["if"] == expected_if
+        assert job.get("continue-on-error") is not True
         runs = [s.get("run", "") for s in job["steps"]]
-        assert "pnpm --dir apps/desktop e2e" in runs
-        assert name not in _needs(jobs["release"])
+        assert any(r.startswith("pnpm --dir apps/desktop e2e --grep @critical") for r in runs)
+        assert any("verify-critical.mjs" in r for r in runs)
+        assert name in _needs(jobs["release"])
+    observation = jobs["e2e-observation"]
+    assert observation["continue-on-error"] is True
+    assert "e2e-observation" not in _needs(jobs["release"])
 
 
 def test_audit_job_reports_without_blocking():
