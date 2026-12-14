@@ -398,6 +398,7 @@ export class AccountService {
   private nexModels: NexModelEntry[] = []
   private nexDefaultModel: { providerID: string; id: string } | null = null
   private catalogLoaded = false
+  private catalogRefresh: Promise<void> | null = null
   private loginAbort: AbortController | null = null
   private loginProvider: string | null = null
   private loginAttempt: { providerId: string; attemptId: string } | null = null
@@ -428,8 +429,23 @@ export class AccountService {
     return svc
   }
 
-  /** Nạp lại danh mục integration, model và model mặc định từ OpenCode sidecar (best-effort). */
+  /**
+   * Nạp lại danh mục integration, model và model mặc định từ OpenCode sidecar (best-effort).
+   * Thường được gọi ngay sau khi đổi credential/cấu hình, nên lượt đang chạy (đọc trạng thái cũ) không
+   * được tính: chờ nó xong rồi nạp lượt mới, các lời gọi cùng chờ dùng chung lượt mới đó.
+   */
   async refreshCatalog(): Promise<void> {
+    if (this.catalogRefresh) await this.catalogRefresh
+    await this.loadCatalog()
+  }
+
+  /** Single-flight: chỉ cần "có danh mục" thì bám vào lượt đang chạy. */
+  private loadCatalog(): Promise<void> {
+    this.catalogRefresh ??= this.refreshCatalogOnce().finally(() => { this.catalogRefresh = null })
+    return this.catalogRefresh
+  }
+
+  private async refreshCatalogOnce(): Promise<void> {
     const nex = this.deps.nex
     if (!nex) return
     try {
@@ -965,7 +981,10 @@ export class AccountService {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    await this.refreshCatalog()
+    // Đã có model thì dùng lại cache: gọi lại backend mỗi lần panel refresh sẽ khởi động
+    // sidecar tài khoản trùng với sidecar phiên chat (cùng HOME/SQLite) và có thể làm nó chết lúc khởi động.
+    // Chưa lấy được model nào (backend lỗi lúc trước) thì nạp lại.
+    if (!this.catalogLoaded || this.nexModels.length === 0) await this.loadCatalog()
     const out: ModelInfo[] = []
     const seen = new Set<string>()
     for (const custom of this.safeCustoms.values()) {

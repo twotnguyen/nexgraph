@@ -149,3 +149,23 @@ def indexed_flow(api, copy_fixture, tmp_path):
     p = api.open(root)
     assert api.index(p["project_id"])["state"] == "done"
     return root, app_dir
+
+
+@pytest.fixture(scope="module")
+def indexed_ro(tmp_path_factory):
+    """Đồ thị `bookstore_app` index MỘT lần cho nhóm test API chỉ-đọc (chia sẻ trạng thái ĐỌC, không chia sẻ ghi).
+
+    Test chỉ-đọc không ghi vào đồ thị/gốc nên an toàn dùng chung; test có ghi vẫn dùng fixture `indexed`
+    (function-scope) để được đồ thị tươi riêng. Giảm số lần index lặp lại trong `test_api_graph.py`.
+    """
+    from fastapi.testclient import TestClient
+    from nexgraph_engine.interfaces.api.app import create_app
+    base = tmp_path_factory.mktemp("graph-ro")
+    app = create_app(TOKEN, {"testserver"}, data_dir=base / "appdata", sse_ping_seconds=0.2)
+    api = Api(TestClient(app), app)
+    dest = base / "Đồ án" / "bookstore_app app"
+    shutil.copytree(FIXTURES / "bookstore_app", dest)
+    p = api.open(dest)
+    assert api.index(p["project_id"])["state"] == "done"
+    yield api, p["project_id"], dest
+    app.state.services.shutdown()

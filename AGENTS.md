@@ -15,7 +15,7 @@ Giao tiếp với người dùng bằng tiếng Việt, giữ thuật ngữ kỹ
    - **Gắn tag phát hành (`v*`):** luôn chờ người dùng duyệt riêng (xem `docs/release/runbook.md`).
 3. **An toàn Git:** luôn `git add` từng đường dẫn cụ thể (**cấm `git add -A` / `git add .`**); commit theo Conventional Commits, **không thêm `Co-Authored-By`**.
 4. **Không tự mở app kiểm UI** (CDP / GUI automation) trừ khi người dùng yêu cầu.
-5. **CI GitHub Actions (`.github/workflows/ci.yml`):** push `main` tự hủy lượt cũ (`cancel-in-progress: true`) và chạy nhanh (`lint`, `module-rules`, `engine`×2, `desktop`×2, `audit`); `e2e` và `package` chỉ chạy khi push tag `v*` hoặc chạy tay `workflow_dispatch`.
+5. **CI GitHub Actions (`.github/workflows/ci.yml`):** push `main` tự hủy lượt cũ (`cancel-in-progress: true`) và chạy nhanh (`lint`, `module-rules`, `engine`×2, `desktop`×2, `audit`); Push `main` chỉ chạy bước nặng của phần bị đổi so với lượt xanh gần nhất. `package` chỉ chạy khi push tag `v*` hoặc chạy tay `workflow_dispatch`; `e2e` thêm lịch Chủ nhật, và kịch bản `@critical` (macOS + Windows) chặn `release`.
 
 ## Hàng rào kỹ thuật & Bảo mật (giữ cứng)
 

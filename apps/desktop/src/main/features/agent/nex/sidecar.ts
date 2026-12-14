@@ -19,6 +19,9 @@ const READY_POLL_MS = 100
 const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 3000
 const WIN_TERMINATE_TIMEOUT_MS = 5_000
+const GROUP_EMPTY_TIMEOUT_MS = 2_000
+const GROUP_EMPTY_POLL_MS = 50
+
 /**
  * Tên tệp phụ trong thư mục cấu hình: không bắt đầu bằng dấu chấm (chặn `..`), không dấu phân cách, trừ
  * đúng một tiền tố `plugins/` (OpenCode chỉ nạp plugin cục bộ từ thư mục này).
@@ -231,6 +234,43 @@ export class NexSidecar {
   private _status: NexSidecarStatus = 'stopped'
   private isolatedShellHome: string | null = null
 
+  /**
+   * Chuỗi khởi động theo HOME: mọi NexSidecar chia sẻ `homeDir` (chat, tài khoản, generate) đều nối
+   * vào cùng một chuỗi, nên hai tiến trình `opencode serve` không bao giờ spawn đồng thời trên cùng
+   * một `opencode.db` — spawn chồng nhau sẽ đua migration ở lần chạy đầu và một bên chết ngay.
+   * stop() từ chối ngay các lượt của chính instance đó; lượt đã huỷ khi còn chờ không bao giờ spawn,
+   * lượt đang spawn vẫn giữ chỗ trong chuỗi tới khi tiến trình của nó được thu hồi xong.
+   */
+  private static startupChains = new Map<string, Promise<unknown>>()
+  private pendingStartupCancels = new Set<() => void>()
+
+  private withHomeStartupLock<T>(run: () => Promise<T>): Promise<T> {
+    const key = this.home
+    const prev = NexSidecar.startupChains.get(key) ?? Promise.resolve()
+    let aborted = false
+    let cancel!: () => void
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      cancel = () => {
+        aborted = true
+        reject(new NexStartError('Đã dừng tiến trình Nex', this.stderrTail))
+      }
+    })
+    this.pendingStartupCancels.add(cancel)
+    const turn = prev.then(() => (aborted ? cancelled : run()))
+    const settled: Promise<void> = turn.then(() => undefined, () => undefined).then(() => {
+      this.pendingStartupCancels.delete(cancel)
+      if (NexSidecar.startupChains.get(key) === settled) NexSidecar.startupChains.delete(key)
+    })
+    NexSidecar.startupChains.set(key, settled)
+    return Promise.race([turn, cancelled])
+  }
+
+  /** Huỷ mọi lượt khởi động đang chờ/đang chạy của riêng instance này. */
+  private cancelPendingStartup(): void {
+    for (const cancel of this.pendingStartupCancels) cancel()
+    this.pendingStartupCancels.clear()
+  }
+
   constructor(private readonly o: NexSidecarOptions) {}
 
   get status(): NexSidecarStatus { return this._status }
@@ -256,7 +296,9 @@ export class NexSidecar {
     this._status = 'starting'
     // Lần chạy cũ (đã bị stop() hoặc lần mới thay chỗ) lỗi muộn thì không được xoá `startup`/ghi đè
     // trạng thái của lần chạy hiện tại, nếu không start() kế tiếp sinh thêm tiến trình.
-    const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+    // Spawn chạy trong chuỗi theo HOME: instance khác cùng HOME phải đợi lần spawn này xong (kể cả lỗi)
+    // rồi mới spawn — tránh hai `opencode serve` đua migration trên cùng một opencode.db.
+    const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock(() => this.spawnOnce()).catch((error: unknown) => {
       if (this.startup === run) {
         this.startup = null
         if (!this.stopped) this._status = 'failed'
@@ -433,8 +475,22 @@ export class NexSidecar {
       clearTimeout(timer)
       if (onExit) child.removeListener('exit', onExit)
     }
-    // Sidecar có thể đã thoát nhưng worker cùng nhóm vẫn bỏ qua SIGTERM.
-    try { process.kill(-pid, 'SIGKILL') } catch { /* nhóm đã trống */ }
+    // Wrapper (leader nhóm) có thể thoát trước khi tiến trình opencode thật chết (wrapper chỉ chuyển SIGTERM
+    // cho con trực tiếp rồi process.exit sau ~1.5s), để lại survivor trong nhóm không còn leader. Một lần
+    // SIGKILL có thể đua với dọn dẹp lúc wrapper thoát hoặc bỏ sót survivor, nên gửi SIGKILL cả nhóm lặp lại
+    // mỗi GROUP_EMPTY_POLL_MS cho tới khi nhóm trống (ESRCH), tối đa GROUP_EMPTY_TIMEOUT_MS kể từ lúc leader thoát, để
+    // không còn worker giữ khoá SQLite WAL khi lần spawn kế tiếp bắt đầu và stop() không treo.
+    const groupDeadline = Date.now() + GROUP_EMPTY_TIMEOUT_MS
+    while (true) {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch (error) {
+        // ESRCH: nhóm đã trống. EPERM: chưa thể kill, tiếp tục thử cho tới hạn.
+        if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') break
+      }
+      if (Date.now() >= groupDeadline) break
+      await new Promise<void>((resolve) => setTimeout(resolve, GROUP_EMPTY_POLL_MS))
+    }
   }
 
   /** Chờ dòng `server listening on …` hoặc tiến trình thoát/lỗi spawn. */
@@ -494,7 +550,7 @@ export class NexSidecar {
       this.restartTimer = null
       if (this.stopped) return
       // Ghi vào `startup` để start() gọi trong lúc đang khởi động lại chờ chung, không spawn thêm.
-      const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+      const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock(() => this.spawnOnce()).catch((error: unknown) => {
         if (this.startup === run) {
           this.startup = null
           if (!this.stopped) this._status = 'failed'
@@ -516,6 +572,9 @@ export class NexSidecar {
     this.stopped = true
     this._status = 'stopped'
     this.startup = null
+    // Gỡ lần spawn đang chờ tới lượt trong chuỗi HOME của chính instance này: nếu không, lần start
+    // cũ sẽ chạy tiếp sau stop() và lỗi muộn của nó có thể ghi đè trạng thái lần start mới.
+    this.cancelPendingStartup()
     if (this.restartTimer) {
       clearTimeout(this.restartTimer)
       this.restartTimer = null

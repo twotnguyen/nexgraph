@@ -1,7 +1,7 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
 import { addDataDirOwner, prepareDataDir } from './data-dir'
@@ -9,11 +9,28 @@ import { addDataDirOwner, prepareDataDir } from './data-dir'
 const APP_DIR = join(__dirname, '..')
 const electronPath = require('electron') as string
 
-function bundledNexBinary(): string | null {
+export function bundledNexBinary(): string | null {
   const exe = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
   const candidate = join(APP_DIR, 'build-resources', 'opencode', exe)
   return existsSync(candidate) ? candidate : null
 }
+
+/**
+ * Che thông tin nhạy cảm trước khi đưa vào thông báo lỗi/log CI: đường dẫn home/tmp, token dài, giá trị `KEY=...`
+ * của biến có tên bí mật và header Authorization. Không bao giờ in nguyên env hay stderr thô.
+ */
+export function scrubDiagnostics(text: string): string {
+  let out = text
+  for (const dir of [homedir(), tmpdir(), process.env.RUNNER_TEMP ?? '']) {
+    if (dir && dir.length > 3) out = out.split(dir).join('<dir>')
+  }
+  return out
+    .replace(/(authorization:?\s*(?:basic|bearer)\s+)\S+/gi, '$1<redacted>')
+    .replace(/\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*)=\S+/g, '$1=<redacted>')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '<redacted>')
+}
+
+const MAIN_LOG_LIMIT = 16_000
 
 export const DEFAULT_PROJECT_NAME = 'ng-e2e-project'
 
@@ -55,6 +72,8 @@ export interface E2ESession {
   projectDir: string
   projectPath: string
   projectName: string
+  /** Đuôi stdout/stderr của tiến trình main (đã che bí mật) để chẩn đoán khi sidecar/engine lỗi. */
+  mainLog: () => string
   close: () => Promise<void>
 }
 
@@ -77,6 +96,36 @@ export async function closeApp(app: ElectronApplication): Promise<void> {
   const child = app.process()
   await Promise.race([app.close().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 15_000))])
   if (child && child.exitCode === null) child.kill('SIGKILL')
+}
+
+/**
+ * Dọn tiến trình Nex còn sót của chính lượt này (wrapper chết trước con thật khi app bị đóng cứng).
+ * Bản ghi PID ghi tiến trình con trực tiếp của main (wrapper ở E2E), còn tiến trình opencode thật nằm
+ * trong CÙNG nhóm tiến trình đó nên phải SIGKILL cả nhóm (`-pid` trên POSIX), không chỉ một PID.
+ * Chỉ đọc `<userDataDir>/nex/pids/*.json` của lượt này — tuyệt đối không quét máy.
+ * Trên Windows không có nhóm POSIX: giữ nguyên SIGKILL từng PID (taskkill /T là việc của production).
+ * Trả về số nhóm/PID đã gửi tín hiệu; gọi sau closeApp để lượt sau mở cùng HOME không dính SQLite locked.
+ */
+export function reapSessionNexOrphans(userDataDir: string): number[] {
+  const dir = join(userDataDir, 'nex', 'pids')
+  const killed: number[] = []
+  let names: string[] = []
+  try { names = readdirSync(dir).filter((name) => /^\d+\.json$/.test(name)) } catch { return [] }
+  for (const name of names) {
+    let pid = Number.NaN
+    try { pid = Number((JSON.parse(readFileSync(join(dir, name), 'utf8')) as { pid?: unknown }).pid) } catch { continue }
+    if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) continue
+    try {
+      // POSIX: giết cả nhóm của leader để con thật (cùng nhóm) không sót khi wrapper đã chết.
+      if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL')
+      else process.kill(pid, 'SIGKILL')
+      killed.push(pid)
+    } catch {
+      try { process.kill(pid, 'SIGKILL'); killed.push(pid) } catch { /* đã thoát */ }
+    }
+    try { rmSync(join(dir, name), { force: true }) } catch { /* bỏ qua */ }
+  }
+  return killed
 }
 
 export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
@@ -128,19 +177,33 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
   const appPid = app.process().pid
   if (appPid !== undefined) addDataDirOwner(engineDataDir, appPid)
 
-  const page = await app.firstWindow()
-  page.setDefaultTimeout(30_000)
-  await page.waitForLoadState('domcontentloaded')
+  let mainLogTail = ''
+  const collect = (chunk: Buffer | string) => {
+    mainLogTail = (mainLogTail + chunk.toString()).slice(-MAIN_LOG_LIMIT)
+  }
+  app.process().stdout?.on('data', collect)
+  app.process().stderr?.on('data', collect)
 
-  await expect
-    .poll(
-      () =>
-        page.evaluate(async () =>
-          (window as unknown as { nexgraph: NexGraphApi }).nexgraph.engine.status().then((s) => s.state)
-        ),
-      { timeout: 120_000, intervals: [500] }
-    )
-    .toBe('ready')
+  let page: Page
+  try {
+    page = await app.firstWindow()
+    page.setDefaultTimeout(30_000)
+    await page.waitForLoadState('domcontentloaded')
+
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () =>
+            (window as unknown as { nexgraph: NexGraphApi }).nexgraph.engine.status().then((s) => s.state)
+          ),
+        { timeout: 120_000, intervals: [500] }
+      )
+      .toBe('ready')
+  } catch (error) {
+    // Không để app/sidecar mồ côi và thư mục tạm khi launch thất bại sau electron.launch; ném lại đúng lỗi gốc.
+    try { await closeApp(app) } finally { rmSync(root, { recursive: true, force: true, maxRetries: 3 }) }
+    throw error
+  }
 
   return {
     app,
@@ -150,8 +213,12 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
     projectDir,
     projectPath,
     projectName,
+    mainLog: () => scrubDiagnostics(mainLogTail),
     close: async () => {
       await closeApp(app)
+      // Wrapper có thể chết trước tiến trình opencode thật (SIGTERM chỉ chuyển cho con trực tiếp rồi tự thoát):
+      // dọn nốt PID còn ghi trong pids/ của lượt này để không sót tiến trình giữ khoá SQLite.
+      reapSessionNexOrphans(userDataDir)
       rmSync(root, { recursive: true, force: true, maxRetries: 3 })
     }
   }

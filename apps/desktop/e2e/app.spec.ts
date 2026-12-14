@@ -51,7 +51,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
 }
 
 // biome-ignore lint/correctness/noEmptyPattern: Playwright bắt buộc tham số đầu là object destructuring; spec không dùng fixture nào.
-test('mở dự án → index → tìm → Kiến trúc → Luồng → mở tệp → sửa → vùng ảnh hưởng', async ({}, testInfo) => {
+test('[E2E-CORE-SMOKE] mở dự án → index → tìm → Kiến trúc → Luồng → mở tệp → sửa → vùng ảnh hưởng', { tag: '@critical' }, async ({}, testInfo) => {
   const root = mkdtempSync(join(tmpdir(), 'ng-e2e-'))
   const projectDir = join(root, PROJECT_NAME)
   mkdirSync(projectDir)

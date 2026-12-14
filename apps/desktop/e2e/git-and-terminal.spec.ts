@@ -7,7 +7,7 @@ import { launchApp, openAndIndexProject } from './helpers'
  * E2E bảng Git (thay đổi & diff), bảng Terminal (PTY thật) và bảng Gỡ lỗi (GUI-05 + GUI-08).
  */
 // biome-ignore lint/correctness/noEmptyPattern: Playwright yêu cầu destructuring ở tham số đầu.
-test('Git panel hiện tệp thay đổi, Terminal mở phiên PTY và Debug ATTACH giữ độ rộng tối thiểu', async ({}) => {
+test('[E2E-GIT-TERMINAL] Git panel hiện tệp thay đổi, Terminal mở phiên PTY và Debug ATTACH giữ độ rộng tối thiểu', { tag: '@observation' }, async ({}) => {
   const session = await launchApp({ projectName: 'ng-e2e-git-term', initGit: true })
   try {
     // Tạo thay đổi chưa stage trong kho git trước khi lập chỉ mục.

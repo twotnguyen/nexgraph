@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DATA_DIR_MARKER, enginePids, isProtectedRoot, isTemporaryDir, prepareDataDir, readDataDirMarker } from '../e2e/data-dir'
+import { reapSessionNexOrphans } from '../e2e/helpers'
 
 /**
  * Lưới an toàn cho chính bộ test: nếu code còn lỗi mà gọi `rmSync` lên gốc tạm/home/gốc ổ thì chặn ngay,
@@ -111,6 +112,20 @@ describe('NEXGRAPH_E2E_DATA_DIR chỉ bị xoá khi chắc chắn là của E2E'
     expect(existsSync(join(dir, 'cu.txt'))).toBe(false)
   })
 
+  it('lượt sau không tự chờ chính worker của mình: prepareDataDir hai lần liên tiếp trên cùng thư mục dùng chung', async () => {
+    const dir = tmpDataDir()
+    const workerPid = process.pid
+    await prepareDataDir(dir, { pids: [workerPid] })
+    writeFileSync(join(dir, 'cu.txt'), 'x')
+    const started = Date.now()
+
+    // Marker chứa PID của tiến trình đang chạy chính hàm này (worker): không được tính là "lượt trước".
+    await prepareDataDir(dir, { pids: [workerPid], exitTimeoutMs: 3_000 })
+
+    expect(Date.now() - started).toBeLessThan(2_500)
+    expect(existsSync(join(dir, 'cu.txt'))).toBe(false)
+  })
+
   it('báo lỗi rõ và không xoá khi tiến trình lượt trước còn sống', async () => {
     const dir = tmpDataDir()
     mkdirSync(dir, { recursive: true })
@@ -125,6 +140,25 @@ describe('NEXGRAPH_E2E_DATA_DIR chỉ bị xoá khi chắc chắn là của E2E'
 
   it('enginePids bỏ qua tiến trình không liên quan tới data dir', () => {
     expect(enginePids(join(tmpdir(), 'ng-e2e-khong-co-that-123456'))).toEqual([])
+  })
+
+  it('reapSessionNexOrphans dọn đúng PID con sót của lượt này và xoá bản ghi', async () => {
+    const userData = mkdtempSync(join(tmpdir(), 'ng-e2e-orphan-'))
+    cleaned.push(userData)
+    const pidsDir = join(userData, 'nex', 'pids')
+    mkdirSync(pidsDir, { recursive: true })
+    const child = sleepChild(30_000)
+    writeFileSync(join(pidsDir, `${child.pid}.json`), JSON.stringify({ pid: child.pid, bin: 'opencode' }))
+    // Bản ghi hỏng và PID của chính test runner phải bị bỏ qua, không giết nhầm.
+    writeFileSync(join(pidsDir, 'hong.json'), '{không phải json')
+    writeFileSync(join(pidsDir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, bin: 'opencode' }))
+
+    const killed = reapSessionNexOrphans(userData)
+
+    expect(killed).toEqual([child.pid])
+    await vi.waitFor(() => expect(child.exitCode ?? child.signalCode).not.toBeNull())
+    expect(existsSync(join(pidsDir, `${child.pid}.json`))).toBe(false)
+    expect(existsSync(join(pidsDir, `${process.pid}.json`))).toBe(true)
   })
 })
 

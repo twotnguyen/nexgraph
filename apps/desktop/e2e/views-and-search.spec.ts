@@ -6,7 +6,7 @@ import { launchApp, openAndIndexProject } from './helpers'
  * và Tìm trong đồ thị kèm ký tự đặc biệt `"` / `*`.
  */
 // biome-ignore lint/correctness/noEmptyPattern: Playwright yêu cầu destructuring ở tham số đầu.
-test('Các thẻ xem đồ thị (Kiến trúc, Graph, Sơ đồ, Luồng, Bản đồ, Báo cáo) và tìm kiếm ký tự đặc biệt', async ({}) => {
+test('[E2E-VIEWS-SEARCH] Các thẻ xem đồ thị (Kiến trúc, Graph, Sơ đồ, Luồng, Bản đồ, Báo cáo) và tìm kiếm ký tự đặc biệt', { tag: '@observation' }, async ({}) => {
   const session = await launchApp({ projectName: 'ng-e2e-views' })
   try {
     await openAndIndexProject(session)

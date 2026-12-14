@@ -8,7 +8,7 @@ import { DEFAULT_FIXTURE, launchApp, openAndIndexProject } from './helpers'
  * và Markdown Preview render Mermaid offline từ gói dùng chung.
  */
 // biome-ignore lint/correctness/noEmptyPattern: Playwright yêu cầu destructuring ở tham số đầu.
-test('Editor: không nhân đôi tab Xem trước, đính kèm AI, lưu cập nhật Vùng ảnh hưởng, giữ tab và render Mermaid Markdown', async ({}) => {
+test('[E2E-EDITOR-IMPACT] Editor: không nhân đôi tab Xem trước, đính kèm AI, lưu cập nhật Vùng ảnh hưởng, giữ tab và render Mermaid Markdown', { tag: '@critical' }, async ({}) => {
   const session = await launchApp({
     projectName: 'ng-e2e-editor',
     fixture: {
@@ -41,7 +41,8 @@ test('Editor: không nhân đôi tab Xem trước, đính kèm AI, lưu cập nh
     await serviceRow.click()
     await expect(page.locator('.tabs .tab-name[title="service.py"]')).toHaveCount(1)
     await expect(page.locator('.tabs .file-tab[data-preview="true"]')).toHaveCount(1)
-    await expect(page.locator('.tabs')).not.toContainText('Xem trước')
+    // Có 2 tablist `.tabs` (thẻ tính năng + thẻ tệp): chỉ kiểm thanh thẻ tệp đang mở, không dùng `.tabs` mơ hồ (strict mode).
+    await expect(page.getByRole('tablist', { name: 'Các thẻ tệp đang mở' })).not.toContainText('Xem trước')
 
     // 2. Nút AI "Thêm tệp đang mở" phải bật ngay cả khi thẻ đang chọn là thẻ xem trước (GUI-01).
     const attachBtn = page.locator('button[aria-label="Thêm tệp đang mở"]')

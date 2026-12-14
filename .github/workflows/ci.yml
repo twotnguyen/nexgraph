@@ -6,49 +6,84 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  # CI-03: regression định kỳ tuần (Chủ nhật 03:00 UTC) — chạy đủ kiểm lõi + e2e trên cả 2 OS,
+  # KHÔNG đóng gói, KHÔNG release ("lịch không publish"): package/release vẫn chờ tag v* hoặc
+  # workflow_dispatch. Cổng critical E2E (TEST-04) là job `e2e`/`e2e-windows`, chặn `release` (chỉ push tag v*).
+  schedule:
+    - cron: '0 3 * * 0'
 
 concurrency:
-  # Hủy lượt chạy cũ trên main/PR khi push liên tiếp; riêng tag phát hành v* chạy đủ không hủy.
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+  # Tách nhóm theo sự kiện: push/PR hủy lượt cũ khi push liên tiếp; tag v*, schedule, manual chạy
+  # đủ và không hủy lẫn nhau hay hủy push đang chạy.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
-  # Chọn phần CI cần chạy cho PR theo danh sách tệp đổi (tools/ci/changes.mjs).
-  # Push lên main/tag và workflow_dispatch luôn chạy `--all` cho engine/desktop.
-  # Job `engine` và `desktop` lọc ở cấp từng bước (không bỏ cấp job) để PR luôn nhận đủ kết quả.
-  # Lỗi lấy danh sách tệp hoặc PR > 3000 tệp (giới hạn API) đều rơi về chạy đủ.
+  # Chọn phần CI cần chạy theo sự kiện (tools/ci/changes.mjs):
+  #  - pull_request: theo danh sách tệp đổi của PR (`--files`); lỗi lấy danh sách/PR > 3000 tệp → `--all`.
+  #  - push main: `--base <sha>` = SHA lượt push main THÀNH CÔNG gần nhất của đúng workflow này
+  #    (gh api + `git merge-base --is-ancestor`). KHÔNG tin `event.before` vì cancel-in-progress
+  #    có thể hủy test của commit trước. Thiếu base/lỗi API/lạ/force-push → `--all`. Diff `-z --no-renames`
+  #    gom đủ rename CẢ HAI phía và cả tệp bị xoá.
+  #  - tag v*, schedule, workflow_dispatch: `--all` (chạy đủ).
+  # Job `engine` và `desktop` lọc ở cấp từng bước (không bỏ cấp job) để mọi sự kiện luôn có đủ kết quả.
   changes:
     name: changes
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       engine: ${{ steps.pick.outputs.engine }}
       desktop: ${{ steps.pick.outputs.desktop }}
-      package: ${{ steps.pick.outputs.package }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          sparse-checkout: tools/ci
+          # Cần đủ lịch sử để `git merge-base`/`git diff <merge-base> HEAD` cho push main.
+          fetch-depth: 0
       - name: Danh sách tệp đổi của PR
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-        run: >-
-          gh api "repos/$REPO/pulls/$PR/files" --paginate
-          --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
-          || rm -f "$RUNNER_TEMP/changed.txt"
+        run: |
+          # Danh sách đi qua tệp theo dòng: tên chứa CR/LF làm hỏng dấu phân tách → thay bằng đường dẫn
+          # không có luật nào ("unsafe-delimiter-path") để changes.mjs rơi về `--all` (full an toàn).
+          gh api "repos/$REPO/pulls/$PR/files" --paginate \
+            --jq 'def safe: if test("[\r\n]") then "unsafe-delimiter-path" else . end; .[] | (.filename, (.previous_filename // empty)) | safe' \
+            > "$RUNNER_TEMP/changed.txt" \
+            || rm -f "$RUNNER_TEMP/changed.txt"
+      - name: Mốc push main thành công gần nhất
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          # Force-push main: luôn `--all`, dù SHA cũ vẫn là tổ tiên của HEAD.
+          if [ "$FORCED" = true ]; then
+            rm -f "$RUNNER_TEMP/base.txt"
+            exit 0
+          fi
+          # Chỉ workflow ci.yml (không lẫn workflow khác), nhánh main, sự kiện push, đã success.
+          # Mọi trường hợp lỗi/thiếu/không phải SHA 40 hex/không là tổ tiên của HEAD (force push) → không có base.txt → `--all`.
+          base="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || echo "")"
+          if printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$' && git merge-base --is-ancestor "$base" "$GITHUB_SHA" 2>/dev/null; then
+            printf '%s' "$base" > "$RUNNER_TEMP/base.txt"
+          else
+            rm -f "$RUNNER_TEMP/base.txt"
+          fi
       - name: Chọn phần CI cần chạy
         id: pick
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          list="$RUNNER_TEMP/changed.txt"
-          if [ "$EVENT" = pull_request ] && [ -s "$list" ] && [ "$(wc -l < "$list")" -lt 3000 ]; then
-            node tools/ci/changes.mjs --files "$list"
+          if [ "$EVENT" = pull_request ] && [ -s "$RUNNER_TEMP/changed.txt" ] && [ "$(wc -l < "$RUNNER_TEMP/changed.txt")" -lt 3000 ]; then
+            node tools/ci/changes.mjs --files "$RUNNER_TEMP/changed.txt"
+          elif [ "$EVENT" = push ] && [ -s "$RUNNER_TEMP/base.txt" ]; then
+            node tools/ci/changes.mjs --base "$(cat "$RUNNER_TEMP/base.txt")"
           else
             node tools/ci/changes.mjs --all
           fi
@@ -167,7 +202,7 @@ jobs:
         working-directory: engine
       - name: Không có tệp ảnh hưởng engine
         if: needs.changes.outputs.engine == 'skip'
-        run: echo "PR không đổi tệp nào mà test engine đọc; push lên main vẫn chạy đủ."
+        run: echo "Thay đổi (PR hoặc push main so với lượt thành công gần nhất) không đụng tệp nào mà test engine đọc; tag, schedule, dispatch và fallback không xác định base vẫn chạy đủ."
 
   desktop:
     name: desktop (${{ matrix.os }})
@@ -222,21 +257,37 @@ jobs:
       - name: Tải runtime Nex (kiểm sha256)
         if: needs.changes.outputs.desktop == 'true'
         run: node apps/desktop/scripts/fetch-nex-runtime.mjs
-      - run: pnpm --filter @nexgraph/desktop test -- --coverage
-        if: needs.changes.outputs.desktop == 'true'
+      # `pnpm test -- --coverage` KHÔNG bật coverage (vitest run nhận `--` thừa) → gọi thẳng `exec vitest run --coverage`.
+      # Coverage chỉ ở schedule, dispatch và tag v*; PR/push main thường chạy Vitest không coverage.
+      - name: Vitest (không coverage)
+        if: needs.changes.outputs.desktop == 'true' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
+        run: pnpm --filter @nexgraph/desktop exec vitest run
         env:
           NEXGRAPH_E2E: '1'
           # Test git/E2E tạo nhiều repo tạm: để trên ổ D: của runner Windows như engine (CI-02).
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      - name: Vitest (coverage)
+        if: needs.changes.outputs.desktop == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+        run: pnpm --filter @nexgraph/desktop exec vitest run --coverage
+        env:
+          NEXGRAPH_E2E: '1'
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - name: Không có tệp ảnh hưởng desktop
         if: needs.changes.outputs.desktop != 'true'
-        run: echo "PR không đổi tệp nào mà test desktop đọc; push lên main vẫn chạy đủ."
+        run: echo "Thay đổi (PR hoặc push main so với lượt thành công gần nhất) không đụng tệp nào mà test desktop đọc; tag, schedule, dispatch và fallback không xác định base vẫn chạy đủ."
 
-  # E2E Electron thật trên macOS: chỉ chạy khi push tag v* hoặc kích hoạt tay (workflow_dispatch).
+  # TEST-04 — E2E Electron thật chia 2 phân vùng độc lập (tag trong tiêu đề spec, xem apps/desktop/e2e/):
+  #  - @critical (job `e2e` macOS + `e2e-windows`): CHẶN `release`. Chạy trên tag v*, workflow_dispatch, schedule.
+  #    Fail-closed: bước Playwright đỏ → job đỏ; thêm `verify-critical.mjs` đọc báo cáo JSON và đỏ nếu thiếu/trùng/skipped/
+  #    flaky bất kỳ critical bắt buộc nào hoặc có @critical lạ chưa đăng ký. Không nâng retries/timeout để né.
+  #  - @observation (job `e2e-observation`): chạy RIÊNG, báo lỗi (annotation + summary + trace) nhưng KHÔNG chặn release
+  #    (job-level continue-on-error, không nằm trong `needs` của release).
+  # Báo cáo JSON ghi vào test-results/reports/ (thư mục con) để không bao giờ thành tệp ở gốc `dist/` của job release.
   e2e:
     name: e2e (macos-latest)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -257,9 +308,16 @@ jobs:
           key: nex-runtime-${{ runner.os }}-${{ hashFiles('apps/desktop/nex-runtime.json') }}
       - name: Tải runtime Nex (kiểm sha256)
         run: node apps/desktop/scripts/fetch-nex-runtime.mjs
-      - name: Playwright E2E (Electron)
+      - name: Playwright E2E @critical (Electron)
         timeout-minutes: 10
-        run: pnpm --dir apps/desktop e2e
+        shell: bash
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/reports/critical-macos.json
+        run: pnpm --dir apps/desktop e2e --grep @critical --reporter=list,json
+      - name: Cổng fail-closed E2E @critical (thiếu/skipped/flaky = đỏ)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: node apps/desktop/e2e/verify-critical.mjs apps/desktop/test-results/reports/critical-macos.json
       - name: Lưu trace/ảnh E2E khi thất bại
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -268,10 +326,10 @@ jobs:
           path: apps/desktop/test-results/
           if-no-files-found: ignore
 
-  # E2E Electron thật trên Windows: chỉ chạy khi push tag v* hoặc kích hoạt tay (workflow_dispatch).
+  # E2E Electron thật trên Windows: chạy khi push tag v*, kích hoạt tay (workflow_dispatch) hoặc regression định kỳ (schedule).
   e2e-windows:
     name: e2e (windows-latest)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -297,17 +355,79 @@ jobs:
           key: nex-runtime-${{ runner.os }}-${{ hashFiles('apps/desktop/nex-runtime.json') }}
       - name: Tải runtime Nex (kiểm sha256)
         run: node apps/desktop/scripts/fetch-nex-runtime.mjs
-      - name: Playwright E2E (Electron Windows)
+      - name: Playwright E2E @critical (Electron Windows)
         timeout-minutes: 12
+        shell: bash
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: pnpm --dir apps/desktop e2e
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/reports/critical-windows.json
+        run: pnpm --dir apps/desktop e2e --grep @critical --reporter=list,json
+      - name: Cổng fail-closed E2E @critical (thiếu/skipped/flaky = đỏ)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: node apps/desktop/e2e/verify-critical.mjs apps/desktop/test-results/reports/critical-windows.json
       - name: Lưu trace/ảnh E2E khi thất bại
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-windows-results
+          path: apps/desktop/test-results/
+          if-no-files-found: ignore
+
+  # E2E quan sát phụ (webview, views/search, git/terminal, settings), chạy riêng 2 OS.
+  # Job-level continue-on-error: lỗi vẫn hiện đỏ trên job + annotation + summary, nhưng không chặn run hay `release`.
+  e2e-observation:
+    name: e2e-observation (${{ matrix.os }})
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm run setup:dev
+      - name: Cache runtime Nex (theo sha256 trong tệp ghim)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/desktop/build-resources/opencode
+          key: nex-runtime-${{ runner.os }}-${{ hashFiles('apps/desktop/nex-runtime.json') }}
+      - name: Tải runtime Nex (kiểm sha256)
+        run: node apps/desktop/scripts/fetch-nex-runtime.mjs
+      - name: Playwright E2E @observation (Electron)
+        id: observation
+        timeout-minutes: 10
+        shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/reports/observation-${{ runner.os }}.json
+        run: pnpm --dir apps/desktop e2e --grep @observation --reporter=list,json
+      - name: Báo lỗi quan sát (không chặn release)
+        if: ${{ failure() && steps.observation.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::error title=E2E quan sát lỗi (${{ runner.os }})::Kịch bản @observation thất bại; KHÔNG chặn release nhưng cần xử lý. Xem artifact e2e-observation-${{ runner.os }}-results."
+          {
+            echo "### E2E @observation thất bại (${{ runner.os }})"
+            echo "Không chặn release. Trace/ảnh nằm trong artifact \`e2e-observation-${{ runner.os }}-results\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Lưu trace/ảnh E2E quan sát khi thất bại
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-observation-${{ runner.os }}-results
           path: apps/desktop/test-results/
           if-no-files-found: ignore
 
@@ -393,13 +513,29 @@ jobs:
 
   release:
     name: release
-    if: startsWith(github.ref, 'refs/tags/v')
-    # REL-06: release chỉ chạy khi version-check, lint, test, package và module-rules đều xanh.
-    needs: [version-check, lint, engine, desktop, package, module-rules]
+    # TEST-04: CHỈ publish khi push tag v* (workflow_dispatch/schedule/PR/main không bao giờ publish, kể cả khi
+    # dispatch chọn ref là tag).
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # REL-06 + TEST-04: release chờ version-check, lint, engine, desktop, package, module-rules (gate cũ) VÀ
+    # e2e + e2e-windows (@critical 2 OS, fail-closed). `e2e-observation` cố ý không nằm trong needs.
+    needs: [version-check, lint, engine, desktop, package, module-rules, e2e, e2e-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Cổng cuối — mọi job bắt buộc phải thành công (skipped/failed/cancelled = đỏ)
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          node -e '
+            const needs = JSON.parse(process.env.NEEDS_JSON);
+            const bad = Object.entries(needs).filter(([, v]) => v.result !== "success");
+            for (const [k, v] of bad) console.error("::error::job bắt buộc " + k + " = " + v.result);
+            const required = ["version-check","lint","engine","desktop","package","module-rules","e2e","e2e-windows"];
+            const missing = required.filter((k) => !(k in needs));
+            for (const k of missing) console.error("::error::thiếu job bắt buộc " + k + " trong needs");
+            process.exit(bad.length || missing.length ? 1 : 0);
+          '
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
