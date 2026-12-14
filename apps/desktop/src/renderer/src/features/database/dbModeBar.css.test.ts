@@ -10,7 +10,8 @@ import type { StyleRule } from '../../../../../test/css-contract'
  * rồi dùng `Element.matches` để chọn rule: kiểu "đang chọn" phải áp lên chính tab chọn mà không áp lên tab còn lại,
  * nên `[aria-selected]` ở con cháu, nháy lệch hay selector chung chung đều bị bắt.
  */
-const css = readFileSync(fileURLToPath(new URL('./database.css', import.meta.url)), 'utf8')
+// Checkout trên Windows là CRLF: chuẩn hoá để các đối chứng thay chuỗi nhiều dòng vẫn khớp.
+const css = readFileSync(fileURLToPath(new URL('./database.css', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 const rules: StyleRule[] = parseSheet(css, 'database.css').rules
 
 const doc = domFrom(`
