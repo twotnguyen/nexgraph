@@ -189,6 +189,14 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     expect(enginePytestTargets(['engine/src/nexgraph_engine/cli.py']).full).toBe(true)
   })
 
+  it.each(['core', 'storage'])('engine src/%s là tầng nền → chạy đủ engine, không kéo desktop', (seg) => {
+    const file = `engine/src/nexgraph_engine/${seg}/x.py`
+    expect(enginePytestTargets([file])).toEqual({ targets: [], full: true, relevant: true })
+    const cmds = buildCommands(classify([file]), [file])
+    expect(cmds).toHaveLength(1)
+    expect(cmds[0].args).toEqual(['run', '--locked', 'pytest', '-q', '-n', '2'])
+  })
+
   it('design/database → test_schema trong pytest; kiem_thu.py KHÔNG nằm trong đích pytest', () => {
     const r = enginePytestTargets(['design/database/graph-v7.sql'])
     expect(r.full).toBe(false)
@@ -232,8 +240,8 @@ describe('quick.mjs: đích nhắm phải tồn tại và hợp lệ (xoá/conft
   })
 
   it('md + engine src: giữ CẢ test module lẫn test_docs_secrets; package.json gốc → engine đủ', () => {
-    const r = enginePytestTargets(['engine/src/nexgraph_engine/core/x.py', 'docs/a.md'])
-    expect(r.targets).toEqual(['tests/core', 'tests/indexing/test_docs_secrets.py'])
+    const r = enginePytestTargets(['engine/src/nexgraph_engine/analysis/x.py', 'docs/a.md'])
+    expect(r.targets).toEqual(['tests/analysis', 'tests/indexing/test_docs_secrets.py'])
     expect(enginePytestTargets(['package.json', 'docs/a.md']).full).toBe(true)
     expect(enginePytestTargets(['engine/README.md']).full).toBe(false)
   })
@@ -507,6 +515,7 @@ describe('quick.mjs: buildCommands => spec kind uv/pnpm/node, ≤2 worker, khôn
     expect(cmds[0].kind).toBe('uv')
     expect(cmds[0].label).toContain('targeted')
     expect(cmds[0].args.join(' ')).toContain('tests/indexing')
+    expect(cmds[0].args.slice(-2)).toEqual(['-n', '2'])
   })
 
   it('engine cần đủ (uv.lock): 1 lệnh pytest -n 2, không desktop', () => {

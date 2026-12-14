@@ -115,6 +115,8 @@ const APPS_DESKTOP = 'apps/desktop/'
 const PACKAGES = 'packages/contracts/'
 /** Các packet engine ánh xạ 1:1 src/<pkg> → tests/<pkg>. */
 const ENGINE_MODULES = ['adapters', 'analysis', 'core', 'indexing', 'interfaces', 'pipeline', 'storage']
+/** Tầng nền mà các module khác phụ thuộc: chỉ chạy test cùng tên sẽ sót hồi quy → chạy đủ engine. */
+const ENGINE_FOUNDATION = ['core', 'storage']
 
 export function isDesktopTestFile(f) {
   return (
@@ -241,7 +243,8 @@ export function enginePytestTargets(files) {
       else targets.add(nearestDir(rel))
     } else if (f.startsWith('engine/src/nexgraph_engine/')) {
       const seg = f.slice('engine/src/nexgraph_engine/'.length).split('/')[0]
-      if (ENGINE_MODULES.includes(seg) && existsSync(join(root, 'engine', 'tests', seg))) targets.add(`tests/${seg}`)
+      if (ENGINE_FOUNDATION.includes(seg)) full = true
+      else if (ENGINE_MODULES.includes(seg) && existsSync(join(root, 'engine', 'tests', seg))) targets.add(`tests/${seg}`)
       else full = true // cli.py/__init__ ở gốc src hoặc module chưa có thư mục test → bảo thủ đủ
     } else if (f.startsWith('design/database/')) {
       // kiem_thu.py là script uv python riêng (xem needsSqlite/buildCommands), KHÔNG đưa vào pytest.
@@ -278,7 +281,7 @@ export function buildCommands(needs, files = []) {
   // Dựa vào tệp thật (eng.relevant), không vào needs.engine: input hỗn hợp không được mất engine/SQLite.
   if (eng.relevant) {
     if (!eng.full && eng.targets.length) {
-      cmds.push({ label: `engine (targeted: ${eng.targets.join(', ')})`, kind: 'uv', args: ['run', '--locked', 'pytest', ...eng.targets, '-q'], cwd: engineCwd })
+      cmds.push({ label: `engine (targeted: ${eng.targets.join(', ')})`, kind: 'uv', args: ['run', '--locked', 'pytest', ...eng.targets, '-q', '-n', '2'], cwd: engineCwd })
     } else {
       cmds.push({ label: 'engine (pytest full)', kind: 'uv', args: ['run', '--locked', 'pytest', '-q', '-n', '2'], cwd: engineCwd })
     }

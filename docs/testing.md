@@ -24,7 +24,7 @@ node tools/ci/check-licenses.mjs
 `pnpm test:quick` gom tập tệp đổi cục bộ (untracked, staged, đổi đang có, commit local so với nhánh cơ sở
 mặc định upstream rồi `origin/main`; đổi tên và tệp bị xoá giữ ĐỦ cả hai phía, tên unicode an toàn nhờ
 `git -z --no-renames`) rồi chạy **fast lane** theo module: test sát cạnh cho tệp nguồn desktop, thư mục
-`tests/<pkg>` cho engine. Không chắc nhắm đúng thì fallback chạy ĐỦ bảo thủ (không "qua xanh" giả). Không
+`tests/<pkg>` cho engine (riêng `core/` và `storage/` là tầng nền nên chạy đủ pytest engine). Không chắc nhắm đúng thì fallback chạy ĐỦ bảo thủ (không "qua xanh" giả). Không
 chạy app, giới hạn ≤ 2 worker, không đóng gói; thất bại ở bất kỳ bước nào lan ra mã exit (không nuốt lỗi).
 
 ```sh
