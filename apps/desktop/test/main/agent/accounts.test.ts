@@ -282,6 +282,35 @@ describe('AccountService (Nex / OpenCode 2.4.1 — R2c)', () => {
     expect(providers.find((p) => p.id === 'smoke')).toMatchObject({ custom: true, label: 'Smoke' })
   })
 
+  it('listModels không nạp lại danh mục khi đã nạp: hai lần gọi liên tiếp chỉ chạm backend một lần', async () => {
+    const { state, backend } = makeFakeNex()
+    const listIntegrations = vi.spyOn(backend, 'listIntegrations')
+    const listBackendModels = vi.spyOn(backend, 'listModels')
+    const { svc } = await make({ nex: backend })
+
+    const first = await svc.listModels()
+    const integrationsAfterFirst = listIntegrations.mock.calls.length
+    const modelsAfterFirst = listBackendModels.mock.calls.length
+    const second = await svc.listModels()
+
+    expect(integrationsAfterFirst).toBeGreaterThan(0)
+    expect(modelsAfterFirst).toBeGreaterThan(0)
+    expect(listIntegrations.mock.calls.length).toBe(integrationsAfterFirst)
+    expect(listBackendModels.mock.calls.length).toBe(modelsAfterFirst)
+    expect(second).toEqual(first)
+    expect(state.models.length).toBeGreaterThan(0)
+  })
+
+  it('refreshCatalog đồng thời: hai lời gọi song song chỉ nạp danh mục một lần', async () => {
+    const { backend } = makeFakeNex()
+    const listIntegrations = vi.spyOn(backend, 'listIntegrations')
+    const { svc } = await make({ nex: backend })
+
+    await Promise.all([svc.refreshCatalog(), svc.refreshCatalog()])
+
+    expect(listIntegrations.mock.calls.length).toBe(1)
+  })
+
   it('chặn HTTP công khai và IP link-local/private, kể cả khi có cờ dev cho localhost', async () => {
     const { svc } = await make()
     await expect(svc.saveCustomProvider({ id: 'pub', label: 'P', baseUrl: 'http://api.example.com/v1', model: 'm' }))

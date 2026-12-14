@@ -171,6 +171,27 @@ describe('NexSidecar', () => {
     await sidecar.stop()
   }, 30_000)
 
+  it('[NEX-home-lock] hai instance cùng homeDir khởi động đồng thời không spawn chồng nhau', async () => {
+    const { bin, dir, spawnImpl } = fixture()
+    const root = mkdtempSync(join(tmpdir(), 'n1a1-project-'))
+    const log = join(dir, 'launches.txt')
+    const homeDir = join(dir, 'nex-home')
+    const mk = (projectKey: string) => new NexSidecar({
+      bin, dataDir: join(dir, 'nex'), projectKey, cwd: root, config: () => config(root),
+      homeDir, spawnImpl, env: { FAKE_NEX_LOG: log }
+    })
+    const a = mk('p-a')
+    const b = mk('p-b')
+
+    const [ra, rb] = await Promise.all([a.start(), b.start()])
+
+    expect(ra.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(rb.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(2)
+    await a.stop()
+    await b.stop()
+  }, 30_000)
+
   it('[NEX-auth-nonblock] start() trong lúc đang chờ tự khởi động lại không sinh tiến trình thứ hai', async () => {
     const { bin, dir, spawnImpl } = fixture()
     const root = mkdtempSync(join(tmpdir(), 'n1a1-project-'))

@@ -121,16 +121,28 @@ export function enginePids(dataDir: string): number[] {
 const MAX_SIDECAR_RECORDS = 50
 
 /**
- * PID của Nex sidecar (`opencode serve`) còn sống từ lượt trước. Sidecar có HOME nằm dưới userDataDir (thư mục anh
- * em của dataDir: `user-data` hoặc `user`) và ghi bản ghi `{pid}` vào `nex/pids/*.json`. Chỉ dùng fs (an toàn trên
- * Windows); thiếu thư mục/tệp hoặc JSON hỏng thì bỏ qua. Không kill gì cả.
+ * PID của Nex sidecar (`opencode serve`) còn sống từ lượt trước. Sidecar có HOME nằm dưới userDataDir và ghi
+ * bản ghi `{pid}` vào `nex/pids/*.json`. Quét cả `<parent>/user-data`, `<parent>/user` lẫn thư mục con trực
+ * tiếp của chúng (bố cục `user-data/<root>/user-data` khi TMPDIR lồng nhau): quét Nông một lớp sẽ bỏ sót
+ * sidecar của lượt trước trong bố cục lồng. Chỉ dùng fs (an toàn trên Windows); thiếu thư mục/tệp hoặc JSON
+ * hỏng thì bỏ qua. Không kill gì cả — chỉ chờ.
  */
 export function nexSidecarPids(dataDir: string): number[] {
   const parent = dirname(resolve(dataDir))
   const found: number[] = []
+  const roots: string[] = []
   for (const sibling of ['user-data', 'user']) {
+    const base = join(parent, sibling)
+    roots.push(base)
     try {
-      const pidsDir = join(parent, sibling, 'nex', 'pids')
+      for (const entry of readdirSync(base, { withFileTypes: true })) {
+        if (entry.isDirectory()) roots.push(join(base, entry.name))
+      }
+    } catch { /* thư mục không tồn tại: bỏ qua */ }
+  }
+  for (const root of roots) {
+    try {
+      const pidsDir = join(root, 'nex', 'pids')
       const files = readdirSync(pidsDir)
         .filter((name) => name.endsWith('.json'))
         .slice(0, MAX_SIDECAR_RECORDS)
@@ -148,14 +160,16 @@ export function nexSidecarPids(dataDir: string): number[] {
       // thư mục không tồn tại: bỏ qua
     }
   }
-  return found
+  return [...new Set(found)]
 }
 
 async function waitForPreviousRun(dataDir: string, timeoutMs: number): Promise<void> {
   const pids = readDataDirMarker(dataDir)?.pids ?? []
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const holders = [...new Set([...pids.filter(isAlive), ...enginePids(dataDir), ...nexSidecarPids(dataDir)])]
+    // Loại PID của tiến trình hiện tại: worker mới kế thừa marker của lượt trước (cùng thư mục dùng chung
+    // giữa các spec trong một tiến trình Playwright) nên không được tự chờ chính mình đến hết hạn.
+    const holders = [...new Set([...pids.filter(isAlive), ...enginePids(dataDir), ...nexSidecarPids(dataDir)])].filter((pid) => pid !== process.pid)
     if (holders.length === 0) return
     if (Date.now() >= deadline) {
       throw new Error(

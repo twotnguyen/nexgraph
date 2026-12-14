@@ -251,6 +251,35 @@ export class NexSidecar {
   private _status: NexSidecarStatus = 'stopped'
   private isolatedShellHome: string | null = null
 
+  /**
+   * Chuỗi khởi động theo HOME: mọi NexSidecar chia sẻ `homeDir` (chat, tài khoản, generate) đều nối
+   * vào cùng một chuỗi, nên hai tiến trình `opencode serve` không bao giờ spawn đồng thời trên cùng
+   * một `opencode.db` — spawn chồng nhau sẽ đua migration ở lần chạy đầu và một bên chết ngay.
+   * `cancelled` cho phép stop() gỡ lần spawn đang CHỜ tới lượt của chính instance đó khỏi chuỗi,
+   * để lỗi muộn của lần cũ không chặn lần start mới (và không ghi đè trạng thái của nó).
+   */
+  private static startupChains = new Map<string, Promise<unknown>>()
+  private pendingStartupCancels = new Set<() => void>()
+
+  private async withHomeStartupLock<T>(run: () => Promise<T>): Promise<T> {
+    const key = this.home
+    const prev = NexSidecar.startupChains.get(key) ?? Promise.resolve()
+    let cancel!: () => void
+    const cancelled = new Promise<never>((_resolve, reject) => { cancel = () => reject(new NexStartError('Đã dừng tiến trình Nex', this.stderrTail)) })
+    const next = prev.catch(() => undefined).then(() => Promise.race([run(), cancelled]))
+    NexSidecar.startupChains.set(key, next)
+    this.pendingStartupCancels.add(cancel)
+    try { return await next } finally {
+      this.pendingStartupCancels.delete(cancel)
+      if (NexSidecar.startupChains.get(key) === next) NexSidecar.startupChains.delete(key)
+    }
+  }
+
+  /** Gỡ mọi lần spawn đang chờ tới lượt của instance này (chỉ chính instance đó, không đụng instance khác). */
+  private cancelPendingStartup(): void {
+    for (const cancel of this.pendingStartupCancels) cancel()
+  }
+
   constructor(private readonly o: NexSidecarOptions) {}
 
   get status(): NexSidecarStatus { return this._status }
@@ -276,7 +305,9 @@ export class NexSidecar {
     this._status = 'starting'
     // Lần chạy cũ (đã bị stop() hoặc lần mới thay chỗ) lỗi muộn thì không được xoá `startup`/ghi đè
     // trạng thái của lần chạy hiện tại, nếu không start() kế tiếp sinh thêm tiến trình.
-    const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+    // Spawn chạy trong chuỗi theo HOME: instance khác cùng HOME phải đợi lần spawn này xong (kể cả lỗi)
+    // rồi mới spawn — tránh hai `opencode serve` đua migration trên cùng một opencode.db.
+    const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock(() => this.spawnOnce()).catch((error: unknown) => {
       if (this.startup === run) {
         this.startup = null
         if (!this.stopped) this._status = 'failed'
@@ -530,7 +561,7 @@ export class NexSidecar {
       this.restartTimer = null
       if (this.stopped) return
       // Ghi vào `startup` để start() gọi trong lúc đang khởi động lại chờ chung, không spawn thêm.
-      const run: Promise<{ baseUrl: string; password: string }> = this.spawnOnce().catch((error: unknown) => {
+      const run: Promise<{ baseUrl: string; password: string }> = this.withHomeStartupLock(() => this.spawnOnce()).catch((error: unknown) => {
         if (this.startup === run) {
           this.startup = null
           if (!this.stopped) this._status = 'failed'
@@ -552,6 +583,9 @@ export class NexSidecar {
     this.stopped = true
     this._status = 'stopped'
     this.startup = null
+    // Gỡ lần spawn đang chờ tới lượt trong chuỗi HOME của chính instance này: nếu không, lần start
+    // cũ sẽ chạy tiếp sau stop() và lỗi muộn của nó có thể ghi đè trạng thái lần start mới.
+    this.cancelPendingStartup()
     if (this.restartTimer) {
       clearTimeout(this.restartTimer)
       this.restartTimer = null

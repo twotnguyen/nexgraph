@@ -1,6 +1,6 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
@@ -98,6 +98,36 @@ export async function closeApp(app: ElectronApplication): Promise<void> {
   if (child && child.exitCode === null) child.kill('SIGKILL')
 }
 
+/**
+ * Dọn tiến trình Nex còn sót của chính lượt này (wrapper chết trước con thật khi app bị đóng cứng).
+ * Bản ghi PID ghi tiến trình con trực tiếp của main (wrapper ở E2E), còn tiến trình opencode thật nằm
+ * trong CÙNG nhóm tiến trình đó nên phải SIGKILL cả nhóm (`-pid` trên POSIX), không chỉ một PID.
+ * Chỉ đọc `<userDataDir>/nex/pids/*.json` của lượt này — tuyệt đối không quét máy.
+ * Trên Windows không có nhóm POSIX: giữ nguyên SIGKILL từng PID (taskkill /T là việc của production).
+ * Trả về số nhóm/PID đã gửi tín hiệu; gọi sau closeApp để lượt sau mở cùng HOME không dính SQLite locked.
+ */
+export function reapSessionNexOrphans(userDataDir: string): number[] {
+  const dir = join(userDataDir, 'nex', 'pids')
+  const killed: number[] = []
+  let names: string[] = []
+  try { names = readdirSync(dir).filter((name) => /^\d+\.json$/.test(name)) } catch { return [] }
+  for (const name of names) {
+    let pid = Number.NaN
+    try { pid = Number((JSON.parse(readFileSync(join(dir, name), 'utf8')) as { pid?: unknown }).pid) } catch { continue }
+    if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) continue
+    try {
+      // POSIX: giết cả nhóm của leader để con thật (cùng nhóm) không sót khi wrapper đã chết.
+      if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL')
+      else process.kill(pid, 'SIGKILL')
+      killed.push(pid)
+    } catch {
+      try { process.kill(pid, 'SIGKILL'); killed.push(pid) } catch { /* đã thoát */ }
+    }
+    try { rmSync(join(dir, name), { force: true }) } catch { /* bỏ qua */ }
+  }
+  return killed
+}
+
 export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
   const projectName = opts.projectName ?? DEFAULT_PROJECT_NAME
   const fixture = opts.fixture ?? DEFAULT_FIXTURE
@@ -186,6 +216,9 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<E2ESession> {
     mainLog: () => scrubDiagnostics(mainLogTail),
     close: async () => {
       await closeApp(app)
+      // Wrapper có thể chết trước tiến trình opencode thật (SIGTERM chỉ chuyển cho con trực tiếp rồi tự thoát):
+      // dọn nốt PID còn ghi trong pids/ của lượt này để không sót tiến trình giữ khoá SQLite.
+      reapSessionNexOrphans(userDataDir)
       rmSync(root, { recursive: true, force: true, maxRetries: 3 })
     }
   }
