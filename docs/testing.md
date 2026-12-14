@@ -49,7 +49,7 @@ QUICK_BASE=HEAD pnpm test:quick   # macOS: chỉ xét thay đổi chưa commit t
 
 ## 3. Hành vi CI (`.github/workflows/ci.yml`)
 
-- **Push lên `main`:** tự hủy lượt cũ nếu push liên tiếp. So với SHA của lượt push `main` thành công gần nhất của `ci.yml`, không chỉ `event.before`, để không bỏ sót thay đổi của lượt bị hủy. `git diff` từ merge-base đến HEAD với `-z --no-renames` lấy cả tên cũ/mới và tệp bị xoá. Thiếu mốc, lỗi API, force-push hoặc không xác định → chạy đủ kiểm lõi. Desktop thu coverage khi chạy theo lịch, thủ công và trên tag `v*`, không thu cho PR và push nhánh thông thường.
+- **Push lên `main`:** tự hủy lượt cũ nếu push liên tiếp. So với SHA của lượt push `main` thành công gần nhất của `ci.yml`, không chỉ `event.before`, để không bỏ sót thay đổi của lượt bị hủy. `git diff` từ merge-base đến HEAD với `-z --no-renames` lấy cả tên cũ/mới và tệp bị xoá. Thiếu mốc, lỗi API, force-push hoặc không xác định → chạy đủ kiểm lõi. Engine và Desktop chỉ thu coverage khi chạy theo lịch, thủ công và trên tag `v*`, không thu cho PR và push nhánh thông thường.
 - **Push tag `v*` hoặc chạy tay `workflow_dispatch`:** chạy đủ toàn bộ, bao gồm thêm `e2e` (macOS + Windows), `package` (đóng gói + smoke bộ cài macOS/Windows), `version-check` và `release` (khi là tag `v*`).
 - **Regression định kỳ (`schedule`, Chủ nhật 03:00 UTC):** chạy đủ kiểm lõi + `e2e` cả 2 OS với coverage, KHÔNG đóng gói, không release — lịch không publish.
 - **E2E Electron chia 2 phân vùng độc lập (TEST-04):** mỗi kịch bản có mã `[E2E-…]` trong tiêu đề và đúng một tag.

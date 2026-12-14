@@ -190,8 +190,17 @@ jobs:
       # CI-02: pytest-xdist, mỗi lõi một worker (122 s → 20 s trên máy 12 lõi; macOS CI 4m37 → 2m35).
       # TEMP/TMP về runner.temp: trên Windows là ổ D: của runner, thư mục tạm mặc định nằm ở ổ C: chậm.
       # --durations in 20 test chậm nhất để biết chỗ cần tối ưu tiếp.
-      - run: uv run --locked pytest tests -q -n auto --cov=nexgraph_engine --durations=20
-        if: needs.changes.outputs.engine == 'full'
+      # Coverage chỉ ở schedule, dispatch và tag v* (như Vitest); PR/push main chạy đủ test, không đo coverage.
+      - name: Pytest (không coverage)
+        if: needs.changes.outputs.engine == 'full' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
+        run: uv run --locked pytest tests -q -n auto --durations=20
+        working-directory: engine
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+      - name: Pytest (coverage)
+        if: needs.changes.outputs.engine == 'full' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+        run: uv run --locked pytest tests -q -n auto --cov=nexgraph_engine --durations=20
         working-directory: engine
         env:
           TEMP: ${{ runner.temp }}
