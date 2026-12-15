@@ -105,6 +105,19 @@ def _refs(store, table_label: str) -> set[tuple[str, str, int]]:
     return {(r["loai_con"], r["nhan"], r["dong_bang_chung"]) for r in rows}
 
 
+def _refs_by_file(store, table_label: str) -> set[tuple[str, str, str, int]]:
+    rows = store.conn.execute(
+        "SELECT c.loai_con, ns.nhan, t.duong_dan_tuong_doi, c.dong_bang_chung FROM canh c"
+        " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+        " JOIN tep t ON t.ma_tep = ns.ma_tep"
+        " WHERE nd.loai_nut = 'table' AND nd.nhan = ? AND c.loai_canh = 'REFERENCES'"
+        " AND c.loai_con IN ('reads_table', 'writes_table', 'migrates_table')",
+        (table_label,),
+    ).fetchall()
+    return {(r["loai_con"], r["nhan"], r["duong_dan_tuong_doi"], r["dong_bang_chung"]) for r in rows}
+
+
 def _scores(store, table_label: str) -> set[tuple[str, float]]:
     rows = store.conn.execute(
         "SELECT c.muc_tin_cay, c.diem_tin_cay FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
@@ -632,6 +645,7 @@ def test_f5_class_field_referencing_a_literal_constant_resolves(tmp_path: Path, 
     text = const + svc
     store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": text})
     assert _refs(store, "Cart") == {("reads_table", "list", _line(text, "findMany"))}
+    assert _scores(store, "Cart") == {("INFERRED", 0.6)}
 
 
 def test_f5_field_constant_must_be_unique_and_the_indexed_field(tmp_path: Path, index_project):
@@ -686,6 +700,7 @@ def test_f6_complete_literal_with_as_const_still_resolves(tmp_path: Path, index_
     svc = "const CART = 'cart' as const;\n" + _svc("export class A extends PrismaBaseService {", "super(p, CART);")
     store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": svc})
     assert _refs(store, "Cart") == {("reads_table", "list", _line(svc, "findMany"))}
+    assert _scores(store, "Cart") == {("INFERRED", 0.6)}
 
 
 # ---- Vòng 2: biểu thức động kéo dài sang dòng sau (F6) và hằng cục bộ che tên tệp khác (F5) ----------
@@ -719,15 +734,14 @@ def test_f6_literal_with_comments_and_optional_semicolon_still_resolves(tmp_path
         {"src/base.ts": BASE_TS, "src/a.ts": block_comment, "src/b.ts": line_comment,
          "src/c.ts": no_semicolon, "src/d.ts": as_const},
     )
-    # Mỗi tệp định nghĩa CART riêng nên cùng trỏ Cart; kiểm toàn bộ lớp có cạnh đọc.
-    cart_refs = _refs(store, "Cart")
-    assert {(subtype, func) for subtype, func, _line in cart_refs} == {("reads_table", "list")}
-    sources = store.conn.execute(
-        "SELECT DISTINCT c.ma_nut_nguon FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
-        " WHERE nd.loai_nut = 'table' AND nd.nhan = 'Cart' AND c.loai_canh = 'REFERENCES'"
-        " AND c.loai_con = 'reads_table'"
-    ).fetchall()
-    assert len(sources) == 4
+    # Mỗi tệp định nghĩa CART riêng nên cùng trỏ Cart: đúng hàm, bảng, tệp, dòng và độ tin cậy.
+    assert _refs_by_file(store, "Cart") == {
+        ("reads_table", "list", "src/a.ts", _line(block_comment, "findMany")),
+        ("reads_table", "list", "src/b.ts", _line(line_comment, "findMany")),
+        ("reads_table", "list", "src/c.ts", _line(no_semicolon, "findMany")),
+        ("reads_table", "list", "src/d.ts", _line(as_const, "findMany")),
+    }
+    assert _scores(store, "Cart") == {("INFERRED", 0.6)}
 
 
 def test_f5_local_unresolved_constant_shadows_other_file_for_field_and_super(tmp_path: Path, index_project):
@@ -753,3 +767,4 @@ def test_f5_field_constant_with_block_comment_resolves(tmp_path: Path, index_pro
     )
     store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": text})
     assert _refs(store, "Cart") == {("reads_table", "list", _line(text, "findMany"))}
+    assert _scores(store, "Cart") == {("INFERRED", 0.6)}
