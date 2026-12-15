@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import type { DbCommandArgs } from '@nexgraph/contracts/api'
 import type {
   DbAccessFlowDetail,
   DbAccessFlowList,
@@ -26,6 +27,9 @@ export interface DbDataKinds {
 /** Tham số thêm của lệnh (nhóm hàng, mã luồng, cờ `full`...). */
 export type DbDataArg = string | number | boolean
 
+/** Lệnh có dữ liệu riêng trong `DbDataKinds` và có chữ ký tương ứng trong contracts. */
+type DbDataKind = keyof DbDataKinds & keyof DbCommandArgs
+
 export interface DbData<T> {
   data: T | null
   loading: boolean
@@ -38,13 +42,14 @@ export interface DbData<T> {
  * của yêu cầu cũ (`alive`), nên chuyển dự án nhanh không hiện nhầm dữ liệu. `arg` và `arg2` là tham số thứ hai và thứ ba tuỳ chọn
  * của lệnh (vd nhóm hàng của ma trận CRUD; mã luồng và cờ `full` của sơ đồ tuần tự); đổi một trong hai cũng tải lại.
  */
-export function useDbData<K extends keyof DbDataKinds>(
+export function useDbData<K extends DbDataKind>(
   kind: K,
   projectId: string,
   refreshKey: string | number,
-  arg?: DbDataArg,
-  arg2?: DbDataArg
+  ...args: DbCommandArgs[K]
 ): DbData<DbDataKinds[K]> {
+  // Chỉ dùng cho phụ thuộc hiệu ứng và gọi runtime; kiểu tuple đã được contracts kiểm ở nơi gọi.
+  const [arg, arg2] = args as DbDataArg[]
   const [data, setData] = useState<DbDataKinds[K] | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Message | null>(null)

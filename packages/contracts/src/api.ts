@@ -659,3 +659,13 @@ export interface NexGraphApi {
     cancel(jobId: string): Promise<void>
   }
 }
+
+/**
+ * Tham số sau `projectId` của từng lệnh `database`, suy trực tiếp từ chữ ký trong `NexGraphApi`.
+ * Dùng để hook tải dữ liệu buộc đúng tuple theo lệnh: thiếu `flowId` hay đảo kiểu `level`/`processId`
+ * là lỗi biên dịch, không lọt tới IPC.
+ */
+export type DbCommandArgs = {
+  [K in keyof NexGraphApi['database']]:
+    NexGraphApi['database'][K] extends (projectId: string, ...args: infer A) => unknown ? A : never
+}
