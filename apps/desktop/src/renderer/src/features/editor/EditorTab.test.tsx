@@ -522,6 +522,50 @@ describe('EditorTab', () => {
     await waitFor(() => expect(write).toHaveBeenCalledWith('p1', 'docs/b.md', '# A\n', { eol: '\r\n', bom: true, expectedVersion: null }))
     expect(onSavedAs).toHaveBeenCalledWith('docs/a.md', 'docs/b.md')
   })
+
+  it('S3: Lưu thành giữ thẻ nguồn khi người dùng gõ thêm trong lúc chờ ghi', async () => {
+    const read = vi.fn(async (_pid: string, path: string) => {
+      if (path === 'lib/a.dart') return content()
+      throw rejection('file_not_found')
+    })
+    const writeCall = pending<FileRevision>()
+    const write = vi.fn<NexGraphApi['fs']['write']>(() => writeCall.result)
+    installNexgraph({ fs: { read, write } })
+    const onSavedAs = vi.fn()
+    render(<EditorTab projectId="p1" file="lib/a.dart" line={1} onClose={vi.fn()} onDirtyChange={vi.fn()} onSavedAs={onSavedAs} />)
+    const ta = await box()
+    await userEvent.type(ta, '!')
+    await act(async () => { await getFileSaver('p1', 'lib/a.dart')?.saveAs() })
+    await userEvent.type(await screen.findByRole('combobox', { name: 'Lưu thành…' }), 'lib/b.dart')
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(write).toHaveBeenCalledWith('p1', 'lib/b.dart', 'void a() {}\n!', { eol: '\r\n', bom: true, expectedVersion: null }))
+    // Gõ thêm khi promise ghi còn chờ: bản đã gửi vẫn là nội dung tệp đích, phần mới ở lại thẻ nguồn.
+    await userEvent.type(ta, '?')
+    await act(async () => { writeCall.finish(revision(200)) })
+    expect(await screen.findByText(/Các thay đổi mới vẫn còn trong thẻ này/)).toBeTruthy()
+    expect(onSavedAs).not.toHaveBeenCalled()
+    expect(ta.value).toBe('void a() {}\n!?')
+    expect(screen.getByText('Chưa lưu')).toBeTruthy()
+  })
+
+  it('S3: Lưu thành xung đột version báo lỗi và giữ thẻ nguồn', async () => {
+    const read = vi.fn(async (_pid: string, path: string) => {
+      if (path === 'lib/a.dart') return content()
+      throw rejection('file_not_found')
+    })
+    const write = vi.fn<NexGraphApi['fs']['write']>(async () => { throw rejection('conflict') })
+    installNexgraph({ fs: { read, write } })
+    const onSavedAs = vi.fn()
+    render(<EditorTab projectId="p1" file="lib/a.dart" line={1} onClose={vi.fn()} onDirtyChange={vi.fn()} onSavedAs={onSavedAs} />)
+    const ta = await box()
+    await userEvent.type(ta, '!')
+    await act(async () => { await getFileSaver('p1', 'lib/a.dart')?.saveAs() })
+    await userEvent.type(await screen.findByRole('combobox', { name: 'Lưu thành…' }), 'lib/b.dart')
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tệp đã thay đổi trong khi đổi tên. Hãy thử lại.')
+    expect(onSavedAs).not.toHaveBeenCalled()
+    expect(ta.value).toBe('void a() {}\n!')
+  })
 })
 
 describe('EditorTab view controls', () => {

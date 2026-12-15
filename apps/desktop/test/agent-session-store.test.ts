@@ -1,10 +1,24 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionStore, type SessionScope } from '../src/main/features/agent/session-store'
 import { transcript } from '../src/main/features/agent/session-transcript'
+
+const settingsState = vi.hoisted(() => ({ failIndexSave: false }))
+vi.mock('../src/main/platform/settings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/main/platform/settings')>()
+  return {
+    ...actual,
+    writeJson: (file: string, value: Record<string, unknown>) => {
+      if (settingsState.failIndexSave && file.endsWith('index.json')) {
+        throw Object.assign(new Error('mô phỏng lỗi ghi index'), { code: 'EIO' })
+      }
+      actual.writeJson(file, value)
+    }
+  }
+})
 
 const roots: string[] = []
 function setup() {
@@ -237,5 +251,243 @@ describe('persistent NexGraph session store (R2b)', () => {
     expect(readFileSync(filePath, 'utf8')).toBe(brokenContent)
     expect(transcript(opened, (t) => t)).toMatchObject([{ role: 'user', text: 'Tin nhắn còn nguyên' }])
     expect(() => opened.manager.appendMessage({ role: 'user', content: 'ghi mới' })).toThrow(expect.objectContaining({ code: 'session_readonly' }))
+  })
+
+  const writePiTree = (store: SessionStore, scope: SessionScope, entries: Record<string, unknown>[]) => {
+    const id = randomUUID()
+    const dir = store.directory(scope)
+    mkdirSync(dir, { recursive: true })
+    const fileName = `2026-11-20T00-00-00-000Z_${id}.jsonl`
+    const filePath = join(dir, fileName)
+    const content = [
+      JSON.stringify({ type: 'session', version: 3, id, timestamp: '2026-11-20T00:00:00.000Z', cwd: scope.root }),
+      ...entries.map((entry) => JSON.stringify(entry))
+    ].join('\n') + '\n'
+    writeFileSync(filePath, content)
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({
+      version: 1,
+      scope: dir.split(/[/\\]/).at(-1),
+      activeId: id,
+      sessions: [{ id, title: 'Phiên Pi', provider: scope.provider, baseUrl: scope.baseUrl, model: 'gpt-5', createdAt: 1, updatedAt: 2, messageCount: 1, file: fileName }]
+    }))
+    return { id, filePath, content }
+  }
+
+  it('S1: tệp cây Pi thiếu cha mở chỉ đọc, giữ nguyên từng byte qua hai lần mở', async () => {
+    const { store, dataDir, scope } = setup()
+    const { id, filePath, content } = writePiTree(store, scope, [
+      { type: 'message', id: 'm1', parentId: null, timestamp: '2026-11-20T00:00:01.000Z', message: { role: 'user', content: 'gốc', timestamp: 1 } },
+      { type: 'message', id: 'm2', parentId: 'thieu-cha', timestamp: '2026-11-20T00:00:02.000Z', message: { role: 'assistant', content: 'mồ côi', timestamp: 2 } }
+    ])
+    const first = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(first.readOnly).toBe(true)
+    expect(first.manager.migrated).toBe(false)
+    expect(readFileSync(filePath, 'utf8')).toBe(content)
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(second.readOnly).toBe(true)
+    expect(second.manager.migrated).toBe(false)
+    expect(readFileSync(filePath, 'utf8')).toBe(content)
+  })
+
+  it('S1: ID trùng, vòng lặp và message sai cấu trúc đều mở chỉ đọc, không ghi đè', async () => {
+    const cases: Record<string, Record<string, unknown>[]> = {
+      'ID trùng': [
+        { type: 'message', id: 'm1', parentId: null, message: { role: 'user', content: 'a', timestamp: 1 } },
+        { type: 'message', id: 'm1', parentId: 'm1', message: { role: 'assistant', content: 'b', timestamp: 2 } }
+      ],
+      'vòng lặp': [
+        { type: 'message', id: 'm1', parentId: 'm2', message: { role: 'user', content: 'a', timestamp: 1 } },
+        { type: 'message', id: 'm2', parentId: 'm1', message: { role: 'assistant', content: 'b', timestamp: 2 } }
+      ],
+      'message sai cấu trúc': [
+        { type: 'message', id: 'm1', parentId: null, message: { role: 'user', content: 'a', timestamp: 1 } },
+        { type: 'message', id: 'm2', parentId: 'm1', message: { content: 'thiếu role' } }
+      ]
+    }
+    for (const [label, entries] of Object.entries(cases)) {
+      const { store, dataDir, scope } = setup()
+      const { id, filePath, content } = writePiTree(store, scope, entries)
+      const opened = await new SessionStore(dataDir).open(scope, 'model-a', id)
+      expect(opened.readOnly, label).toBe(true)
+      expect(opened.manager.migrated, label).toBe(false)
+      await new SessionStore(dataDir).open(scope, 'model-a', id)
+      expect(readFileSync(filePath, 'utf8'), label).toBe(content)
+    }
+  })
+
+  it('S1: phiên cây hợp lệ di trú một lần và giữ đúng nhánh đang dùng', async () => {
+    const { store, dataDir, scope } = setup()
+    const { id } = writePiTree(store, scope, [
+      { type: 'message', id: 'h', parentId: null, timestamp: '2026-11-20T00:00:01.000Z', message: { role: 'user', content: 'câu gốc', timestamp: 1 } },
+      { type: 'message', id: 'm1', parentId: 'h', timestamp: '2026-11-20T00:00:02.000Z', message: { role: 'assistant', content: 'nhánh cũ', timestamp: 2 } },
+      { type: 'message', id: 'm2', parentId: 'h', timestamp: '2026-11-20T00:00:03.000Z', message: { role: 'assistant', content: 'nhánh đang dùng', timestamp: 3 } }
+    ])
+    const first = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(first.readOnly).toBe(false)
+    expect(first.manager.migrated).toBe(true)
+    expect(transcript(first, (text) => text).map((item) => item.text)).toEqual(['câu gốc', 'nhánh đang dùng'])
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(second.manager.migrated).toBe(false)
+    expect(transcript(second, (text) => text).map((item) => item.text)).toEqual(['câu gốc', 'nhánh đang dùng'])
+  })
+
+  it('S2: lần ghi đầu lỗi không cập nhật bộ nhớ; ghi lại thành công mới lưu', async () => {
+    const { store, dataDir, scope } = setup()
+    const session = await store.open(scope, 'model-a')
+    const file = session.manager.getSessionFile()!
+    mkdirSync(file)
+    expect(() => session.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })).toThrow()
+    expect(session.manager.getLeafId()).toBeNull()
+    expect(session.manager.messageCount()).toBe(0)
+    rmSync(file, { recursive: true, force: true })
+    session.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    store.touch(session, 'model-a')
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a')
+    expect(reopened.manager.buildSessionContext().messages).toMatchObject([{ role: 'user', content: 'A' }])
+  })
+
+  it('S2: A thành công, B lỗi, C thành công — mở lại thấy A → C', async () => {
+    const { store, dataDir, scope } = setup()
+    const session = await store.open(scope, 'model-a')
+    const file = session.manager.getSessionFile()!
+    session.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    const afterA = readFileSync(file)
+    rmSync(file)
+    mkdirSync(file)
+    expect(() => session.manager.appendMessage({ role: 'assistant', content: 'B', timestamp: 2 })).toThrow()
+    expect(session.manager.getLeafId()).not.toBeNull()
+    rmSync(file, { recursive: true, force: true })
+    writeFileSync(file, afterA)
+    session.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })
+    store.touch(session, 'model-a')
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a')
+    expect(reopened.manager.buildSessionContext().messages).toMatchObject([
+      { role: 'user', content: 'A' },
+      { role: 'user', content: 'C' }
+    ])
+    expect(readFileSync(file, 'utf8')).not.toContain('"B"')
+  })
+
+  it('S2: lần ghi dở để lại dòng hỏng thì dựng lại toàn bộ trước khi ghi tiếp', async () => {
+    const { store, dataDir, scope } = setup()
+    const session = await store.open(scope, 'model-a')
+    const file = session.manager.getSessionFile()!
+    session.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    appendFileSync(file, '{"type":"message","id":"truncated"')
+    session.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })
+    store.touch(session, 'model-a')
+    const text = readFileSync(file, 'utf8')
+    expect(text).not.toContain('truncated')
+    for (const line of text.trimEnd().split('\n').slice(1)) expect(() => JSON.parse(line)).not.toThrow()
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a')
+    expect(reopened.manager.buildSessionContext().messages).toMatchObject([
+      { role: 'user', content: 'A' },
+      { role: 'user', content: 'C' }
+    ])
+  })
+
+  it('S2: cập nhật ocId lỗi không đổi bộ nhớ và không chèn bản ghi dở', async () => {
+    const { store, dataDir, scope } = setup()
+    const session = await store.open(scope, 'model-a')
+    const file = session.manager.getSessionFile()!
+    session.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    const afterA = readFileSync(file)
+    rmSync(file)
+    mkdirSync(file)
+    expect(() => session.manager.appendOcSession('ses_loi')).toThrow()
+    expect(session.manager.getOcId()).toBeNull()
+    rmSync(file, { recursive: true, force: true })
+    writeFileSync(file, afterA)
+    session.manager.appendOcSession('ses_ok')
+    store.touch(session, 'model-a')
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a')
+    expect(reopened.manager.getOcId()).toBe('ses_ok')
+    expect(reopened.manager.buildSessionContext().messages).toMatchObject([{ role: 'user', content: 'A' }])
+  })
+
+  it('S4: task JSON hỏng ở phiên khác không làm mất JSONL trước khi xác thực xong', async () => {
+    const { store, dataDir, scope } = setup()
+    const first = await store.open(scope, 'model-a')
+    first.manager.appendMessage({ role: 'user', content: 'phiên một', timestamp: 1 })
+    const firstTask = { id: randomUUID(), sessionId: first.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
+      limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+    store.task(first, firstTask)
+    const second = await store.open(scope, 'model-a', undefined, true)
+    second.manager.appendMessage({ role: 'user', content: 'phiên hai', timestamp: 2 })
+    store.touch(second, 'model-a')
+    const taskFile = join(first.directory, 'tasks', `${firstTask.id}.json`)
+    writeFileSync(taskFile, '{broken')
+    const firstBytes = readFileSync(first.manager.getSessionFile()!)
+    expect(() => store.remove(scope, second.record.id)).toThrow(expect.objectContaining({ code: 'session_corrupt' }))
+    expect(readFileSync(first.manager.getSessionFile()!, 'utf8')).toBe(firstBytes.toString('utf8'))
+    expect(existsSync(second.manager.getSessionFile()!)).toBe(true)
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a', second.record.id)
+    expect(reopened.manager.buildSessionContext().messages).toMatchObject([{ role: 'user', content: 'phiên hai' }])
+  })
+
+  it('S4: lỗi ghi index không xóa tệp và có thể thử lại', async () => {
+    const { store, dataDir, scope } = setup()
+    const session = await store.open(scope, 'model-a')
+    session.manager.appendMessage({ role: 'user', content: 'giữ lại', timestamp: 1 })
+    store.touch(session, 'model-a')
+    settingsState.failIndexSave = true
+    try {
+      expect(() => store.remove(scope, session.record.id)).toThrow()
+    } finally {
+      settingsState.failIndexSave = false
+    }
+    expect(existsSync(session.manager.getSessionFile()!)).toBe(true)
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a', session.record.id)
+    expect(reopened.manager.buildSessionContext().messages).toMatchObject([{ role: 'user', content: 'giữ lại' }])
+    store.remove(scope, session.record.id)
+    expect(existsSync(session.manager.getSessionFile()!)).toBe(false)
+  })
+
+  it('S4: lỗi xóa tệp sau khi cập nhật index không để lại mục trỏ tới tệp mất', async () => {
+    const { store, dataDir, scope } = setup()
+    const other = await store.open(scope, 'model-a')
+    other.manager.appendMessage({ role: 'user', content: 'phiên khác', timestamp: 1 })
+    store.touch(other, 'model-a')
+    const session = await store.open(scope, 'model-a', undefined, true)
+    session.manager.appendMessage({ role: 'user', content: 'sẽ xóa', timestamp: 2 })
+    store.touch(session, 'model-a')
+    const file = session.manager.getSessionFile()!
+    rmSync(file)
+    mkdirSync(file)
+    expect(() => store.remove(scope, session.record.id)).toThrow()
+    const reopened = new SessionStore(dataDir)
+    expect(reopened.list(scope).map((item) => item.id)).toEqual([other.record.id])
+    await expect(reopened.open(scope, 'model-a', session.record.id)).rejects.toMatchObject({ code: 'session_not_found' })
+    const restored = await reopened.open(scope, 'model-a', other.record.id)
+    expect(restored.manager.buildSessionContext().messages).toMatchObject([{ role: 'user', content: 'phiên khác' }])
+  })
+
+  it('S4: xóa phiên dọn task và checkpoint đúng phiên, giữ phiên khác nguyên vẹn', async () => {
+    const { store, scope } = setup()
+    const keep = await store.open(scope, 'model-a')
+    keep.manager.appendMessage({ role: 'user', content: 'giữ', timestamp: 1 })
+    const keepTask = { id: randomUUID(), sessionId: keep.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
+      limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+    store.task(keep, keepTask)
+    const drop = await store.open(scope, 'model-a', undefined, true)
+    drop.manager.appendMessage({ role: 'user', content: 'xóa', timestamp: 2 })
+    const dropTask = { id: randomUUID(), sessionId: drop.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
+      limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+    store.task(drop, dropTask)
+    const checkpointDir = join(store.directory(scope), 'checkpoints', 'checkpoints',
+      createHash('sha256').update(scope.root).digest('hex'))
+    mkdirSync(checkpointDir, { recursive: true })
+    const keepCheckpoint = join(checkpointDir, `${createHash('sha256').update(keepTask.id).digest('hex')}.json`)
+    const dropCheckpoint = join(checkpointDir, `${createHash('sha256').update(dropTask.id).digest('hex')}.json`)
+    writeFileSync(keepCheckpoint, '{}')
+    writeFileSync(dropCheckpoint, '{}')
+    store.remove(scope, drop.record.id)
+    expect(existsSync(drop.manager.getSessionFile()!)).toBe(false)
+    expect(existsSync(join(drop.directory, 'tasks', `${dropTask.id}.json`))).toBe(false)
+    expect(existsSync(dropCheckpoint)).toBe(false)
+    expect(existsSync(keep.manager.getSessionFile()!)).toBe(true)
+    expect(existsSync(join(keep.directory, 'tasks', `${keepTask.id}.json`))).toBe(true)
+    expect(existsSync(keepCheckpoint)).toBe(true)
+    expect(store.list(scope).map((item) => item.id)).toEqual([keep.record.id])
   })
 })

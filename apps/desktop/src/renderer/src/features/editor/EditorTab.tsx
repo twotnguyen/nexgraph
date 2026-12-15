@@ -390,6 +390,18 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
         try {
           await fs.write(projectId, path, text, { eol, bom, expectedVersion })
           if (!alive) return false
+          // S3: người dùng có thể gõ thêm (hoặc đổi EOL) trong lúc chờ ghi. Tệp đích đã nhận đúng
+          // bản gửi đi; nếu bộ đệm còn thay đổi mới thì giữ thẻ nguồn và trạng thái chưa lưu.
+          const latestText = current.editor.getValue()
+          const latestEol = formatRef.current?.eol ?? current.base.eol
+          if (latestText !== text || latestEol !== eol) {
+            updateDirty()
+            setNotice((prev) => ({
+              text: msg('Đã lưu bản đã gửi sang {path}. Các thay đổi mới vẫn còn trong thẻ này.', { path }),
+              seq: (prev?.seq ?? 0) + 1
+            }))
+            return false
+          }
           savedAsCallback.current?.(file, path)
           return true
         } catch (e) {
