@@ -187,3 +187,7 @@ def test_read_changes_prefers_git(repo, index_project):
     store, _, _ = index_project(repo)
     write(repo, "lib/a.dart", "void a() {}\nvoid B() {}\nvoid c() {}\n")
     assert read_changes(repo, store).base == "git_head"
+
+
+def test_nested_project_identifies_parent_repo_without_using_its_head(repo):
+    assert gitdiff.git_changes_or_reason(repo / "lib") == (None, "parent_repo")

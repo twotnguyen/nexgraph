@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from nexgraph_engine.analysis.arch.cycles import import_cycles
+from nexgraph_engine.analysis.changes.model import FileChange
 
 _SYMBOL_EXCLUDED = ("file", "directory", "repository")
 _CHUNK = 400
@@ -498,10 +499,11 @@ def diff_snapshots(
     return delta
 
 
-def fallback_live_delta(conn: sqlite3.Connection, touched_paths: Iterable[str]) -> StructuralDelta:
+def fallback_live_delta(conn: sqlite3.Connection, changes: Iterable[FileChange]) -> StructuralDelta:
     """Build a read-only StructuralDelta from current DB error/unresolved/cycle state when no pre-refresh snapshot exists."""
     t0 = time.perf_counter()
-    touched = sorted({p for p in touched_paths if p})
+    ranges = {f.path: f.ranges for f in changes if f.path}
+    touched = sorted(ranges)
     delta = StructuralDelta(touched_files=touched)
     if not touched:
         delta.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -534,7 +536,8 @@ def fallback_live_delta(conn: sqlite3.Connection, touched_paths: Iterable[str]) 
             " ORDER BY t.duong_dan_tuong_doi, u.dong LIMIT 100",
             chunk,
         ):
-            if r[5] == "IMPORTS":
+            changed = ranges[r[2]]
+            if r[5] == "IMPORTS" and (changed is None or any(a <= r[3] <= b for a, b in changed)):
                 delta.dangling_importers.append({
                     "importer_file": r[2],
                     "target_file": r[4],

@@ -197,3 +197,18 @@ def test_case_6_new_import_cycle_delta_and_dangling_importer(tmp_path):
     assert len(delta.dangling_importers) == 1
     assert delta.dangling_importers[0]["importer_file"] == "svc.py"
     assert delta.dangling_importers[0]["target_file"] == "helper.py"
+
+
+def test_live_delta_only_reports_imports_on_changed_lines(tmp_path):
+    from nexgraph_engine.analysis.changes.model import FileChange
+    from nexgraph_engine.analysis.changes.structural_delta import fallback_live_delta
+
+    store = _build_base(tmp_path)
+    store.conn.execute(
+        "INSERT INTO tham_chieu_chua_phan_giai (ma_nut_nguon, ten_tham_chieu, loai_tham_chieu, dong, cot, trang_thai)"
+        " SELECT ma_nut, 'ref_nestjs_common', 'IMPORTS', 1, 1, 'that_bai' FROM nut WHERE id_nut = ?",
+        (file_node_id("svc.py"),),
+    )
+    for line, expected in [(21, 0), (1, 1)]:
+        change = FileChange("svc.py", "M", ranges=[(line, line)])
+        assert len(fallback_live_delta(store.conn, [change]).dangling_importers) == expected

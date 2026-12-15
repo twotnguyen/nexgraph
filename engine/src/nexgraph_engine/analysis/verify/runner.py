@@ -110,7 +110,7 @@ def run_verify(
         if cached is not None and (not touched_set or bool(touched_set & set(cached.get("touched_files", [])))):
             delta_dict = cached
         else:
-            delta_dict = fallback_live_delta(conn, norm_files).to_dict()
+            delta_dict = fallback_live_delta(conn, cs.files).to_dict()
 
     hard_structural = (
         len(delta_dict["parse_errors"])

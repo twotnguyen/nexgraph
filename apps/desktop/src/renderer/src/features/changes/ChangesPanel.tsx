@@ -24,7 +24,7 @@ const score = (n: number) => n.toLocaleString('vi-VN', { minimumFractionDigits: 
 const axisLabel = (axis: string): string => {
   if (axis === 'no_flows') return tr('chưa có luồng (no_flows)')
   if (axis === 'no_tests') return tr('chưa có test (no_tests)')
-  if (axis === 'no_git') return tr('chưa có Git (no_git)')
+  if (axis === 'no_git') return tr('không dùng lịch sử Git')
   return axis
 }
 

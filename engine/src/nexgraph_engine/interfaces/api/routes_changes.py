@@ -72,7 +72,7 @@ def changes(
         if cached_delta is not None:
             structural_delta: dict | None = cached_delta
         elif touched_paths:
-            structural_delta = fallback_live_delta(store.conn, touched_paths).to_dict()
+            structural_delta = fallback_live_delta(store.conn, cs.files).to_dict()
         else:
             structural_delta = None
         payload = {

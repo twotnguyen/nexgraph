@@ -80,13 +80,14 @@ def _in_subdir(path: str, subdir: str | None) -> bool:
 
 
 def git_changes_or_reason(root: Path, *, subdir: str | None = None) -> tuple[ChangeSet | None, str | None]:
-    """(ChangeSet, None) nếu dùng được Git, ngược lại (None, lý do: no_git | not_repo | no_commit | failed)."""
+    """(ChangeSet, None) nếu dùng được Git, ngược lại (None, lý do: no_git | not_repo | parent_repo | no_commit | failed)."""
     root = Path(root)
-    if not (root / ".git").exists():
-        return None, "not_repo"
     try:
         try:
-            _git(root, "rev-parse", "--is-inside-work-tree")
+            if not (root / ".git").exists():
+                return None, "parent_repo" if _git(root, "rev-parse", "--show-prefix").strip() else "not_repo"
+            if _git(root, "rev-parse", "--is-inside-work-tree").strip() != "true":
+                return None, "not_repo"
         except _GitError as e:
             raise _GitError("not_repo" if e.reason == "failed" else e.reason) from None
         try:

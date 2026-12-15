@@ -38,6 +38,8 @@ def read_changes(root: Path, store: GraphStore) -> ChangeSet:
     base = baseline_changes(store)
     if reason == "no_commit":
         note = "Repo Git chưa có commit: so với lần lập chỉ mục trước"
+    elif reason == "parent_repo":
+        note = "Git thuộc thư mục cha. Vùng ảnh hưởng so với lần lập chỉ mục trước của dự án."
     elif reason == "no_git":
         note = "Không có Git (không tìm thấy lệnh git): so với lần lập chỉ mục trước"
     else:

@@ -1920,7 +1920,7 @@ export const uiEn: Record<string, string> = {
   'Chạy nhanh tập test bị ảnh hưởng': 'Quick-run affected tests',
   'chưa có luồng (no_flows)': 'no flows (no_flows)',
   'chưa có test (no_tests)': 'no tests (no_tests)',
-  'chưa có Git (no_git)': 'no Git (no_git)',
+  'không dùng lịch sử Git': 'Git history not used',
   'Tỷ lệ phân giải lời gọi: {pct}%': 'Call resolution rate: {pct}%',
   '{n} chưa phân giải': '{n} unresolved',
   'Cảnh báo vỡ cấu trúc': 'Structural breakage warnings',
