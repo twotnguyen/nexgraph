@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -379,10 +380,11 @@ export class MixedController extends PrismaBaseService {
 """
 
 
-def test_f4_delegate_operation_not_attributed_to_explicit_other_table(tmp_path: Path, index_project):
+@pytest.mark.parametrize("receiver", ["this.client.delete", "this.client\n    .delete"])
+def test_f4_delegate_operation_not_attributed_to_explicit_other_table(tmp_path: Path, index_project, receiver):
     store, root = _build(
         tmp_path, index_project,
-        {"src/base.ts": F4_BASE_TS, "src/mixed.controller.ts": F4_DELEGATE_TS},
+        {"src/base.ts": F4_BASE_TS, "src/mixed.controller.ts": F4_DELEGATE_TS.replace("this.client.delete", receiver)},
         schema=F4_DELEGATE_SCHEMA,
     )
     line = "await Promise.all([this.client.delete({}), prisma.vendor.create({})])"
@@ -402,7 +404,8 @@ def test_f4_delegate_operation_not_attributed_to_explicit_other_table(tmp_path: 
     assert cells[("runReversed", "cart")] == ["D"], cells
     assert cells[("runReversed", "vendor")] == ["C"], cells
     csv = render_crud_csv(matrix, lang="vi")
-    assert "cart" in csv and "vendor" in csv
+    assert csv.splitlines()[0].endswith(",public.cart,public.vendor")
+    assert [row.split(",")[-2:] for row in csv.splitlines()[1:]] == [["D~", "C"], ["D~", "C"]]
 
     # CRUD/CSV ở trên; Sequence/DFD/Mermaid dùng chung kết quả thao tác theo bảng.
     from nexgraph_engine.analysis.db.access_flows import get_access_flow, list_access_flows
@@ -420,10 +423,20 @@ def test_f4_delegate_operation_not_attributed_to_explicit_other_table(tmp_path: 
             for message in detail["messages"] if message["kind"] == "write"
         }
         assert writes == {"cart": ["D"], "vendor": ["C"]}, (name, writes)
-        assert "D" in render_sequence_mermaid(detail, lang="vi")
+        sequence = render_sequence_mermaid(detail, lang="vi")
+        for participant, label in re.findall(r"participant (P\d+) as CSDL: (\w+)", sequence):
+            op = {"cart": "D", "vendor": "C"}[label]
+            assert re.search(rf"->>{participant}: [^(]+\({op}\)", sequence)
+        assert sequence.count("as CSDL: ") == 2
     dfd = build_dfd(store, root)
     ops_by_store = {(item["store"], item["direction"]): item["ops"] for item in dfd["flows"]}
     assert ops_by_store[("db:public.cart", "write")] == ["D"], ops_by_store
     assert ops_by_store[("db:public.vendor", "write")] == ["C"], ops_by_store
     mermaid = render_dfd_mermaid(dfd, lang="vi")
-    assert "cart" in mermaid and "vendor" in mermaid
+    for label, op in (("cart", "D"), ("vendor", "C")):
+        node = re.search(rf'(S\d+)\[\("public\.{label}"\)\]', mermaid)
+        assert node and re.search(rf'-->\|"[^"(]+\({op}\)[^"]*"\| {node[1]}', mermaid)
+
+
+def test_f4_bare_receiver_is_not_a_delegate():
+    assert classify_write_ops_for_table("this.client.delete({}), vendor.create({})", "vendor", edge_score=0.5) == ("C",)

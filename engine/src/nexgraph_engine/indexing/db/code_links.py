@@ -421,7 +421,7 @@ def _scan_file_table_refs(
     if classes is not None and os.path.splitext(rel_path)[1].lower() in _TS_JS_EXTS:
         classes.extend(_collect_class_facts(rel_path, text, lines, spans))
         if consts_by_file is not None:
-            consts = _collect_string_constants(text)
+            consts = _collect_string_constants(text, tsx=rel_path.lower().endswith((".tsx", ".jsx")))
             if consts:
                 consts_by_file[rel_path] = consts
     prev = ""
@@ -538,20 +538,11 @@ _STRING_LITERAL = r"""(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)"""
 # Đuôi hợp lệ của một khai báo/trường trên cùng dòng: dấu chấm phẩy tuỳ chọn + chú thích dòng/khối,
 # rồi hết dòng. Biểu thức còn tiếp tục ở dòng sau được kiểm riêng bằng `_expression_continues`.
 _TRAILING = r"""[ \t]*(?:(?://[^\n]*)|(?:/\*[^\n]*?\*/[ \t]*;?))?[ \t]*$"""
-_TOP_CONST_RE = re.compile(
-    rf"""^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{{\n]{{0,80}})?=\s*"""
-    rf"""{_STRING_LITERAL}\s*(?:as\s+const\s*)?;?{_TRAILING}""",
-    re.M,
-)
 _TOP_OBJECT_RE = re.compile(
     r"^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}\n]{0,80})?=\s*\{(?P<body>[^{}]{0,2000})\}",
     re.M | re.S,
 )
 _ENUM_RE = re.compile(r"^[ \t]*(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+(?P<name>[A-Za-z_$][\w$]*)\s*\{(?P<body>[^{}]{0,2000})\}", re.M | re.S)
-_DECLARED_NAME_RE = re.compile(
-    r"^[ \t]*(?:export\s+)?(?:declare\s+)?(?:(?:const|let|var)\s+|(?:const\s+)?enum\s+)(?P<name>[A-Za-z_$][\w$]*)",
-    re.M,
-)
 # Trường chuỗi của lớp: `readonly model = 'cart'`, `model: string = 'cart'`, `this.model = 'cart'` trong constructor; và `static NAME = 'cart'`.
 # F6: neo cuối dòng để `'cart' + x` / `'cart'.trim()` không bị nhận như một literal đơn.
 _INSTANCE_MEMBER_RE = re.compile(
@@ -579,8 +570,8 @@ _STATIC_MEMBER_RE = re.compile(
     re.M,
 )
 # Toán tử mở đầu dòng tiếp theo cho thấy biểu thức literal/trường còn kéo dài sang dòng sau.
-_CONTINUATION_LINE_RE = re.compile(r"^\s*(?:[.+\-*/%?:]|&&|\|\||\?\?|\[|\()")
-_NEXT_LINE_SKIP_RE = re.compile(r"^\s*(?://|/\*|\*|\*/)")
+_CONTINUATION_LINE_RE = re.compile(r"(?:[.+\-*/%?:]|&&|\|\||\?\?|\[|\()")
+_TRIVIA = re.compile(r"\s+|//[^\n]*|/\*.*?\*/", re.S)
 _THIS_ACCESS_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*\.\s*(?P<op>[A-Za-z_][\w$]*)\s*\(")
 _THIS_TAIL_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*$")
 # Thành viên do chính lớp khai báo (tham số có từ khoá phạm vi, hoặc gán `this.x = ...`): `this.client` khi đó là của lớp, không phải delegate.
@@ -644,23 +635,21 @@ def _class_span(class_spans: Sequence[_CodeSymbolSpan], name: str, header_line: 
 _AMBIGUOUS = "\x00ambiguous"
 
 
-def _expression_continues(text: str, end_pos: int) -> bool:
-    """F6: sau dòng đã khớp, dòng mã kế tiếp (bỏ qua dòng trống/chú thích) có nối biểu thức không."""
-    newline = text.find("\n", end_pos)
-    if newline < 0:
+def _expression_continues(text: str, match: re.Match[str]) -> bool:
+    """Sau chú thích vẫn có thể còn toán tử trên cùng dòng. Dấu ; kết thúc biểu thức."""
+    if re.sub(r"//[^\n]*|/\*.*?\*/", "", match[0]).rstrip().endswith(";"):
         return False
-    for line in text[newline + 1 :].splitlines():
-        if not line.strip() or _NEXT_LINE_SKIP_RE.match(line):
-            continue
-        return bool(_CONTINUATION_LINE_RE.match(line))
-    return False
+    pos = match.end()
+    while trivia := _TRIVIA.match(text, pos):
+        pos = trivia.end()
+    return bool(_CONTINUATION_LINE_RE.match(text, pos))
 
 
 def _member_strings(text: str, rx: re.Pattern[str]) -> dict[str, str]:
     """`name` -> literal, hoặc `_AMBIGUOUS` khi cùng tên có hai giá trị khác nhau (F6)."""
     out: dict[str, str] = {}
     for m in rx.finditer(text):
-        if _expression_continues(text, m.end()):
+        if _expression_continues(text, m):
             continue
         name, value = m.group("name"), m.group("val")
         if name in out and out[name] != value:
@@ -700,7 +689,7 @@ def _member_refs(text: str, rx: re.Pattern[str]) -> dict[str, str]:
     """`name` -> biểu thức tham chiếu thuần (không gọi hàm); trùng tên khác giá trị -> `_AMBIGUOUS`."""
     out: dict[str, str] = {}
     for m in rx.finditer(text):
-        if _expression_continues(text, m.end()):
+        if _expression_continues(text, m):
             continue
         name, ref = m.group("name"), re.sub(r"\s+", "", m.group("ref"))
         if name in out and out[name] != ref:
@@ -725,24 +714,44 @@ def _delegate_members(body: str) -> dict[str, str | None]:
     return out
 
 
-def _collect_string_constants(text: str) -> dict[str, str]:
+def _collect_string_constants(text: str, *, tsx: bool) -> dict[str, str]:
     """Hằng chuỗi cấp tệp: `NAME` -> chuỗi, và `OBJ.khoá` / `ENUM.thành_viên` -> chuỗi.
 
     F6: chỉ nhận giá trị literal trọn vẹn; tên trùng giá trị khác trong cùng tệp được đánh dấu
     `_AMBIGUOUS` để bước liên kết không chọn đại một giá trị.
     """
-    out = _member_strings(text, _TOP_CONST_RE)
+    try:
+        import tree_sitter_typescript
+        from tree_sitter import Language, Parser
+    except (ImportError, OSError):
+        return {}  # Không đoán tên bảng khi hệ điều hành chặn thư viện native.
+
+    # Mỗi declarator có initializer riêng, kể cả khi chứa dấu phẩy hoặc trải nhiều dòng.
+    language = tree_sitter_typescript.language_tsx() if tsx else tree_sitter_typescript.language_typescript()
+    tree = Parser(Language(language)).parse(text.encode("utf-8"))
+    out: dict[str, str] = {}
+    for statement in tree.root_node.named_children:
+        if statement.type == "export_statement":
+            statement = statement.child_by_field_name("declaration") or statement
+        if statement.type not in ("lexical_declaration", "variable_declaration"):
+            continue
+        immutable = statement.children[0].type == "const"
+        for decl in statement.named_children:
+            name = decl.child_by_field_name("name")
+            if name is None or name.type != "identifier":
+                continue
+            value = decl.child_by_field_name("value")
+            literal = None
+            if immutable and value is not None:
+                literal = re.fullmatch(rf"{_STRING_LITERAL}(?:\s+as\s+const)?", value.text.decode())
+            _put_entry(out, name.text.decode(), literal["val"] if literal else _AMBIGUOUS)
     for rx, sep in ((_TOP_OBJECT_RE, ","), (_ENUM_RE, ",")):
         for m in rx.finditer(text):
-            if _expression_continues(text, m.end()):
+            if _expression_continues(text, m):
                 continue
+            out.setdefault(m["name"], _AMBIGUOUS)
             for key, value in _literal_entries(m.group("body"), sep).items():
                 _put_entry(out, f"{m.group('name')}.{key}", value)
-    # F5: tên đã khai báo nhưng giá trị chưa xác định vẫn phải che tên cùng tên ở tệp khác.
-    for m in _DECLARED_NAME_RE.finditer(text):
-        name = m.group("name")
-        if name not in out and not any(key.startswith(f"{name}.") for key in out):
-            out[name] = _AMBIGUOUS
     return out
 
 
@@ -1102,7 +1111,7 @@ def classify_write_ops_for_table(
 
     Lời gọi có receiver nêu bảng khác (`vendor.create()` khi xét bảng Cart) bị loại. Lời gọi
     receiver generic (`this.client`, `tx`, `db`) không nêu bảng nên chỉ nhận khi dòng không có
-    receiver bảng nào khác, hoặc cạnh đến từ delegate được giải (`edge_score` dưới mức neo trực tiếp).
+    receiver bảng nào khác, hoặc cạnh đến từ delegate được giải (`edge_score` đúng mức delegate).
     Nhờ vậy `Promise.all([this.client.delete(), prisma.vendor.create()])` cho Cart=D, Vendor=C.
     SQL thô so đúng bảng trong câu lệnh; chuỗi gọi xuống dòng (`.updateMany(`) thuộc bảng của cạnh.
     """
@@ -1129,15 +1138,14 @@ def classify_write_ops_for_table(
             has_table_receiver = True
             if _receiver_matches_table(receiver, table):
                 explicit.add(letter)
-    include_generic = not has_table_receiver or (edge_score is not None and edge_score < _ANCHORED_SCORE)
-    letters: set[str] = set(explicit)
-    if include_generic:
-        letters.update(generic)
     head = _HEAD_OP_RE.match(line_text)
     if head is not None:
         letter = _OP_LETTER.get(head.group("op"))
         if letter is not None:
-            letters.add(letter)
+            generic.add(letter)
+    letters = explicit
+    if not has_table_receiver or edge_score == _SHARED_BASE_SCORE:
+        letters.update(generic)
     for pattern in (_SQL_WRITE_RE, _SQL_UPDATE_RE):
         for m in pattern.finditer(line_text):
             if _sql_table_matches(m.group("tbl"), table):

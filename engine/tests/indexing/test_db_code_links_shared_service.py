@@ -768,3 +768,27 @@ def test_f5_field_constant_with_block_comment_resolves(tmp_path: Path, index_pro
     store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": text})
     assert _refs(store, "Cart") == {("reads_table", "list", _line(text, "findMany"))}
     assert _scores(store, "Cart") == {("INFERRED", 0.6)}
+
+
+def test_f5_second_declarator_shadows_external_model(tmp_path, index_project):
+    local = "const A = 1, MODEL = getModel();\n"
+    store = _build(tmp_path, index_project, {
+        "src/base.ts": BASE_TS, "src/other.ts": "export const MODEL = 'cart';\n",
+        "src/a.ts": local + _svc("export class A extends PrismaBaseService {", "super(p, MODEL);"),
+        "src/b.ts": local + _svc("export class B extends PrismaBaseService {", "", "  readonly model = MODEL;\n"),
+    })
+    assert not _refs(store, "Cart")
+
+
+def test_f6_block_comment_before_operator_and_explicit_terminator(tmp_path, index_project):
+    valid = "const MODEL = 'cart';\n(foo)();\n" + _svc("export class C extends PrismaBaseService {", "super(p, MODEL);")
+    store = _build(tmp_path, index_project, {
+        "src/base.ts": BASE_TS,
+        "src/a.ts": "const MODEL = 'cart'\n /* label */ + suffix;\n" + _svc(
+            "export class A extends PrismaBaseService {", "super(p, MODEL);"),
+        "src/b.ts": "const MODEL = 'cart';\n" + _svc(
+            "export class B extends PrismaBaseService {", "", "  readonly model = MODEL\n /* x\n */ + suffix;\n"),
+        "src/c.ts": valid,
+    })
+    assert _refs_by_file(store, "Cart") == {("reads_table", "list", "src/c.ts", _line(valid, "findMany"))}
+    assert _scores(store, "Cart") == {("INFERRED", 0.6)}

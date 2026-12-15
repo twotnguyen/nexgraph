@@ -16,6 +16,7 @@ Quy ước:
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -55,7 +56,13 @@ class _LineReader:
         lines = self._cache[rel_path]
         if lines is None or lineno > len(lines):
             return None
-        return lines[lineno - 1]
+        line = lines[lineno - 1]
+        if lineno > 1 and line.lstrip().startswith("."):
+            # Chỉ nối receiver cuối dòng trước để không lấy cả thao tác khác trên dòng đó.
+            receiver = re.search(r"([A-Za-z_$][\w$]*)\s*$", lines[lineno - 2])
+            if receiver:
+                return receiver[1] + line
+        return line
 
 
 def _empty(tables: list[dict[str, Any]], stats: dict[str, int], group: CrudGroup) -> dict[str, Any]:
