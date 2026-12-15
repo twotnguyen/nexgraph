@@ -6,6 +6,29 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionStore, type SessionScope } from '../src/main/features/agent/session-store'
 import { transcript } from '../src/main/features/agent/session-transcript'
 
+const fsState = vi.hoisted(() => ({ partialAppendBytes: null as number | null, failUnlink: null as ((path: string) => boolean) | null }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    appendFileSync: ((file: Parameters<typeof actual.appendFileSync>[0], data: Parameters<typeof actual.appendFileSync>[1], options: Parameters<typeof actual.appendFileSync>[2]) => {
+      if (fsState.partialAppendBytes !== null) {
+        const bytes = fsState.partialAppendBytes
+        fsState.partialAppendBytes = null
+        actual.appendFileSync(file, Buffer.from(String(data), 'utf8').subarray(0, bytes), options)
+        throw Object.assign(new Error('mô phỏng ghi dở'), { code: 'EIO' })
+      }
+      return actual.appendFileSync(file, data, options)
+    }) as typeof actual.appendFileSync,
+    unlinkSync: ((file: Parameters<typeof actual.unlinkSync>[0]) => {
+      if (fsState.failUnlink?.(String(file))) {
+        throw Object.assign(new Error('mô phỏng lỗi xóa'), { code: 'EIO' })
+      }
+      return actual.unlinkSync(file)
+    }) as typeof actual.unlinkSync
+  }
+})
+
 const settingsState = vi.hoisted(() => ({ failIndexSave: false }))
 vi.mock('../src/main/platform/settings', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/main/platform/settings')>()
@@ -253,14 +276,14 @@ describe('persistent NexGraph session store (R2b)', () => {
     expect(() => opened.manager.appendMessage({ role: 'user', content: 'ghi mới' })).toThrow(expect.objectContaining({ code: 'session_readonly' }))
   })
 
-  const writePiTree = (store: SessionStore, scope: SessionScope, entries: Record<string, unknown>[]) => {
+  const writePiTree = (store: SessionStore, scope: SessionScope, entries: Record<string, unknown>[], version = 3) => {
     const id = randomUUID()
     const dir = store.directory(scope)
     mkdirSync(dir, { recursive: true })
     const fileName = `2026-11-20T00-00-00-000Z_${id}.jsonl`
     const filePath = join(dir, fileName)
     const content = [
-      JSON.stringify({ type: 'session', version: 3, id, timestamp: '2026-11-20T00:00:00.000Z', cwd: scope.root }),
+      JSON.stringify({ type: 'session', version, id, timestamp: '2026-11-20T00:00:00.000Z', cwd: scope.root }),
       ...entries.map((entry) => JSON.stringify(entry))
     ].join('\n') + '\n'
     writeFileSync(filePath, content)
@@ -313,6 +336,58 @@ describe('persistent NexGraph session store (R2b)', () => {
       await new SessionStore(dataDir).open(scope, 'model-a', id)
       expect(readFileSync(filePath, 'utf8'), label).toBe(content)
     }
+  })
+
+  it('S1: cây Pi v3 thiếu khóa parentId hoặc parentId rỗng mở chỉ đọc, không ghi đè', async () => {
+    const variants: Record<string, Record<string, unknown>> = {
+      'thiếu khóa parentId': { type: 'message', id: 'b', timestamp: '2026-11-20T00:00:02.000Z', message: { role: 'assistant', content: 'B', timestamp: 2 } },
+      'parentId rỗng': { type: 'message', id: 'b', parentId: '', timestamp: '2026-11-20T00:00:02.000Z', message: { role: 'assistant', content: 'B', timestamp: 2 } },
+    }
+    for (const [label, second] of Object.entries(variants)) {
+      const { store, dataDir, scope } = setup()
+      const { id, filePath, content } = writePiTree(store, scope, [
+        { type: 'message', id: 'a', parentId: null, timestamp: '2026-11-20T00:00:01.000Z', message: { role: 'user', content: 'A', timestamp: 1 } },
+        second
+      ])
+      const first = await new SessionStore(dataDir).open(scope, 'model-a', id)
+      expect(first.readOnly, label).toBe(true)
+      expect(first.manager.migrated, label).toBe(false)
+      expect(readFileSync(filePath, 'utf8'), label).toBe(content)
+      const secondOpen = await new SessionStore(dataDir).open(scope, 'model-a', id)
+      expect(secondOpen.readOnly, label).toBe(true)
+      expect(secondOpen.manager.migrated, label).toBe(false)
+      expect(readFileSync(filePath, 'utf8'), label).toBe(content)
+    }
+  })
+
+  it('S1: cây v3 có B trỏ đúng A di trú một lần và còn cả A lẫn B', async () => {
+    const { store, dataDir, scope } = setup()
+    const { id } = writePiTree(store, scope, [
+      { type: 'message', id: 'a', parentId: null, timestamp: '2026-11-20T00:00:01.000Z', message: { role: 'user', content: 'A', timestamp: 1 } },
+      { type: 'message', id: 'b', parentId: 'a', timestamp: '2026-11-20T00:00:02.000Z', message: { role: 'assistant', content: 'B', timestamp: 2 } }
+    ])
+    const first = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(first.readOnly).toBe(false)
+    expect(first.manager.migrated).toBe(true)
+    expect(transcript(first, (text) => text).map((item) => item.text)).toEqual(['A', 'B'])
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(second.manager.migrated).toBe(false)
+    expect(transcript(second, (text) => text).map((item) => item.text)).toEqual(['A', 'B'])
+  })
+
+  it('S1: phiên v1 tuyến tính không có id/parentId vẫn di trú một lần', async () => {
+    const { store, dataDir, scope } = setup()
+    const { id } = writePiTree(store, scope, [
+      { type: 'message', timestamp: '2026-11-20T00:00:01.000Z', message: { role: 'user', content: 'A', timestamp: 1 } },
+      { type: 'message', timestamp: '2026-11-20T00:00:02.000Z', message: { role: 'assistant', content: 'B', timestamp: 2 } }
+    ], 1)
+    const first = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(first.readOnly).toBe(false)
+    expect(first.manager.migrated).toBe(true)
+    expect(transcript(first, (text) => text).map((item) => item.text)).toEqual(['A', 'B'])
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(second.manager.migrated).toBe(false)
+    expect(transcript(second, (text) => text).map((item) => item.text)).toEqual(['A', 'B'])
   })
 
   it('S1: phiên cây hợp lệ di trú một lần và giữ đúng nhánh đang dùng', async () => {
@@ -368,22 +443,91 @@ describe('persistent NexGraph session store (R2b)', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('"B"')
   })
 
-  it('S2: lần ghi dở để lại dòng hỏng thì dựng lại toàn bộ trước khi ghi tiếp', async () => {
+  it('S2: lần ghi dở do chính manager để lại thì dựng lại toàn bộ trước khi ghi tiếp', async () => {
     const { store, dataDir, scope } = setup()
     const session = await store.open(scope, 'model-a')
     const file = session.manager.getSessionFile()!
     session.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
-    appendFileSync(file, '{"type":"message","id":"truncated"')
+    fsState.partialAppendBytes = 24
+    expect(() => session.manager.appendMessage({ role: 'assistant', content: 'B', timestamp: 2 })).toThrow()
+    expect(readFileSync(file, 'utf8')).toContain('"type":"message"')
     session.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })
     store.touch(session, 'model-a')
     const text = readFileSync(file, 'utf8')
-    expect(text).not.toContain('truncated')
     for (const line of text.trimEnd().split('\n').slice(1)) expect(() => JSON.parse(line)).not.toThrow()
+    expect(text).not.toContain('"B"')
     const reopened = await new SessionStore(dataDir).open(scope, 'model-a')
     expect(reopened.manager.buildSessionContext().messages).toMatchObject([
       { role: 'user', content: 'A' },
       { role: 'user', content: 'C' }
     ])
+  })
+
+  it('S2: không ghi an toàn được thì từ chối C, giữ A → B và thử lại sau khi mở lại', async () => {
+    const { store, dataDir, scope } = setup()
+    const first = await store.open(scope, 'model-a')
+    const id = first.record.id
+    const file = first.manager.getSessionFile()!
+    first.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    store.touch(first, 'model-a')
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    first.manager.appendMessage({ role: 'assistant', content: 'B', timestamp: 2 })
+    store.touch(first, 'model-a')
+    const afterB = readFileSync(file)
+    const lock = `${file}.lock`
+    mkdirSync(lock, { recursive: true })
+    try {
+      expect(() => second.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })).toThrow(
+        expect.objectContaining({ code: 'session_busy' })
+      )
+      expect(readFileSync(file)).toEqual(afterB)
+      rmSync(lock, { recursive: true, force: true })
+      const third = await new SessionStore(dataDir).open(scope, 'model-a', id)
+      expect(third.manager.buildSessionContext().messages.map((m) => m.content)).toEqual(['A', 'B'])
+      third.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })
+      store.touch(third, 'model-a')
+      const fourth = await new SessionStore(dataDir).open(scope, 'model-a', id)
+      expect(fourth.manager.buildSessionContext().messages.map((m) => m.content)).toEqual(['A', 'B', 'C'])
+    } finally {
+      rmSync(lock, { recursive: true, force: true })
+    }
+  })
+
+  it('S2: thay đổi hỏng từ bên ngoài bị từ chối, không ghi đè và giữ nguyên byte', async () => {
+    const { store, dataDir, scope } = setup()
+    const session = await store.open(scope, 'model-a')
+    const file = session.manager.getSessionFile()!
+    session.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    appendFileSync(file, '{"type":"message","id":"truncated"')
+    const before = readFileSync(file)
+    expect(() => session.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })).toThrow(expect.objectContaining({ code: 'session_corrupt' }))
+    expect(readFileSync(file)).toEqual(before)
+    const reopened = await new SessionStore(dataDir).open(scope, 'model-a')
+    expect(reopened.readOnly).toBe(true)
+    expect(readFileSync(file)).toEqual(before)
+  })
+
+  it('S2: hai manager cùng tệp, manager cũ ghi sau vẫn giữ A → B → C đúng parent', async () => {
+    const { store, dataDir, scope } = setup()
+    const first = await store.open(scope, 'model-a')
+    const id = first.record.id
+    const file = first.manager.getSessionFile()!
+    first.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    store.touch(first, 'model-a')
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    expect(second.manager.getLeafId()).toBe(first.manager.getLeafId())
+    first.manager.appendMessage({ role: 'assistant', content: 'B', timestamp: 2 })
+    store.touch(first, 'model-a')
+    // Manager 2 mở trước khi B được ghi, nhưng không được ghi đè mất B.
+    second.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })
+    store.touch(second, 'model-a')
+    const third = await new SessionStore(dataDir).open(scope, 'model-a', id)
+    const branch = third.manager.getBranch().filter((entry) => entry.type === 'message')
+    expect(branch.map((entry) => entry.type === 'message' ? (entry.message.content) : '')).toEqual(['A', 'B', 'C'])
+    const parents = branch.map((entry) => entry.parentId)
+    expect(parents).toEqual([null, branch[0].id, branch[1].id])
+    expect(branch.map((entry) => entry.id).length).toBe(new Set(branch.map((entry) => entry.id)).size)
+    for (const line of readFileSync(file, 'utf8').trimEnd().split('\n').slice(1)) expect(() => JSON.parse(line)).not.toThrow()
   })
 
   it('S2: cập nhật ocId lỗi không đổi bộ nhớ và không chèn bản ghi dở', async () => {
@@ -403,6 +547,57 @@ describe('persistent NexGraph session store (R2b)', () => {
     const reopened = await new SessionStore(dataDir).open(scope, 'model-a')
     expect(reopened.manager.getOcId()).toBe('ses_ok')
     expect(reopened.manager.buildSessionContext().messages).toMatchObject([{ role: 'user', content: 'A' }])
+  })
+
+  it('S4: lỗi xóa từng loại tệp (checkpoint, task, JSONL) có thể thử lại dọn sạch tệp còn sót', async () => {
+    for (const kind of ['checkpoint', 'task', 'transcript'] as const) {
+      const { store, dataDir, scope } = setup()
+      const keep = await store.open(scope, 'model-a')
+      keep.manager.appendMessage({ role: 'user', content: 'giữ', timestamp: 1 })
+      const keepTask = { id: randomUUID(), sessionId: keep.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
+        limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+      store.task(keep, keepTask)
+      const drop = await store.open(scope, 'model-a', undefined, true)
+      drop.manager.appendMessage({ role: 'user', content: 'xóa', timestamp: 2 })
+      const dropTask = { id: randomUUID(), sessionId: drop.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
+        limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+      store.task(drop, dropTask)
+      const checkpointDir = join(store.directory(scope), 'checkpoints', 'checkpoints',
+        createHash('sha256').update(scope.root).digest('hex'))
+      mkdirSync(checkpointDir, { recursive: true })
+      const keepCheckpoint = join(checkpointDir, `${createHash('sha256').update(keepTask.id).digest('hex')}.json`)
+      const dropCheckpoint = join(checkpointDir, `${createHash('sha256').update(dropTask.id).digest('hex')}.json`)
+      writeFileSync(keepCheckpoint, '{"keep":true}')
+      writeFileSync(dropCheckpoint, '{"drop":true}')
+      const dropFile = drop.manager.getSessionFile()!
+      const dropTaskFile = join(drop.directory, 'tasks', `${dropTask.id}.json`)
+      const keepBytes = readFileSync(keep.manager.getSessionFile()!)
+      const target = kind === 'checkpoint' ? dropCheckpoint : kind === 'task' ? dropTaskFile : dropFile
+      fsState.failUnlink = (path) => path === target
+      try {
+        expect(() => store.remove(scope, drop.record.id), kind).toThrow()
+      } finally {
+        fsState.failUnlink = null
+      }
+      // Index đã bỏ phiên đích (không còn mục trỏ tới tệp mất); phiên còn lại nguyên vẹn.
+      const reopened = new SessionStore(dataDir)
+      expect(reopened.list(scope).map((item) => item.id), kind).toEqual([keep.record.id])
+      const index = JSON.parse(readFileSync(join(store.directory(scope), 'index.json'), 'utf8'))
+      expect(index.activeId, kind).toBeNull()
+      expect(readFileSync(keep.manager.getSessionFile()!), kind).toEqual(keepBytes)
+      expect(existsSync(keepCheckpoint), kind).toBe(true)
+      expect(existsSync(join(keep.directory, 'tasks', `${keepTask.id}.json`)), kind).toBe(true)
+      // Thử lại thao tác xóa không trả session_not_found khi vẫn còn tệp mồ côi.
+      expect(() => reopened.remove(scope, drop.record.id), kind).not.toThrow()
+      for (const file of [dropFile, dropTaskFile, dropCheckpoint]) {
+        expect(existsSync(file), `${kind}: ${file}`).toBe(false)
+      }
+      expect(reopened.list(scope).map((item) => item.id), kind).toEqual([keep.record.id])
+      const keptSession = await reopened.open(scope, 'model-a', keep.record.id)
+      expect(keptSession.manager.buildSessionContext().messages, kind).toMatchObject([{ role: 'user', content: 'giữ' }])
+      expect(existsSync(keep.manager.getSessionFile()!), kind).toBe(true)
+      expect(existsSync(keepCheckpoint), kind).toBe(true)
+    }
   })
 
   it('S4: task JSON hỏng ở phiên khác không làm mất JSONL trước khi xác thực xong', async () => {
@@ -437,9 +632,12 @@ describe('persistent NexGraph session store (R2b)', () => {
       settingsState.failIndexSave = false
     }
     expect(existsSync(session.manager.getSessionFile()!)).toBe(true)
-    const reopened = await new SessionStore(dataDir).open(scope, 'model-a', session.record.id)
+    const afterFailure = new SessionStore(dataDir)
+    expect(afterFailure.list(scope).map((item) => item.id)).toContain(session.record.id)
+    expect(JSON.parse(readFileSync(join(store.directory(scope), 'index.json'), 'utf8')).activeId).toBe(session.record.id)
+    const reopened = await afterFailure.open(scope, 'model-a', session.record.id)
     expect(reopened.manager.buildSessionContext().messages).toMatchObject([{ role: 'user', content: 'giữ lại' }])
-    store.remove(scope, session.record.id)
+    afterFailure.remove(scope, session.record.id)
     expect(existsSync(session.manager.getSessionFile()!)).toBe(false)
   })
 

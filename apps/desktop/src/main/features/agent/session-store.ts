@@ -239,19 +239,15 @@ export class SessionStore {
     this.save(scope, index)
   }
 
-  remove(scope: SessionScope, id: string): void {
-    if (!ID.test(id)) throw failure('bad_param', 'Mã hội thoại không hợp lệ')
-    const index = this.index(scope)
-    const record = index.sessions.find((item) => item.id === id)
-    if (!record) throw failure('session_not_found', 'Không tìm thấy hội thoại')
+  private ownedTaskFiles(scope: SessionScope, id: string): { tasks: AgentTask[]; transcriptFiles: { name: string; task: AgentTask }[] } {
     const directory = this.directory(scope)
-    const tasks = join(directory, 'tasks')
+    const tasksDir = join(directory, 'tasks')
     // S4: đọc và xác thực toàn bộ tác vụ TRƯỚC khi xóa bất kỳ tệp nào. Tác vụ hỏng không xác định
     // được chủ sở hữu thì dừng thao tác để không làm mất dữ liệu của phiên khác.
-    const ownedTasks: AgentTask[] = []
-    for (const name of existsSync(tasks) ? readdirSync(tasks) : []) {
+    const owned: { name: string; task: AgentTask }[] = []
+    for (const name of existsSync(tasksDir) ? readdirSync(tasksDir) : []) {
       if (!/^[0-9a-f-]{36}\.json$/i.test(name)) continue
-      const taskFile = join(tasks, name)
+      const taskFile = join(tasksDir, name)
       let task: AgentTask
       try {
         task = JSON.parse(readFileSync(taskFile, 'utf8')) as AgentTask
@@ -262,23 +258,54 @@ export class SessionStore {
           typeof task.sessionId !== 'string') {
         throw failure('session_corrupt', 'Tệp tác vụ bị hỏng. Chưa thay đổi dữ liệu đã lưu.')
       }
-      if (task.sessionId === id) ownedTasks.push(task)
+      if (task.sessionId === id) owned.push({ name, task })
     }
-    const transcript = join(directory, record.file)
+    return { tasks: owned.map((item) => item.task), transcriptFiles: owned }
+  }
+
+  private sessionTranscripts(scope: SessionScope, id: string, recordFile?: string): string[] {
+    const directory = this.directory(scope)
+    const names = new Set<string>()
+    if (recordFile) names.add(recordFile)
+    try {
+      for (const name of readdirSync(directory)) {
+        if (name.endsWith(`_${id}.jsonl`) && basename(name) === name) names.add(name)
+      }
+    } catch { /* thư mục chưa có */ }
+    return [...names].map((name) => join(directory, name))
+  }
+
+  remove(scope: SessionScope, id: string): void {
+    if (!ID.test(id)) throw failure('bad_param', 'Mã hội thoại không hợp lệ')
+    const directory = this.directory(scope)
+    const index = this.index(scope)
+    const record = index.sessions.find((item) => item.id === id)
+    const { tasks, transcriptFiles } = this.ownedTaskFiles(scope, id)
+    const transcripts = this.sessionTranscripts(scope, id, record?.file)
     const checkpoints = join(directory, 'checkpoints', 'checkpoints', createHash('sha256').update(scope.root).digest('hex'))
-    const cleanup = [
-      transcript,
-      ...ownedTasks.map((task) => join(tasks, `${task.id}.json`)),
-      ...ownedTasks.map((task) => join(checkpoints, `${createHash('sha256').update(task.id).digest('hex')}.json`))
-    ]
-    // Cập nhật index trước: lỗi ghi index thì chưa xóa tệp nào (thử lại được); lỗi xóa tệp sau đó
-    // cũng không để lại mục index trỏ tới tệp đã mất.
-    const next: SessionIndex = {
-      ...index,
-      sessions: index.sessions.filter((item) => item.id !== id),
-      activeId: index.activeId === id ? null : index.activeId
+    const hasOrphans = transcripts.length > 0 || transcriptFiles.length > 0 ||
+      tasks.some((task) => existsSync(join(checkpoints, `${createHash('sha256').update(task.id).digest('hex')}.json`)))
+    if (!record) {
+      // S4: lượt trước đã cập nhật index nhưng lỗi khi dọn tệp. Tiếp tục dọn đúng tệp còn sót
+      // thay vì trả `session_not_found`, để thao tác xóa có thể thử lại và hoàn tất.
+      if (!hasOrphans) throw failure('session_not_found', 'Không tìm thấy hội thoại')
     }
-    this.save(scope, next)
+    if (record) {
+      // Cập nhật index trước: lỗi ghi index thì chưa xóa tệp nào (thử lại được); lỗi xóa tệp sau đó
+      // cũng không để lại mục index trỏ tới tệp đã mất, và lần gọi sau dọn tiếp tệp mồ côi.
+      const next: SessionIndex = {
+        ...index,
+        sessions: index.sessions.filter((item) => item.id !== id),
+        activeId: index.activeId === id ? null : index.activeId
+      }
+      this.save(scope, next)
+    }
+    // Thứ tự dọn: checkpoint trước (còn task file để lần sau tìm lại được), rồi task, rồi JSONL.
+    const cleanup = [
+      ...tasks.map((task) => join(checkpoints, `${createHash('sha256').update(task.id).digest('hex')}.json`)),
+      ...transcriptFiles.map((item) => join(directory, 'tasks', item.name)),
+      ...transcripts
+    ]
     for (const file of cleanup) {
       try {
         unlinkSync(file)

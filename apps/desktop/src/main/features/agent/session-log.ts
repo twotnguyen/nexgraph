@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
-  appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync
+  appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync
 } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { AgentMessage } from './types'
@@ -79,6 +79,18 @@ function serializeLog(header: SessionLogHeader, entries: readonly SessionLogEntr
   const lines = [JSON.stringify(header), ...entries.map((entry) => JSON.stringify(entry))]
   return `${lines.join('\n')}\n`
 }
+
+function digestOf(content: string | Buffer): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+const LOCK_STALE_MS = 30_000
+const LOCK_TIMEOUT_MS = 2_000
+const LOCK_POLL_MS = 10
 
 type RawEntry = Record<string, unknown> & { type: string; id?: string; parentId?: string | null; timestamp?: string }
 
@@ -159,10 +171,10 @@ type RawInspection = { valid: boolean; branch: RawEntry[] }
 
 /**
  * S1: xác thực cấu trúc cây trước khi chuyển đổi (di trú) tệp JSONL Pi.
- * Từ chối khi ID trùng/không hợp lệ, thiếu cha, có vòng lặp hoặc bản ghi `message` sai cấu trúc.
- * Tệp tuyến tính cũ (v1, không có id/parentId) vẫn được chấp nhận.
+ * Từ chối khi ID trùng/không hợp lệ, thiếu khóa `parentId`/chuỗi rỗng, thiếu cha, có vòng lặp
+ * hoặc bản ghi `message` sai cấu trúc. Tệp tuyến tính cũ (v1, không có id/parentId) vẫn được chấp nhận.
  */
-function inspectRawEntries(rawEntries: RawEntry[]): RawInspection {
+function inspectRawEntries(rawEntries: RawEntry[], headerVersion: number): RawInspection {
   const invalid = (): RawInspection => ({ valid: false, branch: activeRawBranch(rawEntries) })
   const byId = new Map<string, RawEntry>()
   for (const entry of rawEntries) {
@@ -172,16 +184,20 @@ function inspectRawEntries(rawEntries: RawEntry[]): RawInspection {
       byId.set(entry.id, entry)
     }
   }
-  const hasParentChain = rawEntries.some((entry) => typeof entry.id === 'string' && entry.id && entry.parentId !== undefined)
-  if (!hasParentChain) {
+  // Không suy ra phiên tuyến tính chỉ vì thiếu thông tin cha: tiêu đề v2/v3 hoặc bất kỳ bản ghi nào
+  // có khóa `parentId` đều buộc kiểm theo định dạng cây.
+  const isTreeFormat = headerVersion >= 2 || rawEntries.some((entry) => Object.hasOwn(entry, 'parentId'))
+  if (!isTreeFormat) {
     // Định dạng tuyến tính cũ: chỉ cần bản ghi message đúng cấu trúc.
     const valid = rawEntries.every((entry) => entry.type !== 'message' || (isRecord(entry.message) && typeof entry.message.role === 'string'))
     return { valid, branch: valid ? rawEntries : activeRawBranch(rawEntries) }
   }
-  // Định dạng cây Pi v2/v3: mọi bản ghi phải có id và parentId trỏ tới bản ghi có thật, không vòng lặp.
+  // Định dạng cây Pi v2/v3: mọi bản ghi phải có id và khóa parentId (null hoặc chuỗi không rỗng)
+  // trỏ tới bản ghi có thật, không vòng lặp.
   for (const entry of rawEntries) {
     if (typeof entry.id !== 'string' || !entry.id) return invalid()
-    if (entry.parentId !== null && entry.parentId !== undefined && typeof entry.parentId !== 'string') return invalid()
+    if (!Object.hasOwn(entry, 'parentId')) return invalid()
+    if (entry.parentId !== null && (typeof entry.parentId !== 'string' || !entry.parentId)) return invalid()
     if (entry.type === 'message' && !(isRecord(entry.message) && typeof entry.message.role === 'string')) return invalid()
     const parentId = typeof entry.parentId === 'string' ? entry.parentId : null
     if (parentId && !byId.has(parentId)) return invalid()
@@ -218,6 +234,55 @@ function inspectRawEntries(rawEntries: RawEntry[]): RawInspection {
   return { valid: true, branch: branch.reverse() }
 }
 
+function convertAllEntries(rawEntries: RawEntry[]): SessionLogEntry[] {
+  const out: SessionLogEntry[] = []
+  for (const raw of rawEntries) {
+    const parentId = typeof raw.parentId === 'string' ? raw.parentId : null
+    const converted = convertRawEntry(raw, parentId)
+    if (converted) out.push(converted)
+  }
+  return out
+}
+
+function parsePersistedLog(
+  rawText: string,
+  expected: { id: string; cwd: string }
+): { entries: SessionLogEntry[]; leafId: string | null; ocId: string | null } | null {
+  const lines = rawText.split(/\r?\n/)
+  let header: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(lines[0]?.trim() ?? '') as unknown
+    if (!isRecord(parsed)) return null
+    header = parsed
+  } catch {
+    return null
+  }
+  if (header.type !== 'session' || header.id !== expected.id || header.cwd !== expected.cwd ||
+      header.format !== NEXGRAPH_SESSION_FORMAT) return null
+  const version = typeof header.version === 'number' ? header.version : 1
+  if (version < 2) return null
+  const rawEntries: RawEntry[] = []
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim()
+    if (!line) continue
+    try {
+      const parsed = JSON.parse(line) as unknown
+      if (!isRecord(parsed) || typeof parsed.type !== 'string') return null
+      rawEntries.push(parsed as RawEntry)
+    } catch {
+      return null
+    }
+  }
+  if (!inspectRawEntries(rawEntries, version).valid) return null
+  const entries = convertAllEntries(rawEntries)
+  if (entries.length !== rawEntries.length) return null
+  let ocId = typeof header.ocId === 'string' && header.ocId ? header.ocId : null
+  for (const entry of entries) {
+    if (entry.type === 'oc_session') ocId = entry.ocId
+  }
+  return { entries, leafId: entries.at(-1)?.id ?? null, ocId }
+}
+
 /**
  * Bản ghi hội thoại JSONL định dạng riêng của NexGraph (R2b, ADR 0029).
  * - Ghi chắp thêm (append-only), tạo tệp lười khi có bản ghi đầu tiên.
@@ -231,8 +296,11 @@ export class NexGraphSessionLog {
   private leafId: string | null = null
   private ocId: string | null = null
   private persisted: boolean
-  /** Kích thước byte đã ghi thành công; lệch nghĩa là lần ghi trước bị dở (S2). */
+  /** Kích thước + vân tay byte đã ghi thành công; lệch nghĩa là tệp đã đổi từ bên ngoài hoặc ghi dở. */
   private persistedBytes = 0
+  private persistedDigest: string | null = null
+  /** Lần ghi chắp thêm vừa thất bại của chính manager này (để phân biệt với thay đổi bên ngoài). */
+  private pendingPartial: { baseSize: number; baseDigest: string; line: string } | null = null
   readonly readOnly: boolean
   readonly migrated: boolean
 
@@ -240,12 +308,15 @@ export class NexGraphSessionLog {
     private readonly filePath: string,
     header: SessionLogHeader,
     entries: SessionLogEntry[],
-    opts: { persisted: boolean; readOnly?: boolean; migrated?: boolean; persistedBytes?: number }
+    opts: {
+      persisted: boolean; readOnly?: boolean; migrated?: boolean; persistedBytes?: number; persistedDigest?: string | null
+    }
   ) {
     this.header = header
     this.entries = entries
     this.persisted = opts.persisted
     this.persistedBytes = opts.persistedBytes ?? 0
+    this.persistedDigest = opts.persistedDigest ?? null
     this.readOnly = opts.readOnly === true
     this.migrated = opts.migrated === true
     this.ocId = typeof header.ocId === 'string' && header.ocId ? header.ocId : null
@@ -274,12 +345,14 @@ export class NexGraphSessionLog {
   }
 
   static open(filePath: string, _directory: string, expectedCwd: string, expectedId?: string): NexGraphSessionLog {
-    let rawText: string
+    let rawBuffer: Buffer
     try {
-      rawText = readFileSync(filePath, 'utf8')
+      rawBuffer = readFileSync(filePath)
     } catch {
       throw coded('session_corrupt', 'Không đọc được bản ghi hội thoại')
     }
+    const rawText = rawBuffer.toString('utf8')
+    const rawDigest = digestOf(rawBuffer)
     const lines = rawText.split(/\r?\n/)
     const firstLine = lines[0]?.trim() ?? ''
     let parsedHeader: unknown
@@ -324,14 +397,14 @@ export class NexGraphSessionLog {
     }
 
     const isLegacyPi = header.format !== NEXGRAPH_SESSION_FORMAT
-    const inspection = inspectRawEntries(rawEntries)
+    const inspection = inspectRawEntries(rawEntries, header.version)
     const branch = inspection.valid ? inspection.branch : activeRawBranch(rawEntries)
     const converted = convertBranch(branch)
 
     if (hadCorruptLine || !inspection.valid) {
       // Không crash và không ghi đè tệp hỏng: mở chế độ chỉ đọc với các dòng đọc được.
       return new NexGraphSessionLog(filePath, header, converted, {
-        persisted: true, readOnly: true, migrated: false, persistedBytes: statSync(filePath).size
+        persisted: true, readOnly: true, migrated: false, persistedBytes: rawBuffer.length, persistedDigest: rawDigest
       })
     }
 
@@ -351,18 +424,19 @@ export class NexGraphSessionLog {
         const serialized = serializeLog(migratedHeader, converted)
         writeAtomic(filePath, serialized)
         return new NexGraphSessionLog(filePath, migratedHeader, converted, {
-          persisted: true, readOnly: false, migrated: true, persistedBytes: Buffer.byteLength(serialized, 'utf8')
+          persisted: true, readOnly: false, migrated: true,
+          persistedBytes: Buffer.byteLength(serialized, 'utf8'), persistedDigest: digestOf(serialized)
         })
       } catch {
         // Không ghi được (ví dụ đĩa chỉ đọc): mở chế độ chỉ đọc, không crash.
         return new NexGraphSessionLog(filePath, header, converted, {
-          persisted: true, readOnly: true, migrated: false, persistedBytes: statSync(filePath).size
+          persisted: true, readOnly: true, migrated: false, persistedBytes: rawBuffer.length, persistedDigest: rawDigest
         })
       }
     }
 
     return new NexGraphSessionLog(filePath, header, converted, {
-      persisted: true, readOnly: false, migrated: false, persistedBytes: statSync(filePath).size
+      persisted: true, readOnly: false, migrated: false, persistedBytes: rawBuffer.length, persistedDigest: rawDigest
     })
   }
 
@@ -392,7 +466,8 @@ export class NexGraphSessionLog {
     const serialized = serializeLog(header, copied)
     writeAtomic(filePath, serialized)
     return new NexGraphSessionLog(filePath, header, copied, {
-      persisted: true, readOnly: false, persistedBytes: Buffer.byteLength(serialized, 'utf8')
+      persisted: true, readOnly: false,
+      persistedBytes: Buffer.byteLength(serialized, 'utf8'), persistedDigest: digestOf(serialized)
     })
   }
 
@@ -438,37 +513,97 @@ export class NexGraphSessionLog {
     }
   }
 
-  private append(entry: SessionLogEntry): string {
-    this.assertWritable()
-    // S2: chỉ cập nhật bộ nhớ sau khi ghi đĩa thành công. Nếu lần ghi trước để lại tệp dở
-    // (kích thước lệch) hoặc tệp biến mất, dựng lại toàn bộ từ trạng thái đã xác nhận thay vì
-    // nối vào đuôi hỏng (bảo vệ S1).
-    const complete = this.persisted && this.fileSize() === this.persistedBytes
-    if (complete) {
-      appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 })
-    } else {
-      mkdirSync(join(this.filePath, '..'), { recursive: true, mode: 0o700 })
-      const serialized = serializeLog(this.header, [...this.entries, entry])
-      writeAtomic(this.filePath, serialized)
-      this.persistedBytes = Buffer.byteLength(serialized, 'utf8')
+  private withLock<T>(work: () => T): T {
+    const lockPath = `${this.filePath}.lock`
+    const started = Date.now()
+    for (;;) {
+      try {
+        mkdirSync(lockPath, { mode: 0o700 })
+        break
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        try {
+          if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) rmSync(lockPath, { recursive: true, force: true })
+        } catch { /* khóa vừa được nhả: thử lại */ }
+        if (Date.now() - started > LOCK_TIMEOUT_MS) {
+          throw coded('session_busy', 'Hội thoại đang được ghi bởi tiến trình khác. Hãy thử lại.')
+        }
+        sleepSync(LOCK_POLL_MS)
+      }
     }
-    if (complete) {
-      this.persistedBytes += Buffer.byteLength(`${JSON.stringify(entry)}\n`, 'utf8')
+    try {
+      return work()
+    } finally {
+      try { rmSync(lockPath, { recursive: true, force: true }) } catch { /* bỏ qua lỗi dọn khóa */ }
     }
-    this.persisted = true
-    this.entries.push(entry)
-    this.byId.set(entry.id, entry)
-    this.leafId = entry.id
-    if (entry.type === 'oc_session') this.ocId = entry.ocId
-    return entry.id
   }
 
-  private fileSize(): number {
-    try {
-      return statSync(this.filePath).size
-    } catch {
-      return -1
+  private commitState(entries: SessionLogEntry[], persistedBytes: number, persistedDigest: string): void {
+    this.entries = entries
+    this.byId = new Map()
+    for (const entry of entries) this.byId.set(entry.id, entry)
+    this.leafId = entries.at(-1)?.id ?? null
+    this.ocId = typeof this.header.ocId === 'string' && this.header.ocId ? this.header.ocId : null
+    for (const entry of entries) {
+      if (entry.type === 'oc_session') this.ocId = entry.ocId
     }
+    this.persisted = true
+    this.persistedBytes = persistedBytes
+    this.persistedDigest = persistedDigest
+    this.pendingPartial = null
+  }
+
+  private append(entry: SessionLogEntry): string {
+    this.assertWritable()
+    mkdirSync(join(this.filePath, '..'), { recursive: true, mode: 0o700 })
+    return this.withLock(() => {
+      const writeFull = (baseEntries: SessionLogEntry[], parentId: string | null): string => {
+        const actual = { ...entry, parentId } as SessionLogEntry
+        const entries = [...baseEntries, actual]
+        const serialized = serializeLog(this.header, entries)
+        writeAtomic(this.filePath, serialized)
+        this.commitState(entries, Buffer.byteLength(serialized, 'utf8'), digestOf(serialized))
+        return actual.id
+      }
+      if (!existsSync(this.filePath)) {
+        return writeFull(this.entries, this.leafId)
+      }
+      const rawBuffer = readFileSync(this.filePath)
+      const digest = digestOf(rawBuffer)
+      const unchanged = this.persisted && rawBuffer.length === this.persistedBytes && digest === this.persistedDigest
+      if (unchanged) {
+        const actual = { ...entry, parentId: this.leafId } as SessionLogEntry
+        const line = `${JSON.stringify(actual)}\n`
+        const lineBuffer = Buffer.from(line, 'utf8')
+        // S2: nhớ đúng lần ghi chắp thêm này để lần sau phân biệt ghi dở của chính mình với thay đổi bên ngoài.
+        this.pendingPartial = { baseSize: rawBuffer.length, baseDigest: digest, line }
+        appendFileSync(this.filePath, line, { encoding: 'utf8', mode: 0o600 })
+        this.commitState(
+          [...this.entries, actual],
+          rawBuffer.length + lineBuffer.length,
+          digestOf(Buffer.concat([rawBuffer, lineBuffer]))
+        )
+        return actual.id
+      }
+      const partial = this.pendingPartial
+      if (partial !== null && rawBuffer.length > partial.baseSize) {
+        const lineBuffer = Buffer.from(partial.line, 'utf8')
+        const tail = rawBuffer.subarray(partial.baseSize)
+        if (tail.length <= lineBuffer.length &&
+            digestOf(rawBuffer.subarray(0, partial.baseSize)) === partial.baseDigest &&
+            tail.equals(lineBuffer.subarray(0, tail.length))) {
+          // Đuôi dở do chính lần ghi trước của manager này để lại: dựng lại từ trạng thái đã xác nhận.
+          return writeFull(this.entries, this.leafId)
+        }
+      }
+      // Tệp đã đổi từ bên ngoài (manager khác ghi hoặc tệp hỏng): chỉ nhận nếu xác thực được toàn bộ cấu trúc,
+      // rồi nối bản ghi mới sau leaf hiện tại thay vì ghi đè bằng trạng thái cũ trong bộ nhớ.
+      const parsed = parsePersistedLog(rawBuffer.toString('utf8'), this.header)
+      if (parsed === null) {
+        throw coded('session_corrupt', 'Tệp hội thoại đã thay đổi bên ngoài hoặc ghi dở. Chưa ghi thêm để tránh ghi đè dữ liệu.')
+      }
+      return writeFull(parsed.entries, parsed.leafId)
+    })
   }
 
   appendMessage(message: AgentMessage): string {
