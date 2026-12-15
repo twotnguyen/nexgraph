@@ -65,33 +65,93 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
     conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
     try:
         community_id = conn.execute("SELECT min(ma_khoi) FROM khoi_kien_truc").fetchone()[0]
-        section_row = conn.execute(
-            "SELECT n.nhan FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
-            " WHERE n.loai_nut = 'document' LIMIT 1"
-        ).fetchone()
-        section_label = section_row[0] if section_row else "greet"
     finally:
         conn.close()
 
-    def assert_all_tools(focus: str) -> None:
-        for tool, args in {
-            "get_node": {"label": focus},
-            "get_neighbors": {"label": focus},
-            "shortest_path": {"source": focus, "target": "greet"},
-            "god_nodes": {},
-            "graph_stats": {},
-            "get_community": {"community_id": community_id},
-            "query_graph": {"question": focus},
-            "get_section": {"label": section_label},
-        }.items():
-            result = call(server, tool, args)
-            assert result.isError is False, (tool, result.content[0].text)
-            assert result.content[0].text, tool
-
-    # Bảng 8 tool trên JSON còn mới: tất cả trả văn bản vendor, không lỗi.
-    assert_all_tools("greet")
-
     app_py = root / "app.py"
+
+    def _def_line(name: str) -> int:
+        text = app_py.read_text(encoding="utf-8")
+        return next(i for i, row in enumerate(text.splitlines(), 1) if row.startswith(f"def {name}("))
+
+    def assert_all_tools(
+        focus: str, *, nodes: int, edges: int, communities: int, community_member: str
+    ) -> None:
+        # Mỗi tool phải trả nội dung/kết quả mong đợi theo đúng dữ liệu đồ thị, không chỉ khác rỗng.
+        node = call(server, "get_node", {"label": focus})
+        assert node.isError is False, node.content[0].text
+        node_text = node.content[0].text
+        assert node_text.startswith(f"Node: {focus}()\n"), node_text
+        assert f"  ID: app_{focus}\n" in node_text, node_text
+        assert "  Source: app.py L" in node_text, node_text
+        assert "  Degree: " in node_text, node_text
+
+        neighbors = call(server, "get_neighbors", {"label": focus})
+        assert neighbors.isError is False, neighbors.content[0].text
+        neighbors_text = neighbors.content[0].text
+        assert neighbors_text.startswith(f"Neighbors of {focus}():\n"), neighbors_text
+        assert f"  <-- app.py [contains] [EXTRACTED] at=app.py:L{_def_line(focus)}" in neighbors_text, neighbors_text
+        if focus == "greet":
+            assert "  <-- shout() [calls] [EXTRACTED] at=app.py:L9" in neighbors_text, neighbors_text
+
+        path = call(server, "shortest_path", {"source": focus, "target": "greet"})
+        assert path.isError is False, path.content[0].text
+        path_text = path.content[0].text
+        if focus == "greet":
+            assert path_text == (
+                "'greet' and 'greet' both resolved to the same node 'app_greet'."
+                " Use a more specific label or the exact node ID."
+            ), path_text
+        else:
+            assert path_text.startswith("Shortest path (2 hops):\n"), path_text
+            assert (
+                f"  {focus}() <--contains [EXTRACTED]-- app.py --contains [EXTRACTED]--> greet()"
+                in path_text
+            ), path_text
+            assert "Path confidence: EXTRACTED (weakest hop 1: contains)" in path_text, path_text
+
+        gods = call(server, "god_nodes", {})
+        assert gods.isError is False, gods.content[0].text
+        gods_text = gods.content[0].text
+        assert gods_text.startswith(
+            "God nodes (most connected):\n  1. Greeter - 5 edges\n"
+        ), gods_text
+        assert "greet() - 4 edges" in gods_text, gods_text
+
+        stats = call(server, "graph_stats", {})
+        assert stats.isError is False, stats.content[0].text
+        stats_lines = stats.content[0].text.splitlines()
+        assert stats_lines[0] == f"Nodes: {nodes}", stats_lines
+        assert stats_lines[1] == f"Edges: {edges}", stats_lines
+        assert stats_lines[2] == f"Communities: {communities}", stats_lines
+        assert stats_lines[3].startswith("EXTRACTED: "), stats_lines
+
+        community = call(server, "get_community", {"community_id": community_id})
+        assert community.isError is False, community.content[0].text
+        community_text = community.content[0].text
+        community_lines = community_text.splitlines()
+        assert community_lines[0].startswith(f"Community {community_id}") and community_lines[0].endswith(
+            "(7 nodes):"
+        ), community_text
+        assert community_member in community_text, community_text
+
+        query = call(server, "query_graph", {"question": focus})
+        assert query.isError is False, query.content[0].text
+        query_text = query.content[0].text
+        assert query_text.startswith("Graph: "), query_text
+        assert f"({nodes} nodes)" in query_text.splitlines()[0], query_text
+        assert f"Start: ['{focus}()']" in query_text, query_text
+        assert f"NODE {focus}() [" in query_text, query_text
+
+        section = call(server, "get_section", {"label": focus})
+        assert section.isError is False, section.content[0].text
+        assert section.content[0].text == (
+            f"'{focus}()' is not a Markdown heading or page. get_section reads Markdown sections only."
+        ), section.content[0].text
+
+    # Bảng 8 tool trên JSON còn mới: tất cả trả đúng nội dung vendor theo dữ liệu gốc.
+    assert_all_tools("greet", nodes=18, edges=30, communities=3, community_member="Counter [util.ts]")
+
     app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef fresh_symbol():\n    return 11\n", encoding="utf-8")
     # Tệp bị SourcePolicy loại: không được lộ qua view SQLite hay JSON.
     (root / ".gitignore").write_text("secret.py\n", encoding="utf-8")
@@ -110,7 +170,9 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
     expected = _sqlite_view_size(root)
     assert f"Nodes: {expected}" in stats.content[0].text, stats.content[0].text
     # Cùng bảng 8 tool trên nguồn SQLite thay thế: vẫn đúng định dạng vendor và thấy dữ liệu mới.
-    assert_all_tools("fresh_symbol")
+    assert_all_tools(
+        "fresh_symbol", nodes=19, edges=31, communities=4, community_member="greet() [app.py]"
+    )
     hidden = call(server, "get_node", {"label": "hidden_symbol"})
     assert "Node: hidden_symbol" not in hidden.content[0].text, hidden.content[0].text
     outside = call(server, "get_node", {"label": "fresh_symbol", "project_path": str(tmp_path)})
@@ -118,7 +180,9 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
 
     # graph.json mất hẳn → cả 8 tool vẫn dùng view SQLite (không trả lỗi thiếu tệp).
     (root / ".nexgraph" / "graph.json").unlink()
-    assert_all_tools("fresh_symbol")
+    assert_all_tools(
+        "fresh_symbol", nodes=19, edges=31, communities=4, community_member="greet() [app.py]"
+    )
 
     # Dựng lại JSON từ SQLite → quay về đọc tệp xuất, cache SQLite không còn được dùng.
     conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
@@ -136,7 +200,9 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
     assert rebuilt.isError is False and "Node: fresh_symbol" in rebuilt.content[0].text
     assert "Nodes:" in call(server, "graph_stats", {}).content[0].text
     # Vừa dựng lại: cả 8 tool quay về đọc tệp xuất, vẫn thấy dữ liệu mới.
-    assert_all_tools("fresh_symbol")
+    assert_all_tools(
+        "fresh_symbol", nodes=19, edges=31, communities=4, community_member="greet() [app.py]"
+    )
 
     # Refresh tiếp theo trong cùng tiến trình: JSON lại cũ → cache SQLite theo lần chạy mới.
     app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef second_fresh_symbol():\n    return 12\n", encoding="utf-8")

@@ -101,14 +101,27 @@ def loaded_graph_from_store(store: Any, project_root: Path, graph_path: Path, *,
     if run and run[1]:
         bg.G.graph["_built_at_commit"] = run[1]
     drop = set(compute_drop(bg.G)) if compute_drop is not None else set()
-    G = bg.G
+    # Vendor `_read_graph` luôn nạp graph.json thành đồ thị có hướng (cạnh giữ đúng source→target
+    # đã xuất) rồi mới gọi các tool; `build_nx` trả nx.Graph vô hướng nên `get_neighbors` sẽ lỗi
+    # `successors`. Dựng lại đúng dạng có hướng đó trên cùng cạnh/thuộc tính để 8 tool tương đương.
+    import networkx as nx
+
+    allowed = set(bg.G.nodes) - drop
+    G = nx.DiGraph()
+    G.graph.update({k: v for k, v in bg.G.graph.items() if k not in _VENDOR_CACHE_KEYS})
+    G.graph.setdefault("_logical_directed", False)
+    for node_id, data in bg.G.nodes(data=True):
+        if node_id in allowed:
+            G.add_node(node_id, **dict(data))
+    for u, v, data in bg.G.edges(data=True):
+        src = data.get("_src", u)
+        tgt = data.get("_tgt", v)
+        if src in allowed and tgt in allowed:
+            G.add_edge(src, tgt, **dict(data))
     communities = bg.communities
     if drop:
-        import networkx as nx
-
-        G = nx.subgraph_view(bg.G, filter_node=lambda node: node not in drop)
-        G.graph = {k: v for k, v in bg.G.graph.items() if k not in _VENDOR_CACHE_KEYS}
-        communities = {cid: [node for node in members if node in G] for cid, members in bg.communities.items()}
+        communities = {cid: [node for node in members if node in allowed]
+                       for cid, members in bg.communities.items()}
         communities = {cid: members for cid, members in communities.items() if members}
     return LoadedGraph(
         G=G, communities=communities, graph_path=Path(graph_path), root=Path(project_root).resolve(),
