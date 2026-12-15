@@ -143,6 +143,39 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
     second = call(server, "get_node", {"label": "second_fresh_symbol"})
     assert second.isError is False and "Node: second_fresh_symbol" in second.content[0].text, second.content[0].text
 
+    # Đổi tên hàm trong cùng tệp rồi refresh: cùng tiến trình MCP không còn thấy tên cũ.
+    app_py.write_text(
+        app_py.read_text(encoding="utf-8").replace("second_fresh_symbol", "renamed_symbol"), encoding="utf-8",
+    )
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    assert (root / ".nexgraph" / ".graph.json.stale").is_file()
+    old_name = call(server, "get_node", {"label": "second_fresh_symbol"})
+    assert "Node: second_fresh_symbol" not in old_name.content[0].text, old_name.content[0].text
+    renamed = call(server, "get_node", {"label": "renamed_symbol"})
+    assert renamed.isError is False and "Node: renamed_symbol" in renamed.content[0].text, renamed.content[0].text
+    assert "renamed_symbol" in call(server, "query_graph", {"question": "renamed_symbol"}).content[0].text
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        labels = {str(row[0]) for row in conn.execute("SELECT nhan FROM nut")}
+    finally:
+        conn.close()
+    assert any("renamed_symbol" in label for label in labels), labels
+    assert not any("second_fresh_symbol" in label for label in labels), labels
+
+    # Xóa hàm rồi refresh: cùng tiến trình MCP không còn trả về hàm đã xóa.
+    app_py.write_text(
+        app_py.read_text(encoding="utf-8").replace("\n\ndef renamed_symbol():\n    return 12\n", ""), encoding="utf-8",
+    )
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    gone = call(server, "get_node", {"label": "renamed_symbol"})
+    assert "Node: renamed_symbol" not in gone.content[0].text, gone.content[0].text
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        labels = {str(row[0]) for row in conn.execute("SELECT nhan FROM nut")}
+    finally:
+        conn.close()
+    assert not any("renamed_symbol" in label for label in labels), labels
+
 
 def test_f2_legacy_build_ignores_graph_json_even_when_present(api, tmp_path, monkeypatch):
     """Đồ thị đường nhóm luôn dùng SQLite, không đọc JSON cũ (P4) — F2 không làm đổi hành vi này."""
