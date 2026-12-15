@@ -256,6 +256,62 @@ def test_p3_tree_failure_keeps_complete_set_a_and_clears_warning_on_rebuild(api,
     assert "after_failed_pages_build" in (out / "GRAPH_TREE.html").read_text(encoding="utf-8")
 
 
+def test_f3_each_build_step_failure_keeps_the_complete_set(tmp_path, monkeypatch):
+    """F3: lỗi ở từng bước (JSON, HTML, callflow, tree) đều không công bố bộ dở."""
+    import nexgraph_engine.analysis.export.run as export_run
+    import nexgraph_engine.adapters.graphify.export as vendor_export
+    import graphify.tree_html as vendor_tree
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "step_failures"
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    conn = open_graph_db(root / ".nexgraph" / "graph.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project(root.name, has_git=False)
+        run_id = store.begin_run()
+        store.add_file(run_id, FileRec(rel_path="app.py", language="python", size=30, mtime=1, sha256="a" * 64))
+        store.add_nodes([Node(id="app.py#file", kind=NodeKind.FILE, label="app.py",
+                              qualified_name="app.py", file="app.py")])
+        assert export_project_pages(store, root, root.name) == []
+    finally:
+        conn.close()
+    out = root / ".nexgraph"
+    pages = ["graph.json", "graph.html", "GRAPH_TREE.html"]
+    callflows = sorted(out.glob("*-callflow.html"))
+    pages.append(callflows[0].name)
+    before = {name: (out / name).read_bytes() for name in pages}
+    generation_a = json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"]
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("bước dựng lỗi")
+
+    cases = [
+        ("json", export_run, "write_graph_json"),
+        ("html", vendor_export, "to_html"),
+        ("callflow", export_run, "_write_callflow_from_bridge"),
+        ("tree", vendor_tree, "write_tree_html"),
+    ]
+    import contextlib
+
+    for label, module, attribute in cases:
+        with monkeypatch.context() as mp:
+            mp.setattr(module, attribute, boom)
+            conn = open_graph_db(out / "graph.db", read_only=True)
+            try:
+                warnings = export_project_pages(GraphStore(conn), root, root.name)
+            finally:
+                conn.close()
+            assert warnings, label
+            for name, data in before.items():
+                assert (out / name).read_bytes() == data, f"{label}: {name} bị thay"
+            assert json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"] == generation_a, label
+            assert (out / ".pages.stale").is_file(), label
+    # Gỡ mốc cũ để không ảnh hưởng các test khác trong dự án tạm.
+    with contextlib.suppress(OSError):
+        (out / ".pages.stale").unlink()
+
+
 def test_p2_app_dir_storage_does_not_write_pages_into_project_root(tmp_path):
     from nexgraph_engine.pipeline.pages import export_project_pages
 

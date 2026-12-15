@@ -314,6 +314,8 @@ def test_f4_classify_write_ops_for_table_keeps_each_table_own_operation():
     assert classify_write_ops_for_table(sql, "vendor") == ("D",)
     # Chuỗi gọi xuống dòng vẫn thuộc bảng của cạnh đang xét.
     assert classify_write_ops_for_table("      .updateMany({ data: {} })", "vendor") == ("U",)
+    # Nhiều thao tác cùng bảng trên một dòng gộp đủ chữ cái.
+    assert classify_write_ops_for_table("await cart.delete(); await cart.update({});", "cart") == ("U", "D")
     # Không có bằng chứng cho bảng này thì để người gọi hiển thị W.
     assert classify_write_ops_for_table("await other.save();", "cart") == ()
 
