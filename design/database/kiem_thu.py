@@ -20,6 +20,8 @@ ket_qua = []  # (nhóm, tên, đạt, ghi chú)
 def mo(ten_tep):
     con = sqlite3.connect(":memory:")
     con.isolation_level = None  # tự quản lý giao dịch
+    # S6: chặn schema/trigger giả mạo đọc bảng hệ thống, bật TRƯỚC khi nạp SQL của dự án.
+    con.execute("PRAGMA trusted_schema = OFF")
     con.execute("PRAGMA foreign_keys = ON")
     with open(os.path.join(DIR, ten_tep), encoding="utf-8") as f:
         con.executescript(f.read())
@@ -671,7 +673,21 @@ def kiem_thu_global():
     con.close()
 
 
+def kiem_thu_pragma():
+    """S6: mọi kết nối kiểm thử phải giữ trusted_schema = OFF và foreign_keys = ON."""
+    for ten in ("graph.sql", "app.sql", "global.sql"):
+        con = mo(ten)
+        try:
+            duong("PRAGMA an toàn", f"{ten}: trusted_schema = OFF",
+                  con.execute("PRAGMA trusted_schema").fetchone()[0] == 0)
+            duong("PRAGMA an toàn", f"{ten}: foreign_keys = ON",
+                  con.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
+        finally:
+            con.close()
+
+
 def main():
+    kiem_thu_pragma()
     kiem_thu_do_thi()
     kiem_thu_ca_nhan()
     kiem_thu_global()

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { ALL, classify } from '../../../tools/ci/changes.mjs'
 import {
   buildCommands,
@@ -22,6 +22,17 @@ import {
 } from '../../../tools/ci/quick.mjs'
 
 const rm = (path: string) => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+
+// F10: QUICK_WORKERS của người chạy test:full không được rò vào các ca so sánh lệnh; ca có cấu hình
+// tự đặt và khôi phục giá trị gốc.
+const originalQuickWorkers = process.env.QUICK_WORKERS
+beforeEach(() => {
+  delete process.env.QUICK_WORKERS
+})
+afterAll(() => {
+  if (originalQuickWorkers === undefined) delete process.env.QUICK_WORKERS
+  else process.env.QUICK_WORKERS = originalQuickWorkers
+})
 
 function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'nexgraph-quick-'))
@@ -241,10 +252,41 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     }
   })
 
-  it('số worker: mặc định tự chọn; QUICK_WORKERS hạ cho máy yếu, giá trị sai bị bỏ qua', () => {
+  it('số worker mặc định: để công cụ tự chọn, lệnh không ép worker', () => {
     expect(workerLimit({})).toBe('')
+    const files = ['engine/tests/pipeline/test_x.py', 'apps/desktop/src/renderer/src/app/x.ts']
+    const cmds = buildCommands(classify(files), files)
+    const pytest = cmds.find((c) => c.kind === 'uv')
+    expect(pytest?.args).toEqual(expect.arrayContaining(['-n', 'auto']))
+    expect(cmds.find((c) => c.kind === 'pnpm' && c.args.includes('vitest'))?.args).not.toContain('--maxWorkers')
+  })
+
+  it('QUICK_WORKERS=2: lệnh thật nhận giới hạn; giá trị sai bị bỏ qua và giá trị gốc được khôi phục', () => {
     expect(workerLimit({ QUICK_WORKERS: '2' })).toBe('2')
     expect(workerLimit({ QUICK_WORKERS: '0; rm' })).toBe('')
+    const files = ['engine/tests/pipeline/test_x.py', 'apps/desktop/src/renderer/src/app/x.ts']
+    process.env.QUICK_WORKERS = '2'
+    try {
+      const cmds = buildCommands(classify(files), files)
+      expect(cmds.find((c) => c.kind === 'uv')?.args).toEqual(expect.arrayContaining(['-n', '2']))
+      expect(cmds.find((c) => c.kind === 'pnpm' && c.args.includes('vitest'))?.args).toEqual(
+        expect.arrayContaining(['--maxWorkers', '2'])
+      )
+    } finally {
+      if (originalQuickWorkers === undefined) delete process.env.QUICK_WORKERS
+      else process.env.QUICK_WORKERS = originalQuickWorkers
+    }
+  })
+
+  it('F9: đổi/đổi tên/xoá tools/ci/module-rules.mjs đều chọn test đọc thẳng script', () => {
+    for (const files of [
+      ['tools/ci/module-rules.mjs'],
+      ['tools/ci/module-rules.mjs', 'tools/ci/module-rules-next.mjs'],
+    ]) {
+      const r = desktopVitestTargets(files)
+      expect(r.full, files.join(',')).toBe(false)
+      expect(r.targets, files.join(',')).toContain('test/module-rules-script.test.ts')
+    }
   })
 
   it('đổi config/CI → chạy nhóm test tổng hợp, không chạy toàn bộ desktop', () => {

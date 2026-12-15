@@ -245,6 +245,8 @@ export function desktopVitestTargets(files) {
   if (full) return { targets: [], full: true, related: false, relevant: true }
   if (files.some(isMetaInput)) for (const t of META_TESTS) tests.add(vitestPath(APPS_DESKTOP + 'test/' + t))
   if (files.includes('tools/ci/quick.mjs') || files.includes('tools/ci/quick.d.mts')) tests.add('test/quick.test.ts')
+  // F9: đổi/đổi tên/xoá bộ luật module phải chạy test đọc thẳng script đó (đồ thị import không thấy).
+  if (files.includes('tools/ci/module-rules.mjs')) tests.add(vitestPath(APPS_DESKTOP + 'test/module-rules-script.test.ts'))
   return { targets: [...sources, ...tests].sort(), full: false, related: sources.size > 0, relevant }
 }
 
