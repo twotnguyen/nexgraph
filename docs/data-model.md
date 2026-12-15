@@ -23,6 +23,9 @@ erDiagram
     KHOI_KIEN_TRUC |o..o{ NUT : "gán nút vào cụm"
     NUT ||..o{ CANH : "đầu nguồn"
     NUT ||..o{ CANH : "đầu đích"
+    NUT ||--o{ SIEU_CANH_THANH_VIEN : "thành viên siêu cạnh"
+    SIEU_CANH ||--o{ SIEU_CANH_THANH_VIEN : "gồm thành viên"
+    TEP |o..o{ SIEU_CANH : "tệp khai báo"
     NUT ||..o{ THAM_CHIEU_CHUA_PHAN_GIAI : "phát sinh tham chiếu"
     NUT ||--o{ KIEU_BIEN : "khai báo kiểu"
     NUT ||..o| LUONG : "điểm vào"
@@ -101,6 +104,7 @@ erDiagram
         text tai_lieu
         integer ma_tep FK
         integer ma_khoi FK
+        text id_graphify
     }
     CANH {
         integer ma_canh PK
@@ -113,6 +117,9 @@ erDiagram
         text nguon_goc
         integer dong_bang_chung
         integer cot_bang_chung
+        integer thu_tu_goi
+        text nhan_dieu_khien
+        text giai_thich
     }
     THAM_CHIEU_CHUA_PHAN_GIAI {
         integer ma_tc PK
@@ -167,6 +174,33 @@ erDiagram
         text ket_qua
         integer tao_luc
         text nguon
+        text valid_from_commit
+        integer invalid_at
+        integer expired_at
+        integer superseded_by FK
+        text trang_thai
+    }
+    SIEU_CANH {
+        integer ma_sieu_canh PK
+        text id_sieu_canh UK
+        text nhan
+        text loai_quan_he
+        text muc_tin_cay
+        real diem_tin_cay
+        text nguon_goc
+        text giai_thich
+        integer ma_tep FK
+    }
+    SIEU_CANH_THANH_VIEN {
+        integer ma_sieu_canh PK,FK
+        integer ma_nut PK,FK
+        integer thu_tu
+    }
+    ANH_CHUP_KIEN_TRUC {
+        integer ma_anh_chup PK
+        text commit_sha
+        integer tao_luc
+        text kien_truc_json
     }
     BO_NHO_DEM_NGU_NGHIA {
         text khoa PK
@@ -224,7 +258,7 @@ Thẻ **Cơ sở dữ liệu** đọc trực tiếp các bảng `db_*` của Gra
 
 ### Tóm tắt 22 bảng, 1 bảng ảo FTS5 và 2 view của Graph v10
 
-- **Lõi cấu trúc (v1–v2):** `du_an` (trigger RB23 bảo đảm tối đa 1 hàng), `lan_lap_chi_muc` (chỉ mục duy nhất một lượt đang chạy RB19; mở rộng dần qua v2–v8 gồm `thu_muc_con`, `mau_bo_qua`, `gom_tai_lieu`, `gom_media`, `gom_cau_hinh`, `gom_anh`), `tep` (đường dẫn tương đối `/`, SHA-256 64 ký tự hex), `loi_phan_tich`, `khoi_kien_truc` (trigger đệ quy `WITH RECURSIVE` chống chu trình RB20), `nut` (22 loại `NodeKind`), `canh` (14 loại `EdgeType`, ràng buộc bằng chứng dòng RB12 & RB22, duy nhất theo `(nguồn, đích, loại, dòng, cột)` với `ifnull(..., -1)`), `tham_chieu_chua_phan_giai`, `kieu_bien`, `moc_tep` (mốc SHA-256 cho dự án không có Git).
+- **Lõi cấu trúc (v1–v2):** `du_an` (trigger RB23 bảo đảm tối đa 1 hàng), `lan_lap_chi_muc` (chỉ mục duy nhất một lượt đang chạy RB19; mở rộng dần qua v2–v8 gồm `thu_muc_con`, `mau_bo_qua`, `gom_tai_lieu`, `gom_media`, `gom_cau_hinh`, `gom_anh`), `tep` (đường dẫn tương đối `/`, SHA-256 64 ký tự hex), `loi_phan_tich`, `khoi_kien_truc` (trigger đệ quy `WITH RECURSIVE` chống chu trình RB20), `nut` (22 loại `NodeKind`, có `id_graphify`), `canh` (16 loại `EdgeType` gồm `HTTP_CALLS`/`HANDLES`: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, `IMPLEMENTS`, `REFERENCES`, `USES_TYPE`, `TESTED_BY`, `DOCUMENTS`, `DEPENDS_ON`, `SEMANTIC_RELATED`, `COMPOSES`, `NAVIGATES_TO`, `HTTP_CALLS`, `HANDLES`; ràng buộc bằng chứng dòng RB12 & RB22, duy nhất theo `(nguồn, đích, loại, dòng, cột)` với `ifnull(..., -1)`), `tham_chieu_chua_phan_giai`, `kieu_bien`, `moc_tep` (mốc SHA-256 cho dự án không có Git).
 - **Truy vấn & luồng (v1, v5):** Bảng ảo `nut_fts` (FTS5 `content=''`, `contentless_delete=1`, đồng bộ xoá bằng trigger `trg_nut_fts_xoa`), `luong` và `buoc_luong` (lưu chuỗi bước BFS từ điểm vào kèm điểm criticality 0..1; các cột tổng hợp `so_buoc`, `so_tep`, `do_sau` được tính và ghi trọn gói mỗi lần dựng luồng). Hai khung nhìn dẫn xuất `v_khoi_cap` và `v_canh_bang_chung` nằm trong DDL thiết kế để chuẩn hoá thuộc tính suy ra; lớp truy vấn runtime dùng câu lệnh `JOIN` trực tiếp trên các bảng gốc.
 - **Ngữ nghĩa, bộ nhớ và hình ảnh (v6–v8):**
   - **v6** ([`migrate_5_to_6.sql`](../engine/src/nexgraph_engine/core/schema/migrate_5_to_6.sql)): nới rộng `CHECK (loai_nut)` thêm 5 loại (`type`, `variable`, `table`, `resource`, `config_key`) và thêm cột `lan_lap_chi_muc.gom_cau_hinh`.
