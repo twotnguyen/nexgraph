@@ -278,7 +278,7 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
     }
   })
 
-  it('F9: đổi/đổi tên/xoá tools/ci/module-rules.mjs đều chọn test đọc thẳng script', () => {
+  it('F9: đổi/đổi tên/xoá tools/ci/module-rules.mjs, changes.mjs và package.json chọn đúng test', () => {
     for (const files of [
       ['tools/ci/module-rules.mjs'],
       ['tools/ci/module-rules.mjs', 'tools/ci/module-rules-next.mjs'],
@@ -287,6 +287,38 @@ describe('quick.mjs: fast lane nhắm theo module thay vì chạy toàn bộ', (
       expect(r.full, files.join(',')).toBe(false)
       expect(r.targets, files.join(',')).toContain('test/module-rules-script.test.ts')
     }
+    for (const files of [
+      ['tools/ci/changes.mjs'],
+      ['tools/ci/changes.mjs', 'tools/ci/changes-next.mjs'],
+    ]) {
+      const r = desktopVitestTargets(files)
+      expect(r.full, files.join(',')).toBe(false)
+      expect(r.targets, files.join(',')).toContain('test/quick.test.ts')
+      const cmds = buildCommands(classify(files), files)
+      expect(cmds.find((c) => c.kind === 'pnpm' && c.args.includes('vitest'))?.args, files.join(',')).toContain('test/quick.test.ts')
+    }
+    for (const files of [
+      ['package.json'],
+      ['package.json', 'package.next.json'],
+    ]) {
+      const r = desktopVitestTargets(files)
+      expect(r.full, files.join(',')).toBe(false)
+      expect(r.targets, files.join(',')).toContain('test/module-rules-script.test.ts')
+      if (files.length === 1) {
+        const cmds = buildCommands(classify(files), files)
+        const vitest = cmds.find((c) => c.kind === 'pnpm' && c.args.includes('vitest'))
+        expect(vitest?.args, files.join(',')).toContain('test/module-rules-script.test.ts')
+        expect(vitest?.args, files.join(',')).not.toContain('--shard')
+      }
+    }
+  })
+
+  it('F9: kết hợp thay đổi changes.mjs với source desktop vẫn chọn quick.test.ts + test liên quan', () => {
+    const files = ['tools/ci/changes.mjs', 'apps/desktop/src/renderer/src/features/database/lib/useDbData.ts']
+    const r = desktopVitestTargets(files)
+    expect(r).toMatchObject({ full: false, related: true })
+    expect(r.targets).toContain('test/quick.test.ts')
+    expect(r.targets).toContain('src/renderer/src/features/database/lib/useDbData.ts')
   })
 
   it('đổi config/CI → chạy nhóm test tổng hợp, không chạy toàn bộ desktop', () => {
