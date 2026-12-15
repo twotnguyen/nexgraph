@@ -1,17 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionStore, type SessionScope } from '../src/main/features/agent/session-store'
 import { transcript } from '../src/main/features/agent/session-transcript'
 
-const fsState = vi.hoisted(() => ({ partialAppendBytes: null as number | null, failUnlink: null as ((path: string) => boolean) | null }))
+const fsState = vi.hoisted(() => ({ beforeAppend: null as (() => void) | null, partialAppendBytes: null as number | null, failUnlink: null as ((path: string) => boolean) | null }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
     appendFileSync: ((file: Parameters<typeof actual.appendFileSync>[0], data: Parameters<typeof actual.appendFileSync>[1], options: Parameters<typeof actual.appendFileSync>[2]) => {
+      const hook = fsState.beforeAppend
+      fsState.beforeAppend = null
+      hook?.()
       if (fsState.partialAppendBytes !== null) {
         const bytes = fsState.partialAppendBytes
         fsState.partialAppendBytes = null
@@ -406,6 +409,58 @@ describe('persistent NexGraph session store (R2b)', () => {
     expect(transcript(second, (text) => text).map((item) => item.text)).toEqual(['câu gốc', 'nhánh đang dùng'])
   })
 
+  it('S2: mở tệp thiếu LF cuối rồi ghi tiếp vẫn giữ đủ ba tin nhắn', async () => {
+    const { store, scope, dataDir } = setup()
+    const first = await store.open(scope, 'model-a')
+    const file = first.manager.getSessionFile()!
+    first.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    first.manager.appendMessage({ role: 'assistant', content: 'B', timestamp: 2 })
+    store.touch(first, 'model-a')
+    writeFileSync(file, readFileSync(file).subarray(0, -1))
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', first.record.id)
+    second.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })
+    const third = await new SessionStore(dataDir).open(scope, 'model-a', first.record.id)
+    expect(third.manager.buildSessionContext().messages.map((m) => m.content)).toEqual(['A', 'B', 'C'])
+  })
+
+  it('S2: writer đang ghi không bị cướp khóa dù thời gian giữ khóa đã quá 30 giây', async () => {
+    const { store, scope, dataDir } = setup()
+    const first = await store.open(scope, 'model-a')
+    first.manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    store.touch(first, 'model-a')
+    const second = await new SessionStore(dataDir).open(scope, 'model-a', first.record.id)
+    const appendC = () => second.manager.appendMessage({ role: 'user', content: 'C', timestamp: 3 })
+    const overlap = vi.fn(() => {
+      utimesSync(first.manager.getSessionFile()! + '.lock', 1, 1)
+      expect(appendC).toThrow(expect.objectContaining({ code: 'session_busy' }))
+    })
+    fsState.beforeAppend = overlap
+    first.manager.appendMessage({ role: 'assistant', content: 'B', timestamp: 2 })
+    expect(overlap).toHaveBeenCalledOnce()
+    appendC()
+    const third = await new SessionStore(dataDir).open(scope, 'model-a', first.record.id)
+    expect(third.manager.buildSessionContext().messages.map((m) => m.content)).toEqual(['A', 'B', 'C'])
+  })
+
+  it('S2: thu hồi khóa khi xác nhận tiến trình chủ đã kết thúc', async () => {
+    const { store, scope } = setup()
+    const { manager } = await store.open(scope, 'model-a')
+    manager.appendMessage({ role: 'user', content: 'A', timestamp: 1 })
+    const lock = manager.getSessionFile()! + '.lock'
+    mkdirSync(lock)
+    writeFileSync(join(lock, '1234-' + randomUUID()), '')
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('no such process'), { code: 'ESRCH' })
+    })
+    try {
+      manager.appendMessage({ role: 'assistant', content: 'B', timestamp: 2 })
+      expect(probe).toHaveBeenCalledWith(1234, 0)
+      expect(existsSync(lock)).toBe(false)
+    } finally {
+      probe.mockRestore()
+    }
+  })
+
   it('S2: lần ghi đầu lỗi không cập nhật bộ nhớ; ghi lại thành công mới lưu', async () => {
     const { store, dataDir, scope } = setup()
     const session = await store.open(scope, 'model-a')
@@ -550,7 +605,7 @@ describe('persistent NexGraph session store (R2b)', () => {
   })
 
   it('S4: lỗi xóa từng loại tệp (checkpoint, task, JSONL) có thể thử lại dọn sạch tệp còn sót', async () => {
-    for (const kind of ['checkpoint', 'task', 'transcript'] as const) {
+    for (const kind of ['index', 'checkpoint', 'task', 'transcript'] as const) {
       const { store, dataDir, scope } = setup()
       const keep = await store.open(scope, 'model-a')
       keep.manager.appendMessage({ role: 'user', content: 'giữ', timestamp: 1 })
@@ -573,11 +628,21 @@ describe('persistent NexGraph session store (R2b)', () => {
       const dropTaskFile = join(drop.directory, 'tasks', `${dropTask.id}.json`)
       const keepBytes = readFileSync(keep.manager.getSessionFile()!)
       const target = kind === 'checkpoint' ? dropCheckpoint : kind === 'task' ? dropTaskFile : dropFile
-      fsState.failUnlink = (path) => path === target
+      const before = [dropFile, dropTaskFile, dropCheckpoint].map((file) => readFileSync(file))
+      settingsState.failIndexSave = kind === 'index'
+      if (kind !== 'index') fsState.failUnlink = (path) => path === target
       try {
         expect(() => store.remove(scope, drop.record.id), kind).toThrow()
       } finally {
+        settingsState.failIndexSave = false
         fsState.failUnlink = null
+      }
+      if (kind === 'index') {
+        const retry = new SessionStore(dataDir)
+        expect(retry.list(scope).map((item) => item.id).sort()).toEqual([keep.record.id, drop.record.id].sort())
+        expect(JSON.parse(readFileSync(join(drop.directory, 'index.json'), 'utf8')).activeId).toBe(drop.record.id)
+        expect([dropFile, dropTaskFile, dropCheckpoint].map((file) => readFileSync(file))).toEqual(before)
+        retry.remove(scope, drop.record.id)
       }
       // Index đã bỏ phiên đích (không còn mục trỏ tới tệp mất); phiên còn lại nguyên vẹn.
       const reopened = new SessionStore(dataDir)
@@ -588,7 +653,7 @@ describe('persistent NexGraph session store (R2b)', () => {
       expect(existsSync(keepCheckpoint), kind).toBe(true)
       expect(existsSync(join(keep.directory, 'tasks', `${keepTask.id}.json`)), kind).toBe(true)
       // Thử lại thao tác xóa không trả session_not_found khi vẫn còn tệp mồ côi.
-      expect(() => reopened.remove(scope, drop.record.id), kind).not.toThrow()
+      if (kind !== 'index') expect(() => reopened.remove(scope, drop.record.id), kind).not.toThrow()
       for (const file of [dropFile, dropTaskFile, dropCheckpoint]) {
         expect(existsSync(file), `${kind}: ${file}`).toBe(false)
       }

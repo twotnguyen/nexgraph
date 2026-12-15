@@ -239,12 +239,12 @@ export class SessionStore {
     this.save(scope, index)
   }
 
-  private ownedTaskFiles(scope: SessionScope, id: string): { tasks: AgentTask[]; transcriptFiles: { name: string; task: AgentTask }[] } {
+  private ownedTaskIds(scope: SessionScope, id: string): string[] {
     const directory = this.directory(scope)
     const tasksDir = join(directory, 'tasks')
     // S4: đọc và xác thực toàn bộ tác vụ TRƯỚC khi xóa bất kỳ tệp nào. Tác vụ hỏng không xác định
     // được chủ sở hữu thì dừng thao tác để không làm mất dữ liệu của phiên khác.
-    const owned: { name: string; task: AgentTask }[] = []
+    const owned: string[] = []
     for (const name of existsSync(tasksDir) ? readdirSync(tasksDir) : []) {
       if (!/^[0-9a-f-]{36}\.json$/i.test(name)) continue
       const taskFile = join(tasksDir, name)
@@ -258,9 +258,9 @@ export class SessionStore {
           typeof task.sessionId !== 'string') {
         throw failure('session_corrupt', 'Tệp tác vụ bị hỏng. Chưa thay đổi dữ liệu đã lưu.')
       }
-      if (task.sessionId === id) owned.push({ name, task })
+      if (task.sessionId === id) owned.push(task.id)
     }
-    return { tasks: owned.map((item) => item.task), transcriptFiles: owned }
+    return owned
   }
 
   private sessionTranscripts(scope: SessionScope, id: string, recordFile?: string): string[] {
@@ -280,11 +280,10 @@ export class SessionStore {
     const directory = this.directory(scope)
     const index = this.index(scope)
     const record = index.sessions.find((item) => item.id === id)
-    const { tasks, transcriptFiles } = this.ownedTaskFiles(scope, id)
+    const taskIds = this.ownedTaskIds(scope, id)
     const transcripts = this.sessionTranscripts(scope, id, record?.file)
     const checkpoints = join(directory, 'checkpoints', 'checkpoints', createHash('sha256').update(scope.root).digest('hex'))
-    const hasOrphans = transcripts.length > 0 || transcriptFiles.length > 0 ||
-      tasks.some((task) => existsSync(join(checkpoints, `${createHash('sha256').update(task.id).digest('hex')}.json`)))
+    const hasOrphans = transcripts.length > 0 || taskIds.length > 0
     if (!record) {
       // S4: lượt trước đã cập nhật index nhưng lỗi khi dọn tệp. Tiếp tục dọn đúng tệp còn sót
       // thay vì trả `session_not_found`, để thao tác xóa có thể thử lại và hoàn tất.
@@ -302,8 +301,8 @@ export class SessionStore {
     }
     // Thứ tự dọn: checkpoint trước (còn task file để lần sau tìm lại được), rồi task, rồi JSONL.
     const cleanup = [
-      ...tasks.map((task) => join(checkpoints, `${createHash('sha256').update(task.id).digest('hex')}.json`)),
-      ...transcriptFiles.map((item) => join(directory, 'tasks', item.name)),
+      ...taskIds.map((taskId) => join(checkpoints, `${createHash('sha256').update(taskId).digest('hex')}.json`)),
+      ...taskIds.map((taskId) => join(directory, 'tasks', `${taskId}.json`)),
       ...transcripts
     ]
     for (const file of cleanup) {

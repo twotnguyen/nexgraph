@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync
+  appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync
 } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { AgentMessage } from './types'
@@ -83,14 +83,6 @@ function serializeLog(header: SessionLogHeader, entries: readonly SessionLogEntr
 function digestOf(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex')
 }
-
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
-
-const LOCK_STALE_MS = 30_000
-const LOCK_TIMEOUT_MS = 2_000
-const LOCK_POLL_MS = 10
 
 type RawEntry = Record<string, unknown> & { type: string; id?: string; parentId?: string | null; timestamp?: string }
 
@@ -515,26 +507,37 @@ export class NexGraphSessionLog {
 
   private withLock<T>(work: () => T): T {
     const lockPath = `${this.filePath}.lock`
-    const started = Date.now()
-    for (;;) {
+    const owner = join(lockPath, `${process.pid}-${randomUUID()}`)
+    try {
+      mkdirSync(lockPath, { mode: 0o700 })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      // Chỉ thu hồi khóa của tiến trình đã chết. Tên riêng ngăn hai bên thu hồi nhầm khóa mới.
+      const busy = coded('session_busy', 'Hội thoại đang được ghi bởi tiến trình khác. Hãy thử lại.')
       try {
-        mkdirSync(lockPath, { mode: 0o700 })
-        break
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        if (!lstatSync(lockPath).isDirectory()) throw busy
+        const [previous] = readdirSync(lockPath)
+        const match = /^([1-9]\d*)-[\da-f-]{36}$/.exec(previous ?? '')
+        if (!match) throw busy
         try {
-          if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) rmSync(lockPath, { recursive: true, force: true })
-        } catch { /* khóa vừa được nhả: thử lại */ }
-        if (Date.now() - started > LOCK_TIMEOUT_MS) {
-          throw coded('session_busy', 'Hội thoại đang được ghi bởi tiến trình khác. Hãy thử lại.')
+          process.kill(Number(match[1]), 0)
+          throw busy
+        } catch (cause) {
+          if ((cause as NodeJS.ErrnoException).code !== 'ESRCH') throw busy
         }
-        sleepSync(LOCK_POLL_MS)
+        unlinkSync(join(lockPath, previous))
+        rmdirSync(lockPath)
+        mkdirSync(lockPath, { mode: 0o700 })
+      } catch {
+        throw busy
       }
     }
     try {
+      writeFileSync(owner, '', { flag: 'wx', mode: 0o600 })
       return work()
     } finally {
-      try { rmSync(lockPath, { recursive: true, force: true }) } catch { /* bỏ qua lỗi dọn khóa */ }
+      try { unlinkSync(owner) } catch { /* chưa ghi được chủ khóa */ }
+      try { rmdirSync(lockPath) } catch { /* không xóa thư mục có chủ khác */ }
     }
   }
 
@@ -573,7 +576,7 @@ export class NexGraphSessionLog {
       const unchanged = this.persisted && rawBuffer.length === this.persistedBytes && digest === this.persistedDigest
       if (unchanged) {
         const actual = { ...entry, parentId: this.leafId } as SessionLogEntry
-        const line = `${JSON.stringify(actual)}\n`
+        const line = `${rawBuffer.at(-1) === 10 ? '' : '\n'}${JSON.stringify(actual)}\n`
         const lineBuffer = Buffer.from(line, 'utf8')
         // S2: nhớ đúng lần ghi chắp thêm này để lần sau phân biệt ghi dở của chính mình với thay đổi bên ngoài.
         this.pendingPartial = { baseSize: rawBuffer.length, baseDigest: digest, line }
