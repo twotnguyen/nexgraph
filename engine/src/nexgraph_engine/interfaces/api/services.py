@@ -42,7 +42,10 @@ class Services:
         if info is None:
             return
         storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
-        if built_with_legacy(info.path, out_dir=storage_dir):
+        from nexgraph_engine.pipeline.refresh import is_graph_json_stale
+
+        out = storage_dir if storage_dir is not None else info.path / ".nexgraph"
+        if built_with_legacy(info.path, out_dir=storage_dir) or is_graph_json_stale(out):
             self.pages.schedule(project_id)
 
     @staticmethod

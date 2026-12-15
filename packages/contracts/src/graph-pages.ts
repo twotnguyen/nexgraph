@@ -12,6 +12,11 @@ export interface GraphPagesStatus {
    * Chỉ tên tương đối được trả cho renderer; main phục vụ qua cùng scheme `nxpage://` với containment thật.
    */
   wiki: string[]
+  /**
+   * F3: bộ trang đang hiển thị là bộ hoàn chỉnh gần nhất nhưng lần dựng mới đã thất bại —
+   * dữ liệu có thể cũ hơn SQLite. Vắng mặt/false khi bộ trang khớp lần dựng cuối.
+   */
+  stale?: boolean
   /** Partition + preload mà khung nhúng phải dùng (main kiểm lại khi gắn webview). */
   partition: string
   preload: string

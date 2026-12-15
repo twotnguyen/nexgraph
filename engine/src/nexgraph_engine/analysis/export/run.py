@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from html import escape as html_escape
 from pathlib import Path
@@ -379,6 +380,31 @@ def _write_callflow_from_bridge(bg: BridgeGraph, store: GraphStore, target: Path
     target.write_text(html, encoding="utf-8")
 
 
+def write_pipeline_graph_json(store: GraphStore, out_dir: Path, project_name: str, *,
+                              id_mode: Literal["nexgraph", "graphify"] = "graphify",
+                              lang: str = "vi", built_at_commit: str | None = None) -> Path | None:
+    """F1: dựng lại riêng `graph.json` từ SQLite (dùng khi tệp xuất Graphify bị mất).
+
+    `id_mode="graphify"` giữ đúng hệ ID của lần nhập Graphify để MCP/công cụ ngoài không thấy
+    ID nội bộ của đường nhóm; trả `None` khi đồ thị rỗng.
+    """
+    from nexgraph_engine.analysis.report.i18n import community_label
+
+    bg = build_nx(store, Scope(limit=EXPORT_NODE_LIMIT), id_mode=id_mode)
+    if bg.G.number_of_nodes() == 0:
+        return None
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
+    bg_localized = BridgeGraph(G=bg.G, communities=bg.communities, labels=labels,
+                               cohesion=bg.cohesion, truncated=bg.truncated)
+    commit = built_at_commit if built_at_commit is not None else _graph_commit(store)
+    target = out / "graph.json"
+    _replace_atomic(target, lambda tmp: write_graph_json(
+        bg_localized, tmp, project_name=project_name, built_at_commit=commit))
+    return target
+
+
 def write_pipeline_graph_html(store: GraphStore, out_dir: Path, project_name: str, *, lang: str = "vi") -> bool:
     """Dựng lại `.nexgraph/graph.html` từ SQLite một cách nguyên tử (ghi tệp tạm rồi `os.replace`, BUG-06)."""
     from nexgraph_engine.adapters.graphify.export import to_html
@@ -434,35 +460,46 @@ def _replace_atomic(target: Path, writer) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def write_pipeline_pages(store: GraphStore, out_dir: Path, project_name: str, *, lang: str = "vi") -> list[str]:
+class PagesIncompleteError(RuntimeError):
+    """F3: bộ trang dựng thiếu tệp bắt buộc — không được công bố một phần."""
+
+    def __init__(self, message: str, warnings: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.warnings = list(warnings or [])
+
+
+def write_pipeline_pages(store: GraphStore, out_dir: Path, project_name: str, *, lang: str = "vi",
+                         id_mode: Literal["nexgraph", "graphify"] = "nexgraph") -> list[str]:
     """Dựng trọn bộ trang Sơ đồ + `graph.json` + `GRAPH_TREE.html` từ SQLite trong MỘT lần `build_nx` (P2 & P3).
 
-    Dùng cho đường nhóm: `graph.json` phục vụ trang cộng đồng và chỉ mục tệp:dòng (`pages.ts`),
-    `graph.html` đủ cộng đồng/legend, `*-callflow.html` tiếng Việt theo cộng đồng thật, và
-    `GRAPH_TREE.html` dựng từ `graph.json` (lỗi dựng cây thì xoá bản cũ để UI ẩn sạch thẻ Cây).
+    F3: chỉ trả về khi **đủ cả bốn** tệp (`graph.json`, `graph.html`, `*-callflow.html`, `GRAPH_TREE.html`)
+    và đều đọc được. Thiếu/lỗi bất kỳ bước nào thì ném `PagesIncompleteError` sau khi dọn tệp dở trong
+    staging, để caller giữ nguyên bộ hoàn chỉnh gần nhất thay vì công bố một bộ trộn.
     """
     from nexgraph_engine.adapters.graphify.export import to_html, write_tree_html
     from nexgraph_engine.analysis.report.i18n import community_label
 
-    bg = build_nx(store, Scope(limit=EXPORT_NODE_LIMIT))
+    bg = build_nx(store, Scope(limit=EXPORT_NODE_LIMIT), id_mode=id_mode)
     if bg.G.number_of_nodes() == 0:
-        return []
+        raise PagesIncompleteError("Đồ thị rỗng: chưa có bộ trang hoàn chỉnh")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     labels = {cid: community_label(name, lang) for cid, name in bg.labels.items()}
     bg_localized = BridgeGraph(G=bg.G, communities=bg.communities, labels=labels,
                                cohesion=bg.cohesion, truncated=bg.truncated)
     commit = _graph_commit(store)
-    warnings: list[str] = []
-
+    errors: list[str] = []
     graph_json = out / "graph.json"
+    graph_html = out / "graph.html"
+    callflow_target = out / f"{safe_name(project_name)}-callflow.html"
+    tree_target = out / "GRAPH_TREE.html"
+
     try:
         _replace_atomic(graph_json, lambda tmp: write_graph_json(
             bg_localized, tmp, project_name=project_name, built_at_commit=commit))
     except Exception as exc:
-        warnings.append(f"Không dựng được graph.json từ SQLite: {exc}")
+        errors.append(f"Không dựng được graph.json từ SQLite: {exc}")
 
-    graph_html = out / "graph.html"
     try:
         def _write_html(tmp: Path) -> None:
             written = to_html(bg.G, bg.communities, str(tmp), community_labels=labels, node_limit=EXPORT_NODE_LIMIT)
@@ -472,22 +509,17 @@ def write_pipeline_pages(store: GraphStore, out_dir: Path, project_name: str, *,
 
         _replace_atomic(graph_html, _write_html)
     except Exception as exc:
-        warnings.append(f"Không dựng được graph.html đủ cộng đồng: {exc}")
+        errors.append(f"Không dựng được graph.html đủ cộng đồng: {exc}")
 
-    callflow_target = out / f"{safe_name(project_name)}-callflow.html"
     try:
         def _write_callflow(tmp: Path) -> None:
             _write_callflow_from_bridge(bg, store, tmp, project_name, lang=lang)
-            for stale in out.glob("*-callflow.html"):
-                if stale != callflow_target:
-                    stale.unlink(missing_ok=True)
 
         _replace_atomic(callflow_target, _write_callflow)
     except Exception as exc:
-        warnings.append(f"Không dựng được trang luồng gọi: {exc}")
+        errors.append(f"Không dựng được trang luồng gọi: {exc}")
 
-    tree_target = out / "GRAPH_TREE.html"
-    if graph_json.is_file():
+    if not errors:
         try:
             _replace_atomic(
                 tree_target,
@@ -496,12 +528,29 @@ def write_pipeline_pages(store: GraphStore, out_dir: Path, project_name: str, *,
                 ),
             )
         except Exception as exc:
-            tree_target.unlink(missing_ok=True)
-            warnings.append(f"Không dựng được GRAPH_TREE.html: {exc}")
-    else:
-        tree_target.unlink(missing_ok=True)
+            errors.append(f"Không dựng được GRAPH_TREE.html: {exc}")
 
-    return warnings
+    if not errors:
+        for path, label in ((graph_json, "graph.json"), (graph_html, "graph.html"),
+                            (callflow_target, "trang luồng gọi"), (tree_target, "GRAPH_TREE.html")):
+            if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+                errors.append(f"Thiếu {label} trong bộ trang dựng ra")
+        if not errors:
+            try:
+                data = json.loads(graph_json.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or not isinstance(data.get("nodes", []), list):
+                    errors.append("graph.json không đúng định dạng node-link")
+            except (OSError, ValueError) as exc:
+                errors.append(f"graph.json không đọc được: {exc}")
+
+    if errors:
+        # Không để lại nửa bộ trong staging: caller bỏ cả thư mục này và giữ bộ cũ.
+        for path in (graph_json, graph_html, callflow_target, tree_target):
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+        raise PagesIncompleteError("; ".join(errors), warnings=errors)
+
+    return []
 
 
 def push_graph(store: GraphStore, target: Literal["neo4j", "falkordb"], uri: str, user: str | None,

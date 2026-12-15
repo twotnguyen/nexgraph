@@ -69,11 +69,51 @@ class LoadedGraph:
     graph_path: Path
     root: Path
     dropped_nodes: int = 0  # số nút bị chính sách nguồn loại khỏi view này
+    #: ``json`` = đọc tệp xuất; ``sqlite`` = dựng tương đương từ SQLite khi JSON cũ/mất (F2).
+    source: str = "json"
 
 
 def graph_json_path(project: Path, *, out_dir: Path | None = None) -> Path:
     """Vị trí NexGraph lưu `graph.json` kiểu vendor (`<out_dir>/graph.json` cho `app_dir`, mặc định `<project>/.nexgraph/graph.json`)."""
     return (Path(out_dir) / GRAPH_JSON_NAME) if out_dir is not None else (Path(project) / OUT_DIR_NAME / GRAPH_JSON_NAME)
+
+
+def loaded_graph_from_store(store: Any, project_root: Path, graph_path: Path, *, compute_drop: Any = None) -> LoadedGraph | None:
+    """F2: dựng ``LoadedGraph`` tương đương Graphify **từ SQLite** khi ``graph.json`` cũ hoặc mất.
+
+    Cùng hệ ID ``id_graphify`` và cùng thuộc tính nút/cạnh mà bản xuất JSON dùng, nên 8 tool
+    ``vendor_text`` giữ nguyên định dạng phản hồi mà vẫn thấy dữ liệu vừa refresh.
+    """
+    from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
+
+    bg = build_nx(store, Scope(), id_mode="graphify")
+    if bg.G.number_of_nodes() == 0:
+        return None
+    for _, data in bg.G.nodes(data=True):
+        data["community_name"] = bg.labels.get(data.get("community"))
+        if data.get("kind") == "document":
+            # Graphify phân biệt heading/page; SQLite gộp cả hai thành `document`. Nút trang có nhãn
+            # trùng tên tệp; heading còn lại — đủ để `get_section` đọc đúng đoạn Markdown trên đĩa.
+            source = str(data.get("source_file") or "")
+            name = source.rsplit("/", 1)[-1]
+            data["node_kind"] = "page" if str(data.get("label") or "") in (name, source) else "heading"
+    run = store.last_completed_run()
+    if run and run[1]:
+        bg.G.graph["_built_at_commit"] = run[1]
+    drop = set(compute_drop(bg.G)) if compute_drop is not None else set()
+    G = bg.G
+    communities = bg.communities
+    if drop:
+        import networkx as nx
+
+        G = nx.subgraph_view(bg.G, filter_node=lambda node: node not in drop)
+        G.graph = {k: v for k, v in bg.G.graph.items() if k not in _VENDOR_CACHE_KEYS}
+        communities = {cid: [node for node in members if node in G] for cid, members in bg.communities.items()}
+        communities = {cid: members for cid, members in communities.items() if members}
+    return LoadedGraph(
+        G=G, communities=communities, graph_path=Path(graph_path), root=Path(project_root).resolve(),
+        dropped_nodes=len(drop), source="sqlite",
+    )
 
 
 class GraphView:

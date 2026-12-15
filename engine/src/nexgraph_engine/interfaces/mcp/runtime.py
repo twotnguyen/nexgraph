@@ -30,6 +30,8 @@ WRITES_MEMORY = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idemp
 
 #: Chốt "tra đồ thị trước" cho tool tệp (tương đương `graphify hook-guard [--strict]` cho agent ngoài).
 FILE_GUARD_MODES = ("off", "nudge", "strict")
+#: F2: mốc engine ghi khi `graph.json` không còn khớp SQLite sau refresh cấu trúc.
+GRAPH_JSON_STALE_MARKER = ".graph.json.stale"
 FILE_GUARD_NUDGE = (
     "NexGraph: phiên này chưa tra đồ thị. `query_graph` (câu hỏi tự do), `get_context` (đoạn mã liên quan "
     "nhất), `search` hoặc `find` chỉ ra tệp và dòng cần xem, ít token hơn đọc hay grep tệp thô."
@@ -113,6 +115,8 @@ class McpRuntime:
         # Trạng thái của một tiến trình MCP (một agent): đã tra đồ thị chưa, đã chặn tool tệp lần nào chưa.
         self.guard_state: dict[str, bool] = {"consulted": False, "denied": False}
         self._pid_cache: list[str] = []
+        # F2: view dựng từ SQLite khi `graph.json` cũ/mất, cache theo (lần chạy, chính sách nguồn).
+        self._sqlite_view: tuple[tuple, graphify_view.LoadedGraph] | None = None
 
     @property
     def storage_dir(self) -> Path | None:
@@ -195,7 +199,11 @@ class McpRuntime:
             raise ToolError("project_path chỉ nhận thư mục của dự án đang mở")
 
     def vendor_view(self, project_path: str | None) -> graphify_view.LoadedGraph | None:
-        """Đồ thị `graph.json` của dự án hiện tại (`.nexgraph/` hoặc `app_dir`); None khi chưa có hoặc dựng bằng đường nhóm (P4)."""
+        """Đồ thị vendor của dự án hiện tại (`.nexgraph/` hoặc `app_dir`).
+
+        None khi dựng bằng đường nhóm (P4), khi chưa có dữ liệu. F2: nếu `graph.json` cũ/mất mà SQLite
+        đã có dữ liệu mới hơn, trả view dựng tương đương từ SQLite thay vì dữ liệu cũ.
+        """
         from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 
         project_root = self.root_resolved
@@ -212,11 +220,51 @@ class McpRuntime:
             graph_real.relative_to(allowed_base)
         except (OSError, RuntimeError, ValueError):
             return None
+        out = out_dir if out_dir is not None else project_root / graphify_view.OUT_DIR_NAME
+        policy, key = self.source_policy(project_root)
+        if (out / GRAPH_JSON_STALE_MARKER).is_file() or not graph_path.is_file():
+            fresh = self._sqlite_vendor_view(project_root, graph_path, policy, key, out_dir)
+            if fresh is not None:
+                return fresh
+            if not graph_path.is_file():
+                return None
         view = graphify_view.view_for(project_root, out_dir=out_dir)
         if view.get() is None:
             return None
-        policy, key = self.source_policy(project_root)
         return view.policy_view(key, lambda graph: blocked_nodes(graph, policy))
+
+    def _sqlite_vendor_view(self, project_root: Path, graph_path: Path, policy: Any, key: tuple,
+                            out_dir: Path | None) -> graphify_view.LoadedGraph | None:
+        """F2: dựng view Graphify tương đương từ SQLite; cache theo lần ghi cuối + chính sách nguồn."""
+        from nexgraph_engine.indexing.index.pipeline_state import GRAPHIFY, built_pipeline
+
+        try:
+            conn = open_graph_db(self.graph_db, read_only=True)
+        except (sqlite3.Error, OSError):
+            return None
+        try:
+            store = GraphStore(conn)
+            if not store.has_published_graph():
+                return None
+            # Đồ thị dựng bằng đường nhóm phải giữ nguyên hành vi SQLite/JSON của NexGraph (P4).
+            if built_pipeline(store, project_root, out_dir=out_dir) != GRAPHIFY:
+                return None
+            row = conn.execute(
+                "SELECT max(ma_lan) FROM lan_lap_chi_muc WHERE trang_thai = 'hoan_tat'"
+            ).fetchone()
+            run_key = row[0] if row is not None else None
+            cache_key = (run_key, key)
+            if self._sqlite_view is not None and self._sqlite_view[0] == cache_key:
+                return self._sqlite_view[1]
+            entry = graphify_view.loaded_graph_from_store(
+                store, project_root, graph_path,
+                compute_drop=lambda graph: blocked_nodes(graph, policy),
+            )
+            if entry is not None:
+                self._sqlite_view = (cache_key, entry)
+            return entry
+        finally:
+            conn.close()
 
     def vendor_text(self, tool_name: str, arguments: dict, project_path: str | None) -> str | None:
         """Văn bản của tool vendor đã đổi tên hiển thị; None để rơi về hành vi SQLite của NexGraph (P4)."""

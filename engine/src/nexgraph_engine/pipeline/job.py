@@ -156,13 +156,19 @@ def build_database_schema_safely(
 
 
 def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
-    """Công bố nguyên tử các tệp HTML/JSON/manifest/cache từ thư mục staging sang `out_dir` sau `publish_stage` (BUG-06)."""
+    """Công bố nguyên tử các tệp HTML/JSON/manifest/cache từ thư mục staging sang `out_dir` sau `publish_stage` (BUG-06).
+
+    F3: không xoá tệp cũ để tạo một bộ thiếu; thiếu trang nào thì giữ bản cũ của trang đó và ghi mốc
+    `.pages.stale` để UI cảnh báo, còn bộ đầy đủ thì xoá mốc cũ.
+    """
     stage = Path(stage_dir)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     entries = sorted(stage.iterdir(), key=lambda p: p.name)
     staged_callflows: set[str] = set()
     has_tree = False
+    has_graph_json = False
+    has_graph_html = False
     for entry in entries:
         if entry.is_symlink():
             continue
@@ -174,6 +180,10 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
                 staged_callflows.add(entry.name)
             elif entry.name == "GRAPH_TREE.html":
                 has_tree = True
+            elif entry.name == "graph.json":
+                has_graph_json = True
+            elif entry.name == "graph.html":
+                has_graph_html = True
             os.replace(entry, dest)
         elif entry.is_dir():
             if dest.exists():
@@ -185,14 +195,22 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
                     shutil.rmtree(backup, ignore_errors=True)
             else:
                 os.replace(entry, dest)
+    from nexgraph_engine.pipeline.pages import clear_pages_stale, mark_pages_stale
+    from nexgraph_engine.pipeline.refresh import clear_graph_json_stale
+
+    complete = has_tree and has_graph_json and has_graph_html and bool(staged_callflows)
     if staged_callflows:
         for stale in out.glob("*-callflow.html"):
             if stale.name not in staged_callflows and not stale.is_symlink():
                 stale.unlink(missing_ok=True)
-    if not has_tree:
-        stale_tree = out / "GRAPH_TREE.html"
-        if not stale_tree.is_symlink():
-            stale_tree.unlink(missing_ok=True)
+    if not has_tree and not (out / "GRAPH_TREE.html").is_file():
+        mark_pages_stale(out, "Pipeline Graphify không dựng GRAPH_TREE.html")
+    if has_graph_json:
+        clear_graph_json_stale(out)
+    if complete:
+        clear_pages_stale(out)
+    elif not has_tree or not staged_callflows:
+        mark_pages_stale(out, "Bộ trang Graphify chưa đầy đủ")
 
 
 def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,

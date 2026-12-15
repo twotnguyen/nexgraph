@@ -3,6 +3,7 @@ tuỳ chọn 'Tương thích Graphify', ép bằng NEXGRAPH_PIPELINE hai chiều
 không trộn ID khi đổi đường dựng."""
 from __future__ import annotations
 
+import json
 import shutil
 import time
 from pathlib import Path
@@ -187,6 +188,43 @@ def test_p1_pre_upgrade_graphify_build_is_stale_and_never_mixes_node_ids(api, tm
     assert "app_greet#function" not in ids_new
     stats_new = api.get(f"/v1/projects/{pid}/stats").json()
     assert stats_new["stale"] is False and not stats_new.get("pipeline_mismatch"), stats_new
+
+
+def test_f1_missing_graph_json_keeps_graphify_refresh_and_rebuilds_export(api, tmp_path, monkeypatch):
+    """F1: mất graph.json không kéo refresh về legacy; dựng lại JSON và không trộn ID."""
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = tmp_path / "compat_missing_json"
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    pid = api.open(root)["project_id"]
+    job = _index_with(api, pid, {"graphify_compat": True})
+    assert job["state"] == "done" and job["result"]["pipeline"] == "graphify", job
+    out = root / ".nexgraph"
+    ids_before = _node_ids(root)
+    assert REPOSITORY_ID not in ids_before
+    assert "app_greet#function" in ids_before
+    (out / "graph.json").unlink()
+    assert not (out / "graph.json").exists()
+
+    app_py = root / "app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef added_without_json():\n    return 5\n", encoding="utf-8")
+    ref = api.post(f"/v1/projects/{pid}/refresh").json()
+    assert ref["status"] == "ok" and ref["pipeline"] == "graphify", ref
+    assert (out / "graph.json").is_file(), "refresh Graphify phải dựng lại graph.json khi tệp xuất bị mất"
+    ids_after = _node_ids(root)
+    assert REPOSITORY_ID not in ids_after, "không được ghi ID legacy vào graph Graphify"
+    assert "app_greet#function" in ids_after
+    assert any("added_without_json" in nid for nid in ids_after), ids_after
+    exported = json.loads((out / "graph.json").read_text(encoding="utf-8"))
+    json_ids = {str(node.get("id")) for node in exported.get("nodes", [])}
+    assert "app_greet" in json_ids, json_ids
+    assert not any(nid.endswith("#function") for nid in json_ids), "JSON dựng lại phải dùng hệ ID Graphify"
+
+    # Đổi chế độ thật (ép legacy) → mismatch, giữ nguyên đồ thị.
+    monkeypatch.setenv("NEXGRAPH_PIPELINE", "legacy")
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef after_mode_switch():\n    return 6\n", encoding="utf-8")
+    skipped = api.post(f"/v1/projects/{pid}/refresh").json()
+    assert skipped["status"] == "skipped" and skipped["reason"] == "pipeline_mismatch", skipped
+    assert _node_ids(root) == ids_after
 
 
 def test_p1_legacy_build_opened_under_forced_graphify_is_stale_and_no_mix(api, tmp_path, monkeypatch):

@@ -138,6 +138,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
           {tr('Chỉ gồm nút mã & tài liệu')}
         </span>
       </div>
+      {status.stale && <p role="status" className="stale-banner">{vi.workspace.pagesStale}</p>}
       {isWiki && (
         <div className="graph-pages-wiki-bar">
           <label>{vi.workspace.pagesWikiPage}

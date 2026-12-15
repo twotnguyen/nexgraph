@@ -28,6 +28,12 @@ export const PAGES_DIR = '.nexgraph'
 export const GRAPH_FILE = 'graph.html'
 export const TREE_FILE = 'GRAPH_TREE.html'
 const CALLFLOW_SUFFIX = '-callflow.html'
+/** F3: con trỏ bộ trang hoàn chỉnh (thế hệ) + mốc cảnh báo bộ cũ. */
+export const PAGES_MANIFEST = 'pages.json'
+export const PAGES_STATE_DIR = '.pages'
+export const PAGES_STALE_MARKER = '.pages.stale'
+const GENERATION_NAME = /^[0-9a-f]{32}$/
+const PAGE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
 
 /** Tiền tố đường dẫn cùng nguồn phục vụ thư viện JS đóng gói trên `nxpage://<projectId>/_libs/<file>`. */
 export const LOCAL_LIBS_PREFIX = '_libs/'
@@ -113,11 +119,12 @@ export async function discoverGraphPages(root: string): Promise<GraphPagesFiles>
   try {
     realDir = await resolvePagesDir(root)
     if (!realDir) return { dir, graph: false, tree: false, callflow: null, wiki: [] }
-    names = await readdir(realDir)
+    names = await pageFamilyNames(realDir)
   } catch {
     return { dir, graph: false, tree: false, callflow: null, wiki: [] }
   }
   const callflow = names.filter((name) => name.endsWith(CALLFLOW_SUFFIX)).sort()[0] ?? null
+  const stale = await pagesAreStale(realDir)
   // W3.2: trang wiki đã xuất nằm trong thư mục con `<tên>-wiki/` của .nexgraph; chỉ liệt kê
   // tên tương đối `.html` trong thư mục thật còn neo trong .nexgraph (symlink ra ngoài → bỏ qua).
   const wiki: string[] = []
@@ -135,7 +142,58 @@ export async function discoverGraphPages(root: string): Promise<GraphPagesFiles>
     }
     wiki.sort()
   }
-  return { dir, graph: names.includes(GRAPH_FILE), tree: names.includes(TREE_FILE), callflow, wiki }
+  return { dir, graph: names.includes(GRAPH_FILE), tree: names.includes(TREE_FILE), callflow, wiki, ...(stale ? { stale: true } : {}) }
+}
+
+interface PagesFamily {
+  /** Thư mục chứa bộ trang hiện hành (thế hệ trong manifest, hoặc chính `.nexgraph`). */
+  base: string
+  names: string[]
+}
+
+/**
+ * F3: đọc `pages.json` để lấy đúng một thế hệ trang hoàn chỉnh. Manifest thiếu/hỏng (dự án cũ)
+ * thì dùng tệp cấp `<.nexgraph>/` như trước. Chỉ nhận đường dẫn thật nằm trong `.nexgraph`.
+ */
+async function readPagesFamily(realDir: string): Promise<PagesFamily> {
+  try {
+    const raw = JSON.parse(await readFile(join(realDir, PAGES_MANIFEST), 'utf8')) as {
+      version?: unknown; generation?: unknown; files?: unknown
+    }
+    if (raw.version !== 1 || typeof raw.generation !== 'string' || !GENERATION_NAME.test(raw.generation) ||
+        !Array.isArray(raw.files) || !raw.files.every((name) => typeof name === 'string' && PAGE_FILE_NAME.test(name))) {
+      throw new Error('manifest không hợp lệ')
+    }
+    const generationDir = await realpath(join(realDir, PAGES_STATE_DIR, raw.generation))
+    if (!isInside(realDir, generationDir) || generationDir === realDir) throw new Error('thế hệ ngoài .nexgraph')
+    if (!(await stat(generationDir)).isDirectory()) throw new Error('thế hệ không phải thư mục')
+    const present: string[] = []
+    for (const name of raw.files as string[]) {
+      try {
+        const file = await realpath(join(generationDir, name))
+        if (isInside(generationDir, file) && (await stat(file)).isFile()) present.push(name)
+      } catch { /* tệp thiếu trong thế hệ: bỏ qua, sẽ fallback cấp ngoài */ }
+    }
+    return { base: generationDir, names: present }
+  } catch {
+    return { base: realDir, names: await readdir(realDir) }
+  }
+}
+
+async function pageFamilyNames(realDir: string): Promise<string[]> {
+  return (await readPagesFamily(realDir)).names
+}
+
+async function pagesAreStale(realDir: string): Promise<boolean> {
+  try {
+    if ((await stat(join(realDir, PAGES_STALE_MARKER))).isFile()) return true
+  } catch { /* không có mốc */ }
+  try {
+    const raw = JSON.parse(await readFile(join(realDir, PAGES_MANIFEST), 'utf8')) as { stale?: unknown }
+    return raw.stale === true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -157,13 +215,17 @@ export async function resolveGraphPage(root: string, name: string): Promise<stri
   if (!SERVED_EXT.has(extname(name).toLowerCase())) return null
   const dir = await resolvePagesDir(root)
   if (!dir) return null
-  try {
-    const realFile = await realpath(join(dir, ...segments))
-    if (!isInside(dir, realFile)) return null
-    return (await stat(realFile)).isFile() ? realFile : null
-  } catch {
-    return null
+  // F3: tệp trang đơn đọc từ đúng thế hệ trong manifest để không trộn bộ A/B; wiki giữ cấp ngoài.
+  const family = isWikiPath ? { base: dir, names: [] as string[] } : await readPagesFamily(dir)
+  const bases = family.names.includes(name) && family.base !== dir ? [family.base, dir] : [dir, family.base]
+  for (const base of new Set(bases)) {
+    try {
+      const realFile = await realpath(join(base, ...segments))
+      if (!isInside(base, realFile)) continue
+      if ((await stat(realFile)).isFile()) return realFile
+    } catch { /* thử nguồn kế tiếp */ }
   }
+  return null
 }
 
 const SEGMENT = /(<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>)/gi

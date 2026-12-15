@@ -47,11 +47,11 @@ from nexgraph_engine.indexing.index.incremental_resolver import (
     rebind_unresolved_refs,
     record_unresolved_calls,
 )
-from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline
+from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline, is_compat_build
 from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, real_file_records
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.pipeline.applied import built_with_legacy
-from nexgraph_engine.pipeline.mode import GRAPHIFY, LEGACY, pipeline_mode
+from nexgraph_engine.pipeline.mode import LEGACY, pipeline_mode
 from nexgraph_engine.pipeline.rebrand import rebrand_exported
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node, UnresolvedRef
 from nexgraph_engine.storage.store.publication import (
@@ -65,14 +65,18 @@ from nexgraph_engine.storage.store.publication import (
 logger = logging.getLogger(__name__)
 
 GRAPH_HTML_STALE_MARKER = ".graph.html.stale"
+GRAPH_JSON_STALE_MARKER = ".graph.json.stale"
 
 
 def use_pipeline_refresh(root: Path, *, out_dir: Path | None = None) -> bool:
-    """Dự án có đồ thị pipeline (`graph.json`), không bị ép legacy (R-N3), và lần đầy đủ
-    gần nhất cũng chạy pipeline (N2-E2-legacy-mix: graph.json cũ còn lại sau một job legacy)."""
+    """Dự án có đồ thị pipeline, không bị ép legacy (R-N3), và lần đầy đủ gần nhất cũng chạy pipeline.
+
+    F1: không đòi `graph.json` phải còn trên đĩa — `refresh_pipeline` đọc/ghi thẳng SQLite và dựng lại
+    JSON khi thiếu, nên mất tệp xuất không được kéo refresh về đường legacy (trộn ID).
+    """
     out = Path(out_dir) if out_dir is not None else Path(root) / ".nexgraph"
-    return (pipeline_mode() != LEGACY and (out / "graph.json").is_file()
-            and not built_with_legacy(root, out_dir=out_dir))
+    return (pipeline_mode() != LEGACY and not built_with_legacy(root, out_dir=out_dir)
+            and ((out / "graph.json").is_file() or is_compat_build(root, out_dir=out_dir)))
 
 
 def refresh_action(store, root: Path, *, out_dir: Path | None = None) -> str:
@@ -80,6 +84,7 @@ def refresh_action(store, root: Path, *, out_dir: Path | None = None) -> str:
 
     Trả về `"graphify"`, `"legacy"`, hoặc `"pipeline_mismatch"` khi đồ thị hiện tại được dựng
     bằng đường khác với chế độ kỳ vọng (ví dụ đồ thị Graphify cũ mở ở chế độ kết hợp mặc định).
+    F1: sự tồn tại của `graph.json` không quyết định đường refresh — chỉ đường đã dựng so với kỳ vọng.
     """
     built = built_pipeline(store, root, out_dir=out_dir)
     if built is None:
@@ -87,10 +92,7 @@ def refresh_action(store, root: Path, *, out_dir: Path | None = None) -> str:
     expected = expected_pipeline(store, root, out_dir=out_dir)
     if built != expected:
         return "pipeline_mismatch"
-    out = Path(out_dir) if out_dir is not None else Path(root) / ".nexgraph"
-    if built == GRAPHIFY and (out / "graph.json").is_file():
-        return GRAPHIFY
-    return LEGACY
+    return built
 
 
 def mark_graph_html_stale(out_dir: Path) -> Path:
@@ -107,6 +109,36 @@ def is_graph_html_stale(out_dir: Path) -> bool:
     """True nếu `graph.html` chưa tồn tại hoặc đã được đánh dấu cần dựng lại theo yêu cầu."""
     out = Path(out_dir)
     return (out / GRAPH_HTML_STALE_MARKER).is_file() or not (out / "graph.html").is_file()
+
+
+def mark_graph_json_stale(out_dir: Path) -> Path:
+    """F2: đánh dấu `graph.json` không còn khớp SQLite sau refresh cấu trúc.
+
+    MCP đọc mốc này để chuyển sang view dựng từ SQLite thay vì trả dữ liệu cũ; lần dựng lại
+    JSON thành công sẽ xoá mốc.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    marker = out / GRAPH_JSON_STALE_MARKER
+    if not marker.is_symlink():
+        marker.write_text(f"{int(time.time())}\n", encoding="utf-8")
+    return marker
+
+
+def is_graph_json_stale(out_dir: Path) -> bool:
+    """True nếu `graph.json` thiếu hoặc đã bị đánh dấu cũ so với SQLite."""
+    out = Path(out_dir)
+    return (out / GRAPH_JSON_STALE_MARKER).is_file() or not (out / "graph.json").is_file()
+
+
+def clear_graph_json_stale(out_dir: Path) -> None:
+    """Xoá mốc cũ sau khi `graph.json` đã được dựng lại từ SQLite."""
+    out = Path(out_dir)
+    marker = out / GRAPH_JSON_STALE_MARKER
+    if marker.is_symlink():
+        return
+    with suppress(OSError):
+        marker.unlink(missing_ok=True)
 
 
 def ensure_graph_html(
@@ -416,9 +448,12 @@ def refresh_pipeline(
         with store.atomic():
             _touch_touched()
             store.set_last_run_commit(_git_head(root))
+        graph_warnings: list[str] = []
+        if not (out / "graph.json").is_file():
+            _rebuild_graph_json(store, out, root, graph_warnings)
         return RefreshResult(
             0, 0, 0, len(disk), round(time.perf_counter() - started, 3),
-            (), pipeline="graphify", replaced_files=0, change_kind="UNCHANGED",
+            tuple(graph_warnings), pipeline="graphify", replaced_files=0, change_kind="UNCHANGED",
         )
 
     targets = sorted([*added, *modified])
@@ -507,6 +542,15 @@ def refresh_pipeline(
             mark_graph_html_stale(out)
         except OSError:
             logger.debug("Không ghi được cờ stale cho graph.html tại %s", out, exc_info=True)
+        if (out / "graph.json").is_file():
+            # F2: JSON còn đó nhưng không còn khớp SQLite; MCP chuyển sang view SQLite và
+            # PageRebuilder sẽ dựng lại JSON nền rồi xoá mốc.
+            try:
+                mark_graph_json_stale(out)
+            except OSError:
+                logger.debug("Không ghi được cờ stale cho graph.json tại %s", out, exc_info=True)
+        else:
+            _rebuild_graph_json(store, out, root, warnings)
 
     return RefreshResult(
         added=len(added),
@@ -519,3 +563,17 @@ def refresh_pipeline(
         replaced_files=len(updated_files),
         change_kind=change_kind,
     )
+
+
+def _rebuild_graph_json(store, out: Path, root: Path, warnings: list[str]) -> None:
+    """F1: dựng lại `graph.json` từ SQLite khi tệp xuất Graphify bị mất (refresh không đọc JSON)."""
+    try:
+        from nexgraph_engine.analysis.export.run import write_pipeline_graph_json
+        write_pipeline_graph_json(store, out, root.name, id_mode="graphify", built_at_commit=_git_head(root))
+        clear_graph_json_stale(out)
+    except Exception as exc:
+        warnings.append(f"Không dựng lại được graph.json: {exc}")
+        try:
+            mark_graph_json_stale(out)
+        except OSError:
+            logger.debug("Không ghi được cờ stale cho graph.json tại %s", out, exc_info=True)

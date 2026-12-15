@@ -160,7 +160,8 @@ def test_p2_p3_debounced_rebuilder_coalesces_bursts_and_updates_pages(api, tmp_p
     assert "brand_new_debounced_fn" in (root / ".nexgraph" / "GRAPH_TREE.html").read_text(encoding="utf-8")
 
 
-def test_p3_tree_failure_removes_stale_tree_without_breaking_index(api, tmp_path, monkeypatch):
+def test_p3_tree_failure_without_complete_set_reports_not_ready(api, tmp_path, monkeypatch):
+    """F3: chưa có bộ hoàn chỉnh + dựng cây lỗi → không công bố tệp rời/trang sót lại; index SQLite vẫn xong."""
     monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
     root = _copy_sample(tmp_path, "tree_fallback_app")
     stale_tree = root / ".nexgraph" / "GRAPH_TREE.html"
@@ -174,9 +175,74 @@ def test_p3_tree_failure_removes_stale_tree_without_breaking_index(api, tmp_path
     pid = api.open(root)["project_id"]
     job = api.index(pid, timeout=60)
     assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
-    assert (root / ".nexgraph" / "graph.html").is_file()
-    assert (root / ".nexgraph" / "graph.json").is_file()
-    assert not stale_tree.exists(), "khi dựng GRAPH_TREE.html lỗi phải xoá bản cũ để desktop ẩn sạch thẻ Cây"
+    # Không công bố một bộ dở: không graph.html/graph.json/trang sót lại, nhưng SQLite truy vấn được.
+    out = root / ".nexgraph"
+    assert not (out / "graph.html").exists()
+    assert not (out / "graph.json").exists()
+    assert not stale_tree.exists(), "trang cây sót lại không được hiển thị khi chưa có bộ hoàn chỉnh"
+    assert (out / ".pages.stale").is_file()
+    conn = open_graph_db(out / "graph.db")
+    try:
+        assert GraphStore(conn).has_published_graph() is True
+        assert conn.execute("SELECT count(*) FROM nut").fetchone()[0] > 0
+    finally:
+        conn.close()
+
+
+def test_p3_tree_failure_keeps_complete_set_a_and_clears_warning_on_rebuild(api, tmp_path, monkeypatch):
+    """F3: đã có bộ A, dựng bộ B lỗi → giữ nguyên cả bốn tệp A, cảnh báo cũ; dựng lại thành công thì chuyển cả bộ."""
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = _copy_sample(tmp_path, "tree_keep_app")
+    pid = api.open(root)["project_id"]
+    job = api.index(pid, timeout=60)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+    out = root / ".nexgraph"
+    pages = ["graph.html", "graph.json", "GRAPH_TREE.html"]
+    callflows = sorted(out.glob("*-callflow.html"))
+    assert callflows, "bộ A phải có trang luồng gọi"
+    pages.append(callflows[0].name)
+    before = {name: (out / name).read_bytes() for name in pages}
+
+    import graphify.tree_html as vendor_tree
+
+    real_tree = vendor_tree.write_tree_html
+    monkeypatch.setattr(vendor_tree, "write_tree_html", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("tree boom")))
+    app_py = root / "app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef after_failed_pages_build():\n    return 7\n", encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+
+    # Dựng bộ B (có dữ liệu mới trong SQLite) nhưng cây lỗi: không công bố, giữ nguyên bộ A.
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    conn = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        failed = export_project_pages(GraphStore(conn), root, root.name)
+    finally:
+        conn.close()
+    assert failed and "GRAPH_TREE.html" in failed[0], failed
+    for name, data in before.items():
+        assert (out / name).read_bytes() == data, f"{name} bị trộn/ghi đè khi dựng bộ B lỗi"
+    assert (out / ".pages.stale").is_file()
+    conn = open_graph_db(out / "graph.db")
+    try:
+        labels = {row[0] for row in conn.execute("SELECT nhan FROM nut")}
+        assert any("after_failed_pages_build" in label for label in labels), labels
+    finally:
+        conn.close()
+
+    # Dựng lại thành công: cả bốn tệp chuyển sang bộ mới và cảnh báo biến mất.
+    monkeypatch.setattr(vendor_tree, "write_tree_html", real_tree)
+    conn = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        warnings = export_project_pages(GraphStore(conn), root, root.name)
+    finally:
+        conn.close()
+    assert warnings == []
+    assert not (out / ".pages.stale").exists()
+    data = json.loads((out / "graph.json").read_text(encoding="utf-8"))
+    labels = {str(node.get("label", "")) for node in data.get("nodes", [])}
+    assert any("after_failed_pages_build" in label for label in labels), labels
+    assert "after_failed_pages_build" in (out / "GRAPH_TREE.html").read_text(encoding="utf-8")
 
 
 def test_p2_app_dir_storage_does_not_write_pages_into_project_root(tmp_path):

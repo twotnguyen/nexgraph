@@ -1,6 +1,6 @@
 // NG-UI-1: protocol phục vụ `.nexgraph/` an toàn, thư viện cục bộ, CSP, rebrand.
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -72,6 +72,49 @@ describe('khám phá trang trong .nexgraph', () => {
     const community = await readGraphJsonCommunity(root, 7)
     expect(community?.total).toBe(4001)
     expect(community?.nodes[0]?.id).toBe('hub')
+  })
+
+  it('F3: đọc bộ trang theo manifest thế hệ thay vì trộn tệp cấp ngoài', async () => {
+    const { root, dir } = fixture()
+    const generation = 'a'.repeat(32)
+    const genDir = join(dir, '.pages', generation)
+    mkdirSync(genDir, { recursive: true })
+    writeFileSync(join(genDir, 'graph.html'), '<html><head><title>Bộ B</title></head><body>B</body></html>')
+    writeFileSync(join(genDir, 'GRAPH_TREE.html'), '<html><body>tree B</body></html>')
+    writeFileSync(join(genDir, 'demo-callflow.html'), '<html><body>flow B</body></html>')
+    writeFileSync(join(genDir, 'graph.json'), '{"nodes":[{"id":"b","label":"B"}]}')
+    writeFileSync(join(dir, 'pages.json'), JSON.stringify({
+      version: 1, generation, files: ['graph.html', 'GRAPH_TREE.html', 'demo-callflow.html', 'graph.json'], stale: false
+    }))
+    await expect(discoverGraphPages(root)).resolves.toMatchObject({
+      graph: true, tree: true, callflow: 'demo-callflow.html'
+    })
+    const page = await resolveGraphPage(root, 'graph.html')
+    expect(page).toBe(await realpath(join(genDir, 'graph.html')))
+    expect(readFileSync(page!, 'utf8')).toContain('Bộ B')
+    const jsonPage = await resolveGraphPage(root, 'graph.json')
+    expect(jsonPage).toBeTruthy()
+    expect(readFileSync(jsonPage as string, 'utf8')).toContain('"label":"B"')
+    const response = await handlePageRequest('nxpage://p1/graph.html', { roots: roots('p1', root), libsDir: libs() })
+    expect(await response.text()).toContain('Bộ B')
+  })
+
+  it('F3: manifest trỏ ra ngoài .nexgraph bị bỏ qua, quay về tệp cấp ngoài', async () => {
+    const { root, dir } = fixture()
+    const outside = mkdtempSync(join(tmpdir(), 'ng-outside-'))
+    writeFileSync(join(outside, 'graph.html'), '<html><body>outside</body></html>')
+    symlinkSync(outside, join(dir, '.pages'), 'dir')
+    writeFileSync(join(dir, 'pages.json'), JSON.stringify({ version: 1, generation: 'b'.repeat(32), files: ['graph.html'] }))
+    expect(await resolveGraphPage(root, 'graph.html')).toBe(await realpath(join(dir, 'graph.html')))
+  })
+
+  it('F3: mốc cảnh báo bộ trang cũ hiện trong trạng thái và biến mất khi dựng lại', async () => {
+    const { root, dir } = fixture()
+    writeFileSync(join(dir, '.pages.stale'), 'tree boom\n')
+    await expect(discoverGraphPages(root)).resolves.toMatchObject({ stale: true, graph: true })
+    rmSync(join(dir, '.pages.stale'))
+    const status = await discoverGraphPages(root)
+    expect(status.stale).toBeUndefined()
   })
 })
 
