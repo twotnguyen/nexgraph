@@ -246,7 +246,7 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     expect(two).toMatchObject({ format: 'mermaid-dfd', dfd_level: 2, process_id: 'proc:dir:src' })
     expect(other).not.toHaveProperty('dfd_level')
     h.dbExports.length = 0
-    for (const bad of [{ dfd_level: 3 }, { dfd_level: 2 }, { dfd_level: 0, process_id: 'proc:x' }, { dfd_level: 'a' }]) {
+    for (const bad of [{ dfd_level: 3 }, { dfd_level: 2 }, { dfd_level: 0, process_id: 'proc:x' }, { dfd_level: 'a' }, { process_id: 'proc:x' }]) {
       await expect(invoke('db:export', 'p-normal', { format: 'mermaid-dfd', ...bad })).resolves.toMatchObject({ ok: false, error: { code: 'bad_param' } })
     }
     expect(h.dbExports).toHaveLength(0)

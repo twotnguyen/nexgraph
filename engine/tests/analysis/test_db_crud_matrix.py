@@ -9,7 +9,7 @@ import pytest
 from nexgraph_engine.analysis.db import crud_matrix
 from nexgraph_engine.analysis.db.crud_matrix import get_crud_matrix
 from nexgraph_engine.analysis.export.db_crud_csv import export_crud_csv, render_crud_csv
-from nexgraph_engine.indexing.db.code_links import classify_write_ops
+from nexgraph_engine.indexing.db.code_links import classify_write_ops, classify_write_ops_for_table
 
 SCHEMA_SQL = """
 CREATE TABLE "public"."Order" ("id" TEXT PRIMARY KEY);
@@ -59,11 +59,11 @@ describe('orders', () => {
 """
 
 
-def _build(tmp_path: Path, index_project, files: dict[str, str] | None = None):
+def _build(tmp_path: Path, index_project, files: dict[str, str] | None = None, schema: str | None = None):
     root = tmp_path / "app"
     (root / "db").mkdir(parents=True)
     (root / "src").mkdir(parents=True)
-    (root / "db" / "001_schema.sql").write_text(SCHEMA_SQL, encoding="utf-8")
+    (root / "db" / "001_schema.sql").write_text(schema or SCHEMA_SQL, encoding="utf-8")
     for rel, text in (files if files is not None else {"src/order.service.ts": ORDER_SERVICE_TS}).items():
         (root / rel).write_text(text, encoding="utf-8")
     store, res, _ = index_project(root)
@@ -274,3 +274,62 @@ def test_crud_csv_has_bom_one_column_per_covered_table_and_neutralises_formulas(
     assert written.name == "shop-app-crud-matrix.csv" and result["format"] == "csv" and result["tables"] == 3
     raw = written.read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf") and b"\r\r" not in raw
+
+
+MIXED_SCHEMA = """
+CREATE TABLE "public"."cart" ("id" TEXT PRIMARY KEY);
+CREATE TABLE "public"."vendor" ("id" TEXT PRIMARY KEY);
+"""
+
+MIXED_SERVICE_TS = """\
+export class MixedOps {
+  async run() {
+    await this.prisma.cart.delete(); await this.prisma.vendor.create();
+  }
+
+  async reversed() {
+    await this.prisma.vendor.create(); await this.prisma.cart.delete();
+  }
+
+  async raw(conn: any) {
+    await conn.query("INSERT INTO cart (id) VALUES (1); DELETE FROM vendor WHERE id = 1");
+  }
+}
+"""
+
+
+def test_f4_classify_write_ops_for_table_keeps_each_table_own_operation():
+    line = "await cart.delete(); await vendor.create();"
+    assert classify_write_ops_for_table(line, "cart") == ("D",)
+    assert classify_write_ops_for_table(line, "vendor") == ("C",)
+    reversed_line = "await vendor.create(); await cart.delete();"
+    assert classify_write_ops_for_table(reversed_line, "cart") == ("D",)
+    assert classify_write_ops_for_table(reversed_line, "vendor") == ("C",)
+    # Receiver generic tin theo cạnh; receiver nêu bảng khác bị loại.
+    assert classify_write_ops_for_table("await this.client.delete();", "cart") == ("D",)
+    assert classify_write_ops_for_table("await this.prisma.vendor.create();", "cart") == ()
+    # SQL thô so đúng bảng trong câu lệnh.
+    sql = 'db.query("INSERT INTO cart (id) VALUES (1); DELETE FROM vendor WHERE id = 1")'
+    assert classify_write_ops_for_table(sql, "cart") == ("C",)
+    assert classify_write_ops_for_table(sql, "vendor") == ("D",)
+    # Chuỗi gọi xuống dòng vẫn thuộc bảng của cạnh đang xét.
+    assert classify_write_ops_for_table("      .updateMany({ data: {} })", "vendor") == ("U",)
+    # Không có bằng chứng cho bảng này thì để người gọi hiển thị W.
+    assert classify_write_ops_for_table("await other.save();", "cart") == ()
+
+
+def test_f4_crud_matrix_scopes_same_line_operations_to_their_table(tmp_path: Path, index_project):
+    store, root = _build(
+        tmp_path, index_project, {"src/mixed.service.ts": MIXED_SERVICE_TS}, schema=MIXED_SCHEMA,
+    )
+    matrix = _matrix(store, root)
+    cells = _cells(matrix)
+    assert cells[("run", "cart")] == ["D"], cells
+    assert cells[("run", "vendor")] == ["C"], cells
+    assert cells[("reversed", "cart")] == ["D"], cells
+    assert cells[("reversed", "vendor")] == ["C"], cells
+    assert cells[("raw", "cart")] == ["C"], cells
+    assert cells[("raw", "vendor")] == ["D"], cells
+    # CSV dùng chung ma trận nên cũng tách đúng bảng.
+    csv = render_crud_csv(matrix, lang="vi")
+    assert "cart" in csv and "vendor" in csv

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
-from nexgraph_engine.indexing.db.code_links import classify_write_ops
+from nexgraph_engine.indexing.db.code_links import classify_write_ops_for_table
 from nexgraph_engine.storage.store.db_store import DbStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -170,7 +170,7 @@ def get_crud_matrix(
             ops: tuple[str, ...] = ("R",)
             stats["reads"] += 1
         else:
-            ops = classify_write_ops(reader.line(rel_file, e["line"]) or "") or ("W",)
+            ops = classify_write_ops_for_table(reader.line(rel_file, e["line"]) or "", table.name) or ("W",)
             stats["writes"] += 1
             if ops == ("W",):
                 stats["unclassified_writes"] += 1

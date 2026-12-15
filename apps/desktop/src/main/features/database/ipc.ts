@@ -119,8 +119,11 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
     return api().dbDfd(pid, q.level, q.processId)
   })
   on('db:export', async (pid: string, opts?: Omit<DbExportOptions, 'out_dir'>) => {
-    const root = await rootOf(pid)
     const format: DbExportFormat = opts?.format && VALID_FORMATS.has(opts.format) ? opts.format : 'html'
+    // S5: mọi yêu cầu Mermaid DFD đều qua dfdQuery, kể cả khi chỉ có `process_id` mà thiếu mức —
+    // trả `bad_param` trước khi tra dự án/gọi engine thay vì âm thầm xuất mức 1.
+    const dfd = format === 'mermaid-dfd' ? dfdQuery(opts?.dfd_level, opts?.process_id) : null
+    const root = await rootOf(pid)
     const theme: DbExportTheme = opts?.theme && VALID_THEMES.has(opts.theme) ? opts.theme : 'light'
     const lang: 'vi' | 'en' = opts?.lang === 'en' ? 'en' : 'vi'
     const outDir = resolveDbExportDir(root, pid, dataDir)
@@ -128,8 +131,6 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
     const group = opts?.group && VALID_GROUPS.has(opts.group) ? { group: opts.group } : {}
     // `flow_id`/`full` chỉ đi kèm `mermaid-seq` và chỉ khi hợp lệ (mã luồng là số nguyên dương).
     const flow = format === 'mermaid-seq' && isFlowId(opts?.flow_id) ? { flow_id: opts.flow_id, ...(opts.full === true ? { full: true } : {}) } : {}
-    // `dfd_level`/`process_id` chỉ đi kèm `mermaid-dfd`; mức ngoài 0..2 hoặc mức 2 thiếu tiến trình là lỗi, không đoán.
-    const dfd = format === 'mermaid-dfd' && opts?.dfd_level !== undefined ? dfdQuery(opts.dfd_level, opts.process_id) : null
     const dfdBody = dfd && dfd.level !== 1 ? { dfd_level: dfd.level, ...(dfd.processId ? { process_id: dfd.processId } : {}) } : {}
     return api().dbExport(pid, { format, theme, out_dir: outDir, lang, ...group, ...flow, ...dfdBody })
   })

@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from nexgraph_engine.analysis.flows.query import _display_label, _owners_by_pk
-from nexgraph_engine.indexing.db.code_links import classify_write_ops
+from nexgraph_engine.indexing.db.code_links import classify_write_ops_for_table
 from nexgraph_engine.storage.store.db_store import DbStore
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -178,7 +178,12 @@ def write_ops(ctx: Context, access: Access) -> tuple[str, ...]:
         return ("R",)
     if access.subtype == "migrates_table":
         return ()
-    return classify_write_ops(ctx.reader.line(access.file, access.line) or "") or ("W",)
+    table = ctx.tables.get(access.table_id) or {}
+    label = str(table.get("label") or "")
+    if not label:
+        # Ngữ cảnh tối giản (test/DFD dựng tay) không có bảng đầy đủ: lấy tên bảng từ id `db:<schema>.<tên>`.
+        label = access.table_id.removeprefix("db:").rsplit(".", 1)[-1]
+    return classify_write_ops_for_table(ctx.reader.line(access.file, access.line) or "", label) or ("W",)
 
 
 def _sorted_ops(ops: set[str]) -> list[str]:
@@ -203,7 +208,7 @@ def summarize_flow(ctx: Context, flow: Flow) -> dict[str, Any] | None:
         "file": flow.entry_file,
         "line": flow.entry_line,
         "block": flow.block,
-        "steps": flow.step_count,
+        "steps": len(steps),
         "access_steps": len({s.pk for s, _ in hits}),
         "tables": list(dict.fromkeys(a.table_id for _, a in hits)),
         "reads": sum(1 for _, a in hits if a.subtype == "reads_table"),
@@ -342,7 +347,8 @@ def _flatten(ctx: Context, nodes: dict[int, _Node], keep: set[int], entry: int) 
     def walk(pk: int) -> None:
         for _line, _order, kind, payload in _events(ctx, nodes, keep, pk):
             if kind == "call":
-                out.append({"kind": "call", "src": pk, "dst": payload, "collapsed": 0})
+                # F7: `src` là người gọi thật (dùng cho tệp:dòng bằng chứng), `anchor` chỉ để vẽ mũi tên.
+                out.append({"kind": "call", "src": pk, "actual": pk, "dst": payload, "collapsed": 0})
                 walk(payload)
             else:
                 out.append({"kind": payload["kind"], "src": pk, "access": payload})
@@ -387,6 +393,8 @@ def get_access_flow(
     result["flow"] = summary
     result["stats"]["steps_total"] = len(steps)
     result["stats"]["access_steps"] = len(with_access)
+    # F8: bước bị SourcePolicy loại khác với bước chỉ thu gọn/ẩn để vẽ (messages_hidden, collapsed).
+    result["stats"]["steps_filtered"] = max(0, flow.step_count - len(steps))
     return result
 
 
@@ -429,7 +437,7 @@ def _compose(ctx: Context, nodes: dict[int, _Node], flow: Flow, raw: list[dict[s
             if not kept(m["dst"]):
                 continue  # lời gọi vào lifeline bị ẩn: được tính vào "N bước" của mũi tên tới lifeline còn hiện bên dưới
             src, hops = anchor(m["dst"])
-            messages.append({"kind": "call", "src": src, "dst": m["dst"], "collapsed": hops})
+            messages.append({"kind": "call", "src": src, "actual": m.get("actual", m["src"]), "dst": m["dst"], "collapsed": hops})
         else:
             if not kept(m["src"]):
                 hidden_messages += 1
@@ -472,7 +480,8 @@ def _render(
             src = code_lifeline(m["src"])
             dst = code_lifeline(m["dst"])
             callee = nodes[m["dst"]]
-            caller = nodes[m["src"]]
+            # F7: tệp của người gọi thật, không phải lifeline neo mũi tên ở chế độ gọn.
+            caller = nodes[m.get("actual", m["src"])]
             out_msgs.append(
                 {"kind": "call", "from": src, "to": dst, "label": callee.label, "table": None, "table_label": None, "ops": [],
                  "file": caller.file, "line": callee.call_line, "collapsed": m["collapsed"],

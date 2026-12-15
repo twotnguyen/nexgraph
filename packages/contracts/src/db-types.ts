@@ -486,6 +486,8 @@ export interface DbAccessFlowDetail {
     tables: number
     steps_total: number
     access_steps: number
+    /** Số bước bị SourcePolicy loại khỏi luồng (khác với bước chỉ ẩn/thu gọn để vẽ). */
+    steps_filtered?: number
   }
 }
 

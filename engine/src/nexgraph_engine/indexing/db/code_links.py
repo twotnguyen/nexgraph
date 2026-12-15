@@ -531,25 +531,45 @@ _DELEGATE_ASSIGN_RE = re.compile(
     r"\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*"
     r"\s*\[\s*(?P<idx>(?:this\s*\.\s*)?[A-Za-z_$][\w$]*)\s*\]"
 )
-# Hằng chuỗi đứng ở đầu dòng (không thụt): `const CART_MODEL = 'cartItem'`, `export const MODELS = { cart: 'cartItem' }`, `enum M { Cart = 'cart' }`.
+# Hằng chuỗi đứng ở đầu dòng (không thụt): `const CART_MODEL = 'cartItem'`, `export const MODELS = { cart: 'cartItem' }`.
+# F6: chỉ nhận `const` (không nhận `let`/`var` có thể gán lại) và cả biểu thức phải là MỘT chuỗi literal —
+# `'cart' + suffix`, `'cart'.toUpperCase()`, `getModel()` đều không khớp vì còn ký tự sau dấu nháy đóng.
+_STRING_LITERAL = r"""(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)"""
 _TOP_CONST_RE = re.compile(
-    r"""^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)""",
+    rf"""^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{{\n]{{0,80}})?=\s*"""
+    rf"""{_STRING_LITERAL}\s*(?:as\s+const\s*)?;?[ \t]*(?://[^\n]*)?$""",
     re.M,
 )
 _TOP_OBJECT_RE = re.compile(
-    r"^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*\{(?P<body>[^{}]{0,2000})\}",
+    r"^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}\n]{0,80})?=\s*\{(?P<body>[^{}]{0,2000})\}",
     re.M | re.S,
 )
-_ENUM_RE = re.compile(r"^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+(?P<name>[A-Za-z_$][\w$]*)\s*\{(?P<body>[^{}]{0,2000})\}", re.M | re.S)
-_ENTRY_RE = re.compile(r"""(?P<key>[A-Za-z_$][\w$]*)\s*[:=]\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)""")
+_ENUM_RE = re.compile(r"^[ \t]*(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+(?P<name>[A-Za-z_$][\w$]*)\s*\{(?P<body>[^{}]{0,2000})\}", re.M | re.S)
 # Trường chuỗi của lớp: `readonly model = 'cart'`, `model: string = 'cart'`, `this.model = 'cart'` trong constructor; và `static NAME = 'cart'`.
+# F6: neo cuối dòng để `'cart' + x` / `'cart'.trim()` không bị nhận như một literal đơn.
 _INSTANCE_MEMBER_RE = re.compile(
-    r"""^[ \t]*(?:(?:public|private|protected|readonly|override)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*;?[ \t]*$""",
+    r"""^[ \t]*(?:(?:public|private|protected|readonly|override)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*(?:as\s+const\s*)?;?[ \t]*(?://[^\n]*)?$""",
     re.M,
 )
-_THIS_LITERAL_RE = re.compile(r"""\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)""")
+# F5: trường lớp trỏ tới hằng (`private readonly model = CART`) — giải bằng cùng cơ chế hằng của `super(...)`.
+_INSTANCE_MEMBER_REF_RE = re.compile(
+    r"""^[ \t]*(?:(?:public|private|protected|readonly|override)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*"""
+    r"""(?P<ref>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*;?[ \t]*(?://[^\n]*)?$""",
+    re.M,
+)
+_THIS_LITERAL_RE = re.compile(
+    r"""\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*"""
+    r"""(?:as\s+const\s*)?(?=[;,)\]}]|\s*(?://|$))""",
+    re.M,
+)
+_THIS_REF_RE = re.compile(
+    r"""\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?P<ref>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)"""
+    r"""\s*(?=[;,)\]}]|\s*(?://|$))""",
+    re.M,
+)
 _STATIC_MEMBER_RE = re.compile(
-    r"""\bstatic\s+(?:readonly\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)"""
+    r"""\bstatic\s+(?:readonly\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*(?:as\s+const\s*)?;?[ \t]*(?://[^\n]*)?$""",
+    re.M,
 )
 _THIS_ACCESS_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*\.\s*(?P<op>[A-Za-z_][\w$]*)\s*\(")
 _THIS_TAIL_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*$")
@@ -571,6 +591,7 @@ class _ClassFacts:
     file: str
     getters: dict[str, str | None]  # delegate của lớp (getter hoặc thuộc tính gán) -> trường chỉ mục `[this.<trường>]` (None: tham số)
     fields: dict[str, str]  # trường chuỗi của lớp (`readonly model = 'cart'`)
+    field_refs: dict[str, str]  # trường trỏ tới hằng (`private readonly model = CART`) — F5
     statics: dict[str, str]  # `<Lớp>.<TÊN>` -> chuỗi, cho `static readonly MODEL = 'cart'`
     own_members: frozenset[str]
     calls: tuple[tuple[str, str, int], ...]  # (accessor, subtype, dòng) của `this.<accessor>.<thao tác>(`
@@ -609,8 +630,54 @@ def _class_span(class_spans: Sequence[_CodeSymbolSpan], name: str, header_line: 
     return best
 
 
+#: Giá trị đánh dấu một tên/hằng xuất hiện với nhiều giá trị trong cùng tệp (F6: không đoán).
+_AMBIGUOUS = "\x00ambiguous"
+
+
 def _member_strings(text: str, rx: re.Pattern[str]) -> dict[str, str]:
-    return {m.group("name"): m.group("val") for m in rx.finditer(text)}
+    """`name` -> literal, hoặc `_AMBIGUOUS` khi cùng tên có hai giá trị khác nhau (F6)."""
+    out: dict[str, str] = {}
+    for m in rx.finditer(text):
+        name, value = m.group("name"), m.group("val")
+        if name in out and out[name] != value:
+            out[name] = _AMBIGUOUS
+        else:
+            out[name] = value
+    return out
+
+
+def _put_entry(out: dict[str, str], key: str, value: str) -> None:
+    if key in out and out[key] != value:
+        out[key] = _AMBIGUOUS
+    else:
+        out[key] = value
+
+
+def _literal_entries(body: str, separator: str) -> dict[str, str]:
+    """Các mục `KEY <sep> 'literal'` trọn vẹn; mục có biểu thức (`'cart' + x`, `pick()`) bị bỏ (F6)."""
+    out: dict[str, str] = {}
+    for chunk in body.split(separator):
+        m = re.fullmatch(r"\s*(?P<key>[A-Za-z_$][\w$]*)\s*[:=]\s*(?P<q>['\"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*(?:as\s+const\s*)?", chunk)
+        if m is not None:
+            _put_entry(out, m.group("key"), m.group("val"))
+        elif ":" in chunk or "=" in chunk:
+            key = re.match(r"\s*(?P<key>[A-Za-z_$][\w$]*)", chunk)
+            if key is not None:
+                # Mục có mặt nhưng giá trị không xác định: giữ tên là mơ hồ, không lấy tiền tố literal.
+                _put_entry(out, key.group("key"), _AMBIGUOUS)
+    return out
+
+
+def _member_refs(text: str, rx: re.Pattern[str]) -> dict[str, str]:
+    """`name` -> biểu thức tham chiếu thuần (không gọi hàm); trùng tên khác giá trị -> `_AMBIGUOUS`."""
+    out: dict[str, str] = {}
+    for m in rx.finditer(text):
+        name, ref = m.group("name"), re.sub(r"\s+", "", m.group("ref"))
+        if name in out and out[name] != ref:
+            out[name] = _AMBIGUOUS
+        else:
+            out[name] = ref
+    return out
 
 
 def _delegate_members(body: str) -> dict[str, str | None]:
@@ -629,14 +696,18 @@ def _delegate_members(body: str) -> dict[str, str | None]:
 
 
 def _collect_string_constants(text: str) -> dict[str, str]:
-    """Hằng chuỗi cấp tệp: `NAME` -> chuỗi, và `OBJ.khoá` / `ENUM.thành_viên` -> chuỗi."""
+    """Hằng chuỗi cấp tệp: `NAME` -> chuỗi, và `OBJ.khoá` / `ENUM.thành_viên` -> chuỗi.
+
+    F6: chỉ nhận giá trị literal trọn vẹn; tên trùng giá trị khác trong cùng tệp được đánh dấu
+    `_AMBIGUOUS` để bước liên kết không chọn đại một giá trị.
+    """
     if "'" not in text and '"' not in text:
         return {}
     out = _member_strings(text, _TOP_CONST_RE)
-    for rx in (_TOP_OBJECT_RE, _ENUM_RE):
+    for rx, sep in ((_TOP_OBJECT_RE, ","), (_ENUM_RE, ",")):
         for m in rx.finditer(text):
-            for e in _ENTRY_RE.finditer(m.group("body")):
-                out[f"{m.group('name')}.{e.group('key')}"] = e.group("val")
+            for key, value in _literal_entries(m.group("body"), sep).items():
+                _put_entry(out, f"{m.group('name')}.{key}", value)
     return out
 
 
@@ -683,13 +754,14 @@ def _collect_class_facts(
             else:
                 refs.append(re.sub(r"\s+", "", sup.group("ref")))
         fields = {**_member_strings(body, _INSTANCE_MEMBER_RE), **_member_strings(body, _THIS_LITERAL_RE)}
+        field_refs = {**_member_refs(body, _INSTANCE_MEMBER_REF_RE), **_member_refs(body, _THIS_REF_RE)}
         statics = {f"{name}.{k}": v for k, v in _member_strings(body, _STATIC_MEMBER_RE).items()}
 
         own: frozenset[str] = frozenset()
         calls: list[tuple[str, str, int]] = []
         # Chỉ quét các lời gọi khi lớp có nguồn cho model (khai báo, hằng hoặc trường chuỗi) và có nơi để lấy delegate
         # (lớp nền, hoặc chính lớp có getter delegate): phần lớn lớp không thoả nên không tốn thêm việc.
-        if (base is not None or getters) and (models or refs or fields):
+        if (base is not None or getters) and (models or refs or fields or field_refs):
             own = frozenset(g.group("name") for rx in (_OWN_MEMBER_RE, _OWN_ASSIGN_RE) for g in rx.finditer(body))
             for lineno in range(first, last + 1):
                 line_text = lines[lineno - 1]
@@ -707,7 +779,7 @@ def _collect_class_facts(
                     if subtype is not None and tail is not None:
                         calls.append((tail.group("acc"), subtype, lineno))
         # Mọi lớp đều được ghi lại (kể cả lớp trơn): để biết lớp nền có nằm trong dự án hay là thư viện bên ngoài.
-        out.append(_ClassFacts(name, base, tuple(models), tuple(refs), rel_path, getters, fields, statics, own, tuple(calls)))
+        out.append(_ClassFacts(name, base, tuple(models), tuple(refs), rel_path, getters, fields, field_refs, statics, own, tuple(calls)))
     return out
 
 
@@ -738,6 +810,24 @@ def _inherited_delegate_getters(cf: _ClassFacts, by_name: dict[str, list[_ClassF
         if not frontier:
             break
     return getters, external_root
+
+
+def _resolve_field_model(
+    cf: _ClassFacts, field: str, consts_by_file: dict[str, dict[str, str]], global_consts: dict[str, set[str]]
+) -> str | None:
+    """F5: model của trường lớp dùng getter nền, giải literal hoặc hằng tham chiếu (cùng quy tắc `super(...)`)."""
+    literal = cf.fields.get(field)
+    if literal is not None:
+        return None if literal == _AMBIGUOUS else literal
+    ref = cf.field_refs.get(field)
+    if ref is None:
+        return None
+    enum = _MODEL_NAME_ENUM_RE.match(ref)
+    value: str | None = enum.group("model") if enum is not None else consts_by_file.get(cf.file, {}).get(ref)
+    if value is None:
+        values = global_consts.get(ref)
+        value = next(iter(values)) if values is not None and len(values) == 1 else None
+    return None if value == _AMBIGUOUS else value
 
 
 def _resolve_declared_model(
@@ -791,7 +881,10 @@ def _link_shared_service_refs(
             if acc not in accessors or (acc in cf.own_members and acc not in cf.getters):
                 continue
             field = accessors[acc]
-            model = declared or (cf.fields.get(field) if field is not None and not (cf.models or cf.refs) else None)
+            model = declared or (
+                _resolve_field_model(cf, field, consts, global_consts)
+                if field is not None and not (cf.models or cf.refs) else None
+            )
             if model is None:
                 continue
             refs, _ = _lookup_accessor(index, model, True)
@@ -887,6 +980,7 @@ def classify_write_ops(line_text: str) -> tuple[str, ...]:
 
     Nhận cả chuỗi gọi xuống dòng (`.create(` đứng đầu dòng), SQL thô (`INSERT INTO`, `UPDATE ... SET`, `DELETE FROM`,
     `TRUNCATE`) và `AddAsync`/`Remove` của EF. `SaveChanges` không phân loại được nên không sinh chữ cái.
+    Hàm này chỉ dùng cho một dòng độc lập; truy vấn theo bảng phải dùng `classify_write_ops_for_table`.
     """
     letters: set[str] = set()
     for m in _METHOD_CALL_RE.finditer(line_text):
@@ -898,4 +992,86 @@ def classify_write_ops(line_text: str) -> tuple[str, ...]:
     for pattern in (_SQL_WRITE_RE, _SQL_UPDATE_RE):
         for m in pattern.finditer(line_text):
             letters.add(_sql_write_letter(m.group(0)))
+    return tuple(c for c in "CUD" if c in letters)
+
+
+# F4: cùng một dòng có thể ghi nhiều bảng (`cart.delete(); vendor.create()`); chữ cái phải theo đúng
+# bảng của cạnh REFERENCES. Receiver generic (client/prisma/tx…) không nêu bảng nên tin theo cạnh.
+_CALL_RECEIVER_RE = re.compile(
+    r"(?P<recv>(?:this\s*\.\s*)?[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*(?P<op>[A-Za-z_]\w*)\s*\("
+)
+_DOTNET_RECEIVER_RE = re.compile(
+    r"(?:(?P<recv>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*)?(?P<op>AddAsync|RemoveRange|Remove)\s*\("
+)
+_GENERIC_RECEIVERS = frozenset({
+    "this", "prisma", "prismaservice", "client", "delegate", "tx", "transaction", "db", "database",
+    "repo", "repository", "model", "ctx", "context", "conn", "connection", "session", "knex",
+    "sequelize", "manager", "datasource", "store", "em", "entitymanager",
+})
+
+
+def _identifier_key(name: str) -> str:
+    """Chuẩn hoá tên bảng/receiver để so khớp: bỏ dấu, chữ thường và quy về số ít (orders → order)."""
+    key = re.sub(r"[^a-z0-9]", "", name.lower())
+    if key.endswith("ies") and len(key) > 3:
+        return f"{key[:-3]}y"
+    if key.endswith(("ches", "shes", "xes", "zes", "ses")) and len(key) > 3:
+        return key[:-2]
+    if key.endswith("s") and not key.endswith("ss") and len(key) > 4:
+        return key[:-1]
+    return key
+
+
+def _receiver_keys(part: str) -> set[str]:
+    """Khoá so khớp của một đoạn receiver, kể cả khi đeo hậu tố accessor (`orderRepository` → `order`)."""
+    key = _identifier_key(part)
+    keys = {key}
+    for suffix in ("repository", "repo", "model", "service", "client"):
+        if key.endswith(suffix) and len(key) > len(suffix):
+            keys.add(_identifier_key(key[: -len(suffix)]))
+    return keys
+
+
+def _receiver_matches_table(receiver: str, table: str) -> bool:
+    target = _identifier_key(table)
+    return any(target in _receiver_keys(part) for part in re.split(r"\s*\.\s*", receiver) if part)
+
+
+def _receiver_is_generic(receiver: str) -> bool:
+    parts = [_identifier_key(part) for part in re.split(r"\s*\.\s*", receiver) if part]
+    return not parts or all(part in _GENERIC_RECEIVERS for part in parts)
+
+
+def _sql_table_matches(captured: str | None, table: str) -> bool:
+    return captured is not None and _identifier_key(captured) == _identifier_key(table)
+
+
+def classify_write_ops_for_table(line_text: str, table: str) -> tuple[str, ...]:
+    """F4: chữ cái `C/U/D` của riêng `table` trên dòng bằng chứng; rỗng để người gọi hiển thị `W`.
+
+    Lời gọi có receiver nêu bảng khác (`vendor.create()` khi xét bảng Cart) bị loại; receiver generic
+    (`this.client`, `tx`, `db`) chỉ nhận khi không nêu bảng nào khác. SQL thô so đúng bảng
+    trong câu lệnh; chuỗi gọi xuống dòng (`.updateMany(`) thuộc bảng của cạnh đang xét.
+    """
+    letters: set[str] = set()
+    for m in _CALL_RECEIVER_RE.finditer(line_text):
+        letter = _OP_LETTER.get(m.group("op"))
+        if letter is None:
+            continue
+        receiver = m.group("recv")
+        if _receiver_is_generic(receiver) or _receiver_matches_table(receiver, table):
+            letters.add(letter)
+    head = _HEAD_OP_RE.match(line_text)
+    if head is not None:
+        letter = _OP_LETTER.get(head.group("op"))
+        if letter is not None:
+            letters.add(letter)
+    for m in _DOTNET_RECEIVER_RE.finditer(line_text):
+        receiver = m.group("recv")
+        if receiver is None or _receiver_is_generic(receiver) or _receiver_matches_table(receiver, table):
+            letters.add(_DOTNET_LETTER[m.group("op")])
+    for pattern in (_SQL_WRITE_RE, _SQL_UPDATE_RE):
+        for m in pattern.finditer(line_text):
+            if _sql_table_matches(m.group("tbl"), table):
+                letters.add(_sql_write_letter(m.group(0)))
     return tuple(c for c in "CUD" if c in letters)

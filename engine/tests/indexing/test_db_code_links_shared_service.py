@@ -621,3 +621,68 @@ def test_class_that_assigns_its_own_delegate_in_the_constructor(tmp_path: Path, 
     store = _build(tmp_path, index_project, {"src/c.ts": own})
 
     assert _refs(store, "Cart") == {("reads_table", "list", _line(own, "this.db.findMany("))}
+
+
+# ---- F5: trường lớp trỏ tới hằng; F6: chỉ nhận literal xác định --------------------------------------
+
+
+def test_f5_class_field_referencing_a_literal_constant_resolves(tmp_path: Path, index_project):
+    const = "const CART = 'cart';\n"
+    svc = _svc("export class A extends PrismaBaseService {", "", "  private readonly model = CART;\n")
+    text = const + svc
+    store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": text})
+    assert _refs(store, "Cart") == {("reads_table", "list", _line(text, "findMany"))}
+
+
+def test_f5_field_constant_must_be_unique_and_the_indexed_field(tmp_path: Path, index_project):
+    # Cùng tên hằng nhưng hai giá trị trong hai tệp: không đoán (lớp không định nghĩa hằng cục bộ).
+    first = "export const CART = 'cart';\n"
+    second = "export const CART = 'vendor';\n"
+    ambiguous = _svc("export class A extends PrismaBaseService {", "", "  private readonly model = CART;\n")
+    # Sai trường: getter nền chỉ đọc [this.model], không phải [this.collection].
+    wrong_field = "const CART = 'cart';\n" + _svc(
+        "export class B extends PrismaBaseService {", "", "  private readonly collection = CART;\n"
+    )
+    # Không có delegate (không kế thừa lớp nền) → không nối.
+    no_delegate = "const CART = 'cart';\n" + _svc("export class C {", "", "  private readonly model = CART;\n")
+    # Biểu thức tính lúc chạy: không đoán.
+    expression = "const CART = 'cart';\n" + _svc(
+        "export class D extends PrismaBaseService {", "", "  private readonly model = CART + suffix;\n"
+    )
+    store = _build(
+        tmp_path, index_project,
+        {"src/base.ts": BASE_TS, "src/a.ts": ambiguous, "src/const1.ts": first, "src/const2.ts": second,
+         "src/c.ts": wrong_field, "src/d.ts": no_delegate, "src/e.ts": expression},
+    )
+    assert _refs(store, "Cart") == set()
+    assert _refs(store, "Vendor") == set()
+
+
+def test_f6_only_complete_literal_constants_are_resolved(tmp_path: Path, index_project):
+    concat = "const MODEL = 'cart' + suffix;\n" + _svc("export class A extends PrismaBaseService {", "super(p, MODEL);")
+    mutable_let = "let MODEL = 'cart';\n" + _svc("export class B extends PrismaBaseService {", "super(p, MODEL);")
+    mutable_var = "var MODEL = 'cart';\n" + _svc("export class C extends PrismaBaseService {", "super(p, MODEL);")
+    call = "const MODEL = 'cart'.toUpperCase();\n" + _svc("export class D extends PrismaBaseService {", "super(p, MODEL);")
+    object_concat = "export const MODELS = { cart: 'cart' + suffix };\n" + _svc(
+        "export class E extends PrismaBaseService {", "super(p, MODELS.cart);"
+    )
+    enum_concat = "enum Key { Cart = 'cart' + suffix }\n" + _svc(
+        "export class F extends PrismaBaseService {", "super(p, Key.Cart);"
+    )
+    duplicate = "const MODEL = 'cart';\nconst MODEL = 'vendor';\n" + _svc(
+        "export class G extends PrismaBaseService {", "super(p, MODEL);"
+    )
+    store = _build(
+        tmp_path, index_project,
+        {"src/base.ts": BASE_TS, "src/a.ts": concat, "src/b.ts": mutable_let, "src/c.ts": mutable_var,
+         "src/d.ts": call, "src/e.ts": object_concat, "src/f.ts": enum_concat, "src/g.ts": duplicate},
+    )
+    # Không lớp nào được nối nhầm sang Cart/Vendor.
+    assert _refs(store, "Cart") == set()
+    assert _refs(store, "Vendor") == set()
+
+
+def test_f6_complete_literal_with_as_const_still_resolves(tmp_path: Path, index_project):
+    svc = "const CART = 'cart' as const;\n" + _svc("export class A extends PrismaBaseService {", "super(p, CART);")
+    store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": svc})
+    assert _refs(store, "Cart") == {("reads_table", "list", _line(svc, "findMany"))}

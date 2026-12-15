@@ -285,6 +285,16 @@ def test_write_ops_uses_evidence_line_and_falls_back_to_w(tmp_path):
     def acc(subtype: str, line: int | None, file: str | None = "w.py") -> Access:
         return Access("db:public.orders", subtype, file, line, "EXTRACTED", 1.0)
 
+    mixed = Context(
+        {"db:public.orders": {"label": "orders"}, "db:public.customers": {"label": "customers"}},
+        {}, [], _LineReader(tmp_path), set(),
+    )
+    (tmp_path / "mixed.py").write_text("cart.delete(); vendor.create()\n", encoding="utf-8")
+    cart = Access("db:public.cart", "writes_table", "mixed.py", 1, "EXTRACTED", 1.0)
+    vendor = Access("db:public.vendor", "writes_table", "mixed.py", 1, "EXTRACTED", 1.0)
+    assert write_ops(mixed, cart) == ("D",)
+    assert write_ops(mixed, vendor) == ("C",)
+
     assert write_ops(ctx, acc("reads_table", 1)) == ("R",)
     assert write_ops(ctx, acc("writes_table", 1)) == ("D",)
     assert write_ops(ctx, acc("writes_table", 2)) == ("W",)  # dòng không nhận ra → W
@@ -454,3 +464,106 @@ def test_list_is_ordered_by_criticality_and_cut_at_the_cap(tmp_path, index_proje
     # Phần bị cắt chỉ là danh sách hiển thị: số liệu và bảng vẫn tính mọi luồng chạm bảng.
     assert cut["stats"]["flows_with_access"] == 3
     assert {t["label"] for t in cut["tables"]} == {"orders", "customers"}
+
+
+def test_f7_collapsed_call_keeps_the_real_caller_file_and_line(tmp_path: Path, index_project):
+    root = long_chain_project(tmp_path, depth=6, tables=1)
+    store, _, _ = index_project(root)
+    flow_id = list_access_flows(store, root)["flows"][0]["id"]
+    compact = get_access_flow(store, root, flow_id)
+    full = get_access_flow(store, root, flow_id, full=True)
+    assert compact is not None and full is not None
+
+    def call_to(detail: dict, label: str) -> dict:
+        return next(m for m in detail["messages"] if m["kind"] == "call" and m["label"] == label)
+
+    compact_step5 = call_to(compact, "step5()")
+    full_step5 = call_to(full, "step5()")
+    assert (compact_step5["file"], compact_step5["line"]) == ("src/m4.py", 5)
+    assert (compact_step5["file"], compact_step5["line"]) == (full_step5["file"], full_step5["line"])
+    assert compact_step5["collapsed"] >= 1
+    # Giới hạn hiển thị không đổi.
+    assert len(compact["lifelines"]) <= MAX_LIFELINES and len(compact["messages"]) <= MAX_MESSAGES
+
+
+BRANCH_SCHEMA = """
+CREATE TABLE public.orders (id uuid PRIMARY KEY);
+"""
+
+BRANCH_APP = """\
+from fastapi import FastAPI
+from branch_a import from_a
+from branch_b import from_b
+
+app = FastAPI()
+
+
+@app.get("/both")
+def both():
+    return from_a() + from_b()
+"""
+
+BRANCH_A = """\
+from repo_a import delete_orders
+
+
+def from_a():
+    return delete_orders()
+"""
+
+BRANCH_B = """\
+from repo_b import read_orders
+
+
+def from_b():
+    return read_orders()
+"""
+
+BRANCH_REPO_A = """\
+def delete_orders(conn=None):
+    conn.execute("DELETE FROM orders")
+"""
+
+BRANCH_REPO_B = """\
+def read_orders(conn=None):
+    return conn.execute("SELECT id FROM orders").fetchall()
+"""
+
+
+def branch_project(tmp_path: Path) -> Path:
+    root = tmp_path / "branches"
+    for sub in ("db", "src"):
+        (root / sub).mkdir(parents=True)
+    (root / "db" / "schema.sql").write_text(BRANCH_SCHEMA, encoding="utf-8")
+    (root / "src" / "app.py").write_text(BRANCH_APP, encoding="utf-8")
+    (root / "src" / "branch_a.py").write_text(BRANCH_A, encoding="utf-8")
+    (root / "src" / "branch_b.py").write_text(BRANCH_B, encoding="utf-8")
+    (root / "src" / "repo_a.py").write_text(BRANCH_REPO_A, encoding="utf-8")
+    (root / "src" / "repo_b.py").write_text(BRANCH_REPO_B, encoding="utf-8")
+    return root
+
+
+def test_f8_summary_and_detail_share_the_post_policy_step_set(tmp_path: Path, index_project):
+    root = branch_project(tmp_path)
+    store, _, _ = index_project(root)
+    flow_id = list_access_flows(store, root)["flows"][0]["id"]
+    def blocked(path: str) -> bool:
+        return path not in {"src/branch_a.py", "src/repo_a.py"}
+
+    detail = get_access_flow(store, root, flow_id, keep_file=blocked)
+    assert detail is not None
+    # Nhánh bị quyền loại không còn nhưng nhánh còn lại vẫn truy cập DB.
+    assert detail["flow"]["tables"] == ["db:public.orders"]
+    assert detail["flow"]["steps"] == detail["stats"]["steps_total"]
+    assert detail["stats"]["steps_filtered"] > 0
+    # Bước chỉ thu gọn/ẩn để vẽ nằm ở messages_hidden, không trộn vào steps_filtered.
+    assert detail["stats"]["messages_hidden"] >= 0
+
+    listing = list_access_flows(store, root, keep_file=blocked)
+    summary = next(f for f in listing["flows"] if f["id"] == flow_id)
+    assert summary["steps"] == detail["stats"]["steps_total"]
+
+    # Chặn nốt nhánh còn lại → luồng biến mất thay vì hiện số bước ảo.
+    assert get_access_flow(store, root, flow_id, keep_file=lambda p: p not in {
+        "src/branch_a.py", "src/repo_a.py", "src/branch_b.py", "src/repo_b.py",
+    }) is None
