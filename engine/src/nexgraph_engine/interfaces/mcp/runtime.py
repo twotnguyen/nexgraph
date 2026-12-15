@@ -222,45 +222,82 @@ class McpRuntime:
             return None
         out = out_dir if out_dir is not None else project_root / graphify_view.OUT_DIR_NAME
         policy, key = self.source_policy(project_root)
-        if (out / GRAPH_JSON_STALE_MARKER).is_file() or not graph_path.is_file():
+        stale_marker = (out / GRAPH_JSON_STALE_MARKER).is_file()
+        json_exists = graph_path.is_file()
+        from nexgraph_engine.indexing.index.pipeline_state import is_compat_build
+
+        compat = is_compat_build(project_root, out_dir=out_dir)
+        if stale_marker or (compat and not json_exists):
+            # F2: JSON cũ/mất của dự án Graphify thì chỉ nguồn SQLite mới được coi là đúng.
+            # Không rơi về đọc JSON cũ khi không mở/xác thực được SQLite.
             fresh = self._sqlite_vendor_view(
-                project_root, graph_path, policy, key, out_dir, graph_json_exists=graph_path.is_file()
+                project_root, graph_path, policy, key, out_dir,
+                graph_json_exists=json_exists, require_fresh=True,
             )
-            if fresh is not None:
-                return fresh
-            if not graph_path.is_file():
-                return None
+            if fresh is None:
+                raise ToolError("Không xác nhận được dữ liệu đồ thị mới từ SQLite")
+            return fresh
+        if not json_exists:
+            return None
         view = graphify_view.view_for(project_root, out_dir=out_dir)
         if view.get() is None:
+            if compat:
+                fresh = self._sqlite_vendor_view(
+                    project_root, graph_path, policy, key, out_dir,
+                    graph_json_exists=True, require_fresh=True,
+                )
+                if fresh is not None:
+                    return fresh
             return None
         return view.policy_view(key, lambda graph: blocked_nodes(graph, policy))
 
+    def _db_fingerprint(self) -> tuple:
+        """Dấu vân tay tệp SQLite (kể cả WAL) để cache không dùng lại view cũ khi CSDL được dựng lại."""
+        parts: list[tuple[int, int] | None] = []
+        for suffix in ("", "-wal"):
+            try:
+                st = Path(f"{self.graph_db}{suffix}").stat()
+                parts.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                parts.append(None)
+        return tuple(parts)
+
     def _sqlite_vendor_view(self, project_root: Path, graph_path: Path, policy: Any, key: tuple,
-                            out_dir: Path | None, *, graph_json_exists: bool) -> graphify_view.LoadedGraph | None:
-        """F2: dựng view Graphify tương đương từ SQLite; cache theo lần ghi cuối + chính sách nguồn."""
+                            out_dir: Path | None, *, graph_json_exists: bool,
+                            require_fresh: bool) -> graphify_view.LoadedGraph | None:
+        """F2: dựng view Graphify tương đương từ SQLite; cache theo CSDL + lần chạy + chính sách nguồn."""
         from nexgraph_engine.indexing.index.pipeline_state import GRAPHIFY, built_pipeline, is_compat_build
+
+        def unavailable(reason: str) -> None:
+            if require_fresh:
+                raise ToolError(f"Không xác nhận được dữ liệu đồ thị mới từ SQLite: {reason}")
 
         # Không có graph.json và cũng không có mốc compat: đồ thị có thể do đường nhóm/hand-seed dựng —
         # giữ nguyên hành vi SQLite JSON của NexGraph (P4), không tự nhận là Graphify chỉ vì có nút.
         if not graph_json_exists and not is_compat_build(project_root, out_dir=out_dir):
+            unavailable("chưa có graph.json hoặc mốc compat")
             return None
 
+        fingerprint = self._db_fingerprint()
         try:
             conn = open_graph_db(self.graph_db, read_only=True)
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error, OSError) as exc:
+            unavailable(f"không mở được CSDL ({type(exc).__name__}: {exc})")
             return None
         try:
             store = GraphStore(conn)
             if not store.has_published_graph():
+                unavailable("CSDL chưa có đồ thị công bố")
                 return None
             # Đồ thị dựng bằng đường nhóm phải giữ nguyên hành vi SQLite/JSON của NexGraph (P4).
             if built_pipeline(store, project_root, out_dir=out_dir) != GRAPHIFY:
+                unavailable("đường dựng CSDL không phải Graphify")
                 return None
             row = conn.execute(
                 "SELECT max(ma_lan) FROM lan_lap_chi_muc WHERE trang_thai = 'hoan_tat'"
             ).fetchone()
             run_key = row[0] if row is not None else None
-            cache_key = (run_key, key)
+            cache_key = (fingerprint, run_key, key)
             if self._sqlite_view is not None and self._sqlite_view[0] == cache_key:
                 return self._sqlite_view[1]
             entry = graphify_view.loaded_graph_from_store(
@@ -270,6 +307,9 @@ class McpRuntime:
             if entry is not None:
                 self._sqlite_view = (cache_key, entry)
             return entry
+        except (sqlite3.Error, OSError) as exc:
+            unavailable(f"lỗi đọc CSDL ({type(exc).__name__}: {exc})")
+            return None
         finally:
             conn.close()
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import time
 from pathlib import Path
 
@@ -193,3 +194,296 @@ def test_f2_legacy_build_ignores_graph_json_even_when_present(api, tmp_path, mon
     server = build_server(root, tmp_path / "appdata")
     stats = payload(call(server, "graph_stats", {}))
     assert "nodes_by_kind" in stats and "Nodes:" not in json.dumps(stats)
+
+
+def _index_body(api, pid: str, body: dict | None = None, timeout: float = 180.0) -> dict:
+    r = api.post(f"/v1/projects/{pid}/index", json=body) if body is not None else api.post(f"/v1/projects/{pid}/index")
+    assert r.status_code == 202, r.text
+    job_id = r.json()["job_id"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = api.get(f"/v1/jobs/{job_id}").json()
+        if job["state"] in ("done", "error", "cancelled"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} quá thời gian")
+
+
+def _wait_for(predicate, timeout: float = 12.0, interval: float = 0.05) -> None:
+    deadline = time.monotonic() + timeout
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return
+        except Exception as exc:  # noqa: BLE001 - file có thể đang được thay nguyên tử
+            last_error = exc
+        time.sleep(interval)
+    raise AssertionError(f"quá thời gian chờ điều kiện ({last_error})")
+
+
+def _desktop_snapshot(root: Path) -> dict:
+    out = root / ".nexgraph"
+    manifest = json.loads((out / "pages.json").read_text(encoding="utf-8"))
+    generation_dir = out / ".pages" / manifest["generation"]
+    data = json.loads((generation_dir / "graph.json").read_text(encoding="utf-8"))
+    return {
+        "generation": manifest["generation"],
+        "labels": [str(node.get("label", "")) for node in data.get("nodes", [])],
+        "stale": (out / ".pages.stale").is_file(),
+        "json_stale": (out / ".graph.json.stale").is_file(),
+        "files": sorted(p.name for p in generation_dir.iterdir()),
+    }
+
+
+def _has_label(labels: list[str], symbol: str) -> bool:
+    return any(symbol in label for label in labels)
+
+
+def _max_run_id(root: Path) -> int:
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        return int(conn.execute("SELECT max(ma_lan) FROM lan_lap_chi_muc").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _sqlite_ids_for_symbol(root: Path, symbol: str) -> list[str]:
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        return [str(row[0]) for row in conn.execute("SELECT id_nut FROM nut WHERE nhan LIKE ?", (f"%{symbol}%",))]
+    finally:
+        conn.close()
+
+
+def _mcp_sees_symbol(server, root: Path, symbol: str) -> bool:
+    result = call(server, "get_node", {"label": symbol})
+    if not result.isError:
+        text = result.content[0].text
+        if f"Node: {symbol}" in text:
+            return True
+        if text.startswith("{"):
+            data = json.loads(text)
+            if isinstance(data, dict) and symbol in str(data.get("label", "")):
+                return True
+    for node_id in _sqlite_ids_for_symbol(root, symbol):
+        r2 = call(server, "get_node", {"node_id": node_id})
+        if r2.isError:
+            continue
+        try:
+            data = json.loads(r2.content[0].text)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and symbol in str(data.get("label", "")):
+            return True
+    return False
+
+
+def test_f2_sqlite_error_returns_clear_error_instead_of_stale_json_and_recovers(api, tmp_path, monkeypatch):
+    """F2: không mở/xác thực được SQLite thì báo lỗi rõ ràng, không trả kết quả âm giả từ JSON cũ."""
+    import nexgraph_engine.interfaces.mcp.runtime as runtime_mod
+
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = tmp_path / "compat_sqlite_failure"
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    pid = api.open(root)["project_id"]
+    job = _index_compat(api, pid)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "graphify", job
+    api.app.state.services.pages.debounce_seconds = 60.0
+    server = build_server(root, tmp_path / "appdata")
+    app_py = root / "app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef after_break_symbol():\n    return 21\n", encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    assert (root / ".nexgraph" / ".graph.json.stale").is_file()
+    assert _mcp_sees_symbol(server, root, "after_break_symbol")
+
+    real_open = runtime_mod.open_graph_db
+
+    def broken_open(*_args, **_kwargs):
+        raise sqlite3.OperationalError("mô phỏng SQLite bị khóa")
+
+    monkeypatch.setattr(runtime_mod, "open_graph_db", broken_open)
+    failed = call(server, "get_node", {"label": "after_break_symbol"})
+    assert failed.isError is True, failed.content[0].text
+    assert "SQLite" in failed.content[0].text or "xác nhận" in failed.content[0].text, failed.content[0].text
+    assert "No node matching" not in failed.content[0].text
+    stats_failed = call(server, "graph_stats", {})
+    assert stats_failed.isError is True, stats_failed.content[0].text
+
+    monkeypatch.setattr(runtime_mod, "open_graph_db", real_open)
+    recovered = call(server, "get_node", {"label": "after_break_symbol"})
+    assert recovered.isError is False and "Node: after_break_symbol" in recovered.content[0].text
+
+
+def test_f3_f2_integration_same_mcp_session_pipeline_switch_and_publish_failure(api, tmp_path, monkeypatch):
+    """F3+F2: một phiên MCP, legacy → Graphify → legacy, refresh/full index và công bố lỗi."""
+    import nexgraph_engine.analysis.export.run as export_run
+
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = tmp_path / "switch_pipeline"
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    pid = api.open(root)["project_id"]
+    services = api.app.state.services
+    services.pages.debounce_seconds = 0.05
+    app_py = root / "app.py"
+    base_text = app_py.read_text(encoding="utf-8")
+    app_py.write_text(base_text + "\n\ndef legacy_symbol():\n    return 1\n", encoding="utf-8")
+
+    job = _index_body(api, pid)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+    server = build_server(root, tmp_path / "appdata")
+    snap = _desktop_snapshot(root)
+    assert not snap["stale"] and not snap["json_stale"]
+    assert _has_label(snap["labels"], "legacy_symbol"), snap["labels"]
+    assert _mcp_sees_symbol(server, root, "legacy_symbol")
+
+    # Chuyển legacy → Graphify (full index): desktop qua manifest và MCP cùng thấy ký hiệu mới.
+    app_py.write_text(app_py.read_text(encoding="utf-8").replace("legacy_symbol", "graphify_symbol"), encoding="utf-8")
+    job = _index_body(api, pid, {"graphify_compat": True})
+    assert job["state"] == "done" and job["result"]["pipeline"] == "graphify", job
+    snap = _desktop_snapshot(root)
+    assert _has_label(snap["labels"], "graphify_symbol") and not _has_label(snap["labels"], "legacy_symbol"), snap["labels"]
+    assert not snap["stale"] and not snap["json_stale"]
+    assert _mcp_sees_symbol(server, root, "graphify_symbol") and not _mcp_sees_symbol(server, root, "legacy_symbol")
+    first_full_run = _max_run_id(root)
+
+    # Refresh Graphify rồi để PageRebuilder công bố bộ trang mới ở nền.
+    generation_before = snap["generation"]
+    app_py.write_text(app_py.read_text(encoding="utf-8").replace("graphify_symbol", "refresh_symbol"), encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    _wait_for(lambda: (
+        (s := _desktop_snapshot(root))["generation"] != generation_before
+        and not s["stale"] and not s["json_stale"] and _has_label(s["labels"], "refresh_symbol")
+    ))
+    assert _mcp_sees_symbol(server, root, "refresh_symbol") and not _mcp_sees_symbol(server, root, "graphify_symbol")
+    assert _max_run_id(root) > first_full_run
+
+    # Full index Graphify lần nữa (số lượt index trong SQLite có thể trùng lại): MCP cùng tiến trình vẫn tươi.
+    app_py.write_text(app_py.read_text(encoding="utf-8").replace("refresh_symbol", "final_symbol"), encoding="utf-8")
+    job = _index_body(api, pid, {"graphify_compat": True})
+    assert job["state"] == "done" and job["result"]["pipeline"] == "graphify", job
+    snap = _desktop_snapshot(root)
+    assert _has_label(snap["labels"], "final_symbol") and not _has_label(snap["labels"], "refresh_symbol"), snap["labels"]
+    assert not snap["stale"] and not snap["json_stale"]
+    assert _mcp_sees_symbol(server, root, "final_symbol") and not _mcp_sees_symbol(server, root, "refresh_symbol")
+    assert _max_run_id(root) > first_full_run
+
+    # Công bố lỗi: desktop giữ bộ cũ + cảnh báo; MCP vẫn thấy dữ liệu SQLite mới.
+    real_write = export_run.write_pipeline_pages
+
+    def fail_pages(*_args, **_kwargs):
+        raise RuntimeError("mô phỏng dựng trang lỗi")
+
+    monkeypatch.setattr(export_run, "write_pipeline_pages", fail_pages)
+    app_py.write_text(app_py.read_text(encoding="utf-8").replace("final_symbol", "error_symbol"), encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    _wait_for(lambda: (root / ".nexgraph" / ".pages.stale").is_file())
+    snap = _desktop_snapshot(root)
+    assert snap["stale"]
+    assert _has_label(snap["labels"], "final_symbol") and not _has_label(snap["labels"], "error_symbol"), snap["labels"]
+    assert _mcp_sees_symbol(server, root, "error_symbol") and not _mcp_sees_symbol(server, root, "final_symbol")
+
+    monkeypatch.setattr(export_run, "write_pipeline_pages", real_write)
+    services.pages.schedule(pid)
+    _wait_for(lambda: (
+        (s := _desktop_snapshot(root))["stale"] is False
+        and _has_label(s["labels"], "error_symbol") and not s["json_stale"]
+    ))
+    assert _mcp_sees_symbol(server, root, "error_symbol")
+
+    # Quay lại legacy: MCP dùng JSON SQLite của đường nhóm, desktop theo manifest mới.
+    app_py.write_text(app_py.read_text(encoding="utf-8").replace("error_symbol", "back_legacy_symbol"), encoding="utf-8")
+    job = _index_body(api, pid, {"graphify_compat": False})
+    assert job["state"] == "done" and job["result"]["pipeline"] == "legacy", job
+    snap = _desktop_snapshot(root)
+    assert _has_label(snap["labels"], "back_legacy_symbol") and not _has_label(snap["labels"], "error_symbol"), snap["labels"]
+    assert not snap["stale"] and not snap["json_stale"]
+    assert _mcp_sees_symbol(server, root, "back_legacy_symbol") and not _mcp_sees_symbol(server, root, "error_symbol")
+    stats = payload(call(server, "graph_stats", {}))
+    assert isinstance(stats, dict) and "nodes_by_kind" in stats
+
+
+def test_f2_f3_top_level_json_copy_failure_keeps_sqlite_view_and_marker(api, tmp_path, monkeypatch):
+    """F2+F3: manifest đã sang bộ B nhưng bản sao graph.json cấp ngoài lỗi → MCP vẫn dùng SQLite mới."""
+    import nexgraph_engine.pipeline.pages as pages_mod
+
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = tmp_path / "copy_failure"
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    pid = api.open(root)["project_id"]
+    job = _index_compat(api, pid)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "graphify", job
+    api.app.state.services.pages.debounce_seconds = 60.0
+    server = build_server(root, tmp_path / "appdata")
+    out = root / ".nexgraph"
+    old_json = (out / "graph.json").read_bytes()
+    old_generation = _desktop_snapshot(root)["generation"]
+    app_py = root / "app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef copy_fail_symbol():\n    return 31\n", encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+
+    real_one = pages_mod._one_file
+
+    def fail_json(src: Path, dest: Path) -> None:
+        if dest.name == "graph.json":
+            raise OSError("lỗi cập nhật bản sao JSON")
+        real_one(src, dest)
+
+    monkeypatch.setattr(pages_mod, "_one_file", fail_json)
+    conn = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        warnings = export_project_pages(GraphStore(conn), root, root.name, id_mode="graphify")
+    finally:
+        conn.close()
+    assert warnings
+    assert _desktop_snapshot(root)["generation"] != old_generation
+    assert (out / ".graph.json.stale").is_file()
+    assert (out / "graph.json").read_bytes() == old_json
+    # Cùng server MCP: bản sao JSON cấp ngoài còn cũ nhưng SQLite đã mới và marker stale còn đó.
+    assert _mcp_sees_symbol(server, root, "copy_fail_symbol")
+
+    monkeypatch.setattr(pages_mod, "_one_file", real_one)
+    conn = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        assert export_project_pages(GraphStore(conn), root, root.name, id_mode="graphify") == []
+    finally:
+        conn.close()
+    assert not (out / ".graph.json.stale").exists()
+    assert b"copy_fail_symbol" in (out / "graph.json").read_bytes()
+    assert _mcp_sees_symbol(server, root, "copy_fail_symbol")
+
+
+def test_f2_cache_invalidates_when_sqlite_changes_with_same_run_id(api, tmp_path, monkeypatch):
+    """F2: cache SQLite không chỉ dựa vào số lượt index — dữ liệu đổi cùng ma_lan vẫn phải thấy mới."""
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = tmp_path / "same_run_cache"
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    pid = api.open(root)["project_id"]
+    job = _index_compat(api, pid)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "graphify", job
+    api.app.state.services.pages.debounce_seconds = 60.0
+    server = build_server(root, tmp_path / "appdata")
+    app_py = root / "app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef cache_symbol():\n    return 41\n", encoding="utf-8")
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    assert (root / ".nexgraph" / ".graph.json.stale").is_file()
+    assert _mcp_sees_symbol(server, root, "cache_symbol")
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        run_before = int(conn.execute("SELECT max(ma_lan) FROM lan_lap_chi_muc").fetchone()[0])
+    finally:
+        conn.close()
+    # Đổi dữ liệu trực tiếp trong SQLite nhưng giữ nguyên số lượt index (mô phỏng CSDL dựng lại trùng ma_lan).
+    conn = open_graph_db(root / ".nexgraph" / "graph.db")
+    try:
+        conn.execute("UPDATE nut SET nhan = 'changed_same_run' WHERE nhan LIKE '%cache_symbol%'")
+        conn.commit()
+    finally:
+        conn.close()
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        assert int(conn.execute("SELECT max(ma_lan) FROM lan_lap_chi_muc").fetchone()[0]) == run_before
+    finally:
+        conn.close()
+    assert _mcp_sees_symbol(server, root, "changed_same_run")
+    assert not _mcp_sees_symbol(server, root, "cache_symbol")
