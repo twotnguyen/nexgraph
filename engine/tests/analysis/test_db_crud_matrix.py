@@ -335,3 +335,95 @@ def test_f4_crud_matrix_scopes_same_line_operations_to_their_table(tmp_path: Pat
     # CSV dùng chung ma trận nên cũng tách đúng bảng.
     csv = render_crud_csv(matrix, lang="vi")
     assert "cart" in csv and "vendor" in csv
+
+
+F4_DELEGATE_SCHEMA = """
+CREATE TABLE "public"."cart" ("id" TEXT PRIMARY KEY);
+CREATE TABLE "public"."vendor" ("id" TEXT PRIMARY KEY);
+"""
+
+F4_BASE_TS = """\
+export class PrismaBaseService {
+  protected readonly model: string;
+  constructor(protected readonly prismaService: any, model?: string) { this.model = model ?? this.model; }
+  get client() { return this.prismaService[this.model]; }
+}
+"""
+
+F4_DELEGATE_TS = """\
+import { Controller, Post } from '@nestjs/common';
+export const MODELS = { cart: 'cart', vendor: 'vendor' } as const;
+
+@Controller('mixed')
+export class MixedController extends PrismaBaseService {
+  constructor(p: any) { super(p, MODELS.cart); }
+
+  @Post('/mixed')
+  async mixed() {
+    return this.runMixed();
+  }
+
+  async runMixed() {
+    await Promise.all([this.client.delete({}), prisma.vendor.create({})]);
+  }
+
+  @Post('/reversed')
+  async reversed() {
+    return this.runReversed();
+  }
+
+  async runReversed() {
+    await Promise.all([prisma.vendor.create({}), this.client.delete({})]);
+  }
+}
+"""
+
+
+def test_f4_delegate_operation_not_attributed_to_explicit_other_table(tmp_path: Path, index_project):
+    store, root = _build(
+        tmp_path, index_project,
+        {"src/base.ts": F4_BASE_TS, "src/mixed.controller.ts": F4_DELEGATE_TS},
+        schema=F4_DELEGATE_SCHEMA,
+    )
+    line = "await Promise.all([this.client.delete({}), prisma.vendor.create({})])"
+    assert classify_write_ops_for_table(line, "vendor", edge_score=0.8) == ("C",)
+    assert classify_write_ops_for_table(line, "cart", edge_score=0.6) == ("D",)
+    reversed_line = "await Promise.all([prisma.vendor.create({}), this.client.delete({})])"
+    assert classify_write_ops_for_table(reversed_line, "vendor", edge_score=0.8) == ("C",)
+    assert classify_write_ops_for_table(reversed_line, "cart", edge_score=0.6) == ("D",)
+    # Thiếu bằng chứng edge delegate (không có điểm thấp) thì không lan generic sang bảng khác.
+    assert classify_write_ops_for_table(line, "vendor", edge_score=None) == ("C",)
+    assert classify_write_ops_for_table(line, "cart", edge_score=0.8) == ()
+
+    matrix = _matrix(store, root)
+    cells = _cells(matrix)
+    assert cells[("runMixed", "cart")] == ["D"], cells
+    assert cells[("runMixed", "vendor")] == ["C"], cells
+    assert cells[("runReversed", "cart")] == ["D"], cells
+    assert cells[("runReversed", "vendor")] == ["C"], cells
+    csv = render_crud_csv(matrix, lang="vi")
+    assert "cart" in csv and "vendor" in csv
+
+    # CRUD/CSV ở trên; Sequence/DFD/Mermaid dùng chung kết quả thao tác theo bảng.
+    from nexgraph_engine.analysis.db.access_flows import get_access_flow, list_access_flows
+    from nexgraph_engine.analysis.db.dfd import build_dfd
+    from nexgraph_engine.analysis.export.db_flow_mermaid import render_dfd_mermaid, render_sequence_mermaid
+
+    listing = list_access_flows(store, root)
+    flows = {f["name"]: f for f in listing["flows"]}
+    assert {"mixed", "reversed"} <= set(flows), flows
+    for name in ("mixed", "reversed"):
+        detail = get_access_flow(store, root, flows[name]["id"])
+        assert detail is not None
+        writes = {
+            str(message["table_label"]): message["ops"]
+            for message in detail["messages"] if message["kind"] == "write"
+        }
+        assert writes == {"cart": ["D"], "vendor": ["C"]}, (name, writes)
+        assert "D" in render_sequence_mermaid(detail, lang="vi")
+    dfd = build_dfd(store, root)
+    ops_by_store = {(item["store"], item["direction"]): item["ops"] for item in dfd["flows"]}
+    assert ops_by_store[("db:public.cart", "write")] == ["D"], ops_by_store
+    assert ops_by_store[("db:public.vendor", "write")] == ["C"], ops_by_store
+    mermaid = render_dfd_mermaid(dfd, lang="vi")
+    assert "cart" in mermaid and "vendor" in mermaid

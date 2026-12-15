@@ -686,3 +686,70 @@ def test_f6_complete_literal_with_as_const_still_resolves(tmp_path: Path, index_
     svc = "const CART = 'cart' as const;\n" + _svc("export class A extends PrismaBaseService {", "super(p, CART);")
     store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": svc})
     assert _refs(store, "Cart") == {("reads_table", "list", _line(svc, "findMany"))}
+
+
+# ---- Vòng 2: biểu thức động kéo dài sang dòng sau (F6) và hằng cục bộ che tên tệp khác (F5) ----------
+
+
+def test_f6_dynamic_expression_continuing_on_next_line_is_not_resolved(tmp_path: Path, index_project):
+    # Hằng top-level trải hai dòng: `const MODEL = 'cart'\n  + suffix`
+    const_multiline = "const MODEL = 'cart'\n  + suffix;\n" + _svc(
+        "export class A extends PrismaBaseService {", "super(p, MODEL);"
+    )
+    # Trường lớp trải hai dòng: `private readonly model = MODEL\n    + suffix`
+    field_multiline = "const MODEL = 'cart';\n" + _svc(
+        "export class B extends PrismaBaseService {", "",
+        "  private readonly model = MODEL\n    + suffix;\n",
+    )
+    call_var = "const MODEL = getModel();\n" + _svc("export class C extends PrismaBaseService {", "super(p, MODEL);")
+    store = _build(
+        tmp_path, index_project,
+        {"src/base.ts": BASE_TS, "src/a.ts": const_multiline, "src/b.ts": field_multiline, "src/c.ts": call_var},
+    )
+    assert _refs(store, "Cart") == set()
+
+
+def test_f6_literal_with_comments_and_optional_semicolon_still_resolves(tmp_path: Path, index_project):
+    block_comment = "const CART = 'cart' /* thẻ */;\n" + _svc("export class A extends PrismaBaseService {", "super(p, CART);")
+    line_comment = "const CART = 'cart' // thẻ\n" + _svc("export class B extends PrismaBaseService {", "super(p, CART);")
+    no_semicolon = "const CART = 'cart'\n" + _svc("export class C extends PrismaBaseService {", "super(p, CART);")
+    as_const = "const CART = 'cart' as const;\n" + _svc("export class D extends PrismaBaseService {", "super(p, CART);")
+    store = _build(
+        tmp_path, index_project,
+        {"src/base.ts": BASE_TS, "src/a.ts": block_comment, "src/b.ts": line_comment,
+         "src/c.ts": no_semicolon, "src/d.ts": as_const},
+    )
+    # Mỗi tệp định nghĩa CART riêng nên cùng trỏ Cart; kiểm toàn bộ lớp có cạnh đọc.
+    cart_refs = _refs(store, "Cart")
+    assert {(subtype, func) for subtype, func, _line in cart_refs} == {("reads_table", "list")}
+    sources = store.conn.execute(
+        "SELECT DISTINCT c.ma_nut_nguon FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " WHERE nd.loai_nut = 'table' AND nd.nhan = 'Cart' AND c.loai_canh = 'REFERENCES'"
+        " AND c.loai_con = 'reads_table'"
+    ).fetchall()
+    assert len(sources) == 4
+
+
+def test_f5_local_unresolved_constant_shadows_other_file_for_field_and_super(tmp_path: Path, index_project):
+    other = "export const MODEL = 'cart';\n"
+    field_local = "const MODEL = getModel();\n" + _svc(
+        "export class A extends PrismaBaseService {", "", "  private readonly model = MODEL;\n"
+    )
+    super_local = "const MODEL = getModel();\n" + _svc(
+        "export class B extends PrismaBaseService {", "super(p, MODEL);"
+    )
+    let_local = "let MODEL = 'cart';\n" + _svc("export class C extends PrismaBaseService {", "super(p, MODEL);")
+    store = _build(
+        tmp_path, index_project,
+        {"src/base.ts": BASE_TS, "src/other.ts": other, "src/a.ts": field_local,
+         "src/b.ts": super_local, "src/c.ts": let_local},
+    )
+    assert _refs(store, "Cart") == set()
+
+
+def test_f5_field_constant_with_block_comment_resolves(tmp_path: Path, index_project):
+    text = "const CART = 'cart';\n" + _svc(
+        "export class A extends PrismaBaseService {", "", "  private readonly model = CART /* cart */\n"
+    )
+    store = _build(tmp_path, index_project, {"src/base.ts": BASE_TS, "src/a.ts": text})
+    assert _refs(store, "Cart") == {("reads_table", "list", _line(text, "findMany"))}

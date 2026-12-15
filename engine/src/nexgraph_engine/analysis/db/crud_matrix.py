@@ -170,7 +170,9 @@ def get_crud_matrix(
             ops: tuple[str, ...] = ("R",)
             stats["reads"] += 1
         else:
-            ops = classify_write_ops_for_table(reader.line(rel_file, e["line"]) or "", table.name) or ("W",)
+            ops = classify_write_ops_for_table(
+                reader.line(rel_file, e["line"]) or "", table.name, edge_score=float(e["score"]),
+            ) or ("W",)
             stats["writes"] += 1
             if ops == ("W",):
                 stats["unclassified_writes"] += 1

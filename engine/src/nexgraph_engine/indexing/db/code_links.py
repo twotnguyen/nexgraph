@@ -535,9 +535,12 @@ _DELEGATE_ASSIGN_RE = re.compile(
 # F6: chỉ nhận `const` (không nhận `let`/`var` có thể gán lại) và cả biểu thức phải là MỘT chuỗi literal —
 # `'cart' + suffix`, `'cart'.toUpperCase()`, `getModel()` đều không khớp vì còn ký tự sau dấu nháy đóng.
 _STRING_LITERAL = r"""(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)"""
+# Đuôi hợp lệ của một khai báo/trường trên cùng dòng: dấu chấm phẩy tuỳ chọn + chú thích dòng/khối,
+# rồi hết dòng. Biểu thức còn tiếp tục ở dòng sau được kiểm riêng bằng `_expression_continues`.
+_TRAILING = r"""[ \t]*(?:(?://[^\n]*)|(?:/\*[^\n]*?\*/[ \t]*;?))?[ \t]*$"""
 _TOP_CONST_RE = re.compile(
     rf"""^[ \t]*(?:export\s+)?(?:declare\s+)?const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{{\n]{{0,80}})?=\s*"""
-    rf"""{_STRING_LITERAL}\s*(?:as\s+const\s*)?;?[ \t]*(?://[^\n]*)?$""",
+    rf"""{_STRING_LITERAL}\s*(?:as\s+const\s*)?;?{_TRAILING}""",
     re.M,
 )
 _TOP_OBJECT_RE = re.compile(
@@ -545,32 +548,39 @@ _TOP_OBJECT_RE = re.compile(
     re.M | re.S,
 )
 _ENUM_RE = re.compile(r"^[ \t]*(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+(?P<name>[A-Za-z_$][\w$]*)\s*\{(?P<body>[^{}]{0,2000})\}", re.M | re.S)
+_DECLARED_NAME_RE = re.compile(
+    r"^[ \t]*(?:export\s+)?(?:declare\s+)?(?:(?:const|let|var)\s+|(?:const\s+)?enum\s+)(?P<name>[A-Za-z_$][\w$]*)",
+    re.M,
+)
 # Trường chuỗi của lớp: `readonly model = 'cart'`, `model: string = 'cart'`, `this.model = 'cart'` trong constructor; và `static NAME = 'cart'`.
 # F6: neo cuối dòng để `'cart' + x` / `'cart'.trim()` không bị nhận như một literal đơn.
 _INSTANCE_MEMBER_RE = re.compile(
-    r"""^[ \t]*(?:(?:public|private|protected|readonly|override)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*(?:as\s+const\s*)?;?[ \t]*(?://[^\n]*)?$""",
+    rf"""^[ \t]*(?:(?:public|private|protected|readonly|override)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{{}}]{{0,80}})?=\s*{_STRING_LITERAL}\s*(?:as\s+const\s*)?;?{_TRAILING}""",
     re.M,
 )
 # F5: trường lớp trỏ tới hằng (`private readonly model = CART`) — giải bằng cùng cơ chế hằng của `super(...)`.
 _INSTANCE_MEMBER_REF_RE = re.compile(
     r"""^[ \t]*(?:(?:public|private|protected|readonly|override)\s+)*(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*"""
-    r"""(?P<ref>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*;?[ \t]*(?://[^\n]*)?$""",
+    rf"""(?P<ref>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*;?{_TRAILING}""",
     re.M,
 )
 _THIS_LITERAL_RE = re.compile(
     r"""\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*"""
-    r"""(?:as\s+const\s*)?(?=[;,)\]}]|\s*(?://|$))""",
+    r"""(?:as\s+const\s*)?(?=[;,)\]}]|\s*(?://|/\*|$))""",
     re.M,
 )
 _THIS_REF_RE = re.compile(
     r"""\bthis\s*\.\s*(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?P<ref>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)"""
-    r"""\s*(?=[;,)\]}]|\s*(?://|$))""",
+    r"""\s*(?=[;,)\]}]|\s*(?://|/\*|$))""",
     re.M,
 )
 _STATIC_MEMBER_RE = re.compile(
-    r"""\bstatic\s+(?:readonly\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{}]{0,80})?=\s*(?P<q>['"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*(?:as\s+const\s*)?;?[ \t]*(?://[^\n]*)?$""",
+    rf"""\bstatic\s+(?:readonly\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=;{{}}]{{0,80}})?=\s*{_STRING_LITERAL}\s*(?:as\s+const\s*)?;?{_TRAILING}""",
     re.M,
 )
+# Toán tử mở đầu dòng tiếp theo cho thấy biểu thức literal/trường còn kéo dài sang dòng sau.
+_CONTINUATION_LINE_RE = re.compile(r"^\s*(?:[.+\-*/%?:]|&&|\|\||\?\?|\[|\()")
+_NEXT_LINE_SKIP_RE = re.compile(r"^\s*(?://|/\*|\*|\*/)")
 _THIS_ACCESS_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*\.\s*(?P<op>[A-Za-z_][\w$]*)\s*\(")
 _THIS_TAIL_RE = re.compile(r"\bthis\s*\.\s*(?P<acc>[A-Za-z_$][\w$]*)\s*$")
 # Thành viên do chính lớp khai báo (tham số có từ khoá phạm vi, hoặc gán `this.x = ...`): `this.client` khi đó là của lớp, không phải delegate.
@@ -634,10 +644,24 @@ def _class_span(class_spans: Sequence[_CodeSymbolSpan], name: str, header_line: 
 _AMBIGUOUS = "\x00ambiguous"
 
 
+def _expression_continues(text: str, end_pos: int) -> bool:
+    """F6: sau dòng đã khớp, dòng mã kế tiếp (bỏ qua dòng trống/chú thích) có nối biểu thức không."""
+    newline = text.find("\n", end_pos)
+    if newline < 0:
+        return False
+    for line in text[newline + 1 :].splitlines():
+        if not line.strip() or _NEXT_LINE_SKIP_RE.match(line):
+            continue
+        return bool(_CONTINUATION_LINE_RE.match(line))
+    return False
+
+
 def _member_strings(text: str, rx: re.Pattern[str]) -> dict[str, str]:
     """`name` -> literal, hoặc `_AMBIGUOUS` khi cùng tên có hai giá trị khác nhau (F6)."""
     out: dict[str, str] = {}
     for m in rx.finditer(text):
+        if _expression_continues(text, m.end()):
+            continue
         name, value = m.group("name"), m.group("val")
         if name in out and out[name] != value:
             out[name] = _AMBIGUOUS
@@ -657,7 +681,11 @@ def _literal_entries(body: str, separator: str) -> dict[str, str]:
     """Các mục `KEY <sep> 'literal'` trọn vẹn; mục có biểu thức (`'cart' + x`, `pick()`) bị bỏ (F6)."""
     out: dict[str, str] = {}
     for chunk in body.split(separator):
-        m = re.fullmatch(r"\s*(?P<key>[A-Za-z_$][\w$]*)\s*[:=]\s*(?P<q>['\"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*(?:as\s+const\s*)?", chunk)
+        m = re.fullmatch(
+            r"\s*(?P<key>[A-Za-z_$][\w$]*)\s*[:=]\s*(?P<q>['\"])(?P<val>[A-Za-z_]\w*)(?P=q)\s*"
+            r"(?:as\s+const\s*)?(?:\s*(?://[^\n]*|/\*[^\n]*?\*/))?\s*",
+            chunk,
+        )
         if m is not None:
             _put_entry(out, m.group("key"), m.group("val"))
         elif ":" in chunk or "=" in chunk:
@@ -672,6 +700,8 @@ def _member_refs(text: str, rx: re.Pattern[str]) -> dict[str, str]:
     """`name` -> biểu thức tham chiếu thuần (không gọi hàm); trùng tên khác giá trị -> `_AMBIGUOUS`."""
     out: dict[str, str] = {}
     for m in rx.finditer(text):
+        if _expression_continues(text, m.end()):
+            continue
         name, ref = m.group("name"), re.sub(r"\s+", "", m.group("ref"))
         if name in out and out[name] != ref:
             out[name] = _AMBIGUOUS
@@ -701,13 +731,18 @@ def _collect_string_constants(text: str) -> dict[str, str]:
     F6: chỉ nhận giá trị literal trọn vẹn; tên trùng giá trị khác trong cùng tệp được đánh dấu
     `_AMBIGUOUS` để bước liên kết không chọn đại một giá trị.
     """
-    if "'" not in text and '"' not in text:
-        return {}
     out = _member_strings(text, _TOP_CONST_RE)
     for rx, sep in ((_TOP_OBJECT_RE, ","), (_ENUM_RE, ",")):
         for m in rx.finditer(text):
+            if _expression_continues(text, m.end()):
+                continue
             for key, value in _literal_entries(m.group("body"), sep).items():
                 _put_entry(out, f"{m.group('name')}.{key}", value)
+    # F5: tên đã khai báo nhưng giá trị chưa xác định vẫn phải che tên cùng tên ở tệp khác.
+    for m in _DECLARED_NAME_RE.finditer(text):
+        name = m.group("name")
+        if name not in out and not any(key.startswith(f"{name}.") for key in out):
+            out[name] = _AMBIGUOUS
     return out
 
 
@@ -812,6 +847,29 @@ def _inherited_delegate_getters(cf: _ClassFacts, by_name: dict[str, list[_ClassF
     return getters, external_root
 
 
+def _resolve_const_ref(
+    ref: str, file: str, consts_by_file: dict[str, dict[str, str]], global_consts: dict[str, set[str]]
+) -> str | None:
+    """Giải một tham chiếu hằng: `Prisma.ModelName.X`, hằng cùng tệp, hoặc hằng duy nhất toàn dự án.
+
+    F5: tên đã khai báo ở chính tệp này nhưng giá trị chưa xác định (ví dụ `const MODEL = getModel()`)
+    được coi là đã che tên đó — không fallback sang hằng cùng tên ở tệp khác.
+    """
+    enum = _MODEL_NAME_ENUM_RE.match(ref)
+    if enum is not None:
+        return enum.group("model")
+    per_file = consts_by_file.get(file, {})
+    if ref in per_file:
+        value: str | None = per_file[ref]
+        return None if value == _AMBIGUOUS else value
+    base = ref.split(".", 1)[0]
+    if base in per_file or any(key.startswith(f"{base}.") for key in per_file):
+        return None  # tên cục bộ đã khai báo nhưng không xác định/chưa có thành viên này
+    values = global_consts.get(ref)  # hằng ở tệp khác: chỉ nhận khi toàn dự án chỉ có một giá trị cho tên đó
+    value = next(iter(values)) if values is not None and len(values) == 1 else None
+    return None if value == _AMBIGUOUS else value
+
+
 def _resolve_field_model(
     cf: _ClassFacts, field: str, consts_by_file: dict[str, dict[str, str]], global_consts: dict[str, set[str]]
 ) -> str | None:
@@ -822,12 +880,7 @@ def _resolve_field_model(
     ref = cf.field_refs.get(field)
     if ref is None:
         return None
-    enum = _MODEL_NAME_ENUM_RE.match(ref)
-    value: str | None = enum.group("model") if enum is not None else consts_by_file.get(cf.file, {}).get(ref)
-    if value is None:
-        values = global_consts.get(ref)
-        value = next(iter(values)) if values is not None and len(values) == 1 else None
-    return None if value == _AMBIGUOUS else value
+    return _resolve_const_ref(ref, cf.file, consts_by_file, global_consts)
 
 
 def _resolve_declared_model(
@@ -836,11 +889,7 @@ def _resolve_declared_model(
     """Model mà lớp khai báo (tham số kiểu, `super(...)`); hai nơi khai báo hai model khác nhau thì không đoán."""
     found = set(cf.models)
     for ref in cf.refs:
-        enum = _MODEL_NAME_ENUM_RE.match(ref)
-        value: str | None = enum.group("model") if enum is not None else consts_by_file.get(cf.file, {}).get(ref)
-        if value is None:
-            values = global_consts.get(ref)  # hằng ở tệp khác: chỉ nhận khi toàn dự án chỉ có một giá trị cho tên đó
-            value = next(iter(values)) if values is not None and len(values) == 1 else None
+        value = _resolve_const_ref(ref, cf.file, consts_by_file, global_consts)
         if value is not None:
             found.add(value)
     return next(iter(found)) if len(found) == 1 else None
@@ -1046,30 +1095,49 @@ def _sql_table_matches(captured: str | None, table: str) -> bool:
     return captured is not None and _identifier_key(captured) == _identifier_key(table)
 
 
-def classify_write_ops_for_table(line_text: str, table: str) -> tuple[str, ...]:
+def classify_write_ops_for_table(
+    line_text: str, table: str, *, edge_score: float | None = None
+) -> tuple[str, ...]:
     """F4: chữ cái `C/U/D` của riêng `table` trên dòng bằng chứng; rỗng để người gọi hiển thị `W`.
 
-    Lời gọi có receiver nêu bảng khác (`vendor.create()` khi xét bảng Cart) bị loại; receiver generic
-    (`this.client`, `tx`, `db`) chỉ nhận khi không nêu bảng nào khác. SQL thô so đúng bảng
-    trong câu lệnh; chuỗi gọi xuống dòng (`.updateMany(`) thuộc bảng của cạnh đang xét.
+    Lời gọi có receiver nêu bảng khác (`vendor.create()` khi xét bảng Cart) bị loại. Lời gọi
+    receiver generic (`this.client`, `tx`, `db`) không nêu bảng nên chỉ nhận khi dòng không có
+    receiver bảng nào khác, hoặc cạnh đến từ delegate được giải (`edge_score` dưới mức neo trực tiếp).
+    Nhờ vậy `Promise.all([this.client.delete(), prisma.vendor.create()])` cho Cart=D, Vendor=C.
+    SQL thô so đúng bảng trong câu lệnh; chuỗi gọi xuống dòng (`.updateMany(`) thuộc bảng của cạnh.
     """
-    letters: set[str] = set()
+    explicit: set[str] = set()
+    generic: set[str] = set()
+    has_table_receiver = False
     for m in _CALL_RECEIVER_RE.finditer(line_text):
         letter = _OP_LETTER.get(m.group("op"))
         if letter is None:
             continue
         receiver = m.group("recv")
-        if _receiver_is_generic(receiver) or _receiver_matches_table(receiver, table):
-            letters.add(letter)
+        if _receiver_is_generic(receiver):
+            generic.add(letter)
+            continue
+        has_table_receiver = True
+        if _receiver_matches_table(receiver, table):
+            explicit.add(letter)
+    for m in _DOTNET_RECEIVER_RE.finditer(line_text):
+        letter = _DOTNET_LETTER[m.group("op")]
+        receiver = m.group("recv")
+        if receiver is None or _receiver_is_generic(receiver):
+            generic.add(letter)
+        else:
+            has_table_receiver = True
+            if _receiver_matches_table(receiver, table):
+                explicit.add(letter)
+    include_generic = not has_table_receiver or (edge_score is not None and edge_score < _ANCHORED_SCORE)
+    letters: set[str] = set(explicit)
+    if include_generic:
+        letters.update(generic)
     head = _HEAD_OP_RE.match(line_text)
     if head is not None:
         letter = _OP_LETTER.get(head.group("op"))
         if letter is not None:
             letters.add(letter)
-    for m in _DOTNET_RECEIVER_RE.finditer(line_text):
-        receiver = m.group("recv")
-        if receiver is None or _receiver_is_generic(receiver) or _receiver_matches_table(receiver, table):
-            letters.add(_DOTNET_LETTER[m.group("op")])
     for pattern in (_SQL_WRITE_RE, _SQL_UPDATE_RE):
         for m in pattern.finditer(line_text):
             if _sql_table_matches(m.group("tbl"), table):

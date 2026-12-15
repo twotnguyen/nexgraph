@@ -183,7 +183,9 @@ def write_ops(ctx: Context, access: Access) -> tuple[str, ...]:
     if not label:
         # Ngữ cảnh tối giản (test/DFD dựng tay) không có bảng đầy đủ: lấy tên bảng từ id `db:<schema>.<tên>`.
         label = access.table_id.removeprefix("db:").rsplit(".", 1)[-1]
-    return classify_write_ops_for_table(ctx.reader.line(access.file, access.line) or "", label) or ("W",)
+    return classify_write_ops_for_table(
+        ctx.reader.line(access.file, access.line) or "", label, edge_score=access.score,
+    ) or ("W",)
 
 
 def _sorted_ops(ops: set[str]) -> list[str]:
