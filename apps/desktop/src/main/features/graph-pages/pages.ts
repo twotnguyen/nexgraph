@@ -149,6 +149,8 @@ interface PagesFamily {
   /** Thư mục chứa bộ trang hiện hành (thế hệ trong manifest, hoặc chính `.nexgraph`). */
   base: string
   names: string[]
+  /** true: danh sách tên đến từ `pages.json` — chỉ phục vụ đúng bộ đó, không trộn tệp cấp ngoài. */
+  fromManifest: boolean
 }
 
 /**
@@ -160,23 +162,23 @@ async function readPagesFamily(realDir: string): Promise<PagesFamily> {
     const raw = JSON.parse(await readFile(join(realDir, PAGES_MANIFEST), 'utf8')) as {
       version?: unknown; generation?: unknown; files?: unknown
     }
+    const files = raw.files
     if (raw.version !== 1 || typeof raw.generation !== 'string' || !GENERATION_NAME.test(raw.generation) ||
-        !Array.isArray(raw.files) || !raw.files.every((name) => typeof name === 'string' && PAGE_FILE_NAME.test(name))) {
+        !Array.isArray(files) || !files.every((name) => typeof name === 'string' && PAGE_FILE_NAME.test(name)) ||
+        !['graph.json', 'graph.html', 'GRAPH_TREE.html'].every((name) => (files as string[]).includes(name)) ||
+        (files as string[]).filter((name) => name.endsWith(CALLFLOW_SUFFIX)).length !== 1) {
       throw new Error('manifest không hợp lệ')
     }
     const generationDir = await realpath(join(realDir, PAGES_STATE_DIR, raw.generation))
     if (!isInside(realDir, generationDir) || generationDir === realDir) throw new Error('thế hệ ngoài .nexgraph')
     if (!(await stat(generationDir)).isDirectory()) throw new Error('thế hệ không phải thư mục')
-    const present: string[] = []
-    for (const name of raw.files as string[]) {
-      try {
-        const file = await realpath(join(generationDir, name))
-        if (isInside(generationDir, file) && (await stat(file)).isFile()) present.push(name)
-      } catch { /* tệp thiếu trong thế hệ: bỏ qua, sẽ fallback cấp ngoài */ }
+    for (const name of files as string[]) {
+      const file = await realpath(join(generationDir, name))
+      if (!isInside(generationDir, file) || !(await stat(file)).isFile()) throw new Error('thế hệ thiếu tệp')
     }
-    return { base: generationDir, names: present }
+    return { base: generationDir, names: [...(files as string[])], fromManifest: true }
   } catch {
-    return { base: realDir, names: await readdir(realDir) }
+    return { base: realDir, names: await readdir(realDir), fromManifest: false }
   }
 }
 
@@ -216,16 +218,23 @@ export async function resolveGraphPage(root: string, name: string): Promise<stri
   const dir = await resolvePagesDir(root)
   if (!dir) return null
   // F3: tệp trang đơn đọc từ đúng thế hệ trong manifest để không trộn bộ A/B; wiki giữ cấp ngoài.
-  const family = isWikiPath ? { base: dir, names: [] as string[] } : await readPagesFamily(dir)
-  const bases = family.names.includes(name) && family.base !== dir ? [family.base, dir] : [dir, family.base]
-  for (const base of new Set(bases)) {
+  if (isWikiPath) {
     try {
-      const realFile = await realpath(join(base, ...segments))
-      if (!isInside(base, realFile)) continue
-      if ((await stat(realFile)).isFile()) return realFile
-    } catch { /* thử nguồn kế tiếp */ }
+      const realFile = await realpath(join(dir, ...segments))
+      return isInside(dir, realFile) && (await stat(realFile)).isFile() ? realFile : null
+    } catch {
+      return null
+    }
   }
-  return null
+  const family = await readPagesFamily(dir)
+  if (family.fromManifest && !family.names.includes(name)) return null
+  const base = family.fromManifest ? family.base : dir
+  try {
+    const realFile = await realpath(join(base, ...segments))
+    return isInside(base, realFile) && (await stat(realFile)).isFile() ? realFile : null
+  } catch {
+    return null
+  }
 }
 
 const SEGMENT = /(<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>)/gi

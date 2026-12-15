@@ -564,3 +564,271 @@ def test_f3_empty_graph_reports_not_ready_then_rebuild_succeeds(tmp_path):
         store.conn.close()
     assert (out / "graph.html").is_file() and (out / "graph.json").is_file()
     assert not (out / ".pages.stale").exists()
+
+
+def _stage_bundle(stage: Path, marker: str) -> Path:
+    stage.mkdir(parents=True, exist_ok=True)
+    (stage / "graph.json").write_text(
+        json.dumps({"project_name": marker, "nodes": [{"id": marker.lower(), "label": marker.lower()}]}),
+        encoding="utf-8",
+    )
+    (stage / "graph.html").write_text(
+        f"<!DOCTYPE html><html><head><title>{marker} — NexGraph</title></head><body>{marker}</body></html>",
+        encoding="utf-8",
+    )
+    (stage / "GRAPH_TREE.html").write_text(
+        f"<html><head><title>{marker}</title></head><body>{marker}</body></html>", encoding="utf-8",
+    )
+    (stage / f"{marker}-callflow.html").write_text(
+        f"<html><head><title>{marker}</title></head><body>{marker}</body></html>", encoding="utf-8",
+    )
+    return stage
+
+
+def _manifest(out: Path) -> dict:
+    return json.loads((out / "pages.json").read_text(encoding="utf-8"))
+
+
+def test_f3_graphify_publish_uses_manifest_switch_and_keeps_json_marker_on_copy_error(tmp_path, monkeypatch):
+    """F3 đường Graphify thật: manifest B hoàn chỉnh; lỗi thay graph.html sau tree không trộn bộ đọc app."""
+    import nexgraph_engine.pipeline.pages as pages_mod
+    from nexgraph_engine.pipeline.job import publish_pipeline_artifacts
+
+    out = tmp_path / "out"
+    publish_pipeline_artifacts(_stage_bundle(tmp_path / "stage_a", "Alpha"), out)
+    manifest_a = _manifest(out)["generation"]
+    assert all("Alpha" in (out / ".pages" / manifest_a / name).read_text(encoding="utf-8")
+               for name in ("graph.json", "graph.html", "GRAPH_TREE.html", "Alpha-callflow.html"))
+
+    real_one = pages_mod._one_file
+
+    def fail_html(src: Path, dest: Path) -> None:
+        if dest.name == "graph.html":
+            raise OSError("mô phỏng lỗi thay graph.html sau tree")
+        real_one(src, dest)
+
+    monkeypatch.setattr(pages_mod, "_one_file", fail_html)
+    publish_pipeline_artifacts(_stage_bundle(tmp_path / "stage_b", "Beta"), out)
+    manifest = _manifest(out)
+    gen_b = manifest["generation"]
+    assert gen_b != manifest_a
+    names_b = sorted(p.name for p in (out / ".pages" / gen_b).iterdir())
+    assert names_b == ["Beta-callflow.html", "GRAPH_TREE.html", "graph.html", "graph.json"]
+    for name in names_b:
+        assert "Beta" in (out / ".pages" / gen_b / name).read_text(encoding="utf-8"), name
+    # Đường đọc của ứng dụng (manifest) là trọn bộ B, không trộn A.
+    assert "Beta" in (out / "GRAPH_TREE.html").read_text(encoding="utf-8")
+    assert "Alpha" in (out / "graph.html").read_text(encoding="utf-8")
+    assert "Alpha" in (out / "graph.json").read_text(encoding="utf-8")
+    assert (out / ".graph.json.stale").is_file(), "bản sao JSON cấp ngoài còn cũ nên MCP phải thấy stale"
+    assert not (out / ".pages.stale").exists(), "bộ trang theo manifest đã chuyển thành công"
+
+    monkeypatch.setattr(pages_mod, "_one_file", real_one)
+    publish_pipeline_artifacts(_stage_bundle(tmp_path / "stage_c", "Gamma"), out)
+    assert not (out / ".graph.json.stale").exists()
+    assert not (out / ".pages.stale").exists()
+    assert "Gamma" in (out / "graph.json").read_text(encoding="utf-8")
+    assert "Gamma" in (out / "graph.html").read_text(encoding="utf-8")
+
+
+def test_f3_manifest_write_failure_keeps_old_set_and_marks_both_stale(tmp_path, monkeypatch):
+    import nexgraph_engine.pipeline.pages as pages_mod
+    from nexgraph_engine.pipeline.job import publish_pipeline_artifacts
+
+    out = tmp_path / "out_manifest_fail"
+    publish_pipeline_artifacts(_stage_bundle(tmp_path / "stage_a", "Alpha"), out)
+    manifest_a = _manifest(out)
+    before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+
+    def fail_manifest(*_args, **_kwargs):
+        raise OSError("mô phỏng lỗi ghi manifest")
+
+    monkeypatch.setattr(pages_mod, "_write_manifest", fail_manifest)
+    publish_pipeline_artifacts(_stage_bundle(tmp_path / "stage_b", "Beta"), out)
+    assert _manifest(out) == manifest_a
+    assert not any(p.name != manifest_a["generation"] for p in (out / ".pages").iterdir() if p.is_dir())
+    for name, data in before.items():
+        assert (out / name).read_bytes() == data, name
+    assert (out / ".pages.stale").is_file()
+    assert (out / ".graph.json.stale").is_file()
+
+
+def test_f3_top_level_json_copy_failure_keeps_json_stale_until_successful_retry(tmp_path, monkeypatch):
+    import nexgraph_engine.pipeline.pages as pages_mod
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "json_copy_fail"
+    (root / ".nexgraph").mkdir(parents=True)
+    store = _pages_store(root / ".nexgraph" / "graph.db", "Project", "shared")
+    try:
+        assert export_project_pages(store, root, "Alpha") == []
+        out = root / ".nexgraph"
+        gen_a = _manifest(out)["generation"]
+        real_one = pages_mod._one_file
+
+        def fail_json(src: Path, dest: Path) -> None:
+            if dest.name == "graph.json":
+                raise OSError("mô phỏng lỗi cập nhật JSON cấp ngoài")
+            real_one(src, dest)
+
+        monkeypatch.setattr(pages_mod, "_one_file", fail_json)
+        warnings = export_project_pages(store, root, "Beta")
+        assert warnings, "phải báo cảnh báo bản sao cấp ngoài lỗi"
+        manifest = _manifest(out)
+        assert manifest["generation"] != gen_a
+        assert (out / ".graph.json.stale").is_file(), "manifest đã đổi nhưng JSON cấp ngoài cũ vẫn phải stale"
+        assert not (out / ".pages.stale").exists()
+        assert "Alpha" in (out / "graph.json").read_text(encoding="utf-8")  # JSON cấp ngoài vẫn là bộ cũ
+        monkeypatch.setattr(pages_mod, "_one_file", real_one)
+        assert export_project_pages(store, root, "Gamma") == []
+        assert not (out / ".graph.json.stale").exists()
+        assert "Gamma" in (out / "graph.json").read_text(encoding="utf-8")
+    finally:
+        store.conn.close()
+
+
+def test_f3_old_task_paused_before_manifest_does_not_overwrite_or_clear_new_warning(tmp_path, monkeypatch):
+    import nexgraph_engine.analysis.export.run as export_run
+    import nexgraph_engine.pipeline.pages as pages_mod
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "old_before_manifest"
+    (root / ".nexgraph").mkdir(parents=True)
+    store = _pages_store(root / ".nexgraph" / "graph.db", "Project", "shared")
+    try:
+        assert export_project_pages(store, root, "Base") == []
+        out = root / ".nexgraph"
+        base_manifest = _manifest(out)["generation"]
+        base_bytes = {p.name: p.read_bytes() for p in (out / ".pages" / base_manifest).iterdir()}
+
+        alpha_entered = threading.Event()
+        release_alpha = threading.Event()
+        real_manifest = pages_mod._publish_manifest
+
+        def controlled_manifest(out_arg, seq, generation, names):
+            if not alpha_entered.is_set():
+                alpha_entered.set()
+                assert release_alpha.wait(15)
+            return real_manifest(out_arg, seq, generation, names)
+
+        monkeypatch.setattr(pages_mod, "_publish_manifest", controlled_manifest)
+        real_write = export_run.write_pipeline_pages
+
+        def fail_beta(store_arg, out_arg, project_name, **kwargs):
+            if project_name == "Beta":
+                raise RuntimeError("lượt mới dựng lỗi")
+            return real_write(store_arg, out_arg, project_name, **kwargs)
+
+        monkeypatch.setattr(export_run, "write_pipeline_pages", fail_beta)
+        result: dict[str, list[str]] = {}
+
+        def old_build() -> None:
+            conn = open_graph_db(out / "graph.db", read_only=True)
+            try:
+                result["alpha"] = export_project_pages(GraphStore(conn), root, "Alpha")
+            finally:
+                conn.close()
+
+        thread = threading.Thread(target=old_build)
+        thread.start()
+        assert alpha_entered.wait(15)
+        # Lượt mới bắt đầu sau, dựng lỗi trước khi đổi manifest → ghi cảnh báo stale.
+        beta_warnings = export_project_pages(store, root, "Beta")
+        assert beta_warnings
+        assert (out / ".pages.stale").is_file() and (out / ".graph.json.stale").is_file()
+        release_alpha.set()
+        thread.join(15)
+        assert not thread.is_alive()
+        assert result["alpha"] == []
+        assert _manifest(out)["generation"] == base_manifest
+        for name, data in base_bytes.items():
+            assert (out / ".pages" / base_manifest / name).read_bytes() == data, name
+        assert not any(p.name.startswith("Alpha-") for p in out.iterdir())
+        # Tác vụ cũ không được xóa cảnh báo của lượt mới.
+        assert (out / ".pages.stale").is_file()
+        assert (out / ".graph.json.stale").is_file()
+    finally:
+        store.conn.close()
+
+
+def test_f3_old_project_without_manifest_keeps_complete_top_level_and_marks_stale(tmp_path, monkeypatch):
+    import nexgraph_engine.analysis.export.run as export_run
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "old_without_manifest"
+    out = root / ".nexgraph"
+    out.mkdir(parents=True)
+    for name, marker in (("graph.json", "Alpha"), ("graph.html", "Alpha"), ("GRAPH_TREE.html", "Alpha"),
+                         ("Alpha-callflow.html", "Alpha")):
+        (out / name).write_text(f'{{"nodes": [], "marker": "{marker}"}}' if name.endswith(".json") else marker,
+                                encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+    assert not (out / "pages.json").exists()
+
+    real_write = export_run.write_pipeline_pages
+    monkeypatch.setattr(export_run, "write_pipeline_pages",
+                        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("dựng bộ B lỗi")))
+    conn = open_graph_db(out / "graph.db") if (out / "graph.db").exists() else None
+    if conn is None:
+        # Tạo store tối thiểu nhưng không ghi tệp trang: lỗi dựng xảy ra trước khi đọc store.
+        class _DummyStore:
+            pass
+        warnings = export_project_pages(_DummyStore(), root, "Beta")
+    else:
+        try:
+            warnings = export_project_pages(GraphStore(conn), root, "Beta")
+        finally:
+            conn.close()
+    assert warnings
+    for name, data in before.items():
+        assert (out / name).read_bytes() == data, name
+    assert not (out / "pages.json").exists()
+    assert (out / ".pages.stale").is_file() and (out / ".graph.json.stale").is_file()
+
+    # Dựng lại thành công trên dự án cũ chưa có manifest: chuyển sang thế hệ mới, gỡ cảnh báo.
+    monkeypatch.setattr(export_run, "write_pipeline_pages", real_write)
+    store = _pages_store(out / "graph.db", "OldProject", "beta")
+    try:
+        assert export_project_pages(store, root, "Beta") == []
+    finally:
+        store.conn.close()
+    manifest = _manifest(out)
+    gen_dir = out / ".pages" / manifest["generation"]
+    assert (gen_dir / "graph.json").is_file() and (gen_dir / "graph.html").is_file()
+    assert "Beta" in (out / "graph.html").read_text(encoding="utf-8")
+    assert not (out / ".pages.stale").exists() and not (out / ".graph.json.stale").exists()
+
+
+def test_f3_app_dir_publish_uses_generation_and_keeps_stale_on_copy_error(tmp_path, monkeypatch):
+    import nexgraph_engine.pipeline.pages as pages_mod
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "readonly_project"
+    root.mkdir()
+    out = tmp_path / "app_dir_out"
+    out.mkdir()
+    store = _pages_store(out / "graph.db", "AppDir", "alpha")
+    try:
+        assert export_project_pages(store, root, "Alpha", storage="app_dir", out_dir=out) == []
+        manifest_a = _manifest(out)
+        assert (out / ".pages" / manifest_a["generation"] / "graph.json").is_file()
+        assert not (root / ".nexgraph").exists()
+
+        real_one = pages_mod._one_file
+
+        def fail_json(src: Path, dest: Path) -> None:
+            if dest.name == "graph.json":
+                raise OSError("lỗi JSON app_dir")
+            real_one(src, dest)
+
+        monkeypatch.setattr(pages_mod, "_one_file", fail_json)
+        warnings = export_project_pages(store, root, "Beta", storage="app_dir", out_dir=out)
+        assert warnings
+        manifest = _manifest(out)
+        assert manifest["generation"] != manifest_a["generation"]
+        assert (out / ".graph.json.stale").is_file()
+        assert not (out / ".pages.stale").exists()
+        assert "Alpha" in (out / "graph.json").read_text(encoding="utf-8")
+        assert not (root / ".nexgraph").exists()
+    finally:
+        store.conn.close()

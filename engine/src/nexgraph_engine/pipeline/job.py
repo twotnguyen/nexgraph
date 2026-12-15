@@ -10,6 +10,7 @@ job (`fallback_reason`) để người dùng biết vì sao đồ thị dựng b
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -39,6 +40,8 @@ _FILE_IN_LINE = re.compile(r"([\w][\w./\\-]*\.[A-Za-z0-9]{1,8})\b")
 #: Thư mục NexGraph luôn bỏ khi quét (`index.discovery.SKIP_DIRS`) — vendor code-only không tự bỏ,
 #: nên ánh xạ sang `--exclude` (gitignore-style, mẫu không dấu `/` khớp ở mọi cấp). `.nexgraph` là
 #: thư mục đầu ra của chính pipeline nên vendor đã bỏ.
+logger = logging.getLogger(__name__)
+
 DEFAULT_EXCLUDES = ("build", ".dart_tool", "node_modules", "dist", "__pycache__", ".venv", "venv",
                     "vendor", "third_party")
 
@@ -159,13 +162,16 @@ def build_database_schema_safely(
 def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
     """Công bố nguyên tử các tệp HTML/JSON/manifest/cache từ thư mục staging sang `out_dir` sau `publish_stage` (BUG-06).
 
-    F3: chỉ công bố nhóm trang khi staging có đủ `graph.json`, `graph.html`, đúng một `*-callflow.html`
-    và `GRAPH_TREE.html`; thiếu bất kỳ tệp nào thì giữ nguyên bộ trang cũ (kể cả khi chỉ thiếu cây),
-    ghi mốc `.pages.stale`/`.graph.json.stale` để UI và MCP biết dữ liệu trang đang cũ. Manifest/cache
-    (không phải trang) vẫn được cập nhật.
+    F3: nhóm trang chỉ được công bố khi staging có đủ `graph.json`, `graph.html`, đúng một
+    `*-callflow.html` và `GRAPH_TREE.html`. Bộ trang đi qua đúng cơ chế thế hệ + `pages.json` của
+    `commit_staged_pages` (một điểm chuyển bộ duy nhất), không thay từng tệp trang. Thiếu tệp hoặc
+    lỗi trước khi đổi manifest thì giữ nguyên bộ cũ và ghi mốc stale; manifest/cache không phải trang
+    vẫn được cập nhật.
     """
-    from nexgraph_engine.pipeline.pages import clear_pages_stale, mark_pages_stale
-    from nexgraph_engine.pipeline.refresh import clear_graph_json_stale, mark_graph_json_stale
+    import tempfile
+
+    from nexgraph_engine.pipeline.pages import PAGES_STATE_DIR, commit_staged_pages, mark_pages_stale
+    from nexgraph_engine.pipeline.refresh import mark_graph_json_stale
 
     stage = Path(stage_dir)
     out = Path(out_dir)
@@ -173,22 +179,29 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
     entries = sorted(stage.iterdir(), key=lambda p: p.name)
     files = [entry for entry in entries if entry.is_file() and not entry.is_symlink()]
     page_names = {"graph.json", "graph.html", "GRAPH_TREE.html"}
-    staged_callflows = {entry.name for entry in files if entry.name.endswith("-callflow.html")}
-    complete = page_names.issubset({entry.name for entry in files}) and len(staged_callflows) == 1
-    if complete:
-        # Xoá trang cũ chỉ sau khi chắc chắn bộ mới đầy đủ.
-        for stale in out.glob("*-callflow.html"):
-            if stale.name not in staged_callflows and not stale.is_symlink():
-                stale.unlink(missing_ok=True)
+    staged_names = {entry.name for entry in files}
+    staged_callflows = {name for name in staged_names if name.endswith("-callflow.html")}
+    complete = page_names.issubset(staged_names) and len(staged_callflows) == 1
+    page_entries = {
+        entry.name: entry for entry in files
+        if entry.name in page_names or entry.name.endswith("-callflow.html")
+    }
+
+    def _mark_stale(reason: str) -> None:
+        mark_pages_stale(out, reason)
+        with suppress(OSError):
+            mark_graph_json_stale(out)
+
+    # Tệp/thư mục không phải trang (manifest, cache…) công bố như trước.
     for entry in entries:
         if entry.is_symlink():
+            continue
+        if entry.is_file() and entry.name in page_entries:
             continue
         dest = out / entry.name
         if dest.is_symlink():
             continue
         if entry.is_file():
-            if not complete and (entry.name in page_names or entry.name.endswith("-callflow.html")):
-                continue  # F3: không công bố một phần của bộ trang
             os.replace(entry, dest)
         elif entry.is_dir():
             if dest.exists():
@@ -200,13 +213,35 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
                     shutil.rmtree(backup, ignore_errors=True)
             else:
                 os.replace(entry, dest)
-    if complete:
-        clear_graph_json_stale(out)
-        clear_pages_stale(out)
-    else:
-        with suppress(OSError):
-            mark_graph_json_stale(out)
-        mark_pages_stale(out, "Bộ trang Graphify chưa đầy đủ; giữ bộ hoàn chỉnh gần nhất")
+    if not complete:
+        _mark_stale("Bộ trang Graphify chưa đầy đủ; giữ bộ hoàn chỉnh gần nhất")
+        return
+    state_dir = out / PAGES_STATE_DIR
+    if state_dir.is_symlink() or (state_dir.exists() and not state_dir.is_dir()):
+        _mark_stale("Thư mục thế hệ trang không hợp lệ")
+        return
+    state_dir.mkdir(parents=True, exist_ok=True)
+    pages_stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=state_dir))
+    try:
+        try:
+            for name in sorted(page_entries):
+                source = page_entries[name]
+                dest = pages_stage / name
+                try:
+                    os.replace(source, dest)
+                except OSError:
+                    shutil.copy2(source, dest)
+                    source.unlink(missing_ok=True)
+        except OSError as exc:
+            _mark_stale(f"Không gom được bộ trang Graphify vào staging: {exc}")
+            return
+        warnings, switched = commit_staged_pages(out, pages_stage, sorted(page_entries))
+        for warning in warnings:
+            logger.warning("Công bố trang Graphify: %s", warning)
+        if not switched:
+            logger.info("Bỏ qua bộ trang Graphify cũ hơn bộ đã công bố tại %s", out)
+    finally:
+        shutil.rmtree(pages_stage, ignore_errors=True)
 
 
 def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,

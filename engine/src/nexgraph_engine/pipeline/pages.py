@@ -48,18 +48,29 @@ _FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 _GENERATION = re.compile(r"^[0-9a-f]{32}$")
 
 
-def _next_seq(out: Path) -> int:
+def next_seq(out: Path) -> int:
     with _EXPORT_LOCK:
         seq = _EXPORT_SEQ.get(out, 0) + 1
         _EXPORT_SEQ[out] = seq
         return seq
 
 
-def _claim_publish(out: Path, seq: int) -> bool:
-    """Chỉ bộ mới nhất được công bố; bộ cũ chạy xong sau bộ mới bị bỏ (F3)."""
+_next_seq = next_seq
+
+
+def _publish_manifest(out: Path, seq: int, generation: str, names: list[str]) -> bool:
+    """Điểm chuyển bộ duy nhất: kiểm thứ tự và ghi manifest trong cùng khóa.
+
+    Chỉ bộ mới nhất được công bố; bộ cũ chạy xong sau bộ mới (kể cả khi dừng ngay trước khi đổi
+    manifest) bị bỏ, không ghi lùi và không xóa cảnh báo của lượt mới (F3).
+    """
     with _EXPORT_LOCK:
-        if seq < _PUBLISHED_SEQ.get(out, 0):
+        latest = _EXPORT_SEQ.get(out, 0)
+        if seq < latest:
+            # Đã có lượt dựng mới hơn bắt đầu (kể cả lượt đó lỗi trước khi đổi manifest):
+            # tác vụ cũ không được ghi lùi hay xóa cảnh báo của lượt mới.
             return False
+        _write_manifest(out, generation, names, stale=False)
         _PUBLISHED_SEQ[out] = seq
         return True
 
@@ -127,19 +138,31 @@ def _one_file(src: Path, dest: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _publish_top_level(out: Path, generation_dir: Path, names: list[str]) -> None:
-    """Cập nhật tên tệp cấp `<out>/` để đường dẫn cũ vẫn đọc được; lỗi ở đây không phá con trỏ."""
-    for name in names:
-        _one_file(generation_dir / name, out / name)
-    staged_callflows = {name for name in names if name.endswith("-callflow.html")}
-    if staged_callflows:
-        for stale in out.glob("*-callflow.html"):
-            if stale.name not in staged_callflows and not stale.is_symlink():
-                stale.unlink(missing_ok=True)
-    if "GRAPH_TREE.html" not in names:
-        stale_tree = out / "GRAPH_TREE.html"
-        if not stale_tree.is_symlink():
-            stale_tree.unlink(missing_ok=True)
+def _publish_top_level(out: Path, generation_dir: Path, names: list[str]) -> tuple[bool, str | None]:
+    """Cập nhật tệp tương thích cấp `<out>/`; trả (đã cập nhật graph.json chưa, lỗi nếu có).
+
+    Con trỏ đọc của ứng dụng là `pages.json`; các tệp cấp ngoài chỉ để tương thích trình đọc cũ.
+    Lỗi giữa chừng không được xóa mốc stale của bản sao JSON (MCP đọc bản sao này).
+    """
+    json_written = "graph.json" not in names
+    try:
+        for name in sorted(names):
+            _one_file(generation_dir / name, out / name)
+            if name == "graph.json":
+                json_written = True
+        staged_callflows = {name for name in names if name.endswith("-callflow.html")}
+        if staged_callflows:
+            for stale in out.glob("*-callflow.html"):
+                if stale.name not in staged_callflows and not stale.is_symlink():
+                    stale.unlink(missing_ok=True)
+        if "GRAPH_TREE.html" not in names:
+            stale_tree = out / "GRAPH_TREE.html"
+            if not stale_tree.is_symlink():
+                stale_tree.unlink(missing_ok=True)
+        return json_written, None
+    except OSError as exc:
+        logger.warning("Không cập nhật được tệp trang cấp ngoài tại %s: %s", out, exc)
+        return json_written, f"Không cập nhật được tệp trang cấp ngoài: {exc}"
 
 
 def _cleanup_generations(state_dir: Path, keep: str, *, keep_extra: int = 2) -> None:
@@ -190,46 +213,94 @@ def export_project_pages(
         return ["Thư mục thế hệ trang không hợp lệ"]
     state_dir.mkdir(parents=True, exist_ok=True)
     seq = _next_seq(out)
-    generation = uuid.uuid4().hex
     stage_dir = Path(tempfile.mkdtemp(prefix=".stage-", dir=state_dir))
     try:
         try:
             warnings = export_run.write_pipeline_pages(store, stage_dir, project_name, lang=lang, id_mode=id_mode)
         except export_run.PagesIncompleteError as exc:
             _discard_partial_top_level(out)
-            mark_pages_stale(out, str(exc))
-            return [str(exc)]
+            return _mark_publish_failed(out, str(exc))
         except Exception as exc:  # lỗi bất ngờ vẫn phải giữ bộ cũ
             _discard_partial_top_level(out)
-            mark_pages_stale(out, f"Không dựng được bộ trang: {exc}")
-            return [f"Không dựng được bộ trang: {exc}"]
+            return _mark_publish_failed(out, f"Không dựng được bộ trang: {exc}")
         rebrand_exported(stage_dir)
         names = sorted(p.name for p in stage_dir.iterdir() if p.is_file() and not p.is_symlink())
         required = {"graph.json", "graph.html", "GRAPH_TREE.html"}
         callflows = [name for name in names if name.endswith("-callflow.html")]
         if not required.issubset(names) or len(callflows) != 1:
             missing = ", ".join(sorted(required - set(names))) or "trang luồng gọi"
-            mark_pages_stale(out, f"Bộ trang thiếu {missing}")
-            return [f"Bộ trang thiếu {missing}"]
-        generation_dir = state_dir / generation
-        os.replace(stage_dir, generation_dir)
-        if not _claim_publish(out, seq):
-            # Một lượt dựng mới hơn đã công bố trong lúc lượt này chạy: bỏ bộ cũ.
-            shutil.rmtree(generation_dir, ignore_errors=True)
-            return []
-        _write_manifest(out, generation, names, stale=False)
-        try:
-            _publish_top_level(out, generation_dir, names)
-        except OSError:
-            logger.warning("Không cập nhật được tên tệp trang cấp ngoài tại %s", out, exc_info=True)
-        clear_pages_stale(out)
-        from nexgraph_engine.pipeline.refresh import clear_graph_json_stale
-
-        clear_graph_json_stale(out)
-        _cleanup_generations(state_dir, keep=generation)
-        return warnings
+            return _mark_publish_failed(out, f"Bộ trang thiếu {missing}")
+        publish_warnings, switched = commit_staged_pages(out, stage_dir, names, seq=seq)
+        return [*warnings, *publish_warnings] if switched or publish_warnings else []
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def _mark_publish_failed(out: Path, reason: str) -> list[str]:
+    from nexgraph_engine.pipeline.refresh import mark_graph_json_stale
+
+    mark_pages_stale(out, reason)
+    with suppress(OSError):
+        mark_graph_json_stale(out)
+    return [reason]
+
+
+def commit_staged_pages(
+    out: Path,
+    stage_dir: Path,
+    names: list[str],
+    *,
+    seq: int | None = None,
+) -> tuple[list[str], bool]:
+    """Chuyển một bộ trang đã hoàn chỉnh trong staging sang thế hệ mới và công bố nguyên tử (F3).
+
+    Trả `(warnings, switched)`. Manifest (`pages.json`) là điểm chuyển bộ duy nhất cho ứng dụng;
+    sau đó mới cập nhật tệp tương thích cấp ngoài. Chỉ xóa mốc `.graph.json.stale` khi bản sao
+    `graph.json` cấp ngoài thực sự được cập nhật thành công. Lỗi trước khi đổi manifest giữ nguyên
+    bộ cũ và ghi cảnh báo stale.
+    """
+    from nexgraph_engine.pipeline.refresh import clear_graph_json_stale, mark_graph_json_stale
+
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    state_dir = out / PAGES_STATE_DIR
+    if state_dir.is_symlink() or (state_dir.exists() and not state_dir.is_dir()):
+        return _mark_publish_failed(out, "Thư mục thế hệ trang không hợp lệ"), False
+    state_dir.mkdir(parents=True, exist_ok=True)
+    generation = uuid.uuid4().hex
+    generation_dir = state_dir / generation
+    stage = Path(stage_dir)
+    try:
+        try:
+            os.replace(stage, generation_dir)
+        except OSError:
+            shutil.copytree(stage, generation_dir)
+            shutil.rmtree(stage, ignore_errors=True)
+    except OSError as exc:
+        return _mark_publish_failed(out, f"Không tạo được thế hệ trang mới: {exc}"), False
+    seq = next_seq(out) if seq is None else seq
+    try:
+        switched = _publish_manifest(out, seq, generation, names)
+    except OSError as exc:
+        shutil.rmtree(generation_dir, ignore_errors=True)
+        return _mark_publish_failed(out, f"Không ghi được manifest bộ trang: {exc}"), False
+    if not switched:
+        shutil.rmtree(generation_dir, ignore_errors=True)
+        return [], False
+    # Manifest đã trỏ bộ B hoàn chỉnh: ứng dụng đọc B; cảnh báo bộ trang được gỡ.
+    clear_pages_stale(out)
+    warnings: list[str] = []
+    json_written, error = _publish_top_level(out, generation_dir, names)
+    if error is not None:
+        warnings.append(error)
+    if "graph.json" in names:
+        if json_written:
+            clear_graph_json_stale(out)
+        else:
+            with suppress(OSError):
+                mark_graph_json_stale(out)
+    _cleanup_generations(state_dir, keep=generation)
+    return warnings, True
 
 
 class PageRebuilder:

@@ -108,6 +108,29 @@ describe('khám phá trang trong .nexgraph', () => {
     expect(await resolveGraphPage(root, 'graph.html')).toBe(await realpath(join(dir, 'graph.html')))
   })
 
+  it('F3: manifest chỉ phục vụ đúng bộ thế hệ, không trộn tệp cấp ngoài khi thiếu tệp', async () => {
+    const { root, dir } = fixture()
+    const generation = 'c'.repeat(32)
+    const genDir = join(dir, '.pages', generation)
+    mkdirSync(genDir, { recursive: true })
+    writeFileSync(join(genDir, 'graph.html'), '<html><head><title>Bộ B</title></head><body>B</body></html>')
+    writeFileSync(join(genDir, 'GRAPH_TREE.html'), '<html><body>tree B</body></html>')
+    writeFileSync(join(genDir, 'demo-callflow.html'), '<html><body>flow B</body></html>')
+    writeFileSync(join(genDir, 'graph.json'), '{"nodes":[]}')
+    writeFileSync(join(dir, 'pages.json'), JSON.stringify({
+      version: 1, generation, files: ['graph.html', 'GRAPH_TREE.html', 'demo-callflow.html', 'graph.json'], stale: false
+    }))
+    // Tệp callflow cũ cấp ngoài không được phục vụ khi manifest đã trỏ bộ B.
+    writeFileSync(join(dir, 'old-callflow.html'), '<html>old</html>')
+    expect(await resolveGraphPage(root, 'old-callflow.html')).toBeNull()
+    expect(await resolveGraphPage(root, 'graph.html')).toBe(await realpath(join(genDir, 'graph.html')))
+
+    // Thế hệ thiếu tệp: bỏ manifest, quay về bộ cấp ngoài (không trộn hai nguồn).
+    rmSync(join(genDir, 'graph.html'))
+    const fallback = await resolveGraphPage(root, 'graph.html')
+    expect(fallback).toBe(await realpath(join(dir, 'graph.html')))
+  })
+
   it('F3: mốc cảnh báo bộ trang cũ hiện trong trạng thái và biến mất khi dựng lại', async () => {
     const { root, dir } = fixture()
     writeFileSync(join(dir, '.pages.stale'), 'tree boom\n')
