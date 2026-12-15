@@ -31,11 +31,23 @@ class Services:
         self.refresh = RefreshService(self.registry, self.bus, self.jobs, self.locks)
         self.pages = PageRebuilder(self.registry)
         self.jobs.on_index_done.append(self.pages.cancel)
+        self.jobs.on_index_done.append(self._schedule_stale_pages_after_index)
         self.jobs.on_index_done.append(self._relink_if_member)
         self.refresh.on_refresh_done.append(self._schedule_legacy_pages)
         self.refresh.on_refresh_done.append(self._relink_if_member)
         self.llm_queues: dict = {}  # job_id → LlmQueue của job semantic đường A (W9)
         self._relink_lock = threading.Lock()  # gộp hai yêu cầu relink trùng thời điểm
+
+    def _schedule_stale_pages_after_index(self, project_id: str) -> None:
+        """F3: job Graphify công bố thiếu trang → dựng lại bộ hoàn chỉnh từ SQLite ở nền."""
+        info = self.registry.get(project_id)
+        if info is None or built_with_legacy(info.path, out_dir=info.graph_db.parent if info.storage == "app_dir" else None):
+            return
+        from nexgraph_engine.pipeline.refresh import is_graph_json_stale
+
+        out = info.graph_db.parent if info.storage == "app_dir" else info.path / ".nexgraph"
+        if is_graph_json_stale(out):
+            self.pages.schedule(project_id)
 
     def _schedule_legacy_pages(self, project_id: str) -> None:
         info = self.registry.get(project_id)

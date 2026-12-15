@@ -142,12 +142,13 @@ def _publish_top_level(out: Path, generation_dir: Path, names: list[str]) -> Non
             stale_tree.unlink(missing_ok=True)
 
 
-def _cleanup_generations(state_dir: Path, keep: str) -> None:
-    """Chỉ dọn thế hệ cũ SAU khi đã chuyển sang bộ mới thành công."""
-    for entry in state_dir.iterdir():
-        if entry.name == keep or entry.name.startswith(".stage-"):
-            continue
-        if entry.is_symlink() or not entry.is_dir():
+def _cleanup_generations(state_dir: Path, keep: str, *, keep_extra: int = 2) -> None:
+    """Dọn thế hệ cũ SAU khi chuyển bộ mới; giữ thêm thế hệ trước cho người đọc đang mở manifest cũ."""
+    entries = [(p.stat().st_mtime, p) for p in state_dir.iterdir() if p.is_dir() and not p.is_symlink()]
+    entries.sort(key=lambda item: item[0], reverse=True)
+    keep_names = {keep, *(p.name for _, p in entries[: keep_extra + 1])}
+    for _, entry in entries:
+        if entry.name in keep_names or entry.name.startswith(".stage-"):
             continue
         shutil.rmtree(entry, ignore_errors=True)
 

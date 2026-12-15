@@ -61,6 +61,35 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
     assert fresh.isError is False, fresh.content[0].text
     assert "Node: greet" in fresh.content[0].text
 
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        community_id = conn.execute("SELECT min(ma_khoi) FROM khoi_kien_truc").fetchone()[0]
+        section_row = conn.execute(
+            "SELECT n.nhan FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.loai_nut = 'document' LIMIT 1"
+        ).fetchone()
+        section_label = section_row[0] if section_row else "greet"
+    finally:
+        conn.close()
+
+    def assert_all_tools(focus: str) -> None:
+        for tool, args in {
+            "get_node": {"label": focus},
+            "get_neighbors": {"label": focus},
+            "shortest_path": {"source": focus, "target": "greet"},
+            "god_nodes": {},
+            "graph_stats": {},
+            "get_community": {"community_id": community_id},
+            "query_graph": {"question": focus},
+            "get_section": {"label": section_label},
+        }.items():
+            result = call(server, tool, args)
+            assert result.isError is False, (tool, result.content[0].text)
+            assert result.content[0].text, tool
+
+    # Bảng 8 tool trên JSON còn mới: tất cả trả văn bản vendor, không lỗi.
+    assert_all_tools("greet")
+
     app_py = root / "app.py"
     app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef fresh_symbol():\n    return 11\n", encoding="utf-8")
     # Tệp bị SourcePolicy loại: không được lộ qua view SQLite hay JSON.
@@ -79,15 +108,16 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
     stats = call(server, "graph_stats", {"project_path": str(root)})
     expected = _sqlite_view_size(root)
     assert f"Nodes: {expected}" in stats.content[0].text, stats.content[0].text
+    # Cùng bảng 8 tool trên nguồn SQLite thay thế: vẫn đúng định dạng vendor và thấy dữ liệu mới.
+    assert_all_tools("fresh_symbol")
     hidden = call(server, "get_node", {"label": "hidden_symbol"})
     assert "Node: hidden_symbol" not in hidden.content[0].text, hidden.content[0].text
     outside = call(server, "get_node", {"label": "fresh_symbol", "project_path": str(tmp_path)})
     assert outside.isError is True, outside.content[0].text
 
-    # graph.json mất hẳn → vẫn dùng view SQLite (không trả lỗi thiếu tệp).
+    # graph.json mất hẳn → cả 8 tool vẫn dùng view SQLite (không trả lỗi thiếu tệp).
     (root / ".nexgraph" / "graph.json").unlink()
-    missing = call(server, "get_node", {"label": "fresh_symbol"})
-    assert missing.isError is False and "Node: fresh_symbol" in missing.content[0].text
+    assert_all_tools("fresh_symbol")
 
     # Dựng lại JSON từ SQLite → quay về đọc tệp xuất, cache SQLite không còn được dùng.
     conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
@@ -104,6 +134,8 @@ def test_f2_stale_and_missing_graph_json_use_sqlite_then_rebuilt_json(api, tmp_p
     rebuilt = call(server, "get_node", {"label": "fresh_symbol"})
     assert rebuilt.isError is False and "Node: fresh_symbol" in rebuilt.content[0].text
     assert "Nodes:" in call(server, "graph_stats", {}).content[0].text
+    # Vừa dựng lại: cả 8 tool quay về đọc tệp xuất, vẫn thấy dữ liệu mới.
+    assert_all_tools("fresh_symbol")
 
     # Refresh tiếp theo trong cùng tiến trình: JSON lại cũ → cache SQLite theo lần chạy mới.
     app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef second_fresh_symbol():\n    return 12\n", encoding="utf-8")

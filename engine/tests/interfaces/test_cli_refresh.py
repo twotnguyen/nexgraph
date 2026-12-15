@@ -229,3 +229,44 @@ def test_killed_refresh_does_not_block_later_refreshes(api, copy_fixture, tmp_pa
         conn.commit()
     r = api.post(f"/v1/projects/{pid}/refresh")
     assert r.status_code == 200 and r.json()["added"] == 1
+
+
+def test_f1_cli_refresh_rebuilds_missing_graph_json_and_keeps_graphify_ids(api, copy_fixture, tmp_path, monkeypatch):
+    """F1 qua CLI: mất graph.json không kéo refresh về legacy; JSON được dựng lại từ SQLite."""
+    import time
+
+    from nexgraph_engine.core.schema.db import open_graph_db
+
+    monkeypatch.delenv("NEXGRAPH_PIPELINE", raising=False)
+    root = copy_fixture("graphify_import_app")
+    pid = api.open(root)["project_id"]
+    r = api.post(f"/v1/projects/{pid}/index", json={"graphify_compat": True})
+    assert r.status_code == 202, r.text
+    job_id = r.json()["job_id"]
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        job = api.get(f"/v1/jobs/{job_id}").json()
+        if job["state"] in ("done", "error", "cancelled"):
+            break
+        time.sleep(0.05)
+    assert job["state"] == "done" and job["result"]["pipeline"] == "graphify", job
+    out = root / ".nexgraph"
+    (out / "graph.json").unlink()
+
+    app_py = root / "app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef cli_added_without_json():\n    return 9\n", encoding="utf-8")
+    res = _cli("--project", str(root), "--data-dir", str(tmp_path / "appdata"))
+    assert res.returncode == 0, res.stderr
+    body = json.loads(res.stdout)
+    assert body["pipeline"] == "graphify" and body["changed"] == 1, body
+    assert (out / "graph.json").is_file()
+    exported = json.loads((out / "graph.json").read_text(encoding="utf-8"))
+    ids = {str(node.get("id")) for node in exported.get("nodes", [])}
+    assert "app_greet" in ids and not any(nid.endswith("#function") for nid in ids), ids
+    conn = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        sqlite_ids = {row[0] for row in conn.execute("SELECT id_nut FROM nut")}
+    finally:
+        conn.close()
+    assert "repository" not in sqlite_ids
+    assert any("cli_added_without_json" in nid for nid in sqlite_ids), sqlite_ids

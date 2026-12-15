@@ -17,6 +17,7 @@ import sqlite3
 import tempfile
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, write_pipeline_graph_html
@@ -158,17 +159,27 @@ def build_database_schema_safely(
 def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
     """Công bố nguyên tử các tệp HTML/JSON/manifest/cache từ thư mục staging sang `out_dir` sau `publish_stage` (BUG-06).
 
-    F3: không xoá tệp cũ để tạo một bộ thiếu; thiếu trang nào thì giữ bản cũ của trang đó và ghi mốc
-    `.pages.stale` để UI cảnh báo, còn bộ đầy đủ thì xoá mốc cũ.
+    F3: chỉ công bố nhóm trang khi staging có đủ `graph.json`, `graph.html`, đúng một `*-callflow.html`
+    và `GRAPH_TREE.html`; thiếu bất kỳ tệp nào thì giữ nguyên bộ trang cũ (kể cả khi chỉ thiếu cây),
+    ghi mốc `.pages.stale`/`.graph.json.stale` để UI và MCP biết dữ liệu trang đang cũ. Manifest/cache
+    (không phải trang) vẫn được cập nhật.
     """
+    from nexgraph_engine.pipeline.pages import clear_pages_stale, mark_pages_stale
+    from nexgraph_engine.pipeline.refresh import clear_graph_json_stale, mark_graph_json_stale
+
     stage = Path(stage_dir)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     entries = sorted(stage.iterdir(), key=lambda p: p.name)
-    staged_callflows: set[str] = set()
-    has_tree = False
-    has_graph_json = False
-    has_graph_html = False
+    files = [entry for entry in entries if entry.is_file() and not entry.is_symlink()]
+    page_names = {"graph.json", "graph.html", "GRAPH_TREE.html"}
+    staged_callflows = {entry.name for entry in files if entry.name.endswith("-callflow.html")}
+    complete = page_names.issubset({entry.name for entry in files}) and len(staged_callflows) == 1
+    if complete:
+        # Xoá trang cũ chỉ sau khi chắc chắn bộ mới đầy đủ.
+        for stale in out.glob("*-callflow.html"):
+            if stale.name not in staged_callflows and not stale.is_symlink():
+                stale.unlink(missing_ok=True)
     for entry in entries:
         if entry.is_symlink():
             continue
@@ -176,14 +187,8 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
         if dest.is_symlink():
             continue
         if entry.is_file():
-            if entry.name.endswith("-callflow.html"):
-                staged_callflows.add(entry.name)
-            elif entry.name == "GRAPH_TREE.html":
-                has_tree = True
-            elif entry.name == "graph.json":
-                has_graph_json = True
-            elif entry.name == "graph.html":
-                has_graph_html = True
+            if not complete and (entry.name in page_names or entry.name.endswith("-callflow.html")):
+                continue  # F3: không công bố một phần của bộ trang
             os.replace(entry, dest)
         elif entry.is_dir():
             if dest.exists():
@@ -195,22 +200,13 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
                     shutil.rmtree(backup, ignore_errors=True)
             else:
                 os.replace(entry, dest)
-    from nexgraph_engine.pipeline.pages import clear_pages_stale, mark_pages_stale
-    from nexgraph_engine.pipeline.refresh import clear_graph_json_stale
-
-    complete = has_tree and has_graph_json and has_graph_html and bool(staged_callflows)
-    if staged_callflows:
-        for stale in out.glob("*-callflow.html"):
-            if stale.name not in staged_callflows and not stale.is_symlink():
-                stale.unlink(missing_ok=True)
-    if not has_tree and not (out / "GRAPH_TREE.html").is_file():
-        mark_pages_stale(out, "Pipeline Graphify không dựng GRAPH_TREE.html")
-    if has_graph_json:
-        clear_graph_json_stale(out)
     if complete:
+        clear_graph_json_stale(out)
         clear_pages_stale(out)
-    elif not has_tree or not staged_callflows:
-        mark_pages_stale(out, "Bộ trang Graphify chưa đầy đủ")
+    else:
+        with suppress(OSError):
+            mark_graph_json_stale(out)
+        mark_pages_stale(out, "Bộ trang Graphify chưa đầy đủ; giữ bộ hoàn chỉnh gần nhất")
 
 
 def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,

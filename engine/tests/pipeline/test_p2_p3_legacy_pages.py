@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import threading
 import time
 from pathlib import Path
 
 from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.models import FileRec, Node
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
@@ -202,6 +205,7 @@ def test_p3_tree_failure_keeps_complete_set_a_and_clears_warning_on_rebuild(api,
     assert callflows, "bộ A phải có trang luồng gọi"
     pages.append(callflows[0].name)
     before = {name: (out / name).read_bytes() for name in pages}
+    generation_a = json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"]
 
     import graphify.tree_html as vendor_tree
 
@@ -223,6 +227,7 @@ def test_p3_tree_failure_keeps_complete_set_a_and_clears_warning_on_rebuild(api,
     for name, data in before.items():
         assert (out / name).read_bytes() == data, f"{name} bị trộn/ghi đè khi dựng bộ B lỗi"
     assert (out / ".pages.stale").is_file()
+    assert json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"] == generation_a
     conn = open_graph_db(out / "graph.db")
     try:
         labels = {row[0] for row in conn.execute("SELECT nhan FROM nut")}
@@ -239,6 +244,12 @@ def test_p3_tree_failure_keeps_complete_set_a_and_clears_warning_on_rebuild(api,
         conn.close()
     assert warnings == []
     assert not (out / ".pages.stale").exists()
+    manifest = json.loads((out / "pages.json").read_text(encoding="utf-8"))
+    assert manifest["generation"] != generation_a
+    generation_dir = out / ".pages" / manifest["generation"]
+    for name in ("graph.json", "graph.html", "GRAPH_TREE.html"):
+        assert (generation_dir / name).is_file(), name
+    assert len(list(generation_dir.glob("*-callflow.html"))) == 1
     data = json.loads((out / "graph.json").read_text(encoding="utf-8"))
     labels = {str(node.get("label", "")) for node in data.get("nodes", [])}
     assert any("after_failed_pages_build" in label for label in labels), labels
@@ -257,3 +268,93 @@ def test_p2_app_dir_storage_does_not_write_pages_into_project_root(tmp_path):
         conn.close()
     assert warnings == []
     assert not (root / ".nexgraph").exists()
+
+
+def test_f3_concurrent_reader_only_sees_complete_generations(tmp_path):
+    """F3: người đọc đọc `pages.json` một lần rồi mở cả bốn tệp trong đúng thế hệ đó — không trộn A/B."""
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "concurrent_pages"
+    shutil.copytree(FIXTURES / "graphify_import_app", root)
+    conn = open_graph_db(root / ".nexgraph" / "graph.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project(root.name, has_git=False)
+        run_id = store.begin_run()
+        store.add_file(run_id, FileRec(rel_path="app.py", language="python", size=30, mtime=1, sha256="a" * 64))
+        store.add_nodes([Node(id="app.py#file", kind=NodeKind.FILE, label="app.py",
+                              qualified_name="app.py", file="app.py")])
+        export_project_pages(store, root, root.name)
+    finally:
+        conn.close()
+    out = root / ".nexgraph"
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def reader() -> None:
+        while not stop.is_set():
+            try:
+                manifest = json.loads((out / "pages.json").read_text(encoding="utf-8"))
+                generation = out / ".pages" / manifest["generation"]
+                for name in ("graph.json", "graph.html", "GRAPH_TREE.html"):
+                    assert (generation / name).read_bytes()
+                callflows = list(generation.glob("*-callflow.html"))
+                assert len(callflows) == 1 and callflows[0].read_bytes()
+                data = json.loads((generation / "graph.json").read_text(encoding="utf-8"))
+                assert isinstance(data.get("nodes"), list)
+            except BaseException as exc:  # noqa: BLE001 - đẩy lỗi về luồng chính
+                errors.append(exc)
+                return
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        conn = open_graph_db(out / "graph.db", read_only=True)
+        try:
+            store = GraphStore(conn)
+            for _ in range(6):
+                export_project_pages(store, root, root.name)
+        finally:
+            conn.close()
+    finally:
+        stop.set()
+        thread.join(10)
+    assert not errors, errors
+    assert not thread.is_alive()
+
+
+def test_f3_graphify_stage_missing_tree_keeps_old_pages_and_marks_stale(tmp_path):
+    """F3 trên đường công bố job Graphify: staging thiếu cây thì không công bố nửa bộ trang."""
+    from nexgraph_engine.pipeline.job import publish_pipeline_artifacts
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "graph.json").write_text('{"nodes": [{"id": "a"}]}', encoding="utf-8")
+    (out / "graph.html").write_text("<html>old graph</html>", encoding="utf-8")
+    (out / "GRAPH_TREE.html").write_text("<html>old tree</html>", encoding="utf-8")
+    (out / "old-callflow.html").write_text("<html>old flow</html>", encoding="utf-8")
+    before = {name: (out / name).read_bytes() for name in ("graph.json", "graph.html", "GRAPH_TREE.html", "old-callflow.html")}
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "graph.json").write_text('{"nodes": [{"id": "b"}]}', encoding="utf-8")
+    (stage / "graph.html").write_text("<html>new graph</html>", encoding="utf-8")
+    (stage / "new-callflow.html").write_text("<html>new flow</html>", encoding="utf-8")
+    (stage / "manifest.json").write_text("{}", encoding="utf-8")
+    publish_pipeline_artifacts(stage, out)
+    for name, data in before.items():
+        assert (out / name).read_bytes() == data, f"{name} bị thay khi staged thiếu cây"
+    assert (out / "manifest.json").is_file(), "manifest/cache vẫn được cập nhật"
+    assert (out / ".pages.stale").is_file()
+    assert (out / ".graph.json.stale").is_file()
+
+    stage2 = tmp_path / "stage2"
+    stage2.mkdir()
+    (stage2 / "graph.json").write_text('{"nodes": [{"id": "c"}]}', encoding="utf-8")
+    (stage2 / "graph.html").write_text("<html>new graph 2</html>", encoding="utf-8")
+    (stage2 / "GRAPH_TREE.html").write_text("<html>new tree 2</html>", encoding="utf-8")
+    (stage2 / "new-callflow.html").write_text("<html>new flow 2</html>", encoding="utf-8")
+    publish_pipeline_artifacts(stage2, out)
+    assert (out / "GRAPH_TREE.html").read_text(encoding="utf-8") == "<html>new tree 2</html>"
+    assert not (out / ".pages.stale").exists() and not (out / ".graph.json.stale").exists()
+    assert not (out / "old-callflow.html").exists(), "bộ cũ chỉ dọn sau khi bộ mới đầy đủ"
