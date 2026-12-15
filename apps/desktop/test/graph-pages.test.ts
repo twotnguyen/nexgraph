@@ -131,6 +131,15 @@ describe('khám phá trang trong .nexgraph', () => {
     expect(fallback).toBe(await realpath(join(dir, 'graph.html')))
   })
 
+  it('F3: không phục vụ bộ thiếu tệp còn sót sau lần dựng đầu thất bại', async () => {
+    const { root, dir } = fixture()
+    rmSync(join(dir, 'GRAPH_TREE.html'))
+    writeFileSync(join(dir, '.pages.stale'), 'incomplete')
+    expect(await discoverGraphPages(root)).toMatchObject({ graph: false, tree: false, callflow: null, stale: true })
+    expect(await resolveGraphPage(root, 'graph.html')).toBeNull()
+    expect(await resolveGraphPage(root, 'graph.json')).toBeNull()
+  })
+
   it('F3: mốc cảnh báo bộ trang cũ hiện trong trạng thái và biến mất khi dựng lại', async () => {
     const { root, dir } = fixture()
     writeFileSync(join(dir, '.pages.stale'), 'tree boom\n')

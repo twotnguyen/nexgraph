@@ -18,7 +18,6 @@ import sqlite3
 import tempfile
 import time
 import uuid
-from contextlib import suppress
 from pathlib import Path
 
 from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, write_pipeline_graph_html
@@ -170,12 +169,12 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
     """
     import tempfile
 
-    from nexgraph_engine.pipeline.pages import PAGES_STATE_DIR, commit_staged_pages, mark_pages_stale
-    from nexgraph_engine.pipeline.refresh import mark_graph_json_stale
+    from nexgraph_engine.pipeline.pages import PAGES_STATE_DIR, commit_staged_pages, mark_publish_failed, next_seq
 
     stage = Path(stage_dir)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    seq = next_seq(out)
     entries = sorted(stage.iterdir(), key=lambda p: p.name)
     files = [entry for entry in entries if entry.is_file() and not entry.is_symlink()]
     page_names = {"graph.json", "graph.html", "GRAPH_TREE.html"}
@@ -186,11 +185,6 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
         entry.name: entry for entry in files
         if entry.name in page_names or entry.name.endswith("-callflow.html")
     }
-
-    def _mark_stale(reason: str) -> None:
-        mark_pages_stale(out, reason)
-        with suppress(OSError):
-            mark_graph_json_stale(out)
 
     # Tệp/thư mục không phải trang (manifest, cache…) công bố như trước.
     for entry in entries:
@@ -214,11 +208,11 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
             else:
                 os.replace(entry, dest)
     if not complete:
-        _mark_stale("Bộ trang Graphify chưa đầy đủ; giữ bộ hoàn chỉnh gần nhất")
+        mark_publish_failed(out, seq, "Bộ trang Graphify chưa đầy đủ; giữ bộ hoàn chỉnh gần nhất")
         return
     state_dir = out / PAGES_STATE_DIR
     if state_dir.is_symlink() or (state_dir.exists() and not state_dir.is_dir()):
-        _mark_stale("Thư mục thế hệ trang không hợp lệ")
+        mark_publish_failed(out, seq, "Thư mục thế hệ trang không hợp lệ")
         return
     state_dir.mkdir(parents=True, exist_ok=True)
     pages_stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=state_dir))
@@ -233,9 +227,9 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
                     shutil.copy2(source, dest)
                     source.unlink(missing_ok=True)
         except OSError as exc:
-            _mark_stale(f"Không gom được bộ trang Graphify vào staging: {exc}")
+            mark_publish_failed(out, seq, f"Không gom được bộ trang Graphify vào staging: {exc}")
             return
-        warnings, switched = commit_staged_pages(out, pages_stage, sorted(page_entries))
+        warnings, switched = commit_staged_pages(out, seq, pages_stage, sorted(page_entries))
         for warning in warnings:
             logger.warning("Công bố trang Graphify: %s", warning)
         if not switched:

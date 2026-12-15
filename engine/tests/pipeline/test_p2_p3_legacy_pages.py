@@ -703,15 +703,15 @@ def test_f3_old_task_paused_before_manifest_does_not_overwrite_or_clear_new_warn
 
         alpha_entered = threading.Event()
         release_alpha = threading.Event()
-        real_manifest = pages_mod._publish_manifest
+        real_manifest = pages_mod.commit_staged_pages
 
-        def controlled_manifest(out_arg, seq, generation, names):
+        def controlled_manifest(out_arg, seq, stage, names):
             if not alpha_entered.is_set():
                 alpha_entered.set()
                 assert release_alpha.wait(15)
-            return real_manifest(out_arg, seq, generation, names)
+            return real_manifest(out_arg, seq, stage, names)
 
-        monkeypatch.setattr(pages_mod, "_publish_manifest", controlled_manifest)
+        monkeypatch.setattr(pages_mod, "commit_staged_pages", controlled_manifest)
         real_write = export_run.write_pipeline_pages
 
         def fail_beta(store_arg, out_arg, project_name, **kwargs):
@@ -832,3 +832,60 @@ def test_f3_app_dir_publish_uses_generation_and_keeps_stale_on_copy_error(tmp_pa
         assert not (root / ".nexgraph").exists()
     finally:
         store.conn.close()
+
+
+def test_f3_graphify_does_not_expose_partial_first_set(tmp_path):
+    from nexgraph_engine.pipeline.job import publish_pipeline_artifacts
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "graph.html").write_text("incomplete", encoding="utf-8")
+    stage = _stage_bundle(tmp_path / "stage", "New")
+    (stage / "graph.json").unlink()
+    publish_pipeline_artifacts(stage, out)
+    assert not (out / "graph.html").exists()
+    assert (out / ".pages.stale").is_file()
+
+
+def test_f3_old_writer_resuming_after_manifest_cannot_roll_back_json(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import nexgraph_engine.pipeline.pages as pages
+    from nexgraph_engine.pipeline.job import publish_pipeline_artifacts
+
+    out = tmp_path / "out"
+    switched = threading.Event()
+    resume = threading.Event()
+    copy_files = pages._publish_top_level
+    second_started = threading.Event()
+
+    def pause_after_switch(directory, generation, names):
+        if "Alpha-callflow.html" in names:
+            switched.set()
+            assert resume.wait(10)
+        return copy_files(directory, generation, names)
+
+    def publish_beta():
+        second_started.set()
+        publish_pipeline_artifacts(tmp_path / "b", out)
+
+    monkeypatch.setattr(pages, "_publish_top_level", pause_after_switch)
+    _stage_bundle(tmp_path / "b", "Beta")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        older = pool.submit(publish_pipeline_artifacts, _stage_bundle(tmp_path / "a", "Alpha"), out)
+        try:
+            assert switched.wait(10)
+            newer = pool.submit(publish_beta)
+            assert second_started.wait(10)
+            assert pages._EXPORT_LOCK.locked()
+            assert (out / ".graph.json.stale").is_file()
+            assert "Alpha-callflow.html" in _manifest(out)["files"]
+        finally:
+            resume.set()
+        older.result()
+        newer.result()
+    manifest = _manifest(out)
+    for name in manifest["files"]:
+        assert (out / name).read_bytes() == (out / ".pages" / manifest["generation"] / name).read_bytes()
+    assert "Beta" in (out / "graph.json").read_text(encoding="utf-8")
+    assert not (out / ".graph.json.stale").exists()

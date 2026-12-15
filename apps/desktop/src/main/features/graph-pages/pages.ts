@@ -149,8 +149,8 @@ interface PagesFamily {
   /** Thư mục chứa bộ trang hiện hành (thế hệ trong manifest, hoặc chính `.nexgraph`). */
   base: string
   names: string[]
-  /** true: danh sách tên đến từ `pages.json` — chỉ phục vụ đúng bộ đó, không trộn tệp cấp ngoài. */
-  fromManifest: boolean
+  /** Chỉ phục vụ tệp nằm trong bộ hợp lệ, kể cả khi bộ trống sau lỗi dựng trang. */
+  restricted: boolean
 }
 
 /**
@@ -176,9 +176,15 @@ async function readPagesFamily(realDir: string): Promise<PagesFamily> {
       const file = await realpath(join(generationDir, name))
       if (!isInside(generationDir, file) || !(await stat(file)).isFile()) throw new Error('thế hệ thiếu tệp')
     }
-    return { base: generationDir, names: [...(files as string[])], fromManifest: true }
+    return { base: generationDir, names: [...(files as string[])], restricted: true }
   } catch {
-    return { base: realDir, names: await readdir(realDir), fromManifest: false }
+    const names = await readdir(realDir)
+    if (names.includes(PAGES_STALE_MARKER) &&
+        (![GRAPH_FILE, TREE_FILE, 'graph.json'].every((name) => names.includes(name)) ||
+         names.filter((name) => name.endsWith(CALLFLOW_SUFFIX)).length !== 1)) {
+      return { base: realDir, names: [], restricted: true }
+    }
+    return { base: realDir, names, restricted: false }
   }
 }
 
@@ -218,17 +224,12 @@ export async function resolveGraphPage(root: string, name: string): Promise<stri
   const dir = await resolvePagesDir(root)
   if (!dir) return null
   // F3: tệp trang đơn đọc từ đúng thế hệ trong manifest để không trộn bộ A/B; wiki giữ cấp ngoài.
-  if (isWikiPath) {
-    try {
-      const realFile = await realpath(join(dir, ...segments))
-      return isInside(dir, realFile) && (await stat(realFile)).isFile() ? realFile : null
-    } catch {
-      return null
-    }
+  let base = dir
+  if (!isWikiPath) {
+    const family = await readPagesFamily(dir)
+    if (family.restricted && !family.names.includes(name)) return null
+    base = family.base
   }
-  const family = await readPagesFamily(dir)
-  if (family.fromManifest && !family.names.includes(name)) return null
-  const base = family.fromManifest ? family.base : dir
   try {
     const realFile = await realpath(join(base, ...segments))
     return isInside(base, realFile) && (await stat(realFile)).isFile() ? realFile : null
