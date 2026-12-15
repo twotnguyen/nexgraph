@@ -39,6 +39,12 @@ describe('chế độ xem trang đồ thị', () => {
     expect(frame().getAttribute('preload')).toBe('file:///preload/graphPage.js')
   })
 
+  it('F3: chưa có bộ trang nhưng có mốc dựng lỗi → báo chưa sẵn sàng, không mở khung rỗng', () => {
+    render(<GraphPagesView projectId="pid-1" status={status({ graph: false, tree: false, callflow: null, stale: true })} revision={0} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/bộ trang gần nhất/)
+    expect(document.querySelector('webview')).toBeNull()
+  })
+
   it('chỉ hiện chế độ có tệp và luôn chỉ giữ một khung nhúng', async () => {
     const first = render(<GraphPagesView projectId="pid-1" status={status({ graph: false, callflow: null })} revision={0} />)
     const tabs = within(first.container).getAllByRole('tab').map((el) => el.textContent)

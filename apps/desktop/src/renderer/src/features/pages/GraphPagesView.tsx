@@ -117,7 +117,12 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
 
   const selectionCanOpen = canOpenPageSource(selection?.sourceFile)
 
-  if (!active && !isWiki) return null
+  if (!active && !isWiki) {
+    // F3: chưa có bộ trang hoàn chỉnh nhưng lần dựng trước thất bại — báo chưa sẵn sàng thay vì trang trống.
+    return status.stale
+      ? <div className="graph-pages"><p role="status" className="stale-banner">{vi.workspace.pagesStale}</p></div>
+      : null
+  }
   return (
     <div className="graph-pages">
       <div className="graph-pages-modes" role="tablist" aria-label={vi.workspace.pagesModes}>

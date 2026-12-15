@@ -97,7 +97,8 @@ export function useWorkspaceProject({
     return () => { alive = false }
   }, [project.project_id, revision])
 
-  const hasPages = !!pagesStatus && (pagesStatus.graph || pagesStatus.tree || pagesStatus.callflow !== null)
+  // F3: mốc bộ trang cũ cũng cần mở thẻ để báo chưa sẵn sàng, dù chưa có tệp nào được công bố.
+  const hasPages = !!pagesStatus && (pagesStatus.graph || pagesStatus.tree || pagesStatus.callflow !== null || pagesStatus.stale === true)
 
   // Mặc định mở trang đồ thị khi dự án có (brief N1-D1); chỉ khi người dùng chưa đi đâu khác.
   // Rời thẻ Kiến trúc lần nào là coi như đã chọn: trạng thái trang về muộn không được kéo người dùng
