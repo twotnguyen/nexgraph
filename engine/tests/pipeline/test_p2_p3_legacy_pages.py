@@ -340,6 +340,7 @@ def test_f3_concurrent_reader_only_sees_complete_generations(tmp_path):
         store.add_file(run_id, FileRec(rel_path="app.py", language="python", size=30, mtime=1, sha256="a" * 64))
         store.add_nodes([Node(id="app.py#file", kind=NodeKind.FILE, label="app.py",
                               qualified_name="app.py", file="app.py")])
+        store.commit()
         export_project_pages(store, root, root.name)
     finally:
         conn.close()
@@ -414,3 +415,152 @@ def test_f3_graphify_stage_missing_tree_keeps_old_pages_and_marks_stale(tmp_path
     assert (out / "GRAPH_TREE.html").read_text(encoding="utf-8") == "<html>new tree 2</html>"
     assert not (out / ".pages.stale").exists() and not (out / ".graph.json.stale").exists()
     assert not (out / "old-callflow.html").exists(), "bộ cũ chỉ dọn sau khi bộ mới đầy đủ"
+
+
+def _pages_store(db_path: Path, project_name: str, marker: str):
+    conn = open_graph_db(db_path)
+    store = GraphStore(conn)
+    store.init_project(project_name, has_git=False)
+    run_id = store.begin_run()
+    store.add_file(run_id, FileRec(rel_path=f"{marker}.py", language="python", size=40, mtime=1, sha256="a" * 64))
+    store.add_nodes([Node(id=f"{marker}.py#file", kind=NodeKind.FILE, label=f"{marker}.py",
+                          qualified_name=f"{marker}.py", file=f"{marker}.py")])
+    store.commit()
+    return store
+
+
+def test_f3_a_and_b_markers_in_all_four_files_and_failed_b_keeps_a(tmp_path, monkeypatch):
+    """F3: bộ A/B có dấu hiệu riêng trong cả bốn tệp; dựng B lỗi giữ nguyên trọn bộ A."""
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "ab_markers"
+    (root / ".nexgraph").mkdir(parents=True)
+    store = _pages_store(root / ".nexgraph" / "graph.db", "Alpha", "alpha")
+    try:
+        assert export_project_pages(store, root, "Alpha") == []
+    finally:
+        store.conn.close()
+    out = root / ".nexgraph"
+    gen_a = json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"]
+    alpha_files = sorted(p.name for p in (out / ".pages" / gen_a).iterdir())
+    assert "Alpha-callflow.html" in alpha_files
+    before = {name: (out / ".pages" / gen_a / name).read_bytes() for name in alpha_files}
+    assert "Alpha" in (out / ".pages" / gen_a / "graph.json").read_text(encoding="utf-8")
+    assert "Alpha" in (out / ".pages" / gen_a / "graph.html").read_text(encoding="utf-8")
+    assert "Alpha" in (out / ".pages" / gen_a / "Alpha-callflow.html").read_text(encoding="utf-8")
+    assert "Alpha" in (out / ".pages" / gen_a / "GRAPH_TREE.html").read_text(encoding="utf-8")
+
+    import graphify.tree_html as vendor_tree
+
+    monkeypatch.setattr(vendor_tree, "write_tree_html", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("tree boom")))
+    conn = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        failed = export_project_pages(GraphStore(conn), root, "Beta")
+    finally:
+        conn.close()
+    assert failed and "GRAPH_TREE.html" in failed[0], failed
+    assert json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"] == gen_a
+    for name, data in before.items():
+        assert (out / ".pages" / gen_a / name).read_bytes() == data, name
+        assert (out / name).read_bytes() == data, f"top-level {name} bị trộn khi B lỗi"
+    assert (out / ".pages.stale").is_file()
+
+    monkeypatch.undo()
+    conn = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        assert export_project_pages(GraphStore(conn), root, "Beta") == []
+    finally:
+        conn.close()
+    manifest = json.loads((out / "pages.json").read_text(encoding="utf-8"))
+    assert manifest["generation"] != gen_a
+    gen_b = out / ".pages" / manifest["generation"]
+    names = sorted(p.name for p in gen_b.iterdir())
+    assert "Beta-callflow.html" in names
+    # Dấu hiệu Beta có trong cả bốn tệp của bộ mới.
+    assert "Beta" in (gen_b / "graph.json").read_text(encoding="utf-8")
+    assert "Beta" in (gen_b / "graph.html").read_text(encoding="utf-8")
+    assert "Beta" in (gen_b / "Beta-callflow.html").read_text(encoding="utf-8")
+    assert "Beta" in (gen_b / "GRAPH_TREE.html").read_text(encoding="utf-8")
+    assert not (out / "Alpha-callflow.html").exists()
+    assert not (out / ".pages.stale").exists()
+
+
+def test_f3_older_build_finishing_after_newer_is_discarded(tmp_path, monkeypatch):
+    """F3: tác vụ dựng cũ kết thúc sau tác vụ mới không được ghi đè bộ mới."""
+    import nexgraph_engine.analysis.export.run as export_run
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "old_after_new"
+    (root / ".nexgraph").mkdir(parents=True)
+    store = _pages_store(root / ".nexgraph" / "graph.db", "Project", "shared")
+    store.conn.close()
+    out = root / ".nexgraph"
+    real_write = export_run.write_pipeline_pages
+    alpha_entered = threading.Event()
+    release_alpha = threading.Event()
+
+    def controlled(store_arg, out_arg, project_name, **kwargs):
+        if project_name == "Alpha":
+            alpha_entered.set()
+            assert release_alpha.wait(15)
+        return real_write(store_arg, out_arg, project_name, **kwargs)
+
+    monkeypatch.setattr(export_run, "write_pipeline_pages", controlled)
+    result: dict[str, list[str]] = {}
+
+    def build_alpha() -> None:
+        conn_a = open_graph_db(out / "graph.db", read_only=True)
+        try:
+            result["alpha"] = export_project_pages(GraphStore(conn_a), root, "Alpha")
+        finally:
+            conn_a.close()
+
+    thread = threading.Thread(target=build_alpha)
+    thread.start()
+    assert alpha_entered.wait(15)
+    conn_b = open_graph_db(out / "graph.db", read_only=True)
+    try:
+        assert export_project_pages(GraphStore(conn_b), root, "Beta") == []
+    finally:
+        conn_b.close()
+    beta_generation = json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"]
+    beta_bytes = {p.name: p.read_bytes() for p in (out / ".pages" / beta_generation).iterdir()}
+
+    release_alpha.set()
+    thread.join(15)
+    assert not thread.is_alive()
+    assert result["alpha"] == [], result
+    assert json.loads((out / "pages.json").read_text(encoding="utf-8"))["generation"] == beta_generation
+    for name, data in beta_bytes.items():
+        if name.startswith("."):
+            continue
+        assert (out / ".pages" / beta_generation / name).read_bytes() == data, name
+    assert (out / "Beta-callflow.html").is_file()
+    assert not (out / "Alpha-callflow.html").exists()
+
+
+def test_f3_empty_graph_reports_not_ready_then_rebuild_succeeds(tmp_path):
+    """F3: đồ thị rỗng không công bố bộ trang; thêm dữ liệu rồi dựng lại thành công."""
+    from nexgraph_engine.pipeline.pages import export_project_pages
+
+    root = tmp_path / "empty_pages"
+    (root / ".nexgraph").mkdir(parents=True)
+    conn = open_graph_db(root / ".nexgraph" / "graph.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("Empty", has_git=False)
+        warnings = export_project_pages(store, root, "Empty")
+        assert warnings and "rỗng" in warnings[0].lower(), warnings
+    finally:
+        conn.close()
+    out = root / ".nexgraph"
+    assert not (out / "graph.html").exists() and not (out / "graph.json").exists()
+    assert (out / ".pages.stale").is_file()
+
+    store = _pages_store(out / "graph.db", "Empty", "filled")
+    try:
+        assert export_project_pages(store, root, "Empty") == []
+    finally:
+        store.conn.close()
+    assert (out / "graph.html").is_file() and (out / "graph.json").is_file()
+    assert not (out / ".pages.stale").exists()

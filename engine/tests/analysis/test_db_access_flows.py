@@ -567,3 +567,75 @@ def test_f8_summary_and_detail_share_the_post_policy_step_set(tmp_path: Path, in
     assert get_access_flow(store, root, flow_id, keep_file=lambda p: p not in {
         "src/branch_a.py", "src/repo_a.py", "src/branch_b.py", "src/repo_b.py",
     }) is None
+
+
+SAME_LINE_SCHEMA = """
+CREATE TABLE public.cart (id uuid PRIMARY KEY);
+CREATE TABLE public.vendor (id uuid PRIMARY KEY);
+"""
+
+SAME_LINE_APP = """\
+from fastapi import FastAPI
+from service import mixed
+
+app = FastAPI()
+
+
+@app.post("/mixed")
+def mixed_route():
+    return mixed()
+"""
+
+SAME_LINE_SERVICE = """\
+from repo import mixed_ops
+
+
+def mixed():
+    return mixed_ops()
+"""
+
+SAME_LINE_REPO = """\
+def mixed_ops(cart=None, vendor=None):
+    cart.delete(); vendor.create()
+"""
+
+
+def test_f4_sequence_and_dfd_keep_each_table_operation_on_a_shared_line(tmp_path: Path, index_project):
+    """F4: cùng dòng `cart.delete(); vendor.create()` → Sequence và DFD cũng tách Cart=D, Vendor=C."""
+    from nexgraph_engine.analysis.db.dfd import build_dfd
+
+    root = tmp_path / "same_line"
+    for sub in ("db", "src"):
+        (root / sub).mkdir(parents=True)
+    (root / "db" / "schema.sql").write_text(SAME_LINE_SCHEMA, encoding="utf-8")
+    (root / "src" / "app.py").write_text(SAME_LINE_APP, encoding="utf-8")
+    (root / "src" / "service.py").write_text(SAME_LINE_SERVICE, encoding="utf-8")
+    (root / "src" / "repo.py").write_text(SAME_LINE_REPO, encoding="utf-8")
+    store, res, _ = index_project(root)
+    assert res.state == "hoan_tat"
+
+    listing = list_access_flows(store, root)
+    flow = by_name(listing)["mixed_route"]
+    detail = get_access_flow(store, root, flow["id"])
+    assert detail is not None
+    writes = {
+        str(message["table_label"]): message["ops"]
+        for message in detail["messages"]
+        if message["kind"] == "write"
+    }
+    assert writes == {"cart": ["D"], "vendor": ["C"]}, writes
+
+    dfd = build_dfd(store, root)
+    ops_by_store = {
+        (item["store"], item["direction"]): item["ops"]
+        for item in dfd["flows"]
+    }
+    assert ops_by_store[("db:public.cart", "write")] == ["D"], ops_by_store
+    assert ops_by_store[("db:public.vendor", "write")] == ["C"], ops_by_store
+
+    from nexgraph_engine.analysis.export.db_flow_mermaid import render_dfd_mermaid, render_sequence_mermaid
+
+    sequence = render_sequence_mermaid(detail, lang="vi")
+    assert "D" in sequence and "C" in sequence
+    mermaid_dfd = render_dfd_mermaid(dfd, lang="vi")
+    assert "cart" in mermaid_dfd and "vendor" in mermaid_dfd
