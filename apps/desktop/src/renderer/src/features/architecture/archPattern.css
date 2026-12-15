@@ -489,19 +489,96 @@ button.arch-tool-btn[aria-pressed='true']:hover:not(:disabled) {
   margin: 0;
 }
 
-.arch-stage {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 0;
-  min-height: 0;
+.arch-canvas[data-maximized] {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--color-bg);
 }
 
-/* Chú giải là một hàng riêng dưới sơ đồ, không nằm đè lên khối. */
-.arch-canvas .arch-stage > .react-flow {
+.arch-stage, .arch-drawing {
+  position: relative;
+  display: flex;
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
 }
+
+.arch-drawing { flex-direction: column; }
+.arch-drawing > .react-flow { flex: 1 1 0; min-height: 0; }
+.arch-drawing .box-node {
+  --node-c: var(--color-muted);
+  background: color-mix(in srgb, var(--node-c) 9%, var(--color-surface));
+  font-size: 14px;
+  padding: 5px 10px;
+  line-height: 1.2;
+}
+.arch-drawing .box-node small { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+.arch-drawing .box-node small svg { color: var(--node-c); }
+.arch-drawing .box-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 4px;
+}
+.arch-drawing .box-expand-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  color: var(--node-c);
+  border-radius: 6px;
+  line-height: 1;
+}
+.arch-drawing .is-expanded-container { justify-content: flex-start; }
+.arch-drawing .react-flow__edge.arch-linked .react-flow__edge-path { opacity: 1; stroke-width: 2.5; }
+.arch-drawing .dot-graph .react-flow__edge:not(:hover, .animated, .arch-linked) .react-flow__edge-path { opacity: .55; }
+.arch-drawing .react-flow__edge-text { font-size: 13px; fill: var(--color-text); }
+.arch-drawing .react-flow__edge:focus-visible .react-flow__edge-textwrapper { opacity: 1; }
+.arch-zoom {
+  position: absolute;
+  bottom: 12px;
+  left: 52px;
+  z-index: 5;
+  font-size: 12px;
+  color: var(--color-muted);
+  background: var(--color-surface);
+  border-radius: 6px;
+  padding: 4px 6px;
+  min-height: 24px;
+}
+
+.arch-canvas .arch-stage > :is(.arch-relations, .evidence-popover) {
+  position: static;
+  width: clamp(236px, 24cqw, 320px);
+  max-width: none;
+  max-height: none;
+  flex: none;
+  border: 0;
+  border-left: 1px solid var(--color-border);
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+.arch-relations { display: flex; flex-direction: column; }
+.arch-search { display: flex; gap: 6px; padding: 10px; }
+.arch-search input { min-width: 0; flex: 1; }
+.arch-relations p { margin: 10px; }
+.arch-stage .arch-relations .relations {
+  position: static;
+  border: 0;
+  box-shadow: none;
+  max-height: none;
+  background: transparent;
+  padding: 0 6px 8px;
+}
+.arch-stage .arch-relations .relations li > button { display: flex; justify-content: space-between; gap: 8px; }
+.arch-stage .relations b { color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.arch-stage .evidence-popover .confidence-badge { justify-self: start; }
+.arch-stage .evidence-popover header { position: sticky; top: 0; background: var(--color-surface); }
 
 .arch-canvas .arch-stage .canvas-state {
   inset: 0;
@@ -529,25 +606,12 @@ button.arch-tool-btn[aria-pressed='true']:hover:not(:disabled) {
     max-width: 140px;
   }
 
-  .arch-canvas:has(.relations) .arch-stage > .react-flow {
-    max-width: 100%;
-  }
-
-  .workspace-shell .arch-canvas .arch-stage > .relations {
-    position: static;
-    order: 2;
-    flex: none;
-    width: auto;
-    max-height: 30%;
-    margin: 0 10px 10px;
-  }
-
-  .workspace-shell .arch-canvas:has(.relations) .arch-stage > .legend {
-    margin-right: 10px;
-  }
-
-  .workspace-shell .arch-canvas .arch-stage > .evidence-popover {
-    right: 10px;
+  .arch-stage { flex-direction: column; }
+  .arch-canvas .arch-stage > :is(.arch-relations, .evidence-popover) {
+    width: 100%;
+    height: 35%;
+    border-left: 0;
+    border-top: 1px solid var(--color-border);
   }
 }
 

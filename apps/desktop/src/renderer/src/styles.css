@@ -2720,24 +2720,6 @@ button.card:hover:not(:disabled) .card-icon {
 .dot-graph .react-flow__edge.lit .react-flow__edge-textwrapper { opacity: 1; }
 .dot-graph .react-flow__node, .dot-graph .react-flow__edge { transition: opacity 0.12s; }
 
-/* Thẻ Kiến trúc: danh sách quan hệ thành cột bên phải, không đè lên sơ đồ. */
-.arch-canvas .relations {
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: auto;
-  width: 232px;
-  max-height: none;
-  align-content: start;
-  border: 0;
-  border-left: 1px solid var(--color-border);
-  border-radius: 0;
-  padding: 10px;
-}
-.arch-canvas .relations::before { content: attr(aria-label); font-weight: 600; font-size: 12px; color: var(--color-muted); padding: 0 2px 4px; }
-.arch-canvas:has(.relations) .react-flow { max-width: calc(100% - 232px); } /* Ràng buộc max-width thay vì ghi đè inline width của React Flow */
-.arch-canvas:has(.relations) .evidence-popover { right: 248px; }
-
 /* Nút đóng bảng công cụ (chỉ có khi chạy trong nền, nơi không còn dải icon để bật/tắt). */
 .sidebar { position: relative; }
 .panel-close {

@@ -10,7 +10,15 @@ import { setLocale } from '../../shared/lib/locale'
 afterEach(() => setLocale('vi'))
 
 vi.mock('./layout/elkLayoutService', async () => ({
-  layoutDiagram: async (nodes: { id: string }[]) => ({ pos: Object.fromEntries(nodes.map((n, i) => [n.id, { x: i * 220, y: 0 }])), routes: {} })
+  layoutDiagram: async (nodes: { id: string; width: number }[]) => {
+    let x = 0
+    const pos = Object.fromEntries(nodes.map((n) => {
+      const point = { x, y: 0 }
+      x += n.width + 48
+      return [n.id, point]
+    }))
+    return { pos, routes: {} }
+  }
 }))
 
 import { ArchitectureCanvas } from './ArchitectureCanvas'
@@ -25,7 +33,7 @@ const block = (id: string, label: string, kind: ArchView['blocks'][number]['kind
   ({ id, label, kind, size, symbols: size * 4, drillable: kind !== 'file' })
 const ROOT: ArchView = {
   parent: null,
-  blocks: [block('dir:lib', 'lib', 'directory', 8), block('dir:test', 'test', 'directory', 1),
+  blocks: [block('dir:lib', 'lib', 'package', 8), block('dir:test', 'test', 'directory', 1),
            block('file:lib/a.dart', 'a.dart', 'file', 1), block('more:', 'Khác (9 mục)', 'group', 18)],
   links: [{ from: 'dir:test', to: 'dir:lib', count: 3, types: { CALLS: 2, IMPORTS: 1 } },
           { from: 'dir:lib', to: 'file:lib/a.dart', count: 1, types: { IMPORTS: 1 } }]
@@ -45,6 +53,31 @@ function setup(over: Partial<NexGraphApi['graph']> = {}, onParentChange?: (paren
 const nodeByText = (text: string) => screen.getByText(text, { selector: '.react-flow__node b' })
 
 describe('ArchitectureCanvas', () => {
+  it('reflows sibling blocks on expand and collapse', async () => {
+    setup()
+    const expand = await screen.findByRole('button', { name: 'Mở rộng khối lib tại chỗ' })
+    const sibling = () => nodeByText('test').closest<HTMLElement>('.react-flow__node')?.style.transform
+    const before = sibling()
+    await userEvent.click(expand)
+    await screen.findByText('x.dart')
+    await waitFor(() => expect(sibling()).not.toBe(before))
+    await userEvent.click(screen.getByRole('button', { name: 'Thu gọn khối lib' }))
+    await waitFor(() => expect(sibling()).toBe(before))
+  })
+
+  it('filters and sorts relations without changing the graph', async () => {
+    setup()
+    const list = await screen.findByRole('list', { name: 'Quan hệ giữa các khối' })
+    const links = () => within(list).getAllByRole('button')
+    expect(links()[0]).toHaveTextContent('test → lib')
+    await userEvent.click(screen.getByRole('button', { name: 'Sắp xếp theo tên' }))
+    expect(links()[0]).toHaveTextContent('lib → a.dart')
+    await userEvent.type(screen.getByRole('searchbox'), 'TEST')
+    expect(links()).toHaveLength(1)
+    expect(links()[0]).toHaveTextContent('test → lib')
+    expect(nodeByText('a.dart')).toBeInTheDocument()
+  })
+
   it('hiện attribution của React Flow đúng giấy phép', async () => {
     setup()
     await screen.findByText('lib', { selector: '.react-flow__node b' })
@@ -225,7 +258,7 @@ describe('ArchitectureCanvas', () => {
       head_commit: '2222222222222222222222222222222222222222',
       base_source: 'snapshot' as const,
       head_source: 'current' as const,
-      added_blocks: [block('dir:lib', 'lib', 'directory', 8)],
+      added_blocks: [block('dir:lib', 'lib', 'package', 8)],
       removed_blocks: [block('dir:legacy', 'legacy', 'directory', 2)],
       changed_blocks: [],
       added_links: [{ from: 'dir:test', to: 'dir:lib', count: 3, types: { CALLS: 3 }, is_reverse: true, creates_cycle: true }],

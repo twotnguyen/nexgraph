@@ -7,7 +7,7 @@ import { useCallback, useEffect } from 'react'
  * dựng sẵn kích thước (`initialWidth`) nó không bao giờ thành `true` ở bản Electron thật.
  * Khi `insetRight > 0` (drawer chi tiết nút đang mở bên phải — GUI-03), trừ vùng drawer để nhãn không bị đè.
  */
-export function AutoFit({ insetRight = 0 }: { insetRight?: number }) {
+export function AutoFit({ insetRight = 0, padding = 0.15 }: { insetRight?: number; padding?: number }) {
   const ready = useStore(
     (s) =>
       s.width > 0 &&
@@ -26,13 +26,13 @@ export function AutoFit({ insetRight = 0 }: { insetRight?: number }) {
       if (nodes.length > 0) {
         const bounds = getNodesBounds(nodes)
         const effectiveWidth = Math.max(Math.round(width * 0.45), width - insetRight)
-        const vp = getViewportForBounds(bounds, effectiveWidth, height, 0.2, 2, 0.15)
+        const vp = getViewportForBounds(bounds, effectiveWidth, height, 0.2, 2, padding)
         void setViewport(vp, { duration: 160 })
         return
       }
     }
-    void fitView({ padding: 0.15 })
-  }, [insetRight, width, height, getNodes, setViewport, fitView])
+    void fitView({ padding })
+  }, [insetRight, padding, width, height, getNodes, setViewport, fitView])
 
   useEffect(() => {
     if (ready) applyFit()

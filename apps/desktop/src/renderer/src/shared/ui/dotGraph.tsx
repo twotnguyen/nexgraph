@@ -1,5 +1,6 @@
 import { BaseEdge, Handle, MarkerType, Position, useInternalNode, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps } from '@xyflow/react'
 import type { CSSProperties } from 'react'
+import { Icon, type IconName } from './icons'
 
 /**
  * Kiểu vẽ đồ thị dùng chung. Hai dạng nút:
@@ -14,6 +15,7 @@ export interface DotData extends Record<string, unknown> {
   label: string
   /** Dòng phụ dưới nhãn (loại nút, số tệp). */
   sub?: string
+  icon?: IconName
   /** Chữ nhỏ có màu (vd. "đã đổi", "chưa có test"). */
   tag?: string
   color: string
@@ -91,7 +93,7 @@ export function BoxNode({ data, selected }: NodeProps<Node<DotData>>) {
         {data.onToggleExpand && (
           <button
             type="button"
-            className="box-expand-btn nodrag"
+            className="box-expand-btn nodrag nopan"
             aria-expanded={Boolean(data.expanded)}
             aria-label={data.expandLabel ?? data.label}
             onClick={(e) => {
@@ -104,6 +106,7 @@ export function BoxNode({ data, selected }: NodeProps<Node<DotData>>) {
         )}
       </div>
       <small className="kind">
+        {data.icon && <Icon name={data.icon} size={13} />}
         {data.sub}
         {data.tag && <span className="tag" style={{ color: data.color }}> · {data.tag}</span>}
       </small>

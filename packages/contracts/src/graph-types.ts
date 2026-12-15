@@ -180,7 +180,7 @@ export interface AstSearchResult {
   elapsed_s: number
 }
 
-export type BlockKind = 'directory' | 'community' | 'file' | 'group'
+export type BlockKind = 'directory' | 'package' | 'community' | 'file' | 'group'
 
 export interface ArchBlock {
   id: string
