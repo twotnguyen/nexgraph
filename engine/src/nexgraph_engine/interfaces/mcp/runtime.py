@@ -223,7 +223,9 @@ class McpRuntime:
         out = out_dir if out_dir is not None else project_root / graphify_view.OUT_DIR_NAME
         policy, key = self.source_policy(project_root)
         if (out / GRAPH_JSON_STALE_MARKER).is_file() or not graph_path.is_file():
-            fresh = self._sqlite_vendor_view(project_root, graph_path, policy, key, out_dir)
+            fresh = self._sqlite_vendor_view(
+                project_root, graph_path, policy, key, out_dir, graph_json_exists=graph_path.is_file()
+            )
             if fresh is not None:
                 return fresh
             if not graph_path.is_file():
@@ -234,9 +236,14 @@ class McpRuntime:
         return view.policy_view(key, lambda graph: blocked_nodes(graph, policy))
 
     def _sqlite_vendor_view(self, project_root: Path, graph_path: Path, policy: Any, key: tuple,
-                            out_dir: Path | None) -> graphify_view.LoadedGraph | None:
+                            out_dir: Path | None, *, graph_json_exists: bool) -> graphify_view.LoadedGraph | None:
         """F2: dựng view Graphify tương đương từ SQLite; cache theo lần ghi cuối + chính sách nguồn."""
-        from nexgraph_engine.indexing.index.pipeline_state import GRAPHIFY, built_pipeline
+        from nexgraph_engine.indexing.index.pipeline_state import GRAPHIFY, built_pipeline, is_compat_build
+
+        # Không có graph.json và cũng không có mốc compat: đồ thị có thể do đường nhóm/hand-seed dựng —
+        # giữ nguyên hành vi SQLite JSON của NexGraph (P4), không tự nhận là Graphify chỉ vì có nút.
+        if not graph_json_exists and not is_compat_build(project_root, out_dir=out_dir):
+            return None
 
         try:
             conn = open_graph_db(self.graph_db, read_only=True)
