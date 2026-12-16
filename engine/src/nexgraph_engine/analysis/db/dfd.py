@@ -1,12 +1,14 @@
 """Sơ đồ luồng dữ liệu (DFD): tác nhân ngoài → tiến trình → kho dữ liệu, suy ra từ các luồng chạm bảng.
 
-Dùng chung bộ nạp với `access_flows` (cùng nguồn `luong`/`buoc_luong` và cạnh `REFERENCES`), không đổi schema SQLite v9.
+Dùng chung bộ nạp với `access_flows` (cùng nguồn `luong`/`buoc_luong` và cạnh `REFERENCES`).
 
 Quy ước (kế hoạch mục 3.2), mọi thứ là **suy ra**, không bịa tên nghiệp vụ:
 - **Tác nhân ngoài** suy từ loại điểm vào của luồng (`route` = máy khách HTTP, `cli` = người dùng dòng lệnh, `event` = nguồn sự kiện,
   `main`/`root` = người dùng); engine chỉ trả `kind`, giao diện đặt nhãn và gắn "suy ra từ loại điểm vào".
-- **Tiến trình** = khối kiến trúc của nút điểm vào; luồng cùng khối gộp thành một tiến trình. Điểm vào chưa thuộc khối nào thì rơi về
-  thư mục cấp 1 của tệp (`source: "directory"`), không có thư mục thì gom vào tiến trình gốc dự án (`source: "root"`).
+- **Tiến trình** = module tính năng của điểm vào (`source: "module"`): bỏ phần thư mục chung của các điểm vào (`src/apps/`), lấy
+  thư mục kế tiếp (`orders`, `payments`); tệp nằm ngay trong thư mục chung thì lấy tên tệp đã bỏ hậu tố (`routes/orders.js` → `orders`).
+  Khối kiến trúc chỉ được dùng (`source: "block"`) khi tên khối có nghĩa (không phải `src 6`, `apps`, "Khác", "Cụm quanh …") và mọi
+  điểm vào của khối cùng một module. Điểm vào nằm trên thư mục chung (vd. `src/main.ts`) gom vào tiến trình gốc (`source: "root"`).
 - **Kho dữ liệu** = bảng. Đọc: kho → tiến trình; ghi và di trú: tiến trình → kho. Chữ cái ghi (C/U/D/W) lấy từ dòng bằng chứng.
 - Truy cập đi qua một luồng từ điểm vào mới có mặt ở đây; mã chạy ngoài mọi luồng (script, seed) chỉ hiện ở Ma trận CRUD.
 - `SourcePolicy` áp như `access_flows`: bước ở tệp bị chặn (và nhánh dưới nó), liên kết ở tệp bị chặn, bảng bị chặn đều biến mất.
@@ -14,13 +16,15 @@ Quy ước (kế hoạch mục 3.2), mọi thứ là **suy ra**, không bịa t�
 Ba mức chi tiết, cùng một hình dạng kết quả (`level`, `parent` cho biết đang ở mức nào):
 - **Mức 0 (ngữ cảnh)**: một tiến trình `proc:system` ("hệ thống") và một kho `db:*` ("cơ sở dữ liệu") gom mọi bảng; chỉ còn tác nhân
   ngoài, hướng đọc/ghi và số luồng. `stats.stores` vẫn là số bảng thật.
-- **Mức 1** (mặc định): tiến trình theo khối kiến trúc, kho là từng bảng.
+- **Mức 1** (mặc định): tiến trình theo module tính năng (hoặc khối kiến trúc có tên thật), kho là từng bảng.
 - **Mức 2** (`build_dfd_process`): chia nhỏ **một** tiến trình của mức 1 thành các điểm vào của nó (`proc:entry:<mã luồng>`, mỗi điểm vào
   một tiến trình, kèm tệp và dòng để mở mã); kho là các bảng mà những điểm vào đó chạm tới.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections import Counter
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -37,14 +41,86 @@ _OP_ORDER = "CRUDW"
 _DIRECTION = {"reads_table": "read", "writes_table": "write", "migrates_table": "migrate"}
 
 
-def _process_of(flow: Flow) -> tuple[str, str, str]:
-    """(id, nhãn, nguồn) của tiến trình mức 1 chứa điểm vào của luồng."""
-    if flow.block:
-        return f"proc:block:{flow.block}", flow.block, "block"
-    parts = (flow.entry_file or "").split("/")
-    if len(parts) > 1 and parts[0]:
-        return f"proc:dir:{parts[0]}", parts[0], "directory"
-    return "proc:root", "", "root"
+ROOT_PROCESS = ("proc:root", "", "root")
+# Tên khối kiến trúc không mang nghĩa nghiệp vụ (do gom cộng đồng hoặc thư mục khung dự án sinh ra).
+_GENERIC_BLOCK_RE = re.compile(
+    r"^(?:src|source|app|apps|lib|libs|server|backend|packages|modules|core|khác|other)(?:\s+\d+)?$|^cụm quanh\b", re.IGNORECASE
+)
+# Hậu tố tệp điểm vào phổ biến, bỏ đi để lấy tên module từ tên tệp (`orders.controller.ts` → `orders`).
+_ENTRY_SUFFIX_RE = re.compile(r"(?:[._-](?:controller|controllers|routes?|router|resolver|handler|handlers|api|views?|module))+$",
+                              re.IGNORECASE)
+_DOMINANT_SHARE = 0.8
+
+
+def _dir_parts(file: str | None) -> list[str] | None:
+    if not file:
+        return None
+    parts = [p for p in file.replace("\\", "/").split("/") if p]
+    return parts[:-1] if parts else None
+
+
+def _feature_prefix(files: Iterable[str | None]) -> list[str]:
+    """Thư mục chung của các điểm vào: đi xuống khi một thư mục con chứa ≥ 80% điểm vào (bỏ qua vài tệp lẻ như `src/main.ts`)."""
+    dirs = [d for d in (_dir_parts(f) for f in files) if d is not None]
+    prefix: list[str] = []
+    while dirs:
+        depth = len(prefix)
+        under = [d for d in dirs if d[:depth] == prefix]
+        children = Counter(d[depth] for d in under if len(d) > depth)
+        if not children:
+            break
+        child, count = children.most_common(1)[0]
+        if count < _DOMINANT_SHARE * len(under):
+            break  # không thư mục con nào áp đảo, hoặc đa số điểm vào nằm ngay trong thư mục hiện tại
+        if len(children) > 1 and len({d[depth + 1] for d in under if len(d) > depth + 1 and d[depth] == child}) < 2:
+            break  # thư mục áp đảo là một module lớn (không chứa nhiều module con): nó là module, không phải thư mục chung
+        prefix.append(child)
+    return prefix
+
+
+def _module_of(file: str | None, prefix: list[str]) -> tuple[str, str] | None:
+    """(đường dẫn module, nhãn) của tệp điểm vào theo thư mục chung; None = tiến trình gốc."""
+    dirs = _dir_parts(file)
+    if dirs is None:
+        return None
+    common = 0
+    while common < min(len(dirs), len(prefix)) and dirs[common] == prefix[common]:
+        common += 1
+    if common < len(prefix):  # tệp nằm ngoài thư mục chung: module là thư mục kế tiếp sau phần chung (nếu có)
+        if len(dirs) > common:
+            path = dirs[: common + 1]
+            return "/".join(path), path[-1]
+        return None
+    if len(dirs) > len(prefix):
+        path = dirs[: len(prefix) + 1]
+        return "/".join(path), path[-1]
+    stem = (file or "").replace("\\", "/").rsplit("/", 1)[-1].split(".", 1)[0]
+    stem = _ENTRY_SUFFIX_RE.sub("", stem) or stem
+    if not stem or stem.lower() in ("index", "main", "app", "server"):
+        return None
+    return "/".join([*prefix, stem]), stem
+
+
+def _assign_processes(flows: Iterable[Flow]) -> dict[int, tuple[str, str, str]]:
+    """(id, nhãn, nguồn) của tiến trình mức 1 cho từng luồng: module tính năng, hoặc khối kiến trúc khi khối có tên thật và gọn một module."""
+    flow_list = list(flows)
+    prefix = _feature_prefix(f.entry_file for f in flow_list)
+    modules = {f.id: _module_of(f.entry_file, prefix) for f in flow_list}
+    block_modules: dict[str, set[str | None]] = {}
+    for f in flow_list:
+        if f.block:
+            mod = modules[f.id]
+            block_modules.setdefault(f.block, set()).add(mod[0] if mod else None)
+    out: dict[int, tuple[str, str, str]] = {}
+    for f in flow_list:
+        mod = modules[f.id]
+        if f.block and not _GENERIC_BLOCK_RE.match(f.block.strip()) and len(block_modules.get(f.block, ())) == 1:
+            out[f.id] = (f"proc:block:{f.block}", f.block, "block")
+        elif mod is not None:
+            out[f.id] = (f"proc:module:{mod[0]}", mod[1], "module")
+        else:
+            out[f.id] = ROOT_PROCESS
+    return out
 
 
 def build_dfd(store: GraphStore, root: Path, *, keep_file: Callable[[str], bool] | None = None, level: int = 1) -> dict[str, Any]:
@@ -59,7 +135,7 @@ def build_dfd(store: GraphStore, root: Path, *, keep_file: Callable[[str], bool]
 def build_dfd_process(
     store: GraphStore, root: Path, process_id: str, *, keep_file: Callable[[str], bool] | None = None
 ) -> dict[str, Any] | None:
-    """DFD mức 2 của một tiến trình mức 1 (`proc:block:…`, `proc:dir:…`, `proc:root`); None nếu không có tiến trình đó chạm bảng."""
+    """DFD mức 2 của một tiến trình mức 1 (`proc:module:…`, `proc:block:…`, `proc:root`); None nếu không có tiến trình đó chạm bảng."""
     return _build(load_context(store, root, keep_file), level=2, process=process_id)
 
 
@@ -72,9 +148,10 @@ def _build(ctx: Context, *, level: int, process: str | None) -> dict[str, Any] |
     parent: dict[str, str] | None = None
     with_access = 0
     in_block = 0
+    assigned = _assign_processes(ctx.flows)
 
     for flow in ctx.flows:
-        parent_id, parent_label, parent_source = _process_of(flow)
+        parent_id, parent_label, parent_source = assigned.get(flow.id, ROOT_PROCESS)
         if process is not None and parent_id != process:
             continue
         hits = flow_accesses(ctx, visible_steps(flow, ctx.blocked))

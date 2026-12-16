@@ -259,6 +259,19 @@ def _link_config_keys(store: GraphStore, root: Path, code_files: list[str]) -> i
     return store.add_edges(new_edges)
 
 
+_LINE_COMMENT_PREFIXES = ("//", "#", "--", "*")
+
+
+def _comment_line(line: str, in_block: bool) -> tuple[bool, bool]:
+    """(dòng này là chú thích?, còn ở trong khối `/* ... */` sau dòng này?). Chỉ xét chú thích chiếm cả dòng."""
+    stripped = line.strip()
+    if in_block:
+        return True, "*/" not in stripped
+    if stripped.startswith("/*"):
+        return True, "*/" not in stripped[2:]
+    return stripped.startswith(_LINE_COMMENT_PREFIXES), False
+
+
 def _table_lookup(store: GraphStore) -> dict[str, str]:
     """Ánh xạ `{ten_bang_thuong: id_nut}` (hỗ trợ cả dạng số ít/số nhiều đơn giản `user` ↔ `users`)."""
     out: dict[str, str] = {}
@@ -285,7 +298,12 @@ def _link_orm_tables(store: GraphStore, root: Path, code_files: list[str]) -> in
         text = _read_text(root / rel)
         if not text:
             continue
+        in_block = False
         for lineno, line in enumerate(text.splitlines(), start=1):
+            # Bỏ dòng chú thích: văn xuôi như `// update order status` khớp nhầm mẫu SQL `UPDATE <bảng>`.
+            skip, in_block = _comment_line(line, in_block)
+            if skip:
+                continue
             for pat in _ORM_ENTITY_PATTERNS:
                 for m in pat.finditer(line):
                     tname = (m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else "") or "").lower()

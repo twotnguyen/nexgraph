@@ -32,6 +32,8 @@ _TEXT: dict[str, dict[str, str]] = {
         "unique": "duy nhất",
         "referenced_by": "Được tham chiếu bởi",
         "source": "Nguồn",
+        "description": "Mô tả",
+        "values": "Giá trị cho phép",
     },
     "en": {
         "title": "Database documentation",
@@ -52,6 +54,8 @@ _TEXT: dict[str, dict[str, str]] = {
         "unique": "unique",
         "referenced_by": "Referenced by",
         "source": "Source",
+        "description": "Description",
+        "values": "Allowed values",
     },
 }
 
@@ -86,10 +90,13 @@ def _table_section(entry: dict[str, Any], t: dict[str, str]) -> list[str]:
     if entry["source_file"]:
         where = entry["source_file"] + (f":{entry['line_start']}" if entry["line_start"] else "")
         lines += [f"*{t['source']}: `{where}`*", ""]
-    lines += [
-        f"| {t['column']} | {t['type']} | {t['null']} | {t['key']} | {t['default']} | {t['references']} |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ]
+    # Hai cột sau chỉ xuất hiện khi bảng có dữ liệu cho chúng, để bảng không có mô tả hay enum vẫn gọn.
+    with_values = any(c.get("enum_values") for c in entry["columns"])
+    with_description = any(c.get("description") for c in entry["columns"])
+    headers = [t[k] for k in ("column", "type", "null", "key", "default", "references")]
+    headers += [t["values"]] if with_values else []
+    headers += [t["description"]] if with_description else []
+    lines += ["| " + " | ".join(headers) + " |", "|" + " --- |" * len(headers)]
     for column in entry["columns"]:
         ref = column["references"]
         ref_text = f"{ref['table']}.{ref['column']} ({ref['on_delete']})" if ref else ""
@@ -101,6 +108,10 @@ def _table_section(entry: dict[str, Any], t: dict[str, str]) -> list[str]:
             column["default"] or "",
             ref_text,
         ]
+        if with_values:
+            cells.append(", ".join(column.get("enum_values") or ()))
+        if with_description:
+            cells.append(column.get("description") or "")
         lines.append("| " + " | ".join(_escape(c) for c in cells) + " |")
     lines.append("")
     if entry["indexes"]:

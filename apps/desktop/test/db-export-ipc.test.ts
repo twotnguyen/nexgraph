@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
   projects: [] as { project_id: string; path: string }[],
   dbExports: [] as { pid: string; opts: DbExportOptions }[],
+  annotationWrites: [] as string[][],
   userData: '',
   dataDir: '',
   showItemInFolder: vi.fn(async (_path: string) => {})
@@ -39,6 +40,11 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
     dbAccessFlows(pid: string) { return Promise.resolve({ status: 'ready', pid, flows: [] }) }
     dbAccessFlow(pid: string, flowId: number, full: boolean) { return Promise.resolve({ pid, flowId, full }) }
     dbDfd(pid: string, level = 1, processId?: string) { return Promise.resolve({ status: 'ready', pid, level, processId, processes: [] }) }
+    dbAnnotations() { return Promise.resolve([]) }
+    dbSetAnnotation(pid: string, kind: string, key: string, value: string) {
+      h.annotationWrites.push([pid, kind, key, value])
+      return Promise.resolve([{ kind, key, value, updated_at: 1 }])
+    }
     dbExport(pid: string, opts: DbExportOptions) {
       h.dbExports.push({ pid, opts })
       const file = join(opts.out_dir ?? '', `demo-db-schema.${opts.format ?? 'html'}`)
@@ -93,12 +99,23 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
 
   afterEach(() => {
     h.dbExports.length = 0
+    h.annotationWrites.length = 0
     h.showItemInFolder.mockClear()
     delete process.env.NEXGRAPH_EXPORT_ROOT
   })
 
   afterAll(() => {
     rmSync(base, { recursive: true, force: true })
+  })
+
+  it('chú thích: chuyển tham số hợp lệ tới engine, chặn loại lạ và giá trị không phải chuỗi', async () => {
+    expect(await invoke('db:annotations:get', 'p-normal')).toEqual({ ok: true, data: [] })
+    const saved = await invoke('db:annotations:set', 'p-normal', 'column_desc', 'public.Order.status', 'Trạng thái')
+    expect(saved).toMatchObject({ ok: true })
+    for (const args of [['nope', 'k', 'v'], ['table_desc', 1, 'v'], ['table_desc', 'k', null]]) {
+      expect(await invoke('db:annotations:set', 'p-normal', ...args)).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+    expect(h.annotationWrites).toEqual([['p-normal', 'column_desc', 'public.Order.status', 'Trạng thái']])
   })
 
   it('từ chối symlink <projectRoot>/.nexgraph và rơi an toàn về <dataDir>/exports/<pid>', async () => {

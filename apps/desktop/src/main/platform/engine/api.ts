@@ -16,6 +16,8 @@ import type {
 import type { GlobalExportResult, GlobalGraph, GlobalMember, GlobalSearchHit } from '@nexgraph/contracts/graph-types'
 import type { PrAvailability, PrDetail, PrFilterOptions, PrList } from '@nexgraph/contracts/graph-types'
 import type {
+  DbAnnotation,
+  DbAnnotationKind,
   DbConceptualModel,
   DbDataDictionary,
   DbCrudGroup,
@@ -211,6 +213,12 @@ export class EngineApi {
       undefined,
       AbortSignal.timeout(30_000)
     )
+  }
+  dbAnnotations(pid: string): Promise<DbAnnotation[]> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/database/annotations`, undefined, AbortSignal.timeout(15_000))
+  }
+  dbSetAnnotation(pid: string, kind: DbAnnotationKind, key: string, value: string): Promise<DbAnnotation[]> {
+    return this.request('PUT', `/v1/projects/${encodeURIComponent(pid)}/database/annotations`, { kind, key, value }, AbortSignal.timeout(15_000))
   }
   dbExport(pid: string, opts: DbExportOptions): Promise<DbExportResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/database/export-html`, opts, AbortSignal.timeout(60_000))

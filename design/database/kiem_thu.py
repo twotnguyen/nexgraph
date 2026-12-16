@@ -162,7 +162,7 @@ def kiem_thu_do_thi():
     # --- Ca âm theo từng RB
     am(G, "RB1 co_git = 2", con, "update du_an set co_git=2", (), CHECK)
     am(G, "RB1 phien_ban_schema = 0", con, "update du_an set phien_ban_schema=0", (), CHECK)
-    am(G, "RB23 dự án thứ hai", con, "insert into du_an values (?, 'x', 0, 1, 1)", (str(uuid.uuid4()),), "RB23")
+    am(G, "RB23 dự án thứ hai", con, "insert into du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) values (?, 'x', 0, 1, 1)", (str(uuid.uuid4()),), "RB23")
     L = lambda **kw: dict(ma_du_an=ma_da, loai="day_du", trang_thai="hoan_tat", bat_dau_luc=1, ket_thuc_luc=2,
                           so_tep_xu_ly=1, so_tep_tong=1, **kw)
     def lan_sql(**doi):
@@ -397,8 +397,8 @@ def kiem_thu_do_thi():
        "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
 
     # v9: db_bang, db_cot, db_khoa_ngoai, db_chi_muc
-    duong(G, "graph.sql đặt PRAGMA user_version = 10",
-          con.execute("PRAGMA user_version").fetchone()[0] == 10)
+    duong(G, "graph.sql đặt PRAGMA user_version = 11",
+          con.execute("PRAGMA user_version").fetchone()[0] == 11)
     n_tbl = nut("lib/main.dart::public.orders#table", "table", "orders", "public.orders", t_main, 1, 10)
     b_cust = chen(con, "db_bang", schema_ten="public", ten_bang="customers", ten_day_du="public.customers",
                   loai="table", nguon="sql", ma_tep=t_main, dong_bat_dau=1, dong_ket_thuc=5)
@@ -553,12 +553,12 @@ def kiem_thu_do_thi():
 def kiem_thu_ca_nhan():
     P = "Cá nhân"
     con = mo("app.sql")
-    duong(P, "app.sql đặt PRAGMA user_version = 4",
-          con.execute("PRAGMA user_version").fetchone()[0] == 4)
+    duong(P, "app.sql đặt PRAGMA user_version = 5",
+          con.execute("PRAGMA user_version").fetchone()[0] == 5)
     tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
     triggers = {r[0] for r in con.execute("select name from sqlite_master where type='trigger'")}
-    duong(P, "app.sql v4 chỉ còn đúng 2 bảng (du_an_da_mo, ai_theo_du_an) và 0 trigger chết",
-          tables == {"du_an_da_mo", "ai_theo_du_an"} and triggers == set(),
+    duong(P, "app.sql v5 có đúng 3 bảng (du_an_da_mo, ai_theo_du_an, chu_thich_db) và 0 trigger chết",
+          tables == {"du_an_da_mo", "ai_theo_du_an", "chu_thich_db"} and triggers == set(),
           f"tables={sorted(tables)}, triggers={sorted(triggers)}")
 
     ma_da = str(uuid.uuid4())
@@ -577,6 +577,13 @@ def kiem_thu_ca_nhan():
                "update ai_theo_du_an set kieu_ket_noi='app', ten_model=NULL where ma_du_an=?", (ma_da,))
     duong_chay(P, "ai_theo_du_an kieu_ket_noi = NULL hợp lệ", con,
                "update ai_theo_du_an set bat=0, kieu_ket_noi=NULL where ma_du_an=?", (ma_da,))
+
+    chen(con, "chu_thich_db", ma_du_an=ma_da, loai="column_desc", khoa="public.Order.status", gia_tri="Trạng thái đơn",
+         cap_nhat_luc=1)
+    duong_chay(P, "v5 chu_thich_db nhận đủ 5 loại", con,
+               "insert into chu_thich_db (ma_du_an, loai, khoa, gia_tri, cap_nhat_luc) values"
+               " (?, 'table_desc', 't', 'a', 1), (?, 'relation_label', 'r', 'a', 1), (?, 'dfd_label', 'p', 'a', 1),"
+               " (?, 'dfd_actor', 'a', 'a', 1)", (ma_da, ma_da, ma_da, ma_da))
 
     con.execute("savepoint s")
     con.execute("delete from du_an_da_mo where ma_du_an=?", (ma_da,))
@@ -598,6 +605,11 @@ def kiem_thu_ca_nhan():
         ("ai_theo_du_an ten_model quá 200 ký tự", "update ai_theo_du_an set ten_model=? where ma_du_an=?", ("m" * 201, ma_da), CHECK),
         ("ai_theo_du_an ma_du_an không tồn tại", *ins("ai_theo_du_an", D(ma_du_an=str(uuid.uuid4()), bat=1)), FK),
         ("ai_theo_du_an trùng khóa chính ma_du_an", *ins("ai_theo_du_an", D(ma_du_an=ma_da, bat=0)), UNIQUE),
+        ("v5 chu_thich_db loai không hợp lệ", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="x", khoa="public.Order", gia_tri="a", cap_nhat_luc=1)), CHECK),
+        ("v5 chu_thich_db khoa rỗng", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="table_desc", khoa=" ", gia_tri="a", cap_nhat_luc=1)), CHECK),
+        ("v5 chu_thich_db gia_tri rỗng", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="table_desc", khoa="public.Order", gia_tri="", cap_nhat_luc=1)), CHECK),
+        ("v5 chu_thich_db gia_tri quá 2000 ký tự", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="table_desc", khoa="public.Order", gia_tri="a" * 2001, cap_nhat_luc=1)), CHECK),
+        ("v5 chu_thich_db trùng khoá", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="column_desc", khoa="public.Order.status", gia_tri="b", cap_nhat_luc=2)), UNIQUE),
     ]
     for ten, sql, tham_so, mong in ca:
         am(P, ten, con, sql, tham_so, mong)

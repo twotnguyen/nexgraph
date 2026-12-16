@@ -4,7 +4,7 @@
 export type DbTableKind = 'table' | 'view' | 'collection'
 export type DbSourceKind = 'sql' | 'prisma' | 'orm' | 'sqlite' | 'postgres'
 export type DbReferentialAction = 'CASCADE' | 'RESTRICT' | 'SET NULL' | 'NO ACTION' | 'SET DEFAULT'
-export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql' | 'markdown' | 'csv' | 'mermaid-seq' | 'mermaid-dfd'
+export type DbExportFormat = 'html' | 'svg' | 'mermaid' | 'sql' | 'markdown' | 'csv' | 'mermaid-seq' | 'mermaid-dfd' | 'docx'
 export type DbExportTheme = 'light' | 'dark'
 export type DbDiagnosticRule =
   | 'missing_fk_index'
@@ -31,7 +31,33 @@ export interface DbColumn {
   is_unique: boolean
   is_nullable: boolean
   default_value: string | null
+  /** `db`: CSDL tự điền giá trị; `app`: ORM sinh lúc ghi (`cuid()`, `@updatedAt`); `null`: không có hoặc chưa rõ. */
+  default_origin?: 'db' | 'app' | null
   order: number
+  /** Mô tả lấy từ mã nguồn (`///` của Prisma, `COMMENT ON COLUMN`); chú thích người dùng nằm riêng ở `DbAnnotation`. */
+  description?: string | null
+  /** Tên enum mà cột dùng làm kiểu; giá trị tra trong `DbSchemaGraph.enums`. */
+  enum?: string | null
+}
+
+export interface DbEnum {
+  id: string
+  schema: string
+  name: string
+  values: string[]
+  file: string | null
+  line: number | null
+}
+
+/** Loại chú thích người dùng tự nhập ở thẻ Cơ sở dữ liệu; khớp `chu_thich_db.loai` trong `app.db`. */
+export type DbAnnotationKind = 'column_desc' | 'table_desc' | 'relation_label' | 'dfd_label' | 'dfd_actor'
+
+export interface DbAnnotation {
+  kind: DbAnnotationKind
+  key: string
+  value: string
+  /** Giây Unix. */
+  updated_at: number
 }
 
 export interface DbIndex {
@@ -77,6 +103,13 @@ export interface DbSchemaGraph {
   schemas: string[]
   tables: DbTable[]
   relations: DbRelation[]
+  enums?: DbEnum[]
+  /** Phiên bản bộ phân tích đã dựng lược đồ; `outdated` thì giao diện mời lập chỉ mục lại. */
+  analyzer?: {
+    built: number | null
+    current: number
+    outdated: boolean
+  }
   stats: {
     tables: number
     views: number
@@ -97,6 +130,8 @@ export interface DbDiagnostic {
   column_name?: string
   file: string | null
   line: number | null
+  /** Đoạn mã gợi ý để người dùng tự dán vào lược đồ; chỉ có ở một số luật và khi sinh được an toàn. */
+  fix?: { kind: 'prisma' | 'sql'; snippet: string }
 }
 
 export interface DbUsageRef {
@@ -133,6 +168,8 @@ export interface DbTableUsage {
     blocked_by: DbDeleteImpactItem[]
     nullifies: DbDeleteImpactItem[]
   }
+  /** Cột cho thấy ứng dụng xoá mềm (`deletedAt`, `is_deleted`…): tác động ON DELETE chỉ xảy ra khi xoá thật. */
+  soft_delete_columns?: string[]
 }
 
 export interface DbExportOptions {
@@ -229,6 +266,11 @@ export interface DbDictionaryColumn {
   data_type: string
   nullable: boolean
   default: string | null
+  default_origin?: 'db' | 'app' | null
+  description?: string | null
+  enum?: string | null
+  /** Giá trị của enum mà cột dùng; rỗng nếu cột không phải enum. */
+  enum_values?: string[]
   is_pk: boolean
   is_fk: boolean
   is_unique: boolean
@@ -492,7 +534,7 @@ export interface DbAccessFlowDetail {
 }
 
 export type DbDfdDirection = 'read' | 'write' | 'migrate'
-/** Mức DFD: 0 ngữ cảnh (một hệ thống, một CSDL), 1 theo khối kiến trúc, 2 chia nhỏ một tiến trình thành các điểm vào. */
+/** Mức DFD: 0 ngữ cảnh (một hệ thống, một CSDL), 1 theo module tính năng, 2 chia nhỏ một tiến trình thành các điểm vào. */
 export type DbDfdLevel = 0 | 1 | 2
 
 export interface DbDfdExternal {
@@ -508,7 +550,7 @@ export interface DbDfdProcess {
   /** Rỗng với `source: 'root'` (mã nằm ở gốc dự án). */
   label: string
   /** `system`: mức 0 (cả hệ thống); `entry`: mức 2 (một điểm vào); còn lại là mức 1. */
-  source: 'block' | 'directory' | 'root' | 'system' | 'entry'
+  source: 'module' | 'block' | 'directory' | 'root' | 'system' | 'entry'
   flows: number
   tables: number
   kinds: DbFlowKind[]

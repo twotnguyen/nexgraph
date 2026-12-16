@@ -1,17 +1,17 @@
 # Mô hình dữ liệu NexGraph
 
-NexGraph sử dụng ba cơ sở dữ liệu SQLite riêng biệt theo phạm vi (**Graph v10**, **App v4**, **Global v2**) kết hợp với các kho dữ liệu trên đĩa của ứng dụng desktop và sidecar trợ lý AI **Nex** (OpenCode 2.5.1). Xem [kiến trúc](architecture.md) để theo dõi luồng dữ liệu giữa giao diện, tiến trình chính, engine Python và MCP, cùng hai sơ đồ ERD tại [`erd-do-thi.html`](../design/diagrams/erd-do-thi.html) và [`erd-app-global.html`](../design/diagrams/erd-app-global.html).
+NexGraph sử dụng ba cơ sở dữ liệu SQLite riêng biệt theo phạm vi (**Graph v11**, **App v5**, **Global v2**) kết hợp với các kho dữ liệu trên đĩa của ứng dụng desktop và sidecar trợ lý AI **Nex** (OpenCode 2.5.1). Xem [kiến trúc](architecture.md) để theo dõi luồng dữ liệu giữa giao diện, tiến trình chính, engine Python và MCP, cùng hai sơ đồ ERD tại [`erd-do-thi.html`](../design/diagrams/erd-do-thi.html) và [`erd-app-global.html`](../design/diagrams/erd-app-global.html).
 
-## 1. CSDL đồ thị theo từng dự án (Graph v10)
+## 1. CSDL đồ thị theo từng dự án (Graph v11)
 
 `graph.db` mặc định đặt tại `<project>/.nexgraph/graph.db` (kèm `.nexgraph/.gitignore` chứa `*` để tự tách khỏi Git của dự án). Nếu thư mục dự án không ghi được, danh bạ tự chuyển sang `<engine-data>/projects/<projectId>/graph.db`.
 
-- **Phiên bản và nâng cấp:** `PRAGMA user_version = 10`, có chuỗi migration nguyên tử `1→2→3→4→5→6→7→8→9→10` trong một giao dịch `BEGIN IMMEDIATE`. Yêu cầu SQLite ≥ 3.43 (hỗ trợ FTS5 `contentless_delete=1`).
+- **Phiên bản và nâng cấp:** `PRAGMA user_version = 11`, có chuỗi migration nguyên tử `1→2→3→4→5→6→7→8→9→10→11` trong một giao dịch `BEGIN IMMEDIATE`. Yêu cầu SQLite ≥ 3.43 (hỗ trợ FTS5 `contentless_delete=1`).
 - **Bảo mật khi mở CSDL (chống CSDL độc hại từ kho lạ):** Mọi kết nối SQLite đều chạy `PRAGMA trusted_schema = OFF` ngay khi mở để vô hiệu view/trigger độc, bật `PRAGMA foreign_keys = ON`, từ chối mọi đường dẫn có `.nexgraph/`, `graph.db` hoặc tệp phụ `-wal`/`-shm`/`-journal` là symlink (`validate_db_path`, `ensure_safe_nexgraph_path`), đồng thời kiểm định chặt `ma_du_an` (đúng định dạng UUID) và `ma_bam` (đúng 64 ký tự hex) khi đọc CSDL từ kho mã nguồn lạ.
 - **Công bố nguyên tử:** Lượt lập chỉ mục đầy đủ dựng trên tệp SQLite tạm cùng thư mục; chỉ khi hoàn tất mới công bố bằng SQLite backup kèm khoá tệp liên tiến trình và `PRAGMA wal_checkpoint(TRUNCATE)`. Các truy vấn HTTP/MCP đang mở vẫn đọc snapshot hợp lệ trước đó.
 - **Quy ước đơn vị thời gian:** Các cột dấu thời gian Unix trong `graph.db` (`tao_luc`, `bat_dau_luc`, `ket_thuc_luc`, `mtime`) lưu theo **giây (`s`)**; các cột thời gian trong `app.db` (`mo_lan_cuoi`) và `global.db` (`them_luc`) lưu theo **mili-giây (`ms`)**.
 
-[Schema Graph v10](../engine/src/nexgraph_engine/core/schema/graph.sql) · [Mở DB & bảo mật H-04](../engine/src/nexgraph_engine/core/schema/db.py) · [Công bố SQLite](../engine/src/nexgraph_engine/storage/store/publication.py) · [Chọn nơi lưu](../engine/src/nexgraph_engine/storage/store/projects.py)
+[Schema Graph v11](../engine/src/nexgraph_engine/core/schema/graph.sql) · [Mở DB & bảo mật H-04](../engine/src/nexgraph_engine/core/schema/db.py) · [Công bố SQLite](../engine/src/nexgraph_engine/storage/store/publication.py) · [Chọn nơi lưu](../engine/src/nexgraph_engine/storage/store/projects.py)
 
 ```mermaid
 erDiagram
@@ -254,9 +254,9 @@ erDiagram
 
 ### 11 góc nhìn CSDL trong ứng dụng
 
-Thẻ **Cơ sở dữ liệu** đọc trực tiếp các bảng `db_*` của Graph v10 qua API/IPC và chia thành 11 chế độ: `physical` (ERD vật lý), `conceptual` (ERD khái niệm), `uml`, `dependency` (thứ tự phụ thuộc), `cascade` (xoá dây chuyền), `crud` (ma trận CRUD), `flows` (luồng truy cập + Sequence), `dfd` (DFD mức 0/1/2), `relational` (lược đồ quan hệ), `dictionary` (từ điển dữ liệu) và `stats` (thống kê). Mọi chế độ áp `SourcePolicy` ở engine trước khi trả dữ liệu; Mermaid/CSV/HTML/SVG/SQL/Markdown đều xuất qua cùng nguồn đã lọc.
+Thẻ **Cơ sở dữ liệu** đọc trực tiếp các bảng `db_*` của Graph v11 qua API/IPC và chia thành 11 chế độ: `physical` (ERD vật lý), `conceptual` (ERD khái niệm), `uml`, `dependency` (thứ tự phụ thuộc), `cascade` (xoá dây chuyền), `crud` (ma trận CRUD), `flows` (luồng truy cập + Sequence), `dfd` (DFD mức 0/1/2), `relational` (lược đồ quan hệ), `dictionary` (từ điển dữ liệu) và `stats` (thống kê). Mọi chế độ áp `SourcePolicy` ở engine trước khi trả dữ liệu; Mermaid/CSV/HTML/SVG/SQL/Markdown/DOCX đều xuất qua cùng nguồn đã lọc. Chú thích người dùng tự nhập (mô tả bảng/cột, nhãn quan hệ, tên DFD) không nằm trong `graph.db` mà ở `app.db` (`chu_thich_db`), nên lập chỉ mục lại không xoá chúng.
 
-### Tóm tắt 22 bảng, 1 bảng ảo FTS5 và 2 view của Graph v10
+### Tóm tắt 23 bảng, 1 bảng ảo FTS5 và 2 view của Graph v11
 
 - **Lõi cấu trúc (v1–v2):** `du_an` (trigger RB23 bảo đảm tối đa 1 hàng), `lan_lap_chi_muc` (chỉ mục duy nhất một lượt đang chạy RB19; mở rộng dần qua v2–v8 gồm `thu_muc_con`, `mau_bo_qua`, `gom_tai_lieu`, `gom_media`, `gom_cau_hinh`, `gom_anh`), `tep` (đường dẫn tương đối `/`, SHA-256 64 ký tự hex), `loi_phan_tich`, `khoi_kien_truc` (trigger đệ quy `WITH RECURSIVE` chống chu trình RB20), `nut` (22 loại `NodeKind`, có `id_graphify`), `canh` (16 loại `EdgeType` gồm `HTTP_CALLS`/`HANDLES`: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, `IMPLEMENTS`, `REFERENCES`, `USES_TYPE`, `TESTED_BY`, `DOCUMENTS`, `DEPENDS_ON`, `SEMANTIC_RELATED`, `COMPOSES`, `NAVIGATES_TO`, `HTTP_CALLS`, `HANDLES`; ràng buộc bằng chứng dòng RB12 & RB22, duy nhất theo `(nguồn, đích, loại, dòng, cột)` với `ifnull(..., -1)`), `tham_chieu_chua_phan_giai`, `kieu_bien`, `moc_tep` (mốc SHA-256 cho dự án không có Git).
 - **Truy vấn & luồng (v1, v5):** Bảng ảo `nut_fts` (FTS5 `content=''`, `contentless_delete=1`, đồng bộ xoá bằng trigger `trg_nut_fts_xoa`), `luong` và `buoc_luong` (lưu chuỗi bước BFS từ điểm vào kèm điểm criticality 0..1; các cột tổng hợp `so_buoc`, `so_tep`, `do_sau` được tính và ghi trọn gói mỗi lần dựng luồng). Hai khung nhìn dẫn xuất `v_khoi_cap` và `v_canh_bang_chung` nằm trong DDL thiết kế để chuẩn hoá thuộc tính suy ra; lớp truy vấn runtime dùng câu lệnh `JOIN` trực tiếp trên các bảng gốc.
@@ -266,6 +266,7 @@ Thẻ **Cơ sở dữ liệu** đọc trực tiếp các bảng `db_*` của Gra
   - **v8** ([`migrate_7_to_8.sql`](../engine/src/nexgraph_engine/core/schema/migrate_7_to_8.sql)): thêm cột `lan_lap_chi_muc.gom_anh` tách tuỳ chọn lập chỉ mục ảnh cục bộ khỏi audio/video (`gom_media`).
   - **v9** ([`migrate_8_to_9.sql`](../engine/src/nexgraph_engine/core/schema/migrate_8_to_9.sql)): thêm 4 bảng chuẩn hoá cho phân tích lược đồ CSDL (`db_bang`, `db_cot`, `db_khoa_ngoai`, `db_chi_muc`) cùng các chỉ mục phụ trợ; lưu bảng/view/collection từ đa nguồn (`sql`, `prisma`, `orm`, `sqlite`, `postgres`), cột + ràng buộc PK/FK/UQ/NN, khoá ngoại `ON DELETE`/`ON UPDATE` mức cột, chỉ mục, và ghi nhận xung đột đa nguồn (`xung_dot_json`). Các bảng này liên kết sang nút `NodeKind.TABLE` (`ma_nut`, `ON DELETE SET NULL`) và `tep` (`ma_tep`, `ON DELETE CASCADE`) để dựng vết `DB ↔ Code`.
   - **v10** ([`migrate_9_to_10.sql`](../engine/src/nexgraph_engine/core/schema/migrate_9_to_10.sql)): đánh chỉ mục `nut.id_graphify`, dựng lại `canh` với `HTTP_CALLS`/`HANDLES`, `thu_tu_goi`, `nhan_dieu_khien` và `giai_thich`, thêm siêu cạnh chuẩn hoá 3NF (`sieu_canh`, `sieu_canh_thanh_vien` + trigger RB39 dọn siêu cạnh mồ côi), bảng `anh_chup_kien_truc` cho ảnh chụp cấu trúc theo lượt lập chỉ mục, và mở rộng `ky_uc` hai trục thời gian.
+  - **v11** (hàm `_add_v11_schema` trong [`db.py`](../engine/src/nexgraph_engine/core/schema/db.py), luỹ đẳng): thêm bảng `db_enum` (tên enum và giá trị), ba cột cho `db_cot` (`mo_ta` từ `///` hoặc `COMMENT ON COLUMN`, `ten_enum`, `nguon_mac_dinh` ∈ `db|app`) và `du_an.phien_ban_phan_tich_db`. Cột này ghi [`DB_ANALYZER_REVISION`](../engine/src/nexgraph_engine/indexing/db/revision.py) của lần dựng lược đồ gần nhất; `NULL` hoặc nhỏ hơn hằng hiện tại nghĩa là lược đồ dựng bằng bộ phân tích cũ và giao diện mời lập chỉ mục lại. **Quy ước:** thay đổi nào làm kết quả trích xuất lược đồ hoặc cạnh mã↔bảng khác đi trên cùng mã nguồn thì phải tăng hằng này.
 
 [GraphStore](../engine/src/nexgraph_engine/storage/store/graph_store.py) · [Tạo ID](../engine/src/nexgraph_engine/core/ids.py) · [Tìm kiếm FTS5](../engine/src/nexgraph_engine/storage/store/search.py) · [Phân giải tham chiếu](../engine/src/nexgraph_engine/indexing/index/resolver.py) · [Kiến trúc](../engine/src/nexgraph_engine/analysis/arch/builder.py) · [Luồng](../engine/src/nexgraph_engine/analysis/flows/build.py) · [Mốc tệp](../engine/src/nexgraph_engine/analysis/changes/baseline.py) · [Kiểm thử lược đồ](../engine/tests/core/test_schema.py)
 
@@ -299,18 +300,19 @@ erDiagram
 
 `loai_canh` thuộc `CALLS | REFERENCES | HTTP_CALLS`, `loai_con` thuộc `member_call | import_symbol | same_type_as | http_route`, `muc_tin_cay` thuộc `INFERRED | AMBIGUOUS`. [Schema Global v2](../engine/src/nexgraph_engine/core/schema/global.sql) · [GlobalStore](../engine/src/nexgraph_engine/analysis/global_graph/store.py) · [Route Global](../engine/src/nexgraph_engine/interfaces/api/routes_global.py)
 
-## 3. CSDL ứng dụng (App v4 — 2 bảng đang hoạt động)
+## 3. CSDL ứng dụng (App v5 — 3 bảng đang hoạt động)
 
-`<engine-data>/app.db` sử dụng lược đồ **App v4** (`PRAGMA user_version = 4`), đồng bộ từng byte giữa bản thiết kế [`design/database/app.sql`](../design/database/app.sql) và bản chạy thực tế [`engine/src/nexgraph_engine/core/schema/app.sql`](../engine/src/nexgraph_engine/core/schema/app.sql).
+`<engine-data>/app.db` sử dụng lược đồ **App v5** (`PRAGMA user_version = 5`), đồng bộ từng byte giữa bản thiết kế [`design/database/app.sql`](../design/database/app.sql) và bản chạy thực tế [`engine/src/nexgraph_engine/core/schema/app.sql`](../engine/src/nexgraph_engine/core/schema/app.sql).
 
 ### Trạng thái sử dụng thực tế sau khi nâng cấp v3 → v4
 
-| Bảng trong `app.sql` (v4) | Trạng thái lúc chạy | Vai trò thực tế |
+| Bảng trong `app.sql` (v5) | Trạng thái lúc chạy | Vai trò thực tế |
 | --- | --- | --- |
 | **`du_an_da_mo`** | **Đang dùng** | Danh bạ dự án đã mở: UUID `ma_du_an`, đường dẫn tuyệt đối, tên, nơi lưu (`trong_du_an` \| `thu_muc_app`), `mo_lan_cuoi` (ms), cờ gỡ mềm `da_go`. |
 | **`ai_theo_du_an`** | **Đang dùng** | Bật/tắt **phân tích ngữ nghĩa** theo từng dự án (`bat`, `kieu_ket_noi` ∈ `direct\|app`, `ten_model`). Khoá API không lưu tại đây. |
+| **`chu_thich_db`** | **Đang dùng** (thêm ở `v4 → v5`) | Chú thích người dùng tự nhập ở thẻ Cơ sở dữ liệu, khoá theo `(ma_du_an, loai, khoa)` với `loai` ∈ `column_desc\|table_desc\|relation_label\|dfd_label\|dfd_actor`. Không có khoá ngoại sang `du_an_da_mo` để chú thích sống qua việc gỡ rồi mở lại dự án. |
 
-> **Lý do gỡ 6 bảng không còn dùng ở migration `v3 → v4`:** Sáu bảng (`ket_noi_ai`, `dong_y_gui_du_lieu`, `phien_chat`, `tin_nhan`, `trich_dan`, `doan_ma_da_gui`) và 8 trigger `RB28/RB31/RB32/RB34` được thiết kế ở Sprint 2 trước khi ứng dụng chuyển sang lưu phiên hội thoại JSONL cô lập theo dự án, `opencode.db` quyền tệp `0o600` (thư mục `0o700`), `NexConsentStore` và kho khóa `safeStorage` ở Mục 4. Từ **App v4**, 6 bảng chết này được gỡ bỏ sạch kèm migration nâng cấp an toàn `v3 → v4` (`DROP TABLE IF EXISTS` theo thứ tự khóa ngoại), đồng thời [`design/database/kiem_thu.py`](../design/database/kiem_thu.py) bao phủ đầy đủ lược đồ `graph.sql` (v10, 22 bảng), `app.sql` (v4) và `global.sql` (v2) với **207 ca kiểm thử**.
+> **Lý do gỡ 6 bảng không còn dùng ở migration `v3 → v4`:** Sáu bảng (`ket_noi_ai`, `dong_y_gui_du_lieu`, `phien_chat`, `tin_nhan`, `trich_dan`, `doan_ma_da_gui`) và 8 trigger `RB28/RB31/RB32/RB34` được thiết kế ở Sprint 2 trước khi ứng dụng chuyển sang lưu phiên hội thoại JSONL cô lập theo dự án, `opencode.db` quyền tệp `0o600` (thư mục `0o700`), `NexConsentStore` và kho khóa `safeStorage` ở Mục 4. Từ **App v4**, 6 bảng chết này được gỡ bỏ sạch kèm migration nâng cấp an toàn `v3 → v4` (`DROP TABLE IF EXISTS` theo thứ tự khóa ngoại), đồng thời [`design/database/kiem_thu.py`](../design/database/kiem_thu.py) bao phủ đầy đủ lược đồ `graph.sql` (v11, 23 bảng), `app.sql` (v5) và `global.sql` (v2) với **213 ca kiểm thử**.
 
 ```mermaid
 erDiagram
@@ -332,7 +334,7 @@ erDiagram
     }
 ```
 
-[App v4](../engine/src/nexgraph_engine/core/schema/app.sql) · [ERD App & Global](../design/diagrams/erd-app-global.html) · [Kiểm thử ràng buộc SQL](../design/database/kiem_thu.py) · [Danh bạ dự án](../engine/src/nexgraph_engine/storage/store/projects.py)
+[App v5](../engine/src/nexgraph_engine/core/schema/app.sql) · [ERD App & Global](../design/diagrams/erd-app-global.html) · [Kiểm thử ràng buộc SQL](../design/database/kiem_thu.py) · [Danh bạ dự án](../engine/src/nexgraph_engine/storage/store/projects.py)
 
 ## 4. Các kho dữ liệu trên đĩa (thực tế khi ứng dụng chạy)
 
@@ -340,9 +342,9 @@ Gốc dữ liệu của ứng dụng desktop là `<userData>` (`app.getPath('use
 
 | Kho trên đĩa | Phạm vi & định dạng | Dữ liệu lưu và cách dùng hiện tại |
 | --- | --- | --- |
-| `<project>/.nexgraph/graph.db` | Theo dự án · SQLite v10 (WAL) | **Nguồn sự thật** của đồ thị tri thức (nút, cạnh, bằng chứng, cụm, luồng, FTS5, ký ức, cache ngữ nghĩa, lược đồ DB). Dự phòng đặt tại `<engine-data>/projects/<projectId>/graph.db` nếu thư mục dự án chỉ đọc. Kèm `.nexgraph/.gitignore` (`*`). |
+| `<project>/.nexgraph/graph.db` | Theo dự án · SQLite v11 (WAL) | **Nguồn sự thật** của đồ thị tri thức (nút, cạnh, bằng chứng, cụm, luồng, FTS5, ký ức, cache ngữ nghĩa, lược đồ DB). Dự phòng đặt tại `<engine-data>/projects/<projectId>/graph.db` nếu thư mục dự án chỉ đọc. Kèm `.nexgraph/.gitignore` (`*`). |
 | `<project>/.nexgraph/graph.json`, `graph.html`, `<project>-callflow.html`, `GRAPH_TREE.html` | Theo dự án · JSON & HTML tĩnh | Các trang Sơ đồ, luồng gọi, Cây và dữ liệu đồ thị phục vụ thẻ **Sơ đồ** (phục vụ nội bộ qua giao thức `nxpage://<projectId>/` kèm thư viện JS đóng gói sẵn `_libs/`, không gọi CDN ngoài). Trên đường lập chỉ mục mặc định, engine dựng nguyên tử đủ 4 tệp từ SQLite qua cầu nối `build_nx` sau lập chỉ mục và dựng lại nền qua `PageRebuilder` (debounce `1,5 s`) sau `refresh`. [Xuất trang](../engine/src/nexgraph_engine/analysis/export/run.py) · [Dựng lại nền](../engine/src/nexgraph_engine/pipeline/pages.py) · [Phục vụ trang](../apps/desktop/src/main/features/graph-pages/pages.ts) |
-| `<engine-data>/app.db` | Theo máy · SQLite App v4 | Danh bạ dự án (`du_an_da_mo`) và trạng thái phân tích ngữ nghĩa theo dự án (`ai_theo_du_an`). |
+| `<engine-data>/app.db` | Theo máy · SQLite App v5 | Danh bạ dự án (`du_an_da_mo`), trạng thái phân tích ngữ nghĩa theo dự án (`ai_theo_du_an`) và chú thích thẻ Cơ sở dữ liệu (`chu_thich_db`). |
 | `<engine-data>/global.db` | Theo máy · SQLite Global v2 | Danh sách thành viên và cạnh liên repo của **Graph chung** (`du_an_chung`, `canh_lien_repo`). |
 | `<userData>/nex/` và `opencode.db` | Theo máy / dự án · Thư mục cô lập (`0700`) + SQLite (`0600`) | Môi trường `HOME`/`XDG_*`/`OPENCODE_CONFIG_DIR` riêng cho sidecar **Nex (OpenCode 2.5.1)**: `opencode.json` (không chứa API key thật, chỉ tham chiếu `{env:…}`), `nexgraph-instructions.md`, plugin `plugins/nexgraph-read-alias.js` và `plugins/nexgraph-shell-env.js`, tệp PID `pids/*.json` để dọn tiến trình mồ côi, và CSDL `$XDG_DATA_HOME/opencode/opencode.db` (quyền tệp `0600` trên POSIX) lưu phiên hội thoại bền vững (truy xuất qua `ocId`) cùng token OAuth do OpenCode tự quản lý. [NexSidecar](../apps/desktop/src/main/features/agent/nex/sidecar.ts) |
 | `<engine-data>/agent/sessions/<scopeId>/` | Theo dự án + tài khoản · JSONL & Checkpoint | Lịch sử hội thoại riêng của NexGraph: `index.json` (tiêu đề, phiên đang chọn, model, ánh xạ `ocId` tới `opencode.db`), tệp hội thoại `_<id>.jsonl`, `tasks/*.json`, và thư mục `checkpoints/` lưu bản sao tệp trước/sau của từng tác vụ Sửa để **Hoàn tác** không cần Git. `scopeId` là SHA-256 của `(projectId, realRoot, provider, baseUrl, account)`. [SessionStore](../apps/desktop/src/main/features/agent/session-store.ts) · [CheckpointStore](../apps/desktop/src/main/features/agent/checkpoints.ts) |

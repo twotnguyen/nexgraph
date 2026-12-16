@@ -1,13 +1,14 @@
 import { app } from 'electron'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DbCrudGroup, DbDfdLevel, DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
+import type { DbAnnotationKind, DbCrudGroup, DbDfdLevel, DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
 import { UserError } from '../../platform/user-error'
 import { isWithin } from '../../platform/project-fs'
 
-const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql', 'markdown', 'csv', 'mermaid-seq', 'mermaid-dfd'])
+const VALID_FORMATS = new Set<DbExportFormat>(['html', 'svg', 'mermaid', 'sql', 'markdown', 'csv', 'mermaid-seq', 'mermaid-dfd', 'docx'])
+const VALID_ANNOTATION_KINDS = new Set<DbAnnotationKind>(['column_desc', 'table_desc', 'relation_label', 'dfd_label', 'dfd_actor'])
 const VALID_GROUPS = new Set<DbCrudGroup>(['file', 'block', 'function'])
 const VALID_THEMES = new Set<DbExportTheme>(['light', 'dark'])
 
@@ -117,6 +118,13 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
   on('db:dfd', (pid: string, level?: number, processId?: string) => {
     const q = dfdQuery(level, processId)
     return api().dbDfd(pid, q.level, q.processId)
+  })
+  on('db:annotations:get', (pid: string) => api().dbAnnotations(pid))
+  on('db:annotations:set', (pid: string, kind: unknown, key: unknown, value: unknown) => {
+    if (!VALID_ANNOTATION_KINDS.has(kind as DbAnnotationKind) || typeof key !== 'string' || typeof value !== 'string') {
+      throw new UserError('bad_param', 'Chú thích không hợp lệ.')
+    }
+    return api().dbSetAnnotation(pid, kind as DbAnnotationKind, key, value)
   })
   on('db:export', async (pid: string, opts?: Omit<DbExportOptions, 'out_dir'>) => {
     const format: DbExportFormat = opts?.format && VALID_FORMATS.has(opts.format) ? opts.format : 'html'

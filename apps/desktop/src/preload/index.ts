@@ -127,7 +127,9 @@ const api: NexGraphApi = {
     accessFlows: (pid) => call('db:access-flows', pid),
     accessFlow: (pid, flowId, full) => call('db:access-flow', pid, flowId, full),
     dfd: (pid, level, processId) => call('db:dfd', pid, level, processId),
-    export: (pid, opts) => call('db:export', pid, opts)
+    export: (pid, opts) => call('db:export', pid, opts),
+    annotations: (pid) => call('db:annotations:get', pid),
+    setAnnotation: (pid, kind, key, value) => call('db:annotations:set', pid, kind, key, value)
   },
   advisor: {
     get: (pid, opts) => call('advisor:get', pid, opts),

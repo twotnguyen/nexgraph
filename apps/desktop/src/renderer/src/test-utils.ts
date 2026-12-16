@@ -275,6 +275,8 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       ...over.verify
     },
     database: {
+      annotations: vi.fn(async () => []),
+      setAnnotation: vi.fn(async () => []),
       schema: vi.fn(async () => emptyDbSchema()),
       tableUsage: vi.fn(async () => ({
         table: {

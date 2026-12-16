@@ -1,4 +1,4 @@
-"""DFD nhiều cấp (PR-G): mức 0 ngữ cảnh, mức 1 theo khối kiến trúc, mức 2 chia nhỏ một tiến trình thành các điểm vào."""
+"""DFD nhiều cấp (PR-G): mức 0 ngữ cảnh, mức 1 theo module tính năng, mức 2 chia nhỏ một tiến trình thành các điểm vào."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -99,7 +99,7 @@ def test_level_one_is_the_default_and_keeps_its_shape(tmp_path: Path, index_proj
     dfd = build_dfd(store, root)
 
     assert dfd["level"] == 1 and dfd["parent"] is None
-    assert {p["source"] for p in dfd["processes"]} <= {"block", "directory", "root"}
+    assert {p["source"] for p in dfd["processes"]} <= {"block", "module", "root"}
     assert all(p["file"] is None and p["line"] is None for p in dfd["processes"])
     assert {s["full_name"] for s in dfd["stores"]} == {"public.orders", "public.customers", "public.audit_log"}
 

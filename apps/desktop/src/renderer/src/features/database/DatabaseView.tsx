@@ -43,6 +43,15 @@ export interface DatabaseViewProps {
 }
 
 const PAPER_STORAGE_KEY = 'nexgraph.db.paperMode'
+const outdatedDismissKey = (projectId: string) => `nexgraph.db.outdatedDismissed.${projectId}`
+
+function readOutdatedDismissed(projectId: string): boolean {
+  try {
+    return sessionStorage.getItem(outdatedDismissKey(projectId)) === '1'
+  } catch {
+    return false
+  }
+}
 /** Thời gian thông báo xuất (thành công hoặc thông tin) tự tắt; thông báo lỗi không tự tắt. */
 const TOAST_TIMEOUT_MS = 10_000
 
@@ -151,6 +160,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
 
   const [reindexing, setReindexing] = useState(false)
   const [reindexError, setReindexError] = useState<Message | null>(null)
+  // Dải "chỉ mục cũ" tắt theo phiên và theo dự án; mở lại app thì nhắc lại.
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null)
   const exportWrapRef = useRef<HTMLDivElement>(null)
 
   // Mỗi dự án nhớ chế độ riêng; đổi dự án thì đọc lại.
@@ -252,6 +263,15 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
       }
       return next
     })
+  }
+
+  const dismissOutdated = () => {
+    setDismissedFor(projectId)
+    try {
+      sessionStorage.setItem(outdatedDismissKey(projectId), '1')
+    } catch {
+      /* bỏ qua lỗi storage */
+    }
   }
 
   const triggerReindex = async () => {
@@ -546,6 +566,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const exportsPhysicalDiagram = mode === 'physical'
   const refreshKey = `${revision}:${reloadSeq}`
 
+  const showOutdated = schema.analyzer?.outdated === true && dismissedFor !== projectId && !readOutdatedDismissed(projectId)
+
   const exportedFile = exportToast?.kind === 'ok' ? (exportToast.result.path || exportToast.result.files?.[0] || '') : ''
 
   return (
@@ -725,6 +747,10 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   <span>{tr('Tài liệu Markdown (lược đồ quan hệ + từ điển)')}</span>
                   <span className="db-export-item-ext">.md</span>
                 </button>
+                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('docx')}>
+                  <span>{tr('Tài liệu Word (kèm chẩn đoán)')}</span>
+                  <span className="db-export-item-ext">.docx</span>
+                </button>
                 <div className="db-export-sep" role="separator" />
                 <button type="button" role="menuitem" className="db-export-item" onClick={() => void handlePickExportDir()}>
                   <span>{tr('Chọn thư mục xuất…')}</span>
@@ -734,6 +760,23 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
           </div>
         </div>
       </header>
+
+      {showOutdated && (
+        <div className="db-outdated" role="status">
+          <span className="db-outdated-text">
+            {reindexError
+              ? msgText(reindexError)
+              : tr('Lược đồ này được dựng bằng bộ phân tích cũ nên có thể thiếu hoặc sai. Lập chỉ mục lại để cập nhật.')}
+          </span>
+          <button type="button" className="db-tool-btn" disabled={reindexing} onClick={() => void triggerReindex()}>
+            <Icon name="refresh" size={14} />
+            <span>{reindexing ? tr('Đang lập chỉ mục lại…') : tr('Lập chỉ mục lại')}</span>
+          </button>
+          <button type="button" className="db-inspector-close" aria-label={tr('Ẩn thông báo')} onClick={dismissOutdated}>
+            ×
+          </button>
+        </div>
+      )}
 
       {exportToast && (
         <div
@@ -750,6 +793,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                 <strong>
                   {exportToast.result.format === 'markdown'
                     ? tr('Đã xuất tài liệu Markdown')
+                    : exportToast.result.format === 'docx'
+                      ? tr('Đã xuất tài liệu Word')
                     : exportToast.result.format === 'csv'
                       ? tr('Đã xuất ma trận CRUD (CSV)')
                       : exportToast.result.format === 'mermaid-seq'

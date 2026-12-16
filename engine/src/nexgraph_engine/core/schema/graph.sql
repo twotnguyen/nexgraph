@@ -2,7 +2,7 @@
 -- Lược đồ theo docs/srs/csdl/2026-10-24-nexgraph-csdl-chuan-hoa.md. Số RBn là mã ràng buộc toàn vẹn ở tài liệu đó.
 -- Mỗi kết nối phải chạy: PRAGMA foreign_keys = ON;  (SQLite tắt mặc định, không lưu trong tệp)
 
-PRAGMA user_version = 10;
+PRAGMA user_version = 11;
 
 -- 1. DU_AN ---------------------------------------------------------------
 CREATE TABLE du_an (
@@ -10,7 +10,8 @@ CREATE TABLE du_an (
     ten              TEXT    NOT NULL CHECK (length(ten) BETWEEN 1 AND 255),
     co_git           INTEGER NOT NULL CHECK (co_git IN (0, 1)),                        -- RB1
     phien_ban_schema INTEGER NOT NULL CHECK (phien_ban_schema >= 1),                    -- RB1
-    tao_luc          INTEGER NOT NULL
+    tao_luc          INTEGER NOT NULL,
+    phien_ban_phan_tich_db INTEGER CHECK (phien_ban_phan_tich_db IS NULL OR phien_ban_phan_tich_db >= 1)
 );
 
 -- RB23: mỗi cơ sở dữ liệu chỉ chứa một dự án.
@@ -341,6 +342,9 @@ CREATE TABLE db_cot (
     is_nullable  INTEGER NOT NULL DEFAULT 1 CHECK (is_nullable IN (0, 1)),
     mac_dinh     TEXT,
     thu_tu       INTEGER NOT NULL DEFAULT 0 CHECK (thu_tu >= 0),
+    mo_ta        TEXT    CHECK (mo_ta IS NULL OR length(mo_ta) <= 2000),
+    ten_enum     TEXT    CHECK (ten_enum IS NULL OR length(trim(ten_enum)) BETWEEN 1 AND 255),
+    nguon_mac_dinh TEXT  CHECK (nguon_mac_dinh IS NULL OR nguon_mac_dinh IN ('db', 'app')),
     UNIQUE (ma_bang, ten_cot)
 );
 CREATE INDEX idx_db_cot_bang ON db_cot (ma_bang, thu_tu);
@@ -364,6 +368,17 @@ CREATE TABLE db_chi_muc (
     cot_json    TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(cot_json) AND json_type(cot_json) = 'array')
 );
 CREATE INDEX idx_db_chi_muc_bang ON db_chi_muc (ma_bang);
+-- v11: kiểu liệt kê (enum) và các giá trị cho phép, gom từ Prisma `enum` và SQL `CREATE TYPE ... AS ENUM`.
+CREATE TABLE db_enum (
+    ma_enum      INTEGER PRIMARY KEY,
+    schema_ten   TEXT    NOT NULL DEFAULT 'public' CHECK (length(trim(schema_ten)) BETWEEN 1 AND 128),
+    ten          TEXT    NOT NULL CHECK (length(trim(ten)) BETWEEN 1 AND 255),
+    gia_tri_json TEXT    NOT NULL CHECK (json_valid(gia_tri_json) AND json_type(gia_tri_json) = 'array'),
+    ma_tep       INTEGER REFERENCES tep (ma_tep) ON DELETE CASCADE,
+    dong_bat_dau INTEGER CHECK (dong_bat_dau IS NULL OR dong_bat_dau >= 1),
+    UNIQUE (schema_ten, ten)
+);
+CREATE INDEX idx_db_enum_tep ON db_enum (ma_tep);
 
 -- v10: siêu cạnh 3NF (hyperedges), ảnh chụp kiến trúc (W2.5), ký ức hai trục thời gian (W2.1), HTTP_CALLS/HANDLES (W2.6).
 -- 20. SIEU_CANH ----------------------------------------------------------

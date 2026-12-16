@@ -2976,3 +2976,20 @@
   gap: 8px;
   margin-left: auto;
 }
+
+/* Dải nhắc lập chỉ mục lại khi lược đồ dựng bằng bộ phân tích cũ. */
+.db-outdated {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-bottom: 1px solid var(--border);
+}
+
+.db-outdated-text {
+  flex: 1;
+  min-width: 0;
+}

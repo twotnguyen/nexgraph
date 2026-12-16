@@ -1,7 +1,7 @@
 """Từ điển dữ liệu: mỗi bảng với cột, kiểu, NULL, khoá, mặc định, tham chiếu xuôi/ngược và chỉ mục.
 
-Hàm thuần trên hợp đồng `DbSchemaGraph` (kết quả `get_db_schema`, đã lọc `SourcePolicy`). Engine không lưu mô tả theo
-từng cột nên không có cột "mô tả"; chỉ trả mô tả cấp bảng khi nguồn có (không suy đoán nội dung).
+Hàm thuần trên hợp đồng `DbSchemaGraph` (kết quả `get_db_schema`, đã lọc `SourcePolicy`). Mô tả bảng và cột chỉ có khi nguồn
+có (`///`, `COMMENT ON`) hoặc người dùng tự nhập (`apply_annotations`); không suy đoán nội dung.
 """
 from __future__ import annotations
 
@@ -31,8 +31,28 @@ def _key_label(column: dict[str, Any], references: dict[str, Any] | None) -> str
     return ", ".join(parts)
 
 
+def apply_annotations(schema: dict[str, Any], annotations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Bản sao của `DbSchemaGraph` với mô tả người dùng tự nhập phủ lên mô tả từ mã nguồn (dùng khi xuất tài liệu)."""
+    by_kind: dict[str, dict[str, str]] = {"table_desc": {}, "column_desc": {}}
+    for note in annotations:
+        if note.get("kind") in by_kind:
+            by_kind[note["kind"]][note["key"]] = note["value"]
+    tables = []
+    for table in schema.get("tables") or ():
+        name = table["full_name"]
+        columns = [
+            {**c, "description": by_kind["column_desc"].get(f"{name}.{c['name']}") or c.get("description")}
+            for c in table["columns"]
+        ]
+        tables.append({**table, "columns": columns, "description": by_kind["table_desc"].get(name) or table.get("description")})
+    return {**schema, "tables": tables}
+
+
 def build_data_dictionary(schema: dict[str, Any]) -> dict[str, Any]:
     """Dựng hợp đồng `DbDataDictionary` từ hợp đồng `DbSchemaGraph`."""
+    enum_values: dict[str, list[str]] = {}
+    for enum in schema.get("enums") or ():
+        enum_values.setdefault(enum["name"].lower(), list(enum["values"]))
     tables: list[dict[str, Any]] = list(schema.get("tables") or ())
     relations: list[dict[str, Any]] = list(schema.get("relations") or ())
     table_names = {t["id"]: t["name"] for t in tables}
@@ -58,6 +78,10 @@ def build_data_dictionary(schema: dict[str, Any]) -> dict[str, Any]:
                     "data_type": column["data_type"],
                     "nullable": bool(column.get("is_nullable", True)),
                     "default": column.get("default_value"),
+                    "default_origin": column.get("default_origin"),
+                    "description": column.get("description"),
+                    "enum": column.get("enum"),
+                    "enum_values": enum_values.get((column.get("enum") or "").lower(), []),
                     "is_pk": bool(column.get("is_pk")),
                     "is_fk": bool(column.get("is_fk")) or ref is not None,
                     "is_unique": bool(column.get("is_unique")),

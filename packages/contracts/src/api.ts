@@ -29,6 +29,8 @@ import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
 import type {
   DbAccessFlowDetail,
   DbAccessFlowList,
+  DbAnnotation,
+  DbAnnotationKind,
   DbConceptualModel,
   DbDataDictionary,
   DbCrudGroup,
@@ -305,12 +307,16 @@ export interface NexGraphApi {
     /** Sơ đồ tuần tự của một luồng chạm bảng; `full` bỏ giới hạn 5 lifeline / 12 thông điệp của chế độ gọn. */
     accessFlow(projectId: string, flowId: number, full?: boolean): Promise<DbAccessFlowDetail>
     /**
-     * DFD: tác nhân ngoài (suy ra từ loại điểm vào) → tiến trình (khối kiến trúc) → kho dữ liệu (bảng). `level` 0 là ngữ cảnh,
-     * 1 (mặc định) theo khối kiến trúc, 2 chia nhỏ tiến trình `processId` (id của mức 1) thành các điểm vào.
+     * DFD: tác nhân ngoài (suy ra từ loại điểm vào) → tiến trình (module tính năng) → kho dữ liệu (bảng). `level` 0 là ngữ cảnh,
+     * 1 (mặc định) theo module tính năng, 2 chia nhỏ tiến trình `processId` (id của mức 1) thành các điểm vào.
      */
     dfd(projectId: string, level?: DbDfdLevel, processId?: string): Promise<DbDfd>
     /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL), tài liệu Markdown, CSV Ma trận CRUD hoặc Mermaid Sequence/DFD; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
     export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
+    /** Chú thích người dùng tự nhập (mô tả cột/bảng, nhãn quan hệ, tên DFD), lưu cục bộ trong `app.db`. */
+    annotations(projectId: string): Promise<DbAnnotation[]>
+    /** Ghi một chú thích (giá trị rỗng = xoá) và trả toàn bộ chú thích của dự án. */
+    setAnnotation(projectId: string, kind: DbAnnotationKind, key: string, value: string): Promise<DbAnnotation[]>
   }
   /** Gợi ý nâng cấp dự án 3 cấp độ: Health Score 4 trục, baseline offline và tổng hợp AI (PR-4). */
   advisor: {

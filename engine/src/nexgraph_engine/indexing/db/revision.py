@@ -1,0 +1,12 @@
+"""Phiên bản bộ phân tích cơ sở dữ liệu (`indexing/db/`).
+
+QUY ƯỚC: mọi thay đổi làm đổi kết quả phân tích CSDL (parser SQL/Prisma/ORM, luật nối mã↔bảng trong `code_links.py`,
+cách gộp nguồn) phải TĂNG hằng này. Giá trị được ghi vào `du_an.phien_ban_phan_tich_db` ở cuối `build_database_schema`;
+thẻ Cơ sở dữ liệu so với giá trị hiện tại để báo người dùng "dữ liệu được phân tích bằng phiên bản cũ, hãy lập chỉ mục lại".
+
+Lịch sử:
+- 1: lần đầu ghi phiên bản (v11): enum, mô tả cột, nguồn mặc định, bỏ dòng chú thích ở bộ nối chéo tầng.
+"""
+from __future__ import annotations
+
+DB_ANALYZER_REVISION = 1
