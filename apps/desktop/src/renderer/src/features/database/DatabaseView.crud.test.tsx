@@ -202,6 +202,44 @@ describe('DatabaseView: Ma trận CRUD', () => {
     expect(screen.queryByRole('region', { name: 'Dòng mã tạo nên ô đang chọn' })).toBeNull()
   })
 
+  it('chi tiết ô nằm cạnh vùng cuộn của ma trận và Esc hoặc nút đóng tắt nó', async () => {
+    mount()
+    const matrix = await table()
+    const user = userEvent.setup()
+    const open = () => user.click(within(matrix).getByRole('button', { name: 'src/users/users.service.ts đọc User: Đọc' }))
+
+    await open()
+    const detail = screen.getByRole('region', { name: 'Dòng mã tạo nên ô đang chọn' })
+    expect(detail.closest('.db-crud-scroll')).toBeNull()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('region', { name: 'Dòng mã tạo nên ô đang chọn' })).toBeNull()
+
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Đóng chi tiết ô' }))
+    expect(screen.queryByRole('region', { name: 'Dòng mã tạo nên ô đang chọn' })).toBeNull()
+  })
+
+  it('cột hàng chỉ hiện tên tệp, đường dẫn đầy đủ nằm ở tooltip', async () => {
+    mount()
+    const matrix = await table()
+    const head = within(matrix).getByRole('rowheader', { name: /orders\.service\.ts/ })
+    expect(head).toHaveTextContent('orders.service.ts')
+    expect(head).not.toHaveTextContent('src/orders')
+    expect(head.querySelector('[title*="src/orders/orders.service.ts"]') ?? head.closest('[title*="src/orders/orders.service.ts"]')).not.toBeNull()
+  })
+
+  it('Xoay trục đưa bảng thành hàng và tệp thành cột, ô giữ nguyên thao tác', async () => {
+    mount()
+    let matrix = await table()
+    await userEvent.click(screen.getByRole('button', { name: 'Xoay trục' }))
+    matrix = await table()
+    const columns = within(matrix).getAllByRole('columnheader').map((h) => h.textContent ?? '')
+    expect(columns.some((text) => text.includes('orders.service.ts'))).toBe(true)
+    expect(columns.some((text) => text.includes('users.service.ts'))).toBe(true)
+    const orderRow = within(matrix).getByRole('row', { name: /Order/ })
+    expect(within(orderRow).getByRole('button', { name: 'src/orders/orders.service.ts ghi vào Order: Tạo, Sửa' })).toHaveTextContent('C U')
+  })
+
   it('ghi không phân loại được hiện W kèm dấu "~" khi chỉ khớp theo tên, không bị đoán thành C/U/D', async () => {
     mount()
     const matrix = await table()

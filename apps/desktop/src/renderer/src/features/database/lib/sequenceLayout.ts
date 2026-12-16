@@ -21,6 +21,8 @@ export interface SeqLifelineBox {
   /** Nhãn đầy đủ (dùng cho `<title>`/tooltip) và nhãn đã cắt vừa hộp. */
   label: string
   shown: string
+  /** Nhãn bẻ thành tối đa hai dòng để vẽ trong hộp. */
+  lines: string[]
   /** Hoành độ tâm cột. */
   cx: number
   boxX: number
@@ -64,6 +66,18 @@ export function truncateLabel(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`
 }
 
+/** Bẻ tên lifeline thành tối đa hai dòng, ưu tiên ngắt sau dấu `.`, `_`, `:`, khoảng trắng hoặc trước chữ hoa. */
+export function wrapLabel(text: string, maxChars: number): string[] {
+  if (text.length <= maxChars) return [text]
+  const head = text.slice(0, maxChars + 1)
+  let cut = -1
+  for (let i = 1; i < head.length; i += 1) {
+    if (/[\s._:/-]/.test(text[i - 1]) || (/[A-Z]/.test(text[i]) && /[a-z0-9]/.test(text[i - 1]))) cut = i
+  }
+  if (cut < Math.ceil(maxChars / 3)) cut = maxChars
+  return [text.slice(0, cut).trimEnd(), truncateLabel(text.slice(cut).trimStart(), maxChars)]
+}
+
 export function layoutSequence(detail: Pick<DbAccessFlowDetail, 'lifelines' | 'messages'>): SeqLayout {
   // Engine gộp mọi bảng vào lifeline `D` khi quá 5 lifeline (kể cả khi chỉ còn một bảng): tên bảng phải nằm ở nhãn mũi tên.
   const mergedDb = detail.lifelines.some((life) => life.id === 'D')
@@ -72,7 +86,7 @@ export function layoutSequence(detail: Pick<DbAccessFlowDetail, 'lifelines' | 'm
   const lifelines: SeqLifelineBox[] = detail.lifelines.map((life, i) => {
     const cx = SEQ_PADDING_X + i * SEQ_COLUMN_WIDTH + SEQ_COLUMN_WIDTH / 2
     const label = lifelineLabel(life)
-    return { id: life.id, kind: life.kind, label, shown: truncateLabel(label, boxChars), cx, boxX: cx - boxWidth / 2, boxWidth }
+    return { id: life.id, kind: life.kind, label, shown: truncateLabel(label, boxChars), lines: wrapLabel(label, boxChars), cx, boxX: cx - boxWidth / 2, boxWidth }
   })
   const centre = new Map(lifelines.map((life) => [life.id, life.cx]))
   const lifelineTop = SEQ_HEAD_HEIGHT

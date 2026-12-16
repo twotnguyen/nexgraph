@@ -142,14 +142,17 @@ def render_dfd_mermaid(dfd: dict[str, Any], *, lang: Literal["vi", "en"] = "vi")
     ids: dict[str, str] = {}
     for i, ext in enumerate(e for e in dfd["externals"] if e["id"] in used_ext):
         ids[ext["id"]] = f"E{i}"
-        lines.append(f'    E{i}["{_esc(_EXTERNAL[lang][ext["kind"]])}"]')
+        lines.append(f'    E{i}["{_esc(ext.get("name") or _EXTERNAL[lang][ext["kind"]])}"]')
     for i, proc in enumerate(view["processes"]):
         ids[proc["id"]] = f"P{i}"
         fallback = text["system"] if proc["source"] == "system" else text["root"]
-        lines.append(f'    P{i}(["{_esc(proc["label"] or fallback)}"])')
+        name = proc["label"] or fallback
+        if proc.get("number"):
+            name = f"{proc['number']} {name}"
+        lines.append(f'    P{i}(["{_esc(name)}"])')
     for i, store in enumerate(view["stores"]):
         ids[store["id"]] = f"S{i}"
-        name = text["database"].format(n=dfd["stats"]["stores"]) if store["kind"] == "database" else store["full_name"]
+        name = text["database"].format(n=dfd["stats"]["stores"]) if store["kind"] == "database" else store.get("display") or store["full_name"]
         lines.append(f'    S{i}[("{_esc(name)}")]')
     for entry in view["entries"]:
         lines.append(f"    {ids[entry['from']]} --> {ids[entry['to']]}")

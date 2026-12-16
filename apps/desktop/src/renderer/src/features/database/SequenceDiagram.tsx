@@ -1,8 +1,10 @@
 import type { DbAccessFlowDetail } from '@nexgraph/contracts/db-types'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { lifelineLabel, messageSentence } from './lib/flowView'
 import { layoutSequence, SEQ_HEAD_HEIGHT } from './lib/sequenceLayout'
+
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 
 export interface SequenceDiagramProps {
   detail: DbAccessFlowDetail
@@ -18,6 +20,8 @@ export interface SequenceDiagramProps {
  */
 export function SequenceDiagram({ detail, onOpenCode }: SequenceDiagramProps) {
   const layout = useMemo(() => layoutSequence(detail), [detail])
+  const [zoom, setZoom] = useState<(typeof ZOOM_STEPS)[number]>(1)
+  const zoomAt = ZOOM_STEPS.indexOf(zoom)
   const lifelines = useMemo(() => new Map(detail.lifelines.map((life) => [life.id, life])), [detail])
   const open = (file: string | null, line: number | null) => {
     if (file) onOpenCode(file, line ?? undefined)
@@ -25,13 +29,24 @@ export function SequenceDiagram({ detail, onOpenCode }: SequenceDiagramProps) {
 
   return (
     <div className="db-seq-wrap">
+      <div className="db-seq-zoom" role="group" aria-label={tr('Cỡ sơ đồ')}>
+        <button type="button" className="db-pill-btn" aria-label={tr('Thu nhỏ sơ đồ')} disabled={zoomAt === 0} onClick={() => setZoom(ZOOM_STEPS[zoomAt - 1])}>
+          −
+        </button>
+        <button type="button" className="db-pill-btn" aria-label={tr('Về cỡ gốc')} onClick={() => setZoom(1)}>
+          {`${Math.round(zoom * 100)}%`}
+        </button>
+        <button type="button" className="db-pill-btn" aria-label={tr('Phóng to sơ đồ')} disabled={zoomAt === ZOOM_STEPS.length - 1} onClick={() => setZoom(ZOOM_STEPS[zoomAt + 1])}>
+          +
+        </button>
+      </div>
       <div className="db-seq-scroll">
         <svg
           className="db-seq"
-          width={layout.width}
-          height={layout.height}
+          width={Math.round(layout.width * zoom)}
+          height={Math.round(layout.height * zoom)}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
-          style={{ maxWidth: layout.width, minWidth: Math.round(layout.width * 0.8) }}
+          style={zoom === 1 ? { maxWidth: layout.width, minWidth: Math.round(layout.width * 0.8) } : undefined}
           role="img"
           aria-label={tr('Sơ đồ tuần tự luồng {name}: {lifelines} lifeline, {messages} thông điệp', {
             name: detail.flow.name,
@@ -52,8 +67,13 @@ export function SequenceDiagram({ detail, onOpenCode }: SequenceDiagramProps) {
               <title>{life.label}</title>
               <line x1={life.cx} y1={SEQ_HEAD_HEIGHT} x2={life.cx} y2={layout.lifelineBottom} className="db-seq-lifeline" />
               <rect x={life.boxX} y={4} width={life.boxWidth} height={SEQ_HEAD_HEIGHT - 8} rx={4} className="db-seq-head" />
-              <text x={life.cx} y={SEQ_HEAD_HEIGHT / 2 + 4} textAnchor="middle" className="db-seq-head-text">
-                {life.shown}
+              <text x={life.cx} y={SEQ_HEAD_HEIGHT / 2 + 4 - (life.lines.length - 1) * 6} textAnchor="middle" className="db-seq-head-text">
+                {life.lines.map((line, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: tối đa hai dòng cố định của cùng một nhãn.
+                  <tspan key={i} x={life.cx} dy={i === 0 ? 0 : 12}>
+                    {line}
+                  </tspan>
+                ))}
               </text>
             </g>
           ))}

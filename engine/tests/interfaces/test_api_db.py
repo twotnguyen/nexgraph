@@ -1,6 +1,7 @@
 """Kiểm thử API HTTP cho 4 endpoint `/v1/projects/{pid}/database/*`, `SourcePolicy` và `NEXGRAPH_EXPORT_ROOT`."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -492,7 +493,15 @@ def test_api_database_access_flows_dfd_and_mermaid_export(api, tmp_path: Path, m
         f"{base}/export-html",
         json={"format": "mermaid-dfd", "dfd_level": 2, "process_id": parent_id, "out_dir": str(allowed), "lang": "en"},
     ).json()
-    assert '(["place_order"])' in level2["content"] and "-dfd-level2-" in Path(level2["path"]).name
+    assert re.search(r'\(\["1\.\d+ place_order"\]\)', level2["content"]), level2["content"]
+    assert "-dfd-level2-" in Path(level2["path"]).name
+    assert '(["1.0 ' in fdiag["content"] and '[("D1 | ' in fdiag["content"]
+    # Tên tiến trình và tác nhân người dùng đặt đi vào bản xuất Mermaid.
+    for kind, value in (("dfd_label", "Bán hàng"), ("dfd_actor", "Khách hàng")):
+        saved = api.client.put(f"{base}/annotations", headers=api.headers, json={"kind": kind, "key": parent_id, "value": value})
+        assert saved.status_code == 200, saved.text
+    renamed = api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "out_dir": str(allowed)}).json()
+    assert "Bán hàng" in renamed["content"] and '["Khách hàng"]' in renamed["content"]
     assert api.post(f"{base}/export-html", json={"format": "mermaid-dfd", "dfd_level": 2, "out_dir": str(allowed)}).status_code == 400
     assert api.post(f"{base}/export-html", json={"format": "mermaid-seq", "out_dir": str(allowed)}).status_code == 400
     unknown = api.post(f"{base}/export-html", json={"format": "mermaid-seq", "flow_id": 99999, "out_dir": str(allowed)})

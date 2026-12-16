@@ -3721,3 +3721,195 @@
   border: 1px dashed rgba(45, 49, 66, 0.22);
   pointer-events: none;
 }
+
+/* Ma trận CRUD: một vùng cuộn, chi tiết của ô nằm bên phải. */
+.db-view .db-crud-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-height: 240px;
+}
+
+.db-view .db-crud > .db-crud-body {
+  flex: 1 1 0;
+}
+
+.db-view .db-crud-body.has-detail {
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
+}
+
+.db-view .db-crud-body .db-crud-scroll {
+  max-height: none;
+  min-height: 0;
+}
+
+.db-view .db-crud-body .db-crud-detail {
+  min-height: 0;
+  overflow: auto;
+}
+
+.db-view .db-crud-body .db-crud-refs li {
+  flex-wrap: wrap;
+}
+
+.db-view .db-crud-body .db-crud-refs .db-dict-link {
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-crud-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.db-view .db-crud-table .db-crud-colhead.is-code {
+  max-width: 200px;
+  vertical-align: bottom;
+}
+
+/* Hàm đọc/ghi trong bảng thông tin. */
+.db-view .db-usage-fns,
+.db-view .db-usage-fn-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-view .db-usage-fn-lines {
+  padding: 4px 0 2px 12px;
+  align-items: flex-start;
+}
+
+.db-view .db-usage-fn-lines .db-dict-link {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.db-view button.db-usage-fn-head {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--db-hairline);
+  border-radius: 6px;
+  background: var(--db-card);
+  color: var(--db-ink);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-view button.db-usage-fn-head:hover,
+.db-view button.db-usage-fn-head:focus-visible {
+  border-color: var(--db-border);
+  background: var(--db-head-bg);
+}
+
+.db-view .db-usage-fn-ops {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.db-view .db-usage-fn-head .db-ref-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-usage-fn-head .db-ref-loc {
+  flex: none;
+}
+
+/* Luồng: method/path, mở rộng, phóng sơ đồ tuần tự. */
+.db-view .db-flow-detail-line {
+  color: var(--db-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.db-view .db-flows-body.is-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.db-view .db-flows-body.is-expanded .db-flows-list {
+  display: none;
+}
+
+.db-view .db-flow-head-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.db-view .db-seq-zoom {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* DFD: đặt tên tiến trình, tác nhân. */
+.db-view .db-dfd-ext.is-editable {
+  cursor: text;
+}
+
+.db-view .db-dfd-ext.is-editable:focus-visible rect {
+  stroke: var(--db-focus);
+}
+
+.db-view .db-dfd-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--db-border);
+  border-radius: 6px;
+  background: var(--db-card);
+  font-size: 12px;
+}
+
+.db-view .db-dfd-editor label {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--db-muted);
+}
+
+.db-view .db-dfd-editor input {
+  padding: 5px 8px;
+  border: 1px solid var(--db-border);
+  border-radius: 6px;
+  background: var(--db-paper);
+  color: var(--db-ink);
+  font: inherit;
+}
+
+.db-view .db-dfd-selected-actions {
+  margin-top: 8px;
+}
+
+.db-view .db-dfd-selected-actions button.db-tool-btn.is-primary {
+  border-color: var(--db-focus);
+  background: var(--db-focus);
+  color: #ffffff;
+}
+
+/* Đang chụp PNG: giấu mọi thứ nổi trên sơ đồ. */
+.db-view.is-capturing .react-flow__controls,
+.db-view.is-capturing .react-flow__panel,
+.db-view.is-capturing .db-inspector,
+.db-view.is-capturing .db-toast,
+.db-view.is-capturing .db-seq-zoom {
+  visibility: hidden;
+}

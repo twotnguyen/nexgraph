@@ -301,13 +301,44 @@ describe('DatabaseView: menu xuất theo góc nhìn', () => {
     await screen.findByText('public.User')
     await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
     const items = (name: string) => within(screen.getByRole('group', { name })).getAllByRole('menuitem').map((m) => m.textContent)
-    expect(items('Sơ đồ đang xem')).toEqual(['HTML độc lập (offline).html', 'SVG vector (offline).svg', 'Mermaid erDiagram.mmd'])
+    expect(items('Sơ đồ đang xem')).toEqual(['Ảnh PNG (khung đang xem).png', 'HTML độc lập (offline).html', 'SVG vector (offline).svg', 'Mermaid erDiagram.mmd'])
     expect(items('Tài liệu cả CSDL')).toEqual([
       'Tài liệu Word (kèm chẩn đoán).docx',
       'Tài liệu Markdown (lược đồ quan hệ + từ điển).md',
       'SQL DDL.sql',
       'Ma trận CRUD (bảng tính).csv'
     ])
+  })
+
+  it('xuất PNG chụp đúng vùng sơ đồ ở 2x, giấu điều khiển trong lúc chụp rồi hiện lại', async () => {
+    mount('physical')
+    await screen.findByText('public.User')
+    const canvas = document.querySelector('.db-body .react-flow')
+    if (!canvas) throw new Error('thiếu khung vẽ')
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 10.4, top: 80, right: 610.2, bottom: 480 } as DOMRect)
+    const hiddenDuringCapture: boolean[] = []
+    const png = vi.fn(async () => {
+      hiddenDuringCapture.push(document.querySelector('.db-view')?.classList.contains('is-capturing') ?? false)
+      return '/exports/shop-physical.png'
+    })
+    window.nexgraph.exporter.png = png as typeof window.nexgraph.exporter.png
+
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /Ảnh PNG/ }))
+    await waitFor(() => expect(png).toHaveBeenCalledWith('p1', { x: 10, y: 80, width: 601, height: 400 }, { mode: 'physical', hiRes: true }), { timeout: 2500 })
+    expect(hiddenDuringCapture).toEqual([true])
+    expect(await screen.findByText(/Đã lưu ảnh: \/exports\/shop-physical\.png/)).toBeInTheDocument()
+    expect(document.querySelector('.db-view')).not.toHaveClass('is-capturing')
+  })
+
+  it('huỷ hộp thoại chọn nơi lưu lần đầu thì không báo đã xuất', async () => {
+    const exportCall = vi.fn(async () => null)
+    mount('dictionary', { export: exportCall })
+    await screen.findByRole('navigation', { name: 'Danh sách bảng' })
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /Tài liệu Markdown/ }))
+    await waitFor(() => expect(exportCall).toHaveBeenCalled())
+    expect(screen.queryByText('Đã xuất tài liệu Markdown')).toBeNull()
   })
 
   it('ERD khái niệm có menu Hiển thị nhưng không xuất nhầm sơ đồ của ERD vật lý', async () => {

@@ -22,7 +22,9 @@ import {
   CRUD_ROW_CAP,
   buildCrudView,
   cellAriaLabel,
+  fileName,
   isWeakCell,
+  rowShortTitle,
   rowTitle
 } from '../lib/crudView'
 import { displayTableName } from '../lib/cascadeTree'
@@ -89,6 +91,7 @@ export function CrudMatrixMode({
 }: CrudMatrixModeProps) {
   const { data, loading, error, reload } = useDbData('crudMatrix', projectId, refreshKey, group)
   const [showUncovered, setShowUncovered] = useState(false)
+  const [transposed, setTransposed] = useState(false)
   const [selectedCell, setCell] = useState<DbCrudCell | null>(initialCell)
   const setSelectedCell = (cell: DbCrudCell | null) => {
     setCell(cell)
@@ -128,8 +131,76 @@ export function CrudMatrixMode({
   const detailTable = selectedCell ? tablesById.get(selectedCell.tableId) : undefined
   const detailCell = detailRow && detailTable ? detailRow.cells[detailTable.id] : undefined
 
+  const rowHead = (row: DbCrudRow, scope: 'row' | 'col') => (
+    <th
+      key={row.id}
+      scope={scope}
+      className={scope === 'row' ? 'db-crud-rowhead' : 'db-crud-colhead is-code'}
+      title={row.file ? `${row.file}${row.line ? `:${row.line}` : ''}` : undefined}
+    >
+      <span className="db-crud-rowname">{rowShortTitle(row)}</span>
+      {row.members > 1 && <span className="db-crud-rowmeta">{tr('{count} hàm', { count: row.members })}</span>}
+      {row.kind !== 'file' && row.kind !== 'block' && row.file && (
+        <span className="db-crud-rowmeta mono">
+          {fileName(row.file)}
+          {row.line ? `:${row.line}` : ''}
+        </span>
+      )}
+    </th>
+  )
+  const tableHead = (table: DbCrudTable, scope: 'row' | 'col') => (
+    <th key={table.id} scope={scope} className={scope === 'row' ? 'db-crud-rowhead' : 'db-crud-colhead'}>
+      <button
+        type="button"
+        className="db-crud-col"
+        title={table.full_name}
+        aria-current={table.id === selectedTableId ? 'true' : undefined}
+        onClick={() => onSelectTable(table.id)}
+      >
+        {displayTableName(table.full_name)}
+      </button>
+    </th>
+  )
+  const matrixCell = (row: DbCrudRow, table: DbCrudTable) => {
+    const key = `${row.id}|${table.id}`
+    const cell = row.cells[table.id]
+    if (!cell) {
+      return (
+        <td key={key} className="db-crud-empty">
+          <span aria-hidden="true">·</span>
+        </td>
+      )
+    }
+    const isSelected = selectedCell?.rowId === row.id && selectedCell.tableId === table.id
+    return (
+      <td key={key}>
+        <button
+          type="button"
+          className={`db-crud-cell${cell.ops.every((op) => op === 'R') ? ' is-read' : ''}${isWeakCell(cell) ? ' is-weak' : ''}`}
+          aria-label={cellAriaLabel(row, table, cell)}
+          aria-pressed={isSelected}
+          onClick={() => setSelectedCell(isSelected ? null : { rowId: row.id, tableId: table.id })}
+        >
+          {cell.ops.join(' ')}
+          {isWeakCell(cell) && <span aria-hidden="true">~</span>}
+        </button>
+      </td>
+    )
+  }
+  const groupLabel = GROUPS.find((g) => g.id === group)?.label()
+
   return (
-    <section className="db-doc-area db-crud" aria-label={tr('Ma trận CRUD')}>
+    <section
+      className="db-doc-area db-crud"
+      aria-label={tr('Ma trận CRUD')}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !detailCell) return
+        // Esc ở đây chỉ đóng chi tiết của ô, không thoát toàn khung.
+        event.preventDefault()
+        event.stopPropagation()
+        setSelectedCell(null)
+      }}
+    >
       <header className="db-doc-head">
         <div>
           <h2 className="db-doc-title">{tr('Ma trận CRUD')}</h2>
@@ -154,6 +225,9 @@ export function CrudMatrixMode({
               </button>
             ))}
           </div>
+          <button type="button" className="db-pill-btn" aria-pressed={transposed} onClick={() => setTransposed(!transposed)}>
+            {tr('Xoay trục')}
+          </button>
           {view.uncovered > 0 || showUncovered ? (
             <label className="db-crud-toggle">
               <input type="checkbox" checked={showUncovered} onChange={(event) => setShowUncovered(event.target.checked)} />
@@ -211,114 +285,76 @@ export function CrudMatrixMode({
           </div>
         </div>
       ) : (
-        <div className="db-crud-scroll">
-          <table className="db-crud-table">
-            <caption className="db-crud-caption">{tr('Ma trận CRUD: hàng là nơi truy cập dữ liệu, cột là bảng')}</caption>
-            <thead>
-              <tr>
-                <th scope="col" className="db-crud-corner">
-                  {GROUPS.find((g) => g.id === group)?.label()}
-                </th>
-                {view.columns.map((table) => (
-                  <th key={table.id} scope="col" className="db-crud-colhead">
-                    <button
-                      type="button"
-                      className="db-crud-col"
-                      title={table.full_name}
-                      aria-current={table.id === selectedTableId ? 'true' : undefined}
-                      onClick={() => onSelectTable(table.id)}
-                    >
-                      {displayTableName(table.full_name)}
-                    </button>
+        <div className={`db-crud-body${detailCell ? ' has-detail' : ''}`}>
+          <div className="db-crud-scroll">
+            <table className="db-crud-table">
+              <caption className="db-crud-caption">
+                {transposed ? tr('Ma trận CRUD: hàng là bảng, cột là nơi truy cập dữ liệu') : tr('Ma trận CRUD: hàng là nơi truy cập dữ liệu, cột là bảng')}
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col" className="db-crud-corner">
+                    {transposed ? tr('Bảng') : groupLabel}
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {view.rows.map((row) => (
-                <tr key={row.id}>
-                  <th scope="row" className="db-crud-rowhead" title={row.file ?? undefined}>
-                    <span className="db-crud-rowname">{rowTitle(row)}</span>
-                    {row.members > 1 && (
-                      <span className="db-crud-rowmeta">{tr('{count} hàm', { count: row.members })}</span>
-                    )}
-                    {row.kind !== 'file' && row.kind !== 'block' && row.file && (
-                      <span className="db-crud-rowmeta mono">
-                        {row.file}
-                        {row.line ? `:${row.line}` : ''}
-                      </span>
-                    )}
-                  </th>
-                  {view.columns.map((table) => {
-                    const cell = row.cells[table.id]
-                    if (!cell) {
-                      return (
-                        <td key={table.id} className="db-crud-empty">
-                          <span aria-hidden="true">·</span>
-                        </td>
-                      )
-                    }
-                    const isSelected = selectedCell?.rowId === row.id && selectedCell.tableId === table.id
-                    return (
-                      <td key={table.id}>
-                        <button
-                          type="button"
-                          className={`db-crud-cell${cell.ops.every((op) => op === 'R') ? ' is-read' : ''}${isWeakCell(cell) ? ' is-weak' : ''}`}
-                          aria-label={cellAriaLabel(row, table, cell)}
-                          aria-pressed={isSelected}
-                          onClick={() => setSelectedCell(isSelected ? null : { rowId: row.id, tableId: table.id })}
-                        >
-                          {cell.ops.join(' ')}
-                          {isWeakCell(cell) && <span aria-hidden="true">~</span>}
-                        </button>
-                      </td>
-                    )
-                  })}
+                  {transposed ? view.rows.map((row) => rowHead(row, 'col')) : view.columns.map((table) => tableHead(table, 'col'))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {detailRow && detailTable && detailCell && (
-        <section className="db-crud-detail" aria-label={tr('Dòng mã tạo nên ô đang chọn')}>
-          <header>
-            <h3>
-              {rowTitle(detailRow)} → {displayTableName(detailTable.full_name)}
-            </h3>
-            <p className="db-doc-hint">
-              {detailCell.ops.map((op) => `${op} ${CRUD_OP_LABEL[op]()}`).join(' · ')}
-              {isWeakCell(detailCell) && ` · ${tr('suy ra từ tên, chắc chắn thấp')}`}
-            </p>
-          </header>
-          <ul className="db-crud-refs">
-            {detailCell.refs.map((ref) => (
-              <li key={`${ref.file ?? ''}:${ref.line ?? 0}:${ref.op}`}>
-                <span className="db-crud-chip is-ref" aria-hidden="true">
-                  {ref.op}
-                </span>
-                {ref.file ? (
-                  <button
-                    type="button"
-                    className="db-dict-link mono"
-                    onClick={() => onOpenCode(ref.file as string, ref.line ?? undefined)}
-                  >
-                    {ref.file}
-                    {ref.line ? `:${ref.line}` : ''}
+              </thead>
+              <tbody>
+                {transposed
+                  ? view.columns.map((table) => (
+                      <tr key={table.id}>
+                        {tableHead(table, 'row')}
+                        {view.rows.map((row) => matrixCell(row, table))}
+                      </tr>
+                    ))
+                  : view.rows.map((row) => (
+                      <tr key={row.id}>
+                        {rowHead(row, 'row')}
+                        {view.columns.map((table) => matrixCell(row, table))}
+                      </tr>
+                    ))}
+              </tbody>
+            </table>
+          </div>
+          {detailRow && detailTable && detailCell && (
+            <section className="db-crud-detail" aria-label={tr('Dòng mã tạo nên ô đang chọn')}>
+              <header>
+                <div className="db-crud-detail-head">
+                  <h3>
+                    {rowTitle(detailRow)} → {displayTableName(detailTable.full_name)}
+                  </h3>
+                  <button type="button" className="db-edit-btn" aria-label={tr('Đóng chi tiết ô')} onClick={() => setSelectedCell(null)}>
+                    ✕
                   </button>
-                ) : (
-                  <span className="mono">{tr('(không rõ tệp)')}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {detailCell.ref_count > detailCell.refs.length && (
-            <p className="db-doc-hint">
-              {tr('Còn {count} dòng nữa không hiện ở đây.', { count: detailCell.ref_count - detailCell.refs.length })}
-            </p>
+                </div>
+                <p className="db-doc-hint">
+                  {detailCell.ops.map((op) => `${op} ${CRUD_OP_LABEL[op]()}`).join(' · ')}
+                  {isWeakCell(detailCell) && ` · ${tr('suy ra từ tên, chắc chắn thấp')}`}
+                </p>
+              </header>
+              <ul className="db-crud-refs">
+                {detailCell.refs.map((ref) => (
+                  <li key={`${ref.file ?? ''}:${ref.line ?? 0}:${ref.op}`}>
+                    <span className="db-crud-chip is-ref" aria-hidden="true">
+                      {ref.op}
+                    </span>
+                    {ref.file ? (
+                      <button type="button" className="db-dict-link mono" onClick={() => onOpenCode(ref.file as string, ref.line ?? undefined)}>
+                        {ref.file}
+                        {ref.line ? `:${ref.line}` : ''}
+                      </button>
+                    ) : (
+                      <span className="mono">{tr('(không rõ tệp)')}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {detailCell.ref_count > detailCell.refs.length && (
+                <p className="db-doc-hint">{tr('Còn {count} dòng nữa không hiện ở đây.', { count: detailCell.ref_count - detailCell.refs.length })}</p>
+              )}
+            </section>
           )}
-        </section>
+        </div>
       )}
 
       <CrudLegend />

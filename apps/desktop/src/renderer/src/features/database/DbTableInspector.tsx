@@ -4,6 +4,7 @@ import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { DbDiagnosticsPanel } from './DbDiagnosticsPanel'
+import { DbUsageFunctions } from './DbUsageFunctions'
 import { columnChips } from './dbElkLayout'
 import { columnDescKey, useDbAnnotations } from './lib/dbAnnotations'
 import { useEnumValues } from './lib/dbEnums'
@@ -71,6 +72,7 @@ function ResizeHandle({ width, onResize }: Pick<DbInspectorFloating, 'width' | '
 
 export interface DbTableInspectorProps {
   projectId: string
+  refreshKey?: string | number
   table: DbTable | null
   selectedRelation: DbRelation | null
   tablesById: ReadonlyMap<string, DbTable>
@@ -136,6 +138,7 @@ function UsageRefList({
 /** Drawer chi tiết bên phải cho bảng / khoá ngoại với 4 thẻ con: Cột, Mô phỏng xoá, DB ↔ Code, Chẩn đoán Schema. */
 export function DbTableInspector({
   projectId,
+  refreshKey = 0,
   table,
   selectedRelation,
   tablesById,
@@ -528,20 +531,7 @@ export function DbTableInspector({
                   onOpenCode={onOpenCode}
                   onOpenNode={onOpenNode}
                 />
-                <UsageRefList
-                  title={tr('Điểm đọc dữ liệu (Readers)')}
-                  items={usage.readers}
-                  emptyText={tr('Chưa phát hiện hàm đọc trực tiếp bảng này.')}
-                  onOpenCode={onOpenCode}
-                  onOpenNode={onOpenNode}
-                />
-                <UsageRefList
-                  title={tr('Điểm ghi dữ liệu (Writers)')}
-                  items={usage.writers}
-                  emptyText={tr('Chưa phát hiện hàm ghi trực tiếp bảng này.')}
-                  onOpenCode={onOpenCode}
-                  onOpenNode={onOpenNode}
-                />
+                <DbUsageFunctions projectId={projectId} refreshKey={refreshKey} usage={usage} onOpenCode={onOpenCode} onOpenNode={onOpenNode} />
                 <UsageRefList
                   title={tr('Kiểm thử liên quan (Tests)')}
                   items={usage.tests}

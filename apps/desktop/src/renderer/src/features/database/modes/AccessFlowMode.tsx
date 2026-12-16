@@ -17,7 +17,7 @@ import { msgText } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
 import { displayTableName } from '../lib/cascadeTree'
 import { CRUD_OP_LABEL, CRUD_OPS } from '../lib/crudView'
-import { FLOW_KIND_LABEL, FLOW_KINDS, filterFlows, pageFlows } from '../lib/flowView'
+import { FLOW_KIND_LABEL, FLOW_KINDS, filterFlows, flowMethod, pageFlows } from '../lib/flowView'
 import { useDbData } from '../lib/useDbData'
 import { SequenceDiagram } from '../SequenceDiagram'
 
@@ -36,6 +36,9 @@ export interface AccessFlowModeProps {
   onSelectTable: (tableId: string) => void
   onOpenCode: (file: string, line?: number) => void
   onResetFilters: () => void
+  /** Toàn khung của thẻ: nút "Mở rộng" dùng nó và ẩn danh sách luồng để sơ đồ có hết chiều ngang. */
+  expanded?: boolean
+  onExpandedChange?: (expanded: boolean) => void
 }
 
 function FlowLegend() {
@@ -90,6 +93,8 @@ interface FlowPanelProps {
   selectedTableId: string | null
   onSelectTable: (tableId: string) => void
   onOpenCode: (file: string, line?: number) => void
+  expanded: boolean
+  onExpandedChange?: (expanded: boolean) => void
 }
 
 /** Sơ đồ của một luồng; đứng riêng để chỉ tải chi tiết khi đã chọn luồng, và tải lại khi đổi luồng hay chế độ gọn/đủ. */
@@ -102,7 +107,9 @@ function FlowSequencePanel({
   onFullChange,
   selectedTableId,
   onSelectTable,
-  onOpenCode
+  onOpenCode,
+  expanded,
+  onExpandedChange
 }: FlowPanelProps) {
   const { data, loading, error, reload } = useDbData('accessFlow', projectId, refreshKey, flow.id, full)
 
@@ -134,11 +141,18 @@ function FlowSequencePanel({
             )}
           </p>
         </div>
-        {data && (reduced || !data.compact) && (
-          <button type="button" className="db-pill-btn" aria-pressed={full} onClick={() => onFullChange(!full)}>
-            {full ? tr('Hiện gọn') : tr('Hiện đủ')}
-          </button>
-        )}
+        <div className="db-flow-head-actions">
+          {onExpandedChange && (
+            <button type="button" className="db-pill-btn" aria-pressed={expanded} onClick={() => onExpandedChange(!expanded)}>
+              {expanded ? tr('Thu lại') : tr('Mở rộng')}
+            </button>
+          )}
+          {data && (reduced || !data.compact) && (
+            <button type="button" className="db-pill-btn" aria-pressed={full} onClick={() => onFullChange(!full)}>
+              {full ? tr('Hiện gọn') : tr('Hiện đủ')}
+            </button>
+          )}
+        </div>
       </header>
 
       <ul className="db-flow-tables" aria-label={tr('Bảng luồng này chạm tới')}>
@@ -197,17 +211,26 @@ export function AccessFlowMode({
   selectedTableId,
   onSelectTable,
   onOpenCode,
-  onResetFilters
+  onResetFilters,
+  expanded = false,
+  onExpandedChange
 }: AccessFlowModeProps) {
   const { data, loading, error, reload } = useDbData('accessFlows', projectId, refreshKey)
   const [kind, setKind] = useState<DbFlowKind | null>(null)
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
-
-  const filtered = useMemo(
-    () => (data ? filterFlows(data, { visibleTableIds, kind, query }) : []),
-    [data, visibleTableIds, kind, query]
+  const [pickedMethod, setMethod] = useState<string | null>(null)
+  const methods = useMemo(
+    () => [...new Set((data?.flows ?? []).flatMap((flow) => flowMethod(flow) ?? []))].sort(),
+    [data]
   )
+  const method = pickedMethod && methods.includes(pickedMethod) ? pickedMethod : null
+
+  const filtered = useMemo(() => {
+    if (!data) return []
+    const list = filterFlows(data, { visibleTableIds, kind, query })
+    return method ? list.filter((flow) => flowMethod(flow) === method) : list
+  }, [data, visibleTableIds, kind, query, method])
   const paged = useMemo(() => pageFlows(filtered, page), [filtered, page])
   const tableLabels = useMemo(() => new Map((data?.tables ?? []).map((t) => [t.id, t.full_name])), [data])
 
@@ -281,6 +304,25 @@ export function AccessFlowMode({
               ))}
             </div>
           )}
+          {methods.length > 1 && (
+            <div className="db-crud-groups" role="group" aria-label={tr('Lọc theo method')}>
+              <span className="db-crud-groups-label">Method</span>
+              {[null, ...methods].map((item) => (
+                <button
+                  key={item ?? '*'}
+                  type="button"
+                  className="db-pill-btn"
+                  aria-pressed={method === item}
+                  onClick={() => {
+                    setMethod(item)
+                    setPage(0)
+                  }}
+                >
+                  {item ?? tr('Mọi method')}
+                </button>
+              ))}
+            </div>
+          )}
           <input
             type="search"
             className="db-flows-search"
@@ -321,6 +363,7 @@ export function AccessFlowMode({
               className="db-tool-btn"
               onClick={() => {
                 setKind(null)
+                setMethod(null)
                 setQuery('')
                 setPage(0)
                 onResetFilters()
@@ -331,7 +374,7 @@ export function AccessFlowMode({
           </div>
         </div>
       ) : (
-        <div className="db-flows-body">
+        <div className={`db-flows-body${expanded ? ' is-expanded' : ''}`}>
           <nav className="db-flows-list" aria-label={tr('Danh sách luồng')}>
             <ul>
               {paged.items.map((flow) => (
@@ -344,6 +387,7 @@ export function AccessFlowMode({
                   >
                     <span className="db-flow-kind">{FLOW_KIND_LABEL[flow.kind]()}</span>
                     <span className="db-flow-name">{flow.name}</span>
+                    {flow.detail && <span className="db-flow-detail-line">{flow.detail}</span>}
                     <span className="db-flow-meta">
                       {tr('{tables} bảng · {reads} đọc · {writes} ghi', {
                         tables: flow.tables.length,
@@ -386,6 +430,8 @@ export function AccessFlowMode({
                 selectedTableId={selectedTableId}
                 onSelectTable={onSelectTable}
                 onOpenCode={onOpenCode}
+                expanded={expanded}
+                onExpandedChange={onExpandedChange}
               />
             )}
           </div>

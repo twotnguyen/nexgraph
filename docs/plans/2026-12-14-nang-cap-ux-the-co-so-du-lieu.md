@@ -329,6 +329,10 @@ Mọi endpoint giữ lọc `SourcePolicy` (`keep_file`): mô tả và enum của
 | Enum và mô tả cột ở Từ điển, sửa mô tả tại chỗ | không hiện enum, không sửa được | PR-3: có test tự động (lưu, `Esc` huỷ, lưu lỗi giữ chữ đang gõ, chú thích mồ côi); chưa thử bằng app thật |
 | Danh sách chẩn đoán | một danh sách phẳng, tên luật là mã | PR-3: nhóm theo luật, lọc theo mức và theo bảng, sao chép cách sửa; có test tự động; chưa thử bằng app thật |
 | Ký hiệu Chen, trang A4 ở Nền giấy | không có | PR-3: có (logic Chen có test); hình vẽ chưa xem bằng app thật |
+| Ma trận CRUD: xem dòng mã của một ô, đọc bảng nhiều tệp | chi tiết nằm dưới bảng, đường dẫn dài, một trục | PR-4: chi tiết ở bên phải (`Esc` đóng), cột tên tệp ghim, nút Xoay trục, hàm đọc/ghi ở bảng thông tin gộp theo hàm; có test tự động; chưa thử bằng app thật |
+| Luồng: nhận ra endpoint, đọc sơ đồ tuần tự | chỉ tên hàm, sơ đồ cố định | PR-4: method + đường dẫn, lọc theo method, Mở rộng, phóng to/thu nhỏ, tên lifeline 2 dòng; có test tự động; chưa thử bằng app thật |
+| DFD: số hiệu, đổi tên tác nhân, Mermaid mang tên mới | không | PR-4: có test giao diện và test API xuất Mermaid; chưa thử bằng app thật |
+| Xuất PNG, nơi lưu lần đầu | không có PNG ở thẻ này, lần đầu tự ghi vào `.nexgraph` | PR-4: PNG 2× sau `fitView` tạm, lần đầu hỏi thư mục, thông báo có "Đổi thư mục"; có test tự động; ảnh PNG thật và phép đo A2 chưa làm trên app thật |
 
 **Kịch bản dùng thử cuối (bằng app thật, dữ liệu tạm):** mở dự án lập chỉ mục bằng bản cũ → thấy cảnh báo → lập chỉ mục lại → ERD: "Vừa đọc được", chọn Order (không nhảy), mở mã, quay lại (còn nguyên) → Từ điển: thấy enum, sửa mô tả cột `status`, lập chỉ mục lại, mô tả vẫn còn → Chẩn đoán: sao chép tất cả cách sửa của nhóm khoá ngoại thiếu chỉ mục → DFD: tên tiến trình là tên module, đổi "Máy khách HTTP" thành "Khách hàng", xuất Mermaid thấy tên mới → xuất PNG ERD và DOCX tài liệu, mở DOCX bằng Word/LibreOffice.
 

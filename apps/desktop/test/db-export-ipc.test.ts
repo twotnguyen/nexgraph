@@ -12,6 +12,10 @@ const h = vi.hoisted(() => ({
   annotationWrites: [] as string[][],
   userData: '',
   dataDir: '',
+  window: null as unknown,
+  showOpenDialog: vi.fn(),
+  showSaveDialog: vi.fn(),
+  scaleFactor: 1,
   showItemInFolder: vi.fn(async (_path: string) => {})
 }))
 
@@ -22,7 +26,8 @@ vi.mock('electron', () => ({
       h.handlers.set(channel, fn)
     }
   },
-  dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
+  dialog: { showOpenDialog: h.showOpenDialog, showSaveDialog: h.showSaveDialog },
+  screen: { getDisplayMatching: () => ({ scaleFactor: h.scaleFactor }) },
   BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
   shell: { showItemInFolder: h.showItemInFolder, openExternal: vi.fn(async () => {}) },
   webContents: { fromId: () => null },
@@ -91,7 +96,7 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     ]
     registerIpc(
       () => ({ baseUrl: 'http://127.0.0.1:1', token: 't' }) as never,
-      () => null,
+      () => h.window as never,
       () => ({ command: 'engine', args: [] }) as never,
       h.dataDir
     )
@@ -101,7 +106,69 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     h.dbExports.length = 0
     h.annotationWrites.length = 0
     h.showItemInFolder.mockClear()
+    h.showOpenDialog.mockReset()
+    h.showSaveDialog.mockReset()
+    h.window = null
     delete process.env.NEXGRAPH_EXPORT_ROOT
+  })
+
+  it('lần xuất đầu của dự án hỏi nơi lưu (mặc định Downloads), lần sau dùng thư mục đã chọn', async () => {
+    h.window = { webContents: { send: vi.fn() } }
+    const chosen = join(base, 'chosen-exports')
+    mkdirSync(chosen, { recursive: true })
+
+    h.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    expect(await invoke('db:export', 'p-normal', { format: 'markdown' })).toEqual({ ok: true, data: null })
+    expect(h.dbExports).toHaveLength(0)
+    expect(h.showOpenDialog).toHaveBeenLastCalledWith(h.window, expect.objectContaining({ defaultPath: join(h.dataDir, 'downloads') }))
+
+    h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [chosen] })
+    expect(await invoke('db:export', 'p-normal', { format: 'markdown' })).toMatchObject({ ok: true })
+    expect(h.dbExports.at(-1)?.opts.out_dir).toBe(chosen)
+
+    expect(await invoke('db:export', 'p-normal', { format: 'sql' })).toMatchObject({ ok: true })
+    expect(h.dbExports.at(-1)?.opts.out_dir).toBe(chosen)
+    expect(h.showOpenDialog).toHaveBeenCalledTimes(2)
+    rmSync(join(h.userData, 'prefs.json'), { force: true })
+  })
+
+  it('export:png đặt tên <dự án>-<chế độ>.png, chụp 2x qua debugger và không nhận chế độ lạ vào tên tệp', async () => {
+    let attached = false
+    const sendCommand = vi.fn(async () => ({ data: Buffer.from('hi-res').toString('base64') }))
+    const capturePage = vi.fn(async () => ({ toPNG: () => Buffer.from('plain') }))
+    h.window = {
+      getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
+      webContents: {
+        send: vi.fn(),
+        capturePage,
+        getZoomFactor: () => 1,
+        debugger: {
+          isAttached: () => attached,
+          attach: () => {
+            attached = true
+          },
+          detach: () => {
+            attached = false
+          },
+          sendCommand
+        }
+      }
+    }
+    const rect = { x: 10, y: 20, width: 300, height: 200 }
+    h.showSaveDialog.mockResolvedValue({ canceled: true })
+    expect(await invoke('export:png', 'p-normal', rect, { mode: 'dfd', hiRes: true })).toEqual({ ok: true, data: null })
+    expect(sendCommand).toHaveBeenCalledWith('Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 2 } })
+    expect(capturePage).not.toHaveBeenCalled()
+    expect(attached).toBe(false)
+    expect(h.showSaveDialog).toHaveBeenLastCalledWith(h.window, expect.objectContaining({ defaultPath: expect.stringMatching(/proj-normal-dfd\.png$/) }))
+
+    sendCommand.mockRejectedValueOnce(new Error('busy'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await invoke('export:png', 'p-normal', rect, { mode: '../../evil', hiRes: true })).toEqual({ ok: true, data: null })
+    expect(capturePage).toHaveBeenCalledWith(rect)
+    expect(attached).toBe(false)
+    expect(h.showSaveDialog).toHaveBeenLastCalledWith(h.window, expect.objectContaining({ defaultPath: expect.stringMatching(/[\\/]nexgraph\.png$/) }))
+    warn.mockRestore()
   })
 
   afterAll(() => {

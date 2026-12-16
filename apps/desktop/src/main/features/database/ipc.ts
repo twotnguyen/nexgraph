@@ -1,9 +1,10 @@
-import { app } from 'electron'
+import { app, dialog } from 'electron'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DbAnnotationKind, DbCrudGroup, DbDfdLevel, DbExportFormat, DbExportOptions, DbExportTheme } from '@nexgraph/contracts/db-types'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
+import { writeJson } from '../../platform/settings'
 import { UserError } from '../../platform/user-error'
 import { isWithin } from '../../platform/project-fs'
 
@@ -98,9 +99,31 @@ export function resolveDbExportDir(projectRoot: string, projectId: string, dataD
   return app.getPath('downloads')
 }
 
+/**
+ * Lần xuất đầu tiên của một dự án hỏi nơi lưu (mặc định Downloads) rồi nhớ lại; các lần sau không hỏi.
+ * Trả `false` khi người dùng huỷ hộp thoại. Không có cửa sổ thì không hỏi, `resolveDbExportDir` tự chọn như cũ.
+ */
+async function ensureExportDirChosen(projectId: string, getWindow: IpcContext['getWindow']): Promise<boolean> {
+  if (isRealDir(process.env.NEXGRAPH_EXPORT_ROOT)) return true
+  const key = `exportDir:${projectId}`
+  if (isRealDir(readJson(prefsFile())[key])) return true
+  const win = getWindow()
+  if (!win) return true
+  const picked = await dialog.showOpenDialog(win, {
+    properties: ['openDirectory', 'createDirectory'],
+    title: 'Chọn thư mục lưu kết quả xuất',
+    defaultPath: app.getPath('downloads')
+  })
+  const dir = picked.filePaths[0]
+  if (picked.canceled || !dir) return false
+  const file = prefsFile()
+  writeJson(file, { ...readJson(file), [key]: dir })
+  return true
+}
+
 /** Kênh IPC cho phân tích Database Schema (ERD), DB↔Code lineage, chẩn đoán và xuất offline. */
 export function registerDatabaseIpc(ctx: IpcContext): void {
-  const { on, api, rootOf, dataDir } = ctx
+  const { on, api, rootOf, dataDir, getWindow } = ctx
   on('db:schema', (pid: string) => api().dbSchema(pid))
   on('db:table-usage', (pid: string, tableId: string) => api().dbTableUsage(pid, tableId))
   on('db:diagnostics', (pid: string) => api().dbDiagnostics(pid))
@@ -134,6 +157,7 @@ export function registerDatabaseIpc(ctx: IpcContext): void {
     const root = await rootOf(pid)
     const theme: DbExportTheme = opts?.theme && VALID_THEMES.has(opts.theme) ? opts.theme : 'light'
     const lang: 'vi' | 'en' = opts?.lang === 'en' ? 'en' : 'vi'
+    if (!(await ensureExportDirChosen(pid, getWindow))) return null
     const outDir = resolveDbExportDir(root, pid, dataDir)
     // `group` chỉ đi kèm khi hợp lệ nên các lệnh xuất cũ giữ nguyên nội dung gửi tới engine.
     const group = opts?.group && VALID_GROUPS.has(opts.group) ? { group: opts.group } : {}
