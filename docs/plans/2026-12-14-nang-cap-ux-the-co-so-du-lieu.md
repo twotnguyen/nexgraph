@@ -317,15 +317,15 @@ Mọi endpoint giữ lọc `SourcePolicy` (`keep_file`): mô tả và enum của
 
 | Phép đo | Trước | Sau |
 |---|---|---|
-| Chiều cao vùng vẽ ERD, 1456×819, cây tệp + Trợ lý AI mở | ~430 px (đo bằng ảnh chụp) | |
-| Như trên, mở bảng thông tin | ~430 × 470 px | |
-| Như trên, toàn khung | không có | |
+| Chiều cao vùng vẽ ERD, 1456×819, cây tệp + Trợ lý AI mở | ~430 px (đo bằng ảnh chụp) | PR-2: bốn hàng công cụ gộp còn một; chưa đo bằng app thật |
+| Như trên, mở bảng thông tin | ~430 × 470 px | PR-2: bảng thông tin nổi đè, khung vẽ không đổi cỡ; chưa đo bằng app thật |
+| Như trên, toàn khung | không có | PR-2: có (nút và phím `F`, `Esc` để thoát); chưa đo bằng app thật |
 | Bảng Order: hàm ở bảng thông tin (đọc ∪ ghi) / hàng CRUD theo hàm | 13 hàm + 3 dòng chú thích bị tính là "đọc" (`createOrder@237`, `PaymentsService@131,157`) / 13 hàm | PR-1 (đã đo): 13 hàm / 13 hàm, cùng một tập, 0 dòng chú thích |
 | Luồng `signUp`: số ghi | 0 (chỉ mục cũ) · 1 (engine hiện tại, đã đo) | PR-1 (đã đo): 1 |
 | Luồng chạm bảng / cạnh đọc / cạnh ghi | 144/169 · 121 · 108 (engine hiện tại, đã đo) | PR-1 (đã đo): 144/169 · 121 · 108 |
 | Tiến trình DFD mức 1 có tên chung | 6/8 (`src 6`, `apps`, `src 5`, `src 3`, `src`, `src 2`) | PR-1 (đã đo): 0/22 (`products`, `orders`, `payments`, `users`…) |
 | Mở chỉ mục cũ: có cảnh báo | không | PR-1: engine trả `analyzer.outdated`, có test; dải nhắc đã nối ở giao diện, chưa thử bằng app thật |
-| Kịch bản "chọn bảng → mở mã → quay lại" giữ trạng thái | không | |
+| Kịch bản "chọn bảng → mở mã → quay lại" giữ trạng thái | không | PR-2: có test tự động (`DatabaseView.session.test.tsx`: gỡ rồi gắn lại thẻ); chưa thử bằng app thật |
 
 **Kịch bản dùng thử cuối (bằng app thật, dữ liệu tạm):** mở dự án lập chỉ mục bằng bản cũ → thấy cảnh báo → lập chỉ mục lại → ERD: "Vừa đọc được", chọn Order (không nhảy), mở mã, quay lại (còn nguyên) → Từ điển: thấy enum, sửa mô tả cột `status`, lập chỉ mục lại, mô tả vẫn còn → Chẩn đoán: sao chép tất cả cách sửa của nhóm khoá ngoại thiếu chỉ mục → DFD: tên tiến trình là tên module, đổi "Máy khách HTTP" thành "Khách hàng", xuất Mermaid thấy tên mới → xuất PNG ERD và DOCX tài liệu, mở DOCX bằng Word/LibreOffice.
 

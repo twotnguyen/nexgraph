@@ -6,7 +6,10 @@ import { setLocale } from '../../shared/lib/locale'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
 import type { DbModeBarItem } from './dbModes'
 
-afterEach(() => setLocale('vi'))
+afterEach(() => {
+  setLocale('vi')
+  localStorage.clear()
+})
 
 type FakeId = 'a' | 'b' | 'c'
 
@@ -52,13 +55,43 @@ describe('DbModeBar', () => {
     expect(tabs[0].querySelector('svg')).not.toBeNull()
   })
 
-  it('chia nhóm theo thứ tự cố định và bỏ nhóm rỗng', () => {
-    const { container } = setup()
-    const labels = Array.from(container.querySelectorAll('.db-modebar-group-label')).map((el) => el.textContent)
-    // 'behavior' không có chế độ nào nên không hiện nhãn nhóm.
-    expect(labels).toEqual(['Cấu trúc', 'Tài liệu'])
-    const groups = Array.from(container.querySelectorAll('.db-modebar-group'))
-    expect(groups.map((g) => g.querySelectorAll('[role=tab]').length)).toEqual([2, 1])
+  it('menu Tất cả góc nhìn chia nhóm theo thứ tự cố định, bỏ nhóm rỗng và đánh dấu chế độ đang xem', async () => {
+    const { onSelect } = setup('b')
+    await userEvent.click(screen.getByRole('button', { name: 'Tất cả góc nhìn' }))
+    const menu = screen.getByRole('menu', { name: 'Tất cả góc nhìn' })
+    // 'behavior' không có chế độ nào nên không có nhóm.
+    const groups = within(menu).getAllByRole('group')
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Cấu trúc', 'Tài liệu'])
+    expect(groups.map((g) => within(g).getAllByRole('menuitemradio').length)).toEqual([2, 1])
+    expect(within(menu).getByRole('menuitemradio', { name: 'Sơ đồ B' })).toHaveFocus()
+    expect(within(menu).getByRole('menuitemradio', { name: 'Sơ đồ B' })).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.keyboard('{ArrowDown}')
+    expect(within(menu).getByRole('menuitemradio', { name: 'Sơ đồ C' })).toHaveFocus()
+    await userEvent.click(within(menu).getByRole('menuitemradio', { name: 'Sơ đồ C' }))
+    expect(onSelect).toHaveBeenCalledWith('c')
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('Esc đóng menu và trả tiêu điểm về nút mở', async () => {
+    setup()
+    const trigger = screen.getByRole('button', { name: 'Tất cả góc nhìn' })
+    await userEvent.click(trigger)
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(trigger).toHaveFocus()
+  })
+
+  it('tab nhanh giữ tối đa ba chế độ dùng gần nhất, chế độ đang xem luôn có mặt', () => {
+    const many = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ ...mk('a', 'structure', id), id }))
+    const bar = (active: string) => <DbModeBar idBase="t" modes={many} active={active} onSelect={() => {}} />
+    const names = () => screen.getAllByRole('tab').map((t) => t.textContent)
+    const view = render(bar('a'))
+    expect(names()).toEqual(['a', 'b', 'c'])
+    view.rerender(bar('e'))
+    expect(names()).toEqual(['a', 'b', 'e'])
+    view.rerender(bar('d'))
+    expect(names()).toEqual(['a', 'd', 'e'])
   })
 
   it('bấm vào một tab gọi onSelect với id chế độ', async () => {
@@ -97,11 +130,9 @@ describe('DbModeBar', () => {
     expect(onSelect).not.toHaveBeenCalled()
   })
 
-  it('đổi theo ngôn ngữ: nhãn nhóm và tên tablist sang tiếng Anh', () => {
+  it('đổi theo ngôn ngữ: tên tablist sang tiếng Anh', () => {
     setLocale('en')
-    const { container } = setup()
+    setup()
     expect(screen.getByRole('tablist', { name: 'Choose a database diagram view' })).toBeInTheDocument()
-    const labels = Array.from(container.querySelectorAll('.db-modebar-group-label')).map((el) => el.textContent)
-    expect(labels).toEqual(['Structure', 'Documentation'])
   })
 })

@@ -221,7 +221,7 @@ describe('DatabaseView: Ma trận CRUD', () => {
     expect(matrix).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Hàm' })).toHaveAttribute('aria-pressed', 'true')
 
-    await user.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await user.click(screen.getByRole('button', { name: 'Xuất' }))
     await user.click(screen.getByRole('menuitem', { name: /Ma trận CRUD \(bảng tính\)/ }))
     const exportMock = (window.nexgraph.database.export as unknown as ReturnType<typeof vi.fn>)
     await waitFor(() => expect(exportMock).toHaveBeenCalled())

@@ -1,6 +1,7 @@
 import { Handle, Position, useUpdateNodeInternals, type Node, type NodeProps } from '@xyflow/react'
 import { memo, useEffect, type CSSProperties } from 'react'
 import { tr } from '../../i18n/strings'
+import { useColumnMatcher } from './lib/dbQuery'
 import {
   columnChips,
   DB_HEADER_H,
@@ -29,6 +30,7 @@ const handleStyle = (top: number): CSSProperties => ({
 export const DbTableNode = memo(function DbTableNode({ data, selected }: NodeProps<Node<DbTableNodeData>>) {
   const { table, box, expanded, dimmed, diagnosticCount, diagnosticSeverity, onToggleExpand } = data
   const updateNodeInternals = useUpdateNodeInternals()
+  const matches = useColumnMatcher()
 
   useEffect(() => {
     void expanded
@@ -82,7 +84,7 @@ export const DbTableNode = memo(function DbTableNode({ data, selected }: NodePro
             return (
               <div
                 key={col.id}
-                className={`db-table-row${rowIndex % 2 === 0 ? ' is-zebra' : ''}`}
+                className={`db-table-row${rowIndex % 2 === 0 ? ' is-zebra' : ''}${matches(col.name, col.data_type) ? ' is-match' : ''}`}
                 data-column-id={col.id}
               >
                 <Handle id={`src:${col.id}:left`} type="source" position={Position.Left} style={handleStyle(centerY)} isConnectable={false} />

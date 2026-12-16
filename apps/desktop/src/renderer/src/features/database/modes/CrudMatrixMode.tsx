@@ -26,6 +26,7 @@ import {
   rowTitle
 } from '../lib/crudView'
 import { displayTableName } from '../lib/cascadeTree'
+import type { DbCrudCell } from '../lib/dbSession'
 import { useDbData } from '../lib/useDbData'
 
 export interface CrudMatrixModeProps {
@@ -40,6 +41,9 @@ export interface CrudMatrixModeProps {
   onSelectTable: (tableId: string) => void
   onOpenCode: (file: string, line?: number) => void
   onResetFilters: () => void
+  /** Ô đang mở chi tiết lúc rời thẻ, để quay lại còn nguyên. */
+  initialCell?: DbCrudCell | null
+  onCellChange?: (cell: DbCrudCell | null) => void
 }
 
 const GROUPS: readonly { id: DbCrudGroup; label: () => string }[] = [
@@ -79,11 +83,17 @@ export function CrudMatrixMode({
   selectedTableId,
   onSelectTable,
   onOpenCode,
-  onResetFilters
+  onResetFilters,
+  initialCell = null,
+  onCellChange
 }: CrudMatrixModeProps) {
   const { data, loading, error, reload } = useDbData('crudMatrix', projectId, refreshKey, group)
   const [showUncovered, setShowUncovered] = useState(false)
-  const [selectedCell, setSelectedCell] = useState<{ rowId: string; tableId: string } | null>(null)
+  const [selectedCell, setCell] = useState<DbCrudCell | null>(initialCell)
+  const setSelectedCell = (cell: DbCrudCell | null) => {
+    setCell(cell)
+    onCellChange?.(cell)
+  }
 
   const view = useMemo(
     () => (data ? buildCrudView(data, { visibleTableIds, showUncovered }) : null),

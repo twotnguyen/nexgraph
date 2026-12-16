@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type {
   DbCrudGroup,
   DbDfdLevel,
@@ -17,9 +17,23 @@ import { useTheme } from '../../shared/lib/useTheme'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
+import { DbCanvasProvider } from './DbCanvasControls'
+import { DbCopyButton, useCopyFeedback } from './DbCopyButton'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
-import { DbTableInspector, type DbInspectorTab } from './DbTableInspector'
+import { DbTableInspector } from './DbTableInspector'
 import { DB_MODES, DEFAULT_DB_MODE, readStoredMode, storeMode, type DbModeId } from './dbModes'
+import { DbQueryProvider } from './lib/dbQuery'
+import {
+  patchDbSession,
+  readDbData,
+  readDbSession,
+  reconcileSelection,
+  writeDbData,
+  type DbCrudCell,
+  type DbInspectorTab
+} from './lib/dbSession'
+import { INSPECTOR_COLLAPSED_WIDTH, readInspectorWidth, storeInspectorWidth } from './lib/inspectorWidth'
+import { useMenu } from './lib/useMenu'
 import { PhysicalErdMode } from './modes/PhysicalErdMode'
 import './database.css'
 
@@ -95,48 +109,86 @@ function matchesSearch(table: DbTable, rawQuery: string): boolean {
   )
 }
 
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]') !== null
+}
+
 /**
  * Thẻ Cơ sở dữ liệu (ERD Canvas theo chuẩn `diagram-design` + DB ↔ Code Inspector + Chẩn đoán & Xuất offline).
+ * Mỗi dự án là một cây state riêng (`key`), khởi tạo từ `dbSession` nên rời thẻ rồi quay lại vẫn còn nguyên.
  */
-export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }: DatabaseViewProps) {
+export function DatabaseView(props: DatabaseViewProps) {
+  return <DatabaseProjectView key={props.projectId} {...props} />
+}
+
+function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }: DatabaseViewProps) {
   const theme = useTheme()
   const locale = useLocale()
-  const [schema, setSchema] = useState<DbSchemaGraph | null>(null)
-  const [diagnostics, setDiagnostics] = useState<DbDiagnostic[]>([])
-  const [loading, setLoading] = useState(true)
+  const [initial] = useState(() => ({ state: readDbSession(projectId), data: readDbData(projectId, revision) }))
+  const [schema, setSchema] = useState<DbSchemaGraph | null>(initial.data?.schema ?? null)
+  const [diagnostics, setDiagnostics] = useState<DbDiagnostic[]>(initial.data?.diagnostics ?? [])
+  const [loading, setLoading] = useState(initial.data === null)
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
   const [mode, setMode] = useState<DbModeId>(() => readStoredMode(projectId, DB_MODES, DEFAULT_DB_MODE))
 
-  const [query, setQuery] = useState('')
-  const [schemaFilter, setSchemaFilter] = useState<string | null>(null)
+  const [query, setQuery] = useState(initial.state.query)
+  const [schemaFilter, setSchemaFilter] = useState<string | null>(initial.state.schemaFilter)
   const [paperMode, setPaperMode] = useState<boolean>(readPaperPref)
-  const [expandedTables, setExpandedTables] = useState<Set<string>>(() => new Set())
+  const [expandedTables, setExpandedTables] = useState<Set<string>>(() => new Set(initial.state.expandedTables))
 
-  const [selectedTableId, setSelectedTableId] = useState<string | null>(null)
-  const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null)
-  const [inspectorOpen, setInspectorOpen] = useState(false)
-  const [inspectorTab, setInspectorTab] = useState<DbInspectorTab>('columns')
+  const [selectedTableId, setSelectedTableId] = useState<string | null>(initial.state.selectedTableId)
+  const [selectedRelationId, setSelectedRelationId] = useState<string | null>(initial.state.selectedRelationId)
+  const [inspectorOpen, setInspectorOpen] = useState(initial.state.inspectorOpen)
+  const [inspectorTab, setInspectorTab] = useState<DbInspectorTab>(initial.state.inspectorTab)
+  const [inspectorWidth, setInspectorWidth] = useState(readInspectorWidth)
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false)
   const [fitSeq, setFitSeq] = useState(0)
   // "Vừa đọc được": phóng tới mức chữ đọc được rồi đưa bảng đang chọn vào giữa khung (khác "Vừa khung" là nhìn cả sơ đồ).
   const [readableSeq, setReadableSeq] = useState(0)
   // Nhóm hàng của Ma trận CRUD nằm ở vỏ vì lệnh xuất CSV (ở menu Xuất) phải xuất đúng cách gộp đang xem.
-  const [crudGroup, setCrudGroup] = useState<DbCrudGroup>('file')
+  const [crudGroup, setCrudGroup] = useState<DbCrudGroup>(initial.state.crudGroup)
   // Luồng và chế độ gọn/đủ của Luồng truy cập dữ liệu cũng nằm ở vỏ: lệnh xuất Mermaid sequence phải xuất đúng sơ đồ đang xem.
-  const [flowId, setFlowId] = useState<number | null>(null)
-  const [flowFull, setFlowFull] = useState(false)
+  const [flowId, setFlowId] = useState<number | null>(initial.state.flowId)
+  const [flowFull, setFlowFull] = useState(initial.state.flowFull)
   // DFD nhiều cấp: mức đang xem và (ở mức 2) tiến trình mức 1 đang chia nhỏ. Nằm ở vỏ để menu Xuất biết đang xuất mức nào.
-  const [dfdNav, setDfdNav] = useState<{ project: string; level: DbDfdLevel; processId: string | null }>({
-    project: projectId,
-    level: 1,
-    processId: null
-  })
-  // Lựa chọn của dự án khác không áp dụng cho dự án đang mở. Tính ngay khi vẽ (không đợi effect) để không kịp xin sơ đồ mức 2 của
-  // một tiến trình không tồn tại ở dự án mới.
-  const dfdLevel: DbDfdLevel = dfdNav.project === projectId ? dfdNav.level : 1
-  const dfdProcessId = dfdNav.project === projectId ? dfdNav.processId : null
+  const [dfdLevel, setDfdLevel] = useState<DbDfdLevel>(initial.state.dfdLevel)
+  const [dfdProcessId, setDfdProcessId] = useState<string | null>(initial.state.dfdProcessId)
 
-  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  useEffect(() => {
+    patchDbSession(projectId, {
+      query,
+      schemaFilter,
+      expandedTables: [...expandedTables],
+      selectedTableId,
+      selectedRelationId,
+      inspectorOpen,
+      inspectorTab,
+      crudGroup,
+      flowId,
+      flowFull,
+      dfdLevel,
+      dfdProcessId
+    })
+  }, [
+    projectId,
+    query,
+    schemaFilter,
+    expandedTables,
+    selectedTableId,
+    selectedRelationId,
+    inspectorOpen,
+    inspectorTab,
+    crudGroup,
+    flowId,
+    flowFull,
+    dfdLevel,
+    dfdProcessId
+  ])
+
+  const exportMenu = useMenu()
+  const displayMenu = useMenu()
   const [exporting, setExporting] = useState(false)
   const [exportToast, setExportToast] = useState<
     | { kind: 'ok'; result: DbExportResult }
@@ -162,40 +214,44 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   const [reindexError, setReindexError] = useState<Message | null>(null)
   // Dải "chỉ mục cũ" tắt theo phiên và theo dự án; mở lại app thì nhắc lại.
   const [dismissedFor, setDismissedFor] = useState<string | null>(null)
-  const exportWrapRef = useRef<HTMLDivElement>(null)
 
-  // Mỗi dự án nhớ chế độ riêng; đổi dự án thì đọc lại.
-  useEffect(() => {
-    setMode(readStoredMode(projectId, DB_MODES, DEFAULT_DB_MODE))
-    // Luồng đang xem thuộc về dự án cũ: bỏ để dự án mới không xin sơ đồ của một mã luồng không tồn tại.
-    setFlowId(null)
-    setFlowFull(false)
-  }, [projectId])
+  const handleDfdLevelChange = useCallback((level: DbDfdLevel, processId?: string) => {
+    setDfdLevel(level)
+    setDfdProcessId(level === 2 ? (processId ?? null) : null)
+  }, [])
 
-  const handleDfdLevelChange = useCallback(
-    (level: DbDfdLevel, processId?: string) => setDfdNav({ project: projectId, level, processId: level === 2 ? (processId ?? null) : null }),
+  const handleCrudCellChange = useCallback(
+    (cell: DbCrudCell | null) => patchDbSession(projectId, { crudCell: cell }),
     [projectId]
   )
 
-  // Tải lược đồ DB và danh sách chẩn đoán mỗi khi đổi dự án hoặc đồ thị cập nhật.
+  // Tải lược đồ DB và danh sách chẩn đoán mỗi khi đồ thị cập nhật. Có bản đệm đúng phiên bản (quay lại từ thẻ khác) thì hiện ngay
+  // rồi kiểm lại ở nền; lựa chọn chỉ bị bỏ khi bảng, quan hệ hay schema tương ứng không còn.
+  const selectionRef = useRef({ selectedTableId, selectedRelationId, inspectorOpen, schemaFilter })
+  selectionRef.current = { selectedTableId, selectedRelationId, inspectorOpen, schemaFilter }
   useEffect(() => {
-    void revision
-    void reloadSeq
     let alive = true
-    setLoading(true)
+    const cached = reloadSeq === 0 ? readDbData(projectId, revision) : null
+    setLoading(cached === null)
     setError(null)
-    setSelectedTableId(null)
-    setSelectedRelationId(null)
-    setInspectorOpen(false)
-    setSchemaFilter(null)
     Promise.all([
       window.nexgraph.database.schema(projectId),
       window.nexgraph.database.diagnostics(projectId).catch(() => [] as DbDiagnostic[])
     ])
       .then(([schemaData, diagData]) => {
         if (!alive) return
-        setSchema(schemaData)
-        setDiagnostics(diagData)
+        if (!cached || JSON.stringify([cached.schema, cached.diagnostics]) !== JSON.stringify([schemaData, diagData])) {
+          setSchema(schemaData)
+          setDiagnostics(diagData)
+          if (schemaData.status === 'ready') {
+            const kept = reconcileSelection(selectionRef.current, schemaData)
+            setSelectedTableId(kept.selectedTableId)
+            setSelectedRelationId(kept.selectedRelationId)
+            setInspectorOpen(kept.inspectorOpen)
+            setSchemaFilter(kept.schemaFilter)
+          }
+        }
+        writeDbData(projectId, { revision, schema: schemaData, diagnostics: diagData })
         setLoading(false)
       })
       .catch((err: unknown) => {
@@ -228,30 +284,39 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     })
   }, [projectId, reindexing])
 
-  // Đóng menu Xuất khi click ra ngoài hoặc nhấn Escape.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [announcement, setAnnouncement] = useState<Message | null>(null)
+  const changeFullscreen = useCallback((next: boolean) => {
+    setFullscreen(next)
+    setAnnouncement(next ? msg('Đã bật toàn khung. Nhấn Esc để thoát.') : msg('Đã thoát toàn khung.'))
+  }, [])
+
+  // Phím tắt của thẻ: F bật/tắt toàn khung (không bắt khi đang gõ chữ hay tiêu điểm ở ngoài thẻ), Esc thoát toàn khung
+  // trước rồi mới đóng bảng thông tin. Menu đang mở tự xử lý Esc của nó (`useMenu`).
+  const ready = !loading && !error && schema?.status !== 'needs_reindex' && schema?.status !== 'empty' && (schema?.tables.length ?? 0) > 0
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
       if (event.key === 'Escape') {
-        if (exportMenuOpen) setExportMenuOpen(false)
+        if (fullscreen) changeFullscreen(false)
         else if (inspectorOpen) {
           setInspectorOpen(false)
           setSelectedTableId(null)
           setSelectedRelationId(null)
         }
+        return
       }
-    }
-    const onClickOutside = (event: MouseEvent) => {
-      if (exportMenuOpen && exportWrapRef.current && !exportWrapRef.current.contains(event.target as globalThis.Node)) {
-        setExportMenuOpen(false)
-      }
+      if (event.key.toLowerCase() !== 'f' || event.shiftKey || event.repeat || !ready) return
+      const target = event.target
+      const inView = target === document.body || (target instanceof globalThis.Node && rootRef.current?.contains(target))
+      if (!inView || isTypingTarget(target)) return
+      event.preventDefault()
+      changeFullscreen(!fullscreen)
     }
     document.addEventListener('keydown', onKey)
-    document.addEventListener('mousedown', onClickOutside)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('mousedown', onClickOutside)
-    }
-  }, [exportMenuOpen, inspectorOpen])
+    return () => document.removeEventListener('keydown', onKey)
+  }, [fullscreen, inspectorOpen, ready, changeFullscreen])
 
   const togglePaperMode = () => {
     setPaperMode((prev) => {
@@ -285,6 +350,16 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
       setReindexError(errorMsg(err))
     }
   }
+
+  const schemaTables = useMemo(
+    () => (schema?.tables ?? []).filter((table) => !schemaFilter || table.schema === schemaFilter),
+    [schema, schemaFilter]
+  )
+  // Thống kê không có ô tìm kiếm nên chỉ tính theo bộ lọc schema: từ khoá gõ ở chế độ khác không lặng lẽ đổi số liệu.
+  const schemaRelations = useMemo(() => {
+    const ids = new Set(schemaTables.map((t) => t.id))
+    return (schema?.relations ?? []).filter((rel) => ids.has(rel.source_table_id) && ids.has(rel.target_table_id))
+  }, [schema, schemaTables])
 
   const tablesById = useMemo(() => {
     const map = new Map<string, DbTable>()
@@ -343,6 +418,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     setSelectedTableId(tableId)
     setSelectedRelationId(null)
     setInspectorOpen(true)
+    setInspectorCollapsed(false)
     setInspectorTab('columns')
   }, [])
 
@@ -350,6 +426,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     setSelectedRelationId(relation.id)
     setSelectedTableId(relation.source_table_id)
     setInspectorOpen(true)
+    setInspectorCollapsed(false)
     setInspectorTab('columns')
   }, [])
 
@@ -391,7 +468,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   }
 
   const handleExport = async (format: DbExportFormat) => {
-    setExportMenuOpen(false)
+    exportMenu.close()
     if (exporting) return
     setExporting(true)
     setExportToast(null)
@@ -416,7 +493,7 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
   }
 
   const handlePickExportDir = async () => {
-    setExportMenuOpen(false)
+    exportMenu.close()
     try {
       const picked = await window.nexgraph.exporter.pickDir(projectId)
       if (picked) {
@@ -433,12 +510,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
     })
   }
 
-  const handleCopyExport = (content: string) => {
-    void navigator.clipboard?.writeText(content).then(
-      () => setExportToast({ kind: 'info', message: msg('Đã sao chép nội dung xuất vào clipboard.') }),
-      (err: unknown) => setExportToast({ kind: 'error', message: errorMsg(err) })
-    )
-  }
+  const onCopyExportError = useCallback((err: unknown) => setExportToast({ kind: 'error', message: errorMsg(err) }), [])
+  const exportCopy = useCopyFeedback(onCopyExportError)
 
   const schemaCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -560,46 +633,81 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
       : {}
 
   const activeMode = DB_MODES.find((m) => m.id === mode)
-  // Chế độ tài liệu (Lược đồ quan hệ, Từ điển) không vẽ canvas nên không có Diagram Paper, Vừa khung và xuất sơ đồ.
+  // Chế độ tài liệu (Lược đồ quan hệ, Từ điển) không vẽ canvas nên không có menu Hiển thị, và bảng thông tin là cột chứ không nổi.
   const isCanvasMode = activeMode?.canvas ?? true
-  // Bốn định dạng sơ đồ (HTML, SVG, Mermaid, SQL) xuất ERD vật lý; ở góc nhìn khác chỉ cho xuất tài liệu để không xuất nhầm.
-  const exportsPhysicalDiagram = mode === 'physical'
   const refreshKey = `${revision}:${reloadSeq}`
+  const searchable = mode !== 'stats' && !(mode === 'dfd' && dfdLevel === 0)
+  const normalizedQuery = query.trim().toLowerCase()
+  const obscuredRight = isCanvasMode && inspectorOpen ? (inspectorCollapsed ? INSPECTOR_COLLAPSED_WIDTH : inspectorWidth) : 0
 
   const showOutdated = schema.analyzer?.outdated === true && dismissedFor !== projectId && !readOutdatedDismissed(projectId)
 
   const exportedFile = exportToast?.kind === 'ok' ? (exportToast.result.path || exportToast.result.files?.[0] || '') : ''
 
-  return (
-    <div className={`db-view${paperMode ? ' db-paper-mode' : ''}`} data-paper-mode={paperMode ? 'true' : undefined}>
-      <DbModeBar idBase={modeIdBase} modes={DB_MODES} active={mode} onSelect={handleSelectMode} />
-      <header className="db-toolbar" role="toolbar" aria-label={tr('Công cụ sơ đồ cơ sở dữ liệu')}>
-        <div className="db-toolbar-left">
-          <div className="db-search-wrap">
-            <span className="db-search-icon">
-              <Icon name="search" size={13} />
-            </span>
-            <input
-              type="search"
-              className="db-search-input"
-              aria-label={tr('Tìm bảng hoặc cột')}
-              placeholder={tr('Tìm bảng hoặc cột…')}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            {query && (
-              <button
-                type="button"
-                className="db-search-clear"
-                aria-label={tr('Xoá từ khoá tìm kiếm')}
-                onClick={() => setQuery('')}
-              >
-                ×
-              </button>
-            )}
-          </div>
+  const exportItem = (format: DbExportFormat, label: string, ext: string, disabled = false) => (
+    <button type="button" role="menuitem" className="db-export-item" disabled={disabled} onClick={() => void handleExport(format)}>
+      <span>{label}</span>
+      <span className="db-export-item-ext">{ext}</span>
+    </button>
+  )
+  // Sơ đồ xuất được của góc nhìn đang mở; góc nhìn chưa có định dạng riêng thì menu chỉ còn nhóm tài liệu, để không xuất nhầm ERD.
+  const diagramExports =
+    mode === 'physical' ? (
+      <>
+        {exportItem('html', tr('HTML độc lập (offline)'), '.html')}
+        {exportItem('svg', tr('SVG vector (offline)'), '.svg')}
+        {exportItem('mermaid', 'Mermaid erDiagram', '.mmd')}
+      </>
+    ) : mode === 'flows' ? (
+      exportItem('mermaid-seq', tr('Mermaid sequenceDiagram (luồng đang xem)'), '.mmd', flowId === null)
+    ) : mode === 'dfd' ? (
+      exportItem('mermaid-dfd', tr('Mermaid DFD (flowchart, mức đang xem)'), '.mmd')
+    ) : null
 
-          {schema.schemas.length > 0 && (
+  return (
+    <div
+      ref={rootRef}
+      className={`db-view${paperMode ? ' db-paper-mode' : ''}${fullscreen ? ' is-fullscreen' : ''}`}
+      data-paper-mode={paperMode ? 'true' : undefined}
+    >
+      <span className="db-sr-only" aria-live="polite">
+        {announcement ? msgText(announcement) : ''}
+      </span>
+      <header className="db-toolbar" role="toolbar" aria-label={tr('Công cụ sơ đồ cơ sở dữ liệu')}>
+        <DbModeBar idBase={modeIdBase} modes={DB_MODES} active={mode} onSelect={handleSelectMode} />
+        <div className="db-toolbar-left">
+          {searchable && (
+            <div className="db-search-wrap">
+              <span className="db-search-icon">
+                <Icon name="search" size={13} />
+              </span>
+              <input
+                type="search"
+                className="db-search-input"
+                aria-label={tr('Tìm bảng hoặc cột')}
+                placeholder={tr('Tìm bảng hoặc cột…')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="db-search-clear"
+                  aria-label={tr('Xoá từ khoá tìm kiếm')}
+                  onClick={() => setQuery('')}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+          {searchable && normalizedQuery && (
+            <span className="db-search-count" role="status">
+              {tr('{shown}/{total} khớp', { shown: filteredTables.length, total: schemaTables.length })}
+            </span>
+          )}
+
+          {schema.schemas.length > 1 && (
             <div className="db-schema-pills" role="group" aria-label={tr('Lọc theo schema')}>
               <button
                 type="button"
@@ -634,123 +742,124 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
 
         <div className="db-toolbar-right">
           {isCanvasMode && (
-            <button
-              type="button"
-              className="db-tool-btn"
-              aria-pressed={paperMode}
-              title={tr('Chuyển sang nền sáng sắc nét kiểu ấn phẩm (Diagram Paper)')}
-              onClick={togglePaperMode}
-            >
-              <Icon name="sun" size={14} />
-              <span>{tr('Nền giấy')}</span>
-            </button>
+            <div className="db-menu-wrap" ref={displayMenu.wrapRef}>
+              <button
+                ref={displayMenu.triggerRef}
+                type="button"
+                className="db-tool-btn"
+                aria-haspopup="menu"
+                aria-expanded={displayMenu.open}
+                title={tr('Hiển thị')}
+                onClick={displayMenu.toggle}
+              >
+                <Icon name="sun" size={14} />
+                <span className="db-tool-label">{tr('Hiển thị')}</span>
+                <span className="db-caret" aria-hidden="true">▾</span>
+              </button>
+              {displayMenu.open && (
+                <div className="db-export-menu" role="menu" aria-label={tr('Hiển thị')} onKeyDown={displayMenu.onMenuKeyDown}>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    className="db-export-item"
+                    aria-checked={paperMode}
+                    title={tr('Chuyển sang nền sáng sắc nét kiểu ấn phẩm (Diagram Paper)')}
+                    onClick={togglePaperMode}
+                  >
+                    <span>{tr('Nền giấy')}</span>
+                    <span className="db-export-item-ext" aria-hidden="true">{paperMode ? '✓' : ''}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="db-export-item"
+                    title={tr('Vừa khung xem')}
+                    onClick={() => {
+                      displayMenu.close()
+                      setFitSeq((n) => n + 1)
+                    }}
+                  >
+                    <span>{tr('Vừa khung')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="db-export-item"
+                    title={tr('Phóng tới mức chữ đọc được và đưa bảng đang chọn (hoặc bảng nhiều quan hệ nhất) vào giữa khung')}
+                    onClick={() => {
+                      displayMenu.close()
+                      setReadableSeq((n) => n + 1)
+                    }}
+                  >
+                    <span>{tr('Vừa đọc được')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           <button
             type="button"
             className={`db-tool-btn${diagBtnClass}`}
             aria-pressed={inspectorOpen && inspectorTab === 'diagnostics'}
+            title={tr('Chẩn đoán')}
             onClick={() => {
-              if (inspectorOpen && inspectorTab === 'diagnostics') {
+              if (inspectorOpen && !inspectorCollapsed && inspectorTab === 'diagnostics') {
                 setInspectorOpen(false)
               } else {
                 setInspectorOpen(true)
+                setInspectorCollapsed(false)
                 setInspectorTab('diagnostics')
               }
             }}
           >
             <Icon name="info" size={14} />
-            <span>{tr('Chẩn đoán')}</span>
+            <span className="db-tool-label">{tr('Chẩn đoán')}</span>
             <span className="db-diag-badge">{diagnostics.length}</span>
           </button>
 
-          {isCanvasMode && (
-            <button
-              type="button"
-              className="db-tool-btn"
-              title={tr('Vừa khung xem')}
-              onClick={() => setFitSeq((n) => n + 1)}
-            >
-              {tr('Vừa khung')}
-            </button>
-          )}
-          {isCanvasMode && (
-            <button
-              type="button"
-              className="db-tool-btn"
-              title={tr('Phóng tới mức chữ đọc được và đưa bảng đang chọn (hoặc bảng nhiều quan hệ nhất) vào giữa khung')}
-              onClick={() => setReadableSeq((n) => n + 1)}
-            >
-              {tr('Vừa đọc được')}
-            </button>
-          )}
+          <button
+            type="button"
+            className="db-tool-btn"
+            aria-pressed={fullscreen}
+            aria-keyshortcuts="F"
+            title={fullscreen ? tr('Thoát toàn khung (Esc)') : tr('Toàn khung (F)')}
+            onClick={() => changeFullscreen(!fullscreen)}
+          >
+            <span aria-hidden="true">{fullscreen ? '⤡' : '⤢'}</span>
+            <span className="db-tool-label">{tr('Toàn khung')}</span>
+          </button>
 
-          <div className="db-export-wrap" ref={exportWrapRef}>
+          <div className="db-export-wrap db-menu-wrap" ref={exportMenu.wrapRef}>
             <button
+              ref={exportMenu.triggerRef}
               type="button"
               className="db-tool-btn"
               aria-haspopup="menu"
-              aria-expanded={exportMenuOpen}
+              aria-expanded={exportMenu.open}
               disabled={exporting}
-              onClick={() => setExportMenuOpen((open) => !open)}
+              title={tr('Xuất')}
+              onClick={exportMenu.toggle}
             >
               <Icon name="export" size={14} />
-              <span>{exporting ? tr('Đang xuất…') : exportsPhysicalDiagram ? tr('Xuất sơ đồ') : tr('Xuất tài liệu')}</span>
+              <span className="db-tool-label">{exporting ? tr('Đang xuất…') : tr('Xuất')}</span>
+              <span className="db-caret" aria-hidden="true">▾</span>
             </button>
-            {exportMenuOpen && (
-              <div className="db-export-menu" role="menu" aria-label={tr('Định dạng xuất sơ đồ DB')}>
-                {exportsPhysicalDiagram && (
-                  <>
-                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('html')}>
-                      <span>{tr('HTML độc lập (offline)')}</span>
-                      <span className="db-export-item-ext">.html</span>
-                    </button>
-                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('svg')}>
-                      <span>{tr('SVG vector (offline)')}</span>
-                      <span className="db-export-item-ext">.svg</span>
-                    </button>
-                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid')}>
-                      <span>Mermaid erDiagram</span>
-                      <span className="db-export-item-ext">.mmd</span>
-                    </button>
-                    <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('sql')}>
-                      <span>SQL DDL</span>
-                      <span className="db-export-item-ext">.sql</span>
-                    </button>
-                  </>
+            {exportMenu.open && (
+              <div className="db-export-menu" role="menu" aria-label={tr('Định dạng xuất sơ đồ DB')} onKeyDown={exportMenu.onMenuKeyDown}>
+                {diagramExports && (
+                  <div className="db-menu-group" role="group" aria-label={tr('Sơ đồ đang xem')}>
+                    <span className="db-modebar-group-label" aria-hidden="true">{tr('Sơ đồ đang xem')}</span>
+                    {diagramExports}
+                  </div>
                 )}
-                {mode === 'crud' && (
-                  <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('csv')}>
-                    <span>{tr('Ma trận CRUD (bảng tính)')}</span>
-                    <span className="db-export-item-ext">.csv</span>
-                  </button>
-                )}
-                {mode === 'flows' && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="db-export-item"
-                    disabled={flowId === null}
-                    onClick={() => void handleExport('mermaid-seq')}
-                  >
-                    <span>{tr('Mermaid sequenceDiagram (luồng đang xem)')}</span>
-                    <span className="db-export-item-ext">.mmd</span>
-                  </button>
-                )}
-                {mode === 'dfd' && (
-                  <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('mermaid-dfd')}>
-                    <span>{tr('Mermaid DFD (flowchart, mức đang xem)')}</span>
-                    <span className="db-export-item-ext">.mmd</span>
-                  </button>
-                )}
-                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('markdown')}>
-                  <span>{tr('Tài liệu Markdown (lược đồ quan hệ + từ điển)')}</span>
-                  <span className="db-export-item-ext">.md</span>
-                </button>
-                <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExport('docx')}>
-                  <span>{tr('Tài liệu Word (kèm chẩn đoán)')}</span>
-                  <span className="db-export-item-ext">.docx</span>
-                </button>
+                <div className="db-menu-group" role="group" aria-label={tr('Tài liệu cả CSDL')}>
+                  <span className="db-modebar-group-label" aria-hidden="true">{tr('Tài liệu cả CSDL')}</span>
+                  {exportItem('docx', tr('Tài liệu Word (kèm chẩn đoán)'), '.docx')}
+                  {exportItem('markdown', tr('Tài liệu Markdown (lược đồ quan hệ + từ điển)'), '.md')}
+                  {exportItem('sql', 'SQL DDL', '.sql')}
+                  {exportItem('csv', tr('Ma trận CRUD (bảng tính)'), '.csv')}
+                </div>
                 <div className="db-export-sep" role="separator" />
                 <button type="button" role="menuitem" className="db-export-item" onClick={() => void handlePickExportDir()}>
                   <span>{tr('Chọn thư mục xuất…')}</span>
@@ -823,13 +932,12 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
             </button>
           )}
           {exportToast.kind === 'ok' && exportToast.result.content && (
-            <button
-              type="button"
+            <DbCopyButton
               className="db-toast-action"
-              onClick={() => handleCopyExport(exportToast.result.content as string)}
-            >
-              {tr('Sao chép nội dung')}
-            </button>
+              label={tr('Sao chép nội dung')}
+              copied={exportCopy.copied}
+              onClick={() => exportCopy.copy(exportToast.result.content as string)}
+            />
           )}
           <button
             type="button"
@@ -842,7 +950,13 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
         </div>
       )}
 
-      <div className="db-body" {...modePanelProps}>
+      <div
+        className={`db-body${obscuredRight > 0 ? ' has-floating' : ''}`}
+        style={{ '--db-obscured': `${obscuredRight}px` } as CSSProperties}
+        {...modePanelProps}
+      >
+        <DbQueryProvider value={searchable ? normalizedQuery : ''}>
+        <DbCanvasProvider value={{ projectId, mode, viewKey: `${revision}:${reloadSeq}:${schemaFilter ?? ''}:${normalizedQuery}`, insetRight: obscuredRight }}>
         {mode === 'physical' && (
           <PhysicalErdMode
             tables={filteredTables}
@@ -941,6 +1055,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   onSelectTable={handleSelectTable}
                   onOpenCode={onOpenCode}
                   onResetFilters={handleResetFilters}
+                  initialCell={readDbSession(projectId).crudCell}
+                  onCellChange={handleCrudCellChange}
                 />
               )}
               {mode === 'flows' && (
@@ -999,8 +1115,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
               )}
               {mode === 'stats' && (
                 <StatsMode
-                  tables={filteredTables}
-                  relations={filteredRelations}
+                  tables={schemaTables}
+                  relations={schemaRelations}
                   selectedTableId={selectedTableId}
                   onSelectTable={handleSelectTable}
                   onResetFilters={handleResetFilters}
@@ -1009,6 +1125,8 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
             </Suspense>
           </ErrorBoundary>
         )}
+        </DbCanvasProvider>
+        </DbQueryProvider>
 
         {inspectorOpen && (
           <DbTableInspector
@@ -1027,6 +1145,19 @@ export function DatabaseView({ projectId, revision = 0, onOpenCode, onOpenNode }
               setSelectedTableId(null)
               setSelectedRelationId(null)
             }}
+            floating={
+              isCanvasMode
+                ? {
+                    width: inspectorWidth,
+                    onResize: (width, commit) => {
+                      setInspectorWidth(width)
+                      if (commit) storeInspectorWidth(width)
+                    },
+                    collapsed: inspectorCollapsed,
+                    onToggleCollapse: () => setInspectorCollapsed((value) => !value)
+                  }
+                : undefined
+            }
           />
         )}
       </div>

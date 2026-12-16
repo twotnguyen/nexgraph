@@ -11,12 +11,10 @@
 import { Background, Controls, ReactFlow, ReactFlowProvider } from '@xyflow/react'
 import { tr } from '../../../i18n/strings'
 import { msgText } from '../../../shared/lib/messages'
-import { AutoFit } from '../../../shared/ui/AutoFit'
 import { CanvasState } from '../../../shared/ui/CanvasState'
 import { ConceptualEntityNode } from '../ConceptualEntityNode'
 import { ConceptualRelEdge } from '../ConceptualRelEdge'
-import { FitTrigger } from '../FitTrigger'
-import { ReadableTrigger } from '../ReadableTrigger'
+import { DbCanvasControls } from '../DbCanvasControls'
 import { CONCEPTUAL_ENTITY_CAP } from '../lib/conceptualView'
 import { buildConceptualFlow, layoutConceptual } from '../lib/conceptualLayout'
 import { useConceptualCanvas } from '../lib/useConceptualCanvas'
@@ -146,9 +144,7 @@ export function ConceptualErdMode({
           >
             <Background gap={20} size={1} />
             <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-            <AutoFit />
-            <FitTrigger seq={fitSeq} />
-            <ReadableTrigger seq={readableSeq} selectedId={selectedTableId} />
+            <DbCanvasControls fitSeq={fitSeq} readableSeq={readableSeq} selectedId={selectedTableId} />
           </ReactFlow>
         </ReactFlowProvider>
       )}

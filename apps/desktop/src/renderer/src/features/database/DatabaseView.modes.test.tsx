@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { DbSchemaGraph, DbTable } from '@nexgraph/contracts/db-types'
@@ -96,14 +96,10 @@ function mount(projectId: string) {
 describe('DatabaseView: thanh chọn góc nhìn', () => {
   it('có từ hai chế độ thì hiện thanh trên toolbar; ERD vật lý là mặc định và vùng nội dung là tabpanel của tab đó', async () => {
     mount('p1')
-    const tablist = await screen.findByRole('tablist', { name: 'Chọn góc nhìn sơ đồ cơ sở dữ liệu' })
+    const toolbar = await screen.findByRole('toolbar', { name: 'Công cụ sơ đồ cơ sở dữ liệu' })
+    expect(within(toolbar).getByRole('tablist', { name: 'Chọn góc nhìn sơ đồ cơ sở dữ liệu' })).toBeInTheDocument()
     const physical = screen.getByRole('tab', { name: 'ERD vật lý' })
     expect(physical).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('tab', { name: 'Chế độ thử' })).toHaveAttribute('aria-selected', 'false')
-
-    // Thanh nằm trên toolbar (thứ tự DOM) và ERD hiện đã dựng.
-    const toolbar = screen.getByRole('toolbar', { name: 'Công cụ sơ đồ cơ sở dữ liệu' })
-    expect(tablist.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(await screen.findByText('public.users')).toBeInTheDocument()
 
     const panel = screen.getByRole('tabpanel')
@@ -115,7 +111,8 @@ describe('DatabaseView: thanh chọn góc nhìn', () => {
     const first = mount('p1')
     await screen.findByText('public.users')
 
-    await userEvent.click(screen.getByRole('tab', { name: 'Chế độ thử' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Tất cả góc nhìn' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Chế độ thử' }))
     expect(screen.getByRole('tab', { name: 'Chế độ thử' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', screen.getByRole('tab', { name: 'Chế độ thử' }).id)
     expect(screen.queryByText('public.users')).toBeNull()

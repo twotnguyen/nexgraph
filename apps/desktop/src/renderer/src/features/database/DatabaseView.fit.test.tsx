@@ -20,10 +20,10 @@ vi.mock('../../shared/lib/elkWorker', () => ({
   }
 }))
 
-// Ghi lại thuộc tính AutoFit nhận được: Inspector là cột anh em trong flex nên khung vẽ đã tự co lại khi nó mở.
-const autoFitProps = vi.hoisted(() => [] as { insetRight?: number }[])
+// Ghi lại thuộc tính AutoFit nhận được: bảng thông tin nổi đè lên khung vẽ nên AutoFit phải biết phần bị che.
+const autoFitProps = vi.hoisted(() => [] as { insetRight?: number; refit?: string }[])
 vi.mock('../../shared/ui/AutoFit', () => ({
-  AutoFit: (props: { insetRight?: number }) => {
+  AutoFit: (props: { insetRight?: number; refit?: string }) => {
     autoFitProps.push(props)
     return null
   }
@@ -139,8 +139,7 @@ function mount(mode: string) {
 }
 
 describe('căn khung sơ đồ khi Inspector mở', () => {
-  // Inspector là cột anh em của khung vẽ (flex, rộng 360px): khung đã tự hẹp lại, nên AutoFit không được trừ thêm 360px nữa,
-  // nếu không sơ đồ co thành hình thu nhỏ ở góc khung (lỗi thấy khi chạy app thật).
+  // Bảng thông tin nổi không làm khung vẽ hẹp lại, và AutoFit ở chế độ `until-user-moves` để mức phóng người dùng chọn không bị phá.
   const cases: { mode: string; open: () => Promise<void> }[] = [
     {
       mode: 'physical',
@@ -164,12 +163,15 @@ describe('căn khung sơ đồ khi Inspector mở', () => {
   ]
 
   for (const { mode, open } of cases) {
-    it(`${mode}: mở Inspector không làm AutoFit trừ thêm bề rộng`, async () => {
+    it(`${mode}: mở bảng thông tin chỉ báo phần bị che cho AutoFit, không bật lại chế độ luôn vừa khung`, async () => {
       mount(mode)
       await open()
       await waitFor(() => expect(document.querySelector('.db-inspector')).not.toBeNull())
       await waitFor(() => expect(autoFitProps.length).toBeGreaterThan(1))
-      expect(autoFitProps.every((props) => !props.insetRight)).toBe(true)
+      expect(autoFitProps.every((props) => props.refit === 'until-user-moves')).toBe(true)
+      expect(autoFitProps[0].insetRight).toBe(0)
+      await waitFor(() => expect(autoFitProps.at(-1)?.insetRight).toBe(340))
+      expect(document.querySelector('.db-inspector.is-floating')).not.toBeNull()
     })
   }
 })

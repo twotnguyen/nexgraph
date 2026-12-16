@@ -236,7 +236,7 @@ describe('DatabaseView: Luồng truy cập dữ liệu', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: /place_order/ }))
     await diagram()
-    await user.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await user.click(screen.getByRole('button', { name: 'Xuất' }))
     await user.click(screen.getByRole('menuitem', { name: /Mermaid sequenceDiagram/ }))
     await waitFor(() => expect(exportMock()).toHaveBeenCalled())
     expect(exportMock().mock.calls[0][1]).toMatchObject({ format: 'mermaid-seq', flow_id: 2, full: false })
@@ -246,7 +246,7 @@ describe('DatabaseView: Luồng truy cập dữ liệu', () => {
   it('menu Xuất bị khoá khi chưa có luồng nào để xuất', async () => {
     mount('flows', { list: flowList([]) })
     await screen.findByText('Dự án chưa có luồng nào để lần theo')
-    await userEvent.setup().click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Xuất' }))
     expect(screen.getByRole('menuitem', { name: /Mermaid sequenceDiagram/ })).toBeDisabled()
   })
 
@@ -420,7 +420,7 @@ describe('DatabaseView: Luồng dữ liệu (DFD)', () => {
     mount('dfd')
     await screen.findByRole('group', { name: /Sơ đồ luồng dữ liệu:/ })
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await user.click(screen.getByRole('button', { name: 'Xuất' }))
     expect(screen.queryByRole('menuitem', { name: /Mermaid sequenceDiagram/ })).toBeNull()
     await user.click(screen.getByRole('menuitem', { name: /Mermaid DFD/ }))
     await waitFor(() => expect(exportMock()).toHaveBeenCalled())
@@ -521,10 +521,8 @@ describe('DatabaseView: DFD nhiều cấp', () => {
     expect(database.tableUsage).not.toHaveBeenCalled()
     expect(screen.getByText('Toàn hệ thống · 3 bảng · 4 luồng chạm bảng')).toBeInTheDocument()
     expect(levelPill(/Mức 2 · Điểm vào/)).toBeDisabled()
-    // Bộ lọc không loại bảng nào ở mức 0 vì chỉ có một kho gom.
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), { target: { value: 'khong-co-bang-nay' } })
-    expect(within(svg).getByRole('img', { name: 'Kho dữ liệu Cơ sở dữ liệu (3 bảng)' })).toBeInTheDocument()
-    expect(screen.queryByText('Không tìm thấy bảng hoặc tiến trình phù hợp')).toBeNull()
+    // Mức 0 chỉ có một kho gom nên không có gì để tìm: ô tìm kiếm ẩn đi.
+    expect(screen.queryByRole('searchbox', { name: 'Tìm bảng hoặc cột' })).toBeNull()
   })
 
   it('chia nhỏ một tiến trình thành điểm vào: đường dẫn, mở mã đúng dòng và quay về mức 1', async () => {
@@ -588,7 +586,7 @@ describe('DatabaseView: DFD nhiều cấp', () => {
     const user = userEvent.setup()
     await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
     const exportDfd = async () => {
-      await user.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+      await user.click(screen.getByRole('button', { name: 'Xuất' }))
       await user.click(screen.getByRole('menuitem', { name: /Mermaid DFD/ }))
       await waitFor(() => expect(exportMock()).toHaveBeenCalled())
       const options = exportMock().mock.calls.at(-1)?.[1]

@@ -20,14 +20,12 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { DbDiagnostic, DbRelation, DbTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
-import { AutoFit } from '../../../shared/ui/AutoFit'
 import { DbFkEdge } from '../DbFkEdge'
 import { DbLegendBar } from '../DbLegendBar'
 import { DbMarkerDefs } from '../DbMarkerDefs'
 import { DbSchemaGroupNode } from '../DbSchemaGroupNode'
 import { DbTableNode } from '../DbTableNode'
-import { FitTrigger } from '../FitTrigger'
-import { ReadableTrigger } from '../ReadableTrigger'
+import { DbCanvasControls } from '../DbCanvasControls'
 import { buildDbFlowElements, layoutDbSchema, type DbLayoutResult } from '../dbElkLayout'
 
 const dbNodeTypes = {
@@ -198,9 +196,7 @@ export function PhysicalErdMode({
             <DbMarkerDefs />
             <Background gap={20} size={1} />
             <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-            <AutoFit />
-            <FitTrigger seq={fitSeq} />
-            <ReadableTrigger seq={readableSeq} selectedId={selectedTableId} />
+            <DbCanvasControls fitSeq={fitSeq} readableSeq={readableSeq} selectedId={selectedTableId} />
           </ReactFlow>
         </ReactFlowProvider>
       )}

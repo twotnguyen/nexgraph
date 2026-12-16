@@ -7,7 +7,9 @@ import { pickReadableTarget, readableZoom } from './lib/readableView'
  * và đưa bảng đang chọn (hoặc bảng nhiều quan hệ nhất khi chưa chọn) vào giữa khung.
  * Chỉ phản ứng với thay đổi SAU khi gắn: đổi sang chế độ canvas khác không tự phóng vào một bảng.
  */
-export function ReadableTrigger({ seq, selectedId }: { seq: number; selectedId: string | null }) {
+export function ReadableTrigger({ seq, selectedId, insetRight = 0 }: { seq: number; selectedId: string | null; insetRight?: number }) {
+  const inset = useRef(insetRight)
+  inset.current = insetRight
   const flow = useReactFlow()
   const handled = useRef(seq)
   const selected = useRef(selectedId)
@@ -23,7 +25,8 @@ export function ReadableTrigger({ seq, selectedId }: { seq: number; selectedId: 
     const { x, y } = node.internals.positionAbsolute
     const width = node.measured.width ?? node.width ?? node.initialWidth ?? 0
     const height = node.measured.height ?? node.height ?? node.initialHeight ?? 0
-    void flow.setCenter(x + width / 2, y + height / 2, { zoom: readableZoom(flow.getZoom()), duration: 220 })
+    const zoom = readableZoom(flow.getZoom())
+    void flow.setCenter(x + width / 2 + inset.current / (2 * zoom), y + height / 2, { zoom, duration: 220 })
   }, [seq, flow])
 
   return null

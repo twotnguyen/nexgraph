@@ -158,3 +158,38 @@ export function storeMode(projectId: string, mode: string): void {
     /* bỏ qua lỗi storage */
   }
 }
+
+const RECENT_MODES_KEY = 'nexgraph.db.recentModes'
+/** Ba tab nhanh khi người dùng chưa chọn gì: một góc nhìn cho mỗi việc hay làm nhất. */
+const DEFAULT_QUICK_MODES = ['physical', 'conceptual', 'crud']
+export const QUICK_MODE_COUNT = 3
+
+export function readRecentModes(): readonly string[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(RECENT_MODES_KEY) ?? '[]')
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export function storeRecentModes(ids: readonly string[]): void {
+  try {
+    localStorage.setItem(RECENT_MODES_KEY, JSON.stringify(ids))
+  } catch {
+    /* bỏ qua lỗi storage */
+  }
+}
+
+/**
+ * Các chế độ hiện dạng tab nhanh: chế độ đang xem, rồi các chế độ dùng gần nhất, thiếu thì bù bằng mặc định.
+ * Trả về theo thứ tự khai báo để bấm qua lại giữa các tab không làm chúng đổi chỗ.
+ */
+export function quickModes<M extends { id: string }>(modes: readonly M[], recent: readonly string[], active: string): M[] {
+  const picked = new Set<string>()
+  for (const id of [active, ...recent, ...DEFAULT_QUICK_MODES, ...modes.map((mode) => mode.id)]) {
+    if (picked.size >= QUICK_MODE_COUNT) break
+    if (modes.some((mode) => mode.id === id)) picked.add(id)
+  }
+  return modes.filter((mode) => picked.has(mode.id))
+}

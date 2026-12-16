@@ -5,11 +5,12 @@
  * bảng trung gian kèm nhãn "suy ra". Văn bản sao chép dùng `**khoá chính**` giống bản xuất Markdown của engine.
  * Danh sách dùng `content-visibility: auto` (CSS) để trình duyệt bỏ qua dòng ngoài màn hình khi có hàng trăm bảng.
  */
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { DbRelation, DbTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msgText, type Message } from '../../../shared/lib/messages'
+import { DbCopyButton, useCopyFeedback } from '../DbCopyButton'
 import { buildRelationalRows, relationalToText } from '../lib/relationalSchema'
 import { useDbData } from '../lib/useDbData'
 
@@ -35,18 +36,17 @@ export function RelationalSchemaMode({
 }: RelationalSchemaModeProps) {
   // Bảng trung gian chỉ là phần làm giàu: lỗi tải thì vẫn hiện lược đồ, chỉ thiếu nhãn.
   const { data: model } = useDbData('conceptual', projectId, refreshKey)
-  const [copyState, setCopyState] = useState<{ kind: 'ok' } | { kind: 'error'; message: Message } | null>(null)
+  const [copyError, setCopyError] = useState<Message | null>(null)
+  const onCopyError = useCallback((error: unknown) => setCopyError(errorMsg(error)), [])
+  const { copied, copy } = useCopyFeedback(onCopyError)
 
   const junctionIds = useMemo(() => new Set((model?.junctions ?? []).map((j) => j.table)), [model])
   const rows = useMemo(() => buildRelationalRows(tables, relations, junctionIds), [tables, relations, junctionIds])
   const junctionNote = tr('bảng trung gian, suy ra từ cấu trúc')
 
   const handleCopy = () => {
-    const text = relationalToText(rows, junctionNote)
-    void navigator.clipboard?.writeText(text).then(
-      () => setCopyState({ kind: 'ok' }),
-      (err: unknown) => setCopyState({ kind: 'error', message: errorMsg(err) })
-    )
+    setCopyError(null)
+    copy(relationalToText(rows, junctionNote))
   }
 
   if (rows.length === 0) {
@@ -73,19 +73,15 @@ export function RelationalSchemaMode({
           <p className="db-doc-hint">{tr('Khoá chính gạch chân, khoá ngoại có dấu #. Bấm tên bảng để xem liên kết với mã nguồn.')}</p>
         </div>
         <div className="db-doc-actions">
-          {copyState?.kind === 'ok' && (
-            <span className="db-doc-status" role="status">
-              {tr('Đã sao chép {count} bảng', { count: rows.length })}
-            </span>
-          )}
-          {copyState?.kind === 'error' && (
+          <span className="db-sr-only" role="status">
+            {copied && tr('Đã sao chép {count} bảng', { count: rows.length })}
+          </span>
+          {copyError && (
             <span className="db-doc-status is-error" role="alert">
-              {msgText(copyState.message)}
+              {msgText(copyError)}
             </span>
           )}
-          <button type="button" className="db-tool-btn" onClick={handleCopy}>
-            {tr('Sao chép tất cả')}
-          </button>
+          <DbCopyButton label={tr('Sao chép tất cả')} copied={copied} onClick={handleCopy} />
         </div>
       </header>
       <ol className="db-rel-list">

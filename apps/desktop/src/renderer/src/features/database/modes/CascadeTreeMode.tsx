@@ -6,12 +6,13 @@
  * chứ không chỉ màu. Cây dựng từ `delete_impact` của engine (cùng nguồn với tab "Cột & Mô phỏng Xoá" của Inspector),
  * nên không có luật xoá thứ hai ở renderer có thể lệch với engine.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { DbRelation, DbTable, DbTableUsage } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msgText, type Message } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
+import { DbCopyButton, useCopyFeedback } from '../DbCopyButton'
 import {
   buildCascadeTree,
   cascadeTreeToText,
@@ -92,7 +93,9 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Message | null>(null)
   const [seq, setSeq] = useState(0)
-  const [copyState, setCopyState] = useState<{ kind: 'ok' } | { kind: 'error'; message: Message } | null>(null)
+  const [copyError, setCopyError] = useState<Message | null>(null)
+  const onCopyError = useCallback((error: unknown) => setCopyError(errorMsg(error)), [])
+  const { copied, copy } = useCopyFeedback(onCopyError)
 
   const sorted = useMemo(() => [...tables].sort((a, b) => a.full_name.localeCompare(b.full_name)), [tables])
   // Bảng gốc đã chọn bị bộ lọc ẩn (hoặc chưa chọn gì) thì rơi về bảng mặc định thay vì để cây trống.
@@ -153,10 +156,8 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
 
   const handleCopy = () => {
     if (!tree) return
-    void navigator.clipboard?.writeText(cascadeTreeToText(rootLabel, tree)).then(
-      () => setCopyState({ kind: 'ok' }),
-      (err: unknown) => setCopyState({ kind: 'error', message: errorMsg(err) })
-    )
+    setCopyError(null)
+    copy(cascadeTreeToText(rootLabel, tree))
   }
 
   return (
@@ -167,14 +168,12 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
           <p className="db-doc-hint">{tr('Chọn bảng gốc để xem điều gì xảy ra khi xoá một bản ghi của bảng đó, theo ON DELETE của từng khoá ngoại.')}</p>
         </div>
         <div className="db-doc-actions">
-          {copyState?.kind === 'ok' && (
-            <span className="db-doc-status" role="status">
-              {tr('Đã sao chép cây xoá dây chuyền')}
-            </span>
-          )}
-          {copyState?.kind === 'error' && (
+          <span className="db-sr-only" role="status">
+            {copied && tr('Đã sao chép cây xoá dây chuyền')}
+          </span>
+          {copyError && (
             <span className="db-doc-status is-error" role="alert">
-              {msgText(copyState.message)}
+              {msgText(copyError)}
             </span>
           )}
           <label className="db-cascade-picker">
@@ -183,7 +182,7 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
               value={rootId}
               onChange={(event) => {
                 setChosenRoot(event.target.value)
-                setCopyState(null)
+                setCopyError(null)
               }}
             >
               {sorted.map((table) => (
@@ -193,9 +192,7 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
               ))}
             </select>
           </label>
-          <button type="button" className="db-tool-btn" disabled={!tree} onClick={handleCopy}>
-            {tr('Sao chép cây')}
-          </button>
+          {tree && <DbCopyButton label={tr('Sao chép cây')} copied={copied} onClick={handleCopy} />}
         </div>
       </header>
 
