@@ -60,6 +60,16 @@ export function rowTitle(row: DbCrudRow): string {
   return row.kind === 'block' ? tr('(chưa thuộc khối kiến trúc nào)') : tr('(không rõ tệp)')
 }
 
+/** Tên ngắn để vẽ ở đầu hàng: hàng theo tệp chỉ hiện tên tệp (đường dẫn đầy đủ để ở tooltip). */
+export function rowShortTitle(row: DbCrudRow): string {
+  if (row.kind !== 'file' || !row.label) return rowTitle(row)
+  return fileName(row.label)
+}
+
+export function fileName(path: string): string {
+  return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1) || path
+}
+
 export type CrudAction = 'read' | 'write' | 'readWrite'
 
 export function cellAction(ops: readonly DbCrudOp[]): CrudAction {

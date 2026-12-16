@@ -1,6 +1,6 @@
-import { app, dialog, shell } from 'electron'
+import { app, dialog, screen, shell, type BrowserWindow, type Rectangle } from 'electron'
 import { lstat, readdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { ExportFormat, ExportOptions, ExportScope, PushRequest } from '@nexgraph/contracts/graph-types'
 import { AgentError } from '../agent/session'
 import { writeJson } from '../../platform/settings'
@@ -34,6 +34,33 @@ const exportDirKey = (pid: string): string => `exportDir:${pid}`
 const savedExportDir = (pid: string): string | null => {
   const prefs = readJson(prefsFile())
   return prefs[exportDirKey(pid)] ?? null
+}
+
+/**
+ * PNG của một vùng cửa sổ ở mật độ 2×. Màn hình đã từ 2× trở lên thì `capturePage` là đủ; màn hình thường thì chụp qua
+ * DevTools Protocol với `clip.scale`. Không gắn được debugger (DevTools đang mở...) thì dùng ảnh 1× thay vì báo lỗi.
+ */
+async function captureHiResPng(win: BrowserWindow, rect: Rectangle): Promise<Buffer> {
+  const density = screen.getDisplayMatching(win.getBounds()).scaleFactor
+  const dbg = win.webContents.debugger
+  if (density < 2 && !dbg.isAttached()) {
+    try {
+      dbg.attach('1.3')
+      try {
+        const zoom = win.webContents.getZoomFactor()
+        const shot = (await dbg.sendCommand('Page.captureScreenshot', {
+          format: 'png',
+          clip: { x: rect.x * zoom, y: rect.y * zoom, width: rect.width * zoom, height: rect.height * zoom, scale: 2 / density }
+        })) as { data: string }
+        return Buffer.from(shot.data, 'base64')
+      } finally {
+        dbg.detach()
+      }
+    } catch (error) {
+      console.warn('[export] không chụp được PNG 2×, dùng ảnh thường', error)
+    }
+  }
+  return (await win.webContents.capturePage(rect)).toPNG()
 }
 
 /** Xuất đồ thị (9 định dạng), đẩy lên đích ngoài, chụp PNG và mở thư mục kết quả. */
@@ -82,17 +109,24 @@ export function registerExportIpc(ctx: IpcContext): void {
     return result
   })
   on('export:push', (pid: string, req: PushRequest) => api().pushGraph(pid, req))
-  on('export:png', async (pid: string, rect?: { x: number; y: number; width: number; height: number }) => {
+  on('export:png', async (pid: string, rect?: { x: number; y: number; width: number; height: number }, options?: { mode?: unknown; hiRes?: unknown }) => {
     const win = getWindow()
     if (!win) return null
-    const image = await (rect && rect.width > 0 && rect.height > 0 ? win.webContents.capturePage(rect) : win.webContents.capturePage())
+    // Tên tệp gợi ý dựng ở main; `mode` của renderer chỉ được là chữ thường và dấu gạch.
+    const mode = typeof options?.mode === 'string' && /^[a-z][a-z-]{0,39}$/.test(options.mode) ? options.mode : null
+    const name = mode ? `${basename(await rootOf(pid))}-${mode}.png` : 'nexgraph.png'
+    const region = rect && rect.width > 0 && rect.height > 0 ? rect : null
+    const png =
+      region && options?.hiRes === true
+        ? await captureHiResPng(win, region)
+        : (await (region ? win.webContents.capturePage(region) : win.webContents.capturePage())).toPNG()
     const r = await dialog.showSaveDialog(win, {
       title: 'Lưu ảnh đồ thị',
-      defaultPath: join(savedExportDir(pid) ?? app.getPath('downloads'), 'nexgraph.png'),
+      defaultPath: join(savedExportDir(pid) ?? app.getPath('downloads'), name),
       filters: [{ name: 'PNG', extensions: ['png'] }]
     })
     if (r.canceled || !r.filePath) return null
-    await writeFile(r.filePath, image.toPNG())
+    await writeFile(r.filePath, png)
     return r.filePath
   })
   on('export:reveal', async (pid: string, path: string) => {

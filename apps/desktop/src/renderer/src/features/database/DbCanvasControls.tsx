@@ -18,6 +18,11 @@ export interface DbCanvasContextValue {
   viewKey: string
   /** Bề rộng (px) bị bảng thông tin nổi che ở mép phải khung vẽ. */
   insetRight: number
+  /**
+   * Khung vẽ đăng ký cách tạm thu cả sơ đồ vào tầm nhìn để chụp ảnh. Hàm đăng ký trả về hàm trả lại khung nhìn cũ;
+   * `null` khi khung vẽ bị gỡ.
+   */
+  registerCapture?: (fit: (() => Promise<() => void>) | null) => void
 }
 
 const DbCanvasContext = createContext<DbCanvasContextValue | null>(null)
@@ -64,6 +69,20 @@ function ViewportMemory({ projectId, mode, viewKey }: { projectId: string; mode:
   return null
 }
 
+function CaptureBridge({ register }: { register: NonNullable<DbCanvasContextValue['registerCapture']> }) {
+  const flow = useReactFlow()
+  useEffect(() => {
+    register(async () => {
+      const before = flow.getViewport()
+      // `fitView` chỉ xong khi nút đã được đo; không để việc chụp treo theo nó.
+      await Promise.race([flow.fitView({ padding: 0.08, maxZoom: 1.5, duration: 0 }), new Promise((resolve) => window.setTimeout(resolve, 600))])
+      return () => void flow.setViewport(before, { duration: 0 })
+    })
+    return () => register(null)
+  }, [flow, register])
+  return null
+}
+
 export function DbCanvasControls({ fitSeq, readableSeq, selectedId }: { fitSeq: number; readableSeq: number; selectedId: string | null }) {
   const context = useContext(DbCanvasContext)
   // Đọc một lần lúc gắn: những lần lưu sau đó là của chính khung vẽ này.
@@ -76,6 +95,7 @@ export function DbCanvasControls({ fitSeq, readableSeq, selectedId }: { fitSeq: 
       <ReadableTrigger seq={readableSeq} selectedId={selectedId} insetRight={insetRight} />
       <RevealSelected selectedId={selectedId} insetRight={insetRight} />
       {context && <ViewportMemory projectId={context.projectId} mode={context.mode} viewKey={context.viewKey} />}
+      {context?.registerCapture && <CaptureBridge register={context.registerCapture} />}
     </>
   )
 }

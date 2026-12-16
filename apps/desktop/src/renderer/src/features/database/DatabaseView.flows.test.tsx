@@ -243,6 +243,28 @@ describe('DatabaseView: Luồng truy cập dữ liệu', () => {
     expect(await screen.findByText('Đã xuất sơ đồ tuần tự (Mermaid)')).toBeInTheDocument()
   })
 
+  it('hiện method và đường dẫn dưới tên luồng; lọc nhanh theo method khi có hơn một method', async () => {
+    mount('flows', {
+      list: flowList([
+        flowSummary(1, 'list_orders', ['orders'], { detail: 'GET /orders' }),
+        flowSummary(2, 'place_order', ['orders'], { detail: 'POST /orders' })
+      ])
+    })
+    expect(await screen.findByText('GET /orders')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'POST' }))
+    await waitFor(() => expect(screen.queryByText('GET /orders')).toBeNull())
+    expect(screen.getByText('POST /orders')).toBeInTheDocument()
+  })
+
+  it('Mở rộng phóng sơ đồ ra toàn khung và Thu lại trả về', async () => {
+    mount('flows')
+    await diagram(/Sơ đồ tuần tự luồng/)
+    await userEvent.click(screen.getByRole('button', { name: 'Mở rộng' }))
+    expect(document.querySelector('.db-view')).toHaveClass('is-fullscreen')
+    await userEvent.click(screen.getByRole('button', { name: 'Thu lại' }))
+    expect(document.querySelector('.db-view')).not.toHaveClass('is-fullscreen')
+  })
+
   it('menu Xuất bị khoá khi chưa có luồng nào để xuất', async () => {
     mount('flows', { list: flowList([]) })
     await screen.findByText('Dự án chưa có luồng nào để lần theo')

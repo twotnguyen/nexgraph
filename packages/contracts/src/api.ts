@@ -312,7 +312,8 @@ export interface NexGraphApi {
      */
     dfd(projectId: string, level?: DbDfdLevel, processId?: string): Promise<DbDfd>
     /** Xuất sơ đồ DB (HTML/SVG/Mermaid/SQL), tài liệu Markdown, CSV Ma trận CRUD hoặc Mermaid Sequence/DFD; main tự chọn thư mục lưu an toàn, renderer không gửi đường dẫn. */
-    export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult>
+    /** `null`: lần xuất đầu của dự án hỏi nơi lưu và người dùng đã huỷ. */
+    export(projectId: string, opts?: Omit<DbExportOptions, 'out_dir'>): Promise<DbExportResult | null>
     /** Chú thích người dùng tự nhập (mô tả cột/bảng, nhãn quan hệ, tên DFD), lưu cục bộ trong `app.db`. */
     annotations(projectId: string): Promise<DbAnnotation[]>
     /** Ghi một chú thích (giá trị rỗng = xoá) và trả toàn bộ chú thích của dự án. */
@@ -464,7 +465,12 @@ export interface NexGraphApi {
     run(projectId: string, format: ExportFormat, scope: ExportScope, lang?: 'vi' | 'en', opts?: ExportOptions): Promise<ExportResult>
     push(projectId: string, req: PushRequest): Promise<PushResult>
     /** Chụp vùng `rect` của cửa sổ (toạ độ CSS; vắng thì cả cửa sổ) và lưu PNG vào thư mục xuất đã lưu theo projectId; `null` khi huỷ. */
-    png(projectId: string, rect?: { x: number; y: number; width: number; height: number }): Promise<string | null>
+    /** `mode` đặt tên tệp gợi ý `<dự án>-<mode>.png`; `hiRes` chụp ở mật độ 2× để in rõ. */
+    png(
+      projectId: string,
+      rect?: { x: number; y: number; width: number; height: number },
+      options?: { mode?: string; hiRes?: boolean }
+    ): Promise<string | null>
     /** Chỉ cho path nằm trong gốc dự án hoặc thư mục xuất đã lưu. */
     reveal(projectId: string, path: string): Promise<void>
   }

@@ -14,11 +14,14 @@
  *  - Chế độ khám phá giới hạn 12 tiến trình × 24 kho; vượt thì nói rõ còn ẩn bao nhiêu.
  * Bản chữ ngay dưới sơ đồ là cách đọc bằng bàn phím và trình đọc màn hình.
  */
-import type { DbDfd, DbDfdFlow, DbDfdLevel, DbDfdProcess, DbFlowTable } from '@nexgraph/contracts/db-types'
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import type { DbDfd, DbDfdExternal, DbDfdFlow, DbDfdLevel, DbDfdProcess, DbFlowTable } from '@nexgraph/contracts/db-types'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { tr } from '../../../i18n/strings'
 import { msgText } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
+import { DbDfdEditor, type DbDfdTarget } from '../DbDfdEditor'
+import { useDbAnnotations } from '../lib/dbAnnotations'
+import { ACTOR_PREFIX, decorateDfd } from '../lib/dfdDisplay'
 import { CRUD_OP_LABEL, CRUD_OPS } from '../lib/crudView'
 import { buildDfdView, isDatabaseStore, layoutDfd, processSourceLabel, processTitle, storeTitle } from '../lib/dfdView'
 import { EXTERNAL_LABEL, opsLabel } from '../lib/flowView'
@@ -93,7 +96,7 @@ function DfdLevelSwitch({ level, canSplit, onChoose }: { level: DbDfdLevel; canS
             className="db-pill-btn"
             aria-pressed={level === item.id}
             disabled={blocked}
-            title={blocked ? tr('Chọn một tiến trình ở mức 1 rồi bấm Chia nhỏ để xem mức 2') : undefined}
+            title={blocked ? tr('Chọn một tiến trình ở mức 1 để chia nhỏ') : undefined}
             onClick={() => onChoose(item.id)}
           >
             {item.label()}
@@ -114,6 +117,11 @@ const DIRECTION_LABEL = {
 function edgeLetters(edge: DbDfdFlow): string {
   const base = edge.direction === 'migrate' ? 'DDL' : edge.ops.join(' ')
   return edge.weak ? `${base} ~` : base
+}
+
+function externalName(item: DbDfdExternal, get: (kind: 'dfd_label', key: string) => string | null | undefined): string {
+  if (item.id.startsWith(ACTOR_PREFIX)) return item.id.slice(ACTOR_PREFIX.length)
+  return get('dfd_label', item.id) || EXTERNAL_LABEL[item.kind]()
 }
 
 function describeEdge(edge: DbDfdFlow, stores: ReadonlyMap<string, DbFlowTable>, tableCount: number): string {
@@ -209,19 +217,36 @@ export function DfdMode({
     effLevel === 2 ? (processId ?? undefined) : undefined
   )
   const [selectedProcessId, setSelectedProcessId] = useState<string | null>(null)
+  const [editing, setEditing] = useState<DbDfdTarget | null>(null)
+  const { list: notes, get: getNote } = useDbAnnotations()
+  // Số hiệu ở mức 2 lấy theo mức 1 đã xem (số của tiến trình cha, số của từng kho).
+  const level1 = useRef<DbDfd | null>(null)
+  if (effLevel === 1 && data && (data.level ?? 1) === 1) level1.current = data
+  const display = useMemo(() => (data ? decorateDfd(data, level1.current, getNote) : null), [data, getNote])
+  const actorNames = useMemo(
+    () => [...new Set(notes.filter((note) => note.kind === 'dfd_actor' && note.value).map((note) => note.value))].sort(),
+    [notes]
+  )
 
   // Tiến trình của mức 2 không còn (lập chỉ mục lại): về mức 1 thay vì kẹt ở một lỗi mà người dùng không có cách gỡ.
   useEffect(() => {
     if (error && effLevel === 2) onLevelChange(1)
   }, [error, effLevel, onLevelChange])
 
-  const view = useMemo(() => (data ? buildDfdView(data, { visibleTableIds }) : null), [data, visibleTableIds])
+  const view = useMemo(() => (display ? buildDfdView(display.dfd, { visibleTableIds }) : null), [display, visibleTableIds])
   const layout = useMemo(() => (view ? layoutDfd(view) : null), [view])
   const stores = useMemo(() => new Map((data?.stores ?? []).map((s) => [s.id, s])), [data])
 
   if (loading) return <CanvasState kind="loading" message={tr('Đang dựng sơ đồ luồng dữ liệu…')} />
   if (error) return <CanvasState kind="error" message={msgText(error)} onRetry={reload} />
-  if (!data || !view || !layout) return null
+  if (!data || !display || !view || !layout) return null
+  const nameOf = (process: Pick<DbDfdProcess, 'id' | 'label' | 'source'>) => getNote('dfd_label', process.id) || processTitle(process)
+  const numbered = (process: DbDfdProcess) => {
+    const number = display.processNumber.get(process.id)
+    return number ? `${number} ${nameOf(process)}` : nameOf(process)
+  }
+  const editProcess = (process: DbDfdProcess) =>
+    setEditing({ kind: 'process', id: process.id, defaultName: processTitle(process), assignActor: effLevel === 1 })
 
   if (data.status === 'empty') {
     return (
@@ -267,7 +292,7 @@ export function DfdMode({
             {tr('Về mức 1')}
           </button>
           <span aria-hidden="true"> › </span>
-          <strong>{processTitle(data.parent)}</strong>
+          <strong>{nameOf(data.parent)}</strong>
           <span> · {processSourceLabel(data.parent.source)}</span>
         </nav>
       )}
@@ -301,6 +326,8 @@ export function DfdMode({
           })}
         </p>
       )}
+
+      {editing && <DbDfdEditor key={editing.id} target={editing} actorNames={actorNames} onClose={() => setEditing(null)} />}
 
       {view.processes.length === 0 || view.stores.length === 0 ? (
         <div className="db-zero-card">
@@ -353,23 +380,39 @@ export function DfdMode({
               </g>
             ))}
 
-            {layout.externals.map(({ item, x, y, w, h }) => (
-              <g key={item.id} className="db-dfd-ext">
-                <title>{`${EXTERNAL_LABEL[item.kind]()} (${tr('suy ra từ loại điểm vào')})`}</title>
-                <rect x={x} y={y} width={w} height={h} rx={4} />
-                <text x={x + w / 2} y={y + 19} textAnchor="middle" className="db-dfd-name">
-                  {truncateLabel(EXTERNAL_LABEL[item.kind](), 24)}
-                </text>
-                <text x={x + w / 2} y={y + 34} textAnchor="middle" className="db-dfd-sub">
-                  {tr('suy ra từ loại điểm vào')}
-                </text>
-              </g>
-            ))}
+            {layout.externals.map(({ item, x, y, w, h }) => {
+              const actor = item.id.startsWith(ACTOR_PREFIX)
+              const name = externalName(item, getNote)
+              // Mức 0 chỉ để xem; tên đặt ở mức 1 hay 2 vẫn áp dụng cho nó.
+              const editable = !actor && selectable
+              const origin = actor ? tr('tác nhân bạn đặt') : tr('suy ra từ loại điểm vào')
+              const rename = () => setEditing({ kind: 'external', id: item.id, defaultName: EXTERNAL_LABEL[item.kind]() })
+              return (
+                <g
+                  key={item.id}
+                  className={`db-dfd-ext${editable ? ' is-editable' : ''}`}
+                  role={editable ? 'button' : 'img'}
+                  tabIndex={editable ? 0 : undefined}
+                  aria-label={editable ? tr('Đổi tên tác nhân {name}', { name }) : name}
+                  onDoubleClick={editable ? rename : undefined}
+                  onKeyDown={editable ? (event) => activate(event, rename) : undefined}
+                >
+                  <title>{`${name} (${origin})`}</title>
+                  <rect x={x} y={y} width={w} height={h} rx={4} />
+                  <text x={x + w / 2} y={y + 19} textAnchor="middle" className="db-dfd-name">
+                    {truncateLabel(name, 24)}
+                  </text>
+                  <text x={x + w / 2} y={y + 34} textAnchor="middle" className="db-dfd-sub">
+                    {origin}
+                  </text>
+                </g>
+              )
+            })}
 
             {layout.processes.map(({ item, x, y, w, h }) => {
               const pressed = item.id === selected?.id
               const toggle = () => setSelectedProcessId(pressed ? null : item.id)
-              const label = `${processTitle(item)} — ${tr('{count} luồng', { count: item.flows })}`
+              const label = `${nameOf(item)} — ${tr('{count} luồng', { count: item.flows })}`
               return (
                 <g
                   key={item.id}
@@ -379,12 +422,13 @@ export function DfdMode({
                   aria-pressed={selectable ? pressed : undefined}
                   aria-label={label}
                   onClick={selectable ? toggle : undefined}
+                  onDoubleClick={effLevel === 1 ? () => editProcess(item) : undefined}
                   onKeyDown={selectable ? (event) => activate(event, toggle) : undefined}
                 >
-                  <title>{`${processTitle(item)} (${processSourceLabel(item.source)})`}</title>
+                  <title>{`${numbered(item)} (${processSourceLabel(item.source)})`}</title>
                   <rect x={x} y={y} width={w} height={h} rx={h / 2} />
                   <text x={x + w / 2} y={y + 23} textAnchor="middle" className="db-dfd-name">
-                    {truncateLabel(processTitle(item), 26)}
+                    {truncateLabel(numbered(item), 26)}
                   </text>
                   <text x={x + w / 2} y={y + 40} textAnchor="middle" className="db-dfd-sub">
                     {tr('{count} luồng', { count: item.flows })} · {processSourceLabel(item.source)}
@@ -398,6 +442,8 @@ export function DfdMode({
               // Kho "cả cơ sở dữ liệu" của mức 0 không phải một bảng nên không mở được Inspector.
               const whole = isDatabaseStore(item)
               const title = storeTitle(item, view.tableCount)
+              const number = display.storeNumber.get(item.id)
+              const split = number ? 34 : 12
               return (
                 <g
                   key={item.id}
@@ -411,9 +457,14 @@ export function DfdMode({
                 >
                   <title>{whole ? title : item.full_name}</title>
                   <rect x={x} y={y} width={w} height={h} rx={3} />
-                  <line x1={x + 12} y1={y} x2={x + 12} y2={y + h} />
-                  <text x={x + 20} y={y + h / 2 + 4} className="db-dfd-name">
-                    {truncateLabel(title, 24)}
+                  <line x1={x + split} y1={y} x2={x + split} y2={y + h} />
+                  {number && (
+                    <text x={x + split / 2} y={y + h / 2 + 4} textAnchor="middle" className="db-dfd-sub">
+                      {number}
+                    </text>
+                  )}
+                  <text x={x + split + 8} y={y + h / 2 + 4} className="db-dfd-name">
+                    {truncateLabel(title, number ? 21 : 24)}
                   </text>
                 </g>
               )
@@ -425,14 +476,19 @@ export function DfdMode({
       {selected && (
         <section className="db-crud-detail" aria-label={tr('Các luồng dữ liệu của tiến trình đang chọn')}>
           <header>
-            <h3>{processTitle(selected)}</h3>
+            <h3>{numbered(selected)}</h3>
             <p className="db-doc-hint">
               {processSourceLabel(selected.source)} · {tr('{count} luồng', { count: selected.flows })}
             </p>
             {effLevel === 1 && (
-              <button type="button" className="db-tool-btn" onClick={() => onLevelChange(2, selected.id)}>
-                {tr('Chia nhỏ thành điểm vào (mức 2)')}
-              </button>
+              <div className="db-edit-actions db-dfd-selected-actions">
+                <button type="button" className="db-tool-btn is-primary" onClick={() => onLevelChange(2, selected.id)}>
+                  {tr('Chia nhỏ thành điểm vào (mức 2)')}
+                </button>
+                <button type="button" className="db-tool-btn" onClick={() => editProcess(selected)}>
+                  {tr('Đổi tên và tác nhân')}
+                </button>
+              </div>
             )}
             {selected.file && (
               <p className="db-doc-hint">
@@ -476,13 +532,13 @@ export function DfdMode({
             const edges = view.edges.filter((e) => e.process === process.id)
             return (
               <li key={process.id}>
-                <strong>{processTitle(process)}</strong>
+                <strong>{numbered(process)}</strong>
                 {' — '}
                 {entries.length > 0 &&
                   `${tr('được kích hoạt bởi')} ${entries
                     .map((e) => {
                       const ext = view.externals.find((x) => x.id === e.from)
-                      return ext ? EXTERNAL_LABEL[ext.kind]() : e.from
+                      return ext ? externalName(ext, getNote) : e.from
                     })
                     .join(', ')} (${tr('suy ra từ loại điểm vào')}); `}
                 {edges.map((edge) => describe(edge)).join('; ')}

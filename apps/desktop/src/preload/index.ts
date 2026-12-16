@@ -248,7 +248,7 @@ const api: NexGraphApi = {
     pickDir: (pid) => call('export:pick-dir', pid),
     run: (pid, format, scope, lang, opts) => call('export:run', pid, format, scope, lang, opts),
     push: (pid, req) => call('export:push', pid, req),
-    png: (pid, rect) => call('export:png', pid, rect),
+    png: (pid, rect, options) => call('export:png', pid, rect, options),
     reveal: (pid, path) => call('export:reveal', pid, path)
   },
   hook: {

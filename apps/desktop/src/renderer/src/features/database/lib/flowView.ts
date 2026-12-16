@@ -53,6 +53,14 @@ export function opsLabel(ops: readonly DbAccessOp[]): string {
   return `${sorted.map((op) => ACCESS_VERB[op]()).join(' + ')} (${sorted.join(' ')})`
 }
 
+const HTTP_METHOD = /(?:^|[^A-Za-z])@?(get|post|put|patch|delete|head|options)(?=$|[^A-Za-z])/i
+
+/** Phương thức HTTP của một luồng route, đọc từ mô tả điểm vào (`POST /sign-up`, `@Post('sign-up')`); không rõ thì `null`. */
+export function flowMethod(flow: Pick<DbAccessFlowSummary, 'kind' | 'detail'>): string | null {
+  if (flow.kind !== 'route' || !flow.detail) return null
+  return HTTP_METHOD.exec(flow.detail)?.[1].toUpperCase() ?? null
+}
+
 export interface FlowFilter {
   /** Id các bảng còn lại sau bộ lọc tìm kiếm và schema của thanh công cụ. */
   visibleTableIds: ReadonlySet<string>

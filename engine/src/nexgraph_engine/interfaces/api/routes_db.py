@@ -21,6 +21,7 @@ from nexgraph_engine.analysis.db.service import (
     get_table_usage,
 )
 from nexgraph_engine.analysis.export.db_crud_csv import export_crud_csv
+from nexgraph_engine.analysis.export.db_dfd_display import decorate_dfd
 from nexgraph_engine.analysis.export.db_docx import export_db_docx
 from nexgraph_engine.analysis.export.db_flow_mermaid import export_flow_mermaid, render_dfd_mermaid, render_sequence_mermaid
 from nexgraph_engine.analysis.export.db_html import DbExportFormat, DbExportTheme, export_db_schema
@@ -206,6 +207,10 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
                 content, tables = render_sequence_mermaid(detail, lang=body.lang), int(detail["stats"]["tables"])
             else:
                 dfd = _dfd_at(store, info.path, keep, body.dfd_level, body.process_id)
+                if keep is None:
+                    # Bản xuất cho người dùng mang số hiệu, tên họ đã đặt và tác nhân họ đã tách, giống sơ đồ trên màn hình.
+                    level1 = dfd if body.dfd_level == 1 else _dfd_at(store, info.path, keep, 1, None)
+                    dfd = decorate_dfd(dfd, request.app.state.services.registry.db_annotations(project_id), level1)
                 content, tables = render_dfd_mermaid(dfd, lang=body.lang), int(dfd["stats"]["stores"])
                 if body.dfd_level == 0:
                     variant = "level0"

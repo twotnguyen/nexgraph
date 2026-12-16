@@ -18,6 +18,7 @@ import { CanvasState } from '../../shared/ui/CanvasState'
 import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
 import { DbCanvasProvider } from './DbCanvasControls'
+import { CAPTURE_TARGETS, visibleRect } from './lib/capture'
 import { DbCopyButton, useCopyFeedback } from './DbCopyButton'
 import { DbDiagBadgeProvider } from './DbDiagBadge'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
@@ -507,10 +508,43 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
         ...(format === 'mermaid-dfd' && dfdLevel === 0 ? { dfd_level: 0 as const } : {}),
         ...(format === 'mermaid-dfd' && dfdLevel === 2 && dfdProcessId ? { dfd_level: 2 as const, process_id: dfdProcessId } : {})
       })
-      setExportToast({ kind: 'ok', result })
+      if (result) setExportToast({ kind: 'ok', result })
     } catch (err: unknown) {
       setExportToast({ kind: 'error', message: errorMsg(err) })
     } finally {
+      setExporting(false)
+    }
+  }
+
+  const [capturing, setCapturing] = useState(false)
+  const captureFit = useRef<(() => Promise<() => void>) | null>(null)
+  const registerCapture = useCallback((fit: (() => Promise<() => void>) | null) => {
+    captureFit.current = fit
+  }, [])
+  const handleExportPng = async () => {
+    exportMenu.close()
+    if (exporting) return
+    setExporting(true)
+    setExportToast(null)
+    setCapturing(true)
+    let restore: (() => void) | undefined
+    try {
+      restore = await captureFit.current?.()
+      // Chờ React ẩn nút điều khiển và trình duyệt vẽ xong khung nhìn mới rồi mới chụp.
+      await new Promise((resolve) => window.setTimeout(resolve, 200))
+      const target = rootRef.current?.querySelector(CAPTURE_TARGETS)
+      const rect = target ? visibleRect(target.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }) : null
+      if (!rect) {
+        setExportToast({ kind: 'error', message: msg('Không có sơ đồ nào đang hiện để chụp.') })
+        return
+      }
+      const saved = await window.nexgraph.exporter.png(projectId, rect, { mode, hiRes: true })
+      if (saved) setExportToast({ kind: 'info', message: msg('Đã lưu ảnh: {path}', { path: saved }) })
+    } catch (err: unknown) {
+      setExportToast({ kind: 'error', message: errorMsg(err) })
+    } finally {
+      restore?.()
+      setCapturing(false)
       setExporting(false)
     }
   }
@@ -674,7 +708,15 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     </button>
   )
   // Sơ đồ xuất được của góc nhìn đang mở; góc nhìn chưa có định dạng riêng thì menu chỉ còn nhóm tài liệu, để không xuất nhầm ERD.
-  const diagramExports =
+  const pngItem =
+    isCanvasMode || mode === 'flows' || mode === 'dfd' ? (
+      <button type="button" role="menuitem" className="db-export-item" onClick={() => void handleExportPng()}>
+        <span>{tr('Ảnh PNG (khung đang xem)')}</span>
+        <span className="db-export-item-ext">.png</span>
+      </button>
+    ) : null
+
+  const modeExports =
     mode === 'physical' ? (
       <>
         {exportItem('html', tr('HTML độc lập (offline)'), '.html')}
@@ -686,11 +728,18 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     ) : mode === 'dfd' ? (
       exportItem('mermaid-dfd', tr('Mermaid DFD (flowchart, mức đang xem)'), '.mmd')
     ) : null
+  const diagramExports =
+    pngItem || modeExports ? (
+      <>
+        {pngItem}
+        {modeExports}
+      </>
+    ) : null
 
   return (
     <div
       ref={rootRef}
-      className={`db-view${paperMode ? ' db-paper-mode' : ''}${fullscreen ? ' is-fullscreen' : ''}`}
+      className={`db-view${paperMode ? ' db-paper-mode' : ''}${fullscreen ? ' is-fullscreen' : ''}${capturing ? ' is-capturing' : ''}`}
       data-paper-mode={paperMode ? 'true' : undefined}
     >
       <span className="db-sr-only" aria-live="polite">
@@ -946,6 +995,11 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
             )}
           </div>
           {exportToast.kind === 'ok' && exportedFile && (
+            <button type="button" className="db-toast-action" onClick={() => void handlePickExportDir()}>
+              {tr('Đổi thư mục')}
+            </button>
+          )}
+          {exportToast.kind === 'ok' && exportedFile && (
             <button
               type="button"
               className="db-toast-action"
@@ -981,7 +1035,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
         <DbEnumsProvider value={enumValues}>
         <DbDiagBadgeProvider value={diagBadges}>
         <DbQueryProvider value={searchable ? normalizedQuery : ''}>
-        <DbCanvasProvider value={{ projectId, mode, viewKey: `${revision}:${reloadSeq}:${schemaFilter ?? ''}:${normalizedQuery}`, insetRight: paperMode ? 0 : obscuredRight }}>
+        <DbCanvasProvider value={{ projectId, mode, viewKey: `${revision}:${reloadSeq}:${schemaFilter ?? ''}:${normalizedQuery}`, insetRight: paperMode ? 0 : obscuredRight, registerCapture }}>
         {mode === 'physical' && (
           <PhysicalErdMode
             tables={filteredTables}
@@ -1087,6 +1141,8 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
               )}
               {mode === 'flows' && (
                 <AccessFlowMode
+                  expanded={fullscreen}
+                  onExpandedChange={changeFullscreen}
                   // key theo dự án: dữ liệu của dự án cũ không còn hiện (và không bị dùng để xin sơ đồ) trong khung hình đầu sau khi đổi dự án.
                   key={projectId}
                   projectId={projectId}
@@ -1159,6 +1215,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
         {inspectorOpen && (
           <DbTableInspector
             projectId={projectId}
+            refreshKey={refreshKey}
             table={selectedTable}
             selectedRelation={selectedRelation}
             tablesById={tablesById}
