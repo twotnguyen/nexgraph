@@ -12,6 +12,7 @@ function endLabelPosition(x: number, y: number, side: Position): { x: number; y:
 
 /** Nhãn giữa đường: tên cột khoá ngoại; với N-N là bảng trung gian, kèm "suy ra" vì đây là suy luận. */
 export function relationshipLabel(data: ConceptualEdgeData): string {
+  if (data.label) return data.label
   const rel = data.relationship
   if (rel.kind === 'many_to_many') return tr('qua {table} (suy ra)', { table: rel.via })
   return rel.via
@@ -70,9 +71,32 @@ export const ConceptualRelEdge = memo(function ConceptualRelEdge({
         {toCard}
       </text>
       {label && (
-        <text className="db-concept-via" x={labelX} y={labelY - 5} textAnchor="middle">
-          {label}
-        </text>
+        data.onEditLabel ? (
+          <text
+            className="db-concept-via is-editable nodrag nopan"
+            x={labelX}
+            y={labelY - 5}
+            textAnchor="middle"
+            role="button"
+            tabIndex={0}
+            aria-label={tr('Sửa nhãn quan hệ: {label}', { label })}
+            onClick={(event) => {
+              event.stopPropagation()
+              data.onEditLabel?.()
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              data.onEditLabel?.()
+            }}
+          >
+            {label}
+          </text>
+        ) : (
+          <text className="db-concept-via" x={labelX} y={labelY - 5} textAnchor="middle">
+            {label}
+          </text>
+        )
       )}
     </g>
   )

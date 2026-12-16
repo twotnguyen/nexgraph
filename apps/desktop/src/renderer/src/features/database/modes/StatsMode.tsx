@@ -5,19 +5,23 @@
  * Số liệu tính trên bảng đang lọc (xem `statsView.ts`).
  */
 import { useCallback, useMemo, useState } from 'react'
-import type { DbRelation, DbTable } from '@nexgraph/contracts/db-types'
+import type { DbDiagnostic, DbRelation, DbTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msgText, type Message } from '../../../shared/lib/messages'
 import { DbCopyButton, useCopyFeedback } from '../DbCopyButton'
 import { statsToMarkdown } from '../lib/statsMarkdown'
-import { statsSections, statsTiles } from '../lib/statsSections'
+import { groupDiagnostics, ruleLabel } from '../lib/diagnosticGroups'
+import { statsSections, statsTiles, statsZeroNote } from '../lib/statsSections'
 import { buildDbStats, type StatsList, type StatsRanking } from '../lib/statsView'
 
 export interface StatsModeProps {
   /** Bảng và quan hệ đã qua bộ lọc tìm kiếm và schema. */
   tables: DbTable[]
   relations: DbRelation[]
+  /** Số enum và chẩn đoán trong cùng phạm vi với `tables`. */
+  enumCount?: number
+  diagnostics?: readonly DbDiagnostic[]
   selectedTableId: string | null
   onSelectTable: (tableId: string) => void
   onResetFilters: () => void
@@ -111,8 +115,14 @@ function ListCard({
   )
 }
 
-export function StatsMode({ tables, relations, selectedTableId, onSelectTable, onResetFilters }: StatsModeProps) {
-  const stats = useMemo(() => buildDbStats(tables, relations), [tables, relations])
+const NO_DIAGNOSTICS: readonly DbDiagnostic[] = []
+
+export function StatsMode({ tables, relations, enumCount = 0, diagnostics = NO_DIAGNOSTICS, selectedTableId, onSelectTable, onResetFilters }: StatsModeProps) {
+  const stats = useMemo(() => buildDbStats(tables, relations, enumCount), [tables, relations, enumCount])
+  const diagnosticGroups = useMemo(() => {
+    const ids = new Set(tables.map((table) => table.id))
+    return groupDiagnostics(diagnostics.filter((diag) => ids.has(diag.table_id)))
+  }, [tables, diagnostics])
   const [copyError, setCopyError] = useState<Message | null>(null)
   const onCopyError = useCallback((error: unknown) => setCopyError(errorMsg(error)), [])
   const { copied, copy } = useCopyFeedback(onCopyError)
@@ -139,6 +149,7 @@ export function StatsMode({ tables, relations, selectedTableId, onSelectTable, o
   }
 
   const tiles = statsTiles(stats.summary)
+  const zeroNote = statsZeroNote(stats.summary)
   const shared = { selectedTableId, onSelectTable }
 
   return (
@@ -168,7 +179,22 @@ export function StatsMode({ tables, relations, selectedTableId, onSelectTable, o
           </div>
         ))}
       </dl>
+      {zeroNote && <p className="db-stats-note">{zeroNote}</p>}
       <div className="db-stats-grid">
+        {diagnosticGroups.length > 0 && (
+          <section className="db-stats-card" aria-label={tr('Chẩn đoán theo nhóm')}>
+            <h3 className="db-stats-card-title">{tr('Chẩn đoán theo nhóm')}</h3>
+            <p className="db-stats-note">{tr('Số vấn đề của từng loại trong phạm vi đang xem.')}</p>
+            <ul className="db-stats-diag">
+              {diagnosticGroups.map((group) => (
+                <li key={group.rule} className={`is-${group.severity}`}>
+                  <span>{ruleLabel(group.rule)}</span>
+                  <span className="db-stats-value">{group.items.length}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {statsSections(stats).map((section) =>
           section.kind === 'bars' ? (
             <BarsCard

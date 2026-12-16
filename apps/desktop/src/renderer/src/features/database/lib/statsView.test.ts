@@ -79,7 +79,10 @@ describe('buildDbStats', () => {
       foreignKeys: 5,
       avgColumns: Math.round(((3 + 5 + 3 + 2 + 2 + 2) / 6) * 10) / 10,
       withoutPk: 1,
-      standalone: 1
+      standalone: 1,
+      enums: 0,
+      indexes: 0,
+      indexedForeignKeys: 0
     })
   })
 
@@ -147,9 +150,22 @@ describe('buildDbStats', () => {
     expect(result.standalone.total).toBe(STATS_TOP_N + 5)
   })
 
+  it('khoá ngoại tính là có chỉ mục khi cột của nó đứng đầu một chỉ mục hoặc là UNIQUE', () => {
+    const items = table('public.items', ['id', 'order_id', 'sku'])
+    const indexed = { ...items, indexes: [{ name: 'i1', columns: ['order_id', 'sku'], is_unique: false }] }
+    const trailing = { ...items, indexes: [{ name: 'i1', columns: ['sku', 'order_id'], is_unique: false }] }
+    const unique = { ...items, columns: items.columns.map((col) => (col.name === 'order_id' ? { ...col, is_unique: true } : col)) }
+    const rels = [fk('public.items', 'public.orders', 'order_id')]
+    const count = (child: (typeof tables)[number]) => buildDbStats([child, tables[1]], rels).summary.indexedForeignKeys
+    expect(count(items)).toBe(0)
+    expect(count(indexed)).toBe(1)
+    expect(count(trailing)).toBe(0)
+    expect(count(unique)).toBe(1)
+  })
+
   it('lược đồ rỗng cho số liệu 0 và không chia cho 0', () => {
     const empty = buildDbStats([], [])
-    expect(empty.summary).toEqual({ tables: 0, views: 0, columns: 0, foreignKeys: 0, avgColumns: 0, withoutPk: 0, standalone: 0 })
+    expect(empty.summary).toEqual({ tables: 0, views: 0, columns: 0, foreignKeys: 0, avgColumns: 0, withoutPk: 0, standalone: 0, enums: 0, indexes: 0, indexedForeignKeys: 0 })
     expect(empty.mostColumns).toEqual({ rows: [], total: 0 })
   })
 })

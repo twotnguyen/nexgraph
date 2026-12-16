@@ -3,7 +3,10 @@ import type { DbDiagnostic, DbRelation, DbTable, DbTableUsage, DbUsageRef } from
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
+import { DbDiagnosticsPanel } from './DbDiagnosticsPanel'
 import { columnChips } from './dbElkLayout'
+import { columnDescKey, useDbAnnotations } from './lib/dbAnnotations'
+import { useEnumValues } from './lib/dbEnums'
 import type { DbInspectorTab } from './lib/dbSession'
 import { INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, clampInspectorWidth } from './lib/inspectorWidth'
 
@@ -149,6 +152,9 @@ export function DbTableInspector({
   const [usageLoading, setUsageLoading] = useState(false)
   const [usageError, setUsageError] = useState<Message | null>(null)
   const tableId = table?.id ?? null
+  const notes = useDbAnnotations()
+  const enumValues = useEnumValues()
+  const tableDescription = table ? notes.get('table_desc', table.full_name) || table.description : null
   const [diagScope, setDiagScope] = useState<'table' | 'all'>(tableId ? 'table' : 'all')
 
   useEffect(() => {
@@ -371,6 +377,8 @@ export function DbTableInspector({
               </section>
             )}
 
+            {tableDescription && <p className="db-inspector-desc">{tableDescription}</p>}
+
             <section className="db-section">
               <h4>{tr('Cột & Ràng buộc ({count})', { count: table.columns.length })}</h4>
               <ul className="db-col-list">
@@ -378,8 +386,10 @@ export function DbTableInspector({
                   .sort((a, b) => a.order - b.order)
                   .map((col) => {
                     const chips = columnChips(col)
+                    const description = notes.get('column_desc', columnDescKey(table.full_name, col.name)) || col.description
+                    const values = enumValues(col.enum)
                     return (
-                      <li key={col.id}>
+                      <li key={col.id} className={description || values ? 'has-extra' : undefined}>
                         <span className="db-col-list-left">
                           <span className="db-col-list-name" title={col.name}>
                             {col.name}
@@ -393,6 +403,8 @@ export function DbTableInspector({
                         <span className="db-col-list-type" title={col.default_value ? `${col.data_type} · default ${col.default_value}` : col.data_type}>
                           {col.data_type}
                         </span>
+                        {description && <span className="db-col-list-desc">{description}</span>}
+                        {values && <span className="db-col-list-values">{values.join(' · ')}</span>}
                       </li>
                     )
                   })}
@@ -427,6 +439,11 @@ export function DbTableInspector({
               {usageError && (
                 <p role="alert" className="inline-message error">
                   {msgText(usageError)}
+                </p>
+              )}
+              {usage && (usage.soft_delete_columns?.length ?? 0) > 0 && (
+                <p className="db-soft-delete-note">
+                  {tr('Ứng dụng có thể xoá mềm (cột {columns}). ON DELETE chỉ xảy ra khi xoá thật.', { columns: (usage.soft_delete_columns ?? []).join(', ') })}
                 </p>
               )}
               {usage && !hasDeleteImpact && (
@@ -560,47 +577,16 @@ export function DbTableInspector({
               </div>
             )}
 
-            {shownDiagnostics.length === 0 ? (
-              <p className="muted">{tr('Không có cảnh báo chẩn đoán nào cho phạm vi này.')}</p>
-            ) : (
-              <ul className="db-diag-list">
-                {shownDiagnostics.map((diag) => {
-                  const targetTable = tablesById.get(diag.table_id)
-                  return (
-                    <li key={diag.id} className={`db-diag-card is-${diag.severity}`}>
-                      <div className="db-diag-head">
-                        <strong>{diag.title}</strong>
-                        <span className="db-diag-rule">{diag.rule}</span>
-                      </div>
-                      <p className="db-diag-detail">{diag.detail}</p>
-                      <div className="db-diag-actions">
-                        {targetTable && (!table || targetTable.id !== table.id) && (
-                          <button
-                            type="button"
-                            className="db-toast-action"
-                            onClick={() => {
-                              onSelectTable(targetTable.id)
-                              onTabChange('columns')
-                            }}
-                          >
-                            {targetTable.full_name}
-                          </button>
-                        )}
-                        {diag.file && (
-                          <button
-                            type="button"
-                            className="db-toast-action"
-                            onClick={() => onOpenCode(diag.file as string, diag.line ?? 1)}
-                          >
-                            {tr('Mở mã')}
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
+            <DbDiagnosticsPanel
+              diagnostics={shownDiagnostics}
+              currentTableId={table && diagScope === 'table' ? table.id : null}
+              tablesById={tablesById}
+              onSelectTable={(id) => {
+                onSelectTable(id)
+                onTabChange('columns')
+              }}
+              onOpenCode={onOpenCode}
+            />
           </section>
         )}
       </div>

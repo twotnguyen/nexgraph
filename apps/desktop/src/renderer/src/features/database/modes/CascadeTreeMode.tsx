@@ -34,16 +34,49 @@ export interface CascadeTreeModeProps {
   onResetFilters: () => void
 }
 
-/** Bảng gốc mặc định khi chưa chọn gì: bảng được nhiều bảng khác trỏ tới nhất (cây xoá có nhiều thứ để xem nhất). */
+/** Độ dài chuỗi CASCADE dài nhất bắt đầu từ mỗi bảng (0 = xoá không kéo theo bảng nào). Vòng khoá ngoại dừng ở bảng đang duyệt. */
+function cascadeDepths(ids: ReadonlySet<string>, relations: readonly DbRelation[]): Map<string, number> {
+  const children = new Map<string, string[]>()
+  for (const rel of relations) {
+    if (rel.on_delete !== 'CASCADE' || rel.source_table_id === rel.target_table_id) continue
+    if (!ids.has(rel.source_table_id) || !ids.has(rel.target_table_id)) continue
+    const list = children.get(rel.target_table_id)
+    if (list) list.push(rel.source_table_id)
+    else children.set(rel.target_table_id, [rel.source_table_id])
+  }
+  const depths = new Map<string, number>()
+  const visiting = new Set<string>()
+  const depthOf = (id: string): number => {
+    const known = depths.get(id)
+    if (known !== undefined) return known
+    if (visiting.has(id)) return 0
+    visiting.add(id)
+    let best = 0
+    for (const child of children.get(id) ?? []) best = Math.max(best, 1 + depthOf(child))
+    visiting.delete(id)
+    depths.set(id, best)
+    return best
+  }
+  for (const id of ids) depthOf(id)
+  return depths
+}
+
+/**
+ * Bảng gốc mặc định khi chưa chọn gì: bảng có chuỗi CASCADE dài nhất (cây xoá có nhiều thứ để xem nhất);
+ * hoà hoặc không có CASCADE thì lấy bảng được nhiều bảng khác trỏ tới nhất.
+ */
 export function defaultCascadeRoot(tables: readonly DbTable[], relations: readonly DbRelation[]): string | null {
   if (tables.length === 0) return null
   const ids = new Set(tables.map((t) => t.id))
+  const depths = cascadeDepths(ids, relations)
   const incoming = new Map<string, number>()
   for (const rel of relations) {
     if (rel.source_table_id === rel.target_table_id || !ids.has(rel.source_table_id) || !ids.has(rel.target_table_id)) continue
     incoming.set(rel.target_table_id, (incoming.get(rel.target_table_id) ?? 0) + 1)
   }
-  const ranked = [...tables].sort((a, b) => (incoming.get(b.id) ?? 0) - (incoming.get(a.id) ?? 0) || a.full_name.localeCompare(b.full_name))
+  const ranked = [...tables].sort(
+    (a, b) => (depths.get(b.id) ?? 0) - (depths.get(a.id) ?? 0) || (incoming.get(b.id) ?? 0) - (incoming.get(a.id) ?? 0) || a.full_name.localeCompare(b.full_name)
+  )
   return ranked[0].id
 }
 
@@ -77,7 +110,7 @@ function Branch({
               aria-label={tr('Xem xoá dây chuyền bắt đầu từ {table}', { table: node.label })}
               onClick={() => onReroot(node.tableId)}
             >
-              ↳
+              {tr('Xem bảng này')}
             </button>
           </div>
           {node.children.length > 0 && <Branch nodes={node.children} onInspect={onInspect} onReroot={onReroot} />}
@@ -93,6 +126,7 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Message | null>(null)
   const [seq, setSeq] = useState(0)
+  const [rootQuery, setRootQuery] = useState('')
   const [copyError, setCopyError] = useState<Message | null>(null)
   const onCopyError = useCallback((error: unknown) => setCopyError(errorMsg(error)), [])
   const { copied, copy } = useCopyFeedback(onCopyError)
@@ -135,6 +169,13 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
     () => (usage && usage.rootId === rootId ? buildCascadeTree(usage.rootId, usage.data.delete_impact) : null),
     [usage, rootId]
   )
+  const cascadeRoots = useMemo(
+    () => new Set(relations.filter((rel) => rel.on_delete === 'CASCADE').map((rel) => rel.target_table_id)),
+    [relations]
+  )
+  const needle = rootQuery.trim().toLowerCase()
+  // Bảng gốc đang chọn luôn ở lại trong danh sách, kể cả khi không khớp từ khoá, để ô chọn không hiện nhầm bảng khác.
+  const options = needle ? sorted.filter((t) => t.id === rootId || t.full_name.toLowerCase().includes(needle)) : sorted
   const root = tables.find((t) => t.id === rootId) ?? null
   const rootLabel = root ? displayTableName(root.full_name) : ''
 
@@ -176,6 +217,14 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
               {msgText(copyError)}
             </span>
           )}
+          <input
+            type="search"
+            className="db-cascade-search"
+            aria-label={tr('Tìm bảng gốc')}
+            placeholder={tr('Tìm bảng gốc…')}
+            value={rootQuery}
+            onChange={(event) => setRootQuery(event.target.value)}
+          />
           <label className="db-cascade-picker">
             <span>{tr('Bảng gốc')}</span>
             <select
@@ -185,9 +234,10 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
                 setCopyError(null)
               }}
             >
-              {sorted.map((table) => (
+              {options.map((table) => (
                 <option key={table.id} value={table.id}>
                   {displayTableName(table.full_name)}
+                  {cascadeRoots.has(table.id) ? ` · ${tr('có CASCADE')}` : ''}
                 </option>
               ))}
             </select>
@@ -205,6 +255,11 @@ export function CascadeTreeMode({ projectId, refreshKey, tables, relations, sele
           <p className={`db-cascade-verdict is-${tree.verdict.kind}`} role="status">
             {cascadeVerdictText(tree.verdict)}
           </p>
+          {(usage?.data.soft_delete_columns?.length ?? 0) > 0 && (
+            <p className="db-soft-delete-note">
+              {tr('Ứng dụng có thể xoá mềm (cột {columns}). ON DELETE chỉ xảy ra khi xoá thật.', { columns: (usage?.data.soft_delete_columns ?? []).join(', ') })}
+            </p>
+          )}
           <p className="db-cascade-counts">
             <span>{tr('Xoá theo (CASCADE): {count}', { count: tree.counts.cascade })}</span>
             <span>{tr('Chặn xoá: {count}', { count: tree.counts.blocked })}</span>

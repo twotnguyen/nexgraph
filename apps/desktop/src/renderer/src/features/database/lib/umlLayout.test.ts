@@ -116,7 +116,7 @@ describe('layoutUml', () => {
       ...graph,
       children: (graph.children ?? []).map((c, i) => ({ ...c, x: i * 400, y: 10 }))
     }))
-    const boxes = await layoutUml([orders, customers], [rel], tables, runner as never)
+    const boxes = await layoutUml([orders, customers], [rel], tables, [], runner as never)
     const sent = runner.mock.calls[0][0] as { children: { id: string; width: number; height: number }[] }
     expect(sent.children.find((c) => c.id === orders.id)).toMatchObject({
       width: UML_NODE_W,
@@ -127,7 +127,7 @@ describe('layoutUml', () => {
 
   it('không có thực thể thì không gọi ELK', async () => {
     const runner = vi.fn()
-    expect(await layoutUml([], [], tables, runner as never)).toEqual({})
+    expect(await layoutUml([], [], tables, [], runner as never)).toEqual({})
     expect(runner).not.toHaveBeenCalled()
   })
 })

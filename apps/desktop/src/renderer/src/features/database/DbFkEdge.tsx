@@ -106,7 +106,8 @@ function computeOrthogonalPoints(params: {
  * - Bo góc nhẹ qua `roundedPath`, hỗ trợ lệch ±8px khi nhiều FK neo cùng một cột.
  * - Mã hoá màu theo hành vi `ON DELETE`: CASCADE (đỏ cam burnt-tangerine `#bf4520`),
  *   SET NULL / SET DEFAULT (nét đứt hổ phách), RESTRICT / NO ACTION (trung tính).
- * - Nhãn `ON DELETE ...` nằm trên ô nền che đường (masked label box) chữ mono 8px.
+ * - Nhãn `ON DELETE ...` nằm trên ô nền che đường (masked label box) chữ mono 8px. Chỉ ghi khi hành vi khác mặc định
+ *   (CASCADE, SET NULL, SET DEFAULT) hoặc khi đường đang được chọn; `RESTRICT`/`NO ACTION` lặp trên mọi đường chỉ gây rối.
  */
 export const DbFkEdge = memo(function DbFkEdge({
   id,
@@ -146,6 +147,7 @@ export const DbFkEdge = memo(function DbFkEdge({
   const toneClass = isCascade ? 'is-cascade' : isSetNull ? 'is-set-null' : 'is-restrict'
   const markerId = dbArrowUrl(isCascade ? 'cascade' : isSetNull ? 'warn' : 'muted')
   const label = `ON DELETE ${onDelete}`
+  const showLabel = isCascade || isSetNull || Boolean(selected)
   const labelW = Math.max(76, Math.round(label.length * 5.6 + 12))
   const labelH = 14
 
@@ -164,7 +166,7 @@ export const DbFkEdge = memo(function DbFkEdge({
           strokeDasharray: isSetNull ? '5 3' : undefined
         }}
       />
-      <g className="db-fk-label" transform={`translate(${labelX}, ${labelY})`}>
+      {showLabel && <g className="db-fk-label" transform={`translate(${labelX}, ${labelY})`}>
         <rect
           className="db-fk-label-bg"
           x={-labelW / 2}
@@ -176,7 +178,7 @@ export const DbFkEdge = memo(function DbFkEdge({
         <text className="db-fk-label-text" x={0} y={3} textAnchor="middle">
           {label}
         </text>
-      </g>
+      </g>}
     </g>
   )
 })

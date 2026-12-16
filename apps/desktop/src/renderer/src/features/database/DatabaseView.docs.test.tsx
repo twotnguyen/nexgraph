@@ -408,3 +408,84 @@ describe('DatabaseView: ERD khái niệm', () => {
     await waitFor(() => expect(document.querySelector('.db-inspector')).not.toBeNull())
   })
 })
+
+describe('DatabaseView: mô tả và enum trong Từ điển', () => {
+  const withEnum: DbDataDictionary = {
+    ...DICTIONARY,
+    tables: DICTIONARY.tables.map((t) =>
+      t.name !== 'Order'
+        ? t
+        : {
+            ...t,
+            columns: t.columns.map((c) =>
+              c.name === 'status' ? { ...c, enum: 'OrderStatus', enum_values: ['pending', 'paid'], description: 'Trạng thái xử lý', default_origin: 'app' as const } : c
+            )
+          }
+    )
+  }
+
+  function row(name: string): HTMLElement {
+    const found = screen.getAllByRole('row').find((tr) => within(tr).queryByText(name) !== null)
+    if (!found) throw new Error(`không thấy dòng ${name}`)
+    return found
+  }
+
+  async function openOrder(over: Record<string, unknown> = {}) {
+    const database = mount('dictionary', { dictionary: vi.fn(async () => withEnum), ...over })
+    const list = await screen.findByRole('navigation', { name: 'Danh sách bảng' })
+    await userEvent.click(within(list).getByRole('button', { name: 'Order' }))
+    await screen.findByText('Trạng thái xử lý')
+    return database
+  }
+
+  it('hiện mô tả từ mã, giá trị cho phép và ghi rõ mặc định do ứng dụng đặt', async () => {
+    await openOrder()
+    const status = row('status')
+    expect(status).toHaveTextContent('pending')
+    expect(status).toHaveTextContent('paid')
+    expect(status).toHaveTextContent('(ứng dụng)')
+    expect(within(status).getByText('từ mã')).toBeInTheDocument()
+  })
+
+  it('sửa mô tả cột: Enter lưu qua chú thích và hiện chữ người dùng nhập', async () => {
+    const setAnnotation = vi.fn(async () => [{ kind: 'column_desc', key: 'public.Order.status', value: 'Đơn đang ở bước nào', updated_at: '' }])
+    await openOrder({ setAnnotation })
+    await userEvent.dblClick(screen.getByText('Trạng thái xử lý'))
+    const input = await screen.findByRole('textbox')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Đơn đang ở bước nào{Enter}')
+    await waitFor(() => expect(setAnnotation).toHaveBeenCalledWith('p1', 'column_desc', 'public.Order.status', 'Đơn đang ở bước nào'))
+    expect(await screen.findByText('Đơn đang ở bước nào')).toBeInTheDocument()
+    expect(within(row('status')).getByText('bạn nhập')).toBeInTheDocument()
+  })
+
+  it('Esc huỷ, không gọi lưu', async () => {
+    const setAnnotation = vi.fn(async () => [])
+    await openOrder({ setAnnotation })
+    await userEvent.dblClick(screen.getByText('Trạng thái xử lý'))
+    await userEvent.type(await screen.findByRole('textbox'), ' nháp{Escape}')
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(setAnnotation).not.toHaveBeenCalled()
+  })
+
+  it('lưu lỗi thì báo lỗi và giữ nguyên chữ đã gõ', async () => {
+    const setAnnotation = vi.fn(async () => Promise.reject(new Error('đĩa đầy')))
+    await openOrder({ setAnnotation })
+    await userEvent.dblClick(screen.getByText('Trạng thái xử lý'))
+    const input = await screen.findByRole('textbox')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'bản mới{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('đĩa đầy')
+    expect(screen.getByRole('textbox')).toHaveValue('bản mới')
+  })
+
+  it('chú thích trỏ tới cột không còn thì nằm ở mục không còn khớp', async () => {
+    mount('dictionary', {
+      annotations: vi.fn(async () => [
+        { kind: 'column_desc', key: 'public.Order.da_xoa', value: 'mô tả mồ côi', updated_at: '' },
+        { kind: 'column_desc', key: 'public.Order.status', value: 'vẫn khớp', updated_at: '' }
+      ])
+    })
+    expect(await screen.findByText(/Chú thích không còn khớp \(1\)/)).toBeInTheDocument()
+  })
+})

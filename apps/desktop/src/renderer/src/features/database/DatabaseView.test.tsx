@@ -315,6 +315,9 @@ describe('DatabaseView', () => {
     expect(within(inspector).getByText('Chuỗi ON DELETE CASCADE sâu từ public.orders')).toBeInTheDocument()
     expect(within(inspector).queryByText('Khoá ngoại billing.invoices.order_id thiếu chỉ mục')).toBeNull()
     await userEvent.click(within(inspector).getByRole('button', { name: 'Tất cả (2)' }))
+    // Chỉ nhóm nặng nhất mở sẵn; nhóm thiếu chỉ mục có thể đang gập.
+    const indexGroup = within(inspector).getByRole('button', { name: /Khoá ngoại thiếu chỉ mục/ })
+    if (indexGroup.getAttribute('aria-expanded') === 'false') await userEvent.click(indexGroup)
     expect(within(inspector).getByText('Khoá ngoại billing.invoices.order_id thiếu chỉ mục')).toBeInTheDocument()
 
     // Lọc schema & tìm kiếm bảng/cột (đóng inspector trước để kiểm tra rõ trên canvas).

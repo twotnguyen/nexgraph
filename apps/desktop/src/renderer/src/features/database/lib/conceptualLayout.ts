@@ -40,6 +40,16 @@ export interface ConceptualEdgeData extends Record<string, unknown> {
   toLabel: string
   /** Ký pháp vẽ bản số: `erd` (1..1, 0..1, 0..*) hoặc `uml` (1, 0..1, *). Mặc định `erd`. */
   notation?: 'erd' | 'uml'
+  /** Nhãn giữa đường; không có thì dùng tên cột khoá ngoại. */
+  label?: string
+  /** Có giá trị: nhãn bấm được để sửa. */
+  onEditLabel?: () => void
+}
+
+/** Phần trang trí dây của ERD khái niệm: nhãn và thao tác sửa nhãn. UML không dùng. */
+export interface ConceptualEdgeDecor {
+  labelOf: (rel: DbConceptualRelationship) => string
+  onEditLabel: (rel: DbConceptualRelationship) => void
 }
 
 /** Chiều của hộp thực thể trên canvas; ERD khái niệm và UML class đo khác nhau nhưng bố cục ELK dùng chung. */
@@ -140,8 +150,9 @@ export function buildConceptualFlow(params: {
   relationships: readonly DbConceptualRelationship[]
   boxes: Readonly<Record<string, ConceptualBox>>
   selectedId: string | null
+  decor?: ConceptualEdgeDecor
 }): { nodes: Node[]; edges: Edge[] } {
-  const { entities, relationships, boxes, selectedId } = params
+  const { entities, relationships, boxes, selectedId, decor } = params
   const nodes: Node[] = []
   for (const entity of entities) {
     const box = boxes[entity.id]
@@ -163,7 +174,7 @@ export function buildConceptualFlow(params: {
       zIndex: 10
     })
   }
-  return { nodes, edges: buildConceptualEdges(entities, relationships, boxes, selectedId, 'erd') }
+  return { nodes, edges: buildConceptualEdges(entities, relationships, boxes, selectedId, 'erd', decor) }
 }
 
 /** Dây quan hệ giữa các thực thể đã có vị trí; bỏ dây có đầu nào chưa được đặt (bị lọc hay vượt giới hạn). */
@@ -172,7 +183,8 @@ export function buildConceptualEdges(
   relationships: readonly DbConceptualRelationship[],
   boxes: Readonly<Record<string, ConceptualBox>>,
   selectedId: string | null,
-  notation: 'erd' | 'uml'
+  notation: 'erd' | 'uml',
+  decor?: ConceptualEdgeDecor
 ): Edge[] {
   const labels = new Map(entities.map((e) => [e.id, e.label]))
   const edges: Edge[] = []
@@ -187,7 +199,8 @@ export function buildConceptualEdges(
       highlighted: selectedId !== null && (rel.from === selectedId || rel.to === selectedId),
       fromLabel: labels.get(rel.from) ?? rel.from,
       toLabel: labels.get(rel.to) ?? rel.to,
-      notation
+      notation,
+      ...(decor ? { label: decor.labelOf(rel), onEditLabel: () => decor.onEditLabel(rel) } : {})
     }
     edges.push({ id: rel.id, type: 'conceptualRel', source: rel.from, target: rel.to, ...pickHandles(from, to, selfLoop), data })
   }

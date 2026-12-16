@@ -86,6 +86,7 @@ export function PhysicalErdMode({
 }: PhysicalErdModeProps) {
   const [layout, setLayout] = useState<DbLayoutResult | null>(null)
   const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({})
+  const [hoveredTableId, setHoveredTableId] = useState<string | null>(null)
 
   // Chạy bố cục ELK phân cấp mỗi khi danh sách bảng lọc hoặc trạng thái bung/thu gọn thay đổi.
   useEffect(() => {
@@ -129,6 +130,7 @@ export function PhysicalErdMode({
       expandedTables,
       selectedTableId,
       selectedRelationId,
+      hoveredTableId: tables.some((t) => t.id === hoveredTableId) ? hoveredTableId : null,
       activeSchemaFilter: schemaFilter,
       diagnosticsByTable,
       onToggleExpand,
@@ -145,6 +147,7 @@ export function PhysicalErdMode({
     expandedTables,
     selectedTableId,
     selectedRelationId,
+    hoveredTableId,
     schemaFilter,
     diagnosticsByTable,
     onToggleExpand,
@@ -191,11 +194,16 @@ export function PhysicalErdMode({
             onNodesChange={handleNodesChange}
             onNodeClick={handleNodeClick}
             onEdgeClick={handleEdgeClick}
+            onNodeMouseEnter={(_, node) => {
+              if (node.type === 'dbTable') setHoveredTableId(node.id)
+            }}
+            onNodeMouseLeave={() => setHoveredTableId(null)}
             onPaneClick={onClearSelection}
+            proOptions={{ hideAttribution: true }}
           >
             <DbMarkerDefs />
             <Background gap={20} size={1} />
-            <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
+            <Controls position="top-right" showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
             <DbCanvasControls fitSeq={fitSeq} readableSeq={readableSeq} selectedId={selectedTableId} />
           </ReactFlow>
         </ReactFlowProvider>

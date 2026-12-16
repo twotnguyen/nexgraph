@@ -1,6 +1,7 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { memo, type CSSProperties } from 'react'
 import { tr } from '../../i18n/strings'
+import { DbDiagBadge } from './DbDiagBadge'
 import { CONCEPT_NODE_W, type ConceptualEntityData } from './lib/conceptualLayout'
 
 const handleStyle = (top: string): CSSProperties => ({
@@ -39,6 +40,7 @@ export const ConceptualEntityNode = memo(function ConceptualEntityNode({ data, s
           {entity.label}
         </span>
         {entity.kind !== 'table' && <span className="db-table-kind-badge">{entity.kind.toUpperCase()}</span>}
+        <DbDiagBadge tableId={entity.id} />
       </div>
       {rows.length === 0 ? (
         <div className="db-concept-empty">{tr('Chưa có thông tin cột')}</div>

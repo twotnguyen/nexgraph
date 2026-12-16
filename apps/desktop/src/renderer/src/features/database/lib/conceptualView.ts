@@ -23,6 +23,17 @@ export interface ConceptualView {
   hidden: number
 }
 
+const AUDIT_ATTRIBUTE = /^(created|updated|deleted|modified)_?(at|by|on|date|time|user)(_?id)?$|^is_?deleted$/i
+
+/** Cột ghi vết (ai tạo, sửa lúc nào, đã xoá mềm chưa): đúng về kỹ thuật nhưng không thuộc mô hình khái niệm. */
+export function isAuditAttribute(name: string): boolean {
+  return AUDIT_ATTRIBUTE.test(name)
+}
+
+export function withoutAuditAttributes(entities: readonly DbConceptualEntity[]): DbConceptualEntity[] {
+  return entities.map((entity) => ({ ...entity, attributes: entity.attributes.filter((name) => !isAuditAttribute(name)) }))
+}
+
 function matchesQuery(entity: DbConceptualEntity, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase()
   if (!q) return true
