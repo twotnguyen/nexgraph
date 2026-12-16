@@ -162,6 +162,13 @@ describe('db:export & export:reveal bảo mật đường dẫn (H-04)', () => {
     expect(attached).toBe(false)
     expect(h.showSaveDialog).toHaveBeenLastCalledWith(h.window, expect.objectContaining({ defaultPath: expect.stringMatching(/proj-normal-dfd\.png$/) }))
 
+    // Vùng chụp đã bị thu nhỏ 2 lần so với sơ đồ thật thì mật độ chụp nhân đôi; sơ đồ quá dài bị chặn ở 12000 px.
+    expect(await invoke('export:png', 'p-normal', rect, { mode: 'dfd', hiRes: true, scale: 2 })).toEqual({ ok: true, data: null })
+    expect(sendCommand).toHaveBeenLastCalledWith('Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 4 } })
+    const tall = { x: 0, y: 0, width: 100, height: 800 }
+    expect(await invoke('export:png', 'p-normal', tall, { mode: 'flows', hiRes: true, scale: 20 })).toEqual({ ok: true, data: null })
+    expect(sendCommand).toHaveBeenLastCalledWith('Page.captureScreenshot', { format: 'png', clip: { ...tall, scale: 15 } })
+
     sendCommand.mockRejectedValueOnce(new Error('busy'))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(await invoke('export:png', 'p-normal', rect, { mode: '../../evil', hiRes: true })).toEqual({ ok: true, data: null })

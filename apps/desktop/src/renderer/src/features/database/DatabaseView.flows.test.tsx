@@ -438,6 +438,22 @@ describe('DatabaseView: Luồng dữ liệu (DFD)', () => {
     await waitFor(() => expect(database.tableUsage).toHaveBeenCalledWith('p1', 'db:public.orders'))
   })
 
+  it('xuất PNG chụp cả sơ đồ DFD trên lớp phủ tạm, không chỉ phần đang hiện trong vùng cuộn', async () => {
+    mount('dfd')
+    await screen.findByRole('group', { name: /Sơ đồ luồng dữ liệu/ })
+    const staged: boolean[] = []
+    const png = vi.fn(async () => {
+      staged.push(document.querySelector('.db-capture-stage svg.db-dfd-svg') !== null)
+      return null
+    })
+    window.nexgraph.exporter.png = png as typeof window.nexgraph.exporter.png
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /Ảnh PNG/ }))
+    await waitFor(() => expect(png).toHaveBeenCalledWith('p1', expect.objectContaining({ x: 0, y: 0 }), { mode: 'dfd', hiRes: true, scale: expect.any(Number) }), { timeout: 2500 })
+    expect(staged).toEqual([true])
+    await waitFor(() => expect(document.querySelector('.db-capture-stage')).toBeNull())
+  })
+
   it('menu Xuất có Mermaid DFD', async () => {
     mount('dfd')
     await screen.findByRole('group', { name: /Sơ đồ luồng dữ liệu:/ })

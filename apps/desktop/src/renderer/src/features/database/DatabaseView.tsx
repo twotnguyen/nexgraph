@@ -18,7 +18,7 @@ import { CanvasState } from '../../shared/ui/CanvasState'
 import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
 import { DbCanvasProvider } from './DbCanvasControls'
-import { CAPTURE_TARGETS, visibleRect } from './lib/capture'
+import { CANVAS_TARGET, stageSvg, SVG_TARGETS, visibleRect, type SvgStage } from './lib/capture'
 import { DbCopyButton, useCopyFeedback } from './DbCopyButton'
 import { DbDiagBadgeProvider } from './DbDiagBadge'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
@@ -528,21 +528,26 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     setExportToast(null)
     setCapturing(true)
     let restore: (() => void) | undefined
+    let stage: SvgStage | null = null
     try {
       restore = await captureFit.current?.()
-      // Chờ React ẩn nút điều khiển và trình duyệt vẽ xong khung nhìn mới rồi mới chụp.
+      const viewport = { width: window.innerWidth, height: window.innerHeight }
+      const svg = rootRef.current?.querySelector<SVGSVGElement>(SVG_TARGETS)
+      if (svg) stage = stageSvg(svg, viewport, paperMode)
+      // Chờ React ẩn nút điều khiển và trình duyệt vẽ xong khung nhìn hoặc lớp phủ rồi mới chụp.
       await new Promise((resolve) => window.setTimeout(resolve, 200))
-      const target = rootRef.current?.querySelector(CAPTURE_TARGETS)
-      const rect = target ? visibleRect(target.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }) : null
+      const canvas = rootRef.current?.querySelector(CANVAS_TARGET)
+      const rect = stage?.rect ?? (canvas ? visibleRect(canvas.getBoundingClientRect(), viewport) : null)
       if (!rect) {
         setExportToast({ kind: 'error', message: msg('Không có sơ đồ nào đang hiện để chụp.') })
         return
       }
-      const saved = await window.nexgraph.exporter.png(projectId, rect, { mode, hiRes: true })
+      const saved = await window.nexgraph.exporter.png(projectId, rect, { mode, hiRes: true, ...(stage ? { scale: stage.scale } : {}) })
       if (saved) setExportToast({ kind: 'info', message: msg('Đã lưu ảnh: {path}', { path: saved }) })
     } catch (err: unknown) {
       setExportToast({ kind: 'error', message: errorMsg(err) })
     } finally {
+      stage?.remove()
       restore?.()
       setCapturing(false)
       setExporting(false)

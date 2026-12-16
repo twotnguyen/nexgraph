@@ -36,21 +36,26 @@ const savedExportDir = (pid: string): string | null => {
   return prefs[exportDirKey(pid)] ?? null
 }
 
+/** Cạnh dài nhất của ảnh xuất ra, tính bằng điểm ảnh: sơ đồ rất dài không được sinh ảnh vượt giới hạn của trình duyệt. */
+const MAX_PNG_SIDE = 12_000
+
 /**
- * PNG của một vùng cửa sổ ở mật độ 2×. Màn hình đã từ 2× trở lên thì `capturePage` là đủ; màn hình thường thì chụp qua
- * DevTools Protocol với `clip.scale`. Không gắn được debugger (DevTools đang mở...) thì dùng ảnh 1× thay vì báo lỗi.
+ * PNG của một vùng cửa sổ ở mật độ 2× cỡ thật của sơ đồ (`shrink` là số lần vùng đó đã bị thu nhỏ). Màn hình đã đủ mật độ
+ * thì `capturePage` là đủ; còn lại chụp qua DevTools Protocol với `clip.scale`. Không gắn được debugger (DevTools đang
+ * mở...) thì dùng ảnh thường thay vì báo lỗi.
  */
-async function captureHiResPng(win: BrowserWindow, rect: Rectangle): Promise<Buffer> {
+async function captureHiResPng(win: BrowserWindow, rect: Rectangle, shrink: number): Promise<Buffer> {
   const density = screen.getDisplayMatching(win.getBounds()).scaleFactor
+  const target = Math.min(2 * shrink, MAX_PNG_SIDE / Math.max(rect.width, rect.height))
   const dbg = win.webContents.debugger
-  if (density < 2 && !dbg.isAttached()) {
+  if (density < target && !dbg.isAttached()) {
     try {
       dbg.attach('1.3')
       try {
         const zoom = win.webContents.getZoomFactor()
         const shot = (await dbg.sendCommand('Page.captureScreenshot', {
           format: 'png',
-          clip: { x: rect.x * zoom, y: rect.y * zoom, width: rect.width * zoom, height: rect.height * zoom, scale: 2 / density }
+          clip: { x: rect.x * zoom, y: rect.y * zoom, width: rect.width * zoom, height: rect.height * zoom, scale: target / density }
         })) as { data: string }
         return Buffer.from(shot.data, 'base64')
       } finally {
@@ -109,16 +114,17 @@ export function registerExportIpc(ctx: IpcContext): void {
     return result
   })
   on('export:push', (pid: string, req: PushRequest) => api().pushGraph(pid, req))
-  on('export:png', async (pid: string, rect?: { x: number; y: number; width: number; height: number }, options?: { mode?: unknown; hiRes?: unknown }) => {
+  on('export:png', async (pid: string, rect?: { x: number; y: number; width: number; height: number }, options?: { mode?: unknown; hiRes?: unknown; scale?: unknown }) => {
     const win = getWindow()
     if (!win) return null
     // Tên tệp gợi ý dựng ở main; `mode` của renderer chỉ được là chữ thường và dấu gạch.
     const mode = typeof options?.mode === 'string' && /^[a-z][a-z-]{0,39}$/.test(options.mode) ? options.mode : null
     const name = mode ? `${basename(await rootOf(pid))}-${mode}.png` : 'nexgraph.png'
     const region = rect && rect.width > 0 && rect.height > 0 ? rect : null
+    const shrink = typeof options?.scale === 'number' && Number.isFinite(options.scale) ? Math.min(20, Math.max(1, options.scale)) : 1
     const png =
       region && options?.hiRes === true
-        ? await captureHiResPng(win, region)
+        ? await captureHiResPng(win, region, shrink)
         : (await (region ? win.webContents.capturePage(region) : win.webContents.capturePage())).toPNG()
     const r = await dialog.showSaveDialog(win, {
       title: 'Lưu ảnh đồ thị',
