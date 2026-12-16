@@ -317,9 +317,9 @@ Mọi endpoint giữ lọc `SourcePolicy` (`keep_file`): mô tả và enum của
 
 | Phép đo | Trước | Sau |
 |---|---|---|
-| Chiều cao vùng vẽ ERD, 1456×819, cây tệp + Trợ lý AI mở | ~430 px (đo bằng ảnh chụp) | PR-2: bốn hàng công cụ gộp còn một; chưa đo bằng app thật |
-| Như trên, mở bảng thông tin | ~430 × 470 px | PR-2: bảng thông tin nổi đè, khung vẽ không đổi cỡ; chưa đo bằng app thật |
-| Như trên, toàn khung | không có | PR-2: có (nút và phím `F`, `Esc` để thoát); chưa đo bằng app thật |
+| Chiều cao vùng vẽ ERD, 1456×819, cây tệp + Trợ lý AI mở | ~430 px (đo bằng ảnh chụp) | Đo bằng app thật 2026-12-17 (`bcd59c89`): **628 px** ở khung nhìn 1456×819 (≈ 592 px nếu đo trên ảnh chụp như cột Trước). Đạt mục tiêu ≥ 560 px |
+| Như trên, mở bảng thông tin | ~430 × 470 px | Đo bằng app thật 2026-12-17: bảng thông tin nổi đè, bề rộng khung vẽ giữ nguyên (778 px), cao 606 px (chú giải xuống dòng lấy 22 px) |
+| Như trên, toàn khung | không có | Đo bằng app thật 2026-12-17: **714 px** ở khung nhìn 1456×819. **Chưa đạt** mục tiêu ≥ 760 px |
 | Bảng Order: hàm ở bảng thông tin (đọc ∪ ghi) / hàng CRUD theo hàm | 13 hàm + 3 dòng chú thích bị tính là "đọc" (`createOrder@237`, `PaymentsService@131,157`) / 13 hàm | PR-1 (đã đo): 13 hàm / 13 hàm, cùng một tập, 0 dòng chú thích |
 | Luồng `signUp`: số ghi | 0 (chỉ mục cũ) · 1 (engine hiện tại, đã đo) | PR-1 (đã đo): 1 |
 | Luồng chạm bảng / cạnh đọc / cạnh ghi | 144/169 · 121 · 108 (engine hiện tại, đã đo) | PR-1 (đã đo): 144/169 · 121 · 108 |
@@ -332,7 +332,7 @@ Mọi endpoint giữ lọc `SourcePolicy` (`keep_file`): mô tả và enum của
 | Ma trận CRUD: xem dòng mã của một ô, đọc bảng nhiều tệp | chi tiết nằm dưới bảng, đường dẫn dài, một trục | PR-4: chi tiết ở bên phải (`Esc` đóng), cột tên tệp ghim, nút Xoay trục, hàm đọc/ghi ở bảng thông tin gộp theo hàm; có test tự động; chưa thử bằng app thật |
 | Luồng: nhận ra endpoint, đọc sơ đồ tuần tự | chỉ tên hàm, sơ đồ cố định | PR-4: method + đường dẫn, lọc theo method, Mở rộng, phóng to/thu nhỏ, tên lifeline 2 dòng; có test tự động; chưa thử bằng app thật |
 | DFD: số hiệu, đổi tên tác nhân, Mermaid mang tên mới | không | PR-4: có test giao diện và test API xuất Mermaid; chưa thử bằng app thật |
-| Xuất PNG, nơi lưu lần đầu | không có PNG ở thẻ này, lần đầu tự ghi vào `.nexgraph` | PR-4: PNG 2× sau `fitView` tạm, lần đầu hỏi thư mục, thông báo có "Đổi thư mục"; có test tự động; ảnh PNG thật và phép đo A2 chưa làm trên app thật |
+| Xuất PNG, nơi lưu lần đầu | không có PNG ở thẻ này, lần đầu tự ghi vào `.nexgraph` | PR-4: PNG 2× sau `fitView` tạm, lần đầu hỏi thư mục, thông báo có "Đổi thư mục"; thử bằng app thật 2026-12-17 (hộp thoại lưu trả lời bằng script): ERD vật lý đúng (1708×1252, đủ sơ đồ, khung nhìn trả về như cũ); **DFD mất nửa dưới, sơ đồ tuần tự bị cắt mép phải và đáy** vì hai góc nhìn này chỉ chụp phần đang hiện trong vùng cuộn |
 
 **Kịch bản dùng thử cuối (bằng app thật, dữ liệu tạm):** mở dự án lập chỉ mục bằng bản cũ → thấy cảnh báo → lập chỉ mục lại → ERD: "Vừa đọc được", chọn Order (không nhảy), mở mã, quay lại (còn nguyên) → Từ điển: thấy enum, sửa mô tả cột `status`, lập chỉ mục lại, mô tả vẫn còn → Chẩn đoán: sao chép tất cả cách sửa của nhóm khoá ngoại thiếu chỉ mục → DFD: tên tiến trình là tên module, đổi "Máy khách HTTP" thành "Khách hàng", xuất Mermaid thấy tên mới → xuất PNG ERD và DOCX tài liệu, mở DOCX bằng Word/LibreOffice.
 
