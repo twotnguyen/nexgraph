@@ -3,11 +3,15 @@ và rebuild trễ (debounce) sau refresh để không làm chậm refresh tăng 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.core.schema.enums import NodeKind
@@ -348,10 +352,22 @@ def test_f3_concurrent_reader_only_sees_complete_generations(tmp_path):
     errors: list[BaseException] = []
     stop = threading.Event()
 
+    def read_pointer() -> str:
+        # Windows: mở `pages.json` đúng lúc `os.replace` đang thay nó trả PermissionError thoáng qua.
+        # Chỉ con trỏ được thử lại; tệp trong thế hệ là bất biến nên mọi lỗi đọc chúng vẫn là lỗi.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                return (out / "pages.json").read_text(encoding="utf-8")
+            except PermissionError:
+                if sys.platform != "win32" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.002)
+
     def reader() -> None:
         while not stop.is_set():
             try:
-                manifest = json.loads((out / "pages.json").read_text(encoding="utf-8"))
+                manifest = json.loads(read_pointer())
                 generation = out / ".pages" / manifest["generation"]
                 for name in ("graph.json", "graph.html", "GRAPH_TREE.html"):
                     assert (generation / name).read_bytes()
@@ -370,7 +386,7 @@ def test_f3_concurrent_reader_only_sees_complete_generations(tmp_path):
         try:
             store = GraphStore(conn)
             for _ in range(6):
-                export_project_pages(store, root, root.name)
+                assert export_project_pages(store, root, root.name) == [], "reader không được làm hỏng lượt công bố"
         finally:
             conn.close()
     finally:
@@ -378,6 +394,61 @@ def test_f3_concurrent_reader_only_sees_complete_generations(tmp_path):
         thread.join(10)
     assert not errors, errors
     assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("target", ["manifest", "top_level"])
+def test_f3_replace_retries_transient_sharing_violation(tmp_path, monkeypatch, target):
+    """F3: trên Windows, người đọc đang mở tệp đích làm `os.replace` bị từ chối trong chốc lát."""
+    import nexgraph_engine.pipeline.pages as pages_mod
+
+    real_replace = os.replace
+    failures = 3
+
+    def busy_replace(src, dest):
+        nonlocal failures
+        if failures:
+            failures -= 1
+            raise PermissionError(13, "Access is denied")
+        real_replace(src, dest)
+
+    monkeypatch.setattr(pages_mod, "_RETRY_REPLACE", True)
+    monkeypatch.setattr(os, "replace", busy_replace)
+    if target == "manifest":
+        pages_mod._write_manifest(tmp_path, "a" * 32, ["graph.json"], stale=False)
+        assert _manifest(tmp_path)["generation"] == "a" * 32
+    else:
+        src = tmp_path / "src.json"
+        src.write_text("new", encoding="utf-8")
+        dest = tmp_path / "graph.json"
+        dest.write_text("old", encoding="utf-8")
+        pages_mod._one_file(src, dest)
+        assert dest.read_text(encoding="utf-8") == "new"
+    assert failures == 0
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_f3_replace_gives_up_and_keeps_old_manifest(tmp_path, monkeypatch, retry):
+    """F3: từ chối kéo dài (hoặc ngoài Windows) vẫn báo lỗi, không đụng manifest cũ, không để lại tệp tạm."""
+    import nexgraph_engine.pipeline.pages as pages_mod
+
+    manifest = tmp_path / "pages.json"
+    manifest.write_text("old", encoding="utf-8")
+    attempts = 0
+
+    def denied(_src, _dest):
+        nonlocal attempts
+        attempts += 1
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(pages_mod, "_RETRY_REPLACE", retry)
+    monkeypatch.setattr(pages_mod, "_REPLACE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(os, "replace", denied)
+    with pytest.raises(PermissionError):
+        pages_mod._write_manifest(tmp_path, "a" * 32, ["graph.json"], stale=False)
+    assert attempts > 1 if retry else attempts == 1
+    assert manifest.read_text(encoding="utf-8") == "old"
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_f3_graphify_stage_missing_tree_keeps_old_pages_and_marks_stale(tmp_path):
