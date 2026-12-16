@@ -14,7 +14,9 @@ from nexgraph_engine.indexing.db.code_links import ensure_table_nodes, link_tabl
 from nexgraph_engine.indexing.db.models import (
     SOURCE_PRECEDENCE,
     DbSchemaExtraction,
+    ParsedColumn,
     ParsedConflict,
+    ParsedEnum,
     ParsedForeignKey,
     ParsedTable,
     make_full_name,
@@ -37,11 +39,13 @@ from nexgraph_engine.indexing.index.discovery import (
 from nexgraph_engine.storage.store.db_store import (
     DbColumnRecord,
     DbConflictRecord,
+    DbEnumRecord,
     DbForeignKeyRecord,
     DbIndexRecord,
     DbStore,
     DbTableRecord,
 )
+from nexgraph_engine.indexing.db.revision import DB_ANALYZER_REVISION
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
 logger = logging.getLogger(__name__)
@@ -185,6 +189,8 @@ def merge_extractions(extractions: Sequence[DbSchemaExtraction]) -> DbSchemaExtr
                 existing.model_name = tbl.model_name
             if not existing.description and tbl.description:
                 existing.description = tbl.description
+            for col in tbl.columns:
+                _supplement_column(existing.get_column(col.name), col)
             # Bổ sung chỉ mục chưa có tên trùng.
             known_idx = {i.name.lower() for i in existing.indexes}
             for idx in tbl.indexes:
@@ -241,7 +247,49 @@ def merge_extractions(extractions: Sequence[DbSchemaExtraction]) -> DbSchemaExtr
                     ),
                 )
             )
+    _merge_enums(merged, extractions)
     return merged
+
+
+def _supplement_column(winner: ParsedColumn | None, other: ParsedColumn) -> None:
+    """Nguồn ưu tiên thấp hơn bổ sung thông tin mà nguồn thắng không có (vd. migration SQL không chứa `///` hay `cuid()`)."""
+    if winner is None:
+        return
+    if not winner.description and other.description:
+        winner.description = other.description
+    if not winner.enum_name and other.enum_name:
+        winner.enum_name = other.enum_name
+    if winner.default_value is None and other.default_value is not None and other.default_origin == "app":
+        winner.default_value, winner.default_origin = other.default_value, "app"
+
+
+def _merge_enums(merged: DbSchemaExtraction, extractions: Sequence[DbSchemaExtraction]) -> None:
+    """Gộp enum theo `(schema, tên)`: nguồn ưu tiên cao thắng; giá trị khác nhau thì ghi xung đột vào các bảng dùng enum."""
+    candidates: list[ParsedEnum] = [e for ext in extractions for e in ext.enums.values()]
+    candidates.sort(key=lambda e: (SOURCE_PRECEDENCE.get(e.source, 99), e.full_name.lower(), e.file or ""))
+    for enum in candidates:
+        key = enum.full_name.lower()
+        prior = merged.enums.get(key)
+        if prior is None:
+            merged.enums[key] = enum
+            continue
+        if prior.source == enum.source or prior.values == enum.values:
+            continue
+        detail = (
+            f"Giá trị enum {prior.name} khác nhau: {', '.join(prior.values) or '∅'} ({prior.source})"
+            f" vs {', '.join(enum.values) or '∅'} ({enum.source})"
+        )
+        for table in merged.tables.values():
+            if any(c.enum_name and c.enum_name.lower() == prior.name.lower() for c in table.columns):
+                table.conflicts.append(ParsedConflict(source=enum.source, file=enum.file, line=enum.line, detail=detail))
+    # Cột của nguồn thắng chưa gắn enum (vd. SQLite không có CREATE TYPE) nhưng kiểu trùng tên một enum đã biết.
+    names = {e.name.lower(): e.name for e in merged.enums.values()}
+    for table in merged.tables.values():
+        for col in table.columns:
+            if col.enum_name is None:
+                base = col.data_type.removesuffix("[]").strip().strip('"').lower()
+                if base in names:
+                    col.enum_name = names[base]
 
 
 def _to_store_records(
@@ -275,6 +323,9 @@ def _to_store_records(
                         is_nullable=c.is_nullable,
                         default_value=c.default_value,
                         order=i,
+                        description=c.description,
+                        enum_name=c.enum_name,
+                        default_origin=c.default_origin or ("db" if c.default_value is not None else None),
                     )
                     for i, c in enumerate(t.columns)
                 ),
@@ -303,6 +354,13 @@ def _to_store_records(
         for fk in merged.foreign_keys
     ]
     return table_recs, fk_recs
+
+
+def _to_enum_records(merged: DbSchemaExtraction) -> list[DbEnumRecord]:
+    return [
+        DbEnumRecord(schema=e.schema, name=e.name, values=tuple(e.values), file=e.file, line=e.line)
+        for _, e in sorted(merged.enums.items())
+    ]
 
 
 def build_database_schema(
@@ -337,19 +395,25 @@ def build_database_schema(
         except Exception as exc:  # noqa: BLE001 — không để lỗi kết nối Postgres làm sập job index
             logger.warning("Không đọc được lược đồ PostgreSQL: %s", type(exc).__name__)
 
+    db_store = DbStore(store.conn)
     if not extractions:
-        DbStore(store.conn).clear()
+        db_store.clear()
+        db_store.set_analyzer_revision(DB_ANALYZER_REVISION)
         return DbBuildSummary()
 
     merged = merge_extractions(extractions)
     if not merged.tables:
-        DbStore(store.conn).clear()
+        db_store.clear()
+        db_store.set_analyzer_revision(DB_ANALYZER_REVISION)
         return DbBuildSummary()
 
     ordered_tables = [merged.tables[k] for k in sorted(merged.tables)]
     node_ids = ensure_table_nodes(store, root, ordered_tables, run_id=run_id)
     code_links = link_tables_to_code(store, root, ordered_tables, node_ids)
     table_recs, fk_recs = _to_store_records(merged, node_ids)
-    n_tables, n_fks = DbStore(store.conn).replace_all(table_recs, fk_recs)
+    n_tables, n_fks = db_store.replace_all(table_recs, fk_recs, _to_enum_records(merged))
+    # Ghi ở cuối, sau khi lược đồ và cạnh mã↔bảng đã dựng xong: refresh tăng dần không chạm tệp CSDL thì không gọi tới đây,
+    # nên chỉ mục cũ vẫn được báo "dựng bằng bộ phân tích cũ" cho tới khi lược đồ thật sự được dựng lại.
+    db_store.set_analyzer_revision(DB_ANALYZER_REVISION)
     n_conflicts = sum(len(t.conflicts) for t in ordered_tables)
     return DbBuildSummary(tables=n_tables, foreign_keys=n_fks, code_links=code_links, conflicts=n_conflicts)

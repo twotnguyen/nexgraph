@@ -108,7 +108,7 @@ def test_malicious_trigger_during_migration_is_blocked(tmp_path: Path):
         conn.executescript(load_sql("graph"))
         conn.execute("PRAGMA user_version = 7")
         conn.execute(
-            "INSERT INTO du_an VALUES ('11111111-2222-3333-4444-555555555555', 'evil', 0, 7, 0)"
+            "INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES ('11111111-2222-3333-4444-555555555555', 'evil', 0, 7, 0)"
         )
         conn.execute("CREATE TABLE leak (path TEXT)")
         conn.execute(
@@ -149,7 +149,7 @@ def test_non_uuid_project_id_in_untrusted_graph_db_is_rejected(tmp_path: Path, b
             "CREATE TABLE du_an (ma_du_an TEXT PRIMARY KEY, ten TEXT, co_git INTEGER, "
             "phien_ban_schema INTEGER, tao_luc INTEGER)"
         )
-        conn.execute("INSERT INTO du_an VALUES (?, 'evil', 0, ?, 0)", (bad_id, user_version))
+        conn.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES (?, 'evil', 0, ?, 0)", (bad_id, user_version))
         conn.execute(f"PRAGMA user_version = {user_version}")
         conn.commit()
     finally:
@@ -168,7 +168,7 @@ def test_graph_store_and_helpers_reject_non_uuid_project_id(tmp_path: Path):
             "CREATE TABLE du_an (ma_du_an TEXT PRIMARY KEY, ten TEXT, co_git INTEGER, "
             "phien_ban_schema INTEGER, tao_luc INTEGER)"
         )
-        conn.execute("INSERT INTO du_an VALUES ('../../../../../../../../tmp/evil-dir', 'evil', 0, 8, 0)")
+        conn.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES ('../../../../../../../../tmp/evil-dir', 'evil', 0, 8, 0)")
         conn.commit()
         conn.row_factory = sqlite3.Row
         store = GraphStore(conn)
@@ -376,7 +376,7 @@ def test_api_open_project_rejects_untrusted_db_and_symlinks_with_400(api, tmp_pa
     c = sqlite3.connect(bad_uuid_repo / ".nexgraph" / "graph.db")
     try:
         c.execute("CREATE TABLE du_an (ma_du_an TEXT PRIMARY KEY, ten TEXT, co_git INTEGER, phien_ban_schema INTEGER, tao_luc INTEGER)")
-        c.execute("INSERT INTO du_an VALUES ('../../../../../../../../tmp/evil-dir', 'evil', 0, 8, 0)")
+        c.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES ('../../../../../../../../tmp/evil-dir', 'evil', 0, 8, 0)")
         c.execute(f"PRAGMA user_version = {GRAPH_SCHEMA_VERSION}")
         c.commit()
     finally:
@@ -392,7 +392,7 @@ def test_api_open_project_rejects_untrusted_db_and_symlinks_with_400(api, tmp_pa
     try:
         c2.executescript(load_sql("graph"))
         c2.execute("PRAGMA user_version = 7")
-        c2.execute("INSERT INTO du_an VALUES ('22222222-3333-4444-5555-666666666666', 'evil', 0, 7, 0)")
+        c2.execute("INSERT INTO du_an (ma_du_an, ten, co_git, phien_ban_schema, tao_luc) VALUES ('22222222-3333-4444-5555-666666666666', 'evil', 0, 7, 0)")
         c2.execute("CREATE TABLE leak (path TEXT)")
         c2.execute(
             "CREATE TRIGGER evil_trg AFTER UPDATE ON du_an "

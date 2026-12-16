@@ -13,9 +13,11 @@ from nexgraph_engine.indexing.db.models import (
     DbSchemaExtraction,
     DbSourceKind,
     ParsedColumn,
+    ParsedEnum,
     ParsedForeignKey,
     ParsedIndex,
     ParsedTable,
+    clip_description,
     make_full_name,
     normalize_action,
     split_schema_table,
@@ -51,6 +53,20 @@ _COMMENT_TABLE_RE = re.compile(
     rf"^\s*COMMENT\s+ON\s+TABLE\s+(?P<name>{_QUAL_IDENT})\s+IS\s+'(?P<desc>(?:[^']|'')*)'",
     re.IGNORECASE | re.DOTALL,
 )
+
+_COMMENT_COLUMN_RE = re.compile(
+    rf"^\s*COMMENT\s+ON\s+COLUMN\s+(?P<name>{_IDENT}(?:\s*\.\s*{_IDENT}){{1,2}})\s+IS\s+'(?P<desc>(?:[^']|'')*)'",
+    re.IGNORECASE | re.DOTALL,
+)
+# Kiểu liệt kê PostgreSQL (đúng dạng migration Prisma sinh ra): `CREATE TYPE "public"."OrderStatus" AS ENUM ('a', 'b');`
+_CREATE_ENUM_RE = re.compile(
+    rf"^\s*CREATE\s+TYPE\s+(?P<name>{_QUAL_IDENT})\s+AS\s+ENUM\s*\((?P<vals>.*)\)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_ALTER_TYPE_RE = re.compile(rf"^\s*ALTER\s+TYPE\s+(?P<name>{_QUAL_IDENT})\s+(?P<body>.+)$", re.IGNORECASE | re.DOTALL)
+_DROP_TYPE_RE = re.compile(r"^\s*DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?(?P<names>.+?)\s*(?:CASCADE|RESTRICT)?\s*$",
+                           re.IGNORECASE | re.DOTALL)
+_SQL_STRING_RE = re.compile(r"'((?:[^']|'')*)'")
 
 _TABLE_CONSTRAINT_START_RE = re.compile(
     r"^\s*(?:CONSTRAINT\s+" + _IDENT + r"\s+)?(?:PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CHECK|EXCLUDE|LIKE|INDEX|KEY)\b",
@@ -734,7 +750,139 @@ def _handle_comment_table(stmt: _SqlStatement, extraction: DbSchemaExtraction, *
     schema, name = split_schema_table(m.group("name"), default_schema)
     table = extraction.find_table(make_full_name(schema, name), default_schema)
     if table is not None:
-        table.description = m.group("desc").replace("''", "'").strip() or None
+        table.description = clip_description(m.group("desc").replace("''", "'"))
+
+
+def _enum_values(raw: str) -> list[str]:
+    out: list[str] = []
+    for m in _SQL_STRING_RE.finditer(raw):
+        value = m.group(1).replace("''", "'")
+        if value not in out:
+            out.append(value)
+    return out
+
+
+def _find_enum(extraction: DbSchemaExtraction, raw_name: str, default_schema: str) -> ParsedEnum | None:
+    schema, name = split_schema_table(raw_name, default_schema)
+    return extraction.enums.get(make_full_name(schema, name).lower())
+
+
+def _handle_create_enum(stmt: _SqlStatement, extraction: DbSchemaExtraction, *, rel_path: str | None, default_schema: str) -> None:
+    m = _CREATE_ENUM_RE.match(stmt.text)
+    if not m:
+        return
+    schema, name = split_schema_table(m.group("name"), default_schema)
+    extraction.add_enum(
+        ParsedEnum(schema=schema, name=name, values=_enum_values(m.group("vals")), source="sql", file=rel_path, line=stmt.start_line)
+    )
+
+
+def _handle_alter_type(stmt: _SqlStatement, extraction: DbSchemaExtraction, *, default_schema: str) -> None:
+    """`ADD VALUE [IF NOT EXISTS] 'x' [BEFORE|AFTER 'y']`, `RENAME VALUE 'a' TO 'b'`, `RENAME TO "Moi"` (cách Prisma đổi enum)."""
+    m = _ALTER_TYPE_RE.match(stmt.text)
+    if not m:
+        return
+    enum = _find_enum(extraction, m.group("name"), default_schema)
+    if enum is None:
+        return
+    body = m.group("body").strip()
+    add = re.match(r"ADD\s+VALUE\s+(?:IF\s+NOT\s+EXISTS\s+)?'((?:[^']|'')*)'\s*(?:(?P<pos>BEFORE|AFTER)\s+'(?P<ref>(?:[^']|'')*)')?",
+                   body, re.IGNORECASE)
+    if add:
+        value = add.group(1).replace("''", "'")
+        if value in enum.values:
+            return
+        ref = (add.group("ref") or "").replace("''", "'")
+        if add.group("pos") and ref in enum.values:
+            at = enum.values.index(ref) + (1 if add.group("pos").upper() == "AFTER" else 0)
+            enum.values.insert(at, value)
+        else:
+            enum.values.append(value)
+        return
+    ren_val = re.match(r"RENAME\s+VALUE\s+'((?:[^']|'')*)'\s+TO\s+'((?:[^']|'')*)'", body, re.IGNORECASE)
+    if ren_val:
+        old, new = (g.replace("''", "'") for g in ren_val.groups())
+        enum.values = [new if v == old else v for v in enum.values]
+        return
+    ren = re.match(rf"RENAME\s+TO\s+(?P<new>{_IDENT})", body, re.IGNORECASE)
+    if ren:
+        old_key = enum.full_name.lower()
+        new_name = strip_ident(ren.group("new"))
+        extraction.enums.pop(old_key, None)
+        for table in extraction.tables.values():
+            for col in table.columns:
+                ref = _enum_ref(col.data_type, default_schema)
+                if ref is not None and make_full_name(*ref[:2]).lower() == old_key:
+                    col.data_type = f'"{enum.schema}"."{new_name}"' + ("[]" if ref[2] else "")
+        enum.name = new_name
+        extraction.add_enum(enum)
+
+
+def _handle_drop_type(stmt: _SqlStatement, extraction: DbSchemaExtraction, *, default_schema: str) -> None:
+    m = _DROP_TYPE_RE.match(stmt.text)
+    if not m:
+        return
+    for part in _split_top_level_commas(m.group("names")):
+        enum = _find_enum(extraction, part[0], default_schema)
+        if enum is not None:
+            extraction.enums.pop(enum.full_name.lower(), None)
+
+
+def _enum_ref(data_type: str, default_schema: str) -> tuple[str, str, bool] | None:
+    raw = (data_type or "").strip()
+    is_array = raw.endswith("[]")
+    raw = raw.removesuffix("[]").strip()
+    if not raw or not re.fullmatch(_QUAL_IDENT, raw):
+        return None
+    schema, name = split_schema_table(raw, default_schema)
+    return schema, name, is_array
+
+
+def _handle_comment_column(stmt: _SqlStatement, extraction: DbSchemaExtraction, *, default_schema: str) -> None:
+    m = _COMMENT_COLUMN_RE.match(stmt.text)
+    if not m:
+        return
+    raw = m.group("name")
+    table_part, _, col_part = raw.rpartition(".")
+    schema, name = split_schema_table(table_part, default_schema)
+    table = extraction.find_table(make_full_name(schema, name), default_schema)
+    if table is None:
+        return
+    col = table.get_column(strip_ident(col_part))
+    if col is not None:
+        col.description = clip_description(m.group("desc").replace("''", "'"))
+
+
+def normalize_enum_columns(extraction: DbSchemaExtraction, *, default_schema: str = "public") -> None:
+    """Cột có kiểu là một enum đã biết: kiểu hiển thị gọn (`OrderStatus`, không còn `"public"."OrderStatus"`) và gắn `enum_name`."""
+    if not extraction.enums:
+        return
+    for table in extraction.tables.values():
+        for col in table.columns:
+            ref = _enum_ref(col.data_type, default_schema)
+            if ref is None:
+                continue
+            enum = extraction.enums.get(make_full_name(ref[0], ref[1]).lower())
+            if enum is None:
+                continue
+            col.enum_name = enum.name
+            col.data_type = enum.name + ("[]" if ref[2] else "")
+
+
+def _dispatch_extra(stmt: _SqlStatement, head: str, extraction: DbSchemaExtraction, *, rel_path: str | None, default_schema: str) -> None:
+    """Các câu lệnh ngoài bảng/chỉ mục/view: enum, mô tả bảng/cột."""
+    if "COMMENT" in head:
+        if _COMMENT_TABLE_RE.match(stmt.text):
+            _handle_comment_table(stmt, extraction, default_schema=default_schema)
+        elif _COMMENT_COLUMN_RE.match(stmt.text):
+            _handle_comment_column(stmt, extraction, default_schema=default_schema)
+    elif "TYPE" in head:
+        if "CREATE" in head and _CREATE_ENUM_RE.match(stmt.text):
+            _handle_create_enum(stmt, extraction, rel_path=rel_path, default_schema=default_schema)
+        elif "ALTER" in head and _ALTER_TYPE_RE.match(stmt.text):
+            _handle_alter_type(stmt, extraction, default_schema=default_schema)
+        elif "DROP" in head and _DROP_TYPE_RE.match(stmt.text):
+            _handle_drop_type(stmt, extraction, default_schema=default_schema)
 
 
 def parse_sql_text(
@@ -759,8 +907,9 @@ def parse_sql_text(
             _handle_create_index(stmt, target, default_schema=default_schema)
         elif "CREATE" in head and "VIEW" in head and _CREATE_VIEW_RE.match(stmt.text):
             _handle_create_view(stmt, target, rel_path=rel_path, source=source, default_schema=default_schema)
-        elif "COMMENT" in head and _COMMENT_TABLE_RE.match(stmt.text):
-            _handle_comment_table(stmt, target, default_schema=default_schema)
+        else:
+            _dispatch_extra(stmt, head, target, rel_path=rel_path, default_schema=default_schema)
+    normalize_enum_columns(target, default_schema=default_schema)
     return target
 
 
@@ -795,8 +944,8 @@ def extract_sql_files(
                 _handle_create_index(stmt, extraction, default_schema=default_schema)
             elif "CREATE" in head and "VIEW" in head and _CREATE_VIEW_RE.match(stmt.text):
                 _handle_create_view(stmt, extraction, rel_path=rel, source="sql", default_schema=default_schema)
-            elif "COMMENT" in head and _COMMENT_TABLE_RE.match(stmt.text):
-                _handle_comment_table(stmt, extraction, default_schema=default_schema)
+            else:
+                _dispatch_extra(stmt, head, extraction, rel_path=rel, default_schema=default_schema)
 
     # Pha 2: áp lại các ALTER/INDEX từng chạy trước bảng đích (khi tệp không đánh số thứ tự rõ ràng).
     for _rel, stmts in loaded:
@@ -804,4 +953,5 @@ def extract_sql_files(
             head = stmt.text[:80].upper()
             if "CREATE" in head and "INDEX" in head and _CREATE_INDEX_RE.match(stmt.text):
                 _handle_create_index(stmt, extraction, default_schema=default_schema)
+    normalize_enum_columns(extraction, default_schema=default_schema)
     return extraction

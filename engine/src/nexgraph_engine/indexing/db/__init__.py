@@ -4,17 +4,21 @@ from nexgraph_engine.indexing.db.models import (
     DbSchemaExtraction,
     ParsedColumn,
     ParsedConflict,
+    ParsedEnum,
     ParsedForeignKey,
     ParsedIndex,
     ParsedTable,
     normalize_action,
 )
+from nexgraph_engine.indexing.db.revision import DB_ANALYZER_REVISION
 
 __all__ = [
+    "DB_ANALYZER_REVISION",
     "DbBuildSummary",
     "DbSchemaExtraction",
     "ParsedColumn",
     "ParsedConflict",
+    "ParsedEnum",
     "ParsedForeignKey",
     "ParsedIndex",
     "ParsedTable",

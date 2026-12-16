@@ -6,8 +6,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-GRAPH_SCHEMA_VERSION = 10
-APP_SCHEMA_VERSION = 4
+GRAPH_SCHEMA_VERSION = 11
+APP_SCHEMA_VERSION = 5
 GLOBAL_SCHEMA_VERSION = 2  # <data_dir>/global.db (W8 + W2.6 HTTP_CALLS)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
 
@@ -103,6 +103,9 @@ def _run_migration_step(conn: sqlite3.Connection, sql_name: Literal["graph", "ap
         _add_config_column(conn)
     if sql_name == "graph" and v == 7:
         _add_image_column(conn)
+    if sql_name == "graph" and v == 10:
+        _add_v11_schema(conn)
+        return
     if sql_name == "graph" and v == 9:
         _add_v10_columns(conn)
         if not all(_has_table(conn, tbl) for tbl in ("nut", "canh", "tham_chieu_chua_phan_giai")):
@@ -156,6 +159,14 @@ def _migrate(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global
             conn.execute("COMMIT")
             conn.execute("PRAGMA foreign_keys = ON")
             fk_disabled = False
+
+        post_from = conn.execute("PRAGMA user_version").fetchone()[0]
+        if run_v9_to_10 and post_from < target:
+            # Các bậc sau v10 (v10 → v11 ...) chạy trong giao dịch thường, khoá ngoại đã bật lại.
+            conn.execute("BEGIN IMMEDIATE")
+            for v in range(conn.execute("PRAGMA user_version").fetchone()[0], target):
+                _run_migration_step(conn, sql_name, v)
+            conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -233,6 +244,45 @@ def _add_v10_columns(conn: sqlite3.Connection) -> None:
         for col, ddl in additions:
             if col not in ky_uc_cols:
                 conn.execute(f"ALTER TABLE ky_uc ADD COLUMN {col} {ddl}")
+
+
+_V11_DB_COT_COLUMNS = (
+    ("mo_ta", "TEXT CHECK (mo_ta IS NULL OR length(mo_ta) <= 2000)"),
+    ("ten_enum", "TEXT CHECK (ten_enum IS NULL OR length(trim(ten_enum)) BETWEEN 1 AND 255)"),
+    ("nguon_mac_dinh", "TEXT CHECK (nguon_mac_dinh IS NULL OR nguon_mac_dinh IN ('db', 'app'))"),
+)
+
+
+def _add_v11_schema(conn: sqlite3.Connection) -> None:
+    """v10 → v11 (luỹ đẳng): phiên bản bộ phân tích CSDL ở `du_an`, mô tả/enum/nguồn mặc định ở `db_cot`, bảng `db_enum`.
+
+    Cột mới để NULL nên chỉ mục cũ được báo "dựng bằng bộ phân tích cũ" cho tới lần lập chỉ mục lại kế tiếp.
+    """
+    du_an_cols = {r[1] for r in conn.execute("PRAGMA table_info(du_an)")}
+    if du_an_cols and "phien_ban_phan_tich_db" not in du_an_cols:
+        conn.execute(
+            "ALTER TABLE du_an ADD COLUMN phien_ban_phan_tich_db INTEGER"
+            " CHECK (phien_ban_phan_tich_db IS NULL OR phien_ban_phan_tich_db >= 1)"
+        )
+    db_cot_cols = {r[1] for r in conn.execute("PRAGMA table_info(db_cot)")}
+    if db_cot_cols:
+        for col, ddl in _V11_DB_COT_COLUMNS:
+            if col not in db_cot_cols:
+                conn.execute(f"ALTER TABLE db_cot ADD COLUMN {col} {ddl}")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS db_enum ("
+        "ma_enum INTEGER PRIMARY KEY, "
+        "schema_ten TEXT NOT NULL DEFAULT 'public' CHECK (length(trim(schema_ten)) BETWEEN 1 AND 128), "
+        "ten TEXT NOT NULL CHECK (length(trim(ten)) BETWEEN 1 AND 255), "
+        "gia_tri_json TEXT NOT NULL CHECK (json_valid(gia_tri_json) AND json_type(gia_tri_json) = 'array'), "
+        "ma_tep INTEGER REFERENCES tep (ma_tep) ON DELETE CASCADE, "
+        "dong_bat_dau INTEGER CHECK (dong_bat_dau IS NULL OR dong_bat_dau >= 1), "
+        "UNIQUE (schema_ten, ten))"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_db_enum_tep ON db_enum (ma_tep)")
+    if du_an_cols:
+        conn.execute("UPDATE du_an SET phien_ban_schema = 11")
+    conn.execute("PRAGMA user_version = 11")
 
 
 def _create_schema(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"]) -> None:

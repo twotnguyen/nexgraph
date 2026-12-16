@@ -10,9 +10,11 @@ from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError
 from nexgraph_engine.indexing.db.models import (
     DbSchemaExtraction,
     ParsedColumn,
+    ParsedEnum,
     ParsedForeignKey,
     ParsedIndex,
     ParsedTable,
+    clip_description,
     make_full_name,
     normalize_action,
 )
@@ -38,6 +40,11 @@ _MODEL_SCHEMA_RE = re.compile(r'@@schema\(\s*"([^"]+)"\s*\)')
 _MODEL_ID_RE = re.compile(r"@@id\(\s*\[([^\]]+)\]")
 _MODEL_UNIQUE_RE = re.compile(r"@@unique\(\s*\[([^\]]+)\](?:[^)]*map\s*:\s*\"([^\"]+)\")?")
 _MODEL_INDEX_RE = re.compile(r"@@index\(\s*\[([^\]]+)\](?:[^)]*map\s*:\s*\"([^\"]+)\")?")
+_ENUM_VALUE_RE = re.compile(r'^\s*(?P<name>[A-Za-z_]\w*)\s*(?P<attrs>@.*)?$')
+# Mặc định do Prisma Client sinh lúc ghi (không nằm trong CSDL): `@default(cuid())`, `@default(uuid(7))`, `@updatedAt`.
+_APP_DEFAULT_FUNCS = frozenset({"cuid", "uuid", "nanoid", "ulid"})
+_DEFAULT_FUNC_RE = re.compile(r"^\s*(?P<fn>[A-Za-z_]\w*)\s*\(")
+_UPDATED_AT_RE = re.compile(r"@updatedAt\b")
 
 
 @dataclass
@@ -68,6 +75,7 @@ class _PrismaModelDraft:
     composite_pk: list[str] = field(default_factory=list)
     composite_uniques: list[tuple[list[str], str | None]] = field(default_factory=list)
     relations: list[_PrismaRelationSpec] = field(default_factory=list)
+    description: str | None = None
 
 
 def _strip_line_comment(line: str) -> str:
@@ -81,6 +89,30 @@ def _strip_line_comment(line: str) -> str:
             return line[:i]
         i += 1
     return line
+
+
+def _doc_comment_above(lines: Sequence[str], index: int) -> str | None:
+    """Gộp các dòng `///` liền ngay trên dòng `index` (0-based) thành mô tả; `//` thường không phải mô tả."""
+    parts: list[str] = []
+    j = index - 1
+    while j >= 0:
+        stripped = lines[j].strip()
+        if not stripped.startswith("///"):
+            break
+        parts.append(stripped[3:].strip())
+        j -= 1
+    if not parts:
+        return None
+    return clip_description(" ".join(reversed(parts)))
+
+
+def _default_origin(default_val: str | None, attrs: str) -> str | None:
+    if _UPDATED_AT_RE.search(attrs):
+        return "app"
+    if default_val is None:
+        return None
+    fn = _DEFAULT_FUNC_RE.match(default_val)
+    return "app" if fn is not None and fn.group("fn") in _APP_DEFAULT_FUNCS else "db"
 
 
 def _extract_balanced_call(text: str, marker: str) -> str | None:
@@ -113,8 +145,8 @@ def _parse_id_list(raw: str) -> list[str]:
     return out
 
 
-def _parse_prisma_blocks(text: str, rel_path: str | None) -> tuple[set[str], list[_PrismaModelDraft]]:
-    enums: set[str] = set()
+def _parse_prisma_blocks(text: str, rel_path: str | None) -> tuple[list[ParsedEnum], list[_PrismaModelDraft]]:
+    enums: list[ParsedEnum] = []
     drafts: list[_PrismaModelDraft] = []
     lines = text.splitlines()
     idx = 0
@@ -138,19 +170,47 @@ def _parse_prisma_blocks(text: str, rel_path: str | None) -> tuple[set[str], lis
             idx += 1
         end_line = idx
         if block_kind == "enum":
-            enums.add(block_name)
+            enums.append(_parse_enum_body(block_name, body_lines, rel_path=rel_path, line_start=start_line))
         elif block_kind in ("model", "view"):
-            drafts.append(
-                _parse_model_body(
-                    block_name,
-                    "view" if block_kind == "view" else "table",
-                    body_lines,
-                    rel_path=rel_path,
-                    line_start=start_line,
-                    line_end=end_line,
-                )
+            draft = _parse_model_body(
+                block_name,
+                "view" if block_kind == "view" else "table",
+                body_lines,
+                rel_path=rel_path,
+                line_start=start_line,
+                line_end=end_line,
+                raw_lines=lines,
             )
+            draft.description = _doc_comment_above(lines, start_line - 1)
+            drafts.append(draft)
     return enums, drafts
+
+
+def _parse_enum_body(
+    name: str, body_lines: list[tuple[int, str]], *, rel_path: str | None, line_start: int
+) -> ParsedEnum:
+    """`enum OrderStatus { pending  paid @map("PAID")  @@map("order_status") }` → giá trị lưu trong CSDL, giữ thứ tự."""
+    enum = ParsedEnum(schema="public", name=name, source="prisma", file=rel_path, line=line_start, model_name=name)
+    for _lineno, line in body_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("@@"):
+            m_map = _MODEL_MAP_RE.search(stripped)
+            if m_map:
+                enum.name = m_map.group(1)
+            m_schema = _MODEL_SCHEMA_RE.search(stripped)
+            if m_schema:
+                enum.schema = m_schema.group(1)
+            continue
+        m_val = _ENUM_VALUE_RE.match(stripped)
+        if not m_val:
+            continue
+        map_m = _MAP_ATTR_RE.search(m_val.group("attrs") or "")
+        value = map_m.group(1) if map_m else m_val.group("name")
+        if value not in enum.values:
+            enum.values.append(value)
+    return enum
 
 
 def _parse_model_body(
@@ -161,6 +221,7 @@ def _parse_model_body(
     rel_path: str | None,
     line_start: int,
     line_end: int,
+    raw_lines: Sequence[str] = (),
 ) -> _PrismaModelDraft:
     draft = _PrismaModelDraft(
         model_name=model_name,
@@ -218,6 +279,9 @@ def _parse_model_body(
         else:
             data_type = f"{ftype.lower()}[]" if fmod == "[]" else ftype.lower()
         default_val = _extract_balanced_call(attrs, "@default(")
+        default_origin = _default_origin(default_val, attrs)
+        if default_val is None and default_origin == "app":
+            default_val = "@updatedAt"
         is_pk = bool(re.search(r"@id\b", attrs))
         is_unique = bool(re.search(r"@unique\b", attrs))
         is_nullable = fmod == "?" and not is_pk
@@ -231,6 +295,9 @@ def _parse_model_body(
                 is_nullable=is_nullable,
                 default_value=default_val,
                 order=len(draft.columns),
+                description=_doc_comment_above(raw_lines, lineno - 1) if raw_lines else None,
+                enum_name=ftype if ftype not in _PRISMA_SCALARS else None,
+                default_origin=default_origin,  # type: ignore[arg-type]
             )
         )
     return draft
@@ -261,9 +328,15 @@ def _apply_model_attribute(attr: str, draft: _PrismaModelDraft) -> None:
             draft.indexes.append(ParsedIndex(name=idx_name, columns=cols, is_unique=False))
 
 
-def _finalize_prisma_drafts(enums: set[str], drafts: list[_PrismaModelDraft]) -> DbSchemaExtraction:
+def _finalize_prisma_drafts(enum_list: list[ParsedEnum], drafts: list[_PrismaModelDraft]) -> DbSchemaExtraction:
     extraction = DbSchemaExtraction()
     model_names = {d.model_name for d in drafts}
+    # Tên enum theo cách khai báo trong `.prisma` (kiểu trường dùng tên này, không dùng tên `@@map`).
+    enum_by_type: dict[str, ParsedEnum] = {}
+    for enum in enum_list:
+        extraction.add_enum(enum)
+        enum_by_type[enum.model_name or enum.name] = enum
+    enums: set[str] = set(enum_by_type)
     by_model: dict[str, tuple[_PrismaModelDraft, ParsedTable]] = {}
 
     for draft in drafts:
@@ -273,6 +346,9 @@ def _finalize_prisma_drafts(enums: set[str], drafts: list[_PrismaModelDraft]) ->
             base_type = col.data_type.rstrip("[]")
             if base_type in {m.lower() for m in model_names} and base_type not in {e.lower() for e in enums}:
                 continue
+            if col.enum_name is not None:
+                parsed_enum = enum_by_type.get(col.enum_name)
+                col.enum_name = parsed_enum.name if parsed_enum is not None else None
             col.order = len(kept_cols)
             kept_cols.append(col)
 
@@ -284,6 +360,7 @@ def _finalize_prisma_drafts(enums: set[str], drafts: list[_PrismaModelDraft]) ->
             file=draft.file,
             line_start=draft.line_start,
             line_end=draft.line_end,
+            description=draft.description,
             model_name=draft.model_name,
             columns=kept_cols,
         )
@@ -340,11 +417,11 @@ def _finalize_prisma_drafts(enums: set[str], drafts: list[_PrismaModelDraft]) ->
 
 def parse_prisma_texts(files: Sequence[tuple[str | None, str]]) -> DbSchemaExtraction:
     """Phân tích một hoặc nhiều nội dung `.prisma` gộp chung ngữ cảnh model/enum."""
-    enums: set[str] = set()
+    enums: list[ParsedEnum] = []
     drafts: list[_PrismaModelDraft] = []
     for rel_path, text in files:
         file_enums, file_drafts = _parse_prisma_blocks(text, rel_path)
-        enums.update(file_enums)
+        enums.extend(file_enums)
         drafts.extend(file_drafts)
     return _finalize_prisma_drafts(enums, drafts)
 

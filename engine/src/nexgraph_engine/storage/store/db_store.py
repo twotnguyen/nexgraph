@@ -1,4 +1,4 @@
-"""Lớp đọc/ghi chuẩn hoá cho 4 bảng lược đồ CSDL (v9): db_bang, db_cot, db_khoa_ngoai, db_chi_muc."""
+"""Lớp đọc/ghi chuẩn hoá cho các bảng lược đồ CSDL: db_bang, db_cot, db_khoa_ngoai, db_chi_muc (v9), db_enum (v11)."""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,22 @@ class DbColumnRecord:
     default_value: str | None = None
     order: int = 0
     pk: int | None = None
+    description: str | None = None
+    enum_name: str | None = None
+    default_origin: str | None = None  # 'db' | 'app'
+
+
+@dataclass(frozen=True)
+class DbEnumRecord:
+    schema: str
+    name: str
+    values: tuple[str, ...] = ()
+    file: str | None = None
+    line: int | None = None
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.schema}.{self.name}"
 
 
 @dataclass(frozen=True)
@@ -71,6 +87,7 @@ class DbForeignKeyRecord:
 class DbSchemaSnapshot:
     tables: list[DbTableRecord] = field(default_factory=list)
     foreign_keys: list[DbForeignKeyRecord] = field(default_factory=list)
+    enums: list[DbEnumRecord] = field(default_factory=list)
 
 
 def table_contract_id(full_name: str) -> str:
@@ -89,6 +106,15 @@ class DbStore:
 
     def clear(self) -> None:
         self.conn.execute("DELETE FROM db_bang")
+        self.conn.execute("DELETE FROM db_enum")
+
+    def set_analyzer_revision(self, revision: int) -> None:
+        """Ghi phiên bản bộ phân tích đã dựng lược đồ `db_*` hiện có (A1: báo chỉ mục dựng bằng bộ phân tích cũ)."""
+        self.conn.execute("UPDATE du_an SET phien_ban_phan_tich_db = ?", (int(revision),))
+
+    def analyzer_revision(self) -> int | None:
+        row = self.conn.execute("SELECT phien_ban_phan_tich_db FROM du_an LIMIT 1").fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else None
 
     def table_count(self) -> int:
         row = self.conn.execute("SELECT count(*) FROM db_bang").fetchone()
@@ -116,8 +142,9 @@ class DbStore:
         self,
         tables: Sequence[DbTableRecord],
         foreign_keys: Sequence[DbForeignKeyRecord],
+        enums: Sequence[DbEnumRecord] = (),
     ) -> tuple[int, int]:
-        """Thay toàn bộ dữ liệu 4 bảng `db_*` trong giao dịch hiện tại; trả `(so_bang, so_fk)`."""
+        """Thay toàn bộ dữ liệu các bảng `db_*` trong giao dịch hiện tại; trả `(so_bang, so_fk)`."""
         self.clear()
         file_cache: dict[str, int | None] = {}
         node_cache: dict[str, int | None] = {}
@@ -173,7 +200,8 @@ class DbStore:
                 seen_cols.add(col.name)
                 col_cur = self.conn.execute(
                     "INSERT INTO db_cot (ma_bang, ten_cot, kieu_du_lieu, is_pk, is_fk, is_unique,"
-                    " is_nullable, mac_dinh, thu_tu) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " is_nullable, mac_dinh, thu_tu, mo_ta, ten_enum, nguon_mac_dinh)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         table_pk,
                         col.name[:255],
@@ -184,6 +212,9 @@ class DbStore:
                         int(bool(col.is_nullable)),
                         col.default_value,
                         max(0, col.order if col.order >= 0 else idx_order),
+                        (col.description or "")[:2000] or None,
+                        (col.enum_name or "").strip()[:255] or None,
+                        col.default_origin if col.default_origin in ("db", "app") else None,
                     ),
                 )
                 assert col_cur.lastrowid is not None
@@ -203,6 +234,23 @@ class DbStore:
                         json.dumps(list(idx.columns), ensure_ascii=False),
                     ),
                 )
+
+        seen_enums: set[tuple[str, str]] = set()
+        for enum in enums:
+            key = (enum.schema[:128].lower(), enum.name[:255].lower())
+            if not enum.name.strip() or key in seen_enums:
+                continue
+            seen_enums.add(key)
+            self.conn.execute(
+                "INSERT INTO db_enum (schema_ten, ten, gia_tri_json, ma_tep, dong_bat_dau) VALUES (?, ?, ?, ?, ?)",
+                (
+                    enum.schema[:128] or "public",
+                    enum.name[:255],
+                    json.dumps(list(enum.values), ensure_ascii=False),
+                    self._file_pk(enum.file, file_cache),
+                    enum.line if enum.line and enum.line >= 1 else None,
+                ),
+            )
 
         inserted_fks = 0
         seen_fks: set[tuple[int, int, str, str | None]] = set()
@@ -266,6 +314,9 @@ class DbStore:
                     is_nullable=bool(r["is_nullable"]),
                     default_value=r["mac_dinh"],
                     order=int(r["thu_tu"]),
+                    description=r["mo_ta"],
+                    enum_name=r["ten_enum"],
+                    default_origin=r["nguon_mac_dinh"],
                 )
             )
 
@@ -339,4 +390,19 @@ class DbStore:
             )
             for r in fk_rows
         ]
-        return DbSchemaSnapshot(tables=tables, foreign_keys=foreign_keys)
+        enums: list[DbEnumRecord] = []
+        for r in self.conn.execute(
+            "SELECT e.*, t.duong_dan_tuong_doi AS tep_path FROM db_enum e"
+            " LEFT JOIN tep t ON t.ma_tep = e.ma_tep ORDER BY e.schema_ten, e.ten"
+        ).fetchall():
+            raw_vals = json.loads(r["gia_tri_json"]) if r["gia_tri_json"] else []
+            enums.append(
+                DbEnumRecord(
+                    schema=r["schema_ten"],
+                    name=r["ten"],
+                    values=tuple(str(v) for v in raw_vals if isinstance(v, str)),
+                    file=r["tep_path"],
+                    line=r["dong_bat_dau"],
+                )
+            )
+        return DbSchemaSnapshot(tables=tables, foreign_keys=foreign_keys, enums=enums)

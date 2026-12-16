@@ -13,7 +13,7 @@ from nexgraph_engine.analysis.db.conceptual import build_conceptual_model
 from nexgraph_engine.analysis.db.crud_matrix import CrudGroup, get_crud_matrix
 from nexgraph_engine.analysis.db.dependency import build_dependency_order
 from nexgraph_engine.analysis.db.dfd import build_dfd, build_dfd_process
-from nexgraph_engine.analysis.db.dictionary import build_data_dictionary
+from nexgraph_engine.analysis.db.dictionary import apply_annotations, build_data_dictionary
 from nexgraph_engine.analysis.db.service import (
     ProtectedTableError,
     get_db_diagnostics,
@@ -21,6 +21,7 @@ from nexgraph_engine.analysis.db.service import (
     get_table_usage,
 )
 from nexgraph_engine.analysis.export.db_crud_csv import export_crud_csv
+from nexgraph_engine.analysis.export.db_docx import export_db_docx
 from nexgraph_engine.analysis.export.db_flow_mermaid import export_flow_mermaid, render_dfd_mermaid, render_sequence_mermaid
 from nexgraph_engine.analysis.export.db_html import DbExportFormat, DbExportTheme, export_db_schema
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
@@ -43,6 +44,40 @@ class DbExportBody(BaseModel):
     # Chỉ dùng cho `mermaid-dfd`: mức DFD (0 ngữ cảnh, 1 theo khối, 2 chia nhỏ một tiến trình) và tiến trình của mức 2.
     dfd_level: int = 1
     process_id: str | None = None
+
+
+class DbAnnotationBody(BaseModel):
+    kind: str
+    key: str
+    value: str
+
+
+def _require_project(request: Request, project_id: str) -> Any:
+    registry = request.app.state.services.registry
+    if registry.get(project_id) is None:
+        raise ApiError(404, "unknown_project", f"Không có dự án {project_id}")
+    return registry
+
+
+@router.get("/annotations")
+def database_annotations(project_id: str, request: Request) -> list[dict]:
+    """Chú thích người dùng tự nhập (mô tả cột/bảng, nhãn quan hệ, tên DFD); lưu ở app.db nên không cần đồ thị đã dựng."""
+    registry = _require_project(request, project_id)
+    if for_model(request):
+        raise protected_source()
+    return registry.db_annotations(project_id)
+
+
+@router.put("/annotations")
+def database_set_annotation(project_id: str, request: Request, body: DbAnnotationBody) -> list[dict]:
+    """Ghi một chú thích (giá trị rỗng = xoá), trả toàn bộ chú thích của dự án. Chỉ người dùng ghi, mô hình AI không được."""
+    registry = _require_project(request, project_id)
+    if for_model(request):
+        raise protected_source()
+    try:
+        return registry.set_db_annotation(project_id, body.kind, body.key, body.value)
+    except ValueError as exc:
+        raise ApiError(400, "bad_param", str(exc)) from exc
 
 
 @router.get("/schema")
@@ -104,7 +139,7 @@ def database_access_flow(project_id: str, flow_id: int, request: Request, full: 
 
 
 def _dfd_at(store: Any, root: Path, keep: Callable[[str], bool] | None, level: int, process: str | None) -> dict:
-    """DFD ở mức `level`: 0 ngữ cảnh, 1 theo khối kiến trúc, 2 chia nhỏ tiến trình `process` thành các điểm vào."""
+    """DFD ở mức `level`: 0 ngữ cảnh, 1 theo module tính năng, 2 chia nhỏ tiến trình `process` thành các điểm vào."""
     if level not in (0, 1, 2):
         raise ApiError(400, "bad_param", "level phải là 0, 1 hoặc 2")
     if level == 2:
@@ -123,7 +158,7 @@ def _dfd_at(store: Any, root: Path, keep: Callable[[str], bool] | None, level: i
 def database_dfd(project_id: str, request: Request, level: int = 1, process: str | None = None) -> dict:
     """Sơ đồ luồng dữ liệu (DFD): tác nhân ngoài → tiến trình (khối kiến trúc) → kho dữ liệu, suy ra từ các luồng chạm bảng.
 
-    `level`: 0 ngữ cảnh (cả hệ thống và CSDL), 1 mặc định (theo khối kiến trúc), 2 chia nhỏ tiến trình `process` thành điểm vào."""
+    `level`: 0 ngữ cảnh (cả hệ thống và CSDL), 1 mặc định (theo module tính năng), 2 chia nhỏ tiến trình `process` thành điểm vào."""
     with open_store(request, project_id) as (store, info):
         keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
         return _dfd_at(store, info.path, keep, level, process)
@@ -183,6 +218,17 @@ def database_export_html(project_id: str, request: Request, body: DbExportBody) 
             except Exception as exc:
                 raise ApiError(500, "export_failed", f"Xuất {body.format} thất bại: {type(exc).__name__}: {exc}") from exc
         schema = get_db_schema(store, info.path, keep_file=keep)
+        if body.format in ("markdown", "docx") and keep is None:
+            # Tài liệu xuất cho người dùng dùng mô tả họ đã tự nhập.
+            schema = apply_annotations(schema, request.app.state.services.registry.db_annotations(project_id))
+        if body.format == "docx":
+            if out_dir is None:
+                raise ApiError(400, "bad_param", "Thiếu out_dir: docx chỉ xuất ra tệp")
+            try:
+                diagnostics = get_db_diagnostics(store, info.path, keep_file=keep)
+                return export_db_docx(schema, diagnostics, info.name, out_dir=out_dir, lang=body.lang)
+            except Exception as exc:
+                raise ApiError(500, "export_failed", f"Xuất tài liệu CSDL (docx) thất bại: {type(exc).__name__}: {exc}") from exc
         try:
             return export_db_schema(schema, info.name, fmt=body.format, theme=body.theme, out_dir=out_dir, lang=body.lang)
         except Exception as exc:

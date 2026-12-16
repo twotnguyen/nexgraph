@@ -25,6 +25,11 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 NEXGRAPH_DIR = ".nexgraph"
 logger = logging.getLogger(__name__)
 
+# Loại chú thích người dùng tự nhập cho thẻ Cơ sở dữ liệu (khớp CHECK của `chu_thich_db.loai`).
+DB_ANNOTATION_KINDS = ("column_desc", "table_desc", "relation_label", "dfd_label", "dfd_actor")
+DB_ANNOTATION_MAX_KEY = 512
+DB_ANNOTATION_MAX_VALUE = 2000
+
 
 class ProjectPathError(ValueError):
     """Đường dẫn không phải một thư mục tồn tại."""
@@ -155,6 +160,44 @@ class ProjectRegistry:
         finally:
             conn.close()
         return self.ai_settings(project_id)
+
+    # --- chú thích của thẻ Cơ sở dữ liệu (app.db v5) --------------------------------
+    def db_annotations(self, project_id: str) -> list[dict]:
+        conn = open_app_db(self._app_db, read_only=True)
+        try:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 5:
+                return []  # kho AppData cũ mở chỉ đọc trước khi desktop nâng cấp
+            rows = conn.execute(
+                "SELECT loai, khoa, gia_tri, cap_nhat_luc FROM chu_thich_db WHERE ma_du_an = ? ORDER BY loai, khoa",
+                (project_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [{"kind": r["loai"], "key": r["khoa"], "value": r["gia_tri"], "updated_at": r["cap_nhat_luc"]} for r in rows]
+
+    def set_db_annotation(self, project_id: str, kind: str, key: str, value: str) -> list[dict]:
+        """Ghi một chú thích; giá trị rỗng = xoá. Ném `ValueError` khi loại, khoá hoặc độ dài không hợp lệ."""
+        if kind not in DB_ANNOTATION_KINDS:
+            raise ValueError(f"Loại chú thích không hợp lệ: {kind!r}")
+        key, value = key.strip(), value.strip()
+        if not 0 < len(key) <= DB_ANNOTATION_MAX_KEY:
+            raise ValueError(f"Khoá chú thích phải dài 1 đến {DB_ANNOTATION_MAX_KEY} ký tự")
+        if len(value) > DB_ANNOTATION_MAX_VALUE:
+            raise ValueError(f"Chú thích dài quá {DB_ANNOTATION_MAX_VALUE} ký tự")
+        conn = self._conn()
+        try:
+            if value:
+                conn.execute(
+                    "INSERT INTO chu_thich_db (ma_du_an, loai, khoa, gia_tri, cap_nhat_luc) VALUES (?, ?, ?, ?, ?)"
+                    " ON CONFLICT (ma_du_an, loai, khoa) DO UPDATE SET gia_tri = excluded.gia_tri, cap_nhat_luc = excluded.cap_nhat_luc",
+                    (project_id, kind, key, value, int(time.time())),
+                )
+            else:
+                conn.execute("DELETE FROM chu_thich_db WHERE ma_du_an = ? AND loai = ? AND khoa = ?", (project_id, kind, key))
+            conn.commit()
+        finally:
+            conn.close()
+        return self.db_annotations(project_id)
 
     # --- nội bộ -------------------------------------------------------------------
     def _conn(self) -> sqlite3.Connection:

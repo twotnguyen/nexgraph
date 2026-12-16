@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from nexgraph_engine.analysis.export.db_docs import render_db_markdown
 
-DbExportFormat = Literal["html", "svg", "mermaid", "sql", "markdown", "csv", "mermaid-seq", "mermaid-dfd"]
+DbExportFormat = Literal["html", "svg", "mermaid", "sql", "markdown", "csv", "mermaid-seq", "mermaid-dfd", "docx"]
 DbExportTheme = Literal["light", "dark"]
 
 _FONT_SANS = "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
@@ -665,6 +665,9 @@ def export_db_schema(
     if fmt == "csv":
         # CSV là của Ma trận CRUD (cần dữ liệu ma trận, không phải lược đồ): đi qua `export_crud_csv`, không qua hàm này.
         raise ValueError("csv chỉ dành cho Ma trận CRUD")
+    if fmt == "docx":
+        # DOCX là tệp nhị phân và cần thêm chẩn đoán: đi qua `export_db_docx`, không qua hàm này.
+        raise ValueError("docx đi qua export_db_docx")
     if fmt in ("mermaid-seq", "mermaid-dfd"):
         # Sequence/DFD cần dữ liệu luồng (không phải lược đồ): đi qua `export_flow_mermaid`, không qua hàm này.
         raise ValueError(f"{fmt} chỉ dành cho Luồng truy cập dữ liệu và DFD")

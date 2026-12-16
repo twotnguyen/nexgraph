@@ -8,9 +8,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from nexgraph_engine.analysis.db.fixes import missing_fk_index_fix, missing_primary_key_fix
 from nexgraph_engine.analysis.db.normalization import normalization_hints
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
+from nexgraph_engine.indexing.db.revision import DB_ANALYZER_REVISION
 from nexgraph_engine.storage.store.db_store import (
+    DbEnumRecord,
     DbForeignKeyRecord,
     DbSchemaSnapshot,
     DbStore,
@@ -62,7 +65,18 @@ def _filter_snapshot(
     return tables, fks
 
 
-def _serialize_table(tbl: DbTableRecord, cascade_in_tables: set[str]) -> dict[str, Any]:
+def _descriptions_hidden(store: GraphStore, keep_file: Callable[[str], bool] | None) -> bool:
+    """Mô tả cột/bảng và giá trị enum được gộp từ nhiều tệp (`///` của `.prisma` vào bảng đọc từ migration `.sql`), nên lọc
+    theo tệp của bảng là chưa đủ: với mô hình AI, chỉ cần một tệp lược đồ bị chặn là ẩn toàn bộ mô tả."""
+    if keep_file is None:
+        return False
+    rows = store.conn.execute(
+        "SELECT duong_dan_tuong_doi FROM tep WHERE duong_dan_tuong_doi LIKE '%.prisma' OR duong_dan_tuong_doi LIKE '%.sql'"
+    ).fetchall()
+    return any(not keep_file(str(r[0])) for r in rows)
+
+
+def _serialize_table(tbl: DbTableRecord, cascade_in_tables: set[str], *, hide_descriptions: bool = False) -> dict[str, Any]:
     return {
         "id": table_contract_id(tbl.full_name),
         "node_id": tbl.node_id,
@@ -74,7 +88,7 @@ def _serialize_table(tbl: DbTableRecord, cascade_in_tables: set[str]) -> dict[st
         "file": tbl.file,
         "line_start": tbl.line_start,
         "line_end": tbl.line_end,
-        "description": tbl.description,
+        "description": None if hide_descriptions else tbl.description,
         "columns": [
             {
                 "id": column_contract_id(tbl.full_name, c.name),
@@ -85,7 +99,10 @@ def _serialize_table(tbl: DbTableRecord, cascade_in_tables: set[str]) -> dict[st
                 "is_unique": c.is_unique,
                 "is_nullable": c.is_nullable,
                 "default_value": c.default_value,
+                "default_origin": c.default_origin,
                 "order": c.order,
+                "description": None if hide_descriptions else c.description,
+                "enum": c.enum_name,
             }
             for c in tbl.columns
         ],
@@ -95,6 +112,31 @@ def _serialize_table(tbl: DbTableRecord, cascade_in_tables: set[str]) -> dict[st
         ],
         "has_cascade_in": tbl.full_name in cascade_in_tables,
     }
+
+
+def _enum_allowed(enum: DbEnumRecord, keep_file: Callable[[str], bool] | None) -> bool:
+    return keep_file is None or enum.file is None or keep_file(enum.file)
+
+
+def _serialize_enum(enum: DbEnumRecord) -> dict[str, Any]:
+    return {
+        "id": f"enum:{enum.full_name}",
+        "schema": enum.schema,
+        "name": enum.name,
+        "values": list(enum.values),
+        "file": enum.file,
+        "line": enum.line,
+    }
+
+
+# E9: cột cho thấy ứng dụng xoá mềm (đặt cờ/thời điểm thay vì DELETE), nên ON DELETE chỉ áp dụng khi xoá thật.
+_SOFT_DELETE_COLUMNS = frozenset({
+    "deletedat", "deleted_at", "isdeleted", "is_deleted", "deleted", "deletedon", "deleted_on", "archivedat", "archived_at",
+})
+
+
+def soft_delete_columns(tbl: DbTableRecord) -> list[str]:
+    return [c.name for c in tbl.columns if c.name.lower() in _SOFT_DELETE_COLUMNS]
 
 
 def _serialize_relation(fk: DbForeignKeyRecord, seen_ids: dict[str, int]) -> dict[str, Any]:
@@ -197,18 +239,28 @@ def get_db_schema(
 
     cascade_in = {fk.source_table for fk in fks if fk.on_delete == "CASCADE"}
     seen_rel_ids: dict[str, int] = {}
-    ser_tables = [_serialize_table(t, cascade_in) for t in tables]
+    hide = _descriptions_hidden(store, keep_file)
+    ser_tables = [_serialize_table(t, cascade_in, hide_descriptions=hide) for t in tables]
     ser_rels = [_serialize_relation(fk, seen_rel_ids) for fk in fks]
 
     schema_set = {t.schema for t in tables}
     schemas = (["public"] if "public" in schema_set else []) + sorted(s for s in schema_set if s != "public")
     sources = [s for s in _SOURCE_ORDER if any(t.source == s for t in tables)]
+    built = db_store.analyzer_revision()
 
     return {
         "status": status,
         "schemas": schemas,
         "tables": ser_tables,
         "relations": ser_rels,
+        "enums": [_serialize_enum(e) for e in snap.enums if _enum_allowed(e, keep_file)],
+        # A1: chỉ mục dựng bằng bộ phân tích cũ (hoặc trước khi có phiên bản) thì giao diện mời lập chỉ mục lại.
+        # Không có bảng nào và cũng chưa từng dựng thì không coi là cũ (dự án không có CSDL).
+        "analyzer": {
+            "built": built,
+            "current": DB_ANALYZER_REVISION,
+            "outdated": raw_count > 0 and (built is None or built < DB_ANALYZER_REVISION),
+        },
         "stats": {
             "tables": sum(1 for t in tables if t.kind != "view"),
             "views": sum(1 for t in tables if t.kind == "view"),
@@ -313,6 +365,9 @@ def _collect_table_code_refs(
         " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
         " LEFT JOIN tep t ON t.ma_tep = ns.ma_tep"
         " WHERE nd.id_nut = ? AND c.loai_canh = 'REFERENCES'"
+        # Cùng tập loại cạnh với Ma trận CRUD và Luồng truy cập (do `indexing/db/code_links.py` tạo) để ba góc nhìn khớp nhau;
+        # cạnh `orm.query_table` của bộ nối chéo tầng là gợi ý thô cho đồ thị, không phải bằng chứng đọc/ghi.
+        " AND c.loai_con IN ('orm_model', 'reads_table', 'writes_table', 'migrates_table')"
         " ORDER BY t.duong_dan_tuong_doi, c.dong_bang_chung, ns.nhan",
         (table_node_id,),
     ).fetchall()
@@ -403,12 +458,13 @@ def get_table_usage(
     cascade_in = {fk.source_table for fk in fks if fk.on_delete == "CASCADE"}
     orm_models, readers, writers, tests = _collect_table_code_refs(store, raw_match.node_id, keep_file=keep_file)
     return {
-        "table": _serialize_table(raw_match, cascade_in),
+        "table": _serialize_table(raw_match, cascade_in, hide_descriptions=_descriptions_hidden(store, keep_file)),
         "orm_models": orm_models,
         "readers": readers,
         "writers": writers,
         "tests": tests,
         "delete_impact": _simulate_delete_impact(raw_match.full_name, fks),
+        "soft_delete_columns": soft_delete_columns(raw_match),
     }
 
 
@@ -533,7 +589,9 @@ def get_db_diagnostics(
             continue
         seen_fk_idx.add(pair)
         if not _fk_column_indexed(tbl, fk.source_column):
+            fix = missing_fk_index_fix(tbl, fk.source_column)
             diagnostics.append({
+                **({"fix": fix} if fix else {}),
                 "id": f"diag:missing_fk_index:{tbl.full_name}.{fk.source_column}",
                 "severity": "warning",
                 "rule": "missing_fk_index",
@@ -579,7 +637,9 @@ def get_db_diagnostics(
         if tbl.kind == "view":
             continue
         if not any(c.is_pk for c in tbl.columns):
+            fix = missing_primary_key_fix(tbl)
             diagnostics.append({
+                **({"fix": fix} if fix else {}),
                 "id": f"diag:missing_primary_key:{tbl.full_name}",
                 "severity": "warning",
                 "rule": "missing_primary_key",

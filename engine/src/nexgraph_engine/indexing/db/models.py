@@ -107,6 +107,38 @@ class ParsedColumn:
     is_nullable: bool = True
     default_value: str | None = None
     order: int = 0
+    description: str | None = None  # mô tả từ mã nguồn (Prisma `///`, SQL `COMMENT ON COLUMN`)
+    enum_name: str | None = None  # tên enum đã chuẩn hoá khi cột có kiểu liệt kê
+    default_origin: DefaultOrigin | None = None  # 'db' = CSDL tự điền, 'app' = ORM sinh lúc ghi (`cuid()`, `@updatedAt`)
+
+
+DefaultOrigin = Literal["db", "app"]
+MAX_DESCRIPTION_LEN = 2000
+
+
+def clip_description(raw: str | None) -> str | None:
+    """Chuẩn hoá mô tả: gộp khoảng trắng, bỏ rỗng, cắt ở `MAX_DESCRIPTION_LEN` ký tự (khớp CHECK của `db_cot.mo_ta`)."""
+    if raw is None:
+        return None
+    text = re.sub(r"[ \t]+", " ", raw).strip()
+    if not text:
+        return None
+    return text if len(text) <= MAX_DESCRIPTION_LEN else text[: MAX_DESCRIPTION_LEN - 1].rstrip() + "…"
+
+
+@dataclass
+class ParsedEnum:
+    schema: str
+    name: str
+    values: list[str] = field(default_factory=list)
+    source: DbSourceKind = "prisma"
+    file: str | None = None
+    line: int | None = None
+    model_name: str | None = None  # tên khai báo trong ORM (Prisma) khi khác tên trong CSDL (`@@map`)
+
+    @property
+    def full_name(self) -> str:
+        return make_full_name(self.schema, self.name)
 
 
 @dataclass
@@ -162,6 +194,11 @@ class ParsedTable:
                 existing.is_nullable = False
             if col.default_value is not None:
                 existing.default_value = col.default_value
+                existing.default_origin = col.default_origin
+            if col.description and not existing.description:
+                existing.description = col.description
+            if col.enum_name and not existing.enum_name:
+                existing.enum_name = col.enum_name
             return existing
         col.order = len(self.columns)
         self.columns.append(col)
@@ -192,6 +229,11 @@ class ParsedForeignKey:
 class DbSchemaExtraction:
     tables: dict[str, ParsedTable] = field(default_factory=dict)  # key: full_name.lower()
     foreign_keys: list[ParsedForeignKey] = field(default_factory=list)
+    enums: dict[str, ParsedEnum] = field(default_factory=dict)  # key: full_name.lower()
+
+    def add_enum(self, enum: ParsedEnum) -> ParsedEnum:
+        self.enums[enum.full_name.lower()] = enum
+        return enum
 
     def add_table(self, table: ParsedTable) -> ParsedTable:
         key = table.full_name.lower()

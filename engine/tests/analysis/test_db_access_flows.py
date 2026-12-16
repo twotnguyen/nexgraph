@@ -16,7 +16,7 @@ from nexgraph_engine.analysis.db.access_flows import (
     write_ops,
 )
 from nexgraph_engine.analysis.db.crud_matrix import _LineReader
-from nexgraph_engine.analysis.db.dfd import _process_of, build_dfd
+from nexgraph_engine.analysis.db.dfd import _assign_processes, build_dfd
 from nexgraph_engine.analysis.export.db_flow_mermaid import (
     MAX_PROCESSES,
     MAX_STORES,
@@ -308,11 +308,43 @@ def make_flow(**kw) -> Flow:
     return Flow(**{**base, **kw})
 
 
-def test_dfd_process_prefers_block_then_directory_then_root():
-    assert _process_of(make_flow(block="api")) == ("proc:block:api", "api", "block")
-    assert _process_of(make_flow(entry_file="src/a.py")) == ("proc:dir:src", "src", "directory")
-    assert _process_of(make_flow(entry_file="main.py")) == ("proc:root", "", "root")
-    assert _process_of(make_flow(entry_file=None)) == ("proc:root", "", "root")
+def test_dfd_process_names_follow_feature_module():
+    flows = [
+        make_flow(id=1, entry_file="src/apps/orders/orders.controller.ts", block="src 6"),
+        make_flow(id=2, entry_file="src/apps/payments/payments.controller.ts", block="src 6"),
+        make_flow(id=3, entry_file="src/apps/auth/auth.controller.ts", block="auth"),
+        make_flow(id=4, entry_file="src/apps/orders/x.controller.ts"),
+        make_flow(id=5, entry_file="src/main.ts"),
+        make_flow(id=6, entry_file=None),
+    ]
+    got = _assign_processes(flows)
+    assert got[1] == ("proc:module:src/apps/orders", "orders", "module")
+    assert got[2] == ("proc:module:src/apps/payments", "payments", "module")
+    assert got[3] == ("proc:block:auth", "auth", "block")
+    assert got[5] == ("proc:root", "", "root") and got[6] == ("proc:root", "", "root")
+
+
+def test_dfd_dominant_module_is_not_mistaken_for_the_common_folder():
+    files = [f"src/apps/orders/c{i}.controller.ts" for i in range(9)] + ["src/apps/auth/auth.controller.ts"]
+    got = _assign_processes(make_flow(id=i, entry_file=f) for i, f in enumerate(files, 1))
+    assert {v[1] for v in got.values()} == {"orders", "auth"}
+
+
+def test_dfd_stray_module_outside_the_container_keeps_its_name():
+    files = [f"src/apps/{m}/{m}.controller.ts" for m in ("orders", "auth", "carts", "users", "vendors")] + ["src/health/health.controller.ts"]
+    got = _assign_processes(make_flow(id=i, entry_file=f) for i, f in enumerate(files, 1))
+    assert [got[i][1] for i in range(1, 7)] == ["orders", "auth", "carts", "users", "vendors", "health"]
+
+
+def test_dfd_named_block_mixing_two_modules_is_split():
+    flows = [make_flow(id=1, entry_file="src/apps/orders/a.ts", block="checkout"), make_flow(id=2, entry_file="src/apps/payments/b.ts", block="checkout")]
+    assert {v[2] for v in _assign_processes(flows).values()} == {"module"}
+
+
+def test_dfd_flat_routes_use_file_stem():
+    flows = [make_flow(id=i, entry_file=f"routes/{n}.routes.js") for i, n in enumerate(["orders", "users", "carts"], 1)]
+    got = _assign_processes(flows)
+    assert [got[i][1] for i in (1, 2, 3)] == ["orders", "users", "carts"]
 
 
 def test_dfd_directions_follow_access_kind(tmp_path, index_project):
@@ -385,8 +417,9 @@ def test_dfd_mermaid_shapes_and_direction(tmp_path, index_project):
     text = render_dfd_mermaid(dfd, lang="en")
     lines = text.splitlines()
     assert lines[0] == "flowchart LR"
-    # Tên tiến trình là tên khối kiến trúc do engine đặt (không cố định), nên lấy từ chính DFD.
-    assert 'E0["HTTP client"]' in text and f'P0(["{dfd["processes"][0]["label"]}"])' in text
+    # Mọi điểm vào nằm ở `src/app.py` nên chỉ có tiến trình gốc: nhãn engine để rỗng, Mermaid tự đặt "Project root".
+    assert [(p["id"], p["label"]) for p in dfd["processes"]] == [("proc:root", "")]
+    assert 'E0["HTTP client"]' in text and 'P0(["Project root"])' in text
     assert 'S0[("public.customers")]' in text and 'S1[("public.orders")]' in text
     assert "E0 --> P0" in text
     assert 'S1 -->|"read (R)"| P0' in text  # đọc: kho → tiến trình
