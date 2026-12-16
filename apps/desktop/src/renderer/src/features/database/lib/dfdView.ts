@@ -49,6 +49,7 @@ export function processTitle(process: Pick<DbDfdProcess, 'label' | 'source'>): s
 
 /** Nguồn của tên tiến trình, để người xem biết đó là khối kiến trúc hay chỉ là thư mục. */
 export function processSourceLabel(source: DbDfdProcess['source']): string {
+  if (source === 'module') return tr('module tính năng')
   if (source === 'block') return tr('khối kiến trúc')
   if (source === 'directory') return tr('thư mục')
   if (source === 'system') return tr('toàn hệ thống')

@@ -308,6 +308,7 @@ describe('DatabaseView: menu xuất theo góc nhìn', () => {
       'Mermaid erDiagram.mmd',
       'SQL DDL.sql',
       'Tài liệu Markdown (lược đồ quan hệ + từ điển).md',
+      'Tài liệu Word (kèm chẩn đoán).docx',
       'Chọn thư mục xuất…'
     ])
   })
