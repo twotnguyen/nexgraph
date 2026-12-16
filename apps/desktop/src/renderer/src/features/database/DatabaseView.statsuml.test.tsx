@@ -194,6 +194,13 @@ function mount(mode: string, over: Record<string, unknown> = {}) {
   return database
 }
 
+/** Cùng lược đồ nhưng Order và OrderTag nằm ở schema `sales`, để lọc theo schema còn đúng hai bảng đó. */
+const TWO_SCHEMAS: DbSchemaGraph = {
+  ...SCHEMA,
+  schemas: ['public', 'sales'],
+  tables: SCHEMA.tables.map((t) => (t.name === 'Order' || t.name === 'OrderTag' ? { ...t, schema: 'sales' } : t))
+}
+
 function tiles(): Record<string, string> {
   return Object.fromEntries(
     [...document.querySelectorAll('.db-stats-tile')].map((tile) => [tile.querySelector('dt')?.textContent ?? '', tile.querySelector('dd')?.textContent ?? ''])
@@ -245,18 +252,16 @@ describe('DatabaseView: Thống kê', () => {
     expect(within(card('Được tham chiếu nhiều nhất')).getByText('Order').closest('li')?.classList.contains('is-selected')).toBe(true)
   })
 
-  it('lọc theo từ khoá thì thống kê chỉ tính bảng đang lọc; không còn bảng nào thì có trạng thái trống và Xoá bộ lọc', async () => {
-    mount('stats')
+  it('lọc theo schema thì thống kê chỉ tính bảng của schema đó; không có ô tìm kiếm', async () => {
+    mount('stats', { schema: vi.fn(async () => TWO_SCHEMAS) })
     await screen.findByRole('region', { name: 'Thống kê lược đồ' })
-    const search = screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' })
-    fireEvent.change(search, { target: { value: 'order' } })
+    expect(screen.queryByRole('searchbox', { name: 'Tìm bảng hoặc cột' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'sales (2)' }))
     await waitFor(() => expect(tiles().Bảng).toBe('2'))
-    // OrderTag trỏ tới Order còn Tag nằm ngoài phạm vi: khoá ngoại tới Tag không tính.
+    // Order trỏ tới User còn User nằm ngoài phạm vi: chỉ tính khoá ngoại OrderTag -> Order.
     expect(tiles()['Khoá ngoại']).toBe('1')
 
-    fireEvent.change(search, { target: { value: 'không-có-bảng-nào' } })
-    expect(await screen.findByText('Không tìm thấy bảng để thống kê')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Xoá bộ lọc' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Tất cả (6)' }))
     await waitFor(() => expect(tiles().Bảng).toBe('5'))
   })
 })
@@ -279,9 +284,11 @@ describe('DatabaseView: UML class', () => {
   it('bấm lớp mở Inspector của bảng; có Nền giấy, Vừa khung và Vừa đọc được; chú giải nói rõ không có phương thức', async () => {
     mount('uml')
     await screen.findByText('Order')
-    expect(screen.getByRole('button', { name: /Nền giấy/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Vừa khung' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Vừa đọc được' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Hiển thị' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Nền giấy' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Vừa khung' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Vừa đọc được' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
     expect(screen.getByRole('contentinfo', { name: 'Chú giải UML class' })).toHaveTextContent('Không có phương thức')
     fireEvent.click(screen.getByText('Order'))
     expect(await screen.findByRole('heading', { name: 'public.Order' })).toBeInTheDocument()
@@ -351,9 +358,13 @@ describe('DatabaseView: nút Vừa đọc được', () => {
       await waitFor(() => expect(readable.calls.length).toBeGreaterThan(0))
       expect(readable.calls.every((call) => call.seq === 0)).toBe(true)
 
-      await userEvent.click(screen.getByRole('button', { name: 'Vừa đọc được' }))
+      const readableFit = async () => {
+        await userEvent.click(screen.getByRole('button', { name: 'Hiển thị' }))
+        await userEvent.click(screen.getByRole('menuitem', { name: 'Vừa đọc được' }))
+      }
+      await readableFit()
       await waitFor(() => expect(readable.calls.at(-1)).toEqual({ seq: 1, selectedId: null }))
-      await userEvent.click(screen.getByRole('button', { name: 'Vừa đọc được' }))
+      await readableFit()
       await waitFor(() => expect(readable.calls.at(-1)?.seq).toBe(2))
 
       fireEvent.click(screen.getByText(mode === 'physical' ? 'public.Order' : 'Order'))
@@ -405,9 +416,9 @@ describe('DatabaseView: sao chép Markdown và Mermaid để đưa vào báo cá
   it('Thống kê: bản chép theo phạm vi đang lọc, không phải toàn lược đồ', async () => {
     const writeText = vi.fn(async () => {})
     stubClipboard(writeText)
-    mount('stats')
+    mount('stats', { schema: vi.fn(async () => TWO_SCHEMAS) })
     await screen.findByRole('region', { name: 'Thống kê lược đồ' })
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), { target: { value: 'Order' } })
+    fireEvent.click(screen.getByRole('button', { name: 'sales (2)' }))
     await waitFor(() => expect(tiles().Bảng).toBe('2'))
     await userEvent.click(screen.getByRole('button', { name: 'Sao chép Markdown' }))
     await waitFor(() => expect(writeText).toHaveBeenCalled())
@@ -498,7 +509,7 @@ describe('DatabaseView: thông báo xuất tự tắt', () => {
     interceptToastTimer()
     mount('stats', over)
     await screen.findByRole('region', { name: 'Thống kê lược đồ' })
-    await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
     await userEvent.click(screen.getByRole('menuitem', { name: /Tài liệu Markdown/ }))
   }
 
@@ -549,7 +560,7 @@ describe('DatabaseView: thông báo xuất tự tắt', () => {
     await waitFor(() => expect(armed.size).toBe(0))
     await userEvent.click(screen.getByRole('button', { name: 'Đóng thông báo' }))
     await waitFor(() => expect(screen.queryByText('Đã xuất tài liệu Markdown')).toBeNull())
-    await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
     await userEvent.click(screen.getByRole('menuitem', { name: /Tài liệu Markdown/ }))
     expect(await screen.findByText('Đã xuất tài liệu Markdown')).toBeInTheDocument()
     await waitFor(() => expect(armed.size).toBe(1))

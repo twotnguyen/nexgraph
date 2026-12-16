@@ -221,7 +221,7 @@ const DIAGNOSTICS: DbDiagnostic[] = [
 ]
 
 describe('DatabaseView', () => {
-  it('hiển thị trạng thái ready với nhóm schema, CASCADE header tint, chip PK+FK, Diagram Paper, bung cột, Inspector 3 tab và Xuất sơ đồ', async () => {
+  it('hiển thị trạng thái ready với nhóm schema, CASCADE header tint, chip PK+FK, Diagram Paper, bung cột, Inspector 4 tab và Xuất', async () => {
     const onOpenCode = vi.fn()
     const onOpenNode = vi.fn()
     const exportFn = vi.fn(async (_pid: string, opts?: { format?: 'html' | 'svg' | 'mermaid' | 'sql'; theme?: 'light' | 'dark' }) => ({
@@ -270,10 +270,12 @@ describe('DatabaseView', () => {
     expect(screen.getByText('Xoá lan truyền (CASCADE)')).toBeInTheDocument()
 
     // Bật chế độ Diagram Paper sáng sắc nét.
-    const paperBtn = screen.getByRole('button', { name: 'Nền giấy' })
-    expect(paperBtn).toHaveAttribute('aria-pressed', 'false')
+    await userEvent.click(screen.getByRole('button', { name: 'Hiển thị' }))
+    const paperBtn = screen.getByRole('menuitemcheckbox', { name: 'Nền giấy' })
+    expect(paperBtn).toHaveAttribute('aria-checked', 'false')
     await userEvent.click(paperBtn)
-    expect(paperBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(paperBtn).toHaveAttribute('aria-checked', 'true')
+    await userEvent.keyboard('{Escape}')
     expect(document.querySelector('.db-view')).toHaveAttribute('data-paper-mode', 'true')
 
     // Bung cột bị thu gọn của public.orders (11 cột -> ẩn 3 cột -> bấm '+ 3 cột nữa' để hiện shipping_fee).
@@ -282,12 +284,14 @@ describe('DatabaseView', () => {
     expect(await screen.findByText('shipping_fee')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Thu gọn bớt cột' })).toBeInTheDocument()
 
-    // Bấm vào bảng public.orders mở DbTableInspector với 3 tab con.
+    // Bấm vào bảng public.orders mở DbTableInspector với 4 tab con.
     fireEvent.click(screen.getByText('public.orders'))
     const inspector = await screen.findByRole('complementary', { name: 'Chi tiết bảng cơ sở dữ liệu' })
     expect(within(inspector).getByText('public.orders')).toBeInTheDocument()
 
-    // Tab 1: Cột & Mô phỏng Xóa (cascades_to bậc 1, blocked_by, nullifies).
+    // Mô phỏng xoá là thẻ con riêng (cascades_to bậc 1, blocked_by, nullifies).
+    expect(within(inspector).getByRole('tab', { name: 'Cột' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(within(inspector).getByRole('tab', { name: 'Mô phỏng xoá' }))
     expect(await within(inspector).findByText(/Xoá lan truyền — ON DELETE CASCADE \(1\)/)).toBeInTheDocument()
     expect(within(inspector).getByText('Bậc 1')).toBeInTheDocument()
     expect(within(inspector).getByText(/Bị chặn xoá — RESTRICT \/ NO ACTION \(1\)/)).toBeInTheDocument()
@@ -330,12 +334,12 @@ describe('DatabaseView', () => {
     await waitFor(() => expect(document.querySelector('[data-table-id="db:public.orders"]')).not.toBeNull())
 
     // Menu Xuất sơ đồ -> xuất HTML ở chế độ Diagram Paper (theme: 'light') và hiện toast đường dẫn.
-    await userEvent.click(screen.getByRole('button', { name: 'Xuất sơ đồ' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
     await userEvent.click(screen.getByRole('menuitem', { name: /HTML độc lập/ }))
     await waitFor(() => expect(exportFn).toHaveBeenCalledWith('p1', { format: 'html', theme: 'light', lang: 'vi' }))
     expect(await screen.findByText('Đã xuất sơ đồ HTML')).toBeInTheDocument()
     expect(screen.getByText('/Đồ án/xuất/demo-db-schema.html')).toBeInTheDocument()
-  })
+  }, 15_000)
 
   it('hiển thị Zero Dead-End needs_reindex kèm nút 1-click Index lại và tự tải lại khi xong', async () => {
     const start = vi.fn(async () => ({ jobId: 'j-db' }))

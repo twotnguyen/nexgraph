@@ -1,11 +1,70 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { DbDiagnostic, DbRelation, DbTable, DbTableUsage, DbUsageRef } from '@nexgraph/contracts/db-types'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { columnChips } from './dbElkLayout'
+import type { DbInspectorTab } from './lib/dbSession'
+import { INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, clampInspectorWidth } from './lib/inspectorWidth'
 
-export type DbInspectorTab = 'columns' | 'code' | 'diagnostics'
+export type { DbInspectorTab }
+
+export interface DbInspectorFloating {
+  width: number
+  /** `commit` là false trong lúc kéo và true khi thả tay hoặc bấm phím: chỉ lúc đó mới ghi nhớ. */
+  onResize: (width: number, commit: boolean) => void
+  collapsed: boolean
+  onToggleCollapse: () => void
+}
+
+/** Tay kéo ở mép trái của bảng thông tin nổi: kéo bằng chuột hoặc chỉnh bằng phím mũi tên. */
+function ResizeHandle({ width, onResize }: Pick<DbInspectorFloating, 'width' | 'onResize'>) {
+  const drag = useRef<{ startX: number; startWidth: number } | null>(null)
+  const widthAt = (clientX: number) => clampInspectorWidth((drag.current?.startWidth ?? width) + (drag.current?.startX ?? clientX) - clientX)
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    drag.current = { startX: event.clientX, startWidth: width }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag.current) onResize(widthAt(event.clientX), false)
+  }
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return
+    onResize(widthAt(event.clientX), true)
+    drag.current = null
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    let next: number
+    if (event.key === 'ArrowLeft') next = width + 20
+    else if (event.key === 'ArrowRight') next = width - 20
+    else if (event.key === 'Home') next = INSPECTOR_MIN_WIDTH
+    else if (event.key === 'End') next = INSPECTOR_MAX_WIDTH
+    else return
+    event.preventDefault()
+    onResize(clampInspectorWidth(next), true)
+  }
+
+  return (
+    <div
+      className="db-inspector-resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={tr('Chiều rộng bảng thông tin')}
+      aria-valuemin={INSPECTOR_MIN_WIDTH}
+      aria-valuemax={INSPECTOR_MAX_WIDTH}
+      aria-valuenow={width}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onKeyDown={onKeyDown}
+    />
+  )
+}
 
 export interface DbTableInspectorProps {
   projectId: string
@@ -19,6 +78,8 @@ export interface DbTableInspectorProps {
   onOpenCode: (file: string, line?: number, lineEnd?: number) => void
   onOpenNode: (nodeId: string) => void
   onClose: () => void
+  /** Có giá trị: bảng thông tin nổi đè lên khung vẽ (chế độ canvas). Không có: cột cạnh nội dung (chế độ tài liệu). */
+  floating?: DbInspectorFloating
 }
 
 function UsageRefList({
@@ -69,7 +130,7 @@ function UsageRefList({
   )
 }
 
-/** Drawer chi tiết bên phải cho bảng / khoá ngoại với 3 thẻ con: Cột & Mô phỏng Xóa, DB ↔ Code, Chẩn đoán Schema. */
+/** Drawer chi tiết bên phải cho bảng / khoá ngoại với 4 thẻ con: Cột, Mô phỏng xoá, DB ↔ Code, Chẩn đoán Schema. */
 export function DbTableInspector({
   projectId,
   table,
@@ -81,7 +142,8 @@ export function DbTableInspector({
   onSelectTable,
   onOpenCode,
   onOpenNode,
-  onClose
+  onClose,
+  floating
 }: DbTableInspectorProps) {
   const [usage, setUsage] = useState<DbTableUsage | null>(null)
   const [usageLoading, setUsageLoading] = useState(false)
@@ -141,8 +203,34 @@ export function DbTableInspector({
         usage.delete_impact.nullifies.length > 0)
   )
 
+  if (floating?.collapsed) {
+    return (
+      <aside className="db-inspector is-floating is-collapsed" role="complementary" aria-label={tr('Chi tiết bảng cơ sở dữ liệu')}>
+        <button
+          type="button"
+          className="db-inspector-close"
+          aria-label={tr('Mở rộng bảng thông tin')}
+          title={tr('Mở rộng bảng thông tin')}
+          onClick={floating.onToggleCollapse}
+        >
+          «
+        </button>
+        <span className="db-inspector-rail-name">{table ? table.name : tr('Chẩn đoán')}</span>
+        <button type="button" className="db-inspector-close" aria-label={tr('Đóng chi tiết bảng')} title={tr('Đóng')} onClick={onClose}>
+          ×
+        </button>
+      </aside>
+    )
+  }
+
   return (
-    <aside className="db-inspector" aria-label={tr('Chi tiết bảng cơ sở dữ liệu')}>
+    <aside
+      className={`db-inspector${floating ? ' is-floating' : ''}`}
+      role="complementary"
+      style={floating ? { width: floating.width } : undefined}
+      aria-label={tr('Chi tiết bảng cơ sở dữ liệu')}
+    >
+      {floating && <ResizeHandle width={floating.width} onResize={floating.onResize} />}
       <header className="db-inspector-head">
         <div className="db-inspector-title">
           <h3 title={table ? table.full_name : tr('Chẩn đoán Schema')}>
@@ -163,15 +251,28 @@ export function DbTableInspector({
             </div>
           )}
         </div>
-        <button
-          type="button"
-          className="db-inspector-close"
-          aria-label={tr('Đóng chi tiết bảng')}
-          title={tr('Đóng')}
-          onClick={onClose}
-        >
-          ×
-        </button>
+        <div className="db-inspector-head-actions">
+          {floating && (
+            <button
+              type="button"
+              className="db-inspector-close"
+              aria-label={tr('Thu nhỏ bảng thông tin')}
+              title={tr('Thu nhỏ bảng thông tin')}
+              onClick={floating.onToggleCollapse}
+            >
+              »
+            </button>
+          )}
+          <button
+            type="button"
+            className="db-inspector-close"
+            aria-label={tr('Đóng chi tiết bảng')}
+            title={tr('Đóng')}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
       </header>
 
       {table && (table.file || table.node_id) && (
@@ -207,7 +308,16 @@ export function DbTableInspector({
               aria-selected={activeTab === 'columns'}
               onClick={() => onTabChange('columns')}
             >
-              {tr('Cột & Xóa')}
+              {tr('Cột')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="db-inspector-tab"
+              aria-selected={activeTab === 'delete'}
+              onClick={() => onTabChange('delete')}
+            >
+              {tr('Mô phỏng xoá')}
             </button>
             <button
               type="button"
@@ -307,7 +417,10 @@ export function DbTableInspector({
                 </ul>
               </section>
             )}
+          </>
+        )}
 
+        {table && activeTab === 'delete' && (
             <section className="db-section">
               <h4>{tr('Mô phỏng ảnh hưởng khi Xoá bản ghi')}</h4>
               {usageLoading && <p className="muted">{tr('Đang phân tích ảnh hưởng xoá…')}</p>}
@@ -379,7 +492,6 @@ export function DbTableInspector({
                 </div>
               )}
             </section>
-          </>
         )}
 
         {table && activeTab === 'code' && (

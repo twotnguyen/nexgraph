@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { tr } from '../../../i18n/strings'
 import { msgText } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
+import { useColumnMatcher } from '../lib/dbQuery'
 import { useDbData } from '../lib/useDbData'
 
 export interface DataDictionaryModeProps {
@@ -34,6 +35,7 @@ export function DataDictionaryMode({
 }: DataDictionaryModeProps) {
   const { data, loading, error, reload } = useDbData('dictionary', projectId, refreshKey)
   const [activeId, setActiveId] = useState<string | null>(null)
+  const matches = useColumnMatcher()
 
   const tables = useMemo(() => (data?.tables ?? []).filter((t) => visibleTableIds.has(t.id)), [data, visibleTableIds])
 
@@ -130,7 +132,7 @@ export function DataDictionaryMode({
           </thead>
           <tbody>
             {active.columns.map((column) => (
-              <tr key={column.name}>
+              <tr key={column.name} className={matches(column.name) ? 'is-match' : undefined}>
                 <th scope="row" className={column.is_pk ? 'is-pk' : undefined}>
                   {column.name}
                 </th>

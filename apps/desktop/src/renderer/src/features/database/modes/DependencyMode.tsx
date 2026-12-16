@@ -9,18 +9,17 @@
  * Hạng, vòng và fan-in do engine tính từ khoá ngoại khai báo (không suy đoán); tự tham chiếu không tính là vòng.
  */
 import { Background, Controls, ReactFlow, ReactFlowProvider } from '@xyflow/react'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { tr } from '../../../i18n/strings'
 import { msgText } from '../../../shared/lib/messages'
 import { errorMsg } from '../../../shared/lib/errorText'
 import type { Message } from '../../../shared/lib/messages'
-import { AutoFit } from '../../../shared/ui/AutoFit'
 import { CanvasState } from '../../../shared/ui/CanvasState'
 import { DbMarkerDefs } from '../DbMarkerDefs'
 import { DependencyEdge } from '../DependencyEdge'
 import { DependencyBandNode, DependencyNode } from '../DependencyNode'
-import { FitTrigger } from '../FitTrigger'
-import { ReadableTrigger } from '../ReadableTrigger'
+import { DbCanvasControls } from '../DbCanvasControls'
+import { DbCopyButton, useCopyFeedback } from '../DbCopyButton'
 import { displayTableName } from '../lib/cascadeTree'
 import { buildDependencyFlow, layoutDependency } from '../lib/dependencyLayout'
 import { DEPENDENCY_TABLE_CAP, dependencyOrderToText, filterDependencyOrder } from '../lib/dependencyView'
@@ -90,7 +89,10 @@ export function DependencyMode({
   onResetFilters
 }: DependencyModeProps) {
   const { data: order, loading, error, reload } = useDbData('dependencyOrder', projectId, refreshKey)
-  const [copyState, setCopyState] = useState<{ kind: 'ok'; count: number } | { kind: 'error'; message: Message } | null>(null)
+  const [copyError, setCopyError] = useState<Message | null>(null)
+  const onCopyError = useCallback((error: unknown) => setCopyError(errorMsg(error)), [])
+  const createCopy = useCopyFeedback(onCopyError)
+  const dropCopy = useCopyFeedback(onCopyError)
 
   // Chỉ phụ thuộc bảng đang chọn khi vượt giới hạn: chọn bảng khác chỉ đổi vùng lân cận, không đổi bố cục khi còn dưới giới hạn.
   const overCap = (order?.tables.length ?? 0) > DEPENDENCY_TABLE_CAP
@@ -111,10 +113,9 @@ export function DependencyMode({
 
   const copy = (kind: 'create' | 'drop') => {
     if (!order) return
-    void navigator.clipboard?.writeText(dependencyOrderToText(order, kind)).then(
-      () => setCopyState({ kind: 'ok', count: order.tables.length }),
-      (err: unknown) => setCopyState({ kind: 'error', message: errorMsg(err) })
-    )
+    setCopyError(null)
+    const feedback = kind === 'create' ? createCopy : dropCopy
+    feedback.copy(dependencyOrderToText(order, kind))
   }
 
   if (loading) return <CanvasState kind="loading" message={tr('Đang dựng sơ đồ phụ thuộc…')} />
@@ -142,22 +143,16 @@ export function DependencyMode({
           })}
         </span>
         <span className="db-dep-bar-actions">
-          {copyState?.kind === 'ok' && (
-            <span className="db-doc-status" role="status">
-              {tr('Đã sao chép {count} bảng', { count: copyState.count })}
-            </span>
-          )}
-          {copyState?.kind === 'error' && (
+          <span className="db-sr-only" role="status">
+            {(createCopy.copied || dropCopy.copied) && tr('Đã sao chép {count} bảng', { count: order.tables.length })}
+          </span>
+          {copyError && (
             <span className="db-doc-status is-error" role="alert">
-              {msgText(copyState.message)}
+              {msgText(copyError)}
             </span>
           )}
-          <button type="button" className="db-tool-btn" onClick={() => copy('create')}>
-            {tr('Sao chép thứ tự tạo')}
-          </button>
-          <button type="button" className="db-tool-btn" onClick={() => copy('drop')}>
-            {tr('Sao chép thứ tự xoá')}
-          </button>
+          <DbCopyButton label={tr('Sao chép thứ tự tạo')} copied={createCopy.copied} onClick={() => copy('create')} />
+          <DbCopyButton label={tr('Sao chép thứ tự xoá')} copied={dropCopy.copied} onClick={() => copy('drop')} />
         </span>
         {selected && (
           <span className="db-dep-selected" role="status">
@@ -228,9 +223,7 @@ export function DependencyMode({
               <DbMarkerDefs />
               <Background gap={20} size={1} />
               <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-              <AutoFit />
-              <FitTrigger seq={fitSeq} />
-              <ReadableTrigger seq={readableSeq} selectedId={selectedTableId} />
+              <DbCanvasControls fitSeq={fitSeq} readableSeq={readableSeq} selectedId={selectedTableId} />
             </ReactFlow>
           </ReactFlowProvider>
           <details className="db-dep-list">

@@ -4,11 +4,12 @@
  * một màu mực, chỉ bảng đang chọn dùng màu nhấn. Bấm tên bảng để chọn và mở Inspector như các góc nhìn khác.
  * Số liệu tính trên bảng đang lọc (xem `statsView.ts`).
  */
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { DbRelation, DbTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msgText, type Message } from '../../../shared/lib/messages'
+import { DbCopyButton, useCopyFeedback } from '../DbCopyButton'
 import { statsToMarkdown } from '../lib/statsMarkdown'
 import { statsSections, statsTiles } from '../lib/statsSections'
 import { buildDbStats, type StatsList, type StatsRanking } from '../lib/statsView'
@@ -112,13 +113,13 @@ function ListCard({
 
 export function StatsMode({ tables, relations, selectedTableId, onSelectTable, onResetFilters }: StatsModeProps) {
   const stats = useMemo(() => buildDbStats(tables, relations), [tables, relations])
-  const [copyState, setCopyState] = useState<{ kind: 'ok' } | { kind: 'error'; message: Message } | null>(null)
+  const [copyError, setCopyError] = useState<Message | null>(null)
+  const onCopyError = useCallback((error: unknown) => setCopyError(errorMsg(error)), [])
+  const { copied, copy } = useCopyFeedback(onCopyError)
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(statsToMarkdown(stats)).then(
-      () => setCopyState({ kind: 'ok' }),
-      (err: unknown) => setCopyState({ kind: 'error', message: errorMsg(err) })
-    )
+    setCopyError(null)
+    copy(statsToMarkdown(stats))
   }
 
   if (tables.length === 0) {
@@ -148,19 +149,15 @@ export function StatsMode({ tables, relations, selectedTableId, onSelectTable, o
           <p className="db-doc-hint">{tr('Số liệu tính trên các bảng đang lọc. Bấm tên bảng để xem chi tiết và liên kết với mã nguồn.')}</p>
         </div>
         <div className="db-doc-actions">
-          {copyState?.kind === 'ok' && (
-            <span className="db-doc-status" role="status">
-              {tr('Đã sao chép thống kê')}
-            </span>
-          )}
-          {copyState?.kind === 'error' && (
+          <span className="db-sr-only" role="status">
+            {copied && tr('Đã sao chép thống kê')}
+          </span>
+          {copyError && (
             <span className="db-doc-status is-error" role="alert">
-              {msgText(copyState.message)}
+              {msgText(copyError)}
             </span>
           )}
-          <button type="button" className="db-tool-btn" onClick={handleCopy}>
-            {tr('Sao chép Markdown')}
-          </button>
+          <DbCopyButton label={tr('Sao chép Markdown')} copied={copied} onClick={handleCopy} />
         </div>
       </header>
       <dl className="db-stats-tiles">

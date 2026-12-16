@@ -217,10 +217,11 @@ function mount(mode: string | null, over: Record<string, unknown> = {}) {
 }
 
 describe('DatabaseView: các góc nhìn', () => {
-  it('thanh chọn có mười một chế độ chia ba nhóm Cấu trúc, Hành vi & mã nguồn và Tài liệu', async () => {
+  it('menu Tất cả góc nhìn có mười một chế độ chia ba nhóm Cấu trúc, Hành vi & mã nguồn và Tài liệu', async () => {
     mount(null)
-    const tablist = await screen.findByRole('tablist', { name: 'Chọn góc nhìn sơ đồ cơ sở dữ liệu' })
-    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual([
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả góc nhìn' }))
+    const menu = screen.getByRole('menu', { name: 'Tất cả góc nhìn' })
+    expect(within(menu).getAllByRole('menuitemradio').map((t) => t.getAttribute('aria-label'))).toEqual([
       'ERD vật lý',
       'ERD khái niệm',
       'UML class',
@@ -233,9 +234,7 @@ describe('DatabaseView: các góc nhìn', () => {
       'Từ điển dữ liệu',
       'Thống kê'
     ])
-    expect(within(tablist).getByText('Cấu trúc')).toBeInTheDocument()
-    expect(within(tablist).getByText('Tài liệu')).toBeInTheDocument()
-    expect(within(tablist).getByText('Hành vi & mã nguồn')).toBeInTheDocument()
+    expect(within(menu).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Cấu trúc', 'Hành vi & mã nguồn', 'Tài liệu'])
   })
 
   it('chỉ tải dữ liệu riêng của góc nhìn khi người dùng mở nó', async () => {
@@ -244,7 +243,8 @@ describe('DatabaseView: các góc nhìn', () => {
     expect(database.conceptual).not.toHaveBeenCalled()
     expect(database.dictionary).not.toHaveBeenCalled()
 
-    await userEvent.click(screen.getByRole('tab', { name: 'Từ điển dữ liệu' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Tất cả góc nhìn' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Từ điển dữ liệu' }))
     await screen.findByRole('table')
     expect(database.dictionary).toHaveBeenCalledTimes(1)
     expect(database.conceptual).not.toHaveBeenCalled()
@@ -274,22 +274,20 @@ describe('DatabaseView: Từ điển dữ liệu', () => {
   it('ô tìm kiếm của toolbar lọc danh sách bảng và bỏ nút của chế độ canvas', async () => {
     mount('dictionary')
     await screen.findByRole('navigation', { name: 'Danh sách bảng' })
-    expect(screen.queryByRole('button', { name: /Nền giấy/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Vừa khung' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Vừa đọc được' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Hiển thị' })).toBeNull()
 
     await userEvent.type(screen.getByRole('searchbox', { name: 'Tìm bảng hoặc cột' }), 'tag')
     const list = screen.getByRole('navigation', { name: 'Danh sách bảng' })
     await waitFor(() => expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['Tag', 'OrderTag']))
   })
 
-  it('xuất tài liệu: menu chỉ còn Markdown (không có định dạng sơ đồ) và gọi engine đúng định dạng', async () => {
+  it('góc nhìn tài liệu: menu Xuất không có nhóm sơ đồ và gọi engine đúng định dạng', async () => {
     const database = mount('dictionary')
     await screen.findByRole('navigation', { name: 'Danh sách bảng' })
-    await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
     const menu = screen.getByRole('menu')
+    expect(within(menu).queryByRole('group', { name: 'Sơ đồ đang xem' })).toBeNull()
     expect(within(menu).queryByRole('menuitem', { name: /SVG/ })).toBeNull()
-    expect(within(menu).queryByRole('menuitem', { name: /SQL DDL/ })).toBeNull()
 
     await userEvent.click(within(menu).getByRole('menuitem', { name: /Tài liệu Markdown/ }))
     expect(await screen.findByText('Đã xuất tài liệu Markdown')).toBeInTheDocument()
@@ -298,28 +296,29 @@ describe('DatabaseView: Từ điển dữ liệu', () => {
 })
 
 describe('DatabaseView: menu xuất theo góc nhìn', () => {
-  it('ERD vật lý có bốn định dạng sơ đồ; ERD khái niệm chỉ có Markdown vì bốn định dạng đó xuất ERD vật lý', async () => {
+  it('ERD vật lý có nhóm sơ đồ đang xem và nhóm tài liệu cả CSDL', async () => {
     mount('physical')
     await screen.findByText('public.User')
-    await userEvent.click(screen.getByRole('button', { name: /Xuất sơ đồ/ }))
-    expect(within(screen.getByRole('menu')).getAllByRole('menuitem').map((m) => m.textContent)).toEqual([
-      'HTML độc lập (offline).html',
-      'SVG vector (offline).svg',
-      'Mermaid erDiagram.mmd',
-      'SQL DDL.sql',
-      'Tài liệu Markdown (lược đồ quan hệ + từ điển).md',
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
+    const items = (name: string) => within(screen.getByRole('group', { name })).getAllByRole('menuitem').map((m) => m.textContent)
+    expect(items('Sơ đồ đang xem')).toEqual(['HTML độc lập (offline).html', 'SVG vector (offline).svg', 'Mermaid erDiagram.mmd'])
+    expect(items('Tài liệu cả CSDL')).toEqual([
       'Tài liệu Word (kèm chẩn đoán).docx',
-      'Chọn thư mục xuất…'
+      'Tài liệu Markdown (lược đồ quan hệ + từ điển).md',
+      'SQL DDL.sql',
+      'Ma trận CRUD (bảng tính).csv'
     ])
   })
 
-  it('ở ERD khái niệm vẫn còn Diagram Paper và Vừa khung nhưng nút xuất đổi thành "Xuất tài liệu"', async () => {
+  it('ERD khái niệm có menu Hiển thị nhưng không xuất nhầm sơ đồ của ERD vật lý', async () => {
     mount('conceptual')
     await screen.findByText('Order')
-    expect(screen.getByRole('button', { name: /Nền giấy/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Vừa khung' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Vừa đọc được' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /Xuất tài liệu/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Hiển thị' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Nền giấy' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Vừa khung' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Vừa đọc được' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByRole('button', { name: 'Xuất' }))
     expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: /SVG/ })).toBeNull()
     expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: /Markdown/ })).toBeInTheDocument()
   })
