@@ -20,8 +20,10 @@ import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
+import time
 import uuid
 from contextlib import closing, suppress
 from pathlib import Path
@@ -45,6 +47,25 @@ _EXPORT_SEQ: dict[Path, int] = {}
 
 _FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 _GENERATION = re.compile(r"^[0-9a-f]{32}$")
+
+# Windows từ chối `os.replace` đè lên tệp đang được mở không kèm FILE_SHARE_DELETE (WinError 5/32).
+# Người đọc chỉ giữ tệp trong chốc lát nên thử lại có giới hạn; trên POSIX PermissionError là lỗi thật.
+_RETRY_REPLACE = sys.platform == "win32"
+_REPLACE_TIMEOUT_SECONDS = 2.0
+
+
+def _replace_shared(src: Path, dest: Path) -> None:
+    deadline = time.monotonic() + _REPLACE_TIMEOUT_SECONDS
+    delay = 0.002
+    while True:
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError:
+            if not _RETRY_REPLACE or time.monotonic() >= deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.05)
 
 
 def next_seq(out: Path) -> int:
@@ -77,7 +98,7 @@ def _write_manifest(out: Path, generation: str, files: list[str], *, stale: bool
     tmp = out / f".{PAGES_MANIFEST}.{uuid.uuid4().hex}.tmp"
     try:
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, out / PAGES_MANIFEST)
+        _replace_shared(tmp, out / PAGES_MANIFEST)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -112,7 +133,7 @@ def _one_file(src: Path, dest: Path) -> None:
             os.link(src, tmp)
         except OSError:
             shutil.copy2(src, tmp)
-        os.replace(tmp, dest)
+        _replace_shared(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
 
