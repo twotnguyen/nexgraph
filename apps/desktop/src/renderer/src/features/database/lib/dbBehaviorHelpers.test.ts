@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import type { DbCrudMatrix, DbUsageRef } from '@nexgraph/contracts/db-types'
-import { visibleRect } from './capture'
+import { stageSvg, visibleRect } from './capture'
 import { fileName } from './crudView'
 import { flowMethod } from './flowView'
 import { flowSummary } from './flowFixtures'
@@ -30,6 +31,31 @@ describe('hàm thuần của góc nhìn hành vi', () => {
     const viewport = { width: 800, height: 600 }
     expect(visibleRect({ left: -20, top: 50.6, right: 900, bottom: 700 }, viewport)).toEqual({ x: 0, y: 50, width: 800, height: 550 })
     expect(visibleRect({ left: 900, top: 0, right: 1000, bottom: 100 }, viewport)).toBeNull()
+  })
+
+  it('stageSvg dựng trọn sơ đồ lớn hơn cửa sổ, báo đúng độ thu nhỏ và dọn sạch sau khi chụp', () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('class', 'db-dfd-svg')
+    svg.setAttribute('viewBox', '0 0 768 1568')
+    svg.setAttribute('style', 'min-width: 600px')
+    const stage = stageSvg(svg, { width: 1000, height: 800 }, false)
+    expect(stage?.rect).toEqual({ x: 0, y: 0, width: 400, height: 800 })
+    expect(stage?.scale).toBe(2)
+    const copy = document.querySelector<SVGSVGElement>('.db-capture-stage svg.db-dfd-svg')
+    expect(copy?.style.width).toBe('384px')
+    expect(copy?.style.height).toBe('784px')
+    expect(svg.getAttribute('style')).toBe('min-width: 600px')
+    stage?.remove()
+    expect(document.querySelector('.db-capture-stage')).toBeNull()
+  })
+
+  it('stageSvg không phóng sơ đồ nhỏ và bỏ qua SVG không có viewBox', () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    expect(stageSvg(svg, { width: 1000, height: 800 }, false)).toBeNull()
+    svg.setAttribute('viewBox', '0 0 300 200')
+    const stage = stageSvg(svg, { width: 1000, height: 800 }, false)
+    expect(stage).toMatchObject({ rect: { x: 0, y: 0, width: 332, height: 232 }, scale: 1 })
+    stage?.remove()
   })
 
   it('groupUsageByFunction gộp nhiều dòng của một hàm và lấy thao tác từ ma trận theo hàm', () => {

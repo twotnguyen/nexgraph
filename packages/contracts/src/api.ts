@@ -465,11 +465,14 @@ export interface NexGraphApi {
     run(projectId: string, format: ExportFormat, scope: ExportScope, lang?: 'vi' | 'en', opts?: ExportOptions): Promise<ExportResult>
     push(projectId: string, req: PushRequest): Promise<PushResult>
     /** Chụp vùng `rect` của cửa sổ (toạ độ CSS; vắng thì cả cửa sổ) và lưu PNG vào thư mục xuất đã lưu theo projectId; `null` khi huỷ. */
-    /** `mode` đặt tên tệp gợi ý `<dự án>-<mode>.png`; `hiRes` chụp ở mật độ 2× để in rõ. */
+    /**
+     * `mode` đặt tên tệp gợi ý `<dự án>-<mode>.png`; `hiRes` chụp ở mật độ 2× để in rõ; `scale` là số lần vùng chụp đã bị
+     * thu nhỏ so với cỡ thật của sơ đồ, nhân thêm vào mật độ chụp.
+     */
     png(
       projectId: string,
       rect?: { x: number; y: number; width: number; height: number },
-      options?: { mode?: string; hiRes?: boolean }
+      options?: { mode?: string; hiRes?: boolean; scale?: number }
     ): Promise<string | null>
     /** Chỉ cho path nằm trong gốc dự án hoặc thư mục xuất đã lưu. */
     reveal(projectId: string, path: string): Promise<void>

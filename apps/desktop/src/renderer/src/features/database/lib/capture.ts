@@ -1,4 +1,7 @@
-/** Chọn vùng chụp PNG của góc nhìn đang mở. Hàm thuần trên hình chữ nhật để kiểm thử không cần trình duyệt. */
+/**
+ * Chuẩn bị vùng chụp PNG của góc nhìn đang mở. Canvas React Flow tự thu vừa khung nên chụp tại chỗ; sơ đồ SVG (DFD, tuần tự)
+ * nằm trong vùng cuộn nên được dựng lại trọn vẹn trên một lớp phủ tạm rồi mới chụp.
+ */
 export interface CaptureRect {
   x: number
   y: number
@@ -6,8 +9,47 @@ export interface CaptureRect {
   height: number
 }
 
-/** Phần tử chứa sơ đồ của từng loại góc nhìn: canvas React Flow, DFD hoặc sơ đồ tuần tự. */
-export const CAPTURE_TARGETS = '.db-body .react-flow, .db-body .db-dfd-scroll, .db-body .db-seq-scroll'
+export const CANVAS_TARGET = '.db-body .react-flow'
+export const SVG_TARGETS = '.db-body .db-dfd-scroll svg.db-dfd-svg, .db-body .db-seq-scroll svg.db-seq'
+
+const STAGE_PADDING = 16
+
+export interface SvgStage {
+  rect: CaptureRect
+  /** Lớp phủ nhỏ hơn cỡ thật bao nhiêu lần; main nhân vào mật độ chụp để ảnh vẫn đủ nét. */
+  scale: number
+  remove: () => void
+}
+
+function viewBoxSize(svg: SVGSVGElement): { width: number; height: number } | null {
+  const [, , width, height] = (svg.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number)
+  return width > 0 && height > 0 ? { width, height } : null
+}
+
+/**
+ * Đặt bản sao của cả sơ đồ lên một lớp phủ vừa trong cửa sổ, bất kể vùng cuộn đang hiện phần nào và đang zoom bao nhiêu.
+ * Lớp phủ gắn vào `body` (không bị khung cha cắt) và mang class `db-view` để CSS của sơ đồ vẫn áp dụng.
+ */
+export function stageSvg(svg: SVGSVGElement, viewport: { width: number; height: number }, paper: boolean): SvgStage | null {
+  const size = viewBoxSize(svg)
+  if (!size || viewport.width <= 0 || viewport.height <= 0) return null
+  const fullWidth = size.width + STAGE_PADDING * 2
+  const fullHeight = size.height + STAGE_PADDING * 2
+  const k = Math.min(1, viewport.width / fullWidth, viewport.height / fullHeight)
+  const width = Math.floor(fullWidth * k)
+  const height = Math.floor(fullHeight * k)
+
+  const stage = document.createElement('div')
+  stage.className = `db-view db-capture-stage${paper ? ' db-paper-mode' : ''}`
+  stage.setAttribute('aria-hidden', 'true')
+  Object.assign(stage.style, { width: `${width}px`, height: `${height}px`, padding: `${STAGE_PADDING * k}px` })
+  const copy = svg.cloneNode(true) as SVGSVGElement
+  copy.removeAttribute('style')
+  Object.assign(copy.style, { width: `${size.width * k}px`, height: `${size.height * k}px`, maxWidth: 'none', minWidth: '0' })
+  stage.appendChild(copy)
+  document.body.appendChild(stage)
+  return { rect: { x: 0, y: 0, width, height }, scale: 1 / k, remove: () => stage.remove() }
+}
 
 /** Cắt khung của phần tử theo phần đang nằm trong cửa sổ; không còn gì nhìn thấy thì `null`. */
 export function visibleRect(
