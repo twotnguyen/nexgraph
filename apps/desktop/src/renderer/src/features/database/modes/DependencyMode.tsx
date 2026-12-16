@@ -218,11 +218,12 @@ export function DependencyMode({
               onNodeDoubleClick={(_, node) => {
                 if (node.type === 'depTable') onOpenPhysical(node.id)
               }}
-              onPaneClick={onClearSelection}
+              proOptions={{ hideAttribution: true }}
+            onPaneClick={onClearSelection}
             >
               <DbMarkerDefs />
               <Background gap={20} size={1} />
-              <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
+              <Controls position="top-right" showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
               <DbCanvasControls fitSeq={fitSeq} readableSeq={readableSeq} selectedId={selectedTableId} />
             </ReactFlow>
           </ReactFlowProvider>

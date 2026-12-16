@@ -19,9 +19,12 @@ import { ErrorBoundary } from '../../shared/ui/ErrorBoundary'
 import { Icon } from '../../shared/ui/icons'
 import { DbCanvasProvider } from './DbCanvasControls'
 import { DbCopyButton, useCopyFeedback } from './DbCopyButton'
+import { DbDiagBadgeProvider } from './DbDiagBadge'
 import { DbModeBar, modePanelId, modeTabId } from './DbModeBar'
 import { DbTableInspector } from './DbTableInspector'
 import { DB_MODES, DEFAULT_DB_MODE, readStoredMode, storeMode, type DbModeId } from './dbModes'
+import { DbAnnotationsProvider } from './lib/dbAnnotations'
+import { DbEnumsProvider, enumValuesByName } from './lib/dbEnums'
 import { DbQueryProvider } from './lib/dbQuery'
 import {
   patchDbSession,
@@ -119,7 +122,11 @@ function isTypingTarget(target: EventTarget | null): boolean {
  * Mỗi dự án là một cây state riêng (`key`), khởi tạo từ `dbSession` nên rời thẻ rồi quay lại vẫn còn nguyên.
  */
 export function DatabaseView(props: DatabaseViewProps) {
-  return <DatabaseProjectView key={props.projectId} {...props} />
+  return (
+    <DbAnnotationsProvider key={props.projectId} projectId={props.projectId}>
+      <DatabaseProjectView {...props} />
+    </DbAnnotationsProvider>
+  )
 }
 
 function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }: DatabaseViewProps) {
@@ -361,6 +368,8 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     return (schema?.relations ?? []).filter((rel) => ids.has(rel.source_table_id) && ids.has(rel.target_table_id))
   }, [schema, schemaTables])
 
+  const enumValues = useMemo(() => enumValuesByName(schema?.enums), [schema])
+
   const tablesById = useMemo(() => {
     const map = new Map<string, DbTable>()
     for (const t of schema?.tables ?? []) map.set(t.id, t)
@@ -396,6 +405,20 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
     }
     return map
   }, [diagnostics])
+
+  const diagBadges = useMemo(
+    () => ({
+      byTable: diagnosticsByTable,
+      open: (tableId: string) => {
+        setSelectedTableId(tableId)
+        setSelectedRelationId(null)
+        setInspectorOpen(true)
+        setInspectorCollapsed(false)
+        setInspectorTab('diagnostics')
+      }
+    }),
+    [diagnosticsByTable]
+  )
 
   const handleToggleExpand = useCallback((tableId: string) => {
     setExpandedTables((prev) => {
@@ -955,8 +978,10 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
         style={{ '--db-obscured': `${obscuredRight}px` } as CSSProperties}
         {...modePanelProps}
       >
+        <DbEnumsProvider value={enumValues}>
+        <DbDiagBadgeProvider value={diagBadges}>
         <DbQueryProvider value={searchable ? normalizedQuery : ''}>
-        <DbCanvasProvider value={{ projectId, mode, viewKey: `${revision}:${reloadSeq}:${schemaFilter ?? ''}:${normalizedQuery}`, insetRight: obscuredRight }}>
+        <DbCanvasProvider value={{ projectId, mode, viewKey: `${revision}:${reloadSeq}:${schemaFilter ?? ''}:${normalizedQuery}`, insetRight: paperMode ? 0 : obscuredRight }}>
         {mode === 'physical' && (
           <PhysicalErdMode
             tables={filteredTables}
@@ -1007,6 +1032,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
                   query={query}
                   selectedTableId={selectedTableId}
                   tablesById={tablesById}
+                  enums={schema.enums}
                   paperMode={paperMode}
                   theme={theme}
                   fitSeq={fitSeq}
@@ -1117,6 +1143,8 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
                 <StatsMode
                   tables={schemaTables}
                   relations={schemaRelations}
+                  enumCount={(schema.enums ?? []).filter((item) => !schemaFilter || item.schema === schemaFilter).length}
+                  diagnostics={diagnostics}
                   selectedTableId={selectedTableId}
                   onSelectTable={handleSelectTable}
                   onResetFilters={handleResetFilters}
@@ -1160,6 +1188,8 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
             }
           />
         )}
+        </DbDiagBadgeProvider>
+        </DbEnumsProvider>
       </div>
     </div>
   )

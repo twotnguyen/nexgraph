@@ -8,7 +8,7 @@
  */
 import { Background, Controls, ReactFlow, ReactFlowProvider } from '@xyflow/react'
 import { useCallback, useState } from 'react'
-import type { DbConceptualEntity, DbConceptualRelationship, DbTable } from '@nexgraph/contracts/db-types'
+import type { DbConceptualEntity, DbConceptualRelationship, DbEnum, DbTable } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
 import { errorMsg } from '../../../shared/lib/errorText'
 import { msgText, type Message } from '../../../shared/lib/messages'
@@ -17,13 +17,16 @@ import { ConceptualRelEdge } from '../ConceptualRelEdge'
 import { DbCanvasControls } from '../DbCanvasControls'
 import { DbCopyButton, useCopyFeedback } from '../DbCopyButton'
 import { UmlClassNode } from '../UmlClassNode'
+import { UmlEnumNode } from '../UmlEnumNode'
+import { readUmlTypeMode, storeUmlTypeMode, type UmlTypeMode } from '../lib/umlTypes'
 import type { ConceptualBox } from '../lib/conceptualLayout'
 import { CONCEPTUAL_ENTITY_CAP } from '../lib/conceptualView'
 import { buildUmlFlow, layoutUml } from '../lib/umlLayout'
 import { umlToMermaid } from '../lib/umlMermaid'
 import { useConceptualCanvas } from '../lib/useConceptualCanvas'
 
-const umlNodeTypes = { umlClass: UmlClassNode }
+const umlNodeTypes = { umlClass: UmlClassNode, umlEnum: UmlEnumNode }
+const NO_ENUMS: readonly DbEnum[] = []
 const umlEdgeTypes = { conceptualRel: ConceptualRelEdge }
 
 export interface UmlClassModeProps {
@@ -35,6 +38,7 @@ export interface UmlClassModeProps {
   selectedTableId: string | null
   /** Toàn bộ bảng của lược đồ (chưa lọc) để tra kiểu dữ liệu của từng cột. */
   tablesById: ReadonlyMap<string, DbTable>
+  enums?: readonly DbEnum[]
   paperMode: boolean
   theme: 'light' | 'dark'
   fitSeq: number
@@ -44,7 +48,19 @@ export interface UmlClassModeProps {
   onResetFilters: () => void
 }
 
-function UmlLegend({ copied, copyError, onCopy }: { copied: boolean; copyError: Message | null; onCopy: () => void }) {
+function UmlLegend({
+  copied,
+  copyError,
+  onCopy,
+  typeMode,
+  onTypeMode
+}: {
+  copied: boolean
+  copyError: Message | null
+  onCopy: () => void
+  typeMode: UmlTypeMode
+  onTypeMode: (mode: UmlTypeMode) => void
+}) {
   return (
     <footer className="db-legend-bar" aria-label={tr('Chú giải UML class')}>
       <span className="db-legend-eyebrow">LEGEND</span>
@@ -64,6 +80,15 @@ function UmlLegend({ copied, copyError, onCopy }: { copied: boolean; copyError: 
         <span>{tr('Không có phương thức')}</span>
       </span>
       <span className="db-legend-actions">
+        <span className="db-segment" role="group" aria-label={tr('Kiểu dữ liệu trên lớp')}>
+          <span aria-hidden="true">{tr('Kiểu')}</span>
+          <button type="button" className="db-pill-btn" aria-pressed={typeMode === 'conceptual'} onClick={() => onTypeMode('conceptual')}>
+            {tr('Khái niệm')}
+          </button>
+          <button type="button" className="db-pill-btn" aria-pressed={typeMode === 'sql'} onClick={() => onTypeMode('sql')}>
+            SQL
+          </button>
+        </span>
         <span className="db-sr-only" role="status">{copied && tr('Đã sao chép Mermaid')}</span>
         {copyError && <span className="db-doc-status is-error" role="alert">{msgText(copyError)}</span>}
         <DbCopyButton label={tr('Sao chép Mermaid')} copied={copied} onClick={onCopy} />
@@ -79,6 +104,7 @@ export function UmlClassMode({
   query,
   selectedTableId,
   tablesById,
+  enums = NO_ENUMS,
   paperMode,
   theme,
   fitSeq,
@@ -88,12 +114,17 @@ export function UmlClassMode({
   onResetFilters
 }: UmlClassModeProps) {
   const [copyError, setCopyError] = useState<Message | null>(null)
+  const [typeMode, setTypeMode] = useState<UmlTypeMode>(readUmlTypeMode)
+  const changeTypeMode = useCallback((next: UmlTypeMode) => {
+    setTypeMode(next)
+    storeUmlTypeMode(next)
+  }, [])
   const onCopyError = useCallback((error: unknown) => setCopyError(errorMsg(error)), [])
   const { copied, copy } = useCopyFeedback(onCopyError)
   const layout = useCallback(
     (entities: readonly DbConceptualEntity[], relationships: readonly DbConceptualRelationship[]) =>
-      layoutUml(entities, relationships, tablesById),
-    [tablesById]
+      layoutUml(entities, relationships, tablesById, enums),
+    [tablesById, enums]
   )
   const build = useCallback(
     (params: {
@@ -101,8 +132,8 @@ export function UmlClassMode({
       relationships: readonly DbConceptualRelationship[]
       boxes: Readonly<Record<string, ConceptualBox>>
       selectedId: string | null
-    }) => buildUmlFlow({ ...params, tablesById }),
-    [tablesById]
+    }) => buildUmlFlow({ ...params, tablesById, enums, typeMode }),
+    [tablesById, enums, typeMode]
   )
   const { model, view, loading, error, reload, layoutError, flow, handleNodesChange } = useConceptualCanvas({
     projectId,
@@ -122,7 +153,7 @@ export function UmlClassMode({
   // Chép đúng các lớp đang hiện (sau lọc và giới hạn 150), nhưng đủ cột: cắt 8 dòng chỉ để canvas còn đọc được.
   const handleCopy = () => {
     setCopyError(null)
-    copy(umlToMermaid(view.entities, view.relationships, tablesById))
+    copy(umlToMermaid(view.entities, view.relationships, tablesById, { typeMode, enums }))
   }
 
   return (
@@ -162,16 +193,19 @@ export function UmlClassMode({
             nodesDraggable
             nodesConnectable={false}
             onNodesChange={handleNodesChange}
-            onNodeClick={(_, node) => onSelectTable(node.id)}
+            onNodeClick={(_, node) => {
+              if (node.type === 'umlClass') onSelectTable(node.id)
+            }}
+            proOptions={{ hideAttribution: true }}
             onPaneClick={onClearSelection}
           >
             <Background gap={20} size={1} />
-            <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
+            <Controls position="top-right" showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
             <DbCanvasControls fitSeq={fitSeq} readableSeq={readableSeq} selectedId={selectedTableId} />
           </ReactFlow>
         </ReactFlowProvider>
       )}
-      <UmlLegend copied={copied} copyError={copyError} onCopy={handleCopy} />
+      <UmlLegend copied={copied} copyError={copyError} onCopy={handleCopy} typeMode={typeMode} onTypeMode={changeTypeMode} />
     </div>
   )
 }

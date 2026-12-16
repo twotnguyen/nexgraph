@@ -220,6 +220,9 @@ describe('DatabaseView: Thống kê', () => {
       View: '1',
       Cột: '11',
       'Khoá ngoại': '3',
+      'Khoá ngoại có chỉ mục': expect.stringMatching(/^\d\/3$/),
+      'Chỉ mục': expect.any(String),
+      Enum: '0',
       'Cột trung bình mỗi bảng': '2',
       'Bảng không có khoá chính': '2',
       'Bảng đứng riêng': '1'
@@ -274,9 +277,15 @@ describe('DatabaseView: UML class', () => {
     const order = document.querySelector('.db-uml-node[data-entity-id="db:public.Order"]') as HTMLElement
     expect(order.querySelector('.db-uml-stereo')?.textContent).toBe('«table»')
     // Khoá ngoại userID không lặp thành thuộc tính (đã là đường kết hợp); cột không biết kiểu vẫn dùng kiểu engine báo.
-    expect([...order.querySelectorAll('.db-uml-row')].map((li) => li.textContent)).toEqual(['+id : uuid {PK}', '+status : text'])
+    expect([...order.querySelectorAll('.db-uml-row')].map((li) => li.textContent)).toEqual(['+id : string {PK}', '+status : string'])
     const user = document.querySelector('.db-uml-node[data-entity-id="db:public.User"]') as HTMLElement
-    expect([...user.querySelectorAll('.db-uml-row')].map((li) => li.textContent)).toEqual(['+id : uuid {PK}', '+email : varchar(255)'])
+    expect([...user.querySelectorAll('.db-uml-row')].map((li) => li.textContent)).toEqual(['+id : string {PK}', '+email : string'])
+    // Chuyển sang kiểu SQL thì hiện kiểu engine báo.
+    await userEvent.click(screen.getByRole('button', { name: 'SQL' }))
+    await waitFor(() => {
+      const node = document.querySelector('.db-uml-node[data-entity-id="db:public.User"]') as HTMLElement
+      expect([...node.querySelectorAll('.db-uml-row')].map((li) => li.textContent)).toEqual(['+id : uuid {PK}', '+email : varchar(255)'])
+    })
     // Bảng trung gian không thành lớp riêng.
     expect(document.querySelector('.db-uml-node[data-entity-id="db:public.OrderTag"]')).toBeNull()
   })
@@ -384,7 +393,7 @@ describe('DatabaseView: gợi ý chuẩn hoá trong Chẩn đoán', () => {
     mount('physical', { diagnostics: vi.fn(async () => [REPEATING]) })
     await screen.findByText('public.Order')
     await userEvent.click(screen.getByRole('button', { name: /Chẩn đoán/ }))
-    expect(await screen.findByText('Bảng public.Audit có nhóm cột lặp «msg»')).toBeInTheDocument()
+    await userEvent.click(await screen.findByText('Bảng public.Audit có nhóm cột lặp «msg»'))
     expect(screen.getByText('Các cột `msg1`, `msg2` cùng tên gốc.')).toBeInTheDocument()
   })
 })
@@ -445,7 +454,7 @@ describe('DatabaseView: sao chép Markdown và Mermaid để đưa vào báo cá
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
     const text = (writeText.mock.calls[0] as unknown as [string])[0]
     expect(text.startsWith('classDiagram\n')).toBe(true)
-    expect(text).toContain('  class User {\n    <<table>>\n    +uuid id PK\n    +varchar_255 email\n  }')
+    expect(text).toContain('  class User {\n    <<table>>\n    +string id PK\n    +string email\n  }')
     expect(text).toContain('  User "1" -- "*" Order : userID')
     expect(text).toContain('  Order "*" .. "*" Tag : OrderTag')
     // Khoá ngoại là đường nối nên không lặp thành thuộc tính của lớp.

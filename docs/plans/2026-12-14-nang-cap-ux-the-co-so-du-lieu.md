@@ -326,6 +326,9 @@ Mọi endpoint giữ lọc `SourcePolicy` (`keep_file`): mô tả và enum của
 | Tiến trình DFD mức 1 có tên chung | 6/8 (`src 6`, `apps`, `src 5`, `src 3`, `src`, `src 2`) | PR-1 (đã đo): 0/22 (`products`, `orders`, `payments`, `users`…) |
 | Mở chỉ mục cũ: có cảnh báo | không | PR-1: engine trả `analyzer.outdated`, có test; dải nhắc đã nối ở giao diện, chưa thử bằng app thật |
 | Kịch bản "chọn bảng → mở mã → quay lại" giữ trạng thái | không | PR-2: có test tự động (`DatabaseView.session.test.tsx`: gỡ rồi gắn lại thẻ); chưa thử bằng app thật |
+| Enum và mô tả cột ở Từ điển, sửa mô tả tại chỗ | không hiện enum, không sửa được | PR-3: có test tự động (lưu, `Esc` huỷ, lưu lỗi giữ chữ đang gõ, chú thích mồ côi); chưa thử bằng app thật |
+| Danh sách chẩn đoán | một danh sách phẳng, tên luật là mã | PR-3: nhóm theo luật, lọc theo mức và theo bảng, sao chép cách sửa; có test tự động; chưa thử bằng app thật |
+| Ký hiệu Chen, trang A4 ở Nền giấy | không có | PR-3: có (logic Chen có test); hình vẽ chưa xem bằng app thật |
 
 **Kịch bản dùng thử cuối (bằng app thật, dữ liệu tạm):** mở dự án lập chỉ mục bằng bản cũ → thấy cảnh báo → lập chỉ mục lại → ERD: "Vừa đọc được", chọn Order (không nhảy), mở mã, quay lại (còn nguyên) → Từ điển: thấy enum, sửa mô tả cột `status`, lập chỉ mục lại, mô tả vẫn còn → Chẩn đoán: sao chép tất cả cách sửa của nhóm khoá ngoại thiếu chỉ mục → DFD: tên tiến trình là tên module, đổi "Máy khách HTTP" thành "Khách hàng", xuất Mermaid thấy tên mới → xuất PNG ERD và DOCX tài liệu, mở DOCX bằng Word/LibreOffice.
 

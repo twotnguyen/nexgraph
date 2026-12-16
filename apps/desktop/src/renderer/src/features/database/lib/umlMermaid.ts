@@ -1,5 +1,6 @@
-import type { DbConceptualEntity, DbConceptualRelationship, DbTable } from '@nexgraph/contracts/db-types'
-import { umlMultiplicity } from './umlLayout'
+import type { DbConceptualEntity, DbConceptualRelationship, DbEnum, DbTable } from '@nexgraph/contracts/db-types'
+import { umlMultiplicity, usedEnums } from './umlLayout'
+import { umlColumnType, type UmlTypeMode } from './umlTypes'
 
 /**
  * Xuất UML class thành Mermaid `classDiagram`, để dán vào báo cáo hay Markdown mà không phải chụp màn hình.
@@ -73,8 +74,8 @@ function classId(raw: string): string {
   return RESERVED_IDS.has(id) ? `${id}_` : id
 }
 
-function typeOf(table: DbTable | undefined, name: string): string {
-  return mermaidType(table?.columns.find((col) => col.name === name)?.data_type ?? '')
+function typeOf(table: DbTable | undefined, name: string, mode: UmlTypeMode): string {
+  return mermaidType(umlColumnType(table?.columns.find((col) => col.name === name), mode))
 }
 
 /** Mỗi thực thể một định danh duy nhất: dùng tên bảng, trùng thì dùng tên đầy đủ, vẫn trùng thì thêm số thứ tự. */
@@ -99,8 +100,10 @@ function assignIds(entities: readonly DbConceptualEntity[]): Map<string, string>
 export function umlToMermaid(
   entities: readonly DbConceptualEntity[],
   relationships: readonly DbConceptualRelationship[],
-  tablesById: ReadonlyMap<string, DbTable>
+  tablesById: ReadonlyMap<string, DbTable>,
+  options: { typeMode?: UmlTypeMode; enums?: readonly DbEnum[] } = {}
 ): string {
+  const typeMode = options.typeMode ?? 'sql'
   // `classDiagram` đứng một mình (không lớp nào) là lỗi cú pháp; `direction` là dòng hợp lệ ngắn nhất và vẽ ra sơ đồ trống.
   if (entities.length === 0) return 'classDiagram\n  direction TB'
   const ids = assignIds(entities)
@@ -114,14 +117,27 @@ export function umlToMermaid(
     lines.push(id === name ? `  class ${id} {` : `  class ${id}["${label}"] {`)
     lines.push(`    <<${entity.kind}>>`)
     for (const name of entity.key) {
-      const type = typeOf(table, name)
+      const type = typeOf(table, name, typeMode)
       lines.push(`    +${type === '' ? '' : `${type} `}${ident(name)} PK`)
     }
     for (const name of entity.attributes) {
-      const type = typeOf(table, name)
+      const type = typeOf(table, name, typeMode)
       lines.push(`    +${type === '' ? '' : `${type} `}${ident(name)}`)
     }
     lines.push('  }')
+  }
+
+  const taken = new Set(ids.values())
+  for (const use of usedEnums(entities, tablesById, options.enums ?? [])) {
+    const base = classId(use.name)
+    let id = base
+    for (let n = 2; taken.has(id); n += 1) id = `${base}_${n}`
+    taken.add(id)
+    lines.push(id === use.name ? `  class ${id} {` : `  class ${id}["${use.name.replace(/"/g, "'")}"] {`)
+    lines.push('    <<enumeration>>')
+    for (const value of use.values) lines.push(`    ${ident(value)}`)
+    lines.push('  }')
+    for (const user of use.users) lines.push(`  ${ids.get(user)} ..> ${id}`)
   }
 
   for (const rel of relationships) {

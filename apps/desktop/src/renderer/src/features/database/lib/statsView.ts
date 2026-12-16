@@ -37,6 +37,10 @@ export interface DbStatsSummary {
   avgColumns: number
   withoutPk: number
   standalone: number
+  enums: number
+  indexes: number
+  /** Số khoá ngoại có chỉ mục dùng được (cột khoá ngoại đứng đầu một chỉ mục, là khoá chính đứng đầu, hoặc UNIQUE). */
+  indexedForeignKeys: number
 }
 
 export interface DbStats {
@@ -65,10 +69,20 @@ function list(rows: StatsRow[]): StatsList {
   return { rows: sorted.slice(0, STATS_TOP_N), total: sorted.length }
 }
 
-export function buildDbStats(tables: readonly DbTable[], relations: readonly DbRelation[]): DbStats {
+function isIndexed(table: DbTable | undefined, columnName: string): boolean {
+  if (!table) return false
+  if (table.indexes.some((index) => index.columns[0] === columnName)) return true
+  const firstPk = [...table.columns].sort((a, b) => a.order - b.order).find((col) => col.is_pk)
+  if (firstPk?.name === columnName) return true
+  return table.columns.some((col) => col.name === columnName && col.is_unique)
+}
+
+export function buildDbStats(tables: readonly DbTable[], relations: readonly DbRelation[], enums = 0): DbStats {
   const isView = (t: DbTable) => t.kind === 'view'
   const baseTables = tables.filter((t) => !isView(t))
   const known = new Set(tables.map((t) => t.id))
+  const byId = new Map(tables.map((t) => [t.id, t]))
+  const scopedRelations = relations.filter((rel) => known.has(rel.source_table_id) && known.has(rel.target_table_id))
 
   // Quan hệ giữa hai bảng khác nhau và cùng nằm trong phạm vi; đếm theo bảng chứ không theo cột (khoá ngoại ghép chỉ tính một lần).
   const referencedBy = new Map<string, Set<string>>()
@@ -94,10 +108,13 @@ export function buildDbStats(tables: readonly DbTable[], relations: readonly DbR
       tables: baseTables.length,
       views: tables.length - baseTables.length,
       columns: columnTotal,
-      foreignKeys: relations.filter((rel) => known.has(rel.source_table_id) && known.has(rel.target_table_id)).length,
+      foreignKeys: scopedRelations.length,
       avgColumns: baseTables.length === 0 ? 0 : Math.round((baseColumns / baseTables.length) * 10) / 10,
       withoutPk: withoutPk.length,
-      standalone: standalone.length
+      standalone: standalone.length,
+      enums,
+      indexes: tables.reduce((sum, t) => sum + t.indexes.length, 0),
+      indexedForeignKeys: scopedRelations.filter((rel) => isIndexed(byId.get(rel.source_table_id), rel.source_column_name)).length
     },
     mostColumns: ranking(baseTables.map((t) => row(t, t.columns.length))),
     mostReferenced: ranking(baseTables.map((t) => row(t, referencedBy.get(t.id)?.size ?? 0))),

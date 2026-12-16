@@ -1,14 +1,17 @@
 /**
  * Góc nhìn "Từ điển dữ liệu": danh sách bảng bên trái, bảng mô tả cột bên phải (kiểu, NULL, khoá, mặc định, tham chiếu).
  *
- * Luật trình bày: là tài liệu tra cứu nên dùng bảng thật (`<table>` có `<th scope>`), không phải sơ đồ. Engine không lưu mô tả
- * theo từng cột nên không có cột "mô tả"; chỉ hiện mô tả cấp bảng khi nguồn có. Chỉ dựng cột của bảng đang chọn,
- * danh sách bảng bên trái dựng nhẹ (một nút mỗi bảng) nên không cần ảo hoá thêm.
+ * Luật trình bày: là tài liệu tra cứu nên dùng bảng thật (`<table>` có `<th scope>`), không phải sơ đồ. Mô tả bảng và cột lấy từ mã
+ * nguồn hoặc do người dùng nhập tại chỗ (chữ tự nhập thắng). Cột "Giá trị cho phép" chỉ hiện khi bảng có cột kiểu enum.
+ * Chỉ dựng cột của bảng đang chọn, danh sách bảng bên trái dựng nhẹ (một nút mỗi bảng) nên không cần ảo hoá thêm.
  */
 import { useEffect, useMemo, useState } from 'react'
 import { tr } from '../../../i18n/strings'
 import { msgText } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
+import { DbEditableText } from '../DbEditableText'
+import { DbOrphanNotes } from '../DbOrphanNotes'
+import { columnDescKey, useDbAnnotations } from '../lib/dbAnnotations'
 import { useColumnMatcher } from '../lib/dbQuery'
 import { useDbData } from '../lib/useDbData'
 
@@ -36,6 +39,7 @@ export function DataDictionaryMode({
   const { data, loading, error, reload } = useDbData('dictionary', projectId, refreshKey)
   const [activeId, setActiveId] = useState<string | null>(null)
   const matches = useColumnMatcher()
+  const notes = useDbAnnotations()
 
   const tables = useMemo(() => (data?.tables ?? []).filter((t) => visibleTableIds.has(t.id)), [data, visibleTableIds])
 
@@ -63,6 +67,8 @@ export function DataDictionaryMode({
       </div>
     )
   }
+
+  const hasEnumValues = active.columns.some((column) => (column.enum_values?.length ?? 0) > 0)
 
   return (
     <section className="db-doc-area db-dict" aria-label={tr('Từ điển dữ liệu')}>
@@ -117,7 +123,15 @@ export function DataDictionaryMode({
             </button>
           </div>
         </header>
-        {active.description && <p className="db-dict-desc">{active.description}</p>}
+        <div className="db-dict-desc">
+          <DbEditableText
+            key={active.full_name}
+            userValue={notes.get('table_desc', active.full_name)}
+            fromCode={active.description}
+            label={tr('Sửa mô tả bảng {name}', { name: active.name })}
+            onSave={(value) => notes.save('table_desc', active.full_name, value)}
+          />
+        </div>
 
         <table className="db-dict-table">
           <thead>
@@ -128,18 +142,23 @@ export function DataDictionaryMode({
               <th scope="col">{tr('Khoá')}</th>
               <th scope="col">{tr('Mặc định')}</th>
               <th scope="col">{tr('Tham chiếu')}</th>
+              {hasEnumValues && <th scope="col">{tr('Giá trị cho phép')}</th>}
+              <th scope="col">{tr('Mô tả')}</th>
             </tr>
           </thead>
           <tbody>
             {active.columns.map((column) => (
-              <tr key={column.name} className={matches(column.name) ? 'is-match' : undefined}>
+              <tr key={`${active.full_name}.${column.name}`} className={matches(column.name) ? 'is-match' : undefined}>
                 <th scope="row" className={column.is_pk ? 'is-pk' : undefined}>
                   {column.name}
                 </th>
                 <td className="mono">{column.data_type}</td>
                 <td>{column.nullable ? tr('Có') : tr('Không')}</td>
                 <td>{column.key}</td>
-                <td className="mono">{column.default ?? ''}</td>
+                <td className="mono">
+                  {column.default ?? ''}
+                  {column.default && column.default_origin === 'app' && <span className="db-dict-origin"> {tr('(ứng dụng)')}</span>}
+                </td>
                 <td>
                   {column.references && (
                     <button
@@ -153,6 +172,15 @@ export function DataDictionaryMode({
                       <span className="db-dict-ondelete"> {column.references.on_delete}</span>
                     </button>
                   )}
+                </td>
+                {hasEnumValues && <td className="db-dict-values">{column.enum_values?.join(' · ') ?? ''}</td>}
+                <td className="db-dict-note">
+                  <DbEditableText
+                    userValue={notes.get('column_desc', columnDescKey(active.full_name, column.name))}
+                    fromCode={column.description}
+                    label={tr('Sửa mô tả cột {name}', { name: column.name })}
+                    onSave={(value) => notes.save('column_desc', columnDescKey(active.full_name, column.name), value)}
+                  />
                 </td>
               </tr>
             ))}
@@ -194,6 +222,7 @@ export function DataDictionaryMode({
             </ul>
           </section>
         )}
+        {data && <DbOrphanNotes tables={data.tables} />}
       </article>
     </section>
   )

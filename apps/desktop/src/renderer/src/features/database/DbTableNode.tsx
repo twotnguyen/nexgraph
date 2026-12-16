@@ -1,6 +1,9 @@
 import { Handle, Position, useUpdateNodeInternals, type Node, type NodeProps } from '@xyflow/react'
 import { memo, useEffect, type CSSProperties } from 'react'
 import { tr } from '../../i18n/strings'
+import { DbDiagBadge } from './DbDiagBadge'
+import { columnDescKey, useDbAnnotations } from './lib/dbAnnotations'
+import { useEnumValues } from './lib/dbEnums'
 import { useColumnMatcher } from './lib/dbQuery'
 import {
   columnChips,
@@ -28,9 +31,11 @@ const handleStyle = (top: number): CSSProperties => ({
  * - Khi bung/thu gọn danh sách cột (`+ N more columns`), gọi `useUpdateNodeInternals()(table.id)` để React Flow đồng bộ ngay vị trí Handle.
  */
 export const DbTableNode = memo(function DbTableNode({ data, selected }: NodeProps<Node<DbTableNodeData>>) {
-  const { table, box, expanded, dimmed, diagnosticCount, diagnosticSeverity, onToggleExpand } = data
+  const { table, box, expanded, dimmed, onToggleExpand } = data
   const updateNodeInternals = useUpdateNodeInternals()
   const matches = useColumnMatcher()
+  const notes = useDbAnnotations()
+  const enumValues = useEnumValues()
 
   useEffect(() => {
     void expanded
@@ -41,7 +46,6 @@ export const DbTableNode = memo(function DbTableNode({ data, selected }: NodePro
 
   const headerCenter = DB_HEADER_H / 2
   const isSelected = Boolean(selected || data.selected)
-  const kindBadge = table.kind.toUpperCase()
 
   return (
     <div
@@ -61,14 +65,8 @@ export const DbTableNode = memo(function DbTableNode({ data, selected }: NodePro
           {table.full_name}
         </span>
         <span className="db-table-head-right">
-          {diagnosticCount > 0 && diagnosticSeverity && (
-            <span
-              className={`db-table-diag-dot is-${diagnosticSeverity}`}
-              title={tr('{count} chẩn đoán schema', { count: diagnosticCount })}
-              aria-label={tr('{count} chẩn đoán schema', { count: diagnosticCount })}
-            />
-          )}
-          <span className="db-table-kind-badge">{kindBadge}</span>
+          <DbDiagBadge tableId={table.id} />
+          {table.kind !== 'table' && <span className="db-table-kind-badge">{table.kind.toUpperCase()}</span>}
         </span>
       </div>
 
@@ -81,6 +79,8 @@ export const DbTableNode = memo(function DbTableNode({ data, selected }: NodePro
           box.visibleColumns.map((col, rowIndex) => {
             const centerY = DB_HEADER_H + rowIndex * DB_ROW_H + DB_ROW_H / 2
             const chips = columnChips(col)
+            const description = notes.get('column_desc', columnDescKey(table.full_name, col.name)) || col.description
+            const values = enumValues(col.enum)
             return (
               <div
                 key={col.id}
@@ -92,12 +92,12 @@ export const DbTableNode = memo(function DbTableNode({ data, selected }: NodePro
                 <Handle id={`src:${col.id}:right`} type="source" position={Position.Right} style={handleStyle(centerY)} isConnectable={false} />
                 <Handle id={`tgt:${col.id}:right`} type="target" position={Position.Right} style={handleStyle(centerY)} isConnectable={false} />
 
-                <span className={`db-col-name${col.is_pk ? ' is-pk' : ''}`} title={col.name}>
+                <span className={`db-col-name${col.is_pk ? ' is-pk' : ''}`} title={description ? `${col.name}\n${description}` : col.name}>
                   {col.name}
                 </span>
                 <span className="db-col-chips">
                   {chips.map((chip) => (
-                    <span key={chip} className={`db-chip is-${chip.toLowerCase()}`}>
+                    <span key={chip} className={`db-chip is-${chip.toLowerCase()}`} title={chip === 'ENUM' && values ? values.join(' · ') : undefined}>
                       {chip}
                     </span>
                   ))}

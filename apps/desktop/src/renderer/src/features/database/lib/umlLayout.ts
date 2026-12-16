@@ -1,7 +1,8 @@
 import type { Edge, Node } from '@xyflow/react'
-import type { DbConceptualEntity, DbConceptualRelationship, DbTable } from '@nexgraph/contracts/db-types'
+import type { DbConceptualEntity, DbConceptualRelationship, DbEnum, DbTable } from '@nexgraph/contracts/db-types'
 import { runElkLayout, type ElkLayoutRunner } from '../../../shared/lib/elkWorker'
-import { buildConceptualEdges, layoutEntities, type ConceptualBox } from './conceptualLayout'
+import { buildConceptualEdges, layoutEntities, pickHandles, type ConceptualBox } from './conceptualLayout'
+import { umlColumnType, type UmlTypeMode } from './umlTypes'
 
 /**
  * UML class từ mô hình ORM/CSDL. Mỗi bảng là một lớp: tên lớp là tên bảng, thuộc tính là cột (`+ tên : kiểu`),
@@ -38,17 +39,65 @@ export interface UmlClassData extends Record<string, unknown> {
   selected: boolean
 }
 
-/** Tên cột → kiểu, tra theo bảng; thiếu bảng (đã lọc mất) hay thiếu cột thì không có kiểu. */
-function typeOf(table: DbTable | undefined, name: string): string {
-  const raw = table?.columns.find((col) => col.name === name)?.data_type.trim() ?? ''
-  return raw.toLowerCase() === 'unknown' ? '' : raw
+export interface UmlEnumData extends Record<string, unknown> {
+  name: string
+  values: readonly string[]
+  hiddenCount: number
 }
 
-export function measureUmlClass(entity: DbConceptualEntity, tablesById: ReadonlyMap<string, DbTable>): MeasuredUmlClass {
+/** Tối đa số giá trị hiện trên một lớp `«enumeration»`. */
+export const UML_MAX_ENUM_VALUES = 12
+
+/** Tên cột → kiểu, tra theo bảng; thiếu bảng (đã lọc mất) hay thiếu cột thì không có kiểu. */
+function typeOf(table: DbTable | undefined, name: string, mode: UmlTypeMode): string {
+  return umlColumnType(table?.columns.find((col) => col.name === name), mode)
+}
+
+export interface UmlEnumUse {
+  id: string
+  name: string
+  values: readonly string[]
+  /** Id các lớp có cột dùng enum này. */
+  users: string[]
+}
+
+/** Các enum mà lớp đang hiện dùng tới; enum không lớp nào dùng thì không vẽ. */
+export function usedEnums(
+  entities: readonly DbConceptualEntity[],
+  tablesById: ReadonlyMap<string, DbTable>,
+  enums: readonly DbEnum[]
+): UmlEnumUse[] {
+  const byName = new Map<string, DbEnum>()
+  for (const item of enums) if (!byName.has(item.name.toLowerCase())) byName.set(item.name.toLowerCase(), item)
+  const out = new Map<string, UmlEnumUse>()
+  for (const entity of entities) {
+    for (const column of tablesById.get(entity.id)?.columns ?? []) {
+      const found = column.enum ? byName.get(column.enum.toLowerCase()) : undefined
+      if (!found) continue
+      const id = `enum:${found.name.toLowerCase()}`
+      const use = out.get(id) ?? { id, name: found.name, values: found.values, users: [] }
+      if (!use.users.includes(entity.id)) use.users.push(entity.id)
+      out.set(id, use)
+    }
+  }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function measureEnum(use: UmlEnumUse): { width: number; height: number } {
+  const shown = Math.min(use.values.length, UML_MAX_ENUM_VALUES)
+  const more = use.values.length > UML_MAX_ENUM_VALUES ? UML_MORE_H : 0
+  return { width: UML_NODE_W, height: UML_HEADER_H + Math.max(shown, 1) * UML_ROW_H + more + UML_PAD_B }
+}
+
+export function measureUmlClass(
+  entity: DbConceptualEntity,
+  tablesById: ReadonlyMap<string, DbTable>,
+  mode: UmlTypeMode = 'sql'
+): MeasuredUmlClass {
   const table = tablesById.get(entity.id)
   const all: UmlRow[] = [
-    ...entity.key.map((name) => ({ name, type: typeOf(table, name), isKey: true })),
-    ...entity.attributes.map((name) => ({ name, type: typeOf(table, name), isKey: false }))
+    ...entity.key.map((name) => ({ name, type: typeOf(table, name, mode), isKey: true })),
+    ...entity.attributes.map((name) => ({ name, type: typeOf(table, name, mode), isKey: false }))
   ]
   const rows = all.slice(0, UML_MAX_ROWS)
   const hiddenCount = all.length - rows.length
@@ -67,10 +116,22 @@ export async function layoutUml(
   entities: readonly DbConceptualEntity[],
   relationships: readonly DbConceptualRelationship[],
   tablesById: ReadonlyMap<string, DbTable>,
+  enums: readonly DbEnum[] = [],
   runner: ElkLayoutRunner = runElkLayout
 ): Promise<Record<string, ConceptualBox>> {
-  const sizes = new Map(entities.map((e) => [e.id, measureUmlClass(e, tablesById)]))
-  return layoutEntities(entities, relationships, sizes, runner)
+  const sizes = new Map<string, { width: number; height: number }>(entities.map((e) => [e.id, measureUmlClass(e, tablesById)]))
+  // Lớp enumeration đi vào bố cục như một thực thể nữa, có dây giả từ từng lớp dùng nó để ELK đặt nó cạnh các lớp đó.
+  const uses = usedEnums(entities, tablesById, enums)
+  const nodes: DbConceptualEntity[] = [...entities]
+  const links: DbConceptualRelationship[] = [...relationships]
+  for (const use of uses) {
+    sizes.set(use.id, measureEnum(use))
+    nodes.push({ id: use.id, label: use.name, schema: '', full_name: use.name, kind: 'table', key: [], attributes: [] })
+    for (const user of use.users) {
+      links.push({ id: `${user}->${use.id}`, from: user, to: use.id, from_card: '0..*', to_card: '1..1', kind: 'one_to_many', via: '', junction: null, on_delete: null, self_reference: false, inferred: false })
+    }
+  }
+  return layoutEntities(nodes, links, sizes, runner)
 }
 
 export function buildUmlFlow(params: {
@@ -79,13 +140,15 @@ export function buildUmlFlow(params: {
   boxes: Readonly<Record<string, ConceptualBox>>
   selectedId: string | null
   tablesById: ReadonlyMap<string, DbTable>
+  enums?: readonly DbEnum[]
+  typeMode?: UmlTypeMode
 }): { nodes: Node[]; edges: Edge[] } {
-  const { entities, relationships, boxes, selectedId, tablesById } = params
+  const { entities, relationships, boxes, selectedId, tablesById, enums = [], typeMode = 'sql' } = params
   const nodes: Node[] = []
   for (const entity of entities) {
     const box = boxes[entity.id]
     if (!box) continue
-    const measured = measureUmlClass(entity, tablesById)
+    const measured = measureUmlClass(entity, tablesById, typeMode)
     const data: UmlClassData = {
       entity,
       rows: measured.rows,
@@ -102,5 +165,21 @@ export function buildUmlFlow(params: {
       zIndex: 10
     })
   }
-  return { nodes, edges: buildConceptualEdges(entities, relationships, boxes, selectedId, 'uml') }
+  const edges = buildConceptualEdges(entities, relationships, boxes, selectedId, 'uml')
+  for (const use of usedEnums(entities, tablesById, enums)) {
+    const box = boxes[use.id]
+    if (!box) continue
+    const data: UmlEnumData = {
+      name: use.name,
+      values: use.values.slice(0, UML_MAX_ENUM_VALUES),
+      hiddenCount: Math.max(0, use.values.length - UML_MAX_ENUM_VALUES)
+    }
+    nodes.push({ id: use.id, type: 'umlEnum', position: { x: box.x, y: box.y }, width: box.width, height: box.height, data, zIndex: 10, selectable: false })
+    for (const user of use.users) {
+      const from = boxes[user]
+      if (!from) continue
+      edges.push({ id: `${user}->${use.id}`, type: 'smoothstep', className: 'db-uml-enum-edge', source: user, target: use.id, ...pickHandles(from, box, false), selectable: false, focusable: false })
+    }
+  }
+  return { nodes, edges }
 }

@@ -1,6 +1,7 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { memo, type CSSProperties } from 'react'
 import { tr } from '../../i18n/strings'
+import { DbDiagBadge } from './DbDiagBadge'
 import { UML_NODE_W, type UmlClassData } from './lib/umlLayout'
 
 const handleStyle = (top: string): CSSProperties => ({
@@ -34,6 +35,7 @@ export const UmlClassNode = memo(function UmlClassNode({ data, selected }: NodeP
         <span className="db-uml-name" title={entity.full_name}>
           {entity.label}
         </span>
+        <DbDiagBadge tableId={entity.id} />
       </div>
       {rows.length === 0 ? (
         <div className="db-uml-empty">{tr('Chưa có thông tin cột')}</div>

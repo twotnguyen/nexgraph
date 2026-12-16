@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { DbConceptualEntity, DbConceptualRelationship, DbTable } from '@nexgraph/contracts/db-types'
+import type { DbConceptualEntity, DbConceptualRelationship, DbEnum, DbTable } from '@nexgraph/contracts/db-types'
 import { mermaidType, umlToMermaid } from './umlMermaid'
 
 function entity(fullName: string, key: string[], attributes: string[], over: Partial<DbConceptualEntity> = {}): DbConceptualEntity {
@@ -248,5 +248,26 @@ describe('umlToMermaid', () => {
     const text = umlToMermaid([user, order], [rel('public.Order', 'public.User', { via: '' })], tables)
     expect(text).toContain('  User "1" -- "*" Order\n'.trimEnd())
     expect(text).not.toMatch(/Order :\s*$/m)
+  })
+})
+
+describe('umlToMermaid: enum và kiểu khái niệm', () => {
+  const orders = entity('public.orders', ['id'], ['status', 'total'])
+  const base = table('public.orders', { id: 'uuid', status: 'text', total: 'numeric(10,2)' })
+  const withEnum: DbTable = { ...base, columns: base.columns.map((c) => (c.name === 'status' ? { ...c, enum: 'OrderStatus' } : c)) }
+  const tables = new Map([[withEnum.id, withEnum]])
+  const enums = [{ name: 'OrderStatus', schema: 'public', values: ['pending', 'paid'] }] as unknown as DbEnum[]
+
+  it('enum được dùng thành lớp <<enumeration>> kèm dây phụ thuộc', () => {
+    const text = umlToMermaid([orders], [], tables, { typeMode: 'conceptual', enums })
+    expect(text).toContain('  class OrderStatus {\n    <<enumeration>>\n    pending\n    paid\n  }')
+    expect(text).toContain('  orders ..> OrderStatus')
+    expect(text).toContain('+OrderStatus status')
+    expect(text).toContain('+decimal total')
+  })
+
+  it('enum không lớp nào dùng thì không xuất', () => {
+    const text = umlToMermaid([orders], [], new Map([[base.id, base]]), { enums })
+    expect(text).not.toContain('<<enumeration>>')
   })
 })

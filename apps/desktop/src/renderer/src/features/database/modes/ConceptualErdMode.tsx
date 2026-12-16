@@ -3,23 +3,39 @@
  *
  * Luật cấu trúc theo `diagram-design` (type-er.md):
  *  - Thực thể là hộp có tên và khoá chính; khoá ngoại KHÔNG lặp thành dòng mà thể hiện bằng đường quan hệ.
+ *  - Cột ghi vết (`createdAt`, `deleted_by`...) ẩn mặc định. Nhãn quan hệ là động từ, bấm vào để đặt tên nghiệp vụ.
  *  - Bản số viết bằng chữ ở hai đầu dây (`1..1`, `0..1`, `0..*`); bảng trung gian thu thành một đường N-N nét đứt.
+ *    Có thể đổi sang ký hiệu Chen (hình thoi cho quan hệ, bản số 1/N/M).
  *  - Điểm nhấn duy nhất là thực thể đang chọn và các đường nối vào nó (`--db-accent`); còn lại là mực và xám.
  *  - Chế độ khám phá giới hạn 150 thực thể (kế hoạch mục 3.4); vượt thì lọc schema hoặc chọn một thực thể để xem lân cận.
  * Mọi suy luận (bản số 1-1, bảng trung gian) do engine tính từ ràng buộc khai báo; phần heuristic mang nhãn "suy ra".
  */
-import { Background, Controls, ReactFlow, ReactFlowProvider } from '@xyflow/react'
+import { Background, Controls, ReactFlow, ReactFlowProvider, type Edge, type Node } from '@xyflow/react'
+import { useCallback, useState } from 'react'
+import type { DbConceptualEntity, DbConceptualRelationship } from '@nexgraph/contracts/db-types'
 import { tr } from '../../../i18n/strings'
 import { msgText } from '../../../shared/lib/messages'
 import { CanvasState } from '../../../shared/ui/CanvasState'
+import { ChenEntityNode, ChenRelationNode } from '../ChenNodes'
 import { ConceptualEntityNode } from '../ConceptualEntityNode'
 import { ConceptualRelEdge } from '../ConceptualRelEdge'
 import { DbCanvasControls } from '../DbCanvasControls'
-import { CONCEPTUAL_ENTITY_CAP } from '../lib/conceptualView'
-import { buildConceptualFlow, layoutConceptual } from '../lib/conceptualLayout'
+import { DbRelationLabelEditor } from '../DbRelationLabelEditor'
+import { buildChenFlow, CHEN_COMFORT_LIMIT, layoutChen, type ChenRelationData } from '../lib/chenLayout'
+import {
+  readConceptualNotation,
+  readShowAudit,
+  storeConceptualNotation,
+  storeShowAudit,
+  type ConceptualNotation
+} from '../lib/conceptualPrefs'
+import { CONCEPTUAL_ENTITY_CAP, withoutAuditAttributes } from '../lib/conceptualView'
+import { buildConceptualFlow, layoutConceptual, type ConceptualBox } from '../lib/conceptualLayout'
+import { useDbAnnotations } from '../lib/dbAnnotations'
+import { defaultRelationLabel, relationLabelKey } from '../lib/relationLabels'
 import { useConceptualCanvas } from '../lib/useConceptualCanvas'
 
-const conceptNodeTypes = { conceptualEntity: ConceptualEntityNode }
+const conceptNodeTypes = { conceptualEntity: ConceptualEntityNode, chenEntity: ChenEntityNode, chenRelation: ChenRelationNode }
 const conceptEdgeTypes = { conceptualRel: ConceptualRelEdge }
 
 export interface ConceptualErdModeProps {
@@ -39,7 +55,56 @@ export interface ConceptualErdModeProps {
   onResetFilters: () => void
 }
 
-function ConceptualLegend() {
+function ConceptualLegend({
+  notation,
+  onNotation,
+  showAudit,
+  onShowAudit
+}: {
+  notation: ConceptualNotation
+  onNotation: (value: ConceptualNotation) => void
+  showAudit: boolean
+  onShowAudit: (value: boolean) => void
+}) {
+  const actions = (
+    <span className="db-legend-actions">
+      {notation === 'default' && (
+        <label className="db-legend-check">
+          <input type="checkbox" checked={showAudit} onChange={(event) => onShowAudit(event.target.checked)} />
+          <span>{tr('Hiện thuộc tính kỹ thuật')}</span>
+        </label>
+      )}
+      <span className="db-segment" role="group" aria-label={tr('Ký hiệu ERD')}>
+        <span aria-hidden="true">{tr('Ký hiệu')}</span>
+        <button type="button" className="db-pill-btn" aria-pressed={notation === 'default'} onClick={() => onNotation('default')}>
+          {tr('Mặc định')}
+        </button>
+        <button type="button" className="db-pill-btn" aria-pressed={notation === 'chen'} onClick={() => onNotation('chen')}>
+          Chen
+        </button>
+      </span>
+    </span>
+  )
+  if (notation === 'chen') {
+    return (
+      <footer className="db-legend-bar" aria-label={tr('Chú giải ERD khái niệm')}>
+        <span className="db-legend-eyebrow">LEGEND</span>
+        <span className="db-legend-item">
+          <code>▭</code>
+          <span>{tr('Thực thể')}</span>
+        </span>
+        <span className="db-legend-item">
+          <code>◇</code>
+          <span>{tr('Quan hệ')}</span>
+        </span>
+        <span className="db-legend-item">
+          <code>1 · N · M</code>
+          <span>{tr('một, nhiều')}</span>
+        </span>
+        {actions}
+      </footer>
+    )
+  }
   return (
     <footer className="db-legend-bar" aria-label={tr('Chú giải ERD khái niệm')}>
       <span className="db-legend-eyebrow">LEGEND</span>
@@ -69,6 +134,7 @@ function ConceptualLegend() {
         <span className="db-legend-line is-set-null" aria-hidden="true" />
         <span>{tr('Quan hệ N-N suy ra từ bảng trung gian')}</span>
       </span>
+      {actions}
     </footer>
   )
 }
@@ -87,14 +153,55 @@ export function ConceptualErdMode({
   onClearSelection,
   onResetFilters
 }: ConceptualErdModeProps) {
+  const notes = useDbAnnotations()
+  const [notation, setNotation] = useState<ConceptualNotation>(readConceptualNotation)
+  const [showAudit, setShowAudit] = useState(readShowAudit)
+  const [editing, setEditing] = useState<DbConceptualRelationship | null>(null)
+  const changeNotation = useCallback((value: ConceptualNotation) => {
+    setNotation(value)
+    storeConceptualNotation(value)
+  }, [])
+  const changeShowAudit = useCallback((value: boolean) => {
+    setShowAudit(value)
+    storeShowAudit(value)
+  }, [])
+
+  const getNote = notes.get
+  const labelOf = useCallback(
+    (rel: DbConceptualRelationship) => getNote('relation_label', relationLabelKey(rel)) || defaultRelationLabel(rel),
+    [getNote]
+  )
+  const layout = useCallback(
+    (entities: readonly DbConceptualEntity[], relationships: readonly DbConceptualRelationship[]) =>
+      notation === 'chen'
+        ? layoutChen(entities, relationships)
+        : layoutConceptual(showAudit ? entities : withoutAuditAttributes(entities), relationships),
+    [notation, showAudit]
+  )
+  const build = useCallback(
+    (params: {
+      entities: readonly DbConceptualEntity[]
+      relationships: readonly DbConceptualRelationship[]
+      boxes: Readonly<Record<string, ConceptualBox>>
+      selectedId: string | null
+    }): { nodes: Node[]; edges: Edge[] } =>
+      notation === 'chen'
+        ? buildChenFlow({ ...params, labelOf })
+        : buildConceptualFlow({
+            ...params,
+            entities: showAudit ? params.entities : withoutAuditAttributes(params.entities),
+            decor: { labelOf, onEditLabel: setEditing }
+          }),
+    [notation, showAudit, labelOf]
+  )
   const { model, view, loading, error, reload, layoutError, flow, handleNodesChange } = useConceptualCanvas({
     projectId,
     refreshKey,
     schemaFilter,
     query,
     selectedTableId,
-    layout: layoutConceptual,
-    build: buildConceptualFlow
+    layout,
+    build
   })
 
   if (loading) return <CanvasState kind="loading" message={tr('Đang dựng ERD khái niệm…')} />
@@ -102,8 +209,24 @@ export function ConceptualErdMode({
   if (layoutError) return <CanvasState kind="error" message={msgText(layoutError)} onRetry={reload} />
   if (!model || !view) return null
 
+  const labelFor = (id: string) => model.entities.find((entity) => entity.id === id)?.label ?? id
+
   return (
     <div className="db-canvas-area">
+      {notation === 'chen' && view.entities.length > CHEN_COMFORT_LIMIT && (
+        <p className="db-concept-notice" role="status">
+          {tr('Ký hiệu Chen khó đọc khi có hơn {limit} thực thể. Lọc theo schema hoặc từ khoá để xem từng phần.', { limit: CHEN_COMFORT_LIMIT })}
+        </p>
+      )}
+      {editing && (
+        <DbRelationLabelEditor
+          key={relationLabelKey(editing)}
+          relationship={editing}
+          fromLabel={labelFor(editing.from)}
+          toLabel={labelFor(editing.to)}
+          onClose={() => setEditing(null)}
+        />
+      )}
       {view.hidden > 0 && (
         <p className="db-concept-notice" role="status">
           {tr('Đang hiện {shown}/{total} thực thể (giới hạn {cap}). Lọc theo schema hoặc chọn một thực thể để xem vùng lân cận.', {
@@ -139,16 +262,20 @@ export function ConceptualErdMode({
             nodesDraggable
             nodesConnectable={false}
             onNodesChange={handleNodesChange}
-            onNodeClick={(_, node) => onSelectTable(node.id)}
+            onNodeClick={(_, node) => {
+              if (node.type === 'chenRelation') setEditing((node.data as ChenRelationData).relationship)
+              else onSelectTable(node.id)
+            }}
+            proOptions={{ hideAttribution: true }}
             onPaneClick={onClearSelection}
           >
             <Background gap={20} size={1} />
-            <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
+            <Controls position="top-right" showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
             <DbCanvasControls fitSeq={fitSeq} readableSeq={readableSeq} selectedId={selectedTableId} />
           </ReactFlow>
         </ReactFlowProvider>
       )}
-      <ConceptualLegend />
+      <ConceptualLegend notation={notation} onNotation={changeNotation} showAudit={showAudit} onShowAudit={changeShowAudit} />
     </div>
   )
 }

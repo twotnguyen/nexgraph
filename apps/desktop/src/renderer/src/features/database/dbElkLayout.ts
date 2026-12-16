@@ -105,6 +105,7 @@ export function columnChips(col: DbColumn): string[] {
   if (col.is_fk) chips.push('FK')
   if (col.is_unique && !col.is_pk) chips.push('UQ')
   if (!col.is_nullable && !col.is_pk) chips.push('NN')
+  if (col.enum) chips.push('ENUM')
   return chips
 }
 
@@ -128,7 +129,7 @@ export function measureTableBox(table: DbTable, expanded: boolean): MeasuredTabl
   const visibleIndexes = table.indexes.slice(0, DB_MAX_INDEXES_SHOWN)
   const hiddenIndexCount = Math.max(0, table.indexes.length - visibleIndexes.length)
 
-  const badgeText = table.kind.toUpperCase()
+  const badgeText = table.kind === 'table' ? '' : table.kind.toUpperCase()
   let maxWidth = table.full_name.length * 7.4 + badgeText.length * 6.2 + 44
   for (const col of visible) {
     const chips = columnChips(col)
@@ -453,6 +454,8 @@ export function buildDbFlowElements(params: {
   expandedTables: ReadonlySet<string>
   selectedTableId: string | null
   selectedRelationId: string | null
+  /** Bảng đang được rê chuột lên: tạm thời lấy nó làm tâm tô sáng thay cho bảng đang chọn. */
+  hoveredTableId?: string | null
   activeSchemaFilter: string | null
   diagnosticsByTable: ReadonlyMap<string, { count: number; severity: 'error' | 'warning' | 'info' }>
   onToggleExpand: (tableId: string) => void
@@ -464,19 +467,21 @@ export function buildDbFlowElements(params: {
     expandedTables,
     selectedTableId,
     selectedRelationId,
+    hoveredTableId = null,
     activeSchemaFilter,
     diagnosticsByTable,
     onToggleExpand,
     onSelectSchema
   } = params
+  const focusId = hoveredTableId ?? selectedTableId
 
   // Tập bảng liên kết trực tiếp với bảng/cạnh đang chọn để làm nổi bật quan hệ.
   const focusedTables = new Set<string>()
-  if (selectedTableId) {
-    focusedTables.add(selectedTableId)
+  if (focusId) {
+    focusedTables.add(focusId)
     for (const edge of layout.edges) {
-      if (edge.relation.source_table_id === selectedTableId) focusedTables.add(edge.relation.target_table_id)
-      if (edge.relation.target_table_id === selectedTableId) focusedTables.add(edge.relation.source_table_id)
+      if (edge.relation.source_table_id === focusId) focusedTables.add(edge.relation.target_table_id)
+      if (edge.relation.target_table_id === focusId) focusedTables.add(edge.relation.source_table_id)
     }
   } else if (selectedRelationId) {
     const activeRel = layout.edges.find((e) => e.relation.id === selectedRelationId)
@@ -540,8 +545,8 @@ export function buildDbFlowElements(params: {
     const isSelected = rel.id === selectedRelationId
     const touchesFocus =
       !hasFocus ||
-      rel.id === selectedRelationId ||
-      (selectedTableId !== null && (rel.source_table_id === selectedTableId || rel.target_table_id === selectedTableId))
+      (hoveredTableId === null && rel.id === selectedRelationId) ||
+      (focusId !== null && (rel.source_table_id === focusId || rel.target_table_id === focusId))
     return {
       id: rel.id,
       type: 'dbFk',

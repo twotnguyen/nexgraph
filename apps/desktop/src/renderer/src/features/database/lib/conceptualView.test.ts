@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DbConceptualEntity, DbConceptualModel, DbConceptualRelationship } from '@nexgraph/contracts/db-types'
-import { CONCEPTUAL_ENTITY_CAP, filterConceptualModel } from './conceptualView'
+import { CONCEPTUAL_ENTITY_CAP, filterConceptualModel, isAuditAttribute, withoutAuditAttributes } from './conceptualView'
 
 function entity(name: string, over: Partial<DbConceptualEntity> = {}): DbConceptualEntity {
   return {
@@ -107,5 +107,28 @@ describe('giới hạn số thực thể', () => {
     const view = filterConceptualModel(m, { ...none, cap: 4 })
     const order = view.entities.map((e) => names.indexOf(e.label))
     expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+})
+
+describe('withoutAuditAttributes', () => {
+  it('bỏ cột ghi vết ở cả hai kiểu đặt tên, giữ cột nghiệp vụ trông na ná', () => {
+    const [entity] = withoutAuditAttributes([
+      {
+        id: 'db:public.orders',
+        label: 'orders',
+        schema: 'public',
+        full_name: 'public.orders',
+        kind: 'table',
+        key: ['id'],
+        attributes: ['total', 'createdAt', 'created_at', 'updatedBy', 'updated_by_id', 'deleted_at', 'isDeleted', 'createdBy', 'due_at', 'creator_note']
+      }
+    ])
+    expect(entity.attributes).toEqual(['total', 'due_at', 'creator_note'])
+    expect(entity.key).toEqual(['id'])
+  })
+
+  it('nhận diện từng tên', () => {
+    for (const name of ['createdAt', 'UPDATED_AT', 'deleted_by', 'modified_on', 'is_deleted']) expect(isAuditAttribute(name)).toBe(true)
+    for (const name of ['created', 'published_at', 'deleted_reason', 'status']) expect(isAuditAttribute(name)).toBe(false)
   })
 })

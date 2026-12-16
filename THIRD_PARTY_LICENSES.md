@@ -713,7 +713,7 @@ IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 - Nguồn: https://github.com/xyflow/xyflow
 - Phiên bản: `12.12.0` (gói npm `@xyflow/react`, kéo theo `@xyflow/system`; Vite đóng gói vào renderer).
 - Giấy phép: MIT, Copyright (c) 2019-2025 webkid GmbH.
-- Dùng ở: thẻ Graph (`features/graph/GraphCanvas.tsx`) và thẻ Kiến trúc (`features/architecture/ArchitectureCanvas.tsx`) của renderer.
+- Dùng ở: thẻ Graph (`features/graph/GraphCanvas.tsx`), thẻ Kiến trúc (`features/architecture/ArchitectureCanvas.tsx`) và thẻ Cơ sở dữ liệu (`features/database/`, không hiện dòng ghi công trên khung vẽ) của renderer.
 
 ```text
 MIT License

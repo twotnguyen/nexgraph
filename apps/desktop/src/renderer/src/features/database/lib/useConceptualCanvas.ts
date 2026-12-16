@@ -73,6 +73,12 @@ export function useConceptualCanvas({
     }
   }, [view, layout])
 
+  // Đổi cách bố cục (ký hiệu Chen, ẩn/hiện thuộc tính) thì vị trí đã kéo tay thuộc về bố cục cũ, bỏ đi.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `layout` là tín hiệu đặt lại, không dùng bên trong.
+  useEffect(() => {
+    setDragged({})
+  }, [layout])
+
   const handleNodesChange = useCallback((changes: NodeChange[]) => {
     const moved: Record<string, { x: number; y: number }> = {}
     for (const change of changes) {

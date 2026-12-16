@@ -16,15 +16,27 @@ export type StatsSection =
   | { kind: 'list'; title: string; note: string; empty: string; list: StatsList }
 
 export function statsTiles(summary: DbStatsSummary): StatsTile[] {
-  return [
-    { label: tr('Bảng'), value: String(summary.tables) },
-    { label: tr('View'), value: String(summary.views) },
+  const tiles: StatsTile[] = [{ label: tr('Bảng'), value: String(summary.tables) }]
+  if (summary.views > 0) tiles.push({ label: tr('View'), value: String(summary.views) })
+  tiles.push(
     { label: tr('Cột'), value: String(summary.columns) },
     { label: tr('Khoá ngoại'), value: String(summary.foreignKeys) },
+    { label: tr('Khoá ngoại có chỉ mục'), value: summary.foreignKeys > 0 ? `${summary.indexedForeignKeys}/${summary.foreignKeys}` : '0' },
+    { label: tr('Chỉ mục'), value: String(summary.indexes) },
+    { label: tr('Enum'), value: String(summary.enums) },
     { label: tr('Cột trung bình mỗi bảng'), value: String(summary.avgColumns) },
-    { label: tr('Bảng không có khoá chính'), value: String(summary.withoutPk) },
-    { label: tr('Bảng đứng riêng'), value: String(summary.standalone) }
-  ]
+    { label: tr('Bảng không có khoá chính'), value: String(summary.withoutPk) }
+  )
+  if (summary.standalone > 0) tiles.push({ label: tr('Bảng đứng riêng'), value: String(summary.standalone) })
+  return tiles
+}
+
+/** Câu thay cho các ô đã bỏ vì bằng 0; rỗng khi không bỏ ô nào. */
+export function statsZeroNote(summary: DbStatsSummary): string {
+  const parts: string[] = []
+  if (summary.views === 0) parts.push(tr('Không có view nào.'))
+  if (summary.standalone === 0 && summary.tables > 0) parts.push(tr('Không có bảng nào đứng riêng.'))
+  return parts.join(' ')
 }
 
 export function statsSections(stats: DbStats): StatsSection[] {
