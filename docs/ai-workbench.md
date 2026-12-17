@@ -15,7 +15,7 @@ pnpm run setup:dev
 pnpm dev
 ```
 
-Đợi **Engine: sẵn sàng**, mở thư mục và hoàn tất lập chỉ mục. Cây tệp, tìm kiếm, Kiến trúc, Sơ đồ, Luồng và Vùng ảnh hưởng hoạt động hoàn toàn cục bộ ngay cả khi chưa kết nối tài khoản AI. Hướng dẫn cài đặt và xử lý lỗi môi trường nằm ở [install-notes.md](install-notes.md).
+Đợi **Engine: sẵn sàng**, mở thư mục và hoàn tất lập chỉ mục. Cây tệp, tìm kiếm, Tổng quan, Kiến trúc, API, Kiến trúc C4, Tech stack, Hạ tầng, Màn hình, Sơ đồ, Luồng, Cơ sở dữ liệu, Lịch sử, Học dự án và Vùng ảnh hưởng hoạt động hoàn toàn cục bộ ngay cả khi chưa kết nối tài khoản AI. Hướng dẫn cài đặt và xử lý lỗi môi trường nằm ở [install-notes.md](install-notes.md).
 
 ## 1. Kết nối nhà cung cấp AI và model miễn phí mặc định
 
@@ -55,6 +55,7 @@ Nex gỡ hoàn toàn 11 plugin công cụ tích hợp dư thừa của OpenCode 
 - Không đi theo symlink ra ngoài gốc dự án (`O_NOFOLLOW`, `realpath` so gốc).
 - Tự động che bí mật (API key, token, chuỗi nhạy cảm) trong tài liệu và tệp cấu hình; `grep` tìm trên bản đã che nên không thể dò giá trị thật.
 - **Tra đồ thị trước (`--file-guard strict`):** Lần đầu trong phiên Nex đọc hoặc tìm tệp thô khi chưa gọi công cụ đồ thị và đồ thị còn mới, engine từ chối một lần kèm lời nhắc gọi `query_graph`/`get_context`/`search`/`find`; lần gọi kế tiếp được phép.
+- **5 công cụ MCP chỉ đọc mở rộng cho các góc nhìn phân tích (tổng 40 công cụ · 41 với `--global`):** Máy chủ MCP bổ sung `list_routes` (danh mục HTTP endpoint kèm handler/middleware/DTO/DB/client), `route_sequence` (sơ đồ tuần tự end-to-end của một endpoint), `tech_stack` (manifest/lockfile, phụ thuộc, giấy phép, `unused_declared`, Tech Radar), `list_screens` (storyboard màn hình UI, điều hướng, state, API gọi tới) và `git_hotspots` (lịch sử Git, hotspot tần suất × độ phức tạp, bus factor, change coupling, ảnh chụp kiến trúc). Cả 5 công cụ đều gắn `READ_ONLY` và lọc qua `SourcePolicy`, giữ nguyên tính chỉ đọc của chế độ **Hỏi** và **Kế hoạch**.
 
 ### Bảo vệ ghi tệp và phòng chống thoát biên thư mục
 
@@ -76,10 +77,12 @@ Mặc định ở chế độ **Duyệt từng thay đổi**: mỗi đề xuất
 
 Nex có thể tìm kiếm web (mặc định qua Exa) hoặc mở URL để tra tài liệu. Mọi yêu cầu `webfetch`/`websearch` đều bắt buộc hiển thị hộp duyệt kèm nguyên văn câu tìm hoặc URL ở cả ba chế độ (kể cả khi đã bật **Tự động trong phiên này**), vì nội dung truy vấn đi ra ngoài máy.
 
-## 3. Ngữ cảnh, ảnh đính kèm và vòng ngữ cảnh (`ContextRing`)
+## 3. Ngữ cảnh, góc nhìn UI, ảnh đính kèm và vòng ngữ cảnh (`ContextRing`)
 
-- **Ngữ cảnh mã & đồ thị:** Mỗi lượt nhận tối đa 12 mục ngữ cảnh (tổng giới hạn 32.000 ký tự, có đánh dấu nếu cắt bớt) từ tệp đang mở, vùng dòng đang chọn hoặc đối tượng sơ đồ, tuân thủ cùng `SourcePolicy`. Dự án đang mở không tự nạp cấu hình `.opencode` hay `CLAUDE.md` vào sidecar (`OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1`).
-- **Ảnh đính kèm:** Cấu hình model của Nex khai báo `capabilities.input: ['text', 'image']` (khi model hỗ trợ vision) và gửi ảnh đính kèm qua trường `files: [{ uri: 'data:<mime>;base64,...', name }]` của `POST /api/session/:id/prompt` (base64 chuẩn, tối đa 20 MiB).
+- **Ngữ cảnh mã & đồ thị:** Mỗi lượt nhận tối đa 12 mục ngữ cảnh (tổng giới hạn 32.000 ký tự, có đánh dấu nếu cắt bớt) từ tệp đang mở, vùng dòng đang chọn, đối tượng sơ đồ hoặc góc nhìn đang xem, tuân thủ cùng `SourcePolicy`. Dự án đang mở không tự nạp cấu hình `.opencode` hay `CLAUDE.md` vào sidecar (`OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1`).
+- **"Hỏi Nex về view này" (`kind: 'view'`):** Mỗi góc nhìn `ViewShell` có nút **Hỏi Nex** (`askNexAboutView` trong `useWorkspaceDockAndTasks.ts`) đính kèm một `AgentContextItem` loại `view` (`viewId`, `title`, `summary`, tuỳ chọn `filters` và tối đa 20 `entityIds`) và luôn ép phiên sang chế độ **Hỏi** (`mode: 'ask'`, chỉ đọc, vẫn chặn ghi `edit`/`write`, shell và `nexgraph_remember`). Lớp [`context.ts`](../apps/desktop/src/main/features/agent/context.ts) kiểm tra định danh `viewId`, độ dài và từ chối mọi trường `text` thô trong mục `view` để không lách qua `SourcePolicy`.
+- **"Nhờ Nex vẽ thêm" (`nxpage://` offline):** Nút **Nhờ Nex vẽ** mở Nex ở chế độ **Hỏi** với yêu cầu sinh sơ đồ Mermaid (` ```mermaid `). Khi người dùng ghim sơ đồ (`graph-pages:pin-diagram` trong [`pin-diagram.ts`](../apps/desktop/src/main/features/graph-pages/pin-diagram.ts)), main tạo tên tệp khớp `^nex-[a-z0-9-]+\.html$`, làm sạch nguồn Mermaid trong vòng lặp bất động (loại bỏ `<script>`, `<iframe>`, `on*=`, `javascript:`, `vbscript:`, `data:text/html`, `http://`/`https://`), escape HTML vào `<pre class="mermaid">`, nạp `/_libs/mermaid-11.min.js` đóng gói cục bộ với `securityLevel: 'strict'`, `htmlLabels: false` và CSP chặt (`default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`), ghi nguyên tử vào `.nexgraph/` (hoặc thư mục dự phòng `<dataDir>/pages/<projectId>/nex-*.html`) để hiển thị offline qua `nxpage://<projectId>/nex-*.html`.
+- **Ảnh đính kèm:** Cấu hình model của Nex khai báo `capabilities.input: ['text', 'image']` (khi model hỗ trợ vision) và gửi ảnh đính kèm qua trường `files: [{ uri: 'data:<mime>;base64,...', name }]` của `POST /api/session/:id/prompt` (base64 chuẩn, tối đa 24 MiB, kiểm byte giải mã trong [`images.ts`](../apps/desktop/src/main/features/agent/images.ts)).
 - **Vòng context (`ContextRing`):** Hiển thị tỷ lệ đầy của cửa sổ ngữ cảnh theo từng bước (chuyển vàng từ 75%, đỏ từ 90%, rê chuột xem `x / y token (z%)`). Số liệu lấy từ sự kiện SSE `session.step.ended` (`input + output + reasoning + cache.read + cache.write`) và khi mở lại phiên cũ đọc từ tin nhắn `assistant` gần nhất (`GET /api/session/:id/message?type=assistant&order=desc&limit=1`), chia cho `model.limit.context` trả về từ `GET /api/model` — không dùng tổng tích luỹ cả phiên.
 - **Tin nhắn đã lưu (`/saved`):** Lưu tối đa 50 mẫu câu hỏi trên máy (khoá `nexgraph.agent.savedPrompts`), dùng chung giữa các dự án.
 

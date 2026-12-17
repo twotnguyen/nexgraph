@@ -24,11 +24,11 @@ Cần đã `pnpm install`, vì dependency-cruiser dùng TypeScript của `apps/d
 
 | Tầng | Thư mục | Package |
 |---|---|---|
-| Giao diện | `interfaces/` | `api`, `mcp`, `cli`, `hook_guard`, `selftest`, `resources` |
+| Giao diện | `interfaces/` | `api` (gồm `routes_api_catalog.py`, `routes_m2.py`, `routes_m4.py`, `routes_screens.py`, `routes_verify.py`, `routes_workspace.py` và các router `routes_*.py`), `mcp`, `cli`, `hook_guard`, `selftest`, `resources` |
 | Điều phối | `pipeline/` | đường pipeline Graphify, `job_manager`, `refresh_service`, `legacy_indexer`, `legacy_refresh` |
-| Phân tích | `analysis/` | `query`, `arch`, `flows`, `impact`, `changes`, `prs`, `semantic`, `tour`, `report`, `memory`, `global_graph`, `bridge`, `export`, `advisor`, `db` |
-| Lập chỉ mục | `indexing/` | `index`, `graphify_import`, `sources`, `dart`, `docs`, `db` |
-| Lưu trữ | `storage/` | `store` |
+| Phân tích | `analysis/` | `query`, `arch`, `flows`, `impact`, `changes`, `prs`, `semantic`, `tour`, `report` (gồm `bundle_export.py`), `memory`, `global_graph`, `bridge`, `export`, `advisor`, `db`, `overview`, `routes`, `c4`, `stack`, `infra`, `screens`, `history`, `study`, `verify`, `diagnostics` |
+| Lập chỉ mục | `indexing/` | `index`, `graphify_import`, `sources` (gồm `manifests.py`), `dart`, `docs`, `db` (gồm `orm_{jvm,go,php,swift,ruby,rust}.py`), `routes` (gồm `lang_{jvm,go,php,swift,ruby,rust}.py`), `cross_layer` (gồm `ui_navigation_resolver.py`, `jvm_resolver.py`, `php_resolver.py`, `ruby_resolver.py`, `swift_resolver.py`…), `pascal`, `scip`, `runtime_trace` |
+| Lưu trữ | `storage/` | `store` (`graph_store`, `db_store`, `app_prefs_store`, `projects`, `search`, `publication`…) |
 | Lõi | `core/` | `schema`, `ids`, `errors`, `logging_setup`, `subprocesses`, `text`, `tasks`, `paths` |
 
 Ngoài tầng còn hai phần:
@@ -80,21 +80,22 @@ Khối `TYPE_CHECKING` khai báo cùng các tên để IDE có kiểu. Dùng tê
 - 32 package/module chuyển vào 5 thư mục tầng bằng script chuyển module theo AST. Script sửa import, đích `monkeypatch` dạng chuỗi, tên `resources.files("nexgraph_engine.core.schema")`, `tools/`, tài liệu. Không đổi mã chạy.
 - `engine-layers` viết lại theo 6 thư mục tầng. Mọi hợp đồng: 4 giữ. `test_package_cycles` so vòng giữa package bên trong tầng (`analysis.query` với `analysis.flows`), không phải giữa tầng. Đã thử bằng đột biến: thêm import `flows → query` thì test đỏ.
 
-### Test engine theo tầng (pha 4d, cập nhật 2026-12-12: 136 tệp `test_*.py`)
+### Test engine theo tầng (pha 4d, cập nhật 2026-12-17: 229 tệp `test_*.py`)
 
 `engine/tests/` chia theo **đối tượng được test**, không theo phần dựng dữ liệu. Nhiều test đi qua API hoặc `Indexer` để dựng đồ thị, nhưng nhắm vào một module phân tích, nên xếp theo module đó.
 
 | Thư mục | Số tệp | Ví dụ |
 |---|---|---|
 | `core/` | 4 | schema, tiến trình con, từ khoá |
-| `storage/` | 5 | `graph_store`, dự án, FTS, phát hành chỉ mục |
-| `indexing/` | 36 | phát hiện tệp, bộ trích xuất, tài liệu, nhập Graphify, nguồn ngoài mã, CSDL |
-| `analysis/` | 31 | kiến trúc, luồng, ảnh hưởng, thay đổi, truy vấn, PR, tour, cố vấn, CSDL |
-| `pipeline/` | 16 | `Indexer`/refresh đường nhóm, job, đường pipeline Graphify, `PageRebuilder` |
-| `interfaces/` | 31 | HTTP API (`test_api_*`), MCP, CLI, hook-guard, logging |
+| `storage/` | 7 | `graph_store`, dự án, `app_prefs_store`, FTS, phát hành chỉ mục |
+| `indexing/` | 59 | phát hiện tệp, bộ trích xuất, resolver M5 (JVM/Go/PHP/Swift/Ruby/Rust, `ui_navigation_resolver`, `manifests`), tài liệu, nhập Graphify, nguồn ngoài mã, CSDL |
+| `analysis/` | 72 | tổng quan, API/routes, C4, tech stack, hạ tầng, màn hình, lịch sử Git, học dự án, gói báo cáo, kiến trúc, luồng, ảnh hưởng, thay đổi, truy vấn, PR, tour, cố vấn, CSDL |
+| `pipeline/` | 18 | `Indexer`/refresh đường nhóm, job, đường pipeline Graphify, `PageRebuilder` |
+| `interfaces/` | 51 | HTTP API (`test_api_*`), MCP (`test_mcp*`), CLI, hook-guard, logging |
 | `e2e/` | 3 | kịch bản đầu-cuối trên fixture |
 | `adapters/` | 3 | cổng Graphify, vendor, grammar |
-| `repo/` | 7 | CI, phát hành, phiên bản, script `tools/`, vòng phụ thuộc |
+| `repo/` | 9 | CI, phát hành, phiên bản, script `tools/`, vòng phụ thuộc |
+| `fixtures/` | 3 | `flow_app`, `graphify_import_app`, `py_mini` |
 
 - `conftest.py`, `fixtures/`, `gh_fake.py` vẫn ở `tests/`. `conftest.py` đưa `tests/` vào `sys.path`.
 - Hàm dùng chung giữa hai thư mục để ở `tests/support.py`: `call`, `payload` (gọi tool MCP), `make` (dựng dự án nhỏ cho bản đồ kiến trúc). Import theo tên trần từ tệp test ở thư mục khác chỉ chạy được khi thư mục kia đã được thu thập trước, nên không dùng cách đó.
@@ -126,7 +127,7 @@ Khối `TYPE_CHECKING` khai báo cùng các tên để IDE có kiểu. Dùng tê
 
 ### IPC của main theo tính năng (pha 2a)
 
-`src/main/ipc.ts` chỉ còn lắp ráp: dựng `IpcContext` (`platform/ipc-context.ts`) rồi gọi `register<Tính năng>Ipc(ctx)` của `app/ipc.ts` và `features/<tính năng>/ipc.ts` (projects, files, lsp, terminal, git, debug, collab, extensions, indexing, graph, graph-pages, agent, integrations, export, semantic, advisor, database). Quy ước:
+`src/main/ipc.ts` chỉ còn lắp ráp: dựng `IpcContext` (`platform/ipc-context.ts`) rồi gọi `register<Tính năng>Ipc(ctx)` của `app/ipc.ts` và 25 module `features/<tính năng>/ipc.ts` (`advisor`, `agent`, `api`, `c4`, `collab`, `database`, `debug`, `export`, `extensions`, `files`, `git`, `graph`, `graph-pages`, `indexing`, `infra`, `integrations`, `lsp`, `overview`, `projects`, `screens`, `semantic`, `stack`, `study`, `terminal`, `workspace`, cộng `tools/` là 26 thư mục trong `main/features/`). Quy ước:
 
 - Kênh mới đặt trong `features/<tính năng>/ipc.ts`, đăng ký bằng `ctx.on` / `ctx.onFrom` / `ctx.onTrusted` (kiểm khung gửi). Path luôn suy từ `ctx.rootOf(projectId)`.
 - Tính năng giữ trạng thái theo dự án đăng ký việc dọn bằng `ctx.onProjectRemove(hook)`; `project:remove` gọi các hook theo thứ tự đăng ký sau khi engine gỡ xong.
@@ -142,8 +143,8 @@ Pha 2b đưa mọi module của `src/main` vào ba nhóm: `app/` (lắp ráp: me
 | Tầng | Chứa |
 |---|---|
 | `app/` | Lắp ráp: `workbenchPanels.ts` (đăng ký panel), `layout/` (khung workbench), `screens/` (các màn hình), `hosted/` (điểm vào khi nhúng), cầu menu, hành động menu Tệp. `App.tsx` và `main.tsx` ở gốc. |
-| `features/<x>/` | Component, hook, state và test của một tính năng (25 thư mục tính năng: `advisor`, `agent`, `architecture`, `changes`, `chat`, `collab`, `database`, `debug`, `editor`, `export`, `extensions`, `flows`, `git`, `graph`, `map`, `overview`, `pages`, `prs`, `report`, `search`, `settings`, `terminal`, `tour`, `tree`, `viewers`). |
-| `shared/ui/` | Component dùng chung: biểu tượng, thông báo, `Picker`, `PaneStack`, `FileFinder`, thanh trạng thái. |
+| `features/<x>/` | Component, hook, state và test của một tính năng (33 thư mục tính năng: `advisor`, `agent`, `api`, `architecture`, `c4`, `changes`, `chat`, `collab`, `database`, `debug`, `editor`, `export`, `extensions`, `flows`, `git`, `graph`, `history`, `infra`, `map`, `overview`, `pages`, `project-overview`, `prs`, `report`, `screens`, `search`, `settings`, `stack`, `study`, `terminal`, `tour`, `tree`, `viewers`). |
+| `shared/ui/` | Component dùng chung: `ViewShell.tsx` (7 thành phần xuất chuẩn hoá 3 lớp góc nhìn), `sequence/` (`SequenceDiagram.tsx`, `sequenceLayout.ts`, `sequenceLabels.ts`, `sequence.css`), `ErrorBoundary.tsx`, `CanvasState.tsx`, `NarrativeCard.tsx`, biểu tượng, thông báo, `Picker`, `PaneStack`, `FileFinder`, thanh trạng thái (`EngineStatusBar`). |
 | `shared/lib/` | Tiện ích, state không thuộc tính năng nào: lệnh và phím tắt, giao diện, bố cục, tuỳ chọn editor, lỗi, ngôn ngữ, `waitJob`. |
 | `i18n/` | `strings.ts` (trước ở gốc) và bảng dịch. |
 
@@ -182,7 +183,7 @@ Mỗi PR chuyển thư mục thêm dòng vào bảng này. Tài liệu ngoài re
 | 2 | `src/main/{collab,debug,extensions,git,lsp,terminal,graph-pages}/` | `src/main/features/<cùng tên>/` | |
 | 2 | `src/main/tasks/` | `src/main/features/terminal/tasks/` | |
 | 3 | `apps/desktop/src/shared/` (8 tệp) | `packages/contracts/src/` (gói `@nexgraph/contracts`) | Import `@shared/x` và `../shared/x` → `@nexgraph/contracts/x` (267 chỗ). Alias trong `electron.vite.config.ts`, `vitest.config.mts`, ba `tsconfig` (`tsconfig.node.json`, `tsconfig.web.json`, `tsconfig.test.json`); không có bước build, mã được gom vào bundle. |
-| 3 | `renderer/src/components/<x>/` (22 thư mục ban đầu → 25 thư mục hiện tại) | `renderer/src/features/<x>/` | `common/` → `shared/ui/`, `layout/` → `app/layout/` (trừ `Picker`, `PaneStack`, `FileFinder` → `shared/ui/`), `EngineStatusBar` → `shared/ui/`. |
+| 3 | `renderer/src/components/<x>/` (22 thư mục ban đầu → 33 thư mục hiện tại) | `renderer/src/features/<x>/` | `common/` → `shared/ui/`, `layout/` → `app/layout/` (trừ `Picker`, `PaneStack`, `FileFinder` → `shared/ui/`), `EngineStatusBar` → `shared/ui/`. Đã gỡ `PersonaToggle.tsx` & `shared/lib/persona.ts`; bổ sung `shared/ui/ViewShell.tsx`, `shared/ui/sequence/`, `project-overview`, `api`, `c4`, `stack`, `infra`, `screens`, `history`, `study`. |
 | 3 | `renderer/src/state/` (57 tệp) | `app/`, `shared/lib/`, `features/<x>/` | Theo nơi dùng; xem mục "Renderer theo tính năng". `savedPrompts.ts` → `features/agent/savedPromptsStore.ts`. |
 | 3 | `renderer/src/{screens,hosted}/`, `services/`, `strings.ts` | `app/{screens,hosted}/`, `features/architecture/layout/`, `i18n/strings.ts` | 311 tệp chuyển, 659 đường dẫn import sửa bằng script. |
 | 4 | `engine/src/nexgraph_engine/{schema,ids,errors,logging_setup,subprocesses,text,tasks}` | `nexgraph_engine/core/…` | Pha 4c. Import `nexgraph_engine.schema` → `nexgraph_engine.core.schema`. |
@@ -191,4 +192,4 @@ Mỗi PR chuyển thư mục thêm dòng vào bảng này. Tài liệu ngoài re
 | 4 | `nexgraph_engine/{query,arch,flows,impact,changes,prs,semantic,tour,report,memory,global_graph,bridge,export}/` | `nexgraph_engine/analysis/…` | |
 | 4 | `nexgraph_engine/{api,mcp,resources}/`, `hook_guard.py`, `selftest.py`, `cli.py` | `nexgraph_engine/interfaces/…` | `nexgraph_engine/cli.py` vẫn có, là điểm vào công khai gọi `interfaces/cli.py`. |
 | 4 | Các module chuyển ở pha 4b | xem mục "Sau pha 4b" | Đường dẫn ở đó là trước pha 4c; thêm tiền tố tầng (ví dụ `index/source_state.py` → `indexing/index/source_state.py`). |
-| 4 | `engine/tests/test_<x>.py` (109 tệp lúc chuyển → 136 tệp hiện tại) | `engine/tests/<tầng>/test_<x>.py` | Pha 4d; xem mục "Test engine theo tầng". `Path(__file__)` trong test tăng một cấp. |
+| 4 | `engine/tests/test_<x>.py` (109 tệp lúc chuyển → 229 tệp hiện tại) | `engine/tests/<tầng>/test_<x>.py` | Pha 4d; xem mục "Test engine theo tầng". `Path(__file__)` trong test tăng một cấp. |
