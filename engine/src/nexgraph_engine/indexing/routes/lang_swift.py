@@ -288,9 +288,9 @@ def _scan_vapor_route_line(
             continue
         if any((seg := _parse_path_segment(a)) is not None and seg.startswith(("http://", "https://")) for a in path_args):
             continue
+        if not has_use and not has_trailing_closure:
+            continue  # route Vapor luôn có handler (`use:` hoặc closure); `req.parameters.get("id")` thì không
         sub_path = _extract_group_subpath(path_args)
-        if not sub_path and not has_use and not has_trailing_closure:
-            continue
         full_path = join_route_prefix(_active_prefix(recv, group_vars, closure_scopes), sub_path)
         owner, handler = _parse_vapor_handler(route_args, cur_type, var_types)
         _record_swift_route(out, seen, lineno, method, full_path, owner, handler)

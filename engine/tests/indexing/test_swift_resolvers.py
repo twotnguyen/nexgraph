@@ -719,3 +719,29 @@ struct ChiTietDonView: View {
         conn2.close()
 
 
+
+
+def test_vapor_parameter_reads_are_not_routes() -> None:
+    """`req.parameters.get("id")` / `request.query.get(...)` không có handler ⇒ không phải route Vapor."""
+    src = """\
+import Vapor
+
+struct TodoController: RouteCollection {
+    func boot(routes: RoutesBuilder) throws {
+        let todos = routes.grouped("todos")
+        todos.get(use: index)
+        todos.group(":todoID") { todo in
+            todo.delete(use: delete)
+        }
+    }
+
+    func delete(req: Request) async throws -> HTTPStatus {
+        guard let id = req.parameters.get("todoID") else { throw Abort(.badRequest) }
+        let slug = request.parameters.get("slug")
+        _ = (id, slug)
+        return .noContent
+    }
+}
+"""
+    got = {(r.method, r.canon_path) for r in extract_server_http_routes("Sources/App/TodoController.swift", src, "swift")}
+    assert got == {("GET", "/todos"), ("DELETE", "/todos/{}")}

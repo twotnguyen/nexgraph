@@ -143,6 +143,15 @@ def _resource_path(prefix: str, raw_name: str) -> str:
     return join_route_prefix(prefix, "/".join(parts))
 
 
+_PHP_CLASS_NAME_RE = re.compile(r"[A-Za-z_\\][A-Za-z0-9_\\]*")
+_RESOURCE_OPTION_RE = re.compile(r"""['"](only|except)['"]\s*=>\s*\[([^\]]*)\]""")
+
+
+def _options_as_chain(options_expr: str) -> str:
+    """`['except' => ['create']]` → `->except(['create'])` để dùng chung bộ lọc action."""
+    return "".join(f"->{m.group(1)}([{m.group(2)}])" for m in _RESOURCE_OPTION_RE.finditer(options_expr))
+
+
 def _filter_resource_actions(tail: str, *, is_api: bool) -> list[tuple[str, str, str]]:
     actions = [a for a in _RESOURCE_ACTIONS if not (is_api and a[0] in _API_RESOURCE_EXCLUDED)]
     m_only = _ONLY_RE.search(tail)
@@ -327,26 +336,35 @@ def _process_route_statement(
         elif op in _RESOURCE_VERBS and len(args) >= 2:
             res_name = _unquote(args[0])
             owner, _ = _parse_handler(args[1], local_ctrl)
+            if owner is None:
+                # Laravel ≤ 7: tên controller là chuỗi (`'ArticleController'` / `'Api\\ArticleController'`).
+                lit = _unquote(args[1])
+                if lit and _PHP_CLASS_NAME_RE.fullmatch(lit):
+                    owner = _short_php_class(lit)
             if res_name is None or owner is None:
                 continue
             base = _resource_path(local_prefix, res_name)
-            for action, meth, suffix in _filter_resource_actions(tail, is_api=(op == "apiresource")):
+            # Tuỳ chọn mảng ở tham số thứ 3 (`['only' => [...]]`) tương đương chuỗi `->only([...])`.
+            options = _options_as_chain(args[2]) if len(args) >= 3 else ""
+            for action, meth, suffix in _filter_resource_actions(options + tail, is_api=(op == "apiresource")):
                 full = join_route_prefix(base, suffix) if suffix else base
                 _record_php_route(out, seen, lineno, meth, full, owner, action)
 
 
 def extract_php_server_routes(rel_path: str, text: str) -> list[PhpRouteMatch]:
     """Trích các route Laravel HTTP từ tệp `.php` (hỗ trợ prefix/controller group, resource & apiResource)."""
-    del rel_path
     if "Route" not in text:
         return []
+    # Laravel nạp `routes/api.php` dưới prefix `api` (RouteServiceProvider / bootstrap/app.php mặc định).
+    norm = rel_path.replace("\\", "/")
+    file_prefix = "/api" if norm == "routes/api.php" or norm.endswith("/routes/api.php") else ""
     clean = strip_comments(text, "php")
     out: list[PhpRouteMatch] = []
     seen: set[tuple[int, str]] = set()
     scopes: list[_GroupScope] = []
 
     for stmt_off, stmt, _depth_before, depth_after in _split_php_statements(clean):
-        cur_prefix = scopes[-1].prefix if scopes else ""
+        cur_prefix = scopes[-1].prefix if scopes else file_prefix
         cur_ctrl = scopes[-1].controller if scopes else None
 
         grp = _extract_group_delta(stmt, cur_prefix, cur_ctrl)

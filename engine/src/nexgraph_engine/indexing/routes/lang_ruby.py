@@ -49,8 +49,8 @@ _KW_PATH_RE = re.compile(r"""\bpath\s*:\s*['"]([^'"]+)['"]""")
 _KW_MODULE_RE = re.compile(r"""\bmodule\s*:\s*(?:['"]([A-Za-z0-9_/]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""")
 _KW_ON_RE = re.compile(r"""\bon\s*:\s*:(member|collection)\b""")
 _KW_VIA_RE = re.compile(r"""\bvia\s*:\s*(?:\[([^\]]+)\]|%i\[([^\]]+)\]|:([A-Za-z_]+)|['"]([A-Za-z_]+)['"])""")
-_ONLY_LIST_RE = re.compile(r"""\bonly\s*:\s*(?:\[([^\]]+)\]|%i\[([^\]]+)\]|%w\[([^\]]+)\]|:([A-Za-z_]+)|['"]([A-Za-z_]+)['"])""")
-_EXCEPT_LIST_RE = re.compile(r"""\bexcept\s*:\s*(?:\[([^\]]+)\]|%i\[([^\]]+)\]|%w\[([^\]]+)\]|:([A-Za-z_]+)|['"]([A-Za-z_]+)['"])""")
+_ONLY_LIST_RE = re.compile(r"""\bonly\s*:\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|%w\[([^\]]*)\]|:([A-Za-z_]+)|['"]([A-Za-z_]+)['"])""")
+_EXCEPT_LIST_RE = re.compile(r"""\bexcept\s*:\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\]|%w\[([^\]]*)\]|:([A-Za-z_]+)|['"]([A-Za-z_]+)['"])""")
 _FIRST_POS_ARG_RE = re.compile(r"""^\s*(?:\(\s*)?(?:['"]([^'"]+)['"]|:([A-Za-z_][A-Za-z0-9_]*))""")
 _SYMBOL_OR_STR_RE = re.compile(r"""['"]([A-Za-z0-9_/]+)['"]|:([A-Za-z_][A-Za-z0-9_]*)""")
 
@@ -107,9 +107,10 @@ def _controller_class(raw_ctrl: str, modules: tuple[str, ...]) -> str:
     return "::".join(full_segs)
 
 
-def _extract_symbol_set(m: re.Match[str] | None) -> set[str]:
+def _extract_symbol_set(m: re.Match[str] | None) -> set[str] | None:
+    """Tập action trong `only:`/`except:`; `None` khi không có tuỳ chọn (khác `only: []` = tập rỗng)."""
     if not m:
-        return set()
+        return None
     raw_list = m.group(1) or m.group(2) or m.group(3)
     if raw_list is not None:
         return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", raw_list))
@@ -123,7 +124,7 @@ def _filter_actions(
 ) -> list[tuple[str, str, str]]:
     out = list(actions)
     only_set = _extract_symbol_set(_ONLY_LIST_RE.search(tail))
-    if only_set:
+    if only_set is not None:  # `only: []` → không sinh action CRUD nào (chỉ route lồng bên trong)
         out = [a for a in out if a[0] in only_set]
     except_set = _extract_symbol_set(_EXCEPT_LIST_RE.search(tail))
     if except_set:
@@ -338,9 +339,15 @@ def _emit_verb_route(
         _record_route(out, seen, lineno, meth, full_path, owner, action)
 
 
+def _is_ruby_test_file(rel_path: str) -> bool:
+    norm = "/" + rel_path.replace("\\", "/").lstrip("/")
+    return norm.endswith(("_spec.rb", "_test.rb")) or "/spec/" in norm or "/test/" in norm
+
+
 def extract_ruby_server_routes(rel_path: str, text: str) -> list[RubyRouteMatch]:
     """Trích các route Rails HTTP từ `config/routes.rb` hoặc tệp `.rb` chứa route block."""
-    del rel_path
+    if _is_ruby_test_file(rel_path):
+        return []  # route giả dựng trong spec/test không phải route của ứng dụng
     clean = strip_comments(text, "ruby")
     out: list[RubyRouteMatch] = []
     seen: set[tuple[int, str]] = set()

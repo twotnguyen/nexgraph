@@ -56,7 +56,8 @@ Route::prefix('/api')->middleware(['auth:sanctum'])->group(function () {
     });
 });
 """
-    api_routes = extract_server_http_routes("routes/api.php", api_php, "php")
+    # Tệp route tuỳ chỉnh: không có prefix ngầm, chỉ prefix khai báo tường minh.
+    api_routes = extract_server_http_routes("routes/tenant.php", api_php, "php")
     extracted = {(h.method, h.route_key, h.handler_owner, h.handler_name, h.framework) for h in api_routes}
     assert {
         ("POST", "__route__POST__/login", "AuthController", "login", "laravel"),
@@ -393,11 +394,10 @@ Route::get('/users/{id}', [UserController::class, 'show']);
 use App\\Http\\Controllers\\UserController;
 use Illuminate\\Support\\Facades\\Route;
 
-Route::prefix('/api')->group(function () {
-    Route::get('/users', [UserController::class, 'index']);
-    Route::post('/users', [UserController::class, 'store']);
-    Route::get('/orgs', [UserController::class, 'audit']);
-});
+// Laravel tự nạp routes/api.php dưới prefix `api`.
+Route::get('/users', [UserController::class, 'index']);
+Route::post('/users', [UserController::class, 'store']);
+Route::get('/orgs', [UserController::class, 'audit']);
 """,
         encoding="utf-8",
     )
@@ -574,3 +574,36 @@ class DonHangController extends Controller
         conn2.close()
 
 
+
+
+def test_laravel_api_file_prefix_and_legacy_string_resources_with_options() -> None:
+    """`routes/api.php` có prefix ngầm `/api`; `Route::resource('x', 'XController', ['except' => [...]])` kiểu Laravel ≤ 7."""
+    api_php = """\
+<?php
+Route::group(['namespace' => 'Api'], function () {
+    Route::post('users/login', 'AuthController@login');
+    Route::resource('articles', 'ArticleController', [
+        'except' => [
+            'create', 'edit'
+        ]
+    ]);
+    Route::resource('articles/{article}/comments', 'Api\\CommentController', [
+        'only' => ['index', 'store', 'destroy']
+    ]);
+});
+"""
+    got = {(r.method, r.canon_path, r.handler_owner, r.handler_name) for r in extract_server_http_routes("routes/api.php", api_php, "php")}
+    assert got == {
+        ("POST", "/api/users/login", "AuthController", "login"),
+        ("GET", "/api/articles", "ArticleController", "index"),
+        ("POST", "/api/articles", "ArticleController", "store"),
+        ("GET", "/api/articles/{}", "ArticleController", "show"),
+        ("PUT", "/api/articles/{}", "ArticleController", "update"),
+        ("PATCH", "/api/articles/{}", "ArticleController", "update"),
+        ("DELETE", "/api/articles/{}", "ArticleController", "destroy"),
+        ("GET", "/api/articles/{}/comments", "CommentController", "index"),
+        ("POST", "/api/articles/{}/comments", "CommentController", "store"),
+        ("DELETE", "/api/articles/{}/comments/{}", "CommentController", "destroy"),
+    }
+    web = extract_server_http_routes("routes/web.php", "<?php\nRoute::get('/about', 'PageController@about');\n", "php")
+    assert [r.canon_path for r in web] == ["/about"]
