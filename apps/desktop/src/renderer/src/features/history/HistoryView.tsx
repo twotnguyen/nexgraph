@@ -17,7 +17,7 @@ import type {
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { formatDate, formatNumber } from '../../shared/lib/locale'
+import { formatDate, formatNumber, getLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon } from '../../shared/ui/icons'
@@ -28,7 +28,7 @@ export type HistorySubView = 'timeline' | 'hotspots' | 'bus_factor' | 'coupling'
 
 interface HistoryBridge {
   history?: {
-    get?: (projectId: string) => Promise<GitHistoryData>
+    get?: (projectId: string, opts?: { maxCommits?: number; lang?: 'vi' | 'en' }) => Promise<GitHistoryData>
   }
   arch?: {
     delta?: (projectId: string, opts?: ArchDeltaOptions) => Promise<ArchDelta>
@@ -284,7 +284,8 @@ export function HistoryView({
     void revision
     void reloadSeq
     const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as HistoryBridge | undefined) : undefined
-    const loader = loadHistory ?? bridge?.history?.get
+    const bridgeGet = bridge?.history?.get
+    const loader = loadHistory ?? (bridgeGet ? (pid: string) => bridgeGet(pid, { lang: getLocale() }) : undefined)
     if (!loader) {
       setLoading(false)
       return

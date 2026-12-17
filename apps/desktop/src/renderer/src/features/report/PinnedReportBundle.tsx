@@ -3,7 +3,7 @@ import type { PinnedReportItem, PinnedReportKind } from '@nexgraph/contracts/vie
 import { useCallback, useEffect, useState } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { formatDate, formatNumber } from '../../shared/lib/locale'
+import { formatDate, formatNumber, getLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
 import './pinned-report-bundle.css'
@@ -14,7 +14,8 @@ interface ReportBundleBridge {
     unpin?: (projectId: string, pinId: number) => Promise<{ deleted: true; id: number }>
     exportBundle?: (
       projectId: string,
-      format: ReportBundleExportFormat
+      format: ReportBundleExportFormat,
+      opts?: { title?: string; lang?: 'vi' | 'en' }
     ) => Promise<ReportBundleExportResult>
   }
 }
@@ -186,7 +187,10 @@ export function PinnedReportBundle({
             typeof window !== 'undefined'
               ? (window.nexgraph as unknown as ReportBundleBridge | undefined)
               : undefined
-          result = await bridge?.report?.exportBundle?.(projectId, format)
+          result = await bridge?.report?.exportBundle?.(projectId, format, {
+            ...(projectName ? { title: projectName } : {}),
+            lang: getLocale()
+          })
         }
         if (result?.cancelled) {
           setNotice(msg('Đã huỷ xuất gói báo cáo {format}.', { format: format.toUpperCase() }))
@@ -206,7 +210,7 @@ export function PinnedReportBundle({
         setExportingFormat(null)
       }
     },
-    [items, onExportBundle, projectId]
+    [items, onExportBundle, projectId, projectName]
   )
 
   return (
