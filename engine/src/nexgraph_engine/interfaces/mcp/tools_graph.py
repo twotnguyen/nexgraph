@@ -38,6 +38,7 @@ from nexgraph_engine.analysis.routes.catalog import (
     list_routes as list_routes_catalog,
     route_sequence as build_route_sequence,
 )
+from nexgraph_engine.analysis.stack.analyzer import build_tech_stack
 from nexgraph_engine.analysis.verify.runner import run_verify
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
@@ -585,6 +586,36 @@ def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("route_sequence", work)
 
 
+def _register_stack_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def tech_stack(lang: Literal["vi", "en"] = "vi") -> dict:
+        """Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar."""
+        def work() -> dict:
+            try:
+                conn = open_graph_db(rt.graph_db, read_only=True)
+            except (sqlite3.Error, OSError) as exc:
+                raise ToolError(f"Không mở được dữ liệu đồ thị: {exc}") from exc
+            try:
+                store = GraphStore(conn)
+                if not store.has_published_graph():
+                    raise ToolError("Dự án chưa được lập chỉ mục xong")
+                policy = SourcePolicy(rt.root, store.last_exclude())
+                result = build_tech_stack(
+                    store,
+                    rt.root,
+                    keep_file=policy.allows,
+                    lang=lang,
+                )
+                rt.guard_state["consulted"] = True
+                return result
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
+            finally:
+                conn.close()
+
+        return await offload("tech_stack", work)
+
+
 def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=WRITES_MEMORY)
     async def remember(kind: Literal["lesson", "decision", "incident", "owner"], text: str,
@@ -705,6 +736,7 @@ def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_verify_and_delta_tools(mcp, rt)
     _register_summary_and_flow_tools(mcp, rt)
     _register_route_tools(mcp, rt)
+    _register_stack_tools(mcp, rt)
     _register_memory_and_pr_tools(mcp, rt)
 
 

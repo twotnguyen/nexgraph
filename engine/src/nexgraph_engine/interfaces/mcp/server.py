@@ -65,6 +65,7 @@ SERVER_INSTRUCTIONS = (
     "- thứ tự đọc toàn đồ thị từ gốc/entry tới lá hoặc ngược lại (build) -> get_reading_order\n"
     "- một tính năng chạy qua những bước nào, luồng xử lý một route/lệnh -> list_flows rồi trace_flow\n"
     "- danh sách HTTP endpoint (handler, middleware, DTO, bảng DB, client) -> list_routes; sơ đồ tuần tự một endpoint -> route_sequence\n"
+    "- danh mục tech stack, thư viện/phụ thuộc từ manifest & lockfile, thư viện chưa import và Tech Radar -> tech_stack\n"
     "- từ một hàm bất kỳ gọi tiếp tới đâu -> trace_flow entry=<id nút>\n"
     "- trước khi sửa một nút, xem bài học/quyết định/sự cố/người phụ trách đã ghi -> recall node_id=<id nút>\n"
     "- ghi lại bài học, quyết định, sự cố, người phụ trách gắn với nút -> remember\n"

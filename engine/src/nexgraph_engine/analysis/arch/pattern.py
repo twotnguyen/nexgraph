@@ -11,12 +11,8 @@ Chính sách lọc nguồn AI (`SourcePolicy`) được truyền vào qua callba
 """
 from __future__ import annotations
 
-import json
-import os
 import posixpath
 import re
-import stat
-import tomllib
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,18 +22,13 @@ from typing import Any
 from nexgraph_engine.analysis.arch.builder import KEEP, MANY_LOOSE_FILES, MAX_BLOCKS
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+from nexgraph_engine.indexing.sources.manifests import MAX_MANIFEST_BYTES, safe_read_repo_text, scan_manifests
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
-MAX_MANIFEST_BYTES = 256 * 1024
-_MAX_SCAN_MANIFESTS = 16
 _MAX_BLOCK_IDS_PER_LAYER = 60
 _MAX_SAMPLE_PATHS = 5
 _MAX_EVIDENCE = 6
 
-_SKIP_MANIFEST_DIRS = frozenset({
-    ".git", ".nexgraph", ".venv", "venv", "node_modules", "dist", "build",
-    "out", "target", "__pycache__", ".dart_tool", ".mypy_cache", ".pytest_cache",
-})
 _DOC_OR_ASSET_LANGS = frozenset({
     "markdown", "docx", "pdf", "xlsx", "html", "media", "image", "external", "google_workspace",
 })
@@ -142,7 +133,9 @@ _SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _UI_FRAMEWORKS = frozenset({"React", "Next.js", "Vue", "Nuxt", "Svelte", "Angular", "Flutter", "Electron", "Tauri"})
 _API_FRAMEWORKS = frozenset({
     "FastAPI", "Django", "Flask", "NestJS", "Express", "Fastify", "Hono",
-    "ASP.NET Core", "Spring Boot", "Gin", "Fiber", "Echo", "Axum", "Actix Web",
+    "ASP.NET Core", "Spring Boot", "Ktor", "Quarkus", "Micronaut",
+    "Gin", "Fiber", "Echo", "Chi", "Laravel", "Symfony",
+    "Ruby on Rails", "Sinatra", "Axum", "Actix Web", "Rocket", "Vapor",
 })
 _STATE_FRAMEWORKS = frozenset({"BLoC", "Riverpod", "Provider", "Redux", "Zustand", "MobX"})
 
@@ -287,206 +280,104 @@ class _GraphSignals:
     inter_slice_edges: int
 
 
-def _safe_read_manifest(root: Path, rel: str, keep_file: Callable[[str], bool] | None) -> str | None:
-    """Đọc tệp manifest an toàn trong `root`: kiểm symlink, containment và giới hạn <= 256 KB."""
-    clean = rel.replace("\\", "/").strip("/")
-    if not clean or clean.startswith("/") or ".." in clean.split("/"):
-        return None
-    if keep_file is not None and not keep_file(clean):
-        return None
-    try:
-        canonical_root = root.resolve()
-        cur = canonical_root
-        for part in clean.split("/"):
-            cur = cur / part
-            st = cur.lstat()
-            if stat.S_ISLNK(st.st_mode):
-                return None
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_MANIFEST_BYTES:
-            return None
-        resolved = cur.resolve()
-        if not resolved.is_relative_to(canonical_root):
-            return None
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(resolved, flags)
-        try:
-            stream = os.fdopen(fd, "rb")
-        except Exception:
-            os.close(fd)
-            raise
-        with stream:
-            raw = stream.read(MAX_MANIFEST_BYTES + 1)
-        if len(raw) > MAX_MANIFEST_BYTES or b"\x00" in raw:
-            return None
-        return raw.decode("utf-8", errors="replace")
-    except (OSError, ValueError, RuntimeError):
-        return None
-
-
-def _collect_manifest_candidates(root: Path) -> list[str]:
-    """Liệt kê tối đa `_MAX_SCAN_MANIFESTS` manifest ở gốc và cấp 1–2 (không đi vào thư mục loại trừ)."""
-    names = {
-        "package.json", "pnpm-workspace.yaml", "pyproject.toml", "requirements.txt",
-        "pubspec.yaml", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts",
-    }
-    found: list[str] = []
-    if not root.is_dir():
-        return found
-
-    def scan_dir(directory: Path, prefix: str, depth: int) -> None:
-        if len(found) >= _MAX_SCAN_MANIFESTS or depth > 2:
-            return
-        try:
-            entries = sorted(os.scandir(directory), key=lambda e: e.name)
-        except OSError:
-            return
-        subdirs: list[tuple[Path, str]] = []
-        for entry in entries:
-            if len(found) >= _MAX_SCAN_MANIFESTS:
-                return
-            try:
-                if entry.is_symlink():
-                    continue
-                rel = f"{prefix}/{entry.name}" if prefix else entry.name
-                if entry.is_file(follow_symlinks=False):
-                    if entry.name in names or entry.name.endswith(".csproj"):
-                        found.append(rel)
-                elif entry.is_dir(follow_symlinks=False) and entry.name not in _SKIP_MANIFEST_DIRS and not entry.name.startswith("."):
-                    subdirs.append((Path(entry.path), rel))
-            except OSError:
-                continue
-        if depth < 2:
-            for sub_path, sub_rel in subdirs:
-                scan_dir(sub_path, sub_rel, depth + 1)
-
-    scan_dir(root, "", 0)
-    return found
-
-
-def _parse_package_json(text: str, rel: str, sig: _ManifestSignals) -> None:
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return
-    if not isinstance(data, dict):
-        return
-    deps: set[str] = set()
-    for key in ("dependencies", "devDependencies", "peerDependencies"):
-        section = data.get(key)
-        if isinstance(section, dict):
-            deps.update(str(k).lower() for k in section)
-    if "workspaces" in data:
-        sig.has_monorepo = True
-    if "bin" in data:
-        sig.has_cli = True
-    mapping = (
-        ("next", "Next.js"), ("react", "React"), ("@nestjs/core", "NestJS"),
-        ("express", "Express"), ("fastify", "Fastify"), ("hono", "Hono"),
-        ("nuxt", "Nuxt"), ("vue", "Vue"), ("svelte", "Svelte"), ("@sveltejs/kit", "Svelte"),
-        ("@angular/core", "Angular"), ("electron", "Electron"), ("@tauri-apps/api", "Tauri"),
-        ("prisma", "Prisma"), ("@prisma/client", "Prisma"), ("typeorm", "TypeORM"),
-        ("drizzle-orm", "Drizzle"), ("mongoose", "Mongoose"),
-    )
-    for dep, fw in mapping:
-        if dep in deps:
-            if fw not in sig.frameworks:
-                sig.frameworks.append(fw)
-            if fw == "Electron":
-                sig.has_electron = True
-    for dep, lib in (("@reduxjs/toolkit", "Redux"), ("redux", "Redux"), ("zustand", "Zustand"), ("mobx", "MobX")):
-        if dep in deps and lib not in sig.state_libs:
-            sig.state_libs.append(lib)
-    if "@modelcontextprotocol/sdk" in deps:
-        sig.has_mcp = True
-    if deps:
-        sig.evidence_paths.append((rel, "package.json"))
-
-
-def _parse_pyproject(text: str, rel: str, sig: _ManifestSignals) -> None:
-    lower = text.lower()
-    deps_text = lower
-    try:
-        parsed = tomllib.loads(text)
-        project = parsed.get("project", {}) if isinstance(parsed, dict) else {}
-        if isinstance(project, dict):
-            if project.get("scripts"):
-                sig.has_cli = True
-            dep_list = project.get("dependencies", [])
-            if isinstance(dep_list, list):
-                deps_text = " ".join(str(x).lower() for x in dep_list) + " " + lower
-    except tomllib.TOMLDecodeError:
-        pass
-    for pkg, fw in (("fastapi", "FastAPI"), ("django", "Django"), ("flask", "Flask"), ("sqlalchemy", "SQLAlchemy"), ("pydantic", "Pydantic")):
-        if re.search(rf"\b{re.escape(pkg)}\b", deps_text) and fw not in sig.frameworks:
-            sig.frameworks.append(fw)
-    if re.search(r"\b(fastmcp|mcp)\b", deps_text):
-        sig.has_mcp = True
-    sig.evidence_paths.append((rel, "pyproject.toml"))
-
-
 def _add_unique(items: list[str], value: str) -> None:
     if value not in items:
         items.append(value)
 
 
-def _parse_pubspec(lower: str, rel: str, sig: _ManifestSignals) -> None:
-    _add_unique(sig.frameworks, "Flutter" if re.search(r"(?m)^\s*flutter\s*:", lower) else "Dart")
-    for dep, lib in (("flutter_bloc", "BLoC"), ("bloc", "BLoC"), ("riverpod", "Riverpod"), ("provider", "Provider")):
-        if re.search(rf"(?m)^\s*{re.escape(dep)}\s*:", lower):
+_DEP_EXACT_FRAMEWORKS: dict[str, tuple[tuple[str, str], ...]] = {
+    "npm": (
+        ("next", "Next.js"), ("react", "React"), ("@nestjs/core", "NestJS"), ("@nestjs/common", "NestJS"),
+        ("express", "Express"), ("fastify", "Fastify"), ("hono", "Hono"),
+        ("nuxt", "Nuxt"), ("vue", "Vue"), ("svelte", "Svelte"), ("@sveltejs/kit", "Svelte"),
+        ("@angular/core", "Angular"), ("electron", "Electron"), ("@tauri-apps/api", "Tauri"),
+        ("prisma", "Prisma"), ("@prisma/client", "Prisma"), ("typeorm", "TypeORM"),
+        ("drizzle-orm", "Drizzle"), ("mongoose", "Mongoose"),
+    ),
+    "pypi": (
+        ("fastapi", "FastAPI"), ("django", "Django"), ("flask", "Flask"),
+        ("sqlalchemy", "SQLAlchemy"), ("pydantic", "Pydantic"),
+    ),
+    "pub": (("flutter", "Flutter"),),
+    "go": (
+        ("github.com/gin-gonic/gin", "Gin"), ("github.com/gofiber/fiber", "Fiber"),
+        ("github.com/labstack/echo", "Echo"), ("github.com/go-chi/chi", "Chi"),
+        ("gorm.io/gorm", "GORM"),
+    ),
+    "composer": (
+        ("laravel/framework", "Laravel"), ("symfony/framework-bundle", "Symfony"),
+        ("symfony/http-foundation", "Symfony"), ("doctrine/orm", "Doctrine"),
+    ),
+    "rubygems": (("rails", "Ruby on Rails"), ("sinatra", "Sinatra"), ("activerecord", "ActiveRecord")),
+    "cargo": (
+        ("axum", "Axum"), ("actix-web", "Actix Web"), ("rocket", "Rocket"),
+        ("tauri", "Tauri"), ("diesel", "Diesel"), ("sqlx", "SQLx"), ("sea-orm", "SeaORM"),
+    ),
+    "swift": (("vapor", "Vapor"),),
+}
+
+_DEP_STATE_LIBS: dict[str, tuple[tuple[str, str], ...]] = {
+    "npm": (("@reduxjs/toolkit", "Redux"), ("redux", "Redux"), ("zustand", "Zustand"), ("mobx", "MobX")),
+    "pub": (("flutter_bloc", "BLoC"), ("bloc", "BLoC"), ("riverpod", "Riverpod"), ("flutter_riverpod", "Riverpod"), ("hooks_riverpod", "Riverpod"), ("provider", "Provider")),
+}
+
+
+_DEP_SUBSTR_FRAMEWORKS: dict[str, tuple[tuple[str, str], ...]] = {
+    "nuget": (("microsoft.aspnetcore", "ASP.NET Core"), ("entityframeworkcore", "EF Core")),
+    "maven": (
+        ("spring-boot", "Spring Boot"), ("io.ktor", "Ktor"), ("io.quarkus", "Quarkus"),
+        ("io.micronaut", "Micronaut"), ("hibernate", "Hibernate"), ("androidx.room", "Room"),
+        ("androidx.compose", "Jetpack Compose"),
+    ),
+    "gradle": (
+        ("spring-boot", "Spring Boot"), ("io.ktor", "Ktor"), ("io.quarkus", "Quarkus"),
+        ("io.micronaut", "Micronaut"), ("hibernate", "Hibernate"), ("androidx.room", "Room"),
+        ("androidx.compose", "Jetpack Compose"),
+    ),
+}
+
+
+def _apply_manifest_dependency(sig: _ManifestSignals, eco: str, name: str) -> None:
+    low = name.strip().lower()
+    for needle, fw in _DEP_EXACT_FRAMEWORKS.get(eco, ()):
+        if low == needle or (eco == "go" and low.startswith(needle)):
+            _add_unique(sig.frameworks, fw)
+            if fw == "Electron":
+                sig.has_electron = True
+    for needle, lib in _DEP_STATE_LIBS.get(eco, ()):
+        if low == needle:
             _add_unique(sig.state_libs, lib)
-    sig.evidence_paths.append((rel, "pubspec.yaml"))
-
-
-def _parse_csproj(lower: str, name: str, rel: str, sig: _ManifestSignals) -> None:
-    if "microsoft.net.sdk.web" in lower or "microsoft.aspnetcore" in lower:
-        _add_unique(sig.frameworks, "ASP.NET Core")
-    if "entityframeworkcore" in lower:
-        _add_unique(sig.frameworks, "EF Core")
-    if any(tok in lower for tok in ("communitytoolkit.mvvm", "reactiveui", "prism")):
+    for needle, fw in _DEP_SUBSTR_FRAMEWORKS.get(eco, ()):
+        if needle in low:
+            _add_unique(sig.frameworks, fw)
+    if (eco == "npm" and low == "@modelcontextprotocol/sdk") or (eco == "pypi" and low in ("mcp", "fastmcp")):
+        sig.has_mcp = True
+    if eco == "nuget" and any(tok in low for tok in ("communitytoolkit.mvvm", "reactiveui", "prism")):
         _add_unique(sig.state_libs, "MVVM")
-    sig.evidence_paths.append((rel, name))
-
-
-def _parse_other_manifest(name: str, text: str, rel: str, sig: _ManifestSignals) -> None:
-    lower = text.lower()
-    if name == "pnpm-workspace.yaml":
-        sig.has_monorepo = True
-        sig.evidence_paths.append((rel, "pnpm-workspace.yaml"))
-    elif name == "pubspec.yaml":
-        _parse_pubspec(lower, rel, sig)
-    elif name.endswith(".csproj"):
-        _parse_csproj(lower, name, rel, sig)
-    elif name == "go.mod":
-        for dep, fw in (("gin-gonic/gin", "Gin"), ("gofiber/fiber", "Fiber"), ("labstack/echo", "Echo")):
-            if dep in lower:
-                _add_unique(sig.frameworks, fw)
-        sig.evidence_paths.append((rel, "go.mod"))
-    elif name == "Cargo.toml":
-        if "[workspace]" in lower:
-            sig.has_monorepo = True
-        for dep, fw in (("axum", "Axum"), ("actix-web", "Actix Web"), ("tauri", "Tauri")):
-            if re.search(rf"\b{re.escape(dep)}\b", lower):
-                _add_unique(sig.frameworks, fw)
-        sig.evidence_paths.append((rel, "Cargo.toml"))
-    elif name in ("requirements.txt", "pom.xml", "build.gradle", "build.gradle.kts"):
-        for dep, fw in (("fastapi", "FastAPI"), ("django", "Django"), ("flask", "Flask"), ("spring-boot", "Spring Boot")):
-            if dep in lower:
-                _add_unique(sig.frameworks, fw)
 
 
 def _scan_manifests(root: Path, keep_file: Callable[[str], bool] | None) -> _ManifestSignals:
+    """Quét manifest qua `indexing/sources/manifests.py` (hỗ trợ cả pom/gradle/go/composer/Gemfile/Cargo/Package.swift)."""
     sig = _ManifestSignals()
-    for rel in _collect_manifest_candidates(root):
-        text = _safe_read_manifest(root, rel, keep_file)
-        if text is None:
-            continue
-        name = posixpath.basename(rel)
-        if name == "package.json":
-            _parse_package_json(text, rel, sig)
-        elif name == "pyproject.toml":
-            _parse_pyproject(text, rel, sig)
-        else:
-            _parse_other_manifest(name, text, rel, sig)
+    scan = scan_manifests(root, keep_file=keep_file)
+
+    has_pub_flutter = any(d.ecosystem == "pub" and d.name.lower() == "flutter" for d in scan.dependencies)
+    for m in scan.manifests:
+        if m.is_monorepo:
+            sig.has_monorepo = True
+        if m.has_cli:
+            sig.has_cli = True
+        sig.evidence_paths.append((m.path, m.kind))
+        if m.ecosystem == "pub" and not has_pub_flutter:
+            _add_unique(sig.frameworks, "Dart")
+        elif m.kind == "csproj":
+            text = safe_read_repo_text(root, m.path, max_bytes=MAX_MANIFEST_BYTES, keep_file=keep_file)
+            if text and ("microsoft.net.sdk.web" in text.lower() or "microsoft.aspnetcore" in text.lower()):
+                _add_unique(sig.frameworks, "ASP.NET Core")
+
+    for dep in scan.dependencies:
+        _apply_manifest_dependency(sig, dep.ecosystem, dep.name)
+
     return sig
 
 

@@ -175,3 +175,20 @@ def test_manifest_symlink_and_oversized_are_ignored(tmp_path: Path, index_projec
     res = detect_arch_pattern(store, root, lang="en")
     assert "NestJS" not in res["frameworks"]
     assert "React" not in res["frameworks"]
+
+
+def test_detects_frameworks_via_shared_manifests_polyglot(tmp_path: Path, index_project) -> None:
+    root = tmp_path / "polyglot_manifests"
+    _write(root, "go.mod", "module example.com/api\ngo 1.22\nrequire github.com/gin-gonic/gin v1.10.0\n")
+    _write(root, "Cargo.toml", '[package]\nname = "worker"\nversion = "0.1.0"\n[dependencies]\naxum = "0.7"\n')
+    _write(root, "composer.json", json.dumps({"name": "acme/web", "require": {"laravel/framework": "^11.0"}}))
+    _write(root, "Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
+    _write(root, "Package.swift", '// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "App", dependencies: [.package(url: "https://github.com/vapor/vapor.git", from: "4.0.0")])\n')
+    _write(root, "pom.xml", '<project><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>')
+    _write(root, "main.go", "package main\nfunc main() {}\n")
+
+    store, _, _ = index_project(root)
+    res = detect_arch_pattern(store, root, lang="en")
+    for fw in ("Gin", "Axum", "Laravel", "Ruby on Rails", "Vapor", "Spring Boot"):
+        assert fw in res["frameworks"], (fw, res["frameworks"])
+    assert "Web API" in res["secondary_tags"]
