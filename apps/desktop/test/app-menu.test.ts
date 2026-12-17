@@ -79,33 +79,45 @@ describe('template menu hệ thống', () => {
     expect(viLabels).not.toContain('Phóng to khung')
     expect(viLabels).not.toContain('Bố cục căn giữa')
     expect(viLabels).toEqual(expect.arrayContaining([
-      'Tổng quan', 'Kiến trúc', 'API', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp',
+      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp',
       'Phóng to cửa sổ đang chọn', 'Bố cục giữa'
     ]))
 
     const overviewItem = viView.find((item) => item.label === 'Tổng quan')
+    const c4Item = viView.find((item) => item.label === 'Kiến trúc C4')
     const apiItem = viView.find((item) => item.label === 'API')
+    const stackItem = viView.find((item) => item.label === 'Tech stack')
+    const infraItem = viView.find((item) => item.label === 'Hạ tầng & Cấu hình')
     const databaseItem = viView.find((item) => item.label === 'Cơ sở dữ liệu')
     const upgradesItem = viView.find((item) => item.label === 'Nâng cấp')
     expect(overviewItem?.click).toBeTypeOf('function')
+    expect(c4Item?.click).toBeTypeOf('function')
     expect(apiItem?.click).toBeTypeOf('function')
+    expect(stackItem?.click).toBeTypeOf('function')
+    expect(infraItem?.click).toBeTypeOf('function')
     expect(databaseItem?.click).toBeTypeOf('function')
     expect(upgradesItem?.click).toBeTypeOf('function')
     overviewItem?.click?.({} as never, undefined as never, undefined as never)
+    c4Item?.click?.({} as never, undefined as never, undefined as never)
     apiItem?.click?.({} as never, undefined as never, undefined as never)
+    stackItem?.click?.({} as never, undefined as never, undefined as never)
+    infraItem?.click?.({} as never, undefined as never, undefined as never)
     databaseItem?.click?.({} as never, undefined as never, undefined as never)
     upgradesItem?.click?.({} as never, undefined as never, undefined as never)
     expect(send).toHaveBeenNthCalledWith(1, 'view.overview')
-    expect(send).toHaveBeenNthCalledWith(2, 'view.api')
-    expect(send).toHaveBeenNthCalledWith(3, 'view.database')
-    expect(send).toHaveBeenNthCalledWith(4, 'view.upgrades')
+    expect(send).toHaveBeenNthCalledWith(2, 'view.c4')
+    expect(send).toHaveBeenNthCalledWith(3, 'view.api')
+    expect(send).toHaveBeenNthCalledWith(4, 'view.stack')
+    expect(send).toHaveBeenNthCalledWith(5, 'view.infra')
+    expect(send).toHaveBeenNthCalledWith(6, 'view.database')
+    expect(send).toHaveBeenNthCalledWith(7, 'view.upgrades')
 
     const enView = menu(build({ locale: 'en' }), 'View').submenu ?? []
     const enLabels = enView.map((item) => item.label).filter((label): label is string => Boolean(label))
     expect(enLabels).not.toContain('Tree')
     expect(enLabels).not.toContain('Zoom Pane')
     expect(enLabels).toEqual(expect.arrayContaining([
-      'Overview', 'Architecture', 'API', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'Upgrades',
+      'Overview', 'Architecture', 'C4 Architecture', 'API', 'Tech Stack', 'Infrastructure & Config', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'Upgrades',
       'Zoom Selected Pane', 'Centered Layout'
     ]))
   })

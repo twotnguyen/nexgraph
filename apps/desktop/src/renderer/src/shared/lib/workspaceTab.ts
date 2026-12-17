@@ -2,8 +2,11 @@
 export type WorkspaceTab =
   | 'overview'
   | 'arch'
+  | 'c4'
   | 'pages'
   | 'api'
+  | 'stack'
+  | 'infra'
   | 'map'
   | 'flows'
   | 'database'

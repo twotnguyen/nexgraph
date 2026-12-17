@@ -110,7 +110,17 @@ const api: NexGraphApi = {
     unpin: (pid, pinId) => call('report:unpin', pid, pinId)
   },
   arch: {
-    delta: (pid, opts) => call('arch:delta', pid, opts)
+    delta: (pid, opts) => call('arch:delta', pid, opts),
+    patternCompare: (pid, lang) => call('arch:pattern-compare', pid, lang)
+  },
+  c4: {
+    get: (pid, level, lang) => call('c4:get', pid, level, lang)
+  },
+  stack: {
+    get: (pid, lang) => call('stack:get', pid, lang)
+  },
+  infra: {
+    get: (pid, lang) => call('infra:get', pid, lang)
   },
   verify: {
     run: (pid, opts) => call('verify:run', pid, opts)

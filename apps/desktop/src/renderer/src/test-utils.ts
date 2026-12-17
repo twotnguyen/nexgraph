@@ -382,7 +382,58 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     },
     arch: {
       delta: vi.fn(async () => emptyArchDelta()),
+      patternCompare: vi.fn(async () => ({
+        pattern_id: 'modular_flat',
+        pattern_name: 'Modular Flat',
+        confidence: 'medium' as const,
+        score: 0.8,
+        summary: '',
+        canonical_layers: [],
+        actual_layers: [],
+        layer_flows: [],
+        violations: [],
+        stats: { adherence_pct: 100, total_flows: 0, violations_count: 0, canonical_layers_count: 0 },
+        evidence: []
+      })),
       ...over.arch
+    },
+    c4: {
+      get: vi.fn(async () => ({
+        project_name: 'demo',
+        levels: {
+          context: { nodes: [], edges: [] },
+          container: { nodes: [], edges: [] },
+          component: { nodes: [], edges: [] }
+        },
+        stats: { actors: 0, external_services: 0, containers: 0, components: 0, edges: 0 },
+        evidence: [],
+        mermaid: { context: 'C4Context\n', container: 'C4Container\n', component: 'C4Component\n' },
+        plantuml: { context: '@startuml\n@enduml\n', container: '@startuml\n@enduml\n', component: '@startuml\n@enduml\n' }
+      })),
+      ...over.c4
+    },
+    stack: {
+      get: vi.fn(async () => ({
+        manifests: [],
+        dependencies: [],
+        ecosystems: [],
+        categories: [],
+        stats: { total_deps: 0, runtime_deps: 0, dev_deps: 0, unused_count: 0, manifests_count: 0, ecosystems: [] },
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      ...over.stack
+    },
+    infra: {
+      get: vi.fn(async () => ({
+        containers: [],
+        pipelines: [],
+        env_vars: [],
+        stats: { dockerfiles: 0, compose_services: 0, k8s_resources: 0, ci_pipelines: 0, env_keys: 0, missing_example_keys: 0 },
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      ...over.infra
     },
     verify: {
       run: vi.fn(async () => emptyVerificationReport()),

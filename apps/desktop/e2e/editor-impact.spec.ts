@@ -90,7 +90,7 @@ test('[E2E-EDITOR-IMPACT] Editor: không nhân đôi tab Xem trước, đính k�
     // 5. Quay về Tổng quan rồi mở lại Không gian làm việc: thẻ service.py vẫn được giữ (GUI-06).
     await page.locator('button.ws-back').click()
     await expect(page.getByRole('heading', { name: 'Tình trạng đồ thị' })).toBeVisible()
-    await page.locator('.view-cards button.card', { hasText: 'Kiến trúc' }).click()
+    await page.locator('.view-cards button.card').filter({ has: page.locator('b', { hasText: /^Kiến trúc$/ }) }).click()
     await expect(page.getByRole('tablist', { name: 'Các thẻ không gian làm việc' })).toBeVisible()
     await expect(page.locator('.tabs .tab-name[title="service.py"]')).toHaveCount(1)
 

@@ -143,7 +143,10 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   useCommand('graph.integrations', () => setIntegrating(true))
   useCommand('view.overview', () => onOpenWorkspace('overview'))
   useCommand('view.arch', () => onOpenWorkspace('arch'))
+  useCommand('view.c4', () => onOpenWorkspace('c4'))
   useCommand('view.api', () => onOpenWorkspace('api'))
+  useCommand('view.stack', () => onOpenWorkspace('stack'))
+  useCommand('view.infra', () => onOpenWorkspace('infra'))
   useCommand('view.map', () => onOpenWorkspace('map'))
   useCommand('view.flows', () => onOpenWorkspace('flows'))
   useCommand('view.database', () => onOpenWorkspace('database'))
@@ -242,8 +245,11 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
       <div className="cards view-cards">
         <Card title={vi.workspace.overviewTab} icon="overview" tone={VIEW_TONE.overview} desc={vi.overview.overviewDesc} onClick={() => onOpenWorkspace('overview')} />
         <Card title={vi.workspace.archTab} icon="arch" tone={VIEW_TONE.arch} desc={vi.overview.archDesc} onClick={() => onOpenWorkspace('arch')} />
+        <Card title={vi.workspace.c4Tab} icon="c4" tone={VIEW_TONE.c4} desc={vi.overview.c4Desc} onClick={() => onOpenWorkspace('c4')} />
         {hasPages && <Card title={vi.workspace.pagesTab} icon="pages" tone={VIEW_TONE.pages} desc={vi.overview.pagesDesc} onClick={() => onOpenWorkspace('pages')} />}
         <Card title={vi.workspace.apiTab} icon="api" tone={VIEW_TONE.api} desc={vi.overview.apiDesc} onClick={() => onOpenWorkspace('api')} />
+        <Card title={vi.workspace.stackTab} icon="stack" tone={VIEW_TONE.stack} desc={vi.overview.stackDesc} onClick={() => onOpenWorkspace('stack')} />
+        <Card title={vi.workspace.infraTab} icon="infra" tone={VIEW_TONE.infra} desc={vi.overview.infraDesc} onClick={() => onOpenWorkspace('infra')} />
         <Card title={vi.workspace.mapTab} icon="map" tone={VIEW_TONE.map} desc={vi.overview.mapDesc} onClick={() => onOpenWorkspace('map')} />
         <Card title={vi.workspace.flowsTab} icon="flows" tone={VIEW_TONE.flows} desc={vi.overview.flowsDesc} onClick={() => onOpenWorkspace('flows')} />
         <Card

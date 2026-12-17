@@ -10,6 +10,9 @@ import type { HighlightKind } from '../../../features/graph/kindStyle'
 import type { CollabState } from '../../../features/collab/collab'
 import { ProjectOverviewTab, buildOverviewCsv, buildOverviewMarkdown, buildOverviewSvg } from '../../../features/project-overview/ProjectOverviewTab'
 import { ApiView, buildApiCsv, buildApiMarkdown, buildApiSvg, buildOpenApiYaml } from '../../../features/api/ApiView'
+import { C4View } from '../../../features/c4/C4View'
+import { TechStackView } from '../../../features/stack/TechStackView'
+import { InfraView } from '../../../features/infra/InfraView'
 import { FileView } from '../../../features/viewers/FileView'
 import { MarkdownPreview } from '../../../features/viewers/MarkdownPreview'
 import { MultiBufferView } from '../../../features/viewers/MultiBufferView'
@@ -216,11 +219,63 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'arch' && (
-        <ArchitectureCanvas key={`${p.archParent ?? 'root'}:${p.openSeq}`} projectId={p.projectId} revision={p.revision}
+        <ArchitectureCanvas key={`${p.archParent ?? 'root'}:${p.openSeq}`} projectId={p.projectId} projectName={p.projectName} revision={p.revision}
           changes={p.changes}
           initialParent={p.archParent} onParentChange={p.onArchContextChange} onOpenNode={p.onOpenNodeId}
           onOpenCode={p.onOpenCode} onOpenProjects={p.onOpenProjects}
-          pattern={p.archPattern} initialLayerId={p.archLayerId} onLayerChange={p.onArchLayerChange} />
+          pattern={p.archPattern} initialLayerId={p.archLayerId} onLayerChange={p.onArchLayerChange}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onReindex={p.onReindex} />
+      )}
+      {p.tab === 'c4' && (
+        <C4View
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          loadC4={(pid, lvl) => window.nexgraph.c4.get(pid, lvl, getLocale())}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onOpenNode={p.onOpenNodeId}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onReindex={p.onReindex}
+        />
+      )}
+      {p.tab === 'stack' && (
+        <TechStackView
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          loadTechStack={(pid) => window.nexgraph.stack.get(pid, getLocale())}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onReindex={p.onReindex}
+        />
+      )}
+      {p.tab === 'infra' && (
+        <InfraView
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          loadInfra={(pid) => window.nexgraph.infra.get(pid, getLocale())}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onReindex={p.onReindex}
+        />
       )}
       {p.tab === 'map' && <MapView projectId={p.projectId} revision={p.revision} changes={p.changes} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onOpenArch={p.onOpenArch} />}
       {p.tab === 'flows' && (

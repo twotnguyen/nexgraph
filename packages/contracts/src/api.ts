@@ -47,6 +47,7 @@ import type {
 } from './db-types'
 import type { AdvisorAnalyzeOptions, AdvisorReport, UpgradeStatus } from './advisor-types'
 import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from './overview-api'
+import type { C4Level, C4ModelData, InfraConfigData, PatternCompareData, TechStackData } from './m2-views'
 
 export type FileRevision = { mtimeMs: number; version: string }
 export type FileContent = FileRevision & {
@@ -279,9 +280,22 @@ export interface NexGraphApi {
     pin?(projectId: string, input: CreatePinnedReportInput): Promise<PinnedReportItem>
     unpin?(projectId: string, pinId: number): Promise<{ deleted: true; id: number }>
   }
-  /** So sánh biến động kiến trúc giữa hai commit/snapshot (W2.5). */
+  /** So sánh biến động kiến trúc giữa hai commit/snapshot (W2.5) và so sánh mô hình phát triển (M2). */
   arch: {
     delta(projectId: string, opts?: ArchDeltaOptions): Promise<ArchDelta>
+    patternCompare(projectId: string, lang?: 'vi' | 'en'): Promise<PatternCompareData>
+  }
+  /** Sơ đồ kiến trúc C4 3 mức Context / Container / Component kèm Mermaid và PlantUML (M2). */
+  c4: {
+    get(projectId: string, level?: C4Level, lang?: 'vi' | 'en'): Promise<C4ModelData>
+  }
+  /** Danh mục Tech Stack, manifest/lockfile, import thực tế và Tech Radar (M2). */
+  stack: {
+    get(projectId: string, lang?: 'vi' | 'en'): Promise<TechStackData>
+  }
+  /** Hạ tầng Container/K8s, CI/CD pipeline và khoá biến môi trường (M2). */
+  infra: {
+    get(projectId: string, lang?: 'vi' | 'en'): Promise<InfraConfigData>
   }
   /** Xác minh tất định 4 lớp sau khi sửa mã nguồn (Structural Delta, LSP, Kiến trúc, Test mục tiêu — 2D). */
   verify: {

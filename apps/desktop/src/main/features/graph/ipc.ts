@@ -95,7 +95,7 @@ function sanitizeVerifyFiles(files: unknown): string[] | undefined {
 
 /** Truy vấn đồ thị qua engine, cùng nguồn ngoài (W6), bộ nhớ làm việc (W10), graph chung (W8), pull request (W7) và Verification 4 lớp (2D). */
 export function registerGraphIpc(ctx: IpcContext): void {
-  const { on, onFrom, api, getWindow } = ctx
+  const { on, onFrom, onTrusted, api, getWindow } = ctx
   on('graph:stats', (pid: string) => api().stats(pid))
   on('graph:neighbors', (pid: string, q: NeighborQuery) => api().neighbors(pid, q))
   on('graph:node', (pid: string, id: string) => api().getNode(pid, id))
@@ -105,6 +105,10 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:arch-evidence', (pid: string, from: string, to: string, limit?: number) => api().archEvidence(pid, from, to, limit))
   on('graph:arch-pattern', (pid: string, lang?: 'vi' | 'en') => api().archPattern(pid, lang))
   on('arch:delta', (pid: string, opts?: ArchDeltaOptions) => api().archDelta(pid, sanitizeArchDeltaOpts(opts)))
+  onTrusted('arch:pattern-compare', (pid: string, lang?: unknown) => {
+    const safeLang: 'vi' | 'en' = lang === 'en' ? 'en' : 'vi'
+    return api().getPatternCompare(pid, safeLang)
+  })
   on('engine:tools', () => api().tools())
   on('graph:report', (pid: string, lang?: 'vi' | 'en') => api().report(pid, lang))
   on('report:health', (pid: string) => api().reportHealth(pid))

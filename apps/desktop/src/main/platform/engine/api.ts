@@ -35,6 +35,19 @@ import type {
 } from '@nexgraph/contracts/db-types'
 import type { AdvisorSignalsPayload } from '@nexgraph/contracts/advisor-types'
 import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from '@nexgraph/contracts/overview-api'
+import type {
+  C4Edge,
+  C4Level,
+  C4ModelData,
+  C4Node,
+  C4NodeKind,
+  InfraConfigData,
+  InfraContainerItem,
+  InfraPipelineItem,
+  InfraPipelineStep,
+  PatternCompareData,
+  TechStackData
+} from '@nexgraph/contracts/m2-views'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from '@nexgraph/contracts/view-shell'
 import type { EngineHandle } from './launcher'
 
@@ -592,5 +605,221 @@ export class EngineApi {
       undefined,
       AbortSignal.timeout(30_000)
     )
+  }
+  // ----- C4, Tech Stack, Hạ tầng & So sánh mô hình (M2) -----
+  async getC4(pid: string, level?: C4Level, lang?: 'vi' | 'en'): Promise<C4ModelData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/c4${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeC4Payload(raw, level)
+  }
+  async getTechStack(pid: string, lang?: 'vi' | 'en'): Promise<TechStackData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/stack${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeTechStackPayload(raw)
+  }
+  async getInfraConfig(pid: string, lang?: 'vi' | 'en'): Promise<InfraConfigData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/infra${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeInfraPayload(raw)
+  }
+  getPatternCompare(pid: string, lang?: 'vi' | 'en'): Promise<PatternCompareData> {
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/architecture/compare${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+  }
+}
+
+function mapC4Kind(rawKind: unknown, role: unknown, isDb: unknown): C4NodeKind {
+  const k = typeof rawKind === 'string' ? rawKind : ''
+  if (k === 'actor' || k === 'person') return 'person'
+  if (k === 'system') return 'system'
+  if (k === 'container_db' || k === 'database') return 'database'
+  if (k === 'container') return 'container'
+  if (k === 'external_service' || k === 'external') {
+    return role === 'database' || isDb === true ? 'database' : 'external'
+  }
+  return 'component'
+}
+
+function normalizeC4Bucket(bucket: Record<string, unknown> | undefined): { nodes: C4Node[]; edges: C4Edge[] } {
+  const rawNodes = Array.isArray(bucket?.nodes) ? (bucket.nodes as Record<string, unknown>[]) : []
+  const rawEdges = Array.isArray(bucket?.edges) ? (bucket.edges as Record<string, unknown>[]) : []
+  const nodes: C4Node[] = rawNodes.map((n) => {
+    const rawKind = n.kind
+    const kind = mapC4Kind(rawKind, n.role, n.is_db)
+    const isExt = Boolean(n.external || rawKind === 'external_service' || rawKind === 'external')
+    return {
+      id: String(n.id ?? ''),
+      label: String(n.label ?? ''),
+      kind,
+      technology: typeof n.technology === 'string' ? n.technology : null,
+      description: typeof n.description === 'string' ? n.description : null,
+      external: isExt,
+      file: typeof n.file === 'string' ? n.file : null,
+      line: typeof n.line === 'number' ? n.line : null,
+      node_id: typeof n.node_id === 'string' ? n.node_id : null,
+      block_id: typeof n.block_id === 'string' ? n.block_id : null,
+      confidence: n.confidence as C4Node['confidence'],
+      metrics: typeof n.metrics === 'object' && n.metrics !== null ? (n.metrics as C4Node['metrics']) : undefined
+    }
+  })
+  const extIds = new Set(nodes.filter((n) => n.external || n.kind === 'external').map((n) => n.id))
+  const edges: C4Edge[] = rawEdges.map((e, idx) => {
+    const source = String(e.source ?? '')
+    const target = String(e.target ?? '')
+    return {
+      id: String(e.id ?? `e:${idx}`),
+      source,
+      target,
+      label: typeof e.label === 'string' ? e.label : null,
+      technology: typeof e.technology === 'string' ? e.technology : null,
+      protocol: typeof e.protocol === 'string' ? e.protocol : null,
+      edge_count: typeof e.edge_count === 'number' ? e.edge_count : (typeof e.count === 'number' ? e.count : undefined),
+      confidence: e.confidence as C4Edge['confidence'],
+      is_external: typeof e.is_external === 'boolean' ? e.is_external : extIds.has(target)
+    }
+  })
+  return { nodes, edges }
+}
+
+function normalizeC4Payload(raw: Record<string, unknown>, level?: C4Level): C4ModelData {
+  const rawLevels = raw.levels as Partial<Record<C4Level, Record<string, unknown>>> | undefined
+  const levels: C4ModelData['levels'] = rawLevels
+    ? {
+        context: normalizeC4Bucket(rawLevels.context),
+        container: normalizeC4Bucket(rawLevels.container),
+        component: normalizeC4Bucket(rawLevels.component)
+      }
+    : undefined
+  const rawStats = (raw.stats as Record<string, number> | undefined) ?? {}
+  return {
+    ...(raw as C4ModelData),
+    ...(level ? { level } : {}),
+    ...(levels ? { levels } : {}),
+    stats: {
+      ...rawStats,
+      persons: rawStats.persons ?? rawStats.actors,
+      externals: rawStats.externals ?? rawStats.external_services
+    }
+  }
+}
+
+function normalizeTechStackPayload(raw: Record<string, unknown>): TechStackData {
+  const rawManifests = Array.isArray(raw.manifests) ? (raw.manifests as Record<string, unknown>[]) : []
+  const manifests = rawManifests.map((m) => {
+    const lockfile = typeof m.lockfile === 'string' ? m.lockfile : (typeof m.lockfile_path === 'string' ? m.lockfile_path : null)
+    return {
+      ...(m as unknown as TechStackData['manifests'][number]),
+      lockfile_path: lockfile,
+      has_lockfile: typeof m.has_lockfile === 'boolean' ? m.has_lockfile : Boolean(lockfile)
+    }
+  })
+  return {
+    ...(raw as unknown as TechStackData),
+    manifests
+  }
+}
+
+function normalizeInfraPayload(raw: Record<string, unknown>): InfraConfigData {
+  const rawContainers = Array.isArray(raw.containers) ? (raw.containers as Record<string, unknown>[]) : []
+  const containers: InfraContainerItem[] = rawContainers.map((c, idx) => {
+    const images = Array.isArray(c.images) ? c.images.filter((x): x is string => typeof x === 'string') : []
+    const kind = String(c.kind ?? 'dockerfile')
+    const file = String(c.file ?? '')
+    const name = String(c.name ?? '')
+    return {
+      id: typeof c.id === 'string' ? c.id : `${file}:${kind}:${name}:${idx}`,
+      name,
+      kind,
+      image: typeof c.image === 'string' ? c.image : (kind !== 'dockerfile' ? (images[0] ?? null) : null),
+      base_image: typeof c.base_image === 'string' ? c.base_image : (kind === 'dockerfile' ? (images[0] ?? null) : null),
+      ports: Array.isArray(c.ports) ? c.ports.map(String) : [],
+      depends_on: Array.isArray(c.depends_on) ? c.depends_on.map(String) : [],
+      replicas: typeof c.replicas === 'number' ? c.replicas : null,
+      env_keys: Array.isArray(c.env_keys) ? c.env_keys.map(String) : [],
+      file,
+      line: typeof c.line === 'number' ? c.line : 1,
+      confidence: (c.confidence as InfraContainerItem['confidence']) ?? 'EXTRACTED'
+    }
+  })
+
+  const rawPipelines = Array.isArray(raw.pipelines) ? (raw.pipelines as Record<string, unknown>[]) : []
+  const pipelines: InfraPipelineItem[] = rawPipelines.map((p, idx) => {
+    const file = String(p.file ?? '')
+    const provider = String(p.provider ?? 'other')
+    const name = String(p.name ?? '')
+    let steps: InfraPipelineStep[] = []
+    if (Array.isArray(p.steps)) {
+      steps = (p.steps as Record<string, unknown>[]).map((s, sIdx) => ({
+        id: typeof s.id === 'string' ? s.id : `step:${idx}:${sIdx}`,
+        name: String(s.name ?? `step-${sIdx + 1}`),
+        job: typeof s.job === 'string' ? s.job : null,
+        stage: typeof s.stage === 'string' ? s.stage : null,
+        uses_or_run: typeof s.uses_or_run === 'string' ? s.uses_or_run : null,
+        line: typeof s.line === 'number' ? s.line : null
+      }))
+    } else if (Array.isArray(p.jobs)) {
+      let stepSeq = 0
+      for (const job of p.jobs as Record<string, unknown>[]) {
+        const jobId = String(job.id ?? job.name ?? 'job')
+        const jobName = String(job.name ?? jobId)
+        const stage = typeof job.stage === 'string' ? job.stage : (typeof job.runs_on === 'string' && job.runs_on ? job.runs_on : null)
+        const jobSteps = Array.isArray(job.steps) ? (job.steps as Record<string, unknown>[]) : []
+        for (const s of jobSteps) {
+          stepSeq += 1
+          const usesOrRun = typeof s.uses === 'string' ? s.uses : (s.has_run ? 'run' : null)
+          steps.push({
+            id: `${jobId}:step:${stepSeq}`,
+            name: String(s.name ?? `step-${stepSeq}`),
+            job: jobName,
+            stage,
+            uses_or_run: usesOrRun,
+            line: typeof s.line === 'number' ? s.line : null
+          })
+        }
+      }
+    }
+    return {
+      id: typeof p.id === 'string' ? p.id : `${file}:${provider}:${name}:${idx}`,
+      name,
+      provider,
+      triggers: Array.isArray(p.triggers) ? p.triggers.map(String) : [],
+      file,
+      line: typeof p.line === 'number' ? p.line : 1,
+      env_keys: Array.isArray(p.env_keys) ? p.env_keys.map(String) : [],
+      steps,
+      confidence: (p.confidence as InfraPipelineItem['confidence']) ?? 'EXTRACTED'
+    }
+  })
+
+  const rawEnvVars = Array.isArray(raw.env_vars) ? (raw.env_vars as InfraConfigData['env_vars']) : []
+  const rawStats = (raw.stats as Record<string, number> | undefined) ?? {}
+  return {
+    ...(raw as unknown as InfraConfigData),
+    containers,
+    pipelines,
+    env_vars: rawEnvVars,
+    stats: {
+      ...rawStats,
+      containers: rawStats.containers ?? containers.length,
+      pipelines: rawStats.pipelines ?? rawStats.ci_pipelines ?? pipelines.length,
+      env_vars: rawStats.env_vars ?? rawStats.env_keys ?? rawEnvVars.length,
+      missing_in_example: rawStats.missing_in_example ?? rawStats.missing_example_keys ?? rawEnvVars.filter((e) => e.missing_in_example).length
+    }
   }
 }

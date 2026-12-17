@@ -907,7 +907,9 @@ describe('WorkspaceScreen: editor tabs', () => {
       questions: [{ question: 'run làm gì?', why: '' }] }))
     installNexgraph({ graph: { ask, report } })
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Tổng quan', 'Kiến trúc', 'API', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
+      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp'
+    ])
     await userEvent.click(screen.getByRole('tab', { name: 'Cơ sở dữ liệu' }))
     expect(await screen.findByText('Chưa phát hiện bảng cơ sở dữ liệu trong dự án')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('tab', { name: 'Nâng cấp' }))
@@ -1610,7 +1612,7 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     expect(featureTabs[0]).toBe('graph')
 
     // Ẩn tới khi chỉ còn 1 thẻ -> nút Ẩn của thẻ cuối bị vô hiệu hoá
-    for (const label of ['Ẩn Kiến trúc', 'Ẩn API', 'Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
+    for (const label of ['Ẩn Kiến trúc', 'Ẩn Kiến trúc C4', 'Ẩn API', 'Ẩn Tech stack', 'Ẩn Hạ tầng & Cấu hình', 'Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
       await userEvent.click(within(dialog).getByRole('button', { name: label }))
     }
     expect(within(dialog).getByRole('button', { name: 'Ẩn Graph' })).toBeDisabled()

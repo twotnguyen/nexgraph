@@ -5,8 +5,11 @@ import { vi } from '../../../i18n/strings'
 export type Tab =
   | 'overview'
   | 'arch'
+  | 'c4'
   | 'pages'
   | 'api'
+  | 'stack'
+  | 'infra'
   | 'map'
   | 'flows'
   | 'database'
@@ -28,15 +31,18 @@ export type SplitSide = 'right' | 'left' | 'up' | 'down'
 export type DiffTab = { file: string; staged: boolean; rev?: string; from?: string }
 export const diffKey = (d: DiffTab): Tab => `diff:${d.rev ?? (d.staged ? 's' : 'u')}:${d.from ?? ''}:${d.file}`
 
-export const MAIN_TABS = ['overview', 'arch', 'pages', 'api', 'map', 'flows', 'database', 'graph', 'report', 'upgrades'] as const
+export const MAIN_TABS = ['overview', 'arch', 'c4', 'pages', 'api', 'stack', 'infra', 'map', 'flows', 'database', 'graph', 'report', 'upgrades'] as const
 export type MainTab = (typeof MAIN_TABS)[number]
 
 /** Nhãn thẻ đọc tại chỗ render: đổi ngôn ngữ phải áp dụng ngay, không giữ bản dịch lúc nạp module. */
 export const tabLabels = (): Record<MainTab, string> => ({
   overview: vi.workspace.overviewTab,
   arch: vi.workspace.archTab,
+  c4: vi.workspace.c4Tab,
   pages: vi.workspace.pagesTab,
   api: vi.workspace.apiTab,
+  stack: vi.workspace.stackTab,
+  infra: vi.workspace.infraTab,
   map: vi.workspace.mapTab,
   flows: vi.workspace.flowsTab,
   database: vi.workspace.databaseTab,

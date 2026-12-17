@@ -1,0 +1,295 @@
+/* Thẻ Kiến trúc C4 (M2): 3 mức Context -> Container -> Component trên React Flow + ELK. */
+.c4-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 420px;
+  min-width: 0;
+}
+
+.c4-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.c4-level-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.c4-level-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.c4-level-tab:hover {
+  color: var(--color-text);
+}
+
+.c4-level-tab[aria-selected='true'] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+.c4-level-tab:focus-visible,
+.c4-filter-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--blue));
+  outline-offset: 1px;
+}
+
+.c4-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.c4-filter-btn:hover {
+  border-color: var(--blue);
+  color: var(--color-text);
+}
+
+.c4-filter-btn[aria-pressed='true'] {
+  border-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--blue);
+}
+
+.c4-notice {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.c4-stage {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 12px;
+  min-height: 380px;
+  min-width: 0;
+}
+
+.c4-canvas-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 380px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.c4-flow {
+  width: 100%;
+  height: 100%;
+}
+
+/* Nút C4 tuỳ chỉnh: badge loại + tag công nghệ + tên + mô tả ngắn */
+.c4-node {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1.5px solid var(--c4-accent, var(--blue));
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 6%);
+  text-align: left;
+}
+
+.c4-node.is-dashed {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--c4-accent, var(--amber)) 5%, var(--color-surface));
+}
+
+.c4-node.is-selected {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c4-accent, var(--blue)) 45%, transparent);
+}
+
+.c4-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.c4-node-badge,
+.c4-inspector-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--c4-accent, var(--blue)) 14%, var(--color-surface));
+  color: var(--c4-accent, var(--blue));
+  white-space: nowrap;
+}
+
+.c4-inspector-badge.is-person { --c4-accent: var(--violet); }
+.c4-inspector-badge.is-system { --c4-accent: var(--blue); }
+.c4-inspector-badge.is-external { --c4-accent: var(--amber); }
+.c4-inspector-badge.is-container { --c4-accent: var(--teal); }
+.c4-inspector-badge.is-database { --c4-accent: var(--green); }
+.c4-inspector-badge.is-component { --c4-accent: var(--blue); }
+
+.c4-node-tech {
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--panel);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 110px;
+}
+
+.c4-node-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c4-node-desc {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--color-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.c4-node-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-muted);
+}
+
+/* Ngăn chi tiết node C4 nằm cạnh khung vẽ (không đè lên canvas hay controls) */
+.c4-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 280px;
+  flex: none;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  align-self: flex-start;
+}
+
+@media (max-width: 900px) {
+  .c4-stage {
+    flex-direction: column;
+  }
+  .c4-inspector {
+    width: 100%;
+  }
+}
+
+.c4-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.c4-inspector-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.c4-inspector-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+.c4-inspector-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+
+.c4-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.c4-link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.c4-link-btn:hover {
+  text-decoration: underline;
+}

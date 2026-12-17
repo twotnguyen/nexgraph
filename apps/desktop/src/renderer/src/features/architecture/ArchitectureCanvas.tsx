@@ -1,6 +1,8 @@
 import { Background, Controls, ReactFlow, useReactFlow, useStore, type Edge, type Node } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ArchBlock, ArchDelta, ArchEvidence, ArchLink, ArchPattern, ArchView, Changes, FlowSummary } from '@nexgraph/contracts/graph-types'
+import type { PatternCompareData } from '@nexgraph/contracts/m2-views'
+import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
 import { layoutDiagram } from './layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
@@ -9,10 +11,12 @@ import { useTheme } from '../../shared/lib/useTheme'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
+import type { ViewAskContext } from '../../shared/ui/ViewShell'
 import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes, type DotData } from '../../shared/ui/dotGraph'
 import { blockColor } from './blockStyle'
 import { CapabilityLens, buildCapabilities } from './CapabilityLens'
 import { EvidencePopover } from './EvidencePopover'
+import { PatternCompareView } from './PatternCompareView'
 import { isBlockInLayer, layerColor, useArchPattern } from './archPatternModel'
 import { useDismiss } from './useDismiss'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -27,6 +31,7 @@ const CONTAINER_HEADER_H = 54
 interface Crumb { id: string | null; label?: string }
 interface Props {
   projectId: string
+  projectName?: string
   revision?: number
   /** Trạng thái thay đổi/ảnh hưởng để phủ Diff Overlay toàn cục lên khối kiến trúc (W3.2). */
   changes?: Changes | null
@@ -41,6 +46,13 @@ interface Props {
   /** ID tầng mô hình cần tô sáng sẵn khi chuyển từ Tổng quan hoặc popover header. */
   initialLayerId?: string | null
   onLayerChange?: (layerId: string | null) => void
+  onOpenTab?: (tabId: string) => void
+  onAskNex?: (context: ViewAskContext) => void
+  onAskDraw?: (context: ViewAskContext) => void
+  onPinReport?: (item: CreatePinnedReportInput) => void | Promise<void>
+  onExportCompare?: (format: ViewExportFormat, data: PatternCompareData) => void | Promise<void>
+  onCrossLink?: (target: CrossLinkTarget, entity?: CrossLinkEntity) => void
+  onReindex?: () => void
 }
 interface Pt { x: number; y: number }
 interface Laid { view: ArchView; pos: Record<string, Pt>; routes: Record<string, Pt[]> }
@@ -73,6 +85,7 @@ function ZoomLevel() {
 
 export function ArchitectureCanvas({
   projectId,
+  projectName,
   revision = 0,
   changes = null,
   onOpenNode,
@@ -82,11 +95,19 @@ export function ArchitectureCanvas({
   onOpenProjects,
   pattern,
   initialLayerId,
-  onLayerChange
+  onLayerChange,
+  onOpenTab,
+  onAskNex,
+  onAskDraw,
+  onPinReport,
+  onExportCompare,
+  onCrossLink,
+  onReindex
 }: Props) {
   const theme = useTheme()
   // Nhãn tiếng Việt/Anh đọc lúc render: không chốt nhãn đã dịch trong state hay deps của effect tải dữ liệu.
   const locale = useLocale()
+  const [archMode, setArchMode] = useState<'blocks' | 'compare'>('blocks')
   const fetchedPattern = useArchPattern(projectId, revision, pattern === undefined)
   const resolvedPattern = pattern === undefined ? fetchedPattern.pattern : pattern
   const [activeLayerId, setActiveLayerId] = useState<string | null>(initialLayerId ?? null)
@@ -527,22 +548,42 @@ export function ArchitectureCanvas({
       {/* Mọi thanh điều khiển nằm trong dòng chảy phía trên khung vẽ để không đè lên nhau hay lên sơ đồ. */}
       <div className="arch-top">
         <div className="arch-top-row">
-          <nav className="breadcrumb" aria-label={vi.arch.breadcrumb}>
-            {crumbs.map((c, i) => {
-              const last = i === crumbs.length - 1
-              // Mốc gốc "Dự án" là mức trên cùng: đang ở gốc mà có handler thì mở danh sách dự án,
-              // không có thì khoá (đừng để nút trông bấm được mà không làm gì).
-              const openProjects = last && c.id === null ? onOpenProjects : undefined
-              return (
-                <span key={`${c.id}-${i}`}>
-                  {i > 0 && <span className="muted"> › </span>}
-                  <button type="button" disabled={last && !openProjects}
-                    onClick={() => { if (openProjects) openProjects(); else if (!last) setCrumbs((cs) => cs.slice(0, i + 1)) }}>{c.label ?? vi.arch.root}</button>
-                </span>
-              )
-            })}
-          </nav>
-          {laid && (
+          <div className="arch-mode-switch" role="group" aria-label={tr('Chế độ xem kiến trúc')}>
+            <button
+              type="button"
+              className="arch-mode-btn"
+              aria-pressed={archMode === 'blocks'}
+              onClick={() => setArchMode('blocks')}
+            >
+              {tr('Sơ đồ khối')}
+            </button>
+            <button
+              type="button"
+              className="arch-mode-btn"
+              aria-pressed={archMode === 'compare'}
+              onClick={() => setArchMode('compare')}
+            >
+              {tr('So sánh mô hình')}
+            </button>
+          </div>
+          {archMode === 'blocks' && (
+            <nav className="breadcrumb" aria-label={vi.arch.breadcrumb}>
+              {crumbs.map((c, i) => {
+                const last = i === crumbs.length - 1
+                // Mốc gốc "Dự án" là mức trên cùng: đang ở gốc mà có handler thì mở danh sách dự án,
+                // không có thì khoá (đừng để nút trông bấm được mà không làm gì).
+                const openProjects = last && c.id === null ? onOpenProjects : undefined
+                return (
+                  <span key={`${c.id}-${i}`}>
+                    {i > 0 && <span className="muted"> › </span>}
+                    <button type="button" disabled={last && !openProjects}
+                      onClick={() => { if (openProjects) openProjects(); else if (!last) setCrumbs((cs) => cs.slice(0, i + 1)) }}>{c.label ?? vi.arch.root}</button>
+                  </span>
+                )
+              })}
+            </nav>
+          )}
+          {archMode === 'blocks' && laid && (
             <div className="arch-tools">
               {resolvedPattern && resolvedPattern.layers.length > 0 && laid.view.blocks.length > 0 && (
                 <label className="arch-filter">
@@ -599,7 +640,7 @@ export function ArchitectureCanvas({
             </div>
           )}
         </div>
-        {deltaMode && (
+        {archMode === 'blocks' && deltaMode && (
           <div className="arch-delta-bar" role="region" aria-label={tr('Khác biệt kiến trúc')}>
             {laid?.view.snapshots && laid.view.snapshots.length > 0 && (
               <select aria-label={tr('Mốc so sánh kiến trúc')} value={deltaBase} onChange={(e) => setDeltaBase(e.target.value)}>
@@ -627,6 +668,24 @@ export function ArchitectureCanvas({
           </div>
         )}
       </div>
+      {archMode === 'compare' ? (
+        <div className="arch-compare-host">
+          <PatternCompareView
+            projectId={projectId}
+            projectName={projectName}
+            revision={revision}
+            onOpenCode={(file, line) => onOpenCode?.(file, line ?? 1)}
+            onOpenTab={onOpenTab}
+            onLayerSelect={(layerId) => selectLayer(layerId)}
+            onAskNex={onAskNex}
+            onAskDraw={onAskDraw}
+            onPinReport={onPinReport}
+            onExport={onExportCompare}
+            onCrossLink={onCrossLink}
+            onReindex={onReindex}
+          />
+        </div>
+      ) : (
       <div className="arch-stage">
         <div className="arch-drawing">
           <div className="legend muted">
@@ -708,6 +767,7 @@ export function ArchitectureCanvas({
           />
         )}
       </div>
+      )}
     </div>
   )
 }
