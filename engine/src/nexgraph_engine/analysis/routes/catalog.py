@@ -93,6 +93,37 @@ _IGNORED_TYPES = frozenset({
 })
 
 
+_NEST_APP_GUARD_RE = re.compile(r"provide\s*:\s*APP_GUARD\s*,\s*use(?:Class|Existing)\s*:\s*([A-Za-z_$][\w$]*)")
+_NEST_GLOBAL_GUARDS_RE = re.compile(r"\.useGlobalGuards\s*\(([^)]*)\)")
+_NEST_NEW_IDENT_RE = re.compile(r"new\s+([A-Za-z_$][\w$]*)")
+
+
+def _nest_global_guards(conn: Any, reader: _FileLineReader, keep_file: Callable[[str], bool] | None) -> list[str]:
+    """Guard toàn cục NestJS (`APP_GUARD` trong `*.module.ts`, `app.useGlobalGuards(new X())` trong `main.ts`)."""
+    rows = conn.execute(
+        "SELECT duong_dan_tuong_doi AS file FROM tep"
+        " WHERE duong_dan_tuong_doi LIKE '%.module.ts' OR duong_dan_tuong_doi LIKE '%main.ts'"
+        " ORDER BY duong_dan_tuong_doi"
+    ).fetchall()
+    guards: list[str] = []
+    for row in rows:
+        rel = str(row["file"])
+        if keep_file is not None and not keep_file(rel):
+            continue
+        lines = reader.lines(rel)
+        if not lines:
+            continue
+        text = "\n".join(lines)
+        if "APP_GUARD" not in text and "useGlobalGuards" not in text:
+            continue
+        for m in _NEST_APP_GUARD_RE.finditer(text):
+            _add_unique_type(guards, m.group(1))
+        for m in _NEST_GLOBAL_GUARDS_RE.finditer(text):
+            for ident in _NEST_NEW_IDENT_RE.findall(m.group(1)):
+                _add_unique_type(guards, ident)
+    return guards
+
+
 class _FileLineReader:
     """Đọc tệp nguồn an toàn trong `root` (mỗi tệp tối đa 1 lần)."""
 
@@ -585,6 +616,7 @@ def list_routes(
 
     server_items: list[dict[str, Any]] = []
     unmatched_calls: list[dict[str, Any]] = []
+    nest_global_guards: list[str] | None = None
 
     for r in allowed_routes:
         rpk = int(r["ma_nut"])
@@ -647,6 +679,12 @@ def list_routes(
         else:
             middlewares, input_dto, output_dto, tables_touched = [], [], [], []
             confidence = "INFERRED"
+
+        if fw_raw == "nestjs":
+            if nest_global_guards is None:
+                nest_global_guards = _nest_global_guards(conn, reader, keep_file)
+            for guard in nest_global_guards:
+                _add_unique_type(middlewares, f"{guard} (global)")
 
         clients = [
             {

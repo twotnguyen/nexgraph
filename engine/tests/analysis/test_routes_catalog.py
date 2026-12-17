@@ -362,3 +362,45 @@ def test_list_routes_excludes_injected_services_from_input_dto_and_openapi(tmp_p
     assert "CreateUserRequest" in schemas
     assert "AuthService" not in schemas
     assert "UsersRepository" not in schemas
+
+
+def test_list_routes_attaches_nestjs_global_guards(tmp_path: Path, index_project) -> None:
+    """Guard toàn cục (APP_GUARD, useGlobalGuards) hiện trên mọi route NestJS kèm nhãn `(global)`."""
+    root = tmp_path / "nestjs_global_guards"
+    _write(
+        root,
+        "src/app.module.ts",
+        (
+            "import { Module } from '@nestjs/common';\n"
+            "import { APP_GUARD } from '@nestjs/core';\n"
+            "@Module({\n"
+            "  providers: [\n"
+            "    { provide: APP_GUARD, useClass: ThrottlerGuard },\n"
+            "    {\n      provide: APP_GUARD,\n      useClass: AuthGuard,\n    },\n"
+            "  ],\n"
+            "})\n"
+            "export class AppModule {}\n"
+        ),
+    )
+    _write(
+        root,
+        "src/main.ts",
+        "async function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n"
+        "  app.useGlobalGuards(new RolesGuard(), new AuthGuard());\n}\nbootstrap();\n",
+    )
+    _write(
+        root,
+        "src/health.controller.ts",
+        (
+            "import { Controller, Get } from '@nestjs/common';\n"
+            "@Controller('health')\n"
+            "export class HealthController {\n"
+            "  @Get()\n"
+            "  check() {\n    return { ok: true };\n  }\n"
+            "}\n"
+        ),
+    )
+    store, _, _ = index_project(root)
+    res = list_routes(store, root)
+    route = next(r for r in res["routes"] if r["path"] == "/health")
+    assert route["middlewares"] == ["ThrottlerGuard (global)", "AuthGuard (global)", "RolesGuard (global)"]
