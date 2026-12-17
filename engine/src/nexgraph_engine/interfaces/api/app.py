@@ -29,6 +29,7 @@ from nexgraph_engine.interfaces.api import routes_prs
 from nexgraph_engine.interfaces.api import routes_semantic
 from nexgraph_engine.interfaces.api import routes_db
 from nexgraph_engine.interfaces.api import routes_advisor
+from nexgraph_engine.interfaces.api import routes_api_catalog
 from nexgraph_engine.interfaces.api import routes_verify
 from nexgraph_engine.interfaces.api import routes_workspace
 from nexgraph_engine.interfaces.api.errors import ApiError, INTERNAL_MESSAGE, error_response, graph_error, http_code
@@ -144,5 +145,6 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app.include_router(routes_advisor.router)
     app.include_router(routes_verify.router)
     app.include_router(routes_workspace.router)
+    app.include_router(routes_api_catalog.router)
     app.add_middleware(Guard, token=token, allowed_hosts=allowed_hosts)
     return app

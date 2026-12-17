@@ -34,8 +34,14 @@ from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.paths import impact_of
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.build import audit_json, report_json, report_markdown
+from nexgraph_engine.analysis.routes.catalog import (
+    list_routes as list_routes_catalog,
+    route_sequence as build_route_sequence,
+)
 from nexgraph_engine.analysis.verify.runner import run_verify
 from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.core.schema.enums import EdgeType
 from nexgraph_engine.interfaces.mcp.runtime import (
     READ_ONLY,
@@ -507,6 +513,78 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("trace_flow", lambda s: trace_from_json(s, entry, include_http=include_http))
 
 
+def _register_route_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def list_routes(
+        method: str | None = None,
+        module: str | None = None,
+        query: str | None = None,
+        limit: int = 100,
+    ) -> dict:
+        """Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới và client gọi tới."""
+        def work() -> dict:
+            try:
+                conn = open_graph_db(rt.graph_db, read_only=True)
+            except (sqlite3.Error, OSError) as exc:
+                raise ToolError(f"Không mở được dữ liệu đồ thị: {exc}") from exc
+            try:
+                store = GraphStore(conn)
+                if not store.has_published_graph():
+                    raise ToolError("Dự án chưa được lập chỉ mục xong")
+                policy = SourcePolicy(rt.root, store.last_exclude())
+                result = list_routes_catalog(
+                    store,
+                    rt.root,
+                    keep_file=policy.allows,
+                    method=method,
+                    module=module,
+                    q=query,
+                    limit=max(1, min(limit, 2000)),
+                )
+                rt.guard_state["consulted"] = True
+                return result
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
+            finally:
+                conn.close()
+
+        return await offload("list_routes", work)
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def route_sequence(route_id: str, full: bool = False) -> dict:
+        """Sơ đồ tuần tự end-to-end của một HTTP endpoint (`Client -> Route -> Handler -> Service -> Repo -> DB`), hỗ trợ cả route chạm 0 bảng DB."""
+        def work() -> dict:
+            try:
+                conn = open_graph_db(rt.graph_db, read_only=True)
+            except (sqlite3.Error, OSError) as exc:
+                raise ToolError(f"Không mở được dữ liệu đồ thị: {exc}") from exc
+            try:
+                store = GraphStore(conn)
+                if not store.has_published_graph():
+                    raise ToolError("Dự án chưa được lập chỉ mục xong")
+                policy = SourcePolicy(rt.root, store.last_exclude())
+                node = store.get_node(route_id)
+                if node is not None and node.file != EXTERNAL_FILE and not ModelGraph(store, rt.root, source=policy).allows_node(route_id):
+                    raise protected_source()
+                detail = build_route_sequence(
+                    store,
+                    rt.root,
+                    route_id,
+                    full=full,
+                    keep_file=policy.allows,
+                )
+                if detail is None:
+                    raise ToolError(f"Không có route {route_id}")
+                rt.guard_state["consulted"] = True
+                return detail
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
+            finally:
+                conn.close()
+
+        return await offload("route_sequence", work)
+
+
 def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=WRITES_MEMORY)
     async def remember(kind: Literal["lesson", "decision", "incident", "owner"], text: str,
@@ -626,6 +704,7 @@ def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_path_and_arch_tools(mcp, rt)
     _register_verify_and_delta_tools(mcp, rt)
     _register_summary_and_flow_tools(mcp, rt)
+    _register_route_tools(mcp, rt)
     _register_memory_and_pr_tools(mcp, rt)
 
 

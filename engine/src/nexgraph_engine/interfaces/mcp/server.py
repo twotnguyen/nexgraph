@@ -64,6 +64,7 @@ SERVER_INSTRUCTIONS = (
     "- nút trung tâm, số liệu tổng, một cộng đồng -> god_nodes, graph_stats, get_community\n"
     "- thứ tự đọc toàn đồ thị từ gốc/entry tới lá hoặc ngược lại (build) -> get_reading_order\n"
     "- một tính năng chạy qua những bước nào, luồng xử lý một route/lệnh -> list_flows rồi trace_flow\n"
+    "- danh sách HTTP endpoint (handler, middleware, DTO, bảng DB, client) -> list_routes; sơ đồ tuần tự một endpoint -> route_sequence\n"
     "- từ một hàm bất kỳ gọi tiếp tới đâu -> trace_flow entry=<id nút>\n"
     "- trước khi sửa một nút, xem bài học/quyết định/sự cố/người phụ trách đã ghi -> recall node_id=<id nút>\n"
     "- ghi lại bài học, quyết định, sự cố, người phụ trách gắn với nút -> remember\n"
