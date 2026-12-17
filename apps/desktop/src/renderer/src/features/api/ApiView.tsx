@@ -915,10 +915,12 @@ export function ApiView({
                                   <button
                                     type="button"
                                     className="api-seq-btn"
+                                    title={tr('Xem sequence diagram')}
+                                    aria-label={tr('Xem sequence diagram')}
                                     onClick={() => handleInspectSequence(route.id)}
                                   >
                                     <Icon name="flows" size={12} />
-                                    <span>Sequence</span>
+                                    <span className="api-seq-label">Sequence</span>
                                   </button>
                                   {(onCrossLink || onOpenTab) && (
                                     <CrossLinkMenu

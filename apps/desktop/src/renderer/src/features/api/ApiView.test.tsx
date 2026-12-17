@@ -269,7 +269,7 @@ describe('ApiView', () => {
     )
 
     // Open sequence for 0-table POST /api/health/ping
-    const seqButtons = screen.getAllByRole('button', { name: 'Sequence' })
+    const seqButtons = screen.getAllByRole('button', { name: 'Xem sequence diagram' })
     await user.click(seqButtons[1])
 
     await waitFor(() => expect(loadSequence).toHaveBeenCalledWith('p1', 'route:post-health', false))

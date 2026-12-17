@@ -208,6 +208,17 @@
 .api-table-wrap {
   width: 100%;
   overflow-x: auto;
+  container-type: inline-size;
+}
+
+/* Bảng hẹp (panel AI đang mở): nút Sequence chỉ còn icon để cột "Thao tác" dính phải không che cột Middleware. */
+@container (max-width: 1100px) {
+  .api-row-actions .api-seq-label {
+    display: none;
+  }
+  .api-row-actions .api-seq-btn {
+    padding: 0 6px;
+  }
 }
 
 .api-table {
