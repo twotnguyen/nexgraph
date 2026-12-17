@@ -13,13 +13,13 @@ import { ApiView, buildApiCsv, buildApiMarkdown, buildApiSvg, buildOpenApiYaml }
 import { C4View } from '../../../features/c4/C4View'
 import { TechStackView } from '../../../features/stack/TechStackView'
 import { InfraView } from '../../../features/infra/InfraView'
+import { ScreensView } from '../../../features/screens/ScreensView'
 import {
-  ScreensView,
   buildScreensCsv,
   buildScreensMarkdown,
   buildScreensMermaid,
   buildScreensSvg
-} from '../../../features/screens/ScreensView'
+} from '../../../features/screens/screensExport'
 import { FileView } from '../../../features/viewers/FileView'
 import { MarkdownPreview } from '../../../features/viewers/MarkdownPreview'
 import { MultiBufferView } from '../../../features/viewers/MultiBufferView'

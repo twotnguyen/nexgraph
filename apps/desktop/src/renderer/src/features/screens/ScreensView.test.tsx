@@ -9,16 +9,9 @@ import type {
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import {
-  ScreensView,
-  buildScreensCsv,
-  buildScreensMarkdown,
-  buildScreensMermaid,
-  buildScreensSvg,
-  computeTreemapTiles,
-  layoutScreenNodes,
-  navTriggerLabel
-} from './ScreensView'
+import { ScreensView } from './ScreensView'
+import { buildScreensCsv, buildScreensMarkdown, buildScreensMermaid, buildScreensSvg } from './screensExport'
+import { computeTreemapTiles, layoutScreenNodes, navTriggerLabel } from './screensModel'
 
 beforeAll(() => {
   class RO {
