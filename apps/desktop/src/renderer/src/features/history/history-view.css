@@ -97,7 +97,8 @@
 }
 
 .history-search {
-  min-width: 180px;
+  flex: 0 1 300px;
+  min-width: 200px;
 }
 
 .history-notice {

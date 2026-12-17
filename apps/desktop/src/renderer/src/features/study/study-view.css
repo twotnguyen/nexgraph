@@ -360,10 +360,9 @@
 
 .study-focus-item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   padding: 7px 10px;
   border: 1px solid var(--color-border);
   border-radius: 6px;
@@ -375,8 +374,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex: 1 1 200px;
   min-width: 0;
+}
+
+.study-focus-summary {
+  flex-basis: 100%;
 }
 
 .study-focus-label {
@@ -389,12 +391,16 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--blue);
+  color: var(--color-muted);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   text-align: left;
   cursor: pointer;
   overflow-wrap: anywhere;
+}
+
+.study-file-link:hover {
+  color: var(--blue);
 }
 
 .study-node-btn:hover,

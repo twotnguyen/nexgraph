@@ -808,14 +808,11 @@ export function StudyView({
                           <span className="study-stage-order">{stage.order}</span>
                           <span className="study-stage-main">
                             <span className="study-stage-title">{stage.title}</span>
-                            <span className="study-stage-meta">
-                              <span className={`study-status-badge is-${stage.status}`}>
-                                {statusLabel(stage.status)}
-                              </span>
-                              {typeof stage.quiz_score === 'number' && (
+                            {typeof stage.quiz_score === 'number' && (
+                              <span className="study-stage-meta">
                                 <span className="study-score-pill">Quiz: {stage.quiz_score}%</span>
-                              )}
-                            </span>
+                              </span>
+                            )}
                           </span>
                         </button>
                         <div
@@ -891,7 +888,9 @@ export function StudyView({
                                       <strong className="study-focus-label">{node.label}</strong>
                                     )}
                                     {node.kind && <span className="study-kind-chip">{node.kind}</span>}
-                                    {node.summary && <span className="study-muted">{node.summary}</span>}
+                                    {node.summary && node.summary !== nodeFile && (
+                                      <span className="study-muted study-focus-summary">{node.summary}</span>
+                                    )}
                                   </div>
                                   {nodeFile && (
                                     <button

@@ -1,12 +1,19 @@
 import type { ReportBundleExportFormat, ReportBundleExportResult } from '@nexgraph/contracts/m4-views'
 import type { PinnedReportItem, PinnedReportKind } from '@nexgraph/contracts/view-shell'
 import { useCallback, useEffect, useState } from 'react'
-import { tr } from '../../i18n/strings'
+import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatDate, formatNumber, getLocale } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
 import './pinned-report-bundle.css'
+
+/** Nhãn thẻ workspace cho `view_id` (ví dụ `api` → "API"); id lạ giữ nguyên. */
+export function pinnedViewLabel(viewId: string): string {
+  const labels = vi.workspace as unknown as Record<string, unknown>
+  const label = labels[`${viewId}Tab`]
+  return typeof label === 'string' ? label : viewId
+}
 
 interface ReportBundleBridge {
   report?: {
@@ -67,18 +74,43 @@ function formatPinDate(createdAt: number): string {
   })
 }
 
-function renderDataSummaryEntries(data: Record<string, unknown>): { key: string; value: string }[] {
-  const entries: { key: string; value: string }[] = []
+function formatScalar(v: unknown): string | null {
+  if (typeof v === 'number') return formatNumber(v)
+  if (typeof v === 'string' || typeof v === 'boolean') return String(v)
+  return null
+}
+
+/** Tóm tắt dữ liệu đã ghim thành các cặp khoá–giá trị dễ đọc (object con được làm phẳng một tầng). */
+export function renderDataSummaryEntries(
+  data: Record<string, unknown>,
+  prefix = '',
+  depth = 0,
+  entries: { key: string; value: string }[] = []
+): { key: string; value: string }[] {
+  const push = (key: string, value: string) =>
+    entries.push({ key: `${prefix}${key.replace(/_/g, ' ')}`, value })
   for (const [k, v] of Object.entries(data)) {
+    if (entries.length >= 12) break
     if (v === null || v === undefined) continue
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      entries.push({ key: k, value: String(v) })
+    const scalar = formatScalar(v)
+    if (scalar !== null) {
+      push(k, scalar)
     } else if (Array.isArray(v)) {
-      entries.push({ key: k, value: tr('{n} mục', { n: v.length }) })
+      push(k, tr('{n} mục', { n: v.length }))
     } else if (typeof v === 'object') {
-      entries.push({ key: k, value: JSON.stringify(v) })
+      const inner = Object.entries(v as Record<string, unknown>)
+      const scalars = inner.filter(([, iv]) => formatScalar(iv) !== null)
+      if (scalars.length === inner.length && inner.length > 0) {
+        // Nhóm số liệu nhỏ: một dòng; nhóm lớn: chỉ nêu vài mục đầu.
+        const shown = scalars.slice(0, 6).map(([ik, iv]) => `${ik}: ${formatScalar(iv)}`)
+        const more = scalars.length > 6 ? ` · ${tr('+{n} mục', { n: scalars.length - 6 })}` : ''
+        push(k, shown.join(' · ') + more)
+      } else if (depth < 1) {
+        renderDataSummaryEntries(v as Record<string, unknown>, `${prefix}${k.replace(/_/g, ' ')} › `, depth + 1, entries)
+      } else {
+        push(k, tr('{n} trường', { n: inner.length }))
+      }
     }
-    if (entries.length >= 8) break
   }
   return entries
 }
@@ -282,7 +314,7 @@ export function PinnedReportBundle({
                 <div className="pinned-item-row">
                   <div className="pinned-item-info">
                     <div className="pinned-item-badges">
-                      <span className="pinned-view-badge">{item.view_id}</span>
+                      <span className="pinned-view-badge">{pinnedViewLabel(item.view_id)}</span>
                       <span className="pinned-kind-badge">{kindLabel(item.kind)}</span>
                       <span className="pinned-item-date">{formatPinDate(item.created_at)}</span>
                     </div>
@@ -331,7 +363,10 @@ export function PinnedReportBundle({
                         ))}
                       </dl>
                     )}
-                    <pre className="pinned-preview-json">{JSON.stringify(item.data, null, 2)}</pre>
+                    <details className="pinned-preview-raw">
+                      <summary>{tr('Dữ liệu gốc (JSON)')}</summary>
+                      <pre className="pinned-preview-json">{JSON.stringify(item.data, null, 2)}</pre>
+                    </details>
                   </div>
                 )}
               </li>

@@ -3,7 +3,7 @@ import type { PinnedReportItem } from '@nexgraph/contracts/view-shell'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { PinnedReportBundle } from './PinnedReportBundle'
+import { PinnedReportBundle, pinnedViewLabel, renderDataSummaryEntries } from './PinnedReportBundle'
 
 function samplePins(): PinnedReportItem[] {
   return [
@@ -84,5 +84,35 @@ describe('PinnedReportBundle', () => {
 
     await user.click(screen.getByRole('button', { name: /Xuất PDF/ }))
     expect(onExportBundle).toHaveBeenNthCalledWith(3, 'pdf', items)
+  })
+})
+
+describe('renderDataSummaryEntries', () => {
+  it('làm phẳng nhóm số liệu, đếm mảng và không in JSON thô', () => {
+    const entries = renderDataSummaryEntries({
+      total_routes: 147,
+      methods_breakdown: { GET: 72, POST: 39 },
+      routes: [1, 2, 3],
+      nested: { a: { b: 1 } }
+    })
+    const values = entries.map((e) => e.value).join('|')
+    expect(entries[0].key).toBe('total routes')
+    expect(values).toContain('GET: 72 · POST: 39')
+    expect(values).not.toContain('{')
+  })
+
+  it('đổi view_id thành nhãn thẻ, giữ nguyên id lạ', () => {
+    expect(pinnedViewLabel('api')).toBe('API')
+    expect(pinnedViewLabel('khong-ton-tai')).toBe('khong-ton-tai')
+  })
+})
+
+describe('renderDataSummaryEntries — lồng nhau', () => {
+  it('mở thêm một tầng cho object hỗn hợp, kèm tiền tố khoá', () => {
+    const entries = renderDataSummaryEntries({ stats: { total_routes: 5, methods: { GET: 3 } } })
+    expect(entries).toEqual([
+      { key: 'stats › total routes', value: '5' },
+      { key: 'stats › methods', value: 'GET: 3' }
+    ])
   })
 })
