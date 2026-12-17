@@ -833,3 +833,53 @@ def test_state_used_react_file_level_hook_import_and_flutter_state_companion(tmp
     assert len(stores_by_name["MusicBloc"]["writers"]) >= 1
     music_ev = next(ev for ev in st["event_flows"] if ev["state_name"] == "MusicBloc")
     assert music_ev["screen_name"] == "MusicScreen"
+
+
+def test_riverpod_writers_found_via_provider_variable(tmp_path: Path, index_project) -> None:
+    """Màn hình ghi qua `ref.read(xProvider.notifier).m()` phải được nhận là writer của Notifier;
+    `build` của chính màn hình không được tính là hành động."""
+    root = tmp_path / "rp_app"
+    _write(root, "pubspec.yaml", "name: rp_app\ndependencies:\n  flutter_riverpod: ^2.5.0\n")
+    _write(
+        root,
+        "lib/providers/follow_provider.dart",
+        (
+            "import 'package:flutter_riverpod/flutter_riverpod.dart';\n\n"
+            "class ArtistFollowNotifier extends Notifier<bool> {\n"
+            "  @override\n"
+            "  bool build() => false;\n\n"
+            "  void toggleFollow(String id) {\n"
+            "    state = !state;\n"
+            "  }\n"
+            "}\n\n"
+            "final artistFollowProvider = NotifierProvider<ArtistFollowNotifier, bool>(\n"
+            "  ArtistFollowNotifier.new,\n"
+            ");\n"
+        ),
+    )
+    _write(
+        root,
+        "lib/screens/artist_screen.dart",
+        (
+            "import 'package:flutter/material.dart';\n"
+            "import 'package:flutter_riverpod/flutter_riverpod.dart';\n"
+            "import '../providers/follow_provider.dart';\n\n"
+            "class ArtistScreen extends ConsumerWidget {\n"
+            "  const ArtistScreen({super.key});\n\n"
+            "  @override\n"
+            "  Widget build(BuildContext context, WidgetRef ref) {\n"
+            "    final following = ref.watch(artistFollowProvider);\n"
+            "    return ElevatedButton(\n"
+            "      onPressed: () => ref.read(artistFollowProvider.notifier).toggleFollow('a1'),\n"
+            "      child: Text(following ? 'Unfollow' : 'Follow'),\n"
+            "    );\n"
+            "  }\n"
+            "}\n"
+        ),
+    )
+    store, _, _ = index_project(root)
+    st = state_management(store, root)
+    notifier = next(s for s in st["stores"] if s["name"] == "ArtistFollowNotifier")
+    assert notifier["library"] == "Riverpod"
+    assert {(w["name"], w["action"]) for w in notifier["writers"]} == {("ArtistScreen", "toggleFollow")}
+    assert any(r["file"] == "lib/screens/artist_screen.dart" for r in notifier["readers"])

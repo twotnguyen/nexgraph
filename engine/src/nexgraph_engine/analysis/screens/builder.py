@@ -108,6 +108,9 @@ _SWIFT_OBS_RE = re.compile(
     r"""(?:@Observable\s+(?:final\s+)?class\s+([A-Z][A-Za-z0-9_]*)|class\s+([A-Z][A-Za-z0-9_]*)\s*:\s*[^{]*\bObservableObject\b)""",
 )
 
+# Hàm vòng đời của Notifier/Bloc/ViewModel: không phải hành động người dùng kích hoạt.
+_STATE_LIFECYCLE_METHODS = frozenset({"build", "dispose", "initState", "didChangeDependencies", "onInit", "onReady", "onClose", "close"})
+
 _STATE_READ_LINE_RE = re.compile(
     r"\b(?:useSelector|useAppSelector|useContext|BlocBuilder|BlocConsumer|context\.watch|ref\.watch|Obx|collectAsState|storeToRefs|@ObservedObject|@StateObject|@EnvironmentObject)\b"
 )
@@ -749,6 +752,22 @@ class _StateStoreInfo:
     actions: list[str] = field(default_factory=list)
     node_pk: int | None = None
     confidence: str = "EXTRACTED"
+    # Tên khác mà nơi dùng tham chiếu tới store (Riverpod: biến provider `fooNotifierProvider`).
+    aliases: list[str] = field(default_factory=list)
+
+
+def _riverpod_aliases(name: str, text: str) -> list[str]:
+    """Biến provider bọc một Notifier Riverpod: khai báo tay (`final x = NotifierProvider<Name, S>(Name.new)`)
+    và tên sinh mã `@riverpod` (`nameProvider`, viết thường chữ đầu)."""
+    esc = re.escape(name)
+    pattern = re.compile(
+        rf"\bfinal\s+([a-z_$][A-Za-z0-9_$]*)\s*=\s*[A-Za-z]*Provider(?:\.[A-Za-z]+)*\s*(?:<\s*{esc}\b|\(\s*{esc}\.new\b)"
+    )
+    aliases = [m.group(1) for m in pattern.finditer(text)]
+    generated = name[:1].lower() + name[1:] + "Provider"
+    if generated not in aliases:
+        aliases.append(generated)
+    return aliases
 
 
 def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_StateStoreInfo]:
@@ -848,6 +867,7 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 line=_line_of_offset(text, m.start()),
                 actions=sorted(set(methods)),
                 node_pk=n.pk if n else None,
+                aliases=_riverpod_aliases(sname, text) if lib == "Riverpod" else [],
             ))
 
         for m in _ANDROID_VM_RE.finditer(text):
@@ -1446,7 +1466,8 @@ def _scan_file_for_store(
     seen_w: set[tuple[str, str, str]],
 ) -> None:
     full_text = "\n".join(lines)
-    mentions_store = bool(re.search(rf"\b{re.escape(st.name)}\b", full_text))
+    name_re = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in (st.name, *st.aliases)) + r")\b")
+    mentions_store = bool(name_re.search(full_text))
     if not mentions_store and st.kind == "slice":
         mentions_store = bool(re.search(rf"\.\b{re.escape(short_slice)}\b", full_text)) or any(
             re.search(rf"\b{re.escape(act)}\s*\(", full_text) for act in action_tokens
@@ -1456,11 +1477,14 @@ def _scan_file_for_store(
 
     file_nodes = [n for n in ctx.nodes_by_file.get(rel, ()) if n.kind != NodeKind.FILE.value and n.line_start >= 1]
     for idx, line_text in enumerate(lines, 1):
-        is_action_call = any(re.search(rf"\b{re.escape(act)}\s*\(", line_text) for act in action_tokens)
         has_store_tok = bool(
-            re.search(rf"\b{re.escape(st.name)}\b", line_text)
+            name_re.search(line_text)
             or (st.kind == "slice" and re.search(rf"\.\b{re.escape(short_slice)}\b", line_text))
         )
+        is_action_call = any(re.search(rf"\b{re.escape(act)}\s*\(", line_text) for act in action_tokens)
+        if st.library == "Riverpod" and not has_store_tok:
+            # Riverpod chỉ ghi qua `ref.read(xProvider.notifier).m(...)`: tên action trơ trọi (save/reset…) dễ trùng hàm khác.
+            is_action_call = False
         if not (has_store_tok or is_action_call):
             continue
 
@@ -1468,6 +1492,10 @@ def _scan_file_for_store(
         actor_name = _clean_name(sym.label) if sym else posixpath.splitext(posixpath.basename(rel))[0]
         actor_id = sym.id if sym else f"file:{rel}"
         screen_name = _clean_name(scr.label) if scr else actor_name
+        if actor_name in _STATE_LIFECYCLE_METHODS and screen_name != actor_name:
+            # `build`/`initState` không nói được ai ghi; dùng màn hình/widget chứa nó.
+            actor_name = screen_name
+            actor_id = scr.id if scr else actor_id
 
         is_read_line = bool(_STATE_READ_LINE_RE.search(line_text) or (has_store_tok and not _STATE_WRITE_LINE_RE.search(line_text) and not is_action_call))
         if is_read_line and (rel, actor_name) not in seen_r:
@@ -1581,7 +1609,7 @@ def _scan_store_readers_writers(
     seen_w: set[tuple[str, str, str]] = set()
 
     short_slice = st.name[:-5] if st.kind == "slice" and st.name.endswith("Slice") else st.name
-    action_tokens = set(st.actions)
+    action_tokens = {a for a in st.actions if a not in _STATE_LIFECYCLE_METHODS}
 
     for rel in sorted(ctx.file_langs):
         if rel in ctx.test_files or rel == st.file:
