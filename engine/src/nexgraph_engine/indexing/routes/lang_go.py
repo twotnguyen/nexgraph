@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.ts_source import strip_comments
 
 _GIN_HINT_RE = re.compile(r'"github\.com/gin-gonic/gin(?:/[^"]*)?"|\*?\bgin\.(?:Engine|RouterGroup|Context)\b')
 _ECHO_HINT_RE = re.compile(r'"github\.com/labstack/echo(?:/[^"]*)?"|\*?\becho\.(?:Echo|Group|Context)\b')
@@ -83,59 +84,6 @@ class GoClientCallMatch:
     route_key: str
     raw_url: str
     library: str
-
-
-def _strip_comments_preserve_lines(text: str) -> str:
-    """Xoá chú thích `//` và `/* ... */` ngoài chuỗi Go, giữ nguyên số dòng."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    in_dq = False
-    in_raw = False
-    escaped = False
-    while i < n:
-        ch = text[i]
-        if in_dq:
-            out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_dq = False
-            i += 1
-            continue
-        if in_raw:
-            out.append(ch)
-            if ch == "`":
-                in_raw = False
-            i += 1
-            continue
-        if ch == '"':
-            in_dq = True
-            out.append(ch)
-            i += 1
-        elif ch == "`":
-            in_raw = True
-            out.append(ch)
-            i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 def _detect_go_web_framework(clean_text: str) -> str:
@@ -375,7 +323,7 @@ def _scan_go_route_line(
 
 def extract_go_server_routes(text: str) -> list[GoRouteMatch]:
     """Trích các route HTTP server từ mã Go (Gin, Echo, Chi, `net/http` Go 1.22)."""
-    clean = _strip_comments_preserve_lines(text)
+    clean = strip_comments(text, "go")
     consts = _collect_go_consts(clean)
     default_fw = _detect_go_web_framework(clean)
 
@@ -566,7 +514,7 @@ def _parse_go_method(expr: str) -> str | None:
 
 def extract_go_client_calls(text: str) -> list[GoClientCallMatch]:
     """Trích lời gọi `net/http` client từ mã Go (`http.Get`, `http.Post`, `http.NewRequest`, ...)."""
-    clean = _strip_comments_preserve_lines(text)
+    clean = strip_comments(text, "go")
     consts = _collect_go_consts(clean)
     out: list[GoClientCallMatch] = []
     seen: set[tuple[int, str]] = set()

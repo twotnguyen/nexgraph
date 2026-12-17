@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.ts_source import analyze_source
 
 # --- Spring MVC / Boot ---
 _SPRING_CLASS_RE = re.compile(r"\b(?:class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -151,41 +152,28 @@ def _annotation_precedes_class(lines: list[str], start_idx: int) -> bool:
     return False
 
 
-def _inside_string_literal(line: str, pos: int) -> bool:
-    """`True` khi vị trí `pos` nằm trong chuỗi `"..."` chưa đóng (bỏ qua `\\"` đã escape)."""
-    in_str = False
-    i = 0
-    while i < pos:
-        ch = line[i]
-        if ch == "\\" and in_str:
-            i += 2
-            continue
-        if ch == '"':
-            in_str = not in_str
-        i += 1
-    return in_str
-
-
 def _extract_spring_routes(text: str, language: str) -> list[JvmRouteMatch]:
     if "Mapping" not in text and "@RestController" not in text and "@Controller" not in text:
         return []
-    lines = text.splitlines()
+    # Tree-sitter: chú thích bị xoá (giữ dòng), annotation nằm trong chuỗi ký tự bị bỏ qua.
+    view = analyze_source(text, "kotlin" if language == "kotlin" else "java")
+    lines = view.clean.splitlines()
+    line_starts: list[int] = []
+    offset = 0
+    for raw in view.clean.splitlines(keepends=True):
+        line_starts.append(offset)
+        offset += len(raw)
     out: list[JvmRouteMatch] = []
     class_stack: list[tuple[int, list[str]]] = []
     pending_class_prefixes: list[str] | None = None
     brace_depth = 0
 
     for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith(("//", "/*", "*")):
-            brace_depth += line.count("{") - line.count("}")
-            while class_stack and brace_depth < class_stack[-1][0]:
-                class_stack.pop()
-            continue
+        line_start = line_starts[idx] if idx < len(line_starts) else 0
 
         # Phát hiện @RequestMapping cấp class hoặc cấp method
         m_req = _SPRING_REQ_MAP_RE.search(line)
-        if m_req and _inside_string_literal(line, m_req.start()):
+        if m_req and view.in_string(line_start + m_req.start()):
             m_req = None
         if m_req:
             args = m_req.group(1)
@@ -205,7 +193,7 @@ def _extract_spring_routes(text: str, language: str) -> list[JvmRouteMatch]:
                                 out.append(JvmRouteMatch(hline, canon.method, canon.path, canon.key, hname, "spring"))
 
         for m_short in _SPRING_SHORT_MAP_RE.finditer(line):
-            if _inside_string_literal(line, m_short.start()):
+            if view.in_string(line_start + m_short.start()):
                 continue
             meth = m_short.group(1).upper()
             paths = _extract_spring_paths(m_short.group(2))

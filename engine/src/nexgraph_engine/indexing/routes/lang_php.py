@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.ts_source import strip_comments
 
 _HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "options", "any"})
 _RESOURCE_VERBS = frozenset({"resource", "apiresource"})
@@ -53,48 +54,6 @@ class _GroupScope:
     close_depth: int
     prefix: str
     controller: str | None
-
-
-def _strip_php_comments_preserve_lines(text: str) -> str:
-    """Xoá chú thích `//`, `#` và `/* ... */` ngoài chuỗi PHP, giữ nguyên số dòng."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    in_quote: str | None = None
-    escaped = False
-    while i < n:
-        ch = text[i]
-        if in_quote is not None:
-            out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == in_quote:
-                in_quote = None
-            i += 1
-            continue
-        if ch in ("'", '"'):
-            in_quote = ch
-            out.append(ch)
-            i += 1
-        elif (ch == "/" and i + 1 < n and text[i + 1] == "/") or ch == "#":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 def _short_php_class(raw: str) -> str:
@@ -381,7 +340,7 @@ def extract_php_server_routes(rel_path: str, text: str) -> list[PhpRouteMatch]:
     del rel_path
     if "Route" not in text:
         return []
-    clean = _strip_php_comments_preserve_lines(text)
+    clean = strip_comments(text, "php")
     out: list[PhpRouteMatch] = []
     seen: set[tuple[int, str]] = set()
     scopes: list[_GroupScope] = []

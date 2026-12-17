@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.ts_source import strip_comments
 
 _RUST_CONST_STR_RE = re.compile(
     r"""^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*&?(?:static\s+)?str\s*=\s*(r#*"[^"]*"#*|"[^"\n]*")""",
@@ -112,75 +113,6 @@ def _advance_raw_string(text: str, idx: int, hashes: int, limit: int) -> int | N
         matched += 1
         k += 1
     return k if matched == hashes else None
-
-
-def _strip_rust_comments_preserve_lines(text: str) -> str:
-    """Xoá chú thích `//` và `/* ... */` (hỗ trợ comment lồng của Rust) ngoài chuỗi, giữ nguyên số dòng."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    in_dq = False
-    escaped = False
-    raw_hashes: int | None = None
-    block_depth = 0
-    while i < n:
-        ch = text[i]
-        if block_depth > 0:
-            if text.startswith("/*", i):
-                out.append("  ")
-                block_depth += 1
-                i += 2
-            elif text.startswith("*/", i):
-                out.append("  ")
-                block_depth -= 1
-                i += 2
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-            continue
-        if raw_hashes is not None:
-            end_raw = _advance_raw_string(text, i, raw_hashes, n)
-            if end_raw is not None:
-                out.append(text[i:end_raw])
-                raw_hashes = None
-                i = end_raw
-                continue
-            out.append(ch)
-            i += 1
-            continue
-        if in_dq:
-            out.append(ch)
-            escaped = (not escaped) and ch == "\\"
-            if not escaped and ch == '"':
-                in_dq = False
-            i += 1
-            continue
-        if ch == "'" and i + 2 < n and (text[i + 2] == "'" or (text[i + 1] == "\\" and i + 3 < n and text[i + 3] == "'")):
-            step = 4 if text[i + 1] == "\\" else 3
-            out.append(text[i : i + step])
-            i += step
-            continue
-        raw_start = _match_raw_string_start(text, i, n)
-        if raw_start is not None:
-            raw_hashes, next_i = raw_start
-            out.append(text[i:next_i])
-            i = next_i
-            continue
-        if ch == '"':
-            in_dq = True
-            out.append(ch)
-            i += 1
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-        elif text.startswith("/*", i):
-            out.append("  ")
-            block_depth = 1
-            i += 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 def _unquote_rust_str(raw: str) -> str | None:
@@ -642,7 +574,7 @@ def _extract_actix_routes(clean: str) -> list[_RawRoute]:
 def extract_rust_server_routes(rel_path: str, text: str) -> list[RustRouteMatch]:
     """Trích các route server Axum & Actix-web từ tệp `.rs`."""
     del rel_path
-    clean = _strip_rust_comments_preserve_lines(text)
+    clean = strip_comments(text, "rust")
     raw_routes: list[_RawRoute] = []
     raw_routes.extend(_extract_axum_routes(clean))
     raw_routes.extend(_extract_actix_routes(clean))
@@ -720,7 +652,7 @@ def _fold_rust_url_expr(expr: str, consts: dict[str, str]) -> str | None:
 def extract_rust_client_calls(rel_path: str, text: str) -> list[RustClientCallMatch]:
     """Trích lời gọi HTTP client (`reqwest`) từ mã Rust."""
     del rel_path
-    clean = _strip_rust_comments_preserve_lines(text)
+    clean = strip_comments(text, "rust")
     if "reqwest" not in clean:
         return []
 

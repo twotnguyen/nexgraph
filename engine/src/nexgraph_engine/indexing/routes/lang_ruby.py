@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.ts_source import strip_comments
 
 _HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "options", "head"})
 _PLURAL_ACTIONS: tuple[tuple[str, str, str], ...] = (
@@ -71,47 +72,6 @@ class _ScopeFrame:
     modules: tuple[str, ...]
     controller: str | None
     member_prefix: str | None = None
-
-
-def _strip_ruby_comments_preserve_lines(text: str) -> str:
-    """Xoá chú thích `#` và khối `=begin ... =end` ngoài chuỗi Ruby, giữ nguyên số dòng."""
-    lines_out: list[str] = []
-    in_pod = False
-    for raw_line in text.splitlines():
-        stripped = raw_line.lstrip()
-        if in_pod:
-            if raw_line.startswith("=end"):
-                in_pod = False
-            lines_out.append("")
-            continue
-        if raw_line.startswith("=begin"):
-            in_pod = True
-            lines_out.append("")
-            continue
-        if stripped.startswith("#"):
-            lines_out.append("")
-            continue
-        buf: list[str] = []
-        in_quote: str | None = None
-        escaped = False
-        for ch in raw_line:
-            if in_quote is not None:
-                buf.append(ch)
-                if escaped:
-                    escaped = False
-                elif ch == "\\":
-                    escaped = True
-                elif ch == in_quote:
-                    in_quote = None
-            elif ch in ("'", '"'):
-                in_quote = ch
-                buf.append(ch)
-            elif ch == "#":
-                break
-            else:
-                buf.append(ch)
-        lines_out.append("".join(buf))
-    return "\n".join(lines_out)
 
 
 def _camelize(snake: str) -> str:
@@ -381,7 +341,7 @@ def _emit_verb_route(
 def extract_ruby_server_routes(rel_path: str, text: str) -> list[RubyRouteMatch]:
     """Trích các route Rails HTTP từ `config/routes.rb` hoặc tệp `.rb` chứa route block."""
     del rel_path
-    clean = _strip_ruby_comments_preserve_lines(text)
+    clean = strip_comments(text, "ruby")
     out: list[RubyRouteMatch] = []
     seen: set[tuple[int, str]] = set()
     stack: list[_ScopeFrame] = [_ScopeFrame(prefix="", modules=(), controller=None)]

@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.ts_source import strip_comments
 
 _VAPOR_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 _VAPOR_HINT_RE = re.compile(r"\b(?:Vapor|RoutesBuilder|RouteCollection|Application)\b|\.grouped?\s*\(|\buse\s*:")
@@ -80,56 +81,6 @@ class SwiftClientCallMatch:
     route_key: str
     raw_url: str
     library: str
-
-
-def _strip_swift_comments_preserve_lines(text: str) -> str:
-    """Xoá chú thích `//` và `/* ... */` (hỗ trợ comment lồng của Swift), giữ nguyên số dòng."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    in_dq = False
-    escaped = False
-    block_depth = 0
-    while i < n:
-        ch = text[i]
-        if block_depth > 0:
-            if ch == "/" and i + 1 < n and text[i + 1] == "*":
-                out.append("  ")
-                block_depth += 1
-                i += 2
-            elif ch == "*" and i + 1 < n and text[i + 1] == "/":
-                out.append("  ")
-                block_depth -= 1
-                i += 2
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-            continue
-        if in_dq:
-            out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_dq = False
-            i += 1
-            continue
-        if ch == '"':
-            in_dq = True
-            out.append(ch)
-            i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
-            out.append("  ")
-            block_depth = 1
-            i += 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 def _extract_paren_args(text: str, open_idx: int, limit: int = 800) -> tuple[list[str], int]:
@@ -348,7 +299,7 @@ def _scan_vapor_route_line(
 def extract_swift_server_routes(rel_path: str, text: str) -> list[SwiftRouteMatch]:
     """Trích các route Vapor HTTP server từ tệp `.swift`."""
     del rel_path
-    clean = _strip_swift_comments_preserve_lines(text)
+    clean = strip_comments(text, "swift")
     if not _VAPOR_HINT_RE.search(clean):
         return []
 
@@ -451,7 +402,7 @@ def _resolve_swift_url_expr(
 def extract_swift_client_calls(rel_path: str, text: str) -> list[SwiftClientCallMatch]:
     """Trích lời gọi HTTP client (`URLSession`, `Alamofire` `AF.request`) từ mã Swift."""
     del rel_path
-    clean = _strip_swift_comments_preserve_lines(text)
+    clean = strip_comments(text, "swift")
     if "URLSession" not in clean and "AF." not in clean and "Session.default" not in clean:
         return []
 
