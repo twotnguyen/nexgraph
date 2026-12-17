@@ -82,6 +82,7 @@ import type { EngineHandle } from './launcher'
 export interface EngineGitHotspotsPayload {
   has_git: boolean
   head_sha: string | null
+  branch?: string | null
   timeline: Array<{
     sha: string
     short_sha: string
@@ -90,6 +91,8 @@ export interface EngineGitHotspotsPayload {
     timestamp: string
     message: string
     files_changed: number
+    insertions?: number
+    deletions?: number
   }>
   hotspots: Array<{
     file: string
@@ -99,6 +102,9 @@ export interface EngineGitHotspotsPayload {
     hotspot_score: number
     last_modified: string
     top_authors: string[]
+    insertions?: number
+    deletions?: number
+    authors_count?: number
   }>
   bus_factor: Array<{
     area: string
@@ -107,12 +113,18 @@ export interface EngineGitHotspotsPayload {
     primary_share_pct: number
     contributors_count: number
     at_risk: boolean
+    total_commits?: number
+    contributors?: Array<{ author: string; commits: number; share_pct: number }>
+    files?: string[]
   }>
   change_coupling: Array<{
     file_a: string
     file_b: string
     co_changes: number
     support_pct: number
+    commits_a?: number
+    commits_b?: number
+    coupling_pct?: number
   }>
   snapshots: Array<{
     id: number

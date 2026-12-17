@@ -40,7 +40,7 @@ flowchart LR
 
     Graph[(".nexgraph/graph.db + trang HTML/graph.json + nex-*.html")]
     Registry[("app.db (v6) · global.db (v2)")]
-    HostData[("safeStorage · prefs.json · cache/git-history.json · pages/nex-*.html · JSONL · opencode.db")]
+    HostData[("safeStorage · prefs.json · pages/nex-*.html · JSONL · opencode.db")]
 
     Person --> React
     Main <-->|"HTTP Bearer & SSE (loopback)"| API

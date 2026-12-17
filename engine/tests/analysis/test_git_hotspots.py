@@ -37,6 +37,7 @@ def test_non_git_directory_returns_empty_structure(tmp_path: Path, index_project
     assert res == {
         "has_git": False,
         "head_sha": None,
+        "branch": None,
         "timeline": [],
         "hotspots": [],
         "bus_factor": [],
@@ -45,6 +46,7 @@ def test_non_git_directory_returns_empty_structure(tmp_path: Path, index_project
         "stats": {
             "commits": 0,
             "contributors": 0,
+            "files": 0,
             "hotspot_files": 0,
             "coupling_pairs": 0,
             "bus_factor_risk_areas": 0,
@@ -176,3 +178,59 @@ def test_git_history_snapshots_and_arch_delta(tmp_path: Path, index_project) -> 
     assert res["snapshots"][1]["commit_sha"] == sha1
     assert res["snapshots"][0]["delta_from_previous"] is not None
     assert "summary" in res["snapshots"][0]["delta_from_previous"]
+
+
+def test_git_history_subfolder_project_uses_relative_paths_and_rich_fields(
+    tmp_path: Path, index_project
+) -> None:
+    """Dự án là thư mục con của repo: chỉ lấy commit chạm thư mục đó, đường dẫn tương đối theo dự án."""
+    repo = tmp_path / "mono"
+    root = repo / "apps" / "web"
+    _write(root, "src/a.py", "def a():\n    return 1\n")
+    _write(root, "src/b.py", "def b():\n    return 2\n")
+    _write(repo, "other/x.py", "X = 1\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "init")
+    _write(root, "src/a.py", "def a():\n    return 10\n\n\ndef a2():\n    return 3\n")
+    _write(root, "src/b.py", "def b():\n    return 20\n")
+    _git(repo, "add", ".", name="Bob", email="bob@example.com")
+    _git(repo, "commit", "-q", "-m", "both", name="Bob", email="bob@example.com")
+    _write(repo, "other/x.py", "X = 2\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "outside only")
+    _write(root, "src/a.py", "def a():\n    return 11\n")
+    _write(root, "src/b.py", "def b():\n    return 21\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "both again")
+
+    store, _, _ = index_project(root)
+    res = build_git_history(store, root)
+
+    assert res["has_git"] is True
+    assert res["branch"] == "main"
+    # Commit "outside only" không chạm apps/web nên bị loại.
+    assert [t["message"] for t in res["timeline"]] == ["both again", "both", "init"]
+    files = {h["file"] for h in res["hotspots"]}
+    assert files == {"src/a.py", "src/b.py"}
+    assert res["stats"]["files"] == 2
+
+    top = res["timeline"][1]
+    assert top["insertions"] > 0 and top["deletions"] > 0
+
+    hot_a = next(h for h in res["hotspots"] if h["file"] == "src/a.py")
+    assert hot_a["commits_count"] == 3
+    assert hot_a["authors_count"] == 2
+    assert hot_a["insertions"] >= hot_a["deletions"] > 0
+
+    area = next(a for a in res["bus_factor"] if a["area"] == "src")
+    # Mỗi commit tính một lần cho vùng dù sửa hai tệp.
+    assert area["total_commits"] == 3
+    assert area["contributors"][0] == {"author": "Alice", "commits": 2, "share_pct": 66.7}
+    assert area["files"] == ["src/a.py", "src/b.py"]
+
+    pair = res["change_coupling"][0]
+    assert (pair["file_a"], pair["file_b"]) == ("src/a.py", "src/b.py")
+    assert pair["co_changes"] == 3
+    assert pair["commits_a"] == pair["commits_b"] == 3
+    assert pair["coupling_pct"] == 100.0

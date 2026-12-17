@@ -26,6 +26,8 @@ _MAX_COUPLING_FILES_PER_COMMIT = 30
 _MAX_HOTSPOTS = 100
 _MAX_COUPLING_PAIRS = 100
 _MAX_EVIDENCE = 12
+_MAX_AREA_CONTRIBUTORS = 5
+_MAX_AREA_FILES = 50
 _SHA_HEADER_RE = re.compile(r"^\x1e([0-9a-fA-F]{40,64})$")
 _NUMSTAT_RE = re.compile(r"^\n?(\d+|-)\t(\d+|-)\t(.+)$", re.DOTALL)
 
@@ -44,6 +46,7 @@ def _empty_git_history() -> dict[str, Any]:
     return {
         "has_git": False,
         "head_sha": None,
+        "branch": None,
         "timeline": [],
         "hotspots": [],
         "bus_factor": [],
@@ -52,6 +55,7 @@ def _empty_git_history() -> dict[str, Any]:
         "stats": {
             "commits": 0,
             "contributors": 0,
+            "files": 0,
             "hotspot_files": 0,
             "coupling_pairs": 0,
             "bus_factor_risk_areas": 0,
@@ -76,8 +80,7 @@ def _run_git(root: Path, *args: str) -> bytes | None:
 
 
 def _resolve_head(root: Path) -> str | None:
-    if not (root / ".git").exists():
-        return None
+    """SHA của HEAD khi `root` nằm trong work tree Git (gốc repo hoặc thư mục con)."""
     inside = _run_git(root, "rev-parse", "--is-inside-work-tree")
     if inside is None or inside.decode("utf-8", "replace").strip() != "true":
         return None
@@ -205,6 +208,8 @@ def _build_timeline(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
             "timestamp": c.timestamp,
             "message": c.message,
             "files_changed": len(c.files),
+            "insertions": sum(ins for _, ins, _ in c.files),
+            "deletions": sum(dels for _, _, dels in c.files),
         }
         for c in commits
     ]
@@ -216,6 +221,8 @@ def _build_hotspots(
 ) -> list[dict[str, Any]]:
     file_commits: Counter[str] = Counter()
     file_churn: Counter[str] = Counter()
+    file_ins: Counter[str] = Counter()
+    file_dels: Counter[str] = Counter()
     file_last_mod: dict[str, str] = {}
     file_authors: dict[str, Counter[str]] = defaultdict(Counter)
 
@@ -223,6 +230,8 @@ def _build_hotspots(
         for rel, ins, dels in c.files:
             file_commits[rel] += 1
             file_churn[rel] += ins + dels
+            file_ins[rel] += ins
+            file_dels[rel] += dels
             if rel not in file_last_mod:
                 file_last_mod[rel] = c.timestamp
             file_authors[rel][c.author] += 1
@@ -244,6 +253,9 @@ def _build_hotspots(
                 "file": rel,
                 "commits_count": cnt,
                 "churn": churn,
+                "insertions": file_ins[rel],
+                "deletions": file_dels[rel],
+                "authors_count": len(file_authors[rel]),
                 "complexity": comp,
                 "hotspot_score": score,
                 "last_modified": file_last_mod.get(rel, ""),
@@ -266,10 +278,14 @@ def _build_bus_factor(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
     area_files: dict[str, set[str]] = defaultdict(set)
     area_authors: dict[str, Counter[str]] = defaultdict(Counter)
 
+    # Đếm theo commit (một commit sửa nhiều tệp cùng vùng chỉ tính một lần).
     for c in commits:
+        areas_in_commit: set[str] = set()
         for rel, _, _ in c.files:
             area = posixpath.dirname(rel) or "(root)"
             area_files[area].add(rel)
+            areas_in_commit.add(area)
+        for area in areas_in_commit:
             area_authors[area][c.author] += 1
 
     out: list[dict[str, Any]] = []
@@ -278,10 +294,8 @@ def _build_bus_factor(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
         total_touches = sum(counts.values())
         if total_touches <= 0:
             continue
-        primary_author, primary_count = sorted(
-            counts.items(),
-            key=lambda item: (-item[1], item[0]),
-        )[0]
+        ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        primary_author, primary_count = ranked[0]
         share_pct = round(primary_count * 100.0 / total_touches, 1)
         contributors_count = len(counts)
         at_risk = contributors_count <= 1 or share_pct >= 80.0
@@ -293,6 +307,16 @@ def _build_bus_factor(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
                 "primary_share_pct": share_pct,
                 "contributors_count": contributors_count,
                 "at_risk": at_risk,
+                "total_commits": total_touches,
+                "contributors": [
+                    {
+                        "author": author,
+                        "commits": count,
+                        "share_pct": round(count * 100.0 / total_touches, 1),
+                    }
+                    for author, count in ranked[:_MAX_AREA_CONTRIBUTORS]
+                ],
+                "files": sorted(files_set)[:_MAX_AREA_FILES],
             }
         )
 
@@ -309,12 +333,14 @@ def _build_bus_factor(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
 
 def _build_change_coupling(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
     pair_counts: Counter[tuple[str, str]] = Counter()
+    file_commits: Counter[str] = Counter()
     eligible_commits = 0
     for c in commits:
         rels = sorted({rel for rel, _, _ in c.files})
         if not rels:
             continue
         eligible_commits += 1
+        file_commits.update(rels)
         if 2 <= len(rels) <= _MAX_COUPLING_FILES_PER_COMMIT:
             for a, b in combinations(rels, 2):
                 pair_counts[(a, b)] += 1
@@ -330,6 +356,10 @@ def _build_change_coupling(commits: list[_CommitRecord]) -> list[dict[str, Any]]
                 "file_b": b,
                 "co_changes": count,
                 "support_pct": round(count * 100.0 / denom, 1),
+                "commits_a": file_commits[a],
+                "commits_b": file_commits[b],
+                # Tỉ lệ đồng biến động: số lần sửa cùng nhau / số commit của tệp ít thay đổi hơn.
+                "coupling_pct": round(count * 100.0 / max(1, min(file_commits[a], file_commits[b])), 1),
             }
         )
 
@@ -432,7 +462,10 @@ def build_git_history(
         "--date=iso-strict",
         "--numstat",
         "-z",
+        "--relative",
         "--format=%x1e%H%x00%an%x00%ae%x00%aI%x00%s",
+        "--",
+        ".",
     )
     if raw_log is None:
         return _empty_git_history()
@@ -448,6 +481,9 @@ def build_git_history(
     snapshots = _build_snapshots(store, policy, keep_file)
 
     unique_authors = {c.author for c in commits}
+    unique_files = {rel for c in commits for rel, _, _ in c.files}
+    branch_raw = _run_git(root_path, "symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = branch_raw.decode("utf-8", "replace").strip() or None if branch_raw else None
     risk_areas = sum(1 for item in bus_factor if item["at_risk"])
     en = lang == "en"
     evidence = [
@@ -466,6 +502,7 @@ def build_git_history(
     return {
         "has_git": True,
         "head_sha": head_sha,
+        "branch": branch,
         "timeline": timeline,
         "hotspots": hotspots,
         "bus_factor": bus_factor,
@@ -474,6 +511,7 @@ def build_git_history(
         "stats": {
             "commits": len(timeline),
             "contributors": len(unique_authors),
+            "files": len(unique_files),
             "hotspot_files": len(hotspots),
             "coupling_pairs": len(change_coupling),
             "bus_factor_risk_areas": risk_areas,
