@@ -85,6 +85,7 @@ _SWIFT_URL_RE = re.compile(r"""url\s*:\s*['"]([^'"]+)['"]""")
 _SWIFT_NAME_RE = re.compile(r"""name\s*:\s*['"]([^'"]+)['"]""")
 _SWIFT_VER_RE = re.compile(r"""(?:from|exact|branch|revision)\s*:\s*['"]([^'"]+)['"]""")
 _XML_BOMB_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_GO_INDIRECT_RE = re.compile(r"//\s*indirect\b")
 _GO_REQUIRE_LINE_RE = re.compile(r"""^\s*([^\s/]+(?:/[^\s]+)*)\s+(v[^\s]+)(?:\s+//\s*indirect)?\s*$""")
 
 
@@ -637,11 +638,15 @@ def _parse_go_mod(text: str, rel: str) -> tuple[ManifestInfo, list[ManifestDepen
                 in_require = False
                 continue
             m = _GO_REQUIRE_LINE_RE.match(line)
+            if m and _GO_INDIRECT_RE.search(line):
+                continue  # dep bắc cầu (`// indirect`), không phải thư viện dự án khai báo trực tiếp
             if m and m.group(1) not in seen:
                 seen.add(m.group(1))
                 deps.append(ManifestDependency(m.group(1), m.group(2), None, None, "go", rel, False))
         elif line.startswith("require "):
             m = _GO_REQUIRE_LINE_RE.match(line[8:])
+            if m and _GO_INDIRECT_RE.search(line):
+                continue
             if m and m.group(1) not in seen:
                 seen.add(m.group(1))
                 deps.append(ManifestDependency(m.group(1), m.group(2), None, None, "go", rel, False))

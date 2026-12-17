@@ -214,3 +214,50 @@ def test_build_tech_stack_rust_crates_counted_from_source_paths(tmp_path: Path, 
     assert counts["lazy_static"] == 1
     assert counts["unused-crate"] == 0
     assert res["stats"]["ecosystems"] == ["cargo"]
+
+
+def test_build_tech_stack_go_modules_matched_including_subpackages(tmp_path: Path, index_project) -> None:
+    """Import Go (lưu dạng `go_pkg_<slug>`) khớp module trong go.mod, kể cả gói con."""
+    root = tmp_path / "go_api"
+    _write(
+        root,
+        "go.mod",
+        (
+            "module example.com/api\n\ngo 1.22\n\nrequire (\n"
+            "\tgithub.com/gin-gonic/gin v1.10.0\n"
+            "\tgolang.org/x/crypto v0.32.0\n"
+            "\tgithub.com/unused/thing v1.0.0\n"
+            "\tgithub.com/bytedance/sonic v1.12.0 // indirect\n"
+            ")\n"
+        ),
+    )
+    _write(
+        root,
+        "main.go",
+        (
+            "package main\n\nimport (\n"
+            '\t"github.com/gin-gonic/gin"\n'
+            '\t"golang.org/x/crypto/bcrypt"\n'
+            ")\n\n"
+            "func main() {\n\tr := gin.Default()\n\t_, _ = bcrypt.GenerateFromPassword(nil, 10)\n\t_ = r\n}\n"
+        ),
+    )
+    store, _, _ = index_project(root)
+    res = build_tech_stack(store, root)
+    counts = {d["name"]: d["import_files_count"] for d in res["dependencies"] if d["ecosystem"] == "go"}
+    assert counts == {"github.com/gin-gonic/gin": 1, "golang.org/x/crypto": 1, "github.com/unused/thing": 0}
+
+
+def test_build_tech_stack_bundler_and_composer_usage_is_untracked_not_unused(tmp_path: Path, index_project) -> None:
+    """Gem (Bundler.require) và gói Composer (namespace PSR-4) không suy ra được từ import ⇒ không báo "không dùng"."""
+    root = tmp_path / "rails_app"
+    _write(root, "Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 8.0'\ngem 'devise'\n")
+    _write(root, "composer.json", '{"require": {"laravel/framework": "^11.0"}}')
+    _write(root, "app/models/user.rb", "class User < ApplicationRecord\n  devise :database_authenticatable\nend\n")
+    store, _, _ = index_project(root)
+    res = build_tech_stack(store, root)
+    deps = {d["name"]: d for d in res["dependencies"]}
+    for name in ("rails", "devise", "laravel/framework"):
+        assert deps[name]["unused_declared"] is False
+        assert deps[name]["usage_tracked"] is False
+    assert res["stats"]["unused_count"] == 0

@@ -178,6 +178,13 @@ def _is_implicit_or_tooling(name: str, category: str, is_dev: bool) -> bool:
     return low.startswith(("@types/", "types-")) or low in _IMPLICIT_RUNTIME_TOOLS
 
 
+_GO_PKG_REF_PREFIX = "go_pkg_"
+
+# Hệ sinh thái mà tên gói không suy ra được từ mã nguồn: Bundler tự `require` mọi gem trong Gemfile,
+# Composer nạp theo namespace PSR-4 (`laravel/framework` → `Illuminate\…`). Không đếm được ⇒ không kết luận "không dùng".
+_USAGE_UNTRACKED_ECOSYSTEMS = frozenset({"rubygems", "composer"})
+
+
 def _canonical_import_tokens(raw_target: str) -> set[str]:
     """Tạo tập tên module/gói ứng viên từ một đích import trong đồ thị."""
     target = raw_target.strip()
@@ -189,6 +196,9 @@ def _canonical_import_tokens(raw_target: str) -> set[str]:
         return set()
 
     low = target.lower()
+    if low.startswith(_GO_PKG_REF_PREFIX):
+        # Extractor Go lưu import dạng slug `go_pkg_github_com_gin_gonic_gin`.
+        return {"go:" + low[len(_GO_PKG_REF_PREFIX):]}
     tokens: set[str] = {low}
     if low.startswith("ref_"):
         stripped_ref = low[4:]
@@ -333,6 +343,12 @@ def _match_importing_files(
     matched: set[str] = set()
     for cand in candidates:
         matched |= import_index.get(cand, set())
+    if dep.ecosystem == "go" and slug:
+        # Module Go được import cả ở gói con (`golang.org/x/crypto` → `golang.org/x/crypto/bcrypt`).
+        exact = "go:" + slug
+        for key, files in import_index.items():
+            if key == exact or key.startswith(exact + "_"):
+                matched |= files
     return sorted(matched)
 
 
@@ -342,6 +358,7 @@ def _compute_radar_ring(
     category: str,
     import_count: int,
     unused_declared: bool,
+    usage_tracked: bool = True,
 ) -> tuple[str, str]:
     low = dep.name.strip().lower()
     if low in _DEPRECATED_PACKAGES:
@@ -359,6 +376,8 @@ def _compute_radar_ring(
         return "Trial", "Imported in 1 file"
     if dep.is_dev or category in ("test", "build_cli"):
         return "Trial", "Tooling or dev dependency"
+    if not usage_tracked:
+        return "Trial", "Autoloaded by the package manager (Bundler/Composer); usage not traceable"
     return "Trial", "Lightly used runtime dependency"
 
 
@@ -392,8 +411,10 @@ def build_tech_stack(
             importing_files = sorted(set(importing_files) | rust_usage.get(dep.name.lower(), set()))
         import_count = len(importing_files)
         tooling_exempt = _is_implicit_or_tooling(dep.name, category, dep.is_dev)
+        usage_tracked = dep.ecosystem not in _USAGE_UNTRACKED_ECOSYSTEMS or import_count > 0
         unused_declared = (
             indexed_files_count > 0
+            and usage_tracked
             and not tooling_exempt
             and import_count == 0
         )
@@ -402,6 +423,7 @@ def build_tech_stack(
             category=category,
             import_count=import_count,
             unused_declared=unused_declared,
+            usage_tracked=usage_tracked,
         )
 
         if dep.is_dev:
@@ -424,6 +446,7 @@ def build_tech_stack(
             "import_files_count": import_count,
             "importing_files": importing_files[:20],
             "unused_declared": unused_declared,
+            "usage_tracked": usage_tracked,
             "radar_ring": ring,
         }
         deps_out.append(item)

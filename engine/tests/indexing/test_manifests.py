@@ -133,8 +133,10 @@ def test_scan_all_twelve_manifest_formats(tmp_path: Path) -> None:
             "module example.com/svc\n\ngo 1.22\n\n"
             "require (\n"
             "\tgithub.com/gin-gonic/gin v1.10.0\n"
+            "\tgithub.com/bytedance/sonic v1.12.0 // indirect\n"
             ")\n"
             "require github.com/stretchr/testify v1.9.0\n"
+            "require golang.org/x/net v0.30.0 // indirect\n"
         ),
     )
     _write(
@@ -202,6 +204,8 @@ def test_scan_all_twelve_manifest_formats(tmp_path: Path) -> None:
     assert by_key[("gradle", "io.ktor:ktor-server-core")].version == "2.3.12"
     assert by_key[("gradle", "org.jetbrains.kotlin:kotlin-test")].is_dev is True
     assert by_key[("go", "github.com/gin-gonic/gin")].version == "v1.10.0"
+    assert ("go", "github.com/bytedance/sonic") not in by_key  # `// indirect` là dep bắc cầu
+    assert ("go", "golang.org/x/net") not in by_key
     assert by_key[("composer", "laravel/framework")].version == "^11.0"
     assert by_key[("composer", "phpunit/phpunit")].is_dev is True
     assert "php" not in {d.name for d in res.dependencies if d.ecosystem == "composer"}

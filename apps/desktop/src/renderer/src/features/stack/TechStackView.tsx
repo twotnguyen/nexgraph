@@ -132,6 +132,7 @@ interface NormalizedDep {
   line?: number | null
   import_count: number
   unused_declared: boolean
+  usage_tracked: boolean
   radar_ring: TechRadarRing
   radar_reason?: string | null
   sample_files?: string[]
@@ -153,6 +154,9 @@ interface NormalizedStackData {
   evidence?: TechStackData['evidence']
 }
 
+const USAGE_UNTRACKED_HINT =
+  'Trình quản lý gói tự nạp thư viện này (Bundler/Composer), không đếm được số tệp import.'
+
 function normalizeDep(d: TechDependencyItem, idx: number): NormalizedDep {
   const manifestPath = d.manifest_path ?? d.manifest_file ?? ''
   return {
@@ -168,6 +172,7 @@ function normalizeDep(d: TechDependencyItem, idx: number): NormalizedDep {
     line: d.line,
     import_count: d.import_count ?? d.import_files_count ?? 0,
     unused_declared: d.unused_declared,
+    usage_tracked: d.usage_tracked !== false,
     radar_ring: d.radar_ring,
     radar_reason: d.radar_reason,
     sample_files: d.sample_files ?? d.importing_files
@@ -855,7 +860,8 @@ export function TechStackView({
                                 {dep.name}
                               </button>
                               <span className="stack-muted">
-                                {dep.resolved_version || dep.version || '—'} · {dep.import_count} import
+                                {dep.resolved_version || dep.version || '—'}
+                                {dep.usage_tracked ? ` · ${dep.import_count} import` : ''}
                               </span>
                             </li>
                           ))}
@@ -915,7 +921,15 @@ export function TechStackView({
                           <td>
                             <span className="stack-cat-badge">{categoryLabel(dep.category)}</span>
                           </td>
-                          <td className="stack-num">{formatNumber(dep.import_count)}</td>
+                          <td className="stack-num">
+                            {dep.usage_tracked ? (
+                              formatNumber(dep.import_count)
+                            ) : (
+                              <span className="stack-muted" title={tr(USAGE_UNTRACKED_HINT)}>
+                                —
+                              </span>
+                            )}
+                          </td>
                           <td>
                             <span
                               className={`stack-ring-badge is-${dep.radar_ring.toLowerCase()}`}

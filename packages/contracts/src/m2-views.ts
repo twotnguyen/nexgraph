@@ -117,6 +117,8 @@ export interface TechDependencyItem {
   import_count?: number
   import_files_count?: number
   unused_declared: boolean
+  /** `false` khi không suy ra được mức dùng từ import (Bundler/Composer autoload). */
+  usage_tracked?: boolean
   radar_ring: TechRadarRing
   radar_reason?: string | null
   sample_files?: string[]
