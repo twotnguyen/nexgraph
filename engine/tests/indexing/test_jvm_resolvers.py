@@ -518,6 +518,87 @@ def test_jvm_resolver_unicode_symlink_safety_and_idempotency(tmp_path: Path) -> 
         conn2.close()
 
 
+def test_orm_jvm_inline_annotations_java_jpa_and_kotlin_room() -> None:
+    jpa_inline = """\
+package com.example.inline;
+
+import jakarta.persistence.*;
+
+@Entity
+@Table(name = "accounts")
+public class Account {
+    @Id @GeneratedValue private Long id;
+    @Column(name = "email", nullable = false, unique = true) private String email;
+    @Column(
+        name = "display_name"
+    ) private String displayName;
+}
+"""
+    jpa_ext = extract_orm_text(jpa_inline, "src/main/java/Account.java")
+    assert "public.accounts" in jpa_ext.tables
+    acct = jpa_ext.tables["public.accounts"]
+    id_col = acct.get_column("id")
+    email_col = acct.get_column("email")
+    name_col = acct.get_column("display_name")
+    assert id_col is not None and id_col.is_pk and id_col.data_type == "bigint"
+    assert email_col is not None and email_col.is_unique and not email_col.is_nullable
+    assert name_col is not None and name_col.data_type == "text"
+
+    room_inline = """\
+package com.example.inline;
+
+import androidx.room.*;
+
+@Entity(tableName = "bookmarks")
+class Bookmark {
+    @PrimaryKey var id: Int = 0
+    @ColumnInfo(name = "target_url") val targetUrl: String = ""
+}
+"""
+    room_ext = extract_orm_text(room_inline, "app/src/main/java/Bookmark.kt")
+    assert "main.bookmarks" in room_ext.tables
+    bm = room_ext.tables["main.bookmarks"]
+    bm_id = bm.get_column("id")
+    bm_url = bm.get_column("target_url")
+    assert bm_id is not None and bm_id.is_pk and bm_id.data_type == "integer"
+    assert bm_url is not None and bm_url.data_type == "text"
+
+
+def test_db_candidate_scan_blocks_outside_junction_and_symlink(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    from nexgraph_engine.indexing.db.builder import _scan_db_candidate_files
+
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "Local.java").write_text("@Entity public class Local { @Id private Long id; }\n", encoding="utf-8")
+
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    (outside / "Leaked.java").write_text("@Entity public class Leaked { @Id private Long id; }\n", encoding="utf-8")
+    (outside / "leaked.sql").write_text("CREATE TABLE leaked (id INT PRIMARY KEY);\n", encoding="utf-8")
+
+    created_escape = False
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(root / "src" / "ext_junction"), str(outside)],
+            capture_output=True,
+            check=False,
+        )
+        created_escape = proc.returncode == 0
+    if not created_escape:
+        with contextlib.suppress(OSError):
+            (root / "src" / "ext_link").symlink_to(outside, target_is_directory=True)
+            created_escape = True
+
+    sql_files, prisma_files, orm_files = _scan_db_candidate_files(root)
+    assert orm_files == ["src/Local.java"]
+    assert sql_files == []
+    assert prisma_files == []
+    if created_escape:
+        assert not any("Leaked" in p or "leaked" in p for p in (*sql_files, *orm_files))
+
+
 
 def test_jpa_and_room_orm_extraction_and_revision() -> None:
     assert DB_ANALYZER_REVISION >= 2

@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from nexgraph_engine.core.ids import file_node_id, node_id
+from nexgraph_engine.core.paths import read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.routes.client_http import HttpCallSite, extract_client_http_calls
@@ -105,14 +106,11 @@ def _clear_previous_http_links(store: GraphStore) -> None:
     )
 
 
-def _read_text_safe(path: Path) -> str | None:
+def _read_text_safe(root: Path, rel: str) -> str | None:
     try:
-        if not path.is_file() or path.is_symlink():
-            return None
-        if path.stat().st_size > _MAX_HTTP_FILE_BYTES:
-            return None
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        _, text = read_contained_text(root, rel, max_bytes=_MAX_HTTP_FILE_BYTES)
+        return text
+    except (OSError, ValueError):
         return None
 
 
@@ -183,7 +181,7 @@ def link_http_routes_in_store(
     server_handlers: list[HttpRouteHandler] = []
     client_calls: list[HttpCallSite] = []
     for rel, lang in files:
-        text = _read_text_safe(root / rel)
+        text = _read_text_safe(root, rel)
         if not text:
             continue
         server_handlers.extend(extract_server_http_routes(rel, text, lang))

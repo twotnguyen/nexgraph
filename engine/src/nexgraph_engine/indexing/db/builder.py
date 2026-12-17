@@ -76,8 +76,10 @@ def _scan_db_candidate_files(
     subdir: str | None = None,
     exclude: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
-    """Quét đĩa tôn trọng `.gitignore`, `exclude`, `subdir`, chặn symlink; trả `(sql_files, prisma_files, orm_files)`."""
+    """Quét đĩa tôn trọng `.gitignore`, `exclude`, `subdir`, chặn symlink/junction; trả `(sql_files, prisma_files, orm_files)`."""
     root = Path(root)
+    canonical_root = root.resolve()
+    is_junction = getattr(os.path, "isjunction", None)
     flutter_root = is_flutter_project(root)
     base_rules = []
     if exclude:
@@ -89,6 +91,11 @@ def _scan_db_candidate_files(
     orm_files: list[str] = []
 
     def walk(directory: Path, rel_dir: str, rules) -> None:
+        try:
+            if not directory.resolve(strict=True).is_relative_to(canonical_root):
+                return
+        except OSError:
+            return
         gi = _load_ignore(directory)
         if gi is not None:
             rules = [*rules, (rel_dir, gi, _any_pattern(gi))]
@@ -97,13 +104,16 @@ def _scan_db_candidate_files(
         except OSError:
             return
         for entry in entries:
-            if entry.is_symlink() or "\\" in entry.name:
+            if entry.is_symlink() or (is_junction is not None and is_junction(entry.path)) or "\\" in entry.name:
                 continue
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = not is_dir and entry.is_file(follow_symlinks=False)
+                resolved_entry = Path(entry.path).resolve(strict=True)
             except OSError:
+                continue
+            if not resolved_entry.is_relative_to(canonical_root):
                 continue
             if is_dir:
                 if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):

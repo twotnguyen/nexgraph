@@ -1,11 +1,19 @@
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
+from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id
+from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
+from nexgraph_engine.indexing.cross_layer.framework_resolvers import link_framework_patterns
+from nexgraph_engine.indexing.cross_layer.http_linker import link_http_routes_in_store
 from nexgraph_engine.indexing.index.discovery import discover, is_test_path, language_of, sha256_file
+from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.models import Edge, FileRec, Node
 
 
 def write(root: Path, rel: str, text: str = "void main() {}\n") -> None:
@@ -313,3 +321,73 @@ def test_non_flutter_project_keeps_android_and_web_dirs(tmp_path):
     for rel in ("android/Main.kt", "web/index.ts", "src/app.py"):
         write(tmp_path, rel)
     assert rels(tmp_path) == ["android/Main.kt", "src/app.py", "web/index.ts"]
+
+
+def test_junction_and_symlink_escape_blocked_in_discovery_and_linkers(tmp_path):
+    """Chặn thoát biên qua NTFS junction (`mklink /J` trên Windows) hoặc symlink trong discover và linkers."""
+    outside = tmp_path / "outside_secret"
+    outside.mkdir()
+    secret_ts = outside / "secret.controller.ts"
+    secret_ts.write_text(
+        "@Controller('secret')\nexport class SecretController {\n  @Get('leak')\n  leak() {}\n}\n",
+        encoding="utf-8",
+    )
+    secret_py = outside / "secret_routes.py"
+    secret_py.write_text(
+        "def get_secret():\n    return 1\n\n@app.get('/secret-py')\ndef read_secret(u=Depends(get_secret)):\n    return u\n",
+        encoding="utf-8",
+    )
+
+    root = tmp_path / "proj"
+    write(root, "src/ok.ts", "export const ok = 1;\n")
+    escape_dir = root / "escape_dir"
+
+    if sys.platform == "win32":
+        proc = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(escape_dir), str(outside)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            pytest.skip(f"Không tạo được NTFS junction: {proc.stderr}")
+    else:
+        try:
+            os.symlink(outside, escape_dir, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("không tạo được symlink")
+
+    # 1. discover() không bao giờ đi vào junction / symlink trỏ ra ngoài root
+    assert rels(root) == ["src/ok.ts"]
+
+    # 2. Ngay cả khi bảng tep đã bị tiêm đường dẫn trỏ qua junction, http_linker & framework_resolvers phải từ chối đọc
+    conn = open_graph_db(tmp_path / "g.db")
+    store = GraphStore(conn)
+    try:
+        store.init_project("junction_guard", has_git=False)
+        run_id = store.begin_run()
+        store.add_nodes([Node(id=REPOSITORY_ID, kind=NodeKind.REPOSITORY, label="proj", qualified_name="proj")])
+        for rel, lang, fn_name in (
+            ("escape_dir/secret.controller.ts", "typescript", "leak"),
+            ("escape_dir/secret_routes.py", "python", "read_secret"),
+        ):
+            store.add_file(run_id, FileRec(rel_path=rel, language=lang, size=100, mtime=1, sha256="0" * 64))
+            fid = file_node_id(rel)
+            fn_id = f"{rel}::{fn_name}"
+            store.add_nodes([
+                Node(id=fid, kind=NodeKind.FILE, label=rel.rsplit("/", 1)[-1], qualified_name=rel, file=rel),
+                Node(id=fn_id, kind=NodeKind.FUNCTION, label=fn_name, qualified_name=fn_name, file=rel, line_start=1, line_end=6),
+            ])
+            store.insert_edges([
+                Edge(source=REPOSITORY_ID, target=fid, type=EdgeType.CONTAINS),
+                Edge(source=fid, target=fn_id, type=EdgeType.DEFINES),
+            ])
+        store.set_run_state(run_id, "hoan_tat", files_done=2, files_total=2)
+        store.commit()
+
+        assert link_http_routes_in_store(store, root) == 0
+        assert link_framework_patterns(store, root) == 0
+        routes = conn.execute("SELECT ten_day_du FROM nut WHERE loai_nut = 'route'").fetchall()
+        assert routes == []
+    finally:
+        conn.close()

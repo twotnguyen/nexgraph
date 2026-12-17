@@ -308,7 +308,7 @@ def _parse_body_members(region: str) -> list[tuple[list[tuple[str, str]], str, s
             continue
         if not stripped or stripped.startswith("//"):
             continue
-        if brace_depth > 0 or "{" in stripped:
+        if brace_depth > 0:
             brace_depth = max(0, brace_depth + stripped.count("{") - stripped.count("}"))
             pending_anns.clear()
             continue
@@ -319,8 +319,14 @@ def _parse_body_members(region: str) -> list[tuple[list[tuple[str, str]], str, s
                 line_offset += len(nxt)
                 i += 1
                 ann_buf += " " + nxt.strip()
-            anns, _ = _consume_annotations(ann_buf)
+            anns, rest_idx = _consume_annotations(ann_buf)
             pending_anns.extend(anns)
+            stripped = ann_buf[rest_idx:].strip()
+            if not stripped:
+                continue
+        if "{" in stripped:
+            brace_depth = max(0, brace_depth + stripped.count("{") - stripped.count("}"))
+            pending_anns.clear()
             continue
         if "(" in stripped and not stripped.startswith(("val ", "var ")) and "=" not in stripped.split("(", 1)[0]:
             pending_anns.clear()

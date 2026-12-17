@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nexgraph_engine.core.ids import node_id
+from nexgraph_engine.core.paths import read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -113,17 +114,10 @@ def _read_text_safe(root: Path, rel: str) -> str | None:
     clean = _normalize_rel(rel)
     if clean is None:
         return None
-    candidate = root / clean
     try:
-        if candidate.is_symlink():
-            return None
-        resolved = candidate.resolve()
-        if not resolved.is_relative_to(root):
-            return None
-        if not resolved.is_file() or resolved.stat().st_size > _MAX_FILE_BYTES:
-            return None
-        return resolved.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        _, text = read_contained_text(root, clean, max_bytes=_MAX_FILE_BYTES)
+        return text
+    except (OSError, ValueError):
         return None
 
 

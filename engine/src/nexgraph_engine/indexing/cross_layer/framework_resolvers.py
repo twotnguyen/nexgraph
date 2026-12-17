@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from nexgraph_engine.core.ids import node_id
+from nexgraph_engine.core.paths import read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.cross_layer.jvm_resolver import resolve_jvm_patterns
 from nexgraph_engine.indexing.cross_layer.php_resolver import resolve_php_patterns
@@ -119,14 +120,11 @@ _FLUTTER_SKIP_TYPES = frozenset({
 })
 
 
-def _read_text_safe(path: Path) -> str | None:
+def _read_text_safe(root: Path, rel: str) -> str | None:
     try:
-        if not path.is_file() or path.is_symlink():
-            return None
-        if path.stat().st_size > _MAX_FILE_BYTES:
-            return None
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        _, text = read_contained_text(root, rel, max_bytes=_MAX_FILE_BYTES)
+        return text
+    except (OSError, ValueError):
         return None
 
 
@@ -726,7 +724,7 @@ def link_framework_patterns(
         edges: list[Edge] = []
 
         for rel, lang in files:
-            text = _read_text_safe(root / rel)
+            text = _read_text_safe(root, rel)
             if not text:
                 continue
             file_entry = by_file.get(rel, (None, []))

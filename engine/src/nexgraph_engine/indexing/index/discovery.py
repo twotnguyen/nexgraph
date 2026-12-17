@@ -557,7 +557,9 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
     `skip_stats`: nếu truyền dict thì cộng dồn số tệp bị bỏ theo lý do (`bundle`, `dense`, `sensitive`) —
     kết quả job dùng để báo cho người dùng biết đã bỏ bao nhiêu tệp sinh tự động/nhạy cảm.
     """
-    root = Path(root)
+    walk_root = Path(root)
+    canonical_root = walk_root.resolve()
+    root = walk_root
     found: list[DiscoveredFile] = []
     # Đọc đủ 5 khoá `.graphifyrc` và đồng bộ `language.<ext>` sang vendor extract().
     rc_cfg = load_graphifyrc_config(root)
@@ -582,6 +584,7 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
         base_rules.append(("", user_spec, _any_pattern(user_spec)))
 
     def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
+        canonical_dir = directory.resolve()
         spec = _load_ignore(directory, no_gitignore=no_gitignore)
         if spec is not None:
             rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
@@ -598,9 +601,14 @@ def discover(root: Path, *, max_file_bytes: int = 2_000_000, subdir: str | None 
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = not is_dir and entry.is_file(follow_symlinks=False)
+                resolved_entry = Path(entry.path).resolve()
             except OSError:
                 if unreadable is not None:
                     unreadable.append(rel)
+                continue
+            if not resolved_entry.is_relative_to(canonical_root):
+                continue
+            if is_dir and resolved_entry != canonical_dir / entry.name:
                 continue
             if is_dir:
                 if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):
@@ -688,6 +696,7 @@ def discover_sqlite_files(
 ) -> list[str]:
     """Liệt kê tệp `.sqlite`/`.sqlite3`/`.db` thật (kiểm magic bytes) trong dự án, bỏ `.nexgraph/` và symlink."""
     root = Path(root)
+    canonical_root = root.resolve()
     flutter_root = is_flutter_project(root)
     base_rules: list[Rule] = []
     if exclude:
@@ -696,6 +705,7 @@ def discover_sqlite_files(
     found: list[str] = []
 
     def walk(directory: Path, rel_dir: str, rules: list[Rule]) -> None:
+        canonical_dir = directory.resolve()
         spec = _load_ignore(directory)
         if spec is not None:
             rules = [*rules, (rel_dir, spec, _any_pattern(spec))]
@@ -710,7 +720,12 @@ def discover_sqlite_files(
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = not is_dir and entry.is_file(follow_symlinks=False)
+                resolved_entry = Path(entry.path).resolve()
             except OSError:
+                continue
+            if not resolved_entry.is_relative_to(canonical_root):
+                continue
+            if is_dir and resolved_entry != canonical_dir / entry.name:
                 continue
             if is_dir:
                 if _should_enter_dir(entry.name, rel, rel_dir, subdir=subdir, flutter_root=flutter_root, rules=rules):

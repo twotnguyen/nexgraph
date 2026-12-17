@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
-from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, resolve_contained_path
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text, resolve_contained_path
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.discovery import ALWAYS_SKIP_DIRS, SKIP_DIRS, is_test_path
@@ -82,17 +82,10 @@ def _read_text_safe(root: Path, rel: str) -> str | None:
     clean = _normalize_rel(rel)
     if clean is None:
         return None
-    candidate = root / clean
     try:
-        if candidate.is_symlink():
-            return None
-        resolved = candidate.resolve()
-        if not resolved.is_relative_to(root):
-            return None
-        if not resolved.is_file() or resolved.stat().st_size > _MAX_FILE_BYTES:
-            return None
-        return resolved.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        _, text = read_contained_text(root, clean, max_bytes=_MAX_FILE_BYTES)
+        return text
+    except (OSError, ValueError):
         return None
 
 
@@ -230,6 +223,7 @@ def _discover_erb_on_disk(root: Path) -> list[str]:
             continue
 
         def _walk(cur: Path, rel_dir: str) -> None:
+            canonical_cur = cur.resolve()
             try:
                 entries = sorted(os.scandir(cur), key=lambda e: e.name)
             except OSError:
@@ -241,7 +235,12 @@ def _discover_erb_on_disk(root: Path) -> list[str]:
                 try:
                     is_dir = entry.is_dir(follow_symlinks=False)
                     is_file = not is_dir and entry.is_file(follow_symlinks=False)
+                    resolved_entry = Path(entry.path).resolve()
                 except OSError:
+                    continue
+                if not resolved_entry.is_relative_to(root):
+                    continue
+                if is_dir and resolved_entry != canonical_cur / entry.name:
                     continue
                 if is_dir:
                     if entry.name not in ALWAYS_SKIP_DIRS and entry.name not in SKIP_DIRS:
