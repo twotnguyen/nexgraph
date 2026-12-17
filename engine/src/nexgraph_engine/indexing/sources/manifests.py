@@ -1078,6 +1078,8 @@ def scan_manifests(
         manifests.append(info)
         ecosystems_seen.add(info.ecosystem)
         for dep in deps:
+            # Một manifest có thể khai báo phụ thuộc thuộc hệ sinh thái khác (vd. Gradle → maven).
+            ecosystems_seen.add(dep.ecosystem)
             lock_hit = lock_entries.get(_norm_pkg_key(dep.ecosystem, dep.name))
             resolved_ver = lock_hit.version if lock_hit and lock_hit.version else dep.resolved_version
             lic = lock_hit.license if lock_hit and lock_hit.license else dep.license

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.indexing.sources.manifests import ManifestDependency, scan_manifests
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -272,6 +273,44 @@ def _collect_import_index(
     return by_token, len(allowed_files)
 
 
+_RUST_SCAN_MAX_BYTES = 512 * 1024
+_RUST_SCAN_MAX_FILES = 4000
+
+
+def _rust_crate_usage(
+    store: GraphStore,
+    root: Path,
+    keep_file: Callable[[str], bool] | None,
+    crate_names: set[str],
+) -> dict[str, set[str]]:
+    """`{tên_crate -> tệp .rs dùng nó}` bằng cách quét đường dẫn `crate::…` / `extern crate` trong mã.
+
+    Extractor Rust chỉ giữ đoạn cuối của `use a::b::C` nên không đủ để biết crate nào được dùng.
+    Trong mã Rust, crate ngoài luôn được gọi qua tên định danh (gạch ngang → gạch dưới).
+    """
+    idents = {name.lower().replace("-", "_"): name.lower() for name in crate_names if name}
+    if not idents:
+        return {}
+    pattern = re.compile(
+        r"(?:\bextern\s+crate\s+|(?<![\w:]))(" + "|".join(re.escape(i) for i in sorted(idents)) + r")(?:::|\s*;)"
+    )
+    usage: dict[str, set[str]] = defaultdict(set)
+    rows = store.conn.execute(
+        "SELECT duong_dan_tuong_doi FROM tep WHERE duong_dan_tuong_doi LIKE '%.rs' ORDER BY duong_dan_tuong_doi"
+    ).fetchall()
+    for row in rows[:_RUST_SCAN_MAX_FILES]:
+        rel = str(row["duong_dan_tuong_doi"])
+        if keep_file is not None and not keep_file(rel):
+            continue
+        try:
+            _, text = read_contained_text(root, rel, max_bytes=_RUST_SCAN_MAX_BYTES)
+        except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
+            continue
+        for m in pattern.finditer(text):
+            usage[idents[m.group(1)]].add(rel)
+    return usage
+
+
 def _match_importing_files(
     dep: ManifestDependency,
     import_index: dict[str, set[str]],
@@ -343,9 +382,14 @@ def build_tech_stack(
     runtime_deps = 0
     dev_deps = 0
 
+    cargo_names = {d.name for d in scan.dependencies if d.ecosystem == "cargo"}
+    rust_usage = _rust_crate_usage(store, root_path, keep_file, cargo_names) if cargo_names else {}
+
     for dep in scan.dependencies:
         category = categorize_package(dep.name, is_dev=dep.is_dev)
         importing_files = _match_importing_files(dep, import_index)
+        if dep.ecosystem == "cargo":
+            importing_files = sorted(set(importing_files) | rust_usage.get(dep.name.lower(), set()))
         import_count = len(importing_files)
         tooling_exempt = _is_implicit_or_tooling(dep.name, category, dep.is_dev)
         unused_declared = (

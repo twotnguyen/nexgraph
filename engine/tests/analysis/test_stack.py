@@ -179,3 +179,38 @@ def test_build_tech_stack_python_aliases_and_empty_graph(tmp_path: Path, index_p
     assert deps["httpx"]["unused_declared"] is True
     assert deps["httpx"]["radar_ring"] == "Assess"
 
+
+
+def test_build_tech_stack_rust_crates_counted_from_source_paths(tmp_path: Path, index_project) -> None:
+    """Crate Rust được đếm qua `crate::…`/`extern crate` (extractor chỉ giữ đoạn cuối của `use`)."""
+    root = tmp_path / "rust_cli"
+    _write(
+        root,
+        "Cargo.toml",
+        (
+            '[package]\nname = "rust_cli"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nanyhow = "1"\nserde-json = "1"\nlazy_static = "1"\nunused-crate = "1"\n'
+        ),
+    )
+    _write(
+        root,
+        "src/main.rs",
+        (
+            "#[macro_use]\nextern crate lazy_static;\n"
+            "use anyhow::{Context, Result};\n\n"
+            "fn main() -> Result<()> {\n"
+            "    let v: serde_json::Value = serde_json::from_str(\"{}\").context(\"parse\")?;\n"
+            "    // my_anyhow::nope không phải crate anyhow\n"
+            "    println!(\"{v}\");\n"
+            "    Ok(())\n"
+            "}\n"
+        ),
+    )
+    store, _, _ = index_project(root)
+    res = build_tech_stack(store, root)
+    counts = {d["name"]: d["import_files_count"] for d in res["dependencies"] if d["ecosystem"] == "cargo"}
+    assert counts["anyhow"] == 1
+    assert counts["serde-json"] == 1
+    assert counts["lazy_static"] == 1
+    assert counts["unused-crate"] == 0
+    assert res["stats"]["ecosystems"] == ["cargo"]
