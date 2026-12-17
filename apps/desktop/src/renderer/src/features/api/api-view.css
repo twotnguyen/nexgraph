@@ -68,6 +68,11 @@
   color: var(--color-muted);
 }
 
+.api-subtab-count.is-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
 .api-method-pills {
   display: inline-flex;
   flex-wrap: wrap;

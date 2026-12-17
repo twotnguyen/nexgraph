@@ -672,7 +672,13 @@ export function ApiView({
         >
           <span>{tr('Ma trận Client ↔ Endpoint')}</span>
           {(orphanRoutes.length > 0 || catalog.unmatched_client_calls.length > 0) && (
-            <span className="api-subtab-count">
+            <span
+              className="api-subtab-count is-warn"
+              title={tr('{o} endpoint mồ côi · {u} lời gọi không khớp route', {
+                o: orphanRoutes.length,
+                u: catalog.unmatched_client_calls.length
+              })}
+            >
               {orphanRoutes.length + catalog.unmatched_client_calls.length}
             </span>
           )}
