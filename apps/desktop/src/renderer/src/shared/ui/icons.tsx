@@ -5,7 +5,7 @@ export type Tone = 'blue' | 'teal' | 'magenta' | 'violet' | 'green' | 'amber' | 
 
 // Mỗi thẻ xem có một màu riêng, dùng lại ở Tổng quan và thanh thẻ để người dùng nhận ra thẻ bằng màu.
 export const VIEW_TONE: Record<WorkspaceTab, Tone> = {
-  overview: 'blue', arch: 'blue', c4: 'blue', pages: 'orange', api: 'teal', stack: 'teal', infra: 'orange', map: 'teal', flows: 'magenta', database: 'green', graph: 'violet', tree: 'green', report: 'amber', upgrades: 'violet'
+  overview: 'blue', arch: 'blue', c4: 'blue', pages: 'orange', api: 'teal', stack: 'teal', infra: 'orange', screens: 'violet', map: 'teal', flows: 'magenta', database: 'green', graph: 'violet', tree: 'green', report: 'amber', upgrades: 'violet'
 }
 
 const PATHS = {
@@ -16,6 +16,7 @@ const PATHS = {
   api: <><circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="7" r="2" /><circle cx="18" cy="17" r="2" /><path d="M8.3 11 16 7.8M8.3 13 16 16.2" /></>,
   stack: <><path d="m12 3 9 4.5-9 4.5-9-4.5Z" /><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5" /></>,
   infra: <><rect x="3" y="4" width="18" height="6" rx="1.5" /><rect x="3" y="14" width="18" height="6" rx="1.5" /><path d="M7 7h.01M10 7h.01M7 17h.01M10 17h.01M14 7h4M14 17h4" /></>,
+  screens: <><rect x="3" y="4" width="18" height="14" rx="2" /><path d="M3 9h18M9 9v9M8 21h8" /></>,
   map: <path d="M9 4 3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5zM9 4v13.5M15 6.5V20" />,
   flows: <><circle cx="5" cy="6" r="2" /><circle cx="19" cy="18" r="2" /><path d="M7 6h4a3 3 0 0 1 3 3v6a3 3 0 0 0 3 3" /></>,
   database: <><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8" /><path d="M4.5 5.5v13c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-13M4.5 12c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8" /></>,

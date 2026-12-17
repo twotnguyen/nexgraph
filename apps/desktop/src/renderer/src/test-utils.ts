@@ -435,6 +435,75 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       })),
       ...over.infra
     },
+    screens: {
+      bundle: vi.fn(async () => ({
+        storyboard: {
+          screens: [],
+          edges: [],
+          frameworks: [],
+          stats: { total_screens: 0, total_routes: 0, total_nav_edges: 0, apis_linked: 0 },
+          confidence: 'INFERRED' as const,
+          evidence: []
+        },
+        components: {
+          tree: [],
+          flat: [],
+          total_loc: 0,
+          total_components: 0,
+          stats: { total_components: 0, total_loc: 0, max_depth: 0 },
+          confidence: 'INFERRED' as const,
+          evidence: []
+        },
+        state: {
+          stores: [],
+          event_flows: [],
+          frameworks: [],
+          stats: { total_stores: 0, total_readers: 0, total_writers: 0, total_event_flows: 0 },
+          confidence: 'INFERRED' as const,
+          evidence: []
+        },
+        journeys: {
+          journeys: [],
+          stats: { total_journeys: 0, total_steps: 0, apis_reached: 0, tables_reached: 0 },
+          confidence: 'INFERRED' as const,
+          evidence: []
+        },
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      storyboard: vi.fn(async () => ({
+        screens: [],
+        edges: [],
+        frameworks: [],
+        stats: { total_screens: 0, total_routes: 0, total_nav_edges: 0, apis_linked: 0 },
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      components: vi.fn(async () => ({
+        tree: [],
+        flat: [],
+        total_loc: 0,
+        total_components: 0,
+        stats: { total_components: 0, total_loc: 0, max_depth: 0 },
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      state: vi.fn(async () => ({
+        stores: [],
+        event_flows: [],
+        frameworks: [],
+        stats: { total_stores: 0, total_readers: 0, total_writers: 0, total_event_flows: 0 },
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      journeys: vi.fn(async () => ({
+        journeys: [],
+        stats: { total_journeys: 0, total_steps: 0, apis_reached: 0, tables_reached: 0 },
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      ...over.screens
+    },
     verify: {
       run: vi.fn(async () => emptyVerificationReport()),
       ...over.verify

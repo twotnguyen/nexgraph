@@ -139,6 +139,7 @@ const EN: Record<string, readonly [title: string, category: string]> = {
   'view.api': ['API', 'View'],
   'view.stack': ['Tech Stack', 'View'],
   'view.infra': ['Infrastructure & Config', 'View'],
+  'view.screens': ['Screens', 'View'],
   'view.map': ['Map', 'View'],
   'view.flows': ['Flows', 'View'],
   'view.database': ['Database', 'View'],

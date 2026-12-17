@@ -160,6 +160,7 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       command(t.view.api, 'view.api'),
       command(t.view.stack, 'view.stack'),
       command(t.view.infra, 'view.infra'),
+      command(t.view.screens, 'view.screens'),
       command(t.view.map, 'view.map'),
       command(t.view.flows, 'view.flows'),
       command(t.view.database, 'view.database'),

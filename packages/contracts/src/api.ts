@@ -48,6 +48,13 @@ import type {
 import type { AdvisorAnalyzeOptions, AdvisorReport, UpgradeStatus } from './advisor-types'
 import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from './overview-api'
 import type { C4Level, C4ModelData, InfraConfigData, PatternCompareData, TechStackData } from './m2-views'
+import type {
+  ComponentTreeData,
+  ScreensBundleData,
+  ScreensStoryboardData,
+  StateManagementData,
+  UserJourneysData
+} from './m3-screens'
 
 export type FileRevision = { mtimeMs: number; version: string }
 export type FileContent = FileRevision & {
@@ -296,6 +303,14 @@ export interface NexGraphApi {
   /** Hạ tầng Container/K8s, CI/CD pipeline và khoá biến môi trường (M2). */
   infra: {
     get(projectId: string, lang?: 'vi' | 'en'): Promise<InfraConfigData>
+  }
+  /** Màn hình & Giao diện: Storyboard, cây Component/Treemap, State Management và Luồng người dùng (M3). */
+  screens: {
+    bundle(projectId: string, lang?: 'vi' | 'en'): Promise<ScreensBundleData>
+    storyboard(projectId: string, lang?: 'vi' | 'en'): Promise<ScreensStoryboardData>
+    components(projectId: string, lang?: 'vi' | 'en'): Promise<ComponentTreeData>
+    state(projectId: string, lang?: 'vi' | 'en'): Promise<StateManagementData>
+    journeys(projectId: string, lang?: 'vi' | 'en'): Promise<UserJourneysData>
   }
   /** Xác minh tất định 4 lớp sau khi sửa mã nguồn (Structural Delta, LSP, Kiến trúc, Test mục tiêu — 2D). */
   verify: {

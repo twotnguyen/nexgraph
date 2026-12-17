@@ -7,6 +7,7 @@ export type WorkspaceTab =
   | 'api'
   | 'stack'
   | 'infra'
+  | 'screens'
   | 'map'
   | 'flows'
   | 'database'

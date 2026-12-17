@@ -48,7 +48,24 @@ import type {
   PatternCompareData,
   TechStackData
 } from '@nexgraph/contracts/m2-views'
-import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from '@nexgraph/contracts/view-shell'
+import type {
+  ComponentFlatItem,
+  ComponentTreeData,
+  ComponentTreeNode,
+  ScreenApiCallRef,
+  ScreenItem,
+  ScreenNavEdge,
+  ScreensBundleData,
+  ScreensStoryboardData,
+  StateEventFlow,
+  StateManagementData,
+  StateReaderWriterRef,
+  StateStoreItem,
+  UserJourneyItem,
+  UserJourneysData,
+  UserJourneyStep
+} from '@nexgraph/contracts/m3-screens'
+import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem, ViewConfidence, ViewEvidenceItem } from '@nexgraph/contracts/view-shell'
 import type { EngineHandle } from './launcher'
 
 /** Khối do `GET /v1/jobs/{id}/llm/next` trả về (đặt ở tầng platform để tránh đảo tầng sang features). */
@@ -642,6 +659,73 @@ export class EngineApi {
       AbortSignal.timeout(30_000)
     )
   }
+  // ----- Màn hình & Giao diện (M3) -----
+  async getScreensStoryboard(pid: string, lang?: 'vi' | 'en'): Promise<ScreensStoryboardData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/screens${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeScreensStoryboard(raw)
+  }
+  async getScreensComponents(pid: string, lang?: 'vi' | 'en'): Promise<ComponentTreeData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/screens/components${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeScreensComponents(raw)
+  }
+  async getScreensState(pid: string, lang?: 'vi' | 'en'): Promise<StateManagementData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/screens/state${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeScreensState(raw)
+  }
+  async getScreensJourneys(pid: string, lang?: 'vi' | 'en'): Promise<UserJourneysData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/screens/journeys${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeScreensJourneys(raw)
+  }
+  async getScreensBundle(pid: string, lang?: 'vi' | 'en'): Promise<ScreensBundleData> {
+    const [storyboard, components, state, journeys] = await Promise.all([
+      this.getScreensStoryboard(pid, lang),
+      this.getScreensComponents(pid, lang),
+      this.getScreensState(pid, lang),
+      this.getScreensJourneys(pid, lang)
+    ])
+    const evidence = [
+      ...(storyboard.evidence ?? []),
+      ...(components.evidence ?? []),
+      ...(state.evidence ?? []),
+      ...(journeys.evidence ?? [])
+    ]
+    const confidence =
+      storyboard.confidence === 'EXTRACTED' ||
+      components.confidence === 'EXTRACTED' ||
+      state.confidence === 'EXTRACTED' ||
+      journeys.confidence === 'EXTRACTED'
+        ? 'EXTRACTED'
+        : (storyboard.confidence ?? components.confidence ?? state.confidence ?? journeys.confidence ?? 'INFERRED')
+    return {
+      storyboard,
+      components,
+      state,
+      journeys,
+      supported_frameworks: storyboard.supported_frameworks,
+      confidence,
+      evidence
+    }
+  }
 }
 
 function mapC4Kind(rawKind: unknown, role: unknown, isDb: unknown): C4NodeKind {
@@ -821,5 +905,309 @@ function normalizeInfraPayload(raw: Record<string, unknown>): InfraConfigData {
       env_vars: rawStats.env_vars ?? rawStats.env_keys ?? rawEnvVars.length,
       missing_in_example: rawStats.missing_in_example ?? rawStats.missing_example_keys ?? rawEnvVars.filter((e) => e.missing_in_example).length
     }
+  }
+}
+
+function normalizeEvidence(raw: unknown): ViewEvidenceItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  return (raw as Record<string, unknown>[]).map((item) => ({
+    id: typeof item.id === 'string' ? item.id : undefined,
+    file: String(item.file ?? ''),
+    line: typeof item.line === 'number' ? item.line : 1,
+    endLine: typeof item.endLine === 'number' ? item.endLine : undefined,
+    label: typeof item.label === 'string' ? item.label : undefined,
+    snippet: typeof item.snippet === 'string' ? item.snippet : undefined,
+    confidence: item.confidence as ViewConfidence | undefined
+  }))
+}
+
+function normalizeScreensStoryboard(raw: Record<string, unknown>): ScreensStoryboardData {
+  const rawScreens = Array.isArray(raw.screens) ? (raw.screens as Record<string, unknown>[]) : []
+  const screens: ScreenItem[] = rawScreens.map((s) => {
+    const route = typeof s.route === 'string'
+      ? s.route
+      : (typeof s.route_path === 'string' ? s.route_path : (typeof s.path === 'string' ? s.path : null))
+    const rawStateUsed = Array.isArray(s.states_used)
+      ? s.states_used
+      : (Array.isArray(s.state_used) ? s.state_used : [])
+    const statesUsed = rawStateUsed
+      .map((st) => (typeof st === 'string' ? st : (st && typeof st === 'object' ? String((st as Record<string, unknown>).name ?? '') : '')))
+      .filter(Boolean)
+    const rawApis = Array.isArray(s.apis_called) ? s.apis_called : []
+    const apisCalled: (string | ScreenApiCallRef)[] = rawApis.map((a) => {
+      if (typeof a === 'string') return a
+      const obj = a as Record<string, unknown>
+      return {
+        id: typeof obj.id === 'string' ? obj.id : undefined,
+        method: typeof obj.method === 'string' ? obj.method : null,
+        path: typeof obj.path === 'string' ? obj.path : null,
+        route_id: typeof obj.route_id === 'string' ? obj.route_id : (typeof obj.id === 'string' ? obj.id : null),
+        label: typeof obj.label === 'string' ? obj.label : undefined,
+        file: typeof obj.file === 'string' ? obj.file : null,
+        line: typeof obj.line === 'number' ? obj.line : null,
+        confidence: obj.confidence as ViewConfidence | undefined
+      }
+    })
+    return {
+      id: String(s.id ?? ''),
+      name: String(s.name ?? ''),
+      route,
+      path: typeof s.path === 'string' ? s.path : route,
+      framework: typeof s.framework === 'string' ? s.framework : null,
+      params: Array.isArray(s.params) ? s.params.map(String) : [],
+      apis_called: apisCalled,
+      states_used: statesUsed,
+      components: Array.isArray(s.components) ? s.components.map(String) : undefined,
+      file: typeof s.file === 'string' ? s.file : null,
+      line: typeof s.line === 'number' ? s.line : null,
+      confidence: s.confidence as ViewConfidence | undefined,
+      description: typeof s.description === 'string' ? s.description : null
+    }
+  })
+
+  const rawEdges = Array.isArray(raw.edges) ? (raw.edges as Record<string, unknown>[]) : []
+  const edges: ScreenNavEdge[] = rawEdges.map((e, idx) => ({
+    id: typeof e.id === 'string' ? e.id : `nav:${idx}`,
+    source: String(e.source ?? ''),
+    target: String(e.target ?? ''),
+    label: typeof e.label === 'string' ? e.label : null,
+    trigger: typeof e.trigger === 'string' ? e.trigger : null,
+    params: Array.isArray(e.params) ? e.params.map(String) : undefined,
+    file: typeof e.file === 'string' ? e.file : null,
+    line: typeof e.line === 'number' ? e.line : null,
+    confidence: e.confidence as ViewConfidence | undefined
+  }))
+
+  const rawStats = (raw.stats as Record<string, unknown> | undefined) ?? {}
+  const frameworks = Array.isArray(raw.frameworks)
+    ? raw.frameworks.map(String)
+    : (Array.isArray(rawStats.frameworks) ? rawStats.frameworks.map(String) : undefined)
+
+  return {
+    screens,
+    edges,
+    frameworks,
+    supported_frameworks: Array.isArray(raw.supported_frameworks) ? raw.supported_frameworks.map(String) : undefined,
+    stats: {
+      total_screens: typeof rawStats.total_screens === 'number' ? rawStats.total_screens : screens.length,
+      total_routes: typeof rawStats.total_routes === 'number'
+        ? rawStats.total_routes
+        : (typeof rawStats.routes_count === 'number' ? rawStats.routes_count : undefined),
+      total_nav_edges: typeof rawStats.total_nav_edges === 'number'
+        ? rawStats.total_nav_edges
+        : (typeof rawStats.nav_edges === 'number' ? rawStats.nav_edges : edges.length),
+      apis_linked: typeof rawStats.apis_linked === 'number' ? rawStats.apis_linked : undefined,
+      states_used: typeof rawStats.states_used === 'number' ? rawStats.states_used : undefined
+    },
+    confidence: raw.confidence as ViewConfidence | undefined,
+    evidence: normalizeEvidence(raw.evidence)
+  }
+}
+
+function normalizeComponentTreeNode(raw: Record<string, unknown>): ComponentTreeNode {
+  const rawChildren = Array.isArray(raw.children) ? (raw.children as Record<string, unknown>[]) : undefined
+  return {
+    id: String(raw.id ?? ''),
+    name: String(raw.name ?? ''),
+    kind: typeof raw.kind === 'string' ? raw.kind : null,
+    framework: typeof raw.framework === 'string' ? raw.framework : null,
+    file: typeof raw.file === 'string' ? raw.file : null,
+    line: typeof raw.line === 'number' ? raw.line : null,
+    loc: typeof raw.loc === 'number' ? raw.loc : undefined,
+    self_loc: typeof raw.self_loc === 'number' ? raw.self_loc : undefined,
+    usages: typeof raw.usages === 'number'
+      ? raw.usages
+      : (typeof raw.usages_count === 'number' ? raw.usages_count : 0),
+    props: Array.isArray(raw.props) ? raw.props.map(String) : [],
+    states: Array.isArray(raw.states) ? raw.states.map(String) : undefined,
+    children: rawChildren?.map(normalizeComponentTreeNode),
+    confidence: raw.confidence as ViewConfidence | undefined
+  }
+}
+
+function normalizeScreensComponents(raw: Record<string, unknown>): ComponentTreeData {
+  const rawTree = Array.isArray(raw.tree)
+    ? (raw.tree as Record<string, unknown>[])
+    : (Array.isArray(raw.roots) ? (raw.roots as Record<string, unknown>[]) : [])
+  const tree = rawTree.map(normalizeComponentTreeNode)
+
+  const rawFlat = Array.isArray(raw.flat)
+    ? (raw.flat as Record<string, unknown>[])
+    : (Array.isArray(raw.flat_items) ? (raw.flat_items as Record<string, unknown>[]) : [])
+  const flat: ComponentFlatItem[] = rawFlat.map((item) => ({
+    id: String(item.id ?? ''),
+    name: String(item.name ?? ''),
+    kind: typeof item.kind === 'string' ? item.kind : null,
+    framework: typeof item.framework === 'string' ? item.framework : null,
+    parent_id: typeof item.parent_id === 'string' ? item.parent_id : null,
+    file: typeof item.file === 'string' ? item.file : null,
+    line: typeof item.line === 'number' ? item.line : null,
+    loc: typeof item.loc === 'number' ? item.loc : 1,
+    self_loc: typeof item.self_loc === 'number' ? item.self_loc : undefined,
+    usages: typeof item.usages === 'number'
+      ? item.usages
+      : (typeof item.usages_count === 'number' ? item.usages_count : 0),
+    props: Array.isArray(item.props) ? item.props.map(String) : [],
+    depth: typeof item.depth === 'number' ? item.depth : undefined
+  }))
+
+  const rawStats = (raw.stats as Record<string, unknown> | undefined) ?? {}
+  const totalComponents = typeof raw.total_components === 'number'
+    ? raw.total_components
+    : (typeof rawStats.total_components === 'number' ? rawStats.total_components : flat.length)
+  const totalLoc = typeof raw.total_loc === 'number'
+    ? raw.total_loc
+    : (typeof rawStats.total_loc === 'number' ? rawStats.total_loc : flat.reduce((acc, it) => acc + it.loc, 0))
+
+  return {
+    tree,
+    flat,
+    total_loc: totalLoc,
+    total_components: totalComponents,
+    stats: {
+      total_components: totalComponents,
+      total_loc: totalLoc,
+      max_depth: typeof rawStats.max_depth === 'number' ? rawStats.max_depth : undefined,
+      top_component: typeof rawStats.top_component === 'string' ? rawStats.top_component : null
+    },
+    confidence: raw.confidence as ViewConfidence | undefined,
+    evidence: normalizeEvidence(raw.evidence)
+  }
+}
+
+function normalizeStateRW(item: unknown): string | StateReaderWriterRef {
+  if (typeof item === 'string') return item
+  const obj = (item ?? {}) as Record<string, unknown>
+  return {
+    id: typeof obj.id === 'string' ? obj.id : undefined,
+    label: String(obj.label ?? obj.name ?? ''),
+    kind: typeof obj.kind === 'string' ? obj.kind : null,
+    file: typeof obj.file === 'string' ? obj.file : null,
+    line: typeof obj.line === 'number' ? obj.line : null,
+    action: typeof obj.action === 'string' ? obj.action : null
+  }
+}
+
+function normalizeScreensState(raw: Record<string, unknown>): StateManagementData {
+  const rawStores = Array.isArray(raw.stores) ? (raw.stores as Record<string, unknown>[]) : []
+  const stores: StateStoreItem[] = rawStores.map((st) => ({
+    id: String(st.id ?? ''),
+    name: String(st.name ?? ''),
+    framework: typeof st.framework === 'string'
+      ? st.framework
+      : (typeof st.library === 'string' ? st.library : null),
+    kind: typeof st.kind === 'string' ? st.kind : null,
+    file: typeof st.file === 'string' ? st.file : null,
+    line: typeof st.line === 'number' ? st.line : null,
+    actions: Array.isArray(st.actions) ? st.actions.map(String) : [],
+    fields: Array.isArray(st.fields) ? st.fields.map(String) : undefined,
+    readers: Array.isArray(st.readers) ? st.readers.map(normalizeStateRW) : [],
+    writers: Array.isArray(st.writers) ? st.writers.map(normalizeStateRW) : [],
+    confidence: st.confidence as ViewConfidence | undefined
+  }))
+
+  const rawFlows = Array.isArray(raw.event_flows) ? (raw.event_flows as Record<string, unknown>[]) : []
+  const eventFlows: StateEventFlow[] = rawFlows.map((ef, idx) => {
+    const trigger = String(ef.trigger ?? ef.trigger_label ?? 'action')
+    const screenName = typeof ef.screen_name === 'string' ? ef.screen_name : null
+    return {
+      id: String(ef.id ?? `ev:${idx}`),
+      label: typeof ef.label === 'string'
+        ? ef.label
+        : (screenName ? `${screenName}: ${trigger}` : trigger),
+      trigger,
+      handler: typeof ef.handler === 'string'
+        ? ef.handler
+        : (typeof ef.handler_name === 'string' ? ef.handler_name : null),
+      state_store: typeof ef.state_store === 'string'
+        ? ef.state_store
+        : (typeof ef.state_name === 'string' ? ef.state_name : null),
+      state_mutation: typeof ef.state_mutation === 'string' ? ef.state_mutation : null,
+      api_call: typeof ef.api_call === 'string'
+        ? ef.api_call
+        : (typeof ef.api_label === 'string' ? ef.api_label : null),
+      rerender_target: typeof ef.rerender_target === 'string' ? ef.rerender_target : null,
+      file: typeof ef.file === 'string' ? ef.file : null,
+      line: typeof ef.line === 'number' ? ef.line : null,
+      confidence: ef.confidence as ViewConfidence | undefined
+    }
+  })
+
+  const rawStats = (raw.stats as Record<string, unknown> | undefined) ?? {}
+  const frameworks = Array.isArray(raw.frameworks)
+    ? raw.frameworks.map(String)
+    : [...new Set(stores.map((s) => s.framework).filter((fw): fw is string => Boolean(fw)))].sort()
+
+  return {
+    stores,
+    event_flows: eventFlows,
+    frameworks,
+    stats: {
+      total_stores: typeof rawStats.total_stores === 'number' ? rawStats.total_stores : stores.length,
+      total_readers: typeof rawStats.total_readers === 'number' ? rawStats.total_readers : undefined,
+      total_writers: typeof rawStats.total_writers === 'number' ? rawStats.total_writers : undefined,
+      total_event_flows: typeof rawStats.total_event_flows === 'number' ? rawStats.total_event_flows : eventFlows.length
+    },
+    confidence: raw.confidence as ViewConfidence | undefined,
+    evidence: normalizeEvidence(raw.evidence)
+  }
+}
+
+function normalizeScreensJourneys(raw: Record<string, unknown>): UserJourneysData {
+  const rawJourneys = Array.isArray(raw.journeys) ? (raw.journeys as Record<string, unknown>[]) : []
+  let totalSteps = 0
+  const journeys: UserJourneyItem[] = rawJourneys.map((j, idx) => {
+    const rawSteps = Array.isArray(j.steps) ? (j.steps as Record<string, unknown>[]) : []
+    const steps: UserJourneyStep[] = rawSteps.map((st, sIdx) => ({
+      order: typeof st.order === 'number' ? st.order : sIdx + 1,
+      kind: String(st.kind ?? 'action'),
+      id: typeof st.id === 'string' ? st.id : undefined,
+      label: String(st.label ?? ''),
+      detail: typeof st.detail === 'string' ? st.detail : null,
+      method: typeof st.method === 'string' ? st.method : null,
+      path: typeof st.path === 'string' ? st.path : null,
+      table: typeof st.table === 'string' ? st.table : null,
+      file: typeof st.file === 'string' ? st.file : null,
+      line: typeof st.line === 'number' ? st.line : null,
+      target_tab: typeof st.target_tab === 'string' ? st.target_tab : null,
+      confidence: st.confidence as ViewConfidence | undefined
+    }))
+    totalSteps += steps.length
+    const tables = Array.isArray(j.tables)
+      ? j.tables.map(String)
+      : (Array.isArray(j.tables_touched) ? j.tables_touched.map(String) : [])
+    const apis = Array.isArray(j.apis)
+      ? j.apis.map(String)
+      : steps.filter((st) => st.kind === 'api').map((st) => st.label)
+    return {
+      id: String(j.id ?? `journey:${idx}`),
+      name: String(j.name ?? ''),
+      screen_id: typeof j.screen_id === 'string' ? j.screen_id : null,
+      screen_name: typeof j.screen_name === 'string'
+        ? j.screen_name
+        : (typeof j.entry_screen === 'string' ? j.entry_screen : null),
+      framework: typeof j.framework === 'string' ? j.framework : null,
+      steps,
+      apis,
+      tables,
+      confidence: j.confidence as ViewConfidence | undefined
+    }
+  })
+
+  const rawStats = (raw.stats as Record<string, unknown> | undefined) ?? {}
+  return {
+    journeys,
+    stats: {
+      total_journeys: typeof rawStats.total_journeys === 'number' ? rawStats.total_journeys : journeys.length,
+      total_steps: typeof rawStats.total_steps === 'number' ? rawStats.total_steps : totalSteps,
+      apis_reached: typeof rawStats.apis_reached === 'number'
+        ? rawStats.apis_reached
+        : (typeof rawStats.apis_covered === 'number' ? rawStats.apis_covered : undefined),
+      tables_reached: typeof rawStats.tables_reached === 'number'
+        ? rawStats.tables_reached
+        : (typeof rawStats.tables_covered === 'number' ? rawStats.tables_covered : undefined)
+    },
+    confidence: raw.confidence as ViewConfidence | undefined,
+    evidence: normalizeEvidence(raw.evidence)
   }
 }

@@ -908,7 +908,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     installNexgraph({ graph: { ask, report } })
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
-      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp'
+      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Màn hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp'
     ])
     await userEvent.click(screen.getByRole('tab', { name: 'Cơ sở dữ liệu' }))
     expect(await screen.findByText('Chưa phát hiện bảng cơ sở dữ liệu trong dự án')).toBeInTheDocument()
@@ -1612,7 +1612,7 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     expect(featureTabs[0]).toBe('graph')
 
     // Ẩn tới khi chỉ còn 1 thẻ -> nút Ẩn của thẻ cuối bị vô hiệu hoá
-    for (const label of ['Ẩn Kiến trúc', 'Ẩn Kiến trúc C4', 'Ẩn API', 'Ẩn Tech stack', 'Ẩn Hạ tầng & Cấu hình', 'Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
+    for (const label of ['Ẩn Kiến trúc', 'Ẩn Kiến trúc C4', 'Ẩn API', 'Ẩn Tech stack', 'Ẩn Hạ tầng & Cấu hình', 'Ẩn Màn hình', 'Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
       await userEvent.click(within(dialog).getByRole('button', { name: label }))
     }
     expect(within(dialog).getByRole('button', { name: 'Ẩn Graph' })).toBeDisabled()
@@ -1620,5 +1620,26 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     // Đặt lại mặc định -> khôi phục đủ thẻ
     await userEvent.click(within(dialog).getByRole('button', { name: 'Đặt lại mặc định' }))
     expect(screen.getByRole('tab', { name: 'Tổng quan' })).toBeInTheDocument()
+  })
+
+  it('M3: chọn thẻ Màn hình gọi screens.bundle và hiển thị ScreensView', async () => {
+    const bundle = vi.fn(async () => ({
+      storyboard: {
+        screens: [{ id: 'scr:home', name: 'HomeScreen', route: '/home', framework: 'React Router', params: [], apis_called: [], states_used: ['useAuthStore'], file: 'src/HomeScreen.tsx', line: 10 }],
+        edges: [],
+        frameworks: ['React Router'],
+        confidence: 'EXTRACTED' as const
+      },
+      components: { tree: [], flat: [], total_loc: 0, total_components: 0 },
+      state: { stores: [], event_flows: [] },
+      journeys: { journeys: [] },
+      confidence: 'EXTRACTED' as const
+    }))
+    installNexgraph({ screens: { bundle } })
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Màn hình' }))
+    await waitFor(() => expect(bundle).toHaveBeenCalledWith('p1', 'vi'))
+    expect(await screen.findByRole('article', { name: 'HomeScreen' })).toBeInTheDocument()
   })
 })

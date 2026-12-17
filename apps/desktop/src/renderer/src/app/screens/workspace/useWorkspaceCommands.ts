@@ -241,6 +241,7 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.api', () => o.selectView('api'))
   useCommand('view.stack', () => o.selectView('stack'))
   useCommand('view.infra', () => o.selectView('infra'))
+  useCommand('view.screens', () => o.selectView('screens'))
   useCommand('view.map', () => o.selectView('map'))
   useCommand('view.flows', () => o.selectView('flows'))
   useCommand('view.database', () => o.selectView('database'))

@@ -153,6 +153,7 @@ export const COMMANDS: CommandDef[] = [
   { id: 'view.api', category: 'Xem', title: 'API' },
   { id: 'view.stack', category: 'Xem', title: 'Tech stack' },
   { id: 'view.infra', category: 'Xem', title: 'Hạ tầng & Cấu hình' },
+  { id: 'view.screens', category: 'Xem', title: 'Màn hình' },
   { id: 'view.map', category: 'Xem', title: 'Bản đồ' },
   { id: 'view.flows', category: 'Xem', title: 'Luồng' },
   { id: 'view.database', category: 'Xem', title: 'Cơ sở dữ liệu' },

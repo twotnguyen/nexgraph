@@ -122,6 +122,13 @@ const api: NexGraphApi = {
   infra: {
     get: (pid, lang) => call('infra:get', pid, lang)
   },
+  screens: {
+    bundle: (pid, lang) => call('screens:bundle', pid, lang),
+    storyboard: (pid, lang) => call('screens:storyboard', pid, lang),
+    components: (pid, lang) => call('screens:components', pid, lang),
+    state: (pid, lang) => call('screens:state', pid, lang),
+    journeys: (pid, lang) => call('screens:journeys', pid, lang)
+  },
   verify: {
     run: (pid, opts) => call('verify:run', pid, opts)
   },

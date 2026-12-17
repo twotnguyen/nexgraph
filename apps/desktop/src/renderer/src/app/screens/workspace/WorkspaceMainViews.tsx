@@ -13,6 +13,13 @@ import { ApiView, buildApiCsv, buildApiMarkdown, buildApiSvg, buildOpenApiYaml }
 import { C4View } from '../../../features/c4/C4View'
 import { TechStackView } from '../../../features/stack/TechStackView'
 import { InfraView } from '../../../features/infra/InfraView'
+import {
+  ScreensView,
+  buildScreensCsv,
+  buildScreensMarkdown,
+  buildScreensMermaid,
+  buildScreensSvg
+} from '../../../features/screens/ScreensView'
 import { FileView } from '../../../features/viewers/FileView'
 import { MarkdownPreview } from '../../../features/viewers/MarkdownPreview'
 import { MultiBufferView } from '../../../features/viewers/MultiBufferView'
@@ -178,6 +185,23 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       await window.nexgraph.exporter?.png?.(p.projectId, undefined, { mode: 'api', hiRes: true })
     }
   }
+  const handleScreensExport = async (
+    format: ViewExportFormat,
+    data: Parameters<typeof buildScreensMarkdown>[0]
+  ) => {
+    const safeName = (p.projectName || 'nexgraph-screens').replace(/[^a-zA-Z0-9_-]+/g, '-')
+    if (format === 'mermaid') {
+      triggerTextDownload(`${safeName}-screens.mmd`, buildScreensMermaid(data), 'text/plain;charset=utf-8')
+    } else if (format === 'markdown') {
+      triggerTextDownload(`${safeName}-screens.md`, buildScreensMarkdown(data), 'text/markdown;charset=utf-8')
+    } else if (format === 'csv') {
+      triggerTextDownload(`${safeName}-screens.csv`, buildScreensCsv(data), 'text/csv;charset=utf-8')
+    } else if (format === 'svg') {
+      triggerTextDownload(`${safeName}-screens.svg`, buildScreensSvg(data), 'image/svg+xml;charset=utf-8')
+    } else if (format === 'png') {
+      await window.nexgraph.exporter?.png?.(p.projectId, undefined, { mode: 'screens', hiRes: true })
+    }
+  }
   return (
     <>
       {p.tab === 'overview' && (
@@ -274,6 +298,22 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           onAskDraw={p.onAskDrawView}
           onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
           onCrossLink={p.onCrossLink}
+          onReindex={p.onReindex}
+        />
+      )}
+      {p.tab === 'screens' && (
+        <ScreensView
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          loadBundle={(pid) => window.nexgraph.screens.bundle(pid, getLocale())}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onExport={handleScreensExport}
           onReindex={p.onReindex}
         />
       )}

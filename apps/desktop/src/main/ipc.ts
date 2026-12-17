@@ -23,6 +23,7 @@ import { registerIntegrationsIpc } from './features/integrations/ipc'
 import { registerLspIpc, stopLanguageServers, stopLanguageServersOwnedBy } from './features/lsp/ipc'
 import { registerOverviewIpc } from './features/overview/ipc'
 import { registerProjectsIpc } from './features/projects/ipc'
+import { registerScreensIpc } from './features/screens/ipc'
 import { registerSemanticIpc } from './features/semantic/ipc'
 import { registerStackIpc } from './features/stack/ipc'
 import { registerWorkspaceIpc } from './features/workspace/ipc'
@@ -107,5 +108,6 @@ export function registerIpc(
   registerC4Ipc(ctx)
   registerStackIpc(ctx)
   registerInfraIpc(ctx)
+  registerScreensIpc(ctx)
   return { approveProjectPath: ctx.approveProjectPath }
 }

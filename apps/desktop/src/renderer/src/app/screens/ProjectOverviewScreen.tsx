@@ -147,6 +147,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   useCommand('view.api', () => onOpenWorkspace('api'))
   useCommand('view.stack', () => onOpenWorkspace('stack'))
   useCommand('view.infra', () => onOpenWorkspace('infra'))
+  useCommand('view.screens', () => onOpenWorkspace('screens'))
   useCommand('view.map', () => onOpenWorkspace('map'))
   useCommand('view.flows', () => onOpenWorkspace('flows'))
   useCommand('view.database', () => onOpenWorkspace('database'))
@@ -250,6 +251,7 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
         <Card title={vi.workspace.apiTab} icon="api" tone={VIEW_TONE.api} desc={vi.overview.apiDesc} onClick={() => onOpenWorkspace('api')} />
         <Card title={vi.workspace.stackTab} icon="stack" tone={VIEW_TONE.stack} desc={vi.overview.stackDesc} onClick={() => onOpenWorkspace('stack')} />
         <Card title={vi.workspace.infraTab} icon="infra" tone={VIEW_TONE.infra} desc={vi.overview.infraDesc} onClick={() => onOpenWorkspace('infra')} />
+        <Card title={vi.workspace.screensTab} icon="screens" tone={VIEW_TONE.screens} desc={vi.overview.screensDesc} onClick={() => onOpenWorkspace('screens')} />
         <Card title={vi.workspace.mapTab} icon="map" tone={VIEW_TONE.map} desc={vi.overview.mapDesc} onClick={() => onOpenWorkspace('map')} />
         <Card title={vi.workspace.flowsTab} icon="flows" tone={VIEW_TONE.flows} desc={vi.overview.flowsDesc} onClick={() => onOpenWorkspace('flows')} />
         <Card
