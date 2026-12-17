@@ -73,6 +73,7 @@ export function attachConflictWidgets(editor: monaco.editor.IStandaloneCodeEdito
             position: { lineNumber: block.startLine, column: 1 },
             preference: [monaco.editor.ContentWidgetPositionPreference.ABOVE]
           }),
+          allowEditorOverflow: true,
           suppressMouseDown: false
         })
       }

@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.analysis.verify.runner import run_verify
@@ -21,7 +21,19 @@ class LspDiagnosticBody(BaseModel):
     severity: Literal["error", "warning", "info", "hint"] = "error"
     message: str = Field(max_length=4000)
     source: str | None = Field(default=None, max_length=128)
-    code: str | None = Field(default=None, max_length=128)
+    code: str | int | None = Field(default=None)
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def _normalize_code(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError("Input should be a valid string or integer")
+        text = str(value)
+        if len(text) > 128:
+            raise ValueError("String should have at most 128 characters")
+        return text
 
 
 class VerifyBody(BaseModel):

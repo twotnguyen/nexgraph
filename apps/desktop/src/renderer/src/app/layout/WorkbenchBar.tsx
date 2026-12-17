@@ -4,12 +4,16 @@ import { Icon, type IconName, Logo } from '../../shared/ui/icons'
 import { PopoverMenu, type MenuItem } from '../../shared/ui/PopoverMenu'
 import { NotificationCenter } from '../../shared/ui/NotificationCenter'
 import { runCommand } from '../../shared/lib/commands'
+import { useEditorPrefs } from '../../shared/lib/editorPrefs'
 import { THEMES, observeTheme, useTheme, useThemeId } from '../../shared/lib/useTheme'
 import { ThemePickerHost, openThemePicker } from './ThemePicker'
 
-const action = (label: string, id: string, icon: IconName = 'check'): MenuItem => ({ label, icon, onSelect: () => { runCommand(id) } })
+const action = (label: string, id: string, icon: IconName, checked?: boolean): MenuItem => ({
+  label, icon, checked, onSelect: () => { runCommand(id) }
+})
 /** Dãy nút kiểu Wu ở đầu vùng editor: mỗi nút là một nhóm lệnh đã đăng ký sẵn. */
 export function QuickActionBar() {
+  const prefs = useEditorPrefs()
   const groups: { label: string; icon: IconName; items: MenuItem[] }[] = [
     { label: tr('Tìm kiếm nhanh'), icon: 'search', items: [
       action(tr('Tìm và mở tệp'), 'file_finder.toggle', 'search'),
@@ -22,15 +26,15 @@ export function QuickActionBar() {
       action(tr('Chọn tất cả lần xuất hiện'), 'editor.select_all_occurrences', 'pencil')
     ] },
     { label: tr('Điều khiển trình soạn thảo'), icon: 'sliders', items: [
-      action(tr('Bật/tắt số dòng'), 'editor.toggle_line_numbers'),
-      action(tr('Bật/tắt xuống dòng mềm'), 'editor.toggle_soft_wrap'),
-      action(tr('Bật/tắt bản đồ thu nhỏ'), 'editor.toggle_minimap'),
-      action(tr('Bật/tắt khoảng trắng'), 'editor.toggle_whitespace'),
-      action(tr('Bật/tắt cuộn dính'), 'editor.toggle_sticky_scroll'),
-      action(tr('Bật/tắt thanh điều hướng'), 'editor.toggle_breadcrumbs'),
-      action(tr('Bật/tắt gợi ý trong dòng'), 'editor.toggle_inlay_hints'),
-      action(tr('Bật/tắt tô sáng ngữ nghĩa'), 'editor.toggle_semantic_highlights'),
-      action(tr('Bật/tắt Code Lens'), 'editor.toggle_code_lens'),
+      action(tr('Bật/tắt số dòng'), 'editor.toggle_line_numbers', 'sliders', prefs.lineNumbers),
+      action(tr('Bật/tắt xuống dòng mềm'), 'editor.toggle_soft_wrap', 'sliders', prefs.wordWrap === 'on'),
+      action(tr('Bật/tắt bản đồ thu nhỏ'), 'editor.toggle_minimap', 'sliders', prefs.minimap),
+      action(tr('Bật/tắt khoảng trắng'), 'editor.toggle_whitespace', 'sliders', prefs.renderWhitespace !== 'none'),
+      action(tr('Bật/tắt cuộn dính'), 'editor.toggle_sticky_scroll', 'sliders', prefs.stickyScroll),
+      action(tr('Bật/tắt thanh điều hướng'), 'editor.toggle_breadcrumbs', 'sliders', prefs.breadcrumbs),
+      action(tr('Bật/tắt gợi ý trong dòng'), 'editor.toggle_inlay_hints', 'sliders', prefs.inlayHints),
+      action(tr('Bật/tắt tô sáng ngữ nghĩa'), 'editor.toggle_semantic_highlights', 'sliders', prefs.semanticHighlighting),
+      action(tr('Bật/tắt Code Lens'), 'editor.toggle_code_lens', 'sliders', prefs.codeLens),
     ] },
     { label: tr('Chẩn đoán'), icon: 'bug', items: [
       action(tr('Hiện lỗi trong dự án'), 'editor.diagnostics', 'bug'),

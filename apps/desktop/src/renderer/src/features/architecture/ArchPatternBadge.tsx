@@ -132,20 +132,22 @@ export function ArchPatternBadge({ pattern, onOpenArch, onAskNex }: ArchPatternB
             </section>
           )}
 
-          <footer className="arch-pattern-actions">
-            {onOpenArch && (
-              <button type="button" className="arch-primary" onClick={() => { setOpen(false); onOpenArch() }}>
-                <Icon name="arch" size={14} />
-                <span>{tr('Mở bản đồ Kiến trúc')}</span>
-              </button>
-            )}
-            {onAskNex && (
-              <button type="button" onClick={() => { setOpen(false); onAskNex(buildArchAskPrompt(pattern)) }}>
-                <Icon name="spark" size={14} />
-                <span>{tr('Hỏi Nex về kiến trúc')}</span>
-              </button>
-            )}
-          </footer>
+          {(onOpenArch || onAskNex) && (
+            <footer className="arch-pattern-actions">
+              {onOpenArch && (
+                <button type="button" className="arch-primary" onClick={() => { setOpen(false); onOpenArch() }}>
+                  <Icon name="arch" size={14} />
+                  <span>{tr('Mở bản đồ Kiến trúc')}</span>
+                </button>
+              )}
+              {onAskNex && (
+                <button type="button" onClick={() => { setOpen(false); onAskNex(buildArchAskPrompt(pattern)) }}>
+                  <Icon name="spark" size={14} />
+                  <span>{tr('Hỏi Nex về kiến trúc')}</span>
+                </button>
+              )}
+            </footer>
+          )}
         </div>
       )}
     </div>

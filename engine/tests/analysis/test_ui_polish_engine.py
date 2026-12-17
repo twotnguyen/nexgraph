@@ -213,5 +213,16 @@ def test_pipeline_html_pages_include_all_communities_and_vi_callflow(tmp_path: P
         assert "Graph Build" not in callflow_html
         assert "Serving API" not in callflow_html
         assert "graphify" not in re.sub(r"<script\b.*?</script>", "", callflow_html, flags=re.S | re.I).lower()
+
+        # P2-06: nhãn cạnh Mermaid tối có nền pill #1e293b + chữ sáng #e5e7eb + viền mảnh và không phóng lố 1.4x lúc mở.
+        assert '"edgeLabelBackground": "#1e293b"' in callflow_html
+        assert "edgeLabelBackground: '#1e293b'" in callflow_html
+        assert "html .mermaid svg .edgeLabel rect" in callflow_html
+        assert "fill: #1e293b !important" in callflow_html
+        assert "fill: #e5e7eb !important" in callflow_html
+        assert "stroke: none !important" in callflow_html
+        assert "container.dataset.nxFitV2 = '1'" in callflow_html
+        assert "clamp(Math.min(1, scaleX, scaleY), 0.15, 1)" in callflow_html
+        assert "clamp((viewport.clientWidth - 48) / rawWidth, 0.25, 1.4)" not in callflow_html
     finally:
         store.conn.close()

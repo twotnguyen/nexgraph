@@ -3,16 +3,19 @@ import { flowTable, sampleDfd, sampleDfdLevel0, sampleDfdLevel2 } from './flowFi
 import {
   buildDfdView,
   DFD_ENTRY_CAP,
+  DFD_FLOW_GAP,
   DFD_PADDING,
   DFD_PROCESS_BOX,
   DFD_PROCESS_CAP,
   DFD_STORE_BOX,
+  edgeLabelText,
   edgeRuns,
   isDatabaseStore,
   layoutDfd,
   processSourceLabel,
   processTitle,
-  storeTitle
+  storeTitle,
+  type DfdEdgeGeom
 } from './dfdView'
 
 const ALL = (names: string[]) => new Set(names.map((n) => `db:public.${n}`))
@@ -174,11 +177,11 @@ describe('layoutDfd', () => {
     if (!proc || !store) throw new Error('thiếu hộp')
     const write = layout.edges.find((e) => e.edge.id === 'proc:block:api>db:public.orders:write')
     const read = layout.edges.find((e) => e.edge.id === 'proc:block:api>db:public.orders:read')
-    // Cặp này có hai đường nên lệch ±6px quanh tâm hộp: đường ghi (đầu tiên) lệch lên, đường đọc lệch xuống.
-    expect(write?.path.startsWith(`M ${proc.x + proc.w} ${proc.y + proc.h / 2 - 6} `)).toBe(true)
-    expect(write?.path.endsWith(` ${store.x} ${store.y + store.h / 2 - 6}`)).toBe(true)
-    expect(read?.path.startsWith(`M ${store.x} ${store.y + store.h / 2 + 6} `)).toBe(true)
-    expect(read?.path.endsWith(` ${proc.x + proc.w} ${proc.y + proc.h / 2 + 6}`)).toBe(true)
+    // Cặp này có hai đường nên lệch ±8px quanh tâm hộp: đường ghi (đầu tiên) lệch lên, đường đọc lệch xuống.
+    expect(write?.path.startsWith(`M ${proc.x + proc.w} ${proc.y + proc.h / 2 - 8} `)).toBe(true)
+    expect(write?.path.endsWith(` ${store.x} ${store.y + store.h / 2 - 8}`)).toBe(true)
+    expect(read?.path.startsWith(`M ${store.x} ${store.y + store.h / 2 + 8} `)).toBe(true)
+    expect(read?.path.endsWith(` ${proc.x + proc.w} ${proc.y + proc.h / 2 + 8}`)).toBe(true)
   })
 
   it('cặp tiến trình–kho vừa đọc vừa ghi tách hai đường song song để thấy cả hai mũi tên', () => {
@@ -206,5 +209,206 @@ describe('layoutDfd', () => {
     expect(empty.processes).toEqual([])
     expect(empty.width).toBeGreaterThan(0)
     expect(empty.height).toBeGreaterThan(0)
+  })
+
+  function parseCubic(path: string): [number, number, number, number, number, number, number, number] {
+    const nums = path.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+    if (nums.length !== 8) throw new Error(`không đọc được đường cong: ${path}`)
+    return nums as [number, number, number, number, number, number, number, number]
+  }
+
+  function pointOnCubic(c: [number, number, number, number, number, number, number, number], t: number): { x: number; y: number } {
+    const u = 1 - t
+    return {
+      x: u ** 3 * c[0] + 3 * u ** 2 * t * c[2] + 3 * u * t ** 2 * c[4] + t ** 3 * c[6],
+      y: u ** 3 * c[1] + 3 * u ** 2 * t * c[3] + 3 * u * t ** 2 * c[5] + t ** 3 * c[7]
+    }
+  }
+
+  function badgesOverlap(a: DfdEdgeGeom, b: DfdEdgeGeom): boolean {
+    const ox = Math.min(a.labelX + a.labelW / 2, b.labelX + b.labelW / 2) - Math.max(a.labelX - a.labelW / 2, b.labelX - b.labelW / 2)
+    const oy = Math.min(a.labelY + a.labelH / 2, b.labelY + b.labelH / 2) - Math.max(a.labelY - a.labelH / 2, b.labelY - b.labelH / 2)
+    return ox > 0 && oy > 0
+  }
+
+  it('DFD mức 0 tách cặp mũi tên đọc–ghi ngược chiều đủ xa để mũi tên đọc không cắt ngang cụm nhãn ghi', () => {
+    const base = sampleDfdLevel0()
+    const level0 = sampleDfdLevel0({
+      flows: [
+        { ...base.flows[0], ops: ['R'], weak: true },
+        { ...base.flows[1], ops: ['C', 'U', 'D', 'W'], weak: true }
+      ]
+    })
+    const out = layoutDfd(buildDfdView(level0, { visibleTableIds: new Set() }))
+    const read = out.edges.find((e) => e.edge.direction === 'read')
+    const write = out.edges.find((e) => e.edge.direction === 'write')
+    if (!read || !write) throw new Error('thiếu cặp cạnh mức 0')
+    expect(edgeLabelText(read.edge)).toBe('R ~')
+    expect(edgeLabelText(write.edge)).toBe('C U D W ~')
+
+    const readCurve = parseCubic(read.path)
+    const writeCurve = parseCubic(write.path)
+    const readMid = pointOnCubic(readCurve, 0.5)
+    const writeMid = pointOnCubic(writeCurve, 0.5)
+    expect(Math.abs(writeMid.y - readMid.y)).toBeGreaterThanOrEqual(30)
+    expect(badgesOverlap(read, write)).toBe(false)
+
+    // Không có điểm nào trên đường đọc cắt qua khung nhãn của đường ghi (và ngược lại).
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40
+      const pr = pointOnCubic(readCurve, t)
+      const inWriteBadge =
+        pr.x >= write.labelX - write.labelW / 2 &&
+        pr.x <= write.labelX + write.labelW / 2 &&
+        pr.y >= write.labelY - write.labelH / 2 &&
+        pr.y <= write.labelY + write.labelH / 2
+      expect(inWriteBadge).toBe(false)
+      const pw = pointOnCubic(writeCurve, t)
+      const inReadBadge =
+        pw.x >= read.labelX - read.labelW / 2 &&
+        pw.x <= read.labelX + read.labelW / 2 &&
+        pw.y >= read.labelY - read.labelH / 2 &&
+        pw.y <= read.labelY + read.labelH / 2
+      expect(inReadBadge).toBe(false)
+    }
+
+    const procRight = out.processes[0].x + out.processes[0].w
+    const storeLeft = out.stores[0].x
+    expect(storeLeft - procRight).toBe(DFD_FLOW_GAP)
+    for (const edge of [read, write]) {
+      expect(edge.labelX - edge.labelW / 2).toBeGreaterThanOrEqual(procRight + 14)
+      expect(edge.labelX + edge.labelW / 2).toBeLessThanOrEqual(storeLeft - 14)
+      expect(edge.labelY - edge.labelH / 2).toBeGreaterThan(0)
+      expect(edge.labelY + edge.labelH / 2).toBeLessThan(out.height)
+    }
+  })
+
+  it('DFD mức 1 dày đặc (12 tiến trình × 18 kho, nhiều cạnh hội tụ) không có hai nhãn CRUD nào chồng đè lên nhau', () => {
+    const processes = Array.from({ length: 12 }, (_, i) => ({
+      id: `proc:mod:${i}`,
+      label: `module-${i}`,
+      source: 'module' as const,
+      flows: 20 - i,
+      tables: 4,
+      kinds: ['route' as const],
+      file: null,
+      line: null
+    }))
+    const stores = Array.from({ length: 18 }, (_, i) => flowTable(`table_${i}`))
+    const flows = []
+    for (let p = 0; p < processes.length; p++) {
+      // Mỗi tiến trình nối tới 3–4 kho lân cận và cả 2 kho trung tâm (table_3, table_7) để tạo điểm hội tụ dày như dự án thật.
+      const targets = [...new Set([p % 18, (p + 1) % 18, (p + 2) % 18, p < 6 ? 3 : 7])]
+      for (const s of targets) {
+        flows.push({
+          id: `${processes[p].id}>${stores[s].id}:read`,
+          process: processes[p].id,
+          store: stores[s].id,
+          direction: 'read' as const,
+          flows: 3,
+          ops: ['R' as const],
+          ref_count: 2,
+          refs: [],
+          weak: (p + s) % 2 === 0
+        })
+        if ((p + s) % 3 === 0) {
+          flows.push({
+            id: `${processes[p].id}>${stores[s].id}:write`,
+            process: processes[p].id,
+            store: stores[s].id,
+            direction: 'write' as const,
+            flows: 2,
+            ops: (s % 2 === 0 ? ['C', 'U', 'W'] : ['C', 'U', 'D', 'W']) as ('C' | 'U' | 'D' | 'W')[],
+            ref_count: 2,
+            refs: [],
+            weak: true
+          })
+        }
+      }
+    }
+    const dense = sampleDfd({
+      processes,
+      stores,
+      entries: processes.map((p) => ({ from: 'ext:route', to: p.id, flows: p.flows })),
+      externals: [{ id: 'ext:route', kind: 'route', flows: 100, inferred: true }],
+      flows
+    })
+    const view = buildDfdView(dense, { visibleTableIds: new Set(stores.map((s) => s.id)) })
+    const out = layoutDfd(view)
+    expect(out.edges.length).toBeGreaterThanOrEqual(50)
+
+    const procRight = out.processes[0].x + out.processes[0].w
+    const storeLeft = out.stores[0].x
+    for (const edge of out.edges) {
+      expect(edge.labelX - edge.labelW / 2).toBeGreaterThan(procRight)
+      expect(edge.labelX + edge.labelW / 2).toBeLessThan(storeLeft)
+      expect(edge.labelY - edge.labelH / 2).toBeGreaterThanOrEqual(0)
+      expect(edge.labelY + edge.labelH / 2).toBeLessThanOrEqual(out.height)
+    }
+
+    let overlaps = 0
+    for (let i = 0; i < out.edges.length; i++) {
+      for (let j = i + 1; j < out.edges.length; j++) {
+        if (badgesOverlap(out.edges[i], out.edges[j])) overlaps += 1
+      }
+    }
+    expect(overlaps).toBe(0)
+  })
+
+  it('DFD mức 2 hội tụ 16 điểm vào về 2 kho dữ liệu không làm chồng nhãn cạnh', () => {
+    const stores = [flowTable('product_variant'), flowTable('product_image')]
+    const processes = Array.from({ length: 16 }, (_, i) => ({
+      id: `proc:entry:${i}`,
+      label: `handler_${i}`,
+      source: 'entry' as const,
+      flows: 1,
+      tables: 2,
+      kinds: ['route' as const],
+      file: 'src/variants.controller.ts',
+      line: i + 1
+    }))
+    const flows = processes.flatMap((p, i) => [
+      {
+        id: `${p.id}>${stores[0].id}:read`,
+        process: p.id,
+        store: stores[0].id,
+        direction: 'read' as const,
+        flows: 1,
+        ops: ['R' as const],
+        ref_count: 1,
+        refs: [],
+        weak: i % 2 === 0
+      },
+      ...(i % 2 === 0
+        ? [
+            {
+              id: `${p.id}>${stores[1].id}:write`,
+              process: p.id,
+              store: stores[1].id,
+              direction: 'write' as const,
+              flows: 1,
+              ops: ['C' as const, 'U' as const],
+              ref_count: 1,
+              refs: [],
+              weak: false
+            }
+          ]
+        : [])
+    ])
+    const level2 = sampleDfdLevel2({
+      processes,
+      stores,
+      entries: processes.map((p) => ({ from: 'ext:route', to: p.id, flows: 1 })),
+      flows
+    })
+    const out = layoutDfd(buildDfdView(level2, { visibleTableIds: new Set(stores.map((s) => s.id)) }))
+    expect(out.edges).toHaveLength(24)
+    let overlaps = 0
+    for (let i = 0; i < out.edges.length; i++) {
+      for (let j = i + 1; j < out.edges.length; j++) {
+        if (badgesOverlap(out.edges[i], out.edges[j])) overlaps += 1
+      }
+    }
+    expect(overlaps).toBe(0)
   })
 })

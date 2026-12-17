@@ -242,6 +242,10 @@ describe('ReportView', () => {
     const healthRegion = await screen.findByRole('region', { name: 'Điểm sức khoẻ kiến trúc' })
     expect(healthRegion).toHaveTextContent('82/100')
     expect(healthRegion).toHaveTextContent('(B)')
+    expect(healthRegion).toHaveTextContent('5 chiều')
+    expect(healthRegion).toHaveTextContent('Nâng cấp')
+    expect(healthRegion.querySelector('.health-score-badge')).toHaveAttribute('title', expect.stringContaining('5 chiều'))
+    expect(screen.getByText(/Điểm cô lập ở Báo cáo chỉ đếm nút tách rời hoàn toàn/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'src/order.ts:15' }))
     expect(onOpenCode).toHaveBeenCalledWith('src/order.ts', 15)
 

@@ -188,4 +188,16 @@ describe('DfdMode: mức DFD', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('engine lỗi')
     expect(props.onLevelChange).not.toHaveBeenCalled()
   })
+
+  it('vẽ toàn bộ đường cong cạnh trước lớp thẻ nhãn CRUD để đường sau không cắt đè lên nhãn trước', async () => {
+    mount(sampleDfd())
+    const svg = await screen.findByRole('group', { name: /2 tiến trình, 3 kho dữ liệu/ })
+    const paths = [...svg.querySelectorAll('.db-dfd-edge-path')]
+    const badges = [...svg.querySelectorAll('.db-dfd-edge')]
+    expect(paths.length).toBeGreaterThan(1)
+    expect(badges).toHaveLength(paths.length)
+    const lastPath = paths[paths.length - 1]
+    const firstBadge = badges[0]
+    expect(lastPath.compareDocumentPosition(firstBadge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 })

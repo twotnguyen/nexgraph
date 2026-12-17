@@ -13,11 +13,15 @@ export function useChanges(projectId: string): {
   changes: Changes | null
   loading: boolean
   error: Message | null
+  callResolutionRate: number | null
+  unresolvedRefCount: number | null
   reload: () => void
 } {
   const [changes, setChanges] = useState<Changes | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Message | null>(null)
+  const [callResolutionRate, setCallResolutionRate] = useState<number | null>(null)
+  const [unresolvedRefCount, setUnresolvedRefCount] = useState<number | null>(null)
   const latest = useRef(0)
 
   const load = useCallback(
@@ -37,12 +41,26 @@ export function useChanges(projectId: string): {
         .finally(() => {
           if (mine === latest.current) setLoading(false)
         })
+      const statsCall = window.nexgraph.graph.stats?.(projectId)
+      if (statsCall) {
+        statsCall
+          .then((stats) => {
+            if (mine !== latest.current) return
+            setCallResolutionRate(stats.call_resolution_rate ?? null)
+            setUnresolvedRefCount(stats.unresolved_ref_count ?? null)
+          })
+          .catch(() => {
+            // Số liệu phân giải lời gọi là bổ trợ; lỗi stats không làm hỏng danh sách thay đổi chính.
+          })
+      }
     },
     [projectId]
   )
 
   useEffect(() => {
     setChanges(null)
+    setCallResolutionRate(null)
+    setUnresolvedRefCount(null)
     load()
     let timer: ReturnType<typeof setTimeout> | null = null
     const off = window.nexgraph.index.onEvent((e) => {
@@ -59,5 +77,5 @@ export function useChanges(projectId: string): {
     }
   }, [projectId, load])
 
-  return { changes, loading, error, reload: () => load() }
+  return { changes, loading, error, callResolutionRate, unresolvedRefCount, reload: () => load() }
 }

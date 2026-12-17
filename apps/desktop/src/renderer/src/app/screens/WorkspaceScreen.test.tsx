@@ -1526,4 +1526,19 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     await userEvent.click(signBtn)
     await waitFor(() => expect(paths).toHaveBeenCalledWith('p1', [fromNode.id, toNode.id], { maxHops: 6, directed: false }))
   })
+
+  it('nối tỷ lệ phân giải lời gọi và số chưa phân giải từ graph.stats xuống ChangesPanel', async () => {
+    installNexgraph({
+      graph: {
+        stats: vi.fn(async () => ({
+          files: 12, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 4,
+          call_resolution_rate: 0.96, unresolved_ref_count: 4
+        }))
+      }
+    })
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+    await userEvent.click(screen.getByRole('button', { name: 'Vùng ảnh hưởng' }))
+    const panel = await screen.findByRole('complementary', { name: 'Vùng ảnh hưởng' })
+    expect(await within(panel).findByText(/Tỷ lệ phân giải lời gọi: 96% · 4 chưa phân giải/)).toBeInTheDocument()
+  })
 })

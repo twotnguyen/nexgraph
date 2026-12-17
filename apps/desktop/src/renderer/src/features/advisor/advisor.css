@@ -448,6 +448,13 @@
   font-size: 11.5px;
 }
 
+.advisor-view .adv-health-scope-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+
 /* ---------- Filters ---------- */
 .advisor-view .adv-filter-bar {
   display: flex;

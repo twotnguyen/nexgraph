@@ -156,13 +156,20 @@ describe('MapView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Chưa lập chỉ mục')
   })
 
-  it('Wave 3: nút Thứ tự đọc Topo mở bảng topo với đúng projectId', async () => {
+  it('Wave 3: nút Thứ tự đọc Topo mở bảng topo với đúng projectId và đóng lại khi bấm ×', async () => {
     const { api } = setup()
     await screen.findByText('Hiện 3 nút cho 1.200 tệp')
     expect(api.graph.topoOrder).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('button', { name: 'Thứ tự đọc Topo' }))
+    const toggle = screen.getByRole('button', { name: 'Thứ tự đọc Topo' })
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
     expect(await screen.findByText('Chưa có nút để sắp xếp thứ tự đọc.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Thứ tự đọc Topo' })).toHaveClass('topo-panel')
     expect(api.graph.topoOrder).toHaveBeenCalledWith('p1', 'execution', 200)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Đóng thứ tự đọc Topo' }))
+    expect(screen.queryByRole('region', { name: 'Thứ tự đọc Topo' })).not.toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('đổi ngôn ngữ áp dụng ngay cho breadcrumb gốc và tiêu đề bằng chứng đang mở', async () => {

@@ -35,6 +35,10 @@ const QUIT_SHUTDOWN_TIMEOUT_MS = 8_000
 
 // Scheme `nxpage://` phải đăng ký trước khi app sẵn sàng (SRI/CORS của trang Graphify cần secure).
 registerGraphPageScheme()
+if (process.platform === 'darwin') {
+  // P2-02: ngăn AppKit tự chèn mục "Enter Full Screen" vào menu View trước khi cửa sổ/menu khởi tạo.
+  try { electron.systemPreferences?.registerDefaults?.({ NSFullScreenMenuItemEverywhere: false }) } catch { /* bỏ qua trên mock */ }
+}
 
 // Kiểm bản cài dùng kho tài khoản riêng, không đọc/ghi cấu hình AI thật của người dùng.
 if (process.env.NEXGRAPH_USER_DATA_DIR) {

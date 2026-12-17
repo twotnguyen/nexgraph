@@ -59,11 +59,71 @@ describe('template menu hệ thống', () => {
 
   it('bản dev có Tải lại/DevTools, bản đóng gói thì không', () => {
     const dev = roles(menu(build({ isPackaged: false }), 'Xem'))
-    expect(dev).toEqual(expect.arrayContaining(['reload', 'toggleDevTools', 'resetZoom', 'zoomIn', 'zoomOut', 'togglefullscreen']))
+    expect(dev).toEqual(expect.arrayContaining(['reload', 'toggleDevTools', 'resetZoom', 'zoomIn', 'zoomOut']))
+    // macOS không dùng role `togglefullscreen` (tránh bug Electron #52821 nhân đôi mục 🌐F + ⌃⌘F).
+    expect(dev).not.toContain('togglefullscreen')
     const packaged = roles(menu(build({ isPackaged: true }), 'Xem'))
     expect(packaged).not.toContain('reload')
     expect(packaged).not.toContain('toggleDevTools')
     expect(packaged).toEqual(expect.arrayContaining(['resetZoom', 'zoomIn', 'zoomOut']))
+    // Windows/Linux vẫn dùng role chuẩn `togglefullscreen` (F11).
+    expect(roles(menu(build({ platform: 'win32', isPackaged: true }), 'Xem'))).toContain('togglefullscreen')
+  })
+
+  it('P2-02: menu Xem gỡ view.tree, thêm Cơ sở dữ liệu & Nâng cấp, đồng bộ nhãn với Command Palette', () => {
+    const send = vi.fn()
+    const viView = menu(build({ locale: 'vi', send }), 'Xem').submenu ?? []
+    const viLabels = viView.map((item) => item.label).filter((label): label is string => Boolean(label))
+    expect(viLabels).not.toContain('Cây')
+    expect(viLabels).not.toContain('Đồ thị')
+    expect(viLabels).not.toContain('Phóng to khung')
+    expect(viLabels).not.toContain('Bố cục căn giữa')
+    expect(viLabels).toEqual(expect.arrayContaining([
+      'Kiến trúc', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp',
+      'Phóng to cửa sổ đang chọn', 'Bố cục giữa'
+    ]))
+
+    const databaseItem = viView.find((item) => item.label === 'Cơ sở dữ liệu')
+    const upgradesItem = viView.find((item) => item.label === 'Nâng cấp')
+    expect(databaseItem?.click).toBeTypeOf('function')
+    expect(upgradesItem?.click).toBeTypeOf('function')
+    databaseItem?.click?.({} as never, undefined as never, undefined as never)
+    upgradesItem?.click?.({} as never, undefined as never, undefined as never)
+    expect(send).toHaveBeenNthCalledWith(1, 'view.database')
+    expect(send).toHaveBeenNthCalledWith(2, 'view.upgrades')
+
+    const enView = menu(build({ locale: 'en' }), 'View').submenu ?? []
+    const enLabels = enView.map((item) => item.label).filter((label): label is string => Boolean(label))
+    expect(enLabels).not.toContain('Tree')
+    expect(enLabels).not.toContain('Zoom Pane')
+    expect(enLabels).toEqual(expect.arrayContaining([
+      'Architecture', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'Upgrades',
+      'Zoom Selected Pane', 'Centered Layout'
+    ]))
+  })
+
+  it('P2-02: menu Xem chỉ có đúng 1 mục Bật/tắt toàn màn hình trên cả macOS và Windows', () => {
+    const macView = menu(build({ platform: 'darwin', locale: 'vi' }), 'Xem').submenu ?? []
+    const macFs = macView.filter((item) => item.label === 'Bật/tắt toàn màn hình' || item.role === 'togglefullscreen')
+    expect(macFs).toHaveLength(1)
+    expect(macFs[0].role).toBeUndefined()
+    expect(macFs[0].accelerator).toBe('Control+Command+F')
+
+    let full = false
+    const fakeWin = {
+      isDestroyed: () => false,
+      isFullScreen: () => full,
+      setFullScreen: vi.fn((next: boolean) => { full = next })
+    }
+    macFs[0].click?.({} as never, fakeWin as never, undefined as never)
+    expect(fakeWin.setFullScreen).toHaveBeenCalledWith(true)
+    macFs[0].click?.({} as never, fakeWin as never, undefined as never)
+    expect(fakeWin.setFullScreen).toHaveBeenLastCalledWith(false)
+
+    const winView = menu(build({ platform: 'win32', locale: 'en' }), 'View').submenu ?? []
+    const winFs = winView.filter((item) => item.label === 'Toggle Full Screen' || item.role === 'togglefullscreen')
+    expect(winFs).toHaveLength(1)
+    expect(winFs[0].role).toBe('togglefullscreen')
   })
 
   it('Windows/Linux: không có menu ứng dụng, vẫn có menu cửa sổ và Help', () => {

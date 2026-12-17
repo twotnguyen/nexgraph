@@ -10,12 +10,14 @@
 .git-section > header:is(:hover, :focus-within) .git-link, .git-link:focus-visible { opacity: 1; pointer-events: auto; }
 .git-link:hover { background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text); }
 .git-section ul { margin: 0; padding: 0; list-style: none; }
-.git-row { display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 6px 0 0; }
+.git-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 24px; padding: 0 6px 0 0; }
 .git-row:hover { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
-.git-file { display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; height: 24px; min-height: 0; padding: 0 0 0 12px; border: 0; border-radius: 0; background: transparent; color: var(--color-text); text-align: left; }
-.git-name { flex: none; white-space: nowrap; }
+.git-file { display: flex; flex: 1; min-width: 0; overflow: hidden; align-items: center; gap: 6px; height: 24px; min-height: 0; padding: 0 0 0 12px; border: 0; border-radius: 0; background: transparent; color: var(--color-text); text-align: left; }
+.git-file .file-type-icon { flex: none; }
+.git-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-name:last-child { flex: 1 1 0; }
 .git-name[data-status='D'] { text-decoration: line-through; color: var(--color-muted); }
-.git-dir { flex: 1; min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.git-dir { flex: 1 1 0; min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .git-status { flex: none; width: 14px; font: 600 11px var(--font-mono, monospace); text-align: center; color: var(--amber, #d19a66); }
 .git-status[data-status='A'], .git-status[data-status='?'] { color: var(--green, #98c379); }
 .git-status[data-status='D'], .git-status[data-status='U'] { color: var(--red, #e06c75); }
@@ -41,7 +43,8 @@
 .git-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 5px 8px; }
 .git-branch-row { display: flex; flex: none; align-items: center; gap: 6px; padding: 5px 8px; }
 .git-summary { flex: 1; color: var(--color-muted); font-size: 11px; white-space: nowrap; }
-.git-added, .git-deleted { flex: none; font: 11px var(--font-mono, monospace); white-space: nowrap; }
+.git-stats { display: inline-flex; flex: none; flex-shrink: 0; align-items: center; gap: 4px; white-space: nowrap; }
+.git-added, .git-deleted { flex: none; flex-shrink: 0; font: 11px var(--font-mono, monospace); white-space: nowrap; }
 .git-added { color: var(--green); }
 .git-deleted { color: var(--color-error-red); }
 .git-row input[type='checkbox'] { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--blue); }

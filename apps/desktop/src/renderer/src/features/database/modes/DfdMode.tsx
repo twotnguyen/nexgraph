@@ -23,7 +23,7 @@ import { DbDfdEditor, type DbDfdTarget } from '../DbDfdEditor'
 import { useDbAnnotations } from '../lib/dbAnnotations'
 import { ACTOR_PREFIX, decorateDfd } from '../lib/dfdDisplay'
 import { CRUD_OP_LABEL, CRUD_OPS } from '../lib/crudView'
-import { buildDfdView, isDatabaseStore, layoutDfd, processSourceLabel, processTitle, storeTitle } from '../lib/dfdView'
+import { buildDfdView, edgeLabelText, isDatabaseStore, layoutDfd, processSourceLabel, processTitle, storeTitle } from '../lib/dfdView'
 import { EXTERNAL_LABEL, opsLabel } from '../lib/flowView'
 import { truncateLabel } from '../lib/sequenceLayout'
 import { useDbData } from '../lib/useDbData'
@@ -112,12 +112,6 @@ const DIRECTION_LABEL = {
   write: () => tr('ghi'),
   migrate: () => tr('di trú lược đồ')
 } as const
-
-/** Chữ trên đường nối: thao tác (C/R/U/D) hoặc "DDL" cho di trú; "~" khi chỉ khớp theo tên. */
-function edgeLetters(edge: DbDfdFlow): string {
-  const base = edge.direction === 'migrate' ? 'DDL' : edge.ops.join(' ')
-  return edge.weak ? `${base} ~` : base
-}
 
 function externalName(item: DbDfdExternal, get: (kind: 'dfd_label', key: string) => string | null | undefined): string {
   if (item.id.startsWith(ACTOR_PREFIX)) return item.id.slice(ACTOR_PREFIX.length)
@@ -268,6 +262,10 @@ export function DfdMode({
   const describe = (edge: DbDfdFlow) => describeEdge(edge, stores, view.tableCount)
   const selectedEdges = selected ? view.edges.filter((e) => e.process === selected.id) : []
   const touchesSelected = (edge: DbDfdFlow) => !selected || edge.process === selected.id
+  // Vẽ các đường đang nổi sau các đường mờ để nhãn CRUD của tiến trình đang chọn luôn hiện rõ ở lớp trên.
+  const orderedEdges = selected
+    ? [...layout.edges.filter((item) => !touchesSelected(item.edge)), ...layout.edges.filter((item) => touchesSelected(item.edge))]
+    : layout.edges
   const refsOf = (edge: DbDfdFlow) => edge.refs.filter((ref): ref is { file: string; line: number | null } => ref.file !== null)
 
   return (
@@ -346,7 +344,7 @@ export function DfdMode({
             width={layout.width}
             height={layout.height}
             viewBox={`0 0 ${layout.width} ${layout.height}`}
-            style={{ maxWidth: layout.width, minWidth: Math.round(layout.width * 0.8) }}
+            style={{ maxWidth: layout.width, minWidth: Math.min(660, Math.round(layout.width * 0.7)) }}
             role="group"
             aria-label={tr('Sơ đồ luồng dữ liệu: {processes} tiến trình, {stores} kho dữ liệu', {
               processes: view.processes.length,
@@ -370,12 +368,31 @@ export function DfdMode({
                 markerEnd="url(#db-dfd-arrow)"
               />
             ))}
-            {layout.edges.map(({ edge, path, labelX, labelY }) => (
-              <g key={edge.id} className={`db-dfd-edge is-${edge.direction}${edge.weak ? ' is-weak' : ''}${touchesSelected(edge) ? '' : ' is-dim'}`}>
+            {orderedEdges.map(({ edge, path }) => (
+              <g
+                key={`${edge.id}:path`}
+                className={`db-dfd-edge-path is-${edge.direction}${edge.weak ? ' is-weak' : ''}${touchesSelected(edge) ? '' : ' is-dim'}`}
+              >
                 <title>{describe(edge)}</title>
                 <path d={path} fill="none" markerEnd="url(#db-dfd-arrow)" />
-                <text x={labelX} y={labelY - 4} textAnchor="middle" className="db-dfd-edge-label">
-                  {edgeLetters(edge)}
+              </g>
+            ))}
+            {orderedEdges.map(({ edge, labelX, labelY, labelW, labelH }) => (
+              <g
+                key={edge.id}
+                className={`db-dfd-edge is-${edge.direction}${edge.weak ? ' is-weak' : ''}${touchesSelected(edge) ? '' : ' is-dim'}`}
+              >
+                <title>{describe(edge)}</title>
+                <rect
+                  x={labelX - labelW / 2}
+                  y={labelY - labelH / 2}
+                  width={labelW}
+                  height={labelH}
+                  rx={3}
+                  className="db-dfd-edge-badge"
+                />
+                <text x={labelX} y={labelY + 3.5} textAnchor="middle" className="db-dfd-edge-label">
+                  {edgeLabelText(edge)}
                 </text>
               </g>
             ))}

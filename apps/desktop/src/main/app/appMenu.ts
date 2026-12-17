@@ -1,3 +1,4 @@
+import * as electron from 'electron'
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import { isMenuLocale, menuLabels, type MenuLocale } from './app-menu-labels'
 import { getMenuLocale, setMenuLocale } from './app-menu-locale'
@@ -19,12 +20,30 @@ export type MenuBuildOptions = {
   appName?: string
   /** Mục "Kiểm tra cập nhật…": chạy ngay trong main (hộp thoại hệ thống), không qua renderer. */
   checkUpdates?: () => void
+  /** macOS: tự đảo toàn màn hình thay cho `role: 'togglefullscreen'` (tránh Electron #52821 nhân đôi 🌐F + ⌃⌘F). */
+  toggleFullScreen?: (win?: unknown) => void
 }
 
 /** Nhãn menu đang dùng; renderer gửi qua IPC `app-menu:set-locale` khi người dùng đổi ngôn ngữ. */
 export { getMenuLocale }
 
-export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName, checkUpdates }: MenuBuildOptions): MenuItemConstructorOptions[] {
+function isFullScreenTarget(win: unknown): win is Pick<BrowserWindow, 'isDestroyed' | 'isFullScreen' | 'setFullScreen'> {
+  return Boolean(
+    win &&
+    typeof win === 'object' &&
+    typeof (win as { isFullScreen?: unknown }).isFullScreen === 'function' &&
+    typeof (win as { setFullScreen?: unknown }).setFullScreen === 'function'
+  )
+}
+
+function toggleFullScreenWindow(win: unknown, getWindow: () => BrowserWindow | null): void {
+  const candidate = isFullScreenTarget(win) ? win : (BrowserWindow.getFocusedWindow() ?? getWindow())
+  if (!candidate) return
+  if (typeof candidate.isDestroyed === 'function' && candidate.isDestroyed()) return
+  candidate.setFullScreen(!candidate.isFullScreen())
+}
+
+export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName, checkUpdates, toggleFullScreen }: MenuBuildOptions): MenuItemConstructorOptions[] {
   const t = menuLabels[lang]
   const name = appName ?? 'NexGraph'
   const command = (label: string, id: string, extra: MenuItemConstructorOptions = {}): MenuItemConstructorOptions => ({
@@ -138,9 +157,10 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       command(t.view.architecture, 'view.arch'),
       command(t.view.map, 'view.map'),
       command(t.view.flows, 'view.flows'),
+      command(t.view.database, 'view.database'),
       command(t.view.graph, 'view.graph'),
-      command(t.view.tree, 'view.tree'),
       command(t.view.report, 'view.report'),
+      command(t.view.upgrades, 'view.upgrades'),
       separator(),
       command(t.view.toggleLeftPanel, 'dock.left'),
       command(t.view.toggleRightPanel, 'dock.right'),
@@ -152,7 +172,22 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       { role: 'resetZoom', label: t.view.actualSize },
       { role: 'zoomIn', label: t.view.zoomIn },
       { role: 'zoomOut', label: t.view.zoomOut },
-      { role: 'togglefullscreen', label: t.view.fullScreen },
+      // P2-02 (Electron #52821): trên macOS, `role: 'togglefullscreen'` gắn `@selector(toggleFullScreenMode:)`
+      // khiến AppKit nhân bản thêm mục thứ hai (🌐F cạnh ⌃⌘F) rồi Electron mở ẩn cả hai.
+      // Dùng mục lệnh trực tiếp với accelerator chuẩn `Control+Command+F` trên macOS để chỉ còn duy nhất 1 mục.
+      platform === 'darwin'
+        ? {
+            label: t.view.fullScreen,
+            accelerator: 'Control+Command+F',
+            click: (_item, win) => {
+              if (toggleFullScreen) {
+                toggleFullScreen(win)
+                return
+              }
+              toggleFullScreenWindow(win, () => null)
+            }
+          }
+        : { role: 'togglefullscreen', label: t.view.fullScreen },
       // Như dev-hooks #37: chỉ bản chạy từ mã nguồn mới có Tải lại / DevTools.
       ...(isPackaged ? [] : [separator(), { role: 'reload' as const, label: t.view.reload }, { role: 'toggleDevTools' as const, label: t.view.toggleDevTools }])
     ]
@@ -196,13 +231,18 @@ export function setCheckUpdatesHandler(handler: () => void): void {
 /** Dựng lại thanh menu (gọi lúc khởi động và mỗi lần đổi ngôn ngữ UI). */
 export function installAppMenu(getWindow: () => BrowserWindow | null, nextLocale: MenuLocale = getMenuLocale()): void {
   setMenuLocale(nextLocale)
+  if (process.platform === 'darwin') {
+    // Tắt chèn tự động "Enter Full Screen" của AppKit trên macOS khi menu View tự quản lý mục toàn màn hình.
+    try { electron.systemPreferences?.registerDefaults?.({ NSFullScreenMenuItemEverywhere: false }) } catch { /* bỏ qua trên mock */ }
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildAppMenu({
     locale: nextLocale,
     isPackaged: app.isPackaged,
     platform: process.platform,
     appName: app.getName(),
     send: (id) => send(id, getWindow),
-    checkUpdates: checkUpdatesHandler
+    checkUpdates: checkUpdatesHandler,
+    toggleFullScreen: (win) => toggleFullScreenWindow(win, getWindow)
   })))
 }
 

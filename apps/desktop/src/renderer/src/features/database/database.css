@@ -472,10 +472,12 @@
 /* ---------- Export Toast ---------- */
 .db-view .db-toast {
   position: absolute;
-  top: 52px;
-  right: 16px;
-  z-index: 35;
-  max-width: min(460px, calc(100% - 32px));
+  top: auto;
+  bottom: 44px;
+  right: calc(16px + var(--db-obscured, 0px));
+  /* Trên Inspector nổi (8) nhưng dưới thanh công cụ (20) để không bao giờ che menu Xuất/Hiển thị đang mở. */
+  z-index: 15;
+  max-width: min(460px, calc(100% - 32px - var(--db-obscured, 0px)));
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1043,6 +1045,10 @@
 /* Phần chữ và nút nằm quanh khung vẽ né bảng thông tin nổi để không bị nó che. */
 .db-view .db-body.has-floating :is(.db-dep-bar, .db-dep-cycles, .db-dep-hint, .db-dep-list, .db-concept-notice, .db-legend-bar) {
   padding-right: calc(var(--db-obscured, 0px) + 10px);
+}
+
+.db-view .db-body.has-floating .db-relation-editor {
+  padding-right: calc(var(--db-obscured, 0px) + 16px);
 }
 
 .db-view .db-inspector-head {
@@ -2797,6 +2803,7 @@
   fill: var(--db-muted);
 }
 
+.db-view .db-dfd-edge-path path,
 .db-view .db-dfd-edge path,
 .db-view .db-dfd-entry {
   fill: none;
@@ -2809,26 +2816,48 @@
   stroke-width: 1.1;
 }
 
+.db-view .db-dfd-edge-path.is-write path,
+.db-view .db-dfd-edge-path.is-migrate path,
 .db-view .db-dfd-edge.is-write path,
 .db-view .db-dfd-edge.is-migrate path {
   stroke: var(--db-accent);
   stroke-width: 1.9;
 }
 
+.db-view .db-dfd-edge-path.is-migrate path,
+.db-view .db-dfd-edge-path.is-weak path,
 .db-view .db-dfd-edge.is-migrate path,
 .db-view .db-dfd-edge.is-weak path {
   stroke-dasharray: 5 3;
 }
 
-.db-view .db-dfd-edge-label {
+.db-view .db-dfd-edge-badge {
+  fill: var(--db-paper);
+  stroke: color-mix(in srgb, var(--db-ink) 32%, var(--db-paper));
+  stroke-width: 1;
+}
+
+.db-view .db-dfd-edge.is-write .db-dfd-edge-badge,
+.db-view .db-dfd-edge.is-migrate .db-dfd-edge-badge {
+  stroke: color-mix(in srgb, var(--db-accent) 55%, var(--db-paper));
+}
+
+.db-view .db-dfd-edge.is-weak .db-dfd-edge-badge {
+  stroke-dasharray: 3 2;
+}
+
+.db-view .db-dfd-svg .db-dfd-edge-label {
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
-  paint-order: stroke;
-  stroke: var(--db-paper);
-  stroke-width: 4px;
 }
 
+.db-view .db-dfd-svg .db-dfd-edge.is-write .db-dfd-edge-label,
+.db-view .db-dfd-svg .db-dfd-edge.is-migrate .db-dfd-edge-label {
+  fill: var(--db-accent);
+}
+
+.db-view .db-dfd-edge-path.is-dim,
 .db-view .db-dfd-edge.is-dim,
 .db-view .db-dfd-entry.is-dim,
 .db-view .db-dfd-proc.is-dim {
@@ -3420,6 +3449,7 @@
 .db-view .db-relation-editor label {
   display: flex;
   flex: 1 1 240px;
+  min-width: 0;
   flex-direction: column;
   gap: 4px;
   color: var(--db-muted);
@@ -3701,6 +3731,10 @@
 
 .db-view.db-paper-mode .db-body.has-floating .react-flow__controls.right {
   right: 0;
+}
+
+.db-view.db-paper-mode .db-body.has-floating .db-relation-editor {
+  padding-right: 16px;
 }
 
 .db-view.db-paper-mode .db-canvas-area .react-flow {

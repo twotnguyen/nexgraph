@@ -125,23 +125,34 @@ export async function discoverGraphPages(root: string): Promise<GraphPagesFiles>
   }
   const callflow = names.filter((name) => name.endsWith(CALLFLOW_SUFFIX)).sort()[0] ?? null
   const stale = await pagesAreStale(realDir)
-  // W3.2: trang wiki đã xuất nằm trong thư mục con `<tên>-wiki/` của .nexgraph; chỉ liệt kê
-  // tên tương đối `.html` trong thư mục thật còn neo trong .nexgraph (symlink ra ngoài → bỏ qua).
+  // W3.2 + P1-04: thư mục wiki `<tên>-wiki/` nằm trực tiếp ở cấp `.nexgraph/` (ngoài manifest
+  // `pages.json` — khớp với `resolveGraphPage`). Quét `readdir(realDir)` độc lập với `names` để
+  // tab Wiki không bị ẩn khi `pages.json` tồn tại; giữ nguyên toàn bộ kiểm containment/symlink.
   const wiki: string[] = []
-  if (realDir) {
-    for (const entry of names.filter((n) => n.endsWith('-wiki') && n.length > '-wiki'.length).sort()) {
+  try {
+    const topEntries = await readdir(realDir)
+    for (const entry of topEntries.filter((n) => n.endsWith('-wiki') && n.length > '-wiki'.length).sort()) {
       try {
         const realSub: string = await realpath(join(realDir, entry))
         if (!isInside(realDir, realSub) || realSub === realDir) continue
         if (!(await stat(realSub)).isDirectory()) continue
-        const files = (await readdir(realSub))
+        const candidates = (await readdir(realSub))
           .filter((f) => f.toLowerCase().endsWith('.md') || f.toLowerCase().endsWith('.html'))
           .sort()
-        for (const f of files.slice(0, 200)) wiki.push(`${entry}/${f}`)
+        let added = 0
+        for (const f of candidates) {
+          if (added >= 200) break
+          try {
+            const realFile = await realpath(join(realSub, f))
+            if (!isInside(realSub, realFile) || !(await stat(realFile)).isFile()) continue
+            wiki.push(`${entry}/${f}`)
+            added++
+          } catch { /* tệp/symlink hỏng không chặn các bài wiki còn lại */ }
+        }
       } catch { /* thư mục wiki hỏng không chặn các trang còn lại */ }
     }
     wiki.sort()
-  }
+  } catch { /* không đọc được thư mục .nexgraph để quét wiki */ }
   return { dir, graph: names.includes(GRAPH_FILE), tree: names.includes(TREE_FILE), callflow, wiki, ...(stale ? { stale: true } : {}) }
 }
 
@@ -231,6 +242,12 @@ export async function resolveGraphPage(root: string, name: string): Promise<stri
     base = family.base
   }
   try {
+    if (isWikiPath) {
+      const realSub = await realpath(join(base, segments[0]))
+      if (!isInside(base, realSub) || realSub === base || !(await stat(realSub)).isDirectory()) return null
+      const realFile = await realpath(join(realSub, segments[1]))
+      return isInside(realSub, realFile) && (await stat(realFile)).isFile() ? realFile : null
+    }
     const realFile = await realpath(join(base, ...segments))
     return isInside(base, realFile) && (await stat(realFile)).isFile() ? realFile : null
   } catch {

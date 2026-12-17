@@ -143,7 +143,11 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onOpenCode, on
           <strong><AnimatedNumber value={report.cycles.total} /></strong>
           <span>{tr('Vòng import')}</span>
         </div>
-        <div className="report-kpi" style={{ '--kpi-tone': report.gaps.isolated.total > 0 ? 'var(--violet)' : 'var(--green)' } as CSSProperties}>
+        <div
+          className="report-kpi"
+          style={{ '--kpi-tone': report.gaps.isolated.total > 0 ? 'var(--violet)' : 'var(--green)' } as CSSProperties}
+          title={tr('Nút đồ thị tách rời hoàn toàn (loại trừ khai báo đã nối qua cạnh chứa tệp/lớp CONTAINS/DEFINES); khác với chỉ số ký hiệu cô lập trong tab Nâng cấp.')}
+        >
           <strong><AnimatedNumber value={report.gaps.isolated.total} /></strong>
           <span>{tr('Điểm cô lập')}</span>
         </div>
@@ -286,6 +290,9 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onOpenCode, on
 
       <section>
         <h3>{vi.report.gaps}</h3>
+        <p className="muted small report-metric-note">
+          {tr('Điểm cô lập ở Báo cáo chỉ đếm nút tách rời hoàn toàn trên đồ thị (không tính ký hiệu đã nối qua cạnh chứa tệp/lớp); tab Nâng cấp đếm rộng hơn mọi ký hiệu chưa có cạnh gọi hoặc tham chiếu.')}
+        </p>
         {report.gaps.isolated.total === 0 && report.gaps.ambiguous_edges.total === 0 && <p className="muted">{vi.report.noGaps}</p>}
         {report.gaps.isolated.total > 0 && (
           <>
@@ -410,8 +417,15 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onOpenCode, on
       {health && (health.metrics.total_files > 0 || health.metrics.total_symbols > 0 || health.anti_patterns.length > 0) && (
         <section aria-label={tr('Điểm sức khoẻ kiến trúc')}>
           <h3>{tr('Điểm sức khoẻ kiến trúc')}</h3>
+          <p className="muted small report-metric-note">
+            {tr('Thước đo cấu trúc mã nguồn 5 chiều (vòng import, gắn kết cụm, god node, module mồ côi, mã chết) — chưa tính vi phạm tầng, CSDL và kiểm thử như Sức khỏe tổng thể 4 trục ở tab Nâng cấp.')}
+          </p>
           <div className="report-health-head">
-            <span className="health-score-badge" data-grade={health.grade}>
+            <span
+              className="health-score-badge"
+              data-grade={health.grade}
+              title={tr('Điểm cấu trúc tĩnh 5 chiều (vòng import, gắn kết cụm, god node, module mồ côi, mã chết) — khác với Sức khỏe tổng thể 4 trục ở tab Nâng cấp.')}
+            >
               <span>{Math.round(health.score)}/100</span>
               <small>({health.grade})</small>
             </span>

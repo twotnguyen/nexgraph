@@ -100,21 +100,30 @@ document.addEventListener('click', (event) => {
 }, true)
 
 // GRAPH_TREE.html và trang callflow không có theme: app bơm CSS tối/sáng (vá phía NexGraph).
-const THEME_CSS = `
+// P2-06: viền chữ `#tree-svg` phải khoá đúng `#tree-svg` để không phủ nét đen 3px lên chữ SVG Mermaid;
+// đồng thời đặt nền tối/chữ sáng tương phản cao cho `.edgeLabel` / `.labelBkg` của cả callflow cũ đã cache.
+export const THEME_CSS = `
 html.nx-dark { background: #0d1117 !important; }
 html.nx-dark body { background: #0d1117 !important; color: #d7dde5 !important; }
 html.nx-dark h1, html.nx-dark h2, html.nx-dark h3 { color: #e6edf3 !important; background: none !important; -webkit-text-fill-color: currentColor !important; }
 html.nx-dark .controls button, html.nx-dark .mermaid-toolbar button { background:#1e293b !important; color:#e6edf3 !important; border-color:#334155 !important; }
 html.nx-dark #tree-container, html.nx-dark .container, html.nx-dark .card, html.nx-dark #tree-svg { background:#0d1117 !important; color:#d7dde5 !important; border-color:#253042 !important; }
-html.nx-dark .link { stroke:#475569 !important; }
-html.nx-dark .node circle { fill:#111a2e !important; stroke:#4da3ff !important; }
-html.nx-dark .node text, html.nx-dark text { fill:#d7dde5 !important; stroke:#0d1117 !important; stroke-width:3px !important; stroke-opacity:0.95 !important; }
-html.nx-dark .node text tspan { fill:#d7dde5 !important; stroke:#0d1117 !important; }
-html.nx-dark .node text tspan[data-nx-count] { fill:#7dd3fc !important; }
+html.nx-dark #tree-svg .link { stroke:#475569 !important; }
+html.nx-dark #tree-svg .node circle { fill:#111a2e !important; stroke:#4da3ff !important; }
+html.nx-dark #tree-svg .node text, html.nx-dark #tree-svg text { fill:#d7dde5 !important; stroke:#0d1117 !important; stroke-width:3px !important; stroke-opacity:0.95 !important; }
+html.nx-dark #tree-svg .node text tspan { fill:#d7dde5 !important; stroke:#0d1117 !important; }
+html.nx-dark #tree-svg .node text tspan[data-nx-count] { fill:#7dd3fc !important; }
+html.nx-dark .mermaid svg .edgeLabel rect, html.nx-dark .mermaid svg .edgeLabel .label rect, html.nx-dark .mermaid svg .edgeLabel .background { fill:#1e293b !important; stroke:#475569 !important; stroke-width:1px !important; opacity:1 !important; rx:4px; ry:4px; }
+html.nx-dark .mermaid svg .edgeLabel .labelBkg, html.nx-dark .mermaid svg .labelBkg { background-color:#1e293b !important; color:#e5e7eb !important; border:1px solid #475569 !important; border-radius:4px !important; padding:1px 6px !important; }
+html.nx-dark .mermaid svg .edgeLabel .labelBkg:empty, html.nx-dark .mermaid svg .labelBkg:empty { display:none !important; }
+html.nx-dark .mermaid svg .edgeLabel, html.nx-dark .mermaid svg .edgeLabel span, html.nx-dark .mermaid svg .edgeLabel p { background-color:transparent !important; color:#e5e7eb !important; }
+html.nx-dark .mermaid svg .edgeLabel text, html.nx-dark .mermaid svg .edgeLabel text tspan { fill:#e5e7eb !important; stroke:none !important; stroke-width:0 !important; font-weight:500; }
+html.nx-dark .mermaid svg .node text, html.nx-dark .mermaid svg .node text tspan { fill:#e5e7eb !important; stroke:none !important; stroke-width:0 !important; }
 html.nx-light { --bg:#f7f8fa; --surface:#ffffff; --border:#d8dee6; --text:#111827; --muted:#4b5563; --accent:#2563eb; }
 html.nx-light body { background:#f7f8fa !important; color:#111827 !important; }
 html.nx-light .mermaid-toolbar { background:rgba(255,255,255,0.92) !important; border-color:#d8dee6 !important; }
 html.nx-light .mermaid-toolbar button { background:#f1f5f9 !important; color:#111827 !important; border-color:#cbd5e1 !important; }
+html.nx-light .mermaid svg .edgeLabel text, html.nx-light .mermaid svg .edgeLabel text tspan, html.nx-light .mermaid svg .node text, html.nx-light .mermaid svg .node text tspan { stroke:none !important; stroke-width:0 !important; }
 .mermaid .nodeLabel, .mermaid foreignObject { overflow: visible !important; }
 `
 
@@ -166,9 +175,33 @@ function fitCallflowDiagrams(): void {
     if (container.dataset.nxAutoFit === '1') return
     const fitBtn = container.querySelector<HTMLButtonElement>('.mermaid-toolbar button[data-action="fit"]')
     if (!fitBtn) return
+    const resetBtn = container.querySelector<HTMLButtonElement>('.mermaid-toolbar button[data-action="reset"]')
     container.dataset.nxAutoFit = '1'
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
+        // P2-06: HTML callflow mới (`nxFitV2 === '1'`) đã tự khoá kích thước 1:1 theo viewBox và
+        // căn vừa <= 100%; gọi `fit` một lần nữa khi bố cục ổn định. Với tệp cũ đã cache không có
+        // `nxFitV2`, khoá SVG về kích thước viewBox trước khi căn để tránh phóng đôi 127% cắt khung.
+        if (container.dataset.nxFitV2 === '1') {
+          fitBtn.click()
+          return
+        }
+        const viewport = container.querySelector<HTMLElement>('.mermaid-viewport')
+        const svg = viewport?.querySelector<SVGSVGElement>('svg')
+        const vb = svg?.viewBox?.baseVal
+        if (svg && viewport && vb && vb.width > 0 && vb.height > 0) {
+          svg.setAttribute('width', String(vb.width))
+          svg.setAttribute('height', String(vb.height))
+          svg.style.width = `${vb.width}px`
+          svg.style.height = `${vb.height}px`
+          svg.style.maxWidth = 'none'
+          svg.style.display = 'block'
+          const availWidth = viewport.clientWidth - 48
+          if (availWidth > 0 && vb.width <= availWidth && resetBtn) {
+            resetBtn.click()
+            return
+          }
+        }
         fitBtn.click()
       })
     })

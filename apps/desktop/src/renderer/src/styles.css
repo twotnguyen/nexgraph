@@ -1467,14 +1467,23 @@ button.card:hover:not(:disabled) {
   color: var(--green);
 }
 
+.switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .switch {
+  flex: none;
   width: 36px;
+  min-height: 20px;
   height: 20px;
   padding: 2px;
   border-radius: 999px;
   background: var(--color-border);
   border: 0;
   position: relative;
+  box-sizing: border-box;
 }
 
 .switch span {
@@ -1882,12 +1891,14 @@ button.card:hover:not(:disabled) {
 .map-stage {
   position: absolute;
   inset: 0;
+  background: var(--color-bg);
 }
 
 .map-canvas {
   position: absolute;
   inset: 0;
-  background: var(--color-bg);
+  z-index: 1;
+  background: transparent;
 }
 
 .map-loading {
@@ -3085,8 +3096,8 @@ dialog.modal h2 { margin: 0; color: var(--color-text); font-size: 15px; font-wei
 }
 dialog.modal > footer { margin: 12px -12px -12px; }
 .modal .connection-footer { gap: 4px; margin-top: 16px; padding-top: 8px; }
-.modal :is(footer, .connection-footer, .row) button,
-.modal .field button { min-height: 28px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
+.modal :is(footer, .connection-footer, .row) button:not(.switch, [role='switch']),
+.modal .field button:not(.switch, [role='switch']) { min-height: 28px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
 .modal :is(input:not([type='checkbox'], [type='radio']), select) { height: 32px; padding: 0 10px; border-radius: 6px; font-size: 13px; }
 .modal textarea { border-radius: 6px; font-size: 13px; }
 .modal fieldset { padding: 8px 10px; border-radius: 6px; }
@@ -3674,6 +3685,10 @@ dialog.modal > footer { margin: 12px -12px -12px; }
   gap: 10px;
   margin-bottom: 8px;
 }
+.report-metric-note {
+  margin: 2px 0 8px;
+  line-height: 1.45;
+}
 .health-score-badge {
   display: inline-flex;
   align-items: baseline;
@@ -3906,6 +3921,7 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 /* Wave 3 (desk-ui): topo, tường thuật AI, persona, lớp phủ thay đổi, bộ lọc đồ thị, thẻ mã. */
 .topo-panel { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--panel-raised); margin: 8px 0; }
 .topo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.topo-head .icon-btn { flex: none; }
 .topo-head h4 { margin: 0; font-size: 13px; }
 .topo-head p { margin: 2px 0 0; }
 .topo-toggle { display: inline-flex; gap: 6px; flex-wrap: wrap; }
@@ -3914,11 +3930,28 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .topo-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .topo-cycle-pill { padding: 0 7px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); font-size: 11px; font-weight: 600; }
 .topo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 320px; overflow: auto; }
-.topo-item { display: flex; align-items: center; gap: 6px; }
-.topo-idx { min-width: 2em; text-align: right; color: var(--color-muted); font-size: 11.5px; }
-.topo-item-btn { text-align: left; }
+.topo-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.topo-idx { flex: none; min-width: 2em; text-align: right; color: var(--color-muted); font-size: 11.5px; }
+.topo-item-btn { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
 .topo-cycle-tag { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); font-size: 10.5px; font-weight: 600; }
 .topo-item.is-cycle .topo-label { color: var(--amber); font-weight: 600; }
+.map-view .topo-panel {
+  position: absolute;
+  z-index: 6;
+  top: 52px;
+  left: 10px;
+  width: min(340px, calc(100% - 20px));
+  max-height: calc(100% - 92px);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--panel-raised, var(--color-surface));
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: var(--ws-float-shadow, var(--shadow));
+}
+.map-view .topo-panel .topo-list { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
 
 .narrative-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--panel-raised); margin: 8px 0; }
 .narrative-card.is-compact { padding: 8px 10px; }
@@ -3969,8 +4002,10 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .graph-focus-banner { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px; border-bottom: 1px solid var(--color-border); background: var(--accent-soft); }
 .focus-in { color: #06b6d4; font-weight: 600; }
 .focus-out { color: #a855f7; font-weight: 600; }
-.graph-hover-card { position: absolute; z-index: 30; top: 64px; right: 10px; width: 240px; max-width: calc(100% - 20px); padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--panel-raised); box-shadow: var(--shadow); pointer-events: none; }
+.graph-hover-card { position: absolute; z-index: 30; top: auto; right: auto; bottom: 12px; left: 56px; width: min(240px, calc(100% - 68px - var(--graph-inset-right, 0px))); max-width: calc(100% - 68px - var(--graph-inset-right, 0px)); padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--panel-raised); box-shadow: var(--shadow); pointer-events: none; overflow-wrap: anywhere; }
 .graph-hover-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.graph-hover-head strong { min-width: 0; overflow-wrap: anywhere; }
+.graph-hover-head .kind { flex: none; white-space: nowrap; }
 .graph-hover-dirs { display: flex; gap: 12px; margin-top: 4px; }
 .hover-dir-in { color: #06b6d4; font-weight: 600; }
 .hover-dir-out { color: #a855f7; font-weight: 600; }
@@ -3982,7 +4017,7 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .cycle-explain { margin: 4px 0; }
 .cycle-jumps { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .cycle-jump-btn { text-align: left; }
-.map-hull-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.map-hull-canvas { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
 .map-control-hulls.active { background: var(--accent-soft); color: var(--blue); border-color: var(--blue); }
 .player-progress { height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
 .player-progress > span { display: block; height: 100%; background: var(--blue); border-radius: 999px; transition: width 160ms ease; }

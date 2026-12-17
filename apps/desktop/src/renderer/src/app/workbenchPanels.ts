@@ -55,6 +55,8 @@ export interface WorkbenchPanelContext {
   changes: ChangesProps['changes']
   changesLoading: ChangesProps['loading']
   changesError: ChangesProps['error']
+  callResolutionRate?: ChangesProps['callResolutionRate']
+  unresolvedRefCount?: ChangesProps['unresolvedRefCount']
   reloadChanges: ChangesProps['onReload']
   reloadImpact: () => void
   clearImpact: () => void
@@ -143,6 +145,8 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
         verifyRequest: ctx.verifyRequest,
         changes: ctx.changes, loading: ctx.impactPending || (!ctx.nodeImpact && ctx.changesLoading),
         error: ctx.nodeImpact || ctx.impactPending ? null : ctx.changesError,
+        callResolutionRate: ctx.callResolutionRate,
+        unresolvedRefCount: ctx.unresolvedRefCount,
         onReload: ctx.nodeImpact ? ctx.reloadImpact : ctx.reloadChanges,
         onOpenNode: ctx.openNodeId, onOpenCode: ctx.openCode,
         onRunTargetedTests: ctx.runTargetedTests

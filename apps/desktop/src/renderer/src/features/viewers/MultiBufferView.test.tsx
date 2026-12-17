@@ -7,9 +7,9 @@ import { MultiBufferView } from './MultiBufferView'
 
 const tabProps = vi.hoisted(() => vi.fn())
 vi.mock('../editor/EditorTab', () => ({
-  EditorTab: (props: { projectId: string; file: string; line: number; lineEnd: number; locked?: boolean; onDirtyChange: (file: string, dirty: boolean) => void }) => {
+  EditorTab: (props: { projectId: string; file: string; line: number; lineEnd: number; locked?: boolean; suppressStatusBar?: boolean; onDirtyChange: (file: string, dirty: boolean) => void }) => {
     tabProps(props)
-    return null
+    return <textarea aria-label={`editor:${props.file}`} />
   }
 }))
 
@@ -60,6 +60,18 @@ describe('MultiBufferView', () => {
     view.rerender(<MultiBufferView projectId="p1" request={request} lockedFiles={new Set(['src/b.ts'])} />)
     expect(tabProps).toHaveBeenLastCalledWith(expect.objectContaining({ file: 'src/b.ts', locked: true }))
     expect(tabProps).toHaveBeenCalledWith(expect.objectContaining({ file: 'src/a.ts', locked: false }))
+  })
+
+  it('chỉ một EditorTab có tiêu điểm đóng góp lên StatusBar toàn cục, không nhân bản mục trạng thái', () => {
+    tabProps.mockClear()
+    render(<MultiBufferView projectId="p1" request={request} />)
+    expect(tabProps).toHaveBeenCalledWith(expect.objectContaining({ file: 'src/a.ts', suppressStatusBar: false }))
+    expect(tabProps).toHaveBeenCalledWith(expect.objectContaining({ file: 'src/b.ts', suppressStatusBar: true }))
+
+    tabProps.mockClear()
+    fireEvent.focus(screen.getByLabelText('editor:src/b.ts'))
+    expect(tabProps).toHaveBeenCalledWith(expect.objectContaining({ file: 'src/a.ts', suppressStatusBar: true }))
+    expect(tabProps).toHaveBeenCalledWith(expect.objectContaining({ file: 'src/b.ts', suppressStatusBar: false }))
   })
 
   it('does nothing on header click when no opener was provided', () => {

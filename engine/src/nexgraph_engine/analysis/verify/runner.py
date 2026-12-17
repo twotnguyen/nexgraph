@@ -51,6 +51,7 @@ def _normalize_lsp_items(
             errors += 1
         elif sev == "warning":
             warnings += 1
+        raw_code = item.get("code")
         cleaned.append({
             "file": file_rel,
             "line": int(item.get("line") or 1),
@@ -59,7 +60,7 @@ def _normalize_lsp_items(
             "severity": sev,
             "message": str(item.get("message") or "").strip(),
             "source": item.get("source"),
-            "code": item.get("code"),
+            "code": None if raw_code is None else str(raw_code),
         })
     status: LayerStatus = "fail" if errors > 0 else ("warn" if warnings > 0 else "pass")
     return {"status": status, "error_count": errors, "warning_count": warnings, "items": cleaned}

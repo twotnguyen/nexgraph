@@ -746,6 +746,7 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
       ref={rootRef}
       className={`db-view${paperMode ? ' db-paper-mode' : ''}${fullscreen ? ' is-fullscreen' : ''}${capturing ? ' is-capturing' : ''}`}
       data-paper-mode={paperMode ? 'true' : undefined}
+      style={{ '--db-obscured': `${obscuredRight}px` } as CSSProperties}
     >
       <span className="db-sr-only" aria-live="polite">
         {announcement ? msgText(announcement) : ''}
@@ -1034,7 +1035,6 @@ function DatabaseProjectView({ projectId, revision = 0, onOpenCode, onOpenNode }
 
       <div
         className={`db-body${obscuredRight > 0 ? ' has-floating' : ''}`}
-        style={{ '--db-obscured': `${obscuredRight}px` } as CSSProperties}
         {...modePanelProps}
       >
         <DbEnumsProvider value={enumValues}>

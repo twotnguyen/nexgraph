@@ -263,6 +263,8 @@ export function WorkspaceScreen({
     changes: graph.changes,
     changesLoading: graph.live.loading,
     changesError: graph.live.error,
+    callResolutionRate: graph.live.callResolutionRate,
+    unresolvedRefCount: graph.live.unresolvedRefCount,
     reloadChanges: graph.live.reload,
     reloadImpact: () => { if (graph.nodeImpact) void graph.showImpact(graph.nodeImpact.node) },
     clearImpact: () => graph.setNodeImpact(null),

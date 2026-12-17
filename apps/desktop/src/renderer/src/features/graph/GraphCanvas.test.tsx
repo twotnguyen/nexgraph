@@ -123,6 +123,27 @@ describe('GraphCanvas', () => {
     expect(attribution).not.toBeNull()
     expect(attribution).toHaveTextContent('React Flow')
   })
+
+  it('truyền biến --graph-inset-right khi có ngăn chi tiết và hiện thẻ xem trước khi rê chuột', async () => {
+    installNexgraph({ graph: { neighbors: vi.fn(async () => hood(['.#repository', 'a', 'b'])) } })
+    const { container } = render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas projectId="p1" startNodeId=".#repository" insetRight={312} />
+      </div>
+    )
+    await screen.findByText('a')
+    const canvas = container.querySelector('.graph-canvas') as HTMLElement
+    expect(canvas.style.getPropertyValue('--graph-inset-right')).toBe('312px')
+
+    const nodeA = screen.getByText('a').closest('.react-flow__node') as HTMLElement
+    fireEvent.mouseEnter(nodeA)
+    const card = await screen.findByRole('tooltip')
+    expect(card).toHaveClass('graph-hover-card')
+    expect(card).toHaveTextContent('a')
+    expect(card).toHaveTextContent('1 gọi tới')
+    fireEvent.mouseLeave(nodeA)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
 })
 
 describe('NodeInspector', () => {

@@ -54,6 +54,8 @@ interface Props {
   onSavedAs?: (from: string, to: string) => void
   /** Khoá chỉ đọc do người dùng bật từ thẻ tệp; không đổi nội dung trên đĩa. */
   locked?: boolean
+  /** Không gắn mục lên StatusBar toàn cục (ví dụ các đoạn không có tiêu điểm trong MultiBufferView). */
+  suppressStatusBar?: boolean
 }
 
 type OpenFile = { editor: EditorHandle; base: FileContent }
@@ -101,7 +103,7 @@ export function blameText(line: GitBlameLine, now = Date.now(), summary = true):
 }
 
 /** Thẻ soạn thảo một tệp: nạp, sửa, lưu (Ctrl/Cmd+S) và xử lý tệp đổi trên đĩa. */
-export function EditorTab({ projectId, file, line, column, lineEnd, revealRequest, onClose, onDirtyChange, onContextReady, active = true, onSplit, onOpenFile, onViewImage, onViewTable, onReadOnlyChange, onLoadError, onSavedAs, locked }: Props) {
+export function EditorTab({ projectId, file, line, column, lineEnd, revealRequest, onClose, onDirtyChange, onContextReady, active = true, onSplit, onOpenFile, onViewImage, onViewTable, onReadOnlyChange, onLoadError, onSavedAs, locked, suppressStatusBar = false }: Props) {
   const host = useRef<HTMLDivElement | null>(null)
   const editor = useRef<EditorHandle | null>(null)
   const actions = useRef<{ save: () => Promise<boolean>; saveAs: (path: string) => Promise<boolean>; revert: () => Promise<boolean>; reload: () => void; keepMine: () => void; blur: () => void; eolChanged: () => void } | null>(null)
@@ -668,7 +670,7 @@ export function EditorTab({ projectId, file, line, column, lineEnd, revealReques
       </p>}
       <div ref={host} className="editor-host" />
       <EditorDebug file={file} editor={ready ? editor.current : null} active={active} cursor={cursor.line} />
-      {format && active && (
+      {format && active && !suppressStatusBar && (
         <StatusBarItems>
           <button type="button" data-status-id="diagnostics" className="status-item" title={tr('{errors} lỗi, {warnings} cảnh báo', { errors: errorCount, warnings: warningCount })} onClick={() => runCommand('editor.diagnostics')}>{tr('Lỗi {errors} · Cảnh báo {warnings}', { errors: errorCount, warnings: warningCount })}</button>
           {problems.length > 0 && <button type="button" data-status-id="diagnosticsDetail" className="status-item" title={problems[0].message}>{problems[0].message}</button>}

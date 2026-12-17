@@ -299,3 +299,28 @@ it('tắt đồng tác giả thì commit không gửi co-author dù ô nhập c�
   fireEvent.click(screen.getByRole('button', { name: /^Tạo commit/ }))
   await waitFor(() => expect(git.commit).toHaveBeenCalledWith('p1', 'msg', false, []))
 })
+
+it('tách riêng vùng thống kê .git-stats với tên tệp dài và bỏ .git-dir rỗng cho tệp gốc', async () => {
+  setup({
+    ...status,
+    conflicts: [],
+    staged: [],
+    unstaged: [
+      { path: 'src/apps/orders/orders.service.ts', status: 'M', added: 3, deleted: 0 },
+      { path: 'audit-conflict-demo.ts', status: '?', added: 7, deleted: 0 }
+    ]
+  })
+  await screen.findByText('orders.service.ts')
+  const rows = Array.from(document.querySelectorAll('.git-row'))
+  expect(rows).toHaveLength(2)
+  const nestedRow = rows.find((el) => el.textContent?.includes('orders.service.ts')) as HTMLElement
+  expect(nestedRow.querySelector('.git-file .git-name')?.textContent).toBe('orders.service.ts')
+  expect(nestedRow.querySelector('.git-file .git-dir')?.textContent).toBe('src/apps/orders/')
+  expect(nestedRow.querySelector('.git-stats .git-added')?.textContent).toBe('+3')
+  expect(nestedRow.querySelector('.git-stats .git-deleted')?.textContent).toBe('−0')
+
+  const rootRow = rows.find((el) => el.textContent?.includes('audit-conflict-demo.ts')) as HTMLElement
+  expect(rootRow.querySelector('.git-file .git-name')?.textContent).toBe('audit-conflict-demo.ts')
+  expect(rootRow.querySelector('.git-file .git-dir')).toBeNull()
+  expect(rootRow.querySelector('.git-stats .git-added')?.textContent).toBe('+7')
+})

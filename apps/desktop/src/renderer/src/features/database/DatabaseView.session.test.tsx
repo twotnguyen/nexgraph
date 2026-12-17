@@ -156,21 +156,30 @@ describe('DatabaseView: toàn khung', () => {
 })
 
 describe('DatabaseView: bảng thông tin nổi', () => {
+  const view = () => document.querySelector('.db-view') as HTMLElement
+
   it('chỉnh độ rộng bằng phím, nhớ theo máy, và thu nhỏ thành dải rồi mở lại', async () => {
     mount(schemaOf(['orders']))
-    fireEvent.click(await screen.findByText('public.orders'))
+    const tableNode = await screen.findByText('public.orders')
+    expect(view().style.getPropertyValue('--db-obscured')).toBe('0px')
+    fireEvent.click(tableNode)
     const handle = await screen.findByRole('separator', { name: 'Chiều rộng bảng thông tin' })
     expect(handle).toHaveAttribute('aria-valuenow', '340')
+    expect(view().style.getPropertyValue('--db-obscured')).toBe('340px')
     fireEvent.keyDown(handle, { key: 'ArrowLeft' })
     expect(handle).toHaveAttribute('aria-valuenow', '360')
+    expect(view().style.getPropertyValue('--db-obscured')).toBe('360px')
     expect(localStorage.getItem('nexgraph.db.inspectorWidth')).toBe('360')
     fireEvent.keyDown(handle, { key: 'End' })
     expect(handle).toHaveAttribute('aria-valuenow', '560')
+    expect(view().style.getPropertyValue('--db-obscured')).toBe('560px')
 
     await userEvent.click(screen.getByRole('button', { name: 'Thu nhỏ bảng thông tin' }))
     expect(screen.queryByRole('tablist', { name: 'Mục chi tiết bảng' })).toBeNull()
+    expect(view().style.getPropertyValue('--db-obscured')).toBe('40px')
     await userEvent.click(screen.getByRole('button', { name: 'Mở rộng bảng thông tin' }))
     expect(screen.getByRole('tablist', { name: 'Mục chi tiết bảng' })).toBeInTheDocument()
+    expect(view().style.getPropertyValue('--db-obscured')).toBe('560px')
   })
 })
 

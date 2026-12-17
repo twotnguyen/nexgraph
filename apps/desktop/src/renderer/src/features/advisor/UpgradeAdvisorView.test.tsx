@@ -95,6 +95,10 @@ describe('UpgradeAdvisorView', () => {
     expect(await screen.findByText('Cố vấn nâng cấp dự án')).toBeInTheDocument()
     expect(screen.getByText('Không có DB')).toBeInTheDocument()
     expect(screen.getByText('72')).toBeInTheDocument()
+    expect(screen.getByText(/Phạm vi chấm điểm:.*Báo cáo/)).toBeInTheDocument()
+    const metricsList = screen.getByRole('list', { name: 'Chỉ số tín hiệu đồ thị' })
+    const isolatedItem = within(metricsList).getByText('Điểm cô lập').closest('[role="listitem"]') as HTMLElement
+    expect(isolatedItem).toHaveAttribute('title', expect.stringContaining('Báo cáo'))
     expect(api.advisor.analyze).not.toHaveBeenCalled()
 
     // Đủ cả 3 cấp độ.

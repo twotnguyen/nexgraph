@@ -99,6 +99,52 @@ describe('khám phá trang trong .nexgraph', () => {
     expect(await response.text()).toContain('Bộ B')
   })
 
+  it('P1-04: vẫn khám phá và phục vụ thư mục <repo>-wiki/ khi pages.json hợp lệ tồn tại', async () => {
+    const { root, dir } = fixture()
+    const generation = 'd'.repeat(32)
+    const genDir = join(dir, '.pages', generation)
+    mkdirSync(genDir, { recursive: true })
+    writeFileSync(join(genDir, 'graph.html'), '<html><head><title>Bộ B</title></head><body>B</body></html>')
+    writeFileSync(join(genDir, 'GRAPH_TREE.html'), '<html><body>tree B</body></html>')
+    writeFileSync(join(genDir, 'demo-callflow.html'), '<html><body>flow B</body></html>')
+    writeFileSync(join(genDir, 'graph.json'), '{"nodes":[]}')
+    writeFileSync(join(dir, 'pages.json'), JSON.stringify({
+      version: 1, generation, files: ['graph.html', 'GRAPH_TREE.html', 'demo-callflow.html', 'graph.json'], stale: false
+    }))
+
+    // Wiki đã xuất nằm ở cấp `.nexgraph/<repo>-wiki/` (ngoài manifest thế hệ).
+    const wikiDir = join(dir, 'demo-wiki')
+    mkdirSync(wikiDir)
+    writeFileSync(join(wikiDir, 'index.md'), '# Wiki dự án\n\nNội dung bài mở đầu.')
+    writeFileSync(join(wikiDir, 'auth.html'), '<html><body>Auth</body></html>')
+    // Thư mục wiki giả (symlink ra ngoài) và tệp symlink thoát ra ngoài phải bị bỏ qua hoàn toàn.
+    const outside = mkdtempSync(join(tmpdir(), 'ng-wiki-outside-'))
+    writeFileSync(join(outside, 'secret.md'), '# Bí mật')
+    symlinkSync(outside, join(dir, 'escape-wiki'), 'dir')
+    symlinkSync(join(root, 'secret.txt'), join(wikiDir, 'leak.md'))
+    symlinkSync(join(dir, 'graph.json'), join(wikiDir, 'sibling.html'))
+
+    const status = await discoverGraphPages(root)
+    expect(status).toMatchObject({
+      graph: true,
+      tree: true,
+      callflow: 'demo-callflow.html',
+      wiki: ['demo-wiki/auth.html', 'demo-wiki/index.md']
+    })
+
+    expect(await resolveGraphPage(root, 'demo-wiki/index.md')).toBe(await realpath(join(wikiDir, 'index.md')))
+    expect(await resolveGraphPage(root, 'escape-wiki/secret.md')).toBeNull()
+    expect(await resolveGraphPage(root, 'demo-wiki/leak.md')).toBeNull()
+    expect(await resolveGraphPage(root, 'demo-wiki/sibling.html')).toBeNull()
+
+    const wikiRes = await handlePageRequest(
+      `nxpage://p1/${encodeURIComponent('demo-wiki/index.md')}`,
+      { roots: roots('p1', root), libsDir: libs() }
+    )
+    expect(wikiRes.status).toBe(200)
+    expect(await wikiRes.text()).toContain('Wiki dự án')
+  })
+
   it('F3: manifest trỏ ra ngoài .nexgraph bị bỏ qua, quay về tệp cấp ngoài', async () => {
     const { root, dir } = fixture()
     const outside = mkdtempSync(join(tmpdir(), 'ng-outside-'))

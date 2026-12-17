@@ -110,3 +110,59 @@ def test_verify_http_endpoint_and_source_policy(api, copy_fixture):
     }
     assert body["lsp_diagnostics"]["warning_count"] == 1
     assert body["status"] in ("warn", "fail")
+
+
+def test_verify_accepts_numeric_ts_lsp_diagnostic_codes_and_normalizes_to_str(api, copy_fixture, tmp_path):
+    """P1-03 (UX-O1): TS LSP phát mã lỗi dạng số (vd 2307); `/verify` và `run_verify` phải chấp nhận và chuẩn hoá về chuỗi."""
+    store = _make_store(tmp_path)
+    try:
+        direct = run_verify(
+            store,
+            tmp_path,
+            files=["svc.py"],
+            lsp_diagnostics=[
+                {"file": "svc.py", "line": 3, "severity": "error", "message": "Cannot find module", "source": "ts", "code": 2307},
+                {"file": "svc.py", "line": 4, "severity": "warning", "message": "Zero code", "source": "ts", "code": 0},
+                {"file": "svc.py", "line": 5, "severity": "info", "message": "No code", "source": "ts", "code": None},
+            ],
+        )
+        assert [it["code"] for it in direct["lsp_diagnostics"]["items"]] == ["2307", "0", None]
+    finally:
+        store.conn.close()
+
+    root = copy_fixture("py_mini")
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    r = api.post(
+        f"/v1/projects/{pid}/verify",
+        json={
+            "files": ["app.py"],
+            "lsp_diagnostics": [
+                {"file": "app.py", "line": 1, "severity": "error", "message": "Cannot find module './x'", "source": "ts", "code": 2307},
+                {"file": "app.py", "line": 2, "severity": "warning", "message": "Zero code edge case", "source": "ts", "code": 0},
+                {"file": "app.py", "line": 3, "severity": "warning", "message": "String code", "source": "eslint", "code": "no-unused-vars"},
+                {"file": "app.py", "line": 4, "severity": "info", "message": "Null code", "source": "ts", "code": None},
+                {"file": "app.py", "line": 5, "severity": "hint", "message": "Omitted code", "source": "ts"},
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    lsp = r.json()["lsp_diagnostics"]
+    assert lsp["status"] == "fail"
+    assert lsp["error_count"] == 1
+    assert lsp["warning_count"] == 2
+    assert [it["code"] for it in lsp["items"]] == ["2307", "0", "no-unused-vars", None, None]
+
+    # Boolean, float hoặc chuỗi vượt quá 128 ký tự vẫn bị từ chối bằng HTTP 400.
+    for bad_code in (True, 23.07, "x" * 129):
+        bad = api.post(
+            f"/v1/projects/{pid}/verify",
+            json={
+                "files": ["app.py"],
+                "lsp_diagnostics": [
+                    {"file": "app.py", "line": 1, "severity": "error", "message": "Invalid code", "code": bad_code},
+                ],
+            },
+        )
+        assert bad.status_code == 400, (bad_code, bad.status_code, bad.text)

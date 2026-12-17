@@ -68,4 +68,33 @@ describe('useChanges', () => {
     await waitFor(() => expect(result.current.error).toBeNull())
     expect(result.current.changes?.changed_files).toHaveLength(1)
   })
+
+  it('nạp tỷ lệ phân giải lời gọi và số tham chiếu chưa phân giải từ graph.stats', async () => {
+    installNexgraph({
+      graph: {
+        changes: vi.fn(async () => changed('a')),
+        stats: vi.fn(async () => ({
+          files: 10, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 4,
+          call_resolution_rate: 0.94, unresolved_ref_count: 4
+        }))
+      }
+    })
+    const { result } = renderHook(() => useChanges('p1'))
+    await waitFor(() => expect(result.current.callResolutionRate).toBe(0.94))
+    expect(result.current.unresolvedRefCount).toBe(4)
+  })
+
+  it('lỗi graph.stats không làm hỏng kết quả thay đổi chính', async () => {
+    installNexgraph({
+      graph: {
+        changes: vi.fn(async () => changed('a')),
+        stats: vi.fn(async () => { throw new Error('stats failed') })
+      }
+    })
+    const { result } = renderHook(() => useChanges('p1'))
+    await waitFor(() => expect(result.current.changes?.changed_files[0].path).toBe('lib/a.dart'))
+    expect(result.current.error).toBeNull()
+    expect(result.current.callResolutionRate).toBeNull()
+    expect(result.current.unresolvedRefCount).toBeNull()
+  })
 })

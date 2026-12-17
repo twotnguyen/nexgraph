@@ -1,5 +1,5 @@
 import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import type { GraphEdge, GraphNode, Neighborhood, NodeKind } from '@nexgraph/contracts/graph-types'
 import { layoutDiagram } from '../architecture/layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
@@ -545,8 +545,10 @@ export function GraphCanvas({
     )
   }
 
+  const canvasStyle = insetRight > 0 ? ({ '--graph-inset-right': `${insetRight}px` } as CSSProperties) : undefined
+
   return (
-    <div className="graph-canvas" ref={box} aria-busy={!view && !error}>
+    <div className="graph-canvas" ref={box} style={canvasStyle} aria-busy={!view && !error}>
       {toolbar}
       {showFilterBar && (
         <div className="graph-filter-bar" role="toolbar" aria-label={tr('Bộ lọc đồ thị')}>

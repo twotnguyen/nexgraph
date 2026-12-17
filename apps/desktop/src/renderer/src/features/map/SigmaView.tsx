@@ -191,9 +191,9 @@ export function SigmaView({
       if (pts.length === 1) {
         ctx.beginPath()
         ctx.arc(pts[0].x, pts[0].y, 24, 0, Math.PI * 2)
-        ctx.globalAlpha = 0.12
+        ctx.globalAlpha = 0.14
         ctx.fill()
-        ctx.globalAlpha = 0.35
+        ctx.globalAlpha = 0.42
         ctx.lineWidth = 1.25
         ctx.stroke()
       } else if (pts.length === 2) {
@@ -202,7 +202,7 @@ export function SigmaView({
         ctx.lineTo(pts[1].x, pts[1].y)
         ctx.lineCap = 'round'
         ctx.lineWidth = 34
-        ctx.globalAlpha = 0.12
+        ctx.globalAlpha = 0.16
         ctx.stroke()
       } else {
         const hull = padConvexHull(computeConvexHull(pts), 22)
@@ -212,9 +212,9 @@ export function SigmaView({
           for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i].x, hull[i].y)
           ctx.closePath()
           ctx.lineJoin = 'round'
-          ctx.globalAlpha = 0.12
+          ctx.globalAlpha = 0.14
           ctx.fill()
-          ctx.globalAlpha = 0.42
+          ctx.globalAlpha = 0.48
           ctx.lineWidth = 1.5
           ctx.stroke()
         }

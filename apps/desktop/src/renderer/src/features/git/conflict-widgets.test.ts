@@ -29,6 +29,7 @@ function editorFixture(initial: string, initiallyReadOnly = false) {
   const disposal = new Set<Listener>()
   const config = new Set<(event: { hasChanged: () => boolean }) => void>()
   const zones = new Map<string, Monaco.editor.IViewZone>()
+  const widgets: Monaco.editor.IContentWidget[] = []
   const host = document.createElement('div')
   const stats = { edits: 0, stops: 0 }
   document.body.appendChild(host)
@@ -58,8 +59,12 @@ function editorFixture(initial: string, initiallyReadOnly = false) {
       addZone: (zone) => { const id = String(++nextZone); zones.set(id, zone); return id },
       removeZone: (id) => { zones.delete(id) }
     }),
-    addContentWidget: (widget: Monaco.editor.IContentWidget) => { host.appendChild(widget.getDomNode()) },
-    removeContentWidget: (widget: Monaco.editor.IContentWidget) => { widget.getDomNode().remove() },
+    addContentWidget: (widget: Monaco.editor.IContentWidget) => { widgets.push(widget); host.appendChild(widget.getDomNode()) },
+    removeContentWidget: (widget: Monaco.editor.IContentWidget) => {
+      const idx = widgets.indexOf(widget)
+      if (idx >= 0) widgets.splice(idx, 1)
+      widget.getDomNode().remove()
+    },
     onDidChangeModelContent: subscribe(changes),
     onDidChangeModel: subscribe(modelChanges),
     onDidDispose: subscribe(disposal),
@@ -79,7 +84,7 @@ function editorFixture(initial: string, initiallyReadOnly = false) {
     focus: () => {}
   }
   return {
-    editor: editor as unknown as Monaco.editor.IStandaloneCodeEditor, host, zones, stats, setText,
+    editor: editor as unknown as Monaco.editor.IStandaloneCodeEditor, host, zones, widgets, stats, setText,
     getText: () => text,
     setReadOnly: (value: boolean) => { readOnly = value; config.forEach((listener) => listener({ hasChanged: () => true })) }
   }
@@ -99,7 +104,14 @@ describe('conflict editor widgets', () => {
     const f = editorFixture(`${conflict}giữa\n${conflict}`)
     const dispose = attachConflictWidgets(f.editor)
     expect(f.host.querySelectorAll('[role="group"]')).toHaveLength(2)
+    expect(f.widgets).toHaveLength(2)
+    expect(f.widgets.every((widget) => widget.allowEditorOverflow === true)).toBe(true)
     expect(f.host.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe('Giải quyết xung đột ở dòng 1')
+    expect(Array.from(f.host.querySelectorAll('[role="group"]')[0].querySelectorAll('button'), (item) => item.textContent)).toEqual([
+      'Dùng bản của mình',
+      'Dùng bản kia',
+      'Dùng cả hai'
+    ])
     expect(Array.from(f.zones.values(), (zone) => zone.afterLineNumber)).toEqual([0, 6])
     const second = f.host.querySelectorAll('[role="group"]')[1] as HTMLElement
     button(second, 'Dùng bản kia').click()

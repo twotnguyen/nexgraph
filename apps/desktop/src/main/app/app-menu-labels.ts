@@ -28,7 +28,7 @@ type Labels = {
   }
   view: {
     explorer: string; searchInGraph: string; changesImpact: string; git: string; debug: string
-    architecture: string; map: string; flows: string; graph: string; tree: string; report: string
+    architecture: string; map: string; flows: string; database: string; graph: string; report: string; upgrades: string
     toggleLeftPanel: string; toggleRightPanel: string; toggleTerminal: string; toggleAllPanels: string
     zoomPane: string; centeredLayout: string
     reload: string; toggleDevTools: string; actualSize: string; zoomIn: string; zoomOut: string; fullScreen: string
@@ -97,15 +97,16 @@ const VI: Labels = {
     architecture: 'Kiến trúc',
     map: 'Bản đồ',
     flows: 'Luồng',
-    graph: 'Đồ thị',
-    tree: 'Cây',
+    database: 'Cơ sở dữ liệu',
+    graph: 'Graph',
     report: 'Báo cáo',
+    upgrades: 'Nâng cấp',
     toggleLeftPanel: 'Bật/tắt bảng bên trái',
     toggleRightPanel: 'Bật/tắt bảng bên phải',
     toggleTerminal: 'Bật/tắt terminal',
     toggleAllPanels: 'Bật/tắt tất cả bảng',
-    zoomPane: 'Phóng to khung',
-    centeredLayout: 'Bố cục căn giữa',
+    zoomPane: 'Phóng to cửa sổ đang chọn',
+    centeredLayout: 'Bố cục giữa',
     reload: 'Tải lại',
     toggleDevTools: 'Bật/tắt công cụ nhà phát triển',
     actualSize: 'Kích thước thực',
@@ -177,14 +178,15 @@ const EN: Labels = {
     architecture: 'Architecture',
     map: 'Map',
     flows: 'Flows',
+    database: 'Database',
     graph: 'Graph',
-    tree: 'Tree',
     report: 'Report',
+    upgrades: 'Upgrades',
     toggleLeftPanel: 'Toggle Left Panel',
     toggleRightPanel: 'Toggle Right Panel',
     toggleTerminal: 'Toggle Terminal',
     toggleAllPanels: 'Toggle All Panels',
-    zoomPane: 'Zoom Pane',
+    zoomPane: 'Zoom Selected Pane',
     centeredLayout: 'Centered Layout',
     reload: 'Reload',
     toggleDevTools: 'Toggle Developer Tools',

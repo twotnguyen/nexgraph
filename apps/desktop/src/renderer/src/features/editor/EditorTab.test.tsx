@@ -695,6 +695,19 @@ describe('EditorTab view controls', () => {
       expect(detail?.textContent).toBe(message)
     } finally { stop() }
   })
+
+  it('không gắn mục lên thanh trạng thái khi suppressStatusBar bật (tránh nhân bản trong MultiBufferView)', async () => {
+    installNexgraph({ fs: { read: vi.fn(async () => content()) } })
+    render(
+      <>
+        <EditorTab projectId="p1" file="src/a.ts" line={1} active onClose={vi.fn()} onDirtyChange={vi.fn()} />
+        <EditorTab projectId="p1" file="src/b.ts" line={1} active suppressStatusBar onClose={vi.fn()} onDirtyChange={vi.fn()} />
+      </>
+    )
+    await waitFor(() => expect(screen.getAllByLabelText('editor')).toHaveLength(2))
+    await waitFor(() => expect(document.querySelectorAll('#status-bar-right [data-status-id="diagnostics"]')).toHaveLength(1))
+    expect(document.querySelectorAll('#status-bar-right [data-status-id="cursor"]')).toHaveLength(1)
+  })
 })
 
 describe('EditorTab hoàn tác tệp (PR #49)', () => {

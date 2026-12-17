@@ -206,10 +206,14 @@ export function GitPanel({ projectId, onOpenDiff, onOpenFile, onOpenWorktrees }:
         <FileTypeIcon name={change.path} size={14} />
         {view.layout === 'list'
           ? <span className="git-name" data-status={change.status}>{change.path}</span>
-          : <><span className="git-name" data-status={change.status}>{change.path.slice(cut)}</span><span className="git-dir muted">{change.path.slice(0, cut)}</span></>}
+          : <><span className="git-name" data-status={change.status}>{change.path.slice(cut)}</span>{cut > 0 && <span className="git-dir muted">{change.path.slice(0, cut)}</span>}</>}
       </button>
-      {change.added != null && <span className="git-added">+{change.added}</span>}
-      {change.deleted != null && <span className="git-deleted">−{change.deleted}</span>}
+      {(change.added != null || change.deleted != null) && (
+        <span className="git-stats">
+          {change.added != null && <span className="git-added">+{change.added}</span>}
+          {change.deleted != null && <span className="git-deleted">−{change.deleted}</span>}
+        </span>
+      )}
       {!conflict && !staged && <button type="button" className="git-icon" disabled={busy} aria-label={tr('Bỏ thay đổi {path}', { path: change.path })} title={change.status === '?' ? tr('Chuyển vào Thùng rác') : tr('Bỏ thay đổi')} onClick={restore}><Icon name="trash" size={13} /></button>}
       <span className="git-status" data-status={conflict ? 'U' : change.status} title={conflict ? tr('Xung đột') : labels[change.status] ?? change.status}>{conflict ? 'U' : change.status === '?' ? 'U' : change.status}</span>
       <input type="checkbox" checked={staged} disabled={busy} aria-label={conflict ? tr('Đánh dấu {path} đã giải quyết', { path: change.path }) : staged ? tr('Bỏ stage {path}', { path: change.path }) : tr('Stage {path}', { path: change.path })}

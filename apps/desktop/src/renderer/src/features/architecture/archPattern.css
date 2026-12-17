@@ -67,17 +67,27 @@ button.arch-pattern-chip[aria-expanded='true'] {
   z-index: 40;
   width: min(410px, calc(100vw - 32px));
   max-height: min(520px, calc(100vh - 96px));
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 12px 14px 0;
   border: 1px solid var(--color-border);
   border-radius: 12px;
   background: var(--panel-raised, var(--color-surface));
   box-shadow: var(--ws-float-shadow, var(--shadow));
   color: var(--color-text);
   font-size: 12px;
+  white-space: normal;
+}
+
+.arch-pattern-popover:not(:has(.arch-pattern-actions)) {
+  padding-bottom: 12px;
+}
+
+.arch-pattern-popover > * {
+  flex-shrink: 0;
 }
 
 .arch-pattern-popover-head {
@@ -157,6 +167,7 @@ button.arch-pattern-chip[aria-expanded='true'] {
   margin: 0;
   color: var(--color-muted);
   line-height: 1.45;
+  overflow-wrap: break-word;
 }
 
 .arch-pattern-tags {
@@ -262,16 +273,23 @@ button.arch-layer-row-btn:hover:not(:disabled) {
 }
 
 .arch-flow-count {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .arch-pattern-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding-top: 4px;
+  margin: 0 -14px;
+  padding: 10px 14px 12px;
   border-top: 1px solid var(--color-border);
+  background: var(--panel-raised, var(--color-surface));
 }
 
 .arch-pattern-actions button {

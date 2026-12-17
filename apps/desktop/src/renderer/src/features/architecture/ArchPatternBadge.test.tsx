@@ -85,4 +85,11 @@ describe('ArchPatternBadge', () => {
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
+
+  it('không render chân thanh hành động trống khi không truyền callback hành động', async () => {
+    render(<Host />)
+    await userEvent.click(screen.getByRole('button', { name: /Clean \/ Hexagonal Architecture/ }))
+    const dialog = screen.getByRole('dialog', { name: 'Mô hình kiến trúc' })
+    expect(dialog.querySelector('.arch-pattern-actions')).toBeNull()
+  })
 })

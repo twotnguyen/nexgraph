@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Modified by NexGraph contributors, 2026
 """
 callflow_html.py — Generate call-flow architecture HTML from graphify knowledge graph outputs.
 
@@ -61,6 +62,12 @@ p { margin: 8px 0; color: var(--muted); }
 .mermaid-toolbar button { cursor: pointer; }
 .mermaid-toolbar button:hover { border-color: var(--accent); color: var(--accent); }
 .mermaid-toolbar .zoom-level { min-width: 52px; color: var(--muted); background: transparent; }
+html .mermaid svg .edgeLabel rect, html .mermaid svg .edgeLabel .label rect, html .mermaid svg .edgeLabel .background { fill: #1e293b !important; stroke: #475569 !important; stroke-width: 1px !important; opacity: 1 !important; rx: 4px; ry: 4px; }
+html .mermaid svg .edgeLabel .labelBkg, html .mermaid svg .labelBkg { background-color: #1e293b !important; color: #e5e7eb !important; border: 1px solid #475569 !important; border-radius: 4px !important; padding: 1px 6px !important; }
+html .mermaid svg .edgeLabel .labelBkg:empty, html .mermaid svg .labelBkg:empty { display: none !important; }
+html .mermaid svg .edgeLabel, html .mermaid svg .edgeLabel span, html .mermaid svg .edgeLabel p { background-color: transparent !important; color: #e5e7eb !important; }
+html .mermaid svg .edgeLabel text, html .mermaid svg .edgeLabel text tspan { fill: #e5e7eb !important; stroke: none !important; stroke-width: 0 !important; font-weight: 500; }
+html .mermaid svg .node text, html .mermaid svg .node text tspan { stroke: none !important; stroke-width: 0 !important; }
 .call-table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 0.92rem; }
 .call-table th { background: #1a2744; color: var(--accent); text-align: left; padding: 10px 14px; border: 1px solid var(--border); }
 .call-table td { padding: 8px 14px; border: 1px solid var(--border); vertical-align: top; }
@@ -605,12 +612,14 @@ def mermaid_init(scale: float, direction: str = "LR") -> str:
             "fontSize": f"{round(15 * scale, 1)}px",
             "fontFamily": "Segoe UI, system-ui, sans-serif",
             "primaryColor": "#1e293b",
-            "primaryTextColor": "#e2e8f0",
+            "primaryTextColor": "#e5e7eb",
             "primaryBorderColor": "#38bdf8",
             "secondaryColor": "#0f172a",
             "tertiaryColor": "#334155",
             "lineColor": "#64748b",
-            "textColor": "#e2e8f0",
+            "textColor": "#e5e7eb",
+            "edgeLabelBackground": "#1e293b",
+            "labelBackgroundColor": "#1e293b",
         },
         "flowchart": {
             "htmlLabels": True,
@@ -1844,12 +1853,14 @@ def write_callflow_html(
     flowchart: { htmlLabels: true, useMaxWidth: true },
     themeVariables: {
       primaryColor: '#1e293b',
-      primaryTextColor: '#e2e8f0',
+      primaryTextColor: '#e5e7eb',
       primaryBorderColor: '#38bdf8',
       secondaryColor: '#0f172a',
       tertiaryColor: '#334155',
       lineColor: '#64748b',
-      textColor: '#e2e8f0',
+      textColor: '#e5e7eb',
+      edgeLabelBackground: '#1e293b',
+      labelBackgroundColor: '#1e293b',
     }
   };
 
@@ -1866,6 +1877,7 @@ def write_callflow_html(
       if (!svg) return;
 
       container.dataset.zoomReady = 'true';
+      container.dataset.nxFitV2 = '1';
       container.classList.add('is-enhanced');
 
       const viewport = document.createElement('div');
@@ -1887,34 +1899,85 @@ def write_callflow_html(
       const state = { scale: 1, x: 0, y: 0, dragging: false, startX: 0, startY: 0, originX: 0, originY: 0 };
       const level = toolbar.querySelector('[data-role="level"]');
 
+      function intrinsicSize() {
+        const vb = svg.viewBox && svg.viewBox.baseVal;
+        if (vb && vb.width > 0 && vb.height > 0) {
+          return { width: vb.width, height: vb.height };
+        }
+        const rect = svg.getBoundingClientRect();
+        const currentScale = state.scale || 1;
+        return {
+          width: rect.width ? rect.width / currentScale : 0,
+          height: rect.height ? rect.height / currentScale : 0,
+        };
+      }
+
+      // Lock SVG to 1:1 intrinsic viewBox pixels so CSS transform is the sole scale factor
+      // (avoids double-scaling when Mermaid sets width="100%" alongside transform: scale(...)).
+      const baseSize = intrinsicSize();
+      if (baseSize.width > 0 && baseSize.height > 0) {
+        svg.setAttribute('width', String(baseSize.width));
+        svg.setAttribute('height', String(baseSize.height));
+        svg.style.width = `${baseSize.width}px`;
+        svg.style.height = `${baseSize.height}px`;
+        svg.style.maxWidth = 'none';
+        svg.style.display = 'block';
+      }
+
+      function viewportInsets() {
+        const cs = window.getComputedStyle(viewport);
+        const padX = (parseFloat(cs.paddingLeft) || 24) + (parseFloat(cs.paddingRight) || 24);
+        const padY = (parseFloat(cs.paddingTop) || 54) + (parseFloat(cs.paddingBottom) || 24);
+        return { padX, padY };
+      }
+
       function applyTransform() {
         svg.style.transform = `translate(${state.x}px, ${state.y}px) scale(${state.scale})`;
         level.textContent = `${Math.round(state.scale * 100)}%`;
       }
 
       function zoomBy(delta) {
-        state.scale = clamp(state.scale + delta, 0.25, 3);
+        state.scale = clamp(state.scale + delta, 0.15, 3);
         applyTransform();
       }
 
       function reset() {
+        const size = intrinsicSize();
+        const { padX, padY } = viewportInsets();
+        const availWidth = viewport.clientWidth - padX;
         state.scale = 1;
-        state.x = 0;
-        state.y = 0;
+        if (size.width > 0 && size.height > 0 && availWidth > 0) {
+          const maxResetHeight = Math.max(360, Math.round((window.innerHeight || 800) * 0.72));
+          const targetHeight = Math.max(260, Math.min(Math.ceil(size.height + padY), maxResetHeight));
+          viewport.style.height = `${targetHeight}px`;
+          state.x = Math.max(0, Math.round((availWidth - size.width) / 2));
+          state.y = Math.max(0, Math.round((targetHeight - padY - size.height) / 2));
+        } else {
+          state.x = 0;
+          state.y = 0;
+        }
         applyTransform();
       }
 
       function fitWidth() {
-        const rawWidth = svg.viewBox && svg.viewBox.baseVal && svg.viewBox.baseVal.width
-          ? svg.viewBox.baseVal.width
-          : svg.getBoundingClientRect().width / state.scale;
-        if (!rawWidth) {
+        const size = intrinsicSize();
+        const { padX, padY } = viewportInsets();
+        const availWidth = viewport.clientWidth - padX;
+        if (!size.width || !size.height || availWidth <= 0) {
           reset();
           return;
         }
-        state.scale = clamp((viewport.clientWidth - 48) / rawWidth, 0.25, 1.4);
-        state.x = 0;
-        state.y = 0;
+        const maxFitHeight = Math.max(320, Math.min(620, Math.round((window.innerHeight || 800) * 0.68) - padY));
+        const scaleX = availWidth / size.width;
+        const scaleY = maxFitHeight / size.height;
+        state.scale = clamp(Math.min(1, scaleX, scaleY), 0.15, 1);
+        const scaledWidth = size.width * state.scale;
+        const scaledHeight = size.height * state.scale;
+        const targetHeight = Math.max(260, Math.ceil(scaledHeight + padY));
+        viewport.style.height = `${targetHeight}px`;
+        const availHeight = targetHeight - padY;
+        state.x = Math.max(0, Math.round((availWidth - scaledWidth) / 2));
+        state.y = Math.max(0, Math.round((availHeight - scaledHeight) / 2));
         applyTransform();
       }
 
@@ -1963,7 +2026,12 @@ def write_callflow_html(
 
       viewport.addEventListener('pointerup', endDrag);
       viewport.addEventListener('pointercancel', endDrag);
-      applyTransform();
+      if (viewport.clientWidth > 0) {
+        fitWidth();
+      } else {
+        applyTransform();
+        window.requestAnimationFrame(fitWidth);
+      }
     });
   }
 
