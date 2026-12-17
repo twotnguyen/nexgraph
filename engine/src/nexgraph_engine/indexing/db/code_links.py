@@ -17,7 +17,10 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node
 
 DB_CODE_SUBTYPES = frozenset({"orm_model", "reads_table", "writes_table", "migrates_table"})
-_CODE_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".go", ".java", ".rb", ".php"})
+_CODE_EXTS = frozenset({
+    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ".py", ".cs", ".dart", ".go", ".java", ".kt", ".kts", ".rb", ".php",
+})
 _TEXT_SCHEMA_EXTS = _CODE_EXTS | frozenset({".sql", ".prisma"})
 
 # Gợi ý "cũ" (đường B): dòng có từ khoá thao tác và có tên bảng nguyên gốc. Các mẫu kết thúc bằng `(` KHÔNG được
@@ -47,7 +50,7 @@ _ACCESS_RE = re.compile(
 # Chuỗi gọi xuống dòng: dòng trước kết thúc bằng `.order`, dòng này bắt đầu bằng `.findMany(`.
 _TAIL_IDENT_RE = re.compile(r"(?:(?P<dot>\.)|(?<![A-Za-z0-9_.$]))(?P<ident>[A-Za-z_][A-Za-z0-9_]*)\s*$")
 _HEAD_OP_RE = re.compile(r"^\s*\.\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
-_ACCESSOR_SUFFIXES = ("Repository", "Repo", "Model")
+_ACCESSOR_SUFFIXES = ("Repository", "Repo", "Model", "Dao", "DAO")
 _WRITE_OPS = frozenset({
     "create", "createMany", "createManyAndReturn", "insert", "insertOne", "insertMany", "save", "bulk_create",
     "update", "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update",
@@ -402,6 +405,60 @@ def _link_orm_models(
                     emit(sp.node_id, tid, "orm_model", _safe_evidence_line(sp, sp.line_start or 1), Confidence.INFERRED, 0.85)
 
 
+_JVM_REPO_RE = re.compile(
+    r"\b(?:extends|implements|:)\s*(?:[A-Za-z0-9_.]*\.)?"
+    r"(?:JpaRepository|CrudRepository|ListCrudRepository|PagingAndSortingRepository|ReactiveCrudRepository|JpaSpecificationExecutor)"
+    r"\s*<\s*([A-Za-z_][A-Za-z0-9_]*)\s*,"
+)
+_ROOM_DAO_WRITE_RE = re.compile(
+    r"@(Insert|Update|Delete)\b(?:\s*\([^)]*\))?[\s\S]{0,200}?\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*:\s*|[A-Za-z0-9_<>,.\[\]]+\s+)?([A-Z][A-Za-z0-9_]*)\s*(?:<([A-Z][A-Za-z0-9_]*)>)?"
+)
+_JVM_EXTS = frozenset({".java", ".kt", ".kts"})
+
+
+def _scan_jvm_dao_and_repos(
+    rel_path: str,
+    text: str,
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    for m in _JVM_REPO_RE.finditer(text):
+        entity = m.group(1)
+        refs, _ = _lookup_accessor(index, entity, True)
+        if not refs:
+            continue
+        lineno = text.count("\n", 0, m.start()) + 1
+        enclosing = _enclosing_symbol(spans, lineno)
+        src_id = enclosing.node_id if enclosing is not None else fid
+        ev_line = _safe_evidence_line(enclosing, lineno) if enclosing is not None else lineno
+        for ref in refs:
+            emit(src_id, ref.tid, "reads_table", ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+
+    if "@Dao" in text:
+        # Khớp @Insert/@Update/@Delete với tham số entity (`fun insert(note: NoteEntity)` hoặc `void insert(NoteEntity note)`)
+        for m in re.finditer(r"@(Insert|Update|Delete)\b", text):
+            lineno = text.count("\n", 0, m.start()) + 1
+            tail = text[m.end() : m.end() + 250]
+            sig_m = re.search(r"\(([^)\n]{1,180})\)", tail)
+            if not sig_m:
+                continue
+            params = sig_m.group(1)
+            for tok in re.findall(r"\b([A-Z][A-Za-z0-9_]*)\b", params):
+                if tok in ("List", "Set", "Collection", "Array", "Vararg"):
+                    continue
+                refs, _ = _lookup_accessor(index, tok, True)
+                if not refs:
+                    continue
+                enclosing = _enclosing_symbol(spans, lineno)
+                src_id = enclosing.node_id if enclosing is not None else fid
+                ev_line = _safe_evidence_line(enclosing, lineno) if enclosing is not None else lineno
+                for ref in refs:
+                    emit(src_id, ref.tid, "writes_table", ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+                break
+
+
 def _scan_file_table_refs(
     root: Path,
     rel_path: str,
@@ -430,59 +487,74 @@ def _scan_file_table_refs(
         prev_line, prev = prev, line_text
         if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
             continue
+        _scan_line_table_refs(lineno, line_text, prev_line, fid, spans, index, emit)
 
-        found: dict[str, tuple[str, float]] = {}  # table node id -> (subtype, điểm tin cậy); khớp đầu tiên thắng
+    if os.path.splitext(rel_path)[1].lower() in _JVM_EXTS:
+        _scan_jvm_dao_and_repos(rel_path, text, fid, spans, index, emit)
 
-        def note(refs: Sequence[_TableRef], subtype: str, score: float, found: dict[str, tuple[str, float]] = found) -> None:
-            for ref in refs:
-                found.setdefault(ref.tid, (subtype, score))
 
-        # A. accessor ORM: `this.prisma.order.findMany({`, `tx.userSystemRole.create(`, `orderRepository.save(`.
-        for m in _ACCESS_RE.finditer(line_text):
-            subtype = _op_subtype(m.group("op"))
-            if subtype is None:
-                continue
-            refs, anchored = _lookup_accessor(index, m.group("ident"), m.group("dot") is not None)
+def _scan_line_table_refs(
+    lineno: int,
+    line_text: str,
+    prev_line: str,
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    found: dict[str, tuple[str, float]] = {}  # table node id -> (subtype, điểm tin cậy); khớp đầu tiên thắng
+
+    def note(refs: Sequence[_TableRef], subtype: str, score: float, found: dict[str, tuple[str, float]] = found) -> None:
+        for ref in refs:
+            found.setdefault(ref.tid, (subtype, score))
+
+    # A. accessor ORM: `this.prisma.order.findMany({`, `tx.userSystemRole.create(`, `orderRepository.save(`.
+    for m in _ACCESS_RE.finditer(line_text):
+        subtype = _op_subtype(m.group("op"))
+        if subtype is None:
+            continue
+        refs, anchored = _lookup_accessor(index, m.group("ident"), m.group("dot") is not None)
+        note(refs, subtype, _ANCHORED_SCORE if anchored else _BARE_SCORE)
+
+    # A'. chuỗi gọi xuống dòng: `...prisma.order` ở dòng trước, `.findMany(` ở dòng này.
+    head = _HEAD_OP_RE.match(line_text)
+    if head is not None and prev_line.strip():
+        subtype = _op_subtype(head.group("op"))
+        tail = _TAIL_IDENT_RE.search(prev_line.rstrip()) if subtype else None
+        if subtype is not None and tail is not None:
+            refs, anchored = _lookup_accessor(index, tail.group("ident"), tail.group("dot") is not None)
             note(refs, subtype, _ANCHORED_SCORE if anchored else _BARE_SCORE)
 
-        # A'. chuỗi gọi xuống dòng: `...prisma.order` ở dòng trước, `.findMany(` ở dòng này.
-        head = _HEAD_OP_RE.match(line_text)
-        if head is not None and prev_line.strip():
-            subtype = _op_subtype(head.group("op"))
-            tail = _TAIL_IDENT_RE.search(prev_line.rstrip()) if subtype else None
-            if subtype is not None and tail is not None:
-                refs, anchored = _lookup_accessor(index, tail.group("ident"), tail.group("dot") is not None)
-                note(refs, subtype, _ANCHORED_SCORE if anchored else _BARE_SCORE)
+    # C. SQL thô: từ khoá đứng sát tên bảng.
+    for pattern, subtype in (
+        (_SQL_MIGRATE_RE, "migrates_table"),
+        (_SQL_WRITE_RE, "writes_table"),
+        (_SQL_UPDATE_RE, "writes_table"),
+        (_SQL_READ_SELECT_RE, "reads_table"),
+        (_SQL_READ_UPPER_RE, "reads_table"),
+    ):
+        for m in pattern.finditer(line_text):
+            note(index.sql.get((m.group("tbl") or "").lower(), ()), subtype, _ANCHORED_SCORE)
 
-        # C. SQL thô: từ khoá đứng sát tên bảng.
-        for pattern, subtype in (
-            (_SQL_MIGRATE_RE, "migrates_table"),
-            (_SQL_WRITE_RE, "writes_table"),
-            (_SQL_UPDATE_RE, "writes_table"),
-            (_SQL_READ_SELECT_RE, "reads_table"),
-            (_SQL_READ_UPPER_RE, "reads_table"),
-        ):
-            for m in pattern.finditer(line_text):
-                note(index.sql.get((m.group("tbl") or "").lower(), ()), subtype, _ANCHORED_SCORE)
+    # B. gợi ý cũ: dòng có từ khoá thao tác (`op.create_table`, `objects.filter`, `ToList`, ...) và tên bảng nguyên gốc.
+    legacy_subtype = (
+        "migrates_table" if _MIGRATE_HINT_RE.search(line_text)
+        else "writes_table" if _WRITE_HINT_RE.search(line_text)
+        else "reads_table" if _READ_HINT_RE.search(line_text)
+        else None
+    )
+    if legacy_subtype is not None:
+        for ref, pat in index.legacy:
+            if ref.tid not in found and pat.search(line_text):
+                found[ref.tid] = (legacy_subtype, _ANCHORED_SCORE)
 
-        # B. gợi ý cũ: dòng có từ khoá thao tác (`op.create_table`, `objects.filter`, `ToList`, ...) và tên bảng nguyên gốc.
-        legacy_subtype = (
-            "migrates_table" if _MIGRATE_HINT_RE.search(line_text)
-            else "writes_table" if _WRITE_HINT_RE.search(line_text)
-            else "reads_table" if _READ_HINT_RE.search(line_text)
-            else None
-        )
-        if legacy_subtype is not None:
-            for ref, pat in index.legacy:
-                if ref.tid not in found and pat.search(line_text):
-                    found[ref.tid] = (legacy_subtype, _ANCHORED_SCORE)
-
-        if not found:
-            continue
-        enclosing = _enclosing_symbol(spans, lineno)
-        src_id = enclosing.node_id if enclosing is not None else fid
-        for tid, (subtype, score) in found.items():
-            emit(src_id, tid, subtype, lineno, Confidence.INFERRED, score)
+    if not found:
+        return
+    enclosing = _enclosing_symbol(spans, lineno)
+    src_id = enclosing.node_id if enclosing is not None else fid
+    ev_line = _safe_evidence_line(enclosing, lineno) if enclosing is not None else lineno
+    for tid, (subtype, score) in found.items():
+        emit(src_id, tid, subtype, ev_line, Confidence.INFERRED, score)
 
 
 # --- Dịch vụ nền dùng chung (NestJS/Prisma): tên model nằm ở khai báo lớp, không nằm ở chỗ gọi -------------------------
@@ -1084,7 +1156,7 @@ def _receiver_keys(part: str) -> set[str]:
     """Khoá so khớp của một đoạn receiver, kể cả khi đeo hậu tố accessor (`orderRepository` → `order`)."""
     key = _identifier_key(part)
     keys = {key}
-    for suffix in ("repository", "repo", "model", "service", "client"):
+    for suffix in ("repository", "repo", "model", "service", "client", "dao"):
         if key.endswith(suffix) and len(key) > len(suffix):
             keys.add(_identifier_key(key[: -len(suffix)]))
     return keys

@@ -6,7 +6,8 @@ thẻ Cơ sở dữ liệu so với giá trị hiện tại để báo người 
 
 Lịch sử:
 - 1: lần đầu ghi phiên bản (v11): enum, mô tả cột, nguồn mặc định, bỏ dòng chú thích ở bộ nối chéo tầng.
+- 2: M5a bổ sung bộ trích xuất JPA/Room cho Java & Kotlin (`orm_jvm.py`) và liên kết DB↔Code `.kt`/`.kts`.
 """
 from __future__ import annotations
 
-DB_ANALYZER_REVISION = 1
+DB_ANALYZER_REVISION = 2

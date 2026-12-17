@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_server_routes
 
 _NEST_CONTROLLER_RE = re.compile(r"""@Controller\s*\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)""")
 _NEST_ROUTE_RE = re.compile(
@@ -45,11 +46,6 @@ _CS_HTTP_ATTR_RE = re.compile(
 _CS_CLASS_RE = re.compile(r"""\bclass\s+([A-Za-z_][A-Za-z0-9_]*)""")
 _CS_METHOD_RE = re.compile(
     r"""^\s*(?:public|private|protected|internal)\s+(?:static\s+)?(?:async\s+)?[A-Za-z0-9_<>,\.\[\]\?\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("""
-)
-
-_SPRING_REQ_MAP_RE = re.compile(r"""@RequestMapping\s*\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\)""")
-_SPRING_MAP_RE = re.compile(
-    r"""@(Get|Post|Put|Patch|Delete)Mapping\s*(?:\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)"\s*\))?"""
 )
 
 
@@ -171,20 +167,11 @@ def _extract_csharp_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
     return out
 
 
-def _extract_spring_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
-    lines = text.splitlines()
-    out: list[HttpRouteHandler] = []
-    m_pref = _SPRING_REQ_MAP_RE.search(text)
-    prefix = m_pref.group(1) if m_pref else ""
-    for idx, line in enumerate(lines):
-        m = _SPRING_MAP_RE.search(line)
-        if m:
-            full = join_route_prefix(prefix, m.group(2) or "")
-            canon = canonicalize_route(m.group(1).upper(), full)
-            if canon:
-                hname, hline = _next_def_name(lines, idx, _CS_METHOD_RE)
-                out.append(HttpRouteHandler(rel_path, hline, canon.method, canon.path, canon.key, hname, "spring"))
-    return out
+def _extract_spring_routes(rel_path: str, text: str, language: str = "java") -> list[HttpRouteHandler]:
+    return [
+        HttpRouteHandler(rel_path, m.line, m.method, m.canon_path, m.route_key, m.handler_name, m.framework)
+        for m in extract_jvm_server_routes(text, language)
+    ]
 
 
 def _extract_openapi_routes(rel_path: str, text: str, language: str) -> list[HttpRouteHandler]:
@@ -247,7 +234,7 @@ def extract_server_http_routes(rel_path: str, text: str, language: str) -> list[
     if language == "csharp":
         return _extract_csharp_routes(rel_path, text)
     if language in ("java", "kotlin"):
-        return _extract_spring_routes(rel_path, text)
+        return _extract_spring_routes(rel_path, text, language)
     if language in ("yaml", "json"):
         return _extract_openapi_routes(rel_path, text, language)
     return []

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from nexgraph_engine.core.ids import node_id
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+from nexgraph_engine.indexing.cross_layer.jvm_resolver import resolve_jvm_patterns
 from nexgraph_engine.indexing.cross_layer.ui_navigation_resolver import resolve_ui_navigation
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route
@@ -749,4 +750,5 @@ def link_framework_patterns(
             added_edges = len(deduped)
 
     ui_edges = resolve_ui_navigation(store, root)
-    return added_edges + ui_edges
+    jvm_edges = resolve_jvm_patterns(store, root)
+    return added_edges + ui_edges + jvm_edges

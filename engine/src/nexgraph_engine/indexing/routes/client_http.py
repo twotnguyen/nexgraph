@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route
+from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_client_calls
 
 _CONST_DEF_RE = re.compile(
     r"""^\s*(?:export\s+)?(?:const|let|var|final|static(?:\s+const|\s+final)?)\s+"""
@@ -242,5 +243,22 @@ def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[H
                 meth_raw = "ANY"
         lib = m.group(0).split(".", 1)[0].strip()
         _record(m.start(), meth_raw, arg_expr, lib)
+
+    if language in ("java", "kotlin"):
+        for jc in extract_jvm_client_calls(text, language):
+            key = (jc.line, jc.route_key)
+            if key not in seen:
+                seen.add(key)
+                calls.append(
+                    HttpCallSite(
+                        file=rel_path,
+                        line=jc.line,
+                        method=jc.method,
+                        canon_path=jc.canon_path,
+                        route_key=jc.route_key,
+                        raw_url=jc.raw_url,
+                        library=jc.library,
+                    )
+                )
 
     return calls
