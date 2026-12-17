@@ -64,7 +64,10 @@ describe('pinNexDiagram & PINNED_NEX_PAGE_RE', () => {
     const root = mkTmp('ng-pin-root-')
     const dataDir = mkTmp('ng-pin-data-')
     const title = 'Luồng xác thực & Đặt hàng (v2)!'
-    const expectedHash = createHash('sha256').update(title, 'utf8').digest('hex').slice(0, 8)
+    const expectedHash = createHash('sha256')
+      .update(`${title}\nflowchart LR\n  A[Client] --> B[API]`, 'utf8')
+      .digest('hex')
+      .slice(0, 8)
 
     const res = await pinNexDiagram({
       root,
@@ -79,6 +82,9 @@ describe('pinNexDiagram & PINNED_NEX_PAGE_RE', () => {
     expect(PINNED_NEX_PAGE_RE.test(res.filename)).toBe(true)
     expect(res.filename).toBe(`nex-luong-xac-thuc-dat-hang-v2-${expectedHash}.html`)
     expect(nexDiagramFilename('!!!')).toMatch(PINNED_NEX_PAGE_RE)
+    // Cùng tiêu đề nhưng khác nội dung → tệp khác; cùng nội dung → cùng tệp (ghim lại không nhân bản).
+    expect(nexDiagramFilename(title, 'graph LR\n  A --> B')).not.toBe(nexDiagramFilename(title, 'graph LR\n  A --> C'))
+    expect(nexDiagramFilename(title, 'graph LR\n  A --> B')).toBe(nexDiagramFilename(title, 'graph LR\n  A --> B'))
 
     const html = readFileSync(join(root, '.nexgraph', res.filename), 'utf8')
     expect(html).toContain(PINNED_NEX_PAGE_CSP)

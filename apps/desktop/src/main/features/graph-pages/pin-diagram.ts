@@ -58,8 +58,11 @@ export function sanitizeDiagramTitle(rawTitle: string): string {
   return normalized.slice(0, MAX_TITLE_LENGTH)
 }
 
-/** Tạo tên tệp an toàn khớp `PINNED_NEX_PAGE_RE` với hậu tố hash tất định từ tiêu đề. */
-export function nexDiagramFilename(title: string): string {
+/**
+ * Tạo tên tệp an toàn khớp `PINNED_NEX_PAGE_RE`. Hậu tố hash tất định theo tiêu đề + nội dung:
+ * ghim lại đúng sơ đồ cũ thì ghi đè chính nó, còn hai sơ đồ khác nhau trùng tiêu đề không đè nhau.
+ */
+export function nexDiagramFilename(title: string, content = ''): string {
   const cleanTitle = sanitizeDiagramTitle(title)
   const ascii = cleanTitle
     .replace(/[đĐ]/g, 'd')
@@ -70,7 +73,7 @@ export function nexDiagramFilename(title: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
     .replace(/-+$/g, '')
-  const hash = createHash('sha256').update(cleanTitle, 'utf8').digest('hex').slice(0, 8)
+  const hash = createHash('sha256').update(content ? `${cleanTitle}\n${content}` : cleanTitle, 'utf8').digest('hex').slice(0, 8)
   const filename = ascii ? `nex-${ascii}-${hash}.html` : `nex-diagram-${hash}.html`
   if (!PINNED_NEX_PAGE_RE.test(filename)) {
     throw new UserError('bad_param', 'Không tạo được tên tệp sơ đồ hợp lệ.')
@@ -278,7 +281,7 @@ export async function pinNexDiagram(input: PinNexDiagramInput): Promise<PinDiagr
   assertValidProjectId(input.projectId)
   const title = sanitizeDiagramTitle(input.title)
   const sanitizedMermaid = sanitizeMermaidSource(input.mermaid)
-  const filename = nexDiagramFilename(title)
+  const filename = nexDiagramFilename(title, sanitizedMermaid)
   const html = buildPinnedDiagramHtml(title, sanitizedMermaid)
 
   if (await tryWritePrimary(input.root, filename, html)) {
