@@ -20,7 +20,7 @@ from nexgraph_engine.storage.store.models import Edge, FileRec, Node
 DB_CODE_SUBTYPES = frozenset({"orm_model", "reads_table", "writes_table", "migrates_table"})
 _CODE_EXTS = frozenset({
     ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
-    ".py", ".cs", ".dart", ".go", ".java", ".kt", ".kts", ".rb", ".php", ".swift",
+    ".py", ".cs", ".dart", ".go", ".java", ".kt", ".kts", ".rb", ".php", ".swift", ".rs",
 })
 _TEXT_SCHEMA_EXTS = _CODE_EXTS | frozenset({".sql", ".prisma"})
 
@@ -215,7 +215,7 @@ def _index_code_symbols(store: GraphStore) -> tuple[dict[str, list[_CodeSymbolSp
         if n.kind == NodeKind.FILE:
             file_nodes[n.file] = n.id
             continue
-        if n.kind in (NodeKind.CLASS, NodeKind.FUNCTION, NodeKind.METHOD, NodeKind.ROUTE, NodeKind.TEST, NodeKind.VARIABLE):
+        if n.kind in (NodeKind.CLASS, NodeKind.TYPE, NodeKind.FUNCTION, NodeKind.METHOD, NodeKind.ROUTE, NodeKind.TEST, NodeKind.VARIABLE):
             by_file.setdefault(n.file, []).append(
                 _CodeSymbolSpan(
                     node_id=n.id,
@@ -393,13 +393,13 @@ def _link_orm_models(
                 and sp.line_start is not None
                 and abs(sp.line_start - tbl.line_start) <= 5
             )
-            if name_match or (line_overlap and sp.kind in (NodeKind.CLASS, NodeKind.VARIABLE)):
+            if name_match or (line_overlap and sp.kind in (NodeKind.CLASS, NodeKind.TYPE, NodeKind.VARIABLE)):
                 ev_line = _safe_evidence_line(sp, tbl.line_start or sp.line_start or 1)
                 emit(sp.node_id, tid, "orm_model", ev_line, Confidence.EXTRACTED, 1.0)
 
     for spans in symbols_by_file.values():
         for sp in spans:
-            if sp.kind != NodeKind.CLASS:
+            if sp.kind not in (NodeKind.CLASS, NodeKind.TYPE):
                 continue
             for tbl, tid in model_name_map.get(sp.label.lower(), ()):
                 if sp.file != tbl.file:
@@ -1045,6 +1045,199 @@ def _scan_ruby_ar_refs(
                 emit(src_id, tid, sub, ev_line, Confidence.INFERRED, score)
 
 
+_RUST_FN_HDR_RE = re.compile(
+    r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+_RUST_DIESEL_WRITE_RE = re.compile(
+    r"\b(?:diesel\s*::\s*)?(insert_into|update|delete)\s*\(\s*&?\s*([A-Za-z_][A-Za-z0-9_:]*)"
+)
+_RUST_DIESEL_TABLE_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*::\s*(?:table|dsl\s*::\s*[A-Za-z_][A-Za-z0-9_]*)\b")
+_RUST_DIESEL_BELONG_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*::\s*belonging_to\s*\(")
+_RUST_SQLX_CALL_RE = re.compile(
+    r"\bsqlx\s*::\s*(query_as(?:_unchecked)?|query_scalar(?:_unchecked)?|query(?:_unchecked)?)"
+    r"(!?)\s*(?:::\s*<\s*[^>,]+,\s*([A-Z][A-Za-z0-9_:]*)\s*>\s*)?\("
+)
+_RUST_STR_LIT_RE = re.compile(r'r(#+)"([\s\S]*?)"\1|r"([\s\S]*?)"|"((?:[^"\\]|\\.)*)"')
+
+
+def _rust_func_ranges(lines: Sequence[str]) -> list[tuple[str, int, int]]:
+    ranges: list[tuple[str, int, int]] = []
+    cur_name: str | None = None
+    cur_start = 0
+    depth = 0
+    pending_name: str | None = None
+    pending_start = 0
+    for idx, line in enumerate(lines, 1):
+        if cur_name is None:
+            m = _RUST_FN_HDR_RE.match(line)
+            if m:
+                pending_name = m.group(1)
+                pending_start = idx
+                if "{" in line:
+                    cur_name = pending_name
+                    cur_start = pending_start
+                    pending_name = None
+                    depth = max(0, line.count("{") - line.count("}"))
+                    if depth == 0:
+                        ranges.append((cur_name, cur_start, idx))
+                        cur_name = None
+                continue
+            if pending_name is not None:
+                if ";" in line and "{" not in line:
+                    pending_name = None
+                    continue
+                if "{" in line:
+                    cur_name = pending_name
+                    cur_start = pending_start
+                    pending_name = None
+                    depth = max(0, line.count("{") - line.count("}"))
+                    if depth == 0:
+                        ranges.append((cur_name, cur_start, idx))
+                        cur_name = None
+                    continue
+        else:
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                ranges.append((cur_name, cur_start, idx))
+                cur_name = None
+                depth = 0
+    return ranges
+
+
+def _diesel_target_table(raw_arg: str) -> str:
+    cleaned = raw_arg.strip().lstrip("&")
+    parts = [p for p in cleaned.split("::") if p]
+    if parts and parts[-1] == "table":
+        parts = parts[:-1]
+    return parts[-1] if parts else cleaned
+
+
+def _extract_rust_call_chunk(text: str, open_idx: int, limit: int = 1600) -> str:
+    depth = 0
+    end = min(len(text), open_idx + limit)
+    i = open_idx
+    in_dq = False
+    escaped = False
+    while i < end:
+        ch = text[i]
+        if in_dq:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_dq = False
+        elif ch == '"':
+            in_dq = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i]
+        i += 1
+    return text[open_idx + 1 : end]
+
+
+def _scan_rust_diesel_refs(
+    lines: Sequence[str],
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    func_ranges: Sequence[tuple[str, int, int]],
+    index: _TableIndex,
+    emit,
+) -> None:
+    for lineno, line_text in enumerate(lines, 1):
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
+            continue
+        found: dict[str, str] = {}
+        written_tables: set[str] = set()
+        for dm in _RUST_DIESEL_WRITE_RE.finditer(line_text):
+            if "diesel" not in dm.group(0) and "::table" not in line_text:
+                continue
+            tname = _diesel_target_table(dm.group(2))
+            refs = index.sql.get(tname.lower(), ())
+            if not refs:
+                refs, _ = _lookup_accessor(index, tname, True)
+            for ref in refs:
+                found[ref.tid] = "writes_table"
+                written_tables.add(ref.tid)
+        for tm in _RUST_DIESEL_TABLE_RE.finditer(line_text):
+            for ref in index.sql.get(tm.group(1).lower(), ()):
+                if ref.tid not in written_tables:
+                    found.setdefault(ref.tid, "reads_table")
+        for bm in _RUST_DIESEL_BELONG_RE.finditer(line_text):
+            refs, _ = _lookup_accessor(index, bm.group(1), True)
+            for ref in refs:
+                found.setdefault(ref.tid, "reads_table")
+        if found:
+            src_id, ev_line = _php_enclosing_span(lineno, spans, func_ranges, fid)
+            for tid, sub in found.items():
+                emit(src_id, tid, sub, ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+
+
+def _scan_rust_sqlx_refs(
+    text: str,
+    lines: Sequence[str],
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    func_ranges: Sequence[tuple[str, int, int]],
+    index: _TableIndex,
+    emit,
+) -> None:
+    for sm in _RUST_SQLX_CALL_RE.finditer(text):
+        lineno = text.count("\n", 0, sm.start()) + 1
+        if lines[lineno - 1].lstrip().startswith(_COMMENT_PREFIXES):
+            continue
+        chunk = _extract_rust_call_chunk(text, sm.end() - 1)
+        model_name: str | None = sm.group(3)
+        if sm.group(1).startswith("query_as") and model_name is None:
+            m_mod = re.match(r"\s*([A-Z][A-Za-z0-9_:]*)\s*,", chunk)
+            if m_mod:
+                model_name = m_mod.group(1).rsplit("::", 1)[-1]
+        sql_parts = [
+            next((g for g in m_lit.groups()[1:] if g is not None), "")
+            for m_lit in _RUST_STR_LIT_RE.finditer(chunk)
+        ]
+        sql_flat = re.sub(r"\s+", " ", " ".join(p for p in sql_parts if p)).strip()
+        sql_found: dict[str, str] = {}
+        if sql_flat:
+            for pattern, sub in (
+                (_SQL_MIGRATE_RE, "migrates_table"),
+                (_SQL_WRITE_RE, "writes_table"),
+                (_SQL_UPDATE_RE, "writes_table"),
+                (_SQL_READ_SELECT_RE, "reads_table"),
+                (_SQL_READ_UPPER_RE, "reads_table"),
+            ):
+                for qm in pattern.finditer(sql_flat):
+                    for ref in index.sql.get((qm.group("tbl") or "").lower(), ()):
+                        sql_found.setdefault(ref.tid, sub)
+        if not sql_found and model_name:
+            refs, _ = _lookup_accessor(index, model_name.rsplit("::", 1)[-1], True)
+            for ref in refs:
+                sql_found.setdefault(ref.tid, "reads_table")
+        if sql_found:
+            src_id, ev_line = _php_enclosing_span(lineno, spans, func_ranges, fid)
+            for tid, sub in sql_found.items():
+                emit(src_id, tid, sub, ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+
+
+def _scan_rust_db_refs(
+    text: str,
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    lines = text.splitlines()
+    func_ranges = _rust_func_ranges(lines)
+    if "diesel" in text or "::table" in text:
+        _scan_rust_diesel_refs(lines, fid, spans, func_ranges, index, emit)
+    if "sqlx" in text:
+        _scan_rust_sqlx_refs(text, lines, fid, spans, func_ranges, index, emit)
+
+
 def _scan_file_table_refs(
     root: Path,
     rel_path: str,
@@ -1085,6 +1278,8 @@ def _scan_file_table_refs(
         _scan_swift_db_refs(text, fid, spans, index, emit)
     elif os.path.splitext(rel_path)[1].lower() == ".rb":
         _scan_ruby_ar_refs(text, fid, spans, index, emit)
+    elif os.path.splitext(rel_path)[1].lower() == ".rs":
+        _scan_rust_db_refs(text, fid, spans, index, emit)
 
 
 def _scan_line_table_refs(
@@ -1682,7 +1877,7 @@ _OP_LETTER: dict[str, str] = {
     **dict.fromkeys(
         (
             "create", "create!", "createinbatches", "createMany", "createManyAndReturn", "insert", "insertOrIgnore",
-            "insert_all", "insert_all!", "insertOne", "insertMany", "save", "save!", "bulk_create", "firstOrCreate",
+            "insert_all", "insert_all!", "insert_into", "insertOne", "insertMany", "save", "save!", "bulk_create", "firstOrCreate",
             "find_or_create_by", "find_or_create_by!",
         ),
         "C",
@@ -1799,6 +1994,47 @@ def _sql_table_matches(captured: str | None, table: str) -> bool:
     return captured is not None and _identifier_key(captured) == _identifier_key(table)
 
 
+def _collect_receiver_write_ops(
+    line_text: str, table: str
+) -> tuple[set[str], set[str], bool]:
+    explicit: set[str] = set()
+    generic: set[str] = set()
+    has_table_receiver = False
+
+    def _note_recv(receiver: str | None, letter: str) -> None:
+        nonlocal has_table_receiver
+        if receiver is None or _receiver_is_generic(receiver):
+            generic.add(letter)
+            return
+        has_table_receiver = True
+        if _receiver_matches_table(receiver, table):
+            explicit.add(letter)
+
+    for m in _CALL_RECEIVER_RE.finditer(line_text):
+        op = m.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
+        if letter is None:
+            continue
+        receiver = m.group("recv")
+        if receiver.strip().lower() == "diesel" and op in ("insert_into", "update", "delete"):
+            continue
+        _note_recv(receiver, letter)
+    for m in _RUST_DIESEL_WRITE_RE.finditer(line_text):
+        if "diesel" not in m.group(0) and "::table" not in m.group(2):
+            continue
+        op = m.group(1).lower()
+        letter = "C" if op == "insert_into" else ("U" if op == "update" else "D")
+        _note_recv(_diesel_target_table(m.group(2)), letter)
+    for m in _DOTNET_RECEIVER_RE.finditer(line_text):
+        _note_recv(m.group("recv"), _DOTNET_LETTER[m.group("op")])
+    for m in _RUBY_PARENLESS_WRITE_RE.finditer(line_text):
+        op = m.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
+        if letter is not None:
+            _note_recv(m.group("recv"), letter)
+    return explicit, generic, has_table_receiver
+
+
 def classify_write_ops_for_table(
     line_text: str, table: str, *, edge_score: float | None = None
 ) -> tuple[str, ...]:
@@ -1810,42 +2046,7 @@ def classify_write_ops_for_table(
     Nhờ vậy `Promise.all([this.client.delete(), prisma.vendor.create()])` cho Cart=D, Vendor=C.
     SQL thô so đúng bảng trong câu lệnh; chuỗi gọi xuống dòng (`.updateMany(`) thuộc bảng của cạnh.
     """
-    explicit: set[str] = set()
-    generic: set[str] = set()
-    has_table_receiver = False
-    for m in _CALL_RECEIVER_RE.finditer(line_text):
-        op = m.group("op")
-        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
-        if letter is None:
-            continue
-        receiver = m.group("recv")
-        if _receiver_is_generic(receiver):
-            generic.add(letter)
-            continue
-        has_table_receiver = True
-        if _receiver_matches_table(receiver, table):
-            explicit.add(letter)
-    for m in _DOTNET_RECEIVER_RE.finditer(line_text):
-        letter = _DOTNET_LETTER[m.group("op")]
-        receiver = m.group("recv")
-        if receiver is None or _receiver_is_generic(receiver):
-            generic.add(letter)
-        else:
-            has_table_receiver = True
-            if _receiver_matches_table(receiver, table):
-                explicit.add(letter)
-    for m in _RUBY_PARENLESS_WRITE_RE.finditer(line_text):
-        op = m.group("op")
-        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
-        if letter is None:
-            continue
-        receiver = m.group("recv")
-        if _receiver_is_generic(receiver):
-            generic.add(letter)
-        else:
-            has_table_receiver = True
-            if _receiver_matches_table(receiver, table):
-                explicit.add(letter)
+    explicit, generic, has_table_receiver = _collect_receiver_write_ops(line_text, table)
     head = _HEAD_OP_RE.match(line_text)
     if head is not None:
         op = head.group("op")

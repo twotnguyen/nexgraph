@@ -11,7 +11,8 @@ Lịch sử:
 - 4: M5c bổ sung bộ trích xuất Eloquent & migration Laravel (`orm_php.py`) và liên kết DB↔Code `.php` + Eloquent.
 - 5: M5d bổ sung bộ trích xuất SwiftData/CoreData/Fluent (`orm_swift.py`) và liên kết DB↔Code `.swift` + `.xcdatamodeld`.
 - 6: M5e bổ sung bộ trích xuất ActiveRecord/`db/schema.rb` (`orm_ruby.py`) và liên kết DB↔Code `.rb` + ActiveRecord.
+- 7: M5f bổ sung bộ trích xuất Diesel & SQLx (`orm_rust.py`) và liên kết DB↔Code `.rs` + Diesel/SQLx.
 """
 from __future__ import annotations
 
-DB_ANALYZER_REVISION = 6
+DB_ANALYZER_REVISION = 7

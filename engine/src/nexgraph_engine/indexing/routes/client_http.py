@@ -12,6 +12,7 @@ from typing import Protocol
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route
 from nexgraph_engine.indexing.routes.lang_go import extract_go_client_calls
 from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_client_calls
+from nexgraph_engine.indexing.routes.lang_rust import extract_rust_client_calls
 from nexgraph_engine.indexing.routes.lang_swift import extract_swift_client_calls
 
 _CONST_DEF_RE = re.compile(
@@ -222,7 +223,7 @@ def _collect_lang_client_calls(
 
 def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[HttpCallSite]:
     """Trích các lời gọi HTTP client hợp lệ từ `text` (tất định, không gọi mạng hay LLM)."""
-    if language not in ("typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "swift"):
+    if language not in ("typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "swift", "rust"):
         return []
     consts = _collect_constants(text, language)
     calls: list[HttpCallSite] = []
@@ -256,6 +257,8 @@ def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[H
         return _collect_lang_client_calls(rel_path, extract_go_client_calls(text), seen, calls)
     if language == "swift":
         return _collect_lang_client_calls(rel_path, extract_swift_client_calls(rel_path, text), seen, calls)
+    if language == "rust":
+        return _collect_lang_client_calls(rel_path, extract_rust_client_calls(rel_path, text), seen, calls)
 
     # 1. fetch(url, { method })
     if language in ("typescript", "javascript"):

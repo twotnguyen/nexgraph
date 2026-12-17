@@ -12,6 +12,7 @@ from nexgraph_engine.indexing.db.orm_other import extract_dart_db, extract_efcor
 from nexgraph_engine.indexing.db.orm_php import extract_php_orm, resolve_php_foreign_keys
 from nexgraph_engine.indexing.db.orm_python import extract_python_orm
 from nexgraph_engine.indexing.db.orm_ruby import extract_ruby_orm, resolve_ruby_foreign_keys
+from nexgraph_engine.indexing.db.orm_rust import extract_rust_orm, resolve_rust_foreign_keys
 from nexgraph_engine.indexing.db.orm_swift import (
     extract_swift_orm,
     is_coredata_model_contents_path,
@@ -60,6 +61,8 @@ def extract_orm_text(text: str, rel_path: str, out: DbSchemaExtraction | None = 
         extract_php_orm(text, rel_path, target)
     elif ext == ".rb":
         extract_ruby_orm(text, rel_path, target)
+    elif ext == ".rs":
+        extract_rust_orm(text, rel_path, target)
     elif ext == ".swift" or is_coredata_model_contents_path(rel_path):
         extract_swift_orm(text, rel_path, target)
     return target
@@ -77,6 +80,7 @@ def extract_orm_files(
     saw_go = False
     saw_php = False
     saw_ruby = False
+    saw_rust = False
     saw_swift = False
     for rel in sorted(rel_paths):
         try:
@@ -92,6 +96,8 @@ def extract_orm_files(
             saw_php = True
         elif suffix == ".rb":
             saw_ruby = True
+        elif suffix == ".rs":
+            saw_rust = True
         elif suffix == ".swift" or is_coredata_model_contents_path(rel):
             saw_swift = True
         extract_orm_text(text, rel, out)
@@ -103,6 +109,8 @@ def extract_orm_files(
         resolve_php_foreign_keys(out)
     if saw_ruby:
         resolve_ruby_foreign_keys(out)
+    if saw_rust:
+        resolve_rust_foreign_keys(out)
     if saw_swift:
         resolve_swift_foreign_keys(out)
     return out
