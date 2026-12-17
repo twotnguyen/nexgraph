@@ -1,14 +1,16 @@
-import type { RefObject } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
+import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { tr, vi } from '../../i18n/strings'
 import { Icon } from '../../shared/ui/icons'
 import { CitationText } from '../chat/CitationText'
 import { AnswerRating } from './AnswerRating'
-import { fileReference, NO_CITATIONS, questionBefore, type AgentMsg } from './agentPanelModel'
+import { extractMermaidDiagrams, fileReference, NO_CITATIONS, questionBefore, type AgentMsg } from './agentPanelModel'
 
 export interface AgentMessageListProps {
   projectId: string
   projectName: string
+  sessionId?: string | null
   cfg: AiSettings | null
   dormant: boolean
   bootstrapping?: boolean
@@ -26,6 +28,7 @@ export interface AgentMessageListProps {
   onOpenCode: (file: string, line: number, lineEnd?: number) => void
   onHighlight: (citations: Citation[]) => void
   onToggleTools: (id: number | string) => void
+  onPinDiagram?: (req: PinDiagramRequest) => Promise<boolean> | boolean
 }
 
 function keyedTools(messageId: number | string, tools: string[]): { key: string; name: string }[] {
@@ -41,6 +44,7 @@ function keyedTools(messageId: number | string, tools: string[]): { key: string;
 export function AgentMessageList({
   projectId,
   projectName,
+  sessionId,
   cfg,
   dormant,
   bootstrapping = false,
@@ -57,8 +61,32 @@ export function AgentMessageList({
   onOpenConnect,
   onOpenCode,
   onHighlight,
-  onToggleTools
+  onToggleTools,
+  onPinDiagram
 }: AgentMessageListProps) {
+  const [pinningKey, setPinningKey] = useState<string | null>(null)
+  const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => new Set())
+
+  useEffect(() => {
+    void projectId
+    void sessionId
+    setPinnedKeys(new Set())
+  }, [projectId, sessionId])
+
+  const handlePinDiagram = async (key: string, req: PinDiagramRequest) => {
+    if (!onPinDiagram || pinningKey === key) return
+    setPinningKey(key)
+    try {
+      const ok = await onPinDiagram(req)
+      if (ok !== false) {
+        setPinnedKeys((cur) => new Set(cur).add(key))
+      }
+    } catch {
+      // Không đánh dấu đã ghim nếu ghim thất bại
+    } finally {
+      setPinningKey((cur) => (cur === key ? null : cur))
+    }
+  }
   return (
     <div
       className="msgs"
@@ -124,6 +152,40 @@ export function AgentMessageList({
           ) : (
             <CitationText text={m.content} citations={m.citations} onOpen={onOpenCode} />
           )}
+          {!m.error && onPinDiagram && (() => {
+            const diagrams = extractMermaidDiagrams(m.content)
+            if (diagrams.length === 0) return null
+            return (
+              <div className="agent-mermaid-pins">
+                {diagrams.map((diagram) => {
+                  const key = `${m.id}:${diagram.index}`
+                  const isPinning = pinningKey === key
+                  const isPinned = pinnedKeys.has(key)
+                  const label = diagrams.length === 1
+                    ? tr('Ghim vào Sơ đồ')
+                    : `${tr('Ghim vào Sơ đồ')}: ${diagram.title}`
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`agent-pin-diagram-btn${isPinned ? ' is-pinned' : ''}`}
+                      disabled={isPinning}
+                      onClick={() => { void handlePinDiagram(key, { title: diagram.title, mermaid: diagram.mermaid }) }}
+                    >
+                      <Icon name="pages" size={13} />
+                      <span>
+                        {isPinning
+                          ? tr('Đang ghim…')
+                          : isPinned
+                            ? tr('Đã ghim vào Sơ đồ')
+                            : label}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })()}
           {!m.error && (
             <div className="foot muted">
               {m.citations.length === 0 ? (

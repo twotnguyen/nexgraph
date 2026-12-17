@@ -1,23 +1,56 @@
 import { ipcMain, webContents } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { PAGE_NODE_CHANNEL, deliverLateSelection, handlePageNodeMessage } from './bridge'
-import { discoverGraphPages, readGraphJsonIndex } from './pages'
+import {
+  discoverGraphPages,
+  readGraphJsonIndex,
+  registerFallbackPagesDir,
+  unregisterFallbackPagesDir
+} from './pages'
+import { fallbackPagesDir, pinNexDiagram } from './pin-diagram'
 import { PAGES_PARTITION, guestBinding } from './protocol'
 import { pageRoots } from './roots'
 import type { IpcContext } from '../../platform/ipc-context'
+import { UserError } from '../../platform/user-error'
+
+function safeFallbackDir(dataDir: string, pid: string): string | undefined {
+  if (typeof dataDir !== 'string' || !dataDir.trim()) return undefined
+  try {
+    return fallbackPagesDir(dataDir, pid)
+  } catch {
+    return undefined
+  }
+}
 
 /** Trang đồ thị HTML trong `<root>/.nexgraph/` (thẻ Sơ đồ, ADR 0024). */
 export function registerGraphPagesIpc(ctx: IpcContext, preloadDir: string): void {
-  const { onTrusted, api, rootOf } = ctx
-  ctx.onProjectRemove((pid) => { pageRoots.delete(pid) })
+  const { onTrusted, api, rootOf, dataDir } = ctx
+  ctx.onProjectRemove((pid) => {
+    pageRoots.delete(pid)
+    unregisterFallbackPagesDir(pid)
+  })
   // NG-UI-1: trang HTML trong <root>/.nexgraph/. Đăng ký gốc dự án TẠI ĐÂY (chỉ dự án đã mở mới
   // phục vụ được qua nxpage://) và chỉ trả tên tệp, không trả đường dẫn tuyệt đối cho renderer.
   onTrusted('graph-pages:status', async (pid: string) => {
     const root = await rootOf(pid)
-    const files = await discoverGraphPages(root)
+    const fallbackDir = safeFallbackDir(dataDir, pid)
+    if (fallbackDir) registerFallbackPagesDir(pid, fallbackDir)
+    const files = await discoverGraphPages(root, fallbackDir)
     pageRoots.set(pid, root)
     return { ...files, partition: PAGES_PARTITION, preload: pathToFileURL(join(preloadDir, 'graphPage.js')).toString() }
+  })
+  onTrusted('graph-pages:pin-diagram', async (pid: string, req: PinDiagramRequest) => {
+    if (!req || typeof req !== 'object' || typeof req.title !== 'string' || typeof req.mermaid !== 'string') {
+      throw new UserError('bad_param', 'Yêu cầu ghim sơ đồ không hợp lệ.')
+    }
+    const root = await rootOf(pid)
+    const result = await pinNexDiagram({ root, projectId: pid, dataDir, title: req.title, mermaid: req.mermaid })
+    pageRoots.set(pid, root)
+    const fallbackDir = safeFallbackDir(dataDir, pid)
+    if (fallbackDir) registerFallbackPagesDir(pid, fallbackDir)
+    return result
   })
   // NG-UI-3: cầu nối chọn nút từ khung nhúng → panel của app. Chỉ nhận từ main frame của guest
   // đã đăng ký (guestBinding) và chỉ gửi về đúng owner; owner mất thì bỏ tin, không fallback.

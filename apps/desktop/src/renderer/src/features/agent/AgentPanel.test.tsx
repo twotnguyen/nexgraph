@@ -22,6 +22,7 @@ vi.mock('../editor/monaco', () => ({
 }))
 
 import { AgentPanel } from './AgentPanel'
+import { contextLabel, extractMermaidDiagrams } from './agentPanelModel'
 
 const target = { runtime: 'nex' as const, provider: 'provider-one', baseUrl: 'https://api.example.com/v1' }
 const configured = vi.fn(async () => ({ ...target, model: 'm1', hasKey: true }))
@@ -539,5 +540,77 @@ describe('AgentPanel', () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('duyệt từng thay đổi')))
     await waitFor(() => expect(setMode).toHaveBeenCalledWith('p1', 'edit'))
     confirm.mockRestore()
+  })
+
+  it('contextLabel trả về title cho kind="view" và extractMermaidDiagrams trích xuất khối mermaid', () => {
+    expect(contextLabel({
+      kind: 'view',
+      viewId: 'api',
+      title: 'Danh mục API',
+      summary: '12 endpoints'
+    })).toBe('Danh mục API')
+
+    const diagrams = extractMermaidDiagrams('### Kiến trúc luồng\n```mermaid\ngraph TD\nA-->B\n```\nVà:\n```mermaid\nsequenceDiagram\nA->>B: ping\n```')
+    expect(diagrams).toEqual([
+      { index: 0, title: 'Kiến trúc luồng', mermaid: 'graph TD\nA-->B' },
+      { index: 1, title: 'Sơ đồ Nex 2', mermaid: 'sequenceDiagram\nA->>B: ping' }
+    ])
+  })
+
+  it('phát hiện khối mermaid trong câu trả lời và ghim qua graphPages.pinDiagram', async () => {
+    let emit: (pid: string, e: AgentEvent) => void = () => {}
+    const pinDiagram = vi.fn(async () => ({ filename: 'nex-luong-dang-nhap.html', title: 'Luồng đăng nhập', fallbackDirUsed: false }))
+    const onDiagramPinned = vi.fn()
+    emit = installNexgraph({
+      ...consented(),
+      graphPages: { pinDiagram },
+      agent: {
+        prompt: replying(() => emit, {
+          type: 'done',
+          text: '### Luồng đăng nhập\n```mermaid\nflowchart LR\n  User --> Auth\n```',
+          citations: []
+        })
+      }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} onDiagramPinned={onDiagramPinned} />)
+    await ask('vẽ luồng đăng nhập')
+    const pinBtn = await screen.findByRole('button', { name: 'Ghim vào Sơ đồ' })
+    await userEvent.click(pinBtn)
+    await waitFor(() => expect(pinDiagram).toHaveBeenCalledWith('p1', {
+      title: 'Luồng đăng nhập',
+      mermaid: 'flowchart LR\n  User --> Auth'
+    }))
+    expect(onDiagramPinned).toHaveBeenCalledWith({ filename: 'nex-luong-dang-nhap.html', title: 'Luồng đăng nhập', fallbackDirUsed: false })
+    expect(await screen.findByRole('button', { name: 'Đã ghim vào Sơ đồ' })).toBeInTheDocument()
+  })
+
+  it('pinDiagram thất bại không đánh dấu Đã ghim vào Sơ đồ và hiện thông báo lỗi', async () => {
+    let emit: (pid: string, e: AgentEvent) => void = () => {}
+    const pinDiagram = vi.fn(async () => {
+      throw new Error('Không ghi được tệp sơ đồ')
+    })
+    const onDiagramPinned = vi.fn()
+    emit = installNexgraph({
+      ...consented(),
+      graphPages: { pinDiagram },
+      agent: {
+        prompt: replying(() => emit, {
+          type: 'done',
+          text: '```mermaid\nflowchart TD\n  A --> B\n```',
+          citations: []
+        })
+      }
+    }).emitAgent
+
+    render(<AgentPanel {...props()} onDiagramPinned={onDiagramPinned} />)
+    await ask('vẽ sơ đồ lỗi')
+    const pinBtn = await screen.findByRole('button', { name: 'Ghim vào Sơ đồ' })
+    await userEvent.click(pinBtn)
+    await waitFor(() => expect(pinDiagram).toHaveBeenCalled())
+    expect(onDiagramPinned).not.toHaveBeenCalled()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Không ghi được tệp sơ đồ')
+    expect(screen.getByRole('button', { name: 'Ghim vào Sơ đồ' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Đã ghim vào Sơ đồ' })).toBeNull()
   })
 })

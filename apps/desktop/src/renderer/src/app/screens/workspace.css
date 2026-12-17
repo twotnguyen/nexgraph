@@ -335,6 +335,151 @@
 .workspace-shell .ws-tab-scroll-left { border-right: 1px solid var(--color-border); }
 .workspace-shell .ws-tab-scroll-right { border-left: 1px solid var(--color-border); }
 
+.workspace-shell .ws-tab-overflow-btn {
+  display: inline-grid;
+  flex: 0 0 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+.workspace-shell .ws-tab-overflow-btn:hover,
+.workspace-shell .ws-tab-overflow-btn[aria-expanded='true'] {
+  color: var(--color-text);
+  background: var(--accent-soft, color-mix(in srgb, var(--ws-tab-active) 70%, transparent));
+}
+
+.workspace-shell .ws-tabs .tab.is-drop-target {
+  outline: 2px solid var(--teal);
+  outline-offset: -2px;
+}
+
+.ws-tab-pin-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--blue);
+  flex: none;
+}
+
+.ws-tab-overflow-popover {
+  position: fixed;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(300px, calc(100vw - 16px));
+  max-height: min(400px, calc(100vh - 24px));
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--panel-raised, var(--color-surface));
+  box-shadow: var(--shadow, 0 10px 26px rgb(0 0 0 / 24%));
+  color: var(--color-text);
+  white-space: normal;
+}
+.ws-tab-overflow-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+.ws-tab-overflow-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.ws-tab-overflow-reset {
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ws-tab-overflow-reset:hover {
+  color: var(--color-text);
+  border-color: var(--blue);
+}
+.ws-tab-overflow-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-tab-overflow-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px;
+  border-radius: 6px;
+}
+.ws-tab-overflow-row:hover {
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+.ws-tab-overflow-select {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12.5px;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+.ws-tab-overflow-row.is-hidden .ws-tab-overflow-select {
+  color: var(--color-muted);
+  opacity: 0.72;
+}
+.ws-tab-overflow-select span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-tab-overflow-select[aria-current='true'] {
+  font-weight: 600;
+  color: var(--blue);
+}
+.ws-tab-overflow-action {
+  flex: none;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ws-tab-overflow-action:hover:not(:disabled) {
+  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+}
+.ws-tab-overflow-action[aria-pressed='true'] {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 45%, transparent);
+  background: var(--accent-soft);
+}
+.ws-tab-overflow-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 /* Hàng tab tài liệu nằm tách hẳn dưới hàng tính năng: vạch ngăn 1px + nền trầm hơn một chút.
    Đặt sau .ws-tabs/.ws-tab-scroll để thắng nền của chúng mà không giảm độ đặc hiệu (biome). */
 .workspace-shell .ws-file-row {
@@ -754,8 +899,7 @@
 @container workspace-header (max-width: 760px) {
   .ws-head .ws-back-text,
   .ws-head .ws-actions button > span,
-  .ws-head .ws-path,
-  .ws-head .persona-toggle { display: none; }
+  .ws-head .ws-path { display: none; }
   .ws-head .arch-pattern-chip { max-width: 140px; }
 }
 

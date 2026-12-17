@@ -47,7 +47,7 @@ vi.mock('../../features/editor/monaco', () => ({
 
 import { WorkspaceScreen } from './WorkspaceScreen'
 import { WorkbenchBar } from '../layout/WorkbenchBar'
-import { WorkspaceTabsProvider } from './workspace/workspaceTabsStore'
+import { WorkspaceTabsProvider, reconcileTabPrefs, toggleMainTabHidden, toggleMainTabPin } from './workspace/workspaceTabsStore'
 import { installKeymap, runCommand } from '../../shared/lib/commands'
 import { setLocale, useLocale } from '../../shared/lib/locale'
 
@@ -1540,5 +1540,77 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Vùng ảnh hưởng' }))
     const panel = await screen.findByRole('complementary', { name: 'Vùng ảnh hưởng' })
     expect(await within(panel).findByText(/Tỷ lệ phân giải lời gọi: 96% · 4 chưa phân giải/)).toBeInTheDocument()
+  })
+})
+
+describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
+  afterEach(() => {
+    localStorage.removeItem('nexgraph.tabPrefs:p1')
+  })
+
+  it('reconcileTabPrefs giữ cấu hình hợp lệ, bỏ qua ID lạ, hiện thẻ mới và giữ ít nhất 1 thẻ hiển thị', () => {
+    const saved = [
+      { id: 'graph', pinned: true, hidden: false, order: 0 },
+      { id: 'legacy_removed', pinned: false, hidden: false, order: 1 },
+      { id: 'arch', pinned: false, hidden: true, order: 2 }
+    ]
+    const merged = reconcileTabPrefs(saved, ['arch', 'map', 'graph', 'report'], ['arch', 'map', 'graph', 'report'])
+    expect(merged.map((t) => t.id)).toEqual(['graph', 'arch', 'map', 'report'])
+    expect(merged.find((t) => t.id === 'arch')?.hidden).toBe(true)
+    expect(merged.find((t) => t.id === 'map')?.hidden).toBe(false)
+    expect(merged.find((t) => t.id === 'report')?.hidden).toBe(false)
+
+    // Không cho ẩn thẻ hiển thị cuối cùng
+    const almostEmpty = reconcileTabPrefs(
+      [
+        { id: 'arch', pinned: false, hidden: true, order: 0 },
+        { id: 'map', pinned: false, hidden: false, order: 1 }
+      ],
+      ['arch', 'map'],
+      ['arch', 'map']
+    )
+    const afterAttemptHideLast = toggleMainTabHidden(almostEmpty, 'map', ['arch', 'map'])
+    expect(afterAttemptHideLast.find((t) => t.id === 'map')?.hidden).toBe(false)
+
+    // Ghim đẩy thẻ lên đầu và tự bỏ ẩn
+    const pinned = toggleMainTabPin(almostEmpty, 'arch')
+    expect(pinned[0]).toMatchObject({ id: 'arch', pinned: true, hidden: false })
+  })
+
+  it('menu » mở qua portal, ẩn/ghim/kéo thả/đặt lại thẻ và lưu qua workspace.saveTabPrefs', async () => {
+    const saveTabPrefs = vi.fn(async (_pid: string, items: { id: string; pinned: boolean; hidden: boolean; order: number }[]) => ({ items }))
+    installNexgraph({ workspace: { saveTabPrefs } })
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+
+    // Công tắc mức chi tiết hiển thị đã bị gỡ hoàn toàn
+    expect(screen.queryByRole('group', { name: 'Mức chi tiết hiển thị' })).toBeNull()
+
+    // Mở menu »
+    const overflowBtn = screen.getByRole('button', { name: 'Quản lý thẻ & thẻ ẩn' })
+    await userEvent.click(overflowBtn)
+    const dialog = await screen.findByRole('dialog', { name: 'Quản lý thẻ' })
+    expect(dialog.parentElement).toBe(document.body)
+
+    // Ẩn thẻ đang chọn (Kiến trúc) -> tự chuyển sang thẻ hiển thị đầu tiên còn lại (Bản đồ)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Ẩn Kiến trúc' }))
+    expect(screen.queryByRole('tab', { name: 'Kiến trúc' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Bản đồ', selected: true })).toBeInTheDocument()
+    await waitFor(() => expect(saveTabPrefs).toHaveBeenCalled())
+
+    // Ghim thẻ Graph -> lên đầu thanh thẻ
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Ghim Graph' }))
+    const featureTabs = Array.from(document.querySelectorAll<HTMLElement>('.ws-feature-tabs [role="tab"]'))
+      .map((el) => el.dataset.tabId)
+    expect(featureTabs[0]).toBe('graph')
+
+    // Ẩn tới khi chỉ còn 1 thẻ -> nút Ẩn của thẻ cuối bị vô hiệu hoá
+    for (const label of ['Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
+      await userEvent.click(within(dialog).getByRole('button', { name: label }))
+    }
+    expect(within(dialog).getByRole('button', { name: 'Ẩn Graph' })).toBeDisabled()
+
+    // Đặt lại mặc định -> khôi phục đủ thẻ
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Đặt lại mặc định' }))
+    expect(screen.getByRole('tab', { name: 'Kiến trúc' })).toBeInTheDocument()
   })
 })

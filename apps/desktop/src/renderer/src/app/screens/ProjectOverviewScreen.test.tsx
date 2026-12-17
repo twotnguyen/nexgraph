@@ -9,7 +9,23 @@ const stats = { files: 12, nodes_by_kind: { file: 12, function: 30 }, edges_by_t
 const indexed = project({ last_indexed_at: 1_700_000_000 })
 
 const renderOverview = (over: Parameters<typeof installNexgraph>[0] = {}) => {
-  const h = installNexgraph({ ...over, graph: { stats: vi.fn(async () => stats), ...over.graph } })
+  const h = installNexgraph({
+    ...over,
+    graph: { stats: vi.fn(async () => stats), ...over.graph },
+    graphPages: {
+      status: vi.fn(async () => ({
+        dir: '/Đồ án/demo/.nexgraph',
+        graph: true,
+        tree: false,
+        callflow: null,
+        wiki: [],
+        nexDiagrams: [],
+        partition: 'nexgraph-pages',
+        preload: 'file:///preload/graphPage.js'
+      })),
+      ...over.graphPages
+    }
+  })
   const props = { onOpenWorkspace: vi.fn(), onReindex: vi.fn(), onBack: vi.fn() }
   render(<ProjectOverviewScreen project={indexed} {...props} />)
   return { ...h, props }

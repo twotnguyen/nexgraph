@@ -34,6 +34,7 @@ import type {
   DbTableUsage
 } from '@nexgraph/contracts/db-types'
 import type { AdvisorSignalsPayload } from '@nexgraph/contracts/advisor-types'
+import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from '@nexgraph/contracts/view-shell'
 import type { EngineHandle } from './launcher'
 
 /** Khối do `GET /v1/jobs/{id}/llm/next` trả về (đặt ở tầng platform để tránh đảo tầng sang features). */
@@ -526,5 +527,21 @@ export class EngineApi {
     if (opts?.lang) params.set('lang', opts.lang)
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/advisor/signals${q ? `?${q}` : ''}`, undefined, AbortSignal.timeout(30_000))
+  }
+  // ----- Workspace Tab Prefs & Pinned Reports (M0) -----
+  getTabPrefs(pid: string): Promise<{ items: TabPrefItem[] }> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/workspace/tab-prefs`, undefined, AbortSignal.timeout(15_000))
+  }
+  saveTabPrefs(pid: string, items: TabPrefItem[]): Promise<{ items: TabPrefItem[] }> {
+    return this.request('PUT', `/v1/projects/${encodeURIComponent(pid)}/workspace/tab-prefs`, { items }, AbortSignal.timeout(15_000))
+  }
+  listPins(pid: string): Promise<{ items: PinnedReportItem[] }> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/report/pinned`, undefined, AbortSignal.timeout(15_000))
+  }
+  pinReport(pid: string, input: CreatePinnedReportInput): Promise<PinnedReportItem> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/report/pinned`, input, AbortSignal.timeout(15_000))
+  }
+  unpinReport(pid: string, pinId: number): Promise<{ deleted: true; id: number }> {
+    return this.request('DELETE', `/v1/projects/${encodeURIComponent(pid)}/report/pinned/${pinId}`, undefined, AbortSignal.timeout(15_000))
   }
 }

@@ -8,10 +8,14 @@ import { useLocale } from '../../shared/lib/locale'
 import { useTheme } from '../../shared/lib/useTheme'
 import './graph-pages.css'
 
-type Mode = 'graph' | 'tree' | 'callflow' | 'wiki'
+type Mode = 'graph' | 'tree' | 'callflow' | 'wiki' | 'nex'
 
 /** Nhãn ngắn của trang wiki từ đường dẫn tương đối (`<tên>-wiki/<tệp>.html`). */
 const wikiLabel = (file: string): string => file.split('/').pop()?.replace(/\.html$/, '') ?? file
+
+/** Nhãn đọc được của sơ đồ Nex từ tên tệp `nex-<slug>-<hash>.html`. */
+const nexDiagramLabel = (file: string): string =>
+  file.replace(/^nex-/, '').replace(/-[0-9a-f]{8}\.html$/, '').replace(/\.html$/, '') || file
 
 interface Props {
   projectId: string
@@ -47,6 +51,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   const [community, setCommunity] = useState<{ id: number; name: string } | null>(null)
 
   const wikiFiles = status.wiki ?? []
+  const nexFiles = status.nexDiagrams ?? []
   const modes = useMemo(() => {
     void locale
     return [
@@ -56,28 +61,48 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
     ]
   }, [status.graph, status.tree, status.callflow, locale])
 
-  const [page, setPage] = useState<Mode>(modes[0]?.id ?? (wikiFiles.length > 0 ? 'wiki' : 'graph'))
+  const [page, setPage] = useState<Mode>(
+    modes[0]?.id ?? (wikiFiles.length > 0 ? 'wiki' : nexFiles.length > 0 ? 'nex' : 'graph')
+  )
   const [wikiFile, setWikiFile] = useState<string>(wikiFiles[0] ?? '')
+  const [nexFile, setNexFile] = useState<string>(nexFiles[0] ?? '')
   const active = modes.find((item) => item.id === page) ?? modes[0]
   const currentWikiFile = wikiFiles.includes(wikiFile) ? wikiFile : wikiFiles[0] ?? ''
+  const currentNexFile = nexFiles.includes(nexFile) ? nexFile : nexFiles[0] ?? ''
   const isWiki = page === 'wiki' && wikiFiles.length > 0
+  const isNex = page === 'nex' && nexFiles.length > 0
 
   // Đồ thị cập nhật hoặc đổi dự án: trang cũ có thể không còn — quay về chế độ còn tệp.
   useEffect(() => {
     if (page === 'wiki') {
-      if (wikiFiles.length === 0 && modes[0]) setPage(modes[0].id)
+      if (wikiFiles.length === 0) {
+        if (modes[0]) setPage(modes[0].id)
+        else if (nexFiles.length > 0) setPage('nex')
+      }
       return
     }
-    if (!modes.some((item) => item.id === page) && modes[0]) setPage(modes[0].id)
-  }, [modes, page, wikiFiles.length])
+    if (page === 'nex') {
+      if (nexFiles.length === 0) {
+        if (modes[0]) setPage(modes[0].id)
+        else if (wikiFiles.length > 0) setPage('wiki')
+      }
+      return
+    }
+    if (!modes.some((item) => item.id === page)) {
+      if (modes[0]) setPage(modes[0].id)
+      else if (wikiFiles.length > 0) setPage('wiki')
+      else if (nexFiles.length > 0) setPage('nex')
+    }
+  }, [modes, page, wikiFiles.length, nexFiles.length])
   useEffect(() => {
     void page
     void currentWikiFile
+    void currentNexFile
     void revision
     void projectId
     setSelection(null)
     setCommunity(null)
-  }, [page, currentWikiFile, revision, projectId])
+  }, [page, currentWikiFile, currentNexFile, revision, projectId])
 
   const sendAppearance = useCallback(() => {
     const frame = frameRef.current
@@ -93,6 +118,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   useEffect(() => {
     void page
     void currentWikiFile
+    void currentNexFile
     void revision
     void community?.id
     const frame = frameRef.current
@@ -104,7 +130,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
       frame.removeEventListener('dom-ready', onReady)
       frame.removeEventListener('did-finish-load', onReady)
     }
-  }, [sendAppearance, page, currentWikiFile, revision, community?.id])
+  }, [sendAppearance, page, currentWikiFile, currentNexFile, revision, community?.id])
 
   // Panel nhỏ của app (NG-UI-3): nút vừa chọn trong trang + tệp:dòng từ engine.
   useEffect(() => {
@@ -117,7 +143,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
 
   const selectionCanOpen = canOpenPageSource(selection?.sourceFile)
 
-  if (!active && !isWiki) {
+  if (!active && !isWiki && !isNex) {
     // F3: chưa có bộ trang hoàn chỉnh nhưng lần dựng trước thất bại — báo chưa sẵn sàng thay vì trang trống.
     return status.stale
       ? <div className="graph-pages"><p role="status" className="stale-banner">{vi.workspace.pagesStale}</p></div>
@@ -127,8 +153,8 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
     <div className="graph-pages">
       <div className="graph-pages-modes" role="tablist" aria-label={vi.workspace.pagesModes}>
         {modes.map((item) => (
-          <button key={item.id} type="button" role="tab" aria-selected={!isWiki && item.id === active?.id}
-            className={`graph-pages-mode${!isWiki && item.id === active?.id ? ' active' : ''}`} onClick={() => setPage(item.id)}>
+          <button key={item.id} type="button" role="tab" aria-selected={!isWiki && !isNex && item.id === active?.id}
+            className={`graph-pages-mode${!isWiki && !isNex && item.id === active?.id ? ' active' : ''}`} onClick={() => setPage(item.id)}>
             {item.label}
           </button>
         ))}
@@ -136,6 +162,12 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
           <button type="button" role="tab" aria-selected={isWiki}
             className={`graph-pages-mode${isWiki ? ' active' : ''}`} onClick={() => setPage('wiki')}>
             {vi.workspace.pagesWiki}
+          </button>
+        )}
+        {nexFiles.length > 0 && (
+          <button type="button" role="tab" aria-selected={isNex}
+            className={`graph-pages-mode${isNex ? ' active' : ''}`} onClick={() => setPage('nex')}>
+            {tr('Sơ đồ Nex')}
           </button>
         )}
         <span className="graph-pages-scope-note muted"
@@ -155,6 +187,17 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
           </label>
         </div>
       )}
+      {isNex && (
+        <div className="graph-pages-wiki-bar">
+          <label>{tr('Sơ đồ đã ghim')}
+            <select aria-label={tr('Sơ đồ đã ghim')} value={currentNexFile} onChange={(e) => setNexFile(e.target.value)}>
+              {nexFiles.map((file) => (
+                <option key={file} value={file}>{nexDiagramLabel(file)}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
       {community && (
         <div className="graph-pages-community-bar">
           <button type="button" className="graph-pages-back" onClick={() => { setCommunity(null); setSelection(null) }}>
@@ -165,16 +208,20 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
       )}
       <div className="graph-pages-body">
         {createElement('webview', {
-          key: `${isWiki ? `wiki:${currentWikiFile}` : active?.id ?? page}:${community?.id ?? ''}:${revision}`,
+          key: `${isNex ? `nex:${currentNexFile}` : isWiki ? `wiki:${currentWikiFile}` : active?.id ?? page}:${community?.id ?? ''}:${revision}`,
           ref: (element: FrameElement | null) => { frameRef.current = element },
           className: 'graph-pages-frame',
           src: community ? communityPageUrl(projectId, community.id)
-            : isWiki ? wikiPageUrl(projectId, currentWikiFile) : graphPageUrl(projectId, active?.file ?? ''),
+            : isNex ? graphPageUrl(projectId, currentNexFile)
+              : isWiki ? wikiPageUrl(projectId, currentWikiFile)
+                : graphPageUrl(projectId, active?.file ?? ''),
           partition: status.partition,
           preload: status.preload,
           webpreferences: 'sandbox=yes, contextIsolation=yes, nodeIntegration=no',
           title: community ? tr('Cộng đồng: {name}', { name: community.name })
-            : isWiki ? `${vi.workspace.pagesWiki}: ${wikiLabel(currentWikiFile)}` : active?.label ?? page
+            : isNex ? `${tr('Sơ đồ Nex')}: ${nexDiagramLabel(currentNexFile)}`
+              : isWiki ? `${vi.workspace.pagesWiki}: ${wikiLabel(currentWikiFile)}`
+                : active?.label ?? page
         })}
         {selection && (
           <aside role="status" aria-label={vi.workspace.pagesSelection} className="graph-pages-selection">

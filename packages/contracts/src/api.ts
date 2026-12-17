@@ -25,7 +25,8 @@ import type {
   AstSearchOptions, AstSearchResult, ModelRoutingView, NarrativeOptions, NarrativeResult, NarrativeTarget,
   ProjectAiSettings, SemanticEstimate, SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderResult
 } from './graph-types'
-import type { GraphPagesStatus, GraphPageSelection } from './graph-pages'
+import type { GraphPagesStatus, GraphPageSelection, PinDiagramRequest, PinDiagramResult } from './graph-pages'
+import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from './view-shell'
 import type {
   DbAccessFlowDetail,
   DbAccessFlowList,
@@ -269,10 +270,13 @@ export interface NexGraphApi {
     /** Tìm kiếm cấu trúc AST chỉ đọc (W4.1); kết quả đã lọc qua SourcePolicy phía engine. */
     astSearch(projectId: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult>
   }
-  /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100) và Dead Code 5 lượt (W2.4). */
+  /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100), Dead Code 5 lượt (W2.4) và các mục ghim vào Báo cáo (M0). */
   report: {
     health(projectId: string): Promise<HealthScore>
     deadCode(projectId: string): Promise<DeadCodeReport>
+    pins?(projectId: string): Promise<{ items: PinnedReportItem[] }>
+    pin?(projectId: string, input: CreatePinnedReportInput): Promise<PinnedReportItem>
+    unpin?(projectId: string, pinId: number): Promise<{ deleted: true; id: number }>
   }
   /** So sánh biến động kiến trúc giữa hai commit/snapshot (W2.5). */
   arch: {
@@ -286,8 +290,15 @@ export interface NexGraphApi {
   graphPages: {
     /** Trang nào đã có; `null` nghĩa là dự án chưa có `.nexgraph/` (giao diện cũ, R-N3). */
     status(projectId: string): Promise<GraphPagesStatus>
+    /** Ghim một sơ đồ Mermaid do trợ lý Nex vẽ vào thẻ Sơ đồ. */
+    pinDiagram?(projectId: string, req: PinDiagramRequest): Promise<PinDiagramResult>
     /** Nút được chọn trong trang nhúng; trả về hàm huỷ đăng ký. */
     onNodeSelected(cb: (selection: GraphPageSelection) => void): () => void
+  }
+  /** Tuỳ chọn thẻ không gian làm việc lưu trong `app.db` (M0). */
+  workspace?: {
+    tabPrefs(projectId: string): Promise<{ items: TabPrefItem[] }>
+    saveTabPrefs(projectId: string, items: TabPrefItem[]): Promise<{ items: TabPrefItem[] }>
   }
   /** Phân tích lược đồ cơ sở dữ liệu (ERD), truy vết DB ↔ Code, chẩn đoán và xuất offline (PR-3). */
   database: {

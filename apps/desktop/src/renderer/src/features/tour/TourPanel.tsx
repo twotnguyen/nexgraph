@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TourStep } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
-import { getPersona, matchesPersonaTourKind, usePersona } from '../../shared/lib/persona'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import { TopoOrderPanel } from '../../shared/ui/TopoOrderPanel'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -17,6 +16,18 @@ interface Props {
   onOpenArch: (blockId: string) => void
 }
 
+type TourKindFilter = 'all' | TourStep['kind']
+const ALL_TOUR_KINDS: readonly TourStep['kind'][] = ['entry', 'flow', 'community', 'hub', 'tests']
+
+function tourKindLabel(kind: TourStep['kind']): string {
+  switch (kind) {
+    case 'entry': return tr('Điểm vào')
+    case 'flow': return tr('Luồng')
+    case 'community': return tr('Cụm')
+    case 'hub': return tr('Trung tâm')
+    case 'tests': return tr('Kiểm thử')
+  }
+}
 
 export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, onOpenNode, onOpenArch }: Props) {
   const [steps, setSteps] = useState<TourStep[] | null>(null)
@@ -24,7 +35,7 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
   const [index, setIndex] = useState(0)
   const [retry, setRetry] = useState(0)
   const [showTopo, setShowTopo] = useState(false)
-  const persona = usePersona()
+  const [kindFilter, setKindFilter] = useState<TourKindFilter>('all')
   const started = useRef<string | null>(null)
   const locale = useLocale()
   const handlersRef = useRef({ onOpenFlow, onOpenNode, onOpenArch })
@@ -41,6 +52,11 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
   }, [])
 
   useEffect(() => {
+    void projectId
+    setKindFilter('all')
+  }, [projectId])
+
+  useEffect(() => {
     void revision
     void retry
     let alive = true
@@ -49,11 +65,10 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
     window.nexgraph.graph.tour(projectId, locale).then((t) => {
       if (!alive) return
       setSteps(t.steps)
-      const visible = t.steps.filter((s) => matchesPersonaTourKind(s.kind, getPersona()))
-      if (visible.length && started.current !== projectId) {
+      if (t.steps.length && started.current !== projectId) {
         started.current = projectId
-        go(visible, 0)
-      } else setIndex((current) => Math.min(current, Math.max(0, (visible.length || t.steps.length) - 1)))
+        go(t.steps, 0)
+      } else setIndex((current) => Math.min(current, Math.max(0, t.steps.length - 1)))
     }).catch((e) => alive && setError(errorMsg(e)))
     return () => { alive = false }
   }, [projectId, revision, retry, locale, go])
@@ -62,8 +77,43 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
     <button type="button" onClick={() => setRetry((n) => n + 1)}>{tr('Thử lại')}</button></div>
   if (!steps) return <p role="status" className="muted">{tr('Đang chuẩn bị chuyến tham quan…')}</p>
   if (steps.length === 0) return <p className="muted">{vi.tour.empty}</p>
-  // Persona lọc mật độ bước tham quan (W3.7); đổi persona giữ vị trí bước hiện tại trong danh sách đã lọc.
-  const visibleSteps = steps.filter((s) => matchesPersonaTourKind(s.kind, persona))
+
+  const kindCounts = new Map<TourStep['kind'], number>()
+  for (const s of steps) kindCounts.set(s.kind, (kindCounts.get(s.kind) ?? 0) + 1)
+  const availableKinds = ALL_TOUR_KINDS.filter((k) => (kindCounts.get(k) ?? 0) > 0)
+  const visibleSteps = kindFilter === 'all' ? steps : steps.filter((s) => s.kind === kindFilter)
+  const selectKind = (next: TourKindFilter) => {
+    setKindFilter(next)
+    setIndex(0)
+  }
+  const kindFilterBar = (
+    <div className="graph-filter-group" role="toolbar" aria-label={tr('Lọc loại bước tham quan')}>
+      <button
+        type="button"
+        className={`graph-filter-chip${kindFilter === 'all' ? ' active' : ''}`}
+        aria-pressed={kindFilter === 'all'}
+        onClick={() => selectKind('all')}
+      >
+        <span>{tr('Tất cả')}</span>
+        <span className="graph-filter-count tabular-num">{steps.length}</span>
+      </button>
+      {availableKinds.map((kind) => {
+        const active = kindFilter === kind
+        return (
+          <button
+            key={kind}
+            type="button"
+            className={`graph-filter-chip${active ? ' active' : ''}`}
+            aria-pressed={active}
+            onClick={() => selectKind(active ? 'all' : kind)}
+          >
+            <span>{tourKindLabel(kind)}</span>
+            <span className="graph-filter-count tabular-num">{kindCounts.get(kind)}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
   const topoBlock = (
     <>
       <div className="row">
@@ -88,7 +138,8 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
   )
   if (visibleSteps.length === 0) return (
     <div className="tour-panel">
-      <p className="muted">{tr('Chưa có bước tham quan phù hợp với mức chi tiết hiện tại.')}</p>
+      {kindFilterBar}
+      <p className="muted">{tr('Chưa có bước tham quan phù hợp với bộ lọc hiện tại.')}</p>
       {topoBlock}
     </div>
   )
@@ -104,6 +155,7 @@ export function TourPanel({ projectId, revision = 0, projectName, onOpenFlow, on
       <div className="tour-progress" aria-hidden="true">
         <span style={{ width: `${pct}%` }} />
       </div>
+      {kindFilterBar}
       <ol className="tour">
         {visibleSteps.map((s, i) => (
           <li key={s.order} className={`st${i === current ? ' cur' : ''}`} aria-current={i === current ? 'step' : undefined}>

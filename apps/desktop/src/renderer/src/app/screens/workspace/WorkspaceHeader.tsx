@@ -5,7 +5,6 @@ import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadg
 import { CollabBar } from '../../../features/collab/CollabUi'
 import { QuickActionBar } from '../../layout/WorkbenchBar'
 import { Icon } from '../../../shared/ui/icons'
-import { PersonaToggle } from '../../../shared/ui/PersonaToggle'
 import { shortPath } from '../../../shared/lib/formatPath'
 import { tr, vi } from '../../../i18n/strings'
 
@@ -134,7 +133,6 @@ export function WorkspaceHeader({
             <Icon name="spark" size={16} /><span>{vi.chat.title}</span>
           </button>
         )}
-        <PersonaToggle compact />
         <button type="button" aria-label={vi.workspace.export} title={vi.workspace.export} onClick={onExport}>
           <Icon name="export" size={16} /><span>{vi.workspace.export}</span>
         </button>

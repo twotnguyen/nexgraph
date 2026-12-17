@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphNode, TourStep } from '@nexgraph/contracts/graph-types'
 import { installNexgraph } from '../../test-utils'
 import { setLocale } from '../../shared/lib/locale'
-import { setPersona } from '../../shared/lib/persona'
 import { TourPanel } from './TourPanel'
 
 const node = (id: string): GraphNode => ({ id, kind: 'file', label: id, qualified_name: id, language: null, file: id, line_start: null, line_end: null,
@@ -24,7 +23,7 @@ const setup = (tour: (p: string) => Promise<{ steps: TourStep[] }>) => {
 }
 
 describe('TourPanel', () => {
-  afterEach(() => { setLocale('vi'); setPersona('deep') })
+  afterEach(() => { setLocale('vi') })
 
   it('DESK-LANG: tải tour theo ngôn ngữ giao diện và tải lại khi đổi ngôn ngữ', async () => {
     setLocale('vi')
@@ -91,13 +90,30 @@ describe('TourPanel', () => {
     await waitFor(() => expect(api.semantic.narrative).toHaveBeenCalledWith('p1', 'tour_narrative', { lang: 'vi', noCache: false }))
   })
 
-  it('Wave 3: persona Tổng quan lọc bước theo kind, giữ các bước entry/community/hub', async () => {
-    setPersona('overview')
-    const withTests: TourStep[] = [...steps,
-      { order: 4, kind: 'tests', title: 'Kiểm thử liên quan', body: 'test', node: null, flow_id: null, block_id: null }]
-    setup(vi.fn(async () => ({ steps: withTests })))
-    expect(await screen.findByText('Tham quan demo · 3 bước')).toBeInTheDocument()
-    expect(screen.queryByText('Kiểm thử liên quan')).toBeNull()
+  it('M0: mặc định hiện tất cả bước bất kể loại và lọc cục bộ theo kind', async () => {
+    const withAllKinds: TourStep[] = [
+      ...steps,
+      { order: 4, kind: 'flow', title: 'Luồng đăng nhập', body: 'flow', node: null, flow_id: 9, block_id: null },
+      { order: 5, kind: 'tests', title: 'Kiểm thử liên quan', body: 'test', node: null, flow_id: null, block_id: null }
+    ]
+    const h = setup(vi.fn(async () => ({ steps: withAllKinds })))
+    expect(await screen.findByText('Tham quan demo · 5 bước')).toBeInTheDocument()
+    expect(screen.getByText('Luồng đăng nhập')).toBeInTheDocument()
+    expect(screen.getByText('Kiểm thử liên quan')).toBeInTheDocument()
     expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Điểm khởi động')
+
+    await userEvent.click(screen.getByRole('button', { name: /Kiểm thử\s*1/ }))
+    expect(screen.getByText('Tham quan demo · 1 bước')).toBeInTheDocument()
+    expect(screen.getByText('Kiểm thử liên quan')).toBeInTheDocument()
+    expect(screen.queryByText('Điểm khởi động')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: /Cụm\s*1/ }))
+    expect(screen.getByText('Tham quan demo · 1 bước')).toBeInTheDocument()
+    expect(screen.getByText('Cụm lõi')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /Tất cả\s*5/ }))
+    expect(screen.getByText('Tham quan demo · 5 bước')).toBeInTheDocument()
+    expect(screen.getByText('Điểm khởi động')).toBeInTheDocument()
+    expect(h.onOpenFlow).toHaveBeenCalledWith(7)
   })
 })

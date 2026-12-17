@@ -1,0 +1,421 @@
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  PAGE_CSP,
+  PINNED_NEX_PAGE_RE,
+  discoverGraphPages,
+  handlePageRequest,
+  registerFallbackPagesDir,
+  resolveGraphPage,
+  unregisterFallbackPagesDir
+} from '../src/main/features/graph-pages/pages'
+import {
+  PINNED_NEX_PAGE_CSP,
+  fallbackPagesDir,
+  nexDiagramFilename,
+  pinNexDiagram,
+  sanitizeMermaidSource
+} from '../src/main/features/graph-pages/pin-diagram'
+import { registerGraphPagesIpc } from '../src/main/features/graph-pages/ipc'
+import { registerWorkspaceIpc, type WorkspaceEnginePort } from '../src/main/features/workspace/ipc'
+import type { IpcContext } from '../src/main/platform/ipc-context'
+import { isWithin, resolveInside } from '../src/main/platform/project-fs'
+
+vi.mock('electron', () => ({
+  ipcMain: { on: vi.fn(), handle: vi.fn() },
+  webContents: { fromId: () => null },
+  BrowserWindow: { fromWebContents: () => null },
+  app: { getPath: () => tmpdir(), isPackaged: false, getVersion: () => '0.0.0' }
+}))
+
+const tempDirs: string[] = []
+const mkTmp = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+const makeLibsDir = (): string => {
+  const dir = mkTmp('ng-pin-libs-')
+  writeFileSync(
+    join(dir, 'mermaid-11.min.js'),
+    readFileSync(new URL('../resources/graph-pages/mermaid-11.min.js', import.meta.url))
+  )
+  return dir
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.resetModules()
+  unregisterFallbackPagesDir('pid-1')
+  unregisterFallbackPagesDir('pid-ro')
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('pinNexDiagram & PINNED_NEX_PAGE_RE', () => {
+  it('tạo tên tệp khớp PINNED_NEX_PAGE_RE cho tiêu đề Unicode và có hash tất định', async () => {
+    const root = mkTmp('ng-pin-root-')
+    const dataDir = mkTmp('ng-pin-data-')
+    const title = 'Luồng xác thực & Đặt hàng (v2)!'
+    const expectedHash = createHash('sha256').update(title, 'utf8').digest('hex').slice(0, 8)
+
+    const res = await pinNexDiagram({
+      root,
+      projectId: 'pid-1',
+      dataDir,
+      title,
+      mermaid: 'flowchart LR\n  A[Client] --> B[API]'
+    })
+
+    expect(res.fallbackDirUsed).toBe(false)
+    expect(res.title).toBe(title)
+    expect(PINNED_NEX_PAGE_RE.test(res.filename)).toBe(true)
+    expect(res.filename).toBe(`nex-luong-xac-thuc-dat-hang-v2-${expectedHash}.html`)
+    expect(nexDiagramFilename('!!!')).toMatch(PINNED_NEX_PAGE_RE)
+
+    const html = readFileSync(join(root, '.nexgraph', res.filename), 'utf8')
+    expect(html).toContain(PINNED_NEX_PAGE_CSP)
+    expect(html).toContain('src="/_libs/mermaid-11.min.js"')
+    expect(html).toContain("securityLevel: 'strict'")
+    expect(html).toContain('htmlLabels: false')
+    expect(html).toContain('<pre class="mermaid">flowchart LR')
+    expect(html).not.toMatch(/https?:\/\//i)
+  })
+
+  it('bỏ qua hạn chế pages.json restricted:true chỉ cho PINNED_NEX_PAGE_RE, vẫn chặn HTML tuỳ ý', async () => {
+    const root = mkTmp('ng-pin-restricted-')
+    const dataDir = mkTmp('ng-pin-data-')
+    const dir = join(root, '.nexgraph')
+    const generation = 'a'.repeat(32)
+    const genDir = join(dir, '.pages', generation)
+    mkdirSync(genDir, { recursive: true })
+    writeFileSync(join(genDir, 'graph.html'), '<html><head></head><body>graph</body></html>')
+    writeFileSync(join(genDir, 'GRAPH_TREE.html'), '<html><body>tree</body></html>')
+    writeFileSync(join(genDir, 'demo-callflow.html'), '<html><body>flow</body></html>')
+    writeFileSync(join(genDir, 'graph.json'), '{"nodes":[]}')
+    writeFileSync(
+      join(dir, 'pages.json'),
+      JSON.stringify({
+        version: 1,
+        generation,
+        files: ['graph.html', 'GRAPH_TREE.html', 'demo-callflow.html', 'graph.json'],
+        stale: false
+      })
+    )
+    // Tệp HTML tuỳ ý ngoài manifest vẫn phải bị chặn.
+    writeFileSync(join(dir, 'arbitrary.html'), '<html><body>should not serve</body></html>')
+
+    const pinned = await pinNexDiagram({
+      root,
+      projectId: 'pid-1',
+      dataDir,
+      title: 'Sơ đồ kiến trúc',
+      mermaid: 'graph TD\n  UI --> Engine'
+    })
+
+    expect(await resolveGraphPage(root, 'arbitrary.html')).toBeNull()
+    expect(await resolveGraphPage(root, 'nex-missing.html')).toBeNull()
+
+    const resolved = await resolveGraphPage(root, pinned.filename)
+    expect(resolved).toBe(await realpath(join(dir, pinned.filename)))
+
+    const status = await discoverGraphPages(root)
+    expect(status.nexDiagrams).toEqual([pinned.filename])
+    expect(status.graph).toBe(true)
+
+    const res = await handlePageRequest(`nxpage://pid-1/${pinned.filename}`, {
+      roots: new Map([['pid-1', root]]),
+      libsDir: makeLibsDir()
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-security-policy')).toBe(PAGE_CSP)
+    const served = await res.text()
+    expect(served).toContain('/_libs/mermaid-11.min.js')
+    expect(served).toContain("securityLevel: 'strict'")
+    expect(served).not.toMatch(/https?:\/\//i)
+
+    const blockedRes = await handlePageRequest('nxpage://pid-1/arbitrary.html', {
+      roots: new Map([['pid-1', root]]),
+      libsDir: makeLibsDir()
+    })
+    expect(blockedRes.status).toBe(404)
+  })
+
+  it('lọc sạch <script>, <iframe>, on*=, javascript: và http(s):// trong Mermaid', async () => {
+    const root = mkTmp('ng-pin-xss-')
+    const dataDir = mkTmp('ng-pin-data-')
+    const dirtyMermaid = [
+      'graph TD',
+      '  A["<script>alert(1)</script><scr<script>ipt>xss()</script>"] --> B["<iframe src=https://evil.com/x></iframe>"]',
+      '  B --> C["onload=alert(1) onclick=\'steal()\'"]',
+      '  click A "javascript:alert(2)"',
+      '  click B "https://evil.example/phish?a=1"',
+      '  click C "http://127.0.0.1:8080/leak"'
+    ].join('\n')
+
+    const sanitized = sanitizeMermaidSource(dirtyMermaid)
+    expect(sanitized.toLowerCase()).not.toContain('<script')
+    expect(sanitized.toLowerCase()).not.toContain('<iframe')
+    expect(sanitized.toLowerCase()).not.toContain('onload=')
+    expect(sanitized.toLowerCase()).not.toContain('onclick=')
+    expect(sanitized.toLowerCase()).not.toContain('javascript:')
+    expect(sanitized.toLowerCase()).not.toContain('http://')
+    expect(sanitized.toLowerCase()).not.toContain('https://')
+
+    const pinned = await pinNexDiagram({
+      root,
+      projectId: 'pid-1',
+      dataDir,
+      title: 'XSS Check',
+      mermaid: dirtyMermaid
+    })
+    const html = readFileSync(join(root, '.nexgraph', pinned.filename), 'utf8')
+    expect(html).not.toContain('alert(1)')
+    expect(html).not.toContain('evil.com')
+    expect(html).not.toContain('javascript:')
+    expect(html).not.toMatch(/https?:\/\//i)
+    expect(html).not.toMatch(/\bon(?:load|click)\s*=/i)
+    expect(html).toContain('<pre class="mermaid">')
+
+    expect(() => sanitizeMermaidSource('   <script>alert(1)</script>   ')).toThrow()
+  })
+
+  it('rơi an toàn về <dataDir>/pages/<projectId> khi .nexgraph không ghi được và phục vụ qua nxpage://', async () => {
+    const root = mkTmp('ng-pin-ro-root-')
+    const dataDir = mkTmp('ng-pin-ro-data-')
+    // Đặt tệp thường trùng tên `.nexgraph` để mkdir/write vào `<root>/.nexgraph` không khả dụng đa nền tảng.
+    writeFileSync(join(root, '.nexgraph'), 'read-only-blocker')
+
+    const res = await pinNexDiagram({
+      root,
+      projectId: 'pid-ro',
+      dataDir,
+      title: 'Fallback Diagram',
+      mermaid: 'sequenceDiagram\n  User->>API: GET /health'
+    })
+
+    expect(res.fallbackDirUsed).toBe(true)
+    expect(PINNED_NEX_PAGE_RE.test(res.filename)).toBe(true)
+
+    const fallbackDir = fallbackPagesDir(dataDir, 'pid-ro')
+    const written = readFileSync(join(fallbackDir, res.filename), 'utf8')
+    expect(written).toContain('sequenceDiagram')
+
+    const status = await discoverGraphPages(root, fallbackDir)
+    expect(status.nexDiagrams).toEqual([res.filename])
+
+    const resolved = await resolveGraphPage(root, res.filename, fallbackDir)
+    expect(resolved).toBe(await realpath(join(fallbackDir, res.filename)))
+
+    registerFallbackPagesDir('pid-ro', fallbackDir)
+    const served = await handlePageRequest(`nxpage://pid-ro/${res.filename}`, {
+      roots: new Map([['pid-ro', root]]),
+      libsDir: makeLibsDir()
+    })
+    expect(served.status).toBe(200)
+    expect(await served.text()).toContain('sequenceDiagram')
+  })
+
+  it('rơi về app_dir khi ghi <root>/.nexgraph gặp EACCES/EROFS', async () => {
+    const root = mkTmp('ng-pin-eacces-root-')
+    const dataDir = mkTmp('ng-pin-eacces-data-')
+    const eacces = Object.assign(new Error('permission denied'), { code: 'EACCES' })
+
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...actual,
+        mkdir: async (target: Parameters<typeof actual.mkdir>[0], opts?: Parameters<typeof actual.mkdir>[1]) => {
+          if (typeof target === 'string' && target.startsWith(root)) throw eacces
+          return actual.mkdir(target, opts)
+        }
+      }
+    })
+
+    const { pinNexDiagram: pinWithEacces, fallbackPagesDir: fbDir } = await import(
+      '../src/main/features/graph-pages/pin-diagram'
+    )
+    const result = await pinWithEacces({
+      root,
+      projectId: 'pid-ro',
+      dataDir,
+      title: 'Readonly Repo',
+      mermaid: 'graph LR\n  A --> B'
+    })
+    expect(result.fallbackDirUsed).toBe(true)
+    expect(readFileSync(join(fbDir(dataDir, 'pid-ro'), result.filename), 'utf8')).toContain('A --&gt; B')
+  })
+
+  it('chặn traversal, path ngoài root và symlink (cả thật lẫn mô phỏng lstat)', async () => {
+    const root = mkTmp('ng-pin-sec-root-')
+    const outside = mkTmp('ng-pin-sec-out-')
+    const dataDir = mkTmp('ng-pin-sec-data-')
+    mkdirSync(join(root, '.nexgraph'), { recursive: true })
+    writeFileSync(join(outside, 'nex-leak.html'), '<html>outside</html>')
+    writeFileSync(join(root, 'secret.txt'), 'secret')
+
+    // Chặn traversal và ngoài dự án không phụ thuộc quyền tạo symlink của Windows.
+    for (const bad of ['../nex-leak.html', '..\\nex-leak.html', 'sub/nex-leak.html', 'C:\\nex-leak.html', 'nex-a.html\0.png']) {
+      await expect(resolveGraphPage(root, bad)).resolves.toBeNull()
+    }
+    expect(() => resolveInside(root, '../secret.txt')).toThrow()
+    expect(isWithin(root, join(root, '..', 'outside'))).toBe(false)
+    await expect(
+      pinNexDiagram({ root, projectId: '../escape', dataDir, title: 'bad', mermaid: 'graph TD\nA-->B' })
+    ).rejects.toMatchObject({ code: 'bad_param' })
+
+    const opts = { roots: new Map([['pid-1', root]]), libsDir: makeLibsDir() }
+    expect((await handlePageRequest('nxpage://pid-1/..%2Fnex-leak.html', opts)).status).toBe(403)
+    expect((await handlePageRequest('nxpage://pid-1/..%5Cnex-leak.html', opts)).status).toBe(403)
+    expect((await handlePageRequest('nxpage://pid-unknown/nex-a.html', opts)).status).toBe(403)
+
+    // Thử symlink thật nếu OS cho phép (macOS/Linux hoặc Windows có Developer Mode).
+    let symlinkCreated = false
+    try {
+      symlinkSync(join(outside, 'nex-leak.html'), join(root, '.nexgraph', 'nex-symlink.html'))
+      symlinkCreated = true
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EPERM') throw err
+    }
+    if (symlinkCreated) {
+      expect(await resolveGraphPage(root, 'nex-symlink.html')).toBeNull()
+      const discovered = await discoverGraphPages(root)
+      expect(discovered.nexDiagrams ?? []).not.toContain('nex-symlink.html')
+    }
+
+    // Luôn kiểm nhánh lstat phát hiện symlink (chạy ổn định trên Windows không cần quyền symlink).
+    writeFileSync(join(root, '.nexgraph', 'nex-fake-link.html'), '<html>fake</html>')
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...actual,
+        lstat: async (target: Parameters<typeof actual.lstat>[0]) => {
+          const st = await actual.lstat(target)
+          if (typeof target === 'string' && target.endsWith('nex-fake-link.html')) {
+            return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+              isSymbolicLink: () => true,
+              isFile: () => false
+            })
+          }
+          return st
+        }
+      }
+    })
+    const mockedPages = await import('../src/main/features/graph-pages/pages')
+    await expect(mockedPages.resolveGraphPage(root, 'nex-fake-link.html')).resolves.toBeNull()
+    const mockedStatus = await mockedPages.discoverGraphPages(root)
+    expect(mockedStatus.nexDiagrams ?? []).not.toContain('nex-fake-link.html')
+  })
+
+  it('registerGraphPagesIpc nối graph-pages:pin-diagram và graph-pages:status với fallbackDir', async () => {
+    const root = mkTmp('ng-ipc-gp-root-')
+    const dataDir = mkTmp('ng-ipc-gp-data-')
+    writeFileSync(join(root, '.nexgraph'), 'blocker')
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>()
+    const ctx = {
+      dataDir,
+      api: () => ({}) as never,
+      rootOf: async () => root,
+      onTrusted: (ch: string, fn: (...args: unknown[]) => Promise<unknown>) => {
+        handlers.set(ch, fn)
+      },
+      onProjectRemove: () => {}
+    } as unknown as IpcContext
+
+    registerGraphPagesIpc(ctx, '/tmp/preload')
+    expect(handlers.has('graph-pages:status')).toBe(true)
+    expect(handlers.has('graph-pages:pin-diagram')).toBe(true)
+
+    const pinned = (await handlers.get('graph-pages:pin-diagram')!('pid-1', {
+      title: 'IPC Diagram',
+      mermaid: 'graph TD\n  A --> B'
+    })) as { filename: string; fallbackDirUsed: boolean }
+    expect(pinned.fallbackDirUsed).toBe(true)
+    expect(PINNED_NEX_PAGE_RE.test(pinned.filename)).toBe(true)
+
+    const status = (await handlers.get('graph-pages:status')!('pid-1')) as { nexDiagrams?: string[] }
+    expect(status.nexDiagrams).toEqual([pinned.filename])
+  })
+})
+
+describe('registerWorkspaceIpc', () => {
+  it('đăng ký đủ 5 kênh onTrusted, chuyển tiếp hợp lệ và kiểm tra đầu vào chặt', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>()
+    const ctx = {
+      onTrusted: (ch: string, fn: (...args: unknown[]) => Promise<unknown>) => {
+        handlers.set(ch, fn)
+      }
+    } as unknown as IpcContext
+
+    const engine: WorkspaceEnginePort = {
+      getTabPrefs: vi.fn(async () => ({ items: [{ id: 'overview', pinned: true, hidden: false, order: 0 }] })),
+      saveTabPrefs: vi.fn(async (_pid, items) => ({ items })),
+      listPins: vi.fn(async () => ({ items: [] })),
+      pinReport: vi.fn(async (pid, input) => ({
+        id: 1,
+        project_id: pid,
+        ...input,
+        created_at: 123456
+      })),
+      unpinReport: vi.fn(async (_pid, pinId) => ({ deleted: true as const, id: pinId }))
+    }
+
+    registerWorkspaceIpc(ctx, () => engine)
+    expect([...handlers.keys()].sort()).toEqual([
+      'report:pin',
+      'report:pins',
+      'report:unpin',
+      'workspace:save-tab-prefs',
+      'workspace:tab-prefs'
+    ])
+
+    await expect(handlers.get('workspace:tab-prefs')!('__default__')).resolves.toEqual({
+      items: [{ id: 'overview', pinned: true, hidden: false, order: 0 }]
+    })
+    await expect(
+      handlers.get('workspace:save-tab-prefs')!('pid-1', [{ id: 'overview', pinned: true, hidden: false, order: 0 }])
+    ).resolves.toEqual({
+      items: [{ id: 'overview', pinned: true, hidden: false, order: 0 }]
+    })
+    await expect(
+      handlers.get('report:pin')!('pid-1', {
+        view_id: 'overview',
+        title: '  Tóm tắt dự án  ',
+        kind: 'summary',
+        data: { files: 12 }
+      })
+    ).resolves.toMatchObject({ id: 1, view_id: 'overview', title: 'Tóm tắt dự án', kind: 'summary' })
+    await expect(handlers.get('report:unpin')!('pid-1', 1)).resolves.toEqual({ deleted: true, id: 1 })
+
+    // Các trường hợp đầu vào không hợp lệ phải bị từ chối bằng UserError('bad_param').
+    await expect(handlers.get('workspace:tab-prefs')!('../bad')).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(
+      handlers.get('workspace:save-tab-prefs')!('pid-1', [{ id: 'overview', pinned: false, hidden: true, order: 0 }])
+    ).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(
+      handlers.get('workspace:save-tab-prefs')!('pid-1', [
+        { id: 'overview', pinned: false, hidden: false, order: 0 },
+        { id: 'overview', pinned: true, hidden: false, order: 1 }
+      ])
+    ).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(
+      handlers.get('report:pin')!('pid-1', { view_id: 'bad id!', title: 'ok', kind: 'summary', data: {} })
+    ).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(
+      handlers.get('report:pin')!('pid-1', { view_id: 'overview', title: '   ', kind: 'summary', data: {} })
+    ).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(
+      handlers.get('report:pin')!('pid-1', { view_id: 'overview', title: 'ok', kind: 'unknown', data: {} })
+    ).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(handlers.get('report:unpin')!('pid-1', 0)).rejects.toMatchObject({ code: 'bad_param' })
+    await expect(handlers.get('report:unpin')!('pid-1', 1.5)).rejects.toMatchObject({ code: 'bad_param' })
+  })
+})

@@ -3918,7 +3918,7 @@ dialog.modal > footer { margin: 12px -12px -12px; }
   border-top: 1px solid var(--color-border);
 }
 
-/* Wave 3 (desk-ui): topo, tường thuật AI, persona, lớp phủ thay đổi, bộ lọc đồ thị, thẻ mã. */
+/* Wave 3 (desk-ui): topo, tường thuật AI, lớp phủ thay đổi, bộ lọc đồ thị, thẻ mã. */
 .topo-panel { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--panel-raised); margin: 8px 0; }
 .topo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .topo-head .icon-btn { flex: none; }
@@ -3968,12 +3968,6 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .narrative-citation.is-verified { color: var(--blue); border-color: var(--blue); }
 .narrative-citation.is-unverified { color: var(--color-muted); }
 .narrative-citation.is-unverified s { text-decoration-thickness: 1.5px; }
-
-.persona-toggle { display: inline-flex; gap: 4px; padding: 2px; border: 1px solid var(--color-border); border-radius: 999px; background: var(--panel); }
-.persona-btn { border: 0; background: transparent; border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--color-muted); cursor: pointer; }
-.persona-btn:hover { color: var(--color-text); }
-.persona-btn.active { background: var(--accent-soft); color: var(--blue); font-weight: 600; }
-.persona-toggle.is-compact .persona-btn { padding: 1px 7px; font-size: 11px; }
 
 .diff-overlay-legend { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
 .diff-pill { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid transparent; }

@@ -30,6 +30,7 @@ export function useWorkspaceProject({
   onGraphUpdated
 }: UseWorkspaceProjectOptions) {
   const [revision, setRevision] = useState(0)
+  const [pagesSeq, setPagesSeq] = useState(0)
   const [prsAvailable, setPrsAvailable] = useState(false)
   const [pagesStatus, setPagesStatus] = useState<GraphPagesStatus | null>(null)
   const pagesAutoOpened = useRef<string | null>(null)
@@ -87,6 +88,7 @@ export function useWorkspaceProject({
   // nguyên giao diện cũ (R-N3). Dò lại khi đồ thị cập nhật vì pipeline có thể vừa ghi thêm trang.
   useEffect(() => {
     void revision
+    void pagesSeq
     let alive = true
     const api = window.nexgraph.graphPages
     if (!api) {
@@ -95,10 +97,11 @@ export function useWorkspaceProject({
     }
     api.status(project.project_id).then((status) => { if (alive) setPagesStatus(status) }).catch(() => { if (alive) setPagesStatus(null) })
     return () => { alive = false }
-  }, [project.project_id, revision])
+  }, [project.project_id, revision, pagesSeq])
 
   // F3: mốc bộ trang cũ cũng cần mở thẻ để báo chưa sẵn sàng, dù chưa có tệp nào được công bố.
-  const hasPages = !!pagesStatus && (pagesStatus.graph || pagesStatus.tree || pagesStatus.callflow !== null || pagesStatus.stale === true)
+  const hasGraphifyPages = !!pagesStatus && (pagesStatus.graph || pagesStatus.tree || pagesStatus.callflow !== null || pagesStatus.stale === true)
+  const hasPages = hasGraphifyPages || ((pagesStatus?.nexDiagrams?.length ?? 0) > 0)
 
   // Mặc định mở trang đồ thị khi dự án có (brief N1-D1); chỉ khi người dùng chưa đi đâu khác.
   // Rời thẻ Kiến trúc lần nào là coi như đã chọn: trạng thái trang về muộn không được kéo người dùng
@@ -108,10 +111,10 @@ export function useWorkspaceProject({
   }, [tab, project.project_id])
 
   useEffect(() => {
-    if (!hasPages || initialTab || pagesAutoOpened.current === project.project_id || tab !== 'arch') return
+    if (!hasGraphifyPages || initialTab || pagesAutoOpened.current === project.project_id || tab !== 'arch') return
     pagesAutoOpened.current = project.project_id
     setTab('pages')
-  }, [hasPages, initialTab, project.project_id, tab, setTab])
+  }, [hasGraphifyPages, initialTab, project.project_id, tab, setTab])
 
   // Trang biến mất (đổi dự án, xoá .nexgraph) thì rơi về thẻ mặc định, không báo lỗi.
   useEffect(() => {
@@ -128,11 +131,16 @@ export function useWorkspaceProject({
     pagesAutoOpened.current = project.project_id
   }, [project.project_id])
 
+  const refreshPagesStatus = useCallback(() => {
+    setPagesSeq((value) => value + 1)
+  }, [])
+
   return {
     revision,
     prsAvailable,
     pagesStatus,
     hasPages,
-    markPagesManuallyChosen
+    markPagesManuallyChosen,
+    refreshPagesStatus
   }
 }

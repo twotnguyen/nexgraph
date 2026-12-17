@@ -104,7 +104,10 @@ const api: NexGraphApi = {
   },
   report: {
     health: (pid) => call('report:health', pid),
-    deadCode: (pid) => call('report:dead-code', pid)
+    deadCode: (pid) => call('report:dead-code', pid),
+    pins: (pid) => call('report:pins', pid),
+    pin: (pid, input) => call('report:pin', pid, input),
+    unpin: (pid, pinId) => call('report:unpin', pid, pinId)
   },
   arch: {
     delta: (pid, opts) => call('arch:delta', pid, opts)
@@ -114,7 +117,12 @@ const api: NexGraphApi = {
   },
   graphPages: {
     status: (pid) => call('graph-pages:status', pid),
+    pinDiagram: (pid, req) => call('graph-pages:pin-diagram', pid, req),
     onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb)
+  },
+  workspace: {
+    tabPrefs: (pid) => call('workspace:tab-prefs', pid),
+    saveTabPrefs: (pid, items) => call('workspace:save-tab-prefs', pid, items)
   },
   database: {
     schema: (pid) => call('db:schema', pid),

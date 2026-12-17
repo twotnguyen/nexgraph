@@ -147,6 +147,14 @@ export type AgentContextItem =
   | { kind: 'architecture'; blockId: string; label?: string }
   | { kind: 'database'; tableId: string; label?: string }
   | { kind: 'advisor'; suggestionId: string; label?: string }
+  | {
+      kind: 'view'
+      viewId: string
+      title: string
+      summary: string
+      filters?: Record<string, string | number | boolean | string[]>
+      entityIds?: string[]
+    }
 
 export type AgentPromptOptions = { context?: AgentContextItem[]; images?: { mimeType: string; data: string }[] }
 export type AgentEditorState = { file: string; dirty: boolean; version?: string }

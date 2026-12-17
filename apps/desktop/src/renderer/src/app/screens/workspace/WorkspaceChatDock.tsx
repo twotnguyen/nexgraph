@@ -1,6 +1,7 @@
 import type { MutableRefObject } from 'react'
 import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { AgentContextItem } from '@nexgraph/contracts/agent-types'
+import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
 import type { AgentAskRequest } from '../../../features/agent/agentPanelModel'
 import type { EditorContextGetter } from '../../../features/editor/EditorTab'
@@ -30,6 +31,7 @@ interface WorkspaceChatDockProps {
   onHighlight: (nodes: GraphNode[], edges: GraphEdge[], note: string | null) => void
   onOpenSettings: (page?: string) => void
   onToggleDock: () => void
+  onDiagramPinned?: (result: PinDiagramResult) => void
 }
 
 /** Khung Trợ lý AI với ranh giới lỗi cô lập riêng. */
@@ -52,7 +54,8 @@ export function WorkspaceChatDock({
   onOpenCode,
   onHighlight,
   onOpenSettings,
-  onToggleDock
+  onToggleDock,
+  onDiagramPinned
 }: WorkspaceChatDockProps) {
   return (
     <ChatDock side={chatDock} hidden={!chatOpen}>
@@ -63,7 +66,7 @@ export function WorkspaceChatDock({
           graphContext={graphContext} beforePrompt={beforePrompt} onInspect={onInspect}
           onCloseInspect={onCloseInspect} ask={ask} onOpenCode={onOpenCode}
           onHighlight={onHighlight} onOpenSettings={onOpenSettings}
-          dock={chatDock} onToggleDock={onToggleDock} />
+          dock={chatDock} onToggleDock={onToggleDock} onDiagramPinned={onDiagramPinned} />
       </ErrorBoundary>
     </ChatDock>
   )

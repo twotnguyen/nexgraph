@@ -20,6 +20,7 @@ import { registerIntegrationsIpc } from './features/integrations/ipc'
 import { registerLspIpc, stopLanguageServers, stopLanguageServersOwnedBy } from './features/lsp/ipc'
 import { registerProjectsIpc } from './features/projects/ipc'
 import { registerSemanticIpc } from './features/semantic/ipc'
+import { registerWorkspaceIpc } from './features/workspace/ipc'
 import { killAllTerminals, killTerminalsOwnedBy, registerTerminalIpc } from './features/terminal/ipc'
 import { createIpcContext } from './platform/ipc-context'
 
@@ -95,5 +96,6 @@ export function registerIpc(
   registerAdvisorIpc(ctx)
   registerExportIpc(ctx)
   registerSemanticIpc(ctx)
+  registerWorkspaceIpc(ctx)
   return { approveProjectPath: ctx.approveProjectPath }
 }

@@ -14,7 +14,7 @@
 // NG-UI-1: tệp trang trong `<root>/.nexgraph/` + thư viện đóng gói + rebrand/CSP ở lớp phục vụ.
 // Mọi hàm ở đây không phụ thuộc Electron để test được bằng Node; `protocol.ts` mới nối vào session.
 import { createHash } from 'node:crypto'
-import { readFile, readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import { extname, join, sep } from 'node:path'
 import { marked } from 'marked'
@@ -34,6 +34,8 @@ export const PAGES_STATE_DIR = '.pages'
 export const PAGES_STALE_MARKER = '.pages.stale'
 const GENERATION_NAME = /^[0-9a-f]{32}$/
 const PAGE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
+/** Tên tệp sơ đồ Mermaid do trợ lý Nex ghim (được phép vượt qua giới hạn `pages.json` khi containment hợp lệ). */
+export const PINNED_NEX_PAGE_RE = /^nex-[a-z0-9-]+\.html$/
 
 /** Tiền tố đường dẫn cùng nguồn phục vụ thư viện JS đóng gói trên `nxpage://<projectId>/_libs/<file>`. */
 export const LOCAL_LIBS_PREFIX = '_libs/'
@@ -111,17 +113,79 @@ export async function resolvePagesDir(root: string): Promise<string | null> {
   }
 }
 
-/** Trang nào đã có trong .nexgraph (chưa có → giao diện cũ, R-N3). */
-export async function discoverGraphPages(root: string): Promise<GraphPagesFiles> {
+const registeredFallbackDirs = new Map<string, string>()
+
+/** Đăng ký thư mục dự phòng `<dataDir>/pages/<projectId>` cho protocol `nxpage://`. */
+export function registerFallbackPagesDir(projectId: string, dir: string): void {
+  registeredFallbackDirs.set(projectId, dir)
+}
+
+/** Huỷ đăng ký thư mục dự phòng khi gỡ dự án. */
+export function unregisterFallbackPagesDir(projectId: string): void {
+  registeredFallbackDirs.delete(projectId)
+}
+
+async function resolveFallbackPagesDir(fallbackDir?: string): Promise<string | null> {
+  if (!fallbackDir) return null
+  try {
+    const st = await lstat(fallbackDir)
+    if (st.isSymbolicLink() || !st.isDirectory()) return null
+    return await realpath(fallbackDir)
+  } catch {
+    return null
+  }
+}
+
+async function resolveContainedNonSymlinkFile(base: string, filename: string): Promise<string | null> {
+  try {
+    const candidate = join(base, filename)
+    const st = await lstat(candidate)
+    if (st.isSymbolicLink() || !st.isFile()) return null
+    const realFile = await realpath(candidate)
+    return isInside(base, realFile) && (await stat(realFile)).isFile() ? realFile : null
+  } catch {
+    return null
+  }
+}
+
+async function scanPinnedNexDiagrams(realDir: string | null, out: Set<string>): Promise<void> {
+  if (!realDir) return
+  try {
+    const entries = await readdir(realDir)
+    for (const entry of entries) {
+      if (!PINNED_NEX_PAGE_RE.test(entry)) continue
+      const resolved = await resolveContainedNonSymlinkFile(realDir, entry)
+      if (resolved) out.add(entry)
+    }
+  } catch { /* thư mục không đọc được */ }
+}
+
+/** Trang nào đã có trong .nexgraph (và thư mục dự phòng nếu có; chưa có → giao diện cũ, R-N3). */
+export async function discoverGraphPages(root: string, fallbackDir?: string): Promise<GraphPagesFiles> {
   const dir = graphPagesDir(root)
+  const nexSet = new Set<string>()
+  const realFallbackDir = await resolveFallbackPagesDir(fallbackDir)
+  await scanPinnedNexDiagrams(realFallbackDir, nexSet)
+
   let names: string[] = []
   let realDir: string | null = null
   try {
     realDir = await resolvePagesDir(root)
-    if (!realDir) return { dir, graph: false, tree: false, callflow: null, wiki: [] }
+    if (!realDir) {
+      const nexDiagrams = [...nexSet].sort()
+      return {
+        dir, graph: false, tree: false, callflow: null, wiki: [],
+        ...(nexDiagrams.length > 0 ? { nexDiagrams } : {})
+      }
+    }
+    await scanPinnedNexDiagrams(realDir, nexSet)
     names = await pageFamilyNames(realDir)
   } catch {
-    return { dir, graph: false, tree: false, callflow: null, wiki: [] }
+    const nexDiagrams = [...nexSet].sort()
+    return {
+      dir, graph: false, tree: false, callflow: null, wiki: [],
+      ...(nexDiagrams.length > 0 ? { nexDiagrams } : {})
+    }
   }
   const callflow = names.filter((name) => name.endsWith(CALLFLOW_SUFFIX)).sort()[0] ?? null
   const stale = await pagesAreStale(realDir)
@@ -153,7 +217,16 @@ export async function discoverGraphPages(root: string): Promise<GraphPagesFiles>
     }
     wiki.sort()
   } catch { /* không đọc được thư mục .nexgraph để quét wiki */ }
-  return { dir, graph: names.includes(GRAPH_FILE), tree: names.includes(TREE_FILE), callflow, wiki, ...(stale ? { stale: true } : {}) }
+  const nexDiagrams = [...nexSet].sort()
+  return {
+    dir,
+    graph: names.includes(GRAPH_FILE),
+    tree: names.includes(TREE_FILE),
+    callflow,
+    wiki,
+    ...(nexDiagrams.length > 0 ? { nexDiagrams } : {}),
+    ...(stale ? { stale: true } : {})
+  }
 }
 
 interface PagesFamily {
@@ -220,7 +293,7 @@ async function pagesAreStale(realDir: string): Promise<boolean> {
  * `<thư-mục>-wiki/<tệp>` cho trang wiki đã xuất (W3.2); thư mục phải neo trong gốc dự án và tệp
  * phải nằm trong thư mục đó (chặn cả symlink).
  */
-export async function resolveGraphPage(root: string, name: string): Promise<string | null> {
+export async function resolveGraphPage(root: string, name: string, fallbackDir?: string): Promise<string | null> {
   if (!name || name.includes('\\') || name.includes('\0') || name === '.' || name === '..') return null
   const segments = name.split('/')
   const isWikiPath =
@@ -232,7 +305,23 @@ export async function resolveGraphPage(root: string, name: string): Promise<stri
     segments[1] !== '..'
   if (segments.length !== 1 && !isWikiPath) return null
   if (!SERVED_EXT.has(extname(name).toLowerCase())) return null
+
   const dir = await resolvePagesDir(root)
+  // Sơ đồ Nex ghim (`nex-*.html`) được phép vượt qua `pages.json` `restricted: true` nhưng vẫn
+  // bắt buộc không phải symlink và nằm trọn trong `.nexgraph` hoặc `fallbackDir`.
+  if (PINNED_NEX_PAGE_RE.test(name)) {
+    if (dir) {
+      const fromPrimary = await resolveContainedNonSymlinkFile(dir, name)
+      if (fromPrimary) return fromPrimary
+    }
+    const realFallback = await resolveFallbackPagesDir(fallbackDir)
+    if (realFallback) {
+      const fromFallback = await resolveContainedNonSymlinkFile(realFallback, name)
+      if (fromFallback) return fromFallback
+    }
+    return null
+  }
+
   if (!dir) return null
   // F3: tệp trang đơn đọc từ đúng thế hệ trong manifest để không trộn bộ A/B; wiki giữ cấp ngoài.
   let base = dir
@@ -364,6 +453,8 @@ export function isAllowedRequest(url: string): boolean {
 export interface PageServeOptions {
   /** projectId → thư mục gốc dự án; chỉ dự án đã mở trong app mới phục vụ được. */
   roots: Map<string, string>
+  /** projectId → thư mục dự phòng `<dataDir>/pages/<projectId>` khi `.nexgraph/` chỉ đọc. */
+  fallbackDirs?: Map<string, string>
   libsDir: string
 }
 
@@ -423,7 +514,8 @@ export async function handlePageRequest(url: string, opts: PageServeOptions): Pr
     const html = injectCsp(rebrandHtml(renderCommunityPage(graph)))
     return new Response(html, { status: 200, headers: { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': PAGE_CSP } })
   }
-  const file = await resolveGraphPage(root, name)
+  const fallbackDir = opts.fallbackDirs?.get(parsed.hostname) ?? registeredFallbackDirs.get(parsed.hostname)
+  const file = await resolveGraphPage(root, name, fallbackDir)
   if (!file) return text('not found', 404)
   const ext = extname(file).toLowerCase()
   if (ext === '.html') {

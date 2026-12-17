@@ -17,6 +17,7 @@ import { useWorkspaceEditorTabs } from './workspace/useWorkspaceEditorTabs'
 import { useWorkspaceGraph } from './workspace/useWorkspaceGraph'
 import { useWorkspaceDockAndTasks } from './workspace/useWorkspaceDockAndTasks'
 import { useWorkspaceCommands } from './workspace/useWorkspaceCommands'
+import { useMainTabPrefs } from './workspace/workspaceTabsStore'
 import { WorkspaceHeader } from './workspace/WorkspaceHeader'
 import { WorkspaceTabBar } from './workspace/WorkspaceTabBar'
 import { WorkspaceMainViews } from './workspace/WorkspaceMainViews'
@@ -91,6 +92,13 @@ export function WorkspaceScreen({
     setFeedback,
     setFeedbackText,
     onGraphUpdated: graph.resetGraphState
+  })
+
+  const mainTabPrefs = useMainTabPrefs({
+    projectId: project.project_id,
+    hasPages: projectState.hasPages,
+    tab: editorTabs.tab,
+    setTab: editorTabs.setTab
   })
 
   const { pattern: archPattern } = useArchPattern(project.project_id, projectState.revision)
@@ -320,7 +328,18 @@ export function WorkspaceScreen({
             onExport={graph.exportCurrent} onCancelPath={() => graph.setPathFrom(null)} />
           <WorkspaceTabBar
             tab={editorTabs.tab} viewId={viewId} tabId={tabId} hasPages={projectState.hasPages}
-            prsAvailable={projectState.prsAvailable} orderedFiles={editorTabs.orderedFiles}
+            prsAvailable={projectState.prsAvailable}
+            visibleMainTabs={mainTabPrefs.visibleMainTabs}
+            availableTabPrefs={mainTabPrefs.availableTabPrefs}
+            onToggleMainTabPin={mainTabPrefs.togglePin}
+            onToggleMainTabHidden={mainTabPrefs.toggleHidden}
+            onReorderMainTabs={mainTabPrefs.reorder}
+            onResetMainTabs={mainTabPrefs.reset}
+            onSelectHiddenMainTab={(view) => {
+              projectState.markPagesManuallyChosen()
+              mainTabPrefs.ensureVisibleAndSelect(view)
+            }}
+            orderedFiles={editorTabs.orderedFiles}
             previews={editorTabs.previews} ephemeralPreview={editorTabs.ephemeralPreview} inspections={editorTabs.inspections} diffs={editorTabs.diffs}
             multiBuffers={editorTabs.multiBuffers} collab={dockAndTasks.collab} dirtyFiles={editorTabs.dirtyFiles}
             lockedFiles={editorTabs.lockedFiles} pinned={editorTabs.pinned} dropTarget={editorTabs.dropTarget}
@@ -384,7 +403,12 @@ export function WorkspaceScreen({
           onConnectOpenCode={() => dockAndTasks.setConnectOpenCode(true)} onInspect={editorTabs.inspect}
           onCloseInspect={editorTabs.closeInspect} onOpenCode={editorTabs.openCode}
           onHighlight={graph.highlightFromChat} onOpenSettings={openWorkspaceSettings ?? (() => {})}
-          onToggleDock={dockAndTasks.toggleDock} />
+          onToggleDock={dockAndTasks.toggleDock}
+          onDiagramPinned={(result) => {
+            projectState.markPagesManuallyChosen()
+            projectState.refreshPagesStatus()
+            setFeedback(msg('Đã ghim sơ đồ "{title}" vào thẻ Sơ đồ.', { title: result.title }))
+          }} />
       )}>
       <ErrorBoundary name={tr('Bảng phụ')} resetKey={project.project_id}>
         <WorkspaceDialogs

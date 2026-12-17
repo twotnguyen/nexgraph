@@ -7,6 +7,7 @@ import {
   type FileApprovalRequest
 } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
 import { tr, viSource } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, type Message } from '../../shared/lib/messages'
@@ -40,6 +41,8 @@ export interface AgentPanelProps {
   onToggleDock?: () => void
   /** NG-ACT-1 / PR-4: câu hỏi điền sẵn từ "Hỏi Nex" / Advisor (kèm chế độ và ngữ cảnh tùy chọn). Không tự gửi. */
   ask?: AgentAskRequest | null
+  /** M0: gọi sau khi người dùng ghim sơ đồ Mermaid từ câu trả lời của Nex vào thẻ Sơ đồ. */
+  onDiagramPinned?: (result: PinDiagramResult) => void
   /** GUI-06: trì hoãn gọi IPC khởi động sidecar AI cho tới khi người dùng tương tác với khung AI. */
   lazy?: boolean
 }
@@ -137,12 +140,53 @@ export const contextLabel = (item: AgentContextItem): string => {
   if (item.kind === 'file') {
     return `${item.file}${item.start ? `:${item.start}${item.end && item.end !== item.start ? `-${item.end}` : ''}` : ''}${item.dirty ? ` · ${tr('bản nháp')}` : ''}`
   }
+  if (item.kind === 'view') return item.title
   if (item.label) return item.label
   if (item.kind === 'node') return item.nodeId
   if (item.kind === 'flow') return tr('Luồng {id}', { id: item.flowId })
   if (item.kind === 'database') return item.tableId.replace(/^db:/, '')
   if (item.kind === 'advisor') return tr('Gợi ý {id}', { id: item.suggestionId })
   return item.blockId
+}
+
+export interface MermaidBlockInfo {
+  index: number
+  title: string
+  mermaid: string
+}
+
+const MERMAID_FENCE_RE = /```mermaid[ \t]*\r?\n([\s\S]*?)```/gi
+
+/** Trích xuất các khối ```mermaid``` hợp lệ từ câu trả lời của trợ lý Nex để ghim vào thẻ Sơ đồ. */
+export function extractMermaidDiagrams(text: string): MermaidBlockInfo[] {
+  if (!text) return []
+  const blocks: MermaidBlockInfo[] = []
+  let match: RegExpExecArray | null
+  MERMAID_FENCE_RE.lastIndex = 0
+  while ((match = MERMAID_FENCE_RE.exec(text)) !== null) {
+    const mermaid = match[1].trim()
+    if (!mermaid) continue
+    const before = text.slice(0, match.index).trimEnd()
+    const prevLine = before.split(/\r?\n/).pop()?.trim() ?? ''
+    const headingMatch = prevLine.match(/^#{1,6}\s+(.+)$/) ?? prevLine.match(/^\*\*(.+?)\*\*[:：]?$/)
+    const titleDirective = mermaid.match(/^(?:title|accTitle)\s*[: ]\s*(.+)$/im)
+    const rawTitle = (headingMatch?.[1] ?? titleDirective?.[1] ?? '').trim().slice(0, 80)
+    const index = blocks.length
+    blocks.push({
+      index,
+      title: rawTitle || (index === 0 ? 'Sơ đồ Nex' : `Sơ đồ Nex ${index + 1}`),
+      mermaid
+    })
+  }
+  if (blocks.length > 1) {
+    const used = new Map<string, number>()
+    for (const block of blocks) {
+      const count = (used.get(block.title) ?? 0) + 1
+      used.set(block.title, count)
+      if (count > 1) block.title = `${block.title} (${count})`
+    }
+  }
+  return blocks
 }
 
 export function readImageFiles(files: File[], nextId: () => number): Promise<ImageAttachment[]> {

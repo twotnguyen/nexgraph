@@ -1,4 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type WheelEvent as ReactWheelEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MutableRefObject,
+  type WheelEvent as ReactWheelEvent
+} from 'react'
+import { createPortal } from 'react-dom'
+import type { TabPrefItem } from '@nexgraph/contracts/view-shell'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
 import type { MultiBufferRequest } from '../../../features/editor/multiBuffer'
 import { leaveSession, type CollabState } from '../../../features/collab/collab'
@@ -14,6 +25,13 @@ interface WorkspaceTabBarProps {
   tabId: (name: Tab) => string
   hasPages: boolean
   prsAvailable: boolean
+  visibleMainTabs?: MainTab[]
+  availableTabPrefs?: TabPrefItem[]
+  onToggleMainTabPin?: (id: MainTab) => void
+  onToggleMainTabHidden?: (id: MainTab) => void
+  onReorderMainTabs?: (from: MainTab, to: MainTab) => void
+  onResetMainTabs?: () => void
+  onSelectHiddenMainTab?: (id: MainTab) => void
   orderedFiles: OpenFile[]
   previews: string[]
   ephemeralPreview: string | null
@@ -58,6 +76,13 @@ export function WorkspaceTabBar({
   tabId,
   hasPages,
   prsAvailable,
+  visibleMainTabs,
+  availableTabPrefs,
+  onToggleMainTabPin,
+  onToggleMainTabHidden,
+  onReorderMainTabs,
+  onResetMainTabs,
+  onSelectHiddenMainTab,
   orderedFiles,
   previews,
   ephemeralPreview,
@@ -90,14 +115,77 @@ export function WorkspaceTabBar({
 }: WorkspaceTabBarProps) {
   const featureList = useRef<HTMLDivElement>(null)
   const fileList = useRef<HTMLDivElement>(null)
+  const overflowBtnRef = useRef<HTMLButtonElement>(null)
+  const overflowMenuRef = useRef<HTMLDivElement>(null)
+  const draggedMainTab = useRef<MainTab | null>(null)
+  const [mainDropTarget, setMainDropTarget] = useState<MainTab | null>(null)
+  const [overflowOpen, setOverflowOpen] = useState(false)
+  const [overflowCoords, setOverflowCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 })
   const [featureOverflow, setFeatureOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
   const [fileOverflow, setFileOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
+
+  const labels = tabLabels()
+  const fallbackTabs = MAIN_TABS.filter((t) => t !== 'pages' || hasPages)
+  const shownMainTabs = visibleMainTabs ?? fallbackTabs
+  const managerPrefs: TabPrefItem[] = availableTabPrefs ?? fallbackTabs.map((id, order) => ({ id, pinned: false, hidden: false, order }))
+  const pinnedMainSet = new Set(managerPrefs.filter((p) => p.pinned).map((p) => p.id))
+  const visibleCount = shownMainTabs.length
+  const hiddenCount = managerPrefs.filter((p) => p.hidden).length
+
+  const updateOverflowPosition = useCallback(() => {
+    const trigger = overflowBtnRef.current
+    if (!trigger) return
+    const rect = trigger.getBoundingClientRect()
+    const viewportW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
+    const viewportH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
+    const width = overflowMenuRef.current?.offsetWidth || 280
+    const height = overflowMenuRef.current?.offsetHeight || 280
+    const rawLeft = rect.right >= width + 8 ? rect.right - width : rect.left
+    const left = Math.max(8, Math.min(rawLeft, Math.max(8, viewportW - width - 8)))
+    const fitsBelow = rect.bottom + 6 + height <= viewportH - 8
+    const top = fitsBelow ? rect.bottom + 6 : Math.max(8, rect.top - height - 6)
+    setOverflowCoords({ top, left })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!overflowOpen) return
+    updateOverflowPosition()
+  }, [overflowOpen, updateOverflowPosition])
+
+  useEffect(() => {
+    if (!overflowOpen) return
+    const onOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (overflowBtnRef.current?.contains(target) || overflowMenuRef.current?.contains(target)) return
+      setOverflowOpen(false)
+    }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOverflowOpen(false)
+        overflowBtnRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onOutside)
+    document.addEventListener('keydown', onEscape)
+    window.addEventListener('resize', updateOverflowPosition)
+    window.addEventListener('scroll', updateOverflowPosition, true)
+    return () => {
+      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('keydown', onEscape)
+      window.removeEventListener('resize', updateOverflowPosition)
+      window.removeEventListener('scroll', updateOverflowPosition, true)
+    }
+  }, [overflowOpen, updateOverflowPosition])
 
   // Vạch trượt dưới thanh tab của từng hàng + phát hiện tràn ngang để bật nút cuộn trái/phải của hàng đó.
   useLayoutEffect(() => {
     void tab
     void hasPages
     void prsAvailable
+    void shownMainTabs
+    void managerPrefs
     void orderedFiles
     void previews
     void diffs
@@ -149,7 +237,7 @@ export function WorkspaceTabBar({
       observer.disconnect()
       for (const cleanup of cleanups) cleanup()
     }
-  }, [tab, hasPages, prsAvailable, orderedFiles, previews, diffs, inspections, multiBuffers])
+  }, [tab, hasPages, prsAvailable, shownMainTabs, managerPrefs, orderedFiles, previews, diffs, inspections, multiBuffers])
 
   useEffect(() => {
     void tab
@@ -215,12 +303,58 @@ export function WorkspaceTabBar({
           </button>
         )}
       <div className="tabs ws-tabs ws-feature-tabs" role="tablist" aria-label={tr('Các thẻ không gian làm việc')} ref={featureList} onKeyDown={onTabKeys} onWheel={onTabWheel}>
-        {MAIN_TABS.filter((t) => t !== 'pages' || hasPages).map((t) => (
-          <button key={t} id={tabId(t)} type="button" role="tab" aria-selected={tab === t} aria-controls={viewId} tabIndex={tab === t ? 0 : -1}
-            data-tone={VIEW_TONE[t]} className={`tab${tab === t ? ' active' : ''}`} onClick={() => onSelectView(t)}>
-            <Icon name={t} size={16} /><span>{tabLabels()[t]}</span>
-          </button>
-        ))}
+        {shownMainTabs.map((t) => {
+          const isPinned = pinnedMainSet.has(t)
+          return (
+            <button
+              key={t}
+              id={tabId(t)}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              aria-controls={viewId}
+              tabIndex={tab === t ? 0 : -1}
+              data-tone={VIEW_TONE[t]}
+              data-tab-id={t}
+              data-pinned={isPinned ? 'true' : undefined}
+              className={`tab${tab === t ? ' active' : ''}${mainDropTarget === t ? ' is-drop-target' : ''}`}
+              draggable={!!onReorderMainTabs}
+              onDragStart={(event) => {
+                if (!onReorderMainTabs) return
+                draggedMainTab.current = t
+                if (event.dataTransfer) {
+                  event.dataTransfer.setData('text/plain', t)
+                  event.dataTransfer.effectAllowed = 'move'
+                }
+              }}
+              onDragOver={(event) => {
+                if (!onReorderMainTabs || !draggedMainTab.current || draggedMainTab.current === t) return
+                event.preventDefault()
+                setMainDropTarget(t)
+              }}
+              onDragLeave={() => setMainDropTarget((cur) => (cur === t ? null : cur))}
+              onDrop={(event) => {
+                if (!onReorderMainTabs) return
+                event.preventDefault()
+                const from = (draggedMainTab.current ?? event.dataTransfer?.getData('text/plain')) as MainTab | undefined
+                if (from && from !== t && MAIN_TABS.includes(from)) {
+                  onReorderMainTabs(from, t)
+                }
+                draggedMainTab.current = null
+                setMainDropTarget(null)
+              }}
+              onDragEnd={() => {
+                draggedMainTab.current = null
+                setMainDropTarget(null)
+              }}
+              onClick={() => onSelectView(t)}
+            >
+              <Icon name={t} size={16} />
+              <span>{labels[t]}</span>
+              {isPinned && <span className="ws-tab-pin-dot" aria-hidden="true" title={tr('Đã ghim')} />}
+            </button>
+          )
+        })}
         {prsAvailable && (
           <button id={tabId('prs')} type="button" role="tab" aria-selected={tab === 'prs'} aria-controls={viewId} tabIndex={tab === 'prs' ? 0 : -1}
             data-tone="teal" className={`tab${tab === 'prs' ? ' active' : ''}`} onClick={() => onSelectTab('prs')}>
@@ -233,6 +367,18 @@ export function WorkspaceTabBar({
             ›
           </button>
         )}
+        <button
+          ref={overflowBtnRef}
+          type="button"
+          className="ws-tab-overflow-btn"
+          aria-label={tr('Quản lý thẻ & thẻ ẩn')}
+          title={hiddenCount > 0 ? `${tr('Quản lý thẻ & thẻ ẩn')} (${hiddenCount})` : tr('Quản lý thẻ & thẻ ẩn')}
+          aria-haspopup="menu"
+          aria-expanded={overflowOpen}
+          onClick={() => setOverflowOpen((cur) => !cur)}
+        >
+          »
+        </button>
         </div>
         {hasDocumentTabs && (
         <div className="ws-tab-row ws-file-row" data-overflow-left={fileOverflow.left || undefined} data-overflow-right={fileOverflow.right || undefined}>
@@ -340,6 +486,82 @@ export function WorkspaceTabBar({
         </div>
         )}
       </div>
+      {overflowOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={overflowMenuRef}
+          role="dialog"
+          aria-label={tr('Quản lý thẻ')}
+          className="ws-tab-overflow-popover"
+          style={{ top: `${overflowCoords.top}px`, left: `${overflowCoords.left}px` }}
+        >
+          <div className="ws-tab-overflow-head">
+            <span className="ws-tab-overflow-title">{tr('Quản lý thẻ')}</span>
+            {onResetMainTabs && (
+              <button
+                type="button"
+                className="ws-tab-overflow-reset"
+                onClick={() => {
+                  onResetMainTabs()
+                }}
+              >
+                {tr('Đặt lại mặc định')}
+              </button>
+            )}
+          </div>
+          <div className="ws-tab-overflow-list">
+            {managerPrefs.map((pref) => {
+              const id = pref.id as MainTab
+              const label = labels[id] ?? id
+              const isLastVisible = !pref.hidden && visibleCount <= 1
+              return (
+                <div
+                  key={id}
+                  className={`ws-tab-overflow-row${pref.hidden ? ' is-hidden' : ''}`}
+                  data-tab-pref-id={id}
+                >
+                  <button
+                    type="button"
+                    className="ws-tab-overflow-select"
+                    aria-current={tab === id ? 'true' : undefined}
+                    onClick={() => {
+                      if (pref.hidden && onSelectHiddenMainTab) onSelectHiddenMainTab(id)
+                      else onSelectView(id)
+                      setOverflowOpen(false)
+                    }}
+                  >
+                    <Icon name={id} size={14} />
+                    <span>{label}</span>
+                  </button>
+                  {onToggleMainTabPin && (
+                    <button
+                      type="button"
+                      className="ws-tab-overflow-action"
+                      aria-label={pref.pinned ? `${tr('Bỏ ghim')} ${label}` : `${tr('Ghim')} ${label}`}
+                      aria-pressed={pref.pinned}
+                      onClick={() => onToggleMainTabPin(id)}
+                    >
+                      {pref.pinned ? tr('Bỏ ghim') : tr('Ghim')}
+                    </button>
+                  )}
+                  {onToggleMainTabHidden && (
+                    <button
+                      type="button"
+                      className="ws-tab-overflow-action"
+                      aria-label={pref.hidden ? `${tr('Hiện')} ${label}` : `${tr('Ẩn')} ${label}`}
+                      aria-pressed={!pref.hidden}
+                      disabled={isLastVisible}
+                      onClick={() => onToggleMainTabHidden(id)}
+                    >
+                      {pref.hidden ? tr('Hiện') : tr('Ẩn')}
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>,
+        document.body
+      )}
       {tabMenu && (
         <>
           <div className="menu-backdrop" onClick={() => setTabMenu(null)} onContextMenu={(event) => { event.preventDefault(); setTabMenu(null) }} />

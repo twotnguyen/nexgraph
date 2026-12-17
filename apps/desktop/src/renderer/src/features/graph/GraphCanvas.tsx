@@ -5,7 +5,6 @@ import { layoutDiagram } from '../architecture/layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
 import { useTheme } from '../../shared/lib/useTheme'
 import { useLocale } from '../../shared/lib/locale'
-import { matchesPersonaKind, usePersona } from '../../shared/lib/persona'
 import { AutoFit } from '../../shared/ui/AutoFit'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes, dotSize, radialLayout, type DotData } from '../../shared/ui/dotGraph'
@@ -139,7 +138,6 @@ export function GraphCanvas({
 }: Props) {
   const theme = useTheme()
   const locale = useLocale()
-  const persona = usePersona()
   const [center, setCenter] = useState(focusNodeId ?? startNodeId)
   const [view, setView] = useState<View | null>(null)
   const [error, setError] = useState<Message | null>(null)
@@ -309,18 +307,14 @@ export function GraphCanvas({
       return next
     })
 
-  // Lọc nút & cạnh theo bộ lọc trực tiếp + Persona + chế độ Tập trung 1-click.
+  // Lọc nút & cạnh theo bộ lọc trực tiếp + chế độ Tập trung 1-click.
   const filtered = useMemo(() => {
     if (!view) return null
     const rawEdgeById = new Map(view.rawEdges.map((e) => [String(e.id), e]))
-    const pinnedIds = new Set<string>()
-    if (activeFocusId) pinnedIds.add(activeFocusId)
-    if (focusNodeId) pinnedIds.add(focusNodeId)
 
     let keptNodes = [...view.raw.values()].filter((n) => {
       if (kindFilter.size > 0 && !kindFilter.has(n.kind)) return false
       if (communityFilter !== null && nodeCommunityId(n) !== communityFilter) return false
-      if (!overlay && !pinnedIds.has(n.id) && !highlights?.[n.id] && !matchesPersonaKind(n.kind, persona)) return false
       return true
     })
     let keptNodeIds = new Set(keptNodes.map((n) => n.id))
@@ -384,7 +378,7 @@ export function GraphCanvas({
     }
 
     return { keptNodes, keptEdges, focusPos, focusSummary }
-  }, [view, kindFilter, edgeTypeFilter, confidenceFilter, communityFilter, persona, overlay, activeFocusId, focusNodeId, highlights, focusMode])
+  }, [view, kindFilter, edgeTypeFilter, confidenceFilter, communityFilter, activeFocusId, focusMode])
 
   // Khi rê chuột vào một nút: phân tách chiều vào (cyan #06b6d4) và chiều ra (tím #a855f7).
   const hoverState = useMemo(() => {
@@ -553,6 +547,17 @@ export function GraphCanvas({
       {showFilterBar && (
         <div className="graph-filter-bar" role="toolbar" aria-label={tr('Bộ lọc đồ thị')}>
           <div className="graph-filter-group">
+            {filterCounts.kinds.size > 0 && (
+              <button
+                type="button"
+                className={`graph-filter-chip${kindFilter.size === 0 ? ' active' : ''}`}
+                aria-pressed={kindFilter.size === 0}
+                onClick={() => setKindFilter(new Set())}
+              >
+                <span>{tr('Tất cả')}</span>
+                <span className="graph-filter-count tabular-num">{view?.raw.size ?? 0}</span>
+              </button>
+            )}
             {[...filterCounts.kinds.entries()].map(([kind, count]) => {
               const active = kindFilter.has(kind)
               return (

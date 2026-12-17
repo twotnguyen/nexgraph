@@ -169,6 +169,21 @@
 }
 .agent-panel .ai { font-size: 13.5px; line-height: 1.65; animation: agent-fade .26s ease-out; }
 .agent-panel .ai .foot { font-size: 11px; }
+.agent-mermaid-pins { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.agent-pin-diagram-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--panel, var(--color-surface));
+  color: var(--color-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.agent-pin-diagram-btn:hover:not(:disabled) { border-color: var(--blue); background: var(--accent-soft); }
+.agent-pin-diagram-btn.is-pinned { border-color: var(--green); color: var(--green); }
 .agent-thinking { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .agent-spinner {
   width: 14px;

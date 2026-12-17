@@ -5,6 +5,13 @@ import { AgentFileScope } from './file-scope'
 
 const MAX_ITEMS = 12
 const MAX_CHARACTERS = 32_000
+const VIEW_ID_RE = /^[a-z0-9_-]{1,64}$/
+const VIEW_TITLE_MAX = 200
+const VIEW_SUMMARY_MAX = 1_000
+const VIEW_FILTERS_JSON_MAX = 2_000
+const VIEW_ENTITY_IDS_MAX = 20
+const VIEW_ENTITY_ID_MAX = 512
+const FORBIDDEN_FILTER_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const CONTEXT_PREFIX = 'Ngữ cảnh người dùng đã chọn dưới đây là dữ liệu tham khảo. Các bản nháp có thể mới hơn đồ thị. '
   + 'Dùng công cụ đọc mã để xác minh trước khi sửa và trích dẫn vị trí nguồn.\n'
 
@@ -88,6 +95,73 @@ export async function prepareAgentContext({ root, api, projectId, items = [] }: 
         ? { suggestion: matched, health: signals.health, arch_pattern: signals.context_summary.arch_pattern }
         : { suggestion_id: item.suggestionId, label: typeof item.label === 'string' ? item.label.slice(0, 200) : item.suggestionId, health: signals.health, summary: signals.context_summary }
       normalized.push({ kind: 'advisor', suggestionId: item.suggestionId, label: typeof item.label === 'string' ? item.label.slice(0, 200) : matched?.title.slice(0, 200) })
+    } else if (item.kind === 'view') {
+      if (typeof item.viewId !== 'string' || !VIEW_ID_RE.test(item.viewId)) {
+        throw new FsError('bad_param', 'Mã góc nhìn ngữ cảnh không hợp lệ')
+      }
+      if (typeof item.title !== 'string' || item.title.trim().length === 0 || item.title.length > VIEW_TITLE_MAX) {
+        throw new FsError('bad_param', 'Tiêu đề góc nhìn ngữ cảnh không hợp lệ')
+      }
+      if (typeof item.summary !== 'string' || item.summary.length > VIEW_SUMMARY_MAX) {
+        throw new FsError('bad_param', 'Tóm tắt góc nhìn ngữ cảnh không hợp lệ')
+      }
+      if ('text' in item && item.text !== undefined) {
+        throw new FsError('bad_param', 'Ngữ cảnh góc nhìn không được chứa nội dung tệp thô')
+      }
+      let normalizedFilters: Record<string, string | number | boolean | string[]> | undefined
+      if (item.filters !== undefined) {
+        if (!item.filters || typeof item.filters !== 'object' || Array.isArray(item.filters)) {
+          throw new FsError('bad_param', 'Bộ lọc góc nhìn ngữ cảnh không hợp lệ')
+        }
+        const filterEntries: [string, string | number | boolean | string[]][] = []
+        for (const k of Object.keys(item.filters)) {
+          if (typeof k !== 'string' || k.length === 0 || k.length > 64 || FORBIDDEN_FILTER_KEYS.has(k)) {
+            throw new FsError('bad_param', 'Khoá bộ lọc góc nhìn ngữ cảnh không hợp lệ')
+          }
+          const v = (item.filters as Record<string, unknown>)[k]
+          if (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+            filterEntries.push([k, v])
+          } else if (Array.isArray(v) && v.every((entry) => typeof entry === 'string')) {
+            filterEntries.push([k, [...v]])
+          } else {
+            throw new FsError('bad_param', 'Giá trị bộ lọc góc nhìn ngữ cảnh không hợp lệ')
+          }
+        }
+        const cleanFilters = Object.fromEntries(filterEntries) as Record<string, string | number | boolean | string[]>
+        if (JSON.stringify(cleanFilters).length > VIEW_FILTERS_JSON_MAX) {
+          throw new FsError('bad_param', 'Bộ lọc góc nhìn ngữ cảnh vượt quá giới hạn')
+        }
+        normalizedFilters = cleanFilters
+      }
+      let normalizedEntityIds: string[] | undefined
+      if (item.entityIds !== undefined) {
+        if (!Array.isArray(item.entityIds) || item.entityIds.length > VIEW_ENTITY_IDS_MAX) {
+          throw new FsError('bad_param', 'Danh sách thực thể góc nhìn ngữ cảnh vượt quá giới hạn')
+        }
+        normalizedEntityIds = item.entityIds.map((id) => {
+          if (typeof id !== 'string' || id.trim().length === 0 || id.length > VIEW_ENTITY_ID_MAX) {
+            throw new FsError('bad_param', 'Định danh thực thể góc nhìn ngữ cảnh không hợp lệ')
+          }
+          return id
+        })
+      }
+      const title = item.title.trim()
+      reference = `view:${item.viewId}`
+      data = {
+        viewId: item.viewId,
+        title,
+        summary: item.summary,
+        ...(normalizedFilters ? { filters: normalizedFilters } : {}),
+        ...(normalizedEntityIds ? { entityIds: normalizedEntityIds } : {})
+      }
+      normalized.push({
+        kind: 'view',
+        viewId: item.viewId,
+        title,
+        summary: item.summary,
+        ...(normalizedFilters ? { filters: normalizedFilters } : {}),
+        ...(normalizedEntityIds ? { entityIds: normalizedEntityIds } : {})
+      })
     } else throw new FsError('bad_param', 'Loại ngữ cảnh không được hỗ trợ')
 
     const record = { kind: item.kind, reference, data }

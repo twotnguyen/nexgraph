@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { TaskDefinition } from '@nexgraph/contracts/api'
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
+import type { CreatePinnedReportInput } from '@nexgraph/contracts/view-shell'
+import type { ViewAskContext } from '../../../shared/ui/ViewShell'
 import type { AgentAskRequest } from '../../../features/agent/agentPanelModel'
 import { readTaskHistory, rememberTask } from '../../../features/terminal/TaskPicker'
 import { debugKindOf } from '../../../features/debug/DebugPanel'
@@ -11,7 +13,8 @@ import { getWorkbenchPanel } from '../../workbenchPanels'
 import { openThemePicker } from '../../layout/ThemePicker'
 import { getExplorerOpen, setChatDock, useChatDock } from '../../../shared/lib/layoutPrefs'
 import { errorMsg } from '../../../shared/lib/errorText'
-import type { Message } from '../../../shared/lib/messages'
+import { msg, type Message } from '../../../shared/lib/messages'
+import { tr } from '../../../i18n/strings'
 import type { InitialTab, Panel, Tab, TerminalState } from './types'
 
 interface UseWorkspaceDockAndTasksOptions {
@@ -78,6 +81,46 @@ export function useWorkspaceDockAndTasks({
       ...(opts?.context ? { context: opts.context } : {})
     })
     setChatOpen(true)
+  }
+
+  const askNexAboutView = (viewCtx: ViewAskContext, customPrompt?: string) => {
+    const title = viewCtx.title?.trim() || viewCtx.viewId
+    const prompt = customPrompt ?? tr('Giải thích và phân tích góc nhìn "{title}" trong dự án này.', { title })
+    askNex(prompt, {
+      mode: 'ask',
+      context: {
+        kind: 'view',
+        viewId: viewCtx.viewId,
+        title,
+        summary: viewCtx.summary ?? '',
+        ...(viewCtx.filters ? { filters: viewCtx.filters } : {}),
+        ...(viewCtx.entityIds ? { entityIds: viewCtx.entityIds } : {})
+      }
+    })
+  }
+
+  const askNexToDraw = (viewCtxOrTitle: ViewAskContext | string, prompt?: string) => {
+    const isString = typeof viewCtxOrTitle === 'string'
+    const title = isString ? viewCtxOrTitle : (viewCtxOrTitle.title?.trim() || viewCtxOrTitle.viewId)
+    const defaultPrompt = tr('Hãy vẽ sơ đồ Mermaid (trong khối ```mermaid) minh họa "{title}".', { title })
+    if (isString) {
+      askNex(prompt ?? defaultPrompt, { mode: 'ask' })
+      return
+    }
+    askNexAboutView(viewCtxOrTitle, prompt ?? defaultPrompt)
+  }
+
+  const pinToReport = async (input: CreatePinnedReportInput) => {
+    const pinFn = window.nexgraph.report?.pin
+    if (!pinFn) return null
+    try {
+      const created = await pinFn(projectId, input)
+      setFeedback(msg('Đã ghim "{title}" vào Báo cáo.', { title: created.title }))
+      return created
+    } catch (err) {
+      setFeedback(errorMsg(err))
+      return null
+    }
   }
 
   const togglePanel = (key: string) => {
@@ -234,6 +277,9 @@ export function useWorkspaceDockAndTasks({
     setJoining,
     ask,
     askNex,
+    askNexAboutView,
+    askNexToDraw,
+    pinToReport,
     debugState,
     debugTarget,
     collab,

@@ -264,7 +264,41 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     report: {
       health: vi.fn(async () => emptyHealthScore()),
       deadCode: vi.fn(async () => emptyDeadCodeReport()),
+      pins: vi.fn(async () => ({ items: [] })),
+      pin: vi.fn(async (pid: string, input: { view_id: string; title: string; kind: 'summary' | 'table' | 'diagram' | 'metrics' | 'evidence'; data: Record<string, unknown> }) => ({
+        id: 1,
+        project_id: pid,
+        view_id: input.view_id,
+        title: input.title,
+        kind: input.kind,
+        data: input.data,
+        created_at: 1_700_000_000_000
+      })),
+      unpin: vi.fn(async (_pid: string, pinId: number) => ({ deleted: true as const, id: pinId })),
       ...over.report
+    },
+    graphPages: {
+      status: vi.fn(async () => ({
+        dir: '/Đồ án/demo/.nexgraph',
+        graph: false,
+        tree: false,
+        callflow: null,
+        wiki: [],
+        partition: 'nexgraph-pages',
+        preload: 'file:///preload/graphPage.js'
+      })),
+      pinDiagram: vi.fn(async (_pid: string, req: { title: string; mermaid: string }) => ({
+        filename: 'nex-diagram-test.html',
+        title: req.title,
+        fallbackDirUsed: false
+      })),
+      onNodeSelected: vi.fn(() => () => {}),
+      ...over.graphPages
+    },
+    workspace: {
+      tabPrefs: vi.fn(async () => ({ items: [] })),
+      saveTabPrefs: vi.fn(async (_pid: string, items: { id: string; pinned: boolean; hidden: boolean; order: number }[]) => ({ items })),
+      ...over.workspace
     },
     arch: {
       delta: vi.fn(async () => emptyArchDelta()),

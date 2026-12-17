@@ -123,6 +123,64 @@ describe('explicit AI context', () => {
     await prepareAgentContext({ ...f.deps, items: [{ kind: 'architecture', blockId: 'root' }] })
     expect(f.api.architecture).toHaveBeenCalledWith('p1', undefined)
   })
+
+  it('validates view context bounds strictly and rejects raw text or oversized fields', async () => {
+    const f = setup()
+    const valid = await prepareAgentContext({
+      ...f.deps,
+      items: [{
+        kind: 'view',
+        viewId: 'api_catalog-1',
+        title: '  Danh mục API  ',
+        summary: 'Có 12 endpoint và 2 endpoint mồ côi.',
+        filters: { method: 'GET', includeOrphans: true, tags: ['auth', 'orders'] },
+        entityIds: ['route:GET:/users', 'route:POST:/orders']
+      }]
+    })
+    expect(valid.items).toEqual([{
+      kind: 'view',
+      viewId: 'api_catalog-1',
+      title: 'Danh mục API',
+      summary: 'Có 12 endpoint và 2 endpoint mồ côi.',
+      filters: { method: 'GET', includeOrphans: true, tags: ['auth', 'orders'] },
+      entityIds: ['route:GET:/users', 'route:POST:/orders']
+    }])
+    expect(json(valid.prompt).attachments[0]).toMatchObject({
+      kind: 'view',
+      reference: 'view:api_catalog-1',
+      data: { viewId: 'api_catalog-1', title: 'Danh mục API' }
+    })
+
+    const badCases: unknown[] = [
+      { kind: 'view', viewId: 'INVALID SPACE', title: 'API', summary: 'ok' },
+      { kind: 'view', viewId: 'api', title: '   ', summary: 'ok' },
+      { kind: 'view', viewId: 'api', title: 'x'.repeat(201), summary: 'ok' },
+      { kind: 'view', viewId: 'api', title: 'API', summary: 's'.repeat(1001) },
+      { kind: 'view', viewId: 'api', title: 'API', summary: 'ok', filters: { big: 'f'.repeat(2001) } },
+      { kind: 'view', viewId: 'api', title: 'API', summary: 'ok', entityIds: Array.from({ length: 21 }, (_, i) => `e${i}`) },
+      { kind: 'view', viewId: 'api', title: 'API', summary: 'ok', entityIds: ['e'.repeat(513)] },
+      { kind: 'view', viewId: 'api', title: 'API', summary: 'ok', text: 'raw secret file content' }
+    ]
+    for (const bad of badCases) {
+      await expect(prepareAgentContext({ ...f.deps, items: [bad as never] }))
+        .rejects.toMatchObject({ code: 'bad_param' })
+    }
+
+    // Chặn prototype pollution qua khoá __proto__, constructor, prototype
+    const protoPolluting = JSON.parse('{"__proto__": ["polluted"], "safe": "ok"}') as Record<string, string | string[]>
+    for (const dangerousFilters of [
+      protoPolluting,
+      JSON.parse('{"constructor": "polluted"}') as Record<string, string>,
+      JSON.parse('{"prototype": "polluted"}') as Record<string, string>
+    ]) {
+      await expect(prepareAgentContext({
+        ...f.deps,
+        items: [{ kind: 'view', viewId: 'api', title: 'API', summary: 'ok', filters: dangerousFilters }]
+      })).rejects.toMatchObject({ code: 'bad_param' })
+    }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    expect(Object.prototype).not.toHaveProperty('0', 'polluted')
+  })
 })
 
 describe('renderer external links', () => {

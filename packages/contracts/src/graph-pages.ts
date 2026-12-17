@@ -13,6 +13,11 @@ export interface GraphPagesStatus {
    */
   wiki: string[]
   /**
+   * Các sơ đồ Mermaid do trợ lý Nex ghim (`nex-*.html` trong `.nexgraph/` hoặc thư mục dự phòng `app_dir`).
+   * Tuỳ chọn để tương thích ngược với caller cũ.
+   */
+  nexDiagrams?: string[]
+  /**
    * F3: bộ trang đang hiển thị là bộ hoàn chỉnh gần nhất nhưng lần dựng mới đã thất bại —
    * dữ liệu có thể cũ hơn SQLite. Vắng mặt/false khi bộ trang khớp lần dựng cuối.
    */
@@ -20,6 +25,19 @@ export interface GraphPagesStatus {
   /** Partition + preload mà khung nhúng phải dùng (main kiểm lại khi gắn webview). */
   partition: string
   preload: string
+}
+
+/** Yêu cầu ghim sơ đồ Mermaid do Nex vẽ thành trang HTML offline trong thẻ Sơ đồ. */
+export interface PinDiagramRequest {
+  title: string
+  mermaid: string
+}
+
+/** Kết quả ghim sơ đồ Mermaid: tên tệp khớp `^nex-[a-z0-9-]+\\.html$` và cờ thư mục dự phòng. */
+export interface PinDiagramResult {
+  filename: string
+  title: string
+  fallbackDirUsed: boolean
 }
 
 /** Nút được chọn trong trang, đã làm giàu `source_location` từ engine. */

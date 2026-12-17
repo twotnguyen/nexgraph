@@ -1,5 +1,7 @@
 import { tr, vi } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
 import { msgText } from '../../shared/lib/messages'
+import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentComposer } from './AgentComposer'
 import { AgentMessageList } from './AgentMessageList'
@@ -29,10 +31,25 @@ function ProjectAgentPanel(props: AgentPanelProps) {
     onOpenCode,
     onOpenSettings,
     dock,
-    onToggleDock
+    onToggleDock,
+    onDiagramPinned
   } = props
   const c = useAgentController(props)
   const usage = workbenchUsage(c.work)
+
+  const pinDiagramFn = window.nexgraph.graphPages?.pinDiagram
+  const handlePinDiagram = pinDiagramFn
+    ? async (req: PinDiagramRequest): Promise<boolean> => {
+        try {
+          const result = await pinDiagramFn(projectId, req)
+          onDiagramPinned?.(result)
+          return true
+        } catch (err) {
+          c.setError(errorMsg(err))
+          return false
+        }
+      }
+    : undefined
 
   return (
     <aside
@@ -97,6 +114,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
         <AgentMessageList
           projectId={projectId}
           projectName={projectName}
+          sessionId={c.work.sessionId}
           cfg={c.cfg}
           dormant={c.dormant}
           bootstrapping={c.bootstrapping}
@@ -117,6 +135,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           onOpenCode={onOpenCode}
           onHighlight={(citations) => { void c.highlight(citations) }}
           onToggleTools={(msgId) => c.setOpenTools(c.openTools === msgId ? null : msgId)}
+          onPinDiagram={handlePinDiagram}
         />
 
         <div className="agent-workbench-status">

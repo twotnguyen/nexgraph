@@ -4,7 +4,6 @@ import type { ArchBlock, ArchDelta, ArchEvidence, ArchLink, ArchPattern, ArchVie
 import { layoutDiagram } from './layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
-import { usePersona } from '../../shared/lib/persona'
 import { buildFileDiffMap, DIFF_BADGE_COLORS, diffKindForBlockId, summarizeFileDiffMap } from '../../shared/lib/diffOverlay'
 import { useTheme } from '../../shared/lib/useTheme'
 import { AutoFit } from '../../shared/ui/AutoFit'
@@ -88,7 +87,6 @@ export function ArchitectureCanvas({
   const theme = useTheme()
   // Nhãn tiếng Việt/Anh đọc lúc render: không chốt nhãn đã dịch trong state hay deps của effect tải dữ liệu.
   const locale = useLocale()
-  const persona = usePersona()
   const fetchedPattern = useArchPattern(projectId, revision, pattern === undefined)
   const resolvedPattern = pattern === undefined ? fetchedPattern.pattern : pattern
   const [activeLayerId, setActiveLayerId] = useState<string | null>(initialLayerId ?? null)
@@ -264,14 +262,8 @@ export function ArchitectureCanvas({
     if (!laid) return null
     const groups = laid.groups
 
-    // Persona "Tổng quan" ẩn nhóm phụ "Khác (...)" nếu có khối kiến trúc chính, nhưng luôn giữ khối đang chọn/mở rộng.
-    const hasPrimary = laid.view.blocks.some((b) => b.kind !== 'group')
-    const visibleBlocks = laid.view.blocks.filter((b) => {
-      if (persona === 'overview' && hasPrimary && b.kind === 'group' && b.id !== initialParent && !(b.id in groups)) {
-        return false
-      }
-      return true
-    })
+    // Mặc định hiển thị đầy đủ mọi khối kiến trúc (bao gồm nhóm "Khác (...)"), giữ các bộ lọc tầng/năng lực cục bộ.
+    const visibleBlocks = laid.view.blocks
     const visibleBlockIds = new Set(visibleBlocks.map((b) => b.id))
 
     const matchedByLayer = activeLayer && resolvedPattern
@@ -466,7 +458,7 @@ export function ArchitectureCanvas({
       nodes: [...baseNodes, ...childNodes, ...removedNodes],
       edges: [...baseEdges, ...childEdges, ...removedEdges]
     }
-  }, [laid, initialParent, locale, persona, activeLayer, activeCapability, resolvedPattern, deltaMode, delta, diffOverlayOn, fileDiffMap, toggleExpandBlock])
+  }, [laid, initialParent, locale, activeLayer, activeCapability, resolvedPattern, deltaMode, delta, diffOverlayOn, fileDiffMap, toggleExpandBlock])
 
   const edges = useMemo(() => {
     if (!hovered) return graph?.edges
