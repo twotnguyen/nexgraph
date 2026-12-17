@@ -284,7 +284,7 @@ describe('ReportView', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Mở tab' }))
     expect(onOpenView).toHaveBeenCalledWith('history')
     await userEvent.click(screen.getByRole('button', { name: /Xuất HTML/ }))
-    expect(exportBundle).toHaveBeenCalledWith('p1', 'html')
+    expect(exportBundle).toHaveBeenCalledWith('p1', 'html', { title: 'demo', lang: expect.any(String) })
   })
 
   it('xử lý an toàn khi Engine trả về câu hỏi gợi ý question = null', async () => {

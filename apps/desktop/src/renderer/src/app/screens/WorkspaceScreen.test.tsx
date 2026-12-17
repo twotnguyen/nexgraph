@@ -1702,7 +1702,7 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
 
     await userEvent.click(screen.getByRole('tab', { name: 'Lịch sử' }))
-    await waitFor(() => expect(historyGet).toHaveBeenCalledWith('p1'))
+    await waitFor(() => expect(historyGet).toHaveBeenCalledWith('p1', { lang: expect.any(String) }))
     expect(await screen.findByText('feat: initial history commit')).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('tab', { name: 'Học dự án' }))
