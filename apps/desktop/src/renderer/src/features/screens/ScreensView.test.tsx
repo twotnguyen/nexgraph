@@ -15,7 +15,9 @@ import {
   buildScreensMarkdown,
   buildScreensMermaid,
   buildScreensSvg,
-  computeTreemapTiles
+  computeTreemapTiles,
+  layoutScreenNodes,
+  navTriggerLabel
 } from './ScreensView'
 
 beforeAll(() => {
@@ -484,5 +486,27 @@ describe('ScreensView', () => {
     const handlerLabel = within(journeyCard).getByText('Xử lý')
     expect(navLabel.closest('.screens-journey-step')).toHaveClass('is-navigate')
     expect(handlerLabel.closest('.screens-journey-step')).toHaveClass('is-handler')
+  })
+})
+
+describe('layoutScreenNodes', () => {
+  it('bẻ tầng đông thành cột con tối đa 8 hàng và chỉ gắn nhãn cạnh đang chọn', () => {
+    const screens = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, name: `S${i}`, framework: 'react' }))
+    const edges = [
+      { id: 'e1', source: 's0', target: 's1', trigger: 'ui.react_router.link' },
+      { id: 'e2', source: 's2', target: 's3', trigger: 'ui.react_router.navigate' }
+    ]
+    const { nodes, edges: flow } = layoutScreenNodes(screens as never, edges as never, 's0')
+    const maxRows = Math.max(...nodes.map((n) => n.position.y)) / (88 + 34) + 1
+    expect(maxRows).toBeLessThanOrEqual(8)
+    expect(new Set(nodes.map((n) => `${n.position.x},${n.position.y}`)).size).toBe(nodes.length)
+    expect(flow.find((e) => e.source === 's0')?.label).toBe('link')
+    expect(flow.find((e) => e.source === 's2')?.label).toBeUndefined()
+  })
+
+  it('rút gọn trigger kỹ thuật, giữ nguyên nhãn người viết', () => {
+    expect(navTriggerLabel('ui.react_router.navigate')).toBe('navigate')
+    expect(navTriggerLabel('Bấm nút Đặt tour')).toBe('Bấm nút Đặt tour')
+    expect(navTriggerLabel(undefined)).toBe('điều hướng')
   })
 })

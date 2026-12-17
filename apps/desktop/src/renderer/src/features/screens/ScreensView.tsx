@@ -117,6 +117,14 @@ const TREEMAP_COLORS = [
 
 const FLOW_NODE_W = 212
 const FLOW_NODE_H = 88
+const FLOW_MAX_ROWS = 8
+
+/** Rút gọn trigger kỹ thuật (`ui.react_router.navigate`) thành nhãn ngắn dễ đọc (`navigate`). */
+export function navTriggerLabel(raw: string | null | undefined): string {
+  if (!raw) return tr('điều hướng')
+  if (!/^[\w.]+$/.test(raw) || !raw.includes('.')) return raw
+  return raw.split('.').pop() || raw
+}
 
 interface ScreenFlowNodeData extends Record<string, unknown> {
   label: string
@@ -428,7 +436,7 @@ function filterComponentTree(nodes: readonly ComponentTreeNode[], needle: string
   return out
 }
 
-function layoutScreenNodes(
+export function layoutScreenNodes(
   screens: readonly ScreenItem[],
   edges: readonly ScreenNavEdge[],
   selectedId: string | null
@@ -479,15 +487,31 @@ function layoutScreenNodes(
     }
   }
 
+  // Tầng đông (nhiều màn hình gốc) được bẻ thành nhiều cột con để storyboard không thành một cột dài.
+  const layerSizes = new Map<number, number>()
+  for (const s of screens) {
+    const layer = layerOf.get(s.id) ?? 0
+    layerSizes.set(layer, (layerSizes.get(layer) ?? 0) + 1)
+  }
+  const layerX = new Map<number, number>()
+  let nextX = 0
+  for (const layer of [...layerSizes.keys()].sort((a, b) => a - b)) {
+    layerX.set(layer, nextX)
+    const subCols = Math.ceil((layerSizes.get(layer) ?? 0) / FLOW_MAX_ROWS)
+    nextX += subCols * (FLOW_NODE_W + 40) + 48
+  }
+
   const rowCounts = new Map<number, number>()
   const nodes: Node<ScreenFlowNodeData>[] = screens.map((s) => {
-    const col = layerOf.get(s.id) ?? 0
-    const row = rowCounts.get(col) ?? 0
-    rowCounts.set(col, row + 1)
+    const layer = layerOf.get(s.id) ?? 0
+    const idx = rowCounts.get(layer) ?? 0
+    rowCounts.set(layer, idx + 1)
+    const subCol = Math.floor(idx / FLOW_MAX_ROWS)
+    const row = idx % FLOW_MAX_ROWS
     return {
       id: s.id,
       type: 'screenFlow',
-      position: { x: col * (FLOW_NODE_W + 64), y: row * (FLOW_NODE_H + 34) },
+      position: { x: (layerX.get(layer) ?? 0) + subCol * (FLOW_NODE_W + 40), y: row * (FLOW_NODE_H + 34) },
       data: {
         label: s.name,
         routeText: screenRouteText(s),
@@ -512,7 +536,8 @@ function layoutScreenNodes(
       id: edgeId,
       source: e.source,
       target: e.target,
-      label: e.label || e.trigger || 'NAVIGATES_TO',
+      // Nhãn chỉ hiện cho cạnh của màn hình đang chọn; nhiều cạnh cùng lúc làm storyboard rối.
+      label: isHighlighted ? navTriggerLabel(e.label || e.trigger) : undefined,
       type: 'smoothstep',
       animated: isHighlighted,
       markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
@@ -540,7 +565,7 @@ export function buildScreensMermaid(bundle: ScreensBundleData): string {
   for (const e of edges) {
     const src = safeId(e.source)
     const dst = safeId(e.target)
-    const label = escapeMmd(e.label || e.trigger || 'NAVIGATES_TO')
+    const label = escapeMmd(navTriggerLabel(e.label || e.trigger))
     lines.push(`  ${src} -->|${label}| ${dst}`)
   }
   if (screens.length === 0) {
