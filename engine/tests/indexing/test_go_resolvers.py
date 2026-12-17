@@ -551,3 +551,9 @@ func TestX(t *testing.T) {
         ("articles/routers.go", "GET", "/api/admin/posts", "List"),
         ("articles/routers.go", "GET", "/api/admin/posts/{}", "Get"),
     }
+
+
+def test_go_httptest_requests_in_test_files_are_not_clients() -> None:
+    src = 'package users\n\nfunc TestX(t *testing.T) {\n    req, _ := http.NewRequest("GET", "/api/user", nil)\n    _ = req\n}\n'
+    assert extract_client_http_calls("users/unit_test.go", src, "go") == []
+    assert [c.canon_path for c in extract_client_http_calls("users/client.go", src, "go")] == ["/api/user"]

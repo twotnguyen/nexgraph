@@ -254,6 +254,8 @@ def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[H
         )
 
     if language == "go":
+        if rel_path.endswith("_test.go"):
+            return []  # request `httptest` trong test gọi chính server, không phải client của API
         return _collect_lang_client_calls(rel_path, extract_go_client_calls(text), seen, calls)
     if language == "swift":
         return _collect_lang_client_calls(rel_path, extract_swift_client_calls(rel_path, text), seen, calls)
