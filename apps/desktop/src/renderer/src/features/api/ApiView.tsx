@@ -1,0 +1,1130 @@
+import type {
+  ApiRouteItem,
+  ApiRouteSequence,
+  ApiRouteTableTouch,
+  ApiRoutesCatalog
+} from '@nexgraph/contracts/overview-api'
+import type {
+  CreatePinnedReportInput,
+  CrossLinkEntity,
+  CrossLinkTarget,
+  ViewEvidenceItem,
+  ViewExportFormat,
+  ViewSummaryData
+} from '@nexgraph/contracts/view-shell'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { tr } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
+import { formatNumber } from '../../shared/lib/locale'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { CanvasState } from '../../shared/ui/CanvasState'
+import { Icon } from '../../shared/ui/icons'
+import { SequenceDiagram } from '../../shared/ui/sequence/SequenceDiagram'
+import { sequenceToMermaid } from '../../shared/ui/sequence/sequenceLabels'
+import {
+  ConfidenceBadge,
+  CrossLinkMenu,
+  ViewShell,
+  breakablePath,
+  type ViewAskContext
+} from '../../shared/ui/ViewShell'
+import './api-view.css'
+
+export type ApiSubView = 'catalog' | 'sequence' | 'matrix'
+
+interface ApiBridge {
+  apiRoutes?: {
+    list?: (projectId: string, opts?: { method?: string; module?: string; q?: string }) => Promise<ApiRoutesCatalog>
+    sequence?: (projectId: string, routeId: string, full?: boolean) => Promise<ApiRouteSequence>
+    export?: (
+      projectId: string,
+      opts?: { format?: string; routeId?: string; full?: boolean }
+    ) => Promise<{ content?: string; path?: string } | string | null>
+  }
+  report?: {
+    pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
+  }
+  exporter?: {
+    png?: (
+      projectId: string,
+      rect?: { x: number; y: number; width: number; height: number },
+      options?: { mode?: string; hiRes?: boolean }
+    ) => Promise<string | null>
+  }
+}
+
+export interface ApiViewProps {
+  projectId: string
+  projectName?: string
+  revision?: number
+  initialSubView?: ApiSubView
+  /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
+  catalog?: ApiRoutesCatalog | null
+  /** Bộ nạp danh mục route tuỳ chọn. */
+  loadCatalog?: (
+    projectId: string,
+    opts?: { method?: string; module?: string; q?: string }
+  ) => Promise<ApiRoutesCatalog>
+  /** Bộ nạp sơ đồ tuần tự cho một route. */
+  loadSequence?: (projectId: string, routeId: string, full?: boolean) => Promise<ApiRouteSequence>
+  onOpenCode: (file: string, line?: number, endLine?: number) => void
+  onOpenTab?: (tabId: string) => void
+  onAskNex?: (context: ViewAskContext) => void
+  onAskDraw?: (context: ViewAskContext) => void
+  onPinReport?: (item: CreatePinnedReportInput) => void | Promise<void>
+  onExport?: (
+    format: ViewExportFormat,
+    payload: { catalog: ApiRoutesCatalog; sequence: ApiRouteSequence | null }
+  ) => void | Promise<void>
+  onCrossLink?: (target: CrossLinkTarget, entity?: CrossLinkEntity) => void
+  onReindex?: () => void
+}
+
+const HTTP_METHOD_FILTERS = ['ALL', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
+
+const SUPPORTED_API_FRAMEWORKS = [
+  'Express',
+  'NestJS',
+  'Fastify',
+  'FastAPI',
+  'Flask',
+  'Django',
+  'ASP.NET Core',
+  'Spring Boot',
+  'Go (Gin / Echo / Chi)',
+  'Laravel',
+  'Ruby on Rails',
+  'Rust (Axum / Actix)'
+]
+
+const API_EXPORT_FORMATS: readonly ViewExportFormat[] = [
+  'openapi',
+  'markdown',
+  'csv',
+  'mermaid',
+  'svg',
+  'png'
+]
+
+function formatDtoList(dto: string | string[] | null | undefined): string {
+  if (!dto) return ''
+  return Array.isArray(dto) ? dto.join(', ') : dto
+}
+
+function tableDisplayLabel(entry: string | ApiRouteTableTouch): string {
+  if (typeof entry === 'string') return entry
+  const ops = entry.ops.length > 0 ? ` (${entry.ops.join('')})` : ''
+  return `${entry.name || entry.full_name}${ops}`
+}
+
+function tableKey(entry: string | ApiRouteTableTouch): string {
+  return typeof entry === 'string' ? entry : entry.id || entry.full_name
+}
+
+function methodClass(method: string): string {
+  const m = method.toUpperCase()
+  if (m === 'GET' || m === 'HEAD') return 'is-get'
+  if (m === 'POST') return 'is-post'
+  if (m === 'PUT' || m === 'PATCH') return 'is-put'
+  if (m === 'DELETE') return 'is-delete'
+  return ''
+}
+
+function escapeCsv(val: string | number | null | undefined): string {
+  const s = val == null ? '' : String(val)
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function escapeYamlStr(text: string): string {
+  return `"${text
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t')}"`
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/** Sinh bản phác thảo OpenAPI 3.0 YAML tất định từ danh mục routes. */
+export function buildOpenApiYaml(catalog: ApiRoutesCatalog, title = 'NexGraph API Draft'): string {
+  const lines: string[] = [
+    'openapi: 3.0.3',
+    'info:',
+    `  title: ${escapeYamlStr(title)}`,
+    '  version: "0.1.0"',
+    'paths:'
+  ]
+  if (catalog.routes.length === 0) {
+    lines.push('  {}')
+    return `${lines.join('\n')}\n`
+  }
+  const byPath = new Map<string, ApiRouteItem[]>()
+  for (const r of catalog.routes) {
+    const list = byPath.get(r.path) ?? []
+    list.push(r)
+    byPath.set(r.path, list)
+  }
+  for (const [routePath, items] of byPath) {
+    lines.push(`  ${escapeYamlStr(routePath)}:`)
+    for (const r of items) {
+      const m = r.method.toLowerCase() === 'any' ? 'get' : r.method.toLowerCase()
+      const inDto = formatDtoList(r.input_dto)
+      const outDto = formatDtoList(r.output_dto)
+      lines.push(`    ${m}:`)
+      lines.push(`      operationId: ${escapeYamlStr(r.handler?.label || r.id)}`)
+      if (r.controller_or_module) {
+        lines.push('      tags:')
+        lines.push(`        - ${escapeYamlStr(r.controller_or_module)}`)
+      }
+      if (inDto) {
+        lines.push(`      x-input-dto: ${escapeYamlStr(inDto)}`)
+      }
+      if (outDto) {
+        lines.push(`      x-output-dto: ${escapeYamlStr(outDto)}`)
+      }
+      lines.push('      responses:')
+      lines.push('        "200":')
+      lines.push(`          description: ${escapeYamlStr(outDto || 'OK')}`)
+    }
+  }
+  return `${lines.join('\n')}\n`
+}
+
+/** Sinh báo cáo Markdown danh mục endpoint + endpoint mồ côi + lời gọi client không khớp. */
+export function buildApiMarkdown(catalog: ApiRoutesCatalog): string {
+  const lines: string[] = [
+    `# ${tr('Danh mục API')}`,
+    '',
+    `- **${tr('Tổng endpoint')}:** ${catalog.stats.total_routes}`,
+    `- **${tr('Đã nối client')}:** ${catalog.stats.matched_routes}`,
+    `- **${tr('Endpoint mồ côi')}:** ${catalog.stats.orphan_routes}`,
+    `- **${tr('Lời gọi client không khớp')}:** ${catalog.stats.unmatched_calls}`,
+    ''
+  ]
+  if (catalog.routes.length > 0) {
+    lines.push(
+      `## ${tr('Danh sách Endpoint')}`,
+      '',
+      '| Method | Path | Handler | Module | DB Tables | Clients |',
+      '| --- | --- | --- | --- | --- | ---: |'
+    )
+    for (const r of catalog.routes) {
+      const handlerLoc = r.handler?.file ? `${r.handler.label} (${r.handler.file}:${r.handler.line ?? 1})` : (r.handler?.label ?? '—')
+      const tablesStr = r.tables_touched.map(tableDisplayLabel).join(', ') || '—'
+      lines.push(
+        `| ${r.method} | \`${r.path}\` | ${handlerLoc} | ${r.controller_or_module ?? '—'} | ${tablesStr} | ${r.clients.length} |`
+      )
+    }
+  }
+  if (catalog.unmatched_client_calls.length > 0) {
+    lines.push('', `## ${tr('Lời gọi không khớp route')}`, '')
+    for (const c of catalog.unmatched_client_calls) {
+      const who = c.caller_label ?? c.label ?? 'client'
+      lines.push(`- \`${c.method} ${c.path}\` — ${who} (\`${c.file ?? '?'}:${c.line ?? 1}\`)`)
+    }
+  }
+  return `${lines.join('\n')}\n`
+}
+
+/** Sinh CSV danh mục endpoint. */
+export function buildApiCsv(catalog: ApiRoutesCatalog): string {
+  const header = ['method', 'path', 'module', 'handler', 'file', 'line', 'middlewares', 'input_dto', 'output_dto', 'tables_touched', 'clients', 'confidence']
+  const rows = catalog.routes.map((r) => [
+    r.method,
+    r.path,
+    r.controller_or_module ?? '',
+    r.handler?.label ?? '',
+    r.handler?.file ?? r.file ?? '',
+    String(r.handler?.line ?? r.line ?? ''),
+    r.middlewares.join('; '),
+    formatDtoList(r.input_dto),
+    formatDtoList(r.output_dto),
+    r.tables_touched.map(tableDisplayLabel).join('; '),
+    String(r.clients.length),
+    r.confidence
+  ])
+  return `${[header, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\n')}\n`
+}
+
+/** Sinh SVG danh sách endpoint để xuất nhanh. */
+export function buildApiSvg(catalog: ApiRoutesCatalog): string {
+  const rows = catalog.routes.slice(0, 24)
+  const height = Math.max(160, 72 + rows.length * 24)
+  const body = rows
+    .map((r, i) => {
+      const y = 64 + i * 24
+      return `<text x="20" y="${y}" font-family="monospace" font-size="12" fill="#205eac">${escapeXml(r.method)}</text><text x="90" y="${y}" font-family="monospace" font-size="12" fill="#172536">${escapeXml(r.path)}</text>`
+    })
+    .join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="${height}" viewBox="0 0 720 ${height}"><rect width="100%" height="100%" fill="#ffffff"/><text x="20" y="34" font-size="16" font-weight="700" fill="#172536">API Catalog (${catalog.stats.total_routes} endpoints)</text>${body}</svg>`
+}
+
+function triggerDownload(filename: string, content: string, mime: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+/**
+ * Thẻ API (M1) xây dựng trên ViewShell:
+ * 1. Danh mục Endpoint (lọc method, module, tìm kiếm; nhóm theo controller/module)
+ * 2. Sequence Diagram (Client -> Route -> Handler -> Service -> Repo -> DB, hỗ trợ 0 bảng & Thu gọn/Đầy đủ)
+ * 3. Ma trận Client ↔ Endpoint (làm nổi Endpoint mồ côi & Lời gọi không khớp route).
+ */
+export function ApiView({
+  projectId,
+  projectName,
+  revision = 0,
+  initialSubView,
+  catalog: injectedCatalog,
+  loadCatalog,
+  loadSequence,
+  onOpenCode,
+  onOpenTab,
+  onAskNex,
+  onAskDraw,
+  onPinReport,
+  onExport,
+  onCrossLink,
+  onReindex
+}: ApiViewProps) {
+  const [fetchedCatalog, setFetchedCatalog] = useState<ApiRoutesCatalog | null>(injectedCatalog ?? null)
+  const [loading, setLoading] = useState(injectedCatalog === undefined)
+  const [error, setError] = useState<Message | null>(null)
+  const [reloadSeq, setReloadSeq] = useState(0)
+
+  const [subView, setSubView] = useState<ApiSubView>(initialSubView ?? 'catalog')
+  const [methodFilter, setMethodFilter] = useState<string>('ALL')
+  const [moduleFilter, setModuleFilter] = useState<string>('ALL')
+  const [query, setQuery] = useState('')
+  const [groupByModule, setGroupByModule] = useState(true)
+
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null)
+  const [sequenceFull, setSequenceFull] = useState(false)
+  const [sequenceData, setSequenceData] = useState<ApiRouteSequence | null>(null)
+  const [sequenceLoading, setSequenceLoading] = useState(false)
+  const [sequenceError, setSequenceError] = useState<Message | null>(null)
+
+  const [pinned, setPinned] = useState(false)
+  const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
+  const [notice, setNotice] = useState<Message | null>(null)
+
+  useEffect(() => {
+    void revision
+    void reloadSeq
+    if (injectedCatalog !== undefined) {
+      setFetchedCatalog(injectedCatalog)
+      setLoading(false)
+      setError(null)
+      return
+    }
+    let alive = true
+    const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
+    const loader = loadCatalog ?? bridge?.apiRoutes?.list
+    if (!loader) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setError(null)
+    void loader(projectId)
+      .then((res) => {
+        if (!alive) return
+        setFetchedCatalog(res)
+        setLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setError(errorMsg(err))
+        setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, reloadSeq, injectedCatalog, loadCatalog])
+
+  const catalog = injectedCatalog !== undefined ? injectedCatalog : fetchedCatalog
+
+  // Nếu dự án chỉ có client HTTP calls (frontend/mobile) mà không có server route, mặc định mở Ma trận để người dùng thấy ngay.
+  useEffect(() => {
+    if (initialSubView || !catalog) return
+    if (catalog.routes.length === 0 && catalog.unmatched_client_calls.length > 0) {
+      setSubView('matrix')
+    }
+  }, [catalog, initialSubView])
+
+  const modules = useMemo(() => {
+    if (!catalog) return []
+    const set = new Set<string>(catalog.modules ?? Object.keys(catalog.stats.modules_breakdown ?? {}))
+    for (const r of catalog.routes) {
+      if (r.controller_or_module) set.add(r.controller_or_module)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [catalog])
+
+  const availableMethods = useMemo(() => {
+    if (!catalog) return ['ALL']
+    const extras = [...new Set(catalog.routes.map((r) => r.method.toUpperCase()))].filter(
+      (m) => !(HTTP_METHOD_FILTERS as readonly string[]).includes(m)
+    )
+    return [...HTTP_METHOD_FILTERS, ...extras.sort()]
+  }, [catalog])
+
+  const filteredRoutes = useMemo(() => {
+    if (!catalog) return []
+    const needle = query.trim().toLowerCase()
+    return catalog.routes.filter((r) => {
+      if (methodFilter !== 'ALL' && r.method.toUpperCase() !== methodFilter) return false
+      if (moduleFilter !== 'ALL' && (r.controller_or_module ?? '') !== moduleFilter) return false
+      if (!needle) return true
+      const hay = [
+        r.method,
+        r.path,
+        r.controller_or_module ?? '',
+        r.handler?.label ?? '',
+        r.handler?.file ?? '',
+        r.file ?? '',
+        formatDtoList(r.input_dto),
+        formatDtoList(r.output_dto),
+        ...r.middlewares,
+        ...r.tables_touched.map(tableDisplayLabel)
+      ]
+      return hay.some((item) => item.toLowerCase().includes(needle))
+    })
+  }, [catalog, methodFilter, moduleFilter, query])
+
+  const groupedRoutes = useMemo(() => {
+    if (!groupByModule) {
+      return [{ moduleName: null as string | null, routes: filteredRoutes }]
+    }
+    const map = new Map<string, ApiRouteItem[]>()
+    for (const r of filteredRoutes) {
+      const key = r.controller_or_module || tr('Chưa phân nhóm')
+      const list = map.get(key) ?? []
+      list.push(r)
+      map.set(key, list)
+    }
+    return [...map.entries()].map(([moduleName, routes]) => ({ moduleName, routes }))
+  }, [filteredRoutes, groupByModule])
+
+  const effectiveRouteId = useMemo(() => {
+    if (!catalog || catalog.routes.length === 0) return null
+    if (selectedRouteId && catalog.routes.some((r) => r.id === selectedRouteId)) return selectedRouteId
+    return filteredRoutes[0]?.id ?? catalog.routes[0]?.id ?? null
+  }, [catalog, filteredRoutes, selectedRouteId])
+
+  const selectedRoute = useMemo(
+    () => catalog?.routes.find((r) => r.id === effectiveRouteId) ?? null,
+    [catalog, effectiveRouteId]
+  )
+
+  const fetchRouteSequence = useCallback(
+    async (routeId: string, full: boolean) => {
+      const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
+      const loader = loadSequence ?? bridge?.apiRoutes?.sequence
+      if (!loader) return
+      setSequenceLoading(true)
+      setSequenceError(null)
+      try {
+        const res = await loader(projectId, routeId, full)
+        setSequenceData(res)
+      } catch (err: unknown) {
+        setSequenceError(errorMsg(err))
+      } finally {
+        setSequenceLoading(false)
+      }
+    },
+    [loadSequence, projectId]
+  )
+
+  useEffect(() => {
+    if (subView !== 'sequence' || !effectiveRouteId) return
+    void fetchRouteSequence(effectiveRouteId, sequenceFull)
+  }, [subView, effectiveRouteId, sequenceFull, fetchRouteSequence])
+
+  const handleInspectSequence = useCallback((routeId: string) => {
+    setSelectedRouteId(routeId)
+    setSubView('sequence')
+  }, [])
+
+  const orphanRoutes = useMemo(
+    () => (catalog?.routes ?? []).filter((r) => r.clients.length === 0),
+    [catalog]
+  )
+  const matchedRoutes = useMemo(
+    () => (catalog?.routes ?? []).filter((r) => r.clients.length > 0),
+    [catalog]
+  )
+
+  const summaryData: ViewSummaryData | undefined = useMemo(() => {
+    if (!catalog) return undefined
+    const stats = catalog.stats
+    return {
+      title: tr('Danh mục & Luồng API'),
+      description: tr('{routes} endpoint HTTP ({matched} đã nối client, {orphan} mồ côi) và {unmatched} lời gọi chưa khớp.', {
+        routes: formatNumber(stats.total_routes),
+        matched: formatNumber(stats.matched_routes),
+        orphan: formatNumber(stats.orphan_routes),
+        unmatched: formatNumber(stats.unmatched_calls)
+      }),
+      confidence: stats.total_routes > 0 ? 'EXTRACTED' : 'INFERRED',
+      metrics: [
+        { id: 'total_routes', label: tr('Tổng Endpoint'), value: formatNumber(stats.total_routes), tone: 'blue' },
+        { id: 'matched_routes', label: tr('Đã nối Client'), value: formatNumber(stats.matched_routes), tone: 'green' },
+        { id: 'orphan_routes', label: tr('Endpoint mồ côi'), value: formatNumber(stats.orphan_routes), tone: stats.orphan_routes > 0 ? 'amber' : 'neutral' },
+        { id: 'unmatched_calls', label: tr('Lời gọi không khớp'), value: formatNumber(stats.unmatched_calls), tone: stats.unmatched_calls > 0 ? 'danger' : 'neutral' }
+      ]
+    }
+  }, [catalog])
+
+  const evidenceItems: ViewEvidenceItem[] = useMemo(() => {
+    if (!catalog) return []
+    const items: ViewEvidenceItem[] = []
+    for (const r of catalog.routes.slice(0, 60)) {
+      const f = r.handler?.file ?? r.file
+      const ln = r.handler?.line ?? r.line ?? 1
+      if (!f) continue
+      items.push({
+        id: `route:${r.id}`,
+        file: f,
+        line: ln,
+        label: `${r.method} ${r.path}`,
+        snippet: r.handler?.label,
+        confidence: r.confidence
+      })
+    }
+    for (const c of catalog.unmatched_client_calls.slice(0, 40)) {
+      if (!c.file) continue
+      items.push({
+        id: `client:${c.id}`,
+        file: c.file,
+        line: c.line ?? 1,
+        label: `${c.method} ${c.path}`,
+        snippet: c.caller_label ?? c.label,
+        confidence: c.confidence
+      })
+    }
+    return items
+  }, [catalog])
+
+  const handleCopyMermaid = useCallback(async () => {
+    if (!sequenceData) return
+    const mermaid = sequenceData.mermaid || sequenceToMermaid(sequenceData.detail)
+    try {
+      await navigator.clipboard.writeText(mermaid)
+      setNotice(msg('Đã sao chép sơ đồ Mermaid vào clipboard.'))
+    } catch {
+      setNotice(msg('Không truy cập được clipboard.'))
+    }
+  }, [sequenceData])
+
+  const handleExport = useCallback(
+    async (format: ViewExportFormat) => {
+      if (!catalog) return
+      setBusyAction('export')
+      setNotice(null)
+      try {
+        if (onExport) {
+          await onExport(format, { catalog, sequence: sequenceData })
+          setNotice(msg('Đã xuất dữ liệu API ({format}).', { format: format.toUpperCase() }))
+          return
+        }
+        const safeName = (projectName || 'nexgraph-api').replace(/[^a-zA-Z0-9_-]+/g, '-')
+        const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
+        if (format === 'openapi') {
+          const exported = await bridge?.apiRoutes?.export?.(projectId, { format: 'openapi' })
+          const remoteYaml = typeof exported === 'string' ? exported : exported?.content
+          const yaml = remoteYaml ?? buildOpenApiYaml(catalog, projectName)
+          triggerDownload(`${safeName}-openapi.yaml`, yaml, 'application/yaml;charset=utf-8')
+          setNotice(msg('Đã xuất bản phác thảo OpenAPI 3.0 (.yaml).'))
+        } else if (format === 'markdown') {
+          triggerDownload(`${safeName}-api.md`, buildApiMarkdown(catalog), 'text/markdown;charset=utf-8')
+          setNotice(msg('Đã xuất tài liệu API Markdown (.md).'))
+        } else if (format === 'csv') {
+          triggerDownload(`${safeName}-api.csv`, buildApiCsv(catalog), 'text/csv;charset=utf-8')
+          setNotice(msg('Đã xuất bảng Endpoint CSV (.csv).'))
+        } else if (format === 'mermaid') {
+          const mmd = sequenceData
+            ? (sequenceData.mermaid || sequenceToMermaid(sequenceData.detail))
+            : 'sequenceDiagram\n  Note over Client,Server: Chọn một endpoint để xuất sequence\n'
+          triggerDownload(`${safeName}-route-sequence.mmd`, mmd, 'text/plain;charset=utf-8')
+          setNotice(msg('Đã xuất Mermaid sequence (.mmd).'))
+        } else if (format === 'svg') {
+          triggerDownload(`${safeName}-api.svg`, buildApiSvg(catalog), 'image/svg+xml;charset=utf-8')
+          setNotice(msg('Đã xuất SVG danh mục API.'))
+        } else if (format === 'png') {
+          const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'api', hiRes: true })
+          if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
+        }
+      } finally {
+        setBusyAction(null)
+      }
+    },
+    [catalog, onExport, projectId, projectName, sequenceData]
+  )
+
+  const handlePin = useCallback(async () => {
+    if (!catalog) return
+    setBusyAction('pin')
+    try {
+      const payload: CreatePinnedReportInput = {
+        view_id: 'api',
+        title: `${tr('API')}: ${catalog.stats.total_routes} endpoints`,
+        kind: 'table',
+        data: {
+          stats: catalog.stats,
+          sample_routes: catalog.routes.slice(0, 15).map((r) => ({
+            method: r.method,
+            path: r.path,
+            clients: r.clients.length,
+            tables: r.tables_touched.map(tableDisplayLabel)
+          }))
+        }
+      }
+      if (onPinReport) {
+        await onPinReport(payload)
+      } else {
+        const bridge = (typeof window !== 'undefined' ? (window.nexgraph as unknown as ApiBridge | undefined) : undefined)
+        await bridge?.report?.pin?.(projectId, payload)
+      }
+      setPinned(true)
+      setNotice(msg('Đã ghim danh mục API vào Báo cáo.'))
+    } finally {
+      setBusyAction(null)
+    }
+  }, [catalog, onPinReport, projectId])
+
+  const handleCrossLink = useCallback(
+    (target: CrossLinkTarget, entity?: CrossLinkEntity) => {
+      if (onCrossLink) {
+        onCrossLink(target, entity)
+      } else if (onOpenTab) {
+        onOpenTab(target)
+      }
+    },
+    [onCrossLink, onOpenTab]
+  )
+
+  if (loading) {
+    return (
+      <ViewShell viewId="api" title={tr('API')}>
+        <CanvasState kind="loading" message={tr('Đang tải danh mục endpoint HTTP…')} />
+      </ViewShell>
+    )
+  }
+
+  if (error) {
+    return (
+      <ViewShell viewId="api" title={tr('API')}>
+        <CanvasState kind="error" message={msgText(error)} onRetry={() => setReloadSeq((n) => n + 1)} />
+      </ViewShell>
+    )
+  }
+
+  const isEmpty = !catalog || (catalog.routes.length === 0 && catalog.unmatched_client_calls.length === 0)
+
+  const toolbar = !isEmpty && (
+    <div className="api-toolbar">
+      <div className="api-subtabs" role="tablist" aria-label={tr('Góc nhìn API')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'catalog'}
+          className="api-subtab"
+          onClick={() => setSubView('catalog')}
+        >
+          <span>{tr('Danh mục Endpoint')}</span>
+          <span className="api-subtab-count">{catalog.routes.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'sequence'}
+          className="api-subtab"
+          disabled={catalog.routes.length === 0}
+          onClick={() => setSubView('sequence')}
+        >
+          <span>{tr('Sequence Diagram')}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'matrix'}
+          className="api-subtab"
+          onClick={() => setSubView('matrix')}
+        >
+          <span>{tr('Ma trận Client ↔ Endpoint')}</span>
+          {(orphanRoutes.length > 0 || catalog.unmatched_client_calls.length > 0) && (
+            <span className="api-subtab-count">
+              {orphanRoutes.length + catalog.unmatched_client_calls.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {subView === 'catalog' && (
+        <>
+          <div className="api-method-pills" role="group" aria-label={tr('Lọc theo HTTP method')}>
+            {availableMethods.map((m) => (
+              <button
+                key={m}
+                type="button"
+                className="api-pill-btn"
+                aria-pressed={methodFilter === m}
+                onClick={() => setMethodFilter(m)}
+              >
+                {m === 'ALL' ? tr('Tất cả') : m}
+              </button>
+            ))}
+          </div>
+          {modules.length > 0 && (
+            <select
+              className="api-select"
+              aria-label={tr('Lọc theo controller hoặc module')}
+              value={moduleFilter}
+              onChange={(e) => setModuleFilter(e.target.value)}
+            >
+              <option value="ALL">{tr('Tất cả module')}</option>
+              {modules.map((mod) => (
+                <option key={mod} value={mod}>
+                  {mod}
+                </option>
+              ))}
+            </select>
+          )}
+          <input
+            type="search"
+            className="api-search"
+            aria-label={tr('Tìm endpoint, handler, DTO hoặc bảng')}
+            placeholder={tr('Tìm path, handler, DTO, bảng…')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <button
+            type="button"
+            className="api-pill-btn"
+            aria-pressed={groupByModule}
+            onClick={() => setGroupByModule((v) => !v)}
+          >
+            {tr('Nhóm theo module')}
+          </button>
+        </>
+      )}
+    </div>
+  )
+
+  return (
+    <ViewShell
+      viewId="api"
+      title={tr('API')}
+      summary={summaryData}
+      toolbar={toolbar}
+      filters={{ subView, method: methodFilter, module: moduleFilter, query }}
+      entityIds={selectedRoute ? [selectedRoute.id] : catalog?.routes.slice(0, 10).map((r) => r.id)}
+      exportFormats={isEmpty ? undefined : API_EXPORT_FORMATS}
+      onExport={isEmpty ? undefined : (fmt) => void handleExport(fmt)}
+      onAskNex={isEmpty ? undefined : onAskNex}
+      onAskDraw={isEmpty ? undefined : onAskDraw}
+      onPinReport={isEmpty ? undefined : () => void handlePin()}
+      pinned={pinned}
+      busyAction={busyAction}
+      crossLinkTargets={['graph', 'flows', 'database', 'changes', 'history']}
+      onCrossLink={onCrossLink || onOpenTab ? handleCrossLink : undefined}
+      evidence={evidenceItems}
+      onOpenCode={onOpenCode}
+      empty={isEmpty}
+      emptyGuide={{
+        title: tr('Không phát hiện endpoint HTTP'),
+        reason: tr(
+          'Không phát hiện endpoint HTTP hoặc lời gọi API từ client trong đồ thị dự án này (có thể dự án là công cụ CLI, thư viện hoặc dùng cơ chế định tuyến chưa hỗ trợ).'
+        ),
+        supportedItems: catalog?.supported_frameworks ?? SUPPORTED_API_FRAMEWORKS,
+        supportedLabel: tr('Framework & ngôn ngữ hỗ trợ'),
+        actionLabel: onReindex ? tr('Quét lại dự án') : onOpenTab ? tr('Mở Graph') : undefined,
+        onAction: onReindex ?? (onOpenTab ? () => onOpenTab('graph') : undefined)
+      }}
+    >
+      {catalog && !isEmpty && (
+        <div className="api-root">
+          {notice && (
+            <p className="api-note" role="status">
+              {msgText(notice)}
+            </p>
+          )}
+
+          {subView === 'catalog' && (
+            groupedRoutes.length === 0 || filteredRoutes.length === 0 ? (
+              <p className="api-note">
+                {tr('Không có endpoint nào khớp bộ lọc hiện tại.')}
+              </p>
+            ) : (
+              groupedRoutes.map((group) => (
+                <section key={group.moduleName ?? 'flat'} className="api-group">
+                  {group.moduleName && (
+                    <header className="api-group-head">
+                      <h3 className="api-group-title">{group.moduleName}</h3>
+                      <span className="api-muted">
+                        {tr('{n} endpoint', { n: group.routes.length })}
+                      </span>
+                    </header>
+                  )}
+                  <div className="api-table-wrap">
+                    <table className="api-table">
+                      <thead>
+                        <tr>
+                          <th>Method</th>
+                          <th>Path</th>
+                          <th>Handler</th>
+                          <th>Middleware / Guard</th>
+                          <th>DTO (In / Out)</th>
+                          <th>{tr('Bảng DB')}</th>
+                          <th>Clients</th>
+                          <th>{tr('Tin cậy')}</th>
+                          <th>{tr('Thao tác')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.routes.map((route) => {
+                          const handlerFile = route.handler?.file ?? route.file
+                          const handlerLine = route.handler?.line ?? route.line ?? 1
+                          const dtoText = [formatDtoList(route.input_dto), formatDtoList(route.output_dto)]
+                            .filter(Boolean)
+                            .join(' → ')
+                          return (
+                            <tr
+                              key={route.id}
+                              className={route.id === effectiveRouteId ? 'is-selected' : undefined}
+                            >
+                              <td>
+                                <span className={`api-method ${methodClass(route.method)}`}>
+                                  {route.method.toUpperCase()}
+                                </span>
+                              </td>
+                              <td>
+                                <span className="api-path">{route.path}</span>
+                              </td>
+                              <td>
+                                {route.handler && (
+                                  <span className="api-handler-name">{route.handler.label}</span>
+                                )}
+                                {handlerFile && (
+                                  <button
+                                    type="button"
+                                    className="api-link-btn"
+                                    title={`${handlerFile}:${handlerLine}`}
+                                    onClick={() => onOpenCode(handlerFile, handlerLine)}
+                                  >
+                                    {breakablePath(handlerFile)}:{handlerLine}
+                                  </button>
+                                )}
+                              </td>
+                              <td>
+                                {route.middlewares.length > 0 ? (
+                                  <div className="api-chips">
+                                    {route.middlewares.map((mw) => (
+                                      <span key={mw} className="api-chip">
+                                        {mw}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="api-muted">—</span>
+                                )}
+                              </td>
+                              <td>
+                                <span className="api-dto">{dtoText || '—'}</span>
+                              </td>
+                              <td>
+                                {route.tables_touched.length > 0 ? (
+                                  <div className="api-chips">
+                                    {route.tables_touched.map((tbl) => (
+                                      <span key={tableKey(tbl)} className="api-chip is-db">
+                                        {tableDisplayLabel(tbl)}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="api-muted">0</span>
+                                )}
+                              </td>
+                              <td>
+                                {route.clients.length > 0 ? (
+                                  <span className="api-chip">
+                                    {tr('{n} client', { n: route.clients.length })}
+                                  </span>
+                                ) : (
+                                  <span className="api-chip is-orphan">{tr('0 (Mồ côi)')}</span>
+                                )}
+                              </td>
+                              <td>
+                                <ConfidenceBadge confidence={route.confidence} />
+                              </td>
+                              <td>
+                                <div className="api-row-actions">
+                                  <button
+                                    type="button"
+                                    className="api-seq-btn"
+                                    onClick={() => handleInspectSequence(route.id)}
+                                  >
+                                    <Icon name="flows" size={12} />
+                                    <span>Sequence</span>
+                                  </button>
+                                  {(onCrossLink || onOpenTab) && (
+                                    <CrossLinkMenu
+                                      entity={{
+                                        id: route.id,
+                                        label: `${route.method} ${route.path}`,
+                                        kind: 'route',
+                                        file: handlerFile ?? undefined,
+                                        line: handlerLine
+                                      }}
+                                      targets={['graph', 'flows', 'database', 'changes']}
+                                      onCrossLink={handleCrossLink}
+                                    />
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ))
+            )
+          )}
+
+          {subView === 'sequence' && (
+            <section className="api-seq-panel" aria-label={tr('Sequence Diagram của Endpoint')}>
+              <header className="api-seq-head">
+                <div className="api-seq-route-pick">
+                  {selectedRoute && (
+                    <span className={`api-method ${methodClass(selectedRoute.method)}`}>
+                      {selectedRoute.method.toUpperCase()}
+                    </span>
+                  )}
+                  <select
+                    className="api-select"
+                    aria-label={tr('Chọn endpoint để xem Sequence Diagram')}
+                    value={effectiveRouteId ?? ''}
+                    onChange={(e) => setSelectedRouteId(e.target.value)}
+                  >
+                    {catalog.routes.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {`${r.method} ${r.path}${r.controller_or_module ? ` (${r.controller_or_module})` : ''}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="api-seq-controls">
+                  <button
+                    type="button"
+                    className="api-pill-btn"
+                    aria-pressed={sequenceFull}
+                    onClick={() => setSequenceFull((f) => !f)}
+                  >
+                    {sequenceFull ? tr('Thu gọn') : tr('Đầy đủ')}
+                  </button>
+                  <button
+                    type="button"
+                    className="api-seq-btn"
+                    disabled={!sequenceData}
+                    onClick={() => void handleCopyMermaid()}
+                  >
+                    <Icon name="export" size={12} />
+                    <span>{tr('Sao chép Mermaid')}</span>
+                  </button>
+                </div>
+              </header>
+
+              {sequenceLoading && <CanvasState kind="loading" message={tr('Đang dựng Sequence Diagram…')} />}
+              {!sequenceLoading && sequenceError && (
+                <CanvasState
+                  kind="error"
+                  message={msgText(sequenceError)}
+                  onRetry={() => effectiveRouteId && void fetchRouteSequence(effectiveRouteId, sequenceFull)}
+                />
+              )}
+              {!sequenceLoading && !sequenceError && sequenceData && (
+                <>
+                  {sequenceData.detail.stats.tables === 0 && (
+                    <p className="api-note" role="status">
+                      {tr('Endpoint này chạm 0 bảng DB (hiển thị chuỗi Client → Route → Handler / Service).')}
+                    </p>
+                  )}
+                  <SequenceDiagram detail={sequenceData.detail} onOpenCode={onOpenCode} />
+                </>
+              )}
+            </section>
+          )}
+
+          {subView === 'matrix' && (
+            <div className="api-root">
+              <div className="api-matrix-grid">
+                <section className="api-diag-card is-orphan" aria-label={tr('Endpoint mồ côi')}>
+                  <h3 className="api-diag-title">
+                    <span>{tr('Endpoint mồ côi (chưa thấy client gọi)')}</span>
+                    <span className="api-chip is-orphan">{orphanRoutes.length}</span>
+                  </h3>
+                  {orphanRoutes.length > 0 ? (
+                    <ul className="api-diag-list">
+                      {orphanRoutes.map((r) => {
+                        const f = r.handler?.file ?? r.file
+                        const ln = r.handler?.line ?? r.line ?? 1
+                        return (
+                          <li key={r.id} className="api-diag-item">
+                            <div className="api-diag-item-main">
+                              <span className={`api-method ${methodClass(r.method)}`}>{r.method}</span>
+                              <span className="api-path">{r.path}</span>
+                              {f && (
+                                <button
+                                  type="button"
+                                  className="api-link-btn"
+                                  onClick={() => onOpenCode(f, ln)}
+                                >
+                                  {breakablePath(f)}:{ln}
+                                </button>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className="api-seq-btn"
+                              onClick={() => handleInspectSequence(r.id)}
+                            >
+                              Sequence
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="api-muted">{tr('Mọi endpoint đều đã có ít nhất một client gọi tới.')}</p>
+                  )}
+                </section>
+
+                <section className="api-diag-card is-unmatched" aria-label={tr('Lời gọi không khớp route')}>
+                  <h3 className="api-diag-title">
+                    <span>{tr('Lời gọi không khớp route')}</span>
+                    <span className="api-chip">{catalog.unmatched_client_calls.length}</span>
+                  </h3>
+                  {catalog.unmatched_client_calls.length > 0 ? (
+                    <ul className="api-diag-list">
+                      {catalog.unmatched_client_calls.map((c) => {
+                        const callerText = c.caller_label ?? c.label ?? c.library ?? 'client'
+                        return (
+                          <li key={c.id} className="api-diag-item">
+                            <div className="api-diag-item-main">
+                              <span className={`api-method ${methodClass(c.method)}`}>{c.method}</span>
+                              <span className="api-path">{c.path}</span>
+                              <span className="api-muted">{callerText}</span>
+                              {c.file && (
+                                <button
+                                  type="button"
+                                  className="api-link-btn"
+                                  onClick={() => onOpenCode(c.file as string, c.line ?? 1)}
+                                >
+                                  {breakablePath(c.file)}:{c.line ?? 1}
+                                </button>
+                              )}
+                            </div>
+                            <ConfidenceBadge confidence={c.confidence} reason={c.reason ?? undefined} />
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="api-muted">{tr('Không có lời gọi HTTP nào từ client bị lệch route.')}</p>
+                  )}
+                </section>
+              </div>
+
+              <section className="api-group" aria-label={tr('Ma trận liên kết Client ↔ Endpoint')}>
+                <header className="api-group-head">
+                  <h3 className="api-group-title">{tr('Liên kết Client ↔ Endpoint đã khớp')}</h3>
+                  <span className="api-muted">{tr('{n} endpoint', { n: matchedRoutes.length })}</span>
+                </header>
+                {matchedRoutes.length > 0 ? (
+                  <div className="api-table-wrap">
+                    <table className="api-table">
+                      <thead>
+                        <tr>
+                          <th>Endpoint</th>
+                          <th>Handler</th>
+                          <th>{tr('Client gọi tới')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {matchedRoutes.map((r) => (
+                          <tr key={r.id}>
+                            <td>
+                              <div className="api-diag-item-main">
+                                <span className={`api-method ${methodClass(r.method)}`}>{r.method}</span>
+                                <span className="api-path">{r.path}</span>
+                              </div>
+                            </td>
+                            <td>
+                              {r.handler?.file ? (
+                                <button
+                                  type="button"
+                                  className="api-link-btn"
+                                  onClick={() => onOpenCode(r.handler?.file as string, r.handler?.line ?? 1)}
+                                >
+                                  {breakablePath(r.handler.file)}:{r.handler.line ?? 1}
+                                </button>
+                              ) : (
+                                <span className="api-muted">{r.handler?.label ?? '—'}</span>
+                              )}
+                            </td>
+                            <td>
+                              <div className="api-chips">
+                                {r.clients.map((cl) => (
+                                  <span key={cl.id} className="api-chip">
+                                    {cl.file ? (
+                                      <button
+                                        type="button"
+                                        className="api-link-btn"
+                                        onClick={() => onOpenCode(cl.file as string, cl.line ?? 1)}
+                                      >
+                                        {cl.label} ({breakablePath(cl.file)}:{cl.line ?? 1})
+                                      </button>
+                                    ) : (
+                                      cl.label
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="api-note">
+                    {tr('Chưa có liên kết trực tiếp giữa client và server endpoint trong kho này.')}
+                  </p>
+                )}
+              </section>
+            </div>
+          )}
+        </div>
+      )}
+    </ViewShell>
+  )
+}

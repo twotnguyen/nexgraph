@@ -79,25 +79,33 @@ describe('template menu hệ thống', () => {
     expect(viLabels).not.toContain('Phóng to khung')
     expect(viLabels).not.toContain('Bố cục căn giữa')
     expect(viLabels).toEqual(expect.arrayContaining([
-      'Kiến trúc', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp',
+      'Tổng quan', 'Kiến trúc', 'API', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp',
       'Phóng to cửa sổ đang chọn', 'Bố cục giữa'
     ]))
 
+    const overviewItem = viView.find((item) => item.label === 'Tổng quan')
+    const apiItem = viView.find((item) => item.label === 'API')
     const databaseItem = viView.find((item) => item.label === 'Cơ sở dữ liệu')
     const upgradesItem = viView.find((item) => item.label === 'Nâng cấp')
+    expect(overviewItem?.click).toBeTypeOf('function')
+    expect(apiItem?.click).toBeTypeOf('function')
     expect(databaseItem?.click).toBeTypeOf('function')
     expect(upgradesItem?.click).toBeTypeOf('function')
+    overviewItem?.click?.({} as never, undefined as never, undefined as never)
+    apiItem?.click?.({} as never, undefined as never, undefined as never)
     databaseItem?.click?.({} as never, undefined as never, undefined as never)
     upgradesItem?.click?.({} as never, undefined as never, undefined as never)
-    expect(send).toHaveBeenNthCalledWith(1, 'view.database')
-    expect(send).toHaveBeenNthCalledWith(2, 'view.upgrades')
+    expect(send).toHaveBeenNthCalledWith(1, 'view.overview')
+    expect(send).toHaveBeenNthCalledWith(2, 'view.api')
+    expect(send).toHaveBeenNthCalledWith(3, 'view.database')
+    expect(send).toHaveBeenNthCalledWith(4, 'view.upgrades')
 
     const enView = menu(build({ locale: 'en' }), 'View').submenu ?? []
     const enLabels = enView.map((item) => item.label).filter((label): label is string => Boolean(label))
     expect(enLabels).not.toContain('Tree')
     expect(enLabels).not.toContain('Zoom Pane')
     expect(enLabels).toEqual(expect.arrayContaining([
-      'Architecture', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'Upgrades',
+      'Overview', 'Architecture', 'API', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'Upgrades',
       'Zoom Selected Pane', 'Centered Layout'
     ]))
   })

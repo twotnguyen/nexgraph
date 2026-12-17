@@ -69,6 +69,10 @@ describe('ProjectOverviewScreen', () => {
 
   it('thẻ Xem mở workspace đúng tab', async () => {
     const { props } = renderOverview()
+    await userEvent.click(screen.getByRole('button', { name: /^Tổng quan/ }))
+    expect(props.onOpenWorkspace).toHaveBeenCalledWith('overview')
+    await userEvent.click(screen.getByRole('button', { name: /^API/ }))
+    expect(props.onOpenWorkspace).toHaveBeenCalledWith('api')
     await userEvent.click(screen.getByRole('button', { name: /^Báo cáo/ }))
     expect(props.onOpenWorkspace).toHaveBeenCalledWith('report')
     await userEvent.click(screen.getByRole('button', { name: /^Luồng/ }))

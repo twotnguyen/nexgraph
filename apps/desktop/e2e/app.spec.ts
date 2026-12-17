@@ -122,12 +122,14 @@ test('[E2E-CORE-SMOKE] mở dự án → index → tìm → Kiến trúc → Lu�
       if (await explore.isVisible()) await explore.click().catch(() => undefined)
     }
 
-    // 3. Không gian làm việc: đủ 6 thẻ hiện tại (không còn thẻ 'Cây'), thẻ mặc định là Sơ đồ.
+    // 3. Không gian làm việc: đủ các thẻ hiện tại (không còn thẻ 'Cây'), thẻ mặc định là Tổng quan.
     await expect(workspaceTabs).toBeVisible({ timeout: 30_000 })
-    for (const label of ['Kiến trúc', 'Sơ đồ', 'Bản đồ', 'Luồng', 'Graph', 'Báo cáo']) {
+    for (const label of ['Tổng quan', 'Kiến trúc', 'Sơ đồ', 'API', 'Bản đồ', 'Luồng', 'Graph', 'Báo cáo']) {
       await expect(workspaceTabs.getByRole('tab', { name: label, exact: true })).toBeVisible({ timeout: 30_000 })
     }
     await expect(workspaceTabs.getByRole('tab', { name: 'Cây', exact: true })).toHaveCount(0)
+    await expect(workspaceTabs.getByRole('tab', { name: 'Tổng quan', exact: true })).toHaveAttribute('aria-selected', 'true', { timeout: 30_000 })
+    await workspaceTabs.getByRole('tab', { name: 'Sơ đồ', exact: true }).click()
     await expect(workspaceTabs.getByRole('tab', { name: 'Sơ đồ', exact: true })).toHaveAttribute('aria-selected', 'true', { timeout: 30_000 })
     await expect(page.locator('.graph-pages')).toBeVisible()
     await shot(page, testInfo, '04-workspace-pages')

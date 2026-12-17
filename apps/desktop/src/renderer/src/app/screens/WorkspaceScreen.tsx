@@ -11,6 +11,7 @@ import { notify } from '../../shared/ui/NotificationCenter'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgId, msgText, type Message } from '../../shared/lib/messages'
 import { tr, vi } from '../../i18n/strings'
+import type { CrossLinkEntity, CrossLinkTarget } from '@nexgraph/contracts/view-shell'
 import type { MainTab, Tab, WorkspaceProps } from './workspace/types'
 import { useWorkspaceProject } from './workspace/useWorkspaceProject'
 import { useWorkspaceEditorTabs } from './workspace/useWorkspaceEditorTabs'
@@ -120,6 +121,33 @@ export function WorkspaceScreen({
     }
     if (view === 'arch') graph.setArchParent(undefined)
     editorTabs.setTab(view)
+  }
+
+  const openTourPanel = () => {
+    if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
+    dockAndTasks.setPanel('tour')
+  }
+
+  const handleCrossLink = (target: CrossLinkTarget, entity?: CrossLinkEntity) => {
+    if (target === 'graph') {
+      if (entity?.id) graph.openNodeId(entity.id)
+      else selectView('graph')
+      return
+    }
+    if (target === 'flows' || target === 'database' || target === 'api') {
+      selectView(target)
+      return
+    }
+    if (target === 'changes') {
+      if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
+      if (entity?.id) void graph.showImpactById(entity.id)
+      else dockAndTasks.setPanel('changes')
+      return
+    }
+    if (target === 'history') {
+      if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
+      dockAndTasks.setPanel('git')
+    }
   }
 
   const openWorkspaceSettings = onOpenSettings && ((page?: string) => {
@@ -366,9 +394,14 @@ export function WorkspaceScreen({
                 onOpenProjects={onOpenProjects ? editorTabs.guardLeave(onOpenProjects) : undefined}
                 onArchContextChange={graph.setArchContext} onArchLayerChange={graph.setArchLayerId} onFlowContextChange={graph.setFlowContext}
                 onOpenNode={graph.openNode} onOpenNodeId={graph.openNodeId} onOpenCode={editorTabs.openCode}
-                onOpenArch={graph.openArch} onSelectView={selectView} onOpenSettings={openWorkspaceSettings}
+                onOpenArch={graph.openArch} onSelectView={selectView} onOpenTour={openTourPanel} onOpenSettings={openWorkspaceSettings}
                 onImpactById={(nodeId) => void graph.showImpactById(nodeId)}
                 onImpactNode={(node) => void graph.showImpact(node)} onAskNex={dockAndTasks.askNex}
+                onAskNexView={dockAndTasks.askNexAboutView}
+                onAskDrawView={dockAndTasks.askNexToDraw}
+                onPinReport={dockAndTasks.pinToReport}
+                onCrossLink={handleCrossLink}
+                onReindex={onReindex ? () => editorTabs.guardLeave(() => onReindex({}))?.() : undefined}
                 onAskGraph={(q) => void graph.askOnGraph(q)} onSelectGraphNode={graph.selectGraphNode}
                 onNodeContextMenu={(node, x, y) => graph.setMenu({ node, x, y })} onClearOverlay={graph.clearOverlay}
                 onClearSelected={() => graph.setSelected(null)} onBackToRoot={graph.backToRoot}

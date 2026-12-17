@@ -28,7 +28,7 @@ type Labels = {
   }
   view: {
     explorer: string; searchInGraph: string; changesImpact: string; git: string; debug: string
-    architecture: string; map: string; flows: string; database: string; graph: string; report: string; upgrades: string
+    overview: string; architecture: string; api: string; map: string; flows: string; database: string; graph: string; report: string; upgrades: string
     toggleLeftPanel: string; toggleRightPanel: string; toggleTerminal: string; toggleAllPanels: string
     zoomPane: string; centeredLayout: string
     reload: string; toggleDevTools: string; actualSize: string; zoomIn: string; zoomOut: string; fullScreen: string
@@ -94,7 +94,9 @@ const VI: Labels = {
     changesImpact: 'Thay đổi và vùng ảnh hưởng',
     git: 'Git',
     debug: 'Gỡ lỗi',
+    overview: 'Tổng quan',
     architecture: 'Kiến trúc',
+    api: 'API',
     map: 'Bản đồ',
     flows: 'Luồng',
     database: 'Cơ sở dữ liệu',
@@ -175,7 +177,9 @@ const EN: Labels = {
     changesImpact: 'Changes & Impact',
     git: 'Git',
     debug: 'Debug',
+    overview: 'Overview',
     architecture: 'Architecture',
+    api: 'API',
     map: 'Map',
     flows: 'Flows',
     database: 'Database',

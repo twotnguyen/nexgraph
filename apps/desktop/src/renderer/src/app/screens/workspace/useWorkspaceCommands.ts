@@ -235,7 +235,9 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   })
 
   useCommand('tour.toggle', () => o.togglePanel('tour'))
+  useCommand('view.overview', () => o.selectView('overview'))
   useCommand('view.arch', () => o.selectView('arch'))
+  useCommand('view.api', () => o.selectView('api'))
   useCommand('view.map', () => o.selectView('map'))
   useCommand('view.flows', () => o.selectView('flows'))
   useCommand('view.database', () => o.selectView('database'))

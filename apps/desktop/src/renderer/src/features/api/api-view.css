@@ -1,0 +1,465 @@
+/* Thẻ API (M1) — Danh mục Endpoint, Sequence Diagram và Ma trận Client ↔ Endpoint. */
+.api-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Toolbar bộ lọc & chuyển góc nhìn con */
+.api-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.api-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.api-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.api-subtab:hover {
+  color: var(--color-text);
+}
+
+.api-subtab[aria-selected='true'] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+.api-subtab:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--blue));
+  outline-offset: 1px;
+}
+
+.api-subtab-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--track);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
+}
+
+.api-method-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.api-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.api-pill-btn:hover {
+  border-color: var(--blue);
+  color: var(--color-text);
+}
+
+.api-pill-btn[aria-pressed='true'] {
+  border-color: var(--blue);
+  background: var(--accent-soft);
+  color: var(--blue);
+}
+
+.api-select,
+.api-search {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.api-search {
+  min-width: 190px;
+  flex: 1 1 200px;
+  max-width: 300px;
+}
+
+.api-select:focus,
+.api-search:focus {
+  outline: 1.5px solid var(--focus-ring, var(--blue));
+  border-color: var(--focus-ring, var(--blue));
+}
+
+/* Huy hiệu HTTP method (màu đi kèm chữ method để không phụ thuộc màu đơn thuần) */
+.api-method {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.api-method.is-get,
+.api-method.is-head {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--color-border));
+  background: var(--success-soft);
+  color: var(--green);
+}
+
+.api-method.is-post {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--color-border));
+  background: var(--accent-soft);
+  color: var(--blue);
+}
+
+.api-method.is-put,
+.api-method.is-patch {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--color-border));
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.api-method.is-delete {
+  border-color: color-mix(in srgb, var(--color-error-red) 45%, var(--color-border));
+  background: var(--error-soft);
+  color: var(--color-error-red);
+}
+
+/* Nhóm & bảng Danh mục Endpoint */
+.api-group {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.api-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--panel);
+}
+
+.api-group-title {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.api-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.api-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.api-table th {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--panel) 55%, var(--color-surface));
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.api-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
+  vertical-align: top;
+}
+
+.api-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.api-table tr.is-selected {
+  background: color-mix(in srgb, var(--blue) 7%, var(--color-surface));
+}
+
+.api-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.api-link-btn {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.api-link-btn:hover {
+  text-decoration: underline;
+}
+
+.api-handler-name {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.api-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.api-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--panel);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-text);
+}
+
+.api-chip.is-db {
+  border-color: color-mix(in srgb, var(--green) 40%, var(--color-border));
+  background: var(--success-soft);
+  color: var(--green);
+}
+
+.api-chip.is-orphan {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--color-border));
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.api-dto {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.api-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.api-seq-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--panel-raised);
+  color: var(--color-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.api-seq-btn:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+/* Sequence Diagram panel */
+.api-seq-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+
+.api-seq-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.api-seq-route-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.api-seq-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.api-note {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.api-note.is-warn {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--color-border));
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+/* Ma trận Client <-> Endpoint */
+.api-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 880px) {
+  .api-matrix-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.api-diag-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+
+.api-diag-card.is-orphan {
+  border-left: 3px solid var(--amber);
+}
+
+.api-diag-card.is-unmatched {
+  border-left: 3px solid var(--color-error-red);
+}
+
+.api-diag-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.api-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.api-diag-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.api-diag-item-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+
+.api-muted {
+  color: var(--color-muted);
+  font-size: 11.5px;
+}

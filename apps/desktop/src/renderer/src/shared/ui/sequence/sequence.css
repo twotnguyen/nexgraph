@@ -1,0 +1,195 @@
+/* Sơ đồ tuần tự dùng chung cho DatabaseView (.db-view) và ApiView (standalone). */
+.db-seq-wrap {
+  --seq-paper: var(--db-paper, var(--color-bg));
+  --seq-card: var(--db-card, var(--color-surface));
+  --seq-ink: var(--db-ink, var(--color-text));
+  --seq-muted: var(--db-muted, var(--color-muted));
+  --seq-border: var(--db-border, color-mix(in srgb, var(--color-text) 30%, var(--color-border)));
+  --seq-hairline: var(--db-hairline, var(--color-border));
+  --seq-chip-border: var(--db-chip-border, color-mix(in srgb, var(--color-text) 28%, transparent));
+  --seq-head-bg: var(--db-head-bg, color-mix(in srgb, var(--color-text) 4%, transparent));
+  --seq-accent: var(--db-accent, var(--color-error-red));
+  --seq-focus: var(--db-focus, var(--blue));
+
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.db-seq-zoom {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.db-seq-wrap .db-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--seq-card);
+  color: var(--seq-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.db-seq-wrap .db-pill-btn:hover:not(:disabled) {
+  border-color: var(--seq-focus);
+  color: var(--seq-ink);
+}
+
+.db-seq-wrap .db-pill-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.db-seq-scroll {
+  overflow: auto;
+  border: 1px solid var(--seq-hairline);
+  border-radius: 6px;
+  background: var(--seq-paper);
+}
+
+.db-seq {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.db-seq text {
+  fill: var(--seq-ink);
+  font-size: 12px;
+}
+
+.db-seq-lifeline {
+  stroke: var(--seq-chip-border);
+  stroke-dasharray: 4 4;
+}
+
+.db-seq-head {
+  fill: var(--seq-card);
+  stroke: var(--seq-border);
+}
+
+.db-seq-life.is-db .db-seq-head {
+  fill: var(--seq-head-bg);
+  stroke-width: 1.5;
+}
+
+.db-seq-life.is-role-client .db-seq-head {
+  stroke: var(--teal);
+  stroke-width: 1.4;
+}
+
+.db-seq-life.is-role-route .db-seq-head {
+  stroke: var(--blue);
+  stroke-width: 1.5;
+}
+
+.db-seq-life.is-role-service .db-seq-head,
+.db-seq-life.is-role-repo .db-seq-head {
+  stroke: var(--violet);
+}
+
+.db-seq-head-text {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.db-seq-arrow {
+  fill: none;
+  stroke: var(--seq-ink);
+  stroke-width: 1.4;
+}
+
+.db-seq-arrowhead {
+  fill: var(--seq-ink);
+}
+
+.db-seq-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  paint-order: stroke;
+  stroke: var(--seq-paper);
+  stroke-width: 4px;
+}
+
+.db-seq-msg.is-write .db-seq-arrow,
+.db-seq-msg.is-migrate .db-seq-arrow {
+  stroke: var(--seq-accent);
+  stroke-width: 2;
+}
+
+.db-seq-msg.is-write .db-seq-label,
+.db-seq-msg.is-migrate .db-seq-label {
+  font-weight: 700;
+}
+
+/* Chỉ khớp theo tên: nét đứt, đồng bộ với ô "~". */
+.db-seq-msg.is-weak .db-seq-arrow {
+  stroke-dasharray: 5 3;
+}
+
+.db-seq-hit {
+  fill: transparent;
+}
+
+.db-seq-msg.is-link {
+  cursor: pointer;
+}
+
+.db-seq-msg.is-link:hover .db-seq-arrow {
+  stroke: var(--seq-focus);
+}
+
+.db-seq-text {
+  font-size: 12px;
+}
+
+.db-seq-text summary {
+  color: var(--seq-muted);
+  cursor: pointer;
+}
+
+.db-seq-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding-left: 22px;
+}
+
+.db-seq-steps li {
+  overflow-wrap: anywhere;
+}
+
+.db-seq-steps li button {
+  margin-left: 8px;
+}
+
+.db-seq-wrap .db-dict-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--seq-focus);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.db-seq-wrap .db-dict-link:hover {
+  text-decoration: underline;
+}
+
+.db-seq-wrap .db-doc-hint {
+  margin: 6px 0 0;
+  color: var(--seq-muted);
+  font-size: 11.5px;
+}

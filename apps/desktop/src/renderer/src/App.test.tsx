@@ -79,7 +79,7 @@ describe('App flow after opening a project', () => {
       graph: { report: vi.fn(async () => ({ god_nodes: [], communities: [], surprising: [], questions: [], cycles: { cycles: [], total: 0 }, freshness: { indexed_at: null, index_commit: null, head_commit: null, changed_files: 0, stale: false }, gaps: { isolated: { total: 0, nodes: [] }, ambiguous_edges: { total: 0, edges: [] } }, benchmark: null, truncated: false })) } })
     render(<App />)
     await userEvent.click(await screen.findByRole('button', { name: 'Mở thư mục…' }))
-    expect(await screen.findByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'Tổng quan', selected: true })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('tab', { name: 'Báo cáo' }))
     expect(await screen.findByRole('tab', { name: 'Báo cáo', selected: true })).toBeInTheDocument()
     expect(h.api.index.start).not.toHaveBeenCalled()
@@ -116,7 +116,7 @@ describe('App flow after opening a project', () => {
     await waitFor(() => expect(h.api.index.status).toHaveBeenCalledWith('j1'))
     act(() => h.emit(progress('resolve', 4, 4)))
     await userEvent.click(await screen.findByRole('button', { name: 'Mở đồ thị hiện có' }))
-    expect(await screen.findByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'Tổng quan', selected: true })).toBeInTheDocument()
     expect(await screen.findByText('Đồ thị từ lần lập chỉ mục thành công trước vẫn khả dụng.')).toBeInTheDocument()
 
     act(() => h.emit(progress(state, 4, 4, { message: state === 'error' ? 'Không ghi được đồ thị mới' : null })))

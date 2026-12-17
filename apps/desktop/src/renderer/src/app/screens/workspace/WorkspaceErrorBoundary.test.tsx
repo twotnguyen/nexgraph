@@ -84,7 +84,7 @@ describe('WorkspaceScreen ErrorBoundary theo từng pane', () => {
     expect(alert).toHaveTextContent('Vùng Duyệt tệp gặp sự cố hiển thị')
     expect(alert).toHaveTextContent('Lỗi render cây tệp')
     // Các pane khác vẫn sống bình thường.
-    expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Tổng quan', selected: true })).toBeInTheDocument()
     expect(screen.getByText('Trợ lý AI ổn định')).toBeInTheDocument()
 
     crash.tree = false
@@ -129,7 +129,7 @@ describe('WorkspaceScreen ErrorBoundary theo từng pane', () => {
     expect(alert).toHaveTextContent('Vùng Trợ lý AI gặp sự cố hiển thị')
     expect(alert).toHaveTextContent('Lỗi render trợ lý AI')
     expect(screen.getByText('Cây tệp ổn định')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Tổng quan', selected: true })).toBeInTheDocument()
 
     crash.agent = false
     await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }))

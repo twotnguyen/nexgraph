@@ -124,6 +124,14 @@ const api: NexGraphApi = {
     tabPrefs: (pid) => call('workspace:tab-prefs', pid),
     saveTabPrefs: (pid, items) => call('workspace:save-tab-prefs', pid, items)
   },
+  overview: {
+    get: (pid, lang) => call('overview:get', pid, lang)
+  },
+  apiRoutes: {
+    list: (pid, opts) => call('api-routes:list', pid, opts),
+    sequence: (pid, routeId, full) => call('api-routes:sequence', pid, routeId, full),
+    export: (pid, opts) => call('api-routes:export', pid, opts)
+  },
   database: {
     schema: (pid) => call('db:schema', pid),
     tableUsage: (pid, tableId) => call('db:table-usage', pid, tableId),

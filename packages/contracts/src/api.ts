@@ -46,6 +46,7 @@ import type {
   DbTableUsage
 } from './db-types'
 import type { AdvisorAnalyzeOptions, AdvisorReport, UpgradeStatus } from './advisor-types'
+import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from './overview-api'
 
 export type FileRevision = { mtimeMs: number; version: string }
 export type FileContent = FileRevision & {
@@ -299,6 +300,16 @@ export interface NexGraphApi {
   workspace?: {
     tabPrefs(projectId: string): Promise<{ items: TabPrefItem[] }>
     saveTabPrefs(projectId: string, items: TabPrefItem[]): Promise<{ items: TabPrefItem[] }>
+  }
+  /** Hồ sơ tổng quan dự án (M1). */
+  overview: {
+    get(projectId: string, lang?: 'vi' | 'en'): Promise<ProjectOverviewData>
+  }
+  /** Danh mục HTTP API routes, sơ đồ tuần tự end-to-end và xuất OpenAPI/Markdown (M1). */
+  apiRoutes: {
+    list(projectId: string, opts?: { method?: string; module?: string; q?: string; limit?: number }): Promise<ApiRoutesCatalog>
+    sequence(projectId: string, routeId: string, full?: boolean): Promise<ApiRouteSequence>
+    export(projectId: string, opts?: { format?: 'openapi' | 'markdown'; method?: string; module?: string; q?: string }): Promise<ApiRoutesExportResult>
   }
   /** Phân tích lược đồ cơ sở dữ liệu (ERD), truy vết DB ↔ Code, chẩn đoán và xuất offline (PR-3). */
   database: {

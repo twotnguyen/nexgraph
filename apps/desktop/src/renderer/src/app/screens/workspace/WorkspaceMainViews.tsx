@@ -2,11 +2,14 @@ import { useState } from 'react'
 import type { ArchPattern, Changes, ExportFormat, ExportScope, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
+import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
 import type { EditorContextGetter } from '../../../features/editor/EditorTab'
 import type { MultiBufferRequest } from '../../../features/editor/multiBuffer'
 import type { HighlightKind } from '../../../features/graph/kindStyle'
 import type { CollabState } from '../../../features/collab/collab'
+import { ProjectOverviewTab, buildOverviewCsv, buildOverviewMarkdown, buildOverviewSvg } from '../../../features/project-overview/ProjectOverviewTab'
+import { ApiView, buildApiCsv, buildApiMarkdown, buildApiSvg, buildOpenApiYaml } from '../../../features/api/ApiView'
 import { FileView } from '../../../features/viewers/FileView'
 import { MarkdownPreview } from '../../../features/viewers/MarkdownPreview'
 import { MultiBufferView } from '../../../features/viewers/MultiBufferView'
@@ -25,9 +28,12 @@ import { ReportView } from '../../../features/report/ReportView'
 import { FlowsView } from '../../../features/flows/FlowsView'
 import { MapView } from '../../../features/map/MapView'
 import { PrsView } from '../../../features/prs/PrsView'
+import { getLocale } from '../../../shared/lib/locale'
 import { msgText, type Message } from '../../../shared/lib/messages'
+import { sequenceToMermaid } from '../../../shared/ui/sequence/sequenceLabels'
+import type { ViewAskContext } from '../../../shared/ui/ViewShell'
 import { tr } from '../../../i18n/strings'
-import { diffKey, isMarkdownFile, type DiffTab, type OpenFile, type Overlay, type Tab } from './types'
+import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Overlay, type Tab } from './types'
 
 interface WorkspaceMainViewsProps {
   projectId: string
@@ -71,11 +77,17 @@ interface WorkspaceMainViewsProps {
   onOpenNodeId: (id: string) => void
   onOpenCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
   onOpenArch: (blockId: string) => void
-  onSelectView: (view: 'database' | 'upgrades') => void
+  onSelectView: (view: MainTab) => void
+  onOpenTour?: () => void
   onOpenSettings?: (page?: string) => void
   onImpactById: (nodeId: string) => void
   onImpactNode: (node: GraphNode) => void
   onAskNex: (text: string, opts?: { mode?: AgentMode; context?: AgentContextItem }) => void
+  onAskNexView?: (context: ViewAskContext) => void
+  onAskDrawView?: (context: ViewAskContext) => void
+  onPinReport?: (item: CreatePinnedReportInput) => Promise<unknown>
+  onCrossLink?: (target: CrossLinkTarget, entity?: CrossLinkEntity) => void
+  onReindex?: () => void
   onAskGraph: (question: string) => void
   onSelectGraphNode: (node: GraphNode) => void
   onNodeContextMenu: (node: GraphNode, x: number, y: number) => void
@@ -100,16 +112,108 @@ interface WorkspaceMainViewsProps {
   onDismissFeedback: () => void
 }
 
-/** Nội dung thẻ vùng giữa (đồ thị, kiến trúc, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer và toast phản hồi). */
+function triggerTextDownload(filename: string, content: string, mime: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+/** Nội dung thẻ vùng giữa (tổng quan, đồ thị, kiến trúc, API, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer và toast phản hồi). */
 export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   const [graphEdges, setGraphEdges] = useState<GraphEdge[]>([])
+  const openTabOrCrossLink = (tabId: string) => {
+    if (MAIN_TABS.includes(tabId as MainTab)) {
+      p.onSelectView(tabId as MainTab)
+    } else if (tabId === 'changes' || tabId === 'history') {
+      p.onCrossLink?.(tabId)
+    }
+  }
+  const handleOverviewExport = async (format: ViewExportFormat, data: Parameters<typeof buildOverviewMarkdown>[0]) => {
+    const safeName = (p.projectName || data.project_name || 'nexgraph-project').replace(/[^a-zA-Z0-9_-]+/g, '-')
+    if (format === 'markdown') {
+      triggerTextDownload(`${safeName}-overview.md`, buildOverviewMarkdown(data), 'text/markdown;charset=utf-8')
+    } else if (format === 'csv') {
+      triggerTextDownload(`${safeName}-overview.csv`, buildOverviewCsv(data), 'text/csv;charset=utf-8')
+    } else if (format === 'svg') {
+      triggerTextDownload(`${safeName}-overview.svg`, buildOverviewSvg(data), 'image/svg+xml;charset=utf-8')
+    } else if (format === 'png') {
+      await window.nexgraph.exporter?.png?.(p.projectId, undefined, { mode: 'overview', hiRes: true })
+    }
+  }
+  const handleApiExport = async (
+    format: ViewExportFormat,
+    payload: Parameters<NonNullable<Parameters<typeof ApiView>[0]['onExport']>>[1]
+  ) => {
+    const safeName = (p.projectName || 'nexgraph-api').replace(/[^a-zA-Z0-9_-]+/g, '-')
+    if (format === 'openapi') {
+      const exported = await window.nexgraph.apiRoutes?.export?.(p.projectId, { format: 'openapi' }).catch(() => null)
+      const content = exported?.content || buildOpenApiYaml(payload.catalog, p.projectName)
+      const filename = exported?.filename || `${safeName}-openapi.yaml`
+      triggerTextDownload(filename, content, 'application/yaml;charset=utf-8')
+    } else if (format === 'markdown') {
+      const exported = await window.nexgraph.apiRoutes?.export?.(p.projectId, { format: 'markdown' }).catch(() => null)
+      const content = exported?.content || buildApiMarkdown(payload.catalog)
+      const filename = exported?.filename || `${safeName}-api-routes.md`
+      triggerTextDownload(filename, content, 'text/markdown;charset=utf-8')
+    } else if (format === 'csv') {
+      triggerTextDownload(`${safeName}-api.csv`, buildApiCsv(payload.catalog), 'text/csv;charset=utf-8')
+    } else if (format === 'mermaid') {
+      const mmd = payload.sequence
+        ? (payload.sequence.mermaid || sequenceToMermaid(payload.sequence.detail))
+        : 'sequenceDiagram\n  Note over Client,Server: Chọn một endpoint để xuất sequence\n'
+      triggerTextDownload(`${safeName}-route-sequence.mmd`, mmd, 'text/plain;charset=utf-8')
+    } else if (format === 'svg') {
+      triggerTextDownload(`${safeName}-api.svg`, buildApiSvg(payload.catalog), 'image/svg+xml;charset=utf-8')
+    } else if (format === 'png') {
+      await window.nexgraph.exporter?.png?.(p.projectId, undefined, { mode: 'api', hiRes: true })
+    }
+  }
   return (
     <>
+      {p.tab === 'overview' && (
+        <ProjectOverviewTab
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          loadOverview={(pid) => window.nexgraph.overview.get(pid, getLocale())}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onOpenTab={openTabOrCrossLink}
+          onOpenTour={p.onOpenTour}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onReindex={p.onReindex}
+          onExport={handleOverviewExport}
+        />
+      )}
       {p.tab === 'pages' && p.pagesStatus && p.hasPages && (
         <GraphPagesView projectId={p.projectId} status={p.pagesStatus} revision={p.revision}
           onOpenCode={(file, line) => p.onOpenCode(file, line)}
           onImpact={p.onImpactById}
           onAsk={p.onAskNex} />
+      )}
+      {p.tab === 'api' && (
+        <ApiView
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onReindex={p.onReindex}
+          onExport={handleApiExport}
+        />
       )}
       {p.tab === 'arch' && (
         <ArchitectureCanvas key={`${p.archParent ?? 'root'}:${p.openSeq}`} projectId={p.projectId} revision={p.revision}

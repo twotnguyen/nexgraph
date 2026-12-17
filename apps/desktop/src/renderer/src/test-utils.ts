@@ -300,6 +300,86 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       saveTabPrefs: vi.fn(async (_pid: string, items: { id: string; pinned: boolean; hidden: boolean; order: number }[]) => ({ items })),
       ...over.workspace
     },
+    overview: {
+      get: vi.fn(async (pid: string) => ({
+        project_id: pid,
+        project_name: 'demo',
+        identity: {
+          project_type: 'library' as const,
+          languages: [],
+          frameworks: [],
+          arch_pattern: null
+        },
+        metrics: {
+          files: 0,
+          loc: 0,
+          functions: 0,
+          routes: 0,
+          tables: 0,
+          screens: 0,
+          tests: 0,
+          health_score: 100,
+          health_grade: 'A' as const
+        },
+        start_here: {
+          entry_points: [],
+          central_files: [],
+          recommended_tour_available: false
+        },
+        preview_cards: [],
+        confidence: 'INFERRED' as const,
+        evidence: []
+      })),
+      ...over.overview
+    },
+    apiRoutes: {
+      list: vi.fn(async () => ({
+        routes: [],
+        unmatched_client_calls: [],
+        stats: {
+          total_routes: 0,
+          matched_routes: 0,
+          orphan_routes: 0,
+          unmatched_calls: 0,
+          methods_breakdown: {},
+          modules_breakdown: {}
+        },
+        supported_frameworks: []
+      })),
+      sequence: vi.fn(async (_pid: string, routeId: string) => ({
+        route: { id: routeId, method: 'GET', path: '/', controller_or_module: null, file: null, line: null },
+        detail: {
+          flow: {
+            id: 0,
+            name: 'GET /',
+            kind: 'http' as const,
+            detail: routeId,
+            file: null,
+            line: null,
+            block: null,
+            steps: 0,
+            access_steps: 0,
+            tables: [],
+            reads: 0,
+            writes: 0,
+            criticality: 0,
+            truncated: false
+          },
+          lifelines: [],
+          messages: [],
+          compact: true,
+          truncated: false,
+          stats: { messages_total: 0, messages_shown: 0, messages_hidden: 0, lifelines_shown: 0, tables: 0, steps_total: 0, access_steps: 0 }
+        },
+        mermaid: 'sequenceDiagram\n'
+      })),
+      export: vi.fn(async (_pid: string, opts?: { format?: 'openapi' | 'markdown' }) => ({
+        format: opts?.format ?? ('openapi' as const),
+        content: opts?.format === 'markdown' ? '# API Routes Catalog\n' : 'openapi: "3.0.3"\npaths: {}\n',
+        filename: opts?.format === 'markdown' ? 'demo-api-routes.md' : 'demo-openapi.yaml'
+      })),
+      ...over.apiRoutes
+    },
     arch: {
       delta: vi.fn(async () => emptyArchDelta()),
       ...over.arch

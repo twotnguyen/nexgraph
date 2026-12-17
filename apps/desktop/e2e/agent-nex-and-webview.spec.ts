@@ -14,6 +14,7 @@ test('[E2E-WEBVIEW] render thật trong <webview> nxpage:// và chặn mạng ng
     const { app, page } = session
     const tabs = page.getByRole('tablist', { name: 'Các thẻ không gian làm việc' })
 
+    await tabs.getByRole('tab', { name: 'Sơ đồ', exact: true }).click()
     await expect(tabs.getByRole('tab', { name: 'Sơ đồ', exact: true })).toHaveAttribute('aria-selected', 'true')
     const webview = page.locator('webview.graph-pages-frame')
     await expect(webview).toBeVisible()

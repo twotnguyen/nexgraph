@@ -14,6 +14,7 @@ test('[E2E-VIEWS-SEARCH] Các thẻ xem đồ thị (Kiến trúc, Graph, Sơ đ
     const tabs = page.getByRole('tablist', { name: 'Các thẻ không gian làm việc' })
 
     // 1. Sơ đồ (`nxpage://`): không chứa "Chọn qua showInfo" (GUI-08), có ghi chú phạm vi nút (GUI-07).
+    await tabs.getByRole('tab', { name: 'Sơ đồ', exact: true }).click()
     await expect(tabs.getByRole('tab', { name: 'Sơ đồ', exact: true })).toHaveAttribute('aria-selected', 'true')
     const webview = page.locator('webview.graph-pages-frame')
     await expect(webview).toBeVisible()

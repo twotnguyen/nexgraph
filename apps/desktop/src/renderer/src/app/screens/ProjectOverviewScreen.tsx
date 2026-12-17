@@ -141,7 +141,9 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   useCommand('graph.recluster', () => { void recluster() }, !reclustering && !noGraph)
   useCommand('graph.export', () => setExporting(true))
   useCommand('graph.integrations', () => setIntegrating(true))
+  useCommand('view.overview', () => onOpenWorkspace('overview'))
   useCommand('view.arch', () => onOpenWorkspace('arch'))
+  useCommand('view.api', () => onOpenWorkspace('api'))
   useCommand('view.map', () => onOpenWorkspace('map'))
   useCommand('view.flows', () => onOpenWorkspace('flows'))
   useCommand('view.database', () => onOpenWorkspace('database'))
@@ -238,8 +240,10 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
 
       <h2>{vi.overview.view}</h2>
       <div className="cards view-cards">
+        <Card title={vi.workspace.overviewTab} icon="overview" tone={VIEW_TONE.overview} desc={vi.overview.overviewDesc} onClick={() => onOpenWorkspace('overview')} />
         <Card title={vi.workspace.archTab} icon="arch" tone={VIEW_TONE.arch} desc={vi.overview.archDesc} onClick={() => onOpenWorkspace('arch')} />
         {hasPages && <Card title={vi.workspace.pagesTab} icon="pages" tone={VIEW_TONE.pages} desc={vi.overview.pagesDesc} onClick={() => onOpenWorkspace('pages')} />}
+        <Card title={vi.workspace.apiTab} icon="api" tone={VIEW_TONE.api} desc={vi.overview.apiDesc} onClick={() => onOpenWorkspace('api')} />
         <Card title={vi.workspace.mapTab} icon="map" tone={VIEW_TONE.map} desc={vi.overview.mapDesc} onClick={() => onOpenWorkspace('map')} />
         <Card title={vi.workspace.flowsTab} icon="flows" tone={VIEW_TONE.flows} desc={vi.overview.flowsDesc} onClick={() => onOpenWorkspace('flows')} />
         <Card

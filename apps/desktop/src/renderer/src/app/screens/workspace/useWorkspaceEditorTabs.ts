@@ -42,9 +42,9 @@ export function useWorkspaceEditorTabs({ projectId, initialTab, hidden, setFeedb
   const initialSaved = tabsStore?.get(projectId)
   const resolvedInitialTab: Tab = initialTab && initialTab !== 'tree'
     ? initialTab
-    : (!initialTab && initialSaved?.lastFileTab ? initialSaved.lastFileTab : 'arch')
+    : (!initialTab && initialSaved?.lastFileTab ? initialSaved.lastFileTab : 'overview')
   const [tab, setTab] = useState<Tab>(resolvedInitialTab)
-  const [lastMain, setLastMain] = useState<Tab>(initialTab && initialTab !== 'tree' ? initialTab : 'arch')
+  const [lastMain, setLastMain] = useState<Tab>(initialTab && initialTab !== 'tree' ? initialTab : 'overview')
   const activeFile = tab.startsWith('file:') ? tab.slice('file:'.length) : undefined
   const previewFile = tab.startsWith('preview:') ? tab.slice('preview:'.length) : undefined
 

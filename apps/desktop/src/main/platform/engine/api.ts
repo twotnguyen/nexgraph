@@ -34,6 +34,7 @@ import type {
   DbTableUsage
 } from '@nexgraph/contracts/db-types'
 import type { AdvisorSignalsPayload } from '@nexgraph/contracts/advisor-types'
+import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from '@nexgraph/contracts/overview-api'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from '@nexgraph/contracts/view-shell'
 import type { EngineHandle } from './launcher'
 
@@ -543,5 +544,53 @@ export class EngineApi {
   }
   unpinReport(pid: string, pinId: number): Promise<{ deleted: true; id: number }> {
     return this.request('DELETE', `/v1/projects/${encodeURIComponent(pid)}/report/pinned/${pinId}`, undefined, AbortSignal.timeout(15_000))
+  }
+  // ----- Tổng quan dự án & Danh mục API (M1) -----
+  getOverview(pid: string, lang?: 'vi' | 'en'): Promise<ProjectOverviewData> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/overview${langQuery(lang)}`, undefined, AbortSignal.timeout(30_000))
+  }
+  getApiRoutes(
+    pid: string,
+    opts?: { method?: string; module?: string; q?: string; limit?: number }
+  ): Promise<ApiRoutesCatalog> {
+    const params = new URLSearchParams()
+    if (opts?.method) params.set('method', opts.method)
+    if (opts?.module) params.set('module', opts.module)
+    if (opts?.q) params.set('q', opts.q)
+    if (opts?.limit != null) params.set('limit', String(opts.limit))
+    const q = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/api/routes${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+  }
+  getRouteSequence(pid: string, routeId: string, full = false): Promise<ApiRouteSequence> {
+    const params = new URLSearchParams({ route_id: routeId })
+    if (full) params.set('full', 'true')
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/api/route-sequence?${params}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+  }
+  exportApiRoutes(
+    pid: string,
+    opts?: { format?: 'openapi' | 'markdown'; method?: string; module?: string; q?: string }
+  ): Promise<ApiRoutesExportResult> {
+    const params = new URLSearchParams()
+    if (opts?.format) params.set('format', opts.format)
+    if (opts?.method) params.set('method', opts.method)
+    if (opts?.module) params.set('module', opts.module)
+    if (opts?.q) params.set('q', opts.q)
+    const q = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/api/routes/export${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
   }
 }

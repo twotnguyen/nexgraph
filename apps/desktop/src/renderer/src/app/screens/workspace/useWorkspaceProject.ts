@@ -103,22 +103,16 @@ export function useWorkspaceProject({
   const hasGraphifyPages = !!pagesStatus && (pagesStatus.graph || pagesStatus.tree || pagesStatus.callflow !== null || pagesStatus.stale === true)
   const hasPages = hasGraphifyPages || ((pagesStatus?.nexDiagrams?.length ?? 0) > 0)
 
-  // Mặc định mở trang đồ thị khi dự án có (brief N1-D1); chỉ khi người dùng chưa đi đâu khác.
-  // Rời thẻ Kiến trúc lần nào là coi như đã chọn: trạng thái trang về muộn không được kéo người dùng
-  // khỏi Kiến trúc khi họ tự quay lại (smoke bộ cài: Bản đồ → Kiến trúc bị chuyển sang Sơ đồ).
+  // M1: Thẻ mặc định khi mở dự án là 'overview' (Tổng quan dự án), không tự chuyển sang 'pages' nữa;
+  // vẫn giữ dò trạng thái trang đồ thị (`hasPages`) để hiện/ẩn thẻ Sơ đồ.
   useEffect(() => {
-    if (tab !== 'arch') pagesAutoOpened.current = project.project_id
-  }, [tab, project.project_id])
-
-  useEffect(() => {
-    if (!hasGraphifyPages || initialTab || pagesAutoOpened.current === project.project_id || tab !== 'arch') return
-    pagesAutoOpened.current = project.project_id
-    setTab('pages')
-  }, [hasGraphifyPages, initialTab, project.project_id, tab, setTab])
+    void initialTab
+    if (tab !== 'overview') pagesAutoOpened.current = project.project_id
+  }, [initialTab, tab, project.project_id])
 
   // Trang biến mất (đổi dự án, xoá .nexgraph) thì rơi về thẻ mặc định, không báo lỗi.
   useEffect(() => {
-    if (tab === 'pages' && pagesStatus && !hasPages) setTab('arch')
+    if (tab === 'pages' && pagesStatus && !hasPages) setTab('overview')
   }, [tab, pagesStatus, hasPages, setTab])
 
   useEffect(() => window.nexgraph.index.onEvent((event) => {

@@ -5,6 +5,7 @@ import type { AccountDevHooks } from './platform/ipc-context'
 import { registerAppIpc } from './app/ipc'
 import type { EngineCommand, EngineHandle } from './platform/engine/launcher'
 import { registerAdvisorIpc } from './features/advisor/ipc'
+import { registerApiRoutesIpc } from './features/api/ipc'
 import { closeAgentsOwnedBy, registerAgentIpc } from './features/agent/ipc'
 import { registerCollabIpc, stopCollab, stopCollabOwnedBy } from './features/collab/ipc'
 import { registerDatabaseIpc } from './features/database/ipc'
@@ -18,6 +19,7 @@ import { registerGraphPagesIpc } from './features/graph-pages/ipc'
 import { registerIndexingIpc, stopWatchersOwnedBy } from './features/indexing/ipc'
 import { registerIntegrationsIpc } from './features/integrations/ipc'
 import { registerLspIpc, stopLanguageServers, stopLanguageServersOwnedBy } from './features/lsp/ipc'
+import { registerOverviewIpc } from './features/overview/ipc'
 import { registerProjectsIpc } from './features/projects/ipc'
 import { registerSemanticIpc } from './features/semantic/ipc'
 import { registerWorkspaceIpc } from './features/workspace/ipc'
@@ -97,5 +99,7 @@ export function registerIpc(
   registerExportIpc(ctx)
   registerSemanticIpc(ctx)
   registerWorkspaceIpc(ctx)
+  registerOverviewIpc(ctx)
+  registerApiRoutesIpc(ctx)
   return { approveProjectPath: ctx.approveProjectPath }
 }

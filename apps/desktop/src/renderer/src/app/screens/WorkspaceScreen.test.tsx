@@ -125,7 +125,7 @@ describe('WorkspaceScreen', () => {
     await waitFor(() => expect(architecture).toHaveBeenCalledWith('p1', 'dir:src'))
   })
 
-  describe('thẻ Sơ đồ tự mở khi dự án có trang đồ thị', () => {
+  describe('thẻ mặc định Tổng quan không bị cướp sang Sơ đồ khi có trang đồ thị', () => {
     const pages = { dir: '/Đồ án/demo/.nexgraph', graph: true, tree: true, callflow: null, partition: 'nexgraph-pages', preload: 'file:///preload/graphPage.js' }
     function installPages() {
       installNexgraph({ graph: { architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })) } })
@@ -135,11 +135,13 @@ describe('WorkspaceScreen', () => {
       return { publish: () => act(async () => { resolve(pages) }) }
     }
 
-    it('mở Sơ đồ khi người dùng chưa chọn thẻ nào', async () => {
+    it('giữ nguyên thẻ Tổng quan mặc định khi trạng thái trang đồ thị trả về', async () => {
       const { publish } = installPages()
       render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
       await publish()
-      await waitFor(() => expect(screen.getByRole('tab', { name: 'Sơ đồ' })).toHaveAttribute('aria-selected', 'true'))
+      await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+      expect(screen.getByRole('tab', { name: 'Tổng quan' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.queryByText('Trang đồ thị nhúng')).toBeNull()
     })
 
     it('không cướp thẻ Kiến trúc khi người dùng đã đi thẻ khác rồi quay lại', async () => {
@@ -195,7 +197,7 @@ describe('WorkspaceScreen', () => {
     setup()
     expect(document.querySelector<HTMLElement>('.workspace-shell')?.dataset.chatDock).toBe('left')
     expect(localStorage.getItem('nexgraph.chat.dock')).toBe('left')
-    expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Tổng quan', selected: true })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Graph', selected: false })).toBeInTheDocument()
     expect(screen.getByRole('complementary', { name: 'Duyệt tệp' })).toBeVisible()
     expect(screen.queryByRole('complementary', { name: 'Trợ lý AI' })).not.toBeInTheDocument()
@@ -232,15 +234,15 @@ describe('WorkspaceScreen', () => {
 
   it('dùng phím mũi tên, Home và End để chuyển và đưa focus vào thẻ tương ứng', async () => {
     setup()
-    const tab = screen.getByRole('tab', { name: 'Kiến trúc' })
+    const tab = screen.getByRole('tab', { name: 'Tổng quan' })
     tab.focus()
     await userEvent.keyboard('{ArrowRight}')
-    expect(screen.getByRole('tab', { name: 'Bản đồ', selected: true })).toHaveFocus()
+    expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toHaveFocus()
     await userEvent.keyboard('{End}')
     expect(screen.getByRole('tab', { name: 'Nâng cấp', selected: true })).toHaveFocus()
     await userEvent.keyboard('{Home}')
     expect(tab).toHaveFocus()
-    expect(screen.getByRole('tabpanel', { name: 'Kiến trúc' })).toBeInTheDocument()
+    expect(screen.getByRole('tabpanel', { name: 'Tổng quan' })).toBeInTheDocument()
     screen.getByRole('tab', { name: 'Graph' }).focus()
     await userEvent.keyboard('{ArrowRight}')
     expect(screen.getByRole('tab', { name: 'Báo cáo', selected: true })).toHaveFocus()
@@ -365,6 +367,7 @@ describe('WorkspaceScreen', () => {
       .mockResolvedValueOnce({ parent: null, links: [], blocks: [block('Sau cập nhật')] })
     const { emit } = installNexgraph({ graph: { architecture } })
     render(<WorkspaceScreen project={project()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Kiến trúc' }))
     expect(await screen.findByText('Trước cập nhật')).toBeInTheDocument()
     act(() => emit({ type: 'graph_updated', project_id: 'p2' }))
     expect(architecture).toHaveBeenCalledTimes(1)
@@ -759,6 +762,7 @@ describe('WorkspaceScreen: editor tabs', () => {
       archEvidence: vi.fn(async () => evidence)
     } })
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+    await userEvent.click(screen.getByRole('tab', { name: 'Kiến trúc' }))
     await userEvent.click(await screen.findByRole('button', { name: /lib → test/ }))
     await userEvent.click(await screen.findByRole('button', { name: /lib\/a\.dart:2/ }))
     expect(await screen.findByRole('tab', { name: 'a.dart', selected: true })).toBeInTheDocument()
@@ -837,6 +841,7 @@ describe('WorkspaceScreen: editor tabs', () => {
 
   it('opens the export dialog scoped to the whole project from the Kiến trúc tab', async () => {
     setup()
+    await userEvent.click(screen.getByRole('tab', { name: 'Kiến trúc' }))
     await userEvent.click(screen.getByRole('button', { name: 'Xuất…' }))
     expect(screen.getByRole('dialog', { name: 'Xuất đồ thị: demo' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Toàn bộ dự án')).toBeNull() // phạm vi đã là toàn bộ
@@ -902,7 +907,7 @@ describe('WorkspaceScreen: editor tabs', () => {
       questions: [{ question: 'run làm gì?', why: '' }] }))
     installNexgraph({ graph: { ask, report } })
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Kiến trúc', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Tổng quan', 'Kiến trúc', 'API', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp'])
     await userEvent.click(screen.getByRole('tab', { name: 'Cơ sở dữ liệu' }))
     expect(await screen.findByText('Chưa phát hiện bảng cơ sở dữ liệu trong dự án')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('tab', { name: 'Nâng cấp' }))
@@ -1218,6 +1223,7 @@ describe('WorkspaceScreen: dock và trung tâm thông báo', () => {
     const onOpenProjects = vi.fn()
     installNexgraph()
     render(<WorkspaceScreen project={project()} onOpenProjects={onOpenProjects} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Kiến trúc' }))
     const crumbs = await screen.findByRole('navigation', { name: 'Đường dẫn khối' })
     await userEvent.click(within(crumbs).getByRole('button', { name: 'Dự án' }))
     expect(onOpenProjects).toHaveBeenCalledTimes(1)
@@ -1591,10 +1597,10 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Quản lý thẻ' })
     expect(dialog.parentElement).toBe(document.body)
 
-    // Ẩn thẻ đang chọn (Kiến trúc) -> tự chuyển sang thẻ hiển thị đầu tiên còn lại (Bản đồ)
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Ẩn Kiến trúc' }))
-    expect(screen.queryByRole('tab', { name: 'Kiến trúc' })).toBeNull()
-    expect(screen.getByRole('tab', { name: 'Bản đồ', selected: true })).toBeInTheDocument()
+    // Ẩn thẻ đang chọn (Tổng quan) -> tự chuyển sang thẻ hiển thị đầu tiên còn lại (Kiến trúc)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Ẩn Tổng quan' }))
+    expect(screen.queryByRole('tab', { name: 'Tổng quan' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Kiến trúc', selected: true })).toBeInTheDocument()
     await waitFor(() => expect(saveTabPrefs).toHaveBeenCalled())
 
     // Ghim thẻ Graph -> lên đầu thanh thẻ
@@ -1604,13 +1610,13 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     expect(featureTabs[0]).toBe('graph')
 
     // Ẩn tới khi chỉ còn 1 thẻ -> nút Ẩn của thẻ cuối bị vô hiệu hoá
-    for (const label of ['Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
+    for (const label of ['Ẩn Kiến trúc', 'Ẩn API', 'Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
       await userEvent.click(within(dialog).getByRole('button', { name: label }))
     }
     expect(within(dialog).getByRole('button', { name: 'Ẩn Graph' })).toBeDisabled()
 
     // Đặt lại mặc định -> khôi phục đủ thẻ
     await userEvent.click(within(dialog).getByRole('button', { name: 'Đặt lại mặc định' }))
-    expect(screen.getByRole('tab', { name: 'Kiến trúc' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Tổng quan' })).toBeInTheDocument()
   })
 })

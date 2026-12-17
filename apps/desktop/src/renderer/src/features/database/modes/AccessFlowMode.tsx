@@ -19,7 +19,7 @@ import { displayTableName } from '../lib/cascadeTree'
 import { CRUD_OP_LABEL, CRUD_OPS } from '../lib/crudView'
 import { FLOW_KIND_LABEL, FLOW_KINDS, filterFlows, flowMethod, pageFlows } from '../lib/flowView'
 import { useDbData } from '../lib/useDbData'
-import { SequenceDiagram } from '../SequenceDiagram'
+import { SequenceDiagram } from '../../../shared/ui/sequence/SequenceDiagram'
 
 export interface AccessFlowModeProps {
   projectId: string
