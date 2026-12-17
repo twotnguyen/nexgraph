@@ -459,6 +459,155 @@ def _scan_jvm_dao_and_repos(
                 break
 
 
+_GO_FUNC_HDR_RE = re.compile(
+    r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]+\])?\s*\("
+)
+_GO_VAR_TYPE_RE = re.compile(
+    r"\bvar\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:\[\])?\*?(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Z][A-Za-z0-9_]*)\b"
+)
+_GO_SHORT_COMPOSITE_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*(?:&|\[\])?\*?(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Z][A-Za-z0-9_]*)\s*\{"
+)
+_GO_MAKE_SLICE_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*make\s*\(\s*\[\]\*?(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Z][A-Za-z0-9_]*)\b"
+)
+_GO_MODEL_ARG_RE = re.compile(
+    r"(?:&|\[\])?\*?(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Z][A-Za-z0-9_]*)\s*\{"
+)
+_GO_VAR_ARG_RE = re.compile(r"^\s*&?([A-Za-z_][A-Za-z0-9_]*)(?:\s*[,)]|$)")
+_GO_GORM_CALL_RE = re.compile(
+    r"\.\s*(Model|Table|AutoMigrate|Find|First|Last|Take|Scan|Count|Pluck|FirstOrCreate|"
+    r"Create|CreateInBatches|Save|Update|Updates|UpdateColumn|UpdateColumns|Delete)\s*\("
+)
+_GO_GORM_READS = frozenset({"Find", "First", "Last", "Take", "Scan", "Count", "Pluck", "FirstOrCreate"})
+_GO_GORM_WRITES = frozenset({"Create", "CreateInBatches", "Save", "Update", "Updates", "UpdateColumn", "UpdateColumns", "Delete"})
+
+
+def _go_func_ranges(lines: Sequence[str]) -> list[tuple[str, int, int]]:
+    ranges: list[tuple[str, int, int]] = []
+    cur_name: str | None = None
+    cur_start = 0
+    depth = 0
+    for idx, line in enumerate(lines, 1):
+        if depth == 0:
+            m = _GO_FUNC_HDR_RE.match(line)
+            if m and "{" in line:
+                cur_name = m.group(1)
+                cur_start = idx
+                depth = max(0, line.count("{") - line.count("}"))
+                if depth == 0:
+                    ranges.append((cur_name, cur_start, idx))
+                    cur_name = None
+                continue
+        if cur_name is not None:
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                ranges.append((cur_name, cur_start, idx))
+                cur_name = None
+                depth = 0
+    return ranges
+
+
+def _go_enclosing_span(
+    lineno: int,
+    spans: Sequence[_CodeSymbolSpan],
+    func_ranges: Sequence[tuple[str, int, int]],
+    fid: str,
+) -> tuple[str, int]:
+    sp = _enclosing_symbol(spans, lineno)
+    if sp is not None and sp.kind != NodeKind.CLASS:
+        return sp.node_id, _safe_evidence_line(sp, lineno)
+    for fname, f_start, f_end in func_ranges:
+        if f_start <= lineno <= f_end:
+            for cand in spans:
+                if (
+                    cand.kind in (NodeKind.FUNCTION, NodeKind.METHOD)
+                    and cand.label.removesuffix("()") == fname
+                    and (
+                        cand.line_start == f_start
+                        or (cand.line_start is not None and f_start <= cand.line_start <= f_end)
+                    )
+                ):
+                    return cand.node_id, _safe_evidence_line(cand, lineno)
+    if sp is not None:
+        return sp.node_id, _safe_evidence_line(sp, lineno)
+    return fid, lineno
+
+
+def _resolve_go_arg_refs(arg_tail: str, var_types: dict[str, str], index: _TableIndex) -> list[_TableRef]:
+    m_model = _GO_MODEL_ARG_RE.search(arg_tail)
+    if m_model:
+        refs, _ = _lookup_accessor(index, m_model.group(1), True)
+        if refs:
+            return refs
+    m_var = _GO_VAR_ARG_RE.match(arg_tail.strip())
+    if m_var:
+        vname = m_var.group(1)
+        if vname in var_types:
+            refs, _ = _lookup_accessor(index, var_types[vname], True)
+            if refs:
+                return refs
+        refs, _ = _lookup_accessor(index, vname, True)
+        if refs:
+            return refs
+    return []
+
+
+def _scan_go_gorm_refs(
+    text: str,
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    lines = text.splitlines()
+    func_ranges = _go_func_ranges(lines)
+    var_types: dict[str, str] = {}
+    for rx in (_GO_VAR_TYPE_RE, _GO_SHORT_COMPOSITE_RE, _GO_MAKE_SLICE_RE):
+        for m in rx.finditer(text):
+            var_types[m.group(1)] = m.group(2)
+
+    chain_refs: list[_TableRef] = []
+    for lineno, line_text in enumerate(lines, 1):
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
+            chain_refs = []
+            continue
+
+        for m in _GO_GORM_CALL_RE.finditer(line_text):
+            op = m.group(1)
+            arg_tail = line_text[m.end() :]
+            if op == "Model":
+                chain_refs = _resolve_go_arg_refs(arg_tail, var_types, index)
+                continue
+            if op == "Table":
+                m_tbl = re.match(r'\s*"([^"\n]+)"', arg_tail)
+                if m_tbl:
+                    tname = m_tbl.group(1).rsplit(".", 1)[-1].lower()
+                    chain_refs = list(index.sql.get(tname, ()))
+                continue
+            if op == "AutoMigrate":
+                src_id, ev_line = _go_enclosing_span(lineno, spans, func_ranges, fid)
+                for mm in _GO_MODEL_ARG_RE.finditer(arg_tail):
+                    refs, _ = _lookup_accessor(index, mm.group(1), True)
+                    for ref in refs:
+                        emit(src_id, ref.tid, "migrates_table", ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+                continue
+
+            subtype = "reads_table" if op in _GO_GORM_READS else ("writes_table" if op in _GO_GORM_WRITES else None)
+            if subtype is None:
+                continue
+            refs = _resolve_go_arg_refs(arg_tail, var_types, index) or chain_refs
+            if not refs:
+                continue
+            src_id, ev_line = _go_enclosing_span(lineno, spans, func_ranges, fid)
+            for ref in refs:
+                emit(src_id, ref.tid, subtype, ev_line, Confidence.INFERRED, _ANCHORED_SCORE)
+
+        if not stripped.endswith("."):
+            chain_refs = []
+
+
 def _scan_file_table_refs(
     root: Path,
     rel_path: str,
@@ -491,6 +640,8 @@ def _scan_file_table_refs(
 
     if os.path.splitext(rel_path)[1].lower() in _JVM_EXTS:
         _scan_jvm_dao_and_repos(rel_path, text, fid, spans, index, emit)
+    elif os.path.splitext(rel_path)[1].lower() == ".go":
+        _scan_go_gorm_refs(text, fid, spans, index, emit)
 
 
 def _scan_line_table_refs(
@@ -1086,9 +1237,9 @@ def link_tables_to_code(
 # truy vấn từ chính dòng bằng chứng, bằng đúng các bảng tên thao tác mà bộ quét ở trên dùng, nên hai nơi không lệch nhau.
 _OP_LETTER: dict[str, str] = {
     **dict.fromkeys(
-        ("create", "createMany", "createManyAndReturn", "insert", "insertOne", "insertMany", "save", "bulk_create"), "C"
+        ("create", "createinbatches", "createMany", "createManyAndReturn", "insert", "insertOne", "insertMany", "save", "bulk_create"), "C"
     ),
-    **dict.fromkeys(("update", "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update"), "U"),
+    **dict.fromkeys(("update", "updates", "updatecolumn", "updatecolumns", "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update"), "U"),
     **dict.fromkeys(("delete", "deleteMany", "deleteOne", "remove", "destroy", "softDelete", "softRemove"), "D"),
 }
 _METHOD_CALL_RE = re.compile(r"\.\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
@@ -1114,7 +1265,8 @@ def classify_write_ops(line_text: str) -> tuple[str, ...]:
     """
     letters: set[str] = set()
     for m in _METHOD_CALL_RE.finditer(line_text):
-        letter = _OP_LETTER.get(m.group("op"))
+        op = m.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
         if letter is not None:
             letters.add(letter)
     for m in _DOTNET_CALL_RE.finditer(line_text):
@@ -1133,6 +1285,7 @@ _CALL_RECEIVER_RE = re.compile(
 _DOTNET_RECEIVER_RE = re.compile(
     r"(?:(?P<recv>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*)?(?P<op>AddAsync|RemoveRange|Remove)\s*\("
 )
+_CHAINED_CALL_RE = re.compile(r"\)\s*\.\s*(?P<op>[A-Za-z_]\w*)\s*\(")
 _GENERIC_RECEIVERS = frozenset({
     "this", "prisma", "prismaservice", "client", "delegate", "tx", "transaction", "db", "database",
     "repo", "repository", "model", "ctx", "context", "conn", "connection", "session", "knex",
@@ -1191,7 +1344,8 @@ def classify_write_ops_for_table(
     generic: set[str] = set()
     has_table_receiver = False
     for m in _CALL_RECEIVER_RE.finditer(line_text):
-        letter = _OP_LETTER.get(m.group("op"))
+        op = m.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
         if letter is None:
             continue
         receiver = m.group("recv")
@@ -1212,7 +1366,13 @@ def classify_write_ops_for_table(
                 explicit.add(letter)
     head = _HEAD_OP_RE.match(line_text)
     if head is not None:
-        letter = _OP_LETTER.get(head.group("op"))
+        op = head.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
+        if letter is not None:
+            generic.add(letter)
+    for cm in _CHAINED_CALL_RE.finditer(line_text):
+        op = cm.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
         if letter is not None:
             generic.add(letter)
     letters = explicit

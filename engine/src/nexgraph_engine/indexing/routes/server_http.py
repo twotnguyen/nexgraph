@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
+from nexgraph_engine.indexing.routes.lang_go import extract_go_server_routes
 from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_server_routes
 
 _NEST_CONTROLLER_RE = re.compile(r"""@Controller\s*\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)""")
@@ -34,10 +35,6 @@ _PY_FLASK_ROUTE_RE = re.compile(
 )
 _PY_METHODS_ARG_RE = re.compile(r"""methods\s*=\s*[\[\(]([^\]\)]+)[\]\)]""")
 _PY_DEF_RE = re.compile(r"""^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
-
-_GO_ROUTER_RE = re.compile(
-    r"""\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|HandleFunc)\s*\(\s*"([^"\n]+)"(?:\s*,\s*([A-Za-z_][A-Za-z0-9_.]*))?"""
-)
 
 _CS_ROUTE_ATTR_RE = re.compile(r"""\[Route\s*\(\s*"([^"]*)"\s*\)\]""")
 _CS_HTTP_ATTR_RE = re.compile(
@@ -127,16 +124,10 @@ def _extract_python_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
 
 
 def _extract_go_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
-    out: list[HttpRouteHandler] = []
-    for idx, line in enumerate(text.splitlines()):
-        for m in _GO_ROUTER_RE.finditer(line):
-            raw_m = m.group(1)
-            method = "ANY" if raw_m == "HandleFunc" else raw_m.upper()
-            canon = canonicalize_route(method, m.group(2))
-            if canon:
-                hname = m.group(3).rsplit(".", 1)[-1] if m.group(3) else None
-                out.append(HttpRouteHandler(rel_path, idx + 1, canon.method, canon.path, canon.key, hname, "go_http"))
-    return out
+    return [
+        HttpRouteHandler(rel_path, m.line, m.method, m.canon_path, m.route_key, m.handler_name, m.framework)
+        for m in extract_go_server_routes(text)
+    ]
 
 
 def _extract_csharp_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:

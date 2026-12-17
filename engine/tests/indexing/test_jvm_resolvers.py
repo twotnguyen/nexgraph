@@ -301,7 +301,8 @@ public class OrderController {
         # 3. DB Schema & Usage
         db_schema = get_db_schema(store, root)
         assert db_schema["status"] == "ready"
-        assert db_schema["analyzer"]["current"] == 2
+        assert db_schema["analyzer"]["current"] == DB_ANALYZER_REVISION
+        assert DB_ANALYZER_REVISION >= 2
         assert {t["full_name"] for t in db_schema["tables"]} == {"sales.customers", "sales.orders"}
         assert all(t["source"] == "orm" for t in db_schema["tables"])
         assert len(db_schema["relations"]) == 1
@@ -519,7 +520,7 @@ def test_jvm_resolver_unicode_symlink_safety_and_idempotency(tmp_path: Path) -> 
 
 
 def test_jpa_and_room_orm_extraction_and_revision() -> None:
-    assert DB_ANALYZER_REVISION == 2
+    assert DB_ANALYZER_REVISION >= 2
 
     jpa_java = """\
 package com.example.shop;

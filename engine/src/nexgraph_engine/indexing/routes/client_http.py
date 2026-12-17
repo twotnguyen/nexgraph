@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route
+from nexgraph_engine.indexing.routes.lang_go import extract_go_client_calls
 from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_client_calls
 
 _CONST_DEF_RE = re.compile(
@@ -208,6 +209,24 @@ def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[H
                 library=library,
             )
         )
+
+    if language == "go":
+        for gc in extract_go_client_calls(text):
+            key = (gc.line, gc.route_key)
+            if key not in seen:
+                seen.add(key)
+                calls.append(
+                    HttpCallSite(
+                        file=rel_path,
+                        line=gc.line,
+                        method=gc.method,
+                        canon_path=gc.canon_path,
+                        route_key=gc.route_key,
+                        raw_url=gc.raw_url,
+                        library=gc.library,
+                    )
+                )
+        return calls
 
     # 1. fetch(url, { method })
     if language in ("typescript", "javascript"):
