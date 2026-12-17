@@ -25,7 +25,7 @@ from nexgraph_engine.storage.store.models import Edge, Node
 logger = logging.getLogger(__name__)
 
 _HTTP_SCAN_LANGS = frozenset({
-    "typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "php", "swift", "yaml", "json",
+    "typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "php", "swift", "ruby", "yaml", "json",
 })
 _MAX_HTTP_FILE_BYTES = 2 * 1024 * 1024
 
@@ -66,8 +66,12 @@ def _cross_file_controller_index(
         clean_lbl = label.removesuffix("()")
         if kind == NodeKind.CLASS.value:
             by_class.setdefault(clean_lbl, (nid, max(1, start)))
+            if "." in qname:
+                by_class.setdefault(qname, (nid, max(1, start)))
         elif kind == NodeKind.METHOD.value and "." in qname:
-            owner = qname.rsplit(".", 1)[0].rsplit(".", 1)[-1]
+            full_owner = qname.rsplit(".", 1)[0]
+            owner = full_owner.rsplit(".", 1)[-1]
+            by_method.setdefault((full_owner, clean_lbl), (nid, max(1, start)))
             by_method.setdefault((owner, clean_lbl), (nid, max(1, start)))
     return by_method, by_class
 
@@ -146,8 +150,13 @@ def _resolve_server_handler_source(
     lookup_file,
 ) -> tuple[str | None, int]:
     if h.handler_owner:
-        hit = (ctrl_methods.get((h.handler_owner, h.handler_name)) if h.handler_name else None) or ctrl_classes.get(
-            h.handler_owner
+        dotted_owner = h.handler_owner.replace("::", ".")
+        short_owner = dotted_owner.rsplit(".", 1)[-1]
+        hit = (
+            (ctrl_methods.get((dotted_owner, h.handler_name)) if h.handler_name else None)
+            or (ctrl_methods.get((short_owner, h.handler_name)) if h.handler_name else None)
+            or ctrl_classes.get(dotted_owner)
+            or ctrl_classes.get(short_owner)
         )
         if hit is not None:
             return hit

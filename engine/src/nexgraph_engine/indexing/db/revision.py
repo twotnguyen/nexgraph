@@ -10,7 +10,8 @@ Lịch sử:
 - 3: M5b bổ sung bộ trích xuất GORM cho Go (`orm_go.py`) và liên kết DB↔Code `.go` + GORM.
 - 4: M5c bổ sung bộ trích xuất Eloquent & migration Laravel (`orm_php.py`) và liên kết DB↔Code `.php` + Eloquent.
 - 5: M5d bổ sung bộ trích xuất SwiftData/CoreData/Fluent (`orm_swift.py`) và liên kết DB↔Code `.swift` + `.xcdatamodeld`.
+- 6: M5e bổ sung bộ trích xuất ActiveRecord/`db/schema.rb` (`orm_ruby.py`) và liên kết DB↔Code `.rb` + ActiveRecord.
 """
 from __future__ import annotations
 
-DB_ANALYZER_REVISION = 5
+DB_ANALYZER_REVISION = 6

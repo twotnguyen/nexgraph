@@ -926,6 +926,125 @@ def _scan_swift_db_refs(
                 emit(src_id, tid, sub, ev_line, Confidence.INFERRED, score)
 
 
+_RUBY_DEF_RE = re.compile(r"^\s*def\s+(?:self\.)?([A-Za-z_][A-Za-z0-9_?!]*)")
+_RUBY_BLOCK_KW_RE = re.compile(r"^\s*(?:class|module|def|begin|case|while|until|for)\b")
+_RUBY_COND_OPEN_RE = re.compile(r"^\s*(?:if|unless)\b")
+_RUBY_DO_RE = re.compile(r"(?:\s|\))do(?:\s*\|[^|]*\|)?\s*(?:#.*)?$")
+_RUBY_END_RE = re.compile(r"^\s*end\b")
+_RUBY_VAR_BIND_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_])(@?[a-z_][A-Za-z0-9_]*)\s*=\s*([A-Z][A-Za-z0-9_]*)\s*\.\s*"
+    r"(?:find|find_by!?|where|new|create!?|first|last|all|find_or_create_by!?)\b"
+)
+_RUBY_CLS_CALL_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9_]*)\s*\.\s*"
+    r"(find|find_by!?|find_each|where|all|first|last|count|exists\?|joins|includes|eager_load|preload|pluck|select|order|limit|"
+    r"create!?|find_or_create_by!?|insert_all!?|upsert!?|update!?|update_all|destroy!?|destroy_all|delete|delete_all)"
+    r"(?:\s*\(|(?=\s*(?:$|#|;|\.|\)|\]|\})))"
+)
+_RUBY_VAR_CALL_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_.])(@?[a-z_][A-Za-z0-9_]*)\s*\.\s*"
+    r"(save!?|update!?|update_attribute|update_attributes|destroy!?|delete)"
+    r"(?:\s*\(|(?=\s*(?:$|#|;|\)|\]|\}|if\b|unless\b)))"
+)
+_RUBY_MIGRATE_TBL_RE = re.compile(
+    r"^\s*(?:create_table|drop_table|add_column|change_table|add_foreign_key)\s+['\":]([A-Za-z_][A-Za-z0-9_]*)"
+)
+_RUBY_AR_READS = frozenset({
+    "find", "find_by", "find_by!", "find_each", "where", "all", "first", "last",
+    "count", "exists?", "joins", "includes", "eager_load", "preload", "pluck", "select", "order", "limit",
+})
+_RUBY_AR_WRITES = frozenset({
+    "create", "create!", "find_or_create_by", "find_or_create_by!", "insert_all", "insert_all!",
+    "upsert", "upsert!", "update", "update!", "update_all", "update_attribute", "update_attributes",
+    "save", "save!", "destroy", "destroy!", "destroy_all", "delete", "delete_all",
+})
+
+
+def _ruby_func_ranges(lines: Sequence[str]) -> list[tuple[str, int, int]]:
+    ranges: list[tuple[str, int, int]] = []
+    stack: list[tuple[str, str | None, int]] = []
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if _RUBY_END_RE.match(line):
+            if stack:
+                kind, fname, f_start = stack.pop()
+                if kind == "def" and fname is not None:
+                    ranges.append((fname, f_start, idx))
+            continue
+        m_def = _RUBY_DEF_RE.match(line)
+        if m_def:
+            stack.append(("def", m_def.group(1), idx))
+            continue
+        if _RUBY_DO_RE.search(line) or _RUBY_BLOCK_KW_RE.match(line) or _RUBY_COND_OPEN_RE.match(line):
+            stack.append(("other", None, idx))
+    return ranges
+
+
+def _scan_ruby_ar_line(
+    line_text: str,
+    var_models: dict[str, str],
+    index: _TableIndex,
+) -> dict[str, tuple[str, float]]:
+    found: dict[str, tuple[str, float]] = {}
+
+    def _note(refs: Sequence[_TableRef], sub: str, score: float = _ANCHORED_SCORE) -> None:
+        for ref in refs:
+            prev = found.get(ref.tid)
+            if prev is None or (prev[0] == "reads_table" and sub == "writes_table"):
+                found[ref.tid] = (sub, score)
+
+    mm = _RUBY_MIGRATE_TBL_RE.match(line_text)
+    if mm:
+        _note(index.sql.get(mm.group(1).lower(), ()), "migrates_table")
+
+    for cm in _RUBY_CLS_CALL_RE.finditer(line_text):
+        cls_name, op = cm.group(1), cm.group(2)
+        refs, _ = _lookup_accessor(index, cls_name, True)
+        if not refs:
+            continue
+        if op in _RUBY_AR_WRITES:
+            _note(refs, "writes_table")
+        elif op in _RUBY_AR_READS:
+            _note(refs, "reads_table")
+
+    for vm in _RUBY_VAR_CALL_RE.finditer(line_text):
+        vname, op = vm.group(1), vm.group(2)
+        cand = var_models.get(vname) or vname.lstrip("@")
+        refs, _ = _lookup_accessor(index, cand, True)
+        if not refs:
+            continue
+        if op in _RUBY_AR_WRITES:
+            _note(refs, "writes_table")
+
+    return found
+
+
+def _scan_ruby_ar_refs(
+    text: str,
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    lines = text.splitlines()
+    func_ranges = _ruby_func_ranges(lines)
+    var_models: dict[str, str] = {}
+    for vm in _RUBY_VAR_BIND_RE.finditer(text):
+        var_models[vm.group(1)] = vm.group(2)
+
+    for lineno, line_text in enumerate(lines, 1):
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
+            continue
+        found = _scan_ruby_ar_line(line_text, var_models, index)
+        if found:
+            src_id, ev_line = _php_enclosing_span(lineno, spans, func_ranges, fid)
+            for tid, (sub, score) in found.items():
+                emit(src_id, tid, sub, ev_line, Confidence.INFERRED, score)
+
+
 def _scan_file_table_refs(
     root: Path,
     rel_path: str,
@@ -964,6 +1083,8 @@ def _scan_file_table_refs(
         _scan_php_eloquent_refs(text, fid, spans, index, emit)
     elif os.path.splitext(rel_path)[1].lower() == ".swift":
         _scan_swift_db_refs(text, fid, spans, index, emit)
+    elif os.path.splitext(rel_path)[1].lower() == ".rb":
+        _scan_ruby_ar_refs(text, fid, spans, index, emit)
 
 
 def _scan_line_table_refs(
@@ -1560,24 +1681,32 @@ def link_tables_to_code(
 _OP_LETTER: dict[str, str] = {
     **dict.fromkeys(
         (
-            "create", "createinbatches", "createMany", "createManyAndReturn", "insert", "insertOrIgnore",
-            "insertOne", "insertMany", "save", "bulk_create", "firstOrCreate",
+            "create", "create!", "createinbatches", "createMany", "createManyAndReturn", "insert", "insertOrIgnore",
+            "insert_all", "insert_all!", "insertOne", "insertMany", "save", "save!", "bulk_create", "firstOrCreate",
+            "find_or_create_by", "find_or_create_by!",
         ),
         "C",
     ),
     **dict.fromkeys(
         (
-            "update", "updates", "updateOrCreate", "updatecolumn", "updatecolumns",
-            "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update", "restore",
+            "update", "update!", "updates", "updateOrCreate", "updatecolumn", "updatecolumns", "update_all",
+            "update_attribute", "update_attributes",
+            "updateMany", "updateOne", "upsert", "upsert!", "increment", "decrement", "bulk_update", "restore",
         ),
         "U",
     ),
     **dict.fromkeys(
-        ("delete", "deleteMany", "deleteOne", "remove", "destroy", "forceDelete", "softDelete", "softRemove", "truncate"),
+        (
+            "delete", "delete_all", "deleteMany", "deleteOne", "remove", "destroy", "destroy!", "destroy_all",
+            "forceDelete", "softDelete", "softRemove", "truncate",
+        ),
         "D",
     ),
 }
-_METHOD_CALL_RE = re.compile(r"(?:\.|->|::)\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_METHOD_CALL_RE = re.compile(r"(?:\.|->|::)\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*!?)\s*\(")
+_RUBY_PARENLESS_WRITE_RE = re.compile(
+    r"(?P<recv>(?:@)?[A-Za-z_]\w*)\s*\.\s*(?P<op>save!?|destroy!?|destroy_all|delete_all)(?=\s*(?:$|#|;|,|\)|\]|\}|if\b|unless\b))"
+)
 _DOTNET_LETTER: dict[str, str] = {"AddAsync": "C", "Remove": "D", "RemoveRange": "D"}
 _DOTNET_CALL_RE = re.compile(r"\b(?P<op>AddAsync|RemoveRange|Remove)\s*\(")
 
@@ -1604,6 +1733,11 @@ def classify_write_ops(line_text: str) -> tuple[str, ...]:
         letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
         if letter is not None:
             letters.add(letter)
+    for m in _RUBY_PARENLESS_WRITE_RE.finditer(line_text):
+        op = m.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
+        if letter is not None:
+            letters.add(letter)
     for m in _DOTNET_CALL_RE.finditer(line_text):
         letters.add(_DOTNET_LETTER[m.group("op")])
     for pattern in (_SQL_WRITE_RE, _SQL_UPDATE_RE):
@@ -1615,7 +1749,7 @@ def classify_write_ops(line_text: str) -> tuple[str, ...]:
 # F4: cùng một dòng có thể ghi nhiều bảng (`cart.delete(); vendor.create()`); chữ cái phải theo đúng
 # bảng của cạnh REFERENCES. Receiver generic (client/prisma/tx…) không nêu bảng nên tin theo cạnh.
 _CALL_RECEIVER_RE = re.compile(
-    r"(?P<recv>(?:this\s*\.\s*|\$this\s*->\s*|\$)?[A-Za-z_$][\w$]*(?:\s*(?:\.|->|::)\s*[A-Za-z_$][\w$]*)*)\s*(?:\.|->|::)\s*(?P<op>[A-Za-z_]\w*)\s*\("
+    r"(?P<recv>(?:this\s*\.\s*|\$this\s*->\s*|\$|@)?[A-Za-z_$][\w$]*(?:\s*(?:\.|->|::)\s*[A-Za-z_$][\w$]*)*)\s*(?:\.|->|::)\s*(?P<op>[A-Za-z_]\w*!?)\s*\("
 )
 _DOTNET_RECEIVER_RE = re.compile(
     r"(?:(?P<recv>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*)?(?P<op>AddAsync|RemoveRange|Remove)\s*\("
@@ -1695,6 +1829,18 @@ def classify_write_ops_for_table(
         letter = _DOTNET_LETTER[m.group("op")]
         receiver = m.group("recv")
         if receiver is None or _receiver_is_generic(receiver):
+            generic.add(letter)
+        else:
+            has_table_receiver = True
+            if _receiver_matches_table(receiver, table):
+                explicit.add(letter)
+    for m in _RUBY_PARENLESS_WRITE_RE.finditer(line_text):
+        op = m.group("op")
+        letter = _OP_LETTER.get(op) or _OP_LETTER.get(op.lower())
+        if letter is None:
+            continue
+        receiver = m.group("recv")
+        if _receiver_is_generic(receiver):
             generic.add(letter)
         else:
             has_table_receiver = True

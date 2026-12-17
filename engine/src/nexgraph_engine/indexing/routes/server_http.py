@@ -14,6 +14,7 @@ from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicaliz
 from nexgraph_engine.indexing.routes.lang_go import extract_go_server_routes
 from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_server_routes
 from nexgraph_engine.indexing.routes.lang_php import extract_php_server_routes
+from nexgraph_engine.indexing.routes.lang_ruby import extract_ruby_server_routes
 from nexgraph_engine.indexing.routes.lang_swift import extract_swift_server_routes
 
 _NEST_CONTROLLER_RE = re.compile(r"""@Controller\s*\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)""")
@@ -200,6 +201,22 @@ def _extract_swift_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
     ]
 
 
+def _extract_ruby_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    return [
+        HttpRouteHandler(
+            rel_path,
+            m.line,
+            m.method,
+            m.canon_path,
+            m.route_key,
+            m.handler_name,
+            m.framework,
+            handler_owner=m.handler_owner,
+        )
+        for m in extract_ruby_server_routes(rel_path, text)
+    ]
+
+
 def _extract_openapi_routes(rel_path: str, text: str, language: str) -> list[HttpRouteHandler]:
     if "openapi" not in text.lower() and "swagger" not in text.lower():
         return []
@@ -265,6 +282,8 @@ def extract_server_http_routes(rel_path: str, text: str, language: str) -> list[
         return _extract_php_routes(rel_path, text)
     if language == "swift":
         return _extract_swift_routes(rel_path, text)
+    if language == "ruby":
+        return _extract_ruby_routes(rel_path, text)
     if language in ("yaml", "json"):
         return _extract_openapi_routes(rel_path, text, language)
     return []
