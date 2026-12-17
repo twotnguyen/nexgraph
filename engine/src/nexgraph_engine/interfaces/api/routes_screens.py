@@ -1,0 +1,80 @@
+"""API HTTP cho góc nhìn M3: Màn hình & Giao diện (`/screens`, `/screens/components`, `/screens/state`, `/screens/journeys`)."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, Literal
+
+from fastapi import APIRouter, Query, Request
+
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.screens.builder import (
+    component_tree,
+    list_screens,
+    state_management,
+    user_journeys,
+)
+from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
+from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.projects import ProjectInfo
+
+router = APIRouter(prefix="/v1/projects/{project_id}")
+
+
+def _keep_file_for_request(
+    request: Request,
+    store: GraphStore,
+    info: ProjectInfo,
+) -> Callable[[str], bool] | None:
+    return SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
+
+
+@router.get("/screens")
+def project_screens(
+    project_id: str,
+    request: Request,
+    lang: Literal["vi", "en"] = Query("vi"),
+) -> dict[str, Any]:
+    """Storyboard các màn hình UI, route path, params, API gọi, state sử dụng và cạnh điều hướng."""
+    with open_store(request, project_id) as (store, info):
+        keep = _keep_file_for_request(request, store, info)
+        payload = list_screens(store, info.path, keep_file=keep, lang=lang)
+        return model_payload(request, store, info, payload)
+
+
+@router.get("/screens/components")
+def project_screen_components(
+    project_id: str,
+    request: Request,
+    lang: Literal["vi", "en"] = Query("vi"),
+) -> dict[str, Any]:
+    """Cây Component / Widget phân cấp kèm props, số lần sử dụng và kích thước LOC."""
+    with open_store(request, project_id) as (store, info):
+        keep = _keep_file_for_request(request, store, info)
+        payload = component_tree(store, info.path, keep_file=keep, lang=lang)
+        return model_payload(request, store, info, payload)
+
+
+@router.get("/screens/state")
+def project_screen_state(
+    project_id: str,
+    request: Request,
+    lang: Literal["vi", "en"] = Query("vi"),
+) -> dict[str, Any]:
+    """Phát hiện Store/BLoC/Provider/Slice, ánh xạ readers/writers và chuỗi luồng sự kiện UI."""
+    with open_store(request, project_id) as (store, info):
+        keep = _keep_file_for_request(request, store, info)
+        payload = state_management(store, info.path, keep_file=keep, lang=lang)
+        return model_payload(request, store, info, payload)
+
+
+@router.get("/screens/journeys")
+def project_screen_journeys(
+    project_id: str,
+    request: Request,
+    lang: Literal["vi", "en"] = Query("vi"),
+) -> dict[str, Any]:
+    """Hành trình người dùng end-to-end từ Screen -> Navigate -> API -> Handler -> DB Table."""
+    with open_store(request, project_id) as (store, info):
+        keep = _keep_file_for_request(request, store, info)
+        payload = user_journeys(store, info.path, keep_file=keep, lang=lang)
+        return model_payload(request, store, info, payload)

@@ -38,6 +38,7 @@ from nexgraph_engine.analysis.routes.catalog import (
     list_routes as list_routes_catalog,
     route_sequence as build_route_sequence,
 )
+from nexgraph_engine.analysis.screens.builder import list_screens as list_screens_view
 from nexgraph_engine.analysis.stack.analyzer import build_tech_stack
 from nexgraph_engine.analysis.verify.runner import run_verify
 from nexgraph_engine.core.errors import ApiError
@@ -616,6 +617,36 @@ def _register_stack_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("tech_stack", work)
 
 
+def _register_screen_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def list_screens(lang: Literal["vi", "en"] = "vi") -> dict:
+        """Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng và cạnh điều hướng giữa các màn hình."""
+        def work() -> dict:
+            try:
+                conn = open_graph_db(rt.graph_db, read_only=True)
+            except (sqlite3.Error, OSError) as exc:
+                raise ToolError(f"Không mở được dữ liệu đồ thị: {exc}") from exc
+            try:
+                store = GraphStore(conn)
+                if not store.has_published_graph():
+                    raise ToolError("Dự án chưa được lập chỉ mục xong")
+                policy = SourcePolicy(rt.root, store.last_exclude())
+                result = list_screens_view(
+                    store,
+                    rt.root,
+                    keep_file=policy.allows,
+                    lang=lang,
+                )
+                rt.guard_state["consulted"] = True
+                return result
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
+            finally:
+                conn.close()
+
+        return await offload("list_screens", work)
+
+
 def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=WRITES_MEMORY)
     async def remember(kind: Literal["lesson", "decision", "incident", "owner"], text: str,
@@ -737,6 +768,7 @@ def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_summary_and_flow_tools(mcp, rt)
     _register_route_tools(mcp, rt)
     _register_stack_tools(mcp, rt)
+    _register_screen_tools(mcp, rt)
     _register_memory_and_pr_tools(mcp, rt)
 
 

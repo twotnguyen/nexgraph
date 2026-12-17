@@ -16,6 +16,7 @@ from pathlib import Path
 
 from nexgraph_engine.core.ids import node_id
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
+from nexgraph_engine.indexing.cross_layer.ui_navigation_resolver import resolve_ui_navigation
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -23,7 +24,16 @@ from nexgraph_engine.storage.store.models import Edge, Node
 
 logger = logging.getLogger(__name__)
 
-_SCAN_LANGS = frozenset({"typescript", "javascript", "python", "dart"})
+_SCAN_LANGS = frozenset({
+    "typescript",
+    "javascript",
+    "python",
+    "dart",
+    "vue",
+    "kotlin",
+    "java",
+    "swift",
+})
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 
 # --- NestJS ---
@@ -700,42 +710,43 @@ def link_framework_patterns(
         if str(r[1]) in _SCAN_LANGS and "://" not in str(r[0]) and str(r[0]) != "<external>"
     ]
     _clear_previous_framework_links(store)
-    if not files:
-        return 0
+    added_edges = 0
+    if files:
+        by_file, by_name = _load_symbol_index(store)
+        existing_route_ids = {
+            str(r[0]) for r in store.conn.execute("SELECT id_nut FROM nut WHERE loai_nut = 'route'")
+        }
+        new_nodes: list[Node] = []
+        edges: list[Edge] = []
 
-    by_file, by_name = _load_symbol_index(store)
-    existing_route_ids = {
-        str(r[0]) for r in store.conn.execute("SELECT id_nut FROM nut WHERE loai_nut = 'route'")
-    }
-    new_nodes: list[Node] = []
-    edges: list[Edge] = []
-
-    for rel, lang in files:
-        text = _read_text_safe(root / rel)
-        if not text:
-            continue
-        file_entry = by_file.get(rel, (None, []))
-        if lang in ("typescript", "javascript"):
-            _extract_nestjs(rel, text, file_entry, by_name, edges)
-            _extract_express(rel, text, file_entry, by_name, edges)
-            _extract_nextjs(rel, text, file_entry, new_nodes, existing_route_ids, edges)
-        elif lang == "python":
-            _extract_fastapi(rel, text, file_entry, by_name, edges)
-        elif lang == "dart":
-            _extract_flutter(rel, text, file_entry, by_name, new_nodes, existing_route_ids, edges)
-
-    if new_nodes:
-        store.add_nodes(new_nodes)
-    if edges:
-        # Khử trùng lặp tất định theo khóa (source, target, type, subtype, line)
-        deduped: list[Edge] = []
-        seen_keys: set[tuple[str, str, str, str | None, int | None]] = set()
-        for e in edges:
-            key = (e.source, e.target, e.type.value, e.subtype, e.line)
-            if key in seen_keys:
+        for rel, lang in files:
+            text = _read_text_safe(root / rel)
+            if not text:
                 continue
-            seen_keys.add(key)
-            deduped.append(e)
-        store.add_edges(deduped)
-        return len(deduped)
-    return 0
+            file_entry = by_file.get(rel, (None, []))
+            if lang in ("typescript", "javascript"):
+                _extract_nestjs(rel, text, file_entry, by_name, edges)
+                _extract_express(rel, text, file_entry, by_name, edges)
+                _extract_nextjs(rel, text, file_entry, new_nodes, existing_route_ids, edges)
+            elif lang == "python":
+                _extract_fastapi(rel, text, file_entry, by_name, edges)
+            elif lang == "dart":
+                _extract_flutter(rel, text, file_entry, by_name, new_nodes, existing_route_ids, edges)
+
+        if new_nodes:
+            store.add_nodes(new_nodes)
+        if edges:
+            # Khử trùng lặp tất định theo khóa (source, target, type, subtype, line)
+            deduped: list[Edge] = []
+            seen_keys: set[tuple[str, str, str, str | None, int | None]] = set()
+            for e in edges:
+                key = (e.source, e.target, e.type.value, e.subtype, e.line)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                deduped.append(e)
+            store.add_edges(deduped)
+            added_edges = len(deduped)
+
+    ui_edges = resolve_ui_navigation(store, root)
+    return added_edges + ui_edges
