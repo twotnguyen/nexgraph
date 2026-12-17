@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -226,6 +226,8 @@ describe('pinNexDiagram & PINNED_NEX_PAGE_RE', () => {
   it('rơi về app_dir khi ghi <root>/.nexgraph gặp EACCES/EROFS', async () => {
     const root = mkTmp('ng-pin-eacces-root-')
     const dataDir = mkTmp('ng-pin-eacces-data-')
+    // macOS: tmpdir `/var/...` là symlink tới `/private/var/...`; mã thật gọi realpath trước mkdir.
+    const realRoot = realpathSync(root)
     const eacces = Object.assign(new Error('permission denied'), { code: 'EACCES' })
 
     vi.doMock('node:fs/promises', async (importOriginal) => {
@@ -233,7 +235,7 @@ describe('pinNexDiagram & PINNED_NEX_PAGE_RE', () => {
       return {
         ...actual,
         mkdir: async (target: Parameters<typeof actual.mkdir>[0], opts?: Parameters<typeof actual.mkdir>[1]) => {
-          if (typeof target === 'string' && target.startsWith(root)) throw eacces
+          if (typeof target === 'string' && (target.startsWith(root) || target.startsWith(realRoot))) throw eacces
           return actual.mkdir(target, opts)
         }
       }
