@@ -672,10 +672,17 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c = open_app_db(tmp_path / "app.db")
     try:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 5
+        assert c.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         triggers = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
-        assert tables == {"du_an_da_mo", "ai_theo_du_an", "chu_thich_db"}
+        assert tables == {
+            "du_an_da_mo",
+            "ai_theo_du_an",
+            "chu_thich_db",
+            "tuy_chon_the",
+            "bao_cao_ghim",
+            "tien_do_hoc",
+        }
         assert triggers == set()
         pid = "1" * 36
         c.execute("INSERT INTO du_an_da_mo VALUES (?, '/p', 'p', 'thu_muc_app', 0, 0)", (pid,))
@@ -688,7 +695,7 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
     finally:
         c.close()
 
-    # Nâng cấp v2 → v3 → v4 (CSDL cũ có 6 bảng chết, chưa có ai_theo_du_an).
+    # Nâng cấp v2 → v3 → v4 → v5 → v6 (CSDL cũ có 6 bảng chết, chưa có ai_theo_du_an).
     v2_path = tmp_path / "v2.db"
     c2 = sqlite3.connect(v2_path)
     c2.executescript(
@@ -744,11 +751,14 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
 
     c4 = open_app_db(v2_path)
     try:
-        assert c4.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert c4.execute("PRAGMA user_version").fetchone()[0] == 6
         assert {r[0] for r in c4.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
             "du_an_da_mo",
             "ai_theo_du_an",
             "chu_thich_db",
+            "tuy_chon_the",
+            "bao_cao_ghim",
+            "tien_do_hoc",
         }
         assert c4.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall() == []
         assert [tuple(r) for r in c4.execute("SELECT ma_du_an, duong_dan_tuyet_doi FROM du_an_da_mo")] == [(pid, "/q")]
@@ -757,6 +767,74 @@ def test_app_v4_only_active_tables_and_upgrades_from_v2_and_v3(tmp_path):
         assert c4.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
         c4.close()
+
+
+def test_app_v5_upgrades_to_v6_idempotently_and_matches_fresh(tmp_path):
+    from nexgraph_engine.core.schema.db import APP_SCHEMA_VERSION, _migrate_app_5_to_6
+
+    v5_path = tmp_path / "app_v5.db"
+    pid = "2" * 36
+    c5 = sqlite3.connect(v5_path)
+    c5.executescript(
+        """
+        PRAGMA foreign_keys = ON;
+        PRAGMA user_version = 5;
+        CREATE TABLE du_an_da_mo (
+            ma_du_an            TEXT    NOT NULL PRIMARY KEY CHECK (length(ma_du_an) = 36),
+            duong_dan_tuyet_doi TEXT    NOT NULL UNIQUE CHECK (length(duong_dan_tuyet_doi) <= 2048
+                                    AND (duong_dan_tuyet_doi GLOB '/*'
+                                         OR duong_dan_tuyet_doi GLOB '[A-Za-z]:[/\\]*'
+                                         OR duong_dan_tuyet_doi GLOB '[\\][\\]*')),
+            ten                 TEXT    NOT NULL CHECK (length(ten) BETWEEN 1 AND 255),
+            noi_luu             TEXT    NOT NULL CHECK (noi_luu IN ('trong_du_an', 'thu_muc_app')),
+            mo_lan_cuoi         INTEGER NOT NULL,
+            da_go               INTEGER NOT NULL DEFAULT 0 CHECK (da_go IN (0, 1))
+        );
+        CREATE TABLE ai_theo_du_an (
+            ma_du_an     TEXT    NOT NULL PRIMARY KEY REFERENCES du_an_da_mo (ma_du_an) ON DELETE CASCADE,
+            bat          INTEGER NOT NULL DEFAULT 0 CHECK (bat IN (0, 1)),
+            kieu_ket_noi TEXT    CHECK (kieu_ket_noi IS NULL OR kieu_ket_noi IN ('direct', 'app')),
+            ten_model    TEXT    CHECK (ten_model IS NULL OR length(ten_model) <= 200)
+        );
+        CREATE TABLE chu_thich_db (
+            ma_du_an     TEXT    NOT NULL CHECK (length(ma_du_an) = 36),
+            loai         TEXT    NOT NULL CHECK (loai IN ('column_desc', 'table_desc', 'relation_label', 'dfd_label', 'dfd_actor')),
+            khoa         TEXT    NOT NULL CHECK (length(trim(khoa)) BETWEEN 1 AND 512),
+            gia_tri      TEXT    NOT NULL CHECK (length(trim(gia_tri)) BETWEEN 1 AND 2000),
+            cap_nhat_luc INTEGER NOT NULL,
+            PRIMARY KEY (ma_du_an, loai, khoa)
+        );
+        """
+    )
+    c5.execute("INSERT INTO du_an_da_mo VALUES (?, '/repo/v5', 'v5', 'trong_du_an', 100, 0)", (pid,))
+    c5.execute("INSERT INTO chu_thich_db VALUES (?, 'table_desc', 'public.users', 'Người dùng', 100)", (pid,))
+    c5.commit()
+    c5.close()
+
+    c6 = open_app_db(v5_path)
+    fresh = open_app_db(tmp_path / "fresh_v6.db")
+    try:
+        assert c6.execute("PRAGMA user_version").fetchone()[0] == APP_SCHEMA_VERSION == 6
+        assert c6.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert c6.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert [tuple(r) for r in c6.execute("SELECT ma_du_an, gia_tri FROM chu_thich_db")] == [(pid, "Người dùng")]
+
+        def schema_shape(c):
+            tables = sorted(
+                r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            )
+            indexes = sorted(
+                r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+            )
+            return {t: [tuple(r)[1:] for r in c.execute(f"PRAGMA table_info({t})")] for t in tables}, indexes
+
+        assert schema_shape(c6) == schema_shape(fresh)
+        # Luỹ đẳng khi gọi lại
+        _migrate_app_5_to_6(c6)
+        assert c6.execute("PRAGMA user_version").fetchone()[0] == 6
+    finally:
+        c6.close()
+        fresh.close()
 
 
 def test_global_db_created_at_v1_and_matches_script(tmp_path):

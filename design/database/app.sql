@@ -1,9 +1,9 @@
 -- NexGraph: CSDL cá nhân (thư mục dữ liệu của ứng dụng, app.db).
--- Lược đồ v4: chỉ giữ 2 bảng đang dùng thật (du_an_da_mo, ai_theo_du_an).
+-- Lược đồ v6: 6 bảng (du_an_da_mo, ai_theo_du_an, chu_thich_db, tuy_chon_the, bao_cao_ghim, tien_do_hoc).
 -- Mỗi kết nối phải chạy: PRAGMA foreign_keys = ON;
 -- Khóa API / OAuth token KHÔNG nằm trong CSDL này (Electron giữ trong kho khóa hệ điều hành).
 
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 
 -- 1. DU_AN_DA_MO ----------------------------------------------------------
 CREATE TABLE du_an_da_mo (
@@ -38,4 +38,37 @@ CREATE TABLE chu_thich_db (
     gia_tri      TEXT    NOT NULL CHECK (length(trim(gia_tri)) BETWEEN 1 AND 2000),
     cap_nhat_luc INTEGER NOT NULL,
     PRIMARY KEY (ma_du_an, loai, khoa)
+);
+
+-- 4. TUY_CHON_THE (v6) ----------------------------------------------------
+-- Thứ tự, ghim và ẩn thẻ workspace theo dự án hoặc cấu hình mặc định ('__default__').
+-- Không có khoá ngoại tới du_an_da_mo để giữ cấu hình khi gỡ rồi mở lại dự án.
+CREATE TABLE tuy_chon_the (
+    ma_du_an      TEXT    NOT NULL PRIMARY KEY CHECK (ma_du_an = '__default__' OR length(ma_du_an) = 36),
+    cau_hinh_json TEXT    NOT NULL CHECK (json_valid(cau_hinh_json) AND json_type(cau_hinh_json) = 'array'),
+    cap_nhat_luc  INTEGER NOT NULL CHECK (cap_nhat_luc >= 0)
+);
+
+-- 5. BAO_CAO_GHIM (v6) ----------------------------------------------------
+-- Các lát cắt view người dùng "Ghim vào Báo cáo" để tổng hợp xuất HTML/DOCX/PDF.
+CREATE TABLE bao_cao_ghim (
+    id           INTEGER PRIMARY KEY,
+    ma_du_an     TEXT    NOT NULL CHECK (length(ma_du_an) = 36),
+    view_id      TEXT    NOT NULL CHECK (length(trim(view_id)) BETWEEN 1 AND 64),
+    tieu_de      TEXT    NOT NULL CHECK (length(trim(tieu_de)) BETWEEN 1 AND 255),
+    loai         TEXT    NOT NULL CHECK (loai IN ('summary', 'table', 'diagram', 'metrics', 'evidence')),
+    du_lieu_json TEXT    NOT NULL CHECK (json_valid(du_lieu_json)),
+    tao_luc      INTEGER NOT NULL CHECK (tao_luc >= 0)
+);
+CREATE INDEX idx_bao_cao_ghim_du_an ON bao_cao_ghim (ma_du_an, tao_luc DESC);
+
+-- 6. TIEN_DO_HOC (v6) -----------------------------------------------------
+-- Tiến độ học dự án và điểm quiz theo từng chặng (M4), không mất khi lập chỉ mục lại.
+CREATE TABLE tien_do_hoc (
+    ma_du_an     TEXT    NOT NULL CHECK (length(ma_du_an) = 36),
+    chang_id     TEXT    NOT NULL CHECK (length(trim(chang_id)) BETWEEN 1 AND 128),
+    trang_thai   TEXT    NOT NULL CHECK (trang_thai IN ('chua_hoc', 'dang_hoc', 'da_hieu')),
+    diem_quiz    INTEGER CHECK (diem_quiz IS NULL OR diem_quiz BETWEEN 0 AND 100),
+    cap_nhat_luc INTEGER NOT NULL CHECK (cap_nhat_luc >= 0),
+    PRIMARY KEY (ma_du_an, chang_id)
 );

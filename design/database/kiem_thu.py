@@ -549,16 +549,23 @@ def kiem_thu_do_thi():
     con.close()
 
 
-# ------------------------------------------------------------ CSDL cá nhân (app.sql v4)
+# ------------------------------------------------------------ CSDL cá nhân (app.sql v6)
 def kiem_thu_ca_nhan():
     P = "Cá nhân"
     con = mo("app.sql")
-    duong(P, "app.sql đặt PRAGMA user_version = 5",
-          con.execute("PRAGMA user_version").fetchone()[0] == 5)
+    duong(P, "app.sql đặt PRAGMA user_version = 6",
+          con.execute("PRAGMA user_version").fetchone()[0] == 6)
     tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
     triggers = {r[0] for r in con.execute("select name from sqlite_master where type='trigger'")}
-    duong(P, "app.sql v5 có đúng 3 bảng (du_an_da_mo, ai_theo_du_an, chu_thich_db) và 0 trigger chết",
-          tables == {"du_an_da_mo", "ai_theo_du_an", "chu_thich_db"} and triggers == set(),
+    duong(P, "app.sql v6 có đúng 6 bảng và 0 trigger chết",
+          tables == {
+              "du_an_da_mo",
+              "ai_theo_du_an",
+              "chu_thich_db",
+              "tuy_chon_the",
+              "bao_cao_ghim",
+              "tien_do_hoc",
+          } and triggers == set(),
           f"tables={sorted(tables)}, triggers={sorted(triggers)}")
 
     ma_da = str(uuid.uuid4())
@@ -585,10 +592,34 @@ def kiem_thu_ca_nhan():
                " (?, 'table_desc', 't', 'a', 1), (?, 'relation_label', 'r', 'a', 1), (?, 'dfd_label', 'p', 'a', 1),"
                " (?, 'dfd_actor', 'a', 'a', 1)", (ma_da, ma_da, ma_da, ma_da))
 
+    # v6: tuy_chon_the, bao_cao_ghim, tien_do_hoc
+    chen(con, "tuy_chon_the", ma_du_an=ma_da,
+         cau_hinh_json='[{"id":"arch","pinned":true,"hidden":false,"order":0}]', cap_nhat_luc=1700000000000)
+    duong_chay(P, "v6 tuy_chon_the nhận '__default__'", con,
+               "insert into tuy_chon_the (ma_du_an, cau_hinh_json, cap_nhat_luc) values ('__default__', '[]', 0)")
+    chen(con, "bao_cao_ghim", ma_du_an=ma_da, view_id="api", tieu_de="Danh mục API",
+         loai="table", du_lieu_json='{"rows":[]}', tao_luc=1700000000001)
+    duong_chay(P, "v6 bao_cao_ghim nhận đủ 5 loại", con,
+               "insert into bao_cao_ghim (ma_du_an, view_id, tieu_de, loai, du_lieu_json, tao_luc) values"
+               " (?, 'overview', 'Tóm tắt', 'summary', '{}', 1),"
+               " (?, 'c4', 'Sơ đồ C4', 'diagram', '{}', 2),"
+               " (?, 'stack', 'Số liệu', 'metrics', '{}', 3),"
+               " (?, 'db', 'Bằng chứng', 'evidence', '{}', 4)", (ma_da, ma_da, ma_da, ma_da))
+    chen(con, "tien_do_hoc", ma_du_an=ma_da, chang_id="stage-1", trang_thai="dang_hoc",
+         diem_quiz=80, cap_nhat_luc=1700000000002)
+    duong_chay(P, "v6 tien_do_hoc nhận đủ 3 trạng thái và điểm NULL/0/100", con,
+               "insert into tien_do_hoc (ma_du_an, chang_id, trang_thai, diem_quiz, cap_nhat_luc) values"
+               " (?, 'stage-0', 'chua_hoc', NULL, 0),"
+               " (?, 'stage-2', 'da_hieu', 100, 1),"
+               " (?, 'stage-3', 'da_hieu', 0, 2)", (ma_da, ma_da, ma_da))
+
     con.execute("savepoint s")
     con.execute("delete from du_an_da_mo where ma_du_an=?", (ma_da,))
-    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an",
-          con.execute("select count(*) from ai_theo_du_an").fetchone()[0] == 0)
+    duong(P, "Xóa du_an_da_mo xóa dây chuyền ai_theo_du_an nhưng giữ tuy_chon_the, bao_cao_ghim, tien_do_hoc",
+          con.execute("select count(*) from ai_theo_du_an").fetchone()[0] == 0
+          and con.execute("select count(*) from tuy_chon_the where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from bao_cao_ghim where ma_du_an=?", (ma_da,)).fetchone()[0] == 1
+          and con.execute("select count(*) from tien_do_hoc where ma_du_an=?", (ma_da,)).fetchone()[0] == 1)
     con.execute("rollback to s"); con.execute("release s")
 
     ins = lambda b, d: ("insert into %s (%s) values (%s)" % (b, ",".join(d), ",".join("?" * len(d))), tuple(d.values()))
@@ -610,6 +641,27 @@ def kiem_thu_ca_nhan():
         ("v5 chu_thich_db gia_tri rỗng", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="table_desc", khoa="public.Order", gia_tri="", cap_nhat_luc=1)), CHECK),
         ("v5 chu_thich_db gia_tri quá 2000 ký tự", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="table_desc", khoa="public.Order", gia_tri="a" * 2001, cap_nhat_luc=1)), CHECK),
         ("v5 chu_thich_db trùng khoá", *ins("chu_thich_db", D(ma_du_an=ma_da, loai="column_desc", khoa="public.Order.status", gia_tri="b", cap_nhat_luc=2)), UNIQUE),
+        ("v6 tuy_chon_the ma_du_an không hợp lệ", *ins("tuy_chon_the", D(ma_du_an="bad", cau_hinh_json="[]", cap_nhat_luc=1)), CHECK),
+        ("v6 tuy_chon_the cau_hinh_json JSON lỗi", *ins("tuy_chon_the", D(ma_du_an=str(uuid.uuid4()), cau_hinh_json="[bad", cap_nhat_luc=1)), CHECK),
+        ("v6 tuy_chon_the cau_hinh_json không phải mảng", *ins("tuy_chon_the", D(ma_du_an=str(uuid.uuid4()), cau_hinh_json="{}", cap_nhat_luc=1)), CHECK),
+        ("v6 tuy_chon_the cap_nhat_luc âm", *ins("tuy_chon_the", D(ma_du_an=str(uuid.uuid4()), cau_hinh_json="[]", cap_nhat_luc=-1)), CHECK),
+        ("v6 tuy_chon_the trùng ma_du_an", *ins("tuy_chon_the", D(ma_du_an=ma_da, cau_hinh_json="[]", cap_nhat_luc=2)), UNIQUE),
+        ("v6 bao_cao_ghim ma_du_an sai độ dài", *ins("bao_cao_ghim", D(ma_du_an="__default__", view_id="api", tieu_de="T", loai="table", du_lieu_json="{}", tao_luc=1)), CHECK),
+        ("v6 bao_cao_ghim view_id toàn khoảng trắng", *ins("bao_cao_ghim", D(ma_du_an=ma_da, view_id="   ", tieu_de="T", loai="table", du_lieu_json="{}", tao_luc=1)), CHECK),
+        ("v6 bao_cao_ghim view_id quá 64 ký tự", *ins("bao_cao_ghim", D(ma_du_an=ma_da, view_id="v" * 65, tieu_de="T", loai="table", du_lieu_json="{}", tao_luc=1)), CHECK),
+        ("v6 bao_cao_ghim tieu_de toàn khoảng trắng", *ins("bao_cao_ghim", D(ma_du_an=ma_da, view_id="api", tieu_de="  ", loai="table", du_lieu_json="{}", tao_luc=1)), CHECK),
+        ("v6 bao_cao_ghim tieu_de quá 255 ký tự", *ins("bao_cao_ghim", D(ma_du_an=ma_da, view_id="api", tieu_de="t" * 256, loai="table", du_lieu_json="{}", tao_luc=1)), CHECK),
+        ("v6 bao_cao_ghim loai không hợp lệ", *ins("bao_cao_ghim", D(ma_du_an=ma_da, view_id="api", tieu_de="T", loai="chart", du_lieu_json="{}", tao_luc=1)), CHECK),
+        ("v6 bao_cao_ghim du_lieu_json JSON lỗi", *ins("bao_cao_ghim", D(ma_du_an=ma_da, view_id="api", tieu_de="T", loai="table", du_lieu_json="{bad", tao_luc=1)), CHECK),
+        ("v6 bao_cao_ghim tao_luc âm", *ins("bao_cao_ghim", D(ma_du_an=ma_da, view_id="api", tieu_de="T", loai="table", du_lieu_json="{}", tao_luc=-1)), CHECK),
+        ("v6 tien_do_hoc ma_du_an sai độ dài", *ins("tien_do_hoc", D(ma_du_an="short", chang_id="s1", trang_thai="chua_hoc", cap_nhat_luc=1)), CHECK),
+        ("v6 tien_do_hoc chang_id rỗng", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="  ", trang_thai="chua_hoc", cap_nhat_luc=1)), CHECK),
+        ("v6 tien_do_hoc chang_id quá 128 ký tự", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="c" * 129, trang_thai="chua_hoc", cap_nhat_luc=1)), CHECK),
+        ("v6 tien_do_hoc trang_thai không hợp lệ", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="bo_qua", cap_nhat_luc=1)), CHECK),
+        ("v6 tien_do_hoc diem_quiz âm", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="da_hieu", diem_quiz=-1, cap_nhat_luc=1)), CHECK),
+        ("v6 tien_do_hoc diem_quiz quá 100", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="da_hieu", diem_quiz=101, cap_nhat_luc=1)), CHECK),
+        ("v6 tien_do_hoc cap_nhat_luc âm", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="s2", trang_thai="chua_hoc", cap_nhat_luc=-1)), CHECK),
+        ("v6 tien_do_hoc trùng (ma_du_an, chang_id)", *ins("tien_do_hoc", D(ma_du_an=ma_da, chang_id="stage-1", trang_thai="da_hieu", cap_nhat_luc=2)), UNIQUE),
     ]
     for ten, sql, tham_so, mong in ca:
         am(P, ten, con, sql, tham_so, mong)

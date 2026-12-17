@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 GRAPH_SCHEMA_VERSION = 11
-APP_SCHEMA_VERSION = 5
+APP_SCHEMA_VERSION = 6
 GLOBAL_SCHEMA_VERSION = 2  # <data_dir>/global.db (W8 + W2.6 HTTP_CALLS)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
 
@@ -98,6 +98,9 @@ def _has_table(conn: sqlite3.Connection, name: str) -> bool:
 
 def _run_migration_step(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"], v: int) -> None:
     prefix = {"app": "migrate_app", "global": "migrate_global"}.get(sql_name, "migrate")
+    if sql_name == "app" and v == 5:
+        _migrate_app_5_to_6(conn)
+        return
     if sql_name == "graph" and v == 5:
         _widen_node_kinds(conn)
         _add_config_column(conn)
@@ -283,6 +286,37 @@ def _add_v11_schema(conn: sqlite3.Connection) -> None:
     if du_an_cols:
         conn.execute("UPDATE du_an SET phien_ban_schema = 11")
     conn.execute("PRAGMA user_version = 11")
+
+
+def _migrate_app_5_to_6(conn: sqlite3.Connection) -> None:
+    """v5 → v6 (luỹ đẳng): thêm bảng tuỳ chọn thẻ (`tuy_chon_the`), báo cáo ghim (`bao_cao_ghim`) và tiến độ học (`tien_do_hoc`)."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS tuy_chon_the ("
+        "ma_du_an TEXT NOT NULL PRIMARY KEY CHECK (ma_du_an = '__default__' OR length(ma_du_an) = 36), "
+        "cau_hinh_json TEXT NOT NULL CHECK (json_valid(cau_hinh_json) AND json_type(cau_hinh_json) = 'array'), "
+        "cap_nhat_luc INTEGER NOT NULL CHECK (cap_nhat_luc >= 0))"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS bao_cao_ghim ("
+        "id INTEGER PRIMARY KEY, "
+        "ma_du_an TEXT NOT NULL CHECK (length(ma_du_an) = 36), "
+        "view_id TEXT NOT NULL CHECK (length(trim(view_id)) BETWEEN 1 AND 64), "
+        "tieu_de TEXT NOT NULL CHECK (length(trim(tieu_de)) BETWEEN 1 AND 255), "
+        "loai TEXT NOT NULL CHECK (loai IN ('summary', 'table', 'diagram', 'metrics', 'evidence')), "
+        "du_lieu_json TEXT NOT NULL CHECK (json_valid(du_lieu_json)), "
+        "tao_luc INTEGER NOT NULL CHECK (tao_luc >= 0))"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bao_cao_ghim_du_an ON bao_cao_ghim (ma_du_an, tao_luc DESC)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS tien_do_hoc ("
+        "ma_du_an TEXT NOT NULL CHECK (length(ma_du_an) = 36), "
+        "chang_id TEXT NOT NULL CHECK (length(trim(chang_id)) BETWEEN 1 AND 128), "
+        "trang_thai TEXT NOT NULL CHECK (trang_thai IN ('chua_hoc', 'dang_hoc', 'da_hieu')), "
+        "diem_quiz INTEGER CHECK (diem_quiz IS NULL OR diem_quiz BETWEEN 0 AND 100), "
+        "cap_nhat_luc INTEGER NOT NULL CHECK (cap_nhat_luc >= 0), "
+        "PRIMARY KEY (ma_du_an, chang_id))"
+    )
+    conn.execute("PRAGMA user_version = 6")
 
 
 def _create_schema(conn: sqlite3.Connection, sql_name: Literal["graph", "app", "global"]) -> None:
