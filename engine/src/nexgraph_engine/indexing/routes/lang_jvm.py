@@ -151,6 +151,21 @@ def _annotation_precedes_class(lines: list[str], start_idx: int) -> bool:
     return False
 
 
+def _inside_string_literal(line: str, pos: int) -> bool:
+    """`True` khi vị trí `pos` nằm trong chuỗi `"..."` chưa đóng (bỏ qua `\\"` đã escape)."""
+    in_str = False
+    i = 0
+    while i < pos:
+        ch = line[i]
+        if ch == "\\" and in_str:
+            i += 2
+            continue
+        if ch == '"':
+            in_str = not in_str
+        i += 1
+    return in_str
+
+
 def _extract_spring_routes(text: str, language: str) -> list[JvmRouteMatch]:
     if "Mapping" not in text and "@RestController" not in text and "@Controller" not in text:
         return []
@@ -170,6 +185,8 @@ def _extract_spring_routes(text: str, language: str) -> list[JvmRouteMatch]:
 
         # Phát hiện @RequestMapping cấp class hoặc cấp method
         m_req = _SPRING_REQ_MAP_RE.search(line)
+        if m_req and _inside_string_literal(line, m_req.start()):
+            m_req = None
         if m_req:
             args = m_req.group(1)
             paths = _extract_spring_paths(args)
@@ -188,6 +205,8 @@ def _extract_spring_routes(text: str, language: str) -> list[JvmRouteMatch]:
                                 out.append(JvmRouteMatch(hline, canon.method, canon.path, canon.key, hname, "spring"))
 
         for m_short in _SPRING_SHORT_MAP_RE.finditer(line):
+            if _inside_string_literal(line, m_short.start()):
+                continue
             meth = m_short.group(1).upper()
             paths = _extract_spring_paths(m_short.group(2))
             prefixes = class_stack[-1][1] if class_stack else [""]

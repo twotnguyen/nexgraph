@@ -721,3 +721,20 @@ data class NoteEntity(
         "CASCADE",
     )
 
+
+
+def test_spring_annotation_inside_string_literal_is_not_a_route() -> None:
+    from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_server_routes
+
+    java = (
+        "@RestController\n"
+        '@RequestMapping("/api/users")\n'
+        "public class UserController {\n"
+        '    @GetMapping("/{id}")\n'
+        "    public User get(@PathVariable Long id) { return null; }\n"
+        '    String doc = "@DeleteMapping(\\"/fake\\")";\n'
+        '    String esc = "say \\"hi\\" @PostMapping(\\"/also-fake\\")";\n'
+        "}\n"
+    )
+    routes = extract_jvm_server_routes(java, "java")
+    assert [(r.method, r.canon_path) for r in routes] == [("GET", "/api/users/{}")]
