@@ -275,7 +275,61 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         created_at: 1_700_000_000_000
       })),
       unpin: vi.fn(async (_pid: string, pinId: number) => ({ deleted: true as const, id: pinId })),
+      exportBundle: vi.fn(async (pid: string, format: 'html' | 'docx' | 'pdf') => ({
+        format,
+        path: `/tmp/${pid}-report-bundle.${format}`,
+        filename: `${pid}-report-bundle.${format}`,
+        bytes: 128,
+        pinned_count: 0,
+        ...(format === 'html' ? { content: '<!DOCTYPE html><html></html>' } : {})
+      })),
       ...over.report
+    },
+    history: {
+      get: vi.fn(async () => ({
+        has_git: false,
+        head_sha: null,
+        branch: null,
+        commits: [],
+        hotspots: [],
+        bus_factor: [],
+        change_coupling: [],
+        snapshots: [],
+        rewind_timeline: [],
+        stats: {
+          total_commits: 0,
+          total_authors: 0,
+          total_files: 0,
+          hotspot_count: 0,
+          at_risk_areas: 0,
+          coupling_pairs: 0,
+          snapshots_count: 0
+        },
+        confidence: 'EXTRACTED' as const,
+        evidence: []
+      })),
+      ...over.history
+    },
+    study: {
+      get: vi.fn(async (pid: string) => ({
+        project_id: pid,
+        project_name: 'demo',
+        understood_pct: 0,
+        stages_total: 0,
+        stages_done: 0,
+        stages: [],
+        glossary: [],
+        confidence: 'EXTRACTED' as const,
+        evidence: []
+      })),
+      updateProgress: vi.fn(async (_pid: string, input: { stage_id: string; status: 'chua_hoc' | 'dang_hoc' | 'da_hieu'; quiz_score?: number | null }) => ({
+        stage_id: input.stage_id,
+        status: input.status,
+        quiz_score: input.quiz_score ?? null,
+        understood_pct: input.status === 'da_hieu' ? 100 : 0,
+        updated_at: 1_700_000_000_000
+      })),
+      ...over.study
     },
     graphPages: {
       status: vi.fn(async () => ({

@@ -26,6 +26,7 @@ import { registerProjectsIpc } from './features/projects/ipc'
 import { registerScreensIpc } from './features/screens/ipc'
 import { registerSemanticIpc } from './features/semantic/ipc'
 import { registerStackIpc } from './features/stack/ipc'
+import { registerStudyIpc } from './features/study/ipc'
 import { registerWorkspaceIpc } from './features/workspace/ipc'
 import { killAllTerminals, killTerminalsOwnedBy, registerTerminalIpc } from './features/terminal/ipc'
 import { createIpcContext } from './platform/ipc-context'
@@ -109,5 +110,6 @@ export function registerIpc(
   registerStackIpc(ctx)
   registerInfraIpc(ctx)
   registerScreensIpc(ctx)
+  registerStudyIpc(ctx)
   return { approveProjectPath: ctx.approveProjectPath }
 }

@@ -153,6 +153,8 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   useCommand('view.database', () => onOpenWorkspace('database'))
   useCommand('view.graph', () => onOpenWorkspace('graph'))
   useCommand('view.report', () => onOpenWorkspace('report'))
+  useCommand('view.history', () => onOpenWorkspace('history'))
+  useCommand('view.study', () => onOpenWorkspace('study'))
   useCommand('view.upgrades', () => onOpenWorkspace('upgrades'))
 
   return (
@@ -264,6 +266,8 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
         />
         <Card title={vi.workspace.graphTab} icon="graph" tone={VIEW_TONE.graph} desc={vi.overview.graphDesc} onClick={() => onOpenWorkspace('graph')} />
         <Card title={vi.workspace.reportTab} icon="report" tone={VIEW_TONE.report} desc={vi.overview.reportDesc} onClick={() => onOpenWorkspace('report')} />
+        <Card title={vi.workspace.historyTab} icon="history" tone={VIEW_TONE.history} desc={vi.overview.historyDesc} onClick={() => onOpenWorkspace('history')} />
+        <Card title={vi.workspace.studyTab} icon="study" tone={VIEW_TONE.study} desc={vi.overview.studyDesc} onClick={() => onOpenWorkspace('study')} />
         <Card title={vi.workspace.upgradesTab} icon="upgrades" tone={VIEW_TONE.upgrades} desc={vi.overview.upgradesDesc} onClick={() => onOpenWorkspace('upgrades')} />
       </div>
 

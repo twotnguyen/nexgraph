@@ -14,4 +14,6 @@ export type WorkspaceTab =
   | 'graph'
   | 'tree'
   | 'report'
+  | 'history'
+  | 'study'
   | 'upgrades'

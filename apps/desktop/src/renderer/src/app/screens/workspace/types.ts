@@ -16,6 +16,8 @@ export type Tab =
   | 'database'
   | 'graph'
   | 'report'
+  | 'history'
+  | 'study'
   | 'upgrades'
   | 'prs'
   | 'collab'
@@ -32,7 +34,7 @@ export type SplitSide = 'right' | 'left' | 'up' | 'down'
 export type DiffTab = { file: string; staged: boolean; rev?: string; from?: string }
 export const diffKey = (d: DiffTab): Tab => `diff:${d.rev ?? (d.staged ? 's' : 'u')}:${d.from ?? ''}:${d.file}`
 
-export const MAIN_TABS = ['overview', 'arch', 'c4', 'pages', 'api', 'stack', 'infra', 'screens', 'map', 'flows', 'database', 'graph', 'report', 'upgrades'] as const
+export const MAIN_TABS = ['overview', 'arch', 'c4', 'pages', 'api', 'stack', 'infra', 'screens', 'map', 'flows', 'database', 'graph', 'report', 'history', 'study', 'upgrades'] as const
 export type MainTab = (typeof MAIN_TABS)[number]
 
 /** Nhãn thẻ đọc tại chỗ render: đổi ngôn ngữ phải áp dụng ngay, không giữ bản dịch lúc nạp module. */
@@ -50,6 +52,8 @@ export const tabLabels = (): Record<MainTab, string> => ({
   database: vi.workspace.databaseTab,
   graph: vi.workspace.graphTab,
   report: vi.workspace.reportTab,
+  history: vi.workspace.historyTab,
+  study: vi.workspace.studyTab,
   upgrades: vi.workspace.upgradesTab
 })
 

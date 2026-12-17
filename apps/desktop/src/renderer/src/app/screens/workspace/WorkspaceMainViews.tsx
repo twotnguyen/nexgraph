@@ -35,6 +35,8 @@ import { GraphPagesView } from '../../../features/pages/GraphPagesView'
 import { NodeContextMenu } from '../../../features/graph/NodeContextMenu'
 import { NodeInspector } from '../../../features/graph/NodeInspector'
 import { ReportView } from '../../../features/report/ReportView'
+import { HistoryView, buildHistoryCsv, buildHistoryMarkdown, buildHistorySvg } from '../../../features/history/HistoryView'
+import { StudyView, buildStudyCsv, buildStudyMarkdown, buildStudySvg } from '../../../features/study/StudyView'
 import { FlowsView } from '../../../features/flows/FlowsView'
 import { MapView } from '../../../features/map/MapView'
 import { PrsView } from '../../../features/prs/PrsView'
@@ -202,6 +204,36 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       await window.nexgraph.exporter?.png?.(p.projectId, undefined, { mode: 'screens', hiRes: true })
     }
   }
+  const handleHistoryExport = async (
+    format: ViewExportFormat,
+    data: Parameters<typeof buildHistoryMarkdown>[0]
+  ) => {
+    const safeName = (p.projectName || 'nexgraph-history').replace(/[^a-zA-Z0-9_-]+/g, '-')
+    if (format === 'markdown') {
+      triggerTextDownload(`${safeName}-history.md`, buildHistoryMarkdown(data), 'text/markdown;charset=utf-8')
+    } else if (format === 'csv') {
+      triggerTextDownload(`${safeName}-hotspots.csv`, buildHistoryCsv(data), 'text/csv;charset=utf-8')
+    } else if (format === 'svg') {
+      triggerTextDownload(`${safeName}-hotspots.svg`, buildHistorySvg(data), 'image/svg+xml;charset=utf-8')
+    } else if (format === 'png') {
+      await window.nexgraph.exporter?.png?.(p.projectId, undefined, { mode: 'history', hiRes: true })
+    }
+  }
+  const handleStudyExport = async (
+    format: ViewExportFormat,
+    data: Parameters<typeof buildStudyMarkdown>[0]
+  ) => {
+    const safeName = (p.projectName || 'nexgraph-study').replace(/[^a-zA-Z0-9_-]+/g, '-')
+    if (format === 'markdown') {
+      triggerTextDownload(`${safeName}-study.md`, buildStudyMarkdown(data), 'text/markdown;charset=utf-8')
+    } else if (format === 'csv') {
+      triggerTextDownload(`${safeName}-study.csv`, buildStudyCsv(data), 'text/csv;charset=utf-8')
+    } else if (format === 'svg') {
+      triggerTextDownload(`${safeName}-study.svg`, buildStudySvg(data), 'image/svg+xml;charset=utf-8')
+    } else if (format === 'png') {
+      await window.nexgraph.exporter?.png?.(p.projectId, undefined, { mode: 'study', hiRes: true })
+    }
+  }
   return (
     <>
       {p.tab === 'overview' && (
@@ -348,10 +380,42 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
       )}
       {p.tab === 'prs' && <PrsView projectId={p.projectId} onOpenNode={p.onOpenNodeId} />}
       {p.tab === 'report' && (
-        <ReportView projectId={p.projectId} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onAsk={p.onAskGraph}
+        <ReportView projectId={p.projectId} projectName={p.projectName} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onAsk={p.onAskGraph}
           onExportMarkdown={() => p.onOpenExport({ kind: 'all' }, 'markdown')}
           onExportCommunity={(id, label) => p.onOpenExport({ kind: 'community', value: id }, 'html', label)}
-          onOpenUpgrades={() => p.onSelectView('upgrades')} />
+          onOpenUpgrades={() => p.onSelectView('upgrades')}
+          onOpenView={openTabOrCrossLink} />
+      )}
+      {p.tab === 'history' && (
+        <HistoryView
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onExport={handleHistoryExport}
+          onReindex={p.onReindex}
+        />
+      )}
+      {p.tab === 'study' && (
+        <StudyView
+          projectId={p.projectId}
+          projectName={p.projectName}
+          revision={p.revision}
+          onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
+          onOpenNode={p.onOpenNodeId}
+          onOpenTab={openTabOrCrossLink}
+          onAskNex={p.onAskNexView}
+          onAskDraw={p.onAskDrawView}
+          onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
+          onCrossLink={p.onCrossLink}
+          onExport={handleStudyExport}
+          onReindex={p.onReindex}
+        />
       )}
       {p.tab === 'upgrades' && (
         <UpgradeAdvisorView

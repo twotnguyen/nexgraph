@@ -28,7 +28,7 @@ type Labels = {
   }
   view: {
     explorer: string; searchInGraph: string; changesImpact: string; git: string; debug: string
-    overview: string; architecture: string; c4: string; api: string; stack: string; infra: string; screens: string; map: string; flows: string; database: string; graph: string; report: string; upgrades: string
+    overview: string; architecture: string; c4: string; api: string; stack: string; infra: string; screens: string; map: string; flows: string; database: string; graph: string; report: string; history: string; study: string; upgrades: string
     toggleLeftPanel: string; toggleRightPanel: string; toggleTerminal: string; toggleAllPanels: string
     zoomPane: string; centeredLayout: string
     reload: string; toggleDevTools: string; actualSize: string; zoomIn: string; zoomOut: string; fullScreen: string
@@ -106,6 +106,8 @@ const VI: Labels = {
     database: 'Cơ sở dữ liệu',
     graph: 'Graph',
     report: 'Báo cáo',
+    history: 'Lịch sử',
+    study: 'Học dự án',
     upgrades: 'Nâng cấp',
     toggleLeftPanel: 'Bật/tắt bảng bên trái',
     toggleRightPanel: 'Bật/tắt bảng bên phải',
@@ -193,6 +195,8 @@ const EN: Labels = {
     database: 'Database',
     graph: 'Graph',
     report: 'Report',
+    history: 'History',
+    study: 'Study',
     upgrades: 'Upgrades',
     toggleLeftPanel: 'Toggle Left Panel',
     toggleRightPanel: 'Toggle Right Panel',

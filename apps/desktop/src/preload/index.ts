@@ -107,7 +107,15 @@ const api: NexGraphApi = {
     deadCode: (pid) => call('report:dead-code', pid),
     pins: (pid) => call('report:pins', pid),
     pin: (pid, input) => call('report:pin', pid, input),
-    unpin: (pid, pinId) => call('report:unpin', pid, pinId)
+    unpin: (pid, pinId) => call('report:unpin', pid, pinId),
+    exportBundle: (pid, format, opts) => call('report:export-bundle', pid, format, opts)
+  },
+  history: {
+    get: (pid, opts) => call('history:get', pid, opts)
+  },
+  study: {
+    get: (pid, lang) => call('study:get', pid, lang),
+    updateProgress: (pid, input) => call('study:update-progress', pid, input)
   },
   arch: {
     delta: (pid, opts) => call('arch:delta', pid, opts),

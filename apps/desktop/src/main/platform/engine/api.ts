@@ -66,7 +66,66 @@ import type {
   UserJourneyStep
 } from '@nexgraph/contracts/m3-screens'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem, ViewConfidence, ViewEvidenceItem } from '@nexgraph/contracts/view-shell'
+import type {
+  StudyGlossaryEntry,
+  StudyPlanData,
+  StudyProgressInput,
+  StudyProgressResult,
+  StudyQuizQuestion,
+  StudyStage,
+  StudyStageNodeRef,
+  StudyStageStatus
+} from '@nexgraph/contracts/m4-views'
 import type { EngineHandle } from './launcher'
+
+/** Payload thô từ endpoint `/v1/projects/{id}/git/hotspots` của Engine (M4). */
+export interface EngineGitHotspotsPayload {
+  has_git: boolean
+  head_sha: string | null
+  timeline: Array<{
+    sha: string
+    short_sha: string
+    author: string
+    email_hash_or_name?: string
+    timestamp: string
+    message: string
+    files_changed: number
+  }>
+  hotspots: Array<{
+    file: string
+    commits_count: number
+    churn: number
+    complexity: number
+    hotspot_score: number
+    last_modified: string
+    top_authors: string[]
+  }>
+  bus_factor: Array<{
+    area: string
+    files_count: number
+    primary_author: string
+    primary_share_pct: number
+    contributors_count: number
+    at_risk: boolean
+  }>
+  change_coupling: Array<{
+    file_a: string
+    file_b: string
+    co_changes: number
+    support_pct: number
+  }>
+  snapshots: Array<{
+    id: number
+    commit_sha: string
+    short_sha: string
+    created_at: number
+    blocks_count: number
+    links_count: number
+    delta_from_previous?: ArchDelta | null
+  }>
+  stats?: Record<string, number>
+  evidence?: ViewEvidenceItem[]
+}
 
 /** Khối do `GET /v1/jobs/{id}/llm/next` trả về (đặt ở tầng platform để tránh đảo tầng sang features). */
 export interface LlmChunk {
@@ -726,6 +785,65 @@ export class EngineApi {
       evidence
     }
   }
+  // ----- Lịch sử Git, Học dự án & Báo cáo tổng hợp (M4) -----
+  getGitHotspots(
+    pid: string,
+    opts?: { maxCommits?: number; lang?: 'vi' | 'en' }
+  ): Promise<EngineGitHotspotsPayload> {
+    const params = new URLSearchParams()
+    if (opts?.maxCommits != null) params.set('max_commits', String(opts.maxCommits))
+    if (opts?.lang) params.set('lang', opts.lang)
+    const q = params.toString()
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/git/hotspots${q ? `?${q}` : ''}`,
+      undefined,
+      AbortSignal.timeout(45_000)
+    )
+  }
+  async getStudyPlan(pid: string, lang?: 'vi' | 'en'): Promise<StudyPlanData> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/study${langQuery(lang)}`,
+      undefined,
+      AbortSignal.timeout(30_000)
+    )
+    return normalizeStudyPlanPayload(raw)
+  }
+  async updateStudyProgress(pid: string, input: StudyProgressInput): Promise<StudyProgressResult> {
+    const raw = await this.request<Record<string, unknown>>(
+      'PUT',
+      `/v1/projects/${encodeURIComponent(pid)}/study/progress`,
+      {
+        stage_id: input.stage_id,
+        status: input.status,
+        ...(input.quiz_score !== undefined ? { quiz_score: input.quiz_score } : {})
+      },
+      AbortSignal.timeout(15_000)
+    )
+    return normalizeStudyProgressPayload(raw, input)
+  }
+  getReportBundle(
+    pid: string,
+    format: 'html' | 'docx' = 'html',
+    opts?: { title?: string; lang?: 'vi' | 'en' }
+  ): Promise<{
+    format: 'html' | 'docx'
+    filename: string
+    content: string | null
+    content_base64: string | null
+    pins_count: number
+  }> {
+    const params = new URLSearchParams({ format })
+    if (opts?.title?.trim()) params.set('title', opts.title.trim())
+    if (opts?.lang) params.set('lang', opts.lang)
+    return this.request(
+      'GET',
+      `/v1/projects/${encodeURIComponent(pid)}/report/bundle?${params}`,
+      undefined,
+      AbortSignal.timeout(45_000)
+    )
+  }
 }
 
 function mapC4Kind(rawKind: unknown, role: unknown, isDb: unknown): C4NodeKind {
@@ -1209,5 +1327,143 @@ function normalizeScreensJourneys(raw: Record<string, unknown>): UserJourneysDat
     },
     confidence: raw.confidence as ViewConfidence | undefined,
     evidence: normalizeEvidence(raw.evidence)
+  }
+}
+
+function normalizeStudyStageStatus(raw: unknown): StudyStageStatus {
+  if (raw === 'dang_hoc' || raw === 'da_hieu') return raw
+  return 'chua_hoc'
+}
+
+function normalizeStudyPlanPayload(raw: Record<string, unknown>): StudyPlanData {
+  const rawProgress = (raw.progress as Record<string, unknown> | undefined) ?? {}
+  const rawStages = Array.isArray(raw.stages) ? (raw.stages as Record<string, unknown>[]) : []
+  const stages: StudyStage[] = rawStages.map((s, idx) => {
+    const stageId = String(s.id ?? `stage_${idx + 1}`)
+    const rawItems = Array.isArray(s.focus_nodes)
+      ? (s.focus_nodes as Record<string, unknown>[])
+      : (Array.isArray(s.items) ? (s.items as Record<string, unknown>[]) : [])
+    const focusNodes: StudyStageNodeRef[] = rawItems.map((item) => ({
+      id: typeof item.id === 'string'
+        ? item.id
+        : (typeof item.node_id === 'string' ? item.node_id : undefined),
+      label: String(item.label ?? ''),
+      kind: typeof item.kind === 'string' ? item.kind : null,
+      file: typeof item.file === 'string' ? item.file : null,
+      line: typeof item.line === 'number' ? item.line : null,
+      summary: typeof item.summary === 'string' ? item.summary : null
+    }))
+
+    const rawQuizzes = Array.isArray(s.quizzes)
+      ? (s.quizzes as Record<string, unknown>[])
+      : (Array.isArray(s.quiz) ? (s.quiz as Record<string, unknown>[]) : [])
+    const quizzes: StudyQuizQuestion[] = rawQuizzes.map((q, qIdx) => {
+      const choices = Array.isArray(q.choices)
+        ? q.choices.map(String)
+        : (Array.isArray(q.options) ? q.options.map(String) : [])
+      const rawEv = q.evidence
+      const evObj = rawEv && !Array.isArray(rawEv) && typeof rawEv === 'object'
+        ? (rawEv as Record<string, unknown>)
+        : null
+      const evList = Array.isArray(rawEv)
+        ? normalizeEvidence(rawEv)
+        : (evObj && typeof evObj.file === 'string'
+            ? [{ file: evObj.file, line: typeof evObj.line === 'number' ? evObj.line : 1 }]
+            : undefined)
+      return {
+        id: String(q.id ?? `${stageId}:q${qIdx + 1}`),
+        stage_id: typeof q.stage_id === 'string' ? q.stage_id : stageId,
+        question: String(q.question ?? ''),
+        choices,
+        correct_index: typeof q.correct_index === 'number' ? q.correct_index : 0,
+        explanation: String(q.explanation ?? ''),
+        file: typeof q.file === 'string'
+          ? q.file
+          : (typeof evObj?.file === 'string' ? evObj.file : null),
+        line: typeof q.line === 'number'
+          ? q.line
+          : (typeof evObj?.line === 'number' ? evObj.line : null),
+        evidence: evList,
+        confidence: (q.confidence as ViewConfidence | undefined) ?? 'EXTRACTED'
+      }
+    })
+
+    return {
+      id: stageId,
+      order: typeof s.order === 'number' ? s.order : idx + 1,
+      title: String(s.title ?? stageId),
+      subtitle: typeof s.subtitle === 'string' ? s.subtitle : null,
+      description: String(s.description ?? ''),
+      status: normalizeStudyStageStatus(s.status),
+      quiz_score: typeof s.quiz_score === 'number' ? s.quiz_score : null,
+      updated_at: typeof s.updated_at === 'number' ? s.updated_at : null,
+      estimated_minutes: typeof s.estimated_minutes === 'number' ? s.estimated_minutes : undefined,
+      focus_nodes: focusNodes,
+      quizzes,
+      evidence: normalizeEvidence(s.evidence)
+    }
+  })
+
+  const rawGlossary = Array.isArray(raw.glossary) ? (raw.glossary as Record<string, unknown>[]) : []
+  const glossary: StudyGlossaryEntry[] = rawGlossary.map((g, idx) => {
+    const term = String(g.term ?? '')
+    const kind = String(g.kind ?? 'concept')
+    const file = typeof g.file === 'string' ? g.file : null
+    const line = typeof g.line === 'number' ? g.line : null
+    return {
+      id: typeof g.id === 'string' ? g.id : `${kind}:${term}:${file ?? ''}:${line ?? idx}`,
+      term,
+      kind,
+      summary: typeof g.summary === 'string'
+        ? g.summary
+        : (typeof g.definition === 'string' ? g.definition : ''),
+      file,
+      line,
+      node_id: typeof g.node_id === 'string' ? g.node_id : null,
+      confidence: (g.confidence as ViewConfidence | undefined) ?? 'EXTRACTED'
+    }
+  })
+
+  const stagesDone = typeof raw.stages_done === 'number'
+    ? raw.stages_done
+    : (typeof rawProgress.completed_stages === 'number'
+        ? rawProgress.completed_stages
+        : stages.filter((s) => s.status === 'da_hieu').length)
+  const stagesTotal = typeof raw.stages_total === 'number'
+    ? raw.stages_total
+    : (typeof rawProgress.total_stages === 'number' ? rawProgress.total_stages : stages.length)
+  const understoodPct = typeof raw.understood_pct === 'number'
+    ? raw.understood_pct
+    : (typeof rawProgress.understood_pct === 'number'
+        ? rawProgress.understood_pct
+        : (stagesTotal > 0 ? Math.round((stagesDone * 100) / stagesTotal) : 0))
+
+  return {
+    project_id: typeof raw.project_id === 'string' ? raw.project_id : undefined,
+    project_name: typeof raw.project_name === 'string' ? raw.project_name : undefined,
+    understood_pct: understoodPct,
+    stages_total: stagesTotal,
+    stages_done: stagesDone,
+    stages,
+    glossary,
+    confidence: (raw.confidence as ViewConfidence | undefined) ?? 'EXTRACTED',
+    evidence: normalizeEvidence(raw.evidence)
+  }
+}
+
+function normalizeStudyProgressPayload(
+  raw: Record<string, unknown>,
+  input: StudyProgressInput
+): StudyProgressResult {
+  const items = Array.isArray(raw.items) ? (raw.items as Record<string, unknown>[]) : []
+  const matched = items.find((item) => item.stage_id === input.stage_id)
+  return {
+    stage_id: input.stage_id,
+    status: normalizeStudyStageStatus(matched?.status ?? input.status),
+    quiz_score: typeof matched?.quiz_score === 'number'
+      ? matched.quiz_score
+      : (input.quiz_score ?? null),
+    understood_pct: typeof raw.understood_pct === 'number' ? raw.understood_pct : 0,
+    updated_at: typeof matched?.updated_at === 'number' ? matched.updated_at : Date.now()
   }
 }

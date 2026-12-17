@@ -166,6 +166,8 @@ export function buildAppMenu({ locale: lang, isPackaged, platform, send, appName
       command(t.view.database, 'view.database'),
       command(t.view.graph, 'view.graph'),
       command(t.view.report, 'view.report'),
+      command(t.view.history, 'view.history'),
+      command(t.view.study, 'view.study'),
       command(t.view.upgrades, 'view.upgrades'),
       separator(),
       command(t.view.toggleLeftPanel, 'dock.left'),

@@ -6,11 +6,13 @@ import { kindLabel, kindStyle } from '../graph/kindStyle'
 import { CanvasState } from '../../shared/ui/CanvasState'
 import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
 import { LessonsSection } from './LessonsSection'
+import { PinnedReportBundle } from './PinnedReportBundle'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 
 interface Props {
   projectId: string
+  projectName?: string
   revision?: number
   onOpenNode: (id: string) => void
   /** Mở thẳng tệp:dòng trong editor cho Anti-pattern và Dead Code (W2.4). */
@@ -21,6 +23,8 @@ interface Props {
   onExportCommunity: (id: string, label: string) => void
   /** Chuyển nhanh sang tab Cố vấn nâng cấp dự án (PR-4). */
   onOpenUpgrades?: () => void
+  /** Chuyển nhanh về tab gốc của mục đã ghim trong Báo cáo tổng hợp (M4). */
+  onOpenView?: (viewId: string) => void
 }
 
 /** Chèn điểm ngắt sau dấu `/` để đường dẫn dài xuống dòng theo đoạn, không bẻ giữa tên tệp. */
@@ -41,7 +45,8 @@ const formatReportFile = (file: string): string =>
   file === '__(graphify-external)' ? tr('Thư viện ngoài') : file
 
 /** Chuyển chuỗi có dấu backtick thành nút `<code>` để không lộ ký tự `` ` `` thô trong Báo cáo (GUI-07). */
-export function renderInlineCode(text: string): ReactNode {
+export function renderInlineCode(text?: string | null): ReactNode {
+  if (!text) return text ?? ''
   if (!text.includes('`')) return text
   const parts = text.split(/`([^`]+)`/g)
   let offset = 0
@@ -69,7 +74,8 @@ const formatRelation = (relation: string, locale: string): string => {
   return locale === 'en' ? entry.en : entry.vi
 }
 
-const shortNodeId = (id: string): string => {
+const shortNodeId = (id?: string | null): string => {
+  if (!id) return ''
   const afterFile = id.includes('::') ? id.slice(id.indexOf('::') + 2) : id
   const hash = afterFile.indexOf('#')
   return hash > 0 ? afterFile.slice(0, hash) : afterFile
@@ -82,7 +88,7 @@ const formatWhyConfidence = (why: string, locale: string): string => {
     .replace(/\bkết nối AMBIGUOUS\b/g, 'kết nối chưa chắc (AMBIGUOUS)')
 }
 
-export function ReportView({ projectId, revision = 0, onOpenNode, onOpenCode, onAsk, onExportMarkdown, onExportCommunity, onOpenUpgrades }: Props) {
+export function ReportView({ projectId, projectName, revision = 0, onOpenNode, onOpenCode, onAsk, onExportMarkdown, onExportCommunity, onOpenUpgrades, onOpenView }: Props) {
   const [report, setReport] = useState<GraphReport | null>(null)
   const [health, setHealth] = useState<HealthScore | null>(null)
   const [deadCode, setDeadCode] = useState<DeadCodeReport | null>(null)
@@ -169,6 +175,8 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onOpenCode, on
       {report.truncated && <p className="warn">{vi.report.truncated}</p>}
       {report.warnings?.map((warning) => <p className="warn" role="status" key={warning}>{warning}</p>)}
 
+      <PinnedReportBundle projectId={projectId} projectName={projectName} revision={revision} onOpenView={onOpenView} />
+
       <section>
         <h3>{vi.report.godNodes}</h3>
         <p className="muted small">{vi.report.godNodesHint}</p>
@@ -254,10 +262,12 @@ export function ReportView({ projectId, revision = 0, onOpenNode, onOpenCode, on
           <p className="muted small">{vi.report.questionsHint}</p>
           <ul className="report-list">
             {report.questions.map((q, i) => (
-              <li key={`${i}:${q.question}`}>
-                <button type="button" className="link" onClick={() => onAsk(q.question)}>{renderInlineCode(q.question)}</button>
-                {q.why && <span className="muted small">{renderInlineCode(q.why)}</span>}
-              </li>
+              (q.question || q.why) ? (
+                <li key={`${i}:${q.question ?? 'note'}`}>
+                  {q.question && <button type="button" className="link" onClick={() => onAsk(q.question)}>{renderInlineCode(q.question)}</button>}
+                  {q.why && <span className="muted small">{renderInlineCode(q.why)}</span>}
+                </li>
+              ) : null
             ))}
           </ul>
         </section>

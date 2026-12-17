@@ -1,0 +1,1148 @@
+import type {
+  MemoryAddResult,
+  MemoryKind,
+  MemoryRecall
+} from '@nexgraph/contracts/graph-types'
+import type {
+  StudyGlossaryEntry,
+  StudyPlanData,
+  StudyProgressInput,
+  StudyProgressResult,
+  StudyQuizQuestion,
+  StudyStage,
+  StudyStageNodeRef,
+  StudyStageStatus
+} from '@nexgraph/contracts/m4-views'
+import type {
+  CreatePinnedReportInput,
+  CrossLinkEntity,
+  CrossLinkTarget,
+  ViewEvidenceItem,
+  ViewExportFormat,
+  ViewSummaryData
+} from '@nexgraph/contracts/view-shell'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { tr, vi } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
+import { formatNumber, useLocale } from '../../shared/lib/locale'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
+import { CanvasState } from '../../shared/ui/CanvasState'
+import { Icon } from '../../shared/ui/icons'
+import { ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
+import './study-view.css'
+
+export type StudySubView = 'stages' | 'glossary'
+
+interface StudyBridge {
+  study?: {
+    get?: (projectId: string, lang?: 'vi' | 'en') => Promise<StudyPlanData>
+    updateProgress?: (projectId: string, input: StudyProgressInput) => Promise<StudyPlanData | StudyProgressResult>
+  }
+  memory?: {
+    recall?: (projectId: string, q: { node?: string; q?: string; limit?: number }) => Promise<MemoryRecall>
+    add?: (
+      projectId: string,
+      kind: MemoryKind,
+      text: string,
+      nodeIds: string[]
+    ) => Promise<MemoryAddResult>
+  }
+  report?: {
+    pin?: (projectId: string, input: CreatePinnedReportInput) => Promise<unknown>
+  }
+  exporter?: {
+    png?: (
+      projectId: string,
+      rect?: { x: number; y: number; width: number; height: number },
+      options?: { mode?: string; hiRes?: boolean }
+    ) => Promise<string | null>
+  }
+}
+
+export interface StudyViewProps {
+  projectId: string
+  projectName?: string
+  revision?: number
+  initialSubView?: StudySubView
+  /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
+  data?: StudyPlanData | null
+  /** Bộ nạp lộ trình học tuỳ chọn; mặc định gọi `window.nexgraph.study.get(projectId, lang)`. */
+  loadStudy?: (projectId: string, lang?: 'vi' | 'en') => Promise<StudyPlanData>
+  /** Bộ lưu tiến độ chặng học (`tien_do_hoc` trong `app.db`). */
+  onUpdateProgress?: (
+    projectId: string,
+    input: StudyProgressInput
+  ) => Promise<StudyPlanData | StudyProgressResult | undefined> | undefined
+  /** Bộ nạp ghi nhớ `ky_uc` cho nút trọng tâm của chặng học. */
+  loadNotes?: (projectId: string, nodeId?: string) => Promise<MemoryRecall>
+  /** Bộ lưu ghi nhớ mới vào `ky_uc`. */
+  addNote?: (
+    projectId: string,
+    kind: MemoryKind,
+    text: string,
+    nodeIds: string[]
+  ) => Promise<MemoryAddResult>
+  onOpenCode: (file: string, line?: number, endLine?: number) => void
+  onOpenNode?: (nodeId: string) => void
+  onOpenTab?: (tabId: string) => void
+  onAskNex?: (context: ViewAskContext) => void
+  onAskDraw?: (context: ViewAskContext) => void
+  onPinReport?: (item: CreatePinnedReportInput) => void | Promise<void>
+  onExport?: (format: ViewExportFormat, data: StudyPlanData) => void | Promise<void>
+  onCrossLink?: (target: CrossLinkTarget, entity?: CrossLinkEntity) => void
+  onReindex?: () => void
+}
+
+const STUDY_EXPORT_FORMATS: readonly ViewExportFormat[] = ['markdown', 'csv', 'svg', 'png']
+const STAGE_STATUSES: readonly StudyStageStatus[] = ['chua_hoc', 'dang_hoc', 'da_hieu']
+const NOTE_KINDS: readonly MemoryKind[] = ['lesson', 'decision', 'incident', 'owner']
+const CHOICE_LETTERS = ['A', 'B', 'C', 'D'] as const
+
+function statusLabel(status: StudyStageStatus): string {
+  if (status === 'da_hieu') return tr('Đã hiểu')
+  if (status === 'dang_hoc') return tr('Đang học')
+  return tr('Chưa học')
+}
+
+function glossaryKindLabel(kind: string): string {
+  if (kind === 'class') return tr('Lớp')
+  if (kind === 'table') return tr('Bảng DB')
+  if (kind === 'route') return 'Route'
+  if (kind === 'function') return tr('Hàm')
+  if (kind === 'module') return 'Module'
+  if (kind === 'concept') return tr('Khái niệm')
+  return kind
+}
+
+function computeUnderstoodPct(stages: readonly StudyStage[], serverPct?: number): number {
+  if (typeof serverPct === 'number' && Number.isFinite(serverPct) && stages.length === 0) {
+    return Math.min(100, Math.max(0, Math.round(serverPct)))
+  }
+  if (stages.length === 0) return 0
+  const doneCount = stages.filter((s) => s.status === 'da_hieu').length
+  return Math.round((doneCount / stages.length) * 100)
+}
+
+type StudyNodeRefWithNodeId = StudyStageNodeRef & { node_id?: string | null }
+
+function realGraphNodeId(ref: StudyStageNodeRef): string | null {
+  const raw = (ref as StudyNodeRefWithNodeId).node_id ?? ref.id
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function escapeCsv(val: string | number | boolean | null | undefined): string {
+  const s = val == null ? '' : String(val)
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function triggerDownload(filename: string, content: string, mime: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+/** Sinh tài liệu Markdown cho lộ trình học dự án và bảng thuật ngữ. */
+export function buildStudyMarkdown(data: StudyPlanData): string {
+  const pct = computeUnderstoodPct(data.stages, data.understood_pct)
+  const lines: string[] = [
+    `# ${tr('Lộ trình học dự án')}`,
+    '',
+    `- **${tr('Tiến độ')}:** ${tr('Đã hiểu {pct}%', { pct })}`,
+    `- **${tr('Số chặng')}:** ${data.stages.length}`,
+    `- **${tr('Thuật ngữ')}:** ${data.glossary.length}`,
+    ''
+  ]
+
+  for (const stage of data.stages) {
+    lines.push(
+      `## ${stage.order}. ${stage.title} [${statusLabel(stage.status)}]`,
+      '',
+      stage.description,
+      ''
+    )
+    if (stage.focus_nodes && stage.focus_nodes.length > 0) {
+      for (const node of stage.focus_nodes) {
+        const loc = node.file ? ` (\`${node.file}:${node.line ?? 1}\`)` : ''
+        lines.push(`- **${node.label}**${loc}${node.summary ? ` — ${node.summary}` : ''}`)
+      }
+      lines.push('')
+    }
+  }
+
+  if (data.glossary.length > 0) {
+    lines.push(
+      `## ${tr('Bảng thuật ngữ')}`,
+      '',
+      '| Thuật ngữ | Loại | Mô tả | Vị trí |',
+      '| --- | --- | --- | --- |'
+    )
+    for (const entry of data.glossary) {
+      const loc = entry.file ? `${entry.file}:${entry.line ?? 1}` : '—'
+      lines.push(`| \`${entry.term}\` | ${entry.kind} | ${entry.summary} | \`${loc}\` |`)
+    }
+    lines.push('')
+  }
+
+  return `${lines.join('\n')}\n`
+}
+
+/** Sinh CSV bảng thuật ngữ và tiến độ các chặng học. */
+export function buildStudyCsv(data: StudyPlanData): string {
+  const header = ['section', 'id', 'title_or_term', 'status_or_kind', 'score_or_summary', 'file', 'line']
+  const rows: (string | number)[][] = []
+  for (const s of data.stages) {
+    rows.push(['stage', s.id, s.title, s.status, s.quiz_score ?? '', '', ''])
+  }
+  for (const g of data.glossary) {
+    rows.push(['glossary', g.id, g.term, g.kind, g.summary, g.file ?? '', g.line ?? ''])
+  }
+  return `${[header, ...rows].map((r) => r.map(escapeCsv).join(',')).join('\n')}\n`
+}
+
+/** Sinh SVG tổng quan lộ trình các chặng học dự án. */
+export function buildStudySvg(data: StudyPlanData): string {
+  const stages = data.stages.slice(0, 8)
+  const w = Math.max(520, stages.length * 165 + 40)
+  const boxes = stages
+    .map((s, idx) => {
+      const x = 20 + idx * 160
+      const stroke = s.status === 'da_hieu' ? '#177548' : s.status === 'dang_hoc' ? '#205eac' : '#8a9ab0'
+      const fill = s.status === 'da_hieu' ? '#e2f2e7' : s.status === 'dang_hoc' ? '#e3effe' : '#f4f6f9'
+      const title = s.title.length > 18 ? `${s.title.slice(0, 17)}…` : s.title
+      return `<rect x="${x}" y="62" width="140" height="68" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.5" /><text x="${x + 10}" y="86" font-family="sans-serif" font-size="11.5" font-weight="700" fill="#172536">${escapeXml(`${s.order}. ${title}`)}</text><text x="${x + 10}" y="108" font-family="sans-serif" font-size="10.5" fill="${stroke}">${escapeXml(s.status)}</text>`
+    })
+    .join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="165" viewBox="0 0 ${w} 165"><rect width="100%" height="100%" fill="#ffffff" /><text x="20" y="34" font-family="sans-serif" font-size="15" font-weight="700" fill="#172536">Project Study Roadmap (${computeUnderstoodPct(data.stages, data.understood_pct)}%)</text>${boxes}</svg>`
+}
+
+/**
+ * Thẻ Học dự án (M4):
+ * - Thanh tiến độ `"Đã hiểu x%"` + danh sách kiểm tra các chặng (`chua_hoc | dang_hoc | da_hieu`)
+ * - Trắc nghiệm tất định theo chặng (4 lựa chọn, phản hồi tức thì + giải thích + bằng chứng `onOpenCode`)
+ * - Nút `"Hỏi Nex đặt thêm câu hỏi mở"` ở chế độ Ask
+ * - Ghi chú theo nút/chặng lưu vào `ky_uc` (`memory.add` & `memory.recall`)
+ * - Bảng thuật ngữ (Glossary) tìm kiếm được.
+ */
+export function StudyView({
+  projectId,
+  projectName,
+  revision = 0,
+  initialSubView,
+  data: injectedData,
+  loadStudy,
+  onUpdateProgress,
+  loadNotes,
+  addNote,
+  onOpenCode,
+  onOpenNode,
+  onOpenTab,
+  onAskNex,
+  onAskDraw,
+  onPinReport,
+  onExport,
+  onCrossLink,
+  onReindex
+}: StudyViewProps) {
+  const locale = useLocale()
+  const [fetchedData, setFetchedData] = useState<StudyPlanData | null>(injectedData ?? null)
+  const [loading, setLoading] = useState(injectedData === undefined)
+  const [error, setError] = useState<Message | null>(null)
+  const [reloadSeq, setReloadSeq] = useState(0)
+
+  const [subView, setSubView] = useState<StudySubView>(initialSubView ?? 'stages')
+  const [selectedStageId, setSelectedStageId] = useState<string | null>(null)
+  const [statusOverrides, setStatusOverrides] = useState<Record<string, StudyStageStatus>>({})
+  const [scoreOverrides, setScoreOverrides] = useState<Record<string, number>>({})
+  const [serverUnderstoodPct, setServerUnderstoodPct] = useState<number | null>(null)
+  const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({})
+
+  // Bảng thuật ngữ (Glossary)
+  const [glossaryQuery, setGlossaryQuery] = useState('')
+  const [glossaryKind, setGlossaryKind] = useState<string>('ALL')
+
+  // Ghi chú theo nút (ky_uc)
+  const [selectedNoteNodeId, setSelectedNoteNodeId] = useState<string>('')
+  const [notesData, setNotesData] = useState<MemoryRecall | null>(null)
+  const [notesLoading, setNotesLoading] = useState(false)
+  const [noteKind, setNoteKind] = useState<MemoryKind>('lesson')
+  const [noteText, setNoteText] = useState('')
+  const [noteBusy, setNoteBusy] = useState(false)
+  const [notesReloadSeq, setNotesReloadSeq] = useState(0)
+
+  const [pinned, setPinned] = useState(false)
+  const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
+  const [notice, setNotice] = useState<Message | null>(null)
+
+  useEffect(() => {
+    if (injectedData !== undefined) {
+      setFetchedData(injectedData)
+      setLoading(false)
+      setError(null)
+      return
+    }
+    void revision
+    void reloadSeq
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+    const loader = loadStudy ?? bridge?.study?.get
+    if (!loader) {
+      setLoading(false)
+      return
+    }
+    let alive = true
+    setLoading(true)
+    setError(null)
+    void loader(projectId, locale)
+      .then((res) => {
+        if (!alive) return
+        setFetchedData(res)
+        setStatusOverrides({})
+        setScoreOverrides({})
+        setServerUnderstoodPct(null)
+        setLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setError(errorMsg(err))
+        setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, revision, reloadSeq, locale, injectedData, loadStudy])
+
+  const rawStudyData = injectedData !== undefined ? injectedData : fetchedData
+
+  const stages: StudyStage[] = useMemo(() => {
+    if (!rawStudyData) return []
+    return [...rawStudyData.stages]
+      .sort((a, b) => a.order - b.order)
+      .map((stage) => ({
+        ...stage,
+        status: statusOverrides[stage.id] ?? stage.status,
+        quiz_score: scoreOverrides[stage.id] ?? stage.quiz_score ?? null
+      }))
+  }, [rawStudyData, statusOverrides, scoreOverrides])
+
+  const understoodPct = useMemo(() => {
+    if (Object.keys(statusOverrides).length === 0 && serverUnderstoodPct === null && rawStudyData) {
+      return Math.min(100, Math.max(0, Math.round(rawStudyData.understood_pct)))
+    }
+    if (serverUnderstoodPct !== null) {
+      return Math.min(100, Math.max(0, Math.round(serverUnderstoodPct)))
+    }
+    return computeUnderstoodPct(stages)
+  }, [stages, statusOverrides, serverUnderstoodPct, rawStudyData])
+
+  const activeStage = useMemo(() => {
+    if (stages.length === 0) return null
+    if (selectedStageId) {
+      const hit = stages.find((s) => s.id === selectedStageId)
+      if (hit) return hit
+    }
+    return stages.find((s) => s.status !== 'da_hieu') ?? stages[0]
+  }, [stages, selectedStageId])
+
+  const noteNodeCandidates = useMemo(() => {
+    if (!activeStage) return []
+    const refs = activeStage.focus_nodes ?? []
+    const out: { id: string; label: string }[] = []
+    const seen = new Set<string>()
+    for (const ref of refs) {
+      const nodeId = realGraphNodeId(ref)
+      if (!nodeId || seen.has(nodeId)) continue
+      seen.add(nodeId)
+      out.push({ id: nodeId, label: ref.label })
+    }
+    return out
+  }, [activeStage])
+
+  const effectiveNoteNodeId = useMemo(() => {
+    if (selectedNoteNodeId && noteNodeCandidates.some((c) => c.id === selectedNoteNodeId)) {
+      return selectedNoteNodeId
+    }
+    return noteNodeCandidates[0]?.id ?? null
+  }, [selectedNoteNodeId, noteNodeCandidates])
+
+  useEffect(() => {
+    void notesReloadSeq
+    if (!activeStage) {
+      setNotesData(null)
+      return
+    }
+    const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+    const bridgeRecall = bridge?.memory?.recall
+    const recallFn =
+      loadNotes ??
+      (bridgeRecall
+        ? (pid: string, nid?: string) =>
+            bridgeRecall(pid, nid ? { node: nid } : { limit: 20 })
+        : undefined)
+    if (!recallFn) {
+      setNotesData({ memories: [] })
+      return
+    }
+    let alive = true
+    setNotesLoading(true)
+    void recallFn(projectId, effectiveNoteNodeId ?? undefined)
+      .then((res) => {
+        if (!alive) return
+        setNotesData(res)
+        setNotesLoading(false)
+      })
+      .catch(() => {
+        if (!alive) return
+        setNotesData({ memories: [] })
+        setNotesLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, activeStage, effectiveNoteNodeId, notesReloadSeq, loadNotes])
+
+  const persistStageProgress = useCallback(
+    async (stageId: string, nextStatus: StudyStageStatus, nextScore?: number | null) => {
+      setStatusOverrides((prev) => ({ ...prev, [stageId]: nextStatus }))
+      if (typeof nextScore === 'number') {
+        setScoreOverrides((prev) => ({ ...prev, [stageId]: nextScore }))
+      }
+
+      const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+      const updater = onUpdateProgress ?? bridge?.study?.updateProgress
+      if (!updater) {
+        setServerUnderstoodPct(null)
+        return
+      }
+      try {
+        const res = await updater(projectId, {
+          stage_id: stageId,
+          status: nextStatus,
+          ...(typeof nextScore === 'number' ? { quiz_score: nextScore } : {})
+        })
+        if (res && typeof res === 'object' && 'understood_pct' in res && typeof res.understood_pct === 'number') {
+          setServerUnderstoodPct(res.understood_pct)
+        }
+      } catch (err: unknown) {
+        setNotice(msg('Không lưu được tiến độ học: {error}', { error: errorMsg(err) }))
+      }
+    },
+    [onUpdateProgress, projectId]
+  )
+
+  const handleSelectQuizChoice = useCallback(
+    (question: StudyQuizQuestion, choiceIndex: number, stage: StudyStage) => {
+      const nextMap = { ...selectedAnswers, [question.id]: choiceIndex }
+      setSelectedAnswers(nextMap)
+
+      const allAnswered = stage.quizzes.every((q) => nextMap[q.id] !== undefined)
+      if (allAnswered && stage.quizzes.length > 0) {
+        const correct = stage.quizzes.filter((q) => nextMap[q.id] === q.correct_index).length
+        const score = Math.round((correct / stage.quizzes.length) * 100)
+        const nextStatus: StudyStageStatus =
+          stage.status === 'chua_hoc' ? 'dang_hoc' : stage.status
+        void persistStageProgress(stage.id, nextStatus, score)
+      }
+    },
+    [persistStageProgress, selectedAnswers]
+  )
+
+  const handleAddNoteSubmit = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault()
+      const clean = noteText.trim()
+      if (!clean) return
+      const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+      const adder = addNote ?? bridge?.memory?.add
+      if (!adder) {
+        setNotice(msg('Chức năng lưu ghi nhớ chưa sẵn sàng.'))
+        return
+      }
+      setNoteBusy(true)
+      setNotice(null)
+      try {
+        const nodeIds = effectiveNoteNodeId ? [effectiveNoteNodeId] : []
+        const result = await adder(projectId, noteKind, clean, nodeIds)
+        if (result.created) {
+          setNotice(msg('Đã lưu ghi nhớ vào ký ức đồ thị (ky_uc).'))
+        } else {
+          setNotice(msg('Đã có ghi nhớ này.'))
+        }
+        setNoteText('')
+        setNotesReloadSeq((n) => n + 1)
+      } catch (err: unknown) {
+        setNotice(msg('Không lưu được ghi nhớ: {error}', { error: errorMsg(err) }))
+      } finally {
+        setNoteBusy(false)
+      }
+    },
+    [addNote, effectiveNoteNodeId, noteKind, noteText, projectId]
+  )
+
+  const glossaryKinds = useMemo(() => {
+    if (!rawStudyData) return []
+    const set = new Set<string>()
+    for (const entry of rawStudyData.glossary) set.add(entry.kind)
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [rawStudyData])
+
+  const filteredGlossary = useMemo(() => {
+    if (!rawStudyData) return []
+    const needle = glossaryQuery.trim().toLowerCase()
+    return rawStudyData.glossary.filter((entry: StudyGlossaryEntry) => {
+      if (glossaryKind !== 'ALL' && entry.kind !== glossaryKind) return false
+      if (!needle) return true
+      const hay = [entry.term, entry.kind, entry.summary, entry.file ?? '']
+      return hay.some((s) => s.toLowerCase().includes(needle))
+    })
+  }, [rawStudyData, glossaryKind, glossaryQuery])
+
+  const doneStagesCount = useMemo(
+    () => stages.filter((s) => s.status === 'da_hieu').length,
+    [stages]
+  )
+
+  const summaryData: ViewSummaryData | undefined = useMemo(() => {
+    if (!rawStudyData) return undefined
+    const totalQuizzes = stages.reduce((acc, s) => acc + s.quizzes.length, 0)
+    return {
+      title: tr('Học dự án'),
+      description: tr(
+        'Lộ trình {stages} chặng ({done} chặng đã hiểu, {pct}%), {quizzes} câu hỏi kiểm tra và {glossary} mục thuật ngữ.',
+        {
+          stages: formatNumber(stages.length),
+          done: formatNumber(doneStagesCount),
+          pct: formatNumber(understoodPct),
+          quizzes: formatNumber(totalQuizzes),
+          glossary: formatNumber(rawStudyData.glossary.length)
+        }
+      ),
+      confidence: rawStudyData.confidence ?? 'EXTRACTED',
+      metrics: [
+        {
+          id: 'study_understood',
+          label: tr('Tiến độ hiểu'),
+          value: `${understoodPct}%`,
+          tone: understoodPct >= 80 ? 'green' : understoodPct > 0 ? 'blue' : 'neutral'
+        },
+        {
+          id: 'study_stages',
+          label: tr('Chặng hoàn thành'),
+          value: `${doneStagesCount}/${stages.length}`,
+          tone: 'teal'
+        },
+        { id: 'study_quizzes', label: tr('Câu hỏi Quiz'), value: formatNumber(totalQuizzes), tone: 'violet' },
+        { id: 'study_glossary', label: tr('Thuật ngữ'), value: formatNumber(rawStudyData.glossary.length), tone: 'amber' }
+      ]
+    }
+  }, [doneStagesCount, rawStudyData, stages, understoodPct])
+
+  const evidenceItems: ViewEvidenceItem[] = useMemo(() => {
+    if (!rawStudyData) return []
+    const items: ViewEvidenceItem[] = [...(rawStudyData.evidence ?? [])]
+    const seen = new Set(items.map((item) => `${item.file}:${item.line}`))
+    for (const stage of stages) {
+      for (const ref of stage.focus_nodes ?? []) {
+        if (!ref.file) continue
+        const line = ref.line ?? 1
+        const key = `${ref.file}:${line}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push({
+          id: `study:${stage.id}:${ref.label}`,
+          file: ref.file,
+          line,
+          label: `${stage.title} · ${ref.label}`,
+          snippet: ref.summary ?? undefined,
+          confidence: 'EXTRACTED'
+        })
+      }
+    }
+    return items
+  }, [rawStudyData, stages])
+
+  const handleExport = useCallback(
+    async (format: ViewExportFormat) => {
+      if (!rawStudyData) return
+      setBusyAction('export')
+      setNotice(null)
+      try {
+        const snapshot: StudyPlanData = {
+          ...rawStudyData,
+          understood_pct: understoodPct,
+          stages
+        }
+        if (onExport) {
+          await onExport(format, snapshot)
+          setNotice(msg('Đã xuất lộ trình học ({format}).', { format: format.toUpperCase() }))
+          return
+        }
+        const safeName = (projectName || 'nexgraph-study').replace(/[^a-zA-Z0-9_-]+/g, '-')
+        const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+        if (format === 'markdown') {
+          triggerDownload(`${safeName}-study.md`, buildStudyMarkdown(snapshot), 'text/markdown;charset=utf-8')
+          setNotice(msg('Đã xuất lộ trình học Markdown (.md).'))
+        } else if (format === 'csv') {
+          triggerDownload(`${safeName}-study.csv`, buildStudyCsv(snapshot), 'text/csv;charset=utf-8')
+          setNotice(msg('Đã xuất lộ trình học & thuật ngữ CSV (.csv).'))
+        } else if (format === 'svg') {
+          triggerDownload(`${safeName}-study.svg`, buildStudySvg(snapshot), 'image/svg+xml;charset=utf-8')
+          setNotice(msg('Đã xuất SVG lộ trình học.'))
+        } else if (format === 'png') {
+          const saved = await bridge?.exporter?.png?.(projectId, undefined, { mode: 'study', hiRes: true })
+          if (saved) setNotice(msg('Đã lưu ảnh: {path}', { path: saved }))
+        }
+      } finally {
+        setBusyAction(null)
+      }
+    },
+    [onExport, projectId, projectName, rawStudyData, stages, understoodPct]
+  )
+
+  const handlePin = useCallback(async () => {
+    if (!rawStudyData) return
+    setBusyAction('pin')
+    try {
+      const payload: CreatePinnedReportInput = {
+        view_id: 'study',
+        title: `${tr('Học dự án')}: ${tr('Đã hiểu {pct}%', { pct: understoodPct })}`,
+        kind: 'summary',
+        data: {
+          understood_pct: understoodPct,
+          stages_done: doneStagesCount,
+          stages_total: stages.length,
+          glossary_count: rawStudyData.glossary.length,
+          stages: stages.map((s) => ({
+            id: s.id,
+            title: s.title,
+            status: s.status,
+            quiz_score: s.quiz_score ?? null
+          }))
+        }
+      }
+      if (onPinReport) {
+        await onPinReport(payload)
+      } else {
+        const bridge = typeof window !== 'undefined' ? (window.nexgraph as unknown as StudyBridge | undefined) : undefined
+        await bridge?.report?.pin?.(projectId, payload)
+      }
+      setPinned(true)
+      setNotice(msg('Đã ghim tiến độ học dự án vào Báo cáo.'))
+    } finally {
+      setBusyAction(null)
+    }
+  }, [doneStagesCount, onPinReport, projectId, rawStudyData, stages, understoodPct])
+
+  const handleAskOpenQuestion = useCallback(() => {
+    if (!onAskNex) return
+    const focusLabels = (activeStage?.focus_nodes ?? []).slice(0, 5).map((n) => n.label)
+    onAskNex({
+      viewId: 'study',
+      title: activeStage ? `${tr('Học dự án')} — ${activeStage.title}` : tr('Học dự án'),
+      summary: tr(
+        'Hãy đặt thêm 2–3 câu hỏi mở kiểm tra hiểu biết kiến trúc cho chặng "{stage}" (tiến độ hiện tại: {pct}%). Các nút trọng tâm: {nodes}.',
+        {
+          stage: activeStage?.title ?? tr('Tổng quan'),
+          pct: understoodPct,
+          nodes: focusLabels.join(', ') || projectName || projectId
+        }
+      ),
+      filters: {
+        mode: 'ask',
+        stageId: activeStage?.id ?? '',
+        understoodPct
+      },
+      entityIds: (activeStage?.focus_nodes ?? [])
+        .map(realGraphNodeId)
+        .filter((id): id is string => id !== null)
+        .slice(0, 12)
+    })
+  }, [activeStage, onAskNex, projectId, projectName, understoodPct])
+
+  const handleCrossLink = useCallback(
+    (target: CrossLinkTarget, entity?: CrossLinkEntity) => {
+      if (onCrossLink) onCrossLink(target, entity)
+      else onOpenTab?.(target)
+    },
+    [onCrossLink, onOpenTab]
+  )
+
+  if (loading) {
+    return (
+      <ViewShell viewId="study" title={tr('Học dự án')}>
+        <CanvasState kind="loading" message={tr('Đang dựng lộ trình học, quiz và bảng thuật ngữ…')} />
+      </ViewShell>
+    )
+  }
+
+  if (error) {
+    return (
+      <ViewShell viewId="study" title={tr('Học dự án')}>
+        <CanvasState kind="error" message={msgText(error)} onRetry={() => setReloadSeq((n) => n + 1)} />
+      </ViewShell>
+    )
+  }
+
+  const isEmpty = !rawStudyData || (stages.length === 0 && rawStudyData.glossary.length === 0)
+
+  const toolbar = !isEmpty && (
+    <div className="study-toolbar">
+      <div className="study-subtabs" role="tablist" aria-label={tr('Chế độ Học dự án')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'stages'}
+          className="study-subtab"
+          onClick={() => setSubView('stages')}
+        >
+          <span>{tr('Lộ trình & Quiz')}</span>
+          <span className="study-subtab-count">{stages.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === 'glossary'}
+          className="study-subtab"
+          onClick={() => setSubView('glossary')}
+        >
+          <span>{tr('Bảng thuật ngữ')}</span>
+          <span className="study-subtab-count">{rawStudyData.glossary.length}</span>
+        </button>
+      </div>
+
+      <div className="study-progress-inline">
+        <span className="study-progress-text">{tr('Đã hiểu {pct}%', { pct: understoodPct })}</span>
+        <div
+          className="study-progress-track"
+          role="progressbar"
+          aria-label={tr('Tiến độ hiểu dự án')}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={understoodPct}
+        >
+          <div className="study-progress-fill" style={{ width: `${understoodPct}%` }} />
+        </div>
+      </div>
+    </div>
+  )
+
+  return (
+    <ViewShell
+      viewId="study"
+      title={tr('Học dự án')}
+      summary={summaryData}
+      toolbar={toolbar}
+      filters={{ subView, stageId: activeStage?.id ?? '', understoodPct }}
+      entityIds={(activeStage?.focus_nodes ?? [])
+        .map(realGraphNodeId)
+        .filter((id): id is string => id !== null)
+        .slice(0, 10)}
+      exportFormats={isEmpty ? undefined : STUDY_EXPORT_FORMATS}
+      onExport={isEmpty ? undefined : (fmt) => void handleExport(fmt)}
+      onAskNex={isEmpty ? undefined : onAskNex}
+      onAskDraw={isEmpty ? undefined : onAskDraw}
+      onPinReport={isEmpty ? undefined : () => void handlePin()}
+      pinned={pinned}
+      busyAction={busyAction}
+      crossLinkTargets={['graph', 'flows', 'database', 'api', 'history']}
+      onCrossLink={onCrossLink || onOpenTab ? handleCrossLink : undefined}
+      evidence={evidenceItems}
+      onOpenCode={onOpenCode}
+      empty={isEmpty}
+      emptyGuide={{
+        title: tr('Chưa có dữ liệu lộ trình học'),
+        reason: tr('Dự án chưa có đủ đồ thị symbol, luồng thực thi hoặc bảng dữ liệu để tạo chặng học và câu hỏi trắc nghiệm.'),
+        supportedItems: ['Tour kiến trúc', 'Luồng thực thi', 'Lớp / Hàm / Route / Bảng DB', 'Docstring'],
+        supportedLabel: tr('Nguồn dữ liệu tạo lộ trình'),
+        actionLabel: onReindex ? tr('Lập chỉ mục lại') : onOpenTab ? tr('Mở Tổng quan') : undefined,
+        onAction: onReindex ?? (onOpenTab ? () => onOpenTab('overview') : undefined),
+        icon: 'spark'
+      }}
+    >
+      {rawStudyData && !isEmpty && (
+        <div className="study-root">
+          {notice && (
+            <p className="study-notice" role="status">
+              {msgText(notice)}
+            </p>
+          )}
+
+          {subView === 'stages' && (
+            <div className="study-layout">
+              <aside className="study-rail" aria-label={tr('Danh sách chặng học')}>
+                <div className="study-rail-head">
+                  <h3>{tr('Các chặng học')}</h3>
+                  <span className="study-muted">
+                    {doneStagesCount}/{stages.length}
+                  </span>
+                </div>
+                <ol className="study-stage-list">
+                  {stages.map((stage) => {
+                    const isSelected = activeStage?.id === stage.id
+                    return (
+                      <li
+                        key={stage.id}
+                        className={`study-stage-card is-${stage.status}${isSelected ? ' is-active' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className="study-stage-select"
+                          aria-current={isSelected ? 'step' : undefined}
+                          onClick={() => setSelectedStageId(stage.id)}
+                        >
+                          <span className="study-stage-order">{stage.order}</span>
+                          <span className="study-stage-main">
+                            <span className="study-stage-title">{stage.title}</span>
+                            <span className="study-stage-meta">
+                              <span className={`study-status-badge is-${stage.status}`}>
+                                {statusLabel(stage.status)}
+                              </span>
+                              {typeof stage.quiz_score === 'number' && (
+                                <span className="study-score-pill">Quiz: {stage.quiz_score}%</span>
+                              )}
+                            </span>
+                          </span>
+                        </button>
+                        <div
+                          className="study-status-actions"
+                          role="group"
+                          aria-label={tr('Trạng thái chặng {title}', { title: stage.title })}
+                        >
+                          {STAGE_STATUSES.map((st) => (
+                            <button
+                              key={`${stage.id}:${st}`}
+                              type="button"
+                              className={`study-status-btn${stage.status === st ? ' is-selected' : ''}`}
+                              aria-pressed={stage.status === st}
+                              onClick={() => void persistStageProgress(stage.id, st, stage.quiz_score)}
+                            >
+                              {statusLabel(st)}
+                            </button>
+                          ))}
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </aside>
+
+              <div className="study-detail">
+                {activeStage ? (
+                  <>
+                    <section className="study-card" aria-label={activeStage.title}>
+                      <header className="study-detail-head">
+                        <div>
+                          <div className="study-detail-kicker">
+                            <span>{tr('Chặng {n}', { n: activeStage.order })}</span>
+                            {activeStage.estimated_minutes && (
+                              <span>· ~{activeStage.estimated_minutes} {tr('phút')}</span>
+                            )}
+                          </div>
+                          <h3 className="study-detail-title">{activeStage.title}</h3>
+                        </div>
+                        <span className={`study-status-badge is-${activeStage.status}`}>
+                          {statusLabel(activeStage.status)}
+                        </span>
+                      </header>
+                      <p className="study-detail-desc">{activeStage.description}</p>
+
+                      {activeStage.focus_nodes && activeStage.focus_nodes.length > 0 && (
+                        <div className="study-focus-section">
+                          <h4>{tr('Thành phần trọng tâm')}</h4>
+                          <ul className="study-focus-list">
+                            {activeStage.focus_nodes.map((node) => {
+                              const nodeId = realGraphNodeId(node)
+                              const nodeFile = node.file
+                              return (
+                                <li key={`${activeStage.id}:focus:${nodeId ?? node.label}`} className="study-focus-item">
+                                  <div className="study-focus-main">
+                                    {onOpenNode && nodeId ? (
+                                      <button
+                                        type="button"
+                                        className="study-node-btn"
+                                        onClick={() => onOpenNode(nodeId)}
+                                      >
+                                        {node.label}
+                                      </button>
+                                    ) : nodeFile ? (
+                                      <button
+                                        type="button"
+                                        className="study-node-btn"
+                                        onClick={() => onOpenCode(nodeFile, node.line ?? 1)}
+                                      >
+                                        {node.label}
+                                      </button>
+                                    ) : (
+                                      <strong className="study-focus-label">{node.label}</strong>
+                                    )}
+                                    {node.kind && <span className="study-kind-chip">{node.kind}</span>}
+                                    {node.summary && <span className="study-muted">{node.summary}</span>}
+                                  </div>
+                                  {nodeFile && (
+                                    <button
+                                      type="button"
+                                      className="study-file-link"
+                                      title={nodeFile}
+                                      onClick={() => onOpenCode(nodeFile, node.line ?? 1)}
+                                    >
+                                      {breakablePath(nodeFile)}:{node.line ?? 1}
+                                    </button>
+                                  )}
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="study-card" aria-label={tr('Kiểm tra nhanh (Quiz)')}>
+                      <header className="study-card-head">
+                        <div>
+                          <h4>{tr('Kiểm tra nhanh (Quiz)')}</h4>
+                          <p className="study-muted">
+                            {tr('Câu hỏi sinh tất định từ đồ thị mã nguồn; chọn đáp án để xem giải thích và dẫn chứng.')}
+                          </p>
+                        </div>
+                        {onAskNex && (
+                          <button
+                            type="button"
+                            className="study-nex-btn"
+                            onClick={handleAskOpenQuestion}
+                          >
+                            <Icon name="chat" size={14} />
+                            <span>{tr('Hỏi Nex đặt thêm câu hỏi mở')}</span>
+                          </button>
+                        )}
+                      </header>
+
+                      {activeStage.quizzes.length === 0 ? (
+                        <p className="study-muted">{tr('Chặng này chưa có câu hỏi trắc nghiệm.')}</p>
+                      ) : (
+                        <div className="study-quiz-list">
+                          {activeStage.quizzes.map((q, qIdx) => {
+                            const picked = selectedAnswers[q.id]
+                            const isAnswered = picked !== undefined
+                            const isCorrect = picked === q.correct_index
+                            const evFile = q.file ?? q.evidence?.[0]?.file ?? null
+                            const evLine = q.line ?? q.evidence?.[0]?.line ?? 1
+                            return (
+                              <article key={q.id} className="study-quiz-item">
+                                <p className="study-quiz-question">
+                                  <span className="study-quiz-num">Q{qIdx + 1}.</span> {q.question}
+                                </p>
+                                <div className="study-quiz-choices" role="radiogroup" aria-label={q.question}>
+                                  {q.choices.map((choiceText, cIdx) => {
+                                    const letter = CHOICE_LETTERS[cIdx] ?? String(cIdx + 1)
+                                    const isPicked = picked === cIdx
+                                    const isRightChoice = cIdx === q.correct_index
+                                    let stateClass = ''
+                                    if (isAnswered) {
+                                      if (isRightChoice) stateClass = 'is-correct'
+                                      else if (isPicked) stateClass = 'is-wrong'
+                                    }
+                                    return (
+                                      <button
+                                        key={`${q.id}:c:${letter}:${choiceText}`}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={isPicked}
+                                        className={`study-quiz-choice ${stateClass}`}
+                                        onClick={() => handleSelectQuizChoice(q, cIdx, activeStage)}
+                                      >
+                                        <span className="study-choice-letter">{letter}</span>
+                                        <span className="study-choice-text">{choiceText}</span>
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                                {isAnswered && (
+                                  <div
+                                    className={`study-quiz-feedback ${isCorrect ? 'is-correct' : 'is-wrong'}`}
+                                    role="status"
+                                  >
+                                    <strong>
+                                      {isCorrect ? tr('Chính xác!') : tr('Chưa đúng.')}
+                                    </strong>{' '}
+                                    <span>{q.explanation}</span>
+                                    {evFile && (
+                                      <button
+                                        type="button"
+                                        className="study-file-link"
+                                        onClick={() => onOpenCode(evFile, evLine)}
+                                      >
+                                        {breakablePath(evFile)}:{evLine}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </article>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="study-card study-notes-card" aria-label={tr('Ghi chú theo nút (ky_uc)')}>
+                      <header className="study-card-head">
+                        <div>
+                          <h4>{tr('Ghi chú học tập (ky_uc)')}</h4>
+                          <p className="study-muted">
+                            {tr('Lưu ghi chú cá nhân gắn vào nút trong đồ thị để đồng bộ với Inspector và trợ lý Nex.')}
+                          </p>
+                        </div>
+                        {noteNodeCandidates.length > 1 && effectiveNoteNodeId && (
+                          <select
+                            className="study-select"
+                            aria-label={tr('Chọn nút gắn ghi chú')}
+                            value={effectiveNoteNodeId}
+                            onChange={(e) => setSelectedNoteNodeId(e.target.value)}
+                          >
+                            {noteNodeCandidates.map((cand) => (
+                              <option key={cand.id} value={cand.id}>
+                                {cand.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </header>
+
+                      {notesLoading ? (
+                        <p className="study-muted">{tr('Đang tải ghi nhớ…')}</p>
+                      ) : notesData && notesData.memories.length > 0 ? (
+                        <ul className="study-notes-list">
+                          {notesData.memories.map((m) => (
+                            <li key={m.id} className="study-note-item">
+                              <span className="study-kind-chip">{vi.memory.kinds[m.kind] ?? m.kind}</span>
+                              <span className="study-note-text">{m.text}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="study-muted">{tr('Chưa có ghi nhớ nào cho mục này.')}</p>
+                      )}
+
+                      <form className="study-note-form" onSubmit={(e) => void handleAddNoteSubmit(e)}>
+                        <div className="study-note-form-row">
+                          <select
+                            className="study-select"
+                            aria-label={vi.memory.kindLabel}
+                            value={noteKind}
+                            onChange={(e) => setNoteKind(e.target.value as MemoryKind)}
+                          >
+                            {NOTE_KINDS.map((k) => (
+                              <option key={k} value={k}>
+                                {vi.memory.kinds[k]}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            className="study-note-input"
+                            aria-label={tr('Nội dung ghi chú học tập')}
+                            placeholder={tr('Ghi lại điều bạn vừa hiểu về chặng hoặc nút này…')}
+                            value={noteText}
+                            onChange={(e) => setNoteText(e.target.value)}
+                          />
+                          <button
+                            type="submit"
+                            className="study-note-submit"
+                            disabled={noteBusy || !noteText.trim()}
+                          >
+                            {tr('Lưu ghi chú')}
+                          </button>
+                        </div>
+                      </form>
+                    </section>
+                  </>
+                ) : (
+                  <p className="study-muted">{tr('Chọn một chặng học bên trái để bắt đầu.')}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {subView === 'glossary' && (
+            <section className="study-glossary-section" aria-label={tr('Bảng thuật ngữ')}>
+              <div className="study-glossary-controls">
+                <input
+                  type="search"
+                  className="study-search"
+                  aria-label={tr('Tìm thuật ngữ trong dự án')}
+                  placeholder={tr('Tìm tên lớp, bảng DB, route, mô tả…')}
+                  value={glossaryQuery}
+                  onChange={(e) => setGlossaryQuery(e.target.value)}
+                />
+                <div className="study-glossary-pills" role="group" aria-label={tr('Lọc theo loại thuật ngữ')}>
+                  <button
+                    type="button"
+                    className="study-pill-btn"
+                    aria-pressed={glossaryKind === 'ALL'}
+                    onClick={() => setGlossaryKind('ALL')}
+                  >
+                    {tr('Tất cả')} ({rawStudyData.glossary.length})
+                  </button>
+                  {glossaryKinds.map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      className="study-pill-btn"
+                      aria-pressed={glossaryKind === kind}
+                      onClick={() => setGlossaryKind(kind)}
+                    >
+                      {glossaryKindLabel(kind)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredGlossary.length === 0 ? (
+                <p className="study-empty-inline">{tr('Không có thuật ngữ nào khớp từ khoá tìm kiếm.')}</p>
+              ) : (
+                <div className="study-glossary-grid">
+                  {filteredGlossary.map((entry: StudyGlossaryEntry) => {
+                    const entryFile = entry.file
+                    return (
+                      <article key={entry.id} className="study-glossary-card">
+                        <header className="study-glossary-head">
+                          <strong className="study-glossary-term">{entry.term}</strong>
+                          <span className="study-kind-chip">{glossaryKindLabel(entry.kind)}</span>
+                        </header>
+                        <p className="study-glossary-summary">{entry.summary}</p>
+                        {entryFile && (
+                          <button
+                            type="button"
+                            className="study-file-link"
+                            title={entryFile}
+                            onClick={() => onOpenCode(entryFile, entry.line ?? 1)}
+                          >
+                            {breakablePath(entryFile)}:{entry.line ?? 1}
+                          </button>
+                        )}
+                      </article>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </ViewShell>
+  )
+}

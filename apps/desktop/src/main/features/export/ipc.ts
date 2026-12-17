@@ -1,14 +1,18 @@
 import { app, dialog, screen, shell, type BrowserWindow, type Rectangle } from 'electron'
-import { lstat, readdir, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { lstatSync } from 'node:fs'
+import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import type { ExportFormat, ExportOptions, ExportScope, PushRequest } from '@nexgraph/contracts/graph-types'
+import type { ReportBundleExportFormat, ReportBundleExportResult } from '@nexgraph/contracts/m4-views'
 import { AgentError } from '../agent/session'
 import { writeJson } from '../../platform/settings'
 import { FsError, isWithin } from '../../platform/project-fs'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
+import { UserError } from '../../platform/user-error'
 import { graphPagesLibsDir } from '../graph-pages/libs-dir'
 import { bundleOfflineLibs } from './offline-libs'
+import { exportReportPdf } from './pdf-report'
 
 /** Gom mọi tệp `.html` trong kết quả xuất (kể cả thư mục site tĩnh), bỏ symlink, có trần để thư mục lạ không quét vô hạn. */
 async function collectHtmlFiles(paths: string[]): Promise<string[]> {
@@ -34,6 +38,34 @@ const exportDirKey = (pid: string): string => `exportDir:${pid}`
 const savedExportDir = (pid: string): string | null => {
   const prefs = readJson(prefsFile())
   return prefs[exportDirKey(pid)] ?? null
+}
+
+function validExportDir(candidate: string | null | undefined): string | null {
+  if (typeof candidate !== 'string' || !candidate.trim()) return null
+  try {
+    const st = lstatSync(candidate)
+    return !st.isSymbolicLink() && st.isDirectory() ? candidate : null
+  } catch {
+    return null
+  }
+}
+
+function safeDownloadsDir(): string {
+  try {
+    return app.getPath('downloads')
+  } catch {
+    return process.cwd()
+  }
+}
+
+function sanitizeBundleFilename(raw: string | undefined, ext: '.html' | '.docx' | '.pdf'): string {
+  const tail = (typeof raw === 'string' ? raw : '').split(/[/\\]/).pop() ?? ''
+  const cleaned = tail
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+    .replace(/\s+/g, '-')
+    .trim()
+  const stem = cleaned.replace(/\.(?:html|docx|pdf)$/i, '').replace(/^\.+|\.+$/g, '').trim()
+  return `${stem || 'nexgraph-report-bundle'}${ext}`
 }
 
 /** Cạnh dài nhất của ảnh xuất ra, tính bằng điểm ảnh: sơ đồ rất dài không được sinh ảnh vượt giới hạn của trình duyệt. */
@@ -70,7 +102,103 @@ async function captureHiResPng(win: BrowserWindow, rect: Rectangle, shrink: numb
 
 /** Xuất đồ thị (9 định dạng), đẩy lên đích ngoài, chụp PNG và mở thư mục kết quả. */
 export function registerExportIpc(ctx: IpcContext): void {
-  const { on, api, rootOf, getWindow } = ctx
+  const { on, onTrusted, api, rootOf, getWindow } = ctx
+  onTrusted(
+    'report:export-bundle',
+    async (
+      pid: string,
+      format: ReportBundleExportFormat,
+      opts?: { title?: string; lang?: 'vi' | 'en' }
+    ): Promise<ReportBundleExportResult> => {
+      await rootOf(pid)
+      if (format !== 'html' && format !== 'docx' && format !== 'pdf') {
+        throw new UserError('bad_param', 'Định dạng xuất gói báo cáo phải là html, docx hoặc pdf.')
+      }
+      const safeLang: 'vi' | 'en' = opts?.lang === 'en' ? 'en' : 'vi'
+      const safeTitle =
+        typeof opts?.title === 'string' && opts.title.trim() ? opts.title.trim().slice(0, 200) : undefined
+      const bundle = await api().getReportBundle(pid, format === 'pdf' ? 'html' : format, {
+        title: safeTitle,
+        lang: safeLang
+      })
+      const win = getWindow()
+      const exportRoot = validExportDir(process.env.NEXGRAPH_EXPORT_ROOT)
+      const savedDir = validExportDir(savedExportDir(pid))
+      const baseDir = exportRoot ?? savedDir
+
+      if (format === 'pdf') {
+        const html = bundle.content ?? ''
+        const pdfName = sanitizeBundleFilename(bundle.filename, '.pdf')
+        const result = await exportReportPdf({
+          html,
+          defaultFilename: pdfName,
+          parentWindow: win,
+          savedExportDir: baseDir,
+          ...(exportRoot ? { destinationPath: join(exportRoot, pdfName) } : {})
+        })
+        if (!result) {
+          return { format: 'pdf', cancelled: true, pinned_count: bundle.pins_count }
+        }
+        return {
+          format: 'pdf',
+          path: result.filePath,
+          filename: basename(result.filePath),
+          bytes: result.bytes,
+          pinned_count: bundle.pins_count
+        }
+      }
+
+      const ext = format === 'docx' ? '.docx' : '.html'
+      const safeName = sanitizeBundleFilename(bundle.filename, ext)
+      let destPath: string | null = null
+      if (exportRoot) {
+        const candidate = join(exportRoot, safeName)
+        if (!isWithin(exportRoot, candidate)) {
+          throw new FsError('outside_project', `Đường dẫn xuất nằm ngoài thư mục cho phép: ${candidate}`)
+        }
+        destPath = candidate
+      } else {
+        const defaultBase = baseDir ?? safeDownloadsDir()
+        const dialogOpts = {
+          title: format === 'docx' ? 'Xuất báo cáo tổng hợp Word' : 'Xuất báo cáo tổng hợp HTML',
+          defaultPath: join(defaultBase, safeName),
+          filters: [
+            format === 'docx'
+              ? { name: 'Word Document', extensions: ['docx'] }
+              : { name: 'HTML', extensions: ['html'] }
+          ]
+        }
+        const picked = win ? await dialog.showSaveDialog(win, dialogOpts) : await dialog.showSaveDialog(dialogOpts)
+        if (picked.canceled || !picked.filePath) {
+          return { format, cancelled: true, pinned_count: bundle.pins_count }
+        }
+        destPath = picked.filePath
+      }
+
+      const existing = await lstat(destPath).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return null
+        throw err
+      })
+      if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+        throw new FsError('outside_project', `Đường dẫn tệp xuất không an toàn: ${destPath}`)
+      }
+
+      const dataBuf =
+        format === 'docx'
+          ? Buffer.from(bundle.content_base64 ?? '', 'base64')
+          : Buffer.from(bundle.content ?? '', 'utf8')
+      await mkdir(dirname(destPath), { recursive: true })
+      await writeFile(destPath, dataBuf)
+      return {
+        format,
+        path: destPath,
+        filename: basename(destPath),
+        bytes: dataBuf.length,
+        pinned_count: bundle.pins_count,
+        ...(format === 'html' && bundle.content ? { content: bundle.content } : {})
+      }
+    }
+  )
   on('export:pick-dir', async (pid: string) => {
     await rootOf(pid) // chỉ dự án đã đăng ký mới có thể chọn thư mục xuất
     const win = getWindow()

@@ -248,6 +248,8 @@ export function useWorkspaceCommands(o: UseWorkspaceCommandsOptions) {
   useCommand('view.graph', () => o.selectView('graph'))
   useCommand('view.tree', () => o.selectView('tree'))
   useCommand('view.report', () => o.selectView('report'))
+  useCommand('view.history', () => o.selectView('history'))
+  useCommand('view.study', () => o.selectView('study'))
   useCommand('view.upgrades', () => o.selectView('upgrades'))
   useCommand('graph.export', () => o.exportCurrent())
   useCommand('graph.reindex', () => o.onReindex?.(), !!o.onReindex)

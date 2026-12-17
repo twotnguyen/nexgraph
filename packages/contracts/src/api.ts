@@ -49,6 +49,14 @@ import type { AdvisorAnalyzeOptions, AdvisorReport, UpgradeStatus } from './advi
 import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from './overview-api'
 import type { C4Level, C4ModelData, InfraConfigData, PatternCompareData, TechStackData } from './m2-views'
 import type {
+  GitHistoryData,
+  ReportBundleExportFormat,
+  ReportBundleExportResult,
+  StudyPlanData,
+  StudyProgressInput,
+  StudyProgressResult
+} from './m4-views'
+import type {
   ComponentTreeData,
   ScreensBundleData,
   ScreensStoryboardData,
@@ -279,13 +287,27 @@ export interface NexGraphApi {
     /** Tìm kiếm cấu trúc AST chỉ đọc (W4.1); kết quả đã lọc qua SourcePolicy phía engine. */
     astSearch(projectId: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult>
   }
-  /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100), Dead Code 5 lượt (W2.4) và các mục ghim vào Báo cáo (M0). */
+  /** Báo cáo chuyên sâu offline: Architecture Health Score (0–100), Dead Code 5 lượt (W2.4) và các mục ghim vào Báo cáo (M0, M4). */
   report: {
     health(projectId: string): Promise<HealthScore>
     deadCode(projectId: string): Promise<DeadCodeReport>
     pins?(projectId: string): Promise<{ items: PinnedReportItem[] }>
     pin?(projectId: string, input: CreatePinnedReportInput): Promise<PinnedReportItem>
     unpin?(projectId: string, pinId: number): Promise<{ deleted: true; id: number }>
+    exportBundle?(
+      projectId: string,
+      format: ReportBundleExportFormat,
+      opts?: { title?: string; lang?: 'vi' | 'en' }
+    ): Promise<ReportBundleExportResult>
+  }
+  /** Lịch sử Git, Hotspot, Bus Factor, Change Coupling & Tua lại Kiến trúc (M4). */
+  history?: {
+    get(projectId: string, opts?: { maxCommits?: number; lang?: 'vi' | 'en' }): Promise<GitHistoryData>
+  }
+  /** Lộ trình học dự án, quiz tất định, tiến độ & bảng thuật ngữ (M4). */
+  study?: {
+    get(projectId: string, lang?: 'vi' | 'en'): Promise<StudyPlanData>
+    updateProgress(projectId: string, input: StudyProgressInput): Promise<StudyProgressResult>
   }
   /** So sánh biến động kiến trúc giữa hai commit/snapshot (W2.5) và so sánh mô hình phát triển (M2). */
   arch: {

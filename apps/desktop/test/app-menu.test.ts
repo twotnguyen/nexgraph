@@ -79,7 +79,7 @@ describe('template menu hệ thống', () => {
     expect(viLabels).not.toContain('Phóng to khung')
     expect(viLabels).not.toContain('Bố cục căn giữa')
     expect(viLabels).toEqual(expect.arrayContaining([
-      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Màn hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp',
+      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Màn hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Lịch sử', 'Học dự án', 'Nâng cấp',
       'Phóng to cửa sổ đang chọn', 'Bố cục giữa'
     ]))
 
@@ -90,6 +90,8 @@ describe('template menu hệ thống', () => {
     const infraItem = viView.find((item) => item.label === 'Hạ tầng & Cấu hình')
     const screensItem = viView.find((item) => item.label === 'Màn hình')
     const databaseItem = viView.find((item) => item.label === 'Cơ sở dữ liệu')
+    const historyItem = viView.find((item) => item.label === 'Lịch sử')
+    const studyItem = viView.find((item) => item.label === 'Học dự án')
     const upgradesItem = viView.find((item) => item.label === 'Nâng cấp')
     expect(overviewItem?.click).toBeTypeOf('function')
     expect(c4Item?.click).toBeTypeOf('function')
@@ -98,6 +100,8 @@ describe('template menu hệ thống', () => {
     expect(infraItem?.click).toBeTypeOf('function')
     expect(screensItem?.click).toBeTypeOf('function')
     expect(databaseItem?.click).toBeTypeOf('function')
+    expect(historyItem?.click).toBeTypeOf('function')
+    expect(studyItem?.click).toBeTypeOf('function')
     expect(upgradesItem?.click).toBeTypeOf('function')
     overviewItem?.click?.({} as never, undefined as never, undefined as never)
     c4Item?.click?.({} as never, undefined as never, undefined as never)
@@ -106,6 +110,8 @@ describe('template menu hệ thống', () => {
     infraItem?.click?.({} as never, undefined as never, undefined as never)
     screensItem?.click?.({} as never, undefined as never, undefined as never)
     databaseItem?.click?.({} as never, undefined as never, undefined as never)
+    historyItem?.click?.({} as never, undefined as never, undefined as never)
+    studyItem?.click?.({} as never, undefined as never, undefined as never)
     upgradesItem?.click?.({} as never, undefined as never, undefined as never)
     expect(send).toHaveBeenNthCalledWith(1, 'view.overview')
     expect(send).toHaveBeenNthCalledWith(2, 'view.c4')
@@ -114,14 +120,16 @@ describe('template menu hệ thống', () => {
     expect(send).toHaveBeenNthCalledWith(5, 'view.infra')
     expect(send).toHaveBeenNthCalledWith(6, 'view.screens')
     expect(send).toHaveBeenNthCalledWith(7, 'view.database')
-    expect(send).toHaveBeenNthCalledWith(8, 'view.upgrades')
+    expect(send).toHaveBeenNthCalledWith(8, 'view.history')
+    expect(send).toHaveBeenNthCalledWith(9, 'view.study')
+    expect(send).toHaveBeenNthCalledWith(10, 'view.upgrades')
 
     const enView = menu(build({ locale: 'en' }), 'View').submenu ?? []
     const enLabels = enView.map((item) => item.label).filter((label): label is string => Boolean(label))
     expect(enLabels).not.toContain('Tree')
     expect(enLabels).not.toContain('Zoom Pane')
     expect(enLabels).toEqual(expect.arrayContaining([
-      'Overview', 'Architecture', 'C4 Architecture', 'API', 'Tech Stack', 'Infrastructure & Config', 'Screens', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'Upgrades',
+      'Overview', 'Architecture', 'C4 Architecture', 'API', 'Tech Stack', 'Infrastructure & Config', 'Screens', 'Map', 'Flows', 'Database', 'Graph', 'Report', 'History', 'Study', 'Upgrades',
       'Zoom Selected Pane', 'Centered Layout'
     ]))
   })

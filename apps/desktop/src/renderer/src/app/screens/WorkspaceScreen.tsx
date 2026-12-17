@@ -134,7 +134,7 @@ export function WorkspaceScreen({
       else selectView('graph')
       return
     }
-    if (target === 'flows' || target === 'database' || target === 'api') {
+    if (target === 'flows' || target === 'database' || target === 'api' || target === 'history') {
       selectView(target)
       return
     }
@@ -142,11 +142,6 @@ export function WorkspaceScreen({
       if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
       if (entity?.id) void graph.showImpactById(entity.id)
       else dockAndTasks.setPanel('changes')
-      return
-    }
-    if (target === 'history') {
-      if (dockAndTasks.leftChat) dockAndTasks.setChatOpen(false)
-      dockAndTasks.setPanel('git')
     }
   }
 

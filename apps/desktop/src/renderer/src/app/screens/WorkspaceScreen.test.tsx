@@ -908,7 +908,7 @@ describe('WorkspaceScreen: editor tabs', () => {
     installNexgraph({ graph: { ask, report } })
     render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
-      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Màn hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Nâng cấp'
+      'Tổng quan', 'Kiến trúc', 'Kiến trúc C4', 'API', 'Tech stack', 'Hạ tầng & Cấu hình', 'Màn hình', 'Bản đồ', 'Luồng', 'Cơ sở dữ liệu', 'Graph', 'Báo cáo', 'Lịch sử', 'Học dự án', 'Nâng cấp'
     ])
     await userEvent.click(screen.getByRole('tab', { name: 'Cơ sở dữ liệu' }))
     expect(await screen.findByText('Chưa phát hiện bảng cơ sở dữ liệu trong dự án')).toBeInTheDocument()
@@ -1612,7 +1612,7 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     expect(featureTabs[0]).toBe('graph')
 
     // Ẩn tới khi chỉ còn 1 thẻ -> nút Ẩn của thẻ cuối bị vô hiệu hoá
-    for (const label of ['Ẩn Kiến trúc', 'Ẩn Kiến trúc C4', 'Ẩn API', 'Ẩn Tech stack', 'Ẩn Hạ tầng & Cấu hình', 'Ẩn Màn hình', 'Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Nâng cấp']) {
+    for (const label of ['Ẩn Kiến trúc', 'Ẩn Kiến trúc C4', 'Ẩn API', 'Ẩn Tech stack', 'Ẩn Hạ tầng & Cấu hình', 'Ẩn Màn hình', 'Ẩn Bản đồ', 'Ẩn Luồng', 'Ẩn Cơ sở dữ liệu', 'Ẩn Báo cáo', 'Ẩn Lịch sử', 'Ẩn Học dự án', 'Ẩn Nâng cấp']) {
       await userEvent.click(within(dialog).getByRole('button', { name: label }))
     }
     expect(within(dialog).getByRole('button', { name: 'Ẩn Graph' })).toBeDisabled()
@@ -1641,5 +1641,72 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Màn hình' }))
     await waitFor(() => expect(bundle).toHaveBeenCalledWith('p1', 'vi'))
     expect(await screen.findByRole('article', { name: 'HomeScreen' })).toBeInTheDocument()
+  })
+
+  it('M4: chọn thẻ Lịch sử gọi history.get và chọn thẻ Học dự án gọi study.get', async () => {
+    const historyGet = vi.fn(async () => ({
+      has_git: true,
+      head_sha: 'abc1234',
+      branch: 'main',
+      commits: [
+        {
+          sha: 'abc1234567890',
+          short_sha: 'abc1234',
+          author: 'Alice',
+          timestamp: 1_760_000_000,
+          subject: 'feat: initial history commit',
+          files_changed: 2
+        }
+      ],
+      hotspots: [
+        {
+          file: 'src/orders.ts',
+          commits: 5,
+          complexity: 4,
+          score: 20,
+          primary_author: 'Alice'
+        }
+      ],
+      bus_factor: [],
+      change_coupling: [],
+      snapshots: [],
+      rewind_timeline: [],
+      confidence: 'EXTRACTED' as const,
+      evidence: []
+    }))
+    const studyGet = vi.fn(async () => ({
+      project_id: 'p1',
+      project_name: 'demo',
+      understood_pct: 20,
+      stages_total: 1,
+      stages_done: 0,
+      stages: [
+        {
+          id: 'tong_quan',
+          order: 1,
+          title: 'Tổng quan hệ thống',
+          description: 'Khám phá kiến trúc tổng thể.',
+          status: 'dang_hoc' as const,
+          focus_nodes: [],
+          quizzes: []
+        }
+      ],
+      glossary: [],
+      confidence: 'EXTRACTED' as const,
+      evidence: []
+    }))
+    installNexgraph({
+      history: { get: historyGet },
+      study: { get: studyGet }
+    })
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Lịch sử' }))
+    await waitFor(() => expect(historyGet).toHaveBeenCalledWith('p1'))
+    expect(await screen.findByText('feat: initial history commit')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Học dự án' }))
+    await waitFor(() => expect(studyGet).toHaveBeenCalledWith('p1', 'vi'))
+    expect(await screen.findByRole('heading', { name: 'Tổng quan hệ thống' })).toBeInTheDocument()
   })
 })

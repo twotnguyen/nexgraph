@@ -253,4 +253,49 @@ describe('ReportView', () => {
     await userEvent.click(screen.getByRole('button', { name: 'oldFn' }))
     expect(onOpenCode).toHaveBeenLastCalledWith('src/legacy.ts', 8)
   })
+
+  it('M4: nhúng PinnedReportBundle trong ReportView để xem mục ghim và xuất gói HTML/DOCX/PDF', async () => {
+    const exportBundle = vi.fn(async (_pid: string, format: 'html' | 'docx' | 'pdf') => ({
+      format,
+      path: `/tmp/demo-bundle.${format}`
+    }))
+    const onOpenView = vi.fn()
+    installNexgraph({
+      graph: { report: vi.fn(async () => report()) },
+      report: {
+        pins: vi.fn(async () => ({
+          items: [
+            {
+              id: 7,
+              project_id: 'p1',
+              view_id: 'history',
+              title: 'Lịch sử Git: 2 hotspot',
+              kind: 'metrics' as const,
+              data: { total_commits: 5 },
+              created_at: 1_760_000_000_000
+            }
+          ]
+        })),
+        exportBundle
+      }
+    })
+    render(<ReportView {...props()} projectName="demo" onOpenView={onOpenView} />)
+    expect(await screen.findByText('Lịch sử Git: 2 hotspot')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Mở tab' }))
+    expect(onOpenView).toHaveBeenCalledWith('history')
+    await userEvent.click(screen.getByRole('button', { name: /Xuất HTML/ }))
+    expect(exportBundle).toHaveBeenCalledWith('p1', 'html')
+  })
+
+  it('xử lý an toàn khi Engine trả về câu hỏi gợi ý question = null', async () => {
+    installNexgraph({
+      graph: {
+        report: vi.fn(async () => report({
+          questions: [{ question: null as unknown as string, why: 'Chưa đủ tín hiệu để sinh câu hỏi.' }]
+        }))
+      }
+    })
+    render(<ReportView {...props()} />)
+    expect(await screen.findByText('Chưa đủ tín hiệu để sinh câu hỏi.')).toBeInTheDocument()
+  })
 })
