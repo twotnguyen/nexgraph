@@ -882,4 +882,5 @@ def test_riverpod_writers_found_via_provider_variable(tmp_path: Path, index_proj
     notifier = next(s for s in st["stores"] if s["name"] == "ArtistFollowNotifier")
     assert notifier["library"] == "Riverpod"
     assert {(w["name"], w["action"]) for w in notifier["writers"]} == {("ArtistScreen", "toggleFollow")}
+    assert "build" not in notifier["actions"]
     assert any(r["file"] == "lib/screens/artist_screen.dart" for r in notifier["readers"])

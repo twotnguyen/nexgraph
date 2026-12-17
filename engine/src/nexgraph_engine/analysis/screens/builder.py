@@ -857,6 +857,7 @@ def _detect_state_stores(ctx: _GraphContext, reader: _FileTextReader) -> list[_S
                 for fn in file_nodes
                 if fn.kind == NodeKind.METHOD.value and n is not None and n.line_start <= fn.line_start <= n.line_end
                 and _clean_name(fn.label) != sname
+                and _clean_name(fn.label) not in _STATE_LIFECYCLE_METHODS
             ]
             add_store(_StateStoreInfo(
                 id=n.id if n else f"state:{rel}:{sname}",
