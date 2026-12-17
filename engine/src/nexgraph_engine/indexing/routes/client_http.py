@@ -5,11 +5,14 @@ Thư viện được phép: `fetch`, `axios`, `requests`, `httpx`, `http`, `dio`
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Protocol
 
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route
 from nexgraph_engine.indexing.routes.lang_go import extract_go_client_calls
 from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_client_calls
+from nexgraph_engine.indexing.routes.lang_swift import extract_swift_client_calls
 
 _CONST_DEF_RE = re.compile(
     r"""^\s*(?:export\s+)?(?:const|let|var|final|static(?:\s+const|\s+final)?)\s+"""
@@ -178,9 +181,48 @@ def _line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
+class _ClientCallLike(Protocol):
+    @property
+    def line(self) -> int: ...
+    @property
+    def method(self) -> str: ...
+    @property
+    def canon_path(self) -> str: ...
+    @property
+    def route_key(self) -> str: ...
+    @property
+    def raw_url(self) -> str: ...
+    @property
+    def library(self) -> str: ...
+
+
+def _collect_lang_client_calls(
+    rel_path: str,
+    raw_calls: Iterable[_ClientCallLike],
+    seen: set[tuple[int, str]],
+    calls: list[HttpCallSite],
+) -> list[HttpCallSite]:
+    for item in raw_calls:
+        key = (item.line, item.route_key)
+        if key not in seen:
+            seen.add(key)
+            calls.append(
+                HttpCallSite(
+                    file=rel_path,
+                    line=item.line,
+                    method=item.method,
+                    canon_path=item.canon_path,
+                    route_key=item.route_key,
+                    raw_url=item.raw_url,
+                    library=item.library,
+                )
+            )
+    return calls
+
+
 def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[HttpCallSite]:
     """Trích các lời gọi HTTP client hợp lệ từ `text` (tất định, không gọi mạng hay LLM)."""
-    if language not in ("typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go"):
+    if language not in ("typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "swift"):
         return []
     consts = _collect_constants(text, language)
     calls: list[HttpCallSite] = []
@@ -211,22 +253,9 @@ def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[H
         )
 
     if language == "go":
-        for gc in extract_go_client_calls(text):
-            key = (gc.line, gc.route_key)
-            if key not in seen:
-                seen.add(key)
-                calls.append(
-                    HttpCallSite(
-                        file=rel_path,
-                        line=gc.line,
-                        method=gc.method,
-                        canon_path=gc.canon_path,
-                        route_key=gc.route_key,
-                        raw_url=gc.raw_url,
-                        library=gc.library,
-                    )
-                )
-        return calls
+        return _collect_lang_client_calls(rel_path, extract_go_client_calls(text), seen, calls)
+    if language == "swift":
+        return _collect_lang_client_calls(rel_path, extract_swift_client_calls(rel_path, text), seen, calls)
 
     # 1. fetch(url, { method })
     if language in ("typescript", "javascript"):
@@ -264,20 +293,6 @@ def extract_client_http_calls(rel_path: str, text: str, language: str) -> list[H
         _record(m.start(), meth_raw, arg_expr, lib)
 
     if language in ("java", "kotlin"):
-        for jc in extract_jvm_client_calls(text, language):
-            key = (jc.line, jc.route_key)
-            if key not in seen:
-                seen.add(key)
-                calls.append(
-                    HttpCallSite(
-                        file=rel_path,
-                        line=jc.line,
-                        method=jc.method,
-                        canon_path=jc.canon_path,
-                        route_key=jc.route_key,
-                        raw_url=jc.raw_url,
-                        library=jc.library,
-                    )
-                )
+        _collect_lang_client_calls(rel_path, extract_jvm_client_calls(text, language), seen, calls)
 
     return calls

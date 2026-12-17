@@ -23,6 +23,7 @@ from nexgraph_engine.indexing.db.models import (
     split_schema_table,
 )
 from nexgraph_engine.indexing.db.orm_extractors import extract_orm_files, extract_prisma_files
+from nexgraph_engine.indexing.db.orm_swift import is_coredata_model_contents_path
 from nexgraph_engine.indexing.db.postgres_schema import introspect_postgres_schema
 from nexgraph_engine.indexing.db.sql_ddl import extract_sql_files
 from nexgraph_engine.indexing.db.sqlite_introspect import extract_sqlite_files
@@ -51,7 +52,7 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 logger = logging.getLogger(__name__)
 
 _ORM_CODE_EXTS = frozenset({
-    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".java", ".kt", ".kts", ".go", ".php",
+    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".java", ".kt", ".kts", ".go", ".php", ".swift",
 })
 _DB_RELEVANT_EXTS = _ORM_CODE_EXTS | frozenset({".sql", ".prisma"}) | SQLITE_DB_EXTS
 
@@ -66,7 +67,7 @@ class DbBuildSummary:
 
 def is_db_relevant_file(rel_path: str) -> bool:
     """True nếu tệp có thể chứa SQL DDL, Prisma, ORM model, SQLite hoặc tham chiếu DB↔Code."""
-    return os.path.splitext(rel_path)[1].lower() in _DB_RELEVANT_EXTS
+    return os.path.splitext(rel_path)[1].lower() in _DB_RELEVANT_EXTS or is_coredata_model_contents_path(rel_path)
 
 
 def _scan_db_candidate_files(
@@ -113,7 +114,7 @@ def _scan_db_candidate_files(
                     sql_files.append(rel)
                 elif ext == ".prisma" and not _ignored(rel, rules):
                     prisma_files.append(rel)
-                elif ext in _ORM_CODE_EXTS and not _ignored(rel, rules):
+                elif (ext in _ORM_CODE_EXTS or is_coredata_model_contents_path(rel)) and not _ignored(rel, rules):
                     orm_files.append(rel)
 
     walk(root, "", base_rules)

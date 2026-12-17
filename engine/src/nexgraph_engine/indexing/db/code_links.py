@@ -12,6 +12,7 @@ from nexgraph_engine.core.ids import REPOSITORY_ID, file_node_id, node_id
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text, resolve_contained_path
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.db.models import ParsedTable
+from nexgraph_engine.indexing.db.orm_swift import is_coredata_model_contents_path
 from nexgraph_engine.indexing.index.discovery import is_test_path, language_of
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, FileRec, Node
@@ -19,7 +20,7 @@ from nexgraph_engine.storage.store.models import Edge, FileRec, Node
 DB_CODE_SUBTYPES = frozenset({"orm_model", "reads_table", "writes_table", "migrates_table"})
 _CODE_EXTS = frozenset({
     ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
-    ".py", ".cs", ".dart", ".go", ".java", ".kt", ".kts", ".rb", ".php",
+    ".py", ".cs", ".dart", ".go", ".java", ".kt", ".kts", ".rb", ".php", ".swift",
 })
 _TEXT_SCHEMA_EXTS = _CODE_EXTS | frozenset({".sql", ".prisma"})
 
@@ -98,7 +99,7 @@ def _ensure_backing_file(store: GraphStore, root: Path, rel_path: str, run_id: i
     if store.file_record(rel_path) is not None:
         return True
     ext = Path(rel_path).suffix.lower()
-    if ext not in _TEXT_SCHEMA_EXTS:
+    if ext not in _TEXT_SCHEMA_EXTS and not is_coredata_model_contents_path(rel_path):
         return False
     if run_id is None:
         row = store.conn.execute("SELECT max(ma_lan) FROM lan_lap_chi_muc").fetchone()
@@ -111,7 +112,7 @@ def _ensure_backing_file(store: GraphStore, root: Path, rel_path: str, run_id: i
         st = resolved.stat()
     except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
         return False
-    lang = language_of(rel_path, root) or ext.lstrip(".") or "sql"
+    lang = language_of(rel_path, root) or ext.lstrip(".") or ("xml" if is_coredata_model_contents_path(rel_path) else "sql")
     rec = FileRec(
         rel_path=rel_path,
         language=lang[:20],
@@ -779,6 +780,152 @@ def _scan_php_eloquent_refs(
                 emit(src_id, tid, sub, ev_line, Confidence.INFERRED, score)
 
 
+_SWIFT_FN_HDR_RE = re.compile(
+    r"^\s*(?:(?:public|internal|private|fileprivate|open|static|class|override|mutating|nonmutating)\s+)*"
+    r"func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\("
+)
+_SWIFT_VAR_INIT_RE = re.compile(
+    r"\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Z][A-Za-z0-9_]*))?\s*=\s*"
+    r"(?:FetchDescriptor|NSFetchRequest)\s*<\s*([A-Z][A-Za-z0-9_]*)\s*>"
+)
+_SWIFT_VAR_CTOR_RE = re.compile(
+    r"\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Z][A-Za-z0-9_]*))?\s*=\s*(?:try\s+(?:await\s+)?)?([A-Z][A-Za-z0-9_]*)\s*\("
+)
+_SWIFT_VAR_TYPE_RE = re.compile(r"\b([a-z_][A-Za-z0-9_]*)\s*:\s*([A-Z][A-Za-z0-9_]*)\b")
+_SWIFT_QUERY_PROP_RE = re.compile(r"@Query\b[^;\n]*\bvar\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\[\s*([A-Z][A-Za-z0-9_]*)\s*\]")
+_SWIFT_FETCH_DESC_RE = re.compile(r"\bFetchDescriptor\s*<\s*([A-Z][A-Za-z0-9_]*)\s*>")
+_SWIFT_NS_FETCH_RE = re.compile(
+    r'\bNSFetchRequest\s*(?:<\s*([A-Z][A-Za-z0-9_]*)\s*>|\(\s*entityName\s*:\s*"([A-Za-z_][A-Za-z0-9_]*)")'
+)
+_SWIFT_FETCH_REQ_METH_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\.\s*fetchRequest\s*\(")
+_SWIFT_CTX_CALL_RE = re.compile(
+    r"\b(?:modelContext|viewContext|context|moc)\s*\.\s*(fetch|insert|delete)\s*\(\s*([^\)\n]{1,120})"
+)
+_SWIFT_CD_CTOR_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\(\s*context\s*:")
+_SWIFT_CD_INSERT_OBJ_RE = re.compile(
+    r'\bNSEntityDescription\s*\.\s*insertNewObject\s*\(\s*forEntityName\s*:\s*"([A-Za-z_][A-Za-z0-9_]*)"'
+)
+_SWIFT_FLUENT_QUERY_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\.\s*(?:query|find)\s*\(")
+_SWIFT_FLUENT_WRITE_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(save|create|update|delete)\s*\(\s*on\s*:"
+)
+
+
+def _swift_func_ranges(lines: Sequence[str]) -> list[tuple[str, int, int]]:
+    ranges: list[tuple[str, int, int]] = []
+    cur_name: str | None = None
+    cur_start = 0
+    depth = 0
+    pending_name: str | None = None
+    pending_start = 0
+    for idx, line in enumerate(lines, 1):
+        if cur_name is None:
+            m = _SWIFT_FN_HDR_RE.match(line)
+            if m:
+                pending_name = m.group(1)
+                pending_start = idx
+                if "{" in line:
+                    cur_name = pending_name
+                    cur_start = pending_start
+                    pending_name = None
+                    depth = max(0, line.count("{") - line.count("}"))
+                    if depth == 0:
+                        ranges.append((cur_name, cur_start, idx))
+                        cur_name = None
+                continue
+            if pending_name is not None and "{" in line:
+                cur_name = pending_name
+                cur_start = pending_start
+                pending_name = None
+                depth = max(0, line.count("{") - line.count("}"))
+                if depth == 0:
+                    ranges.append((cur_name, cur_start, idx))
+                    cur_name = None
+                continue
+        else:
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                ranges.append((cur_name, cur_start, idx))
+                cur_name = None
+                depth = 0
+    return ranges
+
+
+def _scan_swift_db_line(
+    line_text: str,
+    var_models: dict[str, str],
+    index: _TableIndex,
+) -> dict[str, tuple[str, float]]:
+    found: dict[str, tuple[str, float]] = {}
+
+    def _note(model_or_var: str, sub: str) -> None:
+        cand = var_models.get(model_or_var, model_or_var)
+        refs, _ = _lookup_accessor(index, cand, True)
+        for ref in refs:
+            prev = found.get(ref.tid)
+            if prev is None or (prev[0] == "reads_table" and sub == "writes_table"):
+                found[ref.tid] = (sub, _ANCHORED_SCORE)
+
+    for rx, sub in (
+        (_SWIFT_QUERY_PROP_RE, "reads_table"),
+        (_SWIFT_FETCH_DESC_RE, "reads_table"),
+        (_SWIFT_FETCH_REQ_METH_RE, "reads_table"),
+        (_SWIFT_FLUENT_QUERY_RE, "reads_table"),
+        (_SWIFT_CD_CTOR_RE, "writes_table"),
+        (_SWIFT_CD_INSERT_OBJ_RE, "writes_table"),
+    ):
+        for m in rx.finditer(line_text):
+            _note(m.group(1), sub)
+
+    for m in _SWIFT_NS_FETCH_RE.finditer(line_text):
+        ent = m.group(1) or m.group(2)
+        if ent:
+            _note(ent, "reads_table")
+
+    for m in _SWIFT_FLUENT_WRITE_RE.finditer(line_text):
+        _note(m.group(1), "writes_table")
+
+    for m in _SWIFT_CTX_CALL_RE.finditer(line_text):
+        op, arg_tail = m.group(1), m.group(2).strip()
+        sub = "reads_table" if op == "fetch" else "writes_table"
+        m_self = re.search(r"\bmodel\s*:\s*([A-Z][A-Za-z0-9_]*)\.self", arg_tail)
+        m_ctor = re.match(r"([A-Z][A-Za-z0-9_]*)\s*\(", arg_tail)
+        m_var = re.match(r"([A-Za-z_][A-Za-z0-9_]*)", arg_tail)
+        target = (m_self.group(1) if m_self else None) or (m_ctor.group(1) if m_ctor else None) or (m_var.group(1) if m_var else None)
+        if target:
+            _note(target, sub)
+
+    return found
+
+
+def _scan_swift_db_refs(
+    text: str,
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    lines = text.splitlines()
+    func_ranges = _swift_func_ranges(lines)
+    var_models: dict[str, str] = {}
+    for vm in _SWIFT_VAR_TYPE_RE.finditer(text):
+        var_models.setdefault(vm.group(1), vm.group(2))
+    for vm in _SWIFT_VAR_INIT_RE.finditer(text):
+        var_models[vm.group(1)] = vm.group(3)
+    for vm in _SWIFT_VAR_CTOR_RE.finditer(text):
+        var_models[vm.group(1)] = vm.group(2) or vm.group(3)
+
+    for lineno, line_text in enumerate(lines, 1):
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
+            continue
+        found = _scan_swift_db_line(line_text, var_models, index)
+        if found:
+            src_id, ev_line = _php_enclosing_span(lineno, spans, func_ranges, fid)
+            for tid, (sub, score) in found.items():
+                emit(src_id, tid, sub, ev_line, Confidence.INFERRED, score)
+
+
 def _scan_file_table_refs(
     root: Path,
     rel_path: str,
@@ -815,6 +962,8 @@ def _scan_file_table_refs(
         _scan_go_gorm_refs(text, fid, spans, index, emit)
     elif os.path.splitext(rel_path)[1].lower() == ".php":
         _scan_php_eloquent_refs(text, fid, spans, index, emit)
+    elif os.path.splitext(rel_path)[1].lower() == ".swift":
+        _scan_swift_db_refs(text, fid, spans, index, emit)
 
 
 def _scan_line_table_refs(
@@ -1476,6 +1625,7 @@ _GENERIC_RECEIVERS = frozenset({
     "this", "prisma", "prismaservice", "client", "delegate", "tx", "transaction", "db", "database",
     "repo", "repository", "model", "ctx", "context", "conn", "connection", "session", "knex",
     "sequelize", "manager", "datasource", "store", "em", "entitymanager",
+    "modelcontext", "viewcontext", "managedobjectcontext", "moc",
 })
 
 

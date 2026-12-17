@@ -25,7 +25,7 @@ from nexgraph_engine.storage.store.models import Edge, Node
 logger = logging.getLogger(__name__)
 
 _HTTP_SCAN_LANGS = frozenset({
-    "typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "php", "yaml", "json",
+    "typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "php", "swift", "yaml", "json",
 })
 _MAX_HTTP_FILE_BYTES = 2 * 1024 * 1024
 
