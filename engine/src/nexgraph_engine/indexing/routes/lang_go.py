@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.ts_source import strip_comments
+from nexgraph_engine.indexing.routes.ts_source import CallSite, find_calls, strip_comments
 
 _GIN_HINT_RE = re.compile(r'"github\.com/gin-gonic/gin(?:/[^"]*)?"|\*?\bgin\.(?:Engine|RouterGroup|Context)\b')
 _ECHO_HINT_RE = re.compile(r'"github\.com/labstack/echo(?:/[^"]*)?"|\*?\becho\.(?:Echo|Group|Context)\b')
@@ -74,6 +74,7 @@ class GoRouteMatch:
     route_key: str
     handler_name: str | None
     framework: str
+    middlewares: tuple[str, ...] = ()
 
 
 # Prefix giữ chỗ cho tham số router của hàm đăng ký (`func XRegister(r *gin.RouterGroup)`).
@@ -88,6 +89,8 @@ _ROUTER_PARAM_RE = re.compile(
 _ENGINE_ASSIGN_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*(?:gin\s*\.\s*(?:Default|New)|echo\s*\.\s*New|chi\s*\.\s*NewRouter|mux\s*\.\s*NewRouter)\s*\("
 )
+_USE_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*Use\s*\(")
+_MW_NAME_RE = re.compile(r"^\s*&?([A-Za-z_][A-Za-z0-9_.]*)")
 _PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 _REGISTER_CALL_RE = re.compile(
     r"(?<![\w.])(?:([a-z_][A-Za-z0-9_]*)\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)"
@@ -110,6 +113,7 @@ class GoDeferredRoute:
     sub_path: str
     handler_name: str | None
     framework: str
+    middlewares: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,7 @@ class GoRegisterCall:
     prefix: str
     qualifier: str | None
     callee: str
+    middlewares: tuple[str, ...] = ()
 
 
 @dataclass
@@ -273,6 +278,27 @@ def _active_group_prefix(
     return chi_stack[-1][1] if chi_stack else ""
 
 
+def _middleware_names(args: list[str]) -> tuple[str, ...]:
+    """`users.AuthMiddleware(true)`, `cors.New(cfg)`, `logger` → tên ngắn của middleware."""
+    names: list[str] = []
+    for arg in args:
+        m = _MW_NAME_RE.match(arg)
+        if not m:
+            continue
+        parts = m.group(1).split(".")
+        name = parts[-1]
+        if name in ("New", "Default", "Handler", "HandlerFunc") and len(parts) >= 2:
+            name = f"{parts[-2]}.{name}"
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def _route_level_mws(args: list[str], framework: str) -> tuple[str, ...]:
+    """Gin: `GET(path, mw..., handler)`; Echo: `GET(path, handler, mw...)`."""
+    return _middleware_names(args[2:] if framework == "echo" else args[1:-1])
+
+
 def _record_route(
     out: list[GoRouteMatch],
     seen: set[tuple[int, str]],
@@ -283,11 +309,12 @@ def _record_route(
     framework: str,
     deferred: list[GoDeferredRoute] | None = None,
     cur_func: str | None = None,
+    middlewares: tuple[str, ...] = (),
 ) -> None:
     if full_path == _PARAM_PREFIX or full_path.startswith(_PARAM_PREFIX + "/"):
         if deferred is not None and cur_func is not None:
             sub = full_path[len(_PARAM_PREFIX):] or "/"
-            deferred.append(GoDeferredRoute(cur_func, lineno, method.upper(), sub, handler_name, framework))
+            deferred.append(GoDeferredRoute(cur_func, lineno, method.upper(), sub, handler_name, framework, middlewares))
         return
     canon = canonicalize_route(method, full_path)
     if canon is None:
@@ -296,7 +323,7 @@ def _record_route(
     if key in seen:
         return
     seen.add(key)
-    out.append(GoRouteMatch(lineno, canon.method, canon.path, canon.key, handler_name, framework))
+    out.append(GoRouteMatch(lineno, canon.method, canon.path, canon.key, handler_name, framework, middlewares))
 
 
 def _collect_register_calls(
@@ -305,6 +332,7 @@ def _collect_register_calls(
     chi_stack: list[tuple[int, str]],
     group_vars: list[tuple[int, str, str]],
     calls: list[GoRegisterCall],
+    mw_by_var: dict[str, tuple[str, ...]] | None = None,
 ) -> None:
     """Ghi nhận `pkg.Fn(router)` / `Fn(group.Group("/x"))`: truyền router (kèm prefix) sang hàm đăng ký khác."""
     for mc in _REGISTER_CALL_RE.finditer(line):
@@ -316,7 +344,8 @@ def _collect_register_calls(
         sub_grp = mc.group(4) if mc.group(4) is not None else (mc.group(5) or "")
         base = _active_group_prefix(recv, group_vars, chi_stack)
         prefix = join_route_prefix(base, sub_grp) if sub_grp else (base or "/")
-        calls.append(GoRegisterCall(cur_func, prefix, qualifier, callee))
+        mws = (mw_by_var or {}).get(recv, ())
+        calls.append(GoRegisterCall(cur_func, prefix, qualifier, callee, mws))
 
 
 def _scan_go_route_line(
@@ -334,15 +363,28 @@ def _scan_go_route_line(
     deferred: list[GoDeferredRoute] | None = None,
     calls: list[GoRegisterCall] | None = None,
     cur_func: str | None = None,
+    mw_by_var: dict[str, tuple[str, ...]] | None = None,
+    ast_calls: list[CallSite] | None = None,
 ) -> None:
     cur_chi = chi_stack[-1][1] if chi_stack else ""
+    mws = mw_by_var if mw_by_var is not None else {}
     for me in _ENGINE_ASSIGN_RE.finditer(line):
         group_vars.append((brace_depth, me.group(1), ""))
+        mws[me.group(1)] = ()
     for mg in _GROUP_ASSIGN_RE.finditer(line):
         var_name, parent_var = mg.group(1), mg.group(2)
         sub_path = mg.group(3) if mg.group(3) is not None else (mg.group(4) or "")
         parent_pref = _active_group_prefix(parent_var, group_vars, chi_stack)
         group_vars.append((brace_depth, var_name, join_route_prefix(parent_pref, sub_path)))
+        # Gin/Echo: nhóm con chép middleware của nhóm cha lúc tạo, cộng middleware truyền thêm vào Group(...)
+        open_idx = base_off + mg.start() + mg.group(0).index("(", mg.group(0).index("Group"))
+        mws[var_name] = mws.get(parent_var, ()) + _middleware_names(_extract_call_args(clean, open_idx)[1:])
+    for mu in _USE_CALL_RE.finditer(line):
+        recv = mu.group(1)
+        if any(var == recv for _, var, _ in group_vars):
+            current = mws.get(recv, ())
+            added = _middleware_names(_extract_call_args(clean, base_off + mu.end() - 1))
+            mws[recv] = current + tuple(n for n in added if n not in current)
 
     handled_cols: set[int] = set()
 
@@ -356,7 +398,10 @@ def _scan_go_route_line(
             base_pref = _active_group_prefix(recv, group_vars, chi_stack)
             full = join_route_prefix(join_route_prefix(base_pref, sub_grp), sub_route)
             method = "ANY" if op == "Any" else op.upper()
-            _record_route(out, seen, lineno, method, full, _extract_handler_name(args, 1, default_fw), default_fw, deferred, cur_func)
+            _record_route(
+                out, seen, lineno, method, full, _extract_handler_name(args, 1, default_fw), default_fw,
+                deferred, cur_func, mws.get(recv, ()) + _route_level_mws(args, default_fw),
+            )
         handled_cols.add(mi.end() - 1)
 
     for mw in _CHI_WITH_CALL_RE.finditer(line):
@@ -367,7 +412,12 @@ def _scan_go_route_line(
             _extract_handler_name(args, 1, "chi") is not None or args[1].strip().startswith("func")
         ):
             full = join_route_prefix(cur_chi, sub_route)
-            _record_route(out, seen, lineno, op.upper(), full, _extract_handler_name(args, 1, "chi"), "chi", deferred, cur_func)
+            with_open = base_off + mw.start() + mw.group(0).index("(", mw.group(0).index("With"))
+            with_mws = _middleware_names(_extract_call_args(clean, with_open))
+            _record_route(
+                out, seen, lineno, op.upper(), full, _extract_handler_name(args, 1, "chi"), "chi",
+                deferred, cur_func, with_mws,
+            )
         handled_cols.add(mw.end() - 1)
 
     for mm in _CHI_METHOD_RE.finditer(line):
@@ -387,14 +437,12 @@ def _scan_go_route_line(
             method, sub_route = parsed
             _record_route(out, seen, lineno, method, sub_route, _extract_handler_name(args, 1, "go_http"), "go_http", deferred, cur_func)
 
-    for mr in _ROUTER_METHOD_RE.finditer(line):
-        if (mr.end() - 1) in handled_cols:
+    for paren_col, recv, op, args in _router_method_calls(line, base_off, clean, ast_calls):
+        if paren_col in handled_cols:
             continue
-        recv, op = mr.group(1), mr.group(2)
         is_chi_title = op in ("Get", "Post", "Put", "Patch", "Delete", "Head", "Options")
         if is_chi_title and recv == "http":
             continue
-        args = _extract_call_args(clean, base_off + mr.end() - 1)
         if is_chi_title and (len(args) < 2 or args[1].strip() == "nil" or _unquote_go_string(args[1]) is not None):
             continue
         sub_route = _unquote_go_string(args[0], consts) if args else None
@@ -404,10 +452,34 @@ def _scan_go_route_line(
         method = "ANY" if op == "Any" else op.upper()
         pref = _active_group_prefix(recv, group_vars, chi_stack)
         full = join_route_prefix(pref, sub_route)
-        _record_route(out, seen, lineno, method, full, _extract_handler_name(args, 1, fw), fw, deferred, cur_func)
+        route_mws = mws.get(recv, ()) + (_route_level_mws(args, fw) if fw != "chi" else ())
+        _record_route(out, seen, lineno, method, full, _extract_handler_name(args, 1, fw), fw, deferred, cur_func, route_mws)
 
     if calls is not None:
-        _collect_register_calls(line, cur_func, chi_stack, group_vars, calls)
+        _collect_register_calls(line, cur_func, chi_stack, group_vars, calls, mws)
+
+
+_ROUTER_VERBS = frozenset({
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "Any",
+    "Get", "Post", "Put", "Patch", "Delete", "Head", "Options",
+})
+_IDENT_ONLY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _router_method_calls(
+    line: str, base_off: int, clean: str, ast_calls: list[CallSite] | None
+) -> list[tuple[int, str, str, list[str]]]:
+    """`recv.GET(args)` trên một dòng: lấy từ AST Tree-sitter; regex chỉ là đường lui khi thiếu grammar."""
+    if ast_calls is not None:
+        return [
+            (c.args_open - base_off, c.receiver, c.name, list(c.args))
+            for c in ast_calls
+            if c.name in _ROUTER_VERBS and c.receiver and _IDENT_ONLY_RE.fullmatch(c.receiver) and c.args_open >= 0
+        ]
+    return [
+        (mr.end() - 1, mr.group(1), mr.group(2), _extract_call_args(clean, base_off + mr.end() - 1))
+        for mr in _ROUTER_METHOD_RE.finditer(line)
+    ]
 
 
 def scan_go_file(text: str) -> GoFileScan:
@@ -418,6 +490,13 @@ def scan_go_file(text: str) -> GoFileScan:
     deferred: list[GoDeferredRoute] = []
     calls: list[GoRegisterCall] = []
     cur_func: str | None = None
+    mw_by_var: dict[str, tuple[str, ...]] = {}
+    found = find_calls(clean, "go", _ROUTER_VERBS)
+    calls_by_line: dict[int, list[CallSite]] | None = None
+    if found is not None:
+        calls_by_line = {}
+        for call in found:
+            calls_by_line.setdefault(call.line, []).append(call)
     consts = _collect_go_consts(clean)
     default_fw = _detect_go_web_framework(clean)
 
@@ -442,6 +521,7 @@ def scan_go_file(text: str) -> GoFileScan:
             if m_func:
                 for mp in _ROUTER_PARAM_RE.finditer(m_func.group(2)):
                     group_vars.append((1, mp.group(1), _PARAM_PREFIX))
+                    mw_by_var[mp.group(1)] = ()
 
         _scan_go_route_line(
             line,
@@ -458,6 +538,8 @@ def scan_go_file(text: str) -> GoFileScan:
             deferred,
             calls,
             cur_func,
+            mw_by_var,
+            None if calls_by_line is None else calls_by_line.get(idx + 1, []),
         )
 
         opens = line.count("{")
@@ -484,6 +566,10 @@ def extract_go_server_routes(text: str) -> list[GoRouteMatch]:
 _MAX_PREFIXES_PER_FUNC = 16
 
 
+def _merge_mws(first: tuple[str, ...], second: tuple[str, ...]) -> tuple[str, ...]:
+    return first + tuple(n for n in second if n not in first)
+
+
 def resolve_go_project_routes(files: list[tuple[str, str]]) -> list[tuple[str, GoRouteMatch]]:
     """Trích route Go toàn dự án, ghép prefix router truyền qua tham số hàm giữa các tệp/package.
 
@@ -494,25 +580,27 @@ def resolve_go_project_routes(files: list[tuple[str, str]]) -> list[tuple[str, G
     scans: list[tuple[str, GoFileScan]] = [
         (rel, scan_go_file(text)) for rel, text in files if not rel.endswith("_test.go")
     ]
-    prefixes: dict[tuple[str, str], set[str]] = {}
-    relative_calls: list[tuple[tuple[str, str], str, tuple[str, str]]] = []
+    # Ngữ cảnh router của mỗi hàm đăng ký: (prefix, middleware đã gắn trước khi truyền router vào hàm).
+    contexts: dict[tuple[str, str], set[tuple[str, tuple[str, ...]]]] = {}
+    relative_calls: list[tuple[tuple[str, str], str, tuple[str, ...], tuple[str, str]]] = []
     for _, sc in scans:
         for call in sc.calls:
             target = (call.qualifier or sc.package, call.callee)
             if call.prefix == _PARAM_PREFIX or call.prefix.startswith(_PARAM_PREFIX + "/"):
                 if call.caller:
-                    relative_calls.append(((sc.package, call.caller), call.prefix[len(_PARAM_PREFIX):], target))
+                    rest = call.prefix[len(_PARAM_PREFIX):]
+                    relative_calls.append(((sc.package, call.caller), rest, call.middlewares, target))
             else:
-                prefixes.setdefault(target, set()).add(call.prefix)
+                contexts.setdefault(target, set()).add((call.prefix, call.middlewares))
 
     for _ in range(8):  # chuỗi đăng ký lồng nhau hiếm khi sâu hơn vài tầng
         changed = False
-        for caller, rest, target in relative_calls:
-            for base in list(prefixes.get(caller, ())):
-                full = join_route_prefix(base, rest)
-                bucket = prefixes.setdefault(target, set())
-                if full not in bucket and len(bucket) < _MAX_PREFIXES_PER_FUNC:
-                    bucket.add(full)
+        for caller, rest, call_mws, target in relative_calls:
+            for base, base_mws in list(contexts.get(caller, ())):
+                ctx = (join_route_prefix(base, rest), _merge_mws(base_mws, call_mws))
+                bucket = contexts.setdefault(target, set())
+                if ctx not in bucket and len(bucket) < _MAX_PREFIXES_PER_FUNC:
+                    bucket.add(ctx)
                     changed = True
         if not changed:
             break
@@ -524,13 +612,17 @@ def resolve_go_project_routes(files: list[tuple[str, str]]) -> list[tuple[str, G
             seen.add((m.line, m.route_key))
             out.append((rel, m))
         for d in sc.deferred:
-            bases = sorted(prefixes.get((sc.package, d.func), ())) or [""]
-            for base in bases:
+            ctxs = sorted(contexts.get((sc.package, d.func), ())) or [("", ())]
+            for base, base_mws in ctxs:
                 canon = canonicalize_route(d.method, join_route_prefix(base, d.sub_path))
                 if canon is None or (d.line, canon.key) in seen:
                     continue
                 seen.add((d.line, canon.key))
-                out.append((rel, GoRouteMatch(d.line, canon.method, canon.path, canon.key, d.handler_name, d.framework)))
+                match = GoRouteMatch(
+                    d.line, canon.method, canon.path, canon.key, d.handler_name, d.framework,
+                    _merge_mws(base_mws, d.middlewares),
+                )
+                out.append((rel, match))
     return out
 
 

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.ts_source import strip_comments
+from nexgraph_engine.indexing.routes.ts_source import CallSite, find_calls, strip_comments
 
 _RUST_CONST_STR_RE = re.compile(
     r"""^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*&?(?:static\s+)?str\s*=\s*(r#*"[^"]*"#*|"[^"\n]*")""",
@@ -256,6 +257,32 @@ def _parse_rust_handler(expr: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+@lru_cache(maxsize=4)
+def _calls_by_start(clean: str) -> dict[int, list[CallSite]] | None:
+    found = find_calls(clean, "rust")
+    if found is None:
+        return None
+    index: dict[int, list[CallSite]] = {}
+    for call in found:
+        index.setdefault(call.start, []).append(call)
+    return index
+
+
+def _ast_method_chain(
+    clean: str, base_start: int, base_end: int
+) -> tuple[list[tuple[str, int, list[str], int]], int] | None:
+    """Chuỗi `.route(...).nest(...)` sau `Router::new()` đọc từ AST: mọi lời gọi trong chuỗi bắt đầu tại gốc."""
+    index = _calls_by_start(clean)
+    if index is None:
+        return None
+    chain = sorted(
+        (c for c in index.get(base_start, []) if c.end > base_end and c.args_open >= 0),
+        key=lambda c: c.name_start,
+    )
+    calls = [(c.name, c.name_start, list(c.args), c.args_open) for c in chain]
+    return calls, max((c.end for c in chain), default=base_end)
+
+
 def _read_method_chain(clean: str, start_idx: int) -> tuple[list[tuple[str, int, list[str], int]], int]:
     """Đọc chuỗi `.method(args)...` bắt đầu tại `start_idx`; trả `(calls, end_idx)`."""
     calls: list[tuple[str, int, list[str], int]] = []
@@ -314,7 +341,8 @@ def _collect_axum_routes_from_expr(
     m_init = _ROUTER_INIT_RE.match(clean, expr_start)
     if not m_init:
         return [], expr_start
-    calls, end_pos = _read_method_chain(clean, m_init.end())
+    ast_chain = _ast_method_chain(clean, m_init.start(), m_init.end())
+    calls, end_pos = ast_chain if ast_chain is not None else _read_method_chain(clean, m_init.end())
     consumed_spans.append((m_init.start(), end_pos))
     routes: list[_RawRoute] = []
 

@@ -745,3 +745,29 @@ struct TodoController: RouteCollection {
 """
     got = {(r.method, r.canon_path) for r in extract_server_http_routes("Sources/App/TodoController.swift", src, "swift")}
     assert got == {("GET", "/todos"), ("DELETE", "/todos/{}")}
+
+
+def test_swift_static_route_table_with_middlewares() -> None:
+    """Bảng route tĩnh `.init(method:, paths:, closure:, middlewares:)` truyền vào hàm đăng ký tự viết."""
+    src = """\
+import Domain
+
+public func applicationMain() throws {
+    let users = UsersController()
+    let auth = AuthenticateMiddleware()
+    useCase.routing(collections: [
+        .init(method: .post, paths: ["users", "login"], closure: users.login ),
+        .init(method: .get, paths: ["profiles", ":username"], closure: users.profile, middlewares: [auth] ),
+        // .init(method: .delete, paths: ["legacy"], closure: users.legacy ),
+    ])
+    let label = ".init(method: .get, paths: [\\"fake\\"], closure: users.fake)"
+}
+"""
+    got = {
+        (r.method, r.canon_path, r.handler_owner, r.handler_name, r.middlewares)
+        for r in extract_server_http_routes("Sources/App/Main.swift", src, "swift")
+    }
+    assert got == {
+        ("POST", "/users/login", "UsersController", "login", ()),
+        ("GET", "/profiles/{}", "UsersController", "profile", ("AuthenticateMiddleware",)),
+    }

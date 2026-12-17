@@ -27,6 +27,7 @@ _STRING_NODE_TYPES = frozenset({
     "encapsed_string",
     "string",
     "heredoc",
+    "heredoc_body",
     "nowdoc",
     "character_literal",
     "rune_literal",
@@ -163,3 +164,134 @@ def analyze_source(text: str, lang: str) -> SourceView:
 def strip_comments(text: str, lang: str) -> str:
     """Xoá chú thích theo cây cú pháp, giữ nguyên độ dài và số dòng."""
     return analyze_source(text, lang).clean
+
+
+# --- Lời gọi hàm từ AST -------------------------------------------------------------------------
+
+_CALL_NODE_TYPES = frozenset({
+    "call_expression",  # Go, Rust, Swift, Kotlin
+    "method_invocation",  # Java
+    "member_call_expression",  # PHP `$r->get(...)`
+    "scoped_call_expression",  # PHP `Route::get(...)`
+    "function_call_expression",  # PHP `get(...)`
+    "call",  # Ruby
+})
+_ARG_LIST_TYPES = frozenset({"argument_list", "arguments", "value_arguments"})
+_BLOCK_TYPES = frozenset({"lambda_literal", "annotated_lambda", "block", "do_block"})
+_RECEIVER_FIELDS = ("operand", "value", "object", "scope", "receiver", "path")
+_NAME_FIELDS = ("field", "name", "method")
+
+
+@dataclass(frozen=True)
+class CallSite:
+    """Một lời gọi hàm/method lấy từ cây cú pháp (offset theo ký tự của văn bản gốc)."""
+
+    start: int
+    end: int
+    line: int
+    receiver: str | None
+    name: str
+    args: tuple[str, ...]
+    args_open: int  # offset của `(` mở danh sách đối số, -1 nếu gọi không ngoặc (Ruby) hoặc chỉ có closure
+    has_block: bool
+    name_start: int = -1  # offset của tên hàm (dòng thật của `.route(` trong chuỗi method nhiều dòng)
+
+
+def _split_callee(fn: Any, text_of: Callable[[Any], str]) -> tuple[str | None, str, Any]:
+    for field_name in _NAME_FIELDS:
+        name_node = fn.child_by_field_name(field_name)
+        if name_node is not None:
+            recv_node = next(
+                (fn.child_by_field_name(f) for f in _RECEIVER_FIELDS if fn.child_by_field_name(f) is not None), None
+            )
+            return (text_of(recv_node) if recv_node is not None else None), text_of(name_node), name_node
+    if fn.type == "navigation_expression" and fn.named_child_count >= 2:  # Swift/Kotlin `a.b`
+        target, suffix = fn.named_children[0], fn.named_children[-1]
+        return text_of(target), text_of(suffix).lstrip(".").strip(), suffix
+    return None, text_of(fn), fn
+
+
+def _call_parts(node: Any, text_of: Callable[[Any], str]) -> tuple[str | None, str, Any, bool, Any] | None:
+    """(receiver, tên, nút danh sách đối số, có closure/block) của một nút gọi hàm."""
+    if node.type in ("member_call_expression", "scoped_call_expression", "method_invocation", "call"):
+        recv_node = next(
+            (node.child_by_field_name(f) for f in _RECEIVER_FIELDS if node.child_by_field_name(f) is not None), None
+        )
+        name_node = node.child_by_field_name("name") or node.child_by_field_name("method")
+        if name_node is None:
+            return None
+        args = node.child_by_field_name("arguments")
+        has_block = node.child_by_field_name("block") is not None
+        return (text_of(recv_node) if recv_node is not None else None), text_of(name_node), args, has_block, name_node
+    fn = node.child_by_field_name("function") or (node.named_children[0] if node.named_child_count else None)
+    if fn is None:
+        return None
+    receiver, name, name_node = _split_callee(fn, text_of)
+    args = node.child_by_field_name("arguments")
+    has_block = False
+    for child in node.named_children[1:]:
+        if child.type in _ARG_LIST_TYPES and args is None:
+            args = child
+        elif child.type in _BLOCK_TYPES:
+            has_block = True
+        elif child.type == "call_suffix":  # Swift: `(args) { closure }`
+            for sub in child.named_children:
+                if sub.type in _ARG_LIST_TYPES:
+                    args = sub
+                elif sub.type in _BLOCK_TYPES:
+                    has_block = True
+    return receiver, name, args, has_block, name_node
+
+
+def find_calls(text: str, lang: str, names: frozenset[str] | set[str] | None = None) -> list[CallSite] | None:
+    """Mọi lời gọi hàm trong `text` (lọc theo tên nếu có). `None` khi không có grammar (resolver tự dùng regex)."""
+    parser = _parser(lang)
+    if parser is None:
+        return None
+    raw = text.encode("utf-8")
+    try:
+        tree = parser.parse(raw)
+    except Exception:  # pragma: no cover
+        return None
+    to_char = _byte_to_char_index(text)
+
+    def text_of(n: Any) -> str:
+        return raw[n.start_byte : n.end_byte].decode("utf-8", "replace")
+
+    out: list[CallSite] = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if "comment" in node.type:
+            continue
+        stack.extend(node.children)
+        if node.type not in _CALL_NODE_TYPES:
+            continue
+        parts = _call_parts(node, text_of)
+        if parts is None:
+            continue
+        receiver, name, args_node, has_block, name_node = parts
+        name = name.strip()
+        if names is not None and name not in names:
+            continue
+        args: tuple[str, ...] = ()
+        args_open = -1
+        if args_node is not None:
+            args = tuple(text_of(a).strip() for a in args_node.named_children if "comment" not in a.type)
+            if raw[args_node.start_byte : args_node.start_byte + 1] == b"(":
+                args_open = to_char(args_node.start_byte)
+        out.append(
+            CallSite(
+                start=to_char(node.start_byte),
+                end=to_char(node.end_byte),
+                line=node.start_point[0] + 1,
+                receiver=receiver.strip() if receiver else None,
+                name=name,
+                args=args,
+                args_open=args_open,
+                has_block=has_block,
+                name_start=to_char(name_node.start_byte),
+            )
+        )
+    out.sort(key=lambda c: c.start)
+    return out

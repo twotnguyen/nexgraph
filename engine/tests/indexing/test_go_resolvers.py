@@ -557,3 +557,62 @@ def test_go_httptest_requests_in_test_files_are_not_clients() -> None:
     src = 'package users\n\nfunc TestX(t *testing.T) {\n    req, _ := http.NewRequest("GET", "/api/user", nil)\n    _ = req\n}\n'
     assert extract_client_http_calls("users/unit_test.go", src, "go") == []
     assert [c.canon_path for c in extract_client_http_calls("users/client.go", src, "go")] == ["/api/user"]
+
+
+def test_go_gin_use_middlewares_snapshot_at_group_creation_and_reach_catalog(tmp_path: Path) -> None:
+    """`v1.Use(...)` chỉ áp cho nhóm tạo SAU nó (ngữ nghĩa Gin), truyền qua hàm đăng ký và hiện ở cột Middleware."""
+    from nexgraph_engine.indexing.routes.server_http import extract_go_project_routes
+
+    main_go = """\
+package main
+
+import (
+    "github.com/gin-gonic/gin"
+    "example.com/app/users"
+)
+
+func main() {
+    r := gin.Default()
+    v1 := r.Group("/api")
+    users.Register(v1.Group("/users"))
+    v1.Use(users.AuthMiddleware(true))
+    users.Register(v1.Group("/me"))
+    admin := v1.Group("/admin", RequireAdmin())
+    admin.GET("/stats", auditLog, stats)  // Gin: handler là đối số cuối
+}
+"""
+    users_go = """\
+package users
+
+import "github.com/gin-gonic/gin"
+
+func Register(router *gin.RouterGroup) {
+    router.GET("/:id", Show)
+}
+"""
+    got = {
+        (h.canon_path, h.middlewares)
+        for h in extract_go_project_routes([("main.go", main_go), ("users/routers.go", users_go)])
+    }
+    assert got == {
+        ("/api/users/{}", ()),
+        ("/api/me/{}", ("AuthMiddleware",)),
+        ("/api/admin/stats", ("AuthMiddleware", "RequireAdmin", "auditLog")),
+    }
+
+    root = tmp_path / "goapp"
+    (root / "users").mkdir(parents=True)
+    (root / "go.mod").write_text("module example.com/app\n\ngo 1.22\n", encoding="utf-8")
+    (root / "main.go").write_text(main_go, encoding="utf-8")
+    (root / "users" / "routers.go").write_text(users_go, encoding="utf-8")
+    conn = open_graph_db(tmp_path / "g.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("goapp", has_git=False)
+        Indexer(store, root, on_progress=lambda e: None, cancel=threading.Event()).run()
+        routes = {r["path"]: r["middlewares"] for r in list_routes(store, root)["routes"]}
+        assert routes["/api/users/{}"] == []
+        assert routes["/api/me/{}"][0] == "AuthMiddleware"
+        assert routes["/api/admin/stats"][:3] == ["AuthMiddleware", "RequireAdmin", "auditLog"]
+    finally:
+        conn.close()

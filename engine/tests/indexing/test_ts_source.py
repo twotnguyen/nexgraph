@@ -63,3 +63,39 @@ def test_rust_block_comment_route_ignored() -> None:
     )
     paths = {m.canon_path for m in extract_rust_server_routes("src/main.rs", src)}
     assert paths == {"/health"}
+
+
+def test_find_calls_returns_receiver_name_args_across_languages() -> None:
+    from nexgraph_engine.indexing.routes.ts_source import find_calls
+
+    go = find_calls('package m\nfunc f() {\n  r.GET("/a", mw, h)\n  s := "r.POST(\\"/x\\", h)"\n}\n', "go", {"GET", "POST"})
+    assert go is not None
+    assert [(c.receiver, c.name, c.args, c.line) for c in go] == [("r", "GET", ('"/a"', "mw", "h"), 3)]
+
+    php = find_calls("<?php\nRoute::get('/a', [C::class, 'x']);\n", "php", {"get"})
+    assert php is not None and [(c.receiver, c.args[0]) for c in php] == [("Route", "'/a'")]
+
+    swift = find_calls('func b() { app.get("hello") { req in "x" } }\n', "swift", {"get"})
+    assert swift is not None and swift[0].receiver == "app" and swift[0].has_block
+
+    rust = find_calls('fn a() { Router::new()\n    .route("/h", get(health)); }\n', "rust", {"route"})
+    assert rust is not None and rust[0].line == 1
+    src = 'fn a() { Router::new()\n    .route("/h", get(health)); }\n'
+    assert src.count("\n", 0, rust[0].name_start) + 1 == 2  # dòng thật của `.route(`
+
+    assert find_calls("x", "cobol") is None
+
+
+def test_ruby_route_dsl_requires_real_call() -> None:
+    """`get = params[:get]` hay hash `{ get: 1 }` không phải route; chỉ lời gọi DSL không receiver mới tính."""
+    from nexgraph_engine.indexing.routes import extract_server_http_routes
+
+    routes_rb = """\
+Rails.application.routes.draw do
+  get '/health', to: 'health#show'
+  get = { resources: 1 }
+  resources :posts, only: [:index]
+end
+"""
+    got = {(r.method, r.canon_path) for r in extract_server_http_routes("config/routes.rb", routes_rb, "ruby")}
+    assert got == {("GET", "/health"), ("GET", "/posts")}

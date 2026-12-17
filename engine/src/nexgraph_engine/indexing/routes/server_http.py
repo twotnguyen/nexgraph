@@ -50,6 +50,20 @@ _CS_METHOD_RE = re.compile(
 )
 
 
+ROUTE_MIDDLEWARE_PREFIX = "middleware: "
+
+
+def route_middleware_signature(middlewares: list[str] | tuple[str, ...]) -> str | None:
+    """Mã hoá middleware khai báo vào `chu_ky` của nút route: `middleware: A, B`."""
+    return ROUTE_MIDDLEWARE_PREFIX + ", ".join(middlewares) if middlewares else None
+
+
+def parse_route_middleware_signature(signature: str | None) -> list[str]:
+    if not signature or not signature.startswith(ROUTE_MIDDLEWARE_PREFIX):
+        return []
+    return [m.strip() for m in signature[len(ROUTE_MIDDLEWARE_PREFIX):].split(",") if m.strip()]
+
+
 @dataclass(frozen=True)
 class HttpRouteHandler:
     file: str
@@ -60,6 +74,7 @@ class HttpRouteHandler:
     handler_name: str | None
     framework: str
     handler_owner: str | None = None
+    middlewares: tuple[str, ...] = ()  # middleware gắn lúc khai báo route (Gin `Use`, Vapor `grouped`, ...)
 
 
 def _next_def_name(lines: list[str], start_idx: int, pattern: re.Pattern[str], window: int = 8) -> tuple[str | None, int]:
@@ -131,7 +146,10 @@ def _extract_python_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
 def extract_go_project_routes(files: list[tuple[str, str]]) -> list[HttpRouteHandler]:
     """Route Go toàn dự án: ghép prefix `Group(...)` truyền qua hàm đăng ký ở tệp/package khác."""
     return [
-        HttpRouteHandler(rel, m.line, m.method, m.canon_path, m.route_key, m.handler_name, m.framework)
+        HttpRouteHandler(
+            rel, m.line, m.method, m.canon_path, m.route_key, m.handler_name, m.framework,
+            middlewares=m.middlewares,
+        )
         for rel, m in resolve_go_project_routes(files)
     ]
 
@@ -205,6 +223,7 @@ def _extract_swift_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
             m.handler_name,
             m.framework,
             handler_owner=m.handler_owner,
+            middlewares=m.middlewares,
         )
         for m in extract_swift_server_routes(rel_path, text)
     ]

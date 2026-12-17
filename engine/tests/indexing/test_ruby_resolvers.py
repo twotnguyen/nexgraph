@@ -477,3 +477,38 @@ end
     finally:
         conn1.close()
         conn2.close()
+
+
+def test_rails_gem_generated_routes_and_heredoc_routes_ignored() -> None:
+    """devise_for / mount_devise_token_auth_for / mount / ActiveAdmin sinh route chuẩn; route trong heredoc bị bỏ."""
+    from nexgraph_engine.indexing.routes import extract_server_http_routes
+
+    routes_rb = """\
+Rails.application.routes.draw do
+  scope format: :json do
+    mount_devise_token_auth_for 'User', at: '/api/v1/users', controllers: {
+      sessions: 'api/v1/sessions'
+    }
+  end
+  devise_for :admin_users, ActiveAdmin::Devise.config
+  ActiveAdmin.routes(self)
+  mount Rswag::Ui::Engine => '/api-docs'
+end
+"""
+    got = {(r.method, r.canon_path, r.handler_owner) for r in extract_server_http_routes("config/routes.rb", routes_rb, "ruby")}
+    assert ("POST", "/api/v1/users/sign_in", "Api::V1::SessionsController") in got
+    assert ("GET", "/api/v1/users/validate_token", "DeviseTokenAuth::TokenValidationsController") in got
+    assert ("POST", "/api/v1/users", "DeviseTokenAuth::RegistrationsController") in got
+    assert ("POST", "/admin/sign_in", "ActiveAdmin::Devise::SessionsController") in got
+    assert ("ANY", "/admin", "ActiveAdmin") in got
+    assert ("ANY", "/api-docs", "Rswag::Ui::Engine") in got
+    assert not any(p.startswith("/admin_users") for _, p, _ in got)
+
+    generator = """\
+insert_into_file 'config/routes.rb', before: /^end$/ do <<-EOF
+    mount Lookbook::Engine, at: '/lookbook'
+    get '/fake', to: 'x#y'
+  EOF
+end
+"""
+    assert extract_server_http_routes("bin/setup.rb", generator, "ruby") == []

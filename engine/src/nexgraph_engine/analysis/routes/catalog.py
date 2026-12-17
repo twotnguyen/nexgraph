@@ -19,6 +19,7 @@ from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.indexing.db.code_links import classify_write_ops_for_table
+from nexgraph_engine.indexing.routes.server_http import parse_route_middleware_signature
 from nexgraph_engine.storage.store.db_store import DbStore, DbTableRecord
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -597,7 +598,7 @@ def list_routes(
     _, tables_by_pk = _allowed_tables_map(store, keep_file)
 
     route_rows = conn.execute(
-        "SELECT n.ma_nut, n.id_nut, n.nhan, n.ten_day_du, n.dong_bat_dau, t.duong_dan_tuong_doi AS file"
+        "SELECT n.ma_nut, n.id_nut, n.nhan, n.ten_day_du, n.dong_bat_dau, n.chu_ky, t.duong_dan_tuong_doi AS file"
         " FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
         " WHERE n.loai_nut = ?"
         " ORDER BY t.duong_dan_tuong_doi, n.dong_bat_dau, n.nhan",
@@ -679,6 +680,11 @@ def list_routes(
         else:
             middlewares, input_dto, output_dto, tables_touched = [], [], [], []
             confidence = "INFERRED"
+
+        # Middleware gắn lúc khai báo route (Gin `Use`, Vapor `middlewares:`, ...) đứng trước middleware suy từ handler.
+        declared = parse_route_middleware_signature(r["chu_ky"])
+        if declared:
+            middlewares = declared + [m for m in middlewares if m not in declared]
 
         if fw_raw == "nestjs":
             if nest_global_guards is None:

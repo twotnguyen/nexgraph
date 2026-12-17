@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.ts_source import strip_comments
+from nexgraph_engine.indexing.routes.ts_source import CallSite, SourceView, analyze_source, find_calls, strip_comments
 
 _VAPOR_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 _VAPOR_HINT_RE = re.compile(r"\b(?:Vapor|RoutesBuilder|RouteCollection|Application)\b|\.grouped?\s*\(|\buse\s*:")
@@ -71,6 +71,7 @@ class SwiftRouteMatch:
     handler_owner: str | None
     handler_name: str | None
     framework: str
+    middlewares: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -209,6 +210,34 @@ def _record_swift_route(
     out.append(SwiftRouteMatch(lineno, canon.method, canon.path, canon.key, owner, handler, "vapor"))
 
 
+_VAPOR_ROUTE_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "on"})
+_SWIFT_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _vapor_route_calls(
+    line: str, base_off: int, clean: str, ast_calls: list[CallSite] | None
+) -> list[tuple[int, str, str, list[str], bool]]:
+    """(cột tên method, receiver, method, đối số, có closure theo sau) — từ AST; regex là đường lui khi thiếu grammar."""
+    if ast_calls is not None:
+        return [
+            (c.name_start - base_off, c.receiver, c.name.lower(), list(c.args), c.has_block)
+            for c in ast_calls
+            if c.receiver and _SWIFT_IDENT_RE.fullmatch(c.receiver) and (c.args_open >= 0 or c.has_block)
+        ]
+    found: list[tuple[int, str, str, list[str], bool]] = []
+    for mr in _ROUTE_CALL_RE.finditer(line):
+        after_op = base_off + mr.end()
+        while after_op < len(clean) and clean[after_op] in " \t":
+            after_op += 1
+        if after_op < len(clean) and clean[after_op] == "(":
+            route_args, close_p = _extract_paren_args(clean, after_op)
+            trailing = close_p != -1 and clean[close_p + 1 :].lstrip(" \t").startswith("{")
+            found.append((mr.start(2), mr.group(1), mr.group(2).lower(), route_args, trailing))
+        elif after_op < len(clean) and clean[after_op] == "{":
+            found.append((mr.start(2), mr.group(1), mr.group(2).lower(), [], True))
+    return found
+
+
 def _scan_vapor_route_line(
     line: str,
     lineno: int,
@@ -222,6 +251,7 @@ def _scan_vapor_route_line(
     closure_scopes: list[tuple[int, str | None, str]],
     out: list[SwiftRouteMatch],
     seen: set[tuple[int, str]],
+    ast_calls: list[CallSite] | None = None,
 ) -> None:
     for mg in _GROUP_ASSIGN_RE.finditer(line):
         vname, recv = mg.group(1), mg.group(2)
@@ -247,10 +277,9 @@ def _scan_vapor_route_line(
             _record_swift_route(out, seen, lineno, op.upper(), base_pref, None, None)
         handled_cols.add(mi.end() - len(op))
 
-    for mr in _ROUTE_CALL_RE.finditer(line):
-        if mr.start(2) in handled_cols:
+    for name_col, recv, op, route_args, has_trailing_closure in _vapor_route_calls(line, base_off, clean, ast_calls):
+        if name_col in handled_cols:
             continue
-        recv, op = mr.group(1), mr.group(2).lower()
         if recv in ("AF", "URLSession", "Session", "client", "httpClient", "apiClient"):
             continue
         known_recv = (
@@ -258,20 +287,6 @@ def _scan_vapor_route_line(
             or any(v == recv for _, v, _ in group_vars)
             or any(p == recv for _, p, _ in closure_scopes)
         )
-        after_op = base_off + mr.end()
-        while after_op < len(clean) and clean[after_op] in " \t":
-            after_op += 1
-
-        route_args: list[str] = []
-        has_trailing_closure = False
-        if after_op < len(clean) and clean[after_op] == "(":
-            route_args, close_p = _extract_paren_args(clean, after_op)
-            if close_p != -1:
-                has_trailing_closure = clean[close_p + 1 :].lstrip(" \t").startswith("{")
-        elif after_op < len(clean) and clean[after_op] == "{":
-            has_trailing_closure = True
-        else:
-            continue
 
         if op == "on":
             mm = _HTTP_METHOD_ENUM_RE.match(route_args[0].strip()) if route_args else None
@@ -296,12 +311,59 @@ def _scan_vapor_route_line(
         _record_swift_route(out, seen, lineno, method, full_path, owner, handler)
 
 
+# Bảng route khai báo tĩnh: `.init(method: .post, paths: ["users", ":id"], closure: users.create, middlewares: [auth])`
+# (biến thể `APICollection`/`Route(...)` truyền vào hàm đăng ký `routing(collections:)`).
+_ROUTE_TABLE_ENTRY_RE = re.compile(
+    r"\bmethod\s*:\s*\.?(get|post|put|patch|delete|head|options|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*,\s*"
+    r"(?:paths?|path)\s*:\s*\[([^\]]*)\]\s*,\s*(?:closure|use|handler|action)\s*:\s*([A-Za-z_][A-Za-z0-9_.]*)"
+    r"(?:\s*,\s*middlewares?\s*:\s*\[([^\]]*)\])?"
+)
+_TABLE_PATH_ITEM_RE = re.compile(r'"([^"\n]*)"')
+
+
+def _extract_swift_route_table(view: SourceView, var_types: dict[str, str]) -> list[SwiftRouteMatch]:
+    clean = view.clean
+    out: list[SwiftRouteMatch] = []
+    for m in _ROUTE_TABLE_ENTRY_RE.finditer(clean):
+        if view.in_string(m.start()):
+            continue
+        segments = _TABLE_PATH_ITEM_RE.findall(m.group(2))
+        if not segments:
+            continue
+        canon = canonicalize_route(m.group(1).upper(), "/" + "/".join(s.strip("/") for s in segments))
+        if canon is None:
+            continue
+        handler_expr = m.group(3)
+        owner, hname = (handler_expr.rsplit(".", 1) if "." in handler_expr else (None, handler_expr))
+        owner_type = var_types.get(owner, owner) if owner else None
+        mws = tuple(
+            var_types.get(name, name)
+            for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", m.group(4) or "")
+        )
+        line = clean.count("\n", 0, m.start()) + 1
+        out.append(SwiftRouteMatch(line, canon.method, canon.path, canon.key, owner_type, hname, "vapor", mws))
+    return out
+
+
 def extract_swift_server_routes(rel_path: str, text: str) -> list[SwiftRouteMatch]:
     """Trích các route Vapor HTTP server từ tệp `.swift`."""
     del rel_path
-    clean = strip_comments(text, "swift")
+    view = analyze_source(text, "swift")
+    clean = view.clean
+    table_routes: list[SwiftRouteMatch] = []
+    if "method" in clean and ("paths" in clean or "path:" in clean):
+        table_routes = _extract_swift_route_table(
+            view, {vm.group(1): (vm.group(2) or vm.group(3)) for vm in _VAR_INSTANCE_RE.finditer(clean)}
+        )
     if not _VAPOR_HINT_RE.search(clean):
-        return []
+        return table_routes
+    builder_routes = _extract_vapor_builder_routes(clean)
+    table_keys = {(r.line, r.route_key) for r in table_routes}
+    return table_routes + [r for r in builder_routes if (r.line, r.route_key) not in table_keys]
+
+
+def _extract_vapor_builder_routes(clean: str) -> list[SwiftRouteMatch]:
+    """Route khai báo qua API builder của Vapor (`app.get`, `routes.grouped(...)`, `RouteCollection`)."""
 
     has_vapor_import = "Vapor" in clean or "RoutesBuilder" in clean or "RouteCollection" in clean or "Application" in clean
     lines = clean.splitlines()
@@ -312,6 +374,12 @@ def extract_swift_server_routes(rel_path: str, text: str) -> list[SwiftRouteMatc
         pos += len(ln)
 
     var_types = {vm.group(1): (vm.group(2) or vm.group(3)) for vm in _VAR_INSTANCE_RE.finditer(clean)}
+    found = find_calls(clean, "swift", _VAPOR_ROUTE_METHODS)
+    calls_by_line: dict[int, list[CallSite]] | None = None
+    if found is not None:
+        calls_by_line = {}
+        for call in found:
+            calls_by_line.setdefault(clean.count("\n", 0, call.name_start) + 1, []).append(call)
     out: list[SwiftRouteMatch] = []
     seen: set[tuple[int, str]] = set()
     type_stack: list[tuple[int, str]] = []
@@ -341,6 +409,7 @@ def extract_swift_server_routes(rel_path: str, text: str) -> list[SwiftRouteMatc
             closure_scopes,
             out,
             seen,
+            None if calls_by_line is None else calls_by_line.get(idx + 1, []),
         )
 
         opens, closes = line.count("{"), line.count("}")

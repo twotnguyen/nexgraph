@@ -21,6 +21,7 @@ from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.routes.client_http import HttpCallSite, extract_client_http_calls
 from nexgraph_engine.indexing.routes.server_http import (
     HttpRouteHandler,
+    route_middleware_signature,
     extract_go_project_routes,
     extract_server_http_routes,
 )
@@ -227,8 +228,12 @@ def link_http_routes_in_store(
     ctrl_methods, ctrl_classes = _cross_file_controller_index(store) if need_ctrl_idx else ({}, {})
     server_route_node_by_key: dict[str, str] = {}
     server_handler_count: dict[str, int] = defaultdict(int)
+    declared_mws: dict[str, list[str]] = defaultdict(list)
     for h in server_handlers:
         server_handler_count[h.route_key] += 1
+        for mw in h.middlewares:
+            if mw not in declared_mws[h.route_key]:
+                declared_mws[h.route_key].append(mw)
 
     for h in server_handlers:
         src_id, ev_line = _resolve_server_handler_source(h, ctrl_methods, ctrl_classes, _lookup_file)
@@ -249,6 +254,7 @@ def link_http_routes_in_store(
                         line_start=max(1, h.line),
                         line_end=max(1, h.line),
                         origin=Origin.AST,
+                        signature=route_middleware_signature(declared_mws.get(h.route_key, [])),
                         id_graphify=compute_id_graphify(h.file, h.route_key, NodeKind.ROUTE),
                     )
                 )

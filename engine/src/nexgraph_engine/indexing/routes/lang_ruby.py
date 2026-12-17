@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.ts_source import strip_comments
+from nexgraph_engine.indexing.routes.ts_source import analyze_source, find_calls
 
 _HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "options", "head"})
 _PLURAL_ACTIONS: tuple[tuple[str, str, str], ...] = (
@@ -344,18 +344,141 @@ def _is_ruby_test_file(rel_path: str) -> bool:
     return norm.endswith(("_spec.rb", "_test.rb")) or "/spec/" in norm or "/test/" in norm
 
 
+# --- Route do gem sinh ra (không nằm trong mã dự án nhưng là API thật của ứng dụng) ---
+_DEVISE_FOR_RE = re.compile(r"^\s*devise_for\s+:([A-Za-z_][A-Za-z0-9_]*)")
+_DEVISE_TOKEN_RE = re.compile(
+    r"""^\s*mount_devise_token_auth_for\s+['"]([A-Za-z_][A-Za-z0-9_:]*)['"]\s*,\s*at:\s*['"]([^'"]+)['"]"""
+)
+_MOUNT_RE = re.compile(
+    r"""^\s*mount\s+([A-Z][A-Za-z0-9_:.]*(?:\([^()]*\))?)\s*(?:=>\s*|,\s*at:\s*)['"]([^'"]+)['"]"""
+)
+_ACTIVEADMIN_ROUTES_RE = re.compile(r"^\s*ActiveAdmin\.routes\s*\(\s*self\s*\)")
+_OPT_PATH_RE = re.compile(r"""\bpath\s*:\s*['"]([^'"]*)['"]""")
+_CTRL_OVERRIDE_RE = re.compile(r"""\b(sessions|passwords|registrations|token_validations)\s*:\s*['"]([^'"]+)['"]""")
+
+# (module, method, đường dẫn con, action) theo bảng route mặc định của Devise / devise_token_auth.
+_DEVISE_ROUTES: tuple[tuple[str, str, str, str], ...] = (
+    ("sessions", "GET", "sign_in", "new"),
+    ("sessions", "POST", "sign_in", "create"),
+    ("sessions", "DELETE", "sign_out", "destroy"),
+    ("passwords", "GET", "password/new", "new"),
+    ("passwords", "GET", "password/edit", "edit"),
+    ("passwords", "PATCH", "password", "update"),
+    ("passwords", "PUT", "password", "update"),
+    ("passwords", "POST", "password", "create"),
+    ("registrations", "GET", "cancel", "cancel"),
+    ("registrations", "GET", "sign_up", "new"),
+    ("registrations", "GET", "edit", "edit"),
+    ("registrations", "PATCH", "", "update"),
+    ("registrations", "PUT", "", "update"),
+    ("registrations", "DELETE", "", "destroy"),
+    ("registrations", "POST", "", "create"),
+)
+_DEVISE_TOKEN_ROUTES: tuple[tuple[str, str, str, str], ...] = (
+    ("registrations", "POST", "", "create"),
+    ("registrations", "PATCH", "", "update"),
+    ("registrations", "PUT", "", "update"),
+    ("registrations", "DELETE", "", "destroy"),
+    ("sessions", "POST", "sign_in", "create"),
+    ("sessions", "DELETE", "sign_out", "destroy"),
+    ("passwords", "POST", "password", "create"),
+    ("passwords", "PATCH", "password", "update"),
+    ("passwords", "PUT", "password", "update"),
+    ("passwords", "GET", "password/edit", "edit"),
+    ("token_validations", "GET", "validate_token", "validate_token"),
+)
+
+
+def _statement_text(lines: list[str], idx: int, max_lines: int = 12) -> str:
+    """Gom câu lệnh Ruby kéo dài nhiều dòng (hash `{ ... }` hoặc dòng kết thúc bằng dấu phẩy)."""
+    parts = [lines[idx]]
+    depth = lines[idx].count("{") - lines[idx].count("}")
+    j = idx
+    while (depth > 0 or parts[-1].rstrip().endswith(",")) and j + 1 < len(lines) and j - idx < max_lines:
+        j += 1
+        parts.append(lines[j])
+        depth += lines[j].count("{") - lines[j].count("}")
+    return " ".join(p.strip() for p in parts)
+
+
+def _emit_gem_routes(
+    stmt: str,
+    lineno: int,
+    cur: _ScopeFrame,
+    out: list[RubyRouteMatch],
+    seen: set[tuple[int, str]],
+) -> bool:
+    """Sinh route chuẩn cho `devise_for`, `mount_devise_token_auth_for`, `mount Engine => '/x'`, `ActiveAdmin.routes`."""
+    m_token = _DEVISE_TOKEN_RE.match(stmt)
+    if m_token:
+        base = join_route_prefix(cur.prefix, m_token.group(2))
+        overrides = dict(_CTRL_OVERRIDE_RE.findall(stmt))
+        for module, method, sub, action in _DEVISE_TOKEN_ROUTES:
+            owner = _controller_class(overrides[module], ()) if module in overrides else f"DeviseTokenAuth::{_camelize(module)}Controller"
+            _record_route(out, seen, lineno, method, join_route_prefix(base, sub) if sub else base, owner, action)
+        return True
+    m_devise = _DEVISE_FOR_RE.match(stmt)
+    if m_devise:
+        is_admin = "ActiveAdmin::Devise" in stmt
+        m_path = _OPT_PATH_RE.search(stmt)
+        seg = m_path.group(1) if m_path else ("admin" if is_admin else m_devise.group(1))
+        base = join_route_prefix(cur.prefix, seg)
+        overrides = dict(_CTRL_OVERRIDE_RE.findall(stmt))
+        modules = ("sessions", "passwords") if is_admin else ("sessions", "passwords", "registrations")
+        default_ns = "ActiveAdmin::Devise" if is_admin else "Devise"
+        for module, method, sub, action in _DEVISE_ROUTES:
+            if module not in modules:
+                continue
+            owner = _controller_class(overrides[module], ()) if module in overrides else f"{default_ns}::{_camelize(module)}Controller"
+            _record_route(out, seen, lineno, method, join_route_prefix(base, sub) if sub else base, owner, action)
+        return True
+    m_mount = _MOUNT_RE.match(stmt)
+    if m_mount:
+        engine = m_mount.group(1).split("(", 1)[0]
+        _record_route(out, seen, lineno, "ANY", join_route_prefix(cur.prefix, m_mount.group(2)), engine, None)
+        return True
+    if _ACTIVEADMIN_ROUTES_RE.match(stmt):
+        _record_route(out, seen, lineno, "ANY", join_route_prefix(cur.prefix, "admin"), "ActiveAdmin", None)
+        return True
+    return False
+
+
+_RUBY_ROUTE_DSL = frozenset({
+    "get", "post", "put", "patch", "delete", "options", "head", "match", "root", "resource", "resources",
+})
+
+
+def _route_call_lines(clean: str) -> dict[int, set[str]] | None:
+    """{dòng → tên DSL route} cho các lời gọi không receiver (`get '/x'`, `resources :users`) lấy từ AST."""
+    found = find_calls(clean, "ruby", _RUBY_ROUTE_DSL)
+    if found is None:
+        return None
+    by_line: dict[int, set[str]] = {}
+    for call in found:
+        if call.receiver is None:
+            by_line.setdefault(clean.count("\n", 0, call.name_start) + 1, set()).add(call.name)
+    return by_line
+
+
 def extract_ruby_server_routes(rel_path: str, text: str) -> list[RubyRouteMatch]:
     """Trích các route Rails HTTP từ `config/routes.rb` hoặc tệp `.rb` chứa route block."""
     if _is_ruby_test_file(rel_path):
         return []  # route giả dựng trong spec/test không phải route của ứng dụng
-    clean = strip_comments(text, "ruby")
+    view = analyze_source(text, "ruby")
+    clean = view.clean
+    route_calls = _route_call_lines(clean)
     out: list[RubyRouteMatch] = []
     seen: set[tuple[int, str]] = set()
     stack: list[_ScopeFrame] = [_ScopeFrame(prefix="", modules=(), controller=None)]
 
-    for lineno, line in enumerate(clean.splitlines(), 1):
+    all_lines = clean.splitlines()
+    line_start = 0
+    for lineno, line in enumerate(all_lines, 1):
+        offset, line_start = line_start, line_start + len(line) + 1
         if not line.strip():
             continue
+        if view.in_string(offset + len(line) - len(line.lstrip())):
+            continue  # mã route nằm trong chuỗi/heredoc (script sinh mã), không phải route thật
         if _END_LINE_RE.match(line):
             if len(stack) > 1:
                 stack.pop()
@@ -363,6 +486,13 @@ def extract_ruby_server_routes(rel_path: str, text: str) -> list[RubyRouteMatch]
 
         cur = stack[-1]
         opens = _opens_block(line)
+
+        if ("devise" in line or "mount" in line or "ActiveAdmin" in line) and _emit_gem_routes(
+            _statement_text(all_lines, lineno - 1), lineno, cur, out, seen
+        ):
+            if opens:
+                stack.append(cur)
+            continue
 
         if _NAMESPACE_RE.match(line) and opens:
             stack.append(_push_namespace_scope(line, cur))
@@ -386,6 +516,10 @@ def extract_ruby_server_routes(rel_path: str, text: str) -> list[RubyRouteMatch]
             base_pref = cur.prefix.rsplit("/", 1)[0] if cur.member_prefix and cur.prefix.endswith("_id") else cur.prefix
             stack.append(_ScopeFrame(prefix=base_pref or "/", modules=cur.modules, controller=cur.controller))
             continue
+
+        first_word = line.split(None, 1)[0] if line.strip() else ""
+        if route_calls is not None and first_word in _RUBY_ROUTE_DSL and first_word not in route_calls.get(lineno, ()):
+            continue  # AST: không phải lời gọi DSL route (vd biến/hash key trùng tên `get`, `resources`)
 
         res_scope = _handle_resources(line, lineno, cur, out, seen)
         if res_scope is not None:

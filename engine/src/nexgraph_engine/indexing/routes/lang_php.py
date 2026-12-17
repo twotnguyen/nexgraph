@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.ts_source import strip_comments
+from nexgraph_engine.indexing.routes.ts_source import CallSite, find_calls, strip_comments
 
 _HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "options", "any"})
 _RESOURCE_VERBS = frozenset({"resource", "apiresource"})
@@ -289,6 +289,32 @@ _ROUTE_CALL_RE = re.compile(
 )
 
 
+_ROUTE_METHOD_NAMES = frozenset({
+    "get", "post", "put", "patch", "delete", "options", "any", "match", "view", "resource", "apiResource",
+    "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "ANY", "Match", "View", "Resource", "apiresource",
+})
+
+
+def _route_calls_in_statement(
+    stmt: str, stmt_off: int, ast_calls: list[CallSite] | None
+) -> list[tuple[str, list[str], int, int]]:
+    """(op, đối số, vị trí lời gọi, vị trí `)` đóng) — từ AST Tree-sitter; regex chỉ là đường lui."""
+    if ast_calls is not None:
+        stmt_end = stmt_off + len(stmt)
+        return [
+            (c.name.lower(), list(c.args), c.start - stmt_off, c.end - stmt_off - 1)
+            for c in ast_calls
+            if stmt_off <= c.start < stmt_end
+            and c.receiver
+            and ("Route" in c.receiver or c.receiver.startswith("$"))
+        ]
+    out: list[tuple[str, list[str], int, int]] = []
+    for rm in _ROUTE_CALL_RE.finditer(stmt):
+        args, close_idx = _extract_paren_args(stmt, rm.end() - 1)
+        out.append((rm.group(1).lower(), args, rm.start(), close_idx))
+    return out
+
+
 def _process_route_statement(
     stmt: str,
     stmt_off: int,
@@ -297,6 +323,7 @@ def _process_route_statement(
     base_ctrl: str | None,
     out: list[PhpRouteMatch],
     seen: set[tuple[int, str]],
+    ast_calls: list[CallSite] | None = None,
 ) -> None:
     local_prefix = base_prefix
     for mp in _CHAIN_PREFIX_RE.finditer(stmt):
@@ -305,12 +332,10 @@ def _process_route_statement(
     for mc in _CHAIN_CTRL_RE.finditer(stmt):
         local_ctrl = _short_php_class(mc.group(1))
 
-    for rm in _ROUTE_CALL_RE.finditer(stmt):
-        op = rm.group(1).lower()
-        args, close_idx = _extract_paren_args(stmt, rm.end() - 1)
+    for op, args, call_start, close_idx in _route_calls_in_statement(stmt, stmt_off, ast_calls):
         if not args or close_idx == -1:
             continue
-        lineno = clean.count("\n", 0, stmt_off + rm.start()) + 1
+        lineno = clean.count("\n", 0, stmt_off + call_start) + 1
         tail = stmt[close_idx + 1 :]
 
         if op in _HTTP_VERBS:
@@ -359,6 +384,7 @@ def extract_php_server_routes(rel_path: str, text: str) -> list[PhpRouteMatch]:
     norm = rel_path.replace("\\", "/")
     file_prefix = "/api" if norm == "routes/api.php" or norm.endswith("/routes/api.php") else ""
     clean = strip_comments(text, "php")
+    ast_calls = find_calls(clean, "php", _ROUTE_METHOD_NAMES)
     out: list[PhpRouteMatch] = []
     seen: set[tuple[int, str]] = set()
     scopes: list[_GroupScope] = []
@@ -373,7 +399,7 @@ def extract_php_server_routes(rel_path: str, text: str) -> list[PhpRouteMatch]:
             continue
 
         if "Route" in stmt:
-            _process_route_statement(stmt, stmt_off, clean, cur_prefix, cur_ctrl, out, seen)
+            _process_route_statement(stmt, stmt_off, clean, cur_prefix, cur_ctrl, out, seen, ast_calls)
 
         while scopes and depth_after < scopes[-1].close_depth:
             scopes.pop()
