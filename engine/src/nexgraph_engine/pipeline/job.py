@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 from nexgraph_engine.analysis.export.run import write_pipeline_callflow_html, write_pipeline_graph_html
+from nexgraph_engine.analysis.arch.delta import persist_arch_snapshot
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
@@ -123,6 +124,18 @@ def _record_vendor_errors(store, lines: list[str]) -> list[str]:
     if recorded:
         store.commit()
     return sorted(set(recorded))
+
+
+def capture_arch_snapshot_safely(store, root: Path) -> str | None:
+    """Chụp kiến trúc theo commit HEAD cho thẻ "Tua lại kiến trúc" (Lịch sử). Không có Git thì bỏ qua."""
+    try:
+        persist_arch_snapshot(store, root)
+    except sqlite3.Error:
+        raise
+    except Exception as exc:  # ảnh chụp kiến trúc là phần phụ
+        store.conn.rollback()
+        return f"Không chụp được kiến trúc cho mốc lịch sử: {exc}"
+    return None
 
 
 def rebuild_flows_safely(store, root: Path) -> str | None:
@@ -292,6 +305,7 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         db_warning = build_database_schema_safely(store, root, exclude=exclude, cancel=cancel)
         # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
         flow_warning = rebuild_flows_safely(store, root)
+        snap_warning = capture_arch_snapshot_safely(store, root)
         # Dựng lại graph.html (đủ toàn bộ cộng đồng + legend) và *-callflow.html (cộng đồng thật, tiếng Việt) từ SQLite.
         page_warnings: list[str] = []
         try:
@@ -313,7 +327,8 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         errors = _record_vendor_errors(store, vendor_lines)
         warnings = [_relative_paths(line, root) for line in
                     (*result.warnings, *page_warnings, *([db_warning] if db_warning else []),
-                     *([flow_warning] if flow_warning else []), *vendor_lines[-10:])]
+                     *([flow_warning] if flow_warning else []),
+                     *([snap_warning] if snap_warning else []), *vendor_lines[-10:])]
         seconds = round(time.perf_counter() - started, 3)
         # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
         on_event(ProgressEvent("done", total, total))

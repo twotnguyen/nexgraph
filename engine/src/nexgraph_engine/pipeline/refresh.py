@@ -424,7 +424,12 @@ def refresh_pipeline(
     """Cập nhật tăng dần trực tiếp vào SQLite cho các tệp đổi (không đọc/ghi lại `graph.json`, lazy `graph.html`)."""
     del timeout  # không còn spawn tiến trình con update đọc 100 MB graph.json
     from nexgraph_engine.indexing.db.builder import is_db_relevant_file
-    from nexgraph_engine.pipeline.job import DEFAULT_EXCLUDES, build_database_schema_safely, rebuild_flows_safely
+    from nexgraph_engine.pipeline.job import (
+        DEFAULT_EXCLUDES,
+        build_database_schema_safely,
+        capture_arch_snapshot_safely,
+        rebuild_flows_safely,
+    )
     from nexgraph_engine.pipeline.legacy_refresh import RefreshResult
 
     root = Path(root).resolve()
@@ -536,6 +541,8 @@ def refresh_pipeline(
         warnings.append(db_warning)
     if run_global and change_kind == "STRUCTURAL" and (flow_warning := rebuild_flows_safely(store, root)) is not None:
         warnings.append(flow_warning)
+    if run_global and change_kind == "STRUCTURAL" and (snap_warning := capture_arch_snapshot_safely(store, root)):
+        warnings.append(snap_warning)
 
     if added or removed or applied_modified:
         try:

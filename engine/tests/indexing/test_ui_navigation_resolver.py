@@ -445,6 +445,42 @@ def test_flutter_gorouter_navigator_and_getx(tmp_path: Path) -> None:
     assert any(src == "HomeScreen" and dst == "SongTile" and kind == "widget" for src, dst, kind, _, _ in comp_edges)
 
 
+def test_flutter_goroute_long_builder_body_resolves_screen_name(tmp_path: Path) -> None:
+    """Builder nhiều nhánh trước `return` (dài hơn cửa sổ regex) vẫn phải ra tên màn hình, không phải route."""
+    branches = "\n".join(f"      if (extra is Type{i}) {{ artist = Artist.fromType{i}(extra); }}" for i in range(12))
+    files = {
+        "lib/screens/artist_detail_screen.dart": (
+            "dart",
+            "class ArtistDetailScreen extends StatelessWidget {\n  const ArtistDetailScreen({super.key});\n}\n",
+        ),
+        "lib/core/router.dart": (
+            "dart",
+            "\n".join(
+                [
+                    "import '../screens/artist_detail_screen.dart';",
+                    "final appRouter = GoRouter(routes: [",
+                    "  GoRoute(",
+                    "    path: '/artist/:id',",
+                    "    builder: (context, state) {",
+                    "      final extra = state.extra;",
+                    "      final Artist artist;",
+                    branches,
+                    "      return ArtistDetailScreen(artist: artist);",
+                    "    },",
+                    "  ),",
+                    "]);",
+                ]
+            ),
+        ),
+    }
+    conn, store, _ = _seed_files(tmp_path, files)
+    _add_ast_symbol(store, "lib/screens/artist_detail_screen.dart", "ArtistDetailScreen", NodeKind.WIDGET, 1, 3)
+    resolve_ui_navigation(conn, tmp_path)
+    names = {s[1] for s in _screens(conn)}
+    assert "ArtistDetailScreen" in names
+    assert not any(n.startswith("/artist") for n in names)
+
+
 def test_android_compose_navhost_and_navigation_xml(tmp_path: Path) -> None:
     files = {
         "app/src/main/java/com/demo/ui/HomeScreen.kt": (

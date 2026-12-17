@@ -74,6 +74,20 @@ def _flutter_enclosing_class(text: str, offset: int, sym_idx: _SymbolIndex, rel:
     return best
 
 
+_FLUTTER_BUILDER_START_RE = re.compile(r"\b(?:builder|pageBuilder)\s*:")
+_FLUTTER_RETURN_WIDGET_RE = re.compile(r"\breturn\s+(?:const\s+|new\s+)?([A-Z][A-Za-z0-9_]*)\s*\(")
+
+
+def _builder_return_widget(head: str) -> str | None:
+    """Builder thân dài (nhiều nhánh if/else trước `return`): lấy widget của `return` cuối trong builder."""
+    bs = _FLUTTER_BUILDER_START_RE.search(head)
+    if bs is None:
+        return None
+    names = [m.group(1) for m in _FLUTTER_RETURN_WIDGET_RE.finditer(head, bs.end())]
+    names = [n for n in names if n not in _FLUTTER_SKIP_WIDGETS]
+    return names[-1] if names else None
+
+
 def _extract_flutter_routes(collector: _UiCollector, rel: str, text: str) -> None:
     sym_idx = collector.sym_index
     if "GoRoute" in text:
@@ -88,6 +102,8 @@ def _extract_flutter_routes(collector: _UiCollector, rel: str, text: str) -> Non
             nm = _FLUTTER_NAME_PROP_RE.search(head)
             bm = _FLUTTER_BUILDER_TARGET_RE.search(head)
             widget_name = _pick_flutter_widget(bm.group(1)) if bm else None
+            if not widget_name:
+                widget_name = _builder_return_widget(head)
             if not widget_name:
                 cm = re.search(r"\bchild\s*:\s*(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(", head)
                 if cm and cm.group(1) not in _FLUTTER_SKIP_WIDGETS:

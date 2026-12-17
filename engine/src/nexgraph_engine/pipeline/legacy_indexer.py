@@ -39,6 +39,7 @@ from nexgraph_engine.indexing.index.discovery import (
 )
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.indexing.db.builder import build_database_schema
+from nexgraph_engine.analysis.arch.delta import persist_arch_snapshot
 from nexgraph_engine.analysis.flows.build import rebuild_flows
 from nexgraph_engine.indexing.index.generic import extract_generic
 from nexgraph_engine.indexing.index.batch_calls import batch_cross_file_calls
@@ -377,6 +378,13 @@ class Indexer:
             except Exception as exc:  # khối cộng đồng chỉ là phần phụ: lỗi ở đây không làm hỏng lần lập chỉ mục
                 store.conn.rollback()
                 self.on_progress(ProgressEvent("resolve", total, total, f"Không phát hiện được cụm: {exc}"))
+            try:
+                persist_arch_snapshot(store, self.root)
+            except sqlite3.Error:
+                raise
+            except Exception as exc:  # mốc kiến trúc (Lịch sử) là phần phụ
+                store.conn.rollback()
+                self.on_progress(ProgressEvent("resolve", total, total, f"Không chụp được kiến trúc: {exc}"))
             store.snapshot_baseline()
             store.set_run_state(run_id, "hoan_tat", files_done=total)
             self.on_progress(ProgressEvent("done", total, total, self._failure_message()))
