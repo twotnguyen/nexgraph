@@ -8,7 +8,8 @@ Lịch sử:
 - 1: lần đầu ghi phiên bản (v11): enum, mô tả cột, nguồn mặc định, bỏ dòng chú thích ở bộ nối chéo tầng.
 - 2: M5a bổ sung bộ trích xuất JPA/Room cho Java & Kotlin (`orm_jvm.py`) và liên kết DB↔Code `.kt`/`.kts`.
 - 3: M5b bổ sung bộ trích xuất GORM cho Go (`orm_go.py`) và liên kết DB↔Code `.go` + GORM.
+- 4: M5c bổ sung bộ trích xuất Eloquent & migration Laravel (`orm_php.py`) và liên kết DB↔Code `.php` + Eloquent.
 """
 from __future__ import annotations
 
-DB_ANALYZER_REVISION = 3
+DB_ANALYZER_REVISION = 4

@@ -25,7 +25,7 @@ from nexgraph_engine.storage.store.models import Edge, Node
 logger = logging.getLogger(__name__)
 
 _HTTP_SCAN_LANGS = frozenset({
-    "typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "yaml", "json",
+    "typescript", "javascript", "python", "dart", "csharp", "java", "kotlin", "go", "php", "yaml", "json",
 })
 _MAX_HTTP_FILE_BYTES = 2 * 1024 * 1024
 
@@ -48,6 +48,28 @@ def _file_nodes_by_line(store: GraphStore, rel_path: str) -> tuple[str | None, l
             callables.append((nid, label.removesuffix("()"), int(start), int(end)))
     callables.sort(key=lambda item: (item[3] - item[2], item[2]))
     return fid, callables
+
+
+def _cross_file_controller_index(
+    store: GraphStore,
+) -> tuple[dict[tuple[str, str], tuple[str, int]], dict[str, tuple[str, int]]]:
+    """Lập chỉ mục `(ClassName, methodName) -> (node_id, line_start)` và `ClassName -> (node_id, line_start)`."""
+    by_method: dict[tuple[str, str], tuple[str, int]] = {}
+    by_class: dict[str, tuple[str, int]] = {}
+    rows = store.conn.execute(
+        "SELECT id_nut, loai_nut, nhan, ten_day_du, dong_bat_dau"
+        " FROM nut WHERE loai_nut IN ('class', 'method', 'function')"
+        " ORDER BY id_nut"
+    ).fetchall()
+    for r in rows:
+        nid, kind, label, qname, start = str(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4] or 1)
+        clean_lbl = label.removesuffix("()")
+        if kind == NodeKind.CLASS.value:
+            by_class.setdefault(clean_lbl, (nid, max(1, start)))
+        elif kind == NodeKind.METHOD.value and "." in qname:
+            owner = qname.rsplit(".", 1)[0].rsplit(".", 1)[-1]
+            by_method.setdefault((owner, clean_lbl), (nid, max(1, start)))
+    return by_method, by_class
 
 
 def _enclosing_node(
@@ -117,6 +139,22 @@ def _match_server_routes(
     return [(cands[0], Confidence.INFERRED, 0.7, "http.client_method_any")]
 
 
+def _resolve_server_handler_source(
+    h: HttpRouteHandler,
+    ctrl_methods: dict[tuple[str, str], tuple[str, int]],
+    ctrl_classes: dict[str, tuple[str, int]],
+    lookup_file,
+) -> tuple[str | None, int]:
+    if h.handler_owner:
+        hit = (ctrl_methods.get((h.handler_owner, h.handler_name)) if h.handler_name else None) or ctrl_classes.get(
+            h.handler_owner
+        )
+        if hit is not None:
+            return hit
+    fid, callables = lookup_file(h.file)
+    return _enclosing_node(fid, callables, h.line, preferred_name=h.handler_name)
+
+
 def link_http_routes_in_store(
     store: GraphStore,
     root: Path,
@@ -160,14 +198,15 @@ def link_http_routes_in_store(
     edges_to_add: list[Edge] = []
 
     # 1. Tạo nút `route` và cạnh `HANDLES` cho các handler server
+    need_ctrl_idx = any(h.handler_owner for h in server_handlers)
+    ctrl_methods, ctrl_classes = _cross_file_controller_index(store) if need_ctrl_idx else ({}, {})
     server_route_node_by_key: dict[str, str] = {}
     server_handler_count: dict[str, int] = defaultdict(int)
     for h in server_handlers:
         server_handler_count[h.route_key] += 1
 
     for h in server_handlers:
-        fid, callables = _lookup_file(h.file)
-        src_id, ev_line = _enclosing_node(fid, callables, h.line, preferred_name=h.handler_name)
+        src_id, ev_line = _resolve_server_handler_source(h, ctrl_methods, ctrl_classes, _lookup_file)
         if src_id is None:
             continue
         if h.route_key not in server_route_node_by_key:

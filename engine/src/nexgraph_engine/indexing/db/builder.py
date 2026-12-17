@@ -50,7 +50,9 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 
 logger = logging.getLogger(__name__)
 
-_ORM_CODE_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".java", ".kt", ".kts", ".go"})
+_ORM_CODE_EXTS = frozenset({
+    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".dart", ".java", ".kt", ".kts", ".go", ".php",
+})
 _DB_RELEVANT_EXTS = _ORM_CODE_EXTS | frozenset({".sql", ".prisma"}) | SQLITE_DB_EXTS
 
 

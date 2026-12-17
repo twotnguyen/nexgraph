@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
 from nexgraph_engine.indexing.routes.lang_go import extract_go_server_routes
 from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_server_routes
+from nexgraph_engine.indexing.routes.lang_php import extract_php_server_routes
 
 _NEST_CONTROLLER_RE = re.compile(r"""@Controller\s*\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)""")
 _NEST_ROUTE_RE = re.compile(
@@ -55,6 +56,7 @@ class HttpRouteHandler:
     route_key: str
     handler_name: str | None
     framework: str
+    handler_owner: str | None = None
 
 
 def _next_def_name(lines: list[str], start_idx: int, pattern: re.Pattern[str], window: int = 8) -> tuple[str | None, int]:
@@ -165,6 +167,22 @@ def _extract_spring_routes(rel_path: str, text: str, language: str = "java") -> 
     ]
 
 
+def _extract_php_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    return [
+        HttpRouteHandler(
+            rel_path,
+            m.line,
+            m.method,
+            m.canon_path,
+            m.route_key,
+            m.handler_name,
+            m.framework,
+            handler_owner=m.handler_owner,
+        )
+        for m in extract_php_server_routes(rel_path, text)
+    ]
+
+
 def _extract_openapi_routes(rel_path: str, text: str, language: str) -> list[HttpRouteHandler]:
     if "openapi" not in text.lower() and "swagger" not in text.lower():
         return []
@@ -226,6 +244,8 @@ def extract_server_http_routes(rel_path: str, text: str, language: str) -> list[
         return _extract_csharp_routes(rel_path, text)
     if language in ("java", "kotlin"):
         return _extract_spring_routes(rel_path, text, language)
+    if language == "php":
+        return _extract_php_routes(rel_path, text)
     if language in ("yaml", "json"):
         return _extract_openapi_routes(rel_path, text, language)
     return []

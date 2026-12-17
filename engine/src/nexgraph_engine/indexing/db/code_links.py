@@ -608,6 +608,177 @@ def _scan_go_gorm_refs(
             chain_refs = []
 
 
+_PHP_FN_HDR_RE = re.compile(
+    r"^\s*(?:(?:public|protected|private|static|final|abstract)\s+)*function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
+)
+_PHP_STATIC_CALL_RE = re.compile(
+    r"\b(?P<cls>[A-Z][A-Za-z0-9_]*)\s*::\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\("
+)
+_PHP_DB_TABLE_RE = re.compile(
+    r"\bDB\s*::\s*table\s*\(\s*['\"](?P<tbl>[A-Za-z_][A-Za-z0-9_.]*)['\"]\s*\)"
+)
+_PHP_SCHEMA_CREATE_RE = re.compile(
+    r"\bSchema\s*::(?:\s*connection\s*\([^)]*\)\s*->\s*)?(?:create|table|dropIfExists|drop)\s*\(\s*['\"](?P<tbl>[A-Za-z_][A-Za-z0-9_.]*)['\"]"
+)
+_PHP_VAR_MODEL_RE = re.compile(
+    r"\$(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:new\s+(?P<new_cls>[A-Z][A-Za-z0-9_]*)\s*\(|(?P<cls>[A-Z][A-Za-z0-9_]*)\s*::\s*(?:find|findOrFail|first|firstOrFail|create|firstOrCreate|updateOrCreate|where)\b)"
+)
+_PHP_VAR_OP_RE = re.compile(r"\$(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*->\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_PHP_CHAIN_OP_RE = re.compile(r"->\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_PHP_READ_OPS = frozenset({
+    "find", "findOrFail", "findMany", "first", "firstOrFail", "firstWhere", "all", "get",
+    "where", "whereIn", "with", "select", "count", "exists", "doesntExist", "paginate",
+    "simplePaginate", "pluck", "value", "query", "sole", "latest", "oldest",
+})
+_PHP_WRITE_OPS = frozenset({
+    "create", "insert", "insertOrIgnore", "upsert", "update", "updateOrCreate", "firstOrCreate",
+    "save", "delete", "destroy", "forceDelete", "restore", "truncate", "increment", "decrement",
+})
+
+
+def _php_func_ranges(lines: Sequence[str]) -> list[tuple[str, int, int]]:
+    ranges: list[tuple[str, int, int]] = []
+    cur_name: str | None = None
+    cur_start = 0
+    depth = 0
+    pending_name: str | None = None
+    pending_start = 0
+    for idx, line in enumerate(lines, 1):
+        if cur_name is None:
+            m = _PHP_FN_HDR_RE.match(line)
+            if m:
+                pending_name = m.group(1)
+                pending_start = idx
+                if "{" in line:
+                    cur_name = pending_name
+                    cur_start = pending_start
+                    pending_name = None
+                    depth = max(0, line.count("{") - line.count("}"))
+                    if depth == 0:
+                        ranges.append((cur_name, cur_start, idx))
+                        cur_name = None
+                continue
+            if pending_name is not None and "{" in line:
+                cur_name = pending_name
+                cur_start = pending_start
+                pending_name = None
+                depth = max(0, line.count("{") - line.count("}"))
+                if depth == 0:
+                    ranges.append((cur_name, cur_start, idx))
+                    cur_name = None
+                continue
+        else:
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                ranges.append((cur_name, cur_start, idx))
+                cur_name = None
+                depth = 0
+    return ranges
+
+
+def _php_enclosing_span(
+    lineno: int,
+    spans: Sequence[_CodeSymbolSpan],
+    func_ranges: Sequence[tuple[str, int, int]],
+    fid: str,
+) -> tuple[str, int]:
+    sp = _enclosing_symbol(spans, lineno)
+    if sp is not None and sp.kind != NodeKind.CLASS:
+        return sp.node_id, _safe_evidence_line(sp, lineno)
+    for fname, f_start, f_end in func_ranges:
+        if f_start <= lineno <= f_end:
+            for cand in spans:
+                if (
+                    cand.kind in (NodeKind.FUNCTION, NodeKind.METHOD)
+                    and cand.label.removesuffix("()") == fname
+                    and (
+                        cand.line_start == f_start
+                        or (cand.line_start is not None and f_start <= cand.line_start <= f_end)
+                    )
+                ):
+                    return cand.node_id, _safe_evidence_line(cand, lineno)
+    if sp is not None:
+        return sp.node_id, _safe_evidence_line(sp, lineno)
+    return fid, lineno
+
+
+def _scan_php_eloquent_line(
+    line_text: str,
+    var_models: dict[str, str],
+    index: _TableIndex,
+) -> dict[str, tuple[str, float]]:
+    found: dict[str, tuple[str, float]] = {}
+
+    def _note(refs: Sequence[_TableRef], sub: str, score: float) -> None:
+        for ref in refs:
+            prev = found.get(ref.tid)
+            if prev is None or (prev[0] == "reads_table" and sub == "writes_table"):
+                found[ref.tid] = (sub, score)
+
+    for sm in _PHP_SCHEMA_CREATE_RE.finditer(line_text):
+        tname = sm.group("tbl").rsplit(".", 1)[-1].lower()
+        _note(index.sql.get(tname, ()), "migrates_table", _ANCHORED_SCORE)
+
+    chain_ops = [cm.group("op") for cm in _PHP_CHAIN_OP_RE.finditer(line_text)]
+    chain_is_write = any(op in _PHP_WRITE_OPS for op in chain_ops)
+
+    for dm in _PHP_DB_TABLE_RE.finditer(line_text):
+        tname = dm.group("tbl").rsplit(".", 1)[-1].lower()
+        _note(index.sql.get(tname, ()), "writes_table" if chain_is_write else "reads_table", _ANCHORED_SCORE)
+
+    for cm in _PHP_STATIC_CALL_RE.finditer(line_text):
+        cls_name, op = cm.group("cls"), cm.group("op")
+        if cls_name in ("DB", "Schema", "Route", "View"):
+            continue
+        refs, _ = _lookup_accessor(index, cls_name, True)
+        if not refs:
+            continue
+        if op in _PHP_WRITE_OPS or (op in _PHP_READ_OPS and chain_is_write):
+            _note(refs, "writes_table", _ANCHORED_SCORE)
+        elif op in _PHP_READ_OPS:
+            _note(refs, "reads_table", _ANCHORED_SCORE)
+
+    for vm in _PHP_VAR_OP_RE.finditer(line_text):
+        cls_name = var_models.get(vm.group("var"))
+        op = vm.group("op")
+        if not cls_name:
+            continue
+        refs, _ = _lookup_accessor(index, cls_name, True)
+        if not refs:
+            continue
+        if op in _PHP_WRITE_OPS:
+            _note(refs, "writes_table", _ANCHORED_SCORE)
+        elif op in _PHP_READ_OPS:
+            _note(refs, "reads_table", _ANCHORED_SCORE)
+    return found
+
+
+def _scan_php_eloquent_refs(
+    text: str,
+    fid: str,
+    spans: Sequence[_CodeSymbolSpan],
+    index: _TableIndex,
+    emit,
+) -> None:
+    lines = text.splitlines()
+    func_ranges = _php_func_ranges(lines)
+    var_models: dict[str, str] = {}
+    for vm in _PHP_VAR_MODEL_RE.finditer(text):
+        cls_name = vm.group("new_cls") or vm.group("cls")
+        if cls_name:
+            var_models[vm.group("var")] = cls_name
+
+    for lineno, line_text in enumerate(lines, 1):
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith(_COMMENT_PREFIXES) or len(line_text) > _MAX_SCAN_LINE_LEN:
+            continue
+        found = _scan_php_eloquent_line(line_text, var_models, index)
+        if found:
+            src_id, ev_line = _php_enclosing_span(lineno, spans, func_ranges, fid)
+            for tid, (sub, score) in found.items():
+                emit(src_id, tid, sub, ev_line, Confidence.INFERRED, score)
+
+
 def _scan_file_table_refs(
     root: Path,
     rel_path: str,
@@ -642,6 +813,8 @@ def _scan_file_table_refs(
         _scan_jvm_dao_and_repos(rel_path, text, fid, spans, index, emit)
     elif os.path.splitext(rel_path)[1].lower() == ".go":
         _scan_go_gorm_refs(text, fid, spans, index, emit)
+    elif os.path.splitext(rel_path)[1].lower() == ".php":
+        _scan_php_eloquent_refs(text, fid, spans, index, emit)
 
 
 def _scan_line_table_refs(
@@ -1237,12 +1410,25 @@ def link_tables_to_code(
 # truy vấn từ chính dòng bằng chứng, bằng đúng các bảng tên thao tác mà bộ quét ở trên dùng, nên hai nơi không lệch nhau.
 _OP_LETTER: dict[str, str] = {
     **dict.fromkeys(
-        ("create", "createinbatches", "createMany", "createManyAndReturn", "insert", "insertOne", "insertMany", "save", "bulk_create"), "C"
+        (
+            "create", "createinbatches", "createMany", "createManyAndReturn", "insert", "insertOrIgnore",
+            "insertOne", "insertMany", "save", "bulk_create", "firstOrCreate",
+        ),
+        "C",
     ),
-    **dict.fromkeys(("update", "updates", "updatecolumn", "updatecolumns", "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update"), "U"),
-    **dict.fromkeys(("delete", "deleteMany", "deleteOne", "remove", "destroy", "softDelete", "softRemove"), "D"),
+    **dict.fromkeys(
+        (
+            "update", "updates", "updateOrCreate", "updatecolumn", "updatecolumns",
+            "updateMany", "updateOne", "upsert", "increment", "decrement", "bulk_update", "restore",
+        ),
+        "U",
+    ),
+    **dict.fromkeys(
+        ("delete", "deleteMany", "deleteOne", "remove", "destroy", "forceDelete", "softDelete", "softRemove", "truncate"),
+        "D",
+    ),
 }
-_METHOD_CALL_RE = re.compile(r"\.\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_METHOD_CALL_RE = re.compile(r"(?:\.|->|::)\s*(?P<op>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _DOTNET_LETTER: dict[str, str] = {"AddAsync": "C", "Remove": "D", "RemoveRange": "D"}
 _DOTNET_CALL_RE = re.compile(r"\b(?P<op>AddAsync|RemoveRange|Remove)\s*\(")
 
@@ -1280,12 +1466,12 @@ def classify_write_ops(line_text: str) -> tuple[str, ...]:
 # F4: cùng một dòng có thể ghi nhiều bảng (`cart.delete(); vendor.create()`); chữ cái phải theo đúng
 # bảng của cạnh REFERENCES. Receiver generic (client/prisma/tx…) không nêu bảng nên tin theo cạnh.
 _CALL_RECEIVER_RE = re.compile(
-    r"(?P<recv>(?:this\s*\.\s*)?[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*(?P<op>[A-Za-z_]\w*)\s*\("
+    r"(?P<recv>(?:this\s*\.\s*|\$this\s*->\s*|\$)?[A-Za-z_$][\w$]*(?:\s*(?:\.|->|::)\s*[A-Za-z_$][\w$]*)*)\s*(?:\.|->|::)\s*(?P<op>[A-Za-z_]\w*)\s*\("
 )
 _DOTNET_RECEIVER_RE = re.compile(
     r"(?:(?P<recv>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*)?(?P<op>AddAsync|RemoveRange|Remove)\s*\("
 )
-_CHAINED_CALL_RE = re.compile(r"\)\s*\.\s*(?P<op>[A-Za-z_]\w*)\s*\(")
+_CHAINED_CALL_RE = re.compile(r"\)\s*(?:\.|->)\s*(?P<op>[A-Za-z_]\w*)\s*\(")
 _GENERIC_RECEIVERS = frozenset({
     "this", "prisma", "prismaservice", "client", "delegate", "tx", "transaction", "db", "database",
     "repo", "repository", "model", "ctx", "context", "conn", "connection", "session", "knex",

@@ -9,6 +9,7 @@ from nexgraph_engine.indexing.db.models import DbSchemaExtraction
 from nexgraph_engine.indexing.db.orm_go import extract_go_orm, resolve_go_foreign_keys
 from nexgraph_engine.indexing.db.orm_jvm import extract_jvm_orm, resolve_jvm_foreign_keys
 from nexgraph_engine.indexing.db.orm_other import extract_dart_db, extract_efcore_cs
+from nexgraph_engine.indexing.db.orm_php import extract_php_orm, resolve_php_foreign_keys
 from nexgraph_engine.indexing.db.orm_python import extract_python_orm
 from nexgraph_engine.indexing.db.orm_ts import (
     extract_drizzle_ts,
@@ -49,6 +50,8 @@ def extract_orm_text(text: str, rel_path: str, out: DbSchemaExtraction | None = 
         extract_jvm_orm(text, rel_path, target)
     elif ext in _GO_EXTS:
         extract_go_orm(text, rel_path, target)
+    elif ext == ".php":
+        extract_php_orm(text, rel_path, target)
     return target
 
 
@@ -62,6 +65,7 @@ def extract_orm_files(
     out = DbSchemaExtraction()
     saw_jvm = False
     saw_go = False
+    saw_php = False
     for rel in sorted(rel_paths):
         try:
             _, text = read_contained_text(root, rel, max_bytes=max_file_bytes)
@@ -72,9 +76,13 @@ def extract_orm_files(
             saw_jvm = True
         elif suffix in _GO_EXTS:
             saw_go = True
+        elif suffix == ".php":
+            saw_php = True
         extract_orm_text(text, rel, out)
     if saw_jvm:
         resolve_jvm_foreign_keys(out)
     if saw_go:
         resolve_go_foreign_keys(out)
+    if saw_php:
+        resolve_php_foreign_keys(out)
     return out
