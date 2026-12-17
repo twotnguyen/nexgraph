@@ -15,6 +15,7 @@ from nexgraph_engine.analysis.arch.delta import arch_delta_for_project
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
+from nexgraph_engine.analysis.history.hotspots import build_git_history
 from nexgraph_engine.analysis.impact.analyze import tests_for as tests_for_node
 from nexgraph_engine.analysis.prs.gh import GhError
 from nexgraph_engine.analysis.prs.listing import list_prs_json, triage_json
@@ -647,6 +648,37 @@ def _register_screen_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("list_screens", work)
 
 
+def _register_history_tools(mcp: FastMCP, rt: McpRuntime) -> None:
+    @mcp.tool(annotations=READ_ONLY)
+    async def git_hotspots(max_commits: int = 200, lang: Literal["vi", "en"] = "vi") -> dict:
+        """Lịch sử commit Git, điểm nóng thay đổi (tần suất × độ phức tạp), Bus Factor, Change Coupling và ảnh chụp kiến trúc."""
+        def work() -> dict:
+            try:
+                conn = open_graph_db(rt.graph_db, read_only=True)
+            except (sqlite3.Error, OSError) as exc:
+                raise ToolError(f"Không mở được dữ liệu đồ thị: {exc}") from exc
+            try:
+                store = GraphStore(conn)
+                if not store.has_published_graph():
+                    raise ToolError("Dự án chưa được lập chỉ mục xong")
+                policy = SourcePolicy(rt.root, store.last_exclude())
+                result = build_git_history(
+                    store,
+                    rt.root,
+                    keep_file=policy.allows,
+                    max_commits=max(1, min(int(max_commits), 1000)),
+                    lang=lang,
+                )
+                rt.guard_state["consulted"] = True
+                return result
+            except ApiError as exc:
+                raise ToolError(exc.message) from exc
+            finally:
+                conn.close()
+
+        return await offload("git_hotspots", work)
+
+
 def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=WRITES_MEMORY)
     async def remember(kind: Literal["lesson", "decision", "incident", "owner"], text: str,
@@ -769,6 +801,7 @@ def register_graph_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     _register_route_tools(mcp, rt)
     _register_stack_tools(mcp, rt)
     _register_screen_tools(mcp, rt)
+    _register_history_tools(mcp, rt)
     _register_memory_and_pr_tools(mcp, rt)
 
 

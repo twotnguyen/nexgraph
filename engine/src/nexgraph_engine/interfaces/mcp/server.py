@@ -66,6 +66,7 @@ SERVER_INSTRUCTIONS = (
     "- một tính năng chạy qua những bước nào, luồng xử lý một route/lệnh -> list_flows rồi trace_flow\n"
     "- danh sách HTTP endpoint (handler, middleware, DTO, bảng DB, client) -> list_routes; sơ đồ tuần tự một endpoint -> route_sequence\n"
     "- danh sách màn hình UI, route, điều hướng giữa màn hình, state và API được gọi -> list_screens\n"
+    "- lịch sử commit Git, hotspot tần suất × độ phức tạp, bus factor, change coupling và biến động snapshot kiến trúc -> git_hotspots\n"
     "- danh mục tech stack, thư viện/phụ thuộc từ manifest & lockfile, thư viện chưa import và Tech Radar -> tech_stack\n"
     "- từ một hàm bất kỳ gọi tiếp tới đâu -> trace_flow entry=<id nút>\n"
     "- trước khi sửa một nút, xem bài học/quyết định/sự cố/người phụ trách đã ghi -> recall node_id=<id nút>\n"

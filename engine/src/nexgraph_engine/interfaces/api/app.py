@@ -31,6 +31,7 @@ from nexgraph_engine.interfaces.api import routes_db
 from nexgraph_engine.interfaces.api import routes_advisor
 from nexgraph_engine.interfaces.api import routes_api_catalog
 from nexgraph_engine.interfaces.api import routes_m2
+from nexgraph_engine.interfaces.api import routes_m4
 from nexgraph_engine.interfaces.api import routes_screens
 from nexgraph_engine.interfaces.api import routes_verify
 from nexgraph_engine.interfaces.api import routes_workspace
@@ -149,6 +150,7 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app.include_router(routes_workspace.router)
     app.include_router(routes_api_catalog.router)
     app.include_router(routes_m2.router)
+    app.include_router(routes_m4.router)
     app.include_router(routes_screens.router)
     app.add_middleware(Guard, token=token, allowed_hosts=allowed_hosts)
     return app

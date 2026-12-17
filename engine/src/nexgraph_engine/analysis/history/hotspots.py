@@ -1,0 +1,482 @@
+"""Phân tích lịch sử Git ngoại tuyến an toàn: timeline, hotspots, bus factor, change coupling và architecture snapshots."""
+from __future__ import annotations
+
+import hashlib
+import posixpath
+import re
+import subprocess
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
+from itertools import combinations
+from pathlib import Path
+from typing import Any
+
+from nexgraph_engine.analysis.arch.delta import (
+    arch_view_from_json,
+    compute_arch_delta,
+)
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
+from nexgraph_engine.storage.store.graph_store import GraphStore
+
+_GIT_TIMEOUT = 15
+_MAX_COUPLING_FILES_PER_COMMIT = 30
+_MAX_HOTSPOTS = 100
+_MAX_COUPLING_PAIRS = 100
+_MAX_EVIDENCE = 12
+_SHA_HEADER_RE = re.compile(r"^\x1e([0-9a-fA-F]{40,64})$")
+_NUMSTAT_RE = re.compile(r"^\n?(\d+|-)\t(\d+|-)\t(.+)$", re.DOTALL)
+
+
+@dataclass
+class _CommitRecord:
+    sha: str
+    author: str
+    email: str
+    timestamp: str
+    message: str
+    files: list[tuple[str, int, int]]
+
+
+def _empty_git_history() -> dict[str, Any]:
+    return {
+        "has_git": False,
+        "head_sha": None,
+        "timeline": [],
+        "hotspots": [],
+        "bus_factor": [],
+        "change_coupling": [],
+        "snapshots": [],
+        "stats": {
+            "commits": 0,
+            "contributors": 0,
+            "hotspot_files": 0,
+            "coupling_pairs": 0,
+            "bus_factor_risk_areas": 0,
+        },
+        "evidence": [],
+    }
+
+
+def _run_git(root: Path, *args: str) -> bytes | None:
+    try:
+        proc = run_captured(
+            safe_git_cmd(*args, config=("core.quotepath=off",)),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=_GIT_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _resolve_head(root: Path) -> str | None:
+    if not (root / ".git").exists():
+        return None
+    inside = _run_git(root, "rev-parse", "--is-inside-work-tree")
+    if inside is None or inside.decode("utf-8", "replace").strip() != "true":
+        return None
+    head_raw = _run_git(root, "rev-parse", "--verify", "HEAD")
+    if head_raw is None:
+        return None
+    sha = head_raw.decode("utf-8", "replace").strip()
+    return sha if len(sha) >= 40 else None
+
+
+def _normalize_git_path(raw: str) -> str:
+    rel = raw.replace("\\", "/").strip()
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
+
+
+def _is_allowed_path(
+    rel: str,
+    policy: SourcePolicy,
+    keep_file: Callable[[str], bool] | None,
+) -> bool:
+    if not rel or rel == EXTERNAL_FILE or not policy.allows(rel):
+        return False
+    return keep_file is None or keep_file(rel)
+
+
+def _parse_git_log_z(
+    raw: bytes,
+    policy: SourcePolicy,
+    keep_file: Callable[[str], bool] | None,
+) -> list[_CommitRecord]:
+    text = raw.decode("utf-8", errors="replace")
+    if not text:
+        return []
+    tokens = text.split("\0")
+    commits: list[_CommitRecord] = []
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        m = _SHA_HEADER_RE.match(tokens[idx])
+        if not m:
+            idx += 1
+            continue
+        if idx + 4 >= total:
+            break
+        sha = m.group(1)
+        author = tokens[idx + 1].strip() or "unknown"
+        email = tokens[idx + 2].strip()
+        timestamp = tokens[idx + 3].strip()
+        message = tokens[idx + 4].strip()
+        idx += 5
+
+        seen_files: dict[str, tuple[int, int]] = {}
+        while idx < total and not _SHA_HEADER_RE.match(tokens[idx]):
+            tok = tokens[idx]
+            idx += 1
+            if not tok or tok == "\n":
+                continue
+            nm = _NUMSTAT_RE.match(tok)
+            if not nm:
+                continue
+            ins = int(nm.group(1)) if nm.group(1).isdigit() else 0
+            dels = int(nm.group(2)) if nm.group(2).isdigit() else 0
+            rel = _normalize_git_path(nm.group(3))
+            if not _is_allowed_path(rel, policy, keep_file):
+                continue
+            prev_ins, prev_dels = seen_files.get(rel, (0, 0))
+            seen_files[rel] = (prev_ins + ins, prev_dels + dels)
+
+        files = [(rel, counts[0], counts[1]) for rel, counts in seen_files.items()]
+        commits.append(
+            _CommitRecord(
+                sha=sha,
+                author=author,
+                email=email,
+                timestamp=timestamp,
+                message=message,
+                files=files,
+            )
+        )
+    return commits
+
+
+def _author_id(author: str, email: str) -> str:
+    if email:
+        return hashlib.sha256(email.lower().encode("utf-8")).hexdigest()[:12]
+    return author
+
+
+def _load_file_complexity(store: GraphStore) -> dict[str, int]:
+    """Đo độ phức tạp tĩnh từ `tep`/`nut`/`canh` (số ký hiệu + số cạnh liên quan)."""
+    symbols_by_file: dict[str, int] = {}
+    for row in store.conn.execute(
+        "SELECT t.duong_dan_tuong_doi AS file, count(n.ma_nut) AS sym_cnt"
+        " FROM tep t LEFT JOIN nut n ON n.ma_tep = t.ma_tep"
+        " AND n.loai_nut NOT IN ('file', 'directory', 'repository')"
+        " GROUP BY t.ma_tep"
+    ):
+        symbols_by_file[str(row["file"])] = int(row["sym_cnt"])
+
+    edges_by_file: Counter[str] = Counter()
+    for row in store.conn.execute(
+        "SELECT t.duong_dan_tuong_doi AS file, count(*) AS cnt"
+        " FROM canh c JOIN nut n ON n.ma_nut = c.ma_nut_nguon"
+        " JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE c.loai_canh NOT IN ('CONTAINS', 'DEFINES')"
+        " GROUP BY t.ma_tep"
+    ):
+        edges_by_file[str(row["file"])] = int(row["cnt"])
+
+    complexity: dict[str, int] = {}
+    for rel, syms in symbols_by_file.items():
+        complexity[rel] = max(1, syms + edges_by_file.get(rel, 0))
+    return complexity
+
+
+def _build_timeline(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
+    return [
+        {
+            "sha": c.sha,
+            "short_sha": c.sha[:7],
+            "author": c.author,
+            "email_hash_or_name": _author_id(c.author, c.email),
+            "timestamp": c.timestamp,
+            "message": c.message,
+            "files_changed": len(c.files),
+        }
+        for c in commits
+    ]
+
+
+def _build_hotspots(
+    commits: list[_CommitRecord],
+    complexity_map: dict[str, int],
+) -> list[dict[str, Any]]:
+    file_commits: Counter[str] = Counter()
+    file_churn: Counter[str] = Counter()
+    file_last_mod: dict[str, str] = {}
+    file_authors: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for c in commits:
+        for rel, ins, dels in c.files:
+            file_commits[rel] += 1
+            file_churn[rel] += ins + dels
+            if rel not in file_last_mod:
+                file_last_mod[rel] = c.timestamp
+            file_authors[rel][c.author] += 1
+
+    hotspots: list[dict[str, Any]] = []
+    for rel, cnt in file_commits.items():
+        comp = complexity_map.get(rel, 1)
+        churn = file_churn[rel]
+        score = round(cnt * comp + churn * 0.05, 2)
+        top_authors = [
+            author
+            for author, _ in sorted(
+                file_authors[rel].items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:3]
+        ]
+        hotspots.append(
+            {
+                "file": rel,
+                "commits_count": cnt,
+                "churn": churn,
+                "complexity": comp,
+                "hotspot_score": score,
+                "last_modified": file_last_mod.get(rel, ""),
+                "top_authors": top_authors,
+            }
+        )
+
+    hotspots.sort(
+        key=lambda item: (
+            -float(item["hotspot_score"]),
+            -int(item["commits_count"]),
+            -int(item["churn"]),
+            str(item["file"]),
+        )
+    )
+    return hotspots[:_MAX_HOTSPOTS]
+
+
+def _build_bus_factor(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
+    area_files: dict[str, set[str]] = defaultdict(set)
+    area_authors: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for c in commits:
+        for rel, _, _ in c.files:
+            area = posixpath.dirname(rel) or "(root)"
+            area_files[area].add(rel)
+            area_authors[area][c.author] += 1
+
+    out: list[dict[str, Any]] = []
+    for area, files_set in area_files.items():
+        counts = area_authors[area]
+        total_touches = sum(counts.values())
+        if total_touches <= 0:
+            continue
+        primary_author, primary_count = sorted(
+            counts.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[0]
+        share_pct = round(primary_count * 100.0 / total_touches, 1)
+        contributors_count = len(counts)
+        at_risk = contributors_count <= 1 or share_pct >= 80.0
+        out.append(
+            {
+                "area": area,
+                "files_count": len(files_set),
+                "primary_author": primary_author,
+                "primary_share_pct": share_pct,
+                "contributors_count": contributors_count,
+                "at_risk": at_risk,
+            }
+        )
+
+    out.sort(
+        key=lambda item: (
+            not bool(item["at_risk"]),
+            -float(item["primary_share_pct"]),
+            -int(item["files_count"]),
+            str(item["area"]),
+        )
+    )
+    return out
+
+
+def _build_change_coupling(commits: list[_CommitRecord]) -> list[dict[str, Any]]:
+    pair_counts: Counter[tuple[str, str]] = Counter()
+    eligible_commits = 0
+    for c in commits:
+        rels = sorted({rel for rel, _, _ in c.files})
+        if not rels:
+            continue
+        eligible_commits += 1
+        if 2 <= len(rels) <= _MAX_COUPLING_FILES_PER_COMMIT:
+            for a, b in combinations(rels, 2):
+                pair_counts[(a, b)] += 1
+
+    denom = max(1, eligible_commits)
+    pairs: list[dict[str, Any]] = []
+    for (a, b), count in pair_counts.items():
+        if count < 2:
+            continue
+        pairs.append(
+            {
+                "file_a": a,
+                "file_b": b,
+                "co_changes": count,
+                "support_pct": round(count * 100.0 / denom, 1),
+            }
+        )
+
+    pairs.sort(
+        key=lambda item: (
+            -int(item["co_changes"]),
+            -float(item["support_pct"]),
+            str(item["file_a"]),
+            str(item["file_b"]),
+        )
+    )
+    return pairs[:_MAX_COUPLING_PAIRS]
+
+
+def _filter_delta_blocks(
+    delta_dict: dict[str, Any],
+    policy: SourcePolicy,
+    keep_file: Callable[[str], bool] | None,
+) -> dict[str, Any]:
+    def _block_allowed(b: dict[str, Any]) -> bool:
+        bid = str(b.get("id") or "")
+        if bid.startswith("file:"):
+            rel = bid[len("file:") :]
+            return _is_allowed_path(rel, policy, keep_file)
+        return True
+
+    filtered = dict(delta_dict)
+    for key in ("added_blocks", "removed_blocks", "changed_blocks"):
+        filtered[key] = [b for b in delta_dict.get(key, []) if _block_allowed(b)]
+    summary = dict(delta_dict.get("summary") or {})
+    summary["added_blocks"] = len(filtered["added_blocks"])
+    summary["removed_blocks"] = len(filtered["removed_blocks"])
+    summary["changed_blocks"] = len(filtered["changed_blocks"])
+    filtered["summary"] = summary
+    return filtered
+
+
+def _build_snapshots(
+    store: GraphStore,
+    policy: SourcePolicy,
+    keep_file: Callable[[str], bool] | None,
+) -> list[dict[str, Any]]:
+    snaps = store.list_arch_snapshots(limit=20)
+    if not snaps:
+        return []
+    parsed_views = [
+        arch_view_from_json(s.arch_json, fallback_commit=s.commit_sha)
+        for s in snaps
+    ]
+    out: list[dict[str, Any]] = []
+    for idx, snap in enumerate(snaps):
+        view = parsed_views[idx]
+        delta_payload: dict[str, Any] | None = None
+        if idx + 1 < len(snaps):
+            prev_snap = snaps[idx + 1]
+            prev_view = parsed_views[idx + 1]
+            raw_delta = compute_arch_delta(
+                prev_view,
+                view,
+                base_commit=prev_snap.commit_sha,
+                head_commit=snap.commit_sha,
+                base_source="snapshot",
+                head_source="snapshot",
+            ).to_dict()
+            delta_payload = _filter_delta_blocks(raw_delta, policy, keep_file)
+        out.append(
+            {
+                "id": snap.id,
+                "commit_sha": snap.commit_sha,
+                "short_sha": snap.commit_sha[:7],
+                "created_at": snap.created_at,
+                "blocks_count": len(view.blocks),
+                "links_count": len(view.links),
+                "delta_from_previous": delta_payload,
+            }
+        )
+    return out
+
+
+def build_git_history(
+    store: GraphStore,
+    root: Path,
+    *,
+    keep_file: Callable[[str], bool] | None = None,
+    max_commits: int = 200,
+    lang: str = "vi",
+) -> dict[str, Any]:
+    """Phân tích lịch sử Git và ảnh chụp kiến trúc cho dự án tại `root`."""
+    root_path = Path(root)
+    head_sha = _resolve_head(root_path)
+    if head_sha is None:
+        return _empty_git_history()
+
+    limit = max(1, min(int(max_commits), 1000))
+    raw_log = _run_git(
+        root_path,
+        "log",
+        f"-n{limit}",
+        "--no-renames",
+        "--date=iso-strict",
+        "--numstat",
+        "-z",
+        "--format=%x1e%H%x00%an%x00%ae%x00%aI%x00%s",
+    )
+    if raw_log is None:
+        return _empty_git_history()
+
+    policy = SourcePolicy(root_path, store.last_exclude())
+    commits = _parse_git_log_z(raw_log, policy, keep_file)
+    complexity_map = _load_file_complexity(store)
+
+    timeline = _build_timeline(commits)
+    hotspots = _build_hotspots(commits, complexity_map)
+    bus_factor = _build_bus_factor(commits)
+    change_coupling = _build_change_coupling(commits)
+    snapshots = _build_snapshots(store, policy, keep_file)
+
+    unique_authors = {c.author for c in commits}
+    risk_areas = sum(1 for item in bus_factor if item["at_risk"])
+    en = lang == "en"
+    evidence = [
+        {
+            "file": h["file"],
+            "line": 1,
+            "label": (
+                f"{h['file']} ({h['commits_count']} commits, score {h['hotspot_score']})"
+                if en
+                else f"{h['file']} ({h['commits_count']} commit, điểm {h['hotspot_score']})"
+            ),
+        }
+        for h in hotspots[:_MAX_EVIDENCE]
+    ]
+
+    return {
+        "has_git": True,
+        "head_sha": head_sha,
+        "timeline": timeline,
+        "hotspots": hotspots,
+        "bus_factor": bus_factor,
+        "change_coupling": change_coupling,
+        "snapshots": snapshots,
+        "stats": {
+            "commits": len(timeline),
+            "contributors": len(unique_authors),
+            "hotspot_files": len(hotspots),
+            "coupling_pairs": len(change_coupling),
+            "bus_factor_risk_areas": risk_areas,
+        },
+        "evidence": evidence,
+    }
