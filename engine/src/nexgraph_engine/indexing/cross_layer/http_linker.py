@@ -19,7 +19,11 @@ from nexgraph_engine.core.paths import read_contained_text
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.routes.client_http import HttpCallSite, extract_client_http_calls
-from nexgraph_engine.indexing.routes.server_http import HttpRouteHandler, extract_server_http_routes
+from nexgraph_engine.indexing.routes.server_http import (
+    HttpRouteHandler,
+    extract_go_project_routes,
+    extract_server_http_routes,
+)
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge, Node
 
@@ -162,6 +166,27 @@ def _resolve_server_handler_source(
     return _enclosing_node(fid, callables, h.line, preferred_name=h.handler_name)
 
 
+def _collect_http_sites(
+    root: Path, files: list[tuple[str, str]]
+) -> tuple[list[HttpRouteHandler], list[HttpCallSite]]:
+    """Trích handler server + lời gọi client của mọi tệp; route Go được phân giải trên toàn dự án."""
+    server_handlers: list[HttpRouteHandler] = []
+    client_calls: list[HttpCallSite] = []
+    go_files: list[tuple[str, str]] = []
+    for rel, lang in files:
+        text = _read_text_safe(root, rel)
+        if not text:
+            continue
+        if lang == "go":
+            go_files.append((rel, text))  # cần ngữ cảnh toàn dự án (prefix truyền qua hàm đăng ký)
+        else:
+            server_handlers.extend(extract_server_http_routes(rel, text, lang))
+        client_calls.extend(extract_client_http_calls(rel, text, lang))
+    if go_files:
+        server_handlers.extend(extract_go_project_routes(go_files))
+    return server_handlers, client_calls
+
+
 def link_http_routes_in_store(
     store: GraphStore,
     root: Path,
@@ -178,14 +203,7 @@ def link_http_routes_in_store(
     if not files:
         return 0
 
-    server_handlers: list[HttpRouteHandler] = []
-    client_calls: list[HttpCallSite] = []
-    for rel, lang in files:
-        text = _read_text_safe(root, rel)
-        if not text:
-            continue
-        server_handlers.extend(extract_server_http_routes(rel, text, lang))
-        client_calls.extend(extract_client_http_calls(rel, text, lang))
+    server_handlers, client_calls = _collect_http_sites(root, files)
 
     _clear_previous_http_links(store)
     if not server_handlers and not client_calls:

@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 
 from nexgraph_engine.indexing.routes.canonical import CANON_METHODS, canonicalize_route, join_route_prefix
-from nexgraph_engine.indexing.routes.lang_go import extract_go_server_routes
+from nexgraph_engine.indexing.routes.lang_go import extract_go_server_routes, resolve_go_project_routes
 from nexgraph_engine.indexing.routes.lang_jvm import extract_jvm_server_routes
 from nexgraph_engine.indexing.routes.lang_php import extract_php_server_routes
 from nexgraph_engine.indexing.routes.lang_ruby import extract_ruby_server_routes
@@ -126,6 +126,14 @@ def _extract_python_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
                 if canon:
                     out.append(HttpRouteHandler(rel_path, hline, canon.method, canon.path, canon.key, hname, "flask"))
     return out
+
+
+def extract_go_project_routes(files: list[tuple[str, str]]) -> list[HttpRouteHandler]:
+    """Route Go toàn dự án: ghép prefix `Group(...)` truyền qua hàm đăng ký ở tệp/package khác."""
+    return [
+        HttpRouteHandler(rel, m.line, m.method, m.canon_path, m.route_key, m.handler_name, m.framework)
+        for rel, m in resolve_go_project_routes(files)
+    ]
 
 
 def _extract_go_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:

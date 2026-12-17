@@ -496,3 +496,58 @@ func DangKyRoute(mux *http.ServeMux) {
     finally:
         conn1.close()
         conn2.close()
+
+
+def test_go_router_prefix_propagates_through_register_functions_across_packages() -> None:
+    """`articles.Register(v1.Group("/articles"))` → route trong `func Register(r *gin.RouterGroup)` có prefix đầy đủ."""
+    from nexgraph_engine.indexing.routes.server_http import extract_go_project_routes
+
+    main_go = """\
+package main
+
+import (
+    "github.com/gin-gonic/gin"
+    "example.com/app/articles"
+)
+
+func main() {
+    r := gin.Default()
+    v1 := r.Group("/api")
+    articles.Register(v1.Group("/articles"))
+    nest(v1.Group("/admin"))
+    r.Run()
+}
+
+func nest(g *gin.RouterGroup) {
+    articles.Register(g.Group("/posts"))
+}
+"""
+    articles_go = """\
+package articles
+
+import "github.com/gin-gonic/gin"
+
+func Register(router *gin.RouterGroup) {
+    router.GET("", List)
+    router.GET("/:slug", Get)
+    // router.DELETE("/:slug", Delete)
+}
+"""
+    test_go = """\
+package articles
+
+func TestX(t *testing.T) {
+    r := gin.Default()
+    r.GET("/test", func(c *gin.Context) {})
+}
+"""
+    routes = extract_go_project_routes(
+        [("main.go", main_go), ("articles/routers.go", articles_go), ("articles/unit_test.go", test_go)]
+    )
+    got = {(h.file, h.method, h.canon_path, h.handler_name) for h in routes}
+    assert got == {
+        ("articles/routers.go", "GET", "/api/articles", "List"),
+        ("articles/routers.go", "GET", "/api/articles/{}", "Get"),
+        ("articles/routers.go", "GET", "/api/admin/posts", "List"),
+        ("articles/routers.go", "GET", "/api/admin/posts/{}", "Get"),
+    }
