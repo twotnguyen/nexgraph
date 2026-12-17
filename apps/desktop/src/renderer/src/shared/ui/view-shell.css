@@ -28,6 +28,7 @@
   padding: 12px 16px;
   border-bottom: 1px solid var(--vs-border);
   background: var(--vs-surface);
+  container-type: inline-size;
 }
 
 .view-shell-header-top {
@@ -58,6 +59,41 @@
 .view-shell-header-top > .view-shell-summary {
   flex: 1 1 360px;
   min-width: 0;
+}
+
+/*
+ * Hàng 1: tiêu đề | thanh hành động; hàng 2–3: mô tả + dải số liệu trải hết chiều ngang.
+ * Trước đây thanh hành động chiếm cùng hàng với cả khối tóm tắt nên số liệu bị dồn hẹp và xuống dòng sớm.
+ */
+.view-shell-header-top:has(> .view-shell-summary + .view-shell-actions) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  row-gap: 8px;
+  align-items: start;
+}
+.view-shell-header-top:has(> .view-shell-summary + .view-shell-actions) > .view-shell-summary {
+  display: contents;
+}
+.view-shell-header-top:has(> .view-shell-summary + .view-shell-actions) .view-shell-summary-head {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+}
+.view-shell-header-top:has(> .view-shell-summary + .view-shell-actions) > .view-shell-actions {
+  grid-column: 2;
+  grid-row: 1;
+  justify-content: flex-end;
+}
+.view-shell-header-top:has(> .view-shell-summary + .view-shell-actions) > .view-shell-summary > :not(.view-shell-summary-head) {
+  grid-column: 1 / -1;
+}
+@container (max-width: 760px) {
+  .view-shell-header-top:has(> .view-shell-summary + .view-shell-actions) > .view-shell-actions {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
 }
 
 .view-shell-summary-head {

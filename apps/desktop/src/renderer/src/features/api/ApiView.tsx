@@ -28,6 +28,7 @@ import {
   breakablePath,
   type ViewAskContext
 } from '../../shared/ui/ViewShell'
+import { collectGlobalGuards, splitRouteMiddlewares } from './apiGuards'
 import './api-view.css'
 
 export type ApiSubView = 'catalog' | 'sequence' | 'matrix'
@@ -383,6 +384,8 @@ export function ApiView({
     )
     return [...HTTP_METHOD_FILTERS, ...extras.sort()]
   }, [catalog])
+
+  const globalGuards = useMemo(() => (catalog ? collectGlobalGuards(catalog.routes) : []), [catalog])
 
   const filteredRoutes = useMemo(() => {
     if (!catalog) return []
@@ -766,6 +769,17 @@ export function ApiView({
             </p>
           )}
 
+          {subView === 'catalog' && globalGuards.length > 0 && (
+            <p className="api-global-guards">
+              <span className="api-muted">{tr('Guard toàn cục (áp lên mọi endpoint):')}</span>
+              {globalGuards.map((g) => (
+                <span key={g} className="api-chip">
+                  {g}
+                </span>
+              ))}
+            </p>
+          )}
+
           {subView === 'catalog' && (
             groupedRoutes.length === 0 || filteredRoutes.length === 0 ? (
               <p className="api-note">
@@ -814,8 +828,10 @@ export function ApiView({
                                   {route.method.toUpperCase()}
                                 </span>
                               </td>
-                              <td>
-                                <span className="api-path">{route.path}</span>
+                              <td className="api-col-path">
+                                <span className="api-path" title={route.path}>
+                                  {breakablePath(route.path)}
+                                </span>
                               </td>
                               <td>
                                 {route.handler && (
@@ -826,26 +842,39 @@ export function ApiView({
                                     type="button"
                                     className="api-link-btn"
                                     title={`${handlerFile}:${handlerLine}`}
+                                    aria-label={`${handlerFile}:${handlerLine}`}
                                     onClick={() => onOpenCode(handlerFile, handlerLine)}
                                   >
-                                    {breakablePath(handlerFile)}:{handlerLine}
+                                    {handlerFile.split(/[\\/]/).pop()}:{handlerLine}
                                   </button>
                                 )}
                               </td>
                               <td>
-                                {route.middlewares.length > 0 ? (
-                                  <div className="api-chips">
-                                    {route.middlewares.map((mw) => (
-                                      <span key={mw} className="api-chip">
-                                        {mw}
-                                      </span>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <span className="api-muted">—</span>
-                                )}
+                                {(() => {
+                                  const { own, globalCount } = splitRouteMiddlewares(route.middlewares)
+                                  if (own.length === 0 && globalCount === 0) {
+                                    return <span className="api-muted">—</span>
+                                  }
+                                  return (
+                                    <div className="api-chips">
+                                      {own.map((mw) => (
+                                        <span key={mw} className="api-chip">
+                                          {mw}
+                                        </span>
+                                      ))}
+                                      {globalCount > 0 && (
+                                        <span
+                                          className="api-chip is-global"
+                                          title={tr('Guard toàn cục (áp lên mọi endpoint)')}
+                                        >
+                                          {tr('+{n} toàn cục', { n: globalCount })}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )
+                                })()}
                               </td>
-                              <td>
+                              <td className="api-col-dto">
                                 <span className="api-dto">{dtoText || '—'}</span>
                               </td>
                               <td>
@@ -858,7 +887,7 @@ export function ApiView({
                                     ))}
                                   </div>
                                 ) : (
-                                  <span className="api-muted">0</span>
+                                  <span className="api-muted">—</span>
                                 )}
                               </td>
                               <td>
@@ -867,7 +896,9 @@ export function ApiView({
                                     {tr('{n} client', { n: route.clients.length })}
                                   </span>
                                 ) : (
-                                  <span className="api-chip is-orphan">{tr('0 (Mồ côi)')}</span>
+                                  <span className="api-chip is-orphan" title={tr('Chưa có client nào trong dự án gọi endpoint này')}>
+                                    {tr('Mồ côi')}
+                                  </span>
                                 )}
                               </td>
                               <td>
@@ -894,6 +925,7 @@ export function ApiView({
                                       }}
                                       targets={['graph', 'flows', 'database', 'changes']}
                                       onCrossLink={handleCrossLink}
+                                      iconOnly
                                     />
                                   )}
                                 </div>

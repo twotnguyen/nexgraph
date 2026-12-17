@@ -262,6 +262,7 @@ function PortalMenu({
         type="button"
         className={triggerClassName ? `view-shell-btn ${triggerClassName}` : 'view-shell-btn'}
         aria-label={label}
+        title={label}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled || items.length === 0}
@@ -322,6 +323,8 @@ export interface CrossLinkMenuProps {
   label?: string
   disabled?: boolean
   className?: string
+  /** Chỉ hiện biểu tượng (bảng dày đặc); nhãn vẫn nằm trong aria-label và tooltip. */
+  iconOnly?: boolean
 }
 
 /** Menu điều hướng chéo tới Graph · Luồng · DB · API · Ảnh hưởng · Lịch sử (dùng portal tránh bị cắt). */
@@ -331,7 +334,8 @@ export function CrossLinkMenu({
   onCrossLink,
   label,
   disabled = false,
-  className
+  className,
+  iconOnly = false
 }: CrossLinkMenuProps) {
   const triggerLabel = label ?? tr('Xem trong')
   const allowed = targets ? new Set(targets) : null
@@ -354,7 +358,7 @@ export function CrossLinkMenu({
       triggerContent={
         <>
           <Icon name="branch" size={14} />
-          <span>{triggerLabel}</span>
+          {!iconOnly && <span>{triggerLabel}</span>}
           <span className="view-shell-btn-chevron" aria-hidden="true">
             <Icon name="chevron" size={11} />
           </span>

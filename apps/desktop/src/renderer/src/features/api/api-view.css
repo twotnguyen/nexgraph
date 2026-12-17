@@ -219,7 +219,6 @@
   font-weight: 600;
   color: var(--color-muted);
   text-align: left;
-  white-space: nowrap;
 }
 
 .api-table td {
@@ -241,7 +240,17 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--color-text);
-  overflow-wrap: anywhere;
+  /* Chỉ ngắt sau dấu `/` (breakablePath chèn <wbr>), không cắt giữa từ. */
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.api-table td.api-col-path {
+  min-width: 150px;
+}
+
+.api-table td.api-col-dto {
+  min-width: 110px;
 }
 
 .api-link-btn {
@@ -256,7 +265,7 @@
   font-size: 11.5px;
   text-align: left;
   cursor: pointer;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .api-link-btn:hover {
@@ -280,6 +289,7 @@
 .api-chip {
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
   padding: 1px 6px;
   border: 1px solid var(--color-border);
   border-radius: 4px;
@@ -311,7 +321,7 @@
 .api-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -462,4 +472,36 @@
 .api-muted {
   color: var(--color-muted);
   font-size: 11.5px;
+}
+
+.api-global-guards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.api-chip.is-global {
+  border-style: dashed;
+  color: var(--color-muted);
+}
+
+/* Cột "Thao tác" luôn thấy khi bảng phải cuộn ngang (panel hẹp). */
+.api-table th:last-child,
+.api-table td:last-child {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--color-surface);
+  box-shadow: -6px 0 6px -6px color-mix(in srgb, #000 45%, transparent);
+}
+
+.api-table th:last-child {
+  background: color-mix(in srgb, var(--panel) 55%, var(--color-surface));
+}
+
+.api-table tr.is-selected td:last-child {
+  background: color-mix(in srgb, var(--blue) 7%, var(--color-surface));
 }
