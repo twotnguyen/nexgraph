@@ -259,11 +259,38 @@ export function buildStackCsv(rawData: TechStackData): string {
   return `${[header, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\n')}\n`
 }
 
+const RADAR_MAX_LABELS = 10
+
 interface RadarBlip {
   dep: NormalizedDep
   x: number
   y: number
   color: string
+}
+
+/**
+ * Chọn tham lam các blip được gắn nhãn cố định: ưu tiên thư viện import nhiều, bỏ nhãn đè lên nhãn đã chọn
+ * hoặc tràn khỏi khung 400×400 (ước lượng 5.6px mỗi ký tự mono 9px).
+ */
+export function pickRadarLabels(
+  blips: ReadonlyArray<{ dep: { id: string; name: string; import_count: number }; x: number; y: number }>,
+  max: number
+): Set<string> {
+  const chosen = new Set<string>()
+  const boxes: Array<[number, number, number, number]> = []
+  const ordered = [...blips].sort((a, b) => b.dep.import_count - a.dep.import_count)
+  for (const b of ordered) {
+    if (chosen.size >= max) break
+    const x1 = b.x - 6
+    const x2 = b.x + 8 + b.dep.name.length * 5.6
+    const y1 = b.y - 8
+    const y2 = b.y + 6
+    if (x2 > 400) continue
+    if (boxes.some(([a1, b1, a2, b2]) => x1 < a2 && a1 < x2 && y1 < b2 && b1 < y2)) continue
+    boxes.push([x1, y1, x2, y2])
+    chosen.add(b.dep.id)
+  }
+  return chosen
 }
 
 function computeRadarBlips(rawDeps: readonly TechDependencyItem[]): RadarBlip[] {
@@ -447,6 +474,8 @@ export function TechStackView({
   }, [filteredDeps])
 
   const radarBlips = useMemo(() => computeRadarBlips(filteredDeps.slice(0, 48)), [filteredDeps])
+  // Chỉ gắn nhãn cố định cho các thư viện dùng nhiều nhất; còn lại hiện nhãn khi rê chuột để tránh chồng chữ.
+  const labeledBlipIds = useMemo(() => pickRadarLabels(radarBlips, RADAR_MAX_LABELS), [radarBlips])
 
   const summaryData: ViewSummaryData | undefined = useMemo(() => {
     if (!stackData) return undefined
@@ -789,7 +818,9 @@ export function TechStackView({
                     {radarBlips.map((b) => (
                       <g
                         key={`blip-${b.dep.id}`}
-                        className="stack-radar-blip"
+                        className={
+                          labeledBlipIds.has(b.dep.id) ? 'stack-radar-blip is-labeled' : 'stack-radar-blip'
+                        }
                         onClick={() => setQuery(b.dep.name)}
                       >
                         <title>{`${b.dep.name} (${b.dep.radar_ring}) — ${b.dep.import_count} import`}</title>

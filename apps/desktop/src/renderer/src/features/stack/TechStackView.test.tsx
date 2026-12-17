@@ -3,7 +3,7 @@ import type { TechStackData } from '@nexgraph/contracts/m2-views'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { TechStackView, buildStackCsv, buildStackMarkdown, buildStackRadarSvg } from './TechStackView'
+import { TechStackView, buildStackCsv, buildStackMarkdown, buildStackRadarSvg, pickRadarLabels } from './TechStackView'
 
 function sampleStack(): TechStackData {
   return {
@@ -175,5 +175,22 @@ describe('TechStackView', () => {
         }
       ])
     ).toContain('pydantic')
+  })
+})
+
+describe('pickRadarLabels', () => {
+  const blip = (id: string, x: number, y: number, n: number) => ({ dep: { id, name: id, import_count: n }, x, y })
+
+  it('ưu tiên thư viện import nhiều và bỏ nhãn chồng lên nhãn đã chọn', () => {
+    const picked = pickRadarLabels(
+      [blip('lodash', 100, 100, 5), blip('react', 102, 104, 50), blip('zod', 100, 200, 1)],
+      10
+    )
+    expect([...picked]).toEqual(['react', 'zod'])
+  })
+
+  it('tôn trọng giới hạn số nhãn và bỏ nhãn tràn khung', () => {
+    expect(pickRadarLabels([blip('a', 10, 10, 3), blip('b', 10, 60, 2), blip('c', 10, 120, 1)], 2).size).toBe(2)
+    expect(pickRadarLabels([blip('very-long-package-name', 380, 50, 9)], 5).size).toBe(0)
   })
 })

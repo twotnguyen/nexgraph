@@ -153,6 +153,7 @@
 
 /* Tech Radar */
 .stack-radar-section {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -190,7 +191,7 @@
   align-items: start;
 }
 
-@media (max-width: 960px) {
+@container (max-width: 760px) {
   .stack-radar-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -247,6 +248,16 @@
   font-family: var(--font-mono);
   font-size: 9px;
   fill: var(--color-text);
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 3px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stack-radar-blip.is-labeled .stack-radar-blip-text,
+.stack-radar-blip:hover .stack-radar-blip-text {
+  opacity: 1;
 }
 
 .stack-radar-grid {
@@ -255,7 +266,7 @@
   gap: 10px;
 }
 
-@media (max-width: 680px) {
+@container (max-width: 520px) {
   .stack-radar-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -300,10 +311,21 @@
 
 .stack-radar-list-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  column-gap: 8px;
+  row-gap: 0;
   font-size: 11.5px;
+}
+
+.stack-radar-list-item > .stack-link-btn {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stack-radar-list-item > .stack-muted {
+  white-space: nowrap;
 }
 
 /* Badges */
