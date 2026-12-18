@@ -381,7 +381,11 @@ def test_deep_uses_deep_prompt_and_separate_cache(api, docs_pid, llm):
     assert "DEEP_MODE" not in llm.requests[0]["messages"][0]["content"]
 
 
-def test_images_send_base64(api, copy_fixture, llm):
+def test_images_send_base64(api, copy_fixture, llm, monkeypatch):
+    # Test ảnh không cần chép lời: cô lập khỏi faster-whisper (có thể có khi cài extra media), tránh nó tự tải model.
+    from nexgraph_engine.indexing.docs import media
+
+    monkeypatch.setattr(media, "find_spec", lambda name: None)
     root = copy_fixture("docs_app")
     png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
     (root / "docs" / "so-do.png").write_bytes(png)
