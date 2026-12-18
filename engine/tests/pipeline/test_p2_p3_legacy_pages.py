@@ -218,6 +218,9 @@ def test_p3_tree_failure_keeps_complete_set_a_and_clears_warning_on_rebuild(api,
     app_py = root / "app.py"
     app_py.write_text(app_py.read_text(encoding="utf-8") + "\n\ndef after_failed_pages_build():\n    return 7\n", encoding="utf-8")
     assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    # Refresh hẹn một lượt dựng trang nền. Huỷ và chờ nó dừng để lượt nền không chen vào giữa các lượt dựng
+    # thủ công bên dưới: chen vào thì lượt của test bị coi là cũ (seq) và không xoá `.pages.stale` (CI Windows).
+    api.app.state.services.pages.cancel(pid, wait=True, timeout=30.0)
 
     # Dựng bộ B (có dữ liệu mới trong SQLite) nhưng cây lỗi: không công bố, giữ nguyên bộ A.
     from nexgraph_engine.pipeline.pages import export_project_pages
