@@ -57,7 +57,7 @@ describe('tools/ci/changes.mjs: chọn phần CI cần chạy theo tệp đổi 
   })
 
   it('tệp chuyên về đóng gói: đánh dấu cần đóng gói (chỉ chạy khi tag v*/dispatch)', () => {
-    for (const file of ['apps/desktop/electron-builder.yml', 'apps/desktop/nex-runtime.json', 'apps/desktop/build/icon.png',
+    for (const file of ['apps/desktop/electron-builder.yml', 'apps/desktop/nex-runtime.json', 'apps/desktop/whisper-small.json', 'apps/desktop/build/icon.png',
       'apps/desktop/scripts/smoke-packaged.mjs', 'apps/desktop/src/main/app/smoke-desktop.ts']) {
       expect(classify([file]), file).toEqual({ engine: 'skip', desktop: true, package: true })
     }

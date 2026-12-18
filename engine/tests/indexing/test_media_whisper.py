@@ -2,6 +2,7 @@
 tìm model cục bộ, `top_k_edges=12` và truyền `force`/`workers`/`whisper_model` qua `JobManager`."""
 from __future__ import annotations
 
+import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,16 @@ import graphify.transcribe as gt
 from nexgraph_engine.indexing.docs import media
 from nexgraph_engine.indexing.index.discovery import MEDIA_EXTS, discover
 from nexgraph_engine.pipeline.runner import FULL_STEPS, INCREMENTAL_STEPS
+
+
+def _write_model(directory: Path, *, vocab: str = "vocabulary.txt", fill: bytes = b"ct2-int8-weights") -> Path:
+    """Ghi đủ bộ tệp faster-whisper cần để engine coi thư mục là model cục bộ hợp lệ."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "model.bin").write_bytes(fill)
+    (directory / "config.json").write_text('{"model_type": "whisper"}', encoding="utf-8")
+    (directory / "tokenizer.json").write_text('{"tokenizer": "fake"}', encoding="utf-8")
+    (directory / vocab).write_text("hello\n", encoding="utf-8")
+    return directory
 
 
 def test_media_exts_include_avi_and_m4v_and_discovered(tmp_path: Path):
@@ -39,10 +50,53 @@ def test_whisper_model_defaults_to_small_int8_and_resolves_local_dir(tmp_path: P
 
     # Tìm model cục bộ trong `<userData>/models/whisper/small/model.bin`
     local_dir = tmp_path / "models" / "whisper" / "small"
-    local_dir.mkdir(parents=True)
-    (local_dir / "model.bin").write_bytes(b"ct2-int8-weights")
+    _write_model(local_dir)
     resolved = media.resolve_whisper_model("small", model_dirs=[tmp_path / "models" / "whisper"])
     assert Path(resolved) == local_dir.resolve()
+
+
+def test_whisper_model_dir_priority_user_beats_bundled_env_dir(tmp_path: Path, monkeypatch):
+    """Thứ tự ưu tiên: user models > NEXGRAPH_WHISPER_DIR (bundled từ launcher) > không có model."""
+    monkeypatch.delenv("GRAPHIFY_WHISPER_MODEL", raising=False)
+    monkeypatch.delenv("NEXGRAPH_WHISPER_MODELS_DIR", raising=False)
+    monkeypatch.delenv("NEXGRAPH_DATA_DIR", raising=False)
+    user_root = tmp_path / "user"
+    bundled_root = tmp_path / "Resources" / "models" / "whisper"
+    user_dir = _write_model(user_root / "models" / "whisper" / "small", fill=b"user-model")
+    bundled_dir = _write_model(bundled_root / "small", fill=b"bundled-model")
+    monkeypatch.setenv("NEXGRAPH_USER_DATA_DIR", str(user_root))
+    monkeypatch.setenv("NEXGRAPH_WHISPER_DIR", str(bundled_root))
+
+    # Model người dùng tải thắng model đóng sẵn mà launcher truyền qua NEXGRAPH_WHISPER_DIR.
+    assert Path(media.resolve_whisper_model("small")) == user_dir.resolve()
+    # Bản người dùng thiếu một tệp không được coi là đã cài -> rơi về bản đóng sẵn.
+    (user_dir / "config.json").unlink()
+    assert Path(media.resolve_whisper_model("small")) == bundled_dir.resolve()
+    # Không còn model người dùng hợp lệ -> bản đóng sẵn.
+    shutil.rmtree(user_root / "models" / "whisper")
+    assert Path(media.resolve_whisper_model("small")) == bundled_dir.resolve()
+    # Bản đóng sẵn thiếu tệp từ vựng -> không nhận là model cục bộ, trả tên model để faster-whisper tự tải.
+    (bundled_dir / "vocabulary.txt").unlink()
+    assert media.resolve_whisper_model("small") == "small"
+
+
+def test_whisper_model_dir_priority_default_dirs_order(tmp_path: Path, monkeypatch):
+    """_default_model_dirs xếp thư mục người dùng trước NEXGRAPH_WHISPER_DIR (bundled) và bỏ qua bản thiếu tệp."""
+    monkeypatch.setenv("NEXGRAPH_USER_DATA_DIR", str(tmp_path / "user"))
+    monkeypatch.setenv("NEXGRAPH_WHISPER_DIR", str(tmp_path / "bundled"))
+    monkeypatch.delenv("NEXGRAPH_WHISPER_MODELS_DIR", raising=False)
+    monkeypatch.delenv("NEXGRAPH_DATA_DIR", raising=False)
+    dirs = media._default_model_dirs()
+    user_dir = tmp_path / "user" / "models" / "whisper"
+    bundled_dir = tmp_path / "bundled"
+    assert dirs.index(user_dir) < dirs.index(bundled_dir)
+
+    # vocabulary.json cũng đủ bộ (large-v3), và đường dẫn tường minh phải đủ tệp.
+    alt = _write_model(tmp_path / "alt" / "small", vocab="vocabulary.json")
+    assert Path(media.resolve_whisper_model(str(alt))) == alt.resolve()
+    (alt / "tokenizer.json").unlink()
+    with pytest.raises(ValueError, match="không được hỗ trợ"):
+        media.resolve_whisper_model(str(alt))
 
 
 def test_whisper_prompt_primed_with_god_nodes_and_passed_to_model(tmp_path: Path, monkeypatch):

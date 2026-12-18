@@ -34,13 +34,20 @@ Chạy trên hệ điều hành cần đóng gói, sau khi cài phụ thuộc nh
 
 ```sh
 cd engine
-uv run --locked pyinstaller packaging/nexgraph-engine.spec --noconfirm
+uv sync --locked --extra media
+uv run --locked --extra media pyinstaller packaging/nexgraph-engine.spec --noconfirm
 cd ..
+node apps/desktop/scripts/fetch-whisper-model.mjs
 pnpm --filter @nexgraph/desktop run package
 pnpm --filter @nexgraph/desktop run smoke:packaged
 ```
 
 Bộ cài nằm ở `apps/desktop/dist/`, với tên `NexGraph-<version>-macos-<arch>.dmg` hoặc `NexGraph-<version>-windows-<arch>.exe`. Lệnh `smoke:packaged` ở trên dùng app đã giải nén để kiểm nhanh khi phát triển. Xem [runbook phát hành](release/runbook.md) khi tạo tag Release.
+
+- **Engine có chép lời offline (H1):** PyInstaller phải cài extra `media` (gói `faster-whisper` cùng `ctranslate2`, `onnxruntime`, `tokenizers`, `av`); thiếu extra thì spec dừng ngay với thông báo. Engine đóng gói nhận thư mục model qua `NEXGRAPH_WHISPER_DIR` (launcher Electron đặt thành `<resources>/models/whisper`).
+- **Model Whisper small INT8 đóng kèm:** `node apps/desktop/scripts/fetch-whisper-model.mjs` tải đủ 4 tệp (`model.bin` ~484 MB, `config.json`, `tokenizer.json`, `vocabulary.txt`) từ `Systran/faster-whisper-small` theo revision ghim vào `apps/desktop/build-resources/whisper/small/`, kiểm SHA-256 từng tệp theo `apps/desktop/whisper-small.json` (sai hash thì xoá tệp và thoát khác 0). Chạy lại thì bỏ qua tệp đã đúng hash nên rẻ; `pnpm --filter @nexgraph/desktop run package` cũng tự gọi bước này. Model không nằm trong git (`.gitignore`); `check-installer.mjs` kiểm đủ `models/whisper/small/*` khớp hash trong bản cài.
+- **Dung lượng và ưu tiên model:** bộ cài macOS arm64 sau H1 nặng **844,4 MiB** (`885.468.811 B`, trước H1 là `366,2 MiB` / `383.993.471 B`), vẫn dưới trần `< 2 GiB` của `check-installer.mjs`. Model người dùng tải trong `<userData>/models/whisper/` (và `<dataDir>/models/whisper/`) được `media.py` ưu tiên trước bản đóng sẵn; thiếu bất kỳ tệp nào trong bộ thì model không được coi là đã cài.
+- **Tương thích PyAV:** extra `media` ghim `av<19` (đang là `18.1.1`) vì `faster-whisper` 1.2.1 còn truyền `metadata_errors` mà PyAV 19 đã bỏ; gỡ ghim khi nâng `faster-whisper` có bản vá tương thích.
 
 ## Cài đặt tài khoản AI
 
@@ -138,5 +145,5 @@ VS Code đánh dấu Local harness/editor-managed là deprecated; `.vscode/mcp.j
 - **Tài liệu có tên nhạy cảm bị từ chối qua MCP.** `get_section` không trả nội dung cho tệp như `secret.md`, `kubeconfig`, `service-account`, `gcp-*.json`; UI **Đọc mục** vẫn hiện bản đã che secret (#52). Đây là thiết kế bảo mật, không phải lỗi cấu hình.
 - **Thư mục không đọc được:** engine báo `unreadable_paths`/`unreadable_count` trong kết quả lập chỉ mục (#52), nhưng giao diện chưa hiển thị cảnh báo; kiểm bằng log engine nếu nghi thiếu tệp.
 - **MCP qua HTTP** chỉ nghe `127.0.0.1` và yêu cầu key; không mở ra mạng LAN.
-- **Nguồn dữ liệu bổ sung (W11):** nguồn lược đồ PostgreSQL cần gói `psycopg` (chỉ có sẵn khi chạy từ môi trường phát triển/cài tuỳ chọn, không đóng gói sẵn trong binary PyInstaller); nguồn SCIP đọc tệp JSON xuất từ bộ lập chỉ mục SCIP (không tự giải mã định dạng protobuf nhị phân `.scip`); các công cụ ngoài (`gh`, `gws`, `yt-dlp`, `faster-whisper`) cần cài riêng trên máy.
+- **Nguồn dữ liệu bổ sung (W11):** nguồn lược đồ PostgreSQL cần gói `psycopg` (chỉ có sẵn khi chạy từ môi trường phát triển/cài tuỳ chọn, không đóng gói sẵn trong binary PyInstaller); nguồn SCIP đọc tệp JSON xuất từ bộ lập chỉ mục SCIP (không tự giải mã định dạng protobuf nhị phân `.scip`); các công cụ ngoài (`gh`, `gws`, `yt-dlp`) cần cài riêng trên máy. Chép lời audio/video dùng `faster-whisper` + model `small` INT8 đóng sẵn trong bộ cài (không cần cài riêng, chạy offline); các model khác (`tiny`, `base`, `medium`, `large-v3`) tải theo yêu cầu trong phần tuỳ chọn index.
 - **Cập nhật tự động trên Windows (SEC-07):** vì bộ cài Windows chưa ký số Authenticode, ứng dụng chỉ thông báo khi có phiên bản mới và mở trang GitHub Releases trên trình duyệt để người dùng tự tải và kiểm tra SHA-256 (không tự chạy `quitAndInstall` bộ cài chưa ký).

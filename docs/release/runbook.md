@@ -33,6 +33,15 @@ git push origin "v<version>"
 
 CI sẽ tự chạy `version-check`, `lint`, `module-rules`, `engine`×2 OS, `desktop`×2 OS × 2 shard Vitest, `e2e`×2 OS, `package`×2 (giới hạn kích thước bộ cài `< 2 GiB` khớp giới hạn GitHub Releases trong `apps/desktop/scripts/check-installer.mjs`) và tạo GitHub Release với đủ bộ asset (`.dmg`, `.exe`, 2 `.build.json`, `latest.yml`, `.blockmap`). Lưu ý (TEST-04): job `release` chỉ chạy khi **push tag `v*`** (không bao giờ khi `workflow_dispatch`/`schedule`/PR) và chờ `version-check`, `lint`, `module-rules`, `engine`, `desktop`, `package` **cùng `e2e` (macOS) và `e2e-windows`** — hai job này chạy phân vùng `@critical` (smoke lõi, editor lưu/impact, webview chặn mạng ngoài, cold start Nex, trích dẫn, duyệt/từ chối/hoàn tác) theo kiểu fail-closed: thiếu, skipped, flaky hoặc đỏ ở bất kỳ OS nào thì `release` không chạy. Bước đầu của `release` còn kiểm lại `needs` phải đủ và đều `success`. Kịch bản quan sát (`@observation`) chạy riêng ở `e2e-observation`, báo lỗi nhưng không chặn. Muốn thử cổng mà không publish: chạy tay `workflow_dispatch` (chạy E2E nhưng `release` bị bỏ qua). Không retag để né: nếu critical đỏ, mở artifact `e2e-<os>-results` (trace + `error-context.md`) và sửa nguyên nhân.
 
+### Model Whisper small đóng kèm bộ cài (H1)
+
+- Lưu ý tương thích: extra `media` ghim `av<19` (`18.1.1`) vì `faster-whisper` 1.2.1 dùng `metadata_errors` mà PyAV 19 đã bỏ.
+- Job `package` cài extra Python `media` (`uv sync --locked --extra media` và `uv run --locked --extra media pyinstaller packaging/nexgraph-engine.spec --noconfirm`) để binary engine có `faster-whisper` cùng `ctranslate2`, `onnxruntime`, `tokenizers`, `av`; spec dừng ngay nếu thiếu.
+- Trước `electron-builder`, job `package` cache `apps/desktop/build-resources/whisper` theo `hashFiles('apps/desktop/whisper-small.json')` rồi chạy `node apps/desktop/scripts/fetch-whisper-model.mjs` (~484 MB, kiểm SHA-256 từng tệp; sai hash thì xoá tệp và job đỏ). Khi làm tay: chạy script trước, hoặc để `pnpm --filter @nexgraph/desktop run package` tự gọi.
+- `check-installer.mjs` kiểm `models/whisper/small/{model.bin,config.json,tokenizer.json,vocabulary.txt}` trong app chưa nén khớp SHA-256 trong `apps/desktop/whisper-small.json` (giống `assertPackagedNexRuntime`).
+- Kích thước tham chiếu (macOS arm64): trước H1 `383.993.471 B` (366,2 MiB); sau H1 `885.468.811 B` (844,4 MiB; SHA-256 `c89edc584134413761138efebd9a1176a3884d13079d52f8e89594c4dd603217`) — vẫn dưới trần `< 2 GiB` (`MAX_INSTALLER_BYTES`).
+- Engine đóng gói nhận model qua env `NEXGRAPH_WHISPER_DIR=<resources>/models/whisper` do launcher truyền; model người dùng tải trong `<userData>/models/whisper` vẫn thắng bản đóng sẵn. `THIRD_PARTY_LICENSES.md` có mục `faster-whisper-small` (MIT, Systran/OpenAI Whisper).
+
 ## 4. Lưu ý mở bộ cài chưa ký số
 
 - **macOS:** mở lần đầu gặp Gatekeeper → **System Settings → Privacy & Security → Open Anyway** (hoặc `xattr -dr com.apple.quarantine /Applications/NexGraph.app`).

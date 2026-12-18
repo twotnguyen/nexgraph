@@ -71,8 +71,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Chép lời audio/video khi chạy engine từ mã nguồn; không đóng gói vào bản cài (spec F10 §4.5).
-media = ["faster-whisper>=1.0"]
+# Chép lời audio/video: bản cài đóng kèm (H1) và chạy engine từ mã nguồn đều cần extra này.
+# Ghim av<19: faster-whisper 1.2.1 còn truyền `metadata_errors` mà PyAV 19 đã bỏ; gỡ ghim khi nâng
+# faster-whisper có bản vá tương thích PyAV 19 (faster-whisper master đã sửa).
+media = ["faster-whisper>=1.0", "av<19"]
 
 [project.scripts]
 nexgraph-engine = "nexgraph_engine.cli:main"

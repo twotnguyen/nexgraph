@@ -7,7 +7,7 @@ import {
   parseGraphifyRc, readProjectGraphifyRc, serializeGraphifyRc, writeProjectGraphifyRc
 } from '../src/main/features/indexing/graphifyrc'
 import {
-  WhisperModelManager, assertTrustedModelUrl, parseLfsSha256
+  DEFAULT_WHISPER_CATALOG, WhisperModelManager, assertTrustedModelUrl, parseLfsSha256
 } from '../src/main/features/indexing/whisper-models'
 import { EngineApi } from '../src/main/platform/engine/api'
 import { classifyProvider } from '../src/main/features/agent/accounts'
@@ -107,13 +107,31 @@ describe('.graphifyrc (CH-19)', () => {
 })
 
 describe('WhisperModelManager (1D)', () => {
-  it('liệt kê 5 model với small INT8 là mặc định và nhận diện bản đóng gói sẵn', () => {
+  const fullSet = (weights: Buffer): Record<string, Buffer> => ({
+    'model.bin': weights,
+    'config.json': Buffer.from('{"model_type":"whisper"}'),
+    'tokenizer.json': Buffer.from('{"tokenizer":"fake"}'),
+    'vocabulary.txt': Buffer.from('hello\nworld\n')
+  })
+  const pinnedCatalogFor = (files: Record<string, Buffer>) => {
+    const pins = Object.fromEntries(Object.entries(files).map(([name, data]) => [name, {
+      sha256: createHash('sha256').update(data).digest('hex'),
+      bytes: data.length
+    }]))
+    return DEFAULT_WHISPER_CATALOG.map((entry) => entry.name === 'small'
+      ? { ...entry, sha256: pins['model.bin'].sha256, files: pins }
+      : entry)
+  }
+
+  it('liệt kê 5 model với small INT8 là mặc định và nhận diện bản đóng gói sẵn (đủ bộ tệp, đúng hash)', () => {
     const userDir = mkTmp('ng-whisper-user-')
     const bundledDir = mkTmp('ng-whisper-bundle-')
+    const weights = Buffer.from('small-weights')
+    const files = fullSet(weights)
     mkdirSync(join(bundledDir, 'small'), { recursive: true })
-    writeFileSync(join(bundledDir, 'small', 'model.bin'), Buffer.from('small-weights'))
+    for (const [name, data] of Object.entries(files)) writeFileSync(join(bundledDir, 'small', name), data)
 
-    const mgr = new WhisperModelManager({ userModelsDir: userDir, bundledModelsDir: bundledDir })
+    const mgr = new WhisperModelManager({ userModelsDir: userDir, bundledModelsDir: bundledDir, catalog: pinnedCatalogFor(files) })
     const list = mgr.list()
     expect(list.map((m) => m.name)).toEqual(['tiny', 'base', 'small', 'medium', 'large-v3'])
     const small = list.find((m) => m.name === 'small')!
@@ -122,22 +140,27 @@ describe('WhisperModelManager (1D)', () => {
     expect(medium).toMatchObject({ isDefault: false, bundled: false, installed: false, path: null, downloadable: true })
   })
 
-  it('tải On-Demand vào <userData>/models/whisper/<name> có kiểm SHA-256 (LFS pointer & pinned)', async () => {
+  it('tải On-Demand vào <userData>/models/whisper/<name> có kiểm SHA-256 (LFS pointer & pinned) và đủ bộ tệp', async () => {
     const userDir = mkTmp('ng-whisper-dl-')
     const payload = Buffer.from('verified-whisper-model-bytes')
     const digest = createHash('sha256').update(payload).digest('hex')
     const lfsPointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${digest}\nsize ${payload.byteLength}\n`
     expect(parseLfsSha256(lfsPointer)).toBe(digest)
 
+    const files = fullSet(payload)
     const fakeFetch = vi.fn(async (url: string) => {
       if (url.includes('/raw/')) return new Response(lfsPointer, { status: 200 })
-      return new Response(payload, { status: 200 })
+      const name = new URL(url).pathname.split('/').pop() ?? ''
+      return files[name] ? new Response(new Uint8Array(files[name]), { status: 200 }) : new Response('not found', { status: 404 })
     }) as unknown as typeof fetch
 
     const mgr = new WhisperModelManager({ userModelsDir: userDir, fetchImpl: fakeFetch })
     const info = await mgr.download('medium')
     expect(info).toMatchObject({ name: 'medium', installed: true, bundled: false, sha256: digest, path: join(userDir, 'medium') })
     expect(readFileSync(join(userDir, 'medium', 'model.bin'))).toEqual(payload)
+    for (const name of ['config.json', 'tokenizer.json', 'vocabulary.txt']) {
+      expect(readFileSync(join(userDir, 'medium', name))).toEqual(files[name])
+    }
     expect(JSON.parse(readFileSync(join(userDir, 'medium', 'manifest.json'), 'utf8')).sha256).toBe(digest)
   })
 

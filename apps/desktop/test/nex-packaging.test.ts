@@ -45,9 +45,13 @@ describe('nex-packaging: electron-builder chép binary vào resources/opencode (
     expect(builder).toMatch(/win:[\s\S]*from: build-resources\/opencode\/opencode\.exe\n\s+to: opencode\/opencode\.exe/)
   })
 
-  it('script package và package:dir gọi fetch trước khi build', () => {
-    expect(pkg.scripts.package).toMatch(/^node scripts\/fetch-nex-runtime\.mjs && /)
-    expect(pkg.scripts['package:dir']).toMatch(/^node scripts\/fetch-nex-runtime\.mjs && /)
+  it('chép model Whisper small đóng sẵn vào models/whisper ở mức extraResources chung (H1)', () => {
+    expect(builder).toMatch(/^extraResources:\n(?:  .*\n)*?  - from: build-resources\/whisper\n    to: models\/whisper$/m)
+  })
+
+  it('script package và package:dir tải model Whisper + fetch runtime trước khi build', () => {
+    expect(pkg.scripts.package).toMatch(/^node scripts\/fetch-whisper-model\.mjs && node scripts\/fetch-nex-runtime\.mjs && /)
+    expect(pkg.scripts['package:dir']).toMatch(/^node scripts\/fetch-whisper-model\.mjs && node scripts\/fetch-nex-runtime\.mjs && /)
   })
 
   it('đường dẫn binary trong gói dựng bằng path của nền tảng đích', () => {
@@ -205,6 +209,16 @@ describe('nex-packaging: CI job package (PKG-NEX-3)', () => {
     const fetchAt = job.indexOf('node apps/desktop/scripts/fetch-nex-runtime.mjs')
     const buildAt = job.indexOf('Đóng gói ứng dụng (electron-builder)')
     expect(fetchAt).toBeGreaterThan(-1)
+    expect(buildAt).toBeGreaterThan(fetchAt)
+  })
+
+  it('job package tải model Whisper small có cache theo hash tệp ghim, trước bước đóng gói (H1)', () => {
+    expect(job).toContain("hashFiles('apps/desktop/whisper-small.json')")
+    const cacheAt = job.indexOf('Cache model Whisper small')
+    const fetchAt = job.indexOf('node apps/desktop/scripts/fetch-whisper-model.mjs')
+    const buildAt = job.indexOf('Đóng gói ứng dụng (electron-builder)')
+    expect(cacheAt).toBeGreaterThan(-1)
+    expect(fetchAt).toBeGreaterThan(cacheAt)
     expect(buildAt).toBeGreaterThan(fetchAt)
   })
 })

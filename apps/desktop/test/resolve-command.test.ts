@@ -5,13 +5,15 @@ import { resolveEngineCommand } from '../src/main/platform/engine/resolve-comman
 it('packaged darwin', () =>
   expect(resolveEngineCommand({ isPackaged: true, resourcesPath: '/R', repoRoot: '/X', platform: 'darwin' })).toEqual({
     command: join('/R', 'engine', 'nexgraph-engine'),
-    args: []
+    args: [],
+    env: { NEXGRAPH_WHISPER_DIR: join('/R', 'models', 'whisper') }
   }))
 
-it('packaged win32', () =>
-  expect(
-    resolveEngineCommand({ isPackaged: true, resourcesPath: 'C:\\R', repoRoot: 'C:\\X', platform: 'win32' }).command
-  ).toBe(join('C:\\R', 'engine', 'nexgraph-engine.exe')))
+it('packaged win32', () => {
+  const cmd = resolveEngineCommand({ isPackaged: true, resourcesPath: 'C:\\R', repoRoot: 'C:\\X', platform: 'win32' })
+  expect(cmd.command).toBe(join('C:\\R', 'engine', 'nexgraph-engine.exe'))
+  expect(cmd.env).toEqual({ NEXGRAPH_WHISPER_DIR: join('C:\\R', 'models', 'whisper') })
+})
 
 it('dev uses the Python module in the locked uv project', () =>
   expect(resolveEngineCommand({ isPackaged: false, resourcesPath: '', repoRoot: '/X' })).toEqual({

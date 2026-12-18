@@ -304,6 +304,62 @@ SOFTWARE.
 ```
 
 ## code-review-graph
+## faster-whisper-small (model Whisper đóng kèm)
+
+- Nguồn: https://huggingface.co/Systran/faster-whisper-small — bản chuyển định dạng CTranslate2 INT8 của [openai/whisper-small](https://huggingface.co/openai/whisper-small).
+- Revision ghim: `536b0662742c02347bc0e980a01041f333bce120`; SHA-256 từng tệp (`model.bin`, `config.json`, `tokenizer.json`, `vocabulary.txt`) nằm ở `apps/desktop/whisper-small.json`.
+- Giấy phép: MIT. Model gốc OpenAI Whisper: MIT, Copyright (c) 2022 OpenAI. Bản chuyển của Systran: MIT theo model card (`license: mit`); thư viện `faster-whisper` 1.2.1: MIT, Copyright (c) 2023 SYSTRAN.
+- Dùng ở: model `small` INT8 đóng sẵn trong bộ cài tại `resources/models/whisper/small/` (tải bằng `apps/desktop/scripts/fetch-whisper-model.mjs`, kiểm SHA-256 lúc build và lúc đóng gói); engine PyInstaller đọc model này để chép lời audio/video offline.
+
+```text
+MIT License
+
+Copyright (c) 2022 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+```text
+MIT License
+
+Copyright (c) 2023 SYSTRAN
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+
 
 - Nguồn: https://github.com/tirth8205/code-review-graph
 - Commit: `29d8bd94312a02dc85b2f4e3e6c97ebe7e768fb8` (2026-11-10)
@@ -1467,20 +1523,32 @@ Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engi
 | `anyio` | `4.15.1` | MIT |
 | `ast-grep-py` | `0.51.3` | MIT (xem mục riêng ở trên) |
 | `attrs` | `26.1.0` | MIT |
+| `av` | `18.1.1` | BSD-3-Clause |
 | `certifi` | `2026.10.23` | MPL-2.0 (xem mục riêng & `LICENSES/MPL-2.0.txt`) |
 | `cffi` | `2.1.1` | MIT-0 |
 | `click` | `8.5.0` | BSD-3-Clause |
+| `colorama` | `0.4.6` | BSD-3-Clause (chỉ Windows) |
+| `ctranslate2` | `4.9.0` | MIT |
 | `contourpy` | `1.4.0` | BSD-3-Clause |
 | `cryptography` | `50.0.2` | Apache-2.0 OR BSD-3-Clause |
 | `cycler` | `0.12.1` | BSD-3-Clause |
 | `et_xmlfile` | `2.0.0` | MIT |
+| `faster-whisper` | `1.2.1` | MIT (xem mục riêng) |
+| `filelock` | `4.2.10` | MIT |
+| `flatbuffers` | `25.12.19` | Apache-2.0 |
+| `fsspec` | `2026.9.0` | BSD-3-Clause |
 | `FalkorDB` | `1.8.2` | MIT |
 | `fastapi` | `0.162.0` | MIT |
 | `fonttools` | `4.68.0` | MIT |
 | `graspologic-native` | `1.3.1` | MIT |
 | `h11` | `0.16.0` | MIT |
+| `hf-xet` | `1.8.0` | Apache-2.0 |
 | `httpcore` | `1.0.9` | BSD-3-Clause |
+| `httpcore2` | `2.16.0` | BSD-3-Clause |
 | `httpx` | `0.28.1` | BSD-3-Clause |
+| `httpx2` | `2.16.0` | BSD-3-Clause |
+| `httpx2-jsfetch` | `1.0` | BSD-3-Clause (chỉ emscripten, không đóng gói) |
+| `huggingface_hub` | `2.4.0` | Apache-2.0 |
 | `httpx-sse` | `0.4.3` | MIT |
 | `idna` | `3.20` | BSD-3-Clause |
 | `jsonschema` | `4.26.0` | MIT |
@@ -1491,6 +1559,7 @@ Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engi
 | `mcp` | `1.30.0` | MIT |
 | `neo4j` | `6.4.1` | Apache-2.0 AND Python-2.0 (xem `NOTICE`) |
 | `networkx` | `3.7` | BSD-3-Clause |
+| `onnxruntime` | `1.31.1` | MIT |
 | `numpy` | `2.5.4` | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
 | `openpyxl` | `3.1.5` | MIT |
 | `opentelemetry-api` | `1.46.1` | Apache-2.0 |
@@ -1498,6 +1567,7 @@ Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engi
 | `pathspec` | `1.1.1` | MPL-2.0 (xem mục riêng & `LICENSES/MPL-2.0.txt`) |
 | `pg8000` | `1.31.8` | BSD-3-Clause |
 | `pillow` | `13.0.0` | MIT-CMU |
+| `protobuf` | `7.36.2` | BSD-3-Clause |
 | `pycparser` | `3.12` | BSD-3-Clause |
 | `pydantic` | `2.14.1` | MIT |
 | `pydantic-settings` | `2.16.2` | MIT |
@@ -1521,7 +1591,10 @@ Toàn bộ phụ thuộc runtime của `engine/pyproject.toml` (ghim trong `engi
 | `six` | `1.17.0` | MIT |
 | `sse-starlette` | `3.7.0` | BSD-3-Clause |
 | `starlette` | `1.10.0` | BSD-3-Clause |
+| `tokenizers` | `0.23.3` | Apache-2.0 |
+| `tqdm` | `4.70.1` | MPL-2.0 AND MIT |
 | `tree-sitter` | `0.25.2` | MIT |
+| `truststore` | `0.10.5` | MIT |
 | `tree-sitter-bash` | `0.25.1` | MIT |
 | `tree-sitter-c` | `0.24.2` | MIT |
 | `tree-sitter-c-sharp` | `0.23.5` | MIT |

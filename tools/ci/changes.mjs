@@ -32,7 +32,7 @@ const ENGINE_LEVEL = { skip: 0, docs: 1, full: 2 }
 const PACKAGING = [
   /^engine\/packaging\//,
   /^engine\/(pyproject\.toml|uv\.lock)$/,
-  /^apps\/desktop\/(electron-builder\.yml|nex-runtime\.json)$/,
+  /^apps\/desktop\/(electron-builder\.yml|nex-runtime\.json|whisper-small\.json)$/,
   /^apps\/desktop\/build\//,
   /^apps\/desktop\/scripts\//,
   /^apps\/desktop\/src\/main\/app\/smoke[^/]*\.ts$/,

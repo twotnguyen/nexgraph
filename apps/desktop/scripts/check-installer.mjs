@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { REQUIRED_LICENSE_FILES, assertLicenseFiles, resourcesDir } from './license-files.mjs'
 import { assertNoNexBinaryInAsar, assertPackagedNexRuntime } from './nex-runtime.mjs'
+import { assertPackagedWhisperModel } from './whisper-model.mjs'
 
 const targets = {
   darwin: { os: 'macos', ext: 'dmg' },
@@ -57,6 +58,9 @@ assertNoNexBinaryInAsar(appDir, process.platform)
 // PKG-NEX-3: binary trong gói phải đúng sha256 đã ghim, có quyền thực thi và chạy được `--version`.
 // Chạy trên app chưa nén để job `package` đỏ ngay nếu runtime thiếu/hỏng, không chờ tới lúc cài.
 await assertPackagedNexRuntime({ appDir, platform: process.platform })
+
+// H1: model Whisper small INT8 phải có đủ models/whisper/small/* và khớp sha256 trong whisper-small.json.
+await assertPackagedWhisperModel({ appDir, platform: process.platform })
 
 const path = `apps/desktop/dist/${filename}`
 const manifest = `apps/desktop/dist/${name}.build.json`

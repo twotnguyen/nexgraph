@@ -123,6 +123,19 @@ describe('startEngine', () => {
     }
   })
 
+  it('truyền env của EngineCommand (NEXGRAPH_WHISPER_DIR) sang engine', async () => {
+    const h = await startEngine(
+      { ...fake(), env: { NEXGRAPH_WHISPER_DIR: '/R/models/whisper' } },
+      { dataDir: tmp(), env: { FAKE_MODE: 'ok' } }
+    )
+    try {
+      const env = (vi.mocked(spawn).mock.calls.at(-1)![2] as { env: NodeJS.ProcessEnv }).env
+      expect(env.NEXGRAPH_WHISPER_DIR).toBe('/R/models/whisper')
+    } finally {
+      await h.stop()
+    }
+  })
+
   it('startEngine không chuyển credential từ môi trường của app sang engine', async () => {
     vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'bí-mật-của-máy')
     vi.stubEnv('SSH_AUTH_SOCK', '/tmp/ssh-agent-của-máy')

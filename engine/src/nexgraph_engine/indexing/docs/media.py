@@ -26,6 +26,12 @@ SUPPORTED_WHISPER_MODELS: tuple[str, ...] = ("tiny", "base", "small", "medium", 
 WHISPER_MODEL_ENV = "GRAPHIFY_WHISPER_MODEL"
 WHISPER_PROMPT_ENV = "GRAPHIFY_WHISPER_PROMPT"
 WHISPER_MODELS_DIR_ENV = "NEXGRAPH_WHISPER_MODELS_DIR"
+# Thư mục model đóng sẵn do launcher Electron truyền vào (<resources>/models/whisper); đứng sau
+# các thư mục người dùng tải để model người dùng luôn thắng bản đóng sẵn.
+WHISPER_DIR_ENV = "NEXGRAPH_WHISPER_DIR"
+# faster-whisper cần đủ bộ tệp này (và một trong hai tệp từ vựng) mới nạp được model cục bộ.
+WHISPER_REQUIRED_FILES = ("model.bin", "config.json", "tokenizer.json")
+WHISPER_VOCAB_FILES = ("vocabulary.txt", "vocabulary.json")
 _NON_CODE_KINDS = ("file", "directory", "repository", "document", "concept")
 
 
@@ -43,18 +49,25 @@ def has_gws() -> bool:
 
 
 def _default_model_dirs() -> list[Path]:
-    """Danh sách thư mục tìm model Whisper cục bộ (bundled resources + userData/models)."""
+    """Danh sách thư mục tìm model Whisper cục bộ, theo thứ tự ưu tiên.
+
+    Model người dùng tải (`<userData>/models/whisper`, `<dataDir>/models/whisper`) thắng model đóng sẵn.
+    `NEXGRAPH_WHISPER_DIR` do launcher Electron truyền vào (trỏ `<resources>/models/whisper`) đứng sau
+    các thư mục người dùng nhưng trước các đường dò theo vị trí gói PyInstaller.
+    """
     dirs: list[Path] = []
-    for env_key, subpaths in (
-        (WHISPER_MODELS_DIR_ENV, ("",)),
-        ("NEXGRAPH_USER_DATA_DIR", ("models/whisper", "models")),
-        ("NEXGRAPH_DATA_DIR", ("models/whisper", "models")),
-    ):
+    raw = (os.environ.get(WHISPER_MODELS_DIR_ENV) or "").strip()
+    if raw:
+        dirs.append(Path(raw))
+    for env_key in ("NEXGRAPH_USER_DATA_DIR", "NEXGRAPH_DATA_DIR"):
         raw = (os.environ.get(env_key) or "").strip()
         if raw:
             base = Path(raw)
-            for sub in subpaths:
-                dirs.append(base / sub if sub else base)
+            dirs.append(base / "models" / "whisper")
+            dirs.append(base / "models")
+    raw = (os.environ.get(WHISPER_DIR_ENV) or "").strip()
+    if raw:
+        dirs.append(Path(raw))
     # Thư mục đóng gói trong bản phát hành (PyInstaller `_MEIPASS` hoặc `resources/models/whisper`).
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -66,8 +79,22 @@ def _default_model_dirs() -> list[Path]:
     return dirs
 
 
+def _has_complete_whisper_model(model_dir: Path) -> bool:
+    """Đủ bộ tệp faster-whisper cần để nạp model cục bộ, bỏ qua symlink không an toàn."""
+    if model_dir.is_symlink() or not model_dir.is_dir():
+        return False
+    for name in WHISPER_REQUIRED_FILES:
+        path = model_dir / name
+        if not path.is_file() or path.is_symlink():
+            return False
+    return any(
+        (model_dir / name).is_file() and not (model_dir / name).is_symlink()
+        for name in WHISPER_VOCAB_FILES
+    )
+
+
 def _find_local_whisper_model(model_name: str, model_dirs: Sequence[Path] | None = None) -> Path | None:
-    """Tìm thư mục model CTranslate2 INT8 cục bộ (có `model.bin`), bỏ qua symlink không an toàn."""
+    """Tìm thư mục model CTranslate2 INT8 cục bộ (đủ bộ tệp), bỏ qua symlink không an toàn."""
     search_dirs: list[Path] = []
     if model_dirs:
         search_dirs.extend(Path(d) for d in model_dirs)
@@ -85,10 +112,7 @@ def _find_local_whisper_model(model_name: str, model_dirs: Sequence[Path] | None
         seen.add(base)
         for name in candidate_names:
             cand = base / name
-            if cand.is_symlink() or not cand.is_dir():
-                continue
-            model_bin = cand / "model.bin"
-            if model_bin.is_file() and not model_bin.is_symlink():
+            if _has_complete_whisper_model(cand):
                 return cand.resolve()
     return None
 
@@ -107,7 +131,7 @@ def resolve_whisper_model(
     if raw not in SUPPORTED_WHISPER_MODELS:
         # Cho phép truyền thẳng đường dẫn thư mục model cục bộ hợp lệ (không symlink)
         explicit = Path(raw)
-        if explicit.is_dir() and not explicit.is_symlink() and (explicit / "model.bin").is_file():
+        if _has_complete_whisper_model(explicit):
             return str(explicit.resolve())
         supported = ", ".join(SUPPORTED_WHISPER_MODELS)
         raise ValueError(f"Model Whisper không được hỗ trợ: {raw!r} (hỗ trợ: {supported})")

@@ -24,6 +24,9 @@ asarUnpack:
 extraResources:
   - from: ../../engine/dist/nexgraph-engine
     to: engine
+  # H1: model Whisper small INT8 (fetch-whisper-model.mjs tải trước khi package) → resources/models/whisper.
+  - from: build-resources/whisper
+    to: models/whisper
   # N1-D1: 3 thư viện của trang đồ thị (vis-network 9.1.6, d3 7.9.2, mermaid 11.17.2) + LICENSE.
   - from: resources/graph-pages
     to: graph-pages

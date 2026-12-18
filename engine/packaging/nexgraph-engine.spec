@@ -4,6 +4,7 @@
 import importlib.metadata as md
 import os
 import re
+from importlib.util import find_spec
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
@@ -15,6 +16,16 @@ datas, binaries, hiddenimports = [], [], []
 # graspologic_native: Leiden cho graphify.cluster, import trong thân hàm nên khai báo rõ để có phần mở rộng native.
 # ast_grep_py: phần mở rộng native cho tìm kiếm AST (analysis.query.ast_search).
 for pkg in ("graphify", "nexgraph_engine", "robot", "graspologic_native", "ast_grep_py"):  # robot: trích xuất .robot/.resource (W2)
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+
+# H1: faster-whisper + phụ thuộc (extra `media`) đóng kèm bộ cài để chép lời offline. Phải cài extra trước
+# khi build (`uv sync --locked --extra media`); thiếu thì dừng ngay thay vì lặng lẽ ra bản cài không chép lời.
+if find_spec("faster_whisper") is None:
+    raise SystemExit("Thiếu faster-whisper: chạy `uv sync --locked --extra media` trong engine/ trước khi PyInstaller.")
+for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "huggingface_hub", "av"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

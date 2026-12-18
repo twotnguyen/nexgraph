@@ -1,8 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, createWriteStream, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { WhisperModelInfo, WhisperModelName } from '@nexgraph/contracts/graph-types'
+import whisperSmall from '../../../../whisper-small.json'
 import { UserError } from '../../platform/user-error'
+
+export interface WhisperModelFile {
+  /** SHA-256 (64 ký tự hex) của tệp. */
+  sha256: string
+  /** Kích thước kỳ vọng (byte) nếu đã ghim; so trước để tránh băm tệp hỏng. */
+  bytes?: number
+}
 
 export interface WhisperCatalogEntry {
   name: WhisperModelName
@@ -12,11 +20,19 @@ export interface WhisperCatalogEntry {
   downloadUrl: string
   /** URL con trỏ Git LFS (chứa `oid sha256:<64-hex>`) dùng khi chưa ghim cứng SHA-256 cục bộ. */
   lfsPointerUrl?: string
-  /** SHA-256 kỳ vọng (64 ký tự hex) nếu ghim cứng; rỗng thì tra từ `lfsPointerUrl` trên máy chủ gốc. */
+  /** SHA-256 kỳ vọng của `model.bin` (64 ký tự hex) nếu ghim cứng; rỗng thì tra từ `lfsPointerUrl`. */
   sha256: string
+  /** Bộ tệp đã ghim SHA-256 (vd. `small`): kiểm đủ tệp và từng hash khi nhận/tải. */
+  files?: Readonly<Record<string, WhisperModelFile>>
+  /** Tệp từ vựng của model (mặc định `vocabulary.txt`; `large-v3` dùng `vocabulary.json`). */
+  vocabularyFile?: 'vocabulary.txt' | 'vocabulary.json'
 }
 
 export const WHISPER_MODEL_NAMES: readonly WhisperModelName[] = ['tiny', 'base', 'small', 'medium', 'large-v3'] as const
+
+/** faster-whisper nạp model cục bộ cần đủ các tệp này (và một trong hai tệp từ vựng). */
+export const REQUIRED_WHISPER_FILES = ['model.bin', 'config.json', 'tokenizer.json'] as const
+export const WHISPER_VOCAB_FILES = ['vocabulary.txt', 'vocabulary.json'] as const
 
 const HF_BASE = 'https://huggingface.co/Systran'
 
@@ -41,9 +57,11 @@ export const DEFAULT_WHISPER_CATALOG: readonly WhisperCatalogEntry[] = Object.fr
     name: 'small',
     sizeMb: 465,
     isDefault: true,
-    downloadUrl: `${HF_BASE}/faster-whisper-small/resolve/main/model.bin`,
+    // URL trỏ đúng revision đã ghim trong whisper-small.json (không phải nhánh main đang trôi).
+    downloadUrl: whisperSmall.files['model.bin'].url,
     lfsPointerUrl: `${HF_BASE}/faster-whisper-small/raw/main/model.bin`,
-    sha256: ''
+    sha256: whisperSmall.files['model.bin'].sha256,
+    files: whisperSmall.files
   },
   {
     name: 'medium',
@@ -59,7 +77,8 @@ export const DEFAULT_WHISPER_CATALOG: readonly WhisperCatalogEntry[] = Object.fr
     isDefault: false,
     downloadUrl: `${HF_BASE}/faster-whisper-large-v3/resolve/main/model.bin`,
     lfsPointerUrl: `${HF_BASE}/faster-whisper-large-v3/raw/main/model.bin`,
-    sha256: ''
+    sha256: '',
+    vocabularyFile: 'vocabulary.json'
   }
 ])
 
@@ -104,13 +123,53 @@ export function parseLfsSha256(pointerText: string): string | null {
   return match ? match[1].toLowerCase() : null
 }
 
-function hasModelBinary(dir: string): boolean {
+function isNonEmptyFile(path: string): boolean {
   try {
-    const bin = join(dir, 'model.bin')
-    return existsSync(bin) && statSync(bin).isFile() && statSync(bin).size > 0
+    const stat = statSync(path)
+    return stat.isFile() && stat.size > 0
   } catch {
     return false
   }
+}
+
+/** Liệt kê tệp còn thiếu để faster-whisper nạp được model (rỗng = đủ bộ). */
+export function missingWhisperModelFiles(dir: string): string[] {
+  const missing: string[] = REQUIRED_WHISPER_FILES.filter((name) => !isNonEmptyFile(join(dir, name)))
+  if (!WHISPER_VOCAB_FILES.some((name) => isNonEmptyFile(join(dir, name)))) missing.push(WHISPER_VOCAB_FILES.join('|'))
+  return missing
+}
+
+/** Băm đồng bộ theo khối để kiểm hash model đóng sẵn/tải sẵn mà không nạp cả tệp 484 MB vào RAM. */
+function sha256FileSync(path: string): string {
+  const fd = openSync(path, 'r')
+  try {
+    const hash = createHash('sha256')
+    const buf = Buffer.allocUnsafe(1024 * 1024)
+    for (;;) {
+      const read = readSync(fd, buf, 0, buf.length, null)
+      if (read === 0) break
+      hash.update(buf.subarray(0, read))
+    }
+    return hash.digest('hex')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function isWhisperModelReady(dir: string, files?: Readonly<Record<string, WhisperModelFile>>): boolean {
+  if (missingWhisperModelFiles(dir).length > 0) return false
+  if (!files) return true
+  for (const [name, expected] of Object.entries(files)) {
+    try {
+      const stat = statSync(join(dir, name))
+      if (!stat.isFile() || stat.size === 0) return false
+      if (expected.bytes !== undefined && stat.size !== expected.bytes) return false
+      if (sha256FileSync(join(dir, name)) !== expected.sha256.toLowerCase()) return false
+    } catch {
+      return false
+    }
+  }
+  return true
 }
 
 function readRecordedSha256(dir: string): string {
@@ -136,10 +195,53 @@ export interface WhisperModelManagerOptions {
 
 const DEFAULT_MAX_MODEL_BYTES = 4 * 1024 * 1024 * 1024 // 4 GiB trần an toàn
 
+/** Ghi response vào `dest` và băm trong lúc ghi; sai hash thì xoá sạch tệp dở/tệp đích và ném lỗi. */
+async function saveResponseToFile(response: Response, dest: string, maxBytes: number, modelName: string): Promise<string> {
+  const hash = createHash('sha256')
+  let totalBytes = 0
+  if (response.body) {
+    const reader = response.body.getReader()
+    const out = createWriteStream(dest)
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        totalBytes += value.byteLength
+        if (totalBytes > maxBytes) {
+          throw new UserError('too_large', `Model Whisper ${modelName} vượt quá giới hạn dung lượng cho phép.`)
+        }
+        hash.update(value)
+        if (!out.write(value)) {
+          await new Promise<void>((resolve, reject) => {
+            out.once('drain', resolve)
+            out.once('error', reject)
+          })
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        out.end(() => resolve())
+        out.once('error', reject)
+      })
+    } catch (err) {
+      out.destroy()
+      throw err
+    }
+  } else {
+    const buf = Buffer.from(await response.arrayBuffer())
+    if (buf.byteLength > maxBytes) {
+      throw new UserError('too_large', `Model Whisper ${modelName} vượt quá giới hạn dung lượng cho phép.`)
+    }
+    hash.update(buf)
+    writeFileSync(dest, buf)
+  }
+  return hash.digest('hex').toLowerCase()
+}
+
 /**
  * Quản lý model Whisper (1D): giữ `small` INT8 mặc định đóng gói sẵn, hỗ trợ chọn `tiny`/`base`,
  * và tải On-Demand (`medium`/`large-v3` hoặc model chưa có) vào `<userData>/models/whisper/<name>/`
- * với kiểm tra toàn vẹn SHA-256 trước khi kích hoạt.
+ * với kiểm tra toàn vẹn đủ bộ tệp + SHA-256 trước khi kích hoạt. Model người dùng tải thắng bản đóng sẵn.
  */
 export class WhisperModelManager {
   private readonly catalog: readonly WhisperCatalogEntry[]
@@ -160,9 +262,9 @@ export class WhisperModelManager {
 
   private inspect(entry: WhisperCatalogEntry): WhisperModelInfo {
     const bundledDir = this.opts.bundledModelsDir ? join(this.opts.bundledModelsDir, entry.name) : null
-    const isBundled = bundledDir !== null && hasModelBinary(bundledDir)
+    const isBundled = bundledDir !== null && isWhisperModelReady(bundledDir, entry.files)
     const userDir = join(this.opts.userModelsDir, entry.name)
-    const isUserInstalled = hasModelBinary(userDir)
+    const isUserInstalled = isWhisperModelReady(userDir, entry.files)
     const activeDir = isUserInstalled ? userDir : isBundled ? bundledDir : null
     const sha256 = (activeDir ? readRecordedSha256(activeDir) : '') || entry.sha256
     return {
@@ -228,66 +330,45 @@ export class WhisperModelManager {
     const existing = this.inspect(entry)
     if (existing.installed) return existing
 
-    const expectedSha256 = await this.resolveExpectedSha256(entry, signal)
-    const response = await this.fetchTrustedStream(entry.downloadUrl, signal)
+    // Model đã ghim đủ bộ tệp thì kiểm hash cả bộ; model chưa ghim thì lấy SHA model.bin từ con trỏ LFS.
+    const pinned = entry.files && Object.keys(entry.files).length > 0 ? entry.files : null
+    const expectedShas: Record<string, string> = {}
+    let fileNames: string[]
+    if (pinned) {
+      for (const [file, meta] of Object.entries(pinned)) expectedShas[file] = meta.sha256.toLowerCase()
+      fileNames = Object.keys(pinned)
+    } else {
+      expectedShas['model.bin'] = await this.resolveExpectedSha256(entry, signal)
+      fileNames = [...REQUIRED_WHISPER_FILES, entry.vocabularyFile ?? 'vocabulary.txt']
+    }
 
     mkdirSync(this.opts.userModelsDir, { recursive: true })
     const tmpDir = join(this.opts.userModelsDir, `.tmp-${name}-${randomUUID()}`)
     const finalDir = join(this.opts.userModelsDir, name)
     mkdirSync(tmpDir, { recursive: true })
-    const tmpBin = join(tmpDir, 'model.bin')
 
     try {
-      const hash = createHash('sha256')
-      let totalBytes = 0
-      if (response.body) {
-        const reader = response.body.getReader()
-        const out = createWriteStream(tmpBin)
-        try {
-          for (;;) {
-            const { done, value } = await reader.read()
-            if (done) break
-            if (!value || value.byteLength === 0) continue
-            totalBytes += value.byteLength
-            if (totalBytes > this.maxBytes) {
-              throw new UserError('too_large', `Model Whisper ${name} vượt quá giới hạn dung lượng cho phép.`)
-            }
-            hash.update(value)
-            if (!out.write(value)) {
-              await new Promise<void>((resolve, reject) => {
-                out.once('drain', resolve)
-                out.once('error', reject)
-              })
-            }
-          }
-          await new Promise<void>((resolve, reject) => {
-            out.end(() => resolve())
-            out.once('error', reject)
-          })
-        } catch (err) {
-          out.destroy()
-          throw err
+      for (const file of fileNames) {
+        const fileUrl = new URL(file, entry.downloadUrl).href
+        const response = await this.fetchTrustedStream(fileUrl, signal)
+        const actualSha256 = await saveResponseToFile(response, join(tmpDir, file), this.maxBytes, name)
+        const expected = expectedShas[file]
+        if (expected && actualSha256 !== expected) {
+          throw new UserError(
+            'checksum_mismatch',
+            `Mã kiểm SHA-256 của tệp ${file} (model Whisper ${name}) không khớp (kỳ vọng ${expected.slice(0, 12)}…, nhận ${actualSha256.slice(0, 12)}…). Đã huỷ tệp tải.`
+          )
         }
-      } else {
-        const buf = Buffer.from(await response.arrayBuffer())
-        if (buf.byteLength > this.maxBytes) {
-          throw new UserError('too_large', `Model Whisper ${name} vượt quá giới hạn dung lượng cho phép.`)
-        }
-        hash.update(buf)
-        writeFileSync(tmpBin, buf)
       }
 
-      const actualSha256 = hash.digest('hex').toLowerCase()
-      if (actualSha256 !== expectedSha256) {
-        throw new UserError(
-          'checksum_mismatch',
-          `Mã kiểm SHA-256 của model Whisper ${name} không khớp (kỳ vọng ${expectedSha256.slice(0, 12)}…, nhận ${actualSha256.slice(0, 12)}…). Đã huỷ tệp tải.`
-        )
+      const missing = missingWhisperModelFiles(tmpDir)
+      if (missing.length > 0) {
+        throw new UserError('download_failed', `Bộ tệp model Whisper ${name} tải về còn thiếu: ${missing.join(', ')}.`)
       }
 
       writeFileSync(join(tmpDir, 'manifest.json'), JSON.stringify({
         model: name,
-        sha256: actualSha256,
+        sha256: expectedShas['model.bin'],
         downloadedAt: Date.now()
       }, null, 2))
 

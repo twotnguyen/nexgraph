@@ -19,6 +19,8 @@ dist/
 apps/desktop/dist/
 # Binary runtime Nex tải theo nex-runtime.json (fetch trước khi package); không commit binary ~240 MB
 apps/desktop/build-resources/
+# H1: trọng số Whisper small (~484 MB) tải bằng fetch-whisper-model.mjs; không commit
+apps/desktop/build-resources/whisper/
 # Playwright E2E
 apps/desktop/test-results/
 apps/desktop/playwright-report/

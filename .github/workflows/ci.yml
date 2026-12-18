@@ -113,7 +113,7 @@ jobs:
       # C-01: chặn phụ thuộc runtime mang giấy phép copyleft mạnh (AGPL/GPL không có linking exception/SSPL/PolyForm).
       - name: Kiểm tra giấy phép phụ thuộc (C-01)
         run: |
-          uv --directory engine sync --locked --no-dev
+          uv --directory engine sync --locked --no-dev --extra media
           pnpm install --frozen-lockfile --ignore-scripts
           node tools/ci/check-licenses.mjs
 
@@ -488,8 +488,8 @@ jobs:
           cache: pnpm
       - name: Đóng gói engine (PyInstaller)
         run: |
-          uv sync --locked
-          uv run --locked pyinstaller packaging/nexgraph-engine.spec --noconfirm
+          uv sync --locked --extra media
+          uv run --locked --extra media pyinstaller packaging/nexgraph-engine.spec --noconfirm
         working-directory: engine
       - run: pnpm install --frozen-lockfile
       # PKG-NEX-3: runtime Nex tải theo tệp ghim (sha256 trong nex-runtime.json). Cache theo hash tệp ghim
@@ -501,6 +501,14 @@ jobs:
           key: nex-runtime-${{ runner.os }}-${{ hashFiles('apps/desktop/nex-runtime.json') }}
       - name: Tải runtime Nex (kiểm sha256)
         run: node apps/desktop/scripts/fetch-nex-runtime.mjs
+      # H1: model Whisper small INT8 (~484 MB) đóng kèm bộ cài; cache theo hash tệp ghim (fetch vẫn kiểm sha).
+      - name: Cache model Whisper small (theo sha256 trong tệp ghim)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/desktop/build-resources/whisper
+          key: whisper-small-${{ runner.os }}-${{ hashFiles('apps/desktop/whisper-small.json') }}
+      - name: Tải model Whisper small (kiểm sha256)
+        run: node apps/desktop/scripts/fetch-whisper-model.mjs
       - name: Đóng gói ứng dụng (electron-builder)
         run: pnpm --filter @nexgraph/desktop run package
       - name: Kiểm tra tệp cài đặt

@@ -186,3 +186,28 @@ def test_real_repo_passes_license_check():
     assert data["ok"] is True
     assert data["pythonCount"] >= 80
     assert data["violations"] == []
+
+
+def test_includes_packaged_media_extra_in_python_runtime(tmp_path: Path):
+    """H1: faster-whisper (extra media đóng kèm binary engine) phải nằm trong tập runtime được quét giấy phép."""
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        'version = 1\n\n'
+        '[[package]]\nname = "nexgraph-engine"\nversion = "1.0.0"\ndependencies = [\n    { name = "base-pkg" },\n]\n\n'
+        '[package.optional-dependencies]\nmedia = [\n    { name = "faster-whisper" },\n]\n\n'
+        '[[package]]\nname = "base-pkg"\nversion = "1.0.0"\n\n'
+        '[[package]]\nname = "faster-whisper"\nversion = "1.2.1"\ndependencies = [\n    { name = "ctranslate2" },\n]\n\n'
+        '[[package]]\nname = "ctranslate2"\nversion = "4.9.0"\n\n'
+        '[[package]]\nname = "dev-only-gpl"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    code = (
+        "const m = await import(" + json.dumps(SCRIPT.as_uri()) + ");"
+        "const names = [...m.resolvePythonRuntimeNames(" + json.dumps(str(lock)) + ")];"
+        "console.log(JSON.stringify(names));"
+    )
+    proc = subprocess.run([NODE, "--input-type=module", "-e", code], capture_output=True, text=True, encoding="utf-8", check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    names = set(json.loads(proc.stdout))
+    assert {"base-pkg", "faster-whisper", "ctranslate2"} <= names
+    assert "dev-only-gpl" not in names

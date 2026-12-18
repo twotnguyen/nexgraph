@@ -10,6 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
+/** Extra của nexgraph-engine được đóng kèm bộ cài (H1: faster-whisper để chép lời offline) — phải quét giấy phép. */
+export const PACKAGED_PYTHON_EXTRAS = ['media']
+
 // Công cụ build/test/typing chỉ dùng lúc phát triển trong apps/desktop/package.json (không đóng gói vào app).
 const DESKTOP_DEV_ONLY_PATTERNS = [
   /^@nexgraph\//,
@@ -288,8 +291,9 @@ function parseDependencyEntries(arrayBody) {
 
 /**
  * Đọc `engine/uv.lock` để lấy tập gói runtime (bắt đầu từ `dependencies` của `nexgraph-engine`,
- * theo cả `extra = [...]` sang `[package.optional-dependencies]` của gói con, nhưng không lấy
- * `dev-dependencies` như pyinstaller/pytest hay `optional-dependencies` của chính `nexgraph-engine`).
+ * theo cả `extra = [...]` sang `[package.optional-dependencies]` của gói con; không lấy
+ * `dev-dependencies` như pyinstaller/pytest. Riêng extra đóng kèm bộ cài (`PACKAGED_PYTHON_EXTRAS`, H1)
+ * cũng được tính vì nó nằm trong binary engine gửi tới người dùng).
  */
 export function resolvePythonRuntimeNames(uvLockPath) {
   if (!existsSync(uvLockPath)) return null
@@ -324,6 +328,9 @@ export function resolvePythonRuntimeNames(uvLockPath) {
   const runtime = new Set()
   const visitedExtras = new Set()
   const queue = [...graph.get('nexgraph-engine')]
+  for (const extra of PACKAGED_PYTHON_EXTRAS) {
+    for (const dep of optionalGraph.get('nexgraph-engine')?.get(extra) || []) queue.push(dep)
+  }
   while (queue.length > 0) {
     const { name, extras } = queue.pop()
     if (!runtime.has(name)) {

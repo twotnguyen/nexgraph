@@ -7,6 +7,8 @@ export interface EngineCommand {
   command: string
   args: string[]
   cwd?: string
+  /** Biến môi trường riêng của engine (vd. NEXGRAPH_WHISPER_DIR); vẫn qua allowlist engineEnv. */
+  env?: NodeJS.ProcessEnv
 }
 
 export interface EngineHandle {
@@ -142,7 +144,7 @@ export function startEngine(
     cwd: cmd.cwd,
     // Token chỉ đi qua biến môi trường, không bao giờ qua argv. `opts.env` là biến main đặt thêm
     // (test hook), không phải env kế thừa từ shell — env kế thừa đi qua allowlist của `engineEnv`.
-    env: engineEnv(process.env, { ...opts.env, NEXGRAPH_TOKEN: token }, opts.isPackaged === true),
+    env: engineEnv(process.env, { ...cmd.env, ...opts.env, NEXGRAPH_TOKEN: token }, opts.isPackaged === true),
     windowsHide: true,
     // Nơi khác Windows: tạo nhóm tiến trình riêng để diệt được cả cây (ví dụ `uv run` -> python).
     detached: !isWin,
