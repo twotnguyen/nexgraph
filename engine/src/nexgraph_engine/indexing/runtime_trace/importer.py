@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
@@ -104,7 +104,9 @@ def _norm_rel(raw_path: str, root: Path) -> str | None:
         return None
     cleaned = raw_path.replace("\\", "/").strip()
     p = Path(cleaned)
-    if p.is_absolute():
+    # Đường dẫn gốc POSIX (`/etc/hosts`) hay có ổ đĩa/UNC (`C:/x`, `//srv/x`) luôn là tuyệt đối,
+    # kể cả khi `Path.is_absolute()` của máy đang chạy nói khác (Windows coi `/etc` là tương đối).
+    if p.is_absolute() or PurePosixPath(cleaned).is_absolute() or PureWindowsPath(cleaned).drive:
         try:
             rel = p.resolve().relative_to(root.resolve()).as_posix()
         except (OSError, ValueError):

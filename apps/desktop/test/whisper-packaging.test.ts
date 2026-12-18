@@ -54,7 +54,7 @@ describe('check-installer: model Whisper trong app đã đóng gói (H1)', () =>
     installModel(appDir, 'darwin')
     const lines: string[] = []
     await expect(assertPackagedWhisperModel({ appDir, platform: 'darwin', config: CONFIG, log: (l) => lines.push(l) }))
-      .resolves.toContain(join('Contents', 'Resources', 'models', 'whisper', 'small'))
+      .resolves.toContain(posix.join('Contents', 'Resources', 'models', 'whisper', 'small'))
     expect(lines.join('\n')).toMatch(/Model Whisper small trong gói: 4 tệp/)
   })
 

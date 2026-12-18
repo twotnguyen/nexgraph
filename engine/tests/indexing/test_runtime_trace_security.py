@@ -106,6 +106,7 @@ def test_payload_escape_paths_never_resolve_or_persist(tmp_path: Path, index_pro
                 "covered_lines": {
                     "../../etc/shadow": [1],
                     "/etc/hosts": [1],
+                    "C:/Windows/win.ini": [1],
                     "app.py": [1],
                 },
             }
@@ -116,13 +117,13 @@ def test_payload_escape_paths_never_resolve_or_persist(tmp_path: Path, index_pro
         ],
     }
     summary = import_runtime_trace(store, root, payload, opt_in=True)
-    assert summary["skipped_blocked"] == 2
+    assert summary["skipped_blocked"] == 3
     rows = store.conn.execute(
         "SELECT s.id_nut, t.id_nut FROM canh c JOIN nut s ON s.ma_nut = c.ma_nut_nguon"
         " JOIN nut t ON t.ma_nut = c.ma_nut_dich WHERE c.loai_con = 'runtime_trace'"
     ).fetchall()
     assert rows
-    assert not any("shadow" in str(row[0]) or "hosts" in str(row[0]) for row in rows)
+    assert not any(bad in str(row[0]) for row in rows for bad in ("shadow", "hosts", "win.ini"))
 
 
 def test_deep_json_nan_and_non_object_rejected(tmp_path: Path, index_project):

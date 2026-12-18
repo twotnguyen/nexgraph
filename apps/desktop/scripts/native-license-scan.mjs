@@ -1,6 +1,6 @@
 // Quét thư viện native trong engine đã đóng gói: cấm libx264/libx265/libpostproc và libavcodec tự khai GPL (không phải LGPL).
 import { readdirSync, readFileSync } from 'node:fs'
-import { basename, join, relative } from 'node:path'
+import { basename, join, relative, sep } from 'node:path'
 
 /** Tên tệp thư viện native (macOS .dylib, Linux/Android .so, Windows .dll). */
 export const NATIVE_LIBRARY_EXT = /\.(?:dylib|so|dll)$/i
@@ -40,7 +40,8 @@ export function scanNativeLicenses(root, { requireAvcodec = true } = {}) {
   const avcodec = []
   let avcodecFiles = 0
   for (const full of files) {
-    const rel = relative(root, full)
+    // Luôn báo đường dẫn dạng POSIX để log và kết quả giống nhau trên macOS và Windows.
+    const rel = relative(root, full).split(sep).join('/')
     const name = basename(full)
     if (GPL_NATIVE_NAME.test(name)) findings.push({ file: rel, code: 'GPL_COMPONENT_NAME', detail: name })
     if (AVCODEC_NAME.test(name)) {
