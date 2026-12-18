@@ -44,6 +44,7 @@ import { getLocale } from '../../../shared/lib/locale'
 import { msgText, type Message } from '../../../shared/lib/messages'
 import { sequenceToMermaid } from '../../../shared/ui/sequence/sequenceLabels'
 import type { ViewAskContext } from '../../../shared/ui/ViewShell'
+import { LegacyViewFrame } from '../../../shared/ui/LegacyViewFrame'
 import { tr } from '../../../i18n/strings'
 import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Overlay, type Tab } from './types'
 
@@ -349,16 +350,29 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           onReindex={p.onReindex}
         />
       )}
-      {p.tab === 'map' && <MapView projectId={p.projectId} revision={p.revision} changes={p.changes} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onOpenArch={p.onOpenArch} />}
+      {p.tab === 'map' && (
+        <LegacyViewFrame viewId="map" title="Bản đồ dự án" summary="Bản đồ thư mục, cụm chức năng và vùng thay đổi của dự án" projectId={p.projectId}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
+          <MapView projectId={p.projectId} revision={p.revision} changes={p.changes} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onOpenArch={p.onOpenArch} />
+        </LegacyViewFrame>
+      )}
       {p.tab === 'flows' && (
-        <FlowsView projectId={p.projectId} revision={p.revision} initialFlowId={p.flowId} openRequest={p.openSeq}
-          onSelectedFlowChange={p.onFlowContextChange} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
+        <LegacyViewFrame viewId="flows" title="Luồng xử lý" summary="Các luồng gọi hàm từ điểm vào đến tầng dữ liệu" projectId={p.projectId}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
+          <FlowsView projectId={p.projectId} revision={p.revision} initialFlowId={p.flowId} openRequest={p.openSeq}
+            onSelectedFlowChange={p.onFlowContextChange} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
+        </LegacyViewFrame>
       )}
       {p.tab === 'database' && (
-        <DatabaseView projectId={p.projectId} revision={p.revision} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
+        <LegacyViewFrame viewId="database" title="Cơ sở dữ liệu" summary="Lược đồ bảng, quan hệ và luồng truy cập dữ liệu từ mã nguồn" projectId={p.projectId}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
+          <DatabaseView projectId={p.projectId} revision={p.revision} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
+        </LegacyViewFrame>
       )}
       {p.tab === 'graph' && (
         <>
+          <LegacyViewFrame viewId="graph" title="Đồ thị tri thức" summary="Đồ thị nút mã nguồn và quan hệ gọi, import, kế thừa của dự án" projectId={p.projectId}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <GraphCanvas projectId={p.projectId} revision={p.revision} startNodeId=".#repository" focusNodeId={p.focus} highlights={p.highlights}
             onSelect={p.onSelectGraphNode}
             onNodeContextMenu={p.onNodeContextMenu}
@@ -368,6 +382,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
             onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
             onEdgesLoaded={setGraphEdges}
             insetRight={p.selected ? 312 : 0} />
+          </LegacyViewFrame>
           {p.notice && <p role="status" className="path-notice">{msgText(p.notice)}</p>}
           {p.selected && <NodeInspector node={p.selected} onOpenCode={p.onOpenCode} projectId={p.projectId} edges={graphEdges} onOpenNode={p.onOpenNode} onClose={p.onClearSelected} />}
           {p.menu && (
