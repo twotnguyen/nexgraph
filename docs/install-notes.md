@@ -73,7 +73,7 @@ Hộp thoại **Tích hợp trợ lý AI** tự dò 5 agent phổ biến — Cla
 
 - Việc dò chỉ kiểm tra `PATH` (Windows thử thêm `PATHEXT`) và sự tồn tại của thư mục cấu hình: **không chạy binary, không đọc tệp token hay cấu hình bí mật**. Thư mục cấu hình là symlink thì không đi theo; binary CLI dạng symlink hợp lệ (`~/.local/bin/claude`, `~/.local/bin/codex`) vẫn được nhận.
 - `nexgraphConfigured` chỉ đọc đúng tệp cấu hình MCP mà NexGraph tự ghi (qua `isMcpConfigured`), không đọc `auth.json`, `oauth_creds.json`, `.env` hay `settings.json` của Claude. Kết quả dò là dữ liệu gợi ý; không có gì được ghi cho tới khi bạn bấm **Nối NexGraph** hoặc **Ghi các tệp này**.
-- Định nghĩa agent dùng chung nằm ở `packages/contracts/src/runtime-agents.ts`; IPC `integrations:detect-agents` trả `{ id, ten, installed, binaryPath?, configDir?, nexgraphConfigured }`. Chi tiết và test: [`ai-workbench.md`](ai-workbench.md) mục 6b.
+- Kiểu agent dùng chung `RuntimeAgentDef` nằm ở `packages/contracts/src/runtime-agents.ts` (danh mục cụ thể ở `apps/desktop/src/main/features/integrations/runtime-agents.ts`); IPC `integrations:detect-agents` trả `{ id, ten, installed, binaryPath?, configDir?, nexgraphConfigured }`. Chi tiết và test: [`ai-workbench.md`](ai-workbench.md) mục 6b.
 
 ### Duyệt server MCP project-scope trong Claude Code (A4-F2)
 

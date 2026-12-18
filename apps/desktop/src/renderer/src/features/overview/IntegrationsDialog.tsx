@@ -82,7 +82,7 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
       await window.nexgraph.mcp.apply(d.id, project.project_id, { scope: 'project' })
       setAgent(d.id)
       setRemoving(false)
-      setDone([msg(vi.integration.connected, { ten: d.ten })])
+      setDone([msg('Đã nối NexGraph cho {ten}', { ten: d.ten })])
       const list = await window.nexgraph.integrations.detectAgents(project.project_id, { refresh: true })
       setDetected(Array.isArray(list) ? list : [])
     } catch (e) {

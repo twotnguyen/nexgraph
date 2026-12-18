@@ -3,9 +3,10 @@ import { accessSync, constants, lstatSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { AgentId } from '@nexgraph/contracts/integration-types'
-import { RUNTIME_AGENT_DEFS, type DetectedAgent, type RuntimeAgentDef, type RuntimeAgentPlatform } from '@nexgraph/contracts/runtime-agents'
+import type { DetectedAgent, RuntimeAgentDef, RuntimeAgentPlatform } from '@nexgraph/contracts/runtime-agents'
 import type { EngineCommand } from '../../platform/engine/launcher'
 import { isMcpConfigured } from './integrations'
+import { RUNTIME_AGENT_DEFS } from './runtime-agents'
 
 export interface DetectAgentsOptions {
   projectRoot: string
