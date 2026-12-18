@@ -67,6 +67,14 @@ Trong **Tổng quan dự án → Tự cập nhật theo Git**, NexGraph thêm kh
 
 Ghi `.mcp.json` (Claude Code), `.cursor/mcp.json` (Cursor), `.vscode/mcp.json` (VS Code), `opencode.json` (OpenCode), `.codex/config.toml` (Codex) sau khi bạn xem trước và xác nhận. Chỉ thêm mục `nexgraph`; tệp không phân tích được (JSON hỏng hoặc có chú thích `//`, TOML đã có sẵn) thì không ghi, dùng nút "Sao chép cấu hình".
 
+### Dò AI agent đã cài (W4.3)
+
+Hộp thoại **Tích hợp trợ lý AI** tự dò 5 agent phổ biến — Claude Code, Codex CLI, Gemini CLI, Cursor, OpenCode — và hiện mỗi agent ở một trong các trạng thái **Đã cài · Đã nối NexGraph**, **Đã cài · Chưa nối** hoặc **Không thấy** (lỗi quyền truy cập được coi là **Không rõ**). Agent đã cài nhưng chưa nối có nút **Nối NexGraph** ở phạm vi dự án; nút **Dò lại** bỏ qua cache ngắn 30 giây.
+
+- Việc dò chỉ kiểm tra `PATH` (Windows thử thêm `PATHEXT`) và sự tồn tại của thư mục cấu hình: **không chạy binary, không đọc tệp token hay cấu hình bí mật**. Thư mục cấu hình là symlink thì không đi theo; binary CLI dạng symlink hợp lệ (`~/.local/bin/claude`, `~/.local/bin/codex`) vẫn được nhận.
+- `nexgraphConfigured` chỉ đọc đúng tệp cấu hình MCP mà NexGraph tự ghi (qua `isMcpConfigured`), không đọc `auth.json`, `oauth_creds.json`, `.env` hay `settings.json` của Claude. Kết quả dò là dữ liệu gợi ý; không có gì được ghi cho tới khi bạn bấm **Nối NexGraph** hoặc **Ghi các tệp này**.
+- Định nghĩa agent dùng chung nằm ở `packages/contracts/src/runtime-agents.ts`; IPC `integrations:detect-agents` trả `{ id, ten, installed, binaryPath?, configDir?, nexgraphConfigured }`. Chi tiết và test: [`ai-workbench.md`](ai-workbench.md) mục 6b.
+
 ### Duyệt server MCP project-scope trong Claude Code (A4-F2)
 
 NexGraph ghi `.mcp.json` ở **gốc dự án** (`mcpServers.nexgraph`, `type: stdio`). Claude Code coi server trong tệp này là **project-scope** và để trạng thái **⏸ Pending approval** cho tới khi người dùng duyệt — cấu hình đúng vẫn chưa chạy, đây không phải lỗi NexGraph.

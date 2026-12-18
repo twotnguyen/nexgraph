@@ -631,6 +631,29 @@ export const applyUninstall = (
   return write(plan(agent, partsOf(agent, opts), ctx, 'remove'), ctx.root)
 }
 
+/**
+ * Chỉ đọc đúng tệp cấu hình MCP mà NexGraph ghi cho một nền tảng (không đọc AGENTS.md/skill/hook/settings).
+ * Dùng cho `detectAgents()` (W4.3): trả true khi mục `nexgraph` trong tệp MCP khớp cấu hình NexGraph tạo ra.
+ * Không ghi gì; tệp không đọc được/symlink thoát gốc được coi là chưa nối (không ném lỗi).
+ */
+export function isMcpConfigured(
+  agent: AgentId,
+  root: string,
+  cmd: EngineCommand,
+  dataDir: string,
+  opts?: IntegrationOptions,
+  homeOverride?: string
+): boolean {
+  try {
+    const ctx = ctxOf(root, cmd, dataDir, opts, homeOverride)
+    const mcp = partsOf(agent, opts).filter((part) => part.part === 'mcp')
+    if (mcp.length === 0) return false
+    return plan(agent, mcp, ctx, 'install').some((entry) => entry.status === 'up_to_date')
+  } catch {
+    return false
+  }
+}
+
 /** Chỉ phần cấu hình MCP của một nền tảng (giữ cho các test và lệnh sao chép cấu hình cũ). */
 export function planIntegration(agent: McpAgent, projectPath: string, cmd: EngineCommand, dataDir: string): IntegrationPlan {
   return plan(agent, [agent === 'codex' ? codexPart : mcpJsonPart(agent)], ctxOf(projectPath, cmd, dataDir), 'install')[0]

@@ -1,5 +1,6 @@
 import type { EngineStatus } from './engine-status'
 import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration-types'
+import type { DetectedAgent } from './runtime-agents'
 import type {
   AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, CustomProvider, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
@@ -662,6 +663,11 @@ export interface NexGraphApi {
     startHttp(projectId: string): Promise<{ url: string; key: string }>
     stopHttp(projectId: string): Promise<void>
     httpStatus(projectId: string): Promise<{ url: string } | null>
+  }
+  /** Dò AI agent đã cài trên máy cho hộp thoại Tích hợp (W4.3). Chỉ đọc tồn tại + tệp MCP NexGraph tự ghi. */
+  integrations: {
+    /** `opts.refresh` bỏ qua cache ngắn 30 s (nút "Dò lại" hoặc sau khi nối). */
+    detectAgents(projectId: string, opts?: { refresh?: boolean }): Promise<DetectedAgent[]>
   }
   /** Theo dõi thư mục project; sự thay đổi làm main gọi refresh và engine phát `changes_updated`. */
   watch: {

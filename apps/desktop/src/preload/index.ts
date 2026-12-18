@@ -377,6 +377,9 @@ const api: NexGraphApi = {
     stopHttp: (pid) => call('mcp:stop-http', pid),
     httpStatus: (pid) => call('mcp:http-status', pid)
   },
+  integrations: {
+    detectAgents: (pid, opts) => call('integrations:detect-agents', pid, opts)
+  },
   watch: {
     start: (pid) => call('watch:start', pid),
     stop: (pid) => call('watch:stop', pid),

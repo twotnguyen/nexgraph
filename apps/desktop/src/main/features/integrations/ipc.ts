@@ -8,6 +8,7 @@ import {
   uninstallJsonMergeDriver
 } from './git-hook'
 import { applyPlatform, applyUninstall, planPlatform, planUninstall } from './integrations'
+import { detectAgents } from './detect-agents'
 import { McpHttpManager, mcpGlobalStdioConfig, mcpStdioConfig, type McpKeyStore, type McpPortStore } from './mcp-http'
 import type { IpcContext } from '../../platform/ipc-context'
 import { prefsFile, readJson } from '../../platform/prefs'
@@ -87,4 +88,10 @@ export function registerIntegrationsIpc(ctx: IpcContext): void {
   })
   on('mcp:stop-http', (pid: string) => mcp.stop(pid))
   on('mcp:http-status', async (pid: string) => mcp.status(pid))
+  on('integrations:detect-agents', async (pid: string, opts?: { refresh?: boolean }) => detectAgents({
+    projectRoot: await rootOf(pid),
+    cmd: getCommand(),
+    dataDir,
+    refresh: opts?.refresh === true
+  }))
 }

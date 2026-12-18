@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, type AgentId, type IntegrationOptions, type IntegrationPlan, type IntegrationScope } from '@nexgraph/contracts/integration-types'
+import type { DetectedAgent } from '@nexgraph/contracts/runtime-agents'
 import type { ProjectSummary } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -37,6 +38,11 @@ function buildRemoveOpts(scope: IntegrationScope, includeReferences: boolean): I
   return Object.keys(opts).length > 0 ? opts : undefined
 }
 
+function detectedStatus(d: DetectedAgent): string {
+  if (!d.installed) return d.unknown ? vi.integration.detectUnknown : vi.integration.detectMissing
+  return d.nexgraphConfigured ? vi.integration.detectConnected : vi.integration.detectInstalled
+}
+
 export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }: {
   project: ProjectSummary
   onClose: () => void
@@ -51,9 +57,48 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
   const [done, setDone] = useState<Message[] | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [error, setError] = useState<Message | null>(null)
+  const [detected, setDetected] = useState<DetectedAgent[] | null>(null)
+  const [detecting, setDetecting] = useState(false)
+  const [detectError, setDetectError] = useState<Message | null>(null)
   const hasStrict = STRICT_AGENTS.includes(agent)
   const planOpts = buildPlanOpts(hasStrict, strict, scope, includeReferences)
   const removeOpts = buildRemoveOpts(scope, includeReferences)
+
+  const reloadDetected = async (refresh: boolean): Promise<void> => {
+    setDetecting(true)
+    setDetectError(null)
+    try {
+      const list = await window.nexgraph.integrations.detectAgents(project.project_id, refresh ? { refresh: true } : undefined)
+      setDetected(Array.isArray(list) ? list : [])
+    } catch (e) {
+      setDetectError(errMsg(e))
+    } finally {
+      setDetecting(false)
+    }
+  }
+  const connectDetected = async (d: DetectedAgent): Promise<void> => {
+    setDetectError(null)
+    try {
+      await window.nexgraph.mcp.apply(d.id, project.project_id, { scope: 'project' })
+      setAgent(d.id)
+      setRemoving(false)
+      setDone([msg(vi.integration.connected, { ten: d.ten })])
+      const list = await window.nexgraph.integrations.detectAgents(project.project_id, { refresh: true })
+      setDetected(Array.isArray(list) ? list : [])
+    } catch (e) {
+      setDetectError(errMsg(e))
+    }
+  }
+
+  useEffect(() => {
+    let alive = true
+    setDetecting(true)
+    window.nexgraph.integrations.detectAgents(project.project_id)
+      .then((list) => { if (alive) { setDetected(Array.isArray(list) ? list : []); setDetectError(null) } })
+      .catch((e: unknown) => { if (alive) setDetectError(errMsg(e)) })
+      .finally(() => { if (alive) setDetecting(false) })
+    return () => { alive = false }
+  }, [project.project_id])
 
   useEffect(() => {
     let alive = true
@@ -124,6 +169,27 @@ export function IntegrationsDialog({ project, onClose, initialAgent = 'claude' }
     <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div role="dialog" aria-modal="true" aria-label={vi.integrate.title} className="modal">
         <header><h2>{vi.integrate.title}</h2><button type="button" aria-label={vi.integrate.close} onClick={onClose}><Icon name="close" size={14} /></button></header>
+        <section className="agent-detection" aria-label={vi.integration.detectedTitle}>
+          <div className="row">
+            <b>{vi.integration.detectedTitle}</b>
+            <button type="button" disabled={detecting} onClick={() => void reloadDetected(true)}>
+              {detecting ? vi.integration.detecting : vi.integration.redetect}
+            </button>
+          </div>
+          {detected && detected.length > 0 && (
+            <ul className="agent-detect-list">
+              {detected.map((d) => (
+                <li key={d.id} className="agent-detect-row" aria-label={d.ten}>
+                  <span><b>{d.ten}</b> <small className="muted">{detectedStatus(d)}</small></span>
+                  {d.installed && !d.nexgraphConfigured && (
+                    <button type="button" onClick={() => void connectDetected(d)}>{vi.integration.connect}</button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {detectError && <p role="alert" className="error">{msgText(detectError)}</p>}
+        </section>
         <label className="row">
           <span>{vi.integrate.agentLabel}</span>
           <select aria-label={vi.integrate.agentLabel} value={agent} onChange={(e) => pick(e.target.value as AgentId)}>

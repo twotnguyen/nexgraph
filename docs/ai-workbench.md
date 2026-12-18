@@ -105,6 +105,15 @@ Các tác vụ sinh văn bản một lượt không cần vòng agent (như **Ph
 - **Tác vụ dài & nén ngữ cảnh:** Không có trần lượt/phút/token riêng của tác vụ — giới hạn duy nhất là cửa sổ ngữ cảnh của model. Khi ngữ cảnh chạm ngưỡng, OpenCode tự động tóm tắt (`compaction.auto: true`) rồi tiếp tục lượt; app nhận các sự kiện `session.compaction.started/ended/failed` và báo **Đang tóm tắt ngữ cảnh để tiếp tục…** / **Đã tóm tắt ngữ cảnh.**. Nút **Dừng** gọi `POST /api/session/:id/interrupt`, từ chối các yêu cầu duyệt đang chờ và dừng tiến trình con. Thông báo hệ thống + âm thanh khi hoàn tất/chờ duyệt có thể bật/tắt trong **Cài đặt → Trợ lý AI → Khi trợ lý xong**.
 - **Chi phí:** Hiển thị ước tính theo bảng giá model nếu có; model miễn phí hiển thị `0`, còn tài khoản gói cước, Ollama cục bộ hoặc endpoint tuỳ chỉnh không khai báo giá hiển thị **Chi phí: chưa xác định**.
 
+## 6b. Tích hợp trợ lý AI ngoài NexGraph: dò agent đã cài (W4.3)
+
+Hộp thoại **Tích hợp trợ lý AI** dò sẵn các agent phổ biến — Claude Code, Codex CLI, Gemini CLI, Cursor, OpenCode — thay vì bắt người dùng tự chọn. Mỗi dòng hiện **Đã cài · Đã nối NexGraph**, **Đã cài · Chưa nối** hoặc **Không thấy** (lỗi quyền truy cập được coi là **Không rõ**, không ném lỗi lên UI); agent đã cài nhưng chưa nối có nút **Nối NexGraph** gọi đúng luồng `mcp:apply` ở phạm vi dự án, và nút **Dò lại** bỏ qua cache ngắn 30 giây.
+
+- Định nghĩa dùng chung `RuntimeAgentDef` / `RUNTIME_AGENT_DEFS` nằm ở [`packages/contracts/src/runtime-agents.ts`](../packages/contracts/src/runtime-agents.ts): tên lệnh CLI, thư mục cấu hình theo OS (`~`, `%USERPROFILE%`, `%APPDATA%`) và loại tích hợp hỗ trợ.
+- **Không chạy binary, không spawn tiến trình:** chỉ duyệt từng thư mục trong `PATH` (trên Windows thử thêm `PATHEXT`), kiểm tệp thường và quyền thực thi. Symlink CLI hợp lệ (như `~/.local/bin/claude`, `~/.local/bin/codex`) được `stat` để biết là tệp thực thi; **thư mục cấu hình là symlink thì không đi theo** và không báo lỗi.
+- **Không đọc token/cấu hình bí mật:** việc dò thư mục cấu hình chỉ kiểm tồn tại. `nexgraphConfigured` dùng `isMcpConfigured()` trong [`integrations.ts`](../apps/desktop/src/main/features/integrations/integrations.ts) để chỉ đọc đúng tệp cấu hình MCP mà NexGraph tự ghi (`.mcp.json`, `.cursor/mcp.json`, `opencode.json`, `.gemini/settings.json`…), không đọc `auth.json`, `oauth_creds.json`, `.env` hay `settings.json` của Claude.
+- IPC `integrations:detect-agents` (preload: `window.nexgraph.integrations.detectAgents(projectId, { refresh })`) trả `DetectedAgent[]` gồm `id`, `ten`, `installed`, `binaryPath?`, `configDir?`, `nexgraphConfigured`; kết quả cache 30 giây và có timeout để lỗi hệ tệp không treo UI. Kiểm bằng [`detect-agents.test.ts`](../apps/desktop/test/detect-agents.test.ts) (PATH/PATHEXT giả, symlink, quyền, timeout, cache, spy `child_process`, spy `readFileSync`).
+
 ## 7. Xử lý lỗi thường gặp và kiểm thử
 
 - **`401/403`:** Kiểm tra lại API key, phiên đăng nhập OAuth hoặc quyền dùng model đã chọn.
