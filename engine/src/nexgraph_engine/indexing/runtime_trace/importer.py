@@ -1,13 +1,15 @@
-"""Nạp vết chạy kiểm thử / runtime tùy chọn vào SQLite (W4.4, tắt mặc định).
+"""Nạp vết chạy kiểm thử / runtime tùy chọn vào SQLite (W4.4, tắt mặc định, phải opt-in tường minh).
 
 Hỗ trợ 3 định dạng JSON phổ biến:
 1. NexGraph trace JSON: `{"tests": [{"test_name", "test_file", "covered_symbols", "covered_lines"}], "calls": [{"caller", "callee", "line"}]}`
 2. coverage.py JSON: `{"files": {"rel.py": {"executed_lines": [...], "contexts": {"10": ["tests/test_a.py::test_x"]}}}}`
 3. Istanbul / V8 JSON: `{"rel.ts": {"fnMap": {...}, "f": {...}, "statementMap": {...}, "s": {...}}}`
 
-An toàn:
+An toàn (threat model mục 6, `docs/architecture.md`):
+- Chỉ nạp khi gọi tường minh `import_runtime_trace(..., opt_in=True)`; không có caller tự động (index/CLI/API/UI).
 - Lọc 100% đường dẫn bằng quy tắc tệp nhạy cảm (cấm nạp vết từ `.env`, khoá riêng, secrets).
-- Giới hạn kích thước tệp JSON `<= 32 MiB`, chặn symlink ngoài kho.
+- Giới hạn kích thước tệp/payload JSON `<= 32 MiB`, độ sâu JSON `<= 64`, chặn đường dẫn ra ngoài root và symlink.
+- Bỏ trường có tên dạng bí mật (token, secret, password, api key, cookie, credential…) trước khi xử lý.
 - Mọi cạnh nạp vào mang `loai_con = 'runtime_trace'` để dễ phân biệt và xóa sạch bằng `clear_runtime_trace()`.
 """
 from __future__ import annotations
@@ -24,7 +26,72 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Edge
 
 MAX_TRACE_BYTES = 32 * 1024 * 1024
+MAX_TRACE_DEPTH = 64
 _ENV_BLOCK_RE = re.compile(r"(?:^|/)\.env(?:\.|$)|(?:^|/)\.git(?:/|$)", re.IGNORECASE)
+_SECRET_KEY_MARKERS = (
+    "token", "secret", "password", "passwd", "pwd", "apikey", "api_key", "api-key",
+    "authorization", "cookie", "credential", "private_key", "privatekey", "access_key",
+    "accesskey", "bearer",
+)
+
+
+class RuntimeTraceOptInError(ValueError):
+    """Nhập runtime trace khi chưa bật tường minh (opt-in)."""
+
+
+def _is_secret_key(key: object) -> bool:
+    lowered = str(key).strip().lower()
+    return any(marker in lowered for marker in _SECRET_KEY_MARKERS)
+
+
+def _strip_secret_fields(value: Any) -> Any:
+    """Bỏ đệ quy mọi trường có tên giống bí mật; không lưu/không trả lại giá trị của chúng."""
+    if isinstance(value, dict):
+        return {key: _strip_secret_fields(item) for key, item in value.items() if not _is_secret_key(key)}
+    if isinstance(value, list):
+        return [_strip_secret_fields(item) for item in value]
+    return value
+
+
+def _check_depth_and_numbers(value: Any, depth: int = 1) -> None:
+    """Chặn JSON lồng quá sâu và NaN/Infinity (không đệ quy để chính nó không nổ RecursionError)."""
+    stack: list[tuple[Any, int]] = [(value, depth)]
+    while stack:
+        current, level = stack.pop()
+        if level > MAX_TRACE_DEPTH:
+            raise ValueError(f"Dữ liệu runtime trace lồng quá {MAX_TRACE_DEPTH} cấp")
+        if isinstance(current, dict):
+            stack.extend((item, level + 1) for item in current.values())
+        elif isinstance(current, list):
+            stack.extend((item, level + 1) for item in current)
+        elif isinstance(current, float) and (current != current or current in (float("inf"), float("-inf"))):
+            raise ValueError("Dữ liệu runtime trace chứa số không hợp lệ (NaN/Infinity)")
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Dữ liệu runtime trace chứa hằng JSON không hợp lệ: {token}")
+
+
+def _resolve_trace_path(root: Path, raw: str | Path) -> Path:
+    """Chỉ nhận tệp nằm trong root sau khi resolve; từ chối symlink và đường dẫn thoát ra ngoài."""
+    root_resolved = root.resolve()
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = root_resolved / candidate
+    if candidate.is_symlink():
+        raise ValueError("Từ chối tệp runtime trace là symlink")
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Đường dẫn tệp runtime trace không hợp lệ") from exc
+    if not resolved.is_relative_to(root_resolved):
+        raise ValueError("Tệp runtime trace nằm ngoài gốc dự án")
+    current = root_resolved
+    for part in resolved.relative_to(root_resolved).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("Từ chối runtime trace đi qua symlink")
+    return resolved
 
 
 def _is_sensitive_rel(rel: str) -> bool:
@@ -58,17 +125,27 @@ def _norm_rel(raw_path: str, root: Path) -> str | None:
 
 def _load_trace_payload(root: Path, trace: Path | str | dict[str, Any]) -> dict[str, Any]:
     if isinstance(trace, dict):
-        return trace
-    path = Path(trace)
-    path = (root / path).resolve() if not path.is_absolute() else path.resolve()
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("Tệp runtime trace không tồn tại hoặc không hợp lệ")
-    if path.stat().st_size > MAX_TRACE_BYTES:
-        raise ValueError(f"Tệp runtime trace vượt quá giới hạn {MAX_TRACE_BYTES // (1024 * 1024)} MB")
-    data = json.loads(path.read_text(encoding="utf-8"))
+        data: Any = trace
+    elif not isinstance(trace, (str, Path)):
+        raise ValueError("Dữ liệu runtime trace phải là JSON object hoặc đường dẫn tệp")
+    else:
+        path = _resolve_trace_path(root, trace)
+        if not path.is_file():
+            raise ValueError("Tệp runtime trace không tồn tại hoặc không hợp lệ")
+        if path.stat().st_size > MAX_TRACE_BYTES:
+            raise ValueError(f"Tệp runtime trace vượt quá giới hạn {MAX_TRACE_BYTES // (1024 * 1024)} MB")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+        except RecursionError as exc:
+            raise ValueError("Dữ liệu runtime trace lồng quá sâu") from exc
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Tệp runtime trace không phải JSON hợp lệ") from exc
+    _check_depth_and_numbers(data)
     if not isinstance(data, dict):
         raise ValueError("Dữ liệu runtime trace phải là JSON object")
-    return data
+    if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > MAX_TRACE_BYTES:
+        raise ValueError(f"Dữ liệu runtime trace vượt quá giới hạn {MAX_TRACE_BYTES // (1024 * 1024)} MB")
+    return _strip_secret_fields(data)
 
 
 def _build_lookup(store: GraphStore) -> tuple[
@@ -306,8 +383,14 @@ def import_runtime_trace(
     trace: Path | str | dict[str, Any],
     *,
     replace: bool = True,
+    opt_in: bool = False,
 ) -> dict[str, Any]:
-    """Nạp tệp/payload runtime trace vào SQLite (tạo cạnh `TESTED_BY`/`CALLS` với `loai_con='runtime_trace'`)."""
+    """Nạp tệp/payload runtime trace vào SQLite (tạo cạnh `TESTED_BY`/`CALLS` với `loai_con='runtime_trace'`).
+
+    Bắt buộc `opt_in=True` tường minh: không tự nạp trong index/refresh, không có CLI/API/UI gọi sẵn.
+    """
+    if opt_in is not True:
+        raise RuntimeTraceOptInError("Nhập runtime trace cần bật tường minh (opt_in=True); mặc định tắt")
     root = Path(root).resolve()
     payload = _load_trace_payload(root, trace)
     if replace:

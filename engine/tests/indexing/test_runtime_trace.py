@@ -58,7 +58,7 @@ def test_dynamic_checkout():
     trace_file = tmp_path / "trace.json"
     trace_file.write_text(json.dumps(trace_payload), encoding="utf-8")
 
-    summary = import_runtime_trace(store, tmp_path, trace_file)
+    summary = import_runtime_trace(store, tmp_path, trace_file, opt_in=True)
     assert summary["tested_by_added"] >= 2
     # Cạnh CALLS tĩnh checkout→compute_tax đã có từ lập chỉ mục ở cùng dòng nên runtime không chèn thêm (dedup ở store).
     assert summary["calls_added"] == 0
@@ -72,7 +72,7 @@ def test_dynamic_checkout():
     assert "CALLS" not in types
 
     # Idempotent khi replace=True
-    summary2 = import_runtime_trace(store, tmp_path, trace_file, replace=True)
+    summary2 = import_runtime_trace(store, tmp_path, trace_file, replace=True, opt_in=True)
     assert summary2["edges_added"] == summary["edges_added"]
 
     # Xóa sạch
@@ -110,7 +110,7 @@ def test_import_coverage_py_contexts(tmp_path: Path) -> None:
             },
         }
     }
-    summary = import_runtime_trace(store, tmp_path, cov)
+    summary = import_runtime_trace(store, tmp_path, cov, opt_in=True)
     assert summary["tested_by_added"] == 1
     assert summary["skipped_blocked"] == 1
 
@@ -119,4 +119,4 @@ def test_import_runtime_trace_rejects_missing_or_bad_json(tmp_path: Path) -> Non
     conn = open_graph_db(tmp_path / "g.db")
     store = GraphStore(conn)
     with pytest.raises(ValueError):
-        import_runtime_trace(store, tmp_path, tmp_path / "nope.json")
+        import_runtime_trace(store, tmp_path, tmp_path / "nope.json", opt_in=True)
