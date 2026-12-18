@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.core.text.fusion import rrf
 from nexgraph_engine.analysis.flows.query import flow_json, flows_for_nodes
 from nexgraph_engine.analysis.query.contracts import node_json, read_code
 from nexgraph_engine.analysis.query.model_view import ModelGraph
@@ -22,18 +23,6 @@ WEIGHTS = {"search": 1.0, "flow": 0.8, "neighbors": 0.6}
 MAX_CODE_SPAN = 60
 SEEDS = 3
 NEIGHBORS_PER_SEED = 20
-
-
-def rrf(lists: dict[str, list[str]], weights: dict[str, float], k: int = 60) -> list[tuple[str, float, list[str]]]:
-    score: dict[str, float] = {}
-    why: dict[str, list[str]] = {}
-    for name, ids in lists.items():
-        for rank, nid in enumerate(ids, start=1):
-            score[nid] = score.get(nid, 0.0) + weights[name] / (k + rank)
-            why.setdefault(nid, []).append(name)
-    return sorted(((i, s, why[i]) for i, s in score.items()), key=lambda t: (-t[1], t[0]))
-
-
 def build_context(store: GraphStore, root: Path, question: str, budget: int = 4000, *,
                   source: SourcePolicy | None = None, sources_dir: Path | None = None,
                   redact_documents: bool = False, mode: str = "keyword",

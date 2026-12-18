@@ -9,8 +9,7 @@ from collections.abc import Callable, Iterable
 from contextlib import closing, suppress
 from pathlib import Path
 
-from nexgraph_engine.analysis.query.contracts import read_code
-from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.policy import MAX_MODEL_SOURCE_BYTES, SourcePolicy, safe_project_path
 from nexgraph_engine.analysis.semantic_search.catalog import EmbeddingModelDef, model_status
 from nexgraph_engine.analysis.semantic_search.encoder import Encoder
 from nexgraph_engine.core.errors import ApiError
@@ -124,6 +123,18 @@ def read_index_state(conn: sqlite3.Connection) -> dict:
     }
 
 
+def _read_excerpt(root: Path, rel: str, start: int, end: int) -> str | None:
+    """Đọc đoạn dòng trong root bằng safe_project_path (chặn thoát gốc/symlink), bỏ qua lỗi đọc."""
+    try:
+        path = safe_project_path(root, rel)
+        if path.stat().st_size > MAX_MODEL_SOURCE_BYTES:
+            return None
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except (ApiError, OSError, ValueError):
+        return None
+    return "\n".join(lines[max(0, start - 1):max(start - 1, end)])
+
+
 def embedding_text(node: Node, root: Path, store: GraphStore, source: SourcePolicy, *, max_lines: int = MAX_BODY_LINES) -> str | None:
     """Văn bản nhúng một nút: tên đầy đủ, chữ ký, docstring + thân ngắn đã lọc qua SourcePolicy."""
     if node.file is None or not source.allows(node.file):
@@ -136,21 +147,14 @@ def embedding_text(node: Node, root: Path, store: GraphStore, source: SourcePoli
     if node.line_start is not None and node.line_start > 1:
         # Ngữ cảnh tệp (docstring module, chú thích đầu tệp) giúp câu truy vấn tiếng Việt khớp mô tả nghiệp vụ.
         header_end = min(12, node.line_start - 1)
-        try:
-            header = read_code(store, root, node.file, 1, header_end, source=source, redact_documents=True)
-            header_text = str(header.get("text") or "").strip()
-            if header_text:
-                parts.append(header_text[:800])
-        except (ApiError, OSError, ValueError):
-            pass
+        header_text = _read_excerpt(root, node.file, 1, header_end)
+        if header_text:
+            parts.append(header_text.strip()[:800])
     if node.line_start is not None and node.line_end is not None:
         end = min(node.line_end, node.line_start + max_lines - 1)
-        try:
-            code = read_code(store, root, node.file, node.line_start, end, source=source, redact_documents=True)
-            if code.get("text"):
-                parts.append(str(code["text"])[:MAX_TEXT_CHARS])
-        except (ApiError, OSError, ValueError):
-            pass
+        code_text = _read_excerpt(root, node.file, node.line_start, end)
+        if code_text:
+            parts.append(code_text[:MAX_TEXT_CHARS])
     text = "\n".join(parts).strip()
     return text[:4000] if text else None
 

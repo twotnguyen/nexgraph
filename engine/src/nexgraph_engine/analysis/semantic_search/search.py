@@ -6,8 +6,8 @@ from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
 
-from nexgraph_engine.analysis.query.context import rrf
-from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.core.text.fusion import rrf
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, EmbeddingModelDef, find_model, model_dir_for, model_status, models_root
 from nexgraph_engine.analysis.semantic_search.encoder import Encoder, get_encoder
 from nexgraph_engine.analysis.semantic_search.index import is_enabled, open_vectors_db, vector_weight, vectors_db_path
