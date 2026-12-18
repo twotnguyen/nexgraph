@@ -33,3 +33,8 @@
   flex: 1;
   min-height: 0;
 }
+
+/* Kiến trúc ở chế độ "So sánh mô hình": PatternCompareView đã có ViewShell riêng, tránh hai thanh hành động/tóm tắt trùng. */
+.legacy-view-frame[data-view-id='arch-canvas']:has(.arch-compare-host) > .legacy-view-frame-head {
+  display: none;
+}
