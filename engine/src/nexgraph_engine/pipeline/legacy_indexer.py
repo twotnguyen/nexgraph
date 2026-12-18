@@ -245,7 +245,9 @@ def extract_file(root: Path, f: DiscoveredFile, *, transcript_dir: Path | None =
             else:
                 text = doc_text(path, f.language)
             # Che secret ngay khi vào đồ thị: tiêu đề/mục chép vào nhãn nút, và cùng chữ này được gửi LLM (GFY-08).
-            x: FileExtraction = extract_document(f.rel_path, redact_doc_secrets(text), file_id=file_node.id)
+            fallback = f"Bản chép lời {Path(f.rel_path).stem}" if f.language == "media" else None
+            x: FileExtraction = extract_document(f.rel_path, redact_doc_secrets(text), file_id=file_node.id,
+                                                 fallback_label=fallback)
         elif f.language == "dart":
             assert source is not None
             x = extract_dart(f.rel_path, source, is_test=f.is_test)

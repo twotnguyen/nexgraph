@@ -24,7 +24,7 @@ def _line(loc: str | None) -> int:
     return int(m.group(1)) if m else 1
 
 
-def extract_document(rel_path: str, text: str, *, file_id: str) -> FileExtraction:
+def extract_document(rel_path: str, text: str, *, file_id: str, fallback_label: str | None = None) -> FileExtraction:
     if not text.strip():
         return FileExtraction()
     with tempfile.TemporaryDirectory(prefix="nexgraph-doc-") as tmp:
@@ -41,6 +41,17 @@ def extract_document(rel_path: str, text: str, *, file_id: str) -> FileExtractio
     ids: dict[str, str] = {page: file_id} if page else {}
     nodes: list[Node] = []
     used: set[str] = set()
+    fallback_edge: list[Edge] = []
+    if not heads and fallback_label:
+        # Bản chép lời media thường không có heading Markdown: vẫn tạo một nút tài liệu phủ toàn bộ
+        # để Inspector mở được nội dung chép lời (section_json đọc qua read_code + transcript_dir).
+        label = fallback_label.strip()[:200] or "Bản chép lời"
+        nid = node_id(rel_path, label, NodeKind.DOCUMENT)
+        used.add(nid)
+        nodes.append(Node(id=nid, kind=NodeKind.DOCUMENT, label=label, qualified_name=label, file=rel_path,
+                          line_start=1, line_end=max(1, total), origin=Origin.AST,
+                          id_graphify=compute_id_graphify(rel_path, label, NodeKind.DOCUMENT)))
+        fallback_edge.append(Edge(source=file_id, target=nid, type=EdgeType.DEFINES))
     for i, h in enumerate(heads):
         start = _line(h.get("source_location"))
         end = _line(heads[i + 1].get("source_location")) - 1 if i + 1 < len(heads) else total
@@ -57,6 +68,7 @@ def extract_document(rel_path: str, text: str, *, file_id: str) -> FileExtractio
     edges = [Edge(source=ids[e["source"]], target=ids[e["target"]], type=EdgeType.DEFINES)
              for e in result["edges"]
              if e["relation"] == "contains" and e["source"] in ids and e["target"] in ids]
+    edges.extend(fallback_edge)
     refs: list[UnresolvedRef] = []
     for rc in result.get("raw_calls") or []:
         name = re.sub(r"\(\)$", "", (rc.get("context") or rc.get("callee") or "").strip())

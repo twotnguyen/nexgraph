@@ -49,6 +49,37 @@ def test_media_indexed_as_document(docs_root, tmp_path, fake_whisper):
     assert ("talk.mp3::Buổi họp#document", LOGIN) in edges(store, EdgeType.DOCUMENTS)
 
 
+def test_plain_media_transcript_without_headings_gets_document_node(docs_root, tmp_path, monkeypatch):
+    """Chép lời không có heading vẫn có nút tài liệu để Inspector mở nội dung (H1 UI)."""
+    from types import SimpleNamespace
+
+    import graphify.transcribe as gt
+
+    from nexgraph_engine.analysis.query.section import section_json
+    from nexgraph_engine.core.schema.enums import NodeKind
+
+    class PlainModel:
+        def __init__(self, name, device, compute_type):
+            pass
+
+        def transcribe(self, path, beam_size, initial_prompt=None):
+            return iter([SimpleNamespace(text=" hello world this is a test ")]), SimpleNamespace(language="en")
+
+    monkeypatch.setattr(gt, "_get_whisper", lambda: PlainModel)
+    monkeypatch.setattr(media, "find_spec", lambda name: object())
+    (docs_root / "hello.mp3").write_bytes(b"ID3")
+    store = run_index(docs_root, tmp_path / "g.db", include_docs=True, include_media=True,
+                      transcript_dir=tmp_path / "tr")
+    docs = [n for n in store.all_nodes() if n.kind == NodeKind.DOCUMENT and n.file == "hello.mp3"]
+    assert len(docs) == 1
+    node = docs[0]
+    assert node.label == "Bản chép lời hello"
+    assert (node.line_start, node.line_end) == (1, 1)
+    assert ("hello.mp3#file", node.id) in edges(store, EdgeType.DEFINES)
+    section = section_json(store, docs_root, node.id, transcript_dir=tmp_path / "tr")
+    assert "hello world" in section["text"]
+
+
 def test_missing_whisper_reports_tool_error(docs_root, tmp_path, monkeypatch):
     monkeypatch.setattr(media, "find_spec", lambda name: None)
     (docs_root / "talk.mp3").write_bytes(b"ID3")
