@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, createReadStream, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { REQUIRED_LICENSE_FILES, assertLicenseFiles, resourcesDir } from './license-files.mjs'
+import { REQUIRED_LICENSE_FILES, REQUIRED_LICENSE_NOTICES, assertLicenseFiles, assertLicenseNotices, resourcesDir } from './license-files.mjs'
 import { assertNoNexBinaryInAsar, assertPackagedNexRuntime } from './nex-runtime.mjs'
 import { assertPackagedWhisperModel } from './whisper-model.mjs'
 
@@ -49,8 +49,11 @@ function packagedAppDir() {
 const appDir = packagedAppDir()
 if (!appDir) throw new Error('Không thấy app chưa nén trong apps/desktop/dist để kiểm tệp giấy phép (chạy electron-builder trước)')
 assertLicenseFiles(appDir, process.platform)
+// H2: manifest phải chứa thông báo PyAV/FFmpeg LGPL-3.0-or-later + x264/x265 GPL-2.0-or-later, không chỉ có tệp.
+assertLicenseNotices(appDir, process.platform)
 console.log(`Tệp giấy phép trong ${resourcesDir(appDir, process.platform)}: ` +
   REQUIRED_LICENSE_FILES.map((name) => `${name} ${statSync(join(resourcesDir(appDir, process.platform), name)).size} B`).join(' · '))
+console.log(`Thông báo giấy phép bắt buộc trong THIRD_PARTY_LICENSES.md: ${REQUIRED_LICENSE_NOTICES.map(({ label }) => label).join(' · ')}`)
 
 // PKG-NEX-2: binary runtime Nex phải nằm ngoài app.asar (resources/opencode/), không bị đóng vào asar.
 assertNoNexBinaryInAsar(appDir, process.platform)
