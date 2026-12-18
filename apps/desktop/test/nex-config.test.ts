@@ -19,6 +19,7 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     const config = nexConfig({ root, engine, dataDir: join(root, '.nexgraph'), configDir: join(root, 'config'), provider })
     const text = JSON.stringify(config)
     expect(config.model).toBe('nexgraph/gpt-6-luna')
+    expect(config.compaction).toEqual({ auto: true })
     const providers = config.providers as Record<string, { package: string; settings: Record<string, string> }>
     expect(providers.nexgraph.package).toBe('@opencode/ai/providers/openai-compatible')
     expect(providers.nexgraph.settings).toEqual({

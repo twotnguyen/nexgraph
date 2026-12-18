@@ -29,8 +29,7 @@ const emptySnapshot = (): AgentSessionSnapshot => ({
   messages: [],
   task: null,
   usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null },
-  execution: { policy: 'review', allowCommands: false },
-  limits: { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 400_000 }
+  execution: { policy: 'review', allowCommands: false }
 })
 
 const props = () => ({ projectId: 'p1', projectName: 'demo-app', lazy: true, onOpenCode: vi.fn(), onHighlight: vi.fn(), onOpenSettings: vi.fn() })

@@ -190,6 +190,8 @@ function nexBaseConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir'
     instructions: [join(input.configDir, NEX_INSTRUCTIONS_FILE)],
     plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
     websearch: { provider: NEX_WEBSEARCH_PROVIDER },
+    // Chạm ngưỡng cửa sổ ngữ cảnh của model: OpenCode tự tóm tắt rồi tiếp tục lượt (không cắt tác vụ).
+    compaction: { auto: true },
     mcp: {
       servers: {
         nexgraph: {

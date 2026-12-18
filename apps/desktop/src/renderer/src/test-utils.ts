@@ -12,7 +12,6 @@ import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent
 export const emptyAgentSnapshot = (): AgentSessionSnapshot => ({
   session: null, messages: [], task: null, mode: 'ask', policy: 'review',
   execution: { policy: 'review', allowCommands: false },
-  limits: { maxTurns: 20, maxDurationMs: 600000, maxTokens: 100000 },
   usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }
 })
 
@@ -736,7 +735,6 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       newSession: vi.fn(async () => emptyAgentSnapshot()), switchSession: vi.fn(async () => emptyAgentSnapshot()),
       renameSession: vi.fn(async () => {}), deleteSession: vi.fn(async () => {}),
       setExecution: vi.fn(async () => {}), getExecution: vi.fn(async () => ({ policy: 'review' as const, allowCommands: false })),
-      setLimits: vi.fn(async () => {}), getLimits: vi.fn(async () => ({ maxTurns: 20, maxDurationMs: 600000, maxTokens: 100000 })),
       projectCommands: vi.fn(async () => ({ commands: [], warnings: [] })),
       checkpoints: vi.fn(async () => []), rollback: vi.fn(async () => ({ restored: [], conflicts: [] })),
       editorState: vi.fn(async () => {}),

@@ -23,7 +23,7 @@ function Controls({ projectId = 'p1', onPicked, onSnapshot }: { projectId?: stri
   </>
 }
 const openSettings = async () => {
-  await waitFor(() => expect(screen.getByLabelText('Phút / tác vụ')).toBeEnabled())
+  await waitFor(() => expect(screen.getByLabelText('Thực thi')).toBeEnabled())
 }
 const enabledButton = async (name: string) => {
   const button = await screen.findByRole('button', { name })
@@ -361,7 +361,7 @@ describe('useAgentWorkbench ordering', () => {
   it('khôi phục giữ các checkpoint còn xung đột để người dùng thử lại', async () => {
     const initial: AgentSessionSnapshot = { ...emptyAgentSnapshot(), task: {
       id: 'task', sessionId: 'session', status: 'completed', startedAt: 1, finishedAt: 2, turns: 1,
-      limits: emptyAgentSnapshot().limits, checkpointIds: ['done', 'conflict']
+      checkpointIds: ['done', 'conflict']
     } }
     installNexgraph({ agent: {
       snapshot: vi.fn(async () => initial),

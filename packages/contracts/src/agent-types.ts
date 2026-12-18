@@ -158,7 +158,6 @@ export type AgentContextItem =
 
 export type AgentPromptOptions = { context?: AgentContextItem[]; images?: { mimeType: string; data: string }[] }
 export type AgentEditorState = { file: string; dirty: boolean; version?: string }
-export type AgentRunLimits = { maxTurns: number; maxDurationMs: number; maxTokens: number }
 export type AgentUsage = {
   inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null
 }
@@ -173,7 +172,7 @@ export type AgentTask = {
   runtime?: 'nex'
   id: string; sessionId: string
   status: 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled'
-  startedAt: number; finishedAt?: number; turns: number; limits: AgentRunLimits; error?: string; checkpointIds?: string[]
+  startedAt: number; finishedAt?: number; turns: number; error?: string; checkpointIds?: string[]
 }
 export type AgentSessionInfo = {
   id: string; title: string; createdAt: number; updatedAt: number
@@ -185,7 +184,7 @@ export type AgentTranscriptMessage = {
 export type AgentSessionSnapshot = {
   runtime?: 'nex'
   session: AgentSessionInfo | null; messages: AgentTranscriptMessage[]; task: AgentTask | null
-  mode: AgentMode; policy: AgentExecutionPolicy; execution: AgentExecutionSettings; limits: AgentRunLimits; usage: AgentUsage
+  mode: AgentMode; policy: AgentExecutionPolicy; execution: AgentExecutionSettings; usage: AgentUsage
   context?: AgentContextUsage
 }
 export type AgentCommandSuggestion = { id: string; label: string; executable: string; args: string[]; cwd: string; timeoutMs: number }

@@ -105,6 +105,28 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'error', errorMessage: 'Provider trả 401' })
   })
 
+  it('ánh xạ compaction của OpenCode (auto tóm tắt context) sang sự kiện của app và ghi usage', async () => {
+    const { client, emit } = fakeClient()
+    const session = sessionOf(client)
+    const events: Record<string, unknown>[] = []
+    session.subscribe((event) => events.push(event))
+    const running = session.prompt('việc dài chạm cửa sổ ngữ cảnh')
+    await flush()
+    emit({ type: 'session.compaction.started', data: { sessionID: 'ses_1', reason: 'auto' } })
+    emit({ type: 'session.compaction.ended', data: {
+      sessionID: 'ses_1', reason: 'auto', text: 'Tóm tắt ngữ cảnh', cost: 0, tokens: { input: 120, output: 30, cache: { read: 5, write: 0 } }
+    } })
+    emit({ type: 'session.compaction.failed', data: { sessionID: 'ses_1', reason: 'auto', error: { message: 'lỗi tóm tắt' } } })
+    emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+    await running
+    expect(events.filter((event) => String(event.type).startsWith('compaction_'))).toEqual([
+      { type: 'compaction_start' },
+      { type: 'compaction_end', result: { usage: { input: 120, output: 30, cacheRead: 5, cacheWrite: 0, cost: { total: 0 } } } },
+      { type: 'compaction_end' }
+    ])
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'stop' })
+  })
+
   it('abort gọi interrupt và kết thúc lượt là aborted', async () => {
     const { client, calls } = fakeClient()
     const session = sessionOf(client)
@@ -411,7 +433,7 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
     await running
 
-    // Chạm giới hạn maxTurns → onTurn ném lỗi, ngắt sidecar và kết thúc lượt bằng lỗi.
+    // Lỗi từ onTurn của tầng trên → ngắt sidecar và kết thúc lượt bằng lỗi.
     const { client: c2, calls: calls2, emit: emit2 } = fakeClient()
     const limited = sessionOf(c2, { onTurn: () => { throw new Error('Đã chạm giới hạn lượt') } })
     limited.subscribe(() => {})

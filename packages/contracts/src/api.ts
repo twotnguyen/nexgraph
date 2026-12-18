@@ -2,7 +2,7 @@ import type { EngineStatus } from './engine-status'
 import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration-types'
 import type {
   AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, CustomProvider, ModelInfo, ProviderInfo,
-  LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentRunLimits, AgentSessionInfo, AgentSessionSnapshot,
+  LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
   ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView
 } from './agent-types'
 import type {
@@ -640,8 +640,6 @@ export interface NexGraphApi {
     deleteSession(projectId: string, sessionId: string): Promise<void>
     setExecution(projectId: string, settings: AgentExecutionSettings): Promise<void>
     getExecution(projectId: string): Promise<AgentExecutionSettings>
-    setLimits(projectId: string, limits: AgentRunLimits): Promise<void>
-    getLimits(projectId: string): Promise<AgentRunLimits>
     projectCommands(projectId: string): Promise<ProjectCommands>
     checkpoints(projectId: string, taskId: string): Promise<AgentCheckpointInfo[]>
     rollback(projectId: string, taskId: string): Promise<AgentRollbackResult>

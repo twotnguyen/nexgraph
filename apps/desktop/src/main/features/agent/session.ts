@@ -1,14 +1,13 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, posix } from 'node:path'
-import { readJson, writeJson } from '../../platform/settings'
 import type {
   AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage
 } from './types'
 export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 import {
   normalizeConsentTarget, sameConsentTarget, type AgentEvent, type AgentMode, type AiConsentTarget,
-  type AgentExecutionSettings, type AgentExecutionPolicy, type AgentRunLimits, type AgentUsage, type AgentToolRun, type AgentContextUsage,
+  type AgentExecutionSettings, type AgentExecutionPolicy, type AgentUsage, type AgentToolRun, type AgentContextUsage,
   type AgentTask, type AgentSessionInfo, type AgentSessionSnapshot, type AgentPromptOptions,
   type AgentCheckpointInfo, type AgentRollbackResult
 } from '@nexgraph/contracts/agent-types'
@@ -153,7 +152,6 @@ type Entry = {
   closeController: AbortController
   taskUsage: AgentUsage
   tools: Map<string, AgentToolRun>
-  limitError?: string
   pricing: Recipient['pricing']
   windowKnown: boolean
   /** Số context đã báo cuối cùng, để chỉ phát sự kiện khi đổi. */
@@ -287,14 +285,6 @@ function codedFailure(error: unknown): Extract<AgentEvent, { type: 'error' }> | 
   return null
 }
 
-/** Ngân sách token cộng dồn đầu vào của mọi lượt gọi model trong tác vụ; một câu Hỏi dùng ~18 tool đã vượt 120k ([NEX-budget]). */
-export const DEFAULT_RUN_LIMITS: AgentRunLimits = { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 400_000 }
-const LIMITS_FILE = 'agent-limits.json'
-const validLimits = (limits: AgentRunLimits | undefined): limits is AgentRunLimits => !!limits &&
-  Number.isSafeInteger(limits.maxTurns) && limits.maxTurns >= 1 &&
-  Number.isSafeInteger(limits.maxTokens) && limits.maxTokens >= 1 &&
-  Number.isSafeInteger(limits.maxDurationMs) && limits.maxDurationMs >= 1 && limits.maxDurationMs <= 2_147_483_647
-
 /** Số context của phiên theo Pi; null khi chưa đáng tin: chưa có số nào (phiên trống, vừa tóm tắt) hoặc cửa sổ model chỉ là giá trị mặc định. `model` (đang chọn) thắng model của phiên Pi, vì phiên chỉ đổi model ở lượt gửi kế tiếp. */
 function contextOf(entry: Pick<Entry, 'windowKnown' | 'live'>, model?: Pick<Model, 'contextWindow'>): AgentContextUsage | null {
   let usage: ContextUsage | undefined
@@ -311,7 +301,6 @@ export class AgentService {
   private readonly opening = new Map<string, Promise<Entry | undefined>>()
   private readonly modes = new Map<string, AgentMode>()
   private readonly executionSettings = new Map<string, AgentExecutionSettings>()
-  private readonly runLimits = new Map<string, AgentRunLimits>()
   private readonly starting = new Map<string, number>()
   private readonly generations = new Map<string, number>()
   private readonly rollbacks = new Set<string>()
@@ -348,27 +337,6 @@ export class AgentService {
     }
     this.assertIdle(projectId)
     this.executionSettings.set(projectId, { ...settings })
-  }
-
-  getLimits(projectId: string): AgentRunLimits {
-    const own = this.runLimits.get(projectId)
-    if (own) return { ...own }
-    const saved = readJson(join(this.deps.dataDir, LIMITS_FILE))[projectId] as AgentRunLimits | undefined
-    if (!validLimits(saved)) return { ...DEFAULT_RUN_LIMITS }
-    const limits = { maxTurns: saved.maxTurns, maxDurationMs: saved.maxDurationMs, maxTokens: saved.maxTokens }
-    this.runLimits.set(projectId, limits)
-    return { ...limits }
-  }
-  setLimits(projectId: string, limits: AgentRunLimits): void {
-    if (!validLimits(limits)) {
-      throw new AgentError('bad_param', 'Ngân sách phải là số nguyên dương và thời gian phải nằm trong giới hạn bộ đếm của hệ thống')
-    }
-    this.assertIdle(projectId)
-    const value = { maxTurns: limits.maxTurns, maxDurationMs: limits.maxDurationMs, maxTokens: limits.maxTokens }
-    this.runLimits.set(projectId, value)
-    // Giới hạn chỉnh trong app giữ qua lần khởi động lại; ghi lỗi thì vẫn dùng trong phiên này.
-    const file = join(this.deps.dataDir, LIMITS_FILE)
-    try { writeJson(file, { ...readJson(file), [projectId]: value }) } catch { /* đĩa chỉ đọc: giữ trong bộ nhớ */ }
   }
 
   setMode(projectId: string, mode: AgentMode): void {
@@ -435,8 +403,7 @@ export class AgentService {
   async snapshot(projectId: string): Promise<AgentSessionSnapshot> {
     const recipient = await this.recipient()
     const defaults = {
-      mode: this.getMode(projectId), policy: this.getPolicy(projectId), execution: this.getExecution(projectId),
-      limits: this.getLimits(projectId)
+      mode: this.getMode(projectId), policy: this.getPolicy(projectId), execution: this.getExecution(projectId)
     }
     if (!recipient) return { ...defaults, session: null, messages: [], task: null, usage: emptyUsage() }
     const generation = this.generations.get(projectId) ?? 0
@@ -659,7 +626,6 @@ export class AgentService {
       entry.busy = true
       entry.stopped = false
       entry.dispatchBlocked = false
-      entry.limitError = undefined
       entry.text = ''
       entry.tools.clear()
       entry.taskUsage = emptyUsage()
@@ -676,7 +642,7 @@ export class AgentService {
       }
       const task: AgentTask = {
         id: randomUUID(), sessionId: entry.stored.record.id, status: 'running', startedAt: Date.now(),
-        turns: 0, limits: this.getLimits(projectId), checkpointIds: []
+        turns: 0, checkpointIds: []
       }
       entry.task = task
       const settings = this.getExecution(projectId)
@@ -691,7 +657,6 @@ export class AgentService {
         }
       })
       this.persistTask(projectId, entry)
-      const timer = setTimeout(() => this.limit(projectId, entry, 'Đã đạt giới hạn thời gian của tác vụ'), task.limits.maxDurationMs)
       try {
         const context = await prepareAgentContext({ root: entry.stored.scope.root, api: this.deps.api, projectId, items: options?.context ?? [] })
         this.assertTaskCurrent(projectId, entry)
@@ -705,7 +670,7 @@ export class AgentService {
         if (active()) {
           const completed = result.type === 'done'
           const error = result.type === 'error' ? result.message : undefined
-          task.status = completed ? 'completed' : entry.stopped && !entry.limitError ? 'cancelled' : 'failed'
+          task.status = completed ? 'completed' : entry.stopped ? 'cancelled' : 'failed'
           task.finishedAt = Date.now()
           if (error) task.error = error
           // Phiên Nex không ghi trực tiếp vào JSONL của app: tự ghi cặp user/assistant vào SessionLog khi phiên chưa ghi.
@@ -727,14 +692,13 @@ export class AgentService {
         }
       } catch (error) {
         if (active()) {
-          task.status = entry.stopped && !entry.limitError ? 'cancelled' : 'failed'
+          task.status = entry.stopped ? 'cancelled' : 'failed'
           task.finishedAt = Date.now()
-          task.error = entry.limitError ?? (error instanceof Error ? scrub(error.message) : 'Không khởi động được tác vụ')
+          task.error = error instanceof Error ? scrub(error.message) : 'Không khởi động được tác vụ'
           this.persistTask(projectId, entry)
           throw error
         }
       } finally {
-        clearTimeout(timer)
         if (entry.execution?.checkpoints.list().length) await this.refreshGraph(projectId)
         entry.busy = false
         entry.execution = undefined
@@ -747,7 +711,6 @@ export class AgentService {
   }
 
   private assertTaskCurrent(projectId: string, entry: Entry): void {
-    if (entry.limitError) throw new AgentError('agent_limit', entry.limitError)
     if (this.entries.get(projectId) !== entry || !entry.busy || entry.stopped || entry.controller?.signal.aborted) throw new AgentError('ai_cancelled', 'Đã dừng')
     if (!entry.isCurrent()) throw providerChanged()
   }
@@ -759,14 +722,6 @@ export class AgentService {
     if (this.entries.get(projectId) === entry && entry.isCurrent()) {
       this.deps.emit(projectId, { type: 'task', task: { ...entry.task } })
     }
-  }
-
-  private limit(projectId: string, entry: Entry, message: string): void {
-    if (!entry.busy || entry.limitError || this.entries.get(projectId) !== entry) return
-    entry.limitError = message
-    entry.controller?.abort()
-    entry.gate.denyAll(message)
-    void entry.session.then((session) => session.abort()).catch(() => {})
   }
 
   /** Key hết hạn làm mọi lượt sau đều 401: xoá key đã lưu để lượt sau rơi về model miễn phí/đăng nhập thay vì kẹt mãi. */
@@ -795,7 +750,6 @@ export class AgentService {
       }
       await session.prompt(text, promptOptions)
       if (closed()) return CANCELLED
-      if (entry.limitError) return { type: 'error', code: 'agent_limit', message: entry.limitError }
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED
       const last = session.messages.filter((message) => message.role === 'assistant').at(-1) as { stopReason?: string; errorMessage?: string } | undefined
       if (last?.stopReason === 'aborted') return CANCELLED
@@ -809,7 +763,6 @@ export class AgentService {
       return closed() ? CANCELLED : { type: 'done', text: entry.text, citations }
     } catch (error) {
       if (closed()) return CANCELLED
-      if (entry.limitError) return { type: 'error', code: 'agent_limit', message: entry.limitError }
       if (entry.dispatchBlocked || !entry.isCurrent()) return PROVIDER_CHANGED
       const httpFailure = error instanceof NexHttpError
         ? { type: 'error' as const, ...classifyProviderStatus(error.status, error.body) }
@@ -957,15 +910,6 @@ export class AgentService {
         this.assertTaskCurrent(projectId, entry)
         const task = entry.task
         if (!task) throw new AgentError('ai_cancelled', 'Đã dừng')
-        const tokens = entry.taskUsage.inputTokens + entry.taskUsage.outputTokens + entry.taskUsage.cacheReadTokens + entry.taskUsage.cacheWriteTokens
-        if (tokens >= task.limits.maxTokens) {
-          this.limit(projectId, entry, 'Đã đạt ngân sách token của tác vụ')
-          throw new AgentError('agent_limit', entry.limitError ?? 'Đã đạt ngân sách token của tác vụ')
-        }
-        if (task.turns >= task.limits.maxTurns) {
-          this.limit(projectId, entry, 'Đã đạt giới hạn số lượt gọi mô hình của tác vụ')
-          throw new AgentError('agent_limit', entry.limitError ?? 'Đã đạt giới hạn số lượt gọi mô hình của tác vụ')
-        }
         task.turns++
         this.persistTask(projectId, entry)
       },
@@ -1040,8 +984,5 @@ export class AgentService {
     // closes the project or changes accounts. Latest per-task totals avoid replay duplication.
     if (entry.task) entry.stored.manager.appendCustomEntry('nexgraph_usage', { ...entry.taskUsage, taskId: entry.task.id })
     this.deps.emit(projectId, { type: 'usage', usage: transcriptUsage(entry.stored) })
-    if (entry.task && entry.taskUsage.inputTokens + entry.taskUsage.outputTokens + entry.taskUsage.cacheReadTokens + entry.taskUsage.cacheWriteTokens > entry.task.limits.maxTokens) {
-      this.limit(projectId, entry, 'Đã đạt ngân sách token của tác vụ')
-    }
   }
 }

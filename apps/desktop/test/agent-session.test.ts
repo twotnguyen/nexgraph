@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { AgentService, DEFAULT_RUN_LIMITS, rememberSecret, scrub, type AgentAccounts, type PiSession, type SessionSpec } from '../src/main/features/agent/session'
+import { AgentService, rememberSecret, scrub, type AgentAccounts, type PiSession, type SessionSpec } from '../src/main/features/agent/session'
 import { NexSession, type NexSessionClient } from '../src/main/features/agent/nex/session'
 import { ASK_TOOLS, EDIT_TOOLS } from '../src/main/features/agent/tool-profiles'
 import { TOOL_DEFS } from '../src/main/features/agent/tools'
@@ -412,7 +412,7 @@ describe('AgentService (phiên giả)', () => {
   })
 })
 
-describe('AgentService durable conversations and task limits', () => {
+describe('AgentService durable conversations and long tasks', () => {
   it('restores the selected Pi transcript after close/reopen, with original user text and verified citations', async () => {
     const { svc, sessions } = setup()
     await svc.prompt('p1', 'bắt đầu', TARGET)
@@ -541,50 +541,23 @@ describe('AgentService durable conversations and task limits', () => {
     svc.closeAll()
   })
 
-  it('[NEX-budget] default token budget fits a tool-heavy question and edited limits survive a restart', async () => {
-    const { svc } = setup()
-    expect(svc.getLimits('p1').maxTokens).toBe(400_000)
-    expect(DEFAULT_RUN_LIMITS.maxTokens).toBe(400_000)
-    svc.setLimits('p1', { maxTurns: 12, maxDurationMs: 90_000, maxTokens: 777_000 })
-    const deps = (svc as unknown as { deps: ConstructorParameters<typeof AgentService>[0] }).deps
-    const reopened = new AgentService(deps)
-    expect(reopened.getLimits('p1')).toEqual({ maxTurns: 12, maxDurationMs: 90_000, maxTokens: 777_000 })
-    expect(reopened.getLimits('p2')).toEqual(DEFAULT_RUN_LIMITS)
-    svc.closeAll(); reopened.closeAll()
-  })
-
-  it('bounded model turns end the task and a new prompt starts with a fresh budget', async () => {
+  it('tác vụ dài không bị cắt theo ngân sách token/lượt: tiếp tục đến khi model kết thúc', async () => {
     const { svc, sessions, of } = setup()
     await svc.prompt('p1', 'initialize', TARGET)
-    svc.setLimits('p1', { maxTurns: 1, maxDurationMs: 10_000, maxTokens: 1000 })
-    sessions[0].script = async (session) => { session.spec.beforeModelTurn!(); session.finish() }
-    await svc.prompt('p1', 'loop', TARGET)
-    expect(of('p1', 'error').at(-1)).toMatchObject({ code: 'agent_limit' })
-    expect((await svc.snapshot('p1')).task).toMatchObject({ status: 'failed', turns: 1 })
-    sessions[0].script = async (session) => { session.delta('finished'); session.finish() }
-    await svc.prompt('p1', 'retry', TARGET)
-    expect(of('p1', 'done').at(-1)).toMatchObject({ text: 'finished' })
-    expect((await svc.snapshot('p1')).task?.status).toBe('completed')
-    svc.closeAll()
-  })
-
-  it('duration cancellation ends waiting work and token usage stops an over-budget task', async () => {
-    const { svc, sessions, of } = setup()
-    await svc.prompt('p1', 'initialize', TARGET)
-    svc.setLimits('p1', { maxTurns: 3, maxDurationMs: 30, maxTokens: 1000 })
-    sessions[0].script = (session) => new Promise<void>((resolve) => {
-      session.abort = async () => { session.aborted = true; session.finish(); resolve() }
-    })
-    await svc.prompt('p1', 'wait', TARGET)
-    expect(of('p1', 'error').at(-1)).toMatchObject({ code: 'agent_limit', message: expect.stringContaining('thời gian') })
-    svc.setLimits('p1', { maxTurns: 3, maxDurationMs: 10_000, maxTokens: 10 })
     sessions[0].script = async (session) => {
-      session.emit({ type: 'message_end', message: { role: 'assistant', usage: { input: 8, output: 3, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } } })
-      session.finish()
+      for (let turn = 0; turn < 42; turn++) {
+        session.spec.beforeModelTurn!()
+        session.emit({ type: 'message_end', message: { role: 'assistant', usage: { input: 10_000, output: 250, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } } })
+      }
+      session.delta('finished'); session.finish()
     }
-    await svc.prompt('p1', 'tokens', TARGET)
-    expect(of('p1', 'error').at(-1)).toMatchObject({ code: 'agent_limit', message: expect.stringContaining('token') })
-    expect((await svc.snapshot('p1')).usage).toMatchObject({ inputTokens: 8, outputTokens: 3, costUsd: null })
+    await svc.prompt('p1', 'long tool work', TARGET)
+    expect(of('p1', 'error')).toEqual([])
+    expect(of('p1', 'done').at(-1)).toMatchObject({ text: 'finished' })
+    const snap = await svc.snapshot('p1')
+    expect(snap.task?.status).toBe('completed')
+    expect(snap.task?.turns).toBeGreaterThanOrEqual(42)
+    expect(snap.usage.inputTokens).toBe(420_000)
     svc.closeAll()
   })
 
@@ -654,19 +627,19 @@ describe('AgentService durable conversations and task limits', () => {
     svc.closeAll()
   })
 
-  it('counts summarization usage against the same task and session budget', async () => {
+  it('ghi usage của lượt tóm tắt context vào task/session và phát sự kiện compaction', async () => {
     const { svc, sessions, of } = setup()
     await svc.prompt('p1', 'initialize', TARGET)
-    svc.setLimits('p1', { maxTurns: 5, maxDurationMs: 10_000, maxTokens: 10 })
     sessions[0].script = async (session) => {
       session.emit({ type: 'compaction_start', reason: 'threshold' })
       session.emit({ type: 'compaction_end', reason: 'threshold', aborted: false, willRetry: false, result: {
         summary: 'short context', usage: { input: 8, output: 4, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } }
       } })
-      session.finish()
+      session.delta('đã tóm tắt xong'); session.finish()
     }
     await svc.prompt('p1', 'summarize', TARGET)
-    expect(of('p1', 'error').at(-1)).toMatchObject({ code: 'agent_limit' })
+    expect(of('p1', 'error')).toEqual([])
+    expect(of('p1', 'done').at(-1)).toMatchObject({ text: 'đã tóm tắt xong' })
     expect((await svc.snapshot('p1')).usage).toMatchObject({ inputTokens: 8, outputTokens: 4, costUsd: null })
     expect(of('p1', 'compaction')).toEqual([{ type: 'compaction', active: true }, { type: 'compaction', active: false }])
     svc.closeAll()

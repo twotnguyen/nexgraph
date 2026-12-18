@@ -99,10 +99,10 @@ Các tác vụ sinh văn bản một lượt không cần vòng agent (như **Ph
 - Với nhà cung cấp trả phí, nhà cung cấp tuỳ chỉnh và Ollama: gọi `POST /api/experimental/generate/text` (không tạo phiên DB, không gửi danh sách tool, có bước khởi động ấm danh mục model).
 - Với model miễn phí `opencode/*` (khi chưa đăng nhập): do cổng miễn phí yêu cầu cấu trúc phiên tiêu chuẩn, NexGraph tạo một phiên tạm với quyền đọc/shell chỉ khai báo cấu trúc, gọi `POST /api/session/:id/generate` đúng một lượt (**không thực thi bất kỳ tool nào**, không lưu lịch sử) rồi xoá phiên tạm ngay bằng `DELETE /api/session/:id`.
 
-## 6. Sửa mã, Checkpoint hoàn tác và ngân sách tác vụ
+## 6. Sửa mã, Checkpoint hoàn tác và tác vụ dài
 
 - **Xem thay đổi & Hoàn tác:** `CheckpointStore` lưu bản sao tệp trước và sau các thao tác ghi của từng tác vụ trong thư mục `checkpoints/` của phiên (giới hạn 32 MiB, bỏ qua tệp bí mật, nhị phân và thư mục phụ thuộc), cho phép xem diff và **Hoàn tác** theo tác vụ mà không cần Git. Nếu người dùng đã chỉnh sửa tiếp tệp đó, hoàn tác giữ nguyên bản hiện tại và báo xung đột.
-- **Ngân sách & thông báo:** Mặc định mỗi tác vụ giới hạn 30 lượt gọi mô hình, 10 phút và 400.000 token đầu vào (cấu hình được trong **Quyền & giới hạn** khi không có tác vụ chạy). Nút **Dừng** gọi `POST /api/session/:id/interrupt`, từ chối các yêu cầu duyệt đang chờ và dừng tiến trình con. Thông báo hệ thống + âm thanh khi hoàn tất/chờ duyệt có thể bật/tắt trong **Cài đặt → Trợ lý AI → Khi trợ lý xong**.
+- **Tác vụ dài & nén ngữ cảnh:** Không có trần lượt/phút/token riêng của tác vụ — giới hạn duy nhất là cửa sổ ngữ cảnh của model. Khi ngữ cảnh chạm ngưỡng, OpenCode tự động tóm tắt (`compaction.auto: true`) rồi tiếp tục lượt; app nhận các sự kiện `session.compaction.started/ended/failed` và báo **Đang tóm tắt ngữ cảnh để tiếp tục…** / **Đã tóm tắt ngữ cảnh.**. Nút **Dừng** gọi `POST /api/session/:id/interrupt`, từ chối các yêu cầu duyệt đang chờ và dừng tiến trình con. Thông báo hệ thống + âm thanh khi hoàn tất/chờ duyệt có thể bật/tắt trong **Cài đặt → Trợ lý AI → Khi trợ lý xong**.
 - **Chi phí:** Hiển thị ước tính theo bảng giá model nếu có; model miễn phí hiển thị `0`, còn tài khoản gói cước, Ollama cục bộ hoặc endpoint tuỳ chỉnh không khai báo giá hiển thị **Chi phí: chưa xác định**.
 
 ## 7. Xử lý lỗi thường gặp và kiểm thử

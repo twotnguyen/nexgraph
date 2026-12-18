@@ -48,7 +48,6 @@ vi.mock('../src/main/features/agent/session', async (importOriginal) => {
     approve(projectId: string, id: string) { h.approvals.push(`${projectId}:${id}`) }
     abort(projectId: string) { h.calls.push(`${this.tag}abort:${projectId}`) }
     setExecution(projectId: string) { h.calls.push(`${this.tag}exec:${projectId}`) }
-    setLimits(projectId: string) { h.calls.push(`${this.tag}limits:${projectId}`) }
     rollback(projectId: string) { h.calls.push(`${this.tag}rollback:${projectId}`) }
   }
   return { ...actual, AgentService: FakeAgentService }
@@ -149,14 +148,13 @@ describe('phiên agent thuộc cửa sổ đã mở', () => {
     expect(h.approvals).toEqual(['p4:r1'])
   })
 
-  it('cửa sổ không phải chủ không dừng, đổi quyền chạy lệnh/giới hạn hay khôi phục tác vụ của cửa sổ chủ (MIN-49)', async () => {
+  it('cửa sổ không phải chủ không dừng, đổi quyền chạy lệnh hay khôi phục tác vụ của cửa sổ chủ (MIN-49)', async () => {
     const a = contents('A')
     const b = contents('B')
     expect(await invokeAs({ sender: a }, 'agent:get-mode', 'p5')).toMatchObject({ ok: true })
     const channels: [string, ...unknown[]][] = [
       ['agent:abort'],
       ['agent:set-execution', { autoApproveCommands: false }],
-      ['agent:set-limits', { maxTokens: 1000 }],
       ['agent:rollback', 't1']
     ]
     h.calls.length = 0
@@ -168,6 +166,6 @@ describe('phiên agent thuộc cửa sổ đã mở', () => {
     for (const [channel, ...rest] of channels) {
       expect([channel, await invokeAs({ sender: a }, channel, 'p5', ...rest)]).toEqual([channel, expect.objectContaining({ ok: true })])
     }
-    expect(h.calls.length).toBeGreaterThanOrEqual(4)
+    expect(h.calls.length).toBeGreaterThanOrEqual(3)
   })
 })

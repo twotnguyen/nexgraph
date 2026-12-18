@@ -4,10 +4,9 @@ import { msg, type Message } from '../../shared/lib/messages'
 import { retryNotice } from './retry'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AgentContextUsage, AgentExecutionSettings, AgentRunLimits, AgentSessionInfo, AgentSessionSnapshot, AgentTask, AgentToolRun, AgentUsage } from '@nexgraph/contracts/agent-types'
+import type { AgentContextUsage, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot, AgentTask, AgentToolRun, AgentUsage } from '@nexgraph/contracts/agent-types'
 
 export type AgentInspection = { id: string; title: string; text?: string; before?: string; after?: string; file?: string }
-const defaults: AgentRunLimits = { maxTurns: 30, maxDurationMs: 600_000, maxTokens: 400_000 }
 const emptyUsage: AgentUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }
 /** Lỗi từ main: `errorMsg` giữ khoá (knownErrors) để `msgText` dịch lúc render, câu lạ giữ nguyên. */
 const pinKeyPrefix = 'nexgraph.agent.pinned.'
@@ -42,7 +41,6 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
   const [usage, setUsage] = useState<AgentUsage>(emptyUsage)
   const [context, setContext] = useState<AgentContextUsage | null>(null)
   const [execution, setExecution] = useState<AgentExecutionSettings>({ policy: 'review', allowCommands: false })
-  const [limits, setLimits] = useState(defaults)
   const [notice, setNotice] = useState<Message>('')
   const [noticeDetail, setNoticeDetail] = useState('')
   const [error, setError] = useState<Message>('')
@@ -56,7 +54,6 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
     setUsage(snapshot.usage)
     setContext(snapshot.context ?? null)
     setExecution(snapshot.execution)
-    setLimits(snapshot.limits)
     receive.current(snapshot)
   }, [])
   const refresh = useCallback(async (restore = false) => {
@@ -135,7 +132,7 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       }
     }
   }
-  return { sessions, pinnedIds, sessionId, task, tools, usage, context, execution, limits, notice, noticeDetail, error, pending, loading,
+  return { sessions, pinnedIds, sessionId, task, tools, usage, context, execution, notice, noticeDetail, error, pending, loading,
     invalidate: () => { readSeq.current++ },
     restore,
     refresh,
@@ -158,7 +155,6 @@ export function useAgentWorkbench(projectId: string, onSnapshot: (snapshot: Agen
       return alive.current && generation === mutationSeq.current ? window.nexgraph.agent.snapshot(projectId) : null
     }, (snapshot) => { if (snapshot) apply(snapshot) }),
     saveExecution: (value: AgentExecutionSettings) => mutate(() => window.nexgraph.agent.setExecution(projectId, value), () => setExecution(value)),
-    saveLimits: (value: AgentRunLimits) => mutate(() => window.nexgraph.agent.setLimits(projectId, value), () => setLimits(value)),
     rollback: () => task ? mutate(async () => {
       const result = await window.nexgraph.agent.rollback(projectId, task.id)
       const checkpoints = await window.nexgraph.agent.checkpoints(projectId, task.id)

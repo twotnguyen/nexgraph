@@ -10,7 +10,7 @@ export const uiEnAgent: Record<string, string> = {
   'Nex cần nhà cung cấp OpenAI-compatible có API key; thêm ở mục Tài khoản AI.': 'Nex needs an OpenAI-compatible provider with an API key; add one under AI accounts.',
   'Mô hình model runtime Nex Pi kiểm tra kết nối': 'Model runtime Nex Pi test connection',
   ' Xung đột: {items}': ' Conflicts: {items}',
-  ' · {turns}/{max} lượt': ' · {turns}/{max} {max, plural, one {turn} other {turns}}',
+  ' · {turns} lượt': ' · {turns, plural, one {turn} other {turns}}',
   'Bắt đầu một phiên với trợ lý.': 'Start a session with the assistant.',
   'Bắt đầu phiên mới': 'Start a new session',
   'Bỏ ghim': 'Unpin',

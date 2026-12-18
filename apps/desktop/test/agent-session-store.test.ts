@@ -87,7 +87,7 @@ describe('persistent NexGraph session store (R2b)', () => {
     source.manager.appendMessage({ role: 'user', content: 'Original question', timestamp: 1 })
     store.touch(source, 'model-a', 'Original question')
     store.task(source, { id: randomUUID(), sessionId: source.record.id, status: 'completed', startedAt: 1, turns: 1,
-      limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 }, checkpointIds: ['a'.repeat(64)] })
+      checkpointIds: ['a'.repeat(64)] })
     store.rename(scope, source.record.id, 'Named conversation')
     const before = readFileSync(source.manager.getSessionFile()!, 'utf8')
 
@@ -142,8 +142,7 @@ describe('persistent NexGraph session store (R2b)', () => {
     const session = await store.open(scope, 'model-a')
     session.manager.appendMessage({ role: 'user', content: 'work', timestamp: Date.now() })
     const task = {
-      id: randomUUID(), sessionId: session.record.id, status: 'running' as const, startedAt: Date.now(), turns: 2,
-      limits: { maxTurns: 10, maxDurationMs: 10000, maxTokens: 5000 }
+      id: randomUUID(), sessionId: session.record.id, status: 'running' as const, startedAt: Date.now(), turns: 2
     }
     store.task(session, task)
     const restored = await new SessionStore(dataDir).open(scope, 'model-a')
@@ -609,13 +608,11 @@ describe('persistent NexGraph session store (R2b)', () => {
       const { store, dataDir, scope } = setup()
       const keep = await store.open(scope, 'model-a')
       keep.manager.appendMessage({ role: 'user', content: 'giữ', timestamp: 1 })
-      const keepTask = { id: randomUUID(), sessionId: keep.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
-        limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+      const keepTask = { id: randomUUID(), sessionId: keep.record.id, status: 'completed' as const, startedAt: 1, turns: 1 }
       store.task(keep, keepTask)
       const drop = await store.open(scope, 'model-a', undefined, true)
       drop.manager.appendMessage({ role: 'user', content: 'xóa', timestamp: 2 })
-      const dropTask = { id: randomUUID(), sessionId: drop.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
-        limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+      const dropTask = { id: randomUUID(), sessionId: drop.record.id, status: 'completed' as const, startedAt: 1, turns: 1 }
       store.task(drop, dropTask)
       const checkpointDir = join(store.directory(scope), 'checkpoints', 'checkpoints',
         createHash('sha256').update(scope.root).digest('hex'))
@@ -669,8 +666,7 @@ describe('persistent NexGraph session store (R2b)', () => {
     const { store, dataDir, scope } = setup()
     const first = await store.open(scope, 'model-a')
     first.manager.appendMessage({ role: 'user', content: 'phiên một', timestamp: 1 })
-    const firstTask = { id: randomUUID(), sessionId: first.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
-      limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+    const firstTask = { id: randomUUID(), sessionId: first.record.id, status: 'completed' as const, startedAt: 1, turns: 1 }
     store.task(first, firstTask)
     const second = await store.open(scope, 'model-a', undefined, true)
     second.manager.appendMessage({ role: 'user', content: 'phiên hai', timestamp: 2 })
@@ -729,13 +725,11 @@ describe('persistent NexGraph session store (R2b)', () => {
     const { store, scope } = setup()
     const keep = await store.open(scope, 'model-a')
     keep.manager.appendMessage({ role: 'user', content: 'giữ', timestamp: 1 })
-    const keepTask = { id: randomUUID(), sessionId: keep.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
-      limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+    const keepTask = { id: randomUUID(), sessionId: keep.record.id, status: 'completed' as const, startedAt: 1, turns: 1 }
     store.task(keep, keepTask)
     const drop = await store.open(scope, 'model-a', undefined, true)
     drop.manager.appendMessage({ role: 'user', content: 'xóa', timestamp: 2 })
-    const dropTask = { id: randomUUID(), sessionId: drop.record.id, status: 'completed' as const, startedAt: 1, turns: 1,
-      limits: { maxTurns: 2, maxDurationMs: 1000, maxTokens: 100 } }
+    const dropTask = { id: randomUUID(), sessionId: drop.record.id, status: 'completed' as const, startedAt: 1, turns: 1 }
     store.task(drop, dropTask)
     const checkpointDir = join(store.directory(scope), 'checkpoints', 'checkpoints',
       createHash('sha256').update(scope.root).digest('hex'))

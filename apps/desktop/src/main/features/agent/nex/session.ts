@@ -63,7 +63,7 @@ export type NexSessionOptions = {
   watchSidecar?: (listener: () => void) => () => void
   /** Lỗi app phát hiện trước khi gửi (AgentService dùng để hiện mã/câu chính xác). */
   onProviderFailure?: (failure: ProviderFailure) => void
-  /** Gọi khi Nex bước sang một lượt mô hình mới (đếm `task.turns` và kiểm giới hạn maxTurns/maxTokens). */
+  /** Gọi khi Nex bước sang một lượt mô hình mới (tăng `task.turns` để hiển thị). */
   onTurn?: () => void
   /** Thời gian im lặng tối đa (ms) giữa các sự kiện SSE trước khi coi luồng bị treo (mặc định 90 s; tạm dừng khi chờ duyệt). */
   idleTimeoutMs?: number
@@ -906,6 +906,28 @@ export class NexSession implements AgentSession {
         this.emit({ type: 'turn_end' })
         break
       }
+      case 'session.compaction.started':
+        this.emit({ type: 'compaction_start' })
+        break
+      case 'session.compaction.ended': {
+        const tokens = isObject(data.tokens) ? data.tokens : {}
+        const cache = isObject(tokens.cache) ? tokens.cache : {}
+        this.emit({
+          type: 'compaction_end',
+          result: {
+            usage: {
+              input: Number(tokens.input ?? 0), output: Number(tokens.output ?? 0),
+              cacheRead: Number(cache.read ?? 0), cacheWrite: Number(cache.write ?? 0),
+              cost: { total: Number(data.cost ?? 0) }
+            }
+          }
+        })
+        break
+      }
+      case 'session.compaction.failed':
+        // Tóm tắt lỗi: báo UI tắt trạng thái "đang tóm tắt" để lượt kế tiếp/ báo lỗi của provider hiện đúng.
+        this.emit({ type: 'compaction_end' })
+        break
       case 'session.retry.scheduled': {
         const attempt = Number(data.attempt ?? 2)
         const delayMs = typeof data.at === 'number'

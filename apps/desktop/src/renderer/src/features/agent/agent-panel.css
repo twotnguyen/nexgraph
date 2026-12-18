@@ -375,8 +375,6 @@
 .agent-subpanel input[type=checkbox] { width: auto; margin: 0; }
 .agent-subpanel form { display: grid; gap: 7px; }
 .agent-subpanel > button, .agent-subpanel form > button { justify-self: start; border-radius: 7px; }
-.agent-limits { display: grid; gap: 6px; }
-.agent-panel .agent-limits input { width: 100px; min-width: 0; padding: 3px 5px; }
 .agent-task-status { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: 0 12px 6px; padding: 6px 10px; border-radius: 10px; background: var(--agent-wash); font-size: 11px; }
 .agent-task-status span { flex: 1; }
 .agent-task-status button { padding: 3px 7px; border-radius: 6px; font-size: 11px; }

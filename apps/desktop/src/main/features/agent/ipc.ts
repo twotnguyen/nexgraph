@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import type { WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AgentRunLimits, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
+import type { AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { AccountService, type AccountDevHooks, type AccountNexBackend } from './accounts'
@@ -765,11 +765,6 @@ export function registerAgentIpc(ctx: IpcContext): void {
     return agent.setExecution(pid, settings)
   }, 'owner')
   agentOn('agent:get-execution', async (pid: string) => agent.getExecution(pid))
-  agentOn('agent:set-limits', async (pid: string, limits: AgentRunLimits) => {
-    await rootOf(pid)
-    return agent.setLimits(pid, limits)
-  }, 'owner')
-  agentOn('agent:get-limits', async (pid: string) => agent.getLimits(pid))
   agentOn('agent:project-commands', async (pid: string) => detectProjectCommands(await rootOf(pid)))
   agentOn('agent:checkpoints', (pid: string, taskId: string) => agent.checkpoints(pid, taskId))
   agentOn('agent:rollback', async (pid: string, taskId: string) => {

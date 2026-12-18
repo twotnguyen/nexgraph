@@ -241,8 +241,6 @@ vi.mock('../src/main/features/agent/session', async (importOriginal) => {
     setMode() {}
     getExecution() { return { policy: 'review', allowCommands: false } }
     setExecution() { return { policy: 'review', allowCommands: false } }
-    getLimits() { return { maxTurns: 10, maxTokens: 100_000, maxDurationMs: 60_000 } }
-    setLimits() { return { maxTurns: 10, maxTokens: 100_000, maxDurationMs: 60_000 } }
     selectionChanged() {}
     hasActiveTurn() { return false }
     async close(pid: string) { h.closedAgentProjects.push(pid) }
