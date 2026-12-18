@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TerminalEvent } from '@nexgraph/contracts/api'
 import { TerminalPanel } from './TerminalPanel'
@@ -49,8 +49,9 @@ it('giữ đầu ra và mã lỗi khi task kết thúc trước khi create trả
     onHide={() => {}} onCloseAll={() => {}} onOpenFile={() => {}} /></StrictMode>)
 
   expect(await screen.findByText('Lỗi biên dịch')).toBeInTheDocument()
-  expect(screen.getByRole('tab', { name: /Build/ })).toHaveTextContent('Thất bại (23)')
-  expect(document.querySelector('.terminal-task-icon[data-status="failed"]')).toBeInTheDocument()
+  // Trạng thái thoát của task được cập nhật ở nhịp render sau dòng đầu ra: chờ thay vì kiểm đồng bộ (tránh flaky khi máy tải nặng).
+  await waitFor(() => expect(screen.getByRole('tab', { name: /Build/ })).toHaveTextContent('Thất bại (23)'))
+  await waitFor(() => expect(document.querySelector('.terminal-task-icon[data-status="failed"]')).toBeInTheDocument())
   expect(create).toHaveBeenCalledTimes(1)
 })
 
