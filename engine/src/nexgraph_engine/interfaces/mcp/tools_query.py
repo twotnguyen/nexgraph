@@ -104,6 +104,7 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
         budget: int = DEFAULT_BUDGET_TOKENS,
         include_blast_radius: bool = False,
         format: Literal["markdown", "json"] = "markdown",
+        mode: Literal["keyword", "semantic", "hybrid"] = "keyword",
     ) -> str | dict:
         """Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, FTS5 + RWR, luồng, blast radius).
 
@@ -124,6 +125,8 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
                     sources_dir=rt.src(s),
                     out_dir=rt.storage_dir,
                     redact_documents=True,
+                    mode=mode,
+                    data_dir=rt.data_dir,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
@@ -135,17 +138,20 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
 
 def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
-    async def search(query: str, kinds: list[str] | None = None, limit: int = 20) -> list[dict]:
-        """Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá, xếp hạng giảm dần. kinds lọc theo NodeKind."""
+    async def search(query: str, kinds: list[str] | None = None, limit: int = 20,
+                     mode: Literal["keyword", "semantic", "hybrid"] = "keyword") -> list[dict]:
+        """Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind."""
         return await rt.run("search", lambda s: search_json(
-            s, query, kinds, max(1, min(limit, 100)), source=SourcePolicy(rt.root, s.last_exclude())))
+            s, query, kinds, max(1, min(limit, 100)), source=SourcePolicy(rt.root, s.last_exclude()),
+            mode=mode, data_dir=rt.data_dir, project_id=rt.project_id()))
 
     @mcp.tool(annotations=READ_ONLY)
-    async def find(query: str, kind: str | None = None, limit: int = 20) -> list[dict]:
-        """Như search, lọc theo một loại nút (class, function, method, document...)."""
+    async def find(query: str, kind: str | None = None, limit: int = 20,
+                   mode: Literal["keyword", "semantic", "hybrid"] = "keyword") -> list[dict]:
+        """Như search, lọc theo một loại nút (class, function, method, document...) và mode keyword/semantic/hybrid."""
         return await rt.run("find", lambda s: search_json(
             s, query, [kind] if kind else None, max(1, min(limit, 100)),
-            source=SourcePolicy(rt.root, s.last_exclude())))
+            source=SourcePolicy(rt.root, s.last_exclude()), mode=mode, data_dir=rt.data_dir, project_id=rt.project_id()))
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_reading_order(order: TopoOrder = "execution", limit: int = 100) -> dict:
@@ -176,12 +182,13 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("ast_search", body)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_context(question: str, budget: int = 4000) -> dict:
-        """Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000)."""
+    async def get_context(question: str, budget: int = 4000,
+                          mode: Literal["keyword", "semantic", "hybrid"] = "keyword") -> dict:
+        """Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa."""
         def body(s: GraphStore) -> dict:
             try:
                 out = build_context(s, rt.root, question, max(500, min(budget, 20_000)), sources_dir=rt.src(s),
-                                    redact_documents=True)
+                                    redact_documents=True, mode=mode, data_dir=rt.data_dir)
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
             touch_query_stamp(rt.data_dir, s.project_id())
@@ -278,4 +285,3 @@ def register_query_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     register_explore_tool(mcp, rt)
     _register_search_and_context(mcp, rt)
     _register_query_and_section(mcp, rt)
-

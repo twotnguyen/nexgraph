@@ -8,11 +8,21 @@ import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types
 import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
 import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
+import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
 
 export const emptyAgentSnapshot = (): AgentSessionSnapshot => ({
   session: null, messages: [], task: null, mode: 'ask', policy: 'review',
   execution: { policy: 'review', allowCommands: false },
   usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }
+})
+
+export const emptySemanticSearchStatus = (over: Partial<SemanticSearchStatus> = {}): SemanticSearchStatus => ({
+  enabled: false, weight: 1, available: false,
+  model: { id: 'multilingual-e5-small', ten: 'multilingual-e5-small INT8', license: 'MIT', license_url: '', source_url: '',
+    dim: 384, size_bytes: 0, sha256: '', installed: false, verified: false, path: null, files: [] },
+  index: { state: 'idle', model: null, embedded: 0, total: 0, done: 0, last_embedded: 0, last_unchanged: 0, last_removed: 0, updated_at: 0, error: null },
+  download: { state: 'idle', file: null, received: 0, total: 0, percent: 0, error: null },
+  ...over
 })
 
 export const project = (over: Partial<ProjectSummary> = {}): ProjectSummary => ({
@@ -742,6 +752,16 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
       stopHttp: vi.fn(async () => {}), httpStatus: vi.fn(async () => null), ...over.mcp },
     integrations: { detectAgents: vi.fn(async () => []), ...over.integrations },
+    semanticSearch: {
+      status: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
+      configure: vi.fn(async (_pid: string, enabled: boolean, weight?: number) => emptySemanticSearchStatus({ enabled, weight: weight ?? 1 })),
+      startIndex: vi.fn(async (_pid: string) => emptySemanticSearchStatus({ enabled: true })),
+      cancelIndex: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
+      startDownload: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
+      cancelDownload: vi.fn(async (_pid: string) => emptySemanticSearchStatus()),
+      onChanged: vi.fn(() => () => {}),
+      ...over.semanticSearch
+    },
     watch: { start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
       status: vi.fn(async () => ({ watching: true, paused: false })),
       setPaused: vi.fn(async (_pid: string, paused: boolean) => ({ watching: !paused, paused })),

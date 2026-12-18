@@ -250,20 +250,45 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
             "truncated": truncated}
 
 
-def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourcePolicy | None = None) -> list[dict]:
+def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourcePolicy | None = None,
+                mode: str = "keyword", data_dir: Path | None = None,
+                project_id: str | None = None, any_terms: bool = False) -> list[dict]:
     if not q.strip():
         raise ApiError(400, "bad_param", "Cần ít nhất một từ để tìm kiếm")
+    if mode not in ("keyword", "semantic", "hybrid"):
+        raise ApiError(400, "bad_param", f"Chế độ tìm kiếm không hợp lệ: {mode}")
     try:
         wanted = {NodeKind(k) for k in kinds if k} if kinds else None
     except ValueError as exc:
         raise ApiError(400, "bad_param", f"Loại nút không hợp lệ: {exc}") from exc
-    if build_match_query(q) is None:
-        # Câu toàn hư từ (vd "làm sao") trả cùng gợi ý thân thiện với ask/context (M5, review 23/11).
-        if has_words(q):
-            raise ApiError(400, "bad_param", NO_MATCH_SUGGESTION)
-        # Truy vấn chỉ gồm ký tự đặc biệt FTS5 (`"`, `*`, `()`…): trả rỗng 200 OK thay vì HTTP 400.
-        return []
-    hits = search(store.conn, q, kinds=wanted, limit=limit)
+    if mode == "keyword":
+        if build_match_query(q) is None:
+            # Câu toàn hư từ (vd "làm sao") trả cùng gợi ý thân thiện với ask/context (M5, review 23/11).
+            if has_words(q):
+                raise ApiError(400, "bad_param", NO_MATCH_SUGGESTION)
+            # Truy vấn chỉ gồm ký tự đặc biệt FTS5 (`"`, `*`, `()`…): trả rỗng 200 OK thay vì HTTP 400.
+            return []
+        hits = search(store.conn, q, kinds=wanted, limit=limit, any_terms=any_terms)
+    else:
+        from nexgraph_engine.analysis.semantic_search.search import (
+            SemanticSearchUnavailable,
+            merge_hybrid,
+            semantic_hits_weighted,
+        )
+        if data_dir is None:
+            raise ApiError(400, "bad_param", "Tìm kiếm ngữ nghĩa cần thư mục dữ liệu engine")
+        try:
+            vector_hits, weight = semantic_hits_weighted(
+                store, Path("."), q, data_dir=Path(data_dir), project_id=project_id, source=source,
+                limit=max(limit, 20), kinds=wanted)
+        except SemanticSearchUnavailable as exc:
+            raise ApiError(400, "semantic_disabled", str(exc)) from exc
+        if mode == "semantic":
+            hits = vector_hits[:limit]
+        else:
+            keyword_hits = ([] if build_match_query(q) is None
+                            else search(store.conn, q, kinds=wanted, limit=max(limit, 20), any_terms=True))
+            hits = merge_hybrid(keyword_hits, vector_hits, weight, limit)
     nodes_by_id = {d["id"]: d for d in _node_dicts(store, [n for n, _ in hits], source)}
     return [{"node": nodes_by_id[n.id], "score": score} for n, score in hits]
 

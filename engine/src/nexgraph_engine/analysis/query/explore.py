@@ -205,8 +205,18 @@ def _gather_ranked_candidates(
     *,
     use_rwr: bool,
     source: SourcePolicy,
+    vector_ids: list[str] | None = None,
+    vector_weight: float = 1.0,
+    mode: str = "keyword",
 ) -> tuple[list[str], list[dict], list[tuple[str, float, list[str]]]]:
-    top_seed_ids = list(dict.fromkeys([*anchor_ids, *search_ids[:5]]))
+    vectors = vector_ids or []
+    if mode == "semantic":
+        top_seed_ids = list(dict.fromkeys([*anchor_ids, *vectors[:5]]))
+    elif mode == "hybrid":
+        prelim = rrf({"search": search_ids, "vector": vectors}, {"search": 1.0, "vector": vector_weight})
+        top_seed_ids = list(dict.fromkeys([*anchor_ids, *[nid for nid, _score, _why in prelim[:5]]]))
+    else:
+        top_seed_ids = list(dict.fromkeys([*anchor_ids, *search_ids[:5]]))
     seed_pks = [store.pk_of(nid) for nid in top_seed_ids[:5] if store.get_node(nid) is not None]
 
     rwr_ids: list[str] = []
@@ -246,11 +256,12 @@ def _gather_ranked_candidates(
         {
             "anchor": anchor_ids,
             "search": search_ids,
+            "vector": vectors,
             "rwr": rwr_ids,
             "flow": flow_ids,
             "neighbors": neighbor_ids,
         },
-        EXPLORE_WEIGHTS,
+        {**EXPLORE_WEIGHTS, "vector": vector_weight},
     )
     return top_seed_ids, flows, ranked
 
@@ -371,16 +382,28 @@ def explore(
     out_dir: Path | None = None,
     redact_documents: bool = True,
     max_inline_chars: int = MAX_INLINE_CHARS,
+    mode: str = "keyword",
+    data_dir: Path | None = None,
 ) -> dict:
     """Truy hồi ngữ cảnh hợp nhất: line anchor + FTS5 + RWR + Flow + Blast Radius + Session dedup."""
+    if mode not in ("keyword", "semantic", "hybrid"):
+        raise ValueError(f"Chế độ tìm kiếm không hợp lệ: {mode}")
     source = source or SourcePolicy(root, store.last_exclude())
     is_stale, stale_banner = _stale_status(store, root, sources_dir, out_dir)
     anchors = extract_line_anchors(query)
     anchor_ids = _resolve_anchor_seeds(store, anchors, source)
-    search_hits = _search_candidates(store, query, source)
+    search_hits = _search_candidates(store, query, source) if mode != "semantic" else []
     search_ids = [nid for nid, _ in search_hits]
+    vector_ids: list[str] = []
+    vector_weight = 1.0
+    if mode != "keyword":
+        from nexgraph_engine.analysis.semantic_search.search import semantic_rank_ids
+        if data_dir is None:
+            raise ValueError("Thiếu thư mục dữ liệu engine cho tìm kiếm ngữ nghĩa")
+        vector_ids, vector_weight = semantic_rank_ids(
+            store, root, query, data_dir=Path(data_dir), source=source, limit=20)
 
-    if not anchor_ids and not search_ids:
+    if not anchor_ids and not search_ids and not vector_ids:
         if not has_words(query):
             raise ValueError("Câu hỏi không có từ nào tìm được")
         return ModelGraph(store, root, source=source).filter({
@@ -402,6 +425,7 @@ def explore(
 
     top_seed_ids, flows, ranked = _gather_ranked_candidates(
         store, anchor_ids, search_ids, dict(search_hits), use_rwr=use_rwr, source=source,
+        vector_ids=vector_ids, vector_weight=vector_weight, mode=mode,
     )
     q_lower = query.lower()
     items, pointers, deduped, tokens_used, chars_used, truncated = _pack_explore_budget(

@@ -17,15 +17,26 @@ import argparse
 from contextlib import closing
 import json
 import math
+import os
 from pathlib import Path
 import random
 import shutil
 import tempfile
 import threading
+import time
 from typing import Any
 
 from nexgraph_engine.analysis.query.context import build_context
 from nexgraph_engine.analysis.query.explore import clear_session, explore
+from nexgraph_engine.analysis.query.contracts import search_json
+from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, model_dir_for, model_status, models_root
+from nexgraph_engine.analysis.semantic_search.encoder import get_encoder
+from nexgraph_engine.analysis.semantic_search.index import (
+    embed_project,
+    open_vectors_db,
+    set_config,
+    vectors_db_path,
+)
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.pipeline.legacy_indexer import Indexer
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -278,10 +289,147 @@ def evaluate_dataset(
     }
 
 
+def evaluate_semantic_dataset(
+    dataset_path: Path = DEFAULT_DATASET,
+    *,
+    strategies: tuple[str, ...] = ("keyword", "hybrid"),
+    k: int = 10,
+    seed: int = 42,
+    n_resamples: int = 2000,
+    models_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Đánh giá keyword/semantic/hybrid trên các dự án thật được khai báo trong dataset (`projects`).
+
+    Mỗi dự án được chép vào thư mục tạm, lập chỉ mục rồi nhúng model thật (nếu có chiến lược không phải keyword).
+    ``root_env`` của từng dự án đọc đường dẫn từ biến môi trường để không đưa đường dẫn cá nhân vào repo.
+    """
+    if not strategies or any(strategy not in ("keyword", "semantic", "hybrid") for strategy in strategies):
+        raise ValueError(f"Chiến lược tìm kiếm không hợp lệ: {strategies}")
+    raw = json.loads(dataset_path.read_text(encoding="utf-8"))
+    queries = raw["queries"]
+    projects = raw["projects"]
+    saved_env = os.environ.get("NEXGRAPH_EMBEDDING_MODELS_DIR")
+    if models_dir is not None:
+        os.environ["NEXGRAPH_EMBEDDING_MODELS_DIR"] = str(models_dir)
+    need_model = any(strategy != "keyword" for strategy in strategies)
+    try:
+        if need_model and not model_status(DEFAULT_MODEL, models_root())["installed"]:
+            raise ValueError(
+                f"Chưa tải model {DEFAULT_MODEL.id} tại {models_root()}; hãy tải model hoặc truyền --models-dir"
+            )
+        used = {query["project"] for query in queries}
+        with tempfile.TemporaryDirectory(prefix="nexgraph-semantic-eval-") as tmp:
+            tmp_path = Path(tmp)
+            data_dir = tmp_path / "data"
+            prepared: dict[str, dict[str, Any]] = {}
+            for project in projects:
+                if project["id"] not in used:
+                    continue
+                env_name = project.get("root_env")
+                raw_root = os.environ.get(env_name, "") if env_name else str(project.get("root", ""))
+                if not raw_root:
+                    raise ValueError(f"Thiếu biến môi trường {env_name} cho dự án {project['id']}")
+                source = Path(raw_root).expanduser().resolve()
+                if not source.is_dir():
+                    raise ValueError(f"Không thấy thư mục dự án {project['id']}: {source}")
+                dest = tmp_path / "projects" / project["id"]
+                shutil.copytree(source, dest, ignore=shutil.ignore_patterns(
+                    ".git", ".nexgraph", "node_modules", ".venv", "__pycache__", ".dart_tool", "build", "dist"))
+                graph_db = dest / ".nexgraph" / "graph.db"
+                graph_db.parent.mkdir(parents=True, exist_ok=True)
+                with closing(open_graph_db(graph_db)) as conn:
+                    store = GraphStore(conn)
+                    store.init_project(dest.name, has_git=False)
+                    result = Indexer(store, dest, on_progress=lambda _ev: None, cancel=threading.Event(), workers=1).run()
+                    if result.state != "hoan_tat":
+                        raise RuntimeError(f"Không lập chỉ mục được dự án {project['id']}: {result.state}")
+                    pid = store.project_id() or ""
+                vectors = vectors_db_path(data_dir, pid)
+                embed_seconds = 0.0
+                if need_model:
+                    with closing(open_vectors_db(vectors, create=True)) as vconn:
+                        set_config(vconn, "bat", "1")
+                        set_config(vconn, "mo_hinh", DEFAULT_MODEL.id)
+                        vconn.commit()
+                    encoder = get_encoder(DEFAULT_MODEL, model_dir_for(DEFAULT_MODEL, models_root()))
+                    started = time.perf_counter()
+                    embedded = embed_project(graph_db, dest, vectors, encoder, DEFAULT_MODEL)
+                    embed_seconds = round(time.perf_counter() - started, 3)
+                else:
+                    embedded = {"total": 0, "embedded": 0}
+                prepared[project["id"]] = {
+                    "root": dest, "graph_db": graph_db, "project_id": pid, "vectors": vectors,
+                    "embed_seconds": embed_seconds, "indexed_nodes": embedded["total"],
+                    "embedded": embedded["embedded"],
+                }
+            per_strategy: dict[str, list[dict[str, Any]]] = {strategy: [] for strategy in strategies}
+            for query in queries:
+                project = prepared[query["project"]]
+                with closing(open_graph_db(project["graph_db"], read_only=True)) as conn:
+                    store = GraphStore(conn)
+                    for strategy in strategies:
+                        hits = search_json(store, query["query"], None, k, mode=strategy,
+                                           data_dir=data_dir, project_id=project["project_id"],
+                                           any_terms=(strategy == "keyword"))
+                        ret_files, ret_syms = _extract_rankings({"items": hits})
+                        exp_files = set(query["expected_files"])
+                        exp_syms = set(query.get("expected_symbols") or [])
+                        per_strategy[strategy].append({
+                            "id": query["id"], "project": query["project"], "split": query.get("split", "all"),
+                            "query_type": query.get("query_type", "semantic"),
+                            "file_recall": recall_at_k(ret_files, exp_files, k),
+                            "file_precision": precision_at_k(ret_files, exp_files, k),
+                            "file_mrr": reciprocal_rank(ret_files, exp_files),
+                            "file_ndcg": ndcg_at_k(ret_files, exp_files, k),
+                            "symbol_recall": recall_at_k(ret_syms, exp_syms, k),
+                            "symbol_precision": precision_at_k(ret_syms, exp_syms, k),
+                            "symbol_mrr": reciprocal_rank(ret_syms, exp_syms),
+                            "symbol_ndcg": ndcg_at_k(ret_syms, exp_syms, k),
+                        })
+
+        def _agg(rows: list[dict[str, Any]]) -> dict[str, float]:
+            if not rows:
+                return {}
+            keys = ("file_recall", "file_precision", "file_mrr", "file_ndcg",
+                    "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg")
+            return {key: round(sum(row[key] for row in rows) / len(rows), 4) for key in keys}
+
+        summary: dict[str, Any] = {}
+        for strategy, rows in per_strategy.items():
+            summary[strategy] = {
+                "overall": _agg(rows),
+                "by_split": {sp: _agg([r for r in rows if r["split"] == sp]) for sp in ("dev", "holdout")
+                             if any(r["split"] == sp for r in rows)},
+                "by_project": {proj: _agg([r for r in rows if r["project"] == proj]) for proj in prepared
+                               if any(r["project"] == proj for r in rows)},
+            }
+        comparison: dict[str, Any] = {}
+        if len(strategies) >= 2:
+            base_rows, cand_rows = per_strategy[strategies[0]], per_strategy[strategies[1]]
+            for metric in ("file_recall", "file_precision", "file_mrr", "file_ndcg",
+                           "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg"):
+                comparison[metric] = paired_bootstrap_pvalue(
+                    [row[metric] for row in base_rows], [row[metric] for row in cand_rows],
+                    n_resamples=n_resamples, seed=seed)
+        return {
+            "dataset": dataset_path.name, "k": k, "query_count": len(queries),
+            "strategies": summary, "comparison": comparison, "per_query": per_strategy,
+            "projects": {pid: {key: (str(value) if isinstance(value, Path) else value)
+                                for key, value in info.items() if key != "vectors"}
+                         for pid, info in prepared.items()},
+        }
+    finally:
+        if models_dir is not None:
+            if saved_env is None:
+                os.environ.pop("NEXGRAPH_EMBEDDING_MODELS_DIR", None)
+            else:
+                os.environ["NEXGRAPH_EMBEDDING_MODELS_DIR"] = saved_env
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Đánh giá hồi quy truy hồi NexGraph (W1.1)")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
-    parser.add_argument("--strategy", choices=("baseline", "explore"), default=None)
+    parser.add_argument("--strategy", default=None)
     parser.add_argument("--compare", nargs=2, metavar=("BASE", "CAND"), default=None)
     parser.add_argument("--split", choices=("all", "dev", "holdout"), default="all")
     parser.add_argument("--k", type=int, default=5)
@@ -289,23 +437,36 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resamples", type=int, default=2000)
     parser.add_argument("--json", dest="as_json", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--models-dir", type=Path, default=None,
+                        help="Thư mục chứa model embedding (mặc định NEXGRAPH_EMBEDDING_MODELS_DIR)")
     args = parser.parse_args(argv)
 
-    if args.compare:
-        strategies = (args.compare[0], args.compare[1])
-    elif args.strategy:
-        strategies = (args.strategy,)
+    raw = json.loads(args.dataset.read_text(encoding="utf-8"))
+    if "projects" in raw:
+        if args.compare:
+            strategies = (args.compare[0], args.compare[1])
+        elif args.strategy:
+            strategies = (args.strategy,)
+        else:
+            strategies = ("keyword", "hybrid")
+        report = evaluate_semantic_dataset(
+            args.dataset, strategies=strategies, k=args.k, seed=args.seed,
+            n_resamples=args.resamples, models_dir=args.models_dir)
     else:
-        strategies = ("baseline", "explore")
-
-    report = evaluate_dataset(
-        args.dataset,
-        strategies=strategies,
-        split=args.split,
-        k=args.k,
-        seed=args.seed,
-        n_resamples=args.resamples,
-    )
+        if args.compare:
+            strategies = (args.compare[0], args.compare[1])
+        elif args.strategy:
+            strategies = (args.strategy,)
+        else:
+            strategies = ("baseline", "explore")
+        report = evaluate_dataset(
+            args.dataset,
+            strategies=strategies,
+            split=args.split,
+            k=args.k,
+            seed=args.seed,
+            n_resamples=args.resamples,
+        )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -313,13 +474,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.as_json:
         print(json.dumps({k: v for k, v in report.items() if k != "per_query"}, ensure_ascii=False, indent=2))
     else:
-        print(f"Dataset: {report['dataset']} (queries={report['query_count']}, split={report['split']}, k={report['k']})")
+        print(f"Dataset: {report['dataset']} (queries={report['query_count']}, split={report.get('split', 'all')}, k={report['k']})")
+        for pid, info in report.get("projects", {}).items():
+            print(f"  [project {pid}] nodes={info['indexed_nodes']} embedded={info['embedded']} embed_seconds={info['embed_seconds']}")
         for name, data in report["strategies"].items():
             ov = data["overall"]
             print(
-                f"  [{name}] file R@{args.k}={ov['file_recall']:.3f} P@{args.k}={ov['file_precision']:.3f} "
-                f"MRR={ov['file_mrr']:.3f} NDCG@{args.k}={ov['file_ndcg']:.3f} | "
-                f"sym R@{args.k}={ov['symbol_recall']:.3f} NDCG@{args.k}={ov['symbol_ndcg']:.3f}"
+                f"  [{name}] file R@{report['k']}={ov['file_recall']:.3f} P@{report['k']}={ov['file_precision']:.3f} "
+                f"MRR={ov['file_mrr']:.3f} NDCG@{report['k']}={ov['file_ndcg']:.3f} | "
+                f"sym R@{report['k']}={ov['symbol_recall']:.3f} NDCG@{report['k']}={ov['symbol_ndcg']:.3f}"
             )
         if report["comparison"]:
             print("Paired bootstrap (cand - base):")

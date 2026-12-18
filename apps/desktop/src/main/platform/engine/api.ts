@@ -77,6 +77,7 @@ import type {
   StudyStageStatus
 } from '@nexgraph/contracts/m4-views'
 import type { EngineHandle } from './launcher'
+import type { SemanticSearchMode, SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
 
 /** Payload thô từ endpoint `/v1/projects/{id}/git/hotspots` của Engine (M4). */
 export interface EngineGitHotspotsPayload {
@@ -247,11 +248,32 @@ export class EngineApi {
       throw error
     }
   }
-  search(pid: string, q: string, o?: { kinds?: string[]; limit?: number }): Promise<SearchHit[]> {
+  search(pid: string, q: string, o?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode }): Promise<SearchHit[]> {
     const p = new URLSearchParams({ q })
     if (o?.kinds?.length) p.set('kinds', o.kinds.join(','))
     if (o?.limit !== undefined) p.set('limit', String(o.limit))
+    if (o?.mode && o.mode !== 'keyword') p.set('mode', o.mode)
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/search?${p}`)
+  }
+  semanticSearchStatus(pid: string): Promise<SemanticSearchStatus> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/semantic-search`, undefined, AbortSignal.timeout(15_000))
+  }
+  semanticSearchConfigure(pid: string, enabled: boolean, weight?: number): Promise<SemanticSearchStatus> {
+    return this.request('PUT', `/v1/projects/${encodeURIComponent(pid)}/semantic-search`,
+      weight === undefined ? { enabled } : { enabled, weight }, AbortSignal.timeout(15_000))
+  }
+  semanticSearchStartIndex(pid: string, force = false): Promise<SemanticSearchStatus> {
+    const q = force ? '?force=true' : ''
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/index${q}`, undefined, AbortSignal.timeout(15_000))
+  }
+  semanticSearchCancelIndex(pid: string): Promise<SemanticSearchStatus> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/index/cancel`, undefined, AbortSignal.timeout(15_000))
+  }
+  semanticSearchStartDownload(pid: string): Promise<SemanticSearchStatus> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/download`, undefined, AbortSignal.timeout(15_000))
+  }
+  semanticSearchCancelDownload(pid: string): Promise<SemanticSearchStatus> {
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/download/cancel`, undefined, AbortSignal.timeout(15_000))
   }
   architecture(pid: string, parent?: string): Promise<ArchView> {
     const qs = parent ? `?${new URLSearchParams({ parent })}` : ''

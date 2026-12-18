@@ -1,6 +1,7 @@
 import type { EngineStatus } from './engine-status'
 import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration-types'
 import type { DetectedAgent } from './runtime-agents'
+import type { SemanticSearchMode, SemanticSearchStatus } from './semantic-search-types'
 import type {
   AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, CustomProvider, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
@@ -261,7 +262,7 @@ export interface NexGraphApi {
     neighbors(projectId: string, q: NeighborQuery): Promise<Neighborhood>
     node(projectId: string, id: string): Promise<GraphNode>
     code(projectId: string, file: string, start?: number, end?: number): Promise<CodeSlice>
-    search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number }): Promise<SearchHit[]>
+    search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode }): Promise<SearchHit[]>
     architecture(projectId: string, parent?: string): Promise<ArchView>
     archEvidence(projectId: string, from: string, to: string, limit?: number): Promise<ArchEvidence[]>
     archPattern(projectId: string, lang?: 'vi' | 'en'): Promise<ArchPattern>
@@ -668,6 +669,17 @@ export interface NexGraphApi {
   integrations: {
     /** `opts.refresh` bỏ qua cache ngắn 30 s (nút "Dò lại" hoặc sau khi nối). */
     detectAgents(projectId: string, opts?: { refresh?: boolean }): Promise<DetectedAgent[]>
+  }
+  /** Tìm kiếm ngữ nghĩa cục bộ opt-in theo dự án (H2): trạng thái, bật/tắt, tải model, nhúng nền. */
+  semanticSearch: {
+    status(projectId: string): Promise<SemanticSearchStatus>
+    configure(projectId: string, enabled: boolean, weight?: number): Promise<SemanticSearchStatus>
+    startIndex(projectId: string, force?: boolean): Promise<SemanticSearchStatus>
+    cancelIndex(projectId: string): Promise<SemanticSearchStatus>
+    startDownload(projectId: string): Promise<SemanticSearchStatus>
+    cancelDownload(projectId: string): Promise<SemanticSearchStatus>
+    /** Phát khi cấu hình/tải model thay đổi (để SearchPanel/IndexOptionsDialog cập nhật). */
+    onChanged(cb: (projectId: string) => void): () => void
   }
   /** Theo dõi thư mục project; sự thay đổi làm main gọi refresh và engine phát `changes_updated`. */
   watch: {

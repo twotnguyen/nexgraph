@@ -88,3 +88,26 @@ def test_eval_retrieval_end_to_end_on_holdout():
         assert 0.0 <= ov["symbol_mrr"] <= 1.0
     assert "file_ndcg" in report["comparison"]
     assert 0.0 <= report["comparison"]["file_ndcg"]["p_value"] <= 1.0
+
+
+def test_semantic_project_dataset_keyword_only(tmp_path):
+    """H2: dataset dạng `projects` (dự án thật/bản sao) chạy được keyword mà không cần model; metric file đúng."""
+    mod = _load_eval_module()
+    dataset = tmp_path / "semantic.json"
+    dataset.write_text(json.dumps({
+        "version": "semantic-1",
+        "projects": [{"id": "bookstore", "root": str(REPO_ROOT / "engine/tests/fixtures/bookstore_app")}],
+        "queries": [
+            {"id": "q1", "project": "bookstore", "split": "dev", "query_type": "semantic",
+             "query": "AuthService login", "expected_files": ["lib/services/auth_service.dart"], "expected_symbols": []},
+            {"id": "q2", "project": "bookstore", "split": "holdout", "query_type": "semantic",
+             "query": "router initialLocation", "expected_files": ["lib/router.dart"], "expected_symbols": []},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    report = mod.evaluate_semantic_dataset(dataset, strategies=("keyword",), k=5, n_resamples=50)
+    assert report["query_count"] == 2 and report["k"] == 5
+    keyword = report["strategies"]["keyword"]
+    assert keyword["overall"]["file_recall"] == 1.0
+    assert keyword["by_split"]["dev"]["file_recall"] == 1.0
+    assert report["comparison"] == {}
+    assert report["projects"]["bookstore"]["embed_seconds"] == 0.0

@@ -80,6 +80,28 @@ describe('EngineApi: search, architecture, scan', () => {
     expect(await api.search('p1', 'nope')).toEqual([])
   })
 
+  it('search gửi mode semantic/hybrid, bỏ trống với keyword', async () => {
+    const semantic = (await api.search('p1', 'thanh toán', { mode: 'semantic' })) as unknown as { query: Record<string, string> }[]
+    expect(semantic[0].query).toEqual({ q: 'thanh toán', mode: 'semantic' })
+    const hybrid = (await api.search('p1', 'thanh toán', { limit: 5, mode: 'hybrid' })) as unknown as { query: Record<string, string> }[]
+    expect(hybrid[0].query).toEqual({ q: 'thanh toán', limit: '5', mode: 'hybrid' })
+    const keyword = (await api.search('p1', 'thanh toán', { mode: 'keyword' })) as unknown as { query: Record<string, string> }[]
+    expect(keyword[0].query).toEqual({ q: 'thanh toán' })
+  })
+
+  it('semantic-search: trạng thái, cấu hình, tải model, nhúng và huỷ gọi đúng đường dẫn', async () => {
+    expect(await api.semanticSearchStatus('p1')).toMatchObject({ method: 'GET', path: '/v1/projects/p1/semantic-search' })
+    expect(await api.semanticSearchConfigure('p1', true, 1.5)).toMatchObject({
+      method: 'PUT', path: '/v1/projects/p1/semantic-search', body: { enabled: true, weight: 1.5 }
+    })
+    expect(await api.semanticSearchConfigure('p1', false)).toMatchObject({ body: { enabled: false } })
+    expect(await api.semanticSearchStartIndex('p1')).toMatchObject({ method: 'POST', path: '/v1/projects/p1/semantic-search/index' })
+    expect(await api.semanticSearchStartIndex('p1', true)).toMatchObject({ query: { force: 'true' } })
+    expect(await api.semanticSearchCancelIndex('p1')).toMatchObject({ method: 'POST', path: '/v1/projects/p1/semantic-search/index/cancel' })
+    expect(await api.semanticSearchStartDownload('p1')).toMatchObject({ method: 'POST', path: '/v1/projects/p1/semantic-search/download' })
+    expect(await api.semanticSearchCancelDownload('p1')).toMatchObject({ method: 'POST', path: '/v1/projects/p1/semantic-search/download/cancel' })
+  })
+
   it('search surfaces bad_param from the engine', async () => {
     const err = await api.search('p1', '"').catch((e) => e)
     expect(err).toBeInstanceOf(EngineApiError)

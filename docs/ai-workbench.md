@@ -86,6 +86,12 @@ Nex có thể tìm kiếm web (mặc định qua Exa) hoặc mở URL để tra 
 - **Vòng context (`ContextRing`):** Hiển thị tỷ lệ đầy của cửa sổ ngữ cảnh theo từng bước (chuyển vàng từ 75%, đỏ từ 90%, rê chuột xem `x / y token (z%)`). Số liệu lấy từ sự kiện SSE `session.step.ended` (`input + output + reasoning + cache.read + cache.write`) và khi mở lại phiên cũ đọc từ tin nhắn `assistant` gần nhất (`GET /api/session/:id/message?type=assistant&order=desc&limit=1`), chia cho `model.limit.context` trả về từ `GET /api/model` — không dùng tổng tích luỹ cả phiên.
 - **Tin nhắn đã lưu (`/saved`):** Lưu tối đa 50 mẫu câu hỏi trên máy (khoá `nexgraph.agent.savedPrompts`), dùng chung giữa các dự án.
 
+### 3.1. Tìm kiếm ngữ nghĩa cục bộ (H2, opt-in) cho Nex/MCP
+
+- Các tool đọc nhận tham số `mode: "keyword" | "semantic" | "hybrid"`, **mặc định `keyword`** để giữ nguyên hợp đồng cũ: `search`, `find`, `get_context`, `nexgraph_explore`. Khi dự án chưa bật hoặc chưa tải model, `mode` ngữ nghĩa trả lỗi tool rõ ràng (`semantic_disabled`); `mode` mặc định không bao giờ tự đổi sang ngữ nghĩa.
+- Muốn Nex dùng ngữ nghĩa: bật **Tìm kiếm ngữ nghĩa cục bộ** trong Cài đặt dự án, tải model (MIT, ~129 MiB, kiểm SHA-256), chờ nhúng xong; sau đó gọi `nexgraph_explore(query=..., mode="hybrid")` hoặc `get_context(question=..., mode="semantic")`. Kết quả hybrid xếp hạng RRF giữa FTS5 và cosine vector; mục có `reasons` chứa `vector`. Engine hoàn toàn cục bộ (ONNX CPU), không gọi mạng sau khi tải model.
+- Tắt mặc định theo dự án; vector lưu ở `<engine-data>/semantic/<projectId>.db`, chỉ nhúng lại nút đổi hash sau refresh; tắt tính năng thì không dùng vector nữa và bộ chọn trong SearchPanel quay về **Từ khoá**. Chi tiết kiến trúc: [`architecture.md`](architecture.md) mục 3.1; dữ liệu: [`data-model.md`](data-model.md) mục 4.
+
 ## 4. Lịch sử phiên, tiếp tục sau khởi động lại và tách nhánh
 
 - **Kho JSONL riêng + ánh xạ `ocId`:** `SessionStore` ghi lịch sử hội thoại theo định dạng JSONL riêng của NexGraph (`NexGraphSessionLog`) dưới `<engine-data>/agent/sessions/<scopeId>/` (`index.json` + `_<id>.jsonl`), tách biệt theo SHA-256 của `(projectId, realRoot, provider, baseUrl, account)`. Mỗi phiên lưu kèm mã `ocId` trỏ tới phiên bền vững trong CSDL SQLite `$XDG_DATA_HOME/opencode/opencode.db` của sidecar.

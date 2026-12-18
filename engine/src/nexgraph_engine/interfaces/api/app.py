@@ -27,6 +27,7 @@ from nexgraph_engine.interfaces.api import routes_memory
 from nexgraph_engine.interfaces.api import routes_global
 from nexgraph_engine.interfaces.api import routes_prs
 from nexgraph_engine.interfaces.api import routes_semantic
+from nexgraph_engine.interfaces.api import routes_semantic_search
 from nexgraph_engine.interfaces.api import routes_db
 from nexgraph_engine.interfaces.api import routes_advisor
 from nexgraph_engine.interfaces.api import routes_api_catalog
@@ -144,6 +145,7 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app.include_router(routes_global.router)
     app.include_router(routes_prs.router)
     app.include_router(routes_semantic.router)
+    app.include_router(routes_semantic_search.router)
     app.include_router(routes_db.router)
     app.include_router(routes_advisor.router)
     app.include_router(routes_verify.router)

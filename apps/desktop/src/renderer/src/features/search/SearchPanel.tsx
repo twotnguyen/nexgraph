@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AskResult, GraphEdge, GraphNode, NodeKind, SearchHit } from '@nexgraph/contracts/graph-types'
+import type { SemanticSearchMode, SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { vi, tr } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
@@ -54,20 +55,48 @@ function NodeButton({ node, onOpen, onOpenCode }: { node: GraphNode; onOpen: (n:
   )
 }
 
-type SymbolResponse = { projectId: string; query: string; kindsKey: string; revision: number; hits: SearchHit[] | null; error: Message | null }
+type SymbolResponse = { projectId: string; query: string; kindsKey: string; mode: SemanticSearchMode; revision: number; hits: SearchHit[] | null; error: Message | null }
 
 function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
   const [text, setText] = useState('')
   const [selectedKinds, setSelectedKinds] = useState<NodeKind[]>([])
+  const [searchMode, setSearchMode] = useState<SemanticSearchMode>('keyword')
+  const [semantic, setSemantic] = useState<SemanticSearchStatus | null>(null)
   const draft = text.trim()
   const query = useDebounced(draft, DEBOUNCE_MS)
   const kindsKey = selectedKinds.join(',')
   const [response, setResponse] = useState<SymbolResponse | null>(null)
   const [retry, setRetry] = useState(0)
-  const shown = response?.query === draft && response.kindsKey === kindsKey && response.projectId === projectId && response.revision === revision ? response : null
+  const semanticReady = !!semantic?.available
+  const shown = response?.query === draft && response.kindsKey === kindsKey && response.mode === searchMode
+    && response.projectId === projectId && response.revision === revision ? response : null
   const hits = shown?.hits
   const error = shown?.error
   const loading = !!draft && !shown
+
+  useEffect(() => {
+    let alive = true
+    const load = (): void => {
+      window.nexgraph.semanticSearch.status(projectId)
+        .then((status) => { if (alive) setSemantic(status) })
+        .catch(() => { if (alive) setSemantic(null) })
+    }
+    load()
+    const off = window.nexgraph.semanticSearch.onChanged((pid) => { if (pid === projectId) load() })
+    return () => { alive = false; off() }
+  }, [projectId])
+
+  useEffect(() => {
+    if (!semanticReady && searchMode !== 'keyword') setSearchMode('keyword')
+  }, [semanticReady, searchMode])
+
+  useEffect(() => {
+    if (!semantic || !semantic.enabled || semantic.available) return
+    const timer = setInterval(() => {
+      window.nexgraph.semanticSearch.status(projectId).then(setSemantic).catch(() => {})
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [projectId, semantic])
 
   const toggleKind = (kind: NodeKind) => {
     setSelectedKinds((prev) => (prev.includes(kind) ? prev.filter((item) => item !== kind) : [...prev, kind]))
@@ -81,15 +110,17 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
       return
     }
     const kinds = kindsKey ? kindsKey.split(',') : undefined
-    const opts = kinds ? { limit: LIMIT, kinds } : { limit: LIMIT }
+    const opts: { limit: number; kinds?: NodeKind[]; mode?: SemanticSearchMode } = { limit: LIMIT }
+    if (kinds) opts.kinds = selectedKinds
+    if (searchMode !== 'keyword') opts.mode = searchMode
     window.nexgraph.graph
       .search(projectId, query, opts)
-      .then((r) => alive && setResponse({ projectId, query, kindsKey, revision, hits: r, error: null }))
+      .then((r) => alive && setResponse({ projectId, query, kindsKey, mode: searchMode, revision, hits: r, error: null }))
       .catch((err: unknown) => {
-        if (alive) setResponse({ projectId, query, kindsKey, revision, hits: null, error: errorMsg(err) })
+        if (alive) setResponse({ projectId, query, kindsKey, mode: searchMode, revision, hits: null, error: errorMsg(err) })
       })
     return () => { alive = false }
-  }, [projectId, query, kindsKey, retry, revision])
+  }, [projectId, query, kindsKey, retry, revision, searchMode, selectedKinds])
 
   return (
     <>
@@ -107,6 +138,23 @@ function SymbolSearch({ projectId, revision = 0, onOpen, onOpenCode }: Props) {
         }}
         autoFocus
       />
+      <div className="segmented search-mode-switch" role="radiogroup" aria-label={vi.search.searchModesLabel}>
+        {(['keyword', 'semantic', 'hybrid'] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="radio"
+            aria-checked={searchMode === m}
+            className={searchMode === m ? 'active' : undefined}
+            disabled={(m === 'semantic' || m === 'hybrid') && !semanticReady}
+            title={(m === 'semantic' || m === 'hybrid') && !semanticReady ? vi.search.semanticHint : undefined}
+            onClick={() => setSearchMode(m)}
+          >
+            {m === 'keyword' ? vi.search.modeKeyword : m === 'semantic' ? vi.search.modeSemantic : vi.search.modeHybrid}
+          </button>
+        ))}
+      </div>
+      {!semanticReady && <p className="muted small search-semantic-hint">{vi.search.semanticHint}</p>}
       <div className="search-kind-chips" role="group" aria-label={tr('Lọc theo loại nút')}>
         {selectedKinds.length > 0 && (
           <button type="button" className="search-chip" onClick={() => setSelectedKinds([])}>

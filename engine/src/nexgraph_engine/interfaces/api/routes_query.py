@@ -35,6 +35,7 @@ class ContextBody(BaseModel):
     session_id: str | None = None
     include_blast_radius: bool = False
     use_rwr: bool = True
+    mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
 
 
 class ExploreBody(BaseModel):
@@ -43,6 +44,7 @@ class ExploreBody(BaseModel):
     session_id: str | None = None
     include_blast_radius: bool = False
     format: Literal["json", "markdown"] = "markdown"
+    mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
 
 
 class AffectedBody(BaseModel):
@@ -118,6 +120,8 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                 use_rwr=body.use_rwr,
                 sources_dir=sources_root(request.app.state.services.data_dir, project_id),
                 redact_documents=for_model(request),
+                mode=body.mode,
+                data_dir=request.app.state.services.data_dir,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
@@ -146,6 +150,8 @@ def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
                 include_blast_radius=body.include_blast_radius,
                 sources_dir=sources_root(request.app.state.services.data_dir, project_id),
                 redact_documents=for_model(request),
+                mode=body.mode,
+                data_dir=request.app.state.services.data_dir,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc

@@ -380,6 +380,15 @@ const api: NexGraphApi = {
   integrations: {
     detectAgents: (pid, opts) => call('integrations:detect-agents', pid, opts)
   },
+  semanticSearch: {
+    status: (pid) => call('semantic-search:status', pid),
+    configure: (pid, enabled, weight) => call('semantic-search:configure', pid, enabled, weight),
+    startIndex: (pid, force) => call('semantic-search:start-index', pid, force),
+    cancelIndex: (pid) => call('semantic-search:cancel-index', pid),
+    startDownload: (pid) => call('semantic-search:start-download', pid),
+    cancelDownload: (pid) => call('semantic-search:cancel-download', pid),
+    onChanged: (cb) => subscribe<string>('semantic-search:changed', cb)
+  },
   watch: {
     start: (pid) => call('watch:start', pid),
     stop: (pid) => call('watch:stop', pid),

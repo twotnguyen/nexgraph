@@ -36,16 +36,34 @@ def rrf(lists: dict[str, list[str]], weights: dict[str, float], k: int = 60) -> 
 
 def build_context(store: GraphStore, root: Path, question: str, budget: int = 4000, *,
                   source: SourcePolicy | None = None, sources_dir: Path | None = None,
-                  redact_documents: bool = False) -> dict:
+                  redact_documents: bool = False, mode: str = "keyword",
+                  data_dir: Path | None = None) -> dict:
+    if mode not in ("keyword", "semantic", "hybrid"):
+        raise ValueError(f"Chế độ tìm kiếm không hợp lệ: {mode}")
     source = source or SourcePolicy(root, store.last_exclude())
-    hits = [n for n, _ in search(store.conn, question, limit=20, any_terms=True)
-            if n.file is None or source.allows(n.file)]
-    if not hits:
+    keyword_hits = ([n for n, _ in search(store.conn, question, limit=20, any_terms=True)
+                     if n.file is None or source.allows(n.file)] if mode != "semantic" else [])
+    vector_ids: list[str] = []
+    vector_weight = 1.0
+    if mode != "keyword":
+        from nexgraph_engine.analysis.semantic_search.search import semantic_rank_ids
+        if data_dir is None:
+            raise ValueError("Thiếu thư mục dữ liệu engine cho tìm kiếm ngữ nghĩa")
+        vector_ids, vector_weight = semantic_rank_ids(
+            store, root, question, data_dir=Path(data_dir), source=source, limit=20)
+    if not keyword_hits and not vector_ids:
         if not has_words(question):  # "???" vẫn là lỗi tham số; câu có từ thì gợi ý cách hỏi
             raise ValueError("Câu hỏi không có từ nào tìm được")
         return ModelGraph(store, root, source=source).filter({
             "items": [], "flows": [], "tokens": 0, "truncated": False, "suggestion": NO_MATCH_SUGGESTION})
-    seeds = hits[:SEEDS]
+    if mode == "semantic":
+        seeds = [n for nid in vector_ids[:SEEDS] if (n := store.get_node(nid)) is not None]
+    elif mode == "hybrid":
+        prelim = rrf({"search": [n.id for n in keyword_hits], "vector": vector_ids},
+                     {"search": 1.0, "vector": vector_weight})
+        seeds = [n for nid, _score, _why in prelim[:SEEDS] if (n := store.get_node(nid)) is not None]
+    else:
+        seeds = keyword_hits[:SEEDS]
     seed_pks = [store.pk_of(n.id) for n in seeds]
     neighbor_ids: list[str] = []
     for n in seeds:
@@ -55,7 +73,8 @@ def build_context(store: GraphStore, root: Path, question: str, budget: int = 40
     top_flow = flows_for_nodes(store, seed_pks, limit=1)
     if top_flow:
         flow_ids = [s["node"]["id"] for s in flow_json(store, top_flow[0]["id"])["steps"]]
-    ranked = rrf({"search": [n.id for n in hits], "neighbors": neighbor_ids, "flow": flow_ids}, WEIGHTS)
+    ranked = rrf({"search": [n.id for n in keyword_hits], "vector": vector_ids,
+                  "neighbors": neighbor_ids, "flow": flow_ids}, {**WEIGHTS, "vector": vector_weight})
 
     q = question.lower()
     want_tests = "test" in q or "kiểm thử" in q

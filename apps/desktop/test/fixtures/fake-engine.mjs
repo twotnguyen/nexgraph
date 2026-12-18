@@ -76,6 +76,8 @@ if (mode === 'never-ready') {
     if (url.pathname === '/v1/projects') return json(200, [{ project_id: 'p1', path: '/demo', name: 'demo', is_git: false, storage: 'in_project', last_indexed_at: null, last_index_commit: null }])
     const ECHO = ['/v1/projects/p1/report', '/v1/projects/p1/tour', '/v1/projects/p1/paths', '/v1/projects/p1/impact', '/v1/projects/p1/ask',
       '/v1/projects/p1/communities', '/v1/projects/p1/export', '/v1/projects/p1/export/push',
+      '/v1/projects/p1/semantic-search', '/v1/projects/p1/semantic-search/index', '/v1/projects/p1/semantic-search/index/cancel',
+      '/v1/projects/p1/semantic-search/download', '/v1/projects/p1/semantic-search/download/cancel',
       '/v1/projects/p%201/flows', '/v1/projects/p1/flows', '/v1/projects/p1/flows/7', '/v1/projects/p1/map', '/v1/projects/p1/cycles',
       '/v1/projects/p1/database/dfd', '/v1/projects/p%201/database/dfd']
     if (ECHO.includes(url.pathname)) {

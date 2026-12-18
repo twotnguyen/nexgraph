@@ -5,6 +5,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from nexgraph_engine.core.schema.db import connect_sqlite, validate_db_path
+from nexgraph_engine.analysis.semantic_search.service import SemanticSearchService
 from nexgraph_engine.indexing.index.events import EventBus
 from nexgraph_engine.indexing.index.pipeline_state import built_with_legacy
 from nexgraph_engine.pipeline.job_manager import JobManager
@@ -30,11 +31,14 @@ class Services:
         self.jobs = JobManager(self.registry, self.bus, locks=self.locks)
         self.refresh = RefreshService(self.registry, self.bus, self.jobs, self.locks)
         self.pages = PageRebuilder(self.registry)
+        self.semantic = SemanticSearchService(self.registry, self.data_dir)
         self.jobs.on_index_done.append(self.pages.cancel)
         self.jobs.on_index_done.append(self._schedule_stale_pages_after_index)
         self.jobs.on_index_done.append(self._relink_if_member)
+        self.jobs.on_index_done.append(self._schedule_semantic_search)
         self.refresh.on_refresh_done.append(self._schedule_legacy_pages)
         self.refresh.on_refresh_done.append(self._relink_if_member)
+        self.refresh.on_refresh_done.append(self._schedule_semantic_search)
         self.llm_queues: dict = {}  # job_id → LlmQueue của job semantic đường A (W9)
         self._relink_lock = threading.Lock()  # gộp hai yêu cầu relink trùng thời điểm
 
@@ -59,6 +63,10 @@ class Services:
         out = storage_dir if storage_dir is not None else info.path / ".nexgraph"
         if built_with_legacy(info.path, out_dir=storage_dir) or is_graph_json_stale(out):
             self.pages.schedule(project_id)
+
+    def _schedule_semantic_search(self, project_id: str) -> None:
+        """Nhúng tăng dần ở nền sau index/refresh nếu dự án đã bật tìm kiếm ngữ nghĩa và có model."""
+        self.semantic.schedule_after_graph_change(project_id)
 
     @staticmethod
     def _checkpoint_wal(db_path: Path) -> None:
@@ -91,6 +99,7 @@ class Services:
         self.bus.close()
         self.pages.shutdown()
         self.jobs.shutdown()
+        self.semantic.shutdown()
         for llm_queue in list(self.llm_queues.values()):
             llm_queue.close()
         self.llm_queues.clear()

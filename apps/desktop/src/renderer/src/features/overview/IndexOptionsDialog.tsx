@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { IndexOptions, WatcherStatus, WhisperModelInfo, WhisperModelName } from '@nexgraph/contracts/graph-types'
+import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
 import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -72,6 +73,9 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
   const [scipText, setScip] = useState('')
   const [mcpText, setMcp] = useState('')
   const [dsnError, setDsnError] = useState<Message | null>(null)
+  const [semantic, setSemantic] = useState<SemanticSearchStatus | null>(null)
+  const [semanticBusy, setSemanticBusy] = useState(false)
+  const [semanticError, setSemanticError] = useState<Message | null>(null)
   useEffect(() => {
     let live = true
     // Lỗi khi dò công cụ không chặn: engine vẫn báo thiếu công cụ theo từng tệp khi index.
@@ -178,6 +182,45 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
       setWatcherBusy(false)
     }
   }
+  // H2: tìm kiếm ngữ nghĩa cục bộ — lấy trạng thái, theo dõi tiến độ nền, tải model/ bật tắt/ nhúng lại.
+  useEffect(() => {
+    let alive = true
+    const load = (): void => {
+      window.nexgraph.semanticSearch.status(projectId)
+        .then((status) => { if (alive) setSemantic(status) })
+        .catch(() => { /* engine chưa sẵn sàng: giữ trạng thái cũ */ })
+    }
+    load()
+    const off = window.nexgraph.semanticSearch.onChanged((pid) => { if (pid === projectId) load() })
+    return () => { alive = false; off() }
+  }, [projectId])
+
+  const semanticActive = !!semantic && (semantic.download.state === 'downloading' || semantic.index.state === 'running'
+    || (semantic.enabled && semantic.model.installed && semantic.index.embedded === 0 && semantic.index.state !== 'error'))
+  useEffect(() => {
+    if (!semanticActive) return
+    const timer = setInterval(() => {
+      window.nexgraph.semanticSearch.status(projectId).then(setSemantic).catch(() => {})
+    }, 500)
+    return () => clearInterval(timer)
+  }, [projectId, semanticActive])
+
+  const semanticAction = async (action: () => Promise<SemanticSearchStatus>): Promise<void> => {
+    setSemanticBusy(true)
+    setSemanticError(null)
+    try {
+      setSemantic(await action())
+    } catch (e) {
+      setSemanticError(errorMsg(e))
+    } finally {
+      setSemanticBusy(false)
+    }
+  }
+  const toggleSemantic = (): Promise<void> => semanticAction(() =>
+    window.nexgraph.semanticSearch.configure(projectId, !(semantic?.enabled ?? false)))
+  const downloadSemanticModel = (): Promise<void> => semanticAction(() => window.nexgraph.semanticSearch.startDownload(projectId))
+  const cancelSemanticDownload = (): Promise<void> => semanticAction(() => window.nexgraph.semanticSearch.cancelDownload(projectId))
+  const reindexSemantic = (force: boolean): Promise<void> => semanticAction(() => window.nexgraph.semanticSearch.startIndex(projectId, force))
   const forgetDsn = (): void => {
     window.nexgraph.indexSources.saveDsn(projectId, null).then(() => setHasDsn(false)).catch(() => {})
   }
@@ -264,6 +307,67 @@ export function IndexOptionsDialog({ projectId, unreadablePaths: initialUnreadab
           )
         })()}
         {whisperMissing && <small className="muted">{vi.overview.needWhisper}</small>}
+        {semantic && (
+          <section className="semantic-search-box" aria-label={tr('Tìm kiếm ngữ nghĩa cục bộ')}>
+            <div className="row switch-row">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={semantic.enabled}
+                aria-label={tr('Tìm kiếm ngữ nghĩa cục bộ')}
+                disabled={semanticBusy}
+                className={`switch${semantic.enabled ? ' on' : ''}`}
+                onClick={() => void toggleSemantic()}
+              ><span /></button>
+              <span>
+                {tr('Tìm kiếm ngữ nghĩa cục bộ')}{' '}
+                <small className="muted">({semantic.enabled ? tr('Đang bật') : tr('Đang tắt (mặc định)')})</small>
+              </span>
+            </div>
+            <small className="muted">
+              {semantic.model.ten} · {tr('Giấy phép {license}', { license: semantic.model.license })} · ~{Math.round(semantic.model.size_bytes / (1024 * 1024))} MB · sha256 {semantic.model.sha256.slice(0, 12)}…
+            </small>
+            {!semantic.model.installed && semantic.download.state !== 'downloading' && (
+              <div className="row">
+                <button type="button" disabled={semanticBusy} onClick={() => void downloadSemanticModel()}>
+                  {tr('Tải model ngữ nghĩa (~{mb} MB)', { mb: Math.round(semantic.model.size_bytes / (1024 * 1024)) })}
+                </button>
+              </div>
+            )}
+            {semantic.download.state === 'downloading' && (
+              <div>
+                <progress max={100} value={semantic.download.percent} aria-label={tr('Tiến độ tải model ngữ nghĩa')} />
+                <small className="muted">{tr('Đang tải {file}… {percent}%', { file: semantic.download.file ?? '', percent: Math.round(semantic.download.percent) })}</small>{' '}
+                <button type="button" onClick={() => void cancelSemanticDownload()}>{tr('Huỷ tải')}</button>
+              </div>
+            )}
+            {semantic.model.installed && <small className="ok">{tr('Đã kiểm hash SHA-256 model ngữ nghĩa.')}</small>}
+            {semantic.download.state === 'cancelled' && <small className="muted">{tr('Đã huỷ tải model.')}</small>}
+            {semantic.download.state === 'error' && semantic.download.error && (
+              <p role="alert" className="error">{tr('Lỗi tải model: {error}', { error: semantic.download.error })}</p>
+            )}
+            {semantic.enabled && (
+              <div aria-label={tr('Tiến độ nhúng ngữ nghĩa')}>
+                {semantic.index.state === 'running' && (
+                  <>
+                    <progress max={Math.max(1, semantic.index.total)} value={semantic.index.done} aria-label={tr('Tiến độ nhúng ngữ nghĩa')} />
+                    <small className="muted">{tr('Đang nhúng ngữ nghĩa {done}/{total} nút…', { done: semantic.index.done, total: semantic.index.total })}</small>
+                  </>
+                )}
+                {semantic.index.state === 'done' && (
+                  <small className="muted">{tr('Đã nhúng {embedded}/{total} nút (lần cuối: {fresh} mới, {same} giữ nguyên, {removed} đã xoá).', { embedded: semantic.index.embedded, total: semantic.index.total, fresh: semantic.index.last_embedded, same: semantic.index.last_unchanged, removed: semantic.index.last_removed })}</small>
+                )}
+                {semantic.index.state === 'error' && (
+                  <small role="alert" className="error">{tr('Nhúng ngữ nghĩa lỗi: {error}', { error: semantic.index.error ?? '' })}</small>
+                )}
+                {semantic.model.installed && semantic.index.state !== 'running' && (
+                  <button type="button" disabled={semanticBusy} onClick={() => void reindexSemantic(semantic.index.state === 'error')}>{tr('Nhúng lại')}</button>
+                )}
+              </div>
+            )}
+            {semanticError && <p role="alert" className="error">{msgText(semanticError)}</p>}
+          </section>
+        )}
         {(gwsStatus !== null || ytDlpStatus !== null) && (
           <div className="tool-status-list" role="region" aria-label={tr('Trạng thái công cụ hỗ trợ')}>
             {gwsStatus !== null && (

@@ -25,6 +25,7 @@ import { registerOverviewIpc } from './features/overview/ipc'
 import { registerProjectsIpc } from './features/projects/ipc'
 import { registerScreensIpc } from './features/screens/ipc'
 import { registerSemanticIpc } from './features/semantic/ipc'
+import { registerSemanticSearchIpc } from './features/semantic-search/ipc'
 import { registerStackIpc } from './features/stack/ipc'
 import { registerStudyIpc } from './features/study/ipc'
 import { registerWorkspaceIpc } from './features/workspace/ipc'
@@ -103,6 +104,7 @@ export function registerIpc(
   registerAdvisorIpc(ctx)
   registerExportIpc(ctx)
   registerSemanticIpc(ctx)
+  registerSemanticSearchIpc(ctx)
   registerWorkspaceIpc(ctx)
   registerOverviewIpc(ctx)
   registerApiRoutesIpc(ctx)

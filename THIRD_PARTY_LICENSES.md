@@ -369,6 +369,37 @@ SOFTWARE.
   - `engine/src/nexgraph_engine/analysis/flows/build.py` — port thuật toán duyệt BFS, công thức chấm điểm criticality luồng và bộ 25 `SECURITY_KEYWORDS` từ `code_review_graph/flows.py`. Đã sửa cho NexGraph (bỏ hệ số external calls, chỉnh lại trọng số cho lược đồ SQLite v5+).
   - `engine/src/nexgraph_engine/analysis/impact/params.py` và `engine/src/nexgraph_engine/analysis/impact/analyze.py` — kế thừa bộ trọng số cạnh (`CALLS=1.0`, `INHERITS=0.9`, `IMPLEMENTS=0.9`, `TESTED_BY=0.7`, `REFERENCES=0.6`, `IMPORTS=0.5`), hệ số suy giảm `DECAY=0.6`, `MAX_DEPTH=2`, quy tắc lan truyền ngược/xuôi và tìm kiểm thử 2-hop từ `code_review_graph/constants.py` và phân tích ảnh hưởng của `code-review-graph`. Đã sửa cho lược đồ SQLite của NexGraph.
 
+## multilingual-e5-small (model embedding tìm kiếm ngữ nghĩa theo yêu cầu)
+
+- Nguồn gốc: https://huggingface.co/intfloat/multilingual-e5-small — model đa ngôn ngữ 384 chiều, giấy phép **MIT** (xác nhận `license: mit` trên trang model gốc ngày 2026-12-18).
+- Bản ONNX INT8: https://huggingface.co/Xenova/multilingual-e5-small — bản chuyển ONNX/INT8 của cùng trọng số, revision ghim `761b726dd34fb83930e26aab4e9ac3899aa1fa78`; kế thừa giấy phép MIT của model gốc.
+- Tệp và SHA-256 ghim trong `engine/src/nexgraph_engine/analysis/semantic_search/catalog.py`: `model.onnx` (từ `onnx/model_quantized.onnx`, 118.308.185 byte, `f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`), `tokenizer.json` (17.082.730 byte, `0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39`), `config.json` (658 byte, `cb99455288675345e1a4f411438d5d0adbba5fbd3a67ea4fb03c015433b996c1`). Tổng ~129 MiB < 150 MB.
+- Dùng ở: tìm kiếm ngữ nghĩa cục bộ opt-in (H2) — tải khi người dùng bấm trong Cài đặt dự án, kiểm SHA-256, lưu tại `<engine data>/models/embeddings/multilingual-e5-small/`; **không đóng gói sẵn** trong bộ cài. Engine chạy bằng `onnxruntime` (MIT, Microsoft) và `tokenizers` (Apache-2.0, Hugging Face) đóng kèm engine.
+
+```text
+MIT License
+
+Copyright (c) 2022 Beijing Academy of Artificial Intelligence (BAAI)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## CodeRAG
 
 - Nguồn: https://github.com/galacticsurfer/coderag

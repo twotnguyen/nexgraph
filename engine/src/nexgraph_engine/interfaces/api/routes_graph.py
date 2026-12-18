@@ -98,7 +98,10 @@ def code(project_id: str, request: Request, file: str = Query(...), start: int |
 
 @router.get("/search")
 def search_nodes(project_id: str, request: Request, q: str = Query(...), kinds: str | None = None,
-                 limit: int = Query(20, ge=1, le=100)) -> list[dict]:
+                 limit: int = Query(20, ge=1, le=100),
+                 mode: str = Query("keyword", pattern="^(keyword|semantic|hybrid)$")) -> list[dict]:
     with open_store(request, project_id) as (store, info):
-        hits = search_json(store, q, kinds.split(",") if kinds else None, limit, source=_model_source(request, store, info))
+        hits = search_json(store, q, kinds.split(",") if kinds else None, limit,
+                           source=_model_source(request, store, info), mode=mode,
+                           data_dir=request.app.state.services.data_dir, project_id=project_id)
         return model_payload(request, store, info, hits)

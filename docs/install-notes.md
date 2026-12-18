@@ -147,6 +147,13 @@ VS Code đánh dấu Local harness/editor-managed là deprecated; `.vscode/mcp.j
 
 Đây là đối chiếu schema. Để nghiệm thu runtime, mở một dự án đã lập chỉ mục bằng client cần dùng và gọi tool NexGraph như `graph_stats`. JSONC có chú thích vẫn chỉ sao chép cấu hình để ghép tay: không ghi lại làm mất chú thích.
 
+## Tìm kiếm ngữ nghĩa cục bộ (H2, tắt mặc định)
+
+- **Tắt theo từng dự án:** công tắc nằm trong **Tuỳ chọn index** (Cài đặt dự án). Chưa bật thì tìm kiếm y như cũ (FTS5) và bộ chọn Ngữ nghĩa/Kết hợp trong SearchPanel bị khoá kèm gợi ý. Không có telemetry, không gửi mã ra mạng; model chỉ tải khi người dùng bấm **Tải model ngữ nghĩa** (hoặc gọi API tương ứng), không đóng gói sẵn trong bộ cài.
+- **Model:** `multilingual-e5-small` ONNX INT8 (MIT, nguồn gốc `intfloat/multilingual-e5-small`, bản ONNX `Xenova/multilingual-e5-small` ghim revision + SHA-256 trong `engine/src/nexgraph_engine/analysis/semantic_search/catalog.py`), ~129 MiB, 384 chiều, hỗ trợ tiếng Việt và tiếng Anh. Tệp lưu tại `<engine-data>/models/embeddings/multilingual-e5-small/` (đổi gốc bằng `NEXGRAPH_EMBEDDING_MODELS_DIR`); tải có kiểm hash từng tệp, sai hash thì xoá và báo lỗi; huỷ được giữa chừng.
+- **Dung lượng bộ cài:** `onnxruntime` (MIT) và `tokenizers` (Apache-2.0) đã nằm trong engine đóng gói từ H1 (qua `faster-whisper`), nên H2 không thêm model vào bộ cài; trần `< 2 GiB` vẫn giữ. Kích thước `.dmg` sau H2 ghi trong báo cáo.
+- **Vector & vận hành:** vector lưu ở `<engine-data>/semantic/<projectId>.db` (SQLite riêng, `trusted_schema=OFF`); không đổi schema `graph.db` v11. Nhúng tăng dần sau index/refresh (chỉ nút đổi hash); tắt công tắc thì ẩn vector (giữ lại để bật lại nhanh). Tắt hẳn và xoá vector: xoá tệp trong `<engine-data>/semantic/`. Chi tiết: [`architecture.md`](architecture.md) mục 3.1 và [`data-model.md`](data-model.md) mục 4.
+
 ## Giới hạn đã biết
 
 - **Index bỏ thư mục ẩn theo mặc định.** `discover()` không lập chỉ mục `.storybook`, `.vitepress`, `.agents`, `.claude`, `.git`, `node_modules`… trừ khi bạn chọn rõ trong **Tuỳ chọn index** (hoặc thêm vào mẫu bỏ qua/nguồn bổ sung). Bảng **Duyệt tệp** vẫn hiện các thư mục này vì đọc đĩa, không đọc graph — không phải lỗi (MIN-36-4).

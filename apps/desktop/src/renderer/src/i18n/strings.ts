@@ -531,6 +531,11 @@ const viStrings = {
   },
   search: {
     label: 'Tìm trong đồ thị',
+    searchModesLabel: 'Chế độ tìm kiếm',
+    modeKeyword: 'Từ khoá',
+    modeSemantic: 'Ngữ nghĩa',
+    modeHybrid: 'Kết hợp',
+    semanticHint: 'Bật và tải model tìm kiếm ngữ nghĩa trong Cài đặt dự án để dùng chế độ này.',
     placeholder: 'Tìm hàm, lớp, tệp…',
     empty: 'Không có kết quả',
     modeSymbol: 'Tìm symbol',
@@ -1316,6 +1321,11 @@ const enStrings: typeof viStrings = {
   },
   search: {
     label: 'Search',
+    searchModesLabel: 'Search mode',
+    modeKeyword: 'Keyword',
+    modeSemantic: 'Semantic',
+    modeHybrid: 'Hybrid',
+    semanticHint: 'Enable and download the local semantic search model in Project settings to use this mode.',
     placeholder: 'Find functions, classes, files…',
     empty: 'No results',
     modeSymbol: 'Find symbols',
