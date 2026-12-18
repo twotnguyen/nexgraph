@@ -255,10 +255,13 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'pages' && p.pagesStatus && p.hasPages && (
-        <GraphPagesView projectId={p.projectId} status={p.pagesStatus} revision={p.revision}
-          onOpenCode={(file, line) => p.onOpenCode(file, line)}
-          onImpact={p.onImpactById}
-          onAsk={p.onAskNex} />
+        <LegacyViewFrame viewId="pages" title="Sơ đồ" summary="Các trang sơ đồ HTML sinh từ đồ thị dự án (cộng đồng, luồng gọi, sơ đồ đã ghim)" projectId={p.projectId}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
+          <GraphPagesView projectId={p.projectId} status={p.pagesStatus} revision={p.revision}
+            onOpenCode={(file, line) => p.onOpenCode(file, line)}
+            onImpact={p.onImpactById}
+            onAsk={p.onAskNex} />
+        </LegacyViewFrame>
       )}
       {p.tab === 'api' && (
         <ApiView
@@ -393,7 +396,12 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           )}
         </>
       )}
-      {p.tab === 'prs' && <PrsView projectId={p.projectId} onOpenNode={p.onOpenNodeId} />}
+      {p.tab === 'prs' && (
+        <LegacyViewFrame viewId="prs" title="Pull request" summary="Các pull request của dự án và vùng mã chúng chạm tới" projectId={p.projectId}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
+          <PrsView projectId={p.projectId} onOpenNode={p.onOpenNodeId} />
+        </LegacyViewFrame>
+      )}
       {p.tab === 'report' && (
         <ReportView projectId={p.projectId} projectName={p.projectName} revision={p.revision} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onAsk={p.onAskGraph}
           onExportMarkdown={() => p.onOpenExport({ kind: 'all' }, 'markdown')}
@@ -433,16 +441,19 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'upgrades' && (
-        <UpgradeAdvisorView
-          projectId={p.projectId}
-          projectName={p.projectName}
-          revision={p.revision}
-          onOpenCode={(file, line) => p.onOpenCode(file, line)}
-          onOpenNode={p.onOpenNodeId}
-          onOpenDatabase={() => p.onSelectView('database')}
-          onOpenSettings={p.onOpenSettings ? () => p.onOpenSettings?.('ai') : undefined}
-          onAskNex={p.onAskNex}
-        />
+        <LegacyViewFrame viewId="upgrades" title="Nâng cấp" summary="Điểm sức khoẻ 4 trục và gợi ý nâng cấp 3 cấp độ cho dự án" projectId={p.projectId}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
+          <UpgradeAdvisorView
+            projectId={p.projectId}
+            projectName={p.projectName}
+            revision={p.revision}
+            onOpenCode={(file, line) => p.onOpenCode(file, line)}
+            onOpenNode={p.onOpenNodeId}
+            onOpenDatabase={() => p.onSelectView('database')}
+            onOpenSettings={p.onOpenSettings ? () => p.onOpenSettings?.('ai') : undefined}
+            onAskNex={p.onAskNex}
+          />
+        </LegacyViewFrame>
       )}
       {p.files.map((f) => (
         <FileView key={f.file} projectId={p.projectId} file={f.file} line={f.line} column={f.column} lineEnd={f.lineEnd} revealRequest={f.seq}

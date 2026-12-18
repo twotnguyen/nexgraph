@@ -99,6 +99,7 @@ document.addEventListener('click', (event) => {
   }, 80)
 }, true)
 
+// Sơ đồ Nex đã ghim (`.nx-diagram-card`): tô nền nút/cạnh tối riêng, không đụng màu cộng đồng inline của callflow.
 // GRAPH_TREE.html và trang callflow không có theme: app bơm CSS tối/sáng (vá phía NexGraph).
 // P2-06: viền chữ `#tree-svg` phải khoá đúng `#tree-svg` để không phủ nét đen 3px lên chữ SVG Mermaid;
 // đồng thời đặt nền tối/chữ sáng tương phản cao cho `.edgeLabel` / `.labelBkg` của cả callflow cũ đã cache.
@@ -119,6 +120,9 @@ html.nx-dark .mermaid svg .edgeLabel .labelBkg:empty, html.nx-dark .mermaid svg 
 html.nx-dark .mermaid svg .edgeLabel, html.nx-dark .mermaid svg .edgeLabel span, html.nx-dark .mermaid svg .edgeLabel p { background-color:transparent !important; color:#e5e7eb !important; }
 html.nx-dark .mermaid svg .edgeLabel text, html.nx-dark .mermaid svg .edgeLabel text tspan { fill:#e5e7eb !important; stroke:none !important; stroke-width:0 !important; font-weight:500; }
 html.nx-dark .mermaid svg .node text, html.nx-dark .mermaid svg .node text tspan { fill:#e5e7eb !important; stroke:none !important; stroke-width:0 !important; }
+html.nx-dark .nx-diagram-card .mermaid svg .node rect, html.nx-dark .nx-diagram-card .mermaid svg .node polygon, html.nx-dark .nx-diagram-card .mermaid svg .node circle, html.nx-dark .nx-diagram-card .mermaid svg .node ellipse, html.nx-dark .nx-diagram-card .mermaid svg .node path { fill:#1e293b !important; stroke:#818cf8 !important; }
+html.nx-dark .nx-diagram-card .mermaid svg .flowchart-link, html.nx-dark .nx-diagram-card .mermaid svg .edgePath path, html.nx-dark .nx-diagram-card .mermaid svg path.relation, html.nx-dark .nx-diagram-card .mermaid svg .messageLine0, html.nx-dark .nx-diagram-card .mermaid svg .messageLine1 { stroke:#94a3b8 !important; }
+html.nx-dark .nx-diagram-card .mermaid svg marker path, html.nx-dark .nx-diagram-card .mermaid svg .arrowheadPath, html.nx-dark .nx-diagram-card .mermaid svg .arrowMarkerPath { fill:#94a3b8 !important; stroke:#94a3b8 !important; }
 html.nx-light { --bg:#f7f8fa; --surface:#ffffff; --border:#d8dee6; --text:#111827; --muted:#4b5563; --accent:#2563eb; }
 html.nx-light body { background:#f7f8fa !important; color:#111827 !important; }
 html.nx-light .mermaid-toolbar { background:rgba(255,255,255,0.92) !important; border-color:#d8dee6 !important; }
