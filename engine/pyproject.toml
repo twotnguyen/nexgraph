@@ -75,9 +75,10 @@ dependencies = [
 
 [project.optional-dependencies]
 # Chép lời audio/video: bản cài đóng kèm (H1) và chạy engine từ mã nguồn đều cần extra này.
-# Ghim av<19: faster-whisper 1.2.1 còn truyền `metadata_errors` mà PyAV 19 đã bỏ; gỡ ghim khi nâng
-# faster-whisper có bản vá tương thích PyAV 19 (faster-whisper master đã sửa).
-media = ["faster-whisper>=1.0", "av<19"]
+# Ghim đúng av 18.1.1 (faster-whisper 1.2.1 còn truyền `metadata_errors` mà PyAV 19 đã bỏ). Bộ cài H1
+# không dùng wheel PyPI nguyên bản (chứa libx264/libx265 GPL): tools/ci/build-av-lgpl.mjs dựng wheel
+# LGPL-only cùng version 18.1.1 rồi cài đè vào venv engine trước PyInstaller (xem docs/install-notes.md).
+media = ["faster-whisper>=1.0", "av==18.1.1"]
 
 [project.scripts]
 nexgraph-engine = "nexgraph_engine.cli:main"

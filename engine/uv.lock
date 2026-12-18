@@ -831,7 +831,7 @@ dev = [
 requires-dist = [
     { name = "anyio", specifier = ">=4.14.2" },
     { name = "ast-grep-py", specifier = ">=0.51.3" },
-    { name = "av", marker = "extra == 'media'", specifier = "<19" },
+    { name = "av", marker = "extra == 'media'", specifier = "==18.1.1" },
     { name = "falkordb", specifier = ">=1.8.2" },
     { name = "fastapi" },
     { name = "faster-whisper", marker = "extra == 'media'", specifier = ">=1.0" },
