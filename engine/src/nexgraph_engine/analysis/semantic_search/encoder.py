@@ -59,6 +59,9 @@ class OnnxEncoder:
             options.intra_op_num_threads = self.threads
             options.inter_op_num_threads = 1
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            # Giảm bộ nhớ thường trú của ONNX CPU (arena riêng có thể ngốn hàng trăm MB cho batch 16).
+            options.enable_cpu_mem_arena = False
+            options.enable_mem_pattern = False
             session = ort.InferenceSession(str(self.directory / "model.onnx"), sess_options=options, providers=["CPUExecutionProvider"])
             self._session = session
             self._tokenizer = tokenizer
