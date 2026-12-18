@@ -15,7 +15,7 @@ from nexgraph_engine.analysis.semantic_search.catalog import (
     models_root,
 )
 from nexgraph_engine.analysis.semantic_search.download import DownloadCancelled, DownloadError, download_model
-from nexgraph_engine.analysis.semantic_search.encoder import Encoder, get_encoder
+from nexgraph_engine.analysis.semantic_search.encoder import Encoder, clear_encoder_cache, get_encoder
 from nexgraph_engine.analysis.semantic_search.index import (
     embed_project,
     is_enabled,
@@ -253,6 +253,8 @@ class SemanticSearchService:
             thread.join(timeout=3.0)
         if download is not None:
             download.join(timeout=3.0)
+        # Trả session ONNX/vector về HĐH khi engine tắt, kể cả khi vừa có truy vấn ngay trước đó.
+        clear_encoder_cache()
 
 
 def original_state(event: dict) -> str:
