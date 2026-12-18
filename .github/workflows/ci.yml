@@ -162,6 +162,8 @@ jobs:
     name: engine (${{ matrix.os }})
     needs: changes
     runs-on: ${{ matrix.os }}
+    # Lượt đủ có coverage thường 6–10 phút; chặn test treo chạy tới trần 6 giờ mặc định của GitHub.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

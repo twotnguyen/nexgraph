@@ -149,7 +149,9 @@ def test_build_overview_respects_source_policy_symlinks_oversized_and_unicode_pa
     root = tmp_path / "Nhóm 8_Lê Tuấn Lộc"
     _write(root, "src/main.py", "def run():\n    return 1\n")
     _write(root, "secrets/credentials.py", "def leak_secret():\n    return 'super-secret'\n")
-    _write(root, "src/huge.py", "x = 1\n" * (MAX_LOC_FILE_BYTES // 5))
+    # Vượt MAX_LOC_FILE_BYTES với rất nhiều dòng nhưng AST chỉ là một chuỗi: tránh hàng trăm nghìn câu lệnh
+    # làm bộ trích xuất đệ quy rất chậm khi chạy pytest có coverage (CI workflow_dispatch/tag).
+    _write(root, "src/huge.py", 'x = """\n' + "a\n" * (MAX_LOC_FILE_BYTES // 2 + 16) + '"""\n')
     outside = tmp_path / "outside.py"
     outside.write_text("def outside():\n    return 42\n", encoding="utf-8")
     with contextlib.suppress(OSError):
