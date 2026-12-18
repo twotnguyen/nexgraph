@@ -45,7 +45,7 @@ describe('license-files: tệp giấy phép trong gói cài (P3-8.2)', () => {
   it('manifest thiếu thông báo FFmpeg/PyAV/x264/x265 thì báo đủ nhãn', () => {
     for (const name of REQUIRED_LICENSE_FILES) write(name)
     expect(missingLicenseNotices(appDir(), 'darwin')).toEqual(REQUIRED_LICENSE_NOTICES.map(({ label }) => label))
-    expect(() => assertLicenseNotices(appDir(), 'darwin')).toThrow(/PyAV \+ FFmpeg 8\.1\.3.*x264\/x265 GPL-2\.0-or-later/)
+    expect(() => assertLicenseNotices(appDir(), 'darwin')).toThrow(/PyAV \+ FFmpeg 8\.1\.3 LGPL-only.*winpthreads Windows/)
   })
 
   it('manifest có đủ marker FFmpeg/PyAV (macOS + Windows) thì qua', () => {
