@@ -321,6 +321,44 @@ def _rust_crate_usage(
     return usage
 
 
+_JVM_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*)", re.MULTILINE)
+
+
+def _jvm_group_usage(
+    store: GraphStore,
+    root: Path,
+    keep_file: Callable[[str], bool] | None,
+    groups: set[str],
+) -> dict[str, set[str]]:
+    """`{groupId -> tệp .java/.kt import gói dưới groupId đó}`.
+
+    Extractor Java/Kotlin chỉ giữ đoạn cuối của `import org.x.Y`, còn Maven/Gradle khai báo theo `groupId:artifactId`;
+    gói Java nằm dưới groupId (`org.springframework.boot:*` → `org.springframework.boot.…`) nên đếm theo tiền tố đó.
+    """
+    norm = {g: g.replace("-", ".").replace("_", ".") for g in groups if g.count(".") >= 1}
+    if not norm:
+        return {}
+    usage: dict[str, set[str]] = defaultdict(set)
+    rows = store.conn.execute(
+        "SELECT duong_dan_tuong_doi FROM tep WHERE duong_dan_tuong_doi LIKE '%.java' "
+        "OR duong_dan_tuong_doi LIKE '%.kt' OR duong_dan_tuong_doi LIKE '%.kts' ORDER BY duong_dan_tuong_doi"
+    ).fetchall()
+    for row in rows[:_RUST_SCAN_MAX_FILES]:
+        rel = str(row["duong_dan_tuong_doi"])
+        if keep_file is not None and not keep_file(rel):
+            continue
+        try:
+            _, text = read_contained_text(root, rel, max_bytes=_RUST_SCAN_MAX_BYTES)
+        except (FileNotFoundError, UnsafeProjectPathError, FileTooLargeError, OSError):
+            continue
+        for m in _JVM_IMPORT_RE.finditer(text):
+            target = m.group(1).lower()
+            for group, prefix in norm.items():
+                if target == prefix or target.startswith(prefix + "."):
+                    usage[group].add(rel)
+    return usage
+
+
 def _match_importing_files(
     dep: ManifestDependency,
     import_index: dict[str, set[str]],
@@ -403,12 +441,19 @@ def build_tech_stack(
 
     cargo_names = {d.name for d in scan.dependencies if d.ecosystem == "cargo"}
     rust_usage = _rust_crate_usage(store, root_path, keep_file, cargo_names) if cargo_names else {}
+    jvm_groups = {
+        d.name.lower().split(":", 1)[0] for d in scan.dependencies if d.ecosystem in ("maven", "gradle") and ":" in d.name
+    }
+    jvm_usage = _jvm_group_usage(store, root_path, keep_file, jvm_groups) if jvm_groups else {}
 
     for dep in scan.dependencies:
         category = categorize_package(dep.name, is_dev=dep.is_dev)
         importing_files = _match_importing_files(dep, import_index)
         if dep.ecosystem == "cargo":
             importing_files = sorted(set(importing_files) | rust_usage.get(dep.name.lower(), set()))
+        elif dep.ecosystem in ("maven", "gradle") and ":" in dep.name:
+            group_files = jvm_usage.get(dep.name.lower().split(":", 1)[0], set())
+            importing_files = sorted(set(importing_files) | group_files)
         import_count = len(importing_files)
         tooling_exempt = _is_implicit_or_tooling(dep.name, category, dep.is_dev)
         usage_tracked = dep.ecosystem not in _USAGE_UNTRACKED_ECOSYSTEMS or import_count > 0

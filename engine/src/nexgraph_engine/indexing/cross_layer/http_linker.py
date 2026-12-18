@@ -10,8 +10,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from nexgraph_engine.core.ids import file_node_id, node_id
@@ -167,6 +170,68 @@ def _resolve_server_handler_source(
     return _enclosing_node(fid, callables, h.line, preferred_name=h.handler_name)
 
 
+_OPENAPI_SPEC_NAME_RE = re.compile(r"(?:^|[-_.])(openapi|swagger)(?:[-_.][\w.-]*)?\.(ya?ml|json)$", re.IGNORECASE)
+_SPEC_SKIP_DIRS = frozenset({
+    "node_modules", ".git", "target", "build", "dist", "out", ".gradle", ".idea", "vendor", ".venv", "venv",
+    "__pycache__", ".nexgraph", "test", "tests", "src/test",
+})
+_MAX_SPEC_FILES = 20
+_JVM_IMPL_METHOD_RE = re.compile(
+    r"@Override\s+(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:public\s+|override\s+fun\s+)[\w<>\[\], ?.]*?\b([a-z]\w*)\s*\(",
+)
+_JVM_CLASS_RE = re.compile(r"\bclass\s+(\w+)[^{]*\bimplements\s+([\w\s,<>.]+?)\s*\{|\bclass\s+(\w+)[^{]*:\s*([\w\s,<>.()]+?)\s*\{")
+
+
+def _discover_openapi_specs(root: Path, known: set[str]) -> list[tuple[str, str]]:
+    """Tệp `openapi*.yml|json` / `swagger*` của dự án (contract-first) dù bộ lập chỉ mục không đưa YAML vào bảng tệp."""
+    found: list[tuple[str, str]] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in _SPEC_SKIP_DIRS and not d.startswith(".") and f"{rel_dir}/{d}".lstrip("./") not in _SPEC_SKIP_DIRS
+        ]
+        for name in filenames:
+            m = _OPENAPI_SPEC_NAME_RE.search(name)
+            if not m:
+                continue
+            rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+            if rel in known:
+                continue
+            found.append((rel, "json" if m.group(2).lower() == "json" else "yaml"))
+            if len(found) >= _MAX_SPEC_FILES:
+                return found
+    return found
+
+
+def _bind_openapi_operations(
+    handlers: list[HttpRouteHandler], jvm_files: list[tuple[str, str]]
+) -> list[HttpRouteHandler]:
+    """Nối `operationId` của spec tới method cài đặt (`@Override` trong lớp `implements XxxApi`) để HANDLES trỏ về mã."""
+    impl: dict[str, tuple[str, int, str]] = {}
+    for rel, text in jvm_files:
+        if "@Override" not in text:
+            continue
+        classes = [
+            (m.start(), m.group(1) or m.group(3), m.group(2) or m.group(4) or "")
+            for m in _JVM_CLASS_RE.finditer(text)
+        ]
+        for mm in _JVM_IMPL_METHOD_RE.finditer(text):
+            owner = next((c for c in reversed(classes) if c[0] < mm.start()), None)
+            if owner is None or "Api" not in owner[2]:
+                continue
+            name = mm.group(1)
+            line = text.count("\n", 0, mm.start(1)) + 1
+            impl.setdefault(name, (rel, line, owner[1]))
+    if not impl:
+        return handlers
+    out: list[HttpRouteHandler] = []
+    for h in handlers:
+        target = impl.get(h.handler_name or "") if h.framework == "openapi" else None
+        out.append(replace(h, file=target[0], line=target[1], handler_owner=target[2]) if target else h)
+    return out
+
+
 def _collect_http_sites(
     root: Path, files: list[tuple[str, str]]
 ) -> tuple[list[HttpRouteHandler], list[HttpCallSite]]:
@@ -174,10 +239,14 @@ def _collect_http_sites(
     server_handlers: list[HttpRouteHandler] = []
     client_calls: list[HttpCallSite] = []
     go_files: list[tuple[str, str]] = []
+    jvm_files: list[tuple[str, str]] = []
+    files = [*files, *_discover_openapi_specs(root, {rel for rel, _ in files})]
     for rel, lang in files:
         text = _read_text_safe(root, rel)
         if not text:
             continue
+        if lang in ("java", "kotlin"):
+            jvm_files.append((rel, text))
         if lang == "go":
             go_files.append((rel, text))  # cần ngữ cảnh toàn dự án (prefix truyền qua hàm đăng ký)
         else:
@@ -185,6 +254,8 @@ def _collect_http_sites(
         client_calls.extend(extract_client_http_calls(rel, text, lang))
     if go_files:
         server_handlers.extend(extract_go_project_routes(go_files))
+    if any(h.framework == "openapi" for h in server_handlers):
+        server_handlers = _bind_openapi_operations(server_handlers, jvm_files)
     return server_handlers, client_calls
 
 

@@ -261,52 +261,99 @@ def _extract_rust_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
     ]
 
 
+_OPENAPI_SERVER_URL_RE = re.compile(r"""^\s*-?\s*url\s*:\s*['"]?([^'"\s#]+)""")
+
+
+def _openapi_base_path(url: str | None) -> str:
+    """Phần path của `servers[0].url` (`http://host:9966/petclinic/api` → `/petclinic/api`); biến `{x}` bị bỏ."""
+    if not url:
+        return ""
+    path = url.split("://", 1)[1] if "://" in url else url
+    if "://" in url:
+        path = path[path.find("/"):] if "/" in path else ""
+    path = path.split("?", 1)[0].rstrip("/")
+    if not path.startswith("/") or "{" in path:
+        return ""
+    return path
+
+
 def _extract_openapi_routes(rel_path: str, text: str, language: str) -> list[HttpRouteHandler]:
     if "openapi" not in text.lower() and "swagger" not in text.lower():
         return []
-    out: list[HttpRouteHandler] = []
     if language == "json":
-        try:
-            doc = json.loads(text)
-        except ValueError:
-            return []
-        paths = doc.get("paths") if isinstance(doc, dict) else None
-        if not isinstance(paths, dict):
-            return []
-        for raw_path, ops in paths.items():
-            if not isinstance(ops, dict):
+        return _openapi_json_routes(rel_path, text)
+    return _openapi_yaml_routes(rel_path, text)
+
+
+def _openapi_json_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    out: list[HttpRouteHandler] = []
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return []
+    paths = doc.get("paths") if isinstance(doc, dict) else None
+    if not isinstance(paths, dict):
+        return []
+    servers = doc.get("servers") if isinstance(doc, dict) else None
+    first = servers[0] if isinstance(servers, list) and servers and isinstance(servers[0], dict) else {}
+    base = _openapi_base_path(str(first.get("url") or "")) or str(doc.get("basePath") or "").rstrip("/")
+    for raw_path, ops in paths.items():
+        if not isinstance(ops, dict):
+            continue
+        for method, meta in ops.items():
+            m_up = str(method).upper()
+            if m_up not in CANON_METHODS:
                 continue
-            for method, meta in ops.items():
-                m_up = str(method).upper()
-                if m_up not in CANON_METHODS:
-                    continue
-                canon = canonicalize_route(m_up, str(raw_path))
-                if canon:
-                    op_id = str(meta.get("operationId")) if isinstance(meta, dict) and meta.get("operationId") else None
-                    out.append(HttpRouteHandler(rel_path, 1, canon.method, canon.path, canon.key, op_id, "openapi"))
-        return out
-    # YAML OpenAPI gọn nhẹ không cần phụ thuộc ngoài
-    in_paths = False
+            canon = canonicalize_route(m_up, join_route_prefix(base, str(raw_path)))
+            if canon:
+                op_id = str(meta.get("operationId")) if isinstance(meta, dict) and meta.get("operationId") else None
+                out.append(HttpRouteHandler(rel_path, 1, canon.method, canon.path, canon.key, op_id, "openapi"))
+    return out
+
+
+def _openapi_yaml_routes(rel_path: str, text: str) -> list[HttpRouteHandler]:
+    out: list[HttpRouteHandler] = []
+    # YAML OpenAPI gọn nhẹ không cần phụ thuộc ngoài: `paths` → method → `operationId`, cộng base path của `servers`.
+    lines = text.splitlines()
+    base = ""
+    in_paths = in_servers = False
     cur_path: str | None = None
-    for idx, line in enumerate(text.splitlines()):
+    pending: list[tuple[int, str, str, str]] = []  # (dòng, method, path, route_key) chờ operationId
+    op_ids: dict[int, str] = {}
+    cur_op_idx: int | None = None
+    for idx, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
             in_paths = stripped.startswith("paths:")
+            in_servers = stripped.startswith("servers:")
             cur_path = None
+            cur_op_idx = None
+            continue
+        if in_servers and not base:
+            m_url = _OPENAPI_SERVER_URL_RE.match(line)
+            if m_url:
+                base = _openapi_base_path(m_url.group(1))
             continue
         if not in_paths:
             continue
         if indent <= 2 and stripped.startswith("/") and stripped.endswith(":"):
             cur_path = stripped[:-1].strip().strip("'\"")
-        elif cur_path and indent >= 4 and ":" in stripped:
+            cur_op_idx = None
+        elif cur_path and indent <= 4 and ":" in stripped:
             cand = stripped.split(":", 1)[0].strip().upper()
+            cur_op_idx = None
             if cand in CANON_METHODS:
-                canon = canonicalize_route(cand, cur_path)
-                if canon:
-                    out.append(HttpRouteHandler(rel_path, idx + 1, canon.method, canon.path, canon.key, None, "openapi"))
+                pending.append((idx + 1, cand, cur_path, ""))
+                cur_op_idx = len(pending) - 1
+        elif cur_op_idx is not None and stripped.startswith("operationId:"):
+            op_ids[cur_op_idx] = stripped.split(":", 1)[1].strip().strip("'\"")
+    for i, (lineno, method, raw_path, _) in enumerate(pending):
+        canon = canonicalize_route(method, join_route_prefix(base, raw_path))
+        if canon:
+            out.append(HttpRouteHandler(rel_path, lineno, canon.method, canon.path, canon.key, op_ids.get(i), "openapi"))
     return out
 
 

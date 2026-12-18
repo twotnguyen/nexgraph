@@ -261,3 +261,34 @@ def test_build_tech_stack_bundler_and_composer_usage_is_untracked_not_unused(tmp
         assert deps[name]["unused_declared"] is False
         assert deps[name]["usage_tracked"] is False
     assert res["stats"]["unused_count"] == 0
+
+
+def test_build_tech_stack_maven_dependency_used_via_group_package(tmp_path: Path, index_project) -> None:
+    """Import Java theo package (`org.springframework.boot.…`) tính cho dependency cùng groupId; driver JDBC thì không."""
+    root = tmp_path / "spring_app"
+    _write(
+        root,
+        "pom.xml",
+        (
+            '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+            "<groupId>com.demo</groupId><artifactId>app</artifactId><version>1</version><dependencies>"
+            "<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>"
+            "<dependency><groupId>org.mapstruct</groupId><artifactId>mapstruct</artifactId><version>1.6</version></dependency>"
+            "<dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>"
+            "</dependencies></project>"
+        ),
+    )
+    _write(
+        root,
+        "src/main/java/com/demo/App.java",
+        (
+            "package com.demo;\n\nimport org.springframework.boot.SpringApplication;\nimport org.mapstruct.Mapper;\n\n"
+            "public class App {\n  public static void main(String[] a) { SpringApplication.run(App.class, a); }\n}\n"
+        ),
+    )
+    store, _, _ = index_project(root)
+    res = build_tech_stack(store, root)
+    counts = {d["name"]: d["import_files_count"] for d in res["dependencies"] if d["ecosystem"] == "maven"}
+    assert counts["org.springframework.boot:spring-boot-starter-web"] >= 1
+    assert counts["org.mapstruct:mapstruct"] >= 1
+    assert counts["org.postgresql:postgresql"] == 0

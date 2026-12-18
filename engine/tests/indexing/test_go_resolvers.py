@@ -616,3 +616,42 @@ func Register(router *gin.RouterGroup) {
         assert routes["/api/admin/stats"][:3] == ["AuthMiddleware", "RequireAdmin", "auditLog"]
     finally:
         conn.close()
+
+
+def test_openapi_contract_first_spec_routes_bind_to_java_implementation(tmp_path: Path) -> None:
+    """Spring contract-first: route nằm trong `openapi.yml` (servers base path), handler là `@Override` trong `implements XxxApi`."""
+    root = tmp_path / "petshop"
+    (root / "src/main/resources").mkdir(parents=True)
+    (root / "src/main/java/demo").mkdir(parents=True)
+    (root / "src/main/resources/openapi.yml").write_text(
+        "openapi: 3.0.1\n"
+        "servers:\n  - url: http://localhost:9966/shop/api\n"
+        "paths:\n"
+        "  /owners:\n"
+        "    get:\n      tags: [owners]\n      operationId: listOwners\n"
+        "    post:\n      operationId: addOwner\n"
+        "  /owners/{ownerId}:\n"
+        "    get:\n      operationId: getOwner\n",
+        encoding="utf-8",
+    )
+    (root / "src/main/java/demo/OwnerController.java").write_text(
+        "package demo;\n\n"
+        "public class OwnerController implements OwnersApi {\n"
+        "    @Override\n    public ResponseEntity<List<Owner>> listOwners(String q) { return null; }\n\n"
+        "    @PreAuthorize(\"hasRole('ADMIN')\")\n    @Override\n    public ResponseEntity<Owner> addOwner(Owner o) { return null; }\n\n"
+        "    @Override\n    public ResponseEntity<Owner> getOwner(Integer ownerId) { return null; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    conn = open_graph_db(tmp_path / "g.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("petshop", has_git=False)
+        Indexer(store, root, on_progress=lambda e: None, cancel=threading.Event()).run()
+        routes = {(r["method"], r["path"]): r for r in list_routes(store, root)["routes"]}
+        assert set(routes) == {("GET", "/shop/api/owners"), ("POST", "/shop/api/owners"), ("GET", "/shop/api/owners/{}")}
+        handler = routes[("POST", "/shop/api/owners")]["handler"]
+        assert handler["file"] == "src/main/java/demo/OwnerController.java"
+        assert handler["label"] == "addOwner"
+    finally:
+        conn.close()
