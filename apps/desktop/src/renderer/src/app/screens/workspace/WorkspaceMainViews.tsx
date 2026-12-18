@@ -255,7 +255,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'pages' && p.pagesStatus && p.hasPages && (
-        <LegacyViewFrame viewId="pages" title="Sơ đồ" summary="Các trang sơ đồ HTML sinh từ đồ thị dự án (cộng đồng, luồng gọi, sơ đồ đã ghim)" projectId={p.projectId}
+        <LegacyViewFrame viewId="pages" title="Sơ đồ" summary="Các trang sơ đồ HTML sinh từ đồ thị dự án (cộng đồng, luồng gọi, sơ đồ đã ghim)" projectId={p.projectId} confidence="INFERRED" metricKeys={['files', 'functions', 'routes']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <GraphPagesView projectId={p.projectId} status={p.pagesStatus} revision={p.revision}
             onOpenCode={(file, line) => p.onOpenCode(file, line)}
@@ -279,6 +279,8 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'arch' && (
+        <LegacyViewFrame viewId="arch-canvas" title="Kiến trúc" summary="Khối kiến trúc, tầng và phụ thuộc giữa chúng suy ra từ đồ thị mã nguồn" projectId={p.projectId} confidence="INFERRED" metricKeys={['files', 'functions', 'health']} revision={p.revision}
+          onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
         <ArchitectureCanvas key={`${p.archParent ?? 'root'}:${p.openSeq}`} projectId={p.projectId} projectName={p.projectName} revision={p.revision}
           changes={p.changes}
           initialParent={p.archParent} onParentChange={p.onArchContextChange} onOpenNode={p.onOpenNodeId}
@@ -290,6 +292,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           onPinReport={p.onPinReport ? async (item) => { await p.onPinReport?.(item) } : undefined}
           onCrossLink={p.onCrossLink}
           onReindex={p.onReindex} />
+        </LegacyViewFrame>
       )}
       {p.tab === 'c4' && (
         <C4View
@@ -354,27 +357,27 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'map' && (
-        <LegacyViewFrame viewId="map" title="Bản đồ dự án" summary="Bản đồ thư mục, cụm chức năng và vùng thay đổi của dự án" projectId={p.projectId}
+        <LegacyViewFrame viewId="map" title="Bản đồ dự án" summary="Bản đồ thư mục, cụm chức năng và vùng thay đổi của dự án" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['files', 'loc', 'functions']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <MapView projectId={p.projectId} revision={p.revision} changes={p.changes} onOpenNode={p.onOpenNodeId} onOpenCode={p.onOpenCode} onOpenArch={p.onOpenArch} />
         </LegacyViewFrame>
       )}
       {p.tab === 'flows' && (
-        <LegacyViewFrame viewId="flows" title="Luồng xử lý" summary="Các luồng gọi hàm từ điểm vào đến tầng dữ liệu" projectId={p.projectId}
+        <LegacyViewFrame viewId="flows" title="Luồng xử lý" summary="Các luồng gọi hàm từ điểm vào đến tầng dữ liệu" projectId={p.projectId} confidence="INFERRED" metricKeys={['routes', 'functions', 'tests']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <FlowsView projectId={p.projectId} revision={p.revision} initialFlowId={p.flowId} openRequest={p.openSeq}
             onSelectedFlowChange={p.onFlowContextChange} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
         </LegacyViewFrame>
       )}
       {p.tab === 'database' && (
-        <LegacyViewFrame viewId="database" title="Cơ sở dữ liệu" summary="Lược đồ bảng, quan hệ và luồng truy cập dữ liệu từ mã nguồn" projectId={p.projectId}
+        <LegacyViewFrame viewId="database" title="Cơ sở dữ liệu" summary="Lược đồ bảng, quan hệ và luồng truy cập dữ liệu từ mã nguồn" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['tables', 'routes', 'files']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <DatabaseView projectId={p.projectId} revision={p.revision} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
         </LegacyViewFrame>
       )}
       {p.tab === 'graph' && (
         <>
-          <LegacyViewFrame viewId="graph" title="Đồ thị tri thức" summary="Đồ thị nút mã nguồn và quan hệ gọi, import, kế thừa của dự án" projectId={p.projectId}
+          <LegacyViewFrame viewId="graph" title="Đồ thị tri thức" summary="Đồ thị nút mã nguồn và quan hệ gọi, import, kế thừa của dự án" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['files', 'functions', 'loc']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <GraphCanvas projectId={p.projectId} revision={p.revision} startNodeId=".#repository" focusNodeId={p.focus} highlights={p.highlights}
             onSelect={p.onSelectGraphNode}
@@ -397,7 +400,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         </>
       )}
       {p.tab === 'prs' && (
-        <LegacyViewFrame viewId="prs" title="Pull request" summary="Các pull request của dự án và vùng mã chúng chạm tới" projectId={p.projectId}
+        <LegacyViewFrame viewId="prs" title="Pull request" summary="Các pull request của dự án và vùng mã chúng chạm tới" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['files', 'tests', 'health']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <PrsView projectId={p.projectId} onOpenNode={p.onOpenNodeId} />
         </LegacyViewFrame>
@@ -441,7 +444,7 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         />
       )}
       {p.tab === 'upgrades' && (
-        <LegacyViewFrame viewId="upgrades" title="Nâng cấp" summary="Điểm sức khoẻ 4 trục và gợi ý nâng cấp 3 cấp độ cho dự án" projectId={p.projectId}
+        <LegacyViewFrame viewId="upgrades" title="Nâng cấp" summary="Điểm sức khoẻ 4 trục và gợi ý nâng cấp 3 cấp độ cho dự án" projectId={p.projectId} confidence="INFERRED" metricKeys={['health', 'tests', 'files']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <UpgradeAdvisorView
             projectId={p.projectId}

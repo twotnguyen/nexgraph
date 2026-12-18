@@ -6,10 +6,19 @@
   min-height: 0;
 }
 
-.legacy-view-frame-actions {
+.legacy-view-frame-head {
   flex-shrink: 0;
-  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--color-border);
+}
+
+/* Thẻ canvas cần chỗ: dải tóm tắt gọn hơn thẻ phân tích. */
+.legacy-view-frame-summary .view-summary-metric,
+.legacy-view-frame-summary [class*='metric'] {
+  padding-block: 4px;
 }
 
 .legacy-view-frame-body {
