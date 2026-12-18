@@ -305,23 +305,51 @@ def test_unknown_probe_before_initialize_is_quiet(indexed):
 
 
 def _stdio_probe_raw(root, data_dir, chunks: list[bytes]) -> subprocess.CompletedProcess:
-    """Ghi byte thô vào stdin theo từng chunk (cắt giữa ký tự UTF-8) rồi đọc kết quả."""
+    """Ghi byte thô vào stdin theo từng chunk (cắt giữa ký tự UTF-8), rồi giữ stdin mở tới khi đủ phản hồi.
+
+    Cùng lý do với `_stdio_probe` (FLAKY-MCP-WIN): server stdio dừng khi gặp EOF, nên đóng stdin ngay sau khi ghi
+    sẽ mất phản hồi cuối khi tiến trình chạy chậm (Windows + coverage ở CI workflow_dispatch).
+    """
+    import threading
     import time
 
     env = {k: v for k, v in os.environ.items() if k != "NEXGRAPH_MCP_KEY"}
     proc = subprocess.Popen(
         [sys.executable, "-m", "nexgraph_engine.cli", "mcp", "--project", str(root), "--data-dir", str(data_dir)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    assert proc.stdin is not None
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    stdout, stderr = proc.stdout, proc.stderr
+    out: list[bytes] = []
+    err: list[bytes] = []
+    readers = [threading.Thread(target=lambda: out.extend(stdout), daemon=True),
+               threading.Thread(target=lambda: err.extend(stderr), daemon=True)]
+    for reader in readers:
+        reader.start()
+    expected = set()
+    for raw in b"".join(chunks).decode("utf-8").splitlines():
+        if raw.strip():
+            message = json.loads(raw)
+            if isinstance(message, dict) and "id" in message:
+                expected.add(message["id"])
     for chunk in chunks:
         proc.stdin.write(chunk)
         proc.stdin.flush()
         time.sleep(0.05)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        lines = b"".join(list(out)).decode("utf-8", "replace").splitlines()
+        seen = {row["id"] for row in (json.loads(line) for line in lines if line.strip()) if "id" in row}
+        if expected <= seen:
+            break
+        if proc.poll() is not None:  # server đã thoát: không còn phản hồi nào đến nữa
+            break
+        time.sleep(0.02)
     proc.stdin.close()
-    out = proc.stdout.read() if proc.stdout is not None else b""
-    err = proc.stderr.read() if proc.stderr is not None else b""
     code = proc.wait(timeout=60)
-    return subprocess.CompletedProcess(proc.args, code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+    for reader in readers:
+        reader.join(5)
+    return subprocess.CompletedProcess(proc.args, code, b"".join(out).decode("utf-8", "replace"),
+                                       b"".join(err).decode("utf-8", "replace"))
 
 
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
