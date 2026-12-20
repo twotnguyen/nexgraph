@@ -17,7 +17,6 @@ Kết quả đo (khoá hành vi hiện tại; G003/G006 sẽ sửa):
 """
 from __future__ import annotations
 
-import json
 import shutil
 from pathlib import Path
 
@@ -206,7 +205,7 @@ def test_two_edges_same_pair_keep_repeat_count_but_payload_drops_second_line(tmp
     """Ca tương đương `test_flow_order_payload.py`: 2 cạnh entry→step_b (dòng 5, 12) → 1 bước, repeat_count=2.
 
     G001: payload chỉ giữ dòng đầu (5), call_order/control_label của cạnh đầu; dòng 12, call_order=2 và
-    control_label="maybe" của cạnh thứ hai không có trong bất kỳ trường nào của flow payload.
+    control_label="maybe" của cạnh thứ hai không có trong các bước của luồng gộp.
     """
     conn = open_graph_db(tmp_path / "graph.db")
     store = GraphStore(conn)
@@ -215,12 +214,13 @@ def test_two_edges_same_pair_keep_repeat_count_but_payload_drops_second_line(tmp
         run_id = store.begin_run(files_total=1)
         store.add_file(run_id, FileRec("svc.py", "python", 200, 1, "a" * 64))
         entry = node_id("svc.py", "main", NodeKind.FUNCTION)
-        step_a = node_id("svc.py", "fetch_data", NodeKind.FUNCTION)
+        # Số 12 trong tên hàm không phải bằng chứng của lần gọi ở dòng 12.
+        step_a = node_id("svc.py", "fetch_data_v12", NodeKind.FUNCTION)
         step_b = node_id("svc.py", "retry_save", NodeKind.FUNCTION)
         store.add_nodes([
             Node(file_node_id("svc.py"), NodeKind.FILE, "svc.py", "svc.py", file="svc.py"),
             Node(entry, NodeKind.FUNCTION, "main", "main", file="svc.py", line_start=1, line_end=20),
-            Node(step_a, NodeKind.FUNCTION, "fetch_data", "fetch_data", file="svc.py", line_start=21, line_end=25),
+            Node(step_a, NodeKind.FUNCTION, "fetch_data_v12", "fetch_data_v12", file="svc.py", line_start=21, line_end=25),
             Node(step_b, NodeKind.FUNCTION, "retry_save", "retry_save", file="svc.py", line_start=26, line_end=30),
         ])
         store.insert_edges([
@@ -247,12 +247,13 @@ def test_two_edges_same_pair_keep_repeat_count_but_payload_drops_second_line(tmp
         )] == [(1, 5)]
 
         for payload in (flow_json(store, flow_id), trace_from_json(store, entry, include_http=False)):
-            step_b_payload = next(s for s in payload["steps"] if s["node"]["id"] == step_b)
-            assert (step_b_payload["line"], step_b_payload["repeat_count"], step_b_payload["call_order"],
-                    step_b_payload["control_label"]) == (5, 2, 0, "await_loop")
-            # Không trường nào của payload chứa dòng 12, call_order=2 hay control_label="maybe".
-            blob = json.dumps(payload, ensure_ascii=False)
-            assert "12" not in blob and "maybe" not in blob
-            assert all(s["line"] != 12 and s["call_order"] != 2 for s in payload["steps"])
+            assert [
+                (s["node"]["id"], s["line"], s["repeat_count"], s["call_order"], s["control_label"])
+                for s in payload["steps"]
+            ] == [
+                (entry, None, 1, None, None),
+                (step_b, 5, 2, 0, "await_loop"),
+                (step_a, 8, 1, 1, "await"),
+            ]
     finally:
         conn.close()
