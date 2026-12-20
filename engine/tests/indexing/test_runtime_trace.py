@@ -81,6 +81,30 @@ def test_dynamic_checkout():
     assert conn.execute("SELECT COUNT(*) FROM canh WHERE loai_con = 'runtime_trace'").fetchone()[0] == 0
 
 
+def test_importer_keeps_observation_count_separate_from_added_edges(tmp_path: Path) -> None:
+    """G001: cạnh tĩnh đã có cùng (caller, callee, dòng) — 1 quan sát đầu vào nhưng 0 cạnh thêm."""
+    (tmp_path / "app.py").write_text(
+        "def target():\n    return 1\n\n\ndef caller():\n    return target()\n",
+        encoding="utf-8",
+    )
+    conn = open_graph_db(tmp_path / "g.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("runtime_observation_test", has_git=False)
+        Indexer(store, tmp_path, on_progress=lambda _e: None, cancel=threading.Event()).run()
+        trace_payload = {"calls": [{"caller": "app.py::caller", "callee": "app.py::target", "line": 6}]}
+        summary = import_runtime_trace(store, tmp_path, trace_payload, opt_in=True)
+        # Ghi riêng số quan sát đầu vào (`matched_calls`) và số cạnh thực sự thêm (`calls_added`).
+        # Không dùng số cạnh làm số lượt gọi: cạnh tĩnh cùng vị trí đã có → dedup ở store.
+        assert summary["matched_calls"] == 1
+        assert summary["calls_added"] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM canh WHERE loai_con = 'runtime_trace' AND loai_canh = 'CALLS'"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 def test_import_coverage_py_contexts(tmp_path: Path) -> None:
     (tmp_path / "calc.py").write_text(
         "def add(a, b):\n    return a + b\n",

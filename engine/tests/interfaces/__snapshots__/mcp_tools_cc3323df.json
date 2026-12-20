@@ -1,0 +1,4734 @@
+{
+  "captured_from": {
+    "revision": "cc3323dfcbe100865b5d0fece75f21c925d7ef0f",
+    "engine_version": "1.1.0rc1",
+    "mcp_sdk": "1.30.0"
+  },
+  "fixture": "flow_app",
+  "modes": {
+    "default": {
+      "count": 40,
+      "tools": [
+        {
+          "name": "nexgraph_explore",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, FTS5 + RWR, luồng, blast radius).\n\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "required": [
+            "query"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "title": "Query",
+                "type": "string"
+              },
+              "session_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Session Id"
+              },
+              "budget": {
+                "default": 6000,
+                "title": "Budget",
+                "type": "integer"
+              },
+              "include_blast_radius": {
+                "default": false,
+                "title": "Include Blast Radius",
+                "type": "boolean"
+              },
+              "format": {
+                "default": "markdown",
+                "enum": [
+                  "markdown",
+                  "json"
+                ],
+                "title": "Format",
+                "type": "string"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "nexgraph_exploreArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "nexgraph_exploreOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "search",
+          "description": "Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind.",
+          "required": [
+            "query"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "title": "Query",
+                "type": "string"
+              },
+              "kinds": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kinds"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "searchArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "searchOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "find",
+          "description": "Như search, lọc theo một loại nút (class, function, method, document...) và mode keyword/semantic/hybrid.",
+          "required": [
+            "query"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "title": "Query",
+                "type": "string"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kind"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "findArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "findOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_reading_order",
+          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "order": {
+                "default": "execution",
+                "enum": [
+                  "execution",
+                  "build"
+                ],
+                "title": "Order",
+                "type": "string"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "get_reading_orderArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "ast_search",
+          "description": "Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000). Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
+          "required": [
+            "pattern"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pattern": {
+                "title": "Pattern",
+                "type": "string"
+              },
+              "lang": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Lang"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "title": "ast_searchArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_context",
+          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.",
+          "required": [
+            "question"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "question": {
+                "title": "Question",
+                "type": "string"
+              },
+              "budget": {
+                "default": 4000,
+                "title": "Budget",
+                "type": "integer"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "question"
+            ],
+            "title": "get_contextArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "query_graph",
+          "description": "Search the knowledge graph using BFS or DFS. Returns relevant nodes and edges as text context.\n\n        `question`: câu hỏi hoặc từ khoá. `mode`: bfs = ngữ cảnh rộng, dfs = lần theo một nhánh.\n        `depth` 1–6 — bỏ trống thì 3 khi có `.nexgraph/graph.json` (như bản gốc), 2 khi chưa có\n        (như NexGraph trước đây). `token_budget`: ngân sách token đầu ra, bỏ trống thì 2000.\n        `context_filter`: lọc ngữ cảnh cạnh, ví dụ [\"call\", \"field\"]. `demote_docs`: xếp hạng mã\n        nguồn trên tài liệu. `budget`: tên cũ của `token_budget`, vẫn nhận.\n        ",
+          "required": [
+            "question"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "question": {
+                "title": "Question",
+                "type": "string"
+              },
+              "mode": {
+                "default": "bfs",
+                "enum": [
+                  "bfs",
+                  "dfs"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "depth": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Depth"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
+              },
+              "context_filter": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Context Filter"
+              },
+              "demote_docs": {
+                "default": true,
+                "title": "Demote Docs",
+                "type": "boolean"
+              },
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Budget"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "question"
+            ],
+            "title": "query_graphArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "query_graphOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_section",
+          "description": "Return the text of a Markdown section (a heading node, with its subsections) or a whole\n        Markdown page, read from the source file. Use it instead of opening the .md file after\n        query_graph or get_node lands on a heading.\n\n        `label`: nhãn heading, id nút, hoặc 'path/file.md::Heading' khi nhiều tệp trùng heading;\n        `node_id`/`id` là tên thay thế. `max_chars`: trần ký tự trả về (mặc định 8000).\n        Chưa có `.nexgraph/graph.json` → JSON của NexGraph (đã che secret, có cờ stale).\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Id"
+              },
+              "max_chars": {
+                "default": 8000,
+                "title": "Max Chars",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "get_sectionArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_sectionOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_node",
+          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Có `.nexgraph/graph.json`\n        thì trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc); chưa có thì trả JSON của NexGraph theo id.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Id"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "get_nodeArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_nodeOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_neighbors",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `token_budget`: ngân sách token đầu ra. `types`/`direction`/`depth`/`limit` là tham số\n        của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Id"
+              },
+              "relation_filter": {
+                "default": "",
+                "title": "Relation Filter",
+                "type": "string"
+              },
+              "token_budget": {
+                "default": 2000,
+                "title": "Token Budget",
+                "type": "integer"
+              },
+              "types": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Types"
+              },
+              "direction": {
+                "default": "both",
+                "enum": [
+                  "in",
+                  "out",
+                  "both"
+                ],
+                "title": "Direction",
+                "type": "string"
+              },
+              "depth": {
+                "default": 1,
+                "title": "Depth",
+                "type": "integer"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "get_neighborsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_neighborsOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_callers",
+          "description": "Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3.",
+          "required": [
+            "node_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "node_id": {
+                "title": "Node Id",
+                "type": "string"
+              },
+              "depth": {
+                "default": 1,
+                "title": "Depth",
+                "type": "integer"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "node_id"
+            ],
+            "title": "get_callersArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "tests_for",
+          "description": "Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước).",
+          "required": [
+            "node_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "node_id": {
+                "title": "Node Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "node_id"
+            ],
+            "title": "tests_forArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "tests_forOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_architecture",
+          "description": "Bản đồ kiến trúc: tối đa 12 khối và mũi tên (đếm cạnh IMPORTS/CALLS). parent = id khối để đi sâu.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "parent": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent"
+              }
+            },
+            "title": "get_architectureArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_evidence",
+          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối kiến trúc.",
+          "required": [
+            "from_block",
+            "to_block"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "from_block": {
+                "title": "From Block",
+                "type": "string"
+              },
+              "to_block": {
+                "title": "To Block",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "from_block",
+              "to_block"
+            ],
+            "title": "get_evidenceArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_evidenceOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_arch_pattern",
+          "description": "Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "get_arch_patternArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_impact",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "include_http": {
+                "default": true,
+                "title": "Include Http",
+                "type": "boolean"
+              }
+            },
+            "title": "get_impactArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "affected",
+          "description": "Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).\n\n        Hỗ trợ lọc quan hệ (`relation_filter`, vd. \"calls,imports\"), độ sâu `depth` (1–6),\n        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`) và lan truyền ghi đè phương thức\n        siêu lớp (kể cả khớp arity/kiểu Java).\n        ",
+          "required": [
+            "seed"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "seed": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "title": "Seed"
+              },
+              "relation_filter": {
+                "default": "",
+                "title": "Relation Filter",
+                "type": "string"
+              },
+              "depth": {
+                "default": 2,
+                "title": "Depth",
+                "type": "integer"
+              },
+              "exclude_hubs": {
+                "default": false,
+                "title": "Exclude Hubs",
+                "type": "boolean"
+              },
+              "exclude_hubs_percentile": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Hubs Percentile"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "seed"
+            ],
+            "title": "affectedArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "shortest_path",
+          "description": "Find the shortest path between two concepts in the knowledge graph. Follows stored edge\n        direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.\n\n        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có\n        `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ\n        (nghịch đảo của `undirected`), vẫn nhận. Chưa có graph.json → JSON của NexGraph.\n        ",
+          "required": [
+            "source",
+            "target"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "source": {
+                "title": "Source",
+                "type": "string"
+              },
+              "target": {
+                "title": "Target",
+                "type": "string"
+              },
+              "max_hops": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Max Hops"
+              },
+              "undirected": {
+                "default": false,
+                "title": "Undirected",
+                "type": "boolean"
+              },
+              "directed": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Directed"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "source",
+              "target"
+            ],
+            "title": "shortest_pathArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "shortest_pathOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_architecture_delta",
+          "description": "So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)\n        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`).",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "head": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Head"
+              }
+            },
+            "title": "get_architecture_deltaArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "verify_changes",
+          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "files": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Files"
+              },
+              "include_http": {
+                "default": true,
+                "title": "Include Http",
+                "type": "boolean"
+              }
+            },
+            "title": "verify_changesArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "god_nodes",
+          "description": "Return the most connected nodes - the core abstractions of the knowledge graph.\n\n        `top_n`: số nút (mặc định 10, tối đa 100). `exclude_hubs_percentile` (0–100): bỏ nút có bậc vượt\n        phân vị này. `top` là tên cũ của `top_n`, vẫn nhận. Chưa có `.nexgraph/graph.json` →\n        JSON của NexGraph (bỏ tệp và test).\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "top_n": {
+                "default": 10,
+                "title": "Top N",
+                "type": "integer"
+              },
+              "exclude_hubs_percentile": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Hubs Percentile"
+              },
+              "top": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Top"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "god_nodesArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "god_nodesOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "graph_stats",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` → văn bản như bản gốc (kèm commit dựng đồ thị); chưa có →\n        JSON của NexGraph (số tệp, nút/cạnh theo loại, ngôn ngữ, độ mới).\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "graph_statsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "graph_statsOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_community",
+          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Chưa có `.nexgraph/graph.json` → JSON của\n        NexGraph (khối kiến trúc mức tệp; `limit` là số nút tối đa).\n        ",
+          "required": [
+            "community_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "community_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Community Id"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "token_budget": {
+                "default": 2000,
+                "title": "Token Budget",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "community_id"
+            ],
+            "title": "get_communityArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_communityOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "list_flows",
+          "description": "Danh sách các luồng thực thi (chức năng/route) từ các điểm vào của hệ thống.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Query"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kind"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "list_flowsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "trace_flow",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "flow_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Flow Id"
+              },
+              "entry": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Entry"
+              },
+              "include_http": {
+                "default": true,
+                "title": "Include Http",
+                "type": "boolean"
+              }
+            },
+            "title": "trace_flowArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_routes",
+          "description": "Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới và client gọi tới.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "method": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Method"
+              },
+              "module": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Module"
+              },
+              "query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Query"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "list_routesArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "route_sequence",
+          "description": "Sơ đồ tuần tự end-to-end của một HTTP endpoint (`Client -> Route -> Handler -> Service -> Repo -> DB`), hỗ trợ cả route chạm 0 bảng DB.",
+          "required": [
+            "route_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "route_id": {
+                "title": "Route Id",
+                "type": "string"
+              },
+              "full": {
+                "default": false,
+                "title": "Full",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "route_id"
+            ],
+            "title": "route_sequenceArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "tech_stack",
+          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "tech_stackArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_screens",
+          "description": "Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng và cạnh điều hướng giữa các màn hình.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "list_screensArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "git_hotspots",
+          "description": "Lịch sử commit Git, điểm nóng thay đổi (tần suất × độ phức tạp), Bus Factor, Change Coupling và ảnh chụp kiến trúc.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "max_commits": {
+                "default": 200,
+                "title": "Max Commits",
+                "type": "integer"
+              },
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "git_hotspotsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "remember",
+          "description": "Ghi một bài học / quyết định / sự cố / người phụ trách, neo vào các nút (id). Chỉ ghi bộ nhớ của NexGraph.\n        Trùng nội dung (không phân biệt hoa thường, dấu câu) và cùng tập nút thì trả bản đã có (created=false).\n        Truyền `supersedes_id` để thay thế bản cũ theo hai trục thời gian (đánh dấu bản cũ `het_hieu_luc`).",
+          "required": [
+            "kind",
+            "text"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "lesson",
+                  "decision",
+                  "incident",
+                  "owner"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "text": {
+                "title": "Text",
+                "type": "string"
+              },
+              "node_ids": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Ids"
+              },
+              "supersedes_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Supersedes Id"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "title": "rememberArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "recall",
+          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Query"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "include_history": {
+                "default": false,
+                "title": "Include History",
+                "type": "boolean"
+              }
+            },
+            "title": "recallArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_prs",
+          "description": "List open GitHub PRs with CI status, review state, conflicts, and graph impact.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        chỉ chấp nhận `repo` khớp remote của dự án đang mở.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "limit": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "list_prsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_pr_impact",
+          "description": "Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        khoá `repo` khớp remote dự án và chèn `--` trước số PR.\n        ",
+          "required": [
+            "pr_number"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pr_number": {
+                "title": "Pr Number",
+                "type": "integer"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "pr_number"
+            ],
+            "title": "get_pr_impactArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "triage_prs",
+          "description": "Return actionable open PRs ranked by review priority and graph impact.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        chỉ chấp nhận `repo` khớp remote của dự án đang mở.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "triage_prsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "review_status",
+          "description": "Tóm tắt review cục bộ của một PR: gate pass|advisory, số phát hiện, các phát hiện đầu và test nên chạy.\n        Không đăng gì lên GitHub.",
+          "required": [
+            "pr_number"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pr_number": {
+                "title": "Pr Number",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pr_number"
+            ],
+            "title": "review_statusArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "read_code",
+          "description": "Đọc mã của tệp đã lập chỉ mục (đường dẫn tương đối trong dự án), tối đa 2.000 dòng.",
+          "required": [
+            "file"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "file": {
+                "title": "File",
+                "type": "string"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Start"
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "End"
+              }
+            },
+            "required": [
+              "file"
+            ],
+            "title": "read_codeArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "read_file",
+          "description": "Đọc một tệp chữ trong dự án (đường dẫn tương đối, kể cả tệp chưa lập chỉ mục), tối đa 2.000 dòng\n        mỗi lần; đường dẫn là thư mục (hoặc \".\") thì liệt kê thư mục. Bỏ tệp bị loại khỏi AI (.env, khoá,\n        .gitignore, mẫu loại trừ); tài liệu và cấu hình đã che secret (`redacted`).",
+          "required": [
+            "path"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Start"
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "End"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "read_fileArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "grep",
+          "description": "Tìm biểu thức chính quy (hoặc chuỗi khi literal=true) trong nội dung tệp của dự án; trả tệp, dòng,\n        đoạn dòng khớp. `path` giới hạn thư mục/tệp, `include` lọc tên tệp theo glob (vd `*.py`). Chỉ tìm\n        trong tệp được phép đưa vào AI, trên bản đã che secret.",
+          "required": [
+            "pattern"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pattern": {
+                "title": "Pattern",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Path"
+              },
+              "include": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Include"
+              },
+              "literal": {
+                "default": false,
+                "title": "Literal",
+                "type": "boolean"
+              },
+              "case_sensitive": {
+                "default": true,
+                "title": "Case Sensitive",
+                "type": "boolean"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "title": "grepArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "glob",
+          "description": "Liệt kê tệp khớp mẫu glob (vd `**/*.ts`, `src/*.py`), tính từ `path`. Chỉ trả tệp được phép đưa vào AI.",
+          "required": [
+            "pattern"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pattern": {
+                "title": "Pattern",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Path"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "title": "globArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        }
+      ]
+    },
+    "global": {
+      "count": 41,
+      "tools": [
+        {
+          "name": "nexgraph_explore",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, FTS5 + RWR, luồng, blast radius).\n\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "required": [
+            "query"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "title": "Query",
+                "type": "string"
+              },
+              "session_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Session Id"
+              },
+              "budget": {
+                "default": 6000,
+                "title": "Budget",
+                "type": "integer"
+              },
+              "include_blast_radius": {
+                "default": false,
+                "title": "Include Blast Radius",
+                "type": "boolean"
+              },
+              "format": {
+                "default": "markdown",
+                "enum": [
+                  "markdown",
+                  "json"
+                ],
+                "title": "Format",
+                "type": "string"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "nexgraph_exploreArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "nexgraph_exploreOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "search",
+          "description": "Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind.",
+          "required": [
+            "query"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "title": "Query",
+                "type": "string"
+              },
+              "kinds": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kinds"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "searchArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "searchOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "find",
+          "description": "Như search, lọc theo một loại nút (class, function, method, document...) và mode keyword/semantic/hybrid.",
+          "required": [
+            "query"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "title": "Query",
+                "type": "string"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kind"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "findArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "findOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_reading_order",
+          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "order": {
+                "default": "execution",
+                "enum": [
+                  "execution",
+                  "build"
+                ],
+                "title": "Order",
+                "type": "string"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "get_reading_orderArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "ast_search",
+          "description": "Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000). Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
+          "required": [
+            "pattern"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pattern": {
+                "title": "Pattern",
+                "type": "string"
+              },
+              "lang": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Lang"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "title": "ast_searchArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_context",
+          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.",
+          "required": [
+            "question"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "question": {
+                "title": "Question",
+                "type": "string"
+              },
+              "budget": {
+                "default": 4000,
+                "title": "Budget",
+                "type": "integer"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "question"
+            ],
+            "title": "get_contextArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_section",
+          "description": "Return the text of a Markdown section (a heading node, with its subsections) or a whole\n        Markdown page, read from the source file. Use it instead of opening the .md file after\n        query_graph or get_node lands on a heading.\n\n        `label`: nhãn heading, id nút, hoặc 'path/file.md::Heading' khi nhiều tệp trùng heading;\n        `node_id`/`id` là tên thay thế. `max_chars`: trần ký tự trả về (mặc định 8000).\n        Chưa có `.nexgraph/graph.json` → JSON của NexGraph (đã che secret, có cờ stale).\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Id"
+              },
+              "max_chars": {
+                "default": 8000,
+                "title": "Max Chars",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "get_sectionArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_sectionOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_node",
+          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Có `.nexgraph/graph.json`\n        thì trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc); chưa có thì trả JSON của NexGraph theo id.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Id"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "get_nodeArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_nodeOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_neighbors",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `token_budget`: ngân sách token đầu ra. `types`/`direction`/`depth`/`limit` là tham số\n        của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Id"
+              },
+              "relation_filter": {
+                "default": "",
+                "title": "Relation Filter",
+                "type": "string"
+              },
+              "token_budget": {
+                "default": 2000,
+                "title": "Token Budget",
+                "type": "integer"
+              },
+              "types": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Types"
+              },
+              "direction": {
+                "default": "both",
+                "enum": [
+                  "in",
+                  "out",
+                  "both"
+                ],
+                "title": "Direction",
+                "type": "string"
+              },
+              "depth": {
+                "default": 1,
+                "title": "Depth",
+                "type": "integer"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "get_neighborsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_neighborsOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_callers",
+          "description": "Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3.",
+          "required": [
+            "node_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "node_id": {
+                "title": "Node Id",
+                "type": "string"
+              },
+              "depth": {
+                "default": 1,
+                "title": "Depth",
+                "type": "integer"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "node_id"
+            ],
+            "title": "get_callersArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "tests_for",
+          "description": "Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước).",
+          "required": [
+            "node_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "node_id": {
+                "title": "Node Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "node_id"
+            ],
+            "title": "tests_forArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "tests_forOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_architecture",
+          "description": "Bản đồ kiến trúc: tối đa 12 khối và mũi tên (đếm cạnh IMPORTS/CALLS). parent = id khối để đi sâu.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "parent": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent"
+              }
+            },
+            "title": "get_architectureArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_evidence",
+          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối kiến trúc.",
+          "required": [
+            "from_block",
+            "to_block"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "from_block": {
+                "title": "From Block",
+                "type": "string"
+              },
+              "to_block": {
+                "title": "To Block",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "from_block",
+              "to_block"
+            ],
+            "title": "get_evidenceArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_evidenceOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_arch_pattern",
+          "description": "Nhận diện mô hình kiến trúc mã nguồn (Clean, Layered, MVC, MVVM, Feature-based...), các tầng thực tế, luồng phụ thuộc và vi phạm tầng.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "get_arch_patternArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_impact",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "include_http": {
+                "default": true,
+                "title": "Include Http",
+                "type": "boolean"
+              }
+            },
+            "title": "get_impactArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "affected",
+          "description": "Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).\n\n        Hỗ trợ lọc quan hệ (`relation_filter`, vd. \"calls,imports\"), độ sâu `depth` (1–6),\n        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`) và lan truyền ghi đè phương thức\n        siêu lớp (kể cả khớp arity/kiểu Java).\n        ",
+          "required": [
+            "seed"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "seed": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "title": "Seed"
+              },
+              "relation_filter": {
+                "default": "",
+                "title": "Relation Filter",
+                "type": "string"
+              },
+              "depth": {
+                "default": 2,
+                "title": "Depth",
+                "type": "integer"
+              },
+              "exclude_hubs": {
+                "default": false,
+                "title": "Exclude Hubs",
+                "type": "boolean"
+              },
+              "exclude_hubs_percentile": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Hubs Percentile"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "seed"
+            ],
+            "title": "affectedArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "shortest_path",
+          "description": "Find the shortest path between two concepts in the knowledge graph. Follows stored edge\n        direction by default; set `undirected=true` to ignore it. Ends with the path's confidence.\n\n        `source`/`target`: nhãn hoặc id nút. `max_hops`: số bước tối đa (1–8) — bỏ trống thì 8 khi có\n        `.nexgraph/graph.json`, 4 khi chưa có (như NexGraph trước đây). `directed` là tên cũ\n        (nghịch đảo của `undirected`), vẫn nhận. Chưa có graph.json → JSON của NexGraph.\n        ",
+          "required": [
+            "source",
+            "target"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "source": {
+                "title": "Source",
+                "type": "string"
+              },
+              "target": {
+                "title": "Target",
+                "type": "string"
+              },
+              "max_hops": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Max Hops"
+              },
+              "undirected": {
+                "default": false,
+                "title": "Undirected",
+                "type": "boolean"
+              },
+              "directed": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Directed"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "source",
+              "target"
+            ],
+            "title": "shortest_pathArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "shortest_pathOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_architecture_delta",
+          "description": "So sánh chênh lệch kiến trúc (khối/liên kết thêm-xoá-đổi, mũi tên ngược chiều, chu trình mới)\n        giữa hai bản chụp kiến trúc hoặc hai mốc Git (`base`, `head`).",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "head": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Head"
+              }
+            },
+            "title": "get_architecture_deltaArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "verify_changes",
+          "description": "Chạy kiểm chứng tất định 4 lớp chỉ đọc (Structural Delta, LSP Diagnostics, quy tắc kiến trúc,\n        test mục tiêu & điểm rủi ro 4 bậc) cho các tệp thay đổi hiện tại hoặc danh sách `files` chỉ định.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "files": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Files"
+              },
+              "include_http": {
+                "default": true,
+                "title": "Include Http",
+                "type": "boolean"
+              }
+            },
+            "title": "verify_changesArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "god_nodes",
+          "description": "Return the most connected nodes - the core abstractions of the knowledge graph.\n\n        `top_n`: số nút (mặc định 10, tối đa 100). `exclude_hubs_percentile` (0–100): bỏ nút có bậc vượt\n        phân vị này. `top` là tên cũ của `top_n`, vẫn nhận. Chưa có `.nexgraph/graph.json` →\n        JSON của NexGraph (bỏ tệp và test).\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "top_n": {
+                "default": 10,
+                "title": "Top N",
+                "type": "integer"
+              },
+              "exclude_hubs_percentile": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Hubs Percentile"
+              },
+              "top": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Top"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "god_nodesArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "god_nodesOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "graph_stats",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` → văn bản như bản gốc (kèm commit dựng đồ thị); chưa có →\n        JSON của NexGraph (số tệp, nút/cạnh theo loại, ngôn ngữ, độ mới).\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "graph_statsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "graph_statsOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_community",
+          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Chưa có `.nexgraph/graph.json` → JSON của\n        NexGraph (khối kiến trúc mức tệp; `limit` là số nút tối đa).\n        ",
+          "required": [
+            "community_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "community_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Community Id"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "token_budget": {
+                "default": 2000,
+                "title": "Token Budget",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "community_id"
+            ],
+            "title": "get_communityArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "get_communityOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "list_flows",
+          "description": "Danh sách các luồng thực thi (chức năng/route) từ các điểm vào của hệ thống.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Query"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kind"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "list_flowsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "trace_flow",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "flow_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Flow Id"
+              },
+              "entry": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Entry"
+              },
+              "include_http": {
+                "default": true,
+                "title": "Include Http",
+                "type": "boolean"
+              }
+            },
+            "title": "trace_flowArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_routes",
+          "description": "Danh mục các HTTP endpoint của dự án kèm handler, middleware, DTO, bảng DB chạm tới và client gọi tới.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "method": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Method"
+              },
+              "module": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Module"
+              },
+              "query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Query"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "title": "list_routesArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "route_sequence",
+          "description": "Sơ đồ tuần tự end-to-end của một HTTP endpoint (`Client -> Route -> Handler -> Service -> Repo -> DB`), hỗ trợ cả route chạm 0 bảng DB.",
+          "required": [
+            "route_id"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "route_id": {
+                "title": "Route Id",
+                "type": "string"
+              },
+              "full": {
+                "default": false,
+                "title": "Full",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "route_id"
+            ],
+            "title": "route_sequenceArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "tech_stack",
+          "description": "Danh mục Tech Stack, manifest/lockfile, phụ thuộc (phiên bản, giấy phép, số tệp import, cờ `unused_declared`) và vòng Tech Radar.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "tech_stackArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_screens",
+          "description": "Storyboard màn hình UI, route path, tham số, API gọi tới, state sử dụng và cạnh điều hướng giữa các màn hình.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "list_screensArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "git_hotspots",
+          "description": "Lịch sử commit Git, điểm nóng thay đổi (tần suất × độ phức tạp), Bus Factor, Change Coupling và ảnh chụp kiến trúc.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "max_commits": {
+                "default": 200,
+                "title": "Max Commits",
+                "type": "integer"
+              },
+              "lang": {
+                "default": "vi",
+                "enum": [
+                  "vi",
+                  "en"
+                ],
+                "title": "Lang",
+                "type": "string"
+              }
+            },
+            "title": "git_hotspotsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "remember",
+          "description": "Ghi một bài học / quyết định / sự cố / người phụ trách, neo vào các nút (id). Chỉ ghi bộ nhớ của NexGraph.\n        Trùng nội dung (không phân biệt hoa thường, dấu câu) và cùng tập nút thì trả bản đã có (created=false).\n        Truyền `supersedes_id` để thay thế bản cũ theo hai trục thời gian (đánh dấu bản cũ `het_hieu_luc`).",
+          "required": [
+            "kind",
+            "text"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "lesson",
+                  "decision",
+                  "incident",
+                  "owner"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "text": {
+                "title": "Text",
+                "type": "string"
+              },
+              "node_ids": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Ids"
+              },
+              "supersedes_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Supersedes Id"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "title": "rememberArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "recall",
+          "description": "Ký ức đã ghi (bài học, quyết định, sự cố, người phụ trách, đánh giá câu trả lời) theo nút và/hoặc từ khoá.\n        Mỗi mục kèm cờ `needs_review` và trạng thái hai trục thời gian; mặc định chỉ trả bản đang hiệu lực/cần rà lại\n        (`include_history=True` trả cả chuỗi đã hết hiệu lực). Theo nút kèm `lesson` và `node_exists`.",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Query"
+              },
+              "node_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Node Id"
+              },
+              "limit": {
+                "default": 20,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "include_history": {
+                "default": false,
+                "title": "Include History",
+                "type": "boolean"
+              }
+            },
+            "title": "recallArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_prs",
+          "description": "List open GitHub PRs with CI status, review state, conflicts, and graph impact.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        chỉ chấp nhận `repo` khớp remote của dự án đang mở.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "limit": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "list_prsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_pr_impact",
+          "description": "Get detailed graph impact for a specific PR: changed files, changed nodes, impacted nodes, and tests.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        khoá `repo` khớp remote dự án và chèn `--` trước số PR.\n        ",
+          "required": [
+            "pr_number"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pr_number": {
+                "title": "Pr Number",
+                "type": "integer"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "pr_number"
+            ],
+            "title": "get_pr_impactArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "triage_prs",
+          "description": "Return actionable open PRs ranked by review priority and graph impact.\n\n        Luôn đi qua `analysis/prs/` cho cả hai đường lập chỉ mục (H-03): chạy `gh` với `cwd=root`,\n        chỉ chấp nhận `repo` khớp remote của dự án đang mở.\n        ",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "base": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Base"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "title": "triage_prsArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "review_status",
+          "description": "Tóm tắt review cục bộ của một PR: gate pass|advisory, số phát hiện, các phát hiện đầu và test nên chạy.\n        Không đăng gì lên GitHub.",
+          "required": [
+            "pr_number"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pr_number": {
+                "title": "Pr Number",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pr_number"
+            ],
+            "title": "review_statusArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "read_code",
+          "description": "Đọc mã của tệp đã lập chỉ mục (đường dẫn tương đối trong dự án), tối đa 2.000 dòng.",
+          "required": [
+            "file"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "file": {
+                "title": "File",
+                "type": "string"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Start"
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "End"
+              }
+            },
+            "required": [
+              "file"
+            ],
+            "title": "read_codeArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "read_file",
+          "description": "Đọc một tệp chữ trong dự án (đường dẫn tương đối, kể cả tệp chưa lập chỉ mục), tối đa 2.000 dòng\n        mỗi lần; đường dẫn là thư mục (hoặc \".\") thì liệt kê thư mục. Bỏ tệp bị loại khỏi AI (.env, khoá,\n        .gitignore, mẫu loại trừ); tài liệu và cấu hình đã che secret (`redacted`).",
+          "required": [
+            "path"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Start"
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "End"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "read_fileArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "grep",
+          "description": "Tìm biểu thức chính quy (hoặc chuỗi khi literal=true) trong nội dung tệp của dự án; trả tệp, dòng,\n        đoạn dòng khớp. `path` giới hạn thư mục/tệp, `include` lọc tên tệp theo glob (vd `*.py`). Chỉ tìm\n        trong tệp được phép đưa vào AI, trên bản đã che secret.",
+          "required": [
+            "pattern"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pattern": {
+                "title": "Pattern",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Path"
+              },
+              "include": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Include"
+              },
+              "literal": {
+                "default": false,
+                "title": "Literal",
+                "type": "boolean"
+              },
+              "case_sensitive": {
+                "default": true,
+                "title": "Case Sensitive",
+                "type": "boolean"
+              },
+              "limit": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "title": "grepArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "glob",
+          "description": "Liệt kê tệp khớp mẫu glob (vd `**/*.ts`, `src/*.py`), tính từ `path`. Chỉ trả tệp được phép đưa vào AI.",
+          "required": [
+            "pattern"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "pattern": {
+                "title": "Pattern",
+                "type": "string"
+              },
+              "path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Path"
+              },
+              "limit": {
+                "default": 200,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "title": "globArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_repositories",
+          "description": "Các dự án trong graph chung (id, tên, còn mở được không, có phải dự án hiện tại, số cạnh liên repo).",
+          "required": [],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {},
+            "title": "list_repositoriesArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "title": "Result",
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "list_repositoriesOutput",
+            "type": "object"
+          }
+        },
+        {
+          "name": "query_graph",
+          "description": "Hỏi đồ thị bằng câu tự do. repository = id hoặc tên dự án trong graph chung (xem list_repositories);\n        bỏ trống là dự án hiện tại. Nhận đủ tham số tương thích của `query_graph` (`token_budget`,\n        `context_filter`, `demote_docs`, `project_path`). Kết quả kèm `cross_repo`.",
+          "required": [
+            "question"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "question": {
+                "title": "Question",
+                "type": "string"
+              },
+              "depth": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Depth"
+              },
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Budget"
+              },
+              "mode": {
+                "default": "bfs",
+                "enum": [
+                  "bfs",
+                  "dfs"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "repository": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repository"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
+              },
+              "context_filter": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Context Filter"
+              },
+              "demote_docs": {
+                "default": true,
+                "title": "Demote Docs",
+                "type": "boolean"
+              },
+              "project_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Project Path"
+              }
+            },
+            "required": [
+              "question"
+            ],
+            "title": "query_graph_globalArguments",
+            "type": "object"
+          },
+          "outputSchema": null
+        }
+      ]
+    },
+    "compact": {
+      "count": 1,
+      "tools": [
+        {
+          "name": "nexgraph_explore",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, FTS5 + RWR, luồng, blast radius).\n\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "required": [
+            "query"
+          ],
+          "annotations": {
+            "title": null,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "title": "Query",
+                "type": "string"
+              },
+              "session_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Session Id"
+              },
+              "budget": {
+                "default": 6000,
+                "title": "Budget",
+                "type": "integer"
+              },
+              "include_blast_radius": {
+                "default": false,
+                "title": "Include Blast Radius",
+                "type": "boolean"
+              },
+              "format": {
+                "default": "markdown",
+                "enum": [
+                  "markdown",
+                  "json"
+                ],
+                "title": "Format",
+                "type": "string"
+              },
+              "mode": {
+                "default": "keyword",
+                "enum": [
+                  "keyword",
+                  "semantic",
+                  "hybrid"
+                ],
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "nexgraph_exploreArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "nexgraph_exploreOutput",
+            "type": "object"
+          }
+        }
+      ]
+    }
+  }
+}
