@@ -10,6 +10,12 @@ Tính các chỉ số IR kinh điển ở hai mức (file-level và symbol-level
 - NDCG@k (binary relevance)
 và kiểm định ý nghĩa thống kê Paired Bootstrap hai phía (p-value + khoảng tin cậy 95%)
 khi so sánh hai chiến lược (`baseline` = `build_context` vs `explore` = `explore()` RRF+RWR).
+
+Quy ước "chưa đo": câu không có nhãn cho một mức (expected_files / expected_symbols rỗng) thì metric
+mức đó là `None` (JSON `null`), không tính là 1.0/0.0. `_agg` chỉ lấy trung bình trên các câu đo được và
+trả `None` khi mẫu số 0; báo cáo công bố mẫu số từng metric trong `strategies[*].denominators`
+(`overall`, `by_split`, `by_query_type`, `by_project`) và số cặp đo được `n` trong `comparison[*]`
+(`n=0` → các thống kê kiểm định là `None`, không bịa p-value).
 """
 from __future__ import annotations
 
@@ -48,14 +54,22 @@ DEFAULT_DATASET = Path(__file__).resolve().parent / "datasets" / "retrieval_eval
 # ── Chỉ số IR chuẩn (clean-room, toán học kinh điển) ─────────────────────────
 
 
-def recall_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float:
+METRIC_KEYS = (
+    "file_recall", "file_precision", "file_mrr", "file_ndcg",
+    "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg",
+)
+
+
+def recall_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float | None:
     if not relevant:
-        return 1.0
+        return None  # chưa đo: câu không có nhãn
     top = set(retrieved[: max(1, k)])
     return len(top & relevant) / len(relevant)
 
 
-def precision_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float:
+def precision_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float | None:
+    if not relevant:
+        return None  # chưa đo: câu không có nhãn
     cutoff = max(1, k)
     top = retrieved[:cutoff]
     if not top:
@@ -64,16 +78,18 @@ def precision_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> floa
     return hits / cutoff
 
 
-def reciprocal_rank(retrieved: list[str], relevant: set[str]) -> float:
+def reciprocal_rank(retrieved: list[str], relevant: set[str]) -> float | None:
+    if not relevant:
+        return None  # chưa đo: câu không có nhãn
     for rank, item in enumerate(retrieved, start=1):
         if item in relevant:
             return 1.0 / rank
     return 0.0
 
 
-def ndcg_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float:
+def ndcg_at_k(retrieved: list[str], relevant: set[str], k: int = 5) -> float | None:
     if not relevant:
-        return 1.0
+        return None  # chưa đo: câu không có nhãn
     cutoff = max(1, k)
     dcg = 0.0
     seen: set[str] = set()
@@ -92,13 +108,16 @@ def paired_bootstrap_pvalue(
     *,
     n_resamples: int = 2000,
     seed: int = 42,
-) -> dict[str, float]:
-    """Kiểm định Paired Bootstrap hai phía trên hiệu từng cặp d_i = candidate_i - baseline_i."""
+) -> dict[str, Any]:
+    """Kiểm định Paired Bootstrap hai phía trên hiệu từng cặp d_i = candidate_i - baseline_i.
+
+    Chỉ nhận các cặp đo được; n=0 → các thống kê là `None` (chưa đo), không bịa p-value.
+    """
     if len(baseline_scores) != len(candidate_scores):
         raise ValueError("Hai mảng điểm phải có cùng số phần tử")
     n = len(baseline_scores)
     if n == 0:
-        return {"mean_delta": 0.0, "ci_low": 0.0, "ci_high": 0.0, "p_value": 1.0}
+        return {"n": 0, "mean_delta": None, "ci_low": None, "ci_high": None, "p_value": None}
 
     diffs = [c - b for b, c in zip(baseline_scores, candidate_scores, strict=True)]
     obs_mean = sum(diffs) / n
@@ -121,6 +140,7 @@ def paired_bootstrap_pvalue(
     hi_idx = min(len(boot_means) - 1, int(0.975 * len(boot_means)))
     p_value = (extreme + 1) / (max(1, n_resamples) + 1)
     return {
+        "n": n,
         "mean_delta": round(obs_mean, 6),
         "ci_low": round(boot_means[lo_idx], 6),
         "ci_high": round(boot_means[hi_idx], 6),
@@ -193,6 +213,20 @@ def _run_strategy(strategy: str, store: GraphStore, root: Path, query: str) -> d
     raise ValueError(f"Chiến lược không hỗ trợ: {strategy}")
 
 
+def _agg(rows: list[dict[str, Any]]) -> dict[str, float | None]:
+    """Trung bình từng metric trên các câu đo được; metric không có câu nào đo được → None (chưa đo)."""
+    out: dict[str, float | None] = {}
+    for key in METRIC_KEYS:
+        values = [row[key] for row in rows if row[key] is not None]
+        out[key] = round(sum(values) / len(values), 4) if values else None
+    return out
+
+
+def _denominators(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Mẫu số từng metric = số câu đo được (có nhãn), có thể nhỏ hơn tổng số câu hỏi."""
+    return {key: sum(1 for row in rows if row[key] is not None) for key in METRIC_KEYS}
+
+
 def evaluate_dataset(
     dataset_path: Path = DEFAULT_DATASET,
     *,
@@ -242,13 +276,6 @@ def evaluate_dataset(
                     "symbol_ndcg": ndcg_at_k(ret_syms, exp_syms, k),
                 })
 
-    def _agg(rows: list[dict[str, Any]]) -> dict[str, float]:
-        if not rows:
-            return {}
-        keys = ("file_recall", "file_precision", "file_mrr", "file_ndcg",
-                "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg")
-        return {key: round(sum(r[key] for r in rows) / len(rows), 4) for key in keys}
-
     summary: dict[str, Any] = {}
     for strat, rows in per_strategy.items():
         summary[strat] = {
@@ -263,17 +290,35 @@ def evaluate_dataset(
                 for qt in ("symbol_bearing", "symbol_free")
                 if any(r["query_type"] == qt for r in rows)
             },
+            "denominators": {
+                "overall": _denominators(rows),
+                "by_split": {
+                    sp: _denominators([r for r in rows if r["split"] == sp])
+                    for sp in ("dev", "holdout")
+                    if any(r["split"] == sp for r in rows)
+                },
+                "by_query_type": {
+                    qt: _denominators([r for r in rows if r["query_type"] == qt])
+                    for qt in ("symbol_bearing", "symbol_free")
+                    if any(r["query_type"] == qt for r in rows)
+                },
+            },
         }
 
     comparison: dict[str, Any] = {}
     if len(strategies) >= 2:
         base_name, cand_name = strategies[0], strategies[1]
         base_rows, cand_rows = per_strategy[base_name], per_strategy[cand_name]
-        for metric in ("file_recall", "file_precision", "file_mrr", "file_ndcg",
-                       "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg"):
+        for metric in METRIC_KEYS:
+            # Chỉ ghép cặp câu đo được ở cả hai chiến lược cho đúng metric đó.
+            pairs = [
+                (base_row[metric], cand_row[metric])
+                for base_row, cand_row in zip(base_rows, cand_rows, strict=True)
+                if base_row[metric] is not None and cand_row[metric] is not None
+            ]
             comparison[metric] = paired_bootstrap_pvalue(
-                [r[metric] for r in base_rows],
-                [r[metric] for r in cand_rows],
+                [base for base, _ in pairs],
+                [cand for _, cand in pairs],
                 n_resamples=n_resamples,
                 seed=seed,
             )
@@ -387,13 +432,6 @@ def evaluate_semantic_dataset(
                             "symbol_ndcg": ndcg_at_k(ret_syms, exp_syms, k),
                         })
 
-        def _agg(rows: list[dict[str, Any]]) -> dict[str, float]:
-            if not rows:
-                return {}
-            keys = ("file_recall", "file_precision", "file_mrr", "file_ndcg",
-                    "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg")
-            return {key: round(sum(row[key] for row in rows) / len(rows), 4) for key in keys}
-
         summary: dict[str, Any] = {}
         for strategy, rows in per_strategy.items():
             summary[strategy] = {
@@ -402,14 +440,26 @@ def evaluate_semantic_dataset(
                              if any(r["split"] == sp for r in rows)},
                 "by_project": {proj: _agg([r for r in rows if r["project"] == proj]) for proj in prepared
                                if any(r["project"] == proj for r in rows)},
+                "denominators": {
+                    "overall": _denominators(rows),
+                    "by_split": {sp: _denominators([r for r in rows if r["split"] == sp])
+                                 for sp in ("dev", "holdout") if any(r["split"] == sp for r in rows)},
+                    "by_project": {proj: _denominators([r for r in rows if r["project"] == proj])
+                                   for proj in prepared if any(r["project"] == proj for r in rows)},
+                },
             }
         comparison: dict[str, Any] = {}
         if len(strategies) >= 2:
             base_rows, cand_rows = per_strategy[strategies[0]], per_strategy[strategies[1]]
-            for metric in ("file_recall", "file_precision", "file_mrr", "file_ndcg",
-                           "symbol_recall", "symbol_precision", "symbol_mrr", "symbol_ndcg"):
+            for metric in METRIC_KEYS:
+                # Chỉ ghép cặp câu đo được ở cả hai chiến lược cho đúng metric đó.
+                pairs = [
+                    (base_row[metric], cand_row[metric])
+                    for base_row, cand_row in zip(base_rows, cand_rows, strict=True)
+                    if base_row[metric] is not None and cand_row[metric] is not None
+                ]
                 comparison[metric] = paired_bootstrap_pvalue(
-                    [row[metric] for row in base_rows], [row[metric] for row in cand_rows],
+                    [base for base, _ in pairs], [cand for _, cand in pairs],
                     n_resamples=n_resamples, seed=seed)
         return {
             "dataset": dataset_path.name, "k": k, "query_count": len(queries),
@@ -474,22 +524,30 @@ def main(argv: list[str] | None = None) -> int:
     if args.as_json:
         print(json.dumps({k: v for k, v in report.items() if k != "per_query"}, ensure_ascii=False, indent=2))
     else:
+        def _fmt(value: float | None) -> str:
+            return "chưa đo" if value is None else f"{value:.3f}"
+
         print(f"Dataset: {report['dataset']} (queries={report['query_count']}, split={report.get('split', 'all')}, k={report['k']})")
         for pid, info in report.get("projects", {}).items():
             print(f"  [project {pid}] nodes={info['indexed_nodes']} embedded={info['embedded']} embed_seconds={info['embed_seconds']}")
         for name, data in report["strategies"].items():
             ov = data["overall"]
+            den = data["denominators"]["overall"]
             print(
-                f"  [{name}] file R@{report['k']}={ov['file_recall']:.3f} P@{report['k']}={ov['file_precision']:.3f} "
-                f"MRR={ov['file_mrr']:.3f} NDCG@{report['k']}={ov['file_ndcg']:.3f} | "
-                f"sym R@{report['k']}={ov['symbol_recall']:.3f} NDCG@{report['k']}={ov['symbol_ndcg']:.3f}"
+                f"  [{name}] file R@{report['k']}={_fmt(ov['file_recall'])} P@{report['k']}={_fmt(ov['file_precision'])} "
+                f"MRR={_fmt(ov['file_mrr'])} NDCG@{report['k']}={_fmt(ov['file_ndcg'])} | "
+                f"sym R@{report['k']}={_fmt(ov['symbol_recall'])} NDCG@{report['k']}={_fmt(ov['symbol_ndcg'])} "
+                f"(mẫu số: file {den['file_recall']}/{report['query_count']}, symbol {den['symbol_recall']}/{report['query_count']})"
             )
         if report["comparison"]:
             print("Paired bootstrap (cand - base):")
             for metric, stats in report["comparison"].items():
+                if stats["n"] == 0:
+                    print(f"  {metric}: chưa đo (n=0, không đủ cặp đo được để kiểm định)")
+                    continue
                 print(
                     f"  {metric}: delta={stats['mean_delta']:+.4f} "
-                    f"95%CI=[{stats['ci_low']:+.4f}, {stats['ci_high']:+.4f}] p={stats['p_value']:.4f}"
+                    f"95%CI=[{stats['ci_low']:+.4f}, {stats['ci_high']:+.4f}] p={stats['p_value']:.4f} (n={stats['n']})"
                 )
     return 0
 
