@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { EdgeControlLabel, FlowDetail, FlowKind, FlowList as FlowListType, FlowStep, GraphEdge } from '@nexgraph/contracts/graph-types'
+import type { FlowBoundary, FlowDetail, FlowKind, FlowList as FlowListType, GraphEdge } from '@nexgraph/contracts/graph-types'
 import type { HighlightKind } from '../graph/kindStyle'
+import type { GraphEdgeWithEvidence } from '../graph/NodeInspector'
 import { tr, vi } from '../../i18n/strings'
 import { useDebounced } from '../../shared/lib/useDebounced'
 import { CanvasState } from '../../shared/ui/CanvasState'
@@ -9,16 +10,11 @@ import { msgText, type Message } from '../../shared/lib/messages'
 import { GraphCanvas } from '../graph/GraphCanvas'
 import { FlowList } from './FlowList'
 import { FlowPlayer } from './FlowPlayer'
-import { FlowStepPanel, type FlowReturnAnchor } from './FlowStepPanel'
-
-type OrderedStep = FlowStep & {
-  call_order?: number | null
-  control_label?: EdgeControlLabel | null
-  repeat_count?: number
-  edge_type?: string | null
-  confidence?: GraphEdge['confidence'] | null
-  confidence_score?: number | null
-}
+import {
+  FlowStepPanel,
+  type FlowReturnAnchor,
+  type OrderedFlowStep
+} from './FlowStepPanel'
 
 interface Props {
   projectId: string
@@ -38,7 +34,7 @@ interface Props {
   onReturnAnchorChange?: (anchor: FlowReturnAnchor | null) => void
 }
 
-const formatFlowEdgeLabel = (step: OrderedStep, baseType: string): string => {
+const formatFlowEdgeLabel = (step: OrderedFlowStep, baseType: string): string => {
   const parts: string[] = []
   if (step.call_order != null) parts.push(`#${step.call_order + 1}`)
   parts.push(baseType)
@@ -68,6 +64,7 @@ export function FlowsView({
   const [selectedId, setSelectedId] = useState<number | null>(initialFlowId ?? null)
   const [detail, setDetail] = useState<FlowDetail | null>(null)
   const [internalStepIndex, setInternalStepIndex] = useState(selectedStepIndex ?? 0)
+  const [viewMode, setViewMode] = useState<'bfs' | 'code_order'>('bfs')
   const [codeSlice, setCodeSlice] = useState<string | null>(null)
   const [codeError, setCodeError] = useState<Message | null>(null)
   const [codeTruncated, setCodeTruncated] = useState(false)
@@ -159,7 +156,10 @@ export function FlowsView({
     let alive = true
     ;(async () => {
       try {
-        const d = await window.nexgraph.graph.flow(projectId, selectedId)
+        const d = await window.nexgraph.graph.flow(projectId, selectedId, {
+          view: viewMode,
+          include_boundaries: true
+        })
         if (!alive || req !== detailRequest.current) return
         setDetail(d)
         const prev = lastLoadedFlowRef.current
@@ -182,7 +182,7 @@ export function FlowsView({
       alive = false
       detailRequest.current += 1
     }
-  }, [projectId, selectedId, revision, detailRetry])
+  }, [projectId, selectedId, viewMode, revision, detailRetry])
 
   // Tải đoạn mã khi chuyển bước (chặn phản hồi cũ khi bấm bước nhanh)
   useEffect(() => {
@@ -226,39 +226,65 @@ export function FlowsView({
     }
   }, [projectId, detail, stepIndex])
 
-  // Tạo overlay và highlights cho GraphCanvas (kèm nhãn thứ tự thực thi & control_label W3.4).
+  // Tạo overlay và highlights cho GraphCanvas (kèm nhãn thứ tự thực thi & bằng chứng cạnh C12).
   const overlay = useMemo(() => {
     if (!detail || detail.steps.length === 0) return null
     const nodesById = new Map(detail.steps.map((s) => [
       s.node.id,
       s.display_label ? { ...s.node, label: s.display_label } : s.node
     ]))
-    const edges: GraphEdge[] = []
+    const edges: GraphEdgeWithEvidence[] = []
     detail.steps.forEach((rawStep, idx) => {
-      const s = rawStep as OrderedStep
+      const s = rawStep as OrderedFlowStep
       const caller = s.caller && nodesById.get(s.caller)
       if (caller && (s.line != null || s.node.kind === 'route' || caller.kind === 'route')) {
         const baseType = s.edge_type ?? (s.node.kind === 'route' ? 'HTTP_CALLS' : caller.kind === 'route' ? 'HANDLES' : 'CALLS')
+        const sourceFile = s.caller_file ?? s.source_file ?? caller.file ?? null
+        const validLine = typeof s.line === 'number' && Number.isFinite(s.line) && s.line > 0 ? s.line : null
+        const firstSite = !s.revision_mismatch && s.call_sites?.[0] ? s.call_sites[0] : null
+        const col = firstSite?.col ?? s.col ?? null
         edges.push({
           id: idx,
           source: caller.id,
           target: s.node.id,
           type: formatFlowEdgeLabel(s, baseType),
           subtype: null,
-          confidence: s.confidence ?? 'EXTRACTED',
-          confidence_score: s.confidence_score ?? 1.0,
-          origin: 'ast',
+          confidence: s.confidence ?? null,
+          confidence_score: s.confidence_score ?? null,
+          origin: s.resolution_method ?? null,
           call_order: s.call_order ?? null,
           control_label: s.control_label ?? null,
-          evidence: caller.file && s.line != null ? {
-            file: caller.file,
-            line: s.line,
-            col: 0
-          } : null
+          rationale: s.rationale ?? null,
+          source_file: sourceFile,
+          resolution_method: s.resolution_method ?? null,
+          missing_reason: s.missing_reason ?? null,
+          source_label: s.caller_label ?? caller.label,
+          target_label: s.display_label ?? s.node.label,
+          evidence: validLine != null && sourceFile
+            ? {
+                file: sourceFile,
+                source_file: sourceFile,
+                line: validLine,
+                col: col && col > 0 ? col : 0,
+                resolution_method: s.resolution_method ?? null,
+                rationale: s.rationale ?? null,
+                missing_reason: s.missing_reason ?? null
+              }
+            : (s.missing_reason || sourceFile)
+              ? {
+                  file: sourceFile,
+                  source_file: sourceFile,
+                  line: null,
+                  col: null,
+                  resolution_method: s.resolution_method ?? null,
+                  rationale: s.rationale ?? null,
+                  missing_reason: s.missing_reason ?? null
+                }
+              : null
         })
       }
     })
-    return { nodes: [...nodesById.values()], edges }
+    return { nodes: [...nodesById.values()], edges: edges as GraphEdge[] }
   }, [detail])
 
   const highlights = useMemo<Record<string, HighlightKind>>(() => {
@@ -276,7 +302,7 @@ export function FlowsView({
 
   const stepRationale = useMemo(() => {
     if (!detail) return null
-    const step = detail.steps[stepIndex] as OrderedStep | undefined
+    const step = detail.steps[stepIndex] as OrderedFlowStep | undefined
     if (!step) return null
     const targetName = step.display_label ?? step.node.label
     const extras: string[] = []
@@ -343,6 +369,7 @@ export function FlowsView({
                   const idx = detail.steps.findIndex((s) => s.node.id === n.id)
                   if (idx >= 0) updateStepIndex(idx)
                 }}
+                onOpenCode={onOpenCode}
                 overlay={overlay}
                 highlights={highlights}
                 hideBackToRoot
@@ -374,6 +401,10 @@ export function FlowsView({
           onSelectedSiteByStepChange={onSelectedSiteByStepChange}
           returnAnchor={returnAnchor}
           onReturnAnchorChange={onReturnAnchorChange}
+          boundaries={detail.boundaries as FlowBoundary[] | undefined}
+          codeOrderCallSites={detail.call_sites}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
         />
       )}
     </div>

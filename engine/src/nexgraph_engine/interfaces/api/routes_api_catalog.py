@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 
@@ -30,11 +30,18 @@ def project_overview(
     project_id: str,
     request: Request,
     lang: Literal["vi", "en"] = Query("vi"),
+    goal: Annotated[Literal["learn", "debug", "modify"] | None, Query()] = None,
 ) -> dict[str, Any]:
     """Hồ sơ tổng quan dự án: danh tính, ngôn ngữ/LOC, số liệu, điểm bắt đầu và thẻ xem trước."""
     with open_store(request, project_id) as (store, info):
         keep = SourcePolicy(info.path, store.last_exclude()).allows if for_model(request) else None
         payload = build_overview(store, info.path, project_id=project_id, keep_file=keep, lang=lang)
+        if goal is not None:
+            payload = {
+                **payload,
+                "goal": goal,
+                "reading_order": payload.get("reading_orders", {}).get(goal, []),
+            }
         return model_payload(request, store, info, payload)
 
 

@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nexgraph_engine.analysis.tour.build import build_tour
+from nexgraph_engine.analysis.overview.profile import build_overview
+from nexgraph_engine.analysis.tour.build import build_feature_tour, build_tour
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
@@ -749,6 +750,341 @@ def _load_progress_map(
     return {r["stage_id"]: r for r in rows}
 
 
+def _lesson_step_from_tour_step(
+    raw_step: dict[str, Any],
+    *,
+    feature_id: str,
+    flow_id: int | None,
+    step_num: int,
+) -> dict[str, Any]:
+    raw_node = raw_step.get("node")
+    node: dict[str, Any] = raw_node if isinstance(raw_node, dict) else {}
+    node_id = str(raw_step.get("node_id") or node.get("id") or "")
+    label = str(raw_step.get("label") or node.get("label") or raw_step.get("title") or node_id)
+    file_rel = str(raw_step.get("file") or node.get("file") or "")
+    line_start = max(1, int(raw_step.get("line_start") or node.get("line_start") or 1))
+    line_end = max(line_start, int(raw_step.get("line_end") or node.get("line_end") or line_start))
+    phase = str(raw_step.get("kind") or "calls")
+    node_kind = str(node.get("kind") or phase)
+    purpose = str(raw_step.get("purpose") or raw_step.get("body") or label)
+    return {
+        "step": step_num,
+        "node_id": node_id,
+        "label": label,
+        "phase": phase,
+        "kind": node_kind,
+        "file": file_rel,
+        "line_start": line_start,
+        "line_end": line_end,
+        "purpose": purpose,
+        "return_anchor": {
+            "feature_id": feature_id,
+            "flow_id": flow_id,
+            "step": step_num,
+            "node_id": node_id,
+            "file": file_rel,
+            "line": line_start,
+            "line_start": line_start,
+            "line_end": line_end,
+        },
+    }
+
+
+def _resequence_lesson_steps(
+    steps: list[dict[str, Any]],
+    *,
+    feature_id: str,
+    flow_id: int | None,
+    goal: str | None,
+) -> list[dict[str, Any]]:
+    if goal == "debug":
+        phase_rank = {"calls": 0, "data": 1, "entry": 2, "tests": 3}
+        ordered = sorted(steps, key=lambda s: phase_rank.get(str(s["phase"]), 9))
+    elif goal == "modify":
+        phase_rank = {"tests": 0, "entry": 1, "data": 2, "calls": 3}
+        ordered = sorted(steps, key=lambda s: phase_rank.get(str(s["phase"]), 9))
+    else:
+        phase_rank = {"entry": 0, "calls": 1, "data": 2, "tests": 3}
+        ordered = sorted(steps, key=lambda s: phase_rank.get(str(s["phase"]), 9))
+
+    out: list[dict[str, Any]] = []
+    for idx, st in enumerate(ordered, start=1):
+        out.append({
+            **st,
+            "step": idx,
+            "return_anchor": {
+                "feature_id": feature_id,
+                "flow_id": flow_id,
+                "step": idx,
+                "node_id": st["node_id"],
+                "file": st["file"],
+                "line": st["line_start"],
+                "line_start": st["line_start"],
+                "line_end": st["line_end"],
+            },
+        })
+    return out
+
+
+def _collect_goal_lesson_steps(
+    store: GraphStore,
+    *,
+    fid: str,
+    resolved_flow_id: int | None,
+    entry_node_id: str | None,
+    extra_nodes: list[dict[str, Any]],
+    goal: str,
+    keep_file: Callable[[str], bool] | None,
+    locale: str,
+) -> tuple[list[dict[str, Any]], int | None]:
+    tour_res = build_feature_tour(
+        store,
+        flow_id=resolved_flow_id,
+        entry_node_id=entry_node_id if resolved_flow_id is None else None,
+        feature_id=fid,
+        goal=goal,
+        keep_file=keep_file,
+        lang=locale,
+    )
+    raw_steps = list(tour_res.get("steps") or [])
+    final_flow_id = tour_res.get("flow_id")
+    steps: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for rs in raw_steps:
+        ls = _lesson_step_from_tour_step(
+            rs,
+            feature_id=fid,
+            flow_id=final_flow_id,
+            step_num=len(steps) + 1,
+        )
+        if ls["node_id"] and ls["file"] and ls["node_id"] not in seen_ids and _is_allowed_file(ls["file"], keep_file):
+            seen_ids.add(ls["node_id"])
+            steps.append(ls)
+
+    extra_steps: list[dict[str, Any]] = []
+    for extra in extra_nodes:
+        if len(steps) + len(extra_steps) >= 10:
+            break
+        nid = str(extra.get("node_id") or "")
+        frel = extra.get("file")
+        if not nid or nid in seen_ids or not _is_allowed_file(str(frel) if frel else None, keep_file):
+            continue
+        n_obj = store.get_node(nid)
+        if n_obj is None or not _is_allowed_file(n_obj.file, keep_file):
+            continue
+        l_start = max(1, int(n_obj.line_start or 1))
+        l_end = max(l_start, int(n_obj.line_end or l_start))
+        raw_role = str(extra.get("role") or "calls")
+        phase = {"callee": "calls", "test": "tests"}.get(raw_role, raw_role)
+        if phase not in ("entry", "calls", "data", "tests"):
+            phase = "data" if n_obj.kind == NodeKind.TABLE else ("tests" if n_obj.is_test else "calls")
+        purpose = (
+            f"Inspect `{n_obj.label}` in `{n_obj.file}` ({phase})."
+            if locale == "en"
+            else f"Xem `{n_obj.label}` tại `{n_obj.file}` ({phase})."
+        )
+        seen_ids.add(nid)
+        extra_steps.append({
+            "step": len(steps) + len(extra_steps) + 1,
+            "node_id": nid,
+            "label": n_obj.label,
+            "phase": phase,
+            "kind": n_obj.kind.value,
+            "file": str(n_obj.file),
+            "line_start": l_start,
+            "line_end": l_end,
+            "purpose": purpose,
+            "return_anchor": {
+                "feature_id": fid,
+                "flow_id": final_flow_id,
+                "step": len(steps) + len(extra_steps) + 1,
+                "node_id": nid,
+                "file": str(n_obj.file),
+                "line": l_start,
+                "line_start": l_start,
+                "line_end": l_end,
+            },
+        })
+
+    if goal in ("debug", "modify") and extra_steps:
+        extra_steps.reverse()
+    steps.extend(extra_steps)
+
+    if not steps:
+        return [], final_flow_id
+    return _resequence_lesson_steps(steps, feature_id=fid, flow_id=final_flow_id, goal=goal), final_flow_id
+
+
+def _single_feature_lesson(
+    store: GraphStore,
+    *,
+    fid: str,
+    title: str,
+    rationale: str,
+    resolved_flow_id: int | None,
+    entry_node_id: str | None,
+    extra_nodes: list[dict[str, Any]],
+    goal: str | None,
+    keep_file: Callable[[str], bool] | None,
+    locale: str,
+) -> dict[str, Any] | None:
+    by_goal: dict[str, list[dict[str, Any]]] = {}
+    final_flow_id: int | None = resolved_flow_id
+    for g in ("learn", "debug", "modify"):
+        g_steps, g_flow_id = _collect_goal_lesson_steps(
+            store,
+            fid=fid,
+            resolved_flow_id=resolved_flow_id,
+            entry_node_id=entry_node_id,
+            extra_nodes=extra_nodes,
+            goal=g,
+            keep_file=keep_file,
+            locale=locale,
+        )
+        if g_flow_id is not None:
+            final_flow_id = g_flow_id
+        if g_steps:
+            by_goal[g] = g_steps
+
+    if not by_goal:
+        return None
+    active_goal = goal if goal in by_goal else ("learn" if "learn" in by_goal else next(iter(by_goal)))
+    return {
+        "id": f"lesson:{fid}" if goal is None else f"lesson:{fid}:{goal}",
+        "feature_id": fid,
+        "flow_id": final_flow_id,
+        "title": title,
+        "goal": goal,
+        "rationale": rationale,
+        "ephemeral": True,
+        "steps": by_goal[active_goal],
+        "by_goal": by_goal,
+    }
+
+
+def build_feature_lessons(
+    store: GraphStore,
+    root: Path,
+    *,
+    feature_id: str | None = None,
+    flow_id: int | None = None,
+    goal: str | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+    lang: str = "vi",
+) -> list[dict[str, Any]]:
+    """Sinh bài học theo từng chức năng dạng dải mã nguồn (`entry -> calls -> data -> tests`), tạm thời & offline (H01).
+
+    Không lưu lộ trình học, không sinh wiki, không mở rộng quiz (giữ ranh giới với G017).
+    """
+    if lang not in ("vi", "en"):
+        raise ValueError(f"lang phải là 'vi' hoặc 'en', nhận {lang!r}")
+    if goal is not None and goal not in ("learn", "debug", "modify"):
+        raise ValueError(f"goal phải là 'learn', 'debug' hoặc 'modify', nhận {goal!r}")
+    locale = lang
+
+    if flow_id is not None:
+        fid = feature_id or f"flow:{flow_id}"
+        flow_row = store.conn.execute("SELECT ten, mo_ta_vao FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
+        title = str(flow_row["ten"]) if flow_row is not None else fid
+        rationale = (
+            f"Traced from execution flow #{flow_id}"
+            if locale == "en"
+            else f"Truy vết từ luồng thực thi #{flow_id}"
+        )
+        lesson = _single_feature_lesson(
+            store,
+            fid=fid,
+            title=title,
+            rationale=rationale,
+            resolved_flow_id=flow_id,
+            entry_node_id=None,
+            extra_nodes=[],
+            goal=goal,
+            keep_file=keep_file,
+            locale=locale,
+        )
+        return [lesson] if lesson is not None else []
+
+    overview = build_overview(store, root, keep_file=keep_file, lang=locale)
+    feature_groups = list(overview.get("feature_groups") or [])
+    lessons: list[dict[str, Any]] = []
+
+    if feature_groups:
+        for fg in feature_groups:
+            fid = str(fg["id"])
+            if feature_id is not None and fid != feature_id and fid != f"feature:{feature_id}":
+                continue
+            fg_flows = list(fg.get("flow_ids") or [])
+            fg_entries = list(fg.get("entry_points") or [])
+            lesson = _single_feature_lesson(
+                store,
+                fid=fid,
+                title=str(fg["name"]),
+                rationale=str(fg.get("rationale") or ""),
+                resolved_flow_id=int(fg_flows[0]) if fg_flows else None,
+                entry_node_id=str(fg_entries[0]["node_id"]) if fg_entries else None,
+                extra_nodes=list(fg.get("nodes") or []),
+                goal=goal,
+                keep_file=keep_file,
+                locale=locale,
+            )
+            if lesson is not None:
+                lessons.append(lesson)
+        return lessons[:8]
+
+    # Fallback cho thư viện / dự án không có feature_groups: dùng luồng hoặc điểm vào hợp lệ
+    _, _, flows, _ = _load_allowed_data(store, keep_file)
+    for f in flows[:5]:
+        fid = f"flow:{f['id']}"
+        if feature_id is not None and fid != feature_id:
+            continue
+        lesson = _single_feature_lesson(
+            store,
+            fid=fid,
+            title=str(f["name"]),
+            rationale=(
+                f"Traced from entry `{f['label']}`"
+                if locale == "en"
+                else f"Truy vết từ điểm vào `{f['label']}`"
+            ),
+            resolved_flow_id=int(f["id"]),
+            entry_node_id=str(f["node_id"]),
+            extra_nodes=[],
+            goal=goal,
+            keep_file=keep_file,
+            locale=locale,
+        )
+        if lesson is not None:
+            lessons.append(lesson)
+
+    if not lessons:
+        for ep in (overview.get("start_here", {}).get("entry_points") or [])[:3]:
+            nid = str(ep.get("node_id") or "")
+            fid = f"entry:{nid}"
+            if feature_id is not None and fid != feature_id:
+                continue
+            lesson = _single_feature_lesson(
+                store,
+                fid=fid,
+                title=str(ep.get("label") or nid),
+                rationale=(
+                    f"Entry symbol `{ep.get('label')}`"
+                    if locale == "en"
+                    else f"Ký hiệu điểm vào `{ep.get('label')}`"
+                ),
+                resolved_flow_id=None,
+                entry_node_id=nid,
+                extra_nodes=[],
+                goal=goal,
+                keep_file=keep_file,
+                locale=locale,
+            )
+            if lesson is not None:
+                lessons.append(lesson)
+
+    return lessons
+
+
 def build_study_plan(
     store: GraphStore,
     root: Path,
@@ -758,7 +1094,7 @@ def build_study_plan(
     keep_file: Callable[[str], bool] | None = None,
     lang: str = "vi",
 ) -> dict[str, Any]:
-    """Tạo lộ trình học 5 chặng, quiz tất định, thuật ngữ và hợp nhất tiến độ `tien_do_hoc`."""
+    """Tạo lộ trình học 5 chặng, quiz tất định, thuật ngữ, bài học theo chức năng (H01) và hợp nhất tiến độ `tien_do_hoc`."""
     locale = "en" if lang == "en" else "vi"
     resolved_pid = project_id or store.project_id() or ""
     files, nodes, flows, tables = _load_allowed_data(store, keep_file)
@@ -812,12 +1148,14 @@ def build_study_plan(
     understood_pct = round(completed_stages * 100.0 / total_stages, 1) if total_stages else 0.0
 
     glossary = _build_glossary(nodes, tables, locale)
+    feature_lessons = build_feature_lessons(store, root, keep_file=keep_file, lang=locale)
     return {
         "project_id": resolved_pid,
         "project_name": Path(root).name,
         "lang": locale,
         "stages": stages,
         "glossary": glossary,
+        "feature_lessons": feature_lessons,
         "progress": {
             "total_stages": total_stages,
             "completed_stages": completed_stages,

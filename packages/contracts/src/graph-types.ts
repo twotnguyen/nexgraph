@@ -809,14 +809,35 @@ export interface AskResult {
   ambiguous?: GraphNode[]
 }
 
+export type ReadingOrderGoal = 'learn' | 'debug' | 'modify'
+
+export interface FeatureLessonReturnAnchor {
+  feature_id?: string | null
+  flow_id?: number | null
+  step?: number | null
+  node_id?: string | null
+  file?: string | null
+  line?: number | null
+  line_start?: number | null
+  line_end?: number | null
+}
+
 export interface TourStep {
   order: number
-  kind: 'entry' | 'flow' | 'community' | 'hub' | 'tests'
+  step?: number
+  kind: 'entry' | 'flow' | 'community' | 'hub' | 'tests' | string
   title: string
   body: string
   node: GraphNode | null
   flow_id: number | null
   block_id: string | null
+  file?: string | null
+  line_start?: number | null
+  line_end?: number | null
+  purpose?: string | null
+  return_anchor?: FeatureLessonReturnAnchor | string | null
+  node_id?: string | null
+  goal?: ReadingOrderGoal | string | null
 }
 
 export interface MapNode {
@@ -869,6 +890,98 @@ export interface FlowCallSite {
   control_label?: EdgeControlLabel | null
 }
 
+export type FlowBoundaryReason =
+  | 'cycle'
+  | 'dynamic_call'
+  | 'external_library'
+  | 'polymorphic_unresolved'
+  | 'parse_error'
+  | 'max_depth'
+  | 'terminal_return'
+
+export interface FlowBoundaryCandidate {
+  id?: string | null
+  label: string
+  kind?: string | null
+  file?: string | null
+  line_start?: number | null
+  line?: number | null
+  col?: number | null
+}
+
+export interface FlowBoundary {
+  reason: FlowBoundaryReason
+  step_order?: number | null
+  depth?: number | null
+  node_id?: string | null
+  node_label?: string | null
+  label?: string | null
+  file?: string | null
+  target_id?: string | null
+  target_label?: string | null
+  line?: number | null
+  col?: number | null
+  max_depth?: number | null
+  detail?: string | null
+  message?: string | null
+  candidates?: FlowBoundaryCandidate[]
+}
+
+export interface FlowCodeOrderCallSite {
+  order: number
+  step_order: number
+  caller_id: string | null
+  caller_label?: string | null
+  caller_file?: string | null
+  target_id: string
+  target_name: string
+  line: number | null
+  col: number | null
+  start_byte: number | null
+  control_label?: EdgeControlLabel | null
+  edge_type?: string | null
+  confidence?: GraphEdge['confidence'] | null
+  source?: 'ast' | 'db' | string
+}
+
+export interface EdgeEvidenceChainItem {
+  edge_id?: number
+  edge_type?: string | null
+  source_id?: string
+  target_id?: string
+  source_file?: string | null
+  line?: number | null
+  col?: number | null
+  call_order?: number | null
+  control_label?: EdgeControlLabel | null
+  resolution_method?: string | null
+  confidence?: GraphEdge['confidence'] | null
+  confidence_score?: number | null
+  origin?: string | null
+  rationale?: string | null
+  missing_reason?: string | null
+}
+
+export interface EdgeEvidenceDetail {
+  source_id?: string
+  target_id?: string
+  edge_count?: number
+  source_file?: string | null
+  file?: string | null
+  line?: number | null
+  col?: number | null
+  resolution_method?: string | null
+  confidence?: GraphEdge['confidence'] | null
+  confidence_score?: number | null
+  rationale?: string | null
+  missing_reason?: string | null
+  origin?: string | null
+  edge_type?: string | null
+  source_label?: string | null
+  target_label?: string | null
+  resolution_chain?: EdgeEvidenceChainItem[]
+}
+
 export interface FlowStep {
   order: number
   depth: number
@@ -879,6 +992,8 @@ export interface FlowStep {
   caller_label?: string | null
   /** Đường dẫn tệp của hàm gọi khi engine cung cấp trực tiếp. */
   caller_file?: string | null
+  source_file?: string | null
+  col?: number | null
   /** Thứ tự lời gọi trong thân hàm gọi (W3.4); null khi engine không suy được. */
   call_order?: number | null
   /** Nhãn luồng điều khiển của lời gọi (W3.4). */
@@ -890,10 +1005,15 @@ export interface FlowStep {
   /** Độ tin cậy của cạnh tạo bước (W3.4). */
   confidence?: 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS' | null
   confidence_score?: number | null
+  resolution_method?: string | null
+  rationale?: string | null
+  missing_reason?: string | null
   /** Danh sách vị trí gọi cụ thể trong thân hàm gọi (G003 / C02). */
   call_sites?: FlowCallSite[]
   /** `true` khi tệp nguồn trên đĩa lệch mã băm so với lần lập chỉ mục. */
   revision_mismatch?: boolean
+  boundary?: FlowBoundary | null
+  boundaries?: FlowBoundary[]
 }
 
 export interface TestsForResult {
@@ -912,11 +1032,17 @@ export interface TopoOrderItem {
   depth: number
   in_cycle: boolean
   scc_id?: number | null
+  score?: number | null
+  rationale?: string | null
+  line?: number | null
+  step_kind?: string | null
 }
 
 /** Thứ tự đọc topo hai chiều (W3.1): execution Gốc → Lá, build Lá → Gốc. */
 export interface TopoOrderResult {
   order: TopoOrderDirection
+  goal?: ReadingOrderGoal | null
+  flow_id?: number | null
   items: TopoOrderItem[]
   total: number
   truncated: boolean
@@ -932,6 +1058,10 @@ export interface FlowList {
 export interface FlowDetail {
   flow: FlowSummary
   steps: FlowStep[]
+  view?: 'bfs' | 'code_order'
+  call_sites?: FlowCodeOrderCallSite[]
+  revision_mismatch?: boolean
+  boundaries?: FlowBoundary[]
 }
 
 export interface FlowQuery {
@@ -1363,4 +1493,19 @@ export interface SemanticResult {
   errors: { chunk_id: string; files: string[]; message: string }[]
   usage: { input_tokens: number; output_tokens: number }
   chunks: { total: number; cached: number; sent: number; done: number; failed: number; skipped_budget: number }
+}
+
+export interface FocusBackEntry {
+  nodeId: string
+  label: string
+  siteKey: string | null
+  line: number | null
+  col: number | null
+}
+
+export interface FocusSelectionState {
+  nodeId: string
+  siteKey: string | null
+  line: number | null
+  col: number | null
 }

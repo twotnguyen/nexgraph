@@ -245,7 +245,7 @@
         },
         {
           "name": "get_reading_order",
-          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
+          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Hỗ trợ `goal` (`learn` | `debug` | `modify`) và `flow_id` để xếp hạng theo mục tiêu đọc kèm\n        rationale; mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -269,6 +269,35 @@
                 "default": 100,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "goal": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "learn",
+                      "debug",
+                      "modify"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Goal"
+              },
+              "flow_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Flow Id"
               }
             },
             "title": "get_reading_orderArguments",
@@ -583,7 +612,7 @@
         },
         {
           "name": "get_node",
-          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Có `.nexgraph/graph.json`\n        thì trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc); chưa có thì trả JSON của NexGraph theo id.\n        ",
+          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` là None\n        và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -641,6 +670,24 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "title": "get_nodeArguments",
@@ -884,7 +931,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: tối đa 12 khối và mũi tên (đếm cạnh IMPORTS/CALLS). parent = id khối để đi sâu.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Khi `view=\"features\"`, trả danh sách `feature_groups` + `evidence` đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -906,6 +953,15 @@
                 ],
                 "default": null,
                 "title": "Parent"
+              },
+              "view": {
+                "default": "blocks",
+                "enum": [
+                  "blocks",
+                  "features"
+                ],
+                "title": "View",
+                "type": "string"
               }
             },
             "title": "get_architectureArguments",
@@ -915,11 +971,8 @@
         },
         {
           "name": "get_evidence",
-          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối kiến trúc.",
-          "required": [
-            "from_block",
-            "to_block"
-          ],
+          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`) hoặc chuỗi phân giải của một cạnh (`edge={\"source_id\": ..., \"target_id\": ..., \"line\": ...}`).\n        Bắt buộc truyền đúng một trong hai dạng (XOR).",
+          "required": [],
           "annotations": {
             "title": null,
             "readOnlyHint": true,
@@ -930,35 +983,68 @@
           "inputSchema": {
             "properties": {
               "from_block": {
-                "title": "From Block",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "From Block"
               },
               "to_block": {
-                "title": "To Block",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "To Block"
               },
               "limit": {
                 "default": 50,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "edge": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Edge"
               }
             },
-            "required": [
-              "from_block",
-              "to_block"
-            ],
             "title": "get_evidenceArguments",
             "type": "object"
           },
           "outputSchema": {
             "properties": {
               "result": {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "title": "Result",
-                "type": "array"
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
               }
             },
             "required": [
@@ -1565,7 +1651,7 @@
         },
         {
           "name": "trace_flow",
-          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `include_boundaries=True` gắn lý do dừng biên.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1603,6 +1689,20 @@
               "include_http": {
                 "default": true,
                 "title": "Include Http",
+                "type": "boolean"
+              },
+              "view": {
+                "default": "bfs",
+                "enum": [
+                  "bfs",
+                  "code_order"
+                ],
+                "title": "View",
+                "type": "string"
+              },
+              "include_boundaries": {
+                "default": false,
+                "title": "Include Boundaries",
                 "type": "boolean"
               }
             },
@@ -2565,7 +2665,7 @@
         },
         {
           "name": "get_reading_order",
-          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
+          "description": "Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.\n\n        Hỗ trợ `goal` (`learn` | `debug` | `modify`) và `flow_id` để xếp hạng theo mục tiêu đọc kèm\n        rationale; mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -2589,6 +2689,35 @@
                 "default": 100,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "goal": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "learn",
+                      "debug",
+                      "modify"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Goal"
+              },
+              "flow_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Flow Id"
               }
             },
             "title": "get_reading_orderArguments",
@@ -2778,7 +2907,7 @@
         },
         {
           "name": "get_node",
-          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Có `.nexgraph/graph.json`\n        thì trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc); chưa có thì trả JSON của NexGraph theo id.\n        ",
+          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` là None\n        và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -2836,6 +2965,24 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "title": "get_nodeArguments",
@@ -3079,7 +3226,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: tối đa 12 khối và mũi tên (đếm cạnh IMPORTS/CALLS). parent = id khối để đi sâu.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Khi `view=\"features\"`, trả danh sách `feature_groups` + `evidence` đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3101,6 +3248,15 @@
                 ],
                 "default": null,
                 "title": "Parent"
+              },
+              "view": {
+                "default": "blocks",
+                "enum": [
+                  "blocks",
+                  "features"
+                ],
+                "title": "View",
+                "type": "string"
               }
             },
             "title": "get_architectureArguments",
@@ -3110,11 +3266,8 @@
         },
         {
           "name": "get_evidence",
-          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối kiến trúc.",
-          "required": [
-            "from_block",
-            "to_block"
-          ],
+          "description": "Bằng chứng tệp:dòng cho mũi tên giữa hai khối (`from_block`, `to_block`) hoặc chuỗi phân giải của một cạnh (`edge={\"source_id\": ..., \"target_id\": ..., \"line\": ...}`).\n        Bắt buộc truyền đúng một trong hai dạng (XOR).",
+          "required": [],
           "annotations": {
             "title": null,
             "readOnlyHint": true,
@@ -3125,35 +3278,68 @@
           "inputSchema": {
             "properties": {
               "from_block": {
-                "title": "From Block",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "From Block"
               },
               "to_block": {
-                "title": "To Block",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "To Block"
               },
               "limit": {
                 "default": 50,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "edge": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Edge"
               }
             },
-            "required": [
-              "from_block",
-              "to_block"
-            ],
             "title": "get_evidenceArguments",
             "type": "object"
           },
           "outputSchema": {
             "properties": {
               "result": {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "title": "Result",
-                "type": "array"
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
               }
             },
             "required": [
@@ -3760,7 +3946,7 @@
         },
         {
           "name": "trace_flow",
-          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `include_boundaries=True` gắn lý do dừng biên.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3798,6 +3984,20 @@
               "include_http": {
                 "default": true,
                 "title": "Include Http",
+                "type": "boolean"
+              },
+              "view": {
+                "default": "bfs",
+                "enum": [
+                  "bfs",
+                  "code_order"
+                ],
+                "title": "View",
+                "type": "string"
+              },
+              "include_boundaries": {
+                "default": false,
+                "title": "Include Boundaries",
                 "type": "boolean"
               }
             },

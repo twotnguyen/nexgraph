@@ -10,8 +10,8 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 
 MODEL_AUDIENCE_HEADER = "X-NexGraph-Audience"
 _OMIT = object()
-_PATH_FIELDS = ("file", "path", "old_path")
-_NODE_REFS = ("source", "target", "caller")
+_PATH_FIELDS = ("file", "path", "old_path", "source_file", "target_file", "caller_file")
+_NODE_REFS = ("source", "target", "caller", "target_id", "node_id", "source_id", "caller_id")
 # Khi một nút chính bị ẩn, bỏ cả bản ghi để nhãn, tên hoặc điểm của nó cũng không lộ.
 _REQUIRED_RECORDS = {"node", "entry", "edge", "evidence", "flow", "parent", "community"}
 

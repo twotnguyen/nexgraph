@@ -79,6 +79,7 @@ if (mode === 'never-ready') {
       '/v1/projects/p1/semantic-search', '/v1/projects/p1/semantic-search/index', '/v1/projects/p1/semantic-search/index/cancel',
       '/v1/projects/p1/semantic-search/download', '/v1/projects/p1/semantic-search/download/cancel',
       '/v1/projects/p%201/flows', '/v1/projects/p1/flows', '/v1/projects/p1/flows/7', '/v1/projects/p1/map', '/v1/projects/p1/cycles',
+      '/v1/projects/p1/topo', '/v1/projects/p1/overview', '/v1/projects/p1/architecture/edge-evidence',
       '/v1/projects/p1/database/dfd', '/v1/projects/p%201/database/dfd']
     if (ECHO.includes(url.pathname)) {
       let body = ''
@@ -138,6 +139,55 @@ if (mode === 'never-ready') {
     }
     if (url.pathname.startsWith('/v1/projects/p1/nodes/')) return json(200, node(decodeURIComponent(url.pathname.slice('/v1/projects/p1/nodes/'.length))))
     if (url.pathname === '/v1/projects/p1/stats') return json(200, { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 })
+    if (url.pathname === '/v1/projects/p1/study') {
+      return json(200, {
+        project_id: 'p1',
+        project_name: 'demo',
+        stages: [],
+        glossary: [],
+        feature_lessons: [
+          {
+            id: 'lesson-orders',
+            feature_id: 'fg-orders',
+            flow_id: 7,
+            title: 'Luồng đặt hàng',
+            goal: 'learn',
+            rationale: 'Đọc từ controller xuống service',
+            ephemeral: true,
+            steps: [
+              {
+                step: 1,
+                node_id: 'src/orders.ts::createOrder#function',
+                label: 'createOrder',
+                phase: 'entry',
+                kind: 'function',
+                file: 'src/orders.ts',
+                line_start: 10,
+                line_end: 25,
+                purpose: 'Khởi tạo đơn hàng'
+              }
+            ]
+          }
+        ],
+        lessons: [
+          {
+            id: 'lesson-orders',
+            feature_id: 'fg-orders',
+            title: 'Luồng đặt hàng',
+            goal: 'learn',
+            steps: [
+              {
+                step: 1,
+                file: 'src/orders.ts',
+                line_start: 10,
+                line_end: 25,
+                purpose: 'Khởi tạo đơn hàng'
+              }
+            ]
+          }
+        ]
+      })
+    }
     if (url.pathname === '/v1/projects/p1/code') return json(200, { file: url.searchParams.get('file'), start: 1, end: 1, text: 'x', language: 'dart', stale: false })
     return json(404, { error: { code: 'not_found', message: req.url } })
   })

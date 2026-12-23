@@ -1,4 +1,4 @@
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
@@ -16,7 +16,7 @@ from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explor
 from nexgraph_engine.analysis.query.paths import find_paths, impact_of
 from nexgraph_engine.analysis.query.ast_search import ast_search
 from nexgraph_engine.analysis.query.section import section_json
-from nexgraph_engine.analysis.query.topo import TopoOrder, TopoScope, topo_json
+from nexgraph_engine.analysis.query.topo import TopoGoal, TopoOrder, TopoScope, topo_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.indexing.sources import sources_root
@@ -233,12 +233,19 @@ def topo(project_id: str, request: Request,
          order: str = Query("execution", pattern="^(execution|build)$"),
          limit: int = Query(200, ge=1, le=2000),
          scope: str = Query("file", pattern="^(file|symbol)$"),
-         include_tests: bool = Query(False)) -> dict:
+         include_tests: bool = Query(False),
+         goal: Annotated[TopoGoal | None, Query()] = None,
+         flow_id: Annotated[int | None, Query(ge=1)] = None) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
-        return model_payload(request, store, info, topo_json(
-            store, order=cast(TopoOrder, order), limit=limit, scope=cast(TopoScope, scope),
-            include_tests=include_tests, source=source))
+        try:
+            payload = topo_json(
+                store, order=cast(TopoOrder, order), limit=limit, scope=cast(TopoScope, scope),
+                include_tests=include_tests, source=source, goal=goal, flow_id=flow_id,
+            )
+        except ValueError as exc:
+            raise ApiError(400, "bad_param", str(exc)) from exc
+        return model_payload(request, store, info, payload)
 
 
 @router.get("/tests-for")

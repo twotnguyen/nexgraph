@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
-import type { StudyPlanData } from '@nexgraph/contracts/m4-views'
+import type { StudyNavigationState, StudyPlanData } from '@nexgraph/contracts/m4-views'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useEffect, useRef, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import {
   StudyView,
@@ -312,5 +313,280 @@ describe('StudyView', () => {
     await user.type(screen.getByRole('textbox', { name: /Nội dung ghi chú học tập/ }), 'Ghi chú không neo nút')
     await user.click(screen.getByRole('button', { name: 'Lưu ghi chú' }))
     expect(addNote).toHaveBeenCalledWith('p1', 'lesson', 'Ghi chú không neo nút', [])
+  })
+
+  it('G005 H01: học từng bước theo vùng mã của chức năng ngoại tuyến, mở đúng dải dòng, quay lại đúng bước và reset chỉ số khi đổi mục tiêu', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onOpenNode = vi.fn()
+    const dataWithLessons: StudyPlanData = {
+      understood_pct: 0,
+      stages: [],
+      glossary: [],
+      feature_lessons: [
+        {
+          id: 'lesson-orders-learn',
+          feature_id: 'fg-orders',
+          title: 'Luồng xác nhận thanh toán',
+          goal: 'learn',
+          rationale: 'Đọc từ controller qua service.',
+          steps: [
+            {
+              step: 1,
+              node_id: 'src/orders/orders.controller.ts::confirmPayment#method',
+              label: 'confirmPayment (Controller)',
+              file: 'src/orders/orders.controller.ts',
+              line_start: 31,
+              line_end: 39,
+              purpose: 'Tiếp nhận POST /:id/confirm-payment',
+              return_anchor: { feature_id: 'fg-orders', step: 1, file: 'src/orders/orders.controller.ts', line: 31 }
+            },
+            {
+              step: 2,
+              node_id: 'src/orders/orders.service.ts::confirmPayment#method',
+              label: 'confirmPayment (Service)',
+              file: 'src/orders/orders.service.ts',
+              line_start: 85,
+              line_end: 130,
+              purpose: 'Kiểm tra idempotency và lưu đơn hàng',
+              return_anchor: { feature_id: 'fg-orders', step: 2, file: 'src/orders/orders.service.ts', line: 85 }
+            }
+          ]
+        },
+        {
+          id: 'lesson-orders-debug',
+          feature_id: 'fg-orders',
+          title: 'Gỡ lỗi xác nhận thanh toán',
+          goal: 'debug',
+          rationale: 'Kiểm tra nhánh trả về sớm và lưu DB.',
+          steps: [
+            {
+              step: 1,
+              node_id: 'src/orders/orders.service.ts::guardIdempotency#method',
+              label: 'Idempotency guard',
+              file: 'src/orders/orders.service.ts',
+              line_start: 95,
+              line_end: 98,
+              purpose: 'Nhánh thoát sớm khi đơn đã thanh toán',
+              return_anchor: 'fg-orders:debug#1'
+            },
+            {
+              step: 2,
+              node_id: 'src/orders/orders.service.spec.ts::idempotencyTest#test',
+              label: 'Idempotency spec',
+              file: 'src/orders/orders.service.spec.ts',
+              line_start: 164,
+              line_end: 180,
+              purpose: 'Kiểm chứng idempotency lần gọi 2',
+              return_anchor: 'fg-orders:debug#2'
+            }
+          ]
+        }
+      ]
+    } as StudyPlanData
+
+    render(
+      <StudyView
+        projectId="p1"
+        data={dataWithLessons}
+        onOpenCode={onOpenCode}
+        onOpenNode={onOpenNode}
+      />
+    )
+
+    // Tự mở tab Bài học chức năng khi stages rỗng, hoạt động offline không cần Nex
+    const section = screen.getByRole('region', { name: /Bài học theo chức năng/ })
+    expect(within(section).getByText('· 1/2')).toBeInTheDocument()
+
+    // Sang bước 2 của mục tiêu Học và mở mã đúng dải dòng 85-130
+    await user.click(within(section).getByRole('button', { name: 'Bước sau' }))
+    expect(within(section).getByText('· 2/2')).toBeInTheDocument()
+    await user.click(within(section).getByRole('button', { name: /Mở mã nguồn \(src\/orders\/orders\.service\.ts:85–130\)/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders/orders.service.ts', 85, 130)
+
+    // Đổi sang mục tiêu Tìm lỗi -> phải reset chỉ số bước về 1/2 (không mang chỉ số bước 2 sang danh sách mục tiêu khác)
+    await user.click(within(section).getByRole('button', { name: 'Tìm lỗi' }))
+    expect(within(section).getByText('· 1/2')).toBeInTheDocument()
+    expect(within(section).getAllByText('Nhánh thoát sớm khi đơn đã thanh toán').length).toBeGreaterThanOrEqual(1)
+
+    // Bấm "Quay lại bước học" -> quay về đúng mục tiêu Học và đúng bước 2 đã neo
+    await user.click(within(section).getByRole('button', { name: 'Quay lại bước học' }))
+    expect(within(section).getByText('· 2/2')).toBeInTheDocument()
+    expect(within(section).getByText(/Đã quay lại đúng bước 2/)).toBeInTheDocument()
+
+    // Không chứa các tính năng G017 ngoài phạm vi (lộ trình lưu/wiki)
+    expect(within(section).queryByRole('button', { name: /Lưu lộ trình|Tạo wiki/i })).not.toBeInTheDocument()
+  })
+
+  it('G005 H01: vô hiệu hoá nút mục tiêu chưa có bài học riêng thay vì hiển thị nhầm bài học learn', () => {
+    const singleGoalData: StudyPlanData = {
+      understood_pct: 0,
+      stages: [],
+      glossary: [],
+      feature_lessons: [
+        {
+          id: 'lesson-only-learn',
+          feature_id: 'fg-auth',
+          title: 'Xác thực người dùng',
+          goal: 'learn',
+          by_goal: {
+            learn: [
+              {
+                step: 1,
+                label: 'loginHandler',
+                file: 'src/auth.ts',
+                line_start: 10,
+                line_end: 20,
+                purpose: 'Nhận yêu cầu đăng nhập'
+              }
+            ]
+          }
+        }
+      ]
+    } as StudyPlanData
+
+    render(
+      <StudyView
+        projectId="p1"
+        data={singleGoalData}
+        onOpenCode={vi.fn()}
+        onOpenNode={vi.fn()}
+      />
+    )
+
+    const goalsGroup = screen.getByRole('group', { name: 'Mục tiêu bài học' })
+    expect(within(goalsGroup).getByRole('button', { name: 'Học' })).toBeEnabled()
+    expect(within(goalsGroup).getByRole('button', { name: 'Tìm lỗi' })).toBeDisabled()
+    expect(within(goalsGroup).getByRole('button', { name: 'Sửa mã' })).toBeDisabled()
+  })
+
+  it('G005 H01 unmount/remount: giữ subView=lessons, feature, goal, bước học và Quay lại bước học khi chuyển sang Monaco rồi quay lại; reset khi đổi projectId', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const mixedData: StudyPlanData = {
+      ...sampleStudy(),
+      feature_lessons: [
+        {
+          id: 'lesson-orders',
+          feature_id: 'fg-orders',
+          title: 'Đặt hàng',
+          goal: 'learn',
+          by_goal: {
+            learn: [
+              {
+                step: 1,
+                label: 'ordersInit',
+                file: 'src/orders.ts',
+                line_start: 1,
+                line_end: 10,
+                purpose: 'Khởi tạo đơn'
+              }
+            ]
+          }
+        },
+        {
+          id: 'lesson-payments',
+          feature_id: 'fg-payments',
+          title: 'Thanh toán',
+          goal: 'learn',
+          by_goal: {
+            learn: [
+              {
+                step: 1,
+                label: 'payLearn',
+                file: 'src/pay.ts',
+                line_start: 5,
+                line_end: 15,
+                purpose: 'Luồng thanh toán cơ bản'
+              }
+            ],
+            debug: [
+              {
+                step: 1,
+                label: 'payGuard',
+                file: 'src/pay.ts',
+                line_start: 20,
+                line_end: 28,
+                purpose: 'Kiểm tra chữ ký webhook'
+              },
+              {
+                step: 2,
+                label: 'payCommit',
+                file: 'src/pay.ts',
+                line_start: 40,
+                line_end: 55,
+                purpose: 'Ghi giao dịch thanh toán'
+              }
+            ]
+          }
+        }
+      ]
+    }
+
+    const initialNav = (): StudyNavigationState => ({
+      subView: 'stages',
+      selectedStageId: null,
+      selectedFeatureKey: null,
+      lessonGoal: 'learn',
+      lessonStepIndex: 0,
+      lessonReturnState: null
+    })
+
+    function WorkspaceStudyHarness({ pid, showStudy }: { pid: string; showStudy: boolean }) {
+      const [nav, setNav] = useState<StudyNavigationState>(initialNav)
+      const prevPid = useRef(pid)
+      useEffect(() => {
+        if (prevPid.current === pid) return
+        prevPid.current = pid
+        setNav(initialNav())
+      }, [pid])
+      if (!showStudy) return <div data-testid="monaco-tab">Monaco editor</div>
+      return (
+        <StudyView
+          projectId={pid}
+          data={mixedData}
+          navigationState={nav}
+          onNavigationStateChange={setNav}
+          onOpenCode={onOpenCode}
+          onOpenNode={vi.fn()}
+        />
+      )
+    }
+
+    const view = render(<WorkspaceStudyHarness pid="p1" showStudy />)
+    // Chuyển sang Bài học chức năng -> chọn Thanh toán -> Tìm lỗi -> bước 2 -> Mở mã nguồn
+    await user.click(screen.getByRole('tab', { name: /Bài học chức năng/ }))
+    const lessonsSection = screen.getByRole('region', { name: /Bài học theo chức năng/ })
+    await user.click(within(lessonsSection).getByRole('button', { name: /Thanh toán/ }))
+    await user.click(within(lessonsSection).getByRole('button', { name: 'Tìm lỗi' }))
+    await user.click(within(lessonsSection).getByRole('button', { name: 'Bước sau' }))
+    expect(within(lessonsSection).getByText('· 2/2')).toBeInTheDocument()
+
+    await user.click(within(lessonsSection).getByRole('button', { name: /Mở mã nguồn \(src\/pay\.ts:40–55\)/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/pay.ts', 40, 55)
+
+    // Giả lập chuyển sang tab Monaco (unmount StudyView), rồi quay lại tab Học dự án (remount StudyView)
+    view.rerender(<WorkspaceStudyHarness pid="p1" showStudy={false} />)
+    expect(screen.getByTestId('monaco-tab')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /Bài học theo chức năng/ })).not.toBeInTheDocument()
+
+    view.rerender(<WorkspaceStudyHarness pid="p1" showStudy />)
+    expect(screen.getByRole('tab', { name: /Bài học chức năng/ })).toHaveAttribute('aria-selected', 'true')
+    const remounted = screen.getByRole('region', { name: /Bài học theo chức năng/ })
+    expect(within(remounted).getByRole('button', { name: /Thanh toán/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(remounted).getByRole('button', { name: 'Tìm lỗi' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(remounted).getByText('· 2/2')).toBeInTheDocument()
+    expect(within(remounted).getByRole('button', { name: 'Quay lại bước học' })).toBeInTheDocument()
+
+    // Bấm "Quay lại bước học" -> giữ đúng bước 2 và xoá lessonReturnState
+    await user.click(within(remounted).getByRole('button', { name: 'Quay lại bước học' }))
+    expect(within(remounted).getByText('· 2/2')).toBeInTheDocument()
+    expect(within(remounted).getByText(/Đã quay lại đúng bước 2/)).toBeInTheDocument()
+    expect(within(remounted).queryByRole('button', { name: 'Quay lại bước học' })).not.toBeInTheDocument()
+
+    // Đổi projectId -> reset toàn bộ state lifted về mặc định ('stages')
+    view.rerender(<WorkspaceStudyHarness pid="p2" showStudy />)
+    expect(screen.getByRole('tab', { name: /Lộ trình & Quiz/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('region', { name: /Bài học theo chức năng/ })).not.toBeInTheDocument()
   })
 })

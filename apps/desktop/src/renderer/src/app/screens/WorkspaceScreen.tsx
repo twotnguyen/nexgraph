@@ -134,7 +134,17 @@ export function WorkspaceScreen({
       else selectView('graph')
       return
     }
-    if (target === 'flows' || target === 'database' || target === 'api' || target === 'history') {
+    if (target === 'flows') {
+      projectState.markPagesManuallyChosen()
+      const numericId = entity?.id != null ? Number(entity.id) : NaN
+      if (entity?.kind === 'flow' && Number.isSafeInteger(numericId) && numericId >= 1) {
+        graph.openFlow(numericId)
+      } else {
+        selectView('flows')
+      }
+      return
+    }
+    if (target === 'database' || target === 'api' || target === 'history') {
       selectView(target)
       return
     }
@@ -409,6 +419,8 @@ export function WorkspaceScreen({
                 openSeq={editorTabs.openSeq} pagesStatus={projectState.pagesStatus} hasPages={projectState.hasPages}
                 archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId}
                 flowStepIndex={graph.flowStepIndex} flowSiteByStep={graph.flowSiteByStep} flowReturnAnchor={graph.flowReturnAnchor}
+                graphFocusMode={graph.graphFocusMode} graphFocusBackStack={graph.graphFocusBackStack} graphFocusSelection={graph.graphFocusSelection}
+                studyNav={graph.studyNav}
                 focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
                 overlay={graph.overlay} notice={graph.notice} selected={graph.selected} menu={graph.menu}
                 files={editorTabs.files} multiBuffers={editorTabs.multiBuffers} previewFile={editorTabs.previewFile}
@@ -420,6 +432,9 @@ export function WorkspaceScreen({
                 onArchContextChange={graph.setArchContext} onArchLayerChange={graph.setArchLayerId} onFlowContextChange={graph.setFlowContext}
                 onFlowIdChange={graph.selectFlowId} onFlowStepIndexChange={graph.setFlowStepIndex}
                 onFlowSiteByStepChange={graph.setFlowSiteByStep} onFlowReturnAnchorChange={graph.setFlowReturnAnchor}
+                onGraphFocusModeChange={graph.setGraphFocusMode} onGraphFocusBackStackChange={graph.setGraphFocusBackStack}
+                onGraphFocusSelectionChange={graph.setGraphFocusSelection}
+                onStudyNavChange={graph.setStudyNav}
                 onOpenNode={graph.openNode} onOpenNodeId={graph.openNodeId} onOpenCode={editorTabs.openCode}
                 onOpenArch={graph.openArch} onSelectView={selectView} onOpenTour={openTourPanel} onOpenSettings={openWorkspaceSettings}
                 onImpactById={(nodeId) => void graph.showImpactById(nodeId)}

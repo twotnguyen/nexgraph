@@ -4,14 +4,23 @@ import type {
   MemoryRecall
 } from '@nexgraph/contracts/graph-types'
 import type {
+  FeatureLesson,
+  FeatureLessonReturnAnchor,
+  FeatureLessonStep,
+  ReadingOrderGoal
+} from '@nexgraph/contracts/overview-api'
+import type {
   StudyGlossaryEntry,
+  StudyLessonReturnState,
+  StudyNavigationState,
   StudyPlanData,
   StudyProgressInput,
   StudyProgressResult,
   StudyQuizQuestion,
   StudyStage,
   StudyStageNodeRef,
-  StudyStageStatus
+  StudyStageStatus,
+  StudySubView
 } from '@nexgraph/contracts/m4-views'
 import type {
   CreatePinnedReportInput,
@@ -21,7 +30,7 @@ import type {
   ViewExportFormat,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber, useLocale } from '../../shared/lib/locale'
@@ -31,7 +40,37 @@ import { Icon } from '../../shared/ui/icons'
 import { ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
 import './study-view.css'
 
-export type StudySubView = 'stages' | 'glossary'
+export type { StudyLessonReturnState, StudyNavigationState, StudySubView }
+
+type LessonGoal = ReadingOrderGoal
+
+const LESSON_GOALS: readonly { id: LessonGoal; label: string }[] = [
+  { id: 'learn', label: 'Học' },
+  { id: 'debug', label: 'Tìm lỗi' },
+  { id: 'modify', label: 'Sửa mã' }
+]
+
+function normalizeLessonGoal(raw?: string | null): LessonGoal {
+  if (raw === 'debug' || raw === 'modify') return raw
+  return 'learn'
+}
+
+function formatReturnAnchor(
+  anchor: FeatureLessonStep['return_anchor'],
+  step: FeatureLessonStep,
+  fallbackIndex: number
+): string {
+  if (typeof anchor === 'string' && anchor.trim()) return anchor.trim()
+  if (anchor && typeof anchor === 'object') {
+    const obj = anchor as FeatureLessonReturnAnchor
+    const parts: string[] = []
+    if (obj.feature_id) parts.push(obj.feature_id)
+    if (typeof obj.step === 'number') parts.push(`#${obj.step}`)
+    if (obj.file) parts.push(`${obj.file}:${obj.line ?? step.line_start}`)
+    if (parts.length > 0) return parts.join(' · ')
+  }
+  return `${step.file}:${step.line_start} (#${step.step ?? step.order ?? fallbackIndex + 1})`
+}
 
 interface StudyBridge {
   study?: {
@@ -64,6 +103,8 @@ export interface StudyViewProps {
   projectName?: string
   revision?: number
   initialSubView?: StudySubView
+  navigationState?: StudyNavigationState
+  onNavigationStateChange?: Dispatch<SetStateAction<StudyNavigationState>>
   /** Dữ liệu truyền trực tiếp cho unit test hoặc preloaded state. */
   data?: StudyPlanData | null
   /** Bộ nạp lộ trình học tuỳ chọn; mặc định gọi `window.nexgraph.study.get(projectId, lang)`. */
@@ -245,6 +286,8 @@ export function StudyView({
   projectName,
   revision = 0,
   initialSubView,
+  navigationState: controlledNav,
+  onNavigationStateChange,
   data: injectedData,
   loadStudy,
   onUpdateProgress,
@@ -266,8 +309,51 @@ export function StudyView({
   const [error, setError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
 
-  const [subView, setSubView] = useState<StudySubView>(initialSubView ?? 'stages')
-  const [selectedStageId, setSelectedStageId] = useState<string | null>(null)
+  const [internalNav, setInternalNav] = useState<StudyNavigationState>(() => ({
+    subView: initialSubView ?? 'stages',
+    selectedStageId: null,
+    selectedFeatureKey: null,
+    lessonGoal: 'learn',
+    lessonStepIndex: 0,
+    lessonReturnState: null
+  }))
+  const nav = controlledNav ?? internalNav
+  const updateNav = useCallback<Dispatch<SetStateAction<StudyNavigationState>>>(
+    (next) => {
+      if (controlledNav === undefined) setInternalNav(next)
+      onNavigationStateChange?.(next)
+    },
+    [controlledNav, onNavigationStateChange]
+  )
+  const subView = nav.subView
+  const selectedStageId = nav.selectedStageId
+  const selectedFeatureKey = nav.selectedFeatureKey
+  const lessonGoal = nav.lessonGoal
+  const lessonStepIndex = nav.lessonStepIndex
+  const lessonReturnState = nav.lessonReturnState
+
+  const setSubView = useCallback(
+    (next: StudySubView) => {
+      updateNav((cur) => ({ ...cur, subView: next }))
+    },
+    [updateNav]
+  )
+  const setSelectedStageId = useCallback(
+    (next: string | null) => {
+      updateNav((cur) => ({ ...cur, selectedStageId: next }))
+    },
+    [updateNav]
+  )
+  const setLessonStepIndex = useCallback(
+    (next: SetStateAction<number>) => {
+      updateNav((cur) => ({
+        ...cur,
+        lessonStepIndex: typeof next === 'function' ? next(cur.lessonStepIndex) : next
+      }))
+    },
+    [updateNav]
+  )
+  const [lessonRestoredNotice, setLessonRestoredNotice] = useState<string | null>(null)
   const [statusOverrides, setStatusOverrides] = useState<Record<string, StudyStageStatus>>({})
   const [scoreOverrides, setScoreOverrides] = useState<Record<string, number>>({})
   const [serverUnderstoodPct, setServerUnderstoodPct] = useState<number | null>(null)
@@ -328,6 +414,182 @@ export function StudyView({
   }, [projectId, revision, reloadSeq, locale, injectedData, loadStudy])
 
   const rawStudyData = injectedData !== undefined ? injectedData : fetchedData
+  const rawLessons = useMemo(() => {
+    const list = rawStudyData?.feature_lessons ?? rawStudyData?.lessons
+    return Array.isArray(list) ? list : []
+  }, [rawStudyData])
+
+  const featureLessonGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string
+        title: string
+        rationale?: string | null
+        byGoal: Partial<Record<LessonGoal, FeatureLesson>>
+        firstLesson: FeatureLesson
+      }
+    >()
+    for (const lesson of rawLessons) {
+      const key = lesson.feature_id || lesson.id
+      const existing = map.get(key)
+      const g = normalizeLessonGoal(lesson.goal)
+      if (!existing) {
+        const byGoal: Partial<Record<LessonGoal, FeatureLesson>> = {}
+        if (lesson.by_goal) {
+          for (const goalKey of ['learn', 'debug', 'modify'] as const) {
+            const goalSteps = lesson.by_goal[goalKey]
+            if (Array.isArray(goalSteps) && goalSteps.length > 0) {
+              byGoal[goalKey] = { ...lesson, goal: goalKey, steps: goalSteps }
+            }
+          }
+        }
+        if (Array.isArray(lesson.steps) && lesson.steps.length > 0 && !byGoal[g]) {
+          byGoal[g] = lesson
+        }
+        map.set(key, {
+          key,
+          title: lesson.title,
+          rationale: lesson.rationale ?? lesson.description ?? null,
+          byGoal,
+          firstLesson: lesson
+        })
+      } else {
+        if (lesson.by_goal) {
+          for (const goalKey of ['learn', 'debug', 'modify'] as const) {
+            const goalSteps = lesson.by_goal[goalKey]
+            if (Array.isArray(goalSteps) && goalSteps.length > 0) {
+              existing.byGoal[goalKey] = { ...lesson, goal: goalKey, steps: goalSteps }
+            }
+          }
+        }
+        if (Array.isArray(lesson.steps) && lesson.steps.length > 0) {
+          existing.byGoal[g] = lesson
+        }
+      }
+    }
+    return [...map.values()]
+  }, [rawLessons])
+
+  const activeFeatureGroup = useMemo(() => {
+    if (featureLessonGroups.length === 0) return null
+    if (selectedFeatureKey) {
+      const hit = featureLessonGroups.find((g) => g.key === selectedFeatureKey)
+      if (hit) return hit
+    }
+    return featureLessonGroups[0]
+  }, [featureLessonGroups, selectedFeatureKey])
+
+  const effectiveLessonGoal = useMemo<LessonGoal>(() => {
+    if (!activeFeatureGroup) return lessonGoal
+    if (activeFeatureGroup.byGoal[lessonGoal]?.steps?.length) return lessonGoal
+    const fallbackGoal = (['learn', 'debug', 'modify'] as const).find((g) =>
+      Boolean(activeFeatureGroup.byGoal[g]?.steps?.length)
+    )
+    return fallbackGoal ?? lessonGoal
+  }, [activeFeatureGroup, lessonGoal])
+
+  const activeLessonForGoal = useMemo(() => {
+    if (!activeFeatureGroup) return null
+    return activeFeatureGroup.byGoal[effectiveLessonGoal] ?? activeFeatureGroup.firstLesson
+  }, [activeFeatureGroup, effectiveLessonGoal])
+
+  const activeLessonSteps = useMemo(() => {
+    const rawSteps = activeLessonForGoal?.steps ?? []
+    return rawSteps.filter((s) => Boolean(s.file))
+  }, [activeLessonForGoal])
+
+  const safeLessonStepIndex =
+    activeLessonSteps.length > 0 ? Math.min(lessonStepIndex, activeLessonSteps.length - 1) : 0
+  const activeLessonStep = activeLessonSteps[safeLessonStepIndex] ?? null
+
+  const handleSelectFeatureLesson = useCallback(
+    (featureKey: string) => {
+      updateNav((cur) => ({
+        ...cur,
+        selectedFeatureKey: featureKey,
+        lessonStepIndex: 0
+      }))
+      setLessonRestoredNotice(null)
+    },
+    [updateNav]
+  )
+
+  const handleSelectLessonGoal = useCallback(
+    (nextGoal: LessonGoal) => {
+      // Reset step index safely on goal switch so old numeric index is never applied to a different goal's list.
+      updateNav((cur) => ({
+        ...cur,
+        lessonGoal: nextGoal,
+        lessonStepIndex: 0
+      }))
+      setLessonRestoredNotice(null)
+    },
+    [updateNav]
+  )
+
+  const handleOpenLessonCode = useCallback(
+    (step: FeatureLessonStep, stepIdx: number) => {
+      if (!activeFeatureGroup) return
+      const start = Math.max(1, step.line_start || 1)
+      const end = Math.max(start, step.line_end || start)
+      const anchorLabel = formatReturnAnchor(step.return_anchor, step, stepIdx)
+      updateNav((cur) => ({
+        ...cur,
+        subView: 'lessons',
+        selectedFeatureKey: activeFeatureGroup.key,
+        lessonGoal: effectiveLessonGoal,
+        lessonStepIndex: stepIdx,
+        lessonReturnState: {
+          featureKey: activeFeatureGroup.key,
+          goal: effectiveLessonGoal,
+          stepIndex: stepIdx,
+          anchorLabel,
+          file: step.file,
+          lineStart: start,
+          lineEnd: end,
+          nodeId: step.node_id ?? null
+        }
+      }))
+      setLessonRestoredNotice(null)
+      onOpenCode(step.file, start, end)
+    },
+    [activeFeatureGroup, effectiveLessonGoal, onOpenCode, updateNav]
+  )
+
+  const handleReturnToLessonStep = useCallback(() => {
+    if (!lessonReturnState) return
+    const targetReturn = lessonReturnState
+    updateNav((cur) => ({
+      ...cur,
+      subView: 'lessons',
+      selectedFeatureKey: targetReturn.featureKey,
+      lessonGoal: targetReturn.goal,
+      lessonStepIndex: targetReturn.stepIndex,
+      lessonReturnState: null
+    }))
+    setLessonRestoredNotice(
+      tr('Đã quay lại đúng bước {n}: {anchor}', {
+        n: targetReturn.stepIndex + 1,
+        anchor: targetReturn.anchorLabel
+      })
+    )
+  }, [lessonReturnState, updateNav])
+
+  const prevProjectIdRef = useRef(projectId)
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return
+    prevProjectIdRef.current = projectId
+    updateNav({
+      subView: initialSubView ?? 'stages',
+      selectedStageId: null,
+      selectedFeatureKey: null,
+      lessonGoal: 'learn',
+      lessonStepIndex: 0,
+      lessonReturnState: null
+    })
+    setLessonRestoredNotice(null)
+  }, [projectId, initialSubView, updateNav])
 
   const stages: StudyStage[] = useMemo(() => {
     if (!rawStudyData) return []
@@ -698,7 +960,14 @@ export function StudyView({
     )
   }
 
-  const isEmpty = !rawStudyData || (stages.length === 0 && rawStudyData.glossary.length === 0)
+  const isEmpty =
+    !rawStudyData ||
+    (stages.length === 0 && rawStudyData.glossary.length === 0 && featureLessonGroups.length === 0)
+
+  const effectiveSubView: StudySubView =
+    subView === 'stages' && stages.length === 0 && featureLessonGroups.length > 0 && !initialSubView
+      ? 'lessons'
+      : subView
 
   const toolbar = !isEmpty && (
     <div className="study-toolbar">
@@ -706,17 +975,29 @@ export function StudyView({
         <button
           type="button"
           role="tab"
-          aria-selected={subView === 'stages'}
+          aria-selected={effectiveSubView === 'stages'}
           className="study-subtab"
           onClick={() => setSubView('stages')}
         >
           <span>{tr('Lộ trình & Quiz')}</span>
           <span className="study-subtab-count">{stages.length}</span>
         </button>
+        {featureLessonGroups.length > 0 && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveSubView === 'lessons'}
+            className="study-subtab"
+            onClick={() => setSubView('lessons')}
+          >
+            <span>{tr('Bài học chức năng')}</span>
+            <span className="study-subtab-count">{featureLessonGroups.length}</span>
+          </button>
+        )}
         <button
           type="button"
           role="tab"
-          aria-selected={subView === 'glossary'}
+          aria-selected={effectiveSubView === 'glossary'}
           className="study-subtab"
           onClick={() => setSubView('glossary')}
         >
@@ -782,7 +1063,7 @@ export function StudyView({
             </p>
           )}
 
-          {subView === 'stages' && (
+          {effectiveSubView === 'stages' && (
             <div className="study-layout">
               <aside className="study-rail" aria-label={tr('Danh sách chặng học')}>
                 <div className="study-rail-head">
@@ -1076,7 +1357,224 @@ export function StudyView({
             </div>
           )}
 
-          {subView === 'glossary' && (
+          {effectiveSubView === 'lessons' && featureLessonGroups.length > 0 && (
+            <section className="study-lessons-section" aria-label={tr('Bài học theo chức năng (ngoại tuyến)')}>
+              <div className="study-lessons-layout">
+                <aside className="study-rail" aria-label={tr('Danh sách chức năng')}>
+                  <div className="study-rail-head">
+                    <h3>{tr('Chức năng')}</h3>
+                    <span className="study-muted">{featureLessonGroups.length}</span>
+                  </div>
+                  <ul className="study-stage-list">
+                    {featureLessonGroups.map((group) => {
+                      const active = activeFeatureGroup?.key === group.key
+                      const stepsCount = (group.byGoal[lessonGoal] ?? group.firstLesson).steps?.length ?? 0
+                      return (
+                        <li
+                          key={group.key}
+                          className={`study-stage-card${active ? ' is-active' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="study-stage-select"
+                            aria-pressed={active}
+                            onClick={() => handleSelectFeatureLesson(group.key)}
+                          >
+                            <span className="study-stage-main">
+                              <span className="study-stage-title">{group.title}</span>
+                              <span className="study-muted">{tr('{n} bước đọc mã', { n: stepsCount })}</span>
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </aside>
+
+                <div className="study-detail">
+                  {activeFeatureGroup && (
+                    <section className="study-card" aria-label={activeFeatureGroup.title}>
+                      <header className="study-detail-head">
+                        <div>
+                          <div className="study-detail-kicker">
+                            <span>{tr('Bài học ngoại tuyến (H01)')}</span>
+                            {activeLessonSteps.length > 0 && (
+                              <span>
+                                · {safeLessonStepIndex + 1}/{activeLessonSteps.length}
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="study-detail-title">{activeLessonForGoal?.title ?? activeFeatureGroup.title}</h3>
+                        </div>
+
+                        <div className="study-lesson-goals" role="group" aria-label={tr('Mục tiêu bài học')}>
+                          {LESSON_GOALS.map((g) => {
+                            const hasGoal = Boolean(activeFeatureGroup.byGoal[g.id]?.steps?.length)
+                            const active = effectiveLessonGoal === g.id && hasGoal
+                            return (
+                              <button
+                                key={g.id}
+                                type="button"
+                                className={`study-pill-btn${active ? ' is-active' : ''}`}
+                                aria-pressed={active}
+                                disabled={!hasGoal}
+                                title={!hasGoal ? tr('Chưa có bài học riêng cho mục tiêu này') : undefined}
+                                onClick={() => handleSelectLessonGoal(g.id)}
+                              >
+                                {tr(g.label)}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </header>
+
+                      {(activeLessonForGoal?.rationale || activeFeatureGroup.rationale) && (
+                        <p className="study-detail-desc">
+                          {activeLessonForGoal?.rationale ?? activeFeatureGroup.rationale}
+                        </p>
+                      )}
+
+                      {lessonReturnState && (
+                        <div className="study-return-bar">
+                          <span className="study-return-info">
+                            {tr('Neo quay lại')}: <code>{lessonReturnState.anchorLabel}</code>
+                          </span>
+                          <button
+                            type="button"
+                            className="study-return-btn"
+                            onClick={handleReturnToLessonStep}
+                          >
+                            {tr('Quay lại bước học')}
+                          </button>
+                        </div>
+                      )}
+
+                      {lessonRestoredNotice && (
+                        <p className="study-notice">{lessonRestoredNotice}</p>
+                      )}
+
+                      {activeLessonSteps.length === 0 ? (
+                        <p className="study-muted">{tr('Chưa có bước vùng mã cho mục tiêu này.')}</p>
+                      ) : (
+                        <>
+                          <ol className="study-lesson-steps" aria-label={tr('Các bước bài học chức năng')}>
+                            {activeLessonSteps.map((step, idx) => {
+                              const isCurrent = idx === safeLessonStepIndex
+                              const stepOrder = step.step ?? step.order ?? idx + 1
+                              const rangeText = `${step.file}:${step.line_start}–${step.line_end}`
+                              return (
+                                <li
+                                  key={step.id ?? `${step.file}:${step.line_start}:${step.line_end}:${stepOrder}`}
+                                  className={`study-lesson-step${isCurrent ? ' is-current' : ''}`}
+                                  aria-current={isCurrent ? 'step' : undefined}
+                                >
+                                  <button
+                                    type="button"
+                                    className="study-lesson-step-btn"
+                                    onClick={() => {
+                                      setLessonStepIndex(idx)
+                                      setLessonRestoredNotice(null)
+                                    }}
+                                  >
+                                    <span className="study-stage-order">{stepOrder}</span>
+                                    <span className="study-stage-main">
+                                      <span className="study-stage-title">
+                                        {step.label ?? step.title ?? step.file}
+                                      </span>
+                                      <span className="study-muted">{step.purpose}</span>
+                                      <span className="study-lesson-range">{breakablePath(rangeText)}</span>
+                                    </span>
+                                  </button>
+                                </li>
+                              )
+                            })}
+                          </ol>
+
+                          {activeLessonStep && (
+                            <div className="study-lesson-active-card">
+                              <div className="study-lesson-active-meta">
+                                <strong>
+                                  {activeLessonStep.label ?? activeLessonStep.title ?? activeLessonStep.file}
+                                </strong>
+                                <span className="study-kind-chip">
+                                  {tr('Dòng {s}–{e}', {
+                                    s: activeLessonStep.line_start,
+                                    e: activeLessonStep.line_end
+                                  })}
+                                </span>
+                                {activeLessonStep.node_id && (
+                                  <code className="study-kind-chip">{activeLessonStep.node_id}</code>
+                                )}
+                              </div>
+                              <p className="study-detail-desc">{activeLessonStep.purpose}</p>
+                              <p className="study-muted">
+                                {tr('Mỏ neo quay lại')}:{' '}
+                                <code>
+                                  {formatReturnAnchor(
+                                    activeLessonStep.return_anchor,
+                                    activeLessonStep,
+                                    safeLessonStepIndex
+                                  )}
+                                </code>
+                              </p>
+                              <div className="study-lesson-actions">
+                                <button
+                                  type="button"
+                                  className="study-note-submit"
+                                  onClick={() => handleOpenLessonCode(activeLessonStep, safeLessonStepIndex)}
+                                >
+                                  {tr('Mở mã nguồn ({file}:{s}–{e})', {
+                                    file: activeLessonStep.file,
+                                    s: activeLessonStep.line_start,
+                                    e: activeLessonStep.line_end
+                                  })}
+                                </button>
+                                {onOpenNode && activeLessonStep.node_id && (
+                                  <button
+                                    type="button"
+                                    className="study-pill-btn"
+                                    onClick={() => onOpenNode(activeLessonStep.node_id as string)}
+                                  >
+                                    {tr('Xem nút trên đồ thị')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="study-pill-btn"
+                                  disabled={safeLessonStepIndex <= 0}
+                                  onClick={() => {
+                                    setLessonStepIndex((i) => Math.max(0, i - 1))
+                                    setLessonRestoredNotice(null)
+                                  }}
+                                >
+                                  {tr('Bước trước')}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="study-pill-btn"
+                                  disabled={safeLessonStepIndex >= activeLessonSteps.length - 1}
+                                  onClick={() => {
+                                    setLessonStepIndex((i) =>
+                                      Math.min(activeLessonSteps.length - 1, i + 1)
+                                    )
+                                    setLessonRestoredNotice(null)
+                                  }}
+                                >
+                                  {tr('Bước sau')}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </section>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {effectiveSubView === 'glossary' && (
             <section className="study-glossary-section" aria-label={tr('Bảng thuật ngữ')}>
               <div className="study-glossary-controls">
                 <input

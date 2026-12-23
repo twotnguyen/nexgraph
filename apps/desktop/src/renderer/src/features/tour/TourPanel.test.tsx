@@ -116,4 +116,83 @@ describe('TourPanel', () => {
     expect(screen.getByText('Điểm khởi động')).toBeInTheDocument()
     expect(h.onOpenFlow).toHaveBeenCalledWith(7)
   })
+
+  it('G005 H01: mở vùng mã theo từng bước bài học tạm thời, quay lại đúng bước và reset chỉ số khi đổi mục tiêu', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const lessonSteps = [
+      {
+        order: 1,
+        kind: 'entry' as const,
+        goal: 'learn',
+        title: 'Controller confirmPayment',
+        body: 'Nhận yêu cầu xác nhận',
+        purpose: 'Đọc điểm vào controller',
+        file: 'src/orders/orders.controller.ts',
+        line_start: 31,
+        line_end: 39,
+        return_anchor: 'fg-orders#1',
+        node_id: 'n-ctrl',
+        node: node('src/orders/orders.controller.ts'),
+        flow_id: null,
+        block_id: null
+      },
+      {
+        order: 2,
+        kind: 'flow' as const,
+        goal: 'learn',
+        title: 'Service confirmPayment',
+        body: 'Xử lý nghiệp vụ',
+        purpose: 'Kiểm tra idempotency ở dòng 85–130',
+        file: 'src/orders/orders.service.ts',
+        line_start: 85,
+        line_end: 130,
+        return_anchor: 'fg-orders#2',
+        node_id: 'n-svc',
+        node: node('src/orders/orders.service.ts'),
+        flow_id: null,
+        block_id: null
+      },
+      {
+        order: 1,
+        kind: 'tests' as const,
+        goal: 'debug',
+        title: 'Spec idempotency',
+        body: 'Test gọi lần 2',
+        purpose: 'Đối chiếu test case dòng 164–180',
+        file: 'src/orders/orders.service.spec.ts',
+        line_start: 164,
+        line_end: 180,
+        return_anchor: 'fg-orders:debug#1',
+        node_id: 'n-test',
+        node: node('src/orders/orders.service.spec.ts'),
+        flow_id: null,
+        block_id: null
+      }
+    ] as unknown as TourStep[]
+
+    installNexgraph({ graph: { tour: vi.fn(async () => ({ steps: lessonSteps })) } })
+    const h = handlers()
+    render(<TourPanel projectId="p1" projectName="demo" {...h} onOpenCode={onOpenCode} />)
+
+    await screen.findByText('Tham quan demo · 3 bước')
+    await user.click(screen.getByRole('button', { name: 'Học' }))
+    expect(screen.getByText('1 / 2')).toBeInTheDocument()
+
+    // Tiến tới bước 2 rồi mở đúng vùng dòng
+    await user.click(screen.getByRole('button', { name: 'Bước sau' }))
+    expect(screen.getByText('2 / 2')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Mở vùng mã \(src\/orders\/orders\.service\.ts:85–130\)/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/orders/orders.service.ts', 85, 130)
+
+    // Đổi sang mục tiêu Tìm lỗi -> reset về 1 / 1 (không giữ index 1 cũ)
+    await user.click(screen.getByRole('button', { name: 'Tìm lỗi' }))
+    expect(screen.getByText('1 / 1')).toBeInTheDocument()
+    expect(screen.getByText('Spec idempotency')).toBeInTheDocument()
+
+    // Quay lại đúng bước đã neo
+    await user.click(screen.getByRole('button', { name: 'Quay lại bước học' }))
+    expect(screen.getByText('2 / 2')).toBeInTheDocument()
+    expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Service confirmPayment')
+  })
 })

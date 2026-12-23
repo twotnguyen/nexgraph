@@ -258,3 +258,498 @@ describe('GraphCanvas — W2.6 HTTP edges', () => {
     expect(document.querySelectorAll('.react-flow__edge.http-edge').length).toBeGreaterThanOrEqual(0)
   })
 })
+
+describe('GraphCanvas — C01 Tập trung 3 cột, hai chiều A ↔ B & C12 Bằng chứng cạnh', () => {
+  it('C01: hiển thị 3 cột Callers | Selected Code | Callees, giữ hai chiều A ↔ B & đệ quy, tô call site #2 và Quay lại đúng vị trí', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const nodeA = gnode('src/a.ts::fnA#function', {
+      kind: 'function',
+      label: 'fnA',
+      file: 'src/a.ts',
+      line_start: 10,
+      line_end: 25
+    })
+    const nodeB = gnode('src/b.ts::fnB#function', {
+      kind: 'function',
+      label: 'fnB',
+      file: 'src/b.ts',
+      line_start: 40,
+      line_end: 55
+    })
+    const extraCallers = Array.from({ length: 9 }, (_, i) => gnode(`src/caller${i}.ts::c${i}#function`, {
+      kind: 'function',
+      label: `caller${i}`,
+      file: `src/caller${i}.ts`,
+      line_start: 1,
+      line_end: 5
+    }))
+    const extraCallees = Array.from({ length: 9 }, (_, i) => gnode(`src/dep${i}.ts::d${i}#function`, {
+      kind: 'function',
+      label: `callee${i}`,
+      file: `src/dep${i}.ts`,
+      line_start: 1,
+      line_end: 5
+    }))
+
+    const neighbors = vi.fn(async (_pid: string, q: { node: string }) => {
+      if (q.node === nodeB.id) {
+        return {
+          nodes: [nodeB, nodeA],
+          edges: [
+            {
+              id: 201,
+              source: nodeA.id,
+              target: nodeB.id,
+              type: 'CALLS',
+              subtype: null,
+              confidence: 'EXTRACTED' as const,
+              confidence_score: 1,
+              origin: 'ast',
+              evidence: { file: 'src/a.ts', line: 16, col: 9 }
+            }
+          ],
+          truncated: false
+        }
+      }
+      return {
+        nodes: [nodeA, nodeB, ...extraCallers, ...extraCallees],
+        edges: [
+          // A <-> B hai chiều
+          {
+            id: 1,
+            source: nodeB.id,
+            target: nodeA.id,
+            type: 'CALLS',
+            subtype: null,
+            confidence: 'EXTRACTED' as const,
+            confidence_score: 1,
+            origin: 'ast',
+            call_order: 0,
+            evidence: { file: 'src/b.ts', line: 44, col: 4 }
+          },
+          // A -> A tự đệ quy
+          {
+            id: 2,
+            source: nodeA.id,
+            target: nodeA.id,
+            type: 'CALLS',
+            subtype: null,
+            confidence: 'EXTRACTED' as const,
+            confidence_score: 1,
+            origin: 'ast',
+            call_order: 0,
+            evidence: { file: 'src/a.ts', line: 12, col: 5 }
+          },
+          // Call site #2 từ A -> B tại dòng 16, cột 9
+          {
+            id: 3,
+            source: nodeA.id,
+            target: nodeB.id,
+            type: 'CALLS',
+            subtype: null,
+            confidence: 'EXTRACTED' as const,
+            confidence_score: 1,
+            origin: 'ast',
+            call_order: 1,
+            evidence: { file: 'src/a.ts', line: 16, col: 10 }
+          },
+          ...extraCallers.map((c, idx) => ({
+            id: 10 + idx,
+            source: c.id,
+            target: nodeA.id,
+            type: 'CALLS',
+            subtype: null,
+            confidence: 'EXTRACTED' as const,
+            confidence_score: 1,
+            origin: 'ast',
+            evidence: { file: c.file, line: 2, col: 3 }
+          })),
+          ...extraCallees.map((d, idx) => ({
+            id: 30 + idx,
+            source: nodeA.id,
+            target: d.id,
+            type: 'CALLS',
+            subtype: null,
+            confidence: 'EXTRACTED' as const,
+            confidence_score: 1,
+            origin: 'ast',
+            call_order: 2 + idx,
+            evidence: { file: 'src/a.ts', line: 17 + idx, col: 3 }
+          }))
+        ],
+        truncated: false
+      }
+    })
+
+    const code = vi.fn(async (_pid: string, file: string) => {
+      if (file === 'src/b.ts') {
+        return { file: 'src/b.ts', start: 40, end: 46, text: 'function fnB() {\n  return fnA()\n}', language: 'typescript', stale: false }
+      }
+      return {
+        file: 'src/a.ts',
+        start: 10,
+        end: 18,
+        text: 'function fnA() {\n  if (x) fnA()\n  return 1\n  // ...\n  // ...\n  // ...\n  return fnB()\n}',
+        language: 'typescript',
+        stale: false
+      }
+    })
+
+    installNexgraph({ graph: { neighbors, code } })
+    render(
+      <div style={{ width: 1000, height: 700 }}>
+        <GraphCanvas projectId="p1" startNodeId={nodeA.id} onOpenCode={onOpenCode} />
+      </div>
+    )
+
+    await screen.findByRole('button', { name: 'Tập trung' })
+    await user.click(screen.getByRole('button', { name: 'Tập trung' }))
+
+    const board = await screen.findByRole('region', { name: 'Đọc tập trung 3 cột' })
+    const callersCol = within(board).getByRole('region', { name: 'Gọi tới' })
+    const codeCol = within(board).getByRole('region', { name: 'Mã đang chọn' })
+    const calleesCol = within(board).getByRole('region', { name: 'Được gọi' })
+
+    // Cả hai chiều A <-> B và đệ quy đều hiện ở cả Callers và Callees
+    expect(within(callersCol).getByText('fnB')).toBeInTheDocument()
+    expect(within(callersCol).getByText('A ↔ B')).toBeInTheDocument()
+    expect(within(callersCol).getByText('Đệ quy')).toBeInTheDocument()
+    expect(within(calleesCol).getByText(/#2 · fnB · L16:10/)).toBeInTheDocument()
+    expect(within(calleesCol).getByText('A ↔ B')).toBeInTheDocument()
+    expect(within(calleesCol).getByText('Đệ quy')).toBeInTheDocument()
+
+    // Phân trang Xem thêm độc lập cho từng cột
+    expect(within(callersCol).queryByText('caller8')).not.toBeInTheDocument()
+    await user.click(within(callersCol).getByRole('button', { name: 'Xem thêm' }))
+    expect(within(callersCol).getByText('caller8')).toBeInTheDocument()
+
+    expect(within(calleesCol).queryByText(/callee8/)).not.toBeInTheDocument()
+    await user.click(within(calleesCol).getByRole('button', { name: 'Xem thêm' }))
+    expect(within(calleesCol).getByText(/callee8/)).toBeInTheDocument()
+
+    // Bấm call site #2 -> tô đúng (line 16, col 10) trong thẻ mã ghim & gọi onOpenCode
+    await user.click(within(calleesCol).getByRole('button', { name: /#2 · fnB · L16:10/ }))
+    expect(onOpenCode).toHaveBeenLastCalledWith('src/a.ts', 16, undefined, 10)
+    expect(await within(codeCol).findByText('Đang tô vị trí L16:10')).toBeInTheDocument()
+    const line16 = codeCol.querySelector('[data-line="16"]') as HTMLElement
+    expect(line16).toHaveAttribute('data-highlighted', 'true')
+    expect(line16.querySelector('mark[data-col="10"]')).toHaveTextContent('fnB')
+
+    // Mở định nghĩa -> chuyển sang fnB, rồi bấm Quay lại -> quay về đúng call site #2 (L16:10) của fnA
+    await user.click(within(codeCol).getByRole('button', { name: 'Mở định nghĩa' }))
+    await waitFor(() => expect(onOpenCode).toHaveBeenLastCalledWith('src/b.ts', 40, 55, undefined))
+    const backBtn = await screen.findByRole('button', { name: 'Quay lại' })
+    await user.click(backBtn)
+    await waitFor(() => expect(onOpenCode).toHaveBeenLastCalledWith('src/a.ts', 16, undefined, 10))
+    const restoredCodeCol = await screen.findByRole('region', { name: 'Mã đang chọn' })
+    expect(await within(restoredCodeCol).findByText('Đang tô vị trí L16:10')).toBeInTheDocument()
+    const restoredLine16 = restoredCodeCol.querySelector('[data-line="16"]') as HTMLElement
+    expect(restoredLine16).toHaveAttribute('data-highlighted', 'true')
+    expect(restoredLine16.querySelector('mark[data-col="10"]')).toHaveTextContent('fnB')
+  })
+
+  it('C12: bấm cạnh trong Focus hoặc canvas mở Bằng chứng cạnh với chuỗi phân giải và không bịa dòng cho cạnh suy luận', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const n1 = gnode('src/a.ts::a#function', { kind: 'function', label: 'a', file: 'src/a.ts', line_start: 1, line_end: 10 })
+    const n2 = gnode('src/b.ts::b#function', { kind: 'function', label: 'b', file: 'src/b.ts', line_start: 1, line_end: 10 })
+    const n3 = gnode('src/c.ts::c#function', { kind: 'function', label: 'c', file: 'src/c.ts', line_start: 1, line_end: 10 })
+    const edgeEvidence = vi.fn(async (_pid: string, opts: { sourceId: string; targetId: string; line?: number }) => {
+      if (opts.targetId === n2.id) {
+        return {
+          source_id: opts.sourceId,
+          target_id: opts.targetId,
+          edge_count: 1,
+          source_file: 'src/a.ts',
+          line: 7,
+          col: 3,
+          resolution_method: 'ast.direct',
+          confidence: 'EXTRACTED' as const,
+          confidence_score: 1,
+          rationale: 'Gọi trực tiếp b()',
+          missing_reason: null,
+          resolution_chain: [{ edge_id: 51, source_file: 'src/a.ts', line: 7, col: 3, resolution_method: 'ast.direct' }]
+        }
+      }
+      throw new Error('offline')
+    })
+
+    installNexgraph({
+      graph: {
+        edgeEvidence,
+        neighbors: vi.fn(async () => ({
+          nodes: [n1, n2, n3],
+          edges: [
+            {
+              id: 51,
+              source: n1.id,
+              target: n2.id,
+              type: 'CALLS',
+              subtype: null,
+              confidence: 'EXTRACTED' as const,
+              confidence_score: 1,
+              origin: 'ast',
+              rationale: 'Gọi trực tiếp b()',
+              evidence: { file: 'src/a.ts', line: 7, col: 3 }
+            },
+            {
+              id: 52,
+              source: n1.id,
+              target: n3.id,
+              type: 'INFERRED_CALL',
+              subtype: null,
+              confidence: 'INFERRED' as const,
+              confidence_score: 0.6,
+              origin: 'llm',
+              rationale: 'Suy luận từ mô tả',
+              evidence: null
+            }
+          ],
+          truncated: false
+        })),
+        code: vi.fn(async () => ({ file: 'src/a.ts', start: 1, end: 10, text: 'function a() {\n  b()\n}', language: 'typescript', stale: false }))
+      }
+    })
+
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas projectId="p1" startNodeId={n1.id} onOpenCode={onOpenCode} />
+      </div>
+    )
+
+    await user.click(await screen.findByRole('button', { name: 'Tập trung' }))
+    const calleesCol = await screen.findByRole('region', { name: 'Được gọi' })
+    const evButtons = within(calleesCol).getAllByRole('button', { name: 'Bằng chứng' })
+
+    // Cạnh có bằng chứng dòng thật -> gọi live edgeEvidence
+    await user.click(evButtons[0])
+    const drawer = await screen.findByRole('region', { name: 'Bằng chứng cạnh' })
+    expect(edgeEvidence).toHaveBeenCalledWith('p1', { sourceId: n1.id, targetId: n2.id, line: 7 })
+    expect(await within(drawer).findByText('ast.direct')).toBeInTheDocument()
+    expect(drawer).toHaveTextContent('Gọi trực tiếp b()')
+    await user.click(within(drawer).getByRole('button', { name: 'src/a.ts:7:3' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/a.ts', 7, undefined, 3)
+
+    // Cạnh suy luận không có dòng (khi edgeEvidence lỗi fallback về tĩnh) -> không bịa dòng
+    await user.click(evButtons[1])
+    const inferredDrawer = await screen.findByRole('region', { name: 'Bằng chứng cạnh' })
+    expect(edgeEvidence).toHaveBeenCalledWith('p1', { sourceId: n1.id, targetId: n3.id })
+    expect(inferredDrawer).toHaveTextContent('Chưa có dòng bằng chứng')
+    expect(inferredDrawer.querySelector('button.link')).toBeNull()
+    expect(within(inferredDrawer).getByRole('alert')).toHaveTextContent(/offline/i)
+  })
+
+  it('C01: bảo toàn nhiều vị trí gọi cùng hàm (188:23 & 188:63) và giữ nguyên trạng thái Tập trung khi remount', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const grade = gnode('src/grade.ts::gradeAssignment#function', {
+      kind: 'function',
+      label: 'gradeAssignment',
+      file: 'src/grade.ts',
+      line_start: 185,
+      line_end: 195
+    })
+    const norm = gnode('src/norm.ts::normalizeAnswer#function', {
+      kind: 'function',
+      label: 'normalizeAnswer',
+      file: 'src/norm.ts',
+      line_start: 10,
+      line_end: 25
+    })
+
+    installNexgraph({
+      graph: {
+        neighbors: vi.fn(async () => ({
+          nodes: [grade, norm],
+          edges: [
+            {
+              id: 1,
+              source: grade.id,
+              target: norm.id,
+              type: 'CALLS',
+              subtype: null,
+              confidence: 'EXTRACTED' as const,
+              confidence_score: 1,
+              origin: 'ast',
+              call_order: 0,
+              evidence: { file: 'src/grade.ts', line: 188, col: 23 }
+            },
+            {
+              id: 1,
+              source: grade.id,
+              target: norm.id,
+              type: 'CALLS',
+              subtype: null,
+              confidence: 'EXTRACTED' as const,
+              confidence_score: 1,
+              origin: 'ast',
+              call_order: 1,
+              evidence: { file: 'src/grade.ts', line: 188, col: 63 }
+            }
+          ],
+          truncated: false
+        })),
+        code: vi.fn(async () => ({
+          file: 'src/grade.ts',
+          start: 185,
+          end: 195,
+          text: 'function gradeAssignment(a, b) {\n  const x = 1\n  const y = 2\n  return normalizeAnswer(a) === normalizeAnswer(b)\n}',
+          language: 'typescript',
+          stale: false
+        }))
+      }
+    })
+
+    let focusMode = false
+    let focusBackStack: { nodeId: string; label: string; siteKey: string | null; line: number | null; col: number | null }[] = [
+      { nodeId: 'root', label: 'callerRoot', siteKey: null, line: 12, col: 2 }
+    ]
+    let focusSelection: { nodeId: string; siteKey: string | null; line: number | null; col: number | null } | null = null
+
+    const view = render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas
+          projectId="p1"
+          startNodeId={grade.id}
+          focusMode={focusMode}
+          onFocusModeChange={(next) => {
+            focusMode = typeof next === 'function' ? next(focusMode) : next
+          }}
+          focusBackStack={focusBackStack}
+          onFocusBackStackChange={(next) => {
+            focusBackStack = typeof next === 'function' ? next(focusBackStack) : next
+          }}
+          focusSelection={focusSelection}
+          onFocusSelectionChange={(next) => {
+            focusSelection = typeof next === 'function' ? next(focusSelection) : next
+          }}
+          onOpenCode={onOpenCode}
+        />
+      </div>
+    )
+
+    await user.click(await screen.findByRole('button', { name: 'Tập trung' }))
+    expect(focusMode).toBe(true)
+    view.rerender(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas
+          projectId="p1"
+          startNodeId={grade.id}
+          focusMode={focusMode}
+          onFocusModeChange={(next) => {
+            focusMode = typeof next === 'function' ? next(focusMode) : next
+          }}
+          focusBackStack={focusBackStack}
+          onFocusBackStackChange={(next) => {
+            focusBackStack = typeof next === 'function' ? next(focusBackStack) : next
+          }}
+          focusSelection={focusSelection}
+          onFocusSelectionChange={(next) => {
+            focusSelection = typeof next === 'function' ? next(focusSelection) : next
+          }}
+          onOpenCode={onOpenCode}
+        />
+      </div>
+    )
+
+    const calleesCol = await screen.findByRole('region', { name: 'Được gọi' })
+    const site1Btn = within(calleesCol).getByRole('button', { name: /#1 · normalizeAnswer · L188:23/ })
+    const site2Btn = within(calleesCol).getByRole('button', { name: /#2 · normalizeAnswer · L188:63/ })
+    expect(site1Btn).toBeInTheDocument()
+    expect(site2Btn).toBeInTheDocument()
+
+    await user.click(site2Btn)
+    expect(onOpenCode).toHaveBeenLastCalledWith('src/grade.ts', 188, undefined, 63)
+    expect(focusSelection).toMatchObject({ nodeId: grade.id, line: 188, col: 63 })
+
+    // Giả lập unmount khi chuyển sang Monaco rồi remount lại tab Đồ thị
+    view.unmount()
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas
+          projectId="p1"
+          startNodeId={grade.id}
+          focusMode={focusMode}
+          onFocusModeChange={(next) => {
+            focusMode = typeof next === 'function' ? next(focusMode) : next
+          }}
+          focusBackStack={focusBackStack}
+          onFocusBackStackChange={(next) => {
+            focusBackStack = typeof next === 'function' ? next(focusBackStack) : next
+          }}
+          focusSelection={focusSelection}
+          onFocusSelectionChange={(next) => {
+            focusSelection = typeof next === 'function' ? next(focusSelection) : next
+          }}
+          onOpenCode={onOpenCode}
+        />
+      </div>
+    )
+
+    const remountedBoard = await screen.findByRole('region', { name: 'Đọc tập trung 3 cột' })
+    expect(within(remountedBoard).getByRole('button', { name: 'Quay lại' })).toBeInTheDocument()
+    expect(within(remountedBoard).getByRole('status')).toHaveTextContent('L188:63')
+  })
+
+  it('báo lỗi trực tiếp khi graph.explain trong Tập trung thất bại và bổ sung nhiều call_sites từ flow code_order khi neighbors gộp 1 cạnh', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const n1 = gnode('src/a.ts::a#function', { kind: 'function', label: 'a', file: 'src/a.ts', line_start: 1, line_end: 15 })
+    const n2 = gnode('src/b.ts::b#function', { kind: 'function', label: 'b', file: 'src/b.ts', line_start: 1, line_end: 5 })
+
+    installNexgraph({
+      graph: {
+        neighbors: vi.fn(async () => ({
+          nodes: [n1, n2],
+          edges: [
+            {
+              id: 1,
+              source: n1.id,
+              target: n2.id,
+              type: 'CALLS',
+              subtype: null,
+              confidence: 'EXTRACTED' as const,
+              confidence_score: 1,
+              origin: 'ast',
+              evidence: { file: 'src/a.ts', line: 5, col: 4 }
+            }
+          ],
+          truncated: true
+        })),
+        explain: vi.fn(async () => {
+          throw new Error('explain failed')
+        }),
+        flows: vi.fn(async () => ({
+          flows: [{ id: 9, name: 'aFlow', kind: 'route' as const, entry: n1, detail: 'a -> b', steps: 2, files: 2, depth: 1, cross_community: false, has_branching: false, criticality: 1, truncated: false }],
+          total: 1,
+          truncated: false
+        })),
+        flow: vi.fn(async () => ({
+          flow: { id: 9, name: 'aFlow', kind: 'route' as const, entry: n1, detail: 'a -> b', steps: 2, files: 2, depth: 1, cross_community: false, has_branching: false, criticality: 1, truncated: false },
+          steps: [],
+          view: 'code_order' as const,
+          call_sites: [
+            { order: 0, step_order: 1, caller_id: n1.id, target_id: n2.id, target_name: 'b', line: 5, col: 4, start_byte: 10 },
+            { order: 1, step_order: 1, caller_id: n1.id, target_id: n2.id, target_name: 'b', line: 9, col: 14, start_byte: 20 }
+          ]
+        })),
+        code: vi.fn(async () => ({ file: 'src/a.ts', start: 1, end: 15, text: 'function a() {\n  b()\n}', language: 'typescript', stale: false }))
+      }
+    })
+
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas projectId="p1" startNodeId={n1.id} onOpenCode={onOpenCode} />
+      </div>
+    )
+
+    await user.click(await screen.findByRole('button', { name: 'Tập trung' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/explain failed/i)
+
+    const calleesCol = await screen.findByRole('region', { name: 'Được gọi' })
+    expect(await within(calleesCol).findByRole('button', { name: /#2 · b · L9:14/ })).toBeInTheDocument()
+    await user.click(within(calleesCol).getByRole('button', { name: /#2 · b · L9:14/ }))
+    expect(onOpenCode).toHaveBeenLastCalledWith('src/a.ts', 9, undefined, 14)
+  })
+})

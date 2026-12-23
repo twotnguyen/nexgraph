@@ -516,4 +516,289 @@ describe('ProjectOverviewTab', () => {
       Object.assign(window, { nexgraph: prev })
     }
   })
+
+  it('G005 A01: hiển thị "Chức năng chính" trước danh sách điểm vào, chỉ cập nhật detail pane khi bấm, giữ nguyên node_id dùng chung và hiện "Chưa xác định" khi thiếu cạnh DB thật', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const onOpenTab = vi.fn()
+    const payload = sampleOverview({
+      feature_groups: [
+        {
+          id: 'fg-orders',
+          name: 'Đặt hàng & Thanh toán',
+          package: 'apps/orders',
+          confidence: 'high',
+          rationale: 'Gom từ route /orders và luồng thanh toán.',
+          file_count: 4,
+          entry_points: [
+            {
+              node_id: 'src/orders/orders.controller.ts::create#method',
+              label: 'OrdersController.create',
+              kind: 'route',
+              file: 'src/orders/orders.controller.ts',
+              line: 28
+            },
+            {
+              node_id: 'src/shared/auth.guard.ts::canActivate#method',
+              label: 'AuthGuard.canActivate',
+              kind: 'guard',
+              file: 'src/shared/auth.guard.ts',
+              line: 10
+            }
+          ],
+          flows: [
+            {
+              flow_id: 12,
+              name: 'Flow confirmPayment',
+              steps: 5,
+              file: 'src/orders/orders.service.ts',
+              line: 85
+            }
+          ],
+          tables: [
+            {
+              id: 1,
+              full_name: 'public.orders',
+              ops: ['SELECT', 'UPDATE'],
+              source_file: 'src/orders/orders.repo.ts',
+              line: 40
+            }
+          ],
+          cross_references: [
+            {
+              group_id: 'fg-users',
+              group_name: 'Quản lý người dùng',
+              shared_node_ids: ['src/shared/auth.guard.ts::canActivate#method']
+            }
+          ]
+        },
+        {
+          id: 'fg-users',
+          name: 'Quản lý người dùng',
+          package: 'apps/users',
+          confidence: 'medium',
+          rationale: 'Gom từ endpoint /users.',
+          entry_points: [
+            {
+              node_id: 'src/shared/auth.guard.ts::canActivate#method',
+              label: 'AuthGuard.canActivate',
+              kind: 'guard',
+              file: 'src/shared/auth.guard.ts',
+              line: 10
+            }
+          ],
+          tables: [],
+          cross_references: [
+            {
+              group_id: 'fg-orders',
+              group_name: 'Đặt hàng & Thanh toán',
+              shared_node_ids: ['src/shared/auth.guard.ts::canActivate#method']
+            }
+          ]
+        }
+      ]
+    } as Partial<ProjectOverviewData>)
+
+    render(
+      <ProjectOverviewTab
+        projectId="p1"
+        data={payload}
+        onOpenCode={onOpenCode}
+        onOpenTab={onOpenTab}
+      />
+    )
+
+    const featuresRegion = screen.getByRole('region', { name: 'Chức năng chính' })
+    const startHereRegion = screen.getByRole('region', { name: 'Bắt đầu đọc từ đâu' })
+    expect(
+      Boolean(featuresRegion.compareDocumentPosition(startHereRegion) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true)
+
+    const detail = within(featuresRegion).getByRole('region', { name: 'Chi tiết chức năng' })
+    expect(within(detail).getByText('public.orders')).toBeInTheDocument()
+    expect(within(detail).getByText('SELECT, UPDATE')).toBeInTheDocument()
+    expect(within(detail).getAllByText('src/shared/auth.guard.ts::canActivate#method').length).toBeGreaterThanOrEqual(2)
+
+    // Bấm sang card chức năng thứ 2 -> chỉ cập nhật detail pane, giữ nguyên canonical node_id dùng chung và hiện DB "Chưa xác định"
+    const cardsList = within(featuresRegion).getByRole('list', { name: 'Danh sách chức năng chính' })
+    await user.click(within(cardsList).getByRole('button', { name: /Quản lý người dùng/ }))
+    expect(onOpenTab).not.toHaveBeenCalled()
+    expect(within(detail).getByText('Gom từ endpoint /users.')).toBeInTheDocument()
+    expect(within(detail).getAllByText('Chưa xác định').length).toBeGreaterThanOrEqual(2)
+    const sharedNodes = within(detail).getAllByText('src/shared/auth.guard.ts::canActivate#method')
+    expect(sharedNodes.length).toBeGreaterThanOrEqual(1)
+
+    await user.click(within(detail).getByRole('button', { name: /src\/shared\/auth\.guard\.ts:10/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/shared/auth.guard.ts', 10)
+  })
+
+  it('G005 A01: khi vắng feature_groups, hiển thị fallback ungroupedOverview với tệp đã quét và cạnh liên tệp bấm mở mã được', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const payload = sampleOverview({
+      project_type: 'library',
+      entry_points: [],
+      central_files: [],
+      feature_groups: [],
+      ungrouped_overview: {
+        reason: 'Thư viện không có route; hiển thị tệp công khai và cạnh phụ thuộc thật.',
+        files: [
+          { file: 'src/index.ts', language: 'TypeScript', loc: 120, symbols: 6, degree: 4 },
+          { file: 'src/parser.ts', language: 'TypeScript', loc: 240, symbols: 9, degree: 3 }
+        ],
+        edges: [
+          { source_file: 'src/index.ts', target_file: 'src/parser.ts', types: ['IMPORTS', 'CALLS'], count: 3, line: 4 }
+        ]
+      }
+    } as Partial<ProjectOverviewData>)
+
+    render(
+      <ProjectOverviewTab
+        projectId="p1"
+        data={payload}
+        onOpenCode={onOpenCode}
+        onOpenTab={vi.fn()}
+      />
+    )
+
+    const ungrouped = screen.getByRole('region', { name: /ungroupedOverview/ })
+    expect(within(ungrouped).getByText(/Thư viện không có route/)).toBeInTheDocument()
+    expect(within(ungrouped).getByText('IMPORTS, CALLS (3)')).toBeInTheDocument()
+
+    const fileButtons = within(ungrouped).getAllByRole('button', { name: /src\/index\.ts/ })
+    await user.click(fileButtons[0])
+    expect(onOpenCode).toHaveBeenCalledWith('src/index.ts', 1)
+
+    const parserButtons = within(ungrouped).getAllByRole('button', { name: /src\/parser\.ts/ })
+    await user.click(parserButtons[0])
+    expect(onOpenCode).toHaveBeenCalledWith('src/parser.ts', 1)
+  })
+
+  it('G005 A02: bộ chọn mục tiêu "Bắt đầu đọc" (Học / Tìm lỗi / Sửa mã) đổi thứ tự và lý do mà không đổi ID gốc, hỗ trợ topoOrder fallback', async () => {
+    const user = userEvent.setup()
+    const payload = sampleOverview({
+      reading_orders: {
+        learn: {
+          rationale: 'Đọc từ điểm vào chính xuống service.',
+          items: [
+            { node_id: 'id:bootstrap', label: 'bootstrap', kind: 'main', file: 'src/main.ts', line: 12 }
+          ]
+        },
+        debug: {
+          rationale: 'Kiểm tra điểm lỗi ở parser trước.',
+          items: [
+            { node_id: 'id:parser', label: 'parseOrder', kind: 'function', file: 'src/parser.ts', line: 44, rationale: 'Có lỗi parse_partial' }
+          ]
+        },
+        modify: {
+          rationale: 'Đọc nơi có test và nhiều caller.',
+          items: [
+            { node_id: 'id:bootstrap', label: 'bootstrap', kind: 'main', file: 'src/main.ts', line: 12, rationale: 'Được 8 nơi gọi' }
+          ]
+        }
+      }
+    } as Partial<ProjectOverviewData>)
+
+    render(
+      <ProjectOverviewTab
+        projectId="p1"
+        data={payload}
+        onOpenCode={vi.fn()}
+        onOpenTab={vi.fn()}
+      />
+    )
+
+    const startRegion = screen.getByRole('region', { name: 'Bắt đầu đọc từ đâu' })
+    expect(within(startRegion).getByText('Đọc từ điểm vào chính xuống service.')).toBeInTheDocument()
+    const firstItemLearn = within(startRegion).getByText('bootstrap').closest('li')
+    expect(firstItemLearn).toHaveAttribute('data-node-id', 'id:bootstrap')
+
+    await user.click(within(startRegion).getByRole('button', { name: 'Tìm lỗi' }))
+    expect(within(startRegion).getByText('Kiểm tra điểm lỗi ở parser trước.')).toBeInTheDocument()
+    expect(within(startRegion).getByText('parseOrder')).toBeInTheDocument()
+
+    await user.click(within(startRegion).getByRole('button', { name: 'Sửa mã' }))
+    expect(within(startRegion).getByText('Đọc nơi có test và nhiều caller.')).toBeInTheDocument()
+    const itemModify = within(startRegion).getByText('bootstrap').closest('li')
+    expect(itemModify).toHaveAttribute('data-node-id', 'id:bootstrap')
+
+    // Kiểm tra topoOrder fallback khi không có reading_orders
+    const topoOrder = vi.fn(async (_pid: string, order: 'execution' | 'build') => ({
+      order,
+      items: [
+        { id: 'topo:core', label: order === 'build' ? 'CoreUtil' : 'AppEntry', kind: 'file', file: 'src/core.ts', depth: 0, in_cycle: false, scc_id: null }
+      ],
+      total: 1,
+      truncated: false,
+      scc_count: 0
+    }))
+    const prev = window.nexgraph
+    Object.assign(window, { nexgraph: { graph: { topoOrder } } })
+    try {
+      render(
+        <ProjectOverviewTab
+          projectId="p2"
+          data={sampleOverview()}
+          onOpenCode={vi.fn()}
+          onOpenTab={vi.fn()}
+        />
+      )
+      await waitFor(() => expect(topoOrder).toHaveBeenCalledWith('p2', 'execution', 24, { goal: 'learn' }))
+      expect(await screen.findByText('AppEntry')).toBeInTheDocument()
+      const s2 = screen.getAllByRole('region', { name: 'Bắt đầu đọc từ đâu' })[1]
+      await user.click(within(s2).getByRole('button', { name: 'Sửa mã' }))
+      await waitFor(() => expect(topoOrder).toHaveBeenCalledWith('p2', 'build', 24, { goal: 'modify' }))
+      const coreItem = (await within(s2).findByText('CoreUtil')).closest('li')
+      expect(coreItem).toHaveAttribute('data-node-id', 'topo:core')
+    } finally {
+      Object.assign(window, { nexgraph: prev })
+    }
+  })
+
+  it('đọc FeatureGroup.flow_ids thành mục Luồng bấm mở được và hiển thị lỗi khi topoOrder thất bại', async () => {
+    const user = userEvent.setup()
+    const onCrossLink = vi.fn()
+    const topoOrder = vi.fn(async () => {
+      throw new Error('topo service unavailable')
+    })
+    const prev = window.nexgraph
+    Object.assign(window, { nexgraph: { graph: { topoOrder } } })
+    try {
+      const data = {
+        ...sampleOverview(),
+        feature_groups: [
+          {
+            id: 'fg-payments',
+            name: 'Thanh toán',
+            flow_ids: [11, 12],
+            entry_points: [{ label: 'pay()', file: 'src/pay.ts', line: 10 }]
+          }
+        ]
+      } as ProjectOverviewData
+
+      render(
+        <ProjectOverviewTab
+          projectId="p-flow-ids"
+          data={data}
+          onOpenCode={vi.fn()}
+          onOpenTab={vi.fn()}
+          onCrossLink={onCrossLink}
+        />
+      )
+
+      const detail = screen.getByRole('region', { name: 'Chi tiết chức năng' })
+      expect(within(detail).getByText('Luồng #11')).toBeInTheDocument()
+      expect(within(detail).getByText('Luồng #12')).toBeInTheDocument()
+      const openBtns = within(detail).getAllByRole('button', { name: 'Mở Luồng' })
+      expect(openBtns).toHaveLength(2)
+
+      await user.click(openBtns[0])
+      expect(onCrossLink).toHaveBeenCalledWith('flows', { kind: 'flow', id: '11', label: 'Luồng #11' })
+
+      const startRegion = screen.getByRole('region', { name: 'Bắt đầu đọc từ đâu' })
+      expect(await within(startRegion).findByRole('alert')).toHaveTextContent(/topo service unavailable/i)
+    } finally {
+      Object.assign(window, { nexgraph: prev })
+    }
+  })
 })

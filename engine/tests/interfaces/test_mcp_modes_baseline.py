@@ -238,3 +238,123 @@ def test_mcp_hides_ignored_source_like_http_model_audience(api, indexed_flow):
     mcp_aff = payload(call(server, "affected", body))
     assert http_aff == mcp_aff
     assert all(hit["node"]["file"] != "app.py" for hit in mcp_aff["hits"])
+
+
+def test_mcp_m13c_architecture_node_sections_trace_flow_and_evidence_xor(api, tmp_path):
+    """M1.3c: get_architecture(view='features'), get_node(sections=...), trace_flow(code_order/boundaries), get_evidence XOR."""
+    root = tmp_path / "m13c_mcp"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "package.json").write_text(
+        json.dumps({"name": "m13c-mcp", "dependencies": {"@nestjs/common": "^10.0.0"}}),
+        encoding="utf-8",
+    )
+    (root / "src" / "orders.service.ts").write_text(
+        "export class OrdersService {\n"
+        "  helper(v: number) {\n"
+        "    if (v > 0) return this.confirm(v - 1);\n"
+        "    return v;\n"
+        "  }\n"
+        "  confirm(v: number) {\n"
+        "    const a = this.helper(v);\n"
+        "    const b = this.helper(v);\n"
+        "    return a + b;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "orders.controller.ts").write_text(
+        "import { Controller, Post } from '@nestjs/common';\n"
+        "import { OrdersService } from './orders.service';\n\n"
+        "@Controller('orders')\n"
+        "export class OrdersController {\n"
+        "  constructor(private readonly svc: OrdersService) {}\n"
+        "  @Post('confirm')\n"
+        "  confirmOrder() {\n"
+        "    return this.svc.confirm(1);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "partial.py").write_text(
+        "def ok_part():\n    return 1\n\ndef broken(:\n    pass\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.ts").write_text(
+        "export function hiddenSecret() { return 42; }\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    # Tạo graph.json compat giả lập để kiểm chứng bypass vendor_text khi truyền sections / view='features'.
+    (root / ".nexgraph" / "graph.json").write_text(
+        json.dumps({
+            "nodes": [{"id": "orders_confirm", "label": "confirm", "source_file": "src/orders.service.ts"}],
+            "links": [],
+        }),
+        encoding="utf-8",
+    )
+    (root / ".nexgraph" / "legacy-build").unlink(missing_ok=True)
+
+    server = build_server(root, tmp_path / "appdata_m13c")
+
+    # 1. get_architecture(view="features") trả feature_groups + evidence đã lọc SourcePolicy
+    feat_arch = payload(call(server, "get_architecture", {"view": "features"}))
+    assert feat_arch["view"] == "features"
+    assert isinstance(feat_arch["feature_groups"], list) and len(feat_arch["feature_groups"]) >= 1
+    assert "secret/hidden.ts" not in json.dumps(feat_arch)
+
+    # Default view="blocks" giữ nguyên
+    block_arch = payload(call(server, "get_architecture", {}))
+    assert "blocks" in block_arch and "links" in block_arch
+
+    # 2. get_node(..., sections=["calls", "lesson"]) bỏ qua vendor_text, giữ partial_extraction và lọc SourcePolicy
+    confirm_id = "src/orders.service.ts::OrdersService.confirm#method"
+    helper_id = "src/orders.service.ts::OrdersService.helper#method"
+    node_full = payload(call(server, "get_node", {"node_id": confirm_id, "sections": ["calls", "lesson"]}))
+    assert isinstance(node_full, dict)
+    assert node_full["id"] == confirm_id
+    assert node_full["sections"] == ["calls", "lesson"]
+    assert helper_id in [n["id"] for n in node_full["calls"]["callees"]["nodes"]]
+    assert isinstance(node_full["lessons"], list) and len(node_full["lessons"]) >= 1
+    assert "secret/hidden.ts" not in json.dumps(node_full)
+
+    partial_node = payload(call(server, "get_node", {"node_id": "src/partial.py::ok_part#function", "sections": "calls"}))
+    assert partial_node["partial_extraction"]["warning"]
+
+    assert call(server, "get_node", {"node_id": confirm_id, "sections": []}).isError is True
+    assert call(server, "get_node", {"node_id": confirm_id, "sections": ["invalid"]}).isError is True
+    assert call(server, "get_node", {"node_id": "secret/hidden.ts::hiddenSecret#function", "sections": "calls"}).isError is True
+
+    # 3. trace_flow hỗ trợ view="code_order" & include_boundaries=True
+    traced = payload(call(server, "trace_flow", {
+        "entry": confirm_id,
+        "view": "code_order",
+        "include_boundaries": True,
+    }))
+    assert traced["view"] == "code_order"
+    assert isinstance(traced["call_sites"], list) and len(traced["call_sites"]) >= 2
+    assert isinstance(traced["boundaries"], list) and len(traced["boundaries"]) >= 1
+
+    # 4. get_evidence: kiểm tra XOR nghiêm ngặt và trả edge_evidence khi truyền edge
+    assert call(server, "get_evidence", {}).isError is True
+    assert call(server, "get_evidence", {"from_block": "dir:src"}).isError is True
+    assert call(server, "get_evidence", {
+        "from_block": "dir:src",
+        "to_block": "dir:src",
+        "edge": {"source_id": confirm_id, "target_id": helper_id},
+    }).isError is True
+    assert call(server, "get_evidence", {
+        "edge": {"source_id": confirm_id, "target_id": "secret/hidden.ts::hiddenSecret#function"},
+    }).isError is True
+
+    ev_edge = payload(call(server, "get_evidence", {
+        "edge": {"source_id": confirm_id, "target_id": helper_id},
+    }))
+    assert ev_edge["source_id"] == confirm_id
+    assert ev_edge["target_id"] == helper_id
+    assert ev_edge["edge_count"] >= 1
+    assert ev_edge["resolution_chain"]

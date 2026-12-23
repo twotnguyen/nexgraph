@@ -1,12 +1,13 @@
 import { Background, Controls, Handle, Position, ReactFlow, useEdgesState, useNodesState, type Edge, type Node, type NodeProps } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { GraphNode } from '@nexgraph/contracts/graph-types'
 import { tr } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import { useLocale } from '../../shared/lib/locale'
 import { dotEdge, dotEdgeTypes } from '../../shared/ui/dotGraph'
 import { kindLabel, kindStyle } from './kindStyle'
+import type { GraphEdgeWithEvidence } from './NodeInspector'
 import { isVirtualSource } from './virtualSource'
 
 export const MAX_CODE_CARDS = 6
@@ -14,6 +15,243 @@ export const CODE_CARD_W = 340
 export const CODE_CARD_H = 260
 export const CODE_CARD_GAP_X = 48
 export const CODE_CARD_GAP_Y = 36
+
+export interface FocusCallSiteItem {
+  key: string
+  order: number
+  line: number
+  col: number
+  targetId: string
+  targetLabel: string
+  controlLabel?: string | null
+  edge?: GraphEdgeWithEvidence
+}
+
+export interface FocusPinnedCodeCardProps {
+  node: GraphNode
+  code: string | null
+  startLine: number
+  loading: boolean
+  error: Message | null
+  callSites: FocusCallSiteItem[]
+  selectedSiteKey?: string | null
+  highlightedLine?: number | null
+  highlightedCol?: number | null
+  partialExtractionWarning?: string | null
+  canGoBack?: boolean
+  backLabel?: string | null
+  onSelectCallSite?: (site: FocusCallSiteItem) => void
+  onOpenDefinition?: (targetId: string, site?: FocusCallSiteItem) => void
+  onGoBack?: () => void
+  onOpenCode?: (file: string, line: number, lineEnd?: number, column?: number) => void
+  onInspectEdge?: (edge: GraphEdgeWithEvidence) => void
+}
+
+function renderLineWithColumnHighlight(lineText: string, col: number | null | undefined) {
+  if (!lineText) return ' '
+  if (col == null || col < 1 || col > lineText.length) return lineText
+  const idx = col - 1
+  const prefix = lineText.slice(0, idx)
+  const rest = lineText.slice(idx)
+  const tokenMatch = /^[A-Za-z0-9_$]+/.exec(rest)
+  const tokenLen = tokenMatch ? tokenMatch[0].length : 1
+  const highlighted = rest.slice(0, tokenLen)
+  const suffix = rest.slice(tokenLen)
+  return (
+    <>
+      {prefix}
+      <mark className="focus-col-mark" data-col={col}>{highlighted}</mark>
+      {suffix}
+    </>
+  )
+}
+
+/**
+ * Thẻ mã ghim duy nhất cho cột giữa của chế độ Tập trung 3 cột (`C01`).
+ * Chỉ phục vụ đọc và truy vết vị trí gọi của một nút đang chọn (không phải không gian đa thẻ `G012`).
+ */
+export function FocusPinnedCodeCard({
+  node,
+  code,
+  startLine,
+  loading,
+  error,
+  callSites,
+  selectedSiteKey,
+  highlightedLine,
+  highlightedCol,
+  partialExtractionWarning,
+  canGoBack,
+  backLabel,
+  onSelectCallSite,
+  onOpenDefinition,
+  onGoBack,
+  onOpenCode,
+  onInspectEdge
+}: FocusPinnedCodeCardProps) {
+  const color = kindStyle(node.kind).color
+  const lines = useMemo(() => (code != null ? code.split('\n') : []), [code])
+  const endLine = startLine + Math.max(0, lines.length - 1)
+  const activeSite = useMemo(
+    () => callSites.find((s) => s.key === selectedSiteKey) ?? null,
+    [callSites, selectedSiteKey]
+  )
+  const activeLine = highlightedLine ?? activeSite?.line ?? null
+  const activeCol = highlightedCol ?? activeSite?.col ?? null
+
+  const sitesByLine = useMemo(() => {
+    const map = new Map<number, FocusCallSiteItem[]>()
+    for (const s of callSites) {
+      if (s.line >= startLine && s.line <= endLine) {
+        const list = map.get(s.line) ?? []
+        list.push(s)
+        map.set(s.line, list)
+      }
+    }
+    return map
+  }, [callSites, startLine, endLine])
+
+  return (
+    <section
+      className="code-card-node focus-pinned-code-card"
+      style={{ width: '100%', '--node-c': color, display: 'flex', flexDirection: 'column', minHeight: 0 } as CSSProperties}
+      aria-label={tr('Mã đang chọn')}
+      data-node-id={node.id}
+    >
+      <header className="code-card-head">
+        <div className="code-card-title">
+          <strong title={node.label}>{node.label}</strong>
+          <span className="kind" style={{ color }}>{kindLabel(node.kind)}</span>
+        </div>
+        <div className="code-card-actions">
+          {canGoBack && onGoBack && (
+            <button
+              type="button"
+              className="code-card-btn"
+              title={backLabel ?? tr('Quay lại vị trí trước')}
+              onClick={onGoBack}
+            >
+              {tr('Quay lại')}
+            </button>
+          )}
+          {activeSite && onOpenDefinition && (
+            <button
+              type="button"
+              className="code-card-btn"
+              onClick={() => onOpenDefinition(activeSite.targetId, activeSite)}
+            >
+              {tr('Mở định nghĩa')}
+            </button>
+          )}
+          {node.file && !isVirtualSource(node.file) && onOpenCode && (
+            <button
+              type="button"
+              className="code-card-btn"
+              title={tr('Mở trong trình soạn thảo')}
+              onClick={() => onOpenCode(node.file as string, activeLine ?? node.line_start ?? 1, node.line_end ?? undefined, activeCol ?? undefined)}
+            >
+              {tr('Mở mã')}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {node.file && (
+        <div className="code-card-file mono muted small" title={node.file}>
+          {node.file}
+          {activeLine != null
+            ? `:${activeLine}${activeCol != null ? `:${activeCol}` : ''}`
+            : node.line_start
+              ? `:${node.line_start}`
+              : ''}
+        </div>
+      )}
+
+      {partialExtractionWarning && (
+        <p role="note" className="warn small" style={{ margin: '4px 9px 0' }}>
+          {partialExtractionWarning}
+        </p>
+      )}
+
+      {activeLine != null && (
+        <div className="muted small" style={{ padding: '4px 9px 0', display: 'flex', alignItems: 'center', gap: 8 }} role="status">
+          <span>
+            {activeCol != null
+              ? tr('Đang tô vị trí L{line}:{col}', { line: activeLine, col: activeCol })
+              : tr('Đang tô dòng L{line}', { line: activeLine })}
+          </span>
+          {activeSite?.edge && onInspectEdge && (
+            <button type="button" className="link small" onClick={() => onInspectEdge(activeSite.edge as GraphEdgeWithEvidence)}>
+              {tr('Bằng chứng')}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="code-card-body" style={{ flex: 1, maxHeight: 340, overflow: 'auto' }}>
+        {loading && <p className="muted small" style={{ padding: '0 9px' }}>{tr('Đang tải mã nguồn…')}</p>}
+        {!loading && error && <p role="alert" className="error small" style={{ padding: '0 9px' }}>{msgText(error)}</p>}
+        {!loading && !error && lines.length === 0 && (
+          <p className="muted small" style={{ padding: '0 9px' }}>{tr('Không có đoạn mã để hiển thị cho nút này.')}</p>
+        )}
+        {!loading && !error && lines.length > 0 && (
+          <div className="code-card-lines mono">
+            {lines.map((lineText, idx) => {
+              const lineNo = startLine + idx
+              const isHighlighted = activeLine === lineNo
+              const lineSites = sitesByLine.get(lineNo)
+              return (
+                <div
+                  key={lineNo}
+                  className={`code-card-line${lineSites ? ' has-callee' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
+                  data-line={lineNo}
+                  data-highlighted={isHighlighted ? 'true' : undefined}
+                  style={isHighlighted ? { background: 'var(--accent-soft)', outline: '1px solid var(--blue)' } : undefined}
+                >
+                  <span className="code-card-lineno">{lineNo}</span>
+                  <span className="code-card-text">
+                    {isHighlighted ? renderLineWithColumnHighlight(lineText, activeCol) : (lineText || ' ')}
+                  </span>
+                  {lineSites && (
+                    <span className="code-card-badges">
+                      {lineSites.map((site) => (
+                        <button
+                          key={site.key}
+                          type="button"
+                          className={`code-card-callee-btn${site.key === selectedSiteKey ? ' active' : ''}`}
+                          aria-pressed={site.key === selectedSiteKey}
+                          onClick={() => onSelectCallSite?.(site)}
+                        >
+                          {`#${site.order + 1} → ${site.targetLabel} (L${site.line}:${site.col})`}
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {callSites.length > 0 && (
+        <footer className="code-card-footer">
+          {callSites.map((site) => (
+            <button
+              key={site.key}
+              type="button"
+              className={`code-card-callee-btn${site.key === selectedSiteKey ? ' active' : ''}`}
+              aria-pressed={site.key === selectedSiteKey}
+              onClick={() => onSelectCallSite?.(site)}
+            >
+              {`#${site.order + 1} · ${site.targetLabel} · L${site.line}:${site.col}`}
+            </button>
+          ))}
+        </footer>
+      )}
+    </section>
+  )
+}
 
 export interface CodeCardCallee {
   targetId: string
@@ -262,13 +500,13 @@ interface BoardProps {
   projectId: string
   seedNode: GraphNode
   graphNodes: Map<string, GraphNode>
-  graphEdges: GraphEdge[]
+  graphEdges: GraphEdgeWithEvidence[]
   onOpenCode?: (file: string, line: number, lineEnd?: number) => void
   onSelectNode?: (node: GraphNode) => void
   onClose: () => void
 }
 
-function calleesForNode(nodeId: string, nodesMap: Map<string, GraphNode>, edgesList: GraphEdge[]): CodeCardCallee[] {
+function calleesForNode(nodeId: string, nodesMap: Map<string, GraphNode>, edgesList: GraphEdgeWithEvidence[]): CodeCardCallee[] {
   const seen = new Set<string>()
   const out: CodeCardCallee[] = []
   for (const e of edgesList) {
@@ -298,7 +536,7 @@ export function CodeCardBoard({ projectId, seedNode, graphNodes, graphEdges, onO
   const [cardEdges, setCardEdges] = useState<{ source: string; target: string; type: string }[]>([])
   const [capNotice, setCapNotice] = useState<Message | null>(null)
   const nodesRef = useRef(new Map<string, GraphNode>(graphNodes))
-  const edgesRef = useRef<GraphEdge[]>(graphEdges)
+  const edgesRef = useRef<GraphEdgeWithEvidence[]>(graphEdges)
   nodesRef.current = new Map([...nodesRef.current, ...graphNodes])
   edgesRef.current = graphEdges
   const cardsRef = useRef(cards)
@@ -365,7 +603,7 @@ export function CodeCardBoard({ projectId, seedNode, graphNodes, graphEdges, onO
       setCapNotice(null)
 
       let targetNode = callee.targetNode ?? nodesRef.current.get(callee.targetId)
-      let extraEdges: GraphEdge[] = edgesRef.current
+      let extraEdges: GraphEdgeWithEvidence[] = edgesRef.current
       if (window.nexgraph?.graph?.neighbors) {
         try {
           const hood = await window.nexgraph.graph.neighbors(projectId, { node: callee.targetId, depth: 1, limit: 40 })

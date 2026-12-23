@@ -1,14 +1,17 @@
 """Route HTTP cho luồng thực thi (F11)."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Query, Request
 
-from nexgraph_engine.interfaces.api.errors import ApiError
-from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.analysis.report.i18n import check_lang
 from nexgraph_engine.analysis.tour.build import build_tour
+from nexgraph_engine.interfaces.api.errors import ApiError
+from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
 
 router = APIRouter(prefix="/v1/projects/{project_id}")
 
@@ -29,9 +32,26 @@ def get_flows(
 
 
 @router.get("/flows/{flow_id}")
-def get_flow(project_id: str, flow_id: int, request: Request) -> dict:
+def get_flow(
+    project_id: str,
+    flow_id: int,
+    request: Request,
+    view: Literal["bfs", "code_order"] = Query("bfs"),
+    include_boundaries: bool = Query(False),
+    depth: int | None = Query(None, ge=1, le=20),
+) -> dict:
     with open_store(request, project_id) as (store, info):
-        return model_payload(request, store, info, flow_json(store, flow_id, root=info.path))
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        payload = flow_json(
+            store,
+            flow_id,
+            root=info.path,
+            view=view,
+            include_boundaries=include_boundaries,
+            depth=depth,
+            source=source,
+        )
+        return model_payload(request, store, info, payload)
 
 
 @router.get("/tour")

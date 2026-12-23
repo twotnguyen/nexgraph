@@ -400,6 +400,55 @@ def test_stats_and_mcp_graph_stats_filter_through_source_policy(api, tmp_path):
     assert "secret.py" not in json.dumps(sec_out)
 
 
+def test_model_graph_blocks_extended_node_refs_and_path_fields(tmp_path):
+    """ModelGraph chặn cả target_id/node_id/source_id/caller_id và source_file/target_file/caller_file."""
+    from nexgraph_engine.analysis.query.model_view import ModelGraph
+    from nexgraph_engine.core.ids import node_id
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.enums import NodeKind
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.storage.store.models import FileRec, Node
+
+    root = tmp_path / "mg_ext"
+    (root / "secret").mkdir(parents=True)
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (root / "ok.py").write_text("def ok(): pass\n", encoding="utf-8")
+    (root / "secret" / "s.py").write_text("def sec(): pass\n", encoding="utf-8")
+
+    conn = open_graph_db(tmp_path / "mg.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("mg_ext", False)
+        run_id = store.begin_run(files_total=2)
+        store.add_file(run_id, FileRec("ok.py", "python", 10, 1, "a" * 64))
+        store.add_file(run_id, FileRec("secret/s.py", "python", 10, 1, "b" * 64))
+        ok_id = node_id("ok.py", "ok", NodeKind.FUNCTION)
+        sec_id = node_id("secret/s.py", "sec", NodeKind.FUNCTION)
+        store.add_nodes([
+            Node(ok_id, NodeKind.FUNCTION, "ok", "ok", file="ok.py", line_start=1, line_end=1),
+            Node(sec_id, NodeKind.FUNCTION, "sec", "sec", file="secret/s.py", line_start=1, line_end=1),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=2, files_total=2)
+        store.commit()
+
+        mg = ModelGraph(store, root)
+        payload_in = {
+            "items": [
+                {"target_id": sec_id},
+                {"node_id": sec_id},
+                {"source_id": sec_id},
+                {"caller_id": sec_id},
+                {"source_file": "secret/s.py"},
+                {"target_file": "secret/s.py"},
+                {"caller_file": "secret/s.py"},
+                {"target_id": ok_id, "caller_file": "ok.py"},
+            ]
+        }
+        assert mg.filter(payload_in) == {"items": [{"target_id": ok_id, "caller_file": "ok.py"}]}
+    finally:
+        conn.close()
+
+
 def test_mcp_stats_resource_report_and_explore_respect_source_policy_and_zero_calls(api, tmp_path):
     """Kiểm `nexgraph://stats`, `/report` (model), `explore(..., source=...)` và `call_resolution_rate is None` khi 0 calls."""
     import asyncio

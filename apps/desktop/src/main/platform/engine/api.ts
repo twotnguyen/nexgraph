@@ -1,10 +1,10 @@
 import type {
   IndexOptions,
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
-  DeadCodeReport, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  DeadCodeReport, EdgeEvidenceDetail, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImportCycles, PathsOptions, ProjectMap,
   DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, Job, NodeExplain,
-  NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
+  NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, SearchHit,
   SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
   AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
   VerificationReport, VerifyLspDiagnostic
@@ -34,7 +34,7 @@ import type {
   DbTableUsage
 } from '@nexgraph/contracts/db-types'
 import type { AdvisorSignalsPayload } from '@nexgraph/contracts/advisor-types'
-import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, ProjectOverviewData } from '@nexgraph/contracts/overview-api'
+import type { ApiRouteSequence, ApiRoutesCatalog, ApiRoutesExportResult, FeatureLesson, FeatureLessonStep, ProjectOverviewData } from '@nexgraph/contracts/overview-api'
 import type {
   C4Edge,
   C4Level,
@@ -284,6 +284,11 @@ export class EngineApi {
     if (limit !== undefined) p.set('limit', String(limit))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/evidence?${p}`)
   }
+  edgeEvidence(pid: string, opts: { sourceId: string; targetId: string; line?: number }): Promise<EdgeEvidenceDetail> {
+    const p = new URLSearchParams({ source_id: opts.sourceId, target_id: opts.targetId })
+    if (opts.line !== undefined) p.set('line', String(opts.line))
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/edge-evidence?${p}`)
+  }
   archPattern(pid: string, lang?: 'vi' | 'en'): Promise<ArchPattern> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture/pattern${langQuery(lang)}`)
   }
@@ -440,8 +445,20 @@ export class EngineApi {
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows${q ? `?${q}` : ''}`)
   }
-  flow(pid: string, flowId: number): Promise<FlowDetail> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/${flowId}`)
+  async flow(
+    pid: string,
+    flowId: number,
+    opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number }
+  ): Promise<FlowDetail> {
+    if (typeof flowId !== 'number' || !Number.isSafeInteger(flowId) || flowId < 1) {
+      throw new EngineApiError(400, 'bad_param', 'flow_id không hợp lệ')
+    }
+    const params = new URLSearchParams()
+    if (opts?.view) params.set('view', opts.view)
+    if (opts?.include_boundaries !== undefined) params.set('include_boundaries', String(opts.include_boundaries))
+    if (opts?.depth !== undefined) params.set('depth', String(opts.depth))
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/${flowId}${q ? `?${q}` : ''}`)
   }
   tour(pid: string, lang?: 'vi' | 'en'): Promise<{ steps: TourStep[] }> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/tour${langQuery(lang)}`)
@@ -462,8 +479,15 @@ export class EngineApi {
   cycles(pid: string, limit?: number): Promise<ImportCycles> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/cycles${limit != null ? `?limit=${limit}` : ''}`)
   }
-  topoOrder(pid: string, order: TopoOrderDirection, limit = 200): Promise<TopoOrderResult> {
+  topoOrder(
+    pid: string,
+    order: TopoOrderDirection,
+    limit = 200,
+    opts?: { goal?: ReadingOrderGoal; flow_id?: number }
+  ): Promise<TopoOrderResult> {
     const params = new URLSearchParams({ order, limit: String(limit) })
+    if (opts?.goal) params.set('goal', opts.goal)
+    if (opts?.flow_id !== undefined) params.set('flow_id', String(opts.flow_id))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/topo?${params}`)
   }
   astSearch(pid: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult> {
@@ -672,8 +696,17 @@ export class EngineApi {
     return this.request('DELETE', `/v1/projects/${encodeURIComponent(pid)}/report/pinned/${pinId}`, undefined, AbortSignal.timeout(15_000))
   }
   // ----- Tổng quan dự án & Danh mục API (M1) -----
-  getOverview(pid: string, lang?: 'vi' | 'en'): Promise<ProjectOverviewData> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/overview${langQuery(lang)}`, undefined, AbortSignal.timeout(30_000))
+  getOverview(
+    pid: string,
+    opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; goal?: ReadingOrderGoal }
+  ): Promise<ProjectOverviewData> {
+    const lang = typeof opts === 'string' ? opts : opts?.lang
+    const goal = typeof opts === 'object' && opts ? opts.goal : undefined
+    const params = new URLSearchParams()
+    if (lang) params.set('lang', lang)
+    if (goal) params.set('goal', goal)
+    const q = params.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/overview${q ? `?${q}` : ''}`, undefined, AbortSignal.timeout(30_000))
   }
   getApiRoutes(
     pid: string,
@@ -1475,6 +1508,9 @@ function normalizeStudyPlanPayload(raw: Record<string, unknown>): StudyPlanData 
         ? rawProgress.understood_pct
         : (stagesTotal > 0 ? Math.round((stagesDone * 100) / stagesTotal) : 0))
 
+  const featureLessons = normalizeFeatureLessonsPayload(raw.feature_lessons)
+  const lessons = normalizeFeatureLessonsPayload(raw.lessons)
+
   return {
     project_id: typeof raw.project_id === 'string' ? raw.project_id : undefined,
     project_name: typeof raw.project_name === 'string' ? raw.project_name : undefined,
@@ -1483,9 +1519,63 @@ function normalizeStudyPlanPayload(raw: Record<string, unknown>): StudyPlanData 
     stages_done: stagesDone,
     stages,
     glossary,
+    ...(featureLessons ? { feature_lessons: featureLessons } : {}),
+    ...(lessons ? { lessons } : {}),
     confidence: (raw.confidence as ViewConfidence | undefined) ?? 'EXTRACTED',
     evidence: normalizeEvidence(raw.evidence)
   }
+}
+
+function normalizeFeatureLessonSteps(rawSteps: unknown): FeatureLessonStep[] {
+  if (!Array.isArray(rawSteps)) return []
+  return rawSteps
+    .filter((st): st is Record<string, unknown> => Boolean(st) && typeof st === 'object')
+    .map((st, idx) => ({
+      id: typeof st.id === 'string' ? st.id : undefined,
+      step: typeof st.step === 'number' ? st.step : idx + 1,
+      order: typeof st.order === 'number' ? st.order : undefined,
+      title: typeof st.title === 'string' ? st.title : null,
+      label: typeof st.label === 'string' ? st.label : null,
+      phase: typeof st.phase === 'string' ? st.phase : null,
+      kind: typeof st.kind === 'string' ? st.kind : null,
+      file: typeof st.file === 'string' ? st.file : '',
+      line_start: typeof st.line_start === 'number' ? st.line_start : 1,
+      line_end: typeof st.line_end === 'number' ? st.line_end : (typeof st.line_start === 'number' ? st.line_start : 1),
+      purpose: typeof st.purpose === 'string' ? st.purpose : '',
+      return_anchor: (st.return_anchor as FeatureLessonStep['return_anchor']) ?? null,
+      node_id: typeof st.node_id === 'string' ? st.node_id : null
+    }))
+}
+
+function normalizeFeatureLessonsPayload(rawList: unknown): FeatureLesson[] | undefined {
+  if (!Array.isArray(rawList)) return undefined
+  const out: FeatureLesson[] = []
+  for (let idx = 0; idx < rawList.length; idx += 1) {
+    const item = rawList[idx]
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const rawByGoal = rec.by_goal && typeof rec.by_goal === 'object' ? (rec.by_goal as Record<string, unknown>) : null
+    const byGoal: FeatureLesson['by_goal'] = rawByGoal
+      ? {
+          ...(Array.isArray(rawByGoal.learn) ? { learn: normalizeFeatureLessonSteps(rawByGoal.learn) } : {}),
+          ...(Array.isArray(rawByGoal.debug) ? { debug: normalizeFeatureLessonSteps(rawByGoal.debug) } : {}),
+          ...(Array.isArray(rawByGoal.modify) ? { modify: normalizeFeatureLessonSteps(rawByGoal.modify) } : {})
+        }
+      : undefined
+    out.push({
+      id: typeof rec.id === 'string' && rec.id ? rec.id : `feature_lesson_${idx + 1}`,
+      feature_id: typeof rec.feature_id === 'string' ? rec.feature_id : null,
+      flow_id: typeof rec.flow_id === 'number' ? rec.flow_id : null,
+      title: typeof rec.title === 'string' ? rec.title : (typeof rec.id === 'string' ? rec.id : `Bài học ${idx + 1}`),
+      goal: typeof rec.goal === 'string' ? rec.goal : null,
+      rationale: typeof rec.rationale === 'string' ? rec.rationale : null,
+      description: typeof rec.description === 'string' ? rec.description : null,
+      ephemeral: typeof rec.ephemeral === 'boolean' ? rec.ephemeral : undefined,
+      ...(Array.isArray(rec.steps) ? { steps: normalizeFeatureLessonSteps(rec.steps) } : {}),
+      ...(byGoal && Object.keys(byGoal).length > 0 ? { by_goal: byGoal } : {})
+    })
+  }
+  return out
 }
 
 function normalizeStudyProgressPayload(

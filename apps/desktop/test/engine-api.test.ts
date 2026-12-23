@@ -257,9 +257,32 @@ describe('EngineApi: F10 wave 1 routes', () => {
     expect((await echo(api.cycles('p1', 20))).query).toEqual({ limit: '20' })
   })
 
-  it('flow requests flow detail by id', async () => {
+  it('flow requests flow detail by id with optional view/include_boundaries/depth', async () => {
     const r = await echo(api.flow('p1', 7))
     expect(r.path).toBe('/v1/projects/p1/flows/7')
+    expect(r.query).toEqual({})
+
+    const rOpts = await echo(api.flow('p1', 7, { view: 'code_order', include_boundaries: true, depth: 3 }))
+    expect(rOpts.path).toBe('/v1/projects/p1/flows/7')
+    expect(rOpts.query).toEqual({ view: 'code_order', include_boundaries: 'true', depth: '3' })
+  })
+
+  it('topoOrder, edgeEvidence and getOverview pass M1.3c optional params cleanly', async () => {
+    const t = await echo(api.topoOrder('p1', 'execution', 50, { goal: 'debug', flow_id: 7 }))
+    expect(t.path).toBe('/v1/projects/p1/topo')
+    expect(t.query).toEqual({ order: 'execution', limit: '50', goal: 'debug', flow_id: '7' })
+
+    const ev = await echo(api.edgeEvidence('p1', { sourceId: 'a.ts::f#function', targetId: 'b.ts::g#function', line: 12 }))
+    expect(ev.path).toBe('/v1/projects/p1/architecture/edge-evidence')
+    expect(ev.query).toEqual({ source_id: 'a.ts::f#function', target_id: 'b.ts::g#function', line: '12' })
+
+    const ov1 = await echo(api.getOverview('p1'))
+    expect(ov1.path).toBe('/v1/projects/p1/overview')
+    expect(ov1.query).toEqual({})
+
+    const ov2 = await echo(api.getOverview('p1', { lang: 'en', goal: 'modify' }))
+    expect(ov2.path).toBe('/v1/projects/p1/overview')
+    expect(ov2.query).toEqual({ lang: 'en', goal: 'modify' })
   })
 
   it('testsFor requests GET /tests-for with encoded node_id', async () => {
@@ -267,6 +290,30 @@ describe('EngineApi: F10 wave 1 routes', () => {
     expect(r.method).toBe('GET')
     expect(r.path).toBe('/v1/projects/p1/tests-for')
     expect(r.query).toEqual({ node_id: 'src/orders.service.ts::confirmPayment#method' })
+  })
+
+  it('flow rejects invalid flowId before issuing an HTTP request', async () => {
+    for (const badId of [0, -1, 1.5, NaN, '7' as unknown as number]) {
+      await expect(api.flow('p1', badId)).rejects.toMatchObject({ status: 400, code: 'bad_param' })
+    }
+  })
+
+  it('getStudyPlan preserves feature_lessons and lessons returned by engine H01', async () => {
+    const plan = await api.getStudyPlan('p1')
+    expect(plan.feature_lessons).toHaveLength(1)
+    expect(plan.feature_lessons?.[0]).toMatchObject({
+      id: 'lesson-orders',
+      feature_id: 'fg-orders',
+      flow_id: 7,
+      title: 'Luồng đặt hàng',
+      goal: 'learn'
+    })
+    expect(plan.feature_lessons?.[0].steps?.[0]).toMatchObject({
+      file: 'src/orders.ts',
+      line_start: 10,
+      line_end: 25
+    })
+    expect(plan.lessons).toHaveLength(1)
   })
 
   it('dbDfd chỉ thêm tham số khi khác mức 1 và mã hoá id tiến trình', async () => {

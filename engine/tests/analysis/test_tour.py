@@ -113,3 +113,62 @@ def test_community_label_does_not_double_prefix():
     assert _community_label("Cụm quanh auth_service.dart", False) == "Cụm quanh auth_service.dart"
     assert _community_label("Cụm quanh auth_service.dart", True) == "Cluster around auth_service.dart"
     assert _community_label("service", False) == "Cụm service"
+
+
+def test_feature_tour_ephemeral_code_range_and_source_policy(copy_fixture, index_project):
+    """H01: Tour theo chức năng/mục tiêu tạo dải dòng + return_anchor tạm thời và ẩn tệp bị loại."""
+    from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+    from nexgraph_engine.analysis.tour.build import build_feature_tour
+
+    root = copy_fixture("flow_app")
+    (root / "secrets").mkdir(exist_ok=True)
+    (root / "secrets" / "secret.py").write_text("def hidden_fn():\n    return 1\n", encoding="utf-8")
+    store, _, _ = index_project(root)
+    policy = SourcePolicy(root, store.last_exclude())
+
+    flow_row = store.conn.execute("SELECT ma_luong FROM luong ORDER BY diem DESC LIMIT 1").fetchone()
+    assert flow_row is not None
+    flow_id = int(flow_row[0])
+
+    tour_learn = build_feature_tour(store, flow_id=flow_id, goal="learn", keep_file=policy.allows, lang="en")
+    tour_debug = build_tour(store, lang="en", flow_id=flow_id, goal="debug", keep_file=policy.allows)
+    assert tour_learn["steps"] and tour_debug["steps"]
+    assert [s["step"] for s in tour_learn["steps"]] == list(range(1, len(tour_learn["steps"]) + 1))
+    assert [s["step"] for s in tour_debug["steps"]] == list(range(1, len(tour_debug["steps"]) + 1))
+
+    for step in tour_learn["steps"]:
+        assert step["node_id"]
+        assert step["file"] and "secrets/" not in step["file"]
+        assert 1 <= step["line_start"] <= step["line_end"]
+        assert step["purpose"]
+        anchor = step["return_anchor"]
+        assert anchor["step"] == step["step"]
+        assert anchor["node_id"] == step["node_id"]
+        assert anchor["file"] == step["file"]
+        assert anchor["line_start"] == step["line_start"]
+        assert anchor["line_end"] == step["line_end"]
+
+
+def test_feature_id_resolution_matches_target_flow_not_first_in_luong(copy_fixture, index_project):
+    """H01: truyền feature_id (flow:<id>, entry:<id>, route ID, feature:<slug>) phải khớp đúng chức năng, không rơi về luồng đầu."""
+    from nexgraph_engine.analysis.tour.build import build_feature_tour, build_tour
+
+    store, _, _ = index_project(copy_fixture("flow_app"))
+    flows = store.conn.execute(
+        "SELECT l.ma_luong, l.ten, n.id_nut FROM luong l JOIN nut n ON n.ma_nut = l.ma_nut_vao ORDER BY l.diem DESC"
+    ).fetchall()
+    assert len(flows) >= 2
+    # Chọn luồng KHÔNG phải luồng đầu tiên (e.g. 'books' hoặc 'main')
+    non_first = next(r for r in flows[1:] if r["ten"] != flows[0]["ten"])
+    target_fid = int(non_first["ma_luong"])
+    target_entry = str(non_first["id_nut"])
+
+    for fid_arg in (f"flow:{target_fid}", f"entry:{target_entry}", target_entry, str(non_first["ten"])):
+        tour = build_tour(store, feature_id=fid_arg, lang="en")
+        assert tour["flow_id"] == target_fid, fid_arg
+        assert tour["steps"] and tour["steps"][0]["node_id"] == target_entry
+
+    # feature_id không tồn tại phải trả steps rỗng thay vì âm thầm lấy luồng đầu tiên
+    missing = build_feature_tour(store, feature_id="feature:does-not-exist", lang="en")
+    assert missing["steps"] == []
+    assert missing["flow_id"] is None

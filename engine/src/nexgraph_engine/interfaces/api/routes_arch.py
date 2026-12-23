@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query, Request
 
 from nexgraph_engine.analysis.arch.builder import UnknownBlock, build_view
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project, resolve_git_commit
+from nexgraph_engine.analysis.arch.evidence import edge_evidence
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.query.contracts import evidence_json
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
@@ -69,6 +70,26 @@ def architecture_evidence(project_id: str, request: Request, from_: str = Query(
                           to: str = Query(...), limit: int = Query(50, ge=1, le=200)) -> list[dict]:
     with open_store(request, project_id) as (store, info):
         return model_payload(request, store, info, evidence_json(store.conn, from_, to, limit))
+
+
+@router.get("/architecture/edge-evidence")
+def architecture_edge_evidence(
+    project_id: str,
+    request: Request,
+    source_id: str = Query(...),
+    target_id: str = Query(...),
+    line: int | None = Query(None, ge=1),
+) -> dict:
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        payload = edge_evidence(
+            store,
+            source_id=source_id,
+            target_id=target_id,
+            line=line,
+            source=source,
+        )
+        return model_payload(request, store, info, payload)
 
 
 @router.get("/architecture/pattern")

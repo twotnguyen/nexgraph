@@ -10,10 +10,10 @@ import type {
 import type {
   AiSettings,
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, Citation, CloneOptions, CodeSlice,
-  DeadCodeReport, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImportCycles,
   PathsOptions, ProjectMap, DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
-  NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
+  NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, SearchHit,
   SourceAddOptions, SourceItem, TestsForResult, VerificationReport, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
 } from './graph-types'
 import type { IndexSources } from './graph-types'
@@ -279,14 +279,16 @@ export interface NexGraphApi {
     /** Tính lại cộng đồng (khối kiến trúc) trên đồ thị đã có. */
     recluster(projectId: string): Promise<{ communities: number }>
     flows(projectId: string, opts?: FlowQuery): Promise<FlowList>
-    flow(projectId: string, flowId: number): Promise<FlowDetail>
+    flow(projectId: string, flowId: number, opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number }): Promise<FlowDetail>
     tour(projectId: string, lang?: 'vi' | 'en'): Promise<{ steps: TourStep[] }>
     locate(projectId: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }>
     context(projectId: string, question: string, budget?: number): Promise<ContextPack>
     map(projectId: string, opts?: { parent?: string; detail?: number }): Promise<ProjectMap>
     cycles(projectId: string, limit?: number): Promise<ImportCycles>
     /** Thứ tự đọc topo hai chiều (W3.1); `limit` mặc định 200, engine kẹp 1..2000. */
-    topoOrder(projectId: string, order: TopoOrderDirection, limit?: number): Promise<TopoOrderResult>
+    topoOrder(projectId: string, order: TopoOrderDirection, limit?: number, opts?: { goal?: ReadingOrderGoal; flow_id?: number }): Promise<TopoOrderResult>
+    /** Chuỗi bằng chứng và phương pháp phân giải cho từng cạnh giữa hai nút (`C12`). */
+    edgeEvidence(projectId: string, opts: { sourceId: string; targetId: string; line?: number }): Promise<EdgeEvidenceDetail>
     /** Tìm kiếm cấu trúc AST chỉ đọc (W4.1); kết quả đã lọc qua SourcePolicy phía engine. */
     astSearch(projectId: string, pattern: string, opts?: AstSearchOptions): Promise<AstSearchResult>
   }
@@ -357,7 +359,7 @@ export interface NexGraphApi {
   }
   /** Hồ sơ tổng quan dự án (M1). */
   overview: {
-    get(projectId: string, lang?: 'vi' | 'en'): Promise<ProjectOverviewData>
+    get(projectId: string, opts?: 'vi' | 'en' | { lang?: 'vi' | 'en'; goal?: ReadingOrderGoal }): Promise<ProjectOverviewData>
   }
   /** Danh mục HTTP API routes, sơ đồ tuần tự end-to-end và xuất OpenAPI/Markdown (M1). */
   apiRoutes: {

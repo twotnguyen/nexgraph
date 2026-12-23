@@ -563,3 +563,287 @@ def test_extract_generic_direct_and_resolve_references_with_root(tmp_path: Path)
         ]
     finally:
         conn.close()
+
+
+def test_on_free_call_site_observation_keyed_with_utf16_columns() -> None:
+    from nexgraph_engine.core.schema.enums import NodeKind
+    from nexgraph_engine.indexing.index.call_order import (
+        CallSiteObservation,
+        annotate_extraction_edges,
+        observe_call_sites,
+    )
+    from nexgraph_engine.storage.store.models import Edge, Node
+
+    src_text = (
+        "export async function save(x: string) { return x; }\n"
+        "export async function run(items: string[]) {\n"
+        "  const tag = 'Thanh toán 💳'; save('a');\n"
+        "  for (const item of items) { await save(item); }\n"
+        "}\n"
+    )
+    src_bytes = src_text.encode("utf-8")
+    caller_id = "svc.ts::run#function"
+    callee_id = "svc.ts::save#function"
+    nodes = [
+        Node(id=caller_id, kind=NodeKind.FUNCTION, label="run", qualified_name="run", file="svc.ts", line_start=2, line_end=5),
+        Node(id=callee_id, kind=NodeKind.FUNCTION, label="save", qualified_name="save", file="svc.ts", line_start=1, line_end=1),
+    ]
+    # Simulate edge deduplication keeping only first edge before annotation, while onFreeCallSite sees BOTH sites!
+    edges = [Edge(source=caller_id, target=callee_id, type=EdgeType.CALLS, line=3)]
+    observed: list[CallSiteObservation] = []
+    annotated = annotate_extraction_edges(
+        "svc.ts",
+        "typescript",
+        src_bytes,
+        nodes,
+        edges,
+        on_free_call_site=observed.append,
+        revision="rev123",
+    )
+    assert len(annotated) == 1
+    assert annotated[0].call_order == 0
+    assert len(observed) == 2
+
+    line3 = "  const tag = 'Thanh toán 💳'; save('a');"
+    col3 = len(line3[: line3.index("save('a')")].encode("utf-16-le")) // 2 + 1
+    line4 = "  for (const item of items) { await save(item); }"
+    col4 = len(line4[: line4.index("save(item)")].encode("utf-16-le")) // 2 + 1
+
+    assert [(o.revision, o.file, o.caller_id, o.line, o.col, o.control_label) for o in observed] == [
+        ("rev123", "svc.ts", caller_id, 3, col3, None),
+        ("rev123", "svc.ts", caller_id, 4, col4, "await_loop"),
+    ]
+    assert len({o.key for o in observed}) == 2
+    assert observed == observe_call_sites(
+        "typescript",
+        src_bytes,
+        rel_path="svc.ts",
+        caller_id=caller_id,
+        line_start=2,
+        line_end=5,
+        revision="rev123",
+    )
+
+
+def test_ts_js_super_this_new_arrow_and_commonjs_module_exports(tmp_path: Path) -> None:
+    root = tmp_path / "ts_js_res"
+    _write(
+        root,
+        "base.ts",
+        "export class Base {\n"
+        "  greet() { return 1; }\n"
+        "  helper() { return 2; }\n"
+        "}\n",
+    )
+    _write(
+        root,
+        "child.ts",
+        "import { Base } from './base';\n"
+        "export class Child extends Base {\n"
+        "  greet() { return super.greet(); }\n"
+        "  run() { this.helper(); }\n"
+        "}\n"
+        "export function makeAndCall() { return new Child().run(); }\n"
+        "export function withArrow(items: number[]) { return items.map(x => helperFn(x)); }\n"
+        "function helperFn(x: number) { return x; }\n",
+    )
+    _write(
+        root,
+        "cjs_mod.js",
+        "function internal(x) { return x + 1; }\n"
+        "module.exports = function(x) { return internal(x); };\n",
+    )
+    _write(
+        root,
+        "cjs_use.js",
+        "const runMod = require('./cjs_mod');\n"
+        "function caller() { return runMod(1); }\n",
+    )
+
+    store = _index_fresh(root, tmp_path / "ts_js.db")
+    try:
+        calls = {
+            (r[0], r[1])
+            for r in store.conn.execute(
+                "SELECT ns.id_nut, nd.id_nut FROM canh c"
+                " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+                " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+                " WHERE c.loai_canh = 'CALLS'"
+            )
+        }
+        assert ("child.ts::Child.greet#method", "base.ts::Base.greet#method") in calls
+        assert ("child.ts::Child.greet#method", "child.ts::Child.greet#method") not in calls
+        assert ("child.ts::Child.run#method", "base.ts::Base.helper#method") in calls
+        assert ("child.ts::makeAndCall#function", "child.ts::Child.run#method") in calls
+        assert ("child.ts::withArrow#function", "child.ts::helperFn#function") in calls
+        # Inline arrow callback does not create a dead standalone function node.
+        child_fn_ids = {
+            r[0]
+            for r in store.conn.execute(
+                "SELECT id_nut FROM nut WHERE id_nut LIKE 'child.ts::%' AND loai_nut = 'function'"
+            )
+        }
+        assert child_fn_ids == {"child.ts::makeAndCall#function", "child.ts::withArrow#function", "child.ts::helperFn#function"}
+        assert ("cjs_mod.js::<module_exports>#function", "cjs_mod.js::internal#function") in calls
+        assert ("cjs_use.js::caller#function", "cjs_mod.js::<module_exports>#function") in calls
+    finally:
+        store.conn.close()
+
+
+def test_python_local_var_shadowing_and_bare_call_guard(tmp_path: Path) -> None:
+    root = tmp_path / "py_shadow_proj"
+    _write(root, "mod_a.py", "def helper():\n    return 1\n\ndef dup():\n    return 2\n")
+    _write(root, "mod_b.py", "def dup():\n    return 3\n")
+    _write(
+        root,
+        "app.py",
+        "import mod_a\n"
+        "from mod_a import helper\n\n"
+        "class Svc:\n"
+        "    def only_method(self):\n"
+        "        return 10\n\n"
+        "def target():\n"
+        "    return 20\n\n"
+        "def use_with(ctx):\n"
+        "    with ctx as mod_a:\n"
+        "        mod_a.helper()\n\n"
+        "def use_except():\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception as helper:\n"
+        "        helper()\n\n"
+        "def use_match(v):\n"
+        "    match v:\n"
+        "        case helper:\n"
+        "            helper()\n\n"
+        "def use_local_import():\n"
+        "    from mod_b import dup\n"
+        "    return dup()\n\n"
+        "def use_bare_method():\n"
+        "    return only_method()\n\n"
+        "def use_bare_fn():\n"
+        "    return target()\n",
+    )
+
+    store = _index_fresh(root, tmp_path / "py_shadow.db")
+    try:
+        calls = {
+            (r[0], r[1])
+            for r in store.conn.execute(
+                "SELECT ns.id_nut, nd.id_nut FROM canh c"
+                " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+                " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+                " WHERE c.loai_canh = 'CALLS'"
+            )
+        }
+        assert ("app.py::use_with#function", "mod_a.py::helper#function") not in calls
+        assert ("app.py::use_except#function", "mod_a.py::helper#function") not in calls
+        assert ("app.py::use_match#function", "mod_a.py::helper#function") not in calls
+        assert ("app.py::use_local_import#function", "mod_a.py::dup#function") not in calls
+        assert ("app.py::use_bare_method#function", "app.py::Svc.only_method#method") not in calls
+        assert ("app.py::use_bare_fn#function", "app.py::target#function") in calls
+    finally:
+        store.conn.close()
+
+
+def test_go_composite_factory_receiver_and_unknown_receiver_guard(tmp_path: Path) -> None:
+    root = tmp_path / "go_recv_proj"
+    _write(
+        root,
+        "main.go",
+        "package main\n\n"
+        "type Greeter struct{}\n\n"
+        "func (g Greeter) Greet() {}\n"
+        "func NewGreeter() Greeter { return Greeter{} }\n"
+        "func Close() {}\n\n"
+        "func useGo(u UnknownType) {\n"
+        "    Greeter{}.Greet()\n"
+        "    (&Greeter{}).Greet()\n"
+        "    g := NewGreeter()\n"
+        "    g.Greet()\n"
+        "    u.Close()\n"
+        "}\n",
+    )
+
+    store = _index_fresh(root, tmp_path / "go_recv.db")
+    try:
+        calls = [
+            (r[0], r[1], r[2])
+            for r in store.conn.execute(
+                "SELECT ns.id_nut, nd.id_nut, c.dong_bang_chung FROM canh c"
+                " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+                " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+                " WHERE c.loai_canh = 'CALLS'"
+                " ORDER BY c.dong_bang_chung"
+            )
+        ]
+        assert ("main.go::useGo#function", "main.go::Greeter.Greet#method", 10) in calls
+        assert ("main.go::useGo#function", "main.go::Greeter.Greet#method", 11) in calls
+        assert ("main.go::useGo#function", "main.go::NewGreeter#function", 12) in calls
+        assert ("main.go::useGo#function", "main.go::Greeter.Greet#method", 13) in calls
+        # Unknown receiver u.Close() must NOT bind to same-file Close().
+        assert all(dst != "main.go::Close#function" for _src, dst, _line in calls)
+    finally:
+        store.conn.close()
+
+
+def test_kotlin_overload_separation(tmp_path: Path) -> None:
+    root = tmp_path / "kt_overload_proj"
+    kt_src = (
+        "class Repo {\n"
+        "    fun helperOne() {}\n"
+        "    fun helperTwo() {}\n"
+        "    fun save(a: Int) {\n"
+        "        helperOne()\n"
+        "    }\n"
+        "    fun save(a: Int, b: String) {\n"
+        "        helperTwo()\n"
+        "    }\n"
+        "}\n"
+    )
+    _write(root, "Overload.kt", kt_src)
+
+    store = _index_fresh(root, tmp_path / "kt_ov.db")
+    try:
+        ov_nodes = {
+            r[0]: (r[1], r[2], r[3])
+            for r in store.conn.execute(
+                "SELECT id_nut, dong_bat_dau, dong_ket_thuc, chu_ky FROM nut"
+                " WHERE id_nut LIKE 'Overload.kt::Repo.save%'"
+            )
+        }
+        assert set(ov_nodes) == {
+            "Overload.kt::Repo.save(Int)#method",
+            "Overload.kt::Repo.save(Int,String)#method",
+        }
+        assert ov_nodes["Overload.kt::Repo.save(Int)#method"] == (4, 6, "(a: Int)")
+        assert ov_nodes["Overload.kt::Repo.save(Int,String)#method"] == (7, 9, "(a: Int, b: String)")
+
+        calls = {
+            (r[0], r[1])
+            for r in store.conn.execute(
+                "SELECT ns.id_nut, nd.id_nut FROM canh c"
+                " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+                " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+                " WHERE c.loai_canh = 'CALLS'"
+            )
+        }
+        assert ("Overload.kt::Repo.save(Int)#method", "Overload.kt::Repo.helperOne#method") in calls
+        assert ("Overload.kt::Repo.save(Int,String)#method", "Overload.kt::Repo.helperTwo#method") in calls
+    finally:
+        store.conn.close()
+
+    # Line-independent IDs: inserting a comment line above preserves overload node IDs.
+    _write(root, "Overload.kt", "// comment\n" + kt_src)
+    store2 = _index_fresh(root, tmp_path / "kt_ov2.db")
+    try:
+        ov_ids2 = {
+            r[0]
+            for r in store2.conn.execute("SELECT id_nut FROM nut WHERE id_nut LIKE 'Overload.kt::Repo.save%'")
+        }
+        assert ov_ids2 == {
+            "Overload.kt::Repo.save(Int)#method",
+            "Overload.kt::Repo.save(Int,String)#method",
+        }
+    finally:
+        store2.conn.close()

@@ -431,4 +431,18 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
         .toMatchObject({ ok: false, error: { code: 'bad_param' } })
     }
   })
+
+  it('M1.3c: graph:flow, graph:topo-order, graph:edge-evidence và overview:get kiểm tra chặt chẽ tham số đầu vào', async () => {
+    for (const badFlowId of [0, -1, 1.5, NaN, '7']) {
+      expect(await invokeAs(appEvent, 'graph:flow', 'p1', badFlowId)).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+    expect(await invokeAs(appEvent, 'graph:flow', 'p1', 7, { view: 'invalid' })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:flow', 'p1', 7, { depth: 0 })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:topo-order', 'p1', 'execution', 20, { goal: 'hack' })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:topo-order', 'p1', 'execution', 20, { flow_id: 0 })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:edge-evidence', 'p1', null)).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:edge-evidence', 'p1', { sourceId: '', targetId: 'b' })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:edge-evidence', 'p1', { sourceId: 'a', targetId: 'b', line: 0 })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'overview:get', 'p1', { goal: 'nope' })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+  })
 })

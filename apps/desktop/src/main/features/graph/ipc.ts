@@ -1,7 +1,7 @@
 import { app, dialog } from 'electron'
 import type {
   AnswerRating, ArchDeltaOptions, AskOptions, AstSearchOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
-  MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, SourceAddOptions, TopoOrderDirection,
+  MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, ReadingOrderGoal, SourceAddOptions, TopoOrderDirection,
   VerifyOptions
 } from '@nexgraph/contracts/graph-types'
 import { EngineApiError } from '../../platform/engine/api'
@@ -19,12 +19,85 @@ function sanitizeArchDeltaOpts(opts?: ArchDeltaOptions): ArchDeltaOptions | unde
   return Object.keys(out).length ? out : undefined
 }
 
+const READING_GOALS = new Set<ReadingOrderGoal>(['learn', 'debug', 'modify'])
+
 function sanitizeTopoOrder(order: unknown, limit: unknown): { order: TopoOrderDirection; limit: number } {
   if (order !== 'execution' && order !== 'build') {
     throw new EngineApiError(400, 'bad_param', 'Thứ tự đọc phải là execution hoặc build')
   }
   const n = typeof limit === 'number' && Number.isFinite(limit) ? Math.floor(limit) : 200
   return { order, limit: Math.min(2000, Math.max(1, n)) }
+}
+
+function sanitizeTopoOpts(opts: unknown): { goal?: ReadingOrderGoal; flow_id?: number } | undefined {
+  if (opts === undefined || opts === null) return undefined
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn thứ tự đọc không hợp lệ')
+  }
+  const raw = opts as Record<string, unknown>
+  const out: { goal?: ReadingOrderGoal; flow_id?: number } = {}
+  if (raw.goal !== undefined && raw.goal !== null) {
+    if (typeof raw.goal !== 'string' || !READING_GOALS.has(raw.goal as ReadingOrderGoal)) {
+      throw new EngineApiError(400, 'bad_param', 'Mục tiêu đọc phải là learn, debug hoặc modify')
+    }
+    out.goal = raw.goal as ReadingOrderGoal
+  }
+  if (raw.flow_id !== undefined && raw.flow_id !== null) {
+    if (typeof raw.flow_id !== 'number' || !Number.isSafeInteger(raw.flow_id) || raw.flow_id < 1) {
+      throw new EngineApiError(400, 'bad_param', 'flow_id không hợp lệ')
+    }
+    out.flow_id = raw.flow_id
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeFlowOpts(opts: unknown): { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number } | undefined {
+  if (opts === undefined || opts === null) return undefined
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn luồng không hợp lệ')
+  }
+  const raw = opts as Record<string, unknown>
+  const out: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number } = {}
+  if (raw.view !== undefined && raw.view !== null) {
+    if (raw.view !== 'bfs' && raw.view !== 'code_order') {
+      throw new EngineApiError(400, 'bad_param', 'Chế độ xem luồng phải là bfs hoặc code_order')
+    }
+    out.view = raw.view
+  }
+  if (raw.include_boundaries !== undefined && raw.include_boundaries !== null) {
+    if (typeof raw.include_boundaries !== 'boolean') {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn include_boundaries không hợp lệ')
+    }
+    out.include_boundaries = raw.include_boundaries
+  }
+  if (raw.depth !== undefined && raw.depth !== null) {
+    if (typeof raw.depth !== 'number' || !Number.isSafeInteger(raw.depth) || raw.depth < 1 || raw.depth > 20) {
+      throw new EngineApiError(400, 'bad_param', 'Độ sâu luồng không hợp lệ')
+    }
+    out.depth = raw.depth
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeEdgeEvidenceOpts(opts: unknown): { sourceId: string; targetId: string; line?: number } {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Thiếu thông tin cạnh cần lấy bằng chứng')
+  }
+  const raw = opts as Record<string, unknown>
+  if (
+    typeof raw.sourceId !== 'string' || !raw.sourceId.trim() || raw.sourceId.length > 1024 ||
+    typeof raw.targetId !== 'string' || !raw.targetId.trim() || raw.targetId.length > 1024
+  ) {
+    throw new EngineApiError(400, 'bad_param', 'Mã nút nguồn/đích không hợp lệ')
+  }
+  let line: number | undefined
+  if (raw.line !== undefined && raw.line !== null) {
+    if (typeof raw.line !== 'number' || !Number.isSafeInteger(raw.line) || raw.line < 1) {
+      throw new EngineApiError(400, 'bad_param', 'Số dòng bằng chứng không hợp lệ')
+    }
+    line = raw.line
+  }
+  return { sourceId: raw.sourceId, targetId: raw.targetId, ...(line !== undefined ? { line } : {}) }
 }
 
 function sanitizeAstSearch(pattern: unknown, opts?: AstSearchOptions): { pattern: string; lang?: string; limit: number; timeoutS: number } {
@@ -135,16 +208,22 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:ask', (pid: string, q: string, o?: AskOptions) => api().ask(pid, q, o))
   on('graph:recluster', (pid: string) => api().recluster(pid))
   on('graph:flows', (pid: string, opts?: FlowQuery) => api().flows(pid, opts))
-  on('graph:flow', (pid: string, flowId: number) => api().flow(pid, flowId))
+  on('graph:flow', (pid: string, flowId: number, opts?: unknown) => {
+    if (typeof flowId !== 'number' || !Number.isSafeInteger(flowId) || flowId < 1) {
+      throw new EngineApiError(400, 'bad_param', 'flow_id không hợp lệ')
+    }
+    return api().flow(pid, flowId, sanitizeFlowOpts(opts))
+  })
   on('graph:tour', (pid: string, lang?: 'vi' | 'en') => api().tour(pid, lang))
   on('graph:locate', (pid: string, file: string, line: number) => api().locate(pid, file, line))
   on('graph:context', (pid: string, q: string, budget?: number) => api().context(pid, q, budget))
   on('graph:map', (pid: string, o?: { parent?: string; detail?: number }) => api().map(pid, o))
   on('graph:cycles', (pid: string, limit?: number) => api().cycles(pid, limit))
-  on('graph:topo-order', (pid: string, order: TopoOrderDirection, limit?: number) => {
+  on('graph:topo-order', (pid: string, order: TopoOrderDirection, limit?: number, opts?: unknown) => {
     const t = sanitizeTopoOrder(order, limit)
-    return api().topoOrder(pid, t.order, t.limit)
+    return api().topoOrder(pid, t.order, t.limit, sanitizeTopoOpts(opts))
   })
+  on('graph:edge-evidence', (pid: string, opts: unknown) => api().edgeEvidence(pid, sanitizeEdgeEvidenceOpts(opts)))
   on('graph:ast-search', (pid: string, pattern: unknown, opts?: AstSearchOptions) => {
     const t = sanitizeAstSearch(pattern, opts)
     return api().astSearch(pid, t.pattern, { lang: t.lang, limit: t.limit, timeoutS: t.timeoutS })

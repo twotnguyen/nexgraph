@@ -12,10 +12,13 @@ ngưng tụ theo chiều execution (gốc = 0), không đổi theo chiều hiể
 from __future__ import annotations
 
 import heapq
-from typing import Literal
+import posixpath
+from collections import Counter
+from collections.abc import Callable
+from typing import Any, Literal
 
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
-from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.ids import EXTERNAL_FILE, file_node_id
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.indexing.index.discovery import is_test_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -23,6 +26,7 @@ from nexgraph_engine.storage.store.models import Node
 
 TopoOrder = Literal["execution", "build"]
 TopoScope = Literal["file", "symbol"]
+TopoGoal = Literal["learn", "debug", "modify"]
 
 # Loại nút ký hiệu (fallback của scope=file và scope=symbol tường minh).
 _SYMBOL_KINDS = frozenset({
@@ -88,20 +92,326 @@ def _tarjan_scc(order: list[str], succ: dict[str, list[str]]) -> list[list[str]]
     return result
 
 
-def _candidate_nodes(store: GraphStore, scope: TopoScope, include_tests: bool,
-                     source: SourcePolicy | None) -> dict[str, Node]:
+def _is_allowed_file(
+    rel: str | None,
+    source: SourcePolicy | None,
+    keep_file: Callable[[str], bool] | None,
+) -> bool:
+    if rel == EXTERNAL_FILE:
+        return False
+    if rel is None:
+        return True
+    if source is not None and not source.allows(rel):
+        return False
+    return keep_file is None or keep_file(rel)
+
+
+def _is_readme_path(rel: str | None) -> bool:
+    if not rel:
+        return False
+    base = posixpath.basename(rel).lower()
+    return base == "readme" or base.startswith("readme.")
+
+
+def _is_doc_path(rel: str | None) -> bool:
+    if not rel:
+        return False
+    if _is_readme_path(rel):
+        return True
+    low = rel.lower()
+    parts = low.split("/")
+    if any(p in ("doc", "docs", "guide", "guides", "adr", "adrs") for p in parts[:-1]):
+        return True
+    return posixpath.splitext(parts[-1])[1] in (".md", ".markdown", ".rst")
+
+
+def _candidate_nodes(
+    store: GraphStore,
+    scope: TopoScope,
+    include_tests: bool,
+    source: SourcePolicy | None,
+    *,
+    keep_file: Callable[[str], bool] | None = None,
+    goal: TopoGoal | None = None,
+) -> dict[str, Node]:
     if scope == "file":
         nodes = list(store.all_nodes({NodeKind.FILE}))
         if not nodes:
             nodes = list(store.all_nodes(set(_SYMBOL_KINDS)))
     else:
-        nodes = list(store.all_nodes(set(_SYMBOL_KINDS)))
-    nodes = [n for n in nodes if n.file != EXTERNAL_FILE]
+        kinds = set(_SYMBOL_KINDS)
+        if goal == "learn":
+            kinds.add(NodeKind.DOCUMENT)
+        nodes = list(store.all_nodes(kinds))
+        if goal == "learn":
+            doc_files = {n.file for n in nodes if n.kind == NodeKind.DOCUMENT and n.file}
+            for fnode in store.all_nodes({NodeKind.FILE}):
+                if fnode.file and fnode.file not in doc_files and _is_doc_path(fnode.file):
+                    nodes.append(fnode)
+    nodes = [n for n in nodes if _is_allowed_file(n.file, source, keep_file)]
     if not include_tests:
         nodes = [n for n in nodes if not n.is_test and not (n.file and is_test_path(n.file))]
-    if source is not None:
-        nodes = [n for n in nodes if n.file is None or source.allows(n.file)]
     return {n.id: n for n in nodes}
+
+
+def _filter_by_flow(
+    store: GraphStore,
+    by_id: dict[str, Node],
+    flow_id: int,
+    scope: TopoScope,
+    source: SourcePolicy | None,
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[dict[str, Node], dict[str, int]]:
+    rows = store.conn.execute(
+        "SELECT b.thu_tu, n.id_nut, t.duong_dan_tuong_doi AS file,"
+        " tg.duong_dan_tuong_doi AS caller_file"
+        " FROM buoc_luong b"
+        " JOIN nut n ON n.ma_nut = b.ma_nut"
+        " LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " LEFT JOIN nut ng ON ng.ma_nut = b.ma_nut_goi"
+        " LEFT JOIN tep tg ON tg.ma_tep = ng.ma_tep"
+        " WHERE b.ma_luong = ?"
+        " ORDER BY b.thu_tu ASC",
+        (flow_id,),
+    ).fetchall()
+    if not rows:
+        return {}, {}
+    for r in rows:
+        if not _is_allowed_file(r["file"], source, keep_file) or not _is_allowed_file(
+            r["caller_file"], source, keep_file
+        ):
+            return {}, {}
+    has_file_nodes = scope == "file" and any(n.kind == NodeKind.FILE for n in by_id.values())
+    step_pos: dict[str, int] = {}
+    for r in rows:
+        thu_tu = int(r["thu_tu"])
+        candidate = file_node_id(str(r["file"])) if (has_file_nodes and r["file"]) else str(r["id_nut"])
+        if candidate in by_id and candidate not in step_pos:
+            step_pos[candidate] = thu_tu
+    filtered = {nid: by_id[nid] for nid in step_pos}
+    return filtered, step_pos
+
+
+def _collect_entry_signals(
+    conn: Any,
+    source: SourcePolicy | None,
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[set[str], set[str]]:
+    entry_ids: set[str] = set()
+    entry_files: set[str] = set()
+    queries = (
+        "SELECT n.id_nut, t.duong_dan_tuong_doi FROM luong l"
+        " JOIN nut n ON n.ma_nut = l.ma_nut_vao LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE l.loai_vao IN ('main', 'route', 'cli', 'event')",
+        "SELECT n.id_nut, t.duong_dan_tuong_doi FROM canh c"
+        " JOIN nut n ON n.ma_nut = c.ma_nut_nguon LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE c.loai_canh = 'HANDLES'",
+    )
+    for sql in queries:
+        for nid, fpath in conn.execute(sql):
+            if _is_allowed_file(fpath, source, keep_file):
+                entry_ids.add(str(nid))
+                if fpath:
+                    entry_files.add(str(fpath))
+
+    for nid, fpath, kind, label in conn.execute(
+        "SELECT n.id_nut, t.duong_dan_tuong_doi, n.loai_nut, n.nhan FROM nut n"
+        " LEFT JOIN tep t ON t.ma_tep = n.ma_tep WHERE n.la_kiem_thu = 0"
+    ):
+        if not _is_allowed_file(fpath, source, keep_file):
+            continue
+        bare = str(label).removesuffix("()")
+        if kind in (NodeKind.ROUTE.value, NodeKind.SCREEN.value) or bare in ("main", "__main__", "bootstrap"):
+            entry_ids.add(str(nid))
+            if fpath:
+                entry_files.add(str(fpath))
+    return entry_ids, entry_files
+
+
+def _collect_error_signals(
+    conn: Any,
+    source: SourcePolicy | None,
+    keep_file: Callable[[str], bool] | None,
+) -> tuple[dict[str, str], Counter[str], Counter[str]]:
+    error_by_file: dict[str, str] = {}
+    err_priority = {"parse_unusable": 4, "parse_partial": 3, "read": 2, "extract": 2, "oversized": 1}
+    for fpath, loai in conn.execute(
+        "SELECT t.duong_dan_tuong_doi, l.loai FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+    ):
+        if not _is_allowed_file(fpath, source, keep_file) or not fpath:
+            continue
+        prev = error_by_file.get(str(fpath))
+        if prev is None or err_priority.get(str(loai), 0) > err_priority.get(prev, 0):
+            error_by_file[str(fpath)] = str(loai)
+
+    unresolved_by_node: Counter[str] = Counter()
+    unresolved_by_file: Counter[str] = Counter()
+    for nid, fpath in conn.execute(
+        "SELECT n.id_nut, t.duong_dan_tuong_doi FROM tham_chieu_chua_phan_giai r"
+        " JOIN nut n ON n.ma_nut = r.ma_nut_nguon LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        " WHERE r.trang_thai = 'that_bai'"
+    ):
+        if not _is_allowed_file(fpath, source, keep_file):
+            continue
+        unresolved_by_node[str(nid)] += 1
+        if fpath:
+            unresolved_by_file[str(fpath)] += 1
+    return error_by_file, unresolved_by_node, unresolved_by_file
+
+
+def _collect_goal_signals(
+    store: GraphStore,
+    source: SourcePolicy | None,
+    keep_file: Callable[[str], bool] | None,
+) -> dict[str, Any]:
+    conn = store.conn
+    entry_ids, entry_files = _collect_entry_signals(conn, source, keep_file)
+    error_by_file, unresolved_by_node, unresolved_by_file = _collect_error_signals(conn, source, keep_file)
+
+    in_callers_by_node: Counter[str] = Counter()
+    in_callers_by_file: Counter[str] = Counter()
+    for _src_id, src_file, dst_id, dst_file in conn.execute(
+        "SELECT DISTINCT ns.id_nut, ts.duong_dan_tuong_doi, nd.id_nut, td.duong_dan_tuong_doi"
+        " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE c.loai_canh IN ('CALLS', 'IMPORTS', 'HTTP_CALLS', 'HANDLES')"
+        "   AND ns.ma_nut <> nd.ma_nut AND ns.la_kiem_thu = 0"
+    ):
+        if not _is_allowed_file(src_file, source, keep_file) or not _is_allowed_file(dst_file, source, keep_file):
+            continue
+        in_callers_by_node[str(dst_id)] += 1
+        if dst_file and src_file != dst_file:
+            in_callers_by_file[str(dst_file)] += 1
+
+    tested_by_node: Counter[str] = Counter()
+    tested_by_file: Counter[str] = Counter()
+    for src_id, src_file, dst_file in conn.execute(
+        "SELECT DISTINCT ns.id_nut, ts.duong_dan_tuong_doi, td.duong_dan_tuong_doi"
+        " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+        " LEFT JOIN tep ts ON ts.ma_tep = ns.ma_tep LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+        " WHERE c.loai_canh = 'TESTED_BY'"
+    ):
+        if not _is_allowed_file(src_file, source, keep_file) or not _is_allowed_file(dst_file, source, keep_file):
+            continue
+        tested_by_node[str(src_id)] += 1
+        if src_file:
+            tested_by_file[str(src_file)] += 1
+
+    return {
+        "entry_ids": entry_ids,
+        "entry_files": entry_files,
+        "error_by_file": error_by_file,
+        "unresolved_by_node": unresolved_by_node,
+        "unresolved_by_file": unresolved_by_file,
+        "in_callers_by_node": in_callers_by_node,
+        "in_callers_by_file": in_callers_by_file,
+        "tested_by_node": tested_by_node,
+        "tested_by_file": tested_by_file,
+    }
+
+
+def _score_node_for_goal(
+    node: Node,
+    *,
+    goal: TopoGoal | None,
+    depth: int,
+    signals: dict[str, Any],
+    flow_step: int | None,
+) -> tuple[float, str, str]:
+    is_file_node = node.kind == NodeKind.FILE
+    f_rel = node.file
+    in_callers = (
+        signals["in_callers_by_file"].get(f_rel, 0)
+        if is_file_node and f_rel
+        else signals["in_callers_by_node"].get(node.id, 0)
+    )
+    tested = (
+        signals["tested_by_file"].get(f_rel, 0)
+        if is_file_node and f_rel
+        else signals["tested_by_node"].get(node.id, 0)
+    )
+    unresolved = (
+        signals["unresolved_by_file"].get(f_rel, 0)
+        if is_file_node and f_rel
+        else signals["unresolved_by_node"].get(node.id, 0)
+    )
+    err_kind = signals["error_by_file"].get(f_rel) if f_rel else None
+    is_entry = (
+        node.id in signals["entry_ids"]
+        or (is_file_node and f_rel in signals["entry_files"])
+        or node.kind in (NodeKind.ROUTE, NodeKind.SCREEN)
+    )
+
+    if goal is None:
+        score = max(0.0, 100.0 - float(flow_step if flow_step is not None else depth))
+        step_kind = "entry" if is_entry else "flow_step"
+        rationale = f"Flow step #{flow_step + 1}" if flow_step is not None else f"Topological depth {depth}"
+        return score, rationale, step_kind
+
+    if goal == "learn":
+        if node.kind == NodeKind.DOCUMENT or _is_doc_path(f_rel):
+            if _is_readme_path(f_rel):
+                return 100.0, "README / project documentation entry", "doc"
+            return 75.0, "Documentation module", "doc"
+        bare = node.label.removesuffix("()").strip()
+        short_name = bare.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        is_recognized_entry = (
+            node.kind in (NodeKind.ROUTE, NodeKind.SCREEN)
+            or short_name in ("main", "__main__", "bootstrap")
+        )
+        if is_file_node:
+            base_name = posixpath.basename(f_rel or node.label)
+            is_private = base_name.startswith("_") and base_name not in ("__init__.py", "__main__.py")
+        else:
+            is_private = not is_recognized_entry and bool(short_name) and short_name.startswith("_")
+        if is_private:
+            priv_score = max(0.5, 2.0 + min(in_callers * 0.2, 2.0) - min(depth * 0.2, 1.5))
+            return round(priv_score, 2), f"Private/dunder helper (depth={depth})", "dependency"
+        if is_entry:
+            return 65.0 + (5.0 if depth == 0 else 0.0), "Verified entry point (route/main/flow)", "entry"
+        if depth == 0:
+            return 45.0, "Top-level execution root (depth=0)", "root"
+        depth_bonus = float(max(0, 12 - depth * 2))
+        return round(15.0 + depth_bonus + min(in_callers * 1.5, 10.0), 2), f"Supporting symbol (depth={depth})", "dependency"
+
+    if goal == "debug":
+        score = 0.0
+        reasons: list[str] = []
+        if err_kind is not None:
+            err_pts = {"parse_unusable": 80.0, "parse_partial": 65.0}.get(err_kind, 50.0)
+            score += err_pts
+            reasons.append(f"diagnostic {err_kind} error")
+        if unresolved > 0:
+            score += 40.0 + min(unresolved * 5.0, 25.0)
+            reasons.append(f"{unresolved} unresolved ref(s)")
+        if in_callers > 0:
+            score += min(in_callers * 6.0, 36.0)
+            reasons.append(f"hotspot ({in_callers} caller(s))")
+        if tested == 0 and (reasons or is_entry):
+            score += 6.0
+        step_kind = "diagnostic" if (err_kind or unresolved) else ("hotspot" if in_callers > 0 else "dependency")
+        rationale = "; ".join(reasons) if reasons else "Execution dependency"
+        return round(score, 2), rationale, step_kind
+
+    # goal == "modify"
+    score = 0.0
+    if in_callers > 0:
+        score += min(in_callers * 8.0, 40.0) + 10.0
+    if tested > 0:
+        score += 45.0 + min(tested * 4.0, 20.0)
+    if in_callers > 0 and tested > 0:
+        rationale = f"{in_callers} caller(s) and {tested} TESTED_BY link(s)"
+        step_kind = "covered_hub"
+    elif in_callers > 0:
+        rationale = f"{in_callers} caller(s); no TESTED_BY link"
+        step_kind = "caller_hub"
+    elif tested > 0:
+        rationale = f"{tested} TESTED_BY link(s); no direct callers"
+        step_kind = "tested"
+    else:
+        rationale = "Leaf or isolated symbol"
+        step_kind = "leaf"
+    return round(score, 2), rationale, step_kind
 
 
 def _dependency_edges(store: GraphStore, by_id: dict[str, Node]) -> dict[str, set[str]]:
@@ -162,13 +472,24 @@ def _execution_sequence(by_id: dict[str, Node], succ_sets: dict[str, set[str]]):
     return flat, depth_by_node, comp_of, comp_members
 
 
-def topo_json(store: GraphStore, *, order: TopoOrder = "execution", limit: int = 200,
-              scope: TopoScope = "file", include_tests: bool = False,
-              source: SourcePolicy | None = None) -> dict:
+def topo_json(
+    store: GraphStore,
+    *,
+    order: TopoOrder = "execution",
+    limit: int = 200,
+    scope: TopoScope = "file",
+    include_tests: bool = False,
+    source: SourcePolicy | None = None,
+    goal: TopoGoal | None = None,
+    flow_id: int | None = None,
+    keep_file: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
     """Thứ tự đọc tất định: `{order, items, total, truncated, scc_count}`.
 
     `scope="file"` chỉ lấy nút tệp (`loai_nut='file'`); không có nút tệp nào thì tự
     động rơi về nút ký hiệu. `source` (khi có) loại nút thuộc nguồn bị chính sách loại.
+    Khi truyền `goal` (`learn` | `debug` | `modify`) hoặc `flow_id`, xếp hạng tất định
+    theo mục tiêu đọc kèm `score` và `rationale` với tie-breaker `existing_order -> file -> id`.
     """
     if order not in ("execution", "build"):
         raise ValueError(f"order phải là execution|build: {order!r}")
@@ -176,28 +497,98 @@ def topo_json(store: GraphStore, *, order: TopoOrder = "execution", limit: int =
         raise ValueError(f"scope phải là file|symbol: {scope!r}")
     if limit < 1:
         raise ValueError(f"limit phải >= 1: {limit}")
+    if goal is not None and goal not in ("learn", "debug", "modify"):
+        raise ValueError(f"goal phải là learn|debug|modify: {goal!r}")
+    if flow_id is not None and flow_id < 1:
+        raise ValueError(f"flow_id phải >= 1: {flow_id}")
 
-    by_id = _candidate_nodes(store, scope, include_tests, source)
+    by_id = _candidate_nodes(
+        store,
+        scope,
+        include_tests,
+        source,
+        keep_file=keep_file,
+        goal=goal,
+    )
+    flow_step_pos: dict[str, int] = {}
+    if flow_id is not None:
+        by_id, flow_step_pos = _filter_by_flow(store, by_id, flow_id, scope, source, keep_file)
+
     flat, depth_by_node, comp_of, comp_members = _execution_sequence(
         by_id, _dependency_edges(store, by_id))
     sequence = flat if order == "execution" else flat[::-1]
+    existing_order = {nid: idx for idx, nid in enumerate(sequence)}
 
     cyclic_keys = {
         nid: tuple(comp_members[comp_of[nid]])
         for nid in by_id if len(comp_members[comp_of[nid]]) >= 2
     }
     scc_ids: dict[tuple[str, ...], int] = {}
+
+    if goal is None and flow_id is None:
+        items = []
+        for nid in sequence[:limit]:
+            key = cyclic_keys.get(nid)
+            if key is not None and key not in scc_ids:
+                scc_ids[key] = len(scc_ids)
+            node = by_id[nid]
+            items.append({
+                "id": nid, "label": node.label, "kind": node.kind.value, "file": node.file,
+                "depth": depth_by_node[nid], "in_cycle": key is not None,
+                "scc_id": scc_ids.get(key) if key is not None else None,
+            })
+        total = len(by_id)
+        return {"order": order, "items": items, "total": total, "truncated": total > limit,
+                "scc_count": len(set(cyclic_keys.values()))}
+
+    signals = _collect_goal_signals(store, source, keep_file)
+    scored: dict[str, tuple[float, str, str]] = {
+        nid: _score_node_for_goal(
+            by_id[nid],
+            goal=goal,
+            depth=depth_by_node[nid],
+            signals=signals,
+            flow_step=flow_step_pos.get(nid),
+        )
+        for nid in by_id
+    }
+    ranked_ids = sorted(
+        by_id,
+        key=lambda nid: (
+            -scored[nid][0],
+            existing_order[nid],
+            by_id[nid].file or "",
+            nid,
+        ),
+    )
+
     items = []
-    for nid in sequence[:limit]:
+    for nid in ranked_ids[:limit]:
         key = cyclic_keys.get(nid)
         if key is not None and key not in scc_ids:
             scc_ids[key] = len(scc_ids)
         node = by_id[nid]
+        score_val, rationale, step_kind = scored[nid]
         items.append({
-            "id": nid, "label": node.label, "kind": node.kind.value, "file": node.file,
-            "depth": depth_by_node[nid], "in_cycle": key is not None,
+            "id": nid,
+            "label": node.label,
+            "kind": node.kind.value,
+            "file": node.file,
+            "depth": depth_by_node[nid],
+            "in_cycle": key is not None,
             "scc_id": scc_ids.get(key) if key is not None else None,
+            "score": score_val,
+            "rationale": rationale,
+            "line": node.line_start,
+            "step_kind": step_kind,
         })
     total = len(by_id)
-    return {"order": order, "items": items, "total": total, "truncated": total > limit,
-            "scc_count": len(set(cyclic_keys.values()))}
+    return {
+        "order": order,
+        "goal": goal,
+        "flow_id": flow_id,
+        "items": items,
+        "total": total,
+        "truncated": total > limit,
+        "scc_count": len(set(cyclic_keys.values())),
+    }

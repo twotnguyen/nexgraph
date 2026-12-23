@@ -1,4 +1,5 @@
 import type { ArchDelta, ArchSnapshotSummary } from './graph-types'
+import type { FeatureLesson, ReadingOrderGoal } from './overview-api'
 import type { ViewConfidence, ViewEvidenceItem } from './view-shell'
 
 export type { ArchSnapshotSummary }
@@ -184,6 +185,28 @@ export interface StudyProgressResult {
   updated_at: number
 }
 
+export type StudySubView = 'stages' | 'glossary' | 'lessons'
+
+export interface StudyLessonReturnState {
+  featureKey: string
+  goal: ReadingOrderGoal
+  stepIndex: number
+  anchorLabel: string
+  file: string
+  lineStart: number
+  lineEnd: number
+  nodeId: string | null
+}
+
+export interface StudyNavigationState {
+  subView: StudySubView
+  selectedStageId: string | null
+  selectedFeatureKey: string | null
+  lessonGoal: ReadingOrderGoal
+  lessonStepIndex: number
+  lessonReturnState: StudyLessonReturnState | null
+}
+
 /** Dữ liệu lộ trình học dự án, quiz, tiến độ và bảng thuật ngữ (M4). */
 export interface StudyPlanData {
   project_id?: string
@@ -194,6 +217,8 @@ export interface StudyPlanData {
   stages_done?: number
   stages: StudyStage[]
   glossary: StudyGlossaryEntry[]
+  feature_lessons?: FeatureLesson[] | null
+  lessons?: FeatureLesson[] | null
   confidence?: ViewConfidence
   evidence?: ViewEvidenceItem[]
 }

@@ -4,8 +4,10 @@ import type {
   DbFlowKind,
   DbSequenceLifeline
 } from './db-types'
-import type { ArchPattern } from './graph-types'
+import type { ArchPattern, FeatureLessonReturnAnchor, ReadingOrderGoal } from './graph-types'
 import type { ViewConfidence, ViewEvidenceItem } from './view-shell'
+
+export type { FeatureLessonReturnAnchor, ReadingOrderGoal }
 
 /** Loại dự án được nhận diện tất định ở tầng Overview. */
 export type ProjectKind =
@@ -90,6 +92,184 @@ export interface OverviewArchPatternSummary {
   violations_count: number
 }
 
+export interface FeatureGroupEntryRef {
+  id?: string
+  node_id?: string | null
+  label: string
+  kind?: string | null
+  file?: string | null
+  line?: number | null
+  detail?: string | null
+}
+
+export interface FeatureGroupRouteRef {
+  id?: string
+  node_id?: string | null
+  method?: string | null
+  path?: string | null
+  label?: string | null
+  file?: string | null
+  line?: number | null
+}
+
+export interface FeatureGroupScreenRef {
+  id?: string
+  node_id?: string | null
+  label: string
+  file?: string | null
+  line?: number | null
+}
+
+export interface FeatureGroupFlowRef {
+  id?: number | string
+  flow_id?: number | null
+  name?: string | null
+  label?: string | null
+  steps?: number | null
+  file?: string | null
+  line?: number | null
+}
+
+export interface FeatureGroupDbEdge {
+  id?: string | number
+  node_id?: string | null
+  table?: string | null
+  full_name?: string | null
+  name?: string | null
+  op?: string | null
+  ops?: string[]
+  relation?: string | null
+  source_file?: string | null
+  file?: string | null
+  line?: number | null
+}
+
+export interface FeatureGroupNodeRef {
+  node_id?: string | null
+  id?: string | null
+  label: string
+  kind?: string | null
+  file?: string | null
+  line?: number | null
+  role?: string | null
+}
+
+export interface FeatureGroupCrossRef {
+  group_id: string
+  group_name: string
+  shared_node_ids?: string[]
+}
+
+export interface FeatureGroup {
+  id: string
+  name: string
+  kind?: string | null
+  summary?: string | null
+  rationale?: string | null
+  package?: string | null
+  confidence?: string | null
+  file_count?: number | null
+  entry?: FeatureGroupEntryRef | null
+  entry_points?: FeatureGroupEntryRef[]
+  routes?: FeatureGroupRouteRef[]
+  screens?: FeatureGroupScreenRef[]
+  flow?: FeatureGroupFlowRef | null
+  flows?: FeatureGroupFlowRef[]
+  flow_ids?: number[]
+  tables?: (string | FeatureGroupDbEdge)[]
+  db_edges?: FeatureGroupDbEdge[]
+  tests?: FeatureGroupNodeRef[]
+  nodes?: FeatureGroupNodeRef[]
+  node_ids?: string[]
+  shared_node_ids?: string[]
+  cross_references?: FeatureGroupCrossRef[]
+}
+
+export interface UngroupedOverviewFile {
+  file: string
+  language?: string | null
+  loc?: number | null
+  symbols?: number | null
+  degree?: number | null
+}
+
+export interface UngroupedOverviewEdge {
+  source?: string | null
+  target?: string | null
+  source_file?: string | null
+  target_file?: string | null
+  types?: string[] | Record<string, number> | null
+  relation?: string | null
+  type?: string | null
+  count?: number | null
+  line?: number | null
+}
+
+export interface UngroupedOverview {
+  reason?: string | null
+  files: (string | UngroupedOverviewFile)[]
+  edges: UngroupedOverviewEdge[]
+  total_files?: number
+  total_edges?: number
+}
+
+export interface OverviewReadingOrderItem {
+  id?: string
+  node_id?: string
+  label: string
+  kind?: string
+  step_kind?: string | null
+  file?: string | null
+  line?: number | null
+  revision?: string | null
+  rationale?: string | null
+  score?: number | null
+  detail?: string | null
+  depth?: number
+  in_cycle?: boolean
+}
+
+export interface OverviewReadingOrder {
+  goal?: ReadingOrderGoal | string
+  rationale?: string | null
+  items: OverviewReadingOrderItem[]
+}
+
+export interface OverviewPackageBudget {
+  available_entries: number
+  allocated: number
+  files: number
+}
+
+export interface FeatureLessonStep {
+  id?: string
+  step?: number
+  order?: number
+  title?: string | null
+  label?: string | null
+  phase?: string | null
+  kind?: string | null
+  file: string
+  line_start: number
+  line_end: number
+  purpose: string
+  return_anchor?: FeatureLessonReturnAnchor | string | null
+  node_id?: string | null
+}
+
+export interface FeatureLesson {
+  id: string
+  feature_id?: string | null
+  flow_id?: number | null
+  title: string
+  goal?: ReadingOrderGoal | string | null
+  rationale?: string | null
+  description?: string | null
+  ephemeral?: boolean
+  steps?: FeatureLessonStep[]
+  by_goal?: Partial<Record<ReadingOrderGoal, FeatureLessonStep[]>>
+}
+
 /** Dữ liệu hồ sơ dự án trả về cho thẻ Tổng quan dự án (M1). Hỗ trợ cả shape phẳng lẫn shape phân nhóm từ engine `build_overview`. */
 export interface ProjectOverviewData {
   project_id?: string
@@ -118,7 +298,16 @@ export interface ProjectOverviewData {
     entry_points: OverviewEntryPoint[]
     central_files: OverviewCentralFile[]
     recommended_tour_available?: boolean
+    package_budgets?: Record<string, OverviewPackageBudget> | null
+    feature_groups?: FeatureGroup[] | null
+    ungrouped_overview?: UngroupedOverview | null
+    reading_orders?: Partial<Record<ReadingOrderGoal, OverviewReadingOrder | OverviewReadingOrderItem[]>> | null
   }
+  feature_groups?: FeatureGroup[] | null
+  ungrouped_overview?: UngroupedOverview | null
+  reading_orders?: Partial<Record<ReadingOrderGoal, OverviewReadingOrder | OverviewReadingOrderItem[]>> | null
+  goal?: ReadingOrderGoal
+  reading_order?: OverviewReadingOrderItem[]
   preview_cards: OverviewPreviewCard[]
   confidence?: ViewConfidence
   evidence?: ViewEvidenceItem[]

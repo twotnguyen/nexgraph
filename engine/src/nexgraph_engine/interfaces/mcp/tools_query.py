@@ -12,7 +12,7 @@ from nexgraph_engine.analysis.query.contracts import node_json, search_json
 from nexgraph_engine.analysis.query.ast_search import ast_search as ast_search_query
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.section import section_json
-from nexgraph_engine.analysis.query.topo import TopoOrder, topo_json
+from nexgraph_engine.analysis.query.topo import TopoGoal, TopoOrder, topo_json
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.interfaces.hook_guard import touch_query_stamp
@@ -154,14 +154,29 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
             source=SourcePolicy(rt.root, s.last_exclude()), mode=mode, data_dir=rt.data_dir, project_id=rt.project_id()))
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_reading_order(order: TopoOrder = "execution", limit: int = 100) -> dict:
+    async def get_reading_order(
+        order: TopoOrder = "execution",
+        limit: int = 100,
+        goal: TopoGoal | None = None,
+        flow_id: int | None = None,
+    ) -> dict:
         """Thứ tự đọc topo tất định của đồ thị: execution = gốc/entry -> lá, build = ngược lại.
 
-        Mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.
+        Hỗ trợ `goal` (`learn` | `debug` | `modify`) và `flow_id` để xếp hạng theo mục tiêu đọc kèm
+        rationale; mỗi mục có depth (lớp topo), in_cycle/scc_id cho cụm vòng phụ thuộc; tôn trọng nguồn bị loại.
         """
         def body(s: GraphStore) -> dict:
-            return topo_json(s, order=order, limit=max(1, min(limit, 2000)),
-                             source=SourcePolicy(rt.root, s.last_exclude()))
+            try:
+                return topo_json(
+                    s,
+                    order=order,
+                    limit=max(1, min(limit, 2000)),
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                    goal=goal,
+                    flow_id=flow_id,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
 
         return await rt.run("get_reading_order", body)
 

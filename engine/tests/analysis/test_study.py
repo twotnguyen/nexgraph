@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
-from nexgraph_engine.analysis.study.builder import build_study_plan
+from nexgraph_engine.analysis.study.builder import build_feature_lessons, build_study_plan
 from nexgraph_engine.core.schema.db import open_app_db
 from nexgraph_engine.storage.store.app_prefs_store import AppPrefsStore
 
@@ -281,3 +281,77 @@ def test_du_lieu_resolves_real_table_node_id_or_none(
     assert by_label["public.orders"]["node_id"] == expected_orders_node_id
     assert not str(by_label["public.orders"]["node_id"]).startswith("db:")
     assert by_label["public.audit_items"]["node_id"] is None
+
+
+def test_h01_feature_lessons_anchors_goals_and_source_policy(
+    tmp_path: Path, index_project
+) -> None:
+    """H01: Bài học theo chức năng tạm thời sinh dải mã (`entry -> calls -> data -> tests`), có return_anchor và lọc SourcePolicy."""
+    root = tmp_path / "h01_lessons"
+    _build_sample_project(root)
+    store, _, _ = index_project(root)
+    policy = SourcePolicy(root, store.last_exclude())
+
+    plan = build_study_plan(store, root, keep_file=policy.allows, lang="en")
+    lessons = plan["feature_lessons"]
+    assert isinstance(lessons, list) and len(lessons) >= 1
+    assert lessons == build_feature_lessons(store, root, keep_file=policy.allows, lang="en")
+
+    dumped = json.dumps(lessons, ensure_ascii=False)
+    assert "secrets/" not in dumped
+    assert "SecretVault" not in dumped
+
+    first = lessons[0]
+    assert first["ephemeral"] is True
+    assert first["feature_id"] and first["title"]
+    assert len(first["steps"]) >= 2
+
+    phases = [st["phase"] for st in first["steps"]]
+    assert phases[0] == "entry"
+    assert any(p in ("calls", "data", "tests") for p in phases[1:])
+
+    for idx, st in enumerate(first["steps"], start=1):
+        assert st["step"] == idx
+        assert st["node_id"]
+        assert st["label"]
+        assert st["file"]
+        assert 1 <= st["line_start"] <= st["line_end"]
+        assert st["purpose"]
+        anchor = st["return_anchor"]
+        assert anchor["feature_id"] == first["feature_id"]
+        assert anchor["step"] == idx
+        assert anchor["node_id"] == st["node_id"]
+        assert anchor["file"] == st["file"]
+        assert anchor["line_start"] == st["line_start"]
+        assert anchor["line_end"] == st["line_end"]
+
+    # Chuyển mục tiêu làm lại số bước 1..N và cập nhật return_anchor tương ứng
+    debug_lessons = build_feature_lessons(
+        store, root, feature_id=first["feature_id"], goal="debug", keep_file=policy.allows, lang="en"
+    )
+    modify_lessons = build_feature_lessons(
+        store, root, feature_id=first["feature_id"], goal="modify", keep_file=policy.allows, lang="en"
+    )
+    assert len(debug_lessons) == 1 and len(modify_lessons) == 1
+    assert [s["step"] for s in debug_lessons[0]["steps"]] == list(range(1, len(debug_lessons[0]["steps"]) + 1))
+    assert [s["step"] for s in modify_lessons[0]["steps"]] == list(range(1, len(modify_lessons[0]["steps"]) + 1))
+    assert all(
+        s["return_anchor"]["step"] == s["step"]
+        for s in debug_lessons[0]["steps"] + modify_lessons[0]["steps"]
+    )
+
+    # H01: mỗi feature lesson trả by_goal đủ 3 mục tiêu với thứ tự bước phân biệt
+    by_goal = first["by_goal"]
+    assert set(by_goal) == {"learn", "debug", "modify"}
+    learn_ids = [s["node_id"] for s in by_goal["learn"]]
+    debug_ids = [s["node_id"] for s in by_goal["debug"]]
+    modify_ids = [s["node_id"] for s in by_goal["modify"]]
+    assert learn_ids != debug_ids
+    assert learn_ids != modify_ids
+    assert debug_ids != modify_ids
+    assert by_goal["learn"][0]["phase"] == "entry"
+    assert by_goal["debug"][0]["phase"] == "calls"
+    assert by_goal["modify"][0]["phase"] in ("tests", "entry")
+    for goal_steps in by_goal.values():
+        assert [s["step"] for s in goal_steps] == list(range(1, len(goal_steps) + 1))
+        assert all(s["return_anchor"]["step"] == s["step"] for s in goal_steps)

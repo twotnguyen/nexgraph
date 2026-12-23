@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import type { ArchPattern, Changes, ExportFormat, ExportScope, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import { useState, type Dispatch, type SetStateAction } from 'react'
+import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
@@ -65,6 +66,10 @@ interface WorkspaceMainViewsProps {
   flowStepIndex?: number
   flowSiteByStep?: Record<number, number>
   flowReturnAnchor?: FlowReturnAnchor | null
+  graphFocusMode?: boolean
+  graphFocusBackStack?: FocusBackEntry[]
+  graphFocusSelection?: FocusSelectionState | null
+  studyNav?: StudyNavigationState
   focus: string | null
   highlights: Record<string, HighlightKind>
   changes?: Changes | null
@@ -94,6 +99,10 @@ interface WorkspaceMainViewsProps {
   onFlowStepIndexChange?: (index: number) => void
   onFlowSiteByStepChange?: (next: Record<number, number>) => void
   onFlowReturnAnchorChange?: (anchor: FlowReturnAnchor | null) => void
+  onGraphFocusModeChange?: Dispatch<SetStateAction<boolean>>
+  onGraphFocusBackStackChange?: Dispatch<SetStateAction<FocusBackEntry[]>>
+  onGraphFocusSelectionChange?: Dispatch<SetStateAction<FocusSelectionState | null>>
+  onStudyNavChange?: Dispatch<SetStateAction<StudyNavigationState>>
   onOpenNode: (node: GraphNode) => void
   onOpenNodeId: (id: string) => void
   onOpenCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
@@ -392,12 +401,18 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           <LegacyViewFrame viewId="graph" title="Đồ thị tri thức" summary="Đồ thị nút mã nguồn và quan hệ gọi, import, kế thừa của dự án" projectId={p.projectId} confidence="EXTRACTED" metricKeys={['files', 'functions', 'loc']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <GraphCanvas projectId={p.projectId} revision={p.revision} startNodeId=".#repository" focusNodeId={p.focus} highlights={p.highlights}
+            focusMode={p.graphFocusMode}
+            onFocusModeChange={p.onGraphFocusModeChange}
+            focusBackStack={p.graphFocusBackStack}
+            onFocusBackStackChange={p.onGraphFocusBackStackChange}
+            focusSelection={p.graphFocusSelection}
+            onFocusSelectionChange={p.onGraphFocusSelectionChange}
             onSelect={p.onSelectGraphNode}
             onNodeContextMenu={p.onNodeContextMenu}
             overlay={p.overlay} onClearOverlay={p.onClearOverlay}
             onPaneClick={p.onClearSelected}
             onBackToRoot={p.onBackToRoot}
-            onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
+            onOpenCode={(file, line, lineEnd, column) => p.onOpenCode(file, line, lineEnd, column)}
             onEdgesLoaded={setGraphEdges}
             insetRight={p.selected ? 312 : 0} />
           </LegacyViewFrame>
@@ -444,6 +459,8 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           projectId={p.projectId}
           projectName={p.projectName}
           revision={p.revision}
+          navigationState={p.studyNav}
+          onNavigationStateChange={p.onStudyNavChange}
           onOpenCode={(file, line, lineEnd) => p.onOpenCode(file, line, lineEnd)}
           onOpenNode={p.onOpenNodeId}
           onOpenTab={openTabOrCrossLink}

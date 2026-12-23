@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import type { ExportFormat, ExportScope, GraphEdge, GraphNode, NodeImpact } from '@nexgraph/contracts/graph-types'
+import type { ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode, NodeImpact } from '@nexgraph/contracts/graph-types'
+import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
 import type { AgentContextItem } from '@nexgraph/contracts/agent-types'
 import type { HighlightKind } from '../../../features/graph/kindStyle'
 import type { FlowReturnAnchor } from '../../../features/flows/FlowStepPanel'
@@ -58,6 +59,17 @@ export function useWorkspaceGraph({
   const [flowStepIndex, setFlowStepIndex] = useState<number>(0)
   const [flowSiteByStep, setFlowSiteByStep] = useState<Record<number, number>>({})
   const [flowReturnAnchor, setFlowReturnAnchor] = useState<FlowReturnAnchor | null>(null)
+  const [graphFocusMode, setGraphFocusMode] = useState<boolean>(false)
+  const [graphFocusBackStack, setGraphFocusBackStack] = useState<FocusBackEntry[]>([])
+  const [graphFocusSelection, setGraphFocusSelection] = useState<FocusSelectionState | null>(null)
+  const [studyNav, setStudyNav] = useState<StudyNavigationState>({
+    subView: 'stages',
+    selectedStageId: null,
+    selectedFeatureKey: null,
+    lessonGoal: 'learn',
+    lessonStepIndex: 0,
+    lessonReturnState: null
+  })
   const prevFlowProjectRef = useRef(projectId)
   useEffect(() => {
     if (prevFlowProjectRef.current === projectId) return
@@ -67,6 +79,17 @@ export function useWorkspaceGraph({
     setFlowStepIndex(0)
     setFlowSiteByStep({})
     setFlowReturnAnchor(null)
+    setGraphFocusMode(false)
+    setGraphFocusBackStack([])
+    setGraphFocusSelection(null)
+    setStudyNav({
+      subView: 'stages',
+      selectedStageId: null,
+      selectedFeatureKey: null,
+      lessonGoal: 'learn',
+      lessonStepIndex: 0,
+      lessonReturnState: null
+    })
   }, [projectId, initialFlowId])
   const [focus, setFocus] = useState<string | null>(null)
   const [selected, setSelected] = useState<GraphNode | null>(null)
@@ -307,6 +330,14 @@ export function useWorkspaceGraph({
     setFlowSiteByStep,
     flowReturnAnchor,
     setFlowReturnAnchor,
+    graphFocusMode,
+    setGraphFocusMode,
+    graphFocusBackStack,
+    setGraphFocusBackStack,
+    graphFocusSelection,
+    setGraphFocusSelection,
+    studyNav,
+    setStudyNav,
     focus,
     selected,
     setSelected,

@@ -268,7 +268,29 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       tour: vi.fn(async () => ({ steps: [] })), locate: vi.fn(), context: vi.fn(),
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
-      topoOrder: vi.fn(async (_p: string, order: string) => ({ order, items: [], total: 0, truncated: false, scc_count: 0 })),
+      topoOrder: vi.fn(async (_p: string, order: string, _limit?: number, opts?: { goal?: 'learn' | 'debug' | 'modify'; flow_id?: number }) => ({
+        order,
+        ...(opts?.goal ? { goal: opts.goal } : {}),
+        ...(opts?.flow_id !== undefined ? { flow_id: opts.flow_id } : {}),
+        items: [],
+        total: 0,
+        truncated: false,
+        scc_count: 0
+      })),
+      edgeEvidence: vi.fn(async (_p: string, opts: { sourceId: string; targetId: string; line?: number }) => ({
+        source_id: opts.sourceId,
+        target_id: opts.targetId,
+        edge_count: 0,
+        source_file: null,
+        line: opts.line ?? null,
+        col: null,
+        resolution_method: null,
+        confidence: null,
+        confidence_score: null,
+        rationale: null,
+        missing_reason: null,
+        resolution_chain: []
+      })),
       astSearch: vi.fn(async () => ({ matches: [], truncated: false, lang: null, elapsed_s: 0 })),
       ...over.graph },
     report: {

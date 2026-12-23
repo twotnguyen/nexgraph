@@ -8,10 +8,18 @@ import type { FlowReturnAnchor } from './FlowStepPanel'
 import { FlowsView } from './FlowsView'
 
 vi.mock('../graph/GraphCanvas', () => ({
-  GraphCanvas: ({ overlay, highlights }: { overlay?: { nodes: GraphNode[] }; highlights?: Record<string, string> }) => (
+  GraphCanvas: ({
+    overlay,
+    highlights
+  }: {
+    overlay?: { nodes: GraphNode[]; edges: Array<{ confidence?: string | null; origin?: string | null }> }
+    highlights?: Record<string, string>
+  }) => (
     <div
       data-testid="canvas"
       data-nodes={overlay?.nodes.length ?? 0}
+      data-first-edge-confidence={String(overlay?.edges?.[0]?.confidence ?? 'null')}
+      data-first-edge-origin={String(overlay?.edges?.[0]?.origin ?? 'null')}
       data-current={Object.entries(highlights ?? {}).find(([, v]) => v === 'current')?.[0]}
     />
   )
@@ -89,7 +97,7 @@ describe('FlowsView', () => {
     expect(await screen.findByText('Chọn một luồng ở danh sách bên trái.')).toBeInTheDocument()
 
     await userEvent.click(await screen.findByRole('button', { name: /login/ }))
-    expect(api.graph.flow).toHaveBeenCalledWith('p1', 7)
+    expect(api.graph.flow).toHaveBeenCalledWith('p1', 7, { view: 'bfs', include_boundaries: true })
 
     const canvas = await screen.findByTestId('canvas')
     expect(canvas.dataset.nodes).toBe('3')
@@ -119,10 +127,10 @@ describe('FlowsView', () => {
     const flow = vi.fn(async (_projectId: string, id: number) => ({ ...detail, flow: { ...detail.flow, id } }))
     installNexgraph({ graph: { flows: vi.fn(async () => flows), flow } })
     const view = render(<FlowsView projectId="p1" initialFlowId={7} onOpenCode={() => {}} onOpenNode={() => {}} />)
-    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 7))
+    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 7, { view: 'bfs', include_boundaries: true }))
 
     view.rerender(<FlowsView projectId="p1" initialFlowId={8} onOpenCode={() => {}} onOpenNode={() => {}} />)
-    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 8))
+    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 8, { view: 'bfs', include_boundaries: true }))
   })
 
   it('tải trang tiếp theo theo bộ lọc hiện tại và bỏ kết quả cũ khi bộ lọc đổi', async () => {
@@ -314,5 +322,77 @@ describe('FlowsView', () => {
     expect(screen.getByRole('button', { name: /#2 · login_user · L15:8/ })).toHaveAttribute('aria-pressed', 'true')
     await user.click(screen.getByRole('button', { name: 'Quay lại dòng gọi' }))
     expect(onOpenCode).toHaveBeenLastCalledWith('app.py', 15, undefined, 8)
+  })
+
+  it('C02 & C04: chuyển đổi Theo mã và hiển thị boundary cards từ chi tiết luồng', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const detailedFlow = {
+      flow: list.flows[0],
+      steps: [
+        detail.steps[0],
+        {
+          ...detail.steps[1],
+          call_sites: [
+            { order: 0, line: 9, col: 4, start_byte: 100, target_name: 'login_user' },
+            { order: 1, line: 15, col: 8, start_byte: 180, target_name: 'login_user' }
+          ]
+        }
+      ],
+      boundaries: [
+        {
+          reason: 'dynamic_call' as const,
+          label: 'dispatch[handler]()',
+          file: 'service.py',
+          line: 22,
+          col: 5,
+          candidates: [
+            { id: 'h1', label: 'handleA', file: 'handlers.py', line: 10 },
+            { id: 'h2', label: 'handleB', file: 'handlers.py', line: 25 }
+          ]
+        }
+      ]
+    }
+    const flow = vi.fn(async () => detailedFlow as unknown as FlowDetail)
+    installNexgraph({
+      graph: {
+        flows: vi.fn(async () => list),
+        flow,
+        code: vi.fn(async () => slice)
+      }
+    })
+
+    render(<FlowsView projectId="p1" onOpenCode={onOpenCode} onOpenNode={() => {}} />)
+    await user.click(await screen.findByRole('button', { name: /login/ }))
+    await screen.findByTestId('canvas')
+    expect(flow).toHaveBeenCalledWith('p1', 7, { view: 'bfs', include_boundaries: true })
+
+    // Boundary card hiện ở cuối FlowStepPanel kèm đủ ứng viên
+    const boundaries = await screen.findByRole('region', { name: 'Điểm dừng của luồng' })
+    expect(boundaries).toHaveTextContent('dynamic_call')
+    expect(boundaries).toHaveTextContent('handleA · handlers.py:10')
+    expect(boundaries).toHaveTextContent('handleB · handlers.py:25')
+
+    // Chuyển sang chế độ Theo mã -> gọi lại graph.flow với view='code_order', include_boundaries=true và bấm vị trí gọi #2
+    await user.click(screen.getByRole('tab', { name: 'Theo mã' }))
+    await waitFor(() => expect(flow).toHaveBeenLastCalledWith('p1', 7, { view: 'code_order', include_boundaries: true }))
+    await user.click(screen.getByRole('button', { name: /login → login_user · L15:8/ }))
+    expect(onOpenCode).toHaveBeenLastCalledWith('app.py', 15, undefined, 8)
+  })
+
+  it('không bịa confidence/origin khi bước luồng thiếu siêu dữ liệu cạnh', async () => {
+    const user = userEvent.setup()
+    installNexgraph({
+      graph: {
+        flows: vi.fn(async () => list),
+        flow: vi.fn(async () => detail),
+        code: vi.fn(async () => slice)
+      }
+    })
+    render(<FlowsView projectId="p1" onOpenCode={() => {}} onOpenNode={() => {}} />)
+    await user.click(await screen.findByRole('button', { name: /login/ }))
+    const canvas = await screen.findByTestId('canvas')
+    expect(canvas).toHaveAttribute('data-first-edge-confidence', 'null')
+    expect(canvas).toHaveAttribute('data-first-edge-origin', 'null')
   })
 })

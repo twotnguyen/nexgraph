@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -88,6 +88,24 @@ class CallSite:
     start_byte: int
     callee_name: str
     control_label: str | None
+
+
+@dataclass(frozen=True)
+class CallSiteObservation:
+    """Quan sát từng điểm gọi (`onFreeCallSite`) trước gộp cạnh, khoá `(revision, file, caller_id, start_byte)`."""
+
+    revision: str
+    file: str
+    caller_id: str
+    start_byte: int
+    line: int
+    col: int
+    callee_name: str
+    control_label: str | None
+
+    @property
+    def key(self) -> tuple[str, str, str, int]:
+        return (self.revision, self.file, self.caller_id, self.start_byte)
 
 
 @dataclass(frozen=True)
@@ -548,6 +566,50 @@ def extract_call_sites(
     return analyzer.sites_in_span(line_start, line_end, is_file=(line_start is None))
 
 
+def observe_call_sites(
+    language: str,
+    source_bytes: bytes,
+    *,
+    rel_path: str = "",
+    caller_id: str,
+    line_start: int | None = None,
+    line_end: int | None = None,
+    is_file: bool | None = None,
+    revision: str = "",
+    on_free_call_site: Callable[[CallSiteObservation], None] | None = None,
+) -> list[CallSiteObservation]:
+    """Quan sát từng điểm gọi trong phạm vi caller với toạ độ UTF-16 1-based `(line, col)` và khoá `(revision, file, caller_id, start_byte)`."""
+    analyzer = _build_analyzer(language, source_bytes, rel_path=rel_path)
+    if analyzer is None:
+        return []
+    sites = analyzer.sites_in_span(
+        line_start,
+        line_end,
+        is_file=(line_start is None) if is_file is None else is_file,
+        editor_col=True,
+    )
+    seen_keys: set[tuple[str, str, str, int]] = set()
+    observations: list[CallSiteObservation] = []
+    for site in sites:
+        obs = CallSiteObservation(
+            revision=revision,
+            file=rel_path,
+            caller_id=caller_id,
+            start_byte=site.start_byte,
+            line=site.line,
+            col=site.col,
+            callee_name=site.callee_name,
+            control_label=site.control_label,
+        )
+        if obs.key in seen_keys:
+            continue
+        seen_keys.add(obs.key)
+        observations.append(obs)
+        if on_free_call_site is not None:
+            on_free_call_site(obs)
+    return observations
+
+
 def _target_name_candidates(label: str, qualified_name: str) -> set[str]:
     names: set[str] = set()
     bare_label = (label or "").removesuffix("()").strip()
@@ -652,12 +714,45 @@ def annotate_extraction_edges(
     source_bytes: bytes,
     nodes: Sequence[Node],
     edges: list[Edge],
+    *,
+    on_free_call_site: Callable[[CallSiteObservation], None] | None = None,
+    revision: str = "",
 ) -> list[Edge]:
-    """Gắn `call_order` và `control_label` ngay trên danh sách cạnh cùng tệp từ bộ trích xuất."""
-    if not any(e.type == EdgeType.CALLS and e.line is not None for e in edges):
+    """Gắn `call_order` và `control_label` ngay trên danh sách cạnh cùng tệp từ bộ trích xuất.
+
+    Nếu truyền `on_free_call_site`, phát quan sát từng điểm gọi (1-based UTF-16 `(line, col)`)
+    trước bước khớp/gộp cạnh để bảo toàn vị trí các lời gọi lặp hoặc chưa nối được.
+    """
+    has_calls = any(e.type == EdgeType.CALLS and e.line is not None for e in edges)
+    if not has_calls and on_free_call_site is None:
         return edges
     analyzer = _build_analyzer(language, source_bytes, rel_path=rel_path)
     if analyzer is None:
+        return edges
+
+    if on_free_call_site is not None:
+        seen_obs: set[tuple[str, str, str, int]] = set()
+        callable_kinds = {NodeKind.FUNCTION, NodeKind.METHOD, NodeKind.TEST, NodeKind.FILE}
+        for node in nodes:
+            if node.kind not in callable_kinds:
+                continue
+            is_file = node.kind == NodeKind.FILE
+            for site in analyzer.sites_in_span(node.line_start, node.line_end, is_file=is_file, editor_col=True):
+                obs = CallSiteObservation(
+                    revision=revision,
+                    file=rel_path,
+                    caller_id=node.id,
+                    start_byte=site.start_byte,
+                    line=site.line,
+                    col=site.col,
+                    callee_name=site.callee_name,
+                    control_label=site.control_label,
+                )
+                if obs.key not in seen_obs:
+                    seen_obs.add(obs.key)
+                    on_free_call_site(obs)
+
+    if not has_calls:
         return edges
 
     nodes_by_id = {n.id: n for n in nodes}

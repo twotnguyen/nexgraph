@@ -94,13 +94,14 @@ const api: NexGraphApi = {
     ask: (pid, question, opts) => call('graph:ask', pid, question, opts),
     recluster: (pid) => call('graph:recluster', pid),
     flows: (pid, opts) => call('graph:flows', pid, opts),
-    flow: (pid, flowId) => call('graph:flow', pid, flowId),
+    flow: (pid, flowId, opts) => call('graph:flow', pid, flowId, opts),
     tour: (pid, lang) => call('graph:tour', pid, lang),
     locate: (pid, file, line) => call('graph:locate', pid, file, line),
     context: (pid, q, budget) => call('graph:context', pid, q, budget),
     map: (pid, opts) => call('graph:map', pid, opts),
     cycles: (pid, limit) => call('graph:cycles', pid, limit),
-    topoOrder: (pid, order, limit) => call('graph:topo-order', pid, order, limit),
+    topoOrder: (pid, order, limit, opts) => call('graph:topo-order', pid, order, limit, opts),
+    edgeEvidence: (pid, opts) => call('graph:edge-evidence', pid, opts),
     astSearch: (pid, pattern, opts) => call('graph:ast-search', pid, pattern, opts)
   },
   report: {
@@ -151,7 +152,7 @@ const api: NexGraphApi = {
     saveTabPrefs: (pid, items) => call('workspace:save-tab-prefs', pid, items)
   },
   overview: {
-    get: (pid, lang) => call('overview:get', pid, lang)
+    get: (pid, opts) => call('overview:get', pid, opts)
   },
   apiRoutes: {
     list: (pid, opts) => call('api-routes:list', pid, opts),
