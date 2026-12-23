@@ -1,23 +1,23 @@
 {
   "$comment": "Runtime agent Nex (OpenCode) đóng kèm bộ cài. sha256 là của tệp nén tải từ release chính thức; binarySha256 là của binary sau khi giải nén. machoSha256 (chỉ macOS) là sha phần mã sau khi bỏ chữ ký, để kiểm binary đã bị osx-sign ký lại: `node -e \"import('./scripts/nex-runtime.mjs').then(m => console.log(m.unsignedMachoSha256('build-resources/opencode/opencode')))\"`. Đổi version thì tải lại, tính lại các sha rồi cập nhật.",
-  "version": "2.5.1",
-  "source": "https://github.com/anomalyco/opencode/releases/tag/v2.5.1",
+  "version": "2.6.7",
+  "source": "https://github.com/anomalyco/opencode/releases/tag/v2.6.7",
   "assets": {
     "darwin-arm64": {
-      "url": "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-darwin-arm64.zip",
+      "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip",
       "filename": "opencode-darwin-arm64.zip",
-      "sha256": "f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca",
-      "binarySha256": "4f257ba99f62159f66a449b3142b094789a65b24cdfc6954aecb4d707dd3bd05",
-      "machoSha256": "51a8606f17278302cf62ff35db0f9da1e9e0328d5fec24b22eb23d0bb6b69875",
-      "bytes": 118286994,
+      "sha256": "d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51",
+      "binarySha256": "c9590fb67689521185e5f7d640c34ac40a7bde4a4cd5bc11aefb5c73d78e2edc",
+      "machoSha256": "5a99c55b503b39574a954e570b083fc322a3498dba92051f9a2d2c136c12a92b",
+      "bytes": 113797936,
       "binary": "opencode"
     },
     "windows-x64": {
-      "url": "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-windows-x64.zip",
+      "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-x64.zip",
       "filename": "opencode-windows-x64.zip",
-      "sha256": "0072544b2a8bc9c8abbd866c7989bf41e70e8ff003b077acec8edbe63e7fe430",
-      "binarySha256": "d0861603553b7c5d247c7ade3b012cfada9214fd3d12b48dc43c64299e33b049",
-      "bytes": 135743746,
+      "sha256": "f0714eb89b2dc8390b75f1a739f7ac6bd1a873b046db6673672dd9d8d939f1c2",
+      "binarySha256": "0cdf1fac4df2697fee155a193063796b4c5fa95ab52afa68599c948c88f3482e",
+      "bytes": 131273528,
       "binary": "opencode.exe"
     }
   }

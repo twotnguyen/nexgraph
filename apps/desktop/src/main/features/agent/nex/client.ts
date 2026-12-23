@@ -276,7 +276,19 @@ export class NexClient {
           : rawReasoning && typeof rawReasoning === 'object' ? (rawReasoning as { supported?: unknown }).supported === true : undefined
         entry.capabilities = { input: input.length ? input : ['text'], tools, ...(reasoning !== undefined ? { reasoning } : {}) }
       }
-      if (value.cost && typeof value.cost === 'object') {
+      if (Array.isArray(value.cost)) {
+        if (value.cost.length === 0) {
+          if (value.providerID === 'opencode') entry.cost = { input: 0, output: 0 }
+        } else {
+          const base = value.cost.find((row) => row && typeof row === 'object' && !('tier' in row && row.tier)) ?? value.cost[0]
+          if (base && typeof base === 'object') {
+            const b = base as Record<string, unknown>
+            if (typeof b.input === 'number' && Number.isFinite(b.input) && typeof b.output === 'number' && Number.isFinite(b.output)) {
+              entry.cost = { input: b.input, output: b.output }
+            }
+          }
+        }
+      } else if (value.cost && typeof value.cost === 'object') {
         const c = value.cost as Record<string, unknown>
         const textCost = c.text && typeof c.text === 'object' ? c.text as Record<string, unknown> : null
         const input = typeof c.input === 'number' ? c.input

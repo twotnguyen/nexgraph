@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { NexSidecar, reapOrphanNexSidecars, reapOrphanNexSidecarsAsync, resolveNexBinary } from '../src/main/features/agent/nex/sidecar'
+import { backupOpencodeDbOnVersionChange, NexSidecar, reapOrphanNexSidecars, reapOrphanNexSidecarsAsync, resolveNexBinary } from '../src/main/features/agent/nex/sidecar'
 import { nexConfig } from '../src/main/features/agent/nex/config'
 
 const FAKE = `#!/usr/bin/env node
@@ -344,8 +344,8 @@ describe('NexSidecar', () => {
     mkdirSync(home, { recursive: true })
     expect(resolveNexBinary({ env: { PATH: join(base, 'node') }, isPackaged: false, home, platform: process.platform })).toBe(npmBin)
     if (process.platform === 'win32') {
-      const desktopBin = join(base, 'AppData', 'ai.opencode.desktop', 'cli', '2.5.1-x64', 'opencode-cli.exe')
-      mkdirSync(join(base, 'AppData', 'ai.opencode.desktop', 'cli', '2.5.1-x64'), { recursive: true })
+      const desktopBin = join(base, 'AppData', 'ai.opencode.desktop', 'cli', '2.6.7-x64', 'opencode-cli.exe')
+      mkdirSync(join(base, 'AppData', 'ai.opencode.desktop', 'cli', '2.6.7-x64'), { recursive: true })
       writeFileSync(desktopBin, '')
       expect(resolveNexBinary({ env: { APPDATA: join(base, 'AppData') }, isPackaged: false, home, platform: 'win32' })).toBe(desktopBin)
     }
@@ -433,5 +433,48 @@ describe('NexSidecar', () => {
     expect(signalTreeImpl).toHaveBeenCalledOnce()
     expect(elapsed).toBeLessThan(1_000)
     expect(sidecar.status).toBe('stopped')
+  })
+
+  it('[P0-18] sao lưu opencode.db (kèm -wal/-shm) khi đổi phiên bản runtime, không sao lưu lặp và giữ tối đa 3 bản', () => {
+    const home = mkdtempSync(join(tmpdir(), 'nex-db-backup-'))
+    const dbDir = join(home, '.local', 'share', 'opencode')
+    const dbFile = join(dbDir, 'opencode.db')
+    const backupDir = join(dbDir, 'backups')
+    const markerFile = join(dbDir, '.nex-runtime-version')
+    mkdirSync(dbDir, { recursive: true })
+
+    // Chưa có opencode.db: chỉ ghi marker, không tạo bản sao lưu.
+    expect(backupOpencodeDbOnVersionChange(home, '2.5.1')).toBeNull()
+    expect(readFileSync(markerFile, 'utf8').trim()).toBe('2.5.1')
+
+    // Tạo DB + WAL + SHM rồi nâng từ 2.5.1 -> 2.6.7.
+    writeFileSync(dbFile, 'sqlite-data-v1')
+    writeFileSync(`${dbFile}-wal`, 'wal-data-v1')
+    writeFileSync(`${dbFile}-shm`, 'shm-data-v1')
+    const logs: string[] = []
+    const backup1 = backupOpencodeDbOnVersionChange(home, '2.6.7', (line) => logs.push(line))
+    expect(backup1).toBeTruthy()
+    expect(readFileSync(backup1!, 'utf8')).toBe('sqlite-data-v1')
+    expect(readFileSync(`${backup1!}-wal`, 'utf8')).toBe('wal-data-v1')
+    expect(readFileSync(`${backup1!}-shm`, 'utf8')).toBe('shm-data-v1')
+    expect(readFileSync(markerFile, 'utf8').trim()).toBe('2.6.7')
+    expect(logs.join('\n')).toContain('2.5.1 -> 2.6.7')
+
+    // Khởi động lại cùng phiên bản: không tạo thêm bản sao lưu.
+    expect(backupOpencodeDbOnVersionChange(home, '2.6.7')).toBeNull()
+
+    // Đổi phiên bản thêm 3 lần: chỉ giữ tối đa 3 bản sao lưu gốc gần nhất.
+    expect(backupOpencodeDbOnVersionChange(home, '2.6.8')).toBeTruthy()
+    expect(backupOpencodeDbOnVersionChange(home, '2.6.9')).toBeTruthy()
+    expect(backupOpencodeDbOnVersionChange(home, '2.7.0')).toBeTruthy()
+    const roots = readdirSync(backupDir).filter((name) => name.endsWith('-opencode.db'))
+    expect(roots).toHaveLength(3)
+    expect(roots.some((name) => name.includes('pre-2.6.7-'))).toBe(false)
+    expect(roots.some((name) => name.includes('pre-2.7.0-'))).toBe(true)
+
+    // Trường hợp legacy (xoá marker nhưng DB tồn tại): sao lưu với nhãn from-legacy.
+    writeFileSync(markerFile, '')
+    const legacyBackup = backupOpencodeDbOnVersionChange(home, '2.7.1')
+    expect(legacyBackup).toContain('pre-2.7.1-from-legacy-')
   })
 })

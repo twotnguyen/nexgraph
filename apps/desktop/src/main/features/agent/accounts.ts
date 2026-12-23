@@ -235,7 +235,7 @@ export const CUSTOM_MODEL_SPEC = (id: string, limits?: { contextWindow?: number;
 const OLLAMA_ID = 'ollama-local'
 const OLLAMA_DEFAULT = 'http://127.0.0.1:11434/v1'
 const BLOCKED_OAUTH = new Set(['anthropic'])
-const PREFERRED_FREE_MODELS = ['big-pickle', 'deepseek-v4.1-flash-free', 'mimo-v2.6-flash-free']
+const PREFERRED_FREE_MODELS = ['big-pickle', 'deepseek-v4.1-flash-free', 'muse-spark-1.3-contributor-free', 'mimo-v2.6-flash-free']
 const finitePositive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
 
 /** Local provider chỉ dùng địa chỉ loopback tường minh, không đọc URL do mô hình cung cấp. */
@@ -385,7 +385,7 @@ function parseDeviceCode(instructions?: string): string | undefined {
 }
 
 /**
- * Tài khoản AI của NexGraph chạy hoàn toàn trên OpenCode 2.4.1 (Nex, ADR 0029 — R2c).
+ * Tài khoản AI của NexGraph chạy hoàn toàn trên OpenCode 2.6.7 (Nex, ADR 0029 — R2c).
  * - API key luôn lưu mã hoá trong Electron `safeStorage`, chỉ truyền cho sidecar qua biến môi trường.
  * - OAuth (ChatGPT, GitHub Copilot, OpenCode Console…) đi qua integration API của OpenCode.
  * - Model miễn phí OpenCode (`opencode/big-pickle`, `*-free`) là mặc định khi người dùng chưa cấu hình tài khoản.

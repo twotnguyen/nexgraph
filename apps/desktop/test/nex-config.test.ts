@@ -111,7 +111,10 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     expect(rules.some((rule) => ['read', 'glob', 'grep', 'list'].includes(rule.action) && rule.effect === 'allow')).toBe(false)
     for (const tool of ['edit', 'shell']) expect(lastMatch(tool)?.effect, tool).toBe('ask')
     expect(lastMatch('nexgraph_search')?.effect).toBe('allow')
-    expect(NEX_DISABLED_TOOLS).toEqual(expect.arrayContaining(['question', 'subagent', 'execute', 'skill', 'classify', 'opencode_session_interrupt']))
+    expect(NEX_DISABLED_TOOLS).toEqual(expect.arrayContaining([
+      'question', 'subagent', 'execute', 'skill', 'classify', 'opencode_session_interrupt',
+      'opencode_session_create', 'opencode_session_prompt', 'browser'
+    ]))
   })
 
   it('gỡ plugin tool có sẵn mà app không phục vụ được, ở cả hai kiểu cấu hình; giữ plugin của tool được dùng', () => {
@@ -120,7 +123,10 @@ describe('cấu hình Nex (OpenCode v2)', () => {
     for (const config of [viaProvider, viaAccount]) {
       const plugins = config.plugins as string[]
       expect(plugins).toEqual(NEX_REMOVED_PLUGINS.map((id) => `-${id}`))
-      expect(plugins).toEqual(expect.arrayContaining(['-opencode.tool.automation', '-opencode.tools', '-opencode.tool.skill']))
+      expect(plugins).toEqual(expect.arrayContaining([
+        '-opencode.tool.automation', '-opencode.tools', '-opencode.tool.skill',
+        '-opencode.tool.cross-session', '-opencode.browser'
+      ]))
       // Plugin của tool Nex được dùng (edit/write/shell) không được gỡ; read/glob/grep bị gỡ (đọc thẳng đĩa).
       for (const kept of ['edit', 'write', 'shell']) expect(plugins).not.toContain(`-opencode.tool.${kept}`)
       for (const removed of ['read', 'glob', 'grep', 'classify', 'session-interrupt']) expect(plugins).toContain(`-opencode.tool.${removed}`)

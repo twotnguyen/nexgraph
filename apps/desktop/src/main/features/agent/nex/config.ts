@@ -109,7 +109,7 @@ export const NEX_ENABLED_TOOLS = [
 export const NEX_WEBSEARCH_PROVIDER = 'exa'
 
 /**
- * Tool có sẵn của OpenCode 2.4.1 mà app không phục vụ được: `onPermission` (nex/session.ts) chỉ dựng
+ * Tool có sẵn của OpenCode 2.6.7 mà app không phục vụ được: `onPermission` (nex/session.ts) chỉ dựng
  * hộp duyệt cho sửa tệp, lệnh và web, từ chối mọi quyền khác; giao diện không hiện câu hỏi, phiên con
  * hay lịch chạy. Luật `deny` trên `*` làm OpenCode bỏ tool khỏi danh sách gửi model
  * (`tool.ts` whollyDisabled). Đây là lớp dự phòng cho `NEX_REMOVED_PLUGINS` (bản OpenCode sau đổi
@@ -118,15 +118,18 @@ export const NEX_WEBSEARCH_PROVIDER = 'exa'
  */
 export const NEX_DISABLED_TOOLS = [
   'generate_image', 'generate_video', 'question', 'subagent', 'execute', 'skill', 'glob', 'grep',
-  'classify', 'opencode_session_interrupt'
+  'classify', 'opencode_session_interrupt', 'opencode_session_create', 'opencode_session_prompt',
+  'browser'
 ] as const
 
 /**
- * Plugin tool có sẵn của OpenCode 2.5.1 bị gỡ hẳn (`plugins: ["-<id>"]`). Chỉ `deny` thì chưa đủ:
+ * Plugin tool có sẵn của OpenCode 2.6.7 bị gỡ hẳn (`plugins: ["-<id>"]`). Chỉ `deny` thì chưa đủ:
  * tắt `execute` làm các tool Code Mode (`automation_*`, `opencode_*`) thành tool gọi thẳng, và
- * `opencode_worktree_remove` xin quyền `edit` nên luật quyền không ẩn được. Đo trên binary thật:
- * còn đúng `NEX_ENABLED_TOOLS` + tool `nexgraph_*` (provider giả trên loopback), cộng bí danh
- * `read` của `read-alias-plugin.ts`.
+ * `opencode_worktree_remove` xin quyền `edit` nên luật quyền không ẩn được. `opencode.tool.cross-session`
+ * mở không gate khi `environment.local === true` và không gọi `permission.assert`; `opencode.browser`
+ * nằm ở mảng `post` và đăng ký hàng loạt tool `browser.*`. Đo trên binary thật: còn đúng
+ * `NEX_ENABLED_TOOLS` + tool `nexgraph_*` (provider giả trên loopback), cộng bí danh `read` của
+ * `read-alias-plugin.ts`.
  * Giữ `opencode.tools.mcp-resources` (đọc resource `nexgraph://…`).
  */
 export const NEX_REMOVED_PLUGINS = [
@@ -134,7 +137,8 @@ export const NEX_REMOVED_PLUGINS = [
   'opencode.tool.skill', 'opencode.tool.question',
   'opencode.tool.subagent', 'opencode.tool.image-generate', 'opencode.tool.video-generate',
   'opencode.tool.read', 'opencode.tool.grep', 'opencode.tool.glob',
-  'opencode.tool.classify', 'opencode.tool.session-interrupt'
+  'opencode.tool.classify', 'opencode.tool.session-interrupt',
+  'opencode.tool.cross-session', 'opencode.browser'
 ] as const
 
 /** Chế độ chốt "tra đồ thị trước" của tool tệp MCP cho Nex (`nexgraph-engine mcp --file-guard`). */

@@ -2,7 +2,7 @@
 
 > *Lưu ý đồng bộ:* khi sửa các quy tắc dùng chung (Git, kiểm thử, CI, bảo mật, giấy phép, ranh giới module), nhớ đồng bộ giữa tệp này và `AGENTS.md` ở gốc workspace.
 
-**NexGraph** là ứng dụng desktop local-first (Electron + Monaco, macOS arm64 & Windows x64) biến thư mục mã nguồn thành đồ thị tri thức SQLite, tích hợp Engine Python 6 tầng, MCP và trợ lý AI **Nex** (OpenCode 2.5.1).
+**NexGraph** là ứng dụng desktop local-first (Electron + Monaco, macOS arm64 & Windows x64) biến thư mục mã nguồn thành đồ thị tri thức SQLite, tích hợp Engine Python 6 tầng, MCP và trợ lý AI **Nex** (OpenCode 2.6.7).
 
 Giao tiếp với người dùng bằng tiếng Việt, giữ thuật ngữ kỹ thuật tiếng Anh. Tài liệu kỹ thuật sống nằm trong `docs/` (`architecture.md`, `data-model.md`, `module-boundaries.md`, `ai-workbench.md`, `testing.md`, `install-notes.md`, `release/runbook.md`) — chỉ cập nhật tài liệu bị ảnh hưởng khi đổi kiến trúc, schema, hợp đồng API/MCP, bảo mật hoặc CI/phát hành.
 

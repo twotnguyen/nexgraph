@@ -63,10 +63,10 @@ describe('THIRD_PARTY_LICENSES.md (LIC-1)', () => {
     expect(graphify).toContain('extract.py')
   })
 
-  it('OpenCode: MIT Copyright (c) 2025 opencode, nguyên văn từ LICENSE của bản 2.4.1', () => {
+  it('OpenCode: MIT Copyright (c) 2025 opencode, nguyên văn từ LICENSE của bản 2.6.7', () => {
     const opencode = section(text, 'OpenCode')
     expect(opencode).toContain('https://github.com/anomalyco/opencode')
-    expect(opencode).toContain('2.4.1')
+    expect(opencode).toContain('2.6.7')
     expect(opencode).toContain('MIT License\n\nCopyright (c) 2025 opencode')
     expect(opencode).toContain('Permission is hereby granted, free of charge, to any person obtaining a copy')
     expect(opencode).toContain('THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND')

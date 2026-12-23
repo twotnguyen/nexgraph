@@ -4,7 +4,7 @@ NexGraph là ứng dụng desktop local-first (Windows x64 & macOS arm64) biến
 
 - **Ngôn ngữ phân tích:** hỗ trợ đầy đủ 5 ngôn ngữ cốt lõi (TypeScript/JavaScript, Python, C#, Dart) trên pipeline kết hợp ghi trực tiếp SQLite, bộ phân giải chuyên sâu M5 (tuyến HTTP, ORM/CSDL, điều hướng UI) cho **Java/Kotlin, Go, PHP, Swift, Ruby, Rust**, và ~40 ngôn ngữ ở chế độ tương thích Graphify.
 - **Không gian làm việc thống nhất:** 16 thẻ góc nhìn phẳng dùng chung một khung `ViewShell` 3 lớp (`Tổng quan`, `Kiến trúc`, `Sơ đồ`, `API`, `Kiến trúc C4`, `Tech stack`, `Hạ tầng`, `Màn hình`, `Bản đồ`, `Luồng`, `Cơ sở dữ liệu`, `Graph`, `Lịch sử`, `Học dự án`, `Báo cáo`, `Nâng cấp` — kèm `Pull request` khi có PR GitHub), hỗ trợ ghim/ẩn/sắp xếp thẻ và xuất gói báo cáo HTML/DOCX/PDF.
-- **Trợ lý AI Nex:** chạy trên sidecar **OpenCode 2.5.1** đóng kèm, nạp sẵn máy chủ MCP của NexGraph (`--file-guard strict`, `SourcePolicy`). Hỗ trợ model miễn phí mặc định OpenCode Console, API key (`safeStorage`), OAuth, Ollama cục bộ và endpoint OpenAI-compatible. **Hỏi** và **Kế hoạch** chỉ đọc; **Sửa** duyệt từng diff kèm checkpoint hoàn tác; quyền chạy lệnh `shell` tắt mặc định và lọc sạch biến môi trường bí mật. Mọi tính năng đồ thị cục bộ hoạt động đầy đủ khi không kết nối AI.
+- **Trợ lý AI Nex:** chạy trên sidecar **OpenCode 2.6.7** đóng kèm, nạp sẵn máy chủ MCP của NexGraph (`--file-guard strict`, `SourcePolicy`). Hỗ trợ model miễn phí mặc định OpenCode Console, API key (`safeStorage`), OAuth, Ollama cục bộ và endpoint OpenAI-compatible. **Hỏi** và **Kế hoạch** chỉ đọc; **Sửa** duyệt từng diff kèm checkpoint hoàn tác; quyền chạy lệnh `shell` tắt mặc định và lọc sạch biến môi trường bí mật. Mọi tính năng đồ thị cục bộ hoạt động đầy đủ khi không kết nối AI.
 
 ## Bắt đầu
 

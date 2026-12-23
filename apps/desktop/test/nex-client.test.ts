@@ -69,4 +69,43 @@ describe('NexClient', () => {
     expect(seen).toEqual(['POST /api/session/ses_1/permission/per_1/reply', 'POST /api/session/ses_1/permission/per_2/reply', 'POST /api/session/ses_1/interrupt'])
     expect(bodies).toEqual([{ decision: 'once' }, { decision: 'reject', message: 'đoạn cần thay không khớp' }])
   })
+
+  it('models() đọc cost dạng mảng của OpenCode 2.6.7 và tương thích ngược dạng object', async () => {
+    const { url } = await start((req, res) => {
+      res.setHeader('content-type', 'application/json')
+      if (req.url === '/api/model') {
+        res.end(JSON.stringify({
+          data: [
+            { providerID: 'opencode', id: 'big-pickle', name: 'Big Pickle', cost: [], settings: { apiKey: 'sk-secret' } },
+            {
+              providerID: 'opencode',
+              id: 'promo-model',
+              cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }]
+            },
+            {
+              providerID: 'openai',
+              id: 'gpt-5',
+              cost: [
+                { tier: { type: 'context', size: 200_000 }, input: 10, output: 20, cache: { read: 1, write: 2 } },
+                { input: 2.5, output: 10, cache: { read: 0.25, write: 0.5 } }
+              ]
+            },
+            { providerID: 'custom', id: 'unknown-price', cost: [] },
+            { providerID: 'legacy', id: 'old-shape', cost: { input: 1, output: 2 } }
+          ]
+        }))
+        return
+      }
+      res.statusCode = 404
+      res.end('{}')
+    })
+    const client = new NexClient({ baseUrl: url, secret: 'pw' })
+    const models = await client.models()
+    expect(models.find((m) => m.id === 'big-pickle')?.cost).toEqual({ input: 0, output: 0 })
+    expect(models.find((m) => m.id === 'promo-model')?.cost).toEqual({ input: 0, output: 0 })
+    expect(models.find((m) => m.id === 'gpt-5')?.cost).toEqual({ input: 2.5, output: 10 })
+    expect(models.find((m) => m.id === 'unknown-price')?.cost).toBeUndefined()
+    expect(models.find((m) => m.id === 'old-shape')?.cost).toEqual({ input: 1, output: 2 })
+    expect(JSON.stringify(models)).not.toContain('sk-secret')
+  })
 })

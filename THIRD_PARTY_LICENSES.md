@@ -275,8 +275,8 @@ SOFTWARE.
 ## OpenCode
 
 - Nguồn: https://github.com/anomalyco/opencode
-- Phiên bản: `2.4.1` (binary chạy thành tiến trình con, không sửa mã).
-- Giấy phép: MIT, Copyright (c) 2025 opencode. Bản đầy đủ nguyên văn từ `LICENSE` của gói `opencode` 2.4.1.
+- Phiên bản: `2.6.7` (binary chạy thành tiến trình con, không sửa mã).
+- Giấy phép: MIT, Copyright (c) 2025 opencode. Bản đầy đủ nguyên văn từ `LICENSE` của gói `opencode` 2.6.7.
 - Dùng ở: runtime agent tích hợp duy nhất **Nex** (Pi và Antigravity CLI đã gỡ bỏ hoàn toàn) — `apps/desktop/src/main/features/agent/nex/` khởi chạy `opencode serve` cục bộ với `HOME`/`XDG_*`/`OPENCODE_CONFIG_DIR` riêng; binary đóng gói sẵn trong bộ cài.
 
 ```text

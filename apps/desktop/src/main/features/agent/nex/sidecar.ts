@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -13,7 +13,61 @@ const execFileAsync = promisify(execFile)
 
 /** Biến môi trường trỏ tới binary Nex bản dev/QA (thay cho binary đóng gói). */
 export const NEX_BIN_ENV = 'NEX_OPENCODE_BIN'
+/** Phiên bản runtime OpenCode đóng gói hiện hành (dùng để đánh dấu và sao lưu `opencode.db` trước khi nâng cấp migration). */
+export const NEX_RUNTIME_VERSION = '2.6.7'
 export const NEX_MAX_RESTARTS = 3
+const OPENCODE_DB_BACKUP_KEEP = 3
+const OPENCODE_DB_MARKER = '.nex-runtime-version'
+
+const safeVersionToken = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 40) || 'unknown'
+
+/**
+ * [P0-18] Sao lưu một lần `opencode.db` (cùng `-wal`/`-shm` nếu có) trước khi binary OpenCode mới chạy migration.
+ * Chỉ chạy khi phiên bản ghi trong `.nex-runtime-version` khác `targetVersion`, giữ tối đa 3 bản sao lưu gần nhất.
+ */
+export function backupOpencodeDbOnVersionChange(home: string, targetVersion: string, log?: (line: string) => void): string | null {
+  try {
+    const dbDir = join(home, '.local', 'share', 'opencode')
+    const dbFile = join(dbDir, 'opencode.db')
+    const markerFile = join(dbDir, OPENCODE_DB_MARKER)
+    const previousVersion = existsSync(markerFile) ? readFileSync(markerFile, 'utf8').trim() : ''
+    if (previousVersion === targetVersion) return null
+    mkdirSync(dbDir, { recursive: true, mode: 0o700 })
+    let backupPath: string | null = null
+    if (existsSync(dbFile)) {
+      const backupDir = join(dbDir, 'backups')
+      mkdirSync(backupDir, { recursive: true, mode: 0o700 })
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+      const prefix = `pre-${safeVersionToken(targetVersion)}-from-${safeVersionToken(previousVersion || 'legacy')}-${timestamp}-opencode.db`
+      for (const suffix of ['', '-wal', '-shm']) {
+        const src = `${dbFile}${suffix}`
+        if (!existsSync(src)) continue
+        const dest = join(backupDir, `${prefix}${suffix}`)
+        copyFileSync(src, dest)
+        if (process.platform !== 'win32') {
+          try { chmodSync(dest, 0o600) } catch { /* bỏ qua nếu hệ tệp không hỗ trợ chmod */ }
+        }
+        if (suffix === '') backupPath = dest
+      }
+      // Giữ tối đa OPENCODE_DB_BACKUP_KEEP bản sao lưu gốc gần nhất (kèm -wal/-shm cùng prefix).
+      const roots = readdirSync(backupDir)
+        .filter((name) => name.endsWith('-opencode.db'))
+        .sort()
+      const expired = roots.slice(0, Math.max(0, roots.length - OPENCODE_DB_BACKUP_KEEP))
+      for (const baseName of expired) {
+        for (const suffix of ['', '-wal', '-shm']) {
+          try { unlinkSync(join(backupDir, `${baseName}${suffix}`)) } catch { /* đã xoá */ }
+        }
+      }
+      log?.(`Đã sao lưu opencode.db trước khi nâng cấp runtime (${previousVersion || 'legacy'} -> ${targetVersion})`)
+    }
+    writeFileSync(markerFile, `${targetVersion}\n`, { mode: 0o600 })
+    return backupPath
+  } catch (error) {
+    log?.(`Không sao lưu được opencode.db trước nâng cấp: ${(error as Error).message}`)
+    return null
+  }
+}
 const STARTUP_TIMEOUT_MS = 30_000
 const READY_POLL_MS = 100
 const STDERR_TAIL = 4000
@@ -51,6 +105,8 @@ export type NexSidecarOptions = {
   platform?: NodeJS.Platform
   signalTreeImpl?: typeof signalProcessTree
   maxRestarts?: number
+  /** Phiên bản runtime dùng để sao lưu `opencode.db` khi nâng cấp (mặc định `NEX_RUNTIME_VERSION`). */
+  runtimeVersion?: string
   /** Nhận dòng log của tiến trình con (đã lọc) để chẩn đoán; không chứa key. */
   log?: (line: string) => void
 }
@@ -350,6 +406,7 @@ export class NexSidecar {
     const configDir = this.configDir
     mkdirSync(configDir, { recursive: true, mode: 0o700 })
     this.hardenPosixPermissions(home, configDir)
+    backupOpencodeDbOnVersionChange(home, this.o.runtimeVersion ?? NEX_RUNTIME_VERSION, this.o.log)
     const isolatedShellHome = this.ensureIsolatedShellHome()
     for (const [name, content] of Object.entries(this.o.files?.() ?? {})) {
       if (!SAFE_FILE_NAME.test(name)) throw new NexStartError(`Tên tệp cấu hình Nex không hợp lệ: ${name}`, '')
