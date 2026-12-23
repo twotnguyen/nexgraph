@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   exposed: null as [string, unknown] | null,
   projects: [] as { project_id: string; path: string }[],
   exports: [] as unknown[][],
+  affectedCalls: [] as unknown[][],
   mcpStarts: [] as [string, string][],
   watcherRoots: [] as string[],
   terminals: [] as { root: string; cols: number; rows: number; task?: { label: string; command: string } }[],
@@ -46,6 +47,10 @@ vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
   class FakeEngineApi {
     listProjects() { return h.projects }
     exportGraph(...args: unknown[]) { h.exports.push(args); return { files: [join(args.at(-1) as string, 'a.html')], truncated: false } }
+    affected(...args: unknown[]) {
+      h.affectedCalls.push(args)
+      return { seeds: [], hits: [], total: 0, depth: (args[1] as { depth?: number })?.depth ?? 3, relations: ['CALLS'], exclude_hubs: false, truncated: false }
+    }
   }
   return { ...actual, EngineApi: FakeEngineApi }
 })
@@ -444,5 +449,35 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(await invokeAs(appEvent, 'graph:edge-evidence', 'p1', { sourceId: '', targetId: 'b' })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
     expect(await invokeAs(appEvent, 'graph:edge-evidence', 'p1', { sourceId: 'a', targetId: 'b', line: 0 })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
     expect(await invokeAs(appEvent, 'overview:get', 'p1', { goal: 'nope' })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+  })
+
+  it('G007: graph:affected kiểm tra sender, projectId, seed/options và clamp depth 1..3', async () => {
+    expect(await invokeAs({}, 'graph:affected', 'p1', { seed: 'D' })).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    for (const badPid of ['', ' ', '../p2', 'a/b', 'a\\b']) {
+      expect(await invokeAs(appEvent, 'graph:affected', badPid, { seed: 'D' })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+    for (const badOpts of [
+      null,
+      [],
+      {},
+      { seed: '' },
+      { seed: '   ' },
+      { seed: [] },
+      { seed: ['D', ''] },
+      { seed: 'D', depth: Number.NaN },
+      { seed: 'D', relation_filter: 123 },
+      { seed: 'D', exclude_hubs: 'yes' },
+      { seed: 'D', exclude_hubs_percentile: 101 },
+      { seed: 'D', include_http: 'true' }
+    ]) {
+      expect(await invokeAs(appEvent, 'graph:affected', 'p1', badOpts)).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+
+    h.affectedCalls.length = 0
+    expect(await invokeAs(appEvent, 'graph:affected', 'p1', { seed: ['D', 'E'], depth: 6, include_http: false })).toMatchObject({ ok: true })
+    expect(h.affectedCalls.at(-1)).toEqual(['p1', { seed: ['D', 'E'], depth: 3, include_http: false }])
+
+    expect(await invokeAs(appEvent, 'graph:affected', 'p1', { seed: 'D', depth: 0, relation_filter: ['CALLS'] })).toMatchObject({ ok: true })
+    expect(h.affectedCalls.at(-1)).toEqual(['p1', { seed: 'D', depth: 1, relation_filter: ['CALLS'] }])
   })
 })

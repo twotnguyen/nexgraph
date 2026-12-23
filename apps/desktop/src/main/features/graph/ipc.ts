@@ -1,6 +1,6 @@
 import { app, dialog } from 'electron'
 import type {
-  AnswerRating, ArchDeltaOptions, AskOptions, AstSearchOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
+  AffectedOptions, AnswerRating, ArchDeltaOptions, AskOptions, AstSearchOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
   MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, ReadingOrderGoal, SourceAddOptions, TopoOrderDirection,
   VerifyOptions
 } from '@nexgraph/contracts/graph-types'
@@ -10,6 +10,107 @@ import { collectProjectLspDiagnostics } from '../lsp/ipc'
 
 const MEMORY_STATUSES = new Set<MemoryStatus>(['hieu_luc', 'can_ra_lai', 'het_hieu_luc'])
 const MAX_VERIFY_FILES = 500
+const MAX_AFFECTED_SEEDS = 100
+const MAX_AFFECTED_RELATIONS = 32
+
+function assertProjectId(pid: unknown): string {
+  if (
+    typeof pid !== 'string' ||
+    !pid.trim() ||
+    pid.length > 128 ||
+    pid.includes('/') ||
+    pid.includes('\\') ||
+    pid.includes('..') ||
+    pid.includes('\0')
+  ) {
+    throw new EngineApiError(400, 'bad_param', 'Mã dự án không hợp lệ')
+  }
+  return pid
+}
+
+function assertNonEmptyString(val: unknown, label: string, maxLen = 1024): string {
+  if (typeof val !== 'string' || !val.trim() || val.includes('\0') || val.length > maxLen) {
+    throw new EngineApiError(400, 'bad_param', `${label} không hợp lệ`)
+  }
+  return val
+}
+
+function sanitizeAffectedOpts(opts: unknown): AffectedOptions {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn truy vấn affected không hợp lệ')
+  }
+  const raw = opts as Record<string, unknown>
+  let seed: string | string[]
+  if (typeof raw.seed === 'string') {
+    seed = assertNonEmptyString(raw.seed, 'Hạt giống affected')
+  } else if (Array.isArray(raw.seed) && raw.seed.length > 0 && raw.seed.length <= MAX_AFFECTED_SEEDS) {
+    seed = raw.seed.map((item) => assertNonEmptyString(item, 'Hạt giống affected'))
+  } else {
+    throw new EngineApiError(400, 'bad_param', 'Hạt giống affected không hợp lệ')
+  }
+
+  let depth = 3
+  if (raw.depth !== undefined && raw.depth !== null) {
+    if (typeof raw.depth !== 'number' || !Number.isFinite(raw.depth)) {
+      throw new EngineApiError(400, 'bad_param', 'Độ sâu affected không hợp lệ')
+    }
+    depth = Math.min(3, Math.max(1, Math.floor(raw.depth)))
+  }
+
+  let relation_filter: string | string[] | null | undefined
+  if (raw.relation_filter !== undefined) {
+    if (raw.relation_filter === null) {
+      relation_filter = null
+    } else if (typeof raw.relation_filter === 'string') {
+      relation_filter = assertNonEmptyString(raw.relation_filter, 'Bộ lọc quan hệ', 256)
+    } else if (Array.isArray(raw.relation_filter) && raw.relation_filter.length <= MAX_AFFECTED_RELATIONS) {
+      relation_filter = raw.relation_filter.map((item) => assertNonEmptyString(item, 'Bộ lọc quan hệ', 64))
+    } else {
+      throw new EngineApiError(400, 'bad_param', 'Bộ lọc quan hệ affected không hợp lệ')
+    }
+  }
+
+  let exclude_hubs: boolean | undefined
+  if (raw.exclude_hubs !== undefined) {
+    if (typeof raw.exclude_hubs !== 'boolean') {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn exclude_hubs không hợp lệ')
+    }
+    exclude_hubs = raw.exclude_hubs
+  }
+
+  let exclude_hubs_percentile: number | null | undefined
+  if (raw.exclude_hubs_percentile !== undefined) {
+    if (raw.exclude_hubs_percentile === null) {
+      exclude_hubs_percentile = null
+    } else if (
+      typeof raw.exclude_hubs_percentile !== 'number' ||
+      !Number.isFinite(raw.exclude_hubs_percentile) ||
+      raw.exclude_hubs_percentile < 0 ||
+      raw.exclude_hubs_percentile > 100
+    ) {
+      throw new EngineApiError(400, 'bad_param', 'Ngưỡng phân vị exclude_hubs không hợp lệ')
+    } else {
+      exclude_hubs_percentile = raw.exclude_hubs_percentile
+    }
+  }
+
+  let include_http: boolean | undefined
+  if (raw.include_http !== undefined) {
+    if (typeof raw.include_http !== 'boolean') {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn include_http không hợp lệ')
+    }
+    include_http = raw.include_http
+  }
+
+  return {
+    seed,
+    depth,
+    ...(relation_filter !== undefined ? { relation_filter } : {}),
+    ...(exclude_hubs !== undefined ? { exclude_hubs } : {}),
+    ...(exclude_hubs_percentile !== undefined ? { exclude_hubs_percentile } : {}),
+    ...(include_http !== undefined ? { include_http } : {})
+  }
+}
 
 function sanitizeArchDeltaOpts(opts?: ArchDeltaOptions): ArchDeltaOptions | undefined {
   if (!opts || typeof opts !== 'object') return undefined
@@ -199,6 +300,7 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:section', (pid: string, nodeId: string) => api().section(pid, nodeId))
   on('graph:paths', (pid: string, ids: string[], o?: PathsOptions) => api().paths(pid, ids, o))
   on('graph:impact-of', (pid: string, nodeId: string) => api().impactOf(pid, nodeId))
+  on('graph:affected', (pid: unknown, opts: unknown) => api().affected(assertProjectId(pid), sanitizeAffectedOpts(opts)))
   on('graph:tests-for', (pid: string, nodeId: string) => {
     if (typeof pid !== 'string' || !pid.trim() || typeof nodeId !== 'string' || !nodeId.trim()) {
       throw new EngineApiError(400, 'bad_param', 'Thiếu mã dự án hoặc mã nút')

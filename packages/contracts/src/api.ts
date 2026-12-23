@@ -8,7 +8,7 @@ import type {
   ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView
 } from './agent-types'
 import type {
-  AiSettings,
+  AffectedOptions, AffectedResult, AiSettings,
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, Citation, CloneOptions, CodeSlice,
   DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImportCycles,
@@ -274,6 +274,7 @@ export interface NexGraphApi {
     section(projectId: string, nodeId: string): Promise<DocSection>
     paths(projectId: string, nodeIds: string[], opts?: PathsOptions): Promise<PathResult>
     impactOf(projectId: string, nodeId: string): Promise<NodeImpact>
+    affected(projectId: string, opts: AffectedOptions): Promise<AffectedResult>
     testsFor(projectId: string, nodeId: string): Promise<TestsForResult>
     ask(projectId: string, question: string, opts?: AskOptions): Promise<AskResult>
     /** Tính lại cộng đồng (khối kiến trúc) trên đồ thị đã có. */

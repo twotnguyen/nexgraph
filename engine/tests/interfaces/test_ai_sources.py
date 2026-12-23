@@ -438,13 +438,26 @@ def test_model_graph_blocks_extended_node_refs_and_path_fields(tmp_path):
                 {"node_id": sec_id},
                 {"source_id": sec_id},
                 {"caller_id": sec_id},
+                {"callee_id": sec_id},
+                {"via_target_id": sec_id},
+                {"path_ids": [ok_id, sec_id]},
                 {"source_file": "secret/s.py"},
                 {"target_file": "secret/s.py"},
                 {"caller_file": "secret/s.py"},
-                {"target_id": ok_id, "caller_file": "ok.py"},
-            ]
+                {"callee_file": "secret/s.py"},
+                {"via_file": "secret/s.py"},
+                {"target_id": ok_id, "caller_file": "ok.py", "via_target_id": ok_id, "path_ids": [ok_id]},
+            ],
+            "incompatible_calls": [
+                {"caller_id": sec_id, "caller_file": "secret/s.py", "callee_id": ok_id, "callee_file": "ok.py"},
+                {"caller_id": ok_id, "caller_file": "ok.py", "callee_id": sec_id, "callee_file": "secret/s.py"},
+                {"caller_id": ok_id, "caller_file": "ok.py", "callee_id": ok_id, "callee_file": "ok.py"},
+            ],
         }
-        assert mg.filter(payload_in) == {"items": [{"target_id": ok_id, "caller_file": "ok.py"}]}
+        assert mg.filter(payload_in) == {
+            "items": [{"target_id": ok_id, "caller_file": "ok.py", "via_target_id": ok_id, "path_ids": [ok_id]}],
+            "incompatible_calls": [{"caller_id": ok_id, "caller_file": "ok.py", "callee_id": ok_id, "callee_file": "ok.py"}],
+        }
     finally:
         conn.close()
 

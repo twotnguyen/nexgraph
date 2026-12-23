@@ -1084,7 +1084,7 @@
         },
         {
           "name": "get_impact",
-          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1111,6 +1111,23 @@
                 "default": true,
                 "title": "Include Http",
                 "type": "boolean"
+              },
+              "incompatible_calls": {
+                "default": false,
+                "title": "Incompatible Calls",
+                "type": "boolean"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
               }
             },
             "title": "get_impactArguments",
@@ -1120,7 +1137,7 @@
         },
         {
           "name": "affected",
-          "description": "Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).\n\n        Hỗ trợ lọc quan hệ (`relation_filter`, vd. \"calls,imports\"), độ sâu `depth` (1–6),\n        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`) và lan truyền ghi đè phương thức\n        siêu lớp (kể cả khớp arity/kiểu Java).\n        ",
+          "description": "Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).\n\n        Hỗ trợ lọc quan hệ (`relation_filter`, vd. \"calls,imports\"), độ sâu `depth` (1–6),\n        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`), lan truyền xuyên HTTP (`include_http`),\n        đối chiếu chữ ký (`compatibility_status`) và kiểm soát ngân sách fail-closed (`token_budget`).\n        ",
           "required": [
             "seed"
           ],
@@ -1185,6 +1202,30 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "include_http": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Include Http"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
               }
             },
             "required": [
@@ -3379,7 +3420,7 @@
         },
         {
           "name": "get_impact",
-          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3406,6 +3447,23 @@
                 "default": true,
                 "title": "Include Http",
                 "type": "boolean"
+              },
+              "incompatible_calls": {
+                "default": false,
+                "title": "Incompatible Calls",
+                "type": "boolean"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
               }
             },
             "title": "get_impactArguments",
@@ -3415,7 +3473,7 @@
         },
         {
           "name": "affected",
-          "description": "Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).\n\n        Hỗ trợ lọc quan hệ (`relation_filter`, vd. \"calls,imports\"), độ sâu `depth` (1–6),\n        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`) và lan truyền ghi đè phương thức\n        siêu lớp (kể cả khớp arity/kiểu Java).\n        ",
+          "description": "Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).\n\n        Hỗ trợ lọc quan hệ (`relation_filter`, vd. \"calls,imports\"), độ sâu `depth` (1–6),\n        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`), lan truyền xuyên HTTP (`include_http`),\n        đối chiếu chữ ký (`compatibility_status`) và kiểm soát ngân sách fail-closed (`token_budget`).\n        ",
           "required": [
             "seed"
           ],
@@ -3480,6 +3538,30 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "include_http": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Include Http"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
               }
             },
             "required": [

@@ -1,10 +1,27 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Changes } from '@nexgraph/contracts/graph-types'
+import type { AffectedResult, Changes, GraphNode } from '@nexgraph/contracts/graph-types'
 import { emptyChanges, installNexgraph } from '../../test-utils'
 import { useChanges } from './useChanges'
+import { useAffectedRings } from './useAffectedRings'
 import { msgText } from '../../shared/lib/messages'
+
+const makeNode = (id: string, label = id): GraphNode => ({
+  id, kind: 'function', label, qualified_name: label, language: 'ts',
+  file: 'src/a.ts', line_start: 1, line_end: 5, is_test: false, origin: 'ast', signature: null, community: null
+})
+
+const makeAffectedResult = (over: Partial<AffectedResult> = {}): AffectedResult => ({
+  seeds: [makeNode('D')],
+  hits: [],
+  total: 0,
+  depth: 3,
+  relations: ['CALLS'],
+  exclude_hubs: false,
+  truncated: false,
+  ...over
+})
 
 const changed = (label: string): Changes =>
   emptyChanges({ changed_files: [{ path: `lib/${label}.dart`, status: 'M', old_path: null }] })
@@ -220,5 +237,123 @@ describe('useChanges', () => {
     })
     expect(statsFn).toHaveBeenCalledTimes(1)
     expect(result.current.freshness?.stale).toBe(true)
+  })
+})
+
+describe('useAffectedRings (G007)', () => {
+  it('tự chọn changed_nodes[0], loại HTTP khi includeHttp tắt, thêm HTTP khi bật và hủy phản hồi cũ đến muộn', async () => {
+    let resolveFirst!: (r: AffectedResult) => void
+    const affectedFn = vi.fn()
+      .mockImplementationOnce(() => new Promise<AffectedResult>((r) => { resolveFirst = r }))
+      .mockResolvedValueOnce(makeAffectedResult({
+        depth: 2,
+        hits: [{
+          node: makeNode('B'),
+          depth: 2,
+          via_relation: 'CALLS',
+          via_file: 'src/b.ts',
+          via_line: 12,
+          via_target_id: 'C',
+          path_ids: ['B', 'C', 'D'],
+          confidence: 'EXTRACTED',
+          compatibility_status: 'distance_only',
+          compatibility_reason: null
+        }]
+      }))
+      .mockResolvedValueOnce(makeAffectedResult({
+        depth: 2,
+        hits: [{
+          node: makeNode('Client'),
+          depth: 2,
+          via_relation: 'HTTP_CALLS',
+          via_file: 'src/client.ts',
+          via_line: 8,
+          via_target_id: 'D',
+          path_ids: ['Client', 'D'],
+          confidence: 'INFERRED',
+          compatibility_status: 'needs_review',
+          compatibility_reason: 'Xuyên HTTP'
+        }]
+      }))
+
+    installNexgraph({ graph: { affected: affectedFn } })
+    const nodes = [makeNode('D'), makeNode('E')]
+    const { result } = renderHook(() => useAffectedRings({ projectId: 'p1', changedNodes: nodes }))
+
+    await waitFor(() => expect(affectedFn).toHaveBeenCalledTimes(1))
+    const firstOpts = affectedFn.mock.calls[0][1]
+    expect(firstOpts.seed).toBe('D')
+    expect(firstOpts.depth).toBe(3)
+    expect(firstOpts.include_http).toBe(false)
+    expect(firstOpts.relation_filter).not.toContain('HTTP_CALLS')
+    expect(firstOpts.relation_filter).not.toContain('HANDLES')
+
+    // Đổi depth khi request đầu chưa xong -> response đầu đến muộn phải bị bỏ qua
+    act(() => result.current.setDepthFilter(2))
+    await waitFor(() => expect(result.current.result?.hits[0]?.node.id).toBe('B'))
+    await act(async () => {
+      resolveFirst(makeAffectedResult({
+        depth: 3,
+        hits: [{
+          node: makeNode('STALE'),
+          depth: 1,
+          via_relation: 'CALLS',
+          via_file: null,
+          via_line: null,
+          confidence: 'EXTRACTED'
+        }]
+      }))
+    })
+    expect(result.current.result?.hits[0]?.node.id).toBe('B')
+
+    // Bật includeHttp -> đưa HTTP_CALLS/HANDLES vào relation_filter và include_http=true
+    act(() => result.current.setIncludeHttp(true))
+    await waitFor(() => expect(affectedFn).toHaveBeenCalledTimes(3))
+    const thirdOpts = affectedFn.mock.calls[2][1]
+    expect(thirdOpts.include_http).toBe(true)
+    expect(thirdOpts.relation_filter).toContain('HTTP_CALLS')
+    expect(thirdOpts.relation_filter).toContain('HANDLES')
+  })
+
+  it('reset state khi đổi projectId và báo lỗi rõ ràng khi affected thất bại', async () => {
+    const affectedFn = vi.fn()
+      .mockResolvedValueOnce(makeAffectedResult({
+        hits: [{
+          node: makeNode('C'),
+          depth: 1,
+          via_relation: 'CALLS',
+          via_file: 'src/c.ts',
+          via_line: 4,
+          confidence: 'EXTRACTED',
+          compatibility_status: 'confirmed_break',
+          compatibility_reason: 'Thiếu đối số bắt buộc'
+        }]
+      }))
+      .mockResolvedValueOnce(makeAffectedResult())
+      .mockRejectedValueOnce(new Error('Engine affected timeout'))
+
+    installNexgraph({ graph: { affected: affectedFn } })
+    const p1Nodes = [makeNode('D1')]
+    const p2Nodes = [makeNode('D2')]
+
+    const { result, rerender } = renderHook(
+      ({ pid, nodes }) => useAffectedRings({ projectId: pid, changedNodes: nodes }),
+      { initialProps: { pid: 'p1', nodes: p1Nodes } }
+    )
+    await waitFor(() => expect(result.current.result?.hits).toHaveLength(1))
+
+    act(() => {
+      result.current.setDepthFilter(1)
+      result.current.setIncludeHttp(true)
+    })
+    await waitFor(() => expect(result.current.includeHttp).toBe(true))
+    await waitFor(() => expect(affectedFn).toHaveBeenCalledTimes(2))
+
+    rerender({ pid: 'p2', nodes: p2Nodes })
+    expect(result.current.depthFilter).toBe('all')
+    expect(result.current.includeHttp).toBe(false)
+    expect(result.current.selectedSeedId).toBe('D2')
+
+    await waitFor(() => expect(msgText(result.current.error)).toBe('Engine affected timeout'))
   })
 })

@@ -1,5 +1,5 @@
 import type {
-  IndexOptions,
+  AffectedOptions, AffectedResult, IndexOptions,
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
   DeadCodeReport, EdgeEvidenceDetail, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImportCycles, PathsOptions, ProjectMap,
@@ -425,6 +425,41 @@ export class EngineApi {
   }
   impactOf(pid: string, nodeId: string): Promise<NodeImpact> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/impact?${new URLSearchParams({ node: nodeId })}`)
+  }
+  async affected(pid: string, opts: AffectedOptions): Promise<AffectedResult> {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new EngineApiError(400, 'bad_param', 'Thiếu tham số truy vấn affected')
+    }
+    const rawSeed = opts.seed
+    let seed: string | string[]
+    if (typeof rawSeed === 'string') {
+      if (!rawSeed.trim()) throw new EngineApiError(400, 'bad_param', 'Hạt giống affected không được rỗng')
+      seed = rawSeed
+    } else if (Array.isArray(rawSeed) && rawSeed.length > 0) {
+      const cleaned: string[] = []
+      for (const item of rawSeed) {
+        if (typeof item !== 'string' || !item.trim()) {
+          throw new EngineApiError(400, 'bad_param', 'Hạt giống affected không được rỗng')
+        }
+        cleaned.push(item)
+      }
+      seed = cleaned
+    } else {
+      throw new EngineApiError(400, 'bad_param', 'Hạt giống affected không hợp lệ')
+    }
+    let depth = 3
+    if (opts.depth !== undefined) {
+      if (typeof opts.depth !== 'number' || !Number.isFinite(opts.depth)) {
+        throw new EngineApiError(400, 'bad_param', 'Độ sâu affected không hợp lệ')
+      }
+      depth = Math.min(3, Math.max(1, Math.floor(opts.depth)))
+    }
+    const body: Record<string, unknown> = { seed, depth }
+    if (opts.relation_filter !== undefined) body.relation_filter = opts.relation_filter
+    if (opts.exclude_hubs !== undefined) body.exclude_hubs = Boolean(opts.exclude_hubs)
+    if (opts.exclude_hubs_percentile !== undefined) body.exclude_hubs_percentile = opts.exclude_hubs_percentile
+    if (opts.include_http !== undefined) body.include_http = Boolean(opts.include_http)
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/affected`, body)
   }
   testsFor(pid: string, nodeId: string): Promise<TestsForResult> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/tests-for?${new URLSearchParams({ node_id: nodeId })}`)

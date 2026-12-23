@@ -90,6 +90,7 @@ const api: NexGraphApi = {
     section: (pid, nodeId) => call('graph:section', pid, nodeId),
     paths: (pid, nodeIds, opts) => call('graph:paths', pid, nodeIds, opts),
     impactOf: (pid, nodeId) => call('graph:impact-of', pid, nodeId),
+    affected: (pid, opts) => call('graph:affected', pid, opts),
     testsFor: (pid, nodeId) => call('graph:tests-for', pid, nodeId),
     ask: (pid, question, opts) => call('graph:ask', pid, question, opts),
     recluster: (pid) => call('graph:recluster', pid),

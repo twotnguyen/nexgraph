@@ -27,10 +27,12 @@ from pathlib import Path
 import re
 import unicodedata
 
+from nexgraph_engine.analysis.impact.signature import assess_call_compatibility
 from nexgraph_engine.analysis.query.common import nodes_by_pk
 from nexgraph_engine.analysis.query.contracts import node_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.enums import EdgeType
 from nexgraph_engine.storage.store.graph_store import GraphStore
 
@@ -77,6 +79,10 @@ RELATION_ALIAS_MAP: dict[str, tuple[EdgeType, ...]] = {
     "documents": (EdgeType.DOCUMENTS,),
     "doc": (EdgeType.DOCUMENTS,),
     "navigates_to": (EdgeType.NAVIGATES_TO,),
+    "http": (EdgeType.HTTP_CALLS, EdgeType.HANDLES),
+    "http_calls": (EdgeType.HTTP_CALLS,),
+    "http_call": (EdgeType.HTTP_CALLS,),
+    "handles": (EdgeType.HANDLES,),
     "semantic_related": (EdgeType.SEMANTIC_RELATED,),
     "semantically_similar_to": (EdgeType.SEMANTIC_RELATED,),
 }
@@ -336,7 +342,71 @@ def _signatures_override_compatible(
     return all(_may_be_same_java_param(a, b) for a, b in zip(mine, theirs, strict=True))
 
 
-def _supertypes_sql(store: GraphStore, owner_pk: int, cache: dict[int, list[int]]) -> list[int]:
+class _PolicyChecker:
+    """Kiểm tra `ModelGraph`/`SourcePolicy` ngay trong lúc duyệt BFS để chặn cầu nối bí mật."""
+
+    def __init__(
+        self,
+        store: GraphStore,
+        *,
+        model: ModelGraph | None = None,
+        source: SourcePolicy | None = None,
+    ) -> None:
+        self.store = store
+        self.model = model
+        self.source = source if source is not None else (model.source if model is not None else None)
+        self._pk_cache: dict[int, bool] = {}
+        self.pk_to_id: dict[int, str] = {}
+
+    def allows_file(self, rel: str | None) -> bool:
+        if not rel or rel == EXTERNAL_FILE:
+            return True
+        if self.source is not None:
+            return self.source.allows(rel)
+        return True
+
+    def allows_pk(self, pk: int, node_id: str | None = None, file_path: str | None = None) -> bool:
+        if node_id is not None:
+            self.pk_to_id.setdefault(pk, node_id)
+        if pk in self._pk_cache:
+            return self._pk_cache[pk]
+        if file_path is not None and not self.allows_file(file_path):
+            self._pk_cache[pk] = False
+            return False
+        if self.model is None and self.source is None:
+            if node_id is None:
+                row = self.store.conn.execute("SELECT id_nut FROM nut WHERE ma_nut = ?", (pk,)).fetchone()
+                if row is not None:
+                    self.pk_to_id[pk] = str(row[0])
+            self._pk_cache[pk] = True
+            return True
+
+        if node_id is None or file_path is None:
+            row = self.store.conn.execute(
+                "SELECT n.id_nut, t.duong_dan_tuong_doi FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+                " WHERE n.ma_nut = ?",
+                (pk,),
+            ).fetchone()
+            if row is not None:
+                node_id = node_id or str(row[0])
+                self.pk_to_id.setdefault(pk, str(row[0]))
+                if file_path is None:
+                    file_path = row[1]
+
+        allowed = self.allows_file(file_path)
+        if allowed and self.model is not None and node_id is not None:
+            allowed = self.model.allows_node(node_id)
+        self._pk_cache[pk] = allowed
+        return allowed
+
+
+def _supertypes_sql(
+    store: GraphStore,
+    owner_pk: int,
+    cache: dict[int, list[int]],
+    *,
+    checker: _PolicyChecker | None = None,
+) -> list[int]:
     if owner_pk in cache:
         return cache[owner_pk]
     found: list[int] = []
@@ -351,6 +421,8 @@ def _supertypes_sql(store: GraphStore, owner_pk: int, cache: dict[int, list[int]
                 (pk, *_SUPERTYPE_TYPES),
             ):
                 base = int(base_pk)
+                if checker is not None and not checker.allows_pk(base):
+                    continue
                 if base not in seen:
                     seen.add(base)
                     found.append(base)
@@ -364,8 +436,12 @@ def _overridden_methods_sql(
     store: GraphStore,
     method_pk: int,
     supertype_cache: dict[int, list[int]],
+    *,
+    checker: _PolicyChecker | None = None,
 ) -> list[int]:
     """Các phương thức cùng tên (và tương thích arity/kiểu Java) ở siêu lớp mà `method_pk` ghi đè."""
+    if checker is not None and not checker.allows_pk(method_pk):
+        return []
     row = store.conn.execute(
         "SELECT n.nhan, n.chu_ky, n.loai_nut, t.duong_dan_tuong_doi AS file"
         " FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep WHERE n.ma_nut = ?",
@@ -382,14 +458,14 @@ def _overridden_methods_sql(
             " WHERE c.ma_nut_dich = ? AND c.loai_canh IN ('CONTAINS', 'DEFINES')",
             (method_pk,),
         )
-        if r[1] in _OWNER_KINDS
+        if r[1] in _OWNER_KINDS and (checker is None or checker.allows_pk(int(r[0])))
     ]
     if not owners:
         return []
 
     found: list[int] = []
     for owner in owners:
-        for base in _supertypes_sql(store, owner, supertype_cache):
+        for base in _supertypes_sql(store, owner, supertype_cache, checker=checker):
             members = store.conn.execute(
                 "SELECT m.ma_nut, m.nhan, m.chu_ky FROM canh c JOIN nut m ON m.ma_nut = c.ma_nut_dich"
                 " WHERE c.ma_nut_nguon = ? AND c.loai_canh IN ('CONTAINS', 'DEFINES')"
@@ -397,10 +473,13 @@ def _overridden_methods_sql(
                 (base, method_pk),
             ).fetchall()
             for m in members:
+                mpk = int(m["ma_nut"])
+                if checker is not None and not checker.allows_pk(mpk):
+                    continue
                 if _bare(m["nhan"]) != label_bare:
                     continue
                 if _signatures_override_compatible(row["chu_ky"], m["chu_ky"], is_java=is_java):
-                    found.append(int(m["ma_nut"]))
+                    found.append(mpk)
     return found
 
 
@@ -425,11 +504,17 @@ def _hub_pks(store: GraphStore, *, exclude_hubs: bool, percentile: float | None)
     return {int(r["n"]) for r in rows if int(r["deg"]) >= cutoff}
 
 
-def _expand_seed_members(store: GraphStore, seed_pks: list[int]) -> list[int]:
+def _expand_seed_members(
+    store: GraphStore,
+    seed_pks: list[int],
+    *,
+    checker: _PolicyChecker | None = None,
+) -> tuple[list[int], dict[int, int]]:
     """Mở rộng thành viên (`CONTAINS`/`DEFINES` đi ra từ tệp/lớp hạt giống) làm bước đệm độ sâu 0."""
     seen = set(seed_pks)
     queue = deque(seed_pks)
     members: list[int] = []
+    member_parents: dict[int, int] = {}
     while queue:
         parent = queue.popleft()
         for (child,) in store.conn.execute(
@@ -437,11 +522,14 @@ def _expand_seed_members(store: GraphStore, seed_pks: list[int]) -> list[int]:
             (parent,),
         ):
             child_pk = int(child)
+            if checker is not None and not checker.allows_pk(child_pk):
+                continue
             if child_pk not in seen:
                 seen.add(child_pk)
                 members.append(child_pk)
+                member_parents[child_pk] = parent
                 queue.append(child_pk)
-    return members
+    return members, member_parents
 
 
 def _resolve_all_seeds(
@@ -475,52 +563,95 @@ def _walk_reverse_affected(
     depth: int,
     hubs: set[int],
     limit: int,
-) -> tuple[list[tuple[int, int, str, str | None, int | None, str]], bool]:
+    model: ModelGraph | None = None,
+    source: SourcePolicy | None = None,
+    member_parents: dict[int, int] | None = None,
+    checker: _PolicyChecker | None = None,
+) -> tuple[list[tuple[int, int, int, str, str | None, int | None, str]], bool, dict[int, int], dict[int, str]]:
+    policy_checker = checker or _PolicyChecker(store, model=model, source=source)
+    seed_pk_set = set(seed_pks)
+    for spk in seed_pks:
+        policy_checker.allows_pk(spk)
+
     seen: set[int] = set(seed_pks) | set(member_pks)
     stepping_stones: set[int] = set()
+    parent_of: dict[int, int] = dict(member_parents or {})
     queue: deque[tuple[int, int]] = deque([(pk, 0) for pk in seed_pks] + [(pk, 0) for pk in member_pks])
     type_values = tuple(t.value for t in edge_types)
     marks = ",".join("?" * len(type_values))
+    traverse_handles_forward = EdgeType.HANDLES in edge_types or EdgeType.HTTP_CALLS in edge_types
     supertype_cache: dict[int, list[int]] = {}
-    raw_hits: list[tuple[int, int, str, str | None, int | None, str]] = []
+    raw_hits: list[tuple[int, int, int, str, str | None, int | None, str]] = []
     truncated = False
 
     while queue:
         cur_pk, cur_depth = queue.popleft()
         if cur_depth >= depth:
             continue
-        for overridden_pk in _overridden_methods_sql(store, cur_pk, supertype_cache):
+        if not policy_checker.allows_pk(cur_pk):
+            continue
+        for overridden_pk in _overridden_methods_sql(store, cur_pk, supertype_cache, checker=policy_checker):
+            if overridden_pk in seed_pk_set or not policy_checker.allows_pk(overridden_pk):
+                continue
             if overridden_pk not in seen:
                 seen.add(overridden_pk)
                 stepping_stones.add(overridden_pk)
+                parent_of.setdefault(overridden_pk, cur_pk)
                 queue.appendleft((overridden_pk, cur_depth))
 
-        incoming = store.conn.execute(
-            "SELECT c.ma_nut_nguon, c.loai_canh, c.dong_bang_chung, c.muc_tin_cay, t.duong_dan_tuong_doi AS ev_file"
-            " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
-            " LEFT JOIN tep t ON t.ma_tep = ns.ma_tep"
-            f" WHERE c.ma_nut_dich = ? AND c.loai_canh IN ({marks}) ORDER BY c.ma_canh",
-            (cur_pk, *type_values),
-        ).fetchall()
+        incoming = list(
+            store.conn.execute(
+                "SELECT c.ma_nut_nguon AS cand_pk, c.loai_canh, c.dong_bang_chung, c.muc_tin_cay,"
+                " ns.id_nut AS cand_id, t.duong_dan_tuong_doi AS ev_file, t.duong_dan_tuong_doi AS cand_file"
+                " FROM canh c JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+                " LEFT JOIN tep t ON t.ma_tep = ns.ma_tep"
+                f" WHERE c.ma_nut_dich = ? AND c.loai_canh IN ({marks}) ORDER BY c.ma_canh",
+                (cur_pk, *type_values),
+            ).fetchall()
+        )
+        if traverse_handles_forward:
+            # handler --HANDLES--> route: khi handler đổi/bị ảnh hưởng thì route và caller HTTP_CALLS cũng bị ảnh hưởng.
+            incoming.extend(
+                store.conn.execute(
+                    "SELECT c.ma_nut_dich AS cand_pk, c.loai_canh, c.dong_bang_chung, c.muc_tin_cay,"
+                    " nd.id_nut AS cand_id, th.duong_dan_tuong_doi AS ev_file, td.duong_dan_tuong_doi AS cand_file"
+                    " FROM canh c JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+                    " JOIN nut nh ON nh.ma_nut = c.ma_nut_nguon"
+                    " LEFT JOIN tep th ON th.ma_tep = nh.ma_tep"
+                    " LEFT JOIN tep td ON td.ma_tep = nd.ma_tep"
+                    " WHERE c.ma_nut_nguon = ? AND c.loai_canh = 'HANDLES' ORDER BY c.ma_canh",
+                    (cur_pk,),
+                ).fetchall()
+            )
 
         for row in incoming:
-            src_pk = int(row["ma_nut_nguon"])
-            if src_pk in hubs:
+            src_pk = int(row["cand_pk"])
+            if src_pk in seed_pk_set or src_pk in hubs:
                 continue
+            ev_file = row["ev_file"]
+            cand_file = row["cand_file"]
+            src_id = str(row["cand_id"])
+            if not policy_checker.allows_file(ev_file):
+                continue
+            if not policy_checker.allows_pk(src_pk, src_id, cand_file):
+                continue
+
             was_stone = src_pk in stepping_stones
             if was_stone:
                 stepping_stones.discard(src_pk)
             elif src_pk in seen:
                 continue
             seen.add(src_pk)
+            parent_of.setdefault(src_pk, cur_pk)
             if len(raw_hits) >= limit:
                 truncated = True
                 break
             raw_hits.append((
                 src_pk,
+                cur_pk,
                 cur_depth + 1,
                 str(row["loai_canh"]),
-                row["ev_file"],
+                ev_file,
                 row["dong_bang_chung"],
                 str(row["muc_tin_cay"]),
             ))
@@ -528,7 +659,30 @@ def _walk_reverse_affected(
                 queue.append((src_pk, cur_depth + 1))
         if truncated:
             break
-    return raw_hits, truncated
+    return raw_hits, truncated, parent_of, policy_checker.pk_to_id
+
+
+def _build_path_ids(
+    src_pk: int,
+    via_target_pk: int,
+    parent_of: dict[int, int],
+    pk_to_id: dict[int, str],
+    max_len: int = 16,
+) -> list[str]:
+    """Dựng chuỗi ID từ hit ngược về hạt giống `[hit.node.id, ..., seed.id]`."""
+    src_id = pk_to_id.get(src_pk)
+    chain: list[str] = [src_id] if src_id else []
+    visited = {src_pk}
+    cur: int | None = via_target_pk
+    while cur is not None and len(chain) < max_len:
+        if cur in visited:
+            break
+        visited.add(cur)
+        nid = pk_to_id.get(cur)
+        if nid:
+            chain.append(nid)
+        cur = parent_of.get(cur)
+    return chain
 
 
 def affected_query(
@@ -542,17 +696,25 @@ def affected_query(
     exclude_hubs_percentile: float | None = None,
     source: SourcePolicy | None = None,
     limit: int = 500,
+    include_http: bool | None = None,
 ) -> dict:
     """Truy vết ngược tất cả nút bị ảnh hưởng bởi `seeds` trên SQLite.
 
-    Tôn trọng `SourcePolicy`/`ModelGraph` khi `root` được truyền vào: hạt giống bị chặn ném
-    `protected_source()`, nút kết quả bị chặn bị lọc bỏ sạch.
+    Tôn trọng `SourcePolicy`/`ModelGraph` khi `root` hoặc `source` được truyền vào: hạt giống bị chặn ném
+    `protected_source()`, nút/tệp bị chặn bị loại ngay trong lúc duyệt BFS để không làm cầu nối đường tắt.
     """
     seed_inputs = [seeds] if isinstance(seeds, str) else [str(s) for s in seeds]
     if not seed_inputs:
         raise ValueError("Cần ít nhất một hạt giống (nút hoặc tệp) cho affected")
 
     edge_types = parse_relation_filter(relation_filter)
+    if include_http is True:
+        for http_type in (EdgeType.HTTP_CALLS, EdgeType.HANDLES):
+            if http_type not in edge_types:
+                edge_types.append(http_type)
+    elif include_http is False:
+        edge_types = [t for t in edge_types if t not in (EdgeType.HTTP_CALLS, EdgeType.HANDLES)]
+
     depth = max(1, min(int(depth), 6))
     limit = max(1, min(int(limit), 2000))
     resolved_ids, ambiguous_ids, not_found = _resolve_all_seeds(store, seed_inputs, root)
@@ -562,11 +724,16 @@ def affected_query(
         for nid in resolved_ids:
             if not model.allows_node(nid):
                 raise protected_source()
+    elif source is not None:
+        for nid in resolved_ids:
+            node_obj = store.get_node(nid)
+            if node_obj is not None and node_obj.file and node_obj.file != EXTERNAL_FILE and not source.allows(node_obj.file):
+                raise protected_source()
 
     ambiguous_nodes = [node_json(n) for n in (store.get_node(r) for r in ambiguous_ids) if n is not None]
-    if not resolved_ids:
+    if not resolved_ids or not edge_types:
         payload = {
-            "seeds": [],
+            "seeds": [node_json(n) for n in nodes_by_pk(store, [store.pk_of(nid) for nid in resolved_ids])] if resolved_ids else [],
             "hits": [],
             "total": 0,
             "depth": depth,
@@ -579,9 +746,10 @@ def affected_query(
         return model.filter(payload) if model is not None else payload
 
     seed_pks = [store.pk_of(nid) for nid in resolved_ids]
-    member_pks = _expand_seed_members(store, seed_pks)
+    checker = _PolicyChecker(store, model=model, source=source)
+    member_pks, member_parents = _expand_seed_members(store, seed_pks, checker=checker)
     hubs = _hub_pks(store, exclude_hubs=exclude_hubs, percentile=exclude_hubs_percentile) - set(seed_pks)
-    raw_hits, truncated = _walk_reverse_affected(
+    raw_hits, truncated, parent_of, pk_to_id = _walk_reverse_affected(
         store,
         seed_pks,
         member_pks,
@@ -589,21 +757,58 @@ def affected_query(
         depth=depth,
         hubs=hubs,
         limit=limit,
+        model=model,
+        source=source,
+        member_parents=member_parents,
+        checker=checker,
     )
 
-    hit_nodes = {store.pk_of(n.id): n for n in nodes_by_pk(store, [h[0] for h in raw_hits])}
-    hits_json = [
-        {
-            "node": node_json(hit_nodes[pk]),
+    hit_pks = [h[0] for h in raw_hits]
+    target_pks = sorted({h[1] for h in raw_hits})
+    hit_nodes = {store.pk_of(n.id): n for n in nodes_by_pk(store, hit_pks)}
+    target_nodes = {store.pk_of(n.id): n for n in nodes_by_pk(store, target_pks)}
+    for pk, node_obj in (*hit_nodes.items(), *target_nodes.items()):
+        pk_to_id.setdefault(pk, node_obj.id)
+
+    file_cache: dict = {}
+    hits_json = []
+    for pk, via_target_pk, d, rel, ev_file, ev_line, conf in raw_hits:
+        caller_node = hit_nodes.get(pk)
+        if caller_node is None:
+            continue
+        callee_node = target_nodes.get(via_target_pk)
+        via_target_id = pk_to_id.get(via_target_pk) or (callee_node.id if callee_node is not None else None)
+        path_ids = _build_path_ids(pk, via_target_pk, parent_of, pk_to_id)
+        compat = assess_call_compatibility(
+            store,
+            caller=caller_node,
+            callee=callee_node,
+            via_relation=rel,
+            depth=d,
+            via_file=ev_file,
+            via_line=ev_line,
+            edge_confidence=conf,
+            root=root,
+            source=source,
+            file_cache=file_cache,
+        )
+        hits_json.append({
+            "node": node_json(caller_node),
             "depth": d,
             "via_relation": rel,
             "via_file": ev_file,
             "via_line": ev_line,
+            "via_target_id": via_target_id,
+            "path_ids": path_ids,
             "confidence": conf,
-        }
-        for pk, d, rel, ev_file, ev_line, conf in raw_hits
-        if pk in hit_nodes
-    ]
+            "compatibility_status": compat.status,
+            "compatibility_reason": compat.reason,
+            "caller_arg_count": compat.caller_arg_count,
+            "callee_min_args": compat.callee_min_args,
+            "callee_max_args": compat.callee_max_args,
+            "callee_signature": compat.callee_signature,
+        })
+
     payload = {
         "seeds": [node_json(n) for n in nodes_by_pk(store, seed_pks)],
         "hits": hits_json,

@@ -262,6 +262,15 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })), archEvidence: vi.fn(async () => []),
       archPattern: vi.fn(async () => emptyArchPattern()),
       changes: vi.fn(async () => emptyChanges()), report: vi.fn(), paths: vi.fn(), impactOf: vi.fn(),
+      affected: vi.fn(async (_p: string, opts: { depth?: number }) => ({
+        seeds: [],
+        hits: [],
+        total: 0,
+        depth: opts?.depth ?? 3,
+        relations: ['CALLS'],
+        exclude_hubs: false,
+        truncated: false
+      })),
       testsFor: vi.fn(async (_p: string, nodeId: string) => ({ node_id: nodeId, tests: [], source: 'none' as const })), ask: vi.fn(),
       recluster: vi.fn(async () => ({ communities: 3 })),
       flows: vi.fn(async () => ({ flows: [], total: 0, truncated: false })), flow: vi.fn(),

@@ -33,6 +33,7 @@ from nexgraph_engine.indexing.dart.extractor import FileExtraction
 from nexgraph_engine.indexing.index.call_order import annotate_extraction_edges
 from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, LANGUAGE_BY_EXT, is_batch_language
 from nexgraph_engine.indexing.index.extract_cache import owned_prefix, sweep_orphan_caches
+from nexgraph_engine.indexing.index.spans import bytes_spans, match_node_span
 from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.models import Edge, Node, UnresolvedRef
@@ -444,6 +445,56 @@ def _append_ts_heritage_refs(
                     refs.append(UnresolvedRef(source=ids[gid], name=name, type=rtype, line=cls_line, col=0))
 
 
+def _build_generic_nodes(
+    raw: dict,
+    qnames: dict,
+    ids: dict,
+    merged: set,
+    end: dict,
+    rel_path: str,
+    source_bytes: bytes,
+    *,
+    is_test: bool,
+) -> list[Node]:
+    has_callables = any(qnames[gid][1] in (NodeKind.FUNCTION, NodeKind.METHOD) for gid in raw if gid not in merged)
+    parsed_spans = bytes_spans(source_bytes, rel_path) if has_callables else None
+    callable_kinds = frozenset({"function", "method"})
+    nodes: list[Node] = []
+    for gid in raw:
+        if gid in merged:
+            continue
+        qname, nkind = qnames[gid]
+        lstart = _line(raw[gid].get("source_location")) or 1
+        sig: str | None = None
+        if parsed_spans and nkind in (NodeKind.FUNCTION, NodeKind.METHOD):
+            matched_span = match_node_span(
+                parsed_spans,
+                qname.split(".")[-1],
+                qname,
+                lstart,
+                nkind.value,
+                allowed_kinds=callable_kinds,
+            )
+            if matched_span is not None:
+                sig = matched_span.signature or None
+        nodes.append(
+            Node(
+                id=ids[gid],
+                kind=nkind,
+                label=qname.split(".")[-1],
+                qualified_name=qname,
+                file=rel_path,
+                line_start=lstart,
+                line_end=end[gid],
+                is_test=is_test,
+                origin=Origin.AST,
+                signature=sig,
+                id_graphify=(gid or "").strip()[:512] or None,
+            )
+        )
+    return nodes
+
+
 def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) -> FileExtraction:
     root = Path(root).resolve()  # gốc là symlink thì kết quả lấy từ cache của bộ trích xuất mang id theo đường dẫn khác
     path = root / rel_path
@@ -489,12 +540,9 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
         parse_error_line = py_syntax_error_line
 
     end = _compute_line_ends(raw, raw_edges, parent_class, span_ends, cross, ids, first, merged, full=full)
-    nodes = [
-        Node(id=ids[gid], kind=qnames[gid][1], label=qnames[gid][0].split(".")[-1], qualified_name=qnames[gid][0],
-             file=rel_path, line_start=_line(raw[gid].get("source_location")) or 1, line_end=end[gid],
-             is_test=is_test, origin=Origin.AST, id_graphify=(gid or "").strip()[:512] or None)
-        for gid in raw if gid not in merged
-    ]
+    nodes = _build_generic_nodes(
+        raw, qnames, ids, merged, end, rel_path, source_bytes, is_test=is_test,
+    )
     lines = source_bytes.decode("utf-8", errors="replace").splitlines()
     edges, refs = _build_edges_and_refs(
         raw_edges, raw, result["nodes"], parent_class, qnames, ids, fid, lines, shadows,

@@ -19,6 +19,7 @@ from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
 from nexgraph_engine.analysis.history.hotspots import build_git_history
 from nexgraph_engine.analysis.impact.analyze import tests_for as tests_for_node
+from nexgraph_engine.analysis.impact.signature import incompatible_calls_for_pks
 from nexgraph_engine.analysis.overview.profile import build_overview
 from nexgraph_engine.analysis.prs.gh import GhError
 from nexgraph_engine.analysis.prs.listing import list_prs_json, triage_json
@@ -111,6 +112,129 @@ def _trim_community_to_budget(result: dict, token_budget: int) -> dict:
     if not trimmed:
         return result
     return {**result, "nodes": kept, "truncated": True}
+
+
+def _validate_token_budget(token_budget: int | None) -> int | None:
+    if token_budget is None:
+        return None
+    if isinstance(token_budget, bool) or not isinstance(token_budget, int) or token_budget < 1:
+        raise ToolError("token_budget phải là số nguyên >= 1")
+    return token_budget
+
+
+def _budget_exceeded_error(core_tokens: int, budget_tokens: int, narrow_hint: str) -> ToolError:
+    return ToolError(
+        json.dumps(
+            {
+                "error": "budget_exceeded",
+                "core_tokens": core_tokens,
+                "budget_tokens": budget_tokens,
+                "narrow_hint": narrow_hint,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+def _enforce_affected_budget(result: dict[str, Any], token_budget: int) -> dict[str, Any]:
+    if _estimate_tokens(result) <= token_budget:
+        return result
+    hits = list(result.get("hits") or [])
+    core_hits = [h for h in hits if int(h.get("depth") or 1) <= 1]
+    outer_hits = [h for h in hits if int(h.get("depth") or 1) >= 2]
+    core_payload = {
+        **result,
+        "hits": core_hits,
+        "total": len(core_hits),
+        "truncated": True,
+        "budget_trimmed": True,
+    }
+    core_tokens = _estimate_tokens(core_payload)
+    if core_tokens > token_budget:
+        raise _budget_exceeded_error(
+            core_tokens,
+            token_budget,
+            "Thu hẹp phạm vi bằng depth=1, relation_filter='calls', chỉ định seed cụ thể hơn hoặc tăng token_budget.",
+        )
+    kept = list(core_hits)
+    for hit in outer_hits:
+        candidate_hits = [*kept, hit]
+        candidate = {
+            **result,
+            "hits": candidate_hits,
+            "total": len(candidate_hits),
+            "truncated": True,
+            "budget_trimmed": True,
+        }
+        if _estimate_tokens(candidate) <= token_budget:
+            kept.append(hit)
+        else:
+            break
+    return {
+        **result,
+        "hits": kept,
+        "total": len(kept),
+        "truncated": True,
+        "budget_trimmed": True,
+    }
+
+
+def _enforce_impact_budget(result: dict[str, Any], token_budget: int) -> dict[str, Any]:
+    if _estimate_tokens(result) <= token_budget:
+        return result
+    impacted = list(result.get("impacted") or [])
+    core_impacted = [i for i in impacted if int(i.get("hops") or 1) <= 1]
+    outer_impacted = [i for i in impacted if int(i.get("hops") or 1) >= 2]
+
+    has_incompat = "incompatible_calls" in result
+    incompat = list(result.get("incompatible_calls") or []) if has_incompat else []
+    core_incompat = [c for c in incompat if c.get("compatibility_status") == "confirmed_break"]
+    review_incompat = [c for c in incompat if c.get("compatibility_status") != "confirmed_break"]
+
+    core_payload: dict[str, Any] = {
+        **result,
+        "impacted": core_impacted,
+        "truncated": True,
+        "budget_trimmed": True,
+    }
+    if "tests" in core_payload:
+        core_payload["tests"] = []
+    if "test_gaps" in core_payload:
+        core_payload["test_gaps"] = []
+    if has_incompat:
+        core_payload["incompatible_calls"] = core_incompat
+
+    core_tokens = _estimate_tokens(core_payload)
+    if core_tokens > token_budget:
+        raise _budget_exceeded_error(
+            core_tokens,
+            token_budget,
+            "Thu hẹp phạm vi bằng node_id cụ thể, tắt include_http hoặc tăng token_budget.",
+        )
+
+    cur = dict(core_payload)
+    if has_incompat:
+        for item in review_incompat:
+            cand = {**cur, "incompatible_calls": [*cur["incompatible_calls"], item]}
+            if _estimate_tokens(cand) <= token_budget:
+                cur = cand
+            else:
+                break
+    for list_key in ("tests", "test_gaps"):
+        if list_key in result:
+            for item in result.get(list_key) or []:
+                cand = {**cur, list_key: [*cur[list_key], item]}
+                if _estimate_tokens(cand) <= token_budget:
+                    cur = cand
+                else:
+                    break
+    for item in outer_impacted:
+        cand = {**cur, "impacted": [*cur["impacted"], item]}
+        if _estimate_tokens(cand) <= token_budget:
+            cur = cand
+        else:
+            break
+    return cur
 
 
 def _sqlite_god_nodes(
@@ -704,6 +828,91 @@ async def _run_get_evidence(
     )
 
 
+async def _run_get_impact(
+    rt: McpRuntime,
+    node_id: str | None,
+    include_http: bool,
+    incompatible_calls: bool,
+    token_budget: int | None,
+) -> dict:
+    budget = _validate_token_budget(token_budget)
+    if node_id is None:
+        def changes_body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            res = changes_json(s, rt.root, include_http=include_http, source=policy)
+            if incompatible_calls:
+                changed_pks = [
+                    s.pk_of(n["id"])
+                    for n in res.get("changed_nodes") or []
+                    if s.get_node(n["id"]) is not None
+                ]
+                res["incompatible_calls"] = incompatible_calls_for_pks(
+                    s,
+                    changed_pks,
+                    root=rt.root,
+                    source=policy,
+                    expand_containers=False,
+                )
+            return res
+
+        res = await rt.run("get_impact", changes_body)
+        return _enforce_impact_budget(res, budget) if budget is not None else res
+
+    def body(s: GraphStore) -> dict:
+        try:
+            return impact_of(
+                s,
+                node_id,
+                include_http=include_http,
+                incompatible_calls=incompatible_calls,
+                root=rt.root,
+                source=SourcePolicy(rt.root, s.last_exclude()),
+            )
+        except KeyError as exc:
+            raise ToolError(f"Không có nút {node_id}") from exc
+
+    res = await rt.run("get_impact", body, (node_id,))
+    return _enforce_impact_budget(res, budget) if budget is not None else res
+
+
+async def _run_affected(
+    rt: McpRuntime,
+    seed: str | list[str],
+    relation_filter: str,
+    depth: int,
+    exclude_hubs: bool,
+    exclude_hubs_percentile: float | None,
+    project_path: str | None,
+    include_http: bool | None,
+    token_budget: int | None,
+) -> dict:
+    budget = _validate_token_budget(token_budget)
+
+    def work() -> dict:
+        rt.check_project_path(project_path)
+
+        def body(s: GraphStore) -> dict:
+            try:
+                return affected_query(
+                    s,
+                    seed,
+                    root=rt.root,
+                    relation_filter=relation_filter or None,
+                    depth=depth,
+                    exclude_hubs=exclude_hubs,
+                    exclude_hubs_percentile=exclude_hubs_percentile,
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                    include_http=include_http,
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+
+        res = rt.run_sync("affected", body)
+        return _enforce_affected_budget(res, budget) if budget is not None else res
+
+    return await offload("affected", work)
+
+
 def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture(
@@ -743,22 +952,20 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         )
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_impact(node_id: str | None = None, include_http: bool = True) -> dict:
+    async def get_impact(
+        node_id: str | None = None,
+        include_http: bool = True,
+        incompatible_calls: bool = False,
+        token_budget: int | None = None,
+    ) -> dict:
         """Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),
         vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng
         tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.
         `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.
+        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.
+        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.
         Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại."""
-        if node_id is None:
-            return await rt.run("get_impact", lambda s: changes_json(s, rt.root, include_http=include_http))
-
-        def body(s: GraphStore) -> dict:
-            try:
-                return impact_of(s, node_id, include_http=include_http)
-            except KeyError as exc:
-                raise ToolError(f"Không có nút {node_id}") from exc
-
-        return await rt.run("get_impact", body, (node_id,))
+        return await _run_get_impact(rt, node_id, include_http, incompatible_calls, token_budget)
 
     @mcp.tool(annotations=READ_ONLY)
     async def affected(
@@ -768,34 +975,26 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         exclude_hubs: bool = False,
         exclude_hubs_percentile: float | None = None,
         project_path: str | None = None,
+        include_http: bool | None = None,
+        token_budget: int | None = None,
     ) -> dict:
         """Truy vết ảnh hưởng ngược từ một hoặc nhiều hạt giống (nút/tệp) trên SQLite (tool #12 khớp Graphify).
 
         Hỗ trợ lọc quan hệ (`relation_filter`, vd. "calls,imports"), độ sâu `depth` (1–6),
-        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`) và lan truyền ghi đè phương thức
-        siêu lớp (kể cả khớp arity/kiểu Java).
+        bỏ nút hub (`exclude_hubs` / `exclude_hubs_percentile`), lan truyền xuyên HTTP (`include_http`),
+        đối chiếu chữ ký (`compatibility_status`) và kiểm soát ngân sách fail-closed (`token_budget`).
         """
-        def work() -> dict:
-            rt.check_project_path(project_path)
-
-            def body(s: GraphStore) -> dict:
-                try:
-                    return affected_query(
-                        s,
-                        seed,
-                        root=rt.root,
-                        relation_filter=relation_filter or None,
-                        depth=depth,
-                        exclude_hubs=exclude_hubs,
-                        exclude_hubs_percentile=exclude_hubs_percentile,
-                        source=SourcePolicy(rt.root, s.last_exclude()),
-                    )
-                except ValueError as exc:
-                    raise ToolError(str(exc)) from exc
-
-            return rt.run_sync("affected", body)
-
-        return await offload("affected", work)
+        return await _run_affected(
+            rt,
+            seed,
+            relation_filter,
+            depth,
+            exclude_hubs,
+            exclude_hubs_percentile,
+            project_path,
+            include_http,
+            token_budget,
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def shortest_path(source: str, target: str, max_hops: int | None = None, undirected: bool = False,

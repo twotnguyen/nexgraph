@@ -777,10 +777,67 @@ export interface PathResult {
   confidence?: PathConfidence | null
 }
 
+export interface IncompatibleCall {
+  caller_id: string
+  caller_label: string
+  caller_file: string | null
+  line: number | null
+  callee_id: string
+  callee_label: string
+  callee_file: string | null
+  callee_signature: string | null
+  compatibility_status: CompatibilityStatus
+  compatibility_reason: string | null
+  caller_arg_count: number | null
+  callee_min_args: number | null
+  callee_max_args: number | null
+}
+
 export interface NodeImpact {
   node: GraphNode
   impacted: ImpactedNode[]
   tests: GraphNode[]
+  truncated: boolean
+  incompatible_calls?: IncompatibleCall[]
+}
+
+export type CompatibilityStatus = 'confirmed_break' | 'needs_review' | 'distance_only' | 'compatible'
+
+export interface AffectedOptions {
+  seed: string | string[]
+  relation_filter?: string | string[] | null
+  depth?: number
+  exclude_hubs?: boolean
+  exclude_hubs_percentile?: number | null
+  include_http?: boolean
+}
+
+export interface AffectedHit {
+  node: GraphNode
+  depth: number
+  via_relation: string
+  via_file: string | null
+  via_line: number | null
+  via_target_id?: string | null
+  path_ids?: string[]
+  confidence: string | null
+  compatibility_status?: CompatibilityStatus | null
+  compatibility_reason?: string | null
+  caller_arg_count?: number | null
+  callee_min_args?: number | null
+  callee_max_args?: number | null
+  callee_signature?: string | null
+}
+
+export interface AffectedResult {
+  seeds: GraphNode[]
+  hits: AffectedHit[]
+  total: number
+  depth: number
+  relations: string[]
+  exclude_hubs: boolean
+  ambiguous?: GraphNode[]
+  not_found?: string[]
   truncated: boolean
 }
 

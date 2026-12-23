@@ -317,3 +317,353 @@ def test_analyze_does_not_pull_tests_beyond_two_hops(g):
     rep = analyze(g.conn, g.change("f0"))
     assert rep.tests == []
     assert [n.label for n in rep.test_gaps] == ["f0"]
+
+
+def test_signature_arity_and_call_compatibility_classifications(api, tmp_path):
+    """G007 Bước 04: phân biệt confirmed_break vs needs_review vs compatible vs distance_only từ nut.chu_ky."""
+    from nexgraph_engine.analysis.impact.signature import parse_signature_arity
+    from nexgraph_engine.analysis.query.affected import affected_query
+    from nexgraph_engine.analysis.query.paths import impact_of
+    from nexgraph_engine.core.ids import file_node_id, node_id
+
+    # 1. Unit check parse_signature_arity trên nhiều ngôn ngữ
+    assert (parse_signature_arity("def run(self, a: int, b: str)", language="python", node_kind="method").min_required_args) == 2
+    assert (parse_signature_arity("def run(self, a: int, b: str)", language="python", node_kind="method").max_args) == 2
+    opt_py = parse_signature_arity("def greet(name: str, prefix: str = 'Hi')", language="python", node_kind="function")
+    assert opt_py.min_required_args == 1 and opt_py.max_args == 2 and opt_py.has_optional_or_default is True
+    var_ts = parse_signature_arity("export function log(msg: string, ...args: any[])", language="typescript", node_kind="function")
+    assert var_ts.is_variadic is True and var_ts.max_args is None
+    opt_ts = parse_signature_arity("confirm(id: string, force?: boolean): Promise<void>", language="typescript", node_kind="method")
+    assert opt_ts.min_required_args == 1 and opt_ts.max_args == 2 and opt_ts.has_optional_or_default is True
+    dart_req = parse_signature_arity("void go(String? name)", language="dart", node_kind="function")
+    assert dart_req.min_required_args == 1 and dart_req.max_args == 1 and dart_req.has_optional_or_default is False
+    assert parse_signature_arity(None).unparseable is True
+
+    # 2. Tích hợp với affected_query, impact_of(incompatible_calls=True) và GET /impact?incompatible_calls=true
+    root = tmp_path / "sig_compat"
+    root.mkdir()
+    (root / "target.py").write_text(
+        "class OrderSvc:\n"
+        "    def confirm(self, order_id: str, force: bool):\n"
+        "        return order_id\n\n"
+        "def opt_fn(a: int, b: int = 1):\n"
+        "    return a + b\n\n"
+        "def var_fn(a: int, *rest):\n"
+        "    return a\n\n"
+        "def no_sig_fn(x):\n"
+        "    return x\n",
+        encoding="utf-8",
+    )
+    (root / "callers.py").write_text(
+        "from target import OrderSvc, opt_fn, var_fn, no_sig_fn\n\n"
+        "def bad_short(svc: OrderSvc):\n"
+        "    return svc.confirm('o1')\n\n"
+        "def bad_many(svc: OrderSvc):\n"
+        "    return svc.confirm('o1', True, 'extra')\n\n"
+        "def ok_exact(svc: OrderSvc):\n"
+        "    return svc.confirm('o1', True)\n\n"
+        "def spread_call(svc: OrderSvc, args):\n"
+        "    return svc.confirm(*args)\n\n"
+        "def outer_chain(svc: OrderSvc):\n"
+        "    return bad_short(svc)\n\n"
+        "def call_opt():\n"
+        "    return opt_fn(1)\n\n"
+        "def call_var():\n"
+        "    return var_fn(1, 2)\n\n"
+        "def call_nosig():\n"
+        "    return no_sig_fn(1)\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    db_path = root / ".nexgraph" / "graph.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Ghi GraphStore xác định (kể cả no_sig_fn có chu_ky=NULL) để test chính xác mọi nhánh phân loại
+    conn = open_graph_db(db_path)
+    try:
+        store = GraphStore(conn)
+        store.init_project("sig_compat", False)
+        run_id = store.begin_run()
+        store.add_file(run_id, FileRec("target.py", "python", 300, 1, "a" * 64))
+        store.add_file(run_id, FileRec("callers.py", "python", 500, 1, "b" * 64))
+
+        confirm_id = node_id("target.py", "OrderSvc.confirm", NodeKind.METHOD)
+        opt_id = node_id("target.py", "opt_fn", NodeKind.FUNCTION)
+        var_id = node_id("target.py", "var_fn", NodeKind.FUNCTION)
+        nosig_id = node_id("target.py", "no_sig_fn", NodeKind.FUNCTION)
+        bad_short_id = node_id("callers.py", "bad_short", NodeKind.FUNCTION)
+        bad_many_id = node_id("callers.py", "bad_many", NodeKind.FUNCTION)
+        ok_exact_id = node_id("callers.py", "ok_exact", NodeKind.FUNCTION)
+        spread_id = node_id("callers.py", "spread_call", NodeKind.FUNCTION)
+        outer_id = node_id("callers.py", "outer_chain", NodeKind.FUNCTION)
+        call_opt_id = node_id("callers.py", "call_opt", NodeKind.FUNCTION)
+        call_var_id = node_id("callers.py", "call_var", NodeKind.FUNCTION)
+        call_nosig_id = node_id("callers.py", "call_nosig", NodeKind.FUNCTION)
+
+        store.add_nodes([
+            Node(file_node_id("target.py"), NodeKind.FILE, "target.py", "target.py", "python", "target.py"),
+            Node(file_node_id("callers.py"), NodeKind.FILE, "callers.py", "callers.py", "python", "callers.py"),
+            Node(confirm_id, NodeKind.METHOD, "confirm", "OrderSvc.confirm", "python", "target.py", 2, 3, signature="def confirm(self, order_id: str, force: bool)"),
+            Node(opt_id, NodeKind.FUNCTION, "opt_fn", "opt_fn", "python", "target.py", 5, 6, signature="def opt_fn(a: int, b: int = 1)"),
+            Node(var_id, NodeKind.FUNCTION, "var_fn", "var_fn", "python", "target.py", 8, 9, signature="def var_fn(a: int, *rest)"),
+            Node(nosig_id, NodeKind.FUNCTION, "no_sig_fn", "no_sig_fn", "python", "target.py", 11, 12, signature=None),
+            Node(bad_short_id, NodeKind.FUNCTION, "bad_short", "bad_short", "python", "callers.py", 3, 4, signature="def bad_short(svc: OrderSvc)"),
+            Node(bad_many_id, NodeKind.FUNCTION, "bad_many", "bad_many", "python", "callers.py", 6, 7, signature="def bad_many(svc: OrderSvc)"),
+            Node(ok_exact_id, NodeKind.FUNCTION, "ok_exact", "ok_exact", "python", "callers.py", 9, 10, signature="def ok_exact(svc: OrderSvc)"),
+            Node(spread_id, NodeKind.FUNCTION, "spread_call", "spread_call", "python", "callers.py", 12, 13, signature="def spread_call(svc: OrderSvc, args)"),
+            Node(outer_id, NodeKind.FUNCTION, "outer_chain", "outer_chain", "python", "callers.py", 15, 16, signature="def outer_chain(svc: OrderSvc)"),
+            Node(call_opt_id, NodeKind.FUNCTION, "call_opt", "call_opt", "python", "callers.py", 18, 19, signature="def call_opt()"),
+            Node(call_var_id, NodeKind.FUNCTION, "call_var", "call_var", "python", "callers.py", 21, 22, signature="def call_var()"),
+            Node(call_nosig_id, NodeKind.FUNCTION, "call_nosig", "call_nosig", "python", "callers.py", 24, 25, signature="def call_nosig()"),
+        ])
+        store.add_edges([
+            Edge(bad_short_id, confirm_id, EdgeType.CALLS, line=4),
+            Edge(bad_many_id, confirm_id, EdgeType.CALLS, line=7),
+            Edge(ok_exact_id, confirm_id, EdgeType.CALLS, line=10),
+            Edge(spread_id, confirm_id, EdgeType.CALLS, line=13),
+            Edge(outer_id, bad_short_id, EdgeType.CALLS, line=16),
+            Edge(call_opt_id, opt_id, EdgeType.CALLS, line=19),
+            Edge(call_var_id, var_id, EdgeType.CALLS, line=22),
+            Edge(call_nosig_id, nosig_id, EdgeType.CALLS, line=25),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=2, files_total=2)
+        store.commit()
+
+        aff = affected_query(store, confirm_id, root=root, relation_filter="calls", depth=2)
+        hits = {h["node"]["id"]: h for h in aff["hits"]}
+        assert hits[bad_short_id]["compatibility_status"] == "confirmed_break"
+        assert hits[bad_short_id]["caller_arg_count"] == 1
+        assert hits[bad_short_id]["callee_min_args"] == 2
+        assert hits[bad_short_id]["callee_max_args"] == 2
+
+        assert hits[bad_many_id]["compatibility_status"] == "confirmed_break"
+        assert hits[bad_many_id]["caller_arg_count"] == 3
+
+        assert hits[ok_exact_id]["compatibility_status"] == "compatible"
+        assert hits[ok_exact_id]["caller_arg_count"] == 2
+        assert hits[ok_exact_id]["compatibility_reason"] is None
+
+        assert hits[spread_id]["compatibility_status"] == "needs_review"
+        assert hits[spread_id]["caller_arg_count"] is None
+
+        # Depth 2 tuyệt đối không bị đánh confirmed_break
+        assert hits[outer_id]["depth"] == 2
+        assert hits[outer_id]["compatibility_status"] == "distance_only"
+
+        # Default/optional, variadic, NULL chu_ky -> đều về needs_review bảo thủ
+        assert affected_query(store, opt_id, root=root, relation_filter="calls", depth=1)["hits"][0]["compatibility_status"] == "needs_review"
+        assert affected_query(store, var_id, root=root, relation_filter="calls", depth=1)["hits"][0]["compatibility_status"] == "needs_review"
+        assert affected_query(store, nosig_id, root=root, relation_filter="calls", depth=1)["hits"][0]["compatibility_status"] == "needs_review"
+
+        # impact_of(incompatible_calls=True) chỉ trả các lời gọi không tương thích / cần rà (không gồm ok_exact)
+        imp = impact_of(store, confirm_id, incompatible_calls=True, root=root)
+        incompat_ids = {c["caller_id"]: c for c in imp["incompatible_calls"]}
+        assert set(incompat_ids) == {bad_short_id, bad_many_id, spread_id}
+        assert ok_exact_id not in incompat_ids
+        assert incompat_ids[bad_short_id]["callee_id"] == confirm_id
+        assert incompat_ids[bad_short_id]["caller_file"] == "callers.py"
+        assert incompat_ids[bad_short_id]["callee_file"] == "target.py"
+
+        # Mặc định incompatible_calls=False không phát field incompatible_calls
+        assert "incompatible_calls" not in impact_of(store, confirm_id)
+    finally:
+        conn.close()
+
+    # HTTP GET /v1/projects/{pid}/impact?incompatible_calls=true
+    r_http = api.get(
+        f"/v1/projects/{pid}/impact",
+        params={"node": confirm_id, "incompatible_calls": "true"},
+    )
+    assert r_http.status_code == 200
+    http_body = r_http.json()
+    assert "incompatible_calls" in http_body
+    assert {c["caller_id"] for c in http_body["incompatible_calls"]} == {bad_short_id, bad_many_id, spread_id}
+    assert call_opt_id and call_var_id and call_nosig_id and file_node_id("target.py")
+
+
+def test_legacy_indexer_and_refresh_populate_signatures_and_detect_break(tmp_path):
+    """Bug 1: legacy_indexer (extract_generic) & legacy_refresh lưu nut.chu_ky cho FUNCTION/METHOD, không ghi cho CLASS."""
+    import threading
+    from nexgraph_engine.analysis.query.affected import affected_query
+    from nexgraph_engine.analysis.query.paths import impact_of
+    from nexgraph_engine.pipeline.legacy_indexer import Indexer
+    from nexgraph_engine.pipeline.legacy_refresh import refresh_project
+
+    root = tmp_path / "ts_sig_proj"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "enrollments.service.ts").write_text(
+        "export class EnrollmentsService {\n"
+        "  async isEnrolled(userId: string, courseId: string): Promise<boolean> {\n"
+        "    return Boolean(userId && courseId);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "access.service.ts").write_text(
+        "import { EnrollmentsService } from './enrollments.service';\n\n"
+        "export class AccessService {\n"
+        "  constructor(private readonly enrollmentsService: EnrollmentsService) {}\n"
+        "  async canAccessCourse(userId: string, courseId: string) {\n"
+        "    return this.enrollmentsService.isEnrolled(userId, courseId);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "orders.service.ts").write_text(
+        "import { EnrollmentsService } from './enrollments.service';\n\n"
+        "export class OrdersService {\n"
+        "  constructor(private readonly enrollmentsService: EnrollmentsService) {}\n"
+        "  async create(userId: string, courseId: string) {\n"
+        "    return this.enrollmentsService.isEnrolled(userId, courseId);\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    conn = open_graph_db(tmp_path / "ts_sig.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("ts-sig", has_git=False)
+        res = Indexer(store, root, on_progress=lambda _e: None, cancel=threading.Event()).run()
+        assert res.state == "hoan_tat"
+
+        # Kiểm tra nut.chu_ky được điền cho FUNCTION/METHOD và vẫn NULL cho CLASS
+        is_enrolled_id = "src/enrollments.service.ts::EnrollmentsService.isEnrolled#method"
+        class_id = "src/enrollments.service.ts::EnrollmentsService#class"
+        enrolled_node = store.get_node(is_enrolled_id)
+        class_node = store.get_node(class_id)
+        assert enrolled_node is not None and enrolled_node.signature is not None
+        assert "isEnrolled(userId: string, courseId: string)" in enrolled_node.signature
+        assert class_node is not None and class_node.signature is None
+
+        # Sửa chữ ký isEnrolled thêm tham số bắt buộc thứ 3 + cập nhật AccessService đủ 3, giữ OrdersService 2 đối số
+        (root / "src" / "enrollments.service.ts").write_text(
+            "export class EnrollmentsService {\n"
+            "  async isEnrolled(userId: string, courseId: string, requireActive: boolean): Promise<boolean> {\n"
+            "    return Boolean(userId && courseId && requireActive);\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (root / "src" / "access.service.ts").write_text(
+            "import { EnrollmentsService } from './enrollments.service';\n\n"
+            "export class AccessService {\n"
+            "  constructor(private readonly enrollmentsService: EnrollmentsService) {}\n"
+            "  async canAccessCourse(userId: string, courseId: string) {\n"
+            "    return this.enrollmentsService.isEnrolled(userId, courseId, true);\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        ref_res = refresh_project(store, root)
+        assert ref_res.changed >= 2
+
+        updated_node = store.get_node(is_enrolled_id)
+        assert updated_node is not None and updated_node.signature is not None
+        assert "requireActive: boolean" in updated_node.signature
+
+        aff = affected_query(store, is_enrolled_id, root=root, relation_filter="calls", depth=2)
+        hits = {h["node"]["id"]: h for h in aff["hits"]}
+        orders_create_id = "src/orders.service.ts::OrdersService.create#method"
+        access_can_id = "src/access.service.ts::AccessService.canAccessCourse#method"
+        assert hits[orders_create_id]["compatibility_status"] == "confirmed_break"
+        assert hits[orders_create_id]["caller_arg_count"] == 2
+        assert hits[orders_create_id]["callee_min_args"] == 3
+        assert hits[access_can_id]["compatibility_status"] == "compatible"
+        assert hits[access_can_id]["caller_arg_count"] == 3
+
+        imp = impact_of(store, is_enrolled_id, incompatible_calls=True, root=root)
+        assert [c["caller_id"] for c in imp["incompatible_calls"]] == [orders_create_id]
+        assert imp["incompatible_calls"][0]["compatibility_status"] == "confirmed_break"
+    finally:
+        conn.close()
+
+
+def test_signature_class_kind_attributes_generics_and_receivers(tmp_path):
+    """Bug 2 & Bug 3: CLASS không bao giờ confirmed_break; C# [Attr], TS <T=() => void>, const fn: ..., Rust/C# receivers."""
+    from nexgraph_engine.analysis.impact.signature import assess_call_compatibility, parse_signature_arity
+
+    # Bug 2: NodeKind.CLASS với signature class UserService(BaseService) -> needs_review, không bao giờ confirmed_break
+    cls_arity = parse_signature_arity("class UserService(BaseService)", language="python", node_kind="class")
+    assert cls_arity.unparseable is True
+    for kw in (
+        "class UserService(BaseService)",
+        "export class OrderService(Base)",
+        "interface IFoo(Bar)",
+        "struct Point(a, b)",
+        "enum Status(A, B)",
+        "trait Runner(Base)",
+    ):
+        assert parse_signature_arity(kw).unparseable is True
+
+    root = tmp_path / "edge_sig"
+    root.mkdir()
+    (root / "caller.py").write_text("def make():\n    return UserService()\n", encoding="utf-8")
+    conn = open_graph_db(tmp_path / "edge_sig.db")
+    try:
+        store = GraphStore(conn)
+        caller_node = Node("caller.py::make#function", NodeKind.FUNCTION, "make", "make", "python", "caller.py", 1, 2)
+        class_callee = Node(
+            "models.py::UserService#class",
+            NodeKind.CLASS,
+            "UserService",
+            "UserService",
+            "python",
+            "models.py",
+            1,
+            5,
+            signature="class UserService(BaseService)",
+        )
+        compat = assess_call_compatibility(
+            store,
+            caller=caller_node,
+            callee=class_callee,
+            via_relation="CALLS",
+            depth=1,
+            via_file="caller.py",
+            via_line=2,
+            root=root,
+        )
+        assert compat.status == "needs_review"
+    finally:
+        conn.close()
+
+    # Bug 3a: C# attributes [HttpGet("users")] không bị bắt nhầm ("users")
+    cs_attr = parse_signature_arity('[HttpGet("users")] public IActionResult List()', language="csharp", node_kind="method")
+    assert not cs_attr.unparseable and cs_attr.min_required_args == 0 and cs_attr.max_args == 0
+    cs_attr_bad = parse_signature_arity('[HttpGet("users") public IActionResult List()', language="csharp", node_kind="method")
+    assert cs_attr_bad.unparseable is True
+
+    # Bug 3b: TypeScript <T = (a: number, b: number) => void>(x: T) bỏ qua (...) bên trong <...>
+    ts_gen = parse_signature_arity(
+        "function foo<T = (a: number, b: number) => void>(x: T)",
+        language="typescript",
+        node_kind="function",
+    )
+    assert not ts_gen.unparseable and ts_gen.min_required_args == 1 and ts_gen.max_args == 1
+
+    # Bug 3c: Type annotation trước dấu `=` (`const fn: (a: number, b: number) => void = (x) => ...`) -> bảo thủ needs_review
+    ts_const_ann = parse_signature_arity(
+        "const fn: (a: number, b: number) => void = (x) => x",
+        language="typescript",
+        node_kind="function",
+    )
+    assert ts_const_ann.unparseable is True
+
+    # Bug 3d: Rust lifetime receivers (&'a self, &'a mut self, 'a mut self) & C# extension receiver (this string s)
+    for r_sig in (
+        "pub fn get(&'a self, id: u64)",
+        "pub fn set(&'a mut self, id: u64)",
+        "pub fn own('a mut self, id: u64)",
+    ):
+        rs = parse_signature_arity(r_sig, language="rust", node_kind="method")
+        assert not rs.unparseable and rs.min_required_args == 1 and rs.max_args == 1, r_sig
+
+    cs_ext = parse_signature_arity(
+        "public static int WordCount(this string s, bool strict)",
+        language="csharp",
+        node_kind="method",
+    )
+    assert not cs_ext.unparseable and cs_ext.min_required_args == 1 and cs_ext.max_args == 1

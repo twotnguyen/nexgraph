@@ -201,6 +201,37 @@ describe('EngineApi: F10 wave 1 routes', () => {
     expect(await echo(api.impactOf('p1', id))).toMatchObject({ method: 'GET', query: { node: id } })
   })
 
+  it('affected posts to /affected, clamps depth to 1..3 and rejects empty seed', async () => {
+    const rDefault = await echo(api.affected('p1', { seed: 'D' }))
+    expect(rDefault.method).toBe('POST')
+    expect(rDefault.path).toBe('/v1/projects/p1/affected')
+    expect(rDefault.body).toEqual({ seed: 'D', depth: 3 })
+
+    const rClampedMax = await echo(api.affected('p1', {
+      seed: ['D', 'E'],
+      depth: 6,
+      relation_filter: ['CALLS', 'HTTP_CALLS'],
+      exclude_hubs: true,
+      exclude_hubs_percentile: 95,
+      include_http: true
+    }))
+    expect(rClampedMax.body).toEqual({
+      seed: ['D', 'E'],
+      depth: 3,
+      relation_filter: ['CALLS', 'HTTP_CALLS'],
+      exclude_hubs: true,
+      exclude_hubs_percentile: 95,
+      include_http: true
+    })
+
+    const rClampedMin = await echo(api.affected('p1', { seed: 'D', depth: 0 }))
+    expect(rClampedMin.body).toEqual({ seed: 'D', depth: 1 })
+
+    for (const bad of [{ seed: '' }, { seed: '   ' }, { seed: [] }, { seed: ['D', ''] }, { seed: 'D', depth: Number.NaN }]) {
+      await expect(api.affected('p1', bad as never)).rejects.toMatchObject({ status: 400, code: 'bad_param' })
+    }
+  })
+
   it('ask posts the question and options', async () => {
     const r = await echo(api.ask('p1', 'đăng nhập ở đâu', { depth: 3, budget: 500, mode: 'dfs' }))
     expect(r.body).toEqual({ question: 'đăng nhập ở đâu', depth: 3, budget: 500, mode: 'dfs' })

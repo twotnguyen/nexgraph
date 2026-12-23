@@ -55,6 +55,7 @@ class AffectedBody(BaseModel):
     depth: int = Field(2, ge=1, le=6)
     exclude_hubs: bool = False
     exclude_hubs_percentile: float | None = Field(None, ge=0.0, le=100.0)
+    include_http: bool | None = None
 
 
 class AskBody(BaseModel):
@@ -91,10 +92,29 @@ def paths(project_id: str, request: Request, body: PathsBody) -> dict:
 
 
 @router.get("/impact")
-def impact(project_id: str, request: Request, node: str = Query(...), include_http: bool = Query(True)) -> dict:
+def impact(
+    project_id: str,
+    request: Request,
+    node: str = Query(...),
+    include_http: bool = Query(True),
+    incompatible_calls: bool = Query(False),
+) -> dict:
     with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         try:
-            return model_payload(request, store, info, impact_of(store, node, include_http=include_http))
+            return model_payload(
+                request,
+                store,
+                info,
+                impact_of(
+                    store,
+                    node,
+                    include_http=include_http,
+                    incompatible_calls=incompatible_calls,
+                    root=info.path,
+                    source=source,
+                ),
+            )
         except KeyError as exc:
             raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
 
@@ -183,6 +203,7 @@ def affected_route(project_id: str, request: Request, body: AffectedBody) -> dic
                 exclude_hubs=body.exclude_hubs,
                 exclude_hubs_percentile=body.exclude_hubs_percentile,
                 source=source,
+                include_http=body.include_http,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc

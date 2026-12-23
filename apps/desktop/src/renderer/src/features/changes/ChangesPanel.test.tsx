@@ -2,7 +2,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { GraphNode } from '@nexgraph/contracts/graph-types'
+import type { AffectedResult, GraphNode } from '@nexgraph/contracts/graph-types'
 import { emptyChanges, emptyVerificationReport, installNexgraph } from '../../test-utils'
 import { ChangesPanel } from './ChangesPanel'
 
@@ -175,5 +175,193 @@ describe('ChangesPanel', () => {
     expect(onOpenCode).toHaveBeenCalledWith('src/app.ts', 14)
     await userEvent.click(screen.getByRole('button', { name: 'Chạy nhanh tập test bị ảnh hưởng' }))
     expect(onRunTargetedTests).toHaveBeenCalledOnce()
+  })
+
+  it('G007: tách lớp phụ thuộc 3 vòng khỏi điểm impact, lọc vòng/quan hệ/HTTP/chữ ký, hủy phản hồi cũ và điều hướng phím', async () => {
+    const hitsAll: AffectedResult['hits'] = [
+      {
+        node: gnode('src/c.ts::callerC#function', 'callerC', { kind: 'function', file: 'src/c.ts', line_start: 10 }),
+        depth: 1,
+        via_relation: 'CALLS',
+        via_file: 'src/c.ts',
+        via_line: 14,
+        via_target_id: 'src/d.ts::targetD#function',
+        path_ids: ['src/c.ts::callerC#function', 'src/d.ts::targetD#function'],
+        confidence: 'EXTRACTED',
+        compatibility_status: 'confirmed_break',
+        compatibility_reason: 'callerC truyền 1 đối số, targetD cần tối thiểu 2 đối số',
+        caller_arg_count: 1,
+        callee_min_args: 2,
+        callee_max_args: 2,
+        callee_signature: '(a, b)'
+      },
+      {
+        node: gnode('src/b.ts::callerB#function', 'callerB', { kind: 'function', file: 'src/b.ts', line_start: 20 }),
+        depth: 2,
+        via_relation: 'CALLS',
+        via_file: 'src/b.ts',
+        via_line: 25,
+        via_target_id: 'src/c.ts::callerC#function',
+        path_ids: ['src/b.ts::callerB#function', 'src/c.ts::callerC#function', 'src/d.ts::targetD#function'],
+        confidence: 'EXTRACTED',
+        compatibility_status: 'needs_review',
+        compatibility_reason: 'Lời gọi dùng spread ...args, cần rà soát'
+      },
+      {
+        node: gnode('src/a.ts::callerA#function', 'callerA', { kind: 'function', file: 'src/a.ts', line_start: 30 }),
+        depth: 3,
+        via_relation: 'IMPORTS',
+        via_file: null,
+        via_line: null,
+        via_target_id: 'src/b.ts::callerB#function',
+        path_ids: ['src/a.ts::callerA#function', 'src/b.ts::callerB#function', 'src/c.ts::callerC#function', 'src/d.ts::targetD#function'],
+        confidence: 'INFERRED',
+        compatibility_status: 'distance_only',
+        compatibility_reason: 'Liên kết theo khoảng cách 3 bước'
+      }
+    ]
+
+    let resolveSecond!: (r: AffectedResult) => void
+    const affectedFn = vi.fn()
+      // Lần 1: depth=3 mặc định
+      .mockResolvedValueOnce({
+        seeds: [gnode('src/d.ts::targetD#function', 'targetD', { kind: 'function' })],
+        hits: hitsAll,
+        total: 3,
+        depth: 3,
+        relations: ['CALLS', 'IMPORTS'],
+        exclude_hubs: false,
+        truncated: false
+      })
+      // Lần 2: khi bấm lọc Vòng 2 -> cố tình trả chậm để kiểm tra hủy phản hồi cũ
+      .mockImplementationOnce(() => new Promise<AffectedResult>((r) => { resolveSecond = r }))
+      // Lần 3: bật Xuyên HTTP -> trả thêm cạnh HTTP_CALLS
+      .mockResolvedValueOnce({
+        seeds: [gnode('src/d.ts::targetD#function', 'targetD', { kind: 'function' })],
+        hits: [
+          ...hitsAll,
+          {
+            node: gnode('src/fe.ts::fetchOrder#function', 'fetchOrder', { kind: 'function', file: 'src/fe.ts', line_start: 5 }),
+            depth: 1,
+            via_relation: 'HTTP_CALLS',
+            via_file: 'src/fe.ts',
+            via_line: 8,
+            via_target_id: 'src/d.ts::targetD#function',
+            path_ids: ['src/fe.ts::fetchOrder#function', 'src/d.ts::targetD#function'],
+            confidence: 'INFERRED',
+            compatibility_status: 'distance_only',
+            compatibility_reason: 'Cạnh xuyên HTTP'
+          }
+        ],
+        total: 4,
+        depth: 2,
+        relations: ['CALLS', 'HTTP_CALLS', 'HANDLES'],
+        exclude_hubs: false,
+        truncated: false
+      })
+      // Lần 4: tắt Xuyên HTTP -> loại HTTP_CALLS/HANDLES
+      .mockResolvedValueOnce({
+        seeds: [gnode('src/d.ts::targetD#function', 'targetD', { kind: 'function' })],
+        hits: [hitsAll[1]],
+        total: 1,
+        depth: 2,
+        relations: ['CALLS'],
+        exclude_hubs: false,
+        truncated: false
+      })
+
+    installNexgraph({ graph: { affected: affectedFn } })
+    const onOpenCode = vi.fn()
+    const onOpenNode = vi.fn()
+    const panelChanges = emptyChanges({
+      changed_nodes: [gnode('src/d.ts::targetD#function', 'targetD', { kind: 'function' })],
+      impacted: [{ node: gnode('src/c.ts::callerC#function', 'callerC', { kind: 'function' }), score: 0.9, hops: 1 }]
+    })
+
+    render(
+      <ChangesPanel
+        {...base}
+        projectId="p1"
+        changes={panelChanges}
+        onOpenNode={onOpenNode}
+        onOpenCode={onOpenCode}
+      />
+    )
+
+    // Lớp Phụ thuộc 3 vòng tách riêng với Vùng ảnh hưởng (impact)
+    const ringsRegion = screen.getByRole('region', { name: 'Phụ thuộc 3 vòng' })
+    expect(await within(ringsRegion).findByRole('button', { name: 'callerC' })).toBeInTheDocument()
+    expect(within(ringsRegion).getByRole('button', { name: 'callerB' })).toBeInTheDocument()
+    expect(within(ringsRegion).getByRole('button', { name: 'callerA' })).toBeInTheDocument()
+    expect(within(ringsRegion).getByText('Lỗi đã xác nhận', { selector: '.changes-compat-badge' })).toBeInTheDocument()
+    expect(within(ringsRegion).getByText('Cần rà soát', { selector: '.changes-compat-badge' })).toBeInTheDocument()
+    expect(within(ringsRegion).getByText('Theo khoảng cách', { selector: '.changes-compat-badge' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Vùng ảnh hưởng' })).toBeInTheDocument()
+
+    // Lọc tương thích chữ ký không gắn nhãn chắc chắn gãy theo khoảng cách
+    await userEvent.selectOptions(within(ringsRegion).getByLabelText('Tương thích chữ ký'), 'confirmed_break')
+    expect(within(ringsRegion).getByRole('button', { name: 'callerC' })).toBeInTheDocument()
+    expect(within(ringsRegion).queryByRole('button', { name: 'callerB' })).not.toBeInTheDocument()
+    expect(within(ringsRegion).queryByRole('button', { name: 'callerA' })).not.toBeInTheDocument()
+    await userEvent.selectOptions(within(ringsRegion).getByLabelText('Tương thích chữ ký'), 'all')
+
+    // Đổi vòng -> request 2 bị treo, bật tiếp Xuyên HTTP -> request 3 thắng, response 2 đến muộn bị bỏ qua
+    await userEvent.selectOptions(within(ringsRegion).getByLabelText('Vòng phụ thuộc'), '2')
+    await userEvent.click(within(ringsRegion).getByRole('checkbox', { name: 'Xuyên HTTP' }))
+    expect(within(ringsRegion).getByText('Đang tính cả cạnh xuyên HTTP')).toBeInTheDocument()
+    expect(await within(ringsRegion).findByRole('button', { name: 'callerB' })).toBeInTheDocument()
+
+    resolveSecond({
+      seeds: [],
+      hits: [{ node: gnode('src/stale.ts::staleHit#function', 'staleHit', { kind: 'function' }), depth: 2, via_relation: 'CALLS', via_file: null, via_line: null, confidence: 'EXTRACTED' }],
+      total: 1,
+      depth: 2,
+      relations: ['CALLS'],
+      exclude_hubs: false,
+      truncated: false
+    })
+    expect(within(ringsRegion).queryByRole('button', { name: 'staleHit' })).not.toBeInTheDocument()
+
+    // Tắt Xuyên HTTP -> bỏ HTTP_CALLS/HANDLES khỏi relation_filter
+    await userEvent.click(within(ringsRegion).getByRole('checkbox', { name: 'Xuyên HTTP' }))
+    expect(within(ringsRegion).queryByText('Đang tính cả cạnh xuyên HTTP')).not.toBeInTheDocument()
+    const lastOpts = affectedFn.mock.calls.at(-1)?.[1]
+    expect(lastOpts.include_http).toBe(false)
+    expect(lastOpts.relation_filter).not.toContain('HTTP_CALLS')
+    expect(lastOpts.relation_filter).not.toContain('HANDLES')
+
+    // Bấm vào hit có via_file && via_line -> mở mã nguồn tại đúng dòng
+    await userEvent.click(within(ringsRegion).getByRole('button', { name: 'callerB' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/b.ts', 25)
+
+    // Bấm nút path_ids -> mở node tương ứng
+    await userEvent.click(within(ringsRegion).getByRole('button', { name: 'Bước đường phụ thuộc: callerC' }))
+    expect(onOpenNode).toHaveBeenCalledWith('src/c.ts::callerC#function')
+  })
+
+  it('G007: hiển thị role="alert" khi truy vấn affected lỗi và reset khi đổi projectId', async () => {
+    const affectedFn = vi.fn()
+      .mockRejectedValueOnce(new Error('Không truy vấn được affected'))
+      .mockResolvedValueOnce({
+        seeds: [gnode('src/p2.ts::fn2#function', 'fn2', { kind: 'function' })],
+        hits: [],
+        total: 0,
+        depth: 3,
+        relations: ['CALLS'],
+        exclude_hubs: false,
+        truncated: false
+      })
+    installNexgraph({ graph: { affected: affectedFn } })
+
+    const p1Changes = emptyChanges({ changed_nodes: [gnode('src/p1.ts::fn1#function', 'fn1', { kind: 'function' })] })
+    const p2Changes = emptyChanges({ changed_nodes: [gnode('src/p2.ts::fn2#function', 'fn2', { kind: 'function' })] })
+
+    const { rerender } = render(<ChangesPanel {...base} projectId="p1" changes={p1Changes} />)
+    const ringsRegion = screen.getByRole('region', { name: 'Phụ thuộc 3 vòng' })
+    expect(await within(ringsRegion).findByRole('alert')).toHaveTextContent('Không truy vấn được affected')
+
+    rerender(<ChangesPanel {...base} projectId="p2" changes={p2Changes} />)
+    await within(ringsRegion).findByText('Không có nút phụ thuộc phù hợp bộ lọc.')
+    expect(within(ringsRegion).queryByRole('alert')).not.toBeInTheDocument()
   })
 })

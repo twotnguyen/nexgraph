@@ -1,9 +1,17 @@
-import type { Changes, GraphNode, StructuralDelta } from '@nexgraph/contracts/graph-types'
+import type { AffectedHit, Changes, CompatibilityStatus, GraphNode, StructuralDelta } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { HIGHLIGHT_COLORS } from '../graph/kindStyle'
 import { VerifyCard } from './VerifyCard'
+import {
+  effectiveCompatibilityStatus,
+  useAffectedRings,
+  type RingCompatFilter,
+  type RingDepthFilter,
+  type RingRelationFilter
+} from './useAffectedRings'
+import './changes-rings.css'
 
 interface Props {
   projectId?: string
@@ -26,6 +34,30 @@ const axisLabel = (axis: string): string => {
   if (axis === 'no_tests') return tr('chưa có test (no_tests)')
   if (axis === 'no_git') return tr('không dùng lịch sử Git')
   return axis
+}
+
+const nodeDisplayName = (node: GraphNode): string =>
+  ((node.kind === 'method' || node.kind === 'function') && !node.is_test && node.qualified_name) || node.label
+
+const compatBadgeLabel = (status: CompatibilityStatus): string => {
+  if (status === 'confirmed_break') return tr('Lỗi đã xác nhận')
+  if (status === 'needs_review') return tr('Cần rà soát')
+  if (status === 'compatible') return tr('Tương thích')
+  return tr('Theo khoảng cách')
+}
+
+const shortNodeId = (nodeId: string): string => {
+  const afterColon = nodeId.includes('::') ? nodeId.split('::').slice(1).join('::') : nodeId
+  return afterColon.replace(/#[a-z_]+$/i, '')
+}
+
+const keyedPathIds = (pathIds: string[]): { pid: string; key: string; isFirst: boolean }[] => {
+  const seen = new Map<string, number>()
+  return pathIds.map((pid, pos) => {
+    const count = (seen.get(pid) ?? 0) + 1
+    seen.set(pid, count)
+    return { pid, key: `${pid}#${count}`, isFirst: pos === 0 }
+  })
 }
 
 const hasDeltaIssues = (d: StructuralDelta | null | undefined): d is StructuralDelta =>
@@ -51,6 +83,28 @@ export function ChangesPanel({
   onOpenCode,
   onRunTargetedTests
 }: Props) {
+  const changedNodes = changes?.changed_nodes ?? []
+  const rings = useAffectedRings({ projectId, changedNodes })
+  const hasAffectedBridge = Boolean(
+    projectId &&
+    changedNodes.length > 0 &&
+    typeof window !== 'undefined' &&
+    typeof window.nexgraph?.graph?.affected === 'function'
+  )
+
+  const handleReload = () => {
+    onReload()
+    if (hasAffectedBridge) rings.reload()
+  }
+
+  const handleOpenHit = (hit: AffectedHit) => {
+    if (hit.via_file && hit.via_line != null && onOpenCode) {
+      onOpenCode(hit.via_file, hit.via_line)
+      return
+    }
+    onOpenNode(hit.node.id)
+  }
+
   const codeButton = (node: GraphNode) =>
     onOpenCode && node.file ? (
       <button type="button" className="link" onClick={() => onOpenCode(node.file as string, node.line_start ?? undefined)}>
@@ -60,7 +114,7 @@ export function ChangesPanel({
   const nodeRow = (node: GraphNode, extra?: React.ReactNode) => (
     <li key={node.id} className="changes-row">
       <div className="changes-row-main">
-        <button type="button" className="entry" onClick={() => onOpenNode(node.id)} title={node.file ?? undefined}>{((node.kind === 'method' || node.kind === 'function') && !node.is_test && node.qualified_name) || node.label}</button>
+        <button type="button" className="entry" onClick={() => onOpenNode(node.id)} title={node.file ?? undefined}>{nodeDisplayName(node)}</button>
         {codeButton(node)}
       </div>
       {extra && <div className="changes-row-meta">{extra}</div>}
@@ -86,7 +140,7 @@ export function ChangesPanel({
     <div className="changes-panel">
       <header className="changes-head">
         <h3>{vi.changes.title}</h3>
-        <button type="button" onClick={onReload}>{vi.changes.reload}</button>
+        <button type="button" onClick={handleReload}>{vi.changes.reload}</button>
       </header>
       {base && <p className="muted">{base}</p>}
       {callResolutionRate != null && (
@@ -219,10 +273,169 @@ export function ChangesPanel({
           <ul>{changes.changed_nodes.map((n) => nodeRow(n))}</ul>
         </section>
       )}
+      {hasAffectedBridge && (
+        <section className="changes-rings-section" aria-label={tr('Phụ thuộc 3 vòng')}>
+          <div className="changes-rings-head">
+            <h4>{tr('Phụ thuộc 3 vòng')}</h4>
+            <span className="muted small">d = 1–3</span>
+          </div>
+          <div className="changes-rings-filters">
+            <label className="changes-filter-field">
+              <span>{tr('Hạt giống')}</span>
+              <select
+                aria-label={tr('Hạt giống phụ thuộc')}
+                value={rings.selectedSeedId ?? ''}
+                onChange={(e) => rings.setSelectedSeedId(e.target.value)}
+              >
+                {changedNodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {nodeDisplayName(n)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="changes-filter-field">
+              <span>{tr('Vòng')}</span>
+              <select
+                aria-label={tr('Vòng phụ thuộc')}
+                value={String(rings.depthFilter)}
+                onChange={(e) => {
+                  const v = e.target.value
+                  rings.setDepthFilter(v === 'all' ? 'all' : (Number(v) as Exclude<RingDepthFilter, 'all'>))
+                }}
+              >
+                <option value="all">{tr('Tất cả 1–3')}</option>
+                <option value="1">{tr('Vòng 1 (d=1)')}</option>
+                <option value="2">{tr('Vòng 2 (d=2)')}</option>
+                <option value="3">{tr('Vòng 3 (d=3)')}</option>
+              </select>
+            </label>
+            <label className="changes-filter-field">
+              <span>{tr('Loại quan hệ')}</span>
+              <select
+                aria-label={tr('Loại quan hệ')}
+                value={rings.relationFilter}
+                onChange={(e) => rings.setRelationFilter(e.target.value as RingRelationFilter)}
+              >
+                <option value="all">{tr('Tất cả')}</option>
+                <option value="calls">calls</option>
+                <option value="imports">imports</option>
+                <option value="http">HTTP</option>
+              </select>
+            </label>
+            <label className="changes-filter-field">
+              <span>{tr('Tương thích chữ ký')}</span>
+              <select
+                aria-label={tr('Tương thích chữ ký')}
+                value={rings.compatFilter}
+                onChange={(e) => rings.setCompatFilter(e.target.value as RingCompatFilter)}
+              >
+                <option value="all">{tr('Tất cả')}</option>
+                <option value="confirmed_break">{tr('Lỗi đã xác nhận')}</option>
+                <option value="needs_review">{tr('Cần rà soát')}</option>
+                <option value="distance_only">{tr('Theo khoảng cách')}</option>
+              </select>
+            </label>
+          </div>
+          <label className="changes-http-toggle">
+            <input
+              type="checkbox"
+              checked={rings.includeHttp}
+              onChange={(e) => rings.setIncludeHttp(e.target.checked)}
+            />
+            <span>{tr('Xuyên HTTP')}</span>
+          </label>
+          {rings.includeHttp && (
+            <p className="changes-http-notice" role="status">
+              {tr('Đang tính cả cạnh xuyên HTTP')}
+            </p>
+          )}
+          {rings.loading && <p role="status" className="muted small">{tr('Đang phân tích phụ thuộc 3 vòng…')}</p>}
+          {rings.error && <p role="alert" className="error">{msgText(rings.error)}</p>}
+          {rings.result?.truncated && (
+            <p className="muted small">{tr('Danh sách phụ thuộc đã bị cắt bớt theo giới hạn.')}</p>
+          )}
+          {!rings.loading && !rings.error && rings.filteredHits.length === 0 && (
+            <p className="muted small">{tr('Không có nút phụ thuộc phù hợp bộ lọc.')}</p>
+          )}
+          {!rings.error && rings.ringGroups.map((group) => {
+            if (group.hits.length === 0) return null
+            return (
+              <div key={group.depth} className="changes-ring-group">
+                <div className="changes-ring-group-title">
+                  <span>{tr('Vòng {d} (d={d})', { d: group.depth })}</span>
+                  <span className="tabular-num">{group.hits.length}</span>
+                </div>
+                <ul>
+                  {group.hits.map((hit) => {
+                    const compat = effectiveCompatibilityStatus(hit)
+                    return (
+                      <li
+                        key={`${hit.depth}:${hit.node.id}:${hit.via_relation}:${hit.via_file ?? ''}:${hit.via_line ?? 0}`}
+                        className="changes-row"
+                      >
+                        <div className="changes-row-main">
+                          <button
+                            type="button"
+                            className="entry"
+                            onClick={() => handleOpenHit(hit)}
+                            title={hit.via_file ? `${hit.via_file}${hit.via_line ? `:${hit.via_line}` : ''}` : (hit.node.file ?? undefined)}
+                          >
+                            {nodeDisplayName(hit.node)}
+                          </button>
+                          {hit.via_file && hit.via_line != null && onOpenCode && (
+                            <button type="button" className="link" onClick={() => onOpenNode(hit.node.id)}>
+                              {tr('Xem nút')}
+                            </button>
+                          )}
+                        </div>
+                        <div className="changes-row-meta">
+                          <span className="changes-ring-badge tabular-num">d={hit.depth}</span>
+                          <span className="changes-hop">{hit.via_relation}</span>
+                          <span className="changes-compat-badge" data-compat={compat}>
+                            {compatBadgeLabel(compat)}
+                          </span>
+                          {hit.via_file && (
+                            <span className="muted mono">
+                              {hit.via_file}{hit.via_line != null ? `:${hit.via_line}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        {hit.compatibility_reason && (
+                          <div className="changes-compat-reason">{hit.compatibility_reason}</div>
+                        )}
+                        {hit.path_ids && hit.path_ids.length > 0 && (
+                          <div className="changes-path-chain" aria-label={tr('Đường phụ thuộc')}>
+                            {keyedPathIds(hit.path_ids).map(({ pid, key, isFirst }) => (
+                              <span key={key}>
+                                {!isFirst && <span className="muted" aria-hidden="true"> → </span>}
+                                <button
+                                  type="button"
+                                  className="changes-path-step mono"
+                                  onClick={() => onOpenNode(pid)}
+                                  aria-label={tr('Bước đường phụ thuộc: {name}', { name: shortNodeId(pid) })}
+                                  title={pid}
+                                >
+                                  {shortNodeId(pid)}
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )
+          })}
+        </section>
+      )}
       {changes && (hasFiles || hasNodes) && (
         <>
           <section aria-label={vi.changes.impacted} style={{ color: HIGHLIGHT_COLORS.impacted }}>
             <h4>{vi.changes.impacted}</h4>
+            <p className="muted small">{tr('Điểm trọng số lan truyền (analyze / impact)')}</p>
             {changes.impacted.length === 0 && <p className="muted">{vi.changes.noneImpacted}</p>}
             <ul>
               {changes.impacted.map((i) =>

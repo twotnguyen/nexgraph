@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from itertools import pairwise
+from pathlib import Path
 
 from nexgraph_engine.analysis.impact.analyze import propagate, tests_for
+from nexgraph_engine.analysis.impact.signature import incompatible_calls_for_pks
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.query.common import edges_by_id, nodes_by_pk
 from nexgraph_engine.analysis.query.contracts import edge_json, node_json
 from nexgraph_engine.core.schema.enums import EdgeType
@@ -137,12 +140,34 @@ def find_paths(store: GraphStore, node_ids: list[str], max_hops: int = 4, direct
             "unconnected": unconnected, "confidence": _confidence(store, edge_ids)}
 
 
-def impact_of(store: GraphStore, node_id: str, *, include_http: bool = True) -> dict:
+def impact_of(
+    store: GraphStore,
+    node_id: str,
+    *,
+    include_http: bool = True,
+    incompatible_calls: bool = False,
+    root: Path | None = None,
+    source: SourcePolicy | None = None,
+) -> dict:
     node = store.get_node(node_id)
     if node is None:
         raise KeyError(node_id)
     impacted, truncated = propagate(store.conn, [node_id], include_http=include_http)
-    return {"node": node_json(node),
-            "impacted": [{"node": node_json(i.node), "score": i.score, "hops": i.hops} for i in impacted
-                         if not i.node.is_test],
-            "tests": [node_json(t) for t in tests_for(store.conn, node_id)], "truncated": truncated}
+    payload: dict = {
+        "node": node_json(node),
+        "impacted": [
+            {"node": node_json(i.node), "score": i.score, "hops": i.hops}
+            for i in impacted
+            if not i.node.is_test
+        ],
+        "tests": [node_json(t) for t in tests_for(store.conn, node_id)],
+        "truncated": truncated,
+    }
+    if incompatible_calls:
+        payload["incompatible_calls"] = incompatible_calls_for_pks(
+            store,
+            [store.pk_of(node_id)],
+            root=root,
+            source=source,
+        )
+    return payload
