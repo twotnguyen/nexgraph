@@ -117,14 +117,15 @@ export const NEX_WEBSEARCH_PROVIDER = 'exa'
  * `read` của plugin (`read-alias-plugin.ts`); tool `read` gốc vẫn bị gỡ qua `NEX_REMOVED_PLUGINS`.
  */
 export const NEX_DISABLED_TOOLS = [
-  'generate_image', 'generate_video', 'question', 'subagent', 'execute', 'skill', 'glob', 'grep'
+  'generate_image', 'generate_video', 'question', 'subagent', 'execute', 'skill', 'glob', 'grep',
+  'classify', 'opencode_session_interrupt'
 ] as const
 
 /**
- * Plugin tool có sẵn của OpenCode 2.4.1 bị gỡ hẳn (`plugins: ["-<id>"]`). Chỉ `deny` thì chưa đủ:
+ * Plugin tool có sẵn của OpenCode 2.5.1 bị gỡ hẳn (`plugins: ["-<id>"]`). Chỉ `deny` thì chưa đủ:
  * tắt `execute` làm các tool Code Mode (`automation_*`, `opencode_*`) thành tool gọi thẳng, và
  * `opencode_worktree_remove` xin quyền `edit` nên luật quyền không ẩn được. Đo trên binary thật:
- * còn đúng `NEX_ENABLED_TOOLS` + tool `nexgraph_*` (script `scripts/nex/probe_system_prompt.ts`), cộng bí danh
+ * còn đúng `NEX_ENABLED_TOOLS` + tool `nexgraph_*` (provider giả trên loopback), cộng bí danh
  * `read` của `read-alias-plugin.ts`.
  * Giữ `opencode.tools.mcp-resources` (đọc resource `nexgraph://…`).
  */
@@ -132,7 +133,8 @@ export const NEX_REMOVED_PLUGINS = [
   'opencode.tool.automation', 'opencode.tools', 'opencode.tools.mcp-events',
   'opencode.tool.skill', 'opencode.tool.question',
   'opencode.tool.subagent', 'opencode.tool.image-generate', 'opencode.tool.video-generate',
-  'opencode.tool.read', 'opencode.tool.grep', 'opencode.tool.glob'
+  'opencode.tool.read', 'opencode.tool.grep', 'opencode.tool.glob',
+  'opencode.tool.classify', 'opencode.tool.session-interrupt'
 ] as const
 
 /** Chế độ chốt "tra đồ thị trước" của tool tệp MCP cho Nex (`nexgraph-engine mcp --file-guard`). */

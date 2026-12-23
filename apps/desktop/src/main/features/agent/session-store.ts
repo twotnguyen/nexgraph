@@ -98,6 +98,10 @@ export class SessionStore {
     writeJson(join(this.directory(scope), 'index.json'), index)
   }
 
+  activeSessionId(scope: SessionScope): string | null {
+    return this.index(scope).activeId
+  }
+
   list(scope: SessionScope): AgentSessionInfo[] {
     return this.index(scope).sessions.map(({ file: _file, task: _task, ocId: _ocId, readOnly: _readOnly, ...info }) => info)
       .sort((a, b) => b.updatedAt - a.updatedAt)

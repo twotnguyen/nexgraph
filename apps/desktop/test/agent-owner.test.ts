@@ -48,6 +48,7 @@ vi.mock('../src/main/features/agent/session', async (importOriginal) => {
     approve(projectId: string, id: string) { h.approvals.push(`${projectId}:${id}`) }
     abort(projectId: string) { h.calls.push(`${this.tag}abort:${projectId}`) }
     setExecution(projectId: string) { h.calls.push(`${this.tag}exec:${projectId}`) }
+    checkpoints(projectId: string) { h.calls.push(`${this.tag}checkpoints:${projectId}`) }
     rollback(projectId: string) { h.calls.push(`${this.tag}rollback:${projectId}`) }
   }
   return { ...actual, AgentService: FakeAgentService }
@@ -155,6 +156,7 @@ describe('phiên agent thuộc cửa sổ đã mở', () => {
     const channels: [string, ...unknown[]][] = [
       ['agent:abort'],
       ['agent:set-execution', { autoApproveCommands: false }],
+      ['agent:checkpoints', 't1'],
       ['agent:rollback', 't1']
     ]
     h.calls.length = 0

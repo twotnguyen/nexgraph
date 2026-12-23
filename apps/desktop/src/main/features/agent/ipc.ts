@@ -766,7 +766,7 @@ export function registerAgentIpc(ctx: IpcContext): void {
   }, 'owner')
   agentOn('agent:get-execution', async (pid: string) => agent.getExecution(pid))
   agentOn('agent:project-commands', async (pid: string) => detectProjectCommands(await rootOf(pid)))
-  agentOn('agent:checkpoints', (pid: string, taskId: string) => agent.checkpoints(pid, taskId))
+  agentOn('agent:checkpoints', (pid: string, taskId: string) => agent.checkpoints(pid, taskId), 'owner')
   agentOn('agent:rollback', async (pid: string, taskId: string) => {
     await editorStates.wait(pid)
     return agent.rollback(pid, taskId)

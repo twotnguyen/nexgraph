@@ -554,7 +554,7 @@ export class AgentService {
     const manifest = join(directory, 'tasks', `${taskId}.json`)
     if (!existsSync(manifest)) throw new AgentError('task_not_found', 'Tác vụ không thuộc hội thoại của tài khoản và dự án hiện tại')
     const task = JSON.parse(readFileSync(manifest, 'utf8')) as AgentTask
-    if (task.id !== taskId || !this.store.list(this.scope(projectId, root, recipient)).some((item) => item.id === task.sessionId)) {
+    if (task.id !== taskId || !task.sessionId || task.sessionId !== this.store.activeSessionId(scope)) {
       throw new AgentError('task_not_found', 'Không tìm thấy hội thoại của tác vụ')
     }
     if (!recipient.isCurrent()) throw providerChanged()

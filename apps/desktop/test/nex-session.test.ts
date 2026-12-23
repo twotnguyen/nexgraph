@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApprovalDecision, ApprovalRequest } from '@nexgraph/contracts/agent-types'
+import { createApprovalGate } from '../src/main/features/agent/approval'
+import { toolsFor } from '../src/main/features/agent/tool-profiles'
+import type { NexPermissionRule } from '../src/main/features/agent/nex/client'
 import { CheckpointStore } from '../src/main/features/agent/checkpoints'
 import type { ProviderFailure } from '../src/main/features/agent/session'
 import { applyUnifiedPatch, NexSession, type NexSessionClient } from '../src/main/features/agent/nex/session'
@@ -65,6 +68,64 @@ describe('applyUnifiedPatch', () => {
 })
 
 describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
+  it.each(['ask', 'plan', 'edit'] as const)('đối chiếu quyền phiên %s với quyết định của Main', async (mode) => {
+    const root = mkdtempSync(join(tmpdir(), 'ng-modes-'))
+    const { client, calls, emit } = fakeClient()
+    const asked: ApprovalRequest[] = []
+    const gate = createApprovalGate({
+      root, getMode: () => mode, ask: (req) => asked.push(req),
+      preview: async () => { throw new Error('Không dùng preview của Pi') }
+    })
+    const session = sessionOf(client, { root, gate, initialTools: toolsFor(mode), isEdit: () => mode === 'edit' })
+    const writable = mode === 'edit'
+    try {
+      writeFileSync(join(root, 'a.py'), 'x = 1\n')
+      session.subscribe(() => {})
+      const running = session.prompt('kiểm quyền')
+      await flush()
+      const { permissions } = calls.created[0] as { permissions: NexPermissionRule[] }
+      const effect = (action: string) => permissions.findLast((r) => r.action === action ||
+        (r.action === 'nexgraph_*' && action.startsWith('nexgraph_')))?.effect
+      expect(effect('nexgraph_read_code')).toBe('allow')
+      expect(effect('nexgraph_remember')).toBe(writable ? 'ask' : 'deny')
+      expect(effect('edit')).toBe(writable ? 'ask' : 'deny')
+      expect(effect('shell')).toBe('ask')
+
+      const request = (id: string, action: string, resources: string[], metadata = {}) =>
+        emit({ type: 'permission.asked', data: { sessionID: 'ses_1', id, action, resources, metadata } })
+      request('cmd', 'shell', ['echo test'])
+      request('memo', 'nexgraph_remember', ['lesson'], { text: 'decision' })
+      request('file', 'edit', ['a.py'], { filepath: 'a.py', diff: '@@ -1 +1 @@\n-x = 1\n+x = 2\n' })
+      await flush()
+      const granted = () => calls.replies.filter((r) => r.decision === 'once').map((r) => r.id)
+      expect(granted()).toEqual([])
+      expect(calls.replies).toContainEqual(expect.objectContaining({ id: 'cmd', decision: 'reject' }))
+      if (writable) {
+        expect(asked).toMatchObject([{ path: '.nexgraph/memory' }, { path: 'a.py', after: 'x = 2\n' }])
+        gate.resolve('wrong-id', true)
+        await flush()
+        expect(granted()).toEqual([])
+        gate.resolve(asked[0].id, true)
+        await flush()
+        expect(granted()).toEqual(['memo'])
+        gate.resolve(asked[1].id, true)
+        await flush()
+        expect(granted()).toEqual(['memo', 'file'])
+      } else {
+        expect(asked).toEqual([])
+        expect(calls.replies.map((r) => r.id).sort()).toEqual(['cmd', 'file', 'memo'])
+        expect(calls.replies.every((r) => r.decision === 'reject')).toBe(true)
+      }
+      emit({ type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
+      await running
+      expect(readFileSync(join(root, 'a.py'), 'utf8')).toBe('x = 1\n')
+    } finally {
+      gate.denyAll('Đã dừng')
+      await session.dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('ánh xạ text, tool call/result, usage và kết thúc lượt', async () => {
     const { client, calls, emit } = fakeClient()
     const session = sessionOf(client)

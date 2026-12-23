@@ -868,7 +868,7 @@ describe('AgentService + NexSession (checkpoint, rollback, retry)', () => {
     return { svc, root, base, refresh, emit, of, interrupts: () => interrupts }
   }
 
-  it('[P1-R2-1] Nex duyệt sửa → lưu checkpoint, tự refreshGraph và rollback khôi phục nguyên văn không xung đột', async () => {
+  it.each([false, true])('[P1-R2-1] Nex bảo vệ checkpoint và rollback đúng tệp (đổi hội thoại: %s)', async (switchBack) => {
     const { svc, root, base, refresh, emit, of } = setupNex()
     try {
       svc.setMode('p1', 'edit')
@@ -898,11 +898,23 @@ describe('AgentService + NexSession (checkpoint, rollback, retry)', () => {
       expect(cps).toHaveLength(1)
       expect(cps[0]).toMatchObject({ path: 'a.py', before: 'x = 1\n', after: 'x = 1\ny = 2\n', state: 'applied', restored: false })
 
+      if (switchBack) {
+        // Cùng dự án và tài khoản, chỉ hội thoại sở hữu mới được xem hoặc hoàn tác checkpoint.
+        const other = await svc.newSession('p1')
+        expect(other.session?.id).not.toBe(lastTask.sessionId)
+        await expect(svc.checkpoints('p1', lastTask.id)).rejects.toMatchObject({ code: 'task_not_found' })
+        await expect(svc.rollback('p1', lastTask.id)).rejects.toMatchObject({ code: 'task_not_found' })
+        expect(readFileSync(join(root, 'a.py'), 'utf8')).toBe('x = 1\ny = 2\n')
+        expect(refresh).toHaveBeenCalledTimes(1)
+        await svc.switchSession('p1', lastTask.sessionId)
+        expect(await svc.checkpoints('p1', lastTask.id)).toEqual(cps)
+      }
       const rolled = await svc.rollback('p1', lastTask.id)
       expect(rolled).toEqual({ restored: ['a.py'], conflicts: [] })
       expect(readFileSync(join(root, 'a.py'), 'utf8')).toBe('x = 1\n')
-      const afterRollbackTask = (of('task').at(-1) as Extract<AgentEvent, { type: 'task' }>).task
-      expect(afterRollbackTask.checkpointIds).toEqual([])
+      const afterRollbackTask = switchBack ? (await svc.snapshot('p1')).task
+        : (of('task').at(-1) as Extract<AgentEvent, { type: 'task' }>).task
+      expect(afterRollbackTask?.checkpointIds).toEqual([])
       expect(refresh).toHaveBeenCalledTimes(2)
     } finally {
       svc.closeAll()
