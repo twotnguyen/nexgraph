@@ -3,6 +3,8 @@ from typing import Literal, cast
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
+from nexgraph_engine.analysis.impact.analyze import tests_for_with_fallback
+from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
@@ -236,3 +238,25 @@ def topo(project_id: str, request: Request,
         return model_payload(request, store, info, topo_json(
             store, order=cast(TopoOrder, order), limit=limit, scope=cast(TopoScope, scope),
             include_tests=include_tests, source=source))
+
+
+@router.get("/tests-for")
+def get_tests_for(
+    project_id: str,
+    request: Request,
+    node_id: str = Query(..., min_length=1, max_length=1024),
+) -> dict:
+    """Tra cứu test cho một `node_id`: ưu tiên cạnh `TESTED_BY`, fallback tìm chữ trong `*spec*`/`*test*`."""
+    with open_store(request, project_id) as (store, info):
+        model = ModelGraph(store, info.path) if for_model(request) else None
+        if model is not None and not model.allows_node(node_id):
+            raise protected_source()
+        source = model.source if model is not None else None
+        payload = tests_for_with_fallback(
+            store,
+            info.path,
+            node_id,
+            source=source,
+            text_reader=read_source_text,
+        )
+        return model.filter(payload) if model is not None else payload

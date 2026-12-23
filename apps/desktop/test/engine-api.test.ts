@@ -262,6 +262,13 @@ describe('EngineApi: F10 wave 1 routes', () => {
     expect(r.path).toBe('/v1/projects/p1/flows/7')
   })
 
+  it('testsFor requests GET /tests-for with encoded node_id', async () => {
+    const r = await echo(api.testsFor('p1', 'src/orders.service.ts::confirmPayment#method'))
+    expect(r.method).toBe('GET')
+    expect(r.path).toBe('/v1/projects/p1/tests-for')
+    expect(r.query).toEqual({ node_id: 'src/orders.service.ts::confirmPayment#method' })
+  })
+
   it('dbDfd chỉ thêm tham số khi khác mức 1 và mã hoá id tiến trình', async () => {
     const plain = await echo(api.dbDfd('p1'))
     expect(plain.path).toBe('/v1/projects/p1/database/dfd')

@@ -1,9 +1,14 @@
-import type { Citation, CitationMetrics } from '@nexgraph/contracts/graph-types'
+import { createHash } from 'node:crypto'
+import type { Citation, CitationMetrics, VerifyCitationClickResult } from '@nexgraph/contracts/graph-types'
 import { parseCitations } from '@nexgraph/contracts/citations'
 import type { EngineApi } from '../../platform/engine/api'
 
 export { CITATION_SOURCE, type ParsedCitation, parseCitations } from '@nexgraph/contracts/citations'
-export type { CitationMetrics }
+export type { CitationMetrics, VerifyCitationClickResult }
+
+function hashSnippet(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
 
 /**
  * Trần số đường dẫn thử cho mỗi trích dẫn không ngoặc. Mỗi ứng viên là một lời gọi `code()` cục bộ;
@@ -40,7 +45,9 @@ export async function verifyCitations(api: EngineApi, projectId: string, text: s
     for (const file of candidates(c.file)) {
       try {
         const slice = await api.code(projectId, file, c.start, c.end)
-        if (slice.end >= c.end && slice.text !== '') return { ...c, file, valid: true, reason: null }
+        if (slice.end >= c.end && slice.text !== '') {
+          return { ...c, file, valid: true, reason: null, snippet_hash: hashSnippet(slice.text) }
+        }
         reason = 'out_of_range'
       } catch (err) {
         if ((err as { code?: string }).code !== 'file_not_found') reason = 'out_of_range'
@@ -48,6 +55,67 @@ export async function verifyCitations(api: EngineApi, projectId: string, text: s
     }
     return { ...c, valid: false, reason }
   }))
+}
+
+/**
+ * G003: Xác minh lại trích dẫn tại thời điểm người dùng bấm chip (tồn tại, quyền truy cập AI
+ * qua `forModel()` / `SourcePolicy`, khoảng dòng và mã băm SHA-256 của đoạn mã đã trích).
+ */
+export async function verifyCitationClick(
+  api: Pick<EngineApi, 'code'> & { forModel?: () => Pick<EngineApi, 'code'> },
+  projectId: string,
+  citation: Pick<Citation, 'file' | 'start' | 'end' | 'snippet_hash'>
+): Promise<VerifyCitationClickResult> {
+  const scopedApi = typeof api.forModel === 'function' ? api.forModel() : api
+  try {
+    const slice = await scopedApi.code(projectId, citation.file, citation.start, citation.end)
+    if (slice.end < citation.end || slice.text === '') {
+      return {
+        ok: false,
+        reason: 'stale',
+        message: 'Tệp đã thay đổi sau khi Nex trả lời — trích dẫn cũ có thể lệch dòng.'
+      }
+    }
+    if (citation.snippet_hash && hashSnippet(slice.text) !== citation.snippet_hash) {
+      return {
+        ok: false,
+        reason: 'stale',
+        message: 'Tệp đã thay đổi sau khi Nex trả lời — trích dẫn cũ có thể lệch dòng.'
+      }
+    }
+    return { ok: true }
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : ''
+    const status = err && typeof err === 'object' && 'status' in err ? Number((err as { status: unknown }).status) : 0
+    const message = err instanceof Error ? err.message : String(err ?? '')
+    if (
+      code === 'protected_source' ||
+      code === 'protected_path' ||
+      status === 403 ||
+      /Nguồn bị loại|phạm vi/i.test(message)
+    ) {
+      return {
+        ok: false,
+        reason: 'revoked',
+        message: 'Tệp đã bị thu hồi khỏi phạm vi truy cập AI.'
+      }
+    }
+    if (code === 'out_of_range') {
+      return {
+        ok: false,
+        reason: 'stale',
+        message: 'Tệp đã thay đổi sau khi Nex trả lời — trích dẫn cũ có thể lệch dòng.'
+      }
+    }
+    if (code === 'file_not_found' || status === 404) {
+      return {
+        ok: false,
+        reason: 'missing',
+        message: 'Không tìm thấy tệp hoặc tệp đã bị xoá.'
+      }
+    }
+    throw err
+  }
 }
 
 /**
@@ -98,8 +166,31 @@ export function snapCitationsToSymbols(citations: readonly Citation[]): Citation
     const start = c.start < s0 ? s0 : c.start
     const end = c.end > s1 ? s1 : c.end
     if ((start === c.start && end === c.end) || end < start) return c
-    return { ...c, start, end }
+    return { ...c, start, end, snippet_hash: null }
   })
+}
+
+/**
+ * G003: Tính lại `snippet_hash` cho các trích dẫn hợp lệ vừa bị `snapCitationsToSymbols`
+ * nắn khoảng dòng (`snippet_hash === null`), giữ chế độ best-effort.
+ */
+export async function refreshCitationHashes(
+  api: Pick<EngineApi, 'code'>,
+  projectId: string,
+  citations: readonly Citation[]
+): Promise<Citation[]> {
+  return Promise.all(citations.map(async (c): Promise<Citation> => {
+    if (!c.valid || c.snippet_hash !== null) return c
+    try {
+      const slice = await api.code(projectId, c.file, c.start, c.end)
+      if (slice.end >= c.end && slice.text !== '') {
+        return { ...c, snippet_hash: hashSnippet(slice.text) }
+      }
+    } catch {
+      // best-effort: giữ snippet_hash = null nếu lần đọc lại gặp lỗi
+    }
+    return c
+  }))
 }
 
 const ABSTENTION_RE = /(?:không đủ bằng chứng|chưa đủ bằng chứng|không tìm thấy bằng chứng|chưa tìm thấy bằng chứng|insufficient evidence|not enough evidence|no direct evidence)/i

@@ -84,8 +84,41 @@ describe('AgentPanel', () => {
     const chip = await screen.findByRole('button', { name: 'app.py:8–9' })
     expect(screen.getAllByText(/Bước 1/)).toHaveLength(1)
     await userEvent.click(chip)
-    expect(p.onOpenCode).toHaveBeenCalledWith('app.py', 8, 9)
+    await waitFor(() => expect(p.onOpenCode).toHaveBeenCalledWith('app.py', 8, 9))
     expect(screen.getByRole('button', { name: /ma\.py:1–2/ })).toBeDisabled()
+  })
+
+  it('G003: chặn chuyển tab khi bấm chip nếu verifyCitationClick báo revoked hoặc stale', async () => {
+    let emit: (pid: string, e: AgentEvent) => void = () => {}
+    const verifyCitationClick = vi.fn()
+      .mockResolvedValueOnce({ ok: false, reason: 'revoked', message: 'Tệp đã bị thu hồi khỏi phạm vi truy cập AI.' })
+      .mockResolvedValueOnce({ ok: false, reason: 'stale', message: 'Tệp đã thay đổi sau khi Nex trả lời — trích dẫn cũ có thể lệch dòng.' })
+    const hash = 'a'.repeat(64)
+    const doneWithHash: AgentEvent = {
+      type: 'done',
+      text: 'Xem [[app.py:8-9]]',
+      citations: [{ raw: '[[app.py:8-9]]', file: 'app.py', start: 8, end: 9, valid: true, reason: null, snippet_hash: hash }]
+    }
+    emit = installNexgraph({
+      ...consented(),
+      agent: {
+        prompt: replying(() => emit, doneWithHash),
+        verifyCitationClick
+      }
+    }).emitAgent
+    const p = props()
+    render(<AgentPanel {...p} />)
+    await ask('hỏi')
+    const chip = await screen.findByRole('button', { name: 'app.py:8–9' })
+
+    await userEvent.click(chip)
+    expect(verifyCitationClick).toHaveBeenCalledWith('p1', { file: 'app.py', start: 8, end: 9, snippet_hash: hash })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tệp đã bị thu hồi khỏi phạm vi truy cập AI.')
+    expect(p.onOpenCode).not.toHaveBeenCalled()
+
+    await userEvent.click(chip)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Tệp đã thay đổi sau khi Nex trả lời')
+    expect(p.onOpenCode).not.toHaveBeenCalled()
   })
 
   it('câu trả lời có ba nút đánh giá, gửi kèm câu hỏi của lượt đó (W10)', async () => {

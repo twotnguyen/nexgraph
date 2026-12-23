@@ -6,14 +6,43 @@
 """Từ vùng đổi tới nút bị đổi, nút bị ảnh hưởng (lan truyền có trọng số), test liên quan và test gap."""
 from __future__ import annotations
 
+import logging
+import os
+import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 from nexgraph_engine.analysis.changes.model import ChangeSet
 from nexgraph_engine.analysis.impact import params
+from nexgraph_engine.analysis.policy import SourcePolicy, protected_source
+from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.core.schema.enums import NodeKind
+from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
+from nexgraph_engine.indexing.index.discovery import (
+    CONFIG_LANGUAGES,
+    DOC_LANGUAGE_BY_EXT,
+    DOC_LANGUAGES,
+    language_of,
+)
+from nexgraph_engine.indexing.index.extra_sources import is_source_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.json_v1 import node_json as _node_json_base
 from nexgraph_engine.storage.store.models import Node
+
+logger = logging.getLogger(__name__)
+_CONFIG_LANGUAGES = CONFIG_LANGUAGES | {"terraform"}
+_BINARY_PROBE = 8192
+_MAX_TEST_FILE_BYTES = 2 * 1024 * 1024
+_TEST_HEADER_RE = re.compile(
+    r"^\s*(?:it|test|describe|context|suite|spec)\s*(?:\.\s*(?:only|skip|each))?\s*\("
+    r"|^\s*(?:async\s+)?def\s+test_",
+    re.IGNORECASE,
+)
 
 _SYMBOL_EXCLUDED = ("file", "directory", "repository")
 # Lan ngược chiều phụ thuộc: người gọi, người import, lớp con... bị ảnh hưởng khi nút đích đổi.
@@ -250,6 +279,232 @@ def tests_for(conn: sqlite3.Connection, node_id: str) -> list[Node]:
         test_pks |= hop0_tests if hop0_tests else _type_direct_tested_by(conn, list(type_owners))
     nodes = _nodes(conn, sorted(test_pks))
     return sorted(nodes, key=lambda n: (n.file or "", n.line_start or 0, n.id))
+
+
+def _node_json(n: Node) -> dict[str, Any]:
+    return {**_node_json_base(n), "community_id": None, "community_label": None}
+
+
+def _should_redact_source(name: str) -> bool:
+    language = language_of(name)
+    doc_lang = DOC_LANGUAGE_BY_EXT.get(os.path.splitext(name)[1].lower())
+    return (
+        language is None
+        or language in DOC_LANGUAGES
+        or language in _CONFIG_LANGUAGES
+        or doc_lang is not None
+    )
+
+
+def _read_source_text_redacted(source: SourcePolicy, rel: str, path: Path) -> str | None:
+    data = source.read(rel, path)
+    if b"\0" in data[:_BINARY_PROBE]:
+        return None
+    text = data.decode("utf-8", errors="replace")
+    if _should_redact_source(rel):
+        text = redact_doc_secrets(text)
+    return text
+
+
+def _read_test_file_text(
+    root: Path,
+    rel: str,
+    *,
+    source: SourcePolicy | None,
+    text_reader: Callable[[SourcePolicy, str, Path], str | None] | None = None,
+) -> str | None:
+    if is_source_path(rel) or "://" in rel:
+        return None
+    text: str | None
+    if source is not None:
+        if not source.allows(rel):
+            return None
+        reader = text_reader or _read_source_text_redacted
+        try:
+            resolved = source.resolve(rel)
+            text = reader(source, rel, resolved)
+        except ApiError as exc:
+            if exc.code != "protected_source":
+                logger.warning("Không đọc được tệp test %s qua SourcePolicy: %s", rel, exc.message)
+            return None
+        except OSError as exc:
+            logger.warning("Lỗi I/O khi đọc tệp test %s: %s", rel, exc)
+            return None
+    else:
+        try:
+            _, text = read_contained_text(root, rel, max_bytes=_MAX_TEST_FILE_BYTES)
+        except FileNotFoundError:
+            logger.debug("Tệp test đã lập chỉ mục không còn trên đĩa: %s", rel)
+            return None
+        except (UnsafeProjectPathError, FileTooLargeError, OSError) as exc:
+            logger.warning("Không đọc được tệp test %s: %s", rel, exc)
+            return None
+    if text is None:
+        return None
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text
+
+
+def _target_symbol(target_node: Node) -> str:
+    raw_label = (target_node.label or "").removesuffix("()").strip()
+    if target_node.kind == NodeKind.FILE:
+        return Path(raw_label).stem.split(".")[0].strip()
+    return raw_label.rsplit(".", 1)[-1].strip()
+
+
+def _find_match_line_in_text(text: str, pattern: re.Pattern[str]) -> int | None:
+    fallback_line: int | None = None
+    for lineno, line_text in enumerate(text.splitlines(), 1):
+        if not pattern.search(line_text):
+            continue
+        if _TEST_HEADER_RE.match(line_text):
+            return lineno
+        if fallback_line is None:
+            fallback_line = lineno
+    return fallback_line
+
+
+def _search_spec_test_files(
+    store: GraphStore,
+    root: Path,
+    target_node: Node,
+    *,
+    source: SourcePolicy | None,
+    text_reader: Callable[[SourcePolicy, str, Path], str | None] | None = None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Fallback tìm tên ký hiệu trong các tệp `*spec*`/`*test*` đã lập chỉ mục (không suy đoán kết quả chạy)."""
+    symbol = _target_symbol(target_node)
+    if len(symbol) < 2:
+        return []
+
+    pattern = re.compile(rf"(?<!\w){re.escape(symbol)}(?!\w)")
+    rows = store.conn.execute(
+        "SELECT ma_tep, duong_dan_tuong_doi, ngon_ngu"
+        " FROM tep"
+        " WHERE duong_dan_tuong_doi <> ?"
+        "   AND (la_kiem_thu = 1"
+        "        OR lower(duong_dan_tuong_doi) LIKE '%spec%'"
+        "        OR lower(duong_dan_tuong_doi) LIKE '%test%')"
+        " ORDER BY duong_dan_tuong_doi",
+        (EXTERNAL_FILE,),
+    ).fetchall()
+
+    hits: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for row in rows:
+        rel = str(row["duong_dan_tuong_doi"])
+        text = _read_test_file_text(root, rel, source=source, text_reader=text_reader)
+        if text is None or not pattern.search(text):
+            continue
+
+        file_pk = int(row["ma_tep"])
+        lang = str(row["ngon_ngu"])
+        symbol_nodes = store.nodes_by_pk([
+            int(r[0])
+            for r in store.conn.execute(
+                "SELECT ma_nut FROM nut"
+                " WHERE ma_tep = ? AND loai_nut IN ('test', 'function', 'method')"
+                "   AND dong_bat_dau IS NOT NULL AND dong_ket_thuc IS NOT NULL"
+                " ORDER BY (dong_ket_thuc - dong_bat_dau) ASC, dong_bat_dau ASC",
+                (file_pk,),
+            ).fetchall()
+        ])
+
+        for lineno, line_text in enumerate(text.splitlines(), 1):
+            if not pattern.search(line_text):
+                continue
+            enclosing = next(
+                (
+                    n for n in symbol_nodes
+                    if n.line_start is not None and n.line_end is not None
+                    and n.line_start <= lineno <= n.line_end
+                    and (n.kind == NodeKind.TEST or (n.line_end - n.line_start) <= 50)
+                ),
+                None,
+            )
+            if enclosing is not None:
+                item = _node_json(enclosing)
+                if enclosing.line_start != lineno or enclosing.line_start == 1:
+                    item["match_line"] = lineno
+            else:
+                item = {
+                    "id": f"{rel}::L{lineno}#test",
+                    "kind": NodeKind.TEST.value,
+                    "label": f"{Path(rel).name}:{lineno}",
+                    "qualified_name": f"{rel}:{lineno}",
+                    "language": lang,
+                    "file": rel,
+                    "line_start": lineno,
+                    "line_end": lineno,
+                    "is_test": True,
+                    "origin": "resolver",
+                    "signature": line_text.strip()[:200] or None,
+                    "community": None,
+                    "community_id": None,
+                    "community_label": None,
+                }
+            if item["id"] in seen_ids:
+                continue
+            seen_ids.add(item["id"])
+            hits.append(item)
+            if len(hits) >= limit:
+                return hits
+    return hits
+
+
+def tests_for_with_fallback(
+    store: GraphStore,
+    root: Path,
+    node_id: str,
+    *,
+    source: SourcePolicy | None = None,
+    text_reader: Callable[[SourcePolicy, str, Path], str | None] | None = None,
+) -> dict[str, Any]:
+    """Tra cứu test cho `node_id`: ưu tiên cạnh `TESTED_BY`, fallback tìm chữ trong `*spec*`/`*test*`."""
+    target = store.get_node(node_id)
+    if target is None:
+        raise ApiError(404, "unknown_node", f"Không có nút {node_id}")
+
+    if source is not None:
+        target_file = target.id.removesuffix("#directory") if target.kind == NodeKind.DIRECTORY else target.file
+        if target_file is not None and not source.allows(target_file, directory=target.kind == NodeKind.DIRECTORY):
+            raise protected_source()
+
+    graph_tests = tests_for(store.conn, node_id)
+    if source is not None:
+        graph_tests = [
+            n for n in graph_tests
+            if n.file is None or (n.file != EXTERNAL_FILE and source.allows(n.file))
+        ]
+    if graph_tests:
+        symbol = _target_symbol(target)
+        pattern = re.compile(rf"(?<!\w){re.escape(symbol)}(?!\w)") if len(symbol) >= 2 else None
+        items: list[dict[str, Any]] = []
+        for n in graph_tests:
+            item = _node_json(n)
+            if (
+                pattern is not None
+                and (n.kind == NodeKind.FILE or n.line_start == 1)
+                and n.file
+                and n.file != EXTERNAL_FILE
+            ):
+                text = _read_test_file_text(root, n.file, source=source, text_reader=text_reader)
+                if text is not None:
+                    match_line = _find_match_line_in_text(text, pattern)
+                    if match_line is not None:
+                        item["match_line"] = match_line
+            items.append(item)
+        return {"node_id": node_id, "tests": items, "source": "graph"}
+
+    text_tests = _search_spec_test_files(
+        store, root, target, source=source, text_reader=text_reader
+    )
+    if text_tests:
+        return {"node_id": node_id, "tests": text_tests, "source": "text_search"}
+
+    return {"node_id": node_id, "tests": [], "source": "none"}
 
 
 def analyze(conn: sqlite3.Connection, changes: ChangeSet, *, include_http: bool = True) -> ImpactReport:

@@ -254,4 +254,48 @@ describe('ProjectOverviewTab', () => {
     expect(screen.getByRole('img', { name: /TypeScript 100\.0%/ })).toBeInTheDocument()
     expect(screen.getByText('6 endpoint')).toBeInTheDocument()
   })
+
+  it('phân biệt hai handler trùng tên theo tệp và hiển thị revision khi có (G003)', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const payload = sampleOverview({
+      entry_points: [
+        {
+          id: 'ep-ctrl',
+          label: 'confirmPayment',
+          kind: 'route',
+          detail: 'POST /orders/:id/confirm-payment',
+          file: 'src/apps/orders/orders.controller.ts',
+          line: 31,
+          revision: 'rev-ctrl-1'
+        },
+        {
+          id: 'ep-pay',
+          label: 'confirmPayment',
+          kind: 'route',
+          detail: 'POST /payments/confirm',
+          file: 'src/apps/payments/payments.controller.ts',
+          line: 18,
+          revision: 'rev-pay-2'
+        }
+      ]
+    })
+
+    render(
+      <ProjectOverviewTab
+        projectId="p1"
+        data={payload}
+        onOpenCode={onOpenCode}
+        onOpenTab={vi.fn()}
+      />
+    )
+
+    expect(screen.getAllByText('confirmPayment')).toHaveLength(2)
+    expect(screen.getByText('rev-ctrl-1')).toBeInTheDocument()
+    expect(screen.getByText('rev-pay-2')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /src\/apps\/orders\/orders\.controller\.ts:31/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/apps/orders/orders.controller.ts', 31)
+    await user.click(screen.getByRole('button', { name: /src\/apps\/payments\/payments\.controller\.ts:18/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/apps/payments/payments.controller.ts', 18)
+  })
 })

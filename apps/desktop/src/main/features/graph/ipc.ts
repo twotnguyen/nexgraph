@@ -126,6 +126,12 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:section', (pid: string, nodeId: string) => api().section(pid, nodeId))
   on('graph:paths', (pid: string, ids: string[], o?: PathsOptions) => api().paths(pid, ids, o))
   on('graph:impact-of', (pid: string, nodeId: string) => api().impactOf(pid, nodeId))
+  on('graph:tests-for', (pid: string, nodeId: string) => {
+    if (typeof pid !== 'string' || !pid.trim() || typeof nodeId !== 'string' || !nodeId.trim()) {
+      throw new EngineApiError(400, 'bad_param', 'Thiếu mã dự án hoặc mã nút')
+    }
+    return api().testsFor(pid, nodeId)
+  })
   on('graph:ask', (pid: string, q: string, o?: AskOptions) => api().ask(pid, q, o))
   on('graph:recluster', (pid: string) => api().recluster(pid))
   on('graph:flows', (pid: string, opts?: FlowQuery) => api().flows(pid, opts))

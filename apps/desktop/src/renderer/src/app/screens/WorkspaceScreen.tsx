@@ -379,7 +379,9 @@ export function WorkspaceScreen({
               <WorkspaceMainViews
                 projectId={project.project_id} projectName={project.name} revision={projectState.revision} hidden={hidden} tab={editorTabs.tab}
                 openSeq={editorTabs.openSeq} pagesStatus={projectState.pagesStatus} hasPages={projectState.hasPages}
-                archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId} focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
+                archParent={graph.archParent} archPattern={archPattern} archLayerId={graph.archLayerId} flowId={graph.flowId}
+                flowStepIndex={graph.flowStepIndex} flowSiteByStep={graph.flowSiteByStep} flowReturnAnchor={graph.flowReturnAnchor}
+                focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
                 overlay={graph.overlay} notice={graph.notice} selected={graph.selected} menu={graph.menu}
                 files={editorTabs.files} multiBuffers={editorTabs.multiBuffers} previewFile={editorTabs.previewFile}
                 previewSide={editorTabs.previewSide} previewSideShown={editorTabs.previewSideShown}
@@ -388,6 +390,8 @@ export function WorkspaceScreen({
                 collab={dockAndTasks.collab} diffs={editorTabs.diffs} feedback={feedback}
                 onOpenProjects={onOpenProjects ? editorTabs.guardLeave(onOpenProjects) : undefined}
                 onArchContextChange={graph.setArchContext} onArchLayerChange={graph.setArchLayerId} onFlowContextChange={graph.setFlowContext}
+                onFlowIdChange={graph.selectFlowId} onFlowStepIndexChange={graph.setFlowStepIndex}
+                onFlowSiteByStepChange={graph.setFlowSiteByStep} onFlowReturnAnchorChange={graph.setFlowReturnAnchor}
                 onOpenNode={graph.openNode} onOpenNodeId={graph.openNodeId} onOpenCode={editorTabs.openCode}
                 onOpenArch={graph.openArch} onSelectView={selectView} onOpenTour={openTourPanel} onOpenSettings={openWorkspaceSettings}
                 onImpactById={(nodeId) => void graph.showImpactById(nodeId)}

@@ -54,7 +54,16 @@ export async function prepareAgentContext({ root, api, projectId, items = [] }: 
     if (item.kind === 'file') {
       identifier(item.file)
       const disk = await readProjectFile(root, item.file)
-      if (!source || source.entry(item.file).directory) throw new FsError('bad_param', 'Ngữ cảnh phải là tệp trong phạm vi dữ liệu AI')
+      if (!source) throw new FsError('bad_param', 'Ngữ cảnh phải là tệp trong phạm vi dữ liệu AI')
+      const scoped = (() => {
+        try {
+          return source.entry(item.file)
+        } catch (err) {
+          if (err instanceof FsError) throw err
+          throw new FsError('protected_path', err instanceof Error ? err.message : 'Đường dẫn không khả dụng theo phạm vi truy cập của AI')
+        }
+      })()
+      if (scoped.directory) throw new FsError('bad_param', 'Ngữ cảnh phải là tệp trong phạm vi dữ liệu AI')
       if (disk.readOnly) throw new FsError('bad_param', 'Tệp ngữ cảnh phải là văn bản UTF-8 trong giới hạn của editor')
       if (item.version !== undefined && (typeof item.version !== 'string' || item.version.length > 256)) throw new FsError('bad_param', 'Phiên bản tệp không hợp lệ')
       if (item.version && disk.version !== item.version) throw new FsError('conflict', `${item.file} đã thay đổi. Hãy đính kèm lại phiên bản mới.`)

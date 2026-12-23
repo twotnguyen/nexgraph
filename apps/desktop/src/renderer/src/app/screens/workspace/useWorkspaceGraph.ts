@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import type { ExportFormat, ExportScope, GraphEdge, GraphNode, NodeImpact } from '@nexgraph/contracts/graph-types'
 import type { AgentContextItem } from '@nexgraph/contracts/agent-types'
 import type { HighlightKind } from '../../../features/graph/kindStyle'
+import type { FlowReturnAnchor } from '../../../features/flows/FlowStepPanel'
 import { useChanges } from '../../../features/changes/useChanges'
 import { notify } from '../../../shared/ui/NotificationCenter'
 import { errorMsg } from '../../../shared/lib/errorText'
@@ -54,6 +55,19 @@ export function useWorkspaceGraph({
   }, [initialLayerId])
   const [flowId, setFlowId] = useState<number | undefined>(initialFlowId)
   const [flowContext, setFlowContext] = useState<number | undefined>(undefined)
+  const [flowStepIndex, setFlowStepIndex] = useState<number>(0)
+  const [flowSiteByStep, setFlowSiteByStep] = useState<Record<number, number>>({})
+  const [flowReturnAnchor, setFlowReturnAnchor] = useState<FlowReturnAnchor | null>(null)
+  const prevFlowProjectRef = useRef(projectId)
+  useEffect(() => {
+    if (prevFlowProjectRef.current === projectId) return
+    prevFlowProjectRef.current = projectId
+    setFlowId(initialFlowId)
+    setFlowContext(undefined)
+    setFlowStepIndex(0)
+    setFlowSiteByStep({})
+    setFlowReturnAnchor(null)
+  }, [projectId, initialFlowId])
   const [focus, setFocus] = useState<string | null>(null)
   const [selected, setSelected] = useState<GraphNode | null>(null)
   const [menu, setMenu] = useState<{ node: GraphNode; x: number; y: number } | null>(null)
@@ -168,9 +182,24 @@ export function useWorkspaceGraph({
   const openFlow = (id: number) => {
     setFlowContext(undefined)
     setFlowId(id)
+    setFlowStepIndex(0)
+    setFlowSiteByStep({})
+    setFlowReturnAnchor(null)
     nextOpenSeq()
     setTab('flows')
   }
+
+  const selectFlowId = useCallback((id: number | null) => {
+    const next = id ?? undefined
+    setFlowId((prev) => {
+      if (prev !== next) {
+        setFlowStepIndex(0)
+        setFlowSiteByStep({})
+        setFlowReturnAnchor(null)
+      }
+      return next
+    })
+  }, [])
 
   const openArch = (blockId: string) => {
     setArchParent(blockId)
@@ -270,7 +299,14 @@ export function useWorkspaceGraph({
     archLayerId,
     setArchLayerId,
     flowId,
+    selectFlowId,
     setFlowContext,
+    flowStepIndex,
+    setFlowStepIndex,
+    flowSiteByStep,
+    setFlowSiteByStep,
+    flowReturnAnchor,
+    setFlowReturnAnchor,
     focus,
     selected,
     setSelected,

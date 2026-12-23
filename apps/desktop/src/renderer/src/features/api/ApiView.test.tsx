@@ -395,4 +395,46 @@ describe('ApiView', () => {
     expect(screen.getByText('items (C)')).toBeInTheDocument()
     expect(buildOpenApiYaml(engineCatalog)).toContain('x-input-dto: "CreateItemDto"')
   })
+
+  it('phân biệt các hàng có cùng route.id theo handler_id mà không trùng React key hay selection', async () => {
+    const user = userEvent.setup()
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const loadSequence = vi.fn(async (_pid: string, routeId: string, full = false) => sequenceFor(routeId, full))
+    try {
+      const splitCatalog: ApiRoutesCatalog = {
+        routes: [
+          {
+            ...sampleCatalog().routes[0],
+            id: 'route:shared-confirm',
+            handler_id: 'fn:ordersConfirm',
+            handler: { id: 'fn:ordersConfirm', label: 'OrdersController.confirm', file: 'src/orders.controller.ts', line: 31 }
+          },
+          {
+            ...sampleCatalog().routes[0],
+            id: 'route:shared-confirm',
+            handler_id: 'fn:paymentsConfirm',
+            handler: { id: 'fn:paymentsConfirm', label: 'PaymentsController.confirm', file: 'src/payments.controller.ts', line: 18 }
+          }
+        ],
+        unmatched_client_calls: [],
+        stats: { total_routes: 2, matched_routes: 2, orphan_routes: 0, unmatched_calls: 0, methods_breakdown: { GET: 2 } }
+      }
+
+      const { container } = render(
+        <ApiView projectId="p1" catalog={splitCatalog} loadSequence={loadSequence} onOpenCode={vi.fn()} />
+      )
+
+      const dupKeys = errSpy.mock.calls.filter((args) => args.some((a) => typeof a === 'string' && a.includes('same key')))
+      expect(dupKeys).toEqual([])
+
+      const selectedRows = container.querySelectorAll('tbody tr.is-selected')
+      expect(selectedRows).toHaveLength(1)
+
+      const seqButtons = screen.getAllByRole('button', { name: 'Xem sequence diagram' })
+      await user.click(seqButtons[1])
+      await waitFor(() => expect(loadSequence).toHaveBeenCalledWith('p1', 'route:shared-confirm', false))
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
 })

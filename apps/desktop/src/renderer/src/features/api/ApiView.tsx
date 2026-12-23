@@ -122,6 +122,10 @@ function tableKey(entry: string | ApiRouteTableTouch): string {
   return typeof entry === 'string' ? entry : entry.id || entry.full_name
 }
 
+function routeSelectionKey(r: Pick<ApiRouteItem, 'id' | 'handler_id'>): string {
+  return `${r.id}::${r.handler_id ?? ''}`
+}
+
 function methodClass(method: string): string {
   const m = method.toUpperCase()
   if (m === 'GET' || m === 'HEAD') return 'is-get'
@@ -314,7 +318,7 @@ export function ApiView({
   const [query, setQuery] = useState('')
   const [groupByModule, setGroupByModule] = useState(true)
 
-  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null)
+  const [selectedRouteKey, setSelectedRouteKey] = useState<string | null>(null)
   const [sequenceFull, setSequenceFull] = useState(false)
   const [sequenceData, setSequenceData] = useState<ApiRouteSequence | null>(null)
   const [sequenceLoading, setSequenceLoading] = useState(false)
@@ -424,16 +428,20 @@ export function ApiView({
     return [...map.entries()].map(([moduleName, routes]) => ({ moduleName, routes }))
   }, [filteredRoutes, groupByModule])
 
-  const effectiveRouteId = useMemo(() => {
+  const effectiveRouteKey = useMemo(() => {
     if (!catalog || catalog.routes.length === 0) return null
-    if (selectedRouteId && catalog.routes.some((r) => r.id === selectedRouteId)) return selectedRouteId
-    return filteredRoutes[0]?.id ?? catalog.routes[0]?.id ?? null
-  }, [catalog, filteredRoutes, selectedRouteId])
+    if (selectedRouteKey && catalog.routes.some((r) => routeSelectionKey(r) === selectedRouteKey)) {
+      return selectedRouteKey
+    }
+    const fallback = filteredRoutes[0] ?? catalog.routes[0]
+    return fallback ? routeSelectionKey(fallback) : null
+  }, [catalog, filteredRoutes, selectedRouteKey])
 
   const selectedRoute = useMemo(
-    () => catalog?.routes.find((r) => r.id === effectiveRouteId) ?? null,
-    [catalog, effectiveRouteId]
+    () => catalog?.routes.find((r) => routeSelectionKey(r) === effectiveRouteKey) ?? null,
+    [catalog, effectiveRouteKey]
   )
+  const effectiveRouteId = selectedRoute?.id ?? null
 
   const fetchRouteSequence = useCallback(
     async (routeId: string, full: boolean) => {
@@ -459,8 +467,8 @@ export function ApiView({
     void fetchRouteSequence(effectiveRouteId, sequenceFull)
   }, [subView, effectiveRouteId, sequenceFull, fetchRouteSequence])
 
-  const handleInspectSequence = useCallback((routeId: string) => {
-    setSelectedRouteId(routeId)
+  const handleInspectSequence = useCallback((routeKey: string) => {
+    setSelectedRouteKey(routeKey)
     setSubView('sequence')
   }, [])
 
@@ -502,7 +510,7 @@ export function ApiView({
       const ln = r.handler?.line ?? r.line ?? 1
       if (!f) continue
       items.push({
-        id: `route:${r.id}`,
+        id: `route:${routeSelectionKey(r)}`,
         file: f,
         line: ln,
         label: `${r.method} ${r.path}`,
@@ -819,6 +827,7 @@ export function ApiView({
                       </thead>
                       <tbody>
                         {group.routes.map((route) => {
+                          const rowKey = routeSelectionKey(route)
                           const handlerFile = route.handler?.file ?? route.file
                           const handlerLine = route.handler?.line ?? route.line ?? 1
                           const dtoText = [formatDtoList(route.input_dto), formatDtoList(route.output_dto)]
@@ -826,8 +835,8 @@ export function ApiView({
                             .join(' → ')
                           return (
                             <tr
-                              key={route.id}
-                              className={route.id === effectiveRouteId ? 'is-selected' : undefined}
+                              key={rowKey}
+                              className={rowKey === effectiveRouteKey ? 'is-selected' : undefined}
                             >
                               <td>
                                 <span className={`api-method ${methodClass(route.method)}`}>
@@ -917,7 +926,7 @@ export function ApiView({
                                     className="api-seq-btn"
                                     title={tr('Xem sequence diagram')}
                                     aria-label={tr('Xem sequence diagram')}
-                                    onClick={() => handleInspectSequence(route.id)}
+                                    onClick={() => handleInspectSequence(rowKey)}
                                   >
                                     <Icon name="flows" size={12} />
                                     <span className="api-seq-label">Sequence</span>
@@ -961,14 +970,17 @@ export function ApiView({
                   <select
                     className="api-select"
                     aria-label={tr('Chọn endpoint để xem Sequence Diagram')}
-                    value={effectiveRouteId ?? ''}
-                    onChange={(e) => setSelectedRouteId(e.target.value)}
+                    value={effectiveRouteKey ?? ''}
+                    onChange={(e) => setSelectedRouteKey(e.target.value)}
                   >
-                    {catalog.routes.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {`${r.method} ${r.path}${r.controller_or_module ? ` (${r.controller_or_module})` : ''}`}
-                      </option>
-                    ))}
+                    {catalog.routes.map((r) => {
+                      const optKey = routeSelectionKey(r)
+                      return (
+                        <option key={optKey} value={optKey}>
+                          {`${r.method} ${r.path}${r.controller_or_module ? ` (${r.controller_or_module})` : ''}`}
+                        </option>
+                      )
+                    })}
                   </select>
                 </div>
 
@@ -1025,10 +1037,11 @@ export function ApiView({
                   {orphanRoutes.length > 0 ? (
                     <ul className="api-diag-list">
                       {orphanRoutes.map((r) => {
+                        const rowKey = routeSelectionKey(r)
                         const f = r.handler?.file ?? r.file
                         const ln = r.handler?.line ?? r.line ?? 1
                         return (
-                          <li key={r.id} className="api-diag-item">
+                          <li key={rowKey} className="api-diag-item">
                             <div className="api-diag-item-main">
                               <span className={`api-method ${methodClass(r.method)}`}>{r.method}</span>
                               <span className="api-path">{r.path}</span>
@@ -1045,7 +1058,7 @@ export function ApiView({
                             <button
                               type="button"
                               className="api-seq-btn"
-                              onClick={() => handleInspectSequence(r.id)}
+                              onClick={() => handleInspectSequence(rowKey)}
                             >
                               Sequence
                             </button>
@@ -1111,7 +1124,7 @@ export function ApiView({
                       </thead>
                       <tbody>
                         {matchedRoutes.map((r) => (
-                          <tr key={r.id}>
+                          <tr key={routeSelectionKey(r)}>
                             <td>
                               <div className="api-diag-item-main">
                                 <span className={`api-method ${methodClass(r.method)}`}>{r.method}</span>

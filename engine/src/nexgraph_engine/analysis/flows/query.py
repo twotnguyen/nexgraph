@@ -1,15 +1,25 @@
 """Truy vấn các luồng thực thi (F11)."""
 from __future__ import annotations
 
+import hashlib
+import logging
 import sqlite3
+from pathlib import Path
 from typing import Any
 
-from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.analysis.flows.build import load_adjacency, trace
-from nexgraph_engine.storage.store.json_v1 import node_json
+from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.core.ids import EXTERNAL_FILE
+from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_bytes
+from nexgraph_engine.core.schema.enums import NodeKind
+from nexgraph_engine.indexing.index.call_order import analyze_file_calls
+from nexgraph_engine.indexing.index.extra_sources import is_source_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
+from nexgraph_engine.storage.store.json_v1 import node_json
 
+logger = logging.getLogger(__name__)
 VALID_KINDS = {"main", "route", "cli", "event", "root"}
+_MAX_FLOW_SOURCE_BYTES = 2 * 1024 * 1024
 
 
 def _owners_by_pk(conn: sqlite3.Connection, pks: list[int]) -> dict[int, str]:
@@ -144,7 +154,7 @@ def _step_edge_meta(
             continue
         seen.add(key)
         rows = conn.execute(
-            "SELECT loai_canh, thu_tu_goi, nhan_dieu_khien, muc_tin_cay, diem_tin_cay"
+            "SELECT loai_canh, thu_tu_goi, nhan_dieu_khien, muc_tin_cay, diem_tin_cay, dong_bang_chung"
             " FROM canh"
             " WHERE ma_nut_nguon = ? AND ma_nut_dich = ? AND loai_canh IN ('CALLS', 'HTTP_CALLS')"
             " ORDER BY COALESCE(thu_tu_goi, 2147483647) ASC, dong_bang_chung ASC, ma_canh ASC",
@@ -153,7 +163,7 @@ def _step_edge_meta(
         if not rows:
             # Cầu route <-HANDLES- handler trong luồng xuyên HTTP
             rows = conn.execute(
-                "SELECT loai_canh, thu_tu_goi, nhan_dieu_khien, muc_tin_cay, diem_tin_cay"
+                "SELECT loai_canh, thu_tu_goi, nhan_dieu_khien, muc_tin_cay, diem_tin_cay, dong_bang_chung"
                 " FROM canh"
                 " WHERE ma_nut_nguon = ? AND ma_nut_dich = ? AND loai_canh = 'HANDLES'"
                 " ORDER BY COALESCE(thu_tu_goi, 2147483647) ASC, dong_bang_chung ASC, ma_canh ASC",
@@ -163,6 +173,7 @@ def _step_edge_meta(
             continue
         orders = [int(r[1]) for r in rows if r[1] is not None]
         controls = [str(r[2]) for r in rows if r[2]]
+        edge_lines = tuple(int(r[5]) for r in rows if r[5] is not None)
         first = rows[0]
         meta[key] = {
             "call_order": min(orders) if orders else None,
@@ -171,8 +182,119 @@ def _step_edge_meta(
             "edge_type": str(first[0]),
             "confidence": str(first[3]),
             "confidence_score": float(first[4]),
+            "edge_lines": edge_lines,
         }
     return meta
+
+
+def _target_name_candidates(label: str, qualified_name: str) -> set[str]:
+    names: set[str] = set()
+    bare = (label or "").removesuffix("()").strip()
+    if bare:
+        names.add(bare)
+        names.add(bare.rsplit(".", 1)[-1])
+    short_q = (qualified_name or "").split("::", 1)[-1].removesuffix("()").strip()
+    if short_q:
+        names.add(short_q.rsplit(".", 1)[-1])
+    return {n for n in names if n}
+
+
+class _CallerSourceInspector:
+    """Đọc tệp caller an toàn trong `root`, kiểm SHA-256 với `tep.ma_bam` và trích `call_sites`."""
+
+    def __init__(self, store: GraphStore, root: Path, caller_files: set[str]) -> None:
+        self._root = Path(root)
+        self._file_meta: dict[str, tuple[str, str]] = {}
+        clean_files = sorted(f for f in caller_files if f and f != EXTERNAL_FILE and not is_source_path(f))
+        if clean_files:
+            for start in range(0, len(clean_files), 400):
+                chunk = clean_files[start:start + 400]
+                marks = ",".join("?" * len(chunk))
+                for r in store.conn.execute(
+                    f"SELECT duong_dan_tuong_doi, ngon_ngu, ma_bam FROM tep WHERE duong_dan_tuong_doi IN ({marks})",
+                    chunk,
+                ):
+                    self._file_meta[str(r["duong_dan_tuong_doi"])] = (str(r["ngon_ngu"]), str(r["ma_bam"]))
+        self._parsed: dict[str, tuple[str, Any]] = {}
+
+    def _inspect_file(self, rel_path: str | None) -> tuple[str, Any]:
+        if not rel_path or rel_path not in self._file_meta:
+            return ("unavailable", None)
+        if rel_path in self._parsed:
+            return self._parsed[rel_path]
+        lang, expected_sha = self._file_meta[rel_path]
+        res: tuple[str, Any]
+        try:
+            _, disk_bytes = read_contained_bytes(self._root, rel_path, max_bytes=_MAX_FLOW_SOURCE_BYTES)
+        except FileNotFoundError:
+            logger.debug("Tệp caller đã lập chỉ mục không còn trên đĩa: %s", rel_path)
+            res = ("mismatch", None)
+            self._parsed[rel_path] = res
+            return res
+        except (UnsafeProjectPathError, FileTooLargeError, OSError) as exc:
+            logger.warning("Không đọc được tệp caller %s: %s", rel_path, exc)
+            res = ("unavailable", None)
+            self._parsed[rel_path] = res
+            return res
+        if hashlib.sha256(disk_bytes).hexdigest() != expected_sha:
+            res = ("mismatch", None)
+            self._parsed[rel_path] = res
+            return res
+        analyzer = analyze_file_calls(lang, disk_bytes, rel_path=rel_path)
+        res = ("ok", analyzer)
+        self._parsed[rel_path] = res
+        return res
+
+    def step_sites(
+        self,
+        caller_node: Any,
+        callee_node: Any,
+        edge_meta: dict[str, Any] | None,
+    ) -> tuple[list[dict[str, Any]] | None, bool]:
+        if caller_node is None:
+            return (None, False)
+        status, analyzer = self._inspect_file(caller_node.file)
+        if status == "mismatch":
+            return (None, True)
+        if status != "ok" or analyzer is None:
+            return (None, False)
+        edge_type = edge_meta.get("edge_type") if edge_meta else None
+        if edge_type == "HANDLES":
+            return (None, False)
+        sites = analyzer.sites_in_span(
+            caller_node.line_start,
+            caller_node.line_end,
+            is_file=(caller_node.kind == NodeKind.FILE),
+            editor_col=True,
+        )
+        if not sites:
+            return (None, False)
+        edge_lines = set(edge_meta.get("edge_lines") or ()) if edge_meta else set()
+        if edge_type == "HTTP_CALLS":
+            matched = [s for s in sites if s.line in edge_lines] if edge_lines else []
+        else:
+            target_names = _target_name_candidates(callee_node.label, callee_node.qualified_name)
+            matched = [s for s in sites if s.callee_name and s.callee_name in target_names]
+            if not matched and edge_lines:
+                matched = [s for s in sites if s.line in edge_lines]
+        if not matched:
+            return (None, False)
+        fallback_name = (callee_node.label or "").removesuffix("()").strip() or callee_node.id
+        return (
+            [
+                {
+                    "order": idx,
+                    "line": s.line,
+                    "col": s.col,
+                    "start_byte": s.start_byte,
+                    "target_name": s.callee_name or fallback_name,
+                    "target_id": callee_node.id,
+                    "control_label": s.control_label,
+                }
+                for idx, s in enumerate(matched)
+            ],
+            False,
+        )
 
 
 def _step_payload(
@@ -183,16 +305,20 @@ def _step_payload(
     display_label: str,
     caller_id: str | None,
     caller_label: str | None,
+    caller_file: str | None = None,
     line: int | None,
     edge_meta: dict[str, Any] | None,
+    call_sites: list[dict[str, Any]] | None = None,
+    revision_mismatch: bool = False,
 ) -> dict[str, Any]:
-    return {
+    out = {
         "order": order,
         "depth": depth,
         "node": node_json(node_obj),
         "display_label": display_label,
         "caller": caller_id,
         "caller_label": caller_label,
+        "caller_file": caller_file,
         "line": line,
         "call_order": edge_meta["call_order"] if edge_meta else None,
         "control_label": edge_meta["control_label"] if edge_meta else None,
@@ -201,9 +327,14 @@ def _step_payload(
         "confidence": edge_meta["confidence"] if edge_meta else None,
         "confidence_score": edge_meta["confidence_score"] if edge_meta else None,
     }
+    if revision_mismatch:
+        out["revision_mismatch"] = True
+    elif call_sites:
+        out["call_sites"] = call_sites
+    return out
 
 
-def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
+def flow_json(store: GraphStore, flow_id: int, *, root: Path | None = None) -> dict[str, Any]:
     """Chi tiết một luồng cùng danh sách các bước."""
     row = store.conn.execute("SELECT * FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
     if not row:
@@ -225,34 +356,52 @@ def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
 
     node_pks = [r["ma_nut"] for r in step_rows]
     caller_pks = [r["ma_nut_goi"] for r in step_rows if r["ma_nut_goi"] is not None]
-    nodes_by_pk = dict(zip(node_pks, store.nodes_by_pk(node_pks), strict=True)) if node_pks else {}
-    owners = _owners_by_pk(store.conn, [*node_pks, *caller_pks])
+    all_pks = sorted(set(node_pks) | set(caller_pks))
+    nodes_by_pk = dict(zip(all_pks, store.nodes_by_pk(all_pks), strict=True)) if all_pks else {}
+    owners = _owners_by_pk(store.conn, all_pks)
     edge_meta = _step_edge_meta(
         store.conn,
         [(int(r["ma_nut_goi"]), int(r["ma_nut"])) for r in step_rows if r["ma_nut_goi"] is not None],
     )
-
-    steps = [
-        _step_payload(
-            order=r["thu_tu"],
-            depth=r["do_sau"],
-            node_obj=nodes_by_pk[r["ma_nut"]],
-            display_label=_display_label(nodes_by_pk[r["ma_nut"]].label, owners.get(r["ma_nut"])),
-            caller_id=r["caller_id"],
-            caller_label=(
-                _display_label(r["caller_nhan"], owners.get(r["ma_nut_goi"]))
-                if r["caller_nhan"]
-                else None
-            ),
-            line=r["dong_bang_chung"],
-            edge_meta=(
-                edge_meta.get((int(r["ma_nut_goi"]), int(r["ma_nut"])))
-                if r["ma_nut_goi"] is not None
-                else None
-            ),
+    inspector = (
+        _CallerSourceInspector(
+            store,
+            root,
+            {f for pk in caller_pks if pk in nodes_by_pk and (f := nodes_by_pk[pk].file) is not None},
         )
-        for r in step_rows
-    ]
+        if root is not None
+        else None
+    )
+
+    steps: list[dict[str, Any]] = []
+    for r in step_rows:
+        cpk = int(r["ma_nut_goi"]) if r["ma_nut_goi"] is not None else None
+        npk = int(r["ma_nut"])
+        caller_obj = nodes_by_pk.get(cpk) if cpk is not None else None
+        em = edge_meta.get((cpk, npk)) if cpk is not None else None
+        call_sites = None
+        rev_mismatch = False
+        if inspector is not None and cpk is not None:
+            call_sites, rev_mismatch = inspector.step_sites(caller_obj, nodes_by_pk[npk], em)
+        steps.append(
+            _step_payload(
+                order=r["thu_tu"],
+                depth=r["do_sau"],
+                node_obj=nodes_by_pk[npk],
+                display_label=_display_label(nodes_by_pk[npk].label, owners.get(npk)),
+                caller_id=r["caller_id"],
+                caller_label=(
+                    _display_label(r["caller_nhan"], owners.get(cpk))
+                    if r["caller_nhan"] and cpk is not None
+                    else None
+                ),
+                caller_file=caller_obj.file if caller_obj is not None else None,
+                line=r["dong_bang_chung"],
+                edge_meta=em,
+                call_sites=call_sites,
+                revision_mismatch=rev_mismatch,
+            )
+        )
 
     return {
         "flow": summary,
@@ -260,7 +409,13 @@ def flow_json(store: GraphStore, flow_id: int) -> dict[str, Any]:
     }
 
 
-def trace_from_json(store: GraphStore, node_id: str, *, include_http: bool = True) -> dict[str, Any]:
+def trace_from_json(
+    store: GraphStore,
+    node_id: str,
+    *,
+    include_http: bool = True,
+    root: Path | None = None,
+) -> dict[str, Any]:
     """Lấy chi tiết luồng từ một điểm vào hoặc dựng luồng trực tiếp từ nút bất kỳ."""
     try:
         node_pk = store.pk_of(node_id)
@@ -271,7 +426,7 @@ def trace_from_json(store: GraphStore, node_id: str, *, include_http: bool = Tru
     if include_http:
         existing = store.conn.execute("SELECT ma_luong FROM luong WHERE ma_nut_vao = ?", (node_pk,)).fetchone()
         if existing:
-            return flow_json(store, existing[0])
+            return flow_json(store, existing[0], root=root)
 
     # 2. Dựng trực tiếp tại chỗ
     adj = load_adjacency(store.conn, include_http=include_http)
@@ -301,24 +456,43 @@ def trace_from_json(store: GraphStore, node_id: str, *, include_http: bool = Tru
         store.conn,
         [(s.caller_pk, s.pk) for s in raw_steps if s.caller_pk is not None],
     )
-
-    steps = [
-        _step_payload(
-            order=idx,
-            depth=s.depth,
-            node_obj=nodes_map[s.pk],
-            display_label=_display_label(nodes_map[s.pk].label, owners.get(s.pk)),
-            caller_id=nodes_map[s.caller_pk].id if s.caller_pk is not None and s.caller_pk in nodes_map else None,
-            caller_label=(
-                _display_label(nodes_map[s.caller_pk].label, owners.get(s.caller_pk))
-                if s.caller_pk is not None and s.caller_pk in nodes_map
-                else None
-            ),
-            line=s.line,
-            edge_meta=edge_meta.get((s.caller_pk, s.pk)) if s.caller_pk is not None else None,
+    inspector = (
+        _CallerSourceInspector(
+            store,
+            root,
+            {f for pk in caller_pks if pk in nodes_map and (f := nodes_map[pk].file) is not None},
         )
-        for idx, s in enumerate(raw_steps)
-    ]
+        if root is not None
+        else None
+    )
+
+    steps: list[dict[str, Any]] = []
+    for idx, s in enumerate(raw_steps):
+        caller_obj = nodes_map.get(s.caller_pk) if s.caller_pk is not None else None
+        em = edge_meta.get((s.caller_pk, s.pk)) if s.caller_pk is not None else None
+        call_sites = None
+        rev_mismatch = False
+        if inspector is not None and s.caller_pk is not None:
+            call_sites, rev_mismatch = inspector.step_sites(caller_obj, nodes_map[s.pk], em)
+        steps.append(
+            _step_payload(
+                order=idx,
+                depth=s.depth,
+                node_obj=nodes_map[s.pk],
+                display_label=_display_label(nodes_map[s.pk].label, owners.get(s.pk)),
+                caller_id=caller_obj.id if caller_obj is not None else None,
+                caller_label=(
+                    _display_label(caller_obj.label, owners.get(s.caller_pk))
+                    if caller_obj is not None and s.caller_pk is not None
+                    else None
+                ),
+                caller_file=caller_obj.file if caller_obj is not None else None,
+                line=s.line,
+                edge_meta=em,
+                call_sites=call_sites,
+                revision_mismatch=rev_mismatch,
+            )
+        )
 
     return {
         "flow": summary,

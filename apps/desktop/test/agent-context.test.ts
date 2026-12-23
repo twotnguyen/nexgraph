@@ -119,7 +119,7 @@ describe('explicit AI context', () => {
     f.api.aiSourceExcludes.mockResolvedValue(['src/**'])
     await expect(prepareAgentContext({ ...f.deps, items: [
       { kind: 'file', file: 'src/a.ts', text: 'draft excluded', dirty: true }
-    ] })).rejects.toThrow('phạm vi truy cập của AI')
+    ] })).rejects.toMatchObject({ code: 'protected_path', message: expect.stringContaining('phạm vi truy cập của AI') })
     await prepareAgentContext({ ...f.deps, items: [{ kind: 'architecture', blockId: 'root' }] })
     expect(f.api.architecture).toHaveBeenCalledWith('p1', undefined)
   })

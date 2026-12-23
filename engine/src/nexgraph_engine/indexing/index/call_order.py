@@ -428,14 +428,43 @@ def _control_label_for_node(call_node: Any, family: str, *, stop_line: int | Non
     return combine_control_flags(is_await=is_await, is_maybe=is_maybe, is_loop=is_loop)
 
 
+def _strip_bom(source_bytes: bytes) -> bytes:
+    return source_bytes[3:] if source_bytes.startswith(b"\xef\xbb\xbf") else source_bytes
+
+
+def utf8_byte_col_to_utf16_col(line_bytes: bytes, byte_col: int) -> int:
+    """Chuyển byte offset UTF-8 (0-based trên 1 dòng) sang cột UTF-16 code unit (1-based) cho Monaco."""
+    clamped = max(0, min(int(byte_col), len(line_bytes)))
+    prefix = line_bytes[:clamped].decode("utf-8", errors="replace")
+    return len(prefix.encode("utf-16-le")) // 2 + 1
+
+
+def utf8_offset_to_line_col(source_bytes: bytes, byte_offset: int) -> tuple[int, int]:
+    """Chuyển UTF-8 `start_byte` (sau khi bỏ BOM nếu có) sang `(line, col)` 1-based UTF-16 cho Monaco."""
+    cleaned = _strip_bom(source_bytes)
+    clamped = max(0, min(int(byte_offset), len(cleaned)))
+    line_start = cleaned.rfind(b"\n", 0, clamped) + 1
+    line = cleaned.count(b"\n", 0, line_start) + 1
+    col = utf8_byte_col_to_utf16_col(cleaned[line_start:clamped], clamped - line_start)
+    return line, col
+
+
 class _FileCallAnalyzer:
     """Parse tệp nguồn một lần bằng Tree-sitter và trả các `CallSite` theo từng phạm vi caller."""
 
-    def __init__(self, family: str, raw_calls: list[_RawCallSite]) -> None:
+    def __init__(self, family: str, raw_calls: list[_RawCallSite], source_bytes: bytes = b"") -> None:
         self.family = family
         self._raw_calls = raw_calls
+        self._source_bytes = source_bytes
 
-    def sites_in_span(self, line_start: int | None, line_end: int | None, *, is_file: bool = False) -> list[CallSite]:
+    def sites_in_span(
+        self,
+        line_start: int | None,
+        line_end: int | None,
+        *,
+        is_file: bool = False,
+        editor_col: bool = False,
+    ) -> list[CallSite]:
         stop_line = None if is_file else line_start
         out: list[CallSite] = []
         for raw in self._raw_calls:
@@ -444,10 +473,14 @@ class _FileCallAnalyzer:
             if line_end is not None and raw.line > line_end:
                 continue
             label = _control_label_for_node(raw.node, self.family, stop_line=stop_line)
+            if editor_col and self._source_bytes:
+                line_num, col_num = utf8_offset_to_line_col(self._source_bytes, raw.start_byte)
+            else:
+                line_num, col_num = raw.line, raw.col
             out.append(
                 CallSite(
-                    line=raw.line,
-                    col=raw.col,
+                    line=line_num,
+                    col=col_num,
                     start_byte=raw.start_byte,
                     callee_name=raw.callee_name,
                     control_label=label,
@@ -464,13 +497,40 @@ def _build_analyzer(language: str, source_bytes: bytes, *, rel_path: str = "") -
     parser = _get_parser(family)
     if parser is None:
         return None
-    cleaned = source_bytes[3:] if source_bytes.startswith(b"\xef\xbb\xbf") else source_bytes
+    cleaned = _strip_bom(source_bytes)
     try:
         tree = parser.parse(cleaned)
     except Exception:
         logger.debug("Lỗi parse Tree-sitter khi tính call_order cho %s", rel_path or family, exc_info=True)
         return None
-    return _FileCallAnalyzer(family, _extract_raw_calls(tree.root_node, cleaned, family))
+    return _FileCallAnalyzer(family, _extract_raw_calls(tree.root_node, cleaned, family), cleaned)
+
+
+def analyze_file_calls(language: str, source_bytes: bytes, *, rel_path: str = "") -> _FileCallAnalyzer | None:
+    """Parse tệp nguồn một lần để tái sử dụng `sites_in_span` trên nhiều hàm/span."""
+    return _build_analyzer(language, source_bytes, rel_path=rel_path)
+
+
+def sites_in_span(
+    language: str,
+    source_bytes: bytes,
+    *,
+    rel_path: str = "",
+    line_start: int | None = None,
+    line_end: int | None = None,
+    is_file: bool | None = None,
+    editor_col: bool = True,
+) -> list[CallSite] | None:
+    """Trích các `CallSite` trong phạm vi caller; mặc định quy đổi `col` sang 1-based UTF-16 cho Monaco."""
+    analyzer = _build_analyzer(language, source_bytes, rel_path=rel_path)
+    if analyzer is None:
+        return None
+    return analyzer.sites_in_span(
+        line_start,
+        line_end,
+        is_file=(line_start is None) if is_file is None else is_file,
+        editor_col=editor_col,
+    )
 
 
 def extract_call_sites(

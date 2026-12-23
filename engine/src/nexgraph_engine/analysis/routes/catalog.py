@@ -19,6 +19,7 @@ from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.paths import FileTooLargeError, UnsafeProjectPathError, read_contained_text
 from nexgraph_engine.core.schema.enums import NodeKind
 from nexgraph_engine.indexing.db.code_links import classify_write_ops_for_table
+from nexgraph_engine.indexing.index.source_state import _git_head
 from nexgraph_engine.indexing.routes.server_http import parse_route_middleware_signature
 from nexgraph_engine.storage.store.db_store import DbStore, DbTableRecord
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -595,6 +596,7 @@ def list_routes(
     """Liệt kê toàn bộ server HTTP routes + unmatched client calls kèm DTO, middleware, DB tables và thống kê."""
     conn = store.conn
     reader = _FileLineReader(root)
+    revision = _git_head(root)
     _, tables_by_pk = _allowed_tables_map(store, keep_file)
 
     route_rows = conn.execute(
@@ -616,6 +618,7 @@ def list_routes(
     owners_by_handler = _owner_pks_by_pk(conn, handler_pks)
 
     server_items: list[dict[str, Any]] = []
+    seen_route_keys: set[tuple[str, str | None, str | None, int | None]] = set()
     unmatched_calls: list[dict[str, Any]] = []
     nest_global_guards: list[str] | None = None
 
@@ -645,53 +648,7 @@ def list_routes(
         if rpk in raw_server_pks and not handlers:
             continue
 
-        primary = handlers[0] if handlers else None
-        handler_obj = (
-            {
-                "id": str(primary["handler_id"]),
-                "label": str(primary["handler_label"]),
-                "file": primary["handler_file"],
-                "line": primary["handler_line"],
-            }
-            if primary is not None
-            else None
-        )
-        owner_info = owners_by_handler.get(int(primary["handler_pk"])) if primary is not None else None
-        ctrl_or_mod = _derive_module_name(owner_info[1] if owner_info else None, r["file"])
-
-        fw_raw = str(primary["loai_con"] or "").removeprefix("http.") if primary is not None else ""
-        framework = _FRAMEWORK_LABELS.get(fw_raw, fw_raw or "http")
-
-        if primary is not None:
-            middlewares, input_dto, output_dto = _collect_middlewares_and_dtos(
-                conn,
-                reader,
-                int(primary["handler_pk"]),
-                primary["handler_file"],
-                primary["handler_line"],
-                primary["handler_sig"],
-                owner_info,
-                keep_file,
-            )
-            tables_touched = _handler_reachable_tables(
-                conn, reader, int(primary["handler_pk"]), tables_by_pk, keep_file
-            )
-            confidence = str(primary["muc_tin_cay"])
-        else:
-            middlewares, input_dto, output_dto, tables_touched = [], [], [], []
-            confidence = "INFERRED"
-
-        # Middleware gắn lúc khai báo route (Gin `Use`, Vapor `middlewares:`, ...) đứng trước middleware suy từ handler.
         declared = parse_route_middleware_signature(r["chu_ky"])
-        if declared:
-            middlewares = declared + [m for m in middlewares if m not in declared]
-
-        if fw_raw == "nestjs":
-            if nest_global_guards is None:
-                nest_global_guards = _nest_global_guards(conn, reader, keep_file)
-            for guard in nest_global_guards:
-                _add_unique_type(middlewares, f"{guard} (global)")
-
         clients = [
             {
                 "id": str(cr["client_id"]),
@@ -702,24 +659,89 @@ def list_routes(
             }
             for cr in clients_rows
         ]
+        handler_targets: list[sqlite3.Row | None] = list(handlers) if handlers else [None]
 
-        server_items.append({
-            "id": str(r["id_nut"]),
-            "method": r_method,
-            "path": r_path,
-            "route_key": r_key,
-            "framework": framework,
-            "handler": handler_obj,
-            "controller_or_module": ctrl_or_mod,
-            "middlewares": middlewares,
-            "input_dto": input_dto,
-            "output_dto": output_dto,
-            "tables_touched": tables_touched,
-            "clients": clients,
-            "confidence": confidence,
-            "file": r["file"],
-            "line": r["dong_bat_dau"],
-        })
+        for primary in handler_targets:
+            handler_obj = (
+                {
+                    "id": str(primary["handler_id"]),
+                    "label": str(primary["handler_label"]),
+                    "file": primary["handler_file"],
+                    "line": primary["handler_line"],
+                }
+                if primary is not None
+                else None
+            )
+            handler_id = str(primary["handler_id"]) if primary is not None else None
+            item_file = (
+                (primary["handler_file"] or r["file"])
+                if (primary is not None and len(handler_targets) > 1)
+                else r["file"]
+            )
+            item_line = (
+                (primary["handler_line"] if primary["handler_line"] is not None else r["dong_bat_dau"])
+                if (primary is not None and len(handler_targets) > 1)
+                else r["dong_bat_dau"]
+            )
+            dedup_key = (str(r["id_nut"]), handler_id, item_file, item_line)
+            if dedup_key in seen_route_keys:
+                continue
+            seen_route_keys.add(dedup_key)
+
+            owner_info = owners_by_handler.get(int(primary["handler_pk"])) if primary is not None else None
+            ctrl_or_mod = _derive_module_name(owner_info[1] if owner_info else None, item_file)
+
+            fw_raw = str(primary["loai_con"] or "").removeprefix("http.") if primary is not None else ""
+            framework = _FRAMEWORK_LABELS.get(fw_raw, fw_raw or "http")
+
+            if primary is not None:
+                middlewares, input_dto, output_dto = _collect_middlewares_and_dtos(
+                    conn,
+                    reader,
+                    int(primary["handler_pk"]),
+                    primary["handler_file"],
+                    primary["handler_line"],
+                    primary["handler_sig"],
+                    owner_info,
+                    keep_file,
+                )
+                tables_touched = _handler_reachable_tables(
+                    conn, reader, int(primary["handler_pk"]), tables_by_pk, keep_file
+                )
+                confidence = str(primary["muc_tin_cay"])
+            else:
+                middlewares, input_dto, output_dto, tables_touched = [], [], [], []
+                confidence = "INFERRED"
+
+            # Middleware gắn lúc khai báo route (Gin `Use`, Vapor `middlewares:`, ...) đứng trước middleware suy từ handler.
+            if declared:
+                middlewares = declared + [m for m in middlewares if m not in declared]
+
+            if fw_raw == "nestjs":
+                if nest_global_guards is None:
+                    nest_global_guards = _nest_global_guards(conn, reader, keep_file)
+                for guard in nest_global_guards:
+                    _add_unique_type(middlewares, f"{guard} (global)")
+
+            server_items.append({
+                "id": str(r["id_nut"]),
+                "handler_id": handler_id,
+                "method": r_method,
+                "path": r_path,
+                "route_key": r_key,
+                "framework": framework,
+                "handler": handler_obj,
+                "controller_or_module": ctrl_or_mod,
+                "middlewares": middlewares,
+                "input_dto": input_dto,
+                "output_dto": output_dto,
+                "tables_touched": tables_touched,
+                "clients": clients,
+                "confidence": confidence,
+                "file": item_file,
+                "line": item_line,
+                "revision": revision,
+            })
 
     m_filter = method.strip().upper() if method and method.strip() else None
     mod_filter = module.strip().lower() if module and module.strip() else None
@@ -741,6 +763,7 @@ def list_routes(
         "routes": filtered_routes[:safe_limit],
         "unmatched_client_calls": filtered_unmatched,
         "truncated": len(filtered_routes) > safe_limit,
+        "revision": revision,
         "stats": {
             "total_routes": len(filtered_routes),
             "matched_routes": matched_count,

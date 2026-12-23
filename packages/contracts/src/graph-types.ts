@@ -23,6 +23,8 @@ export interface GraphNode {
   community_id?: number | null
   /** Nhãn cộng đồng đã đồng bộ (AI/người dùng duyệt); null khi chưa có nhãn. */
   community_label?: string | null
+  /** Dòng khớp trong tệp test khi tra cứu qua text fallback (G003 / tests-for). */
+  match_line?: number | null
 }
 
 export interface Evidence {
@@ -796,6 +798,16 @@ export interface FlowSummary {
   truncated: boolean
 }
 
+export interface FlowCallSite {
+  order: number
+  line: number
+  col: number
+  start_byte: number
+  target_name: string
+  target_id?: string | null
+  control_label?: EdgeControlLabel | null
+}
+
 export interface FlowStep {
   order: number
   depth: number
@@ -804,6 +816,8 @@ export interface FlowStep {
   line: number | null
   display_label?: string
   caller_label?: string | null
+  /** Đường dẫn tệp của hàm gọi khi engine cung cấp trực tiếp. */
+  caller_file?: string | null
   /** Thứ tự lời gọi trong thân hàm gọi (W3.4); null khi engine không suy được. */
   call_order?: number | null
   /** Nhãn luồng điều khiển của lời gọi (W3.4). */
@@ -815,6 +829,16 @@ export interface FlowStep {
   /** Độ tin cậy của cạnh tạo bước (W3.4). */
   confidence?: 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS' | null
   confidence_score?: number | null
+  /** Danh sách vị trí gọi cụ thể trong thân hàm gọi (G003 / C02). */
+  call_sites?: FlowCallSite[]
+  /** `true` khi tệp nguồn trên đĩa lệch mã băm so với lần lập chỉ mục. */
+  revision_mismatch?: boolean
+}
+
+export interface TestsForResult {
+  node_id: string
+  tests: GraphNode[]
+  source: 'graph' | 'text_search' | 'none'
 }
 
 export type TopoOrderDirection = 'execution' | 'build'
@@ -992,7 +1016,13 @@ export interface Citation {
   symbolMatched?: boolean | null
   symbolLabel?: string | null
   symbolRange?: [number, number] | null
+  /** G003: SHA-256 hex của đoạn mã lúc xác minh ban đầu để phát hiện lệch dòng khi bấm. */
+  snippet_hash?: string | null
 }
+
+export type VerifyCitationClickResult =
+  | { ok: true }
+  | { ok: false; reason: 'revoked' | 'stale' | 'missing'; message: string }
 export interface CitationMetrics {
   /** Tỉ lệ trích dẫn hợp lệ trên tổng số trích dẫn trong câu trả lời (0..1). */
   precision: number

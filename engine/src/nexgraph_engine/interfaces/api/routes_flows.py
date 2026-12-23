@@ -31,7 +31,7 @@ def get_flows(
 @router.get("/flows/{flow_id}")
 def get_flow(project_id: str, flow_id: int, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
-        return model_payload(request, store, info, flow_json(store, flow_id))
+        return model_payload(request, store, info, flow_json(store, flow_id, root=info.path))
 
 
 @router.get("/tour")

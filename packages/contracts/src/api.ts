@@ -9,12 +9,12 @@ import type {
 } from './agent-types'
 import type {
   AiSettings,
-  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
+  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, Citation, CloneOptions, CodeSlice,
   DeadCodeReport, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImportCycles,
   PathsOptions, ProjectMap, DocSection, GraphNode, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
   NodeExplain, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
-  SourceAddOptions, SourceItem, VerificationReport, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
+  SourceAddOptions, SourceItem, TestsForResult, VerificationReport, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
 } from './graph-types'
 import type { IndexSources } from './graph-types'
 import type {
@@ -274,6 +274,7 @@ export interface NexGraphApi {
     section(projectId: string, nodeId: string): Promise<DocSection>
     paths(projectId: string, nodeIds: string[], opts?: PathsOptions): Promise<PathResult>
     impactOf(projectId: string, nodeId: string): Promise<NodeImpact>
+    testsFor(projectId: string, nodeId: string): Promise<TestsForResult>
     ask(projectId: string, question: string, opts?: AskOptions): Promise<AskResult>
     /** Tính lại cộng đồng (khối kiến trúc) trên đồ thị đã có. */
     recluster(projectId: string): Promise<{ communities: number }>
@@ -646,6 +647,11 @@ export interface NexGraphApi {
     checkpoints(projectId: string, taskId: string): Promise<AgentCheckpointInfo[]>
     rollback(projectId: string, taskId: string): Promise<AgentRollbackResult>
     editorState(projectId: string, states: AgentEditorState[]): Promise<void>
+    /** G003: xác minh trích dẫn tại thời điểm bấm (tồn tại, quyền truy cập AI và băm đoạn mã). */
+    verifyCitationClick?(
+      projectId: string,
+      citation: Pick<Citation, 'file' | 'start' | 'end' | 'snippet_hash'>
+    ): Promise<VerifyCitationClickResult>
     /** Thông báo hệ thống; bấm vào thì đưa cửa sổ lên. Renderer tự quyết định có gửi hay không (cửa sổ không focus, đúng cài đặt). Vắng ở host không có thông báo. */
     notify?(title: string, body: string): Promise<void>
     onEvent(cb: (projectId: string, e: AgentEvent) => void): () => void

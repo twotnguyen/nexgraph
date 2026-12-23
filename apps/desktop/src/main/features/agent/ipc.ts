@@ -19,6 +19,7 @@ import { nexGenerateText } from './nex/generate'
 import { createNexSession, nexAvailable } from './nex/runtime'
 import { NexSidecar, resolveNexBinary } from './nex/sidecar'
 import { notifyAgent } from './notify'
+import { verifyCitationClick } from './citations'
 import { detectProjectCommands } from './process-tools'
 import { AgentError, AgentService } from './session'
 import { nexComplete } from '../semantic/semantic-models'
@@ -772,5 +773,22 @@ export function registerAgentIpc(ctx: IpcContext): void {
     return agent.rollback(pid, taskId)
   }, 'owner')
   agentOn('agent:editor-state', (pid: string, states: AgentEditorState[]) => editorStates.update(pid, states))
+  agentOn('agent:verify-citation-click', async (pid: string, rawCitation: unknown) => {
+    await rootOf(pid)
+    if (!rawCitation || typeof rawCitation !== 'object' || Array.isArray(rawCitation)) {
+      throw new AgentError('bad_param', 'Trích dẫn không hợp lệ')
+    }
+    const c = rawCitation as Record<string, unknown>
+    const file = typeof c.file === 'string' ? c.file.trim() : ''
+    const start = typeof c.start === 'number' && Number.isSafeInteger(c.start) && c.start >= 1 ? c.start : 0
+    const end = typeof c.end === 'number' && Number.isSafeInteger(c.end) && c.end >= start ? c.end : 0
+    const snippet_hash = c.snippet_hash === undefined || c.snippet_hash === null
+      ? null
+      : (typeof c.snippet_hash === 'string' && /^[0-9a-f]{64}$/i.test(c.snippet_hash) ? c.snippet_hash : null)
+    if (!file || file.length > 2048 || start < 1 || end < start) {
+      throw new AgentError('bad_param', 'Trích dẫn không hợp lệ')
+    }
+    return verifyCitationClick(liveApi.forModel(), pid, { file, start, end, snippet_hash })
+  })
   onFrom('agent:notify', async (owner, title: string, body: string) => notifyAgent(BrowserWindow.fromWebContents(owner) ?? getWindow(), title, body))
 }

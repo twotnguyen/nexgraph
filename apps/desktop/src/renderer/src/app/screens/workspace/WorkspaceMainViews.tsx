@@ -38,6 +38,7 @@ import { ReportView } from '../../../features/report/ReportView'
 import { HistoryView, buildHistoryCsv, buildHistoryMarkdown, buildHistorySvg } from '../../../features/history/HistoryView'
 import { StudyView, buildStudyCsv, buildStudyMarkdown, buildStudySvg } from '../../../features/study/StudyView'
 import { FlowsView } from '../../../features/flows/FlowsView'
+import type { FlowReturnAnchor } from '../../../features/flows/FlowStepPanel'
 import { MapView } from '../../../features/map/MapView'
 import { PrsView } from '../../../features/prs/PrsView'
 import { getLocale } from '../../../shared/lib/locale'
@@ -61,6 +62,9 @@ interface WorkspaceMainViewsProps {
   archPattern?: ArchPattern | null
   archLayerId?: string | null
   flowId?: number
+  flowStepIndex?: number
+  flowSiteByStep?: Record<number, number>
+  flowReturnAnchor?: FlowReturnAnchor | null
   focus: string | null
   highlights: Record<string, HighlightKind>
   changes?: Changes | null
@@ -86,6 +90,10 @@ interface WorkspaceMainViewsProps {
   onArchContextChange: (parent: string | undefined) => void
   onArchLayerChange?: (layerId: string | null) => void
   onFlowContextChange: (flowId: number | undefined) => void
+  onFlowIdChange?: (flowId: number | null) => void
+  onFlowStepIndexChange?: (index: number) => void
+  onFlowSiteByStepChange?: (next: Record<number, number>) => void
+  onFlowReturnAnchorChange?: (anchor: FlowReturnAnchor | null) => void
   onOpenNode: (node: GraphNode) => void
   onOpenNodeId: (id: string) => void
   onOpenCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
@@ -366,7 +374,11 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         <LegacyViewFrame viewId="flows" title="Luồng xử lý" summary="Các luồng gọi hàm từ điểm vào đến tầng dữ liệu" projectId={p.projectId} confidence="INFERRED" metricKeys={['routes', 'functions', 'tests']} revision={p.revision}
           onAskNex={p.onAskNexView} onAskDraw={p.onAskDrawView} onPinReport={p.onPinReport}>
           <FlowsView projectId={p.projectId} revision={p.revision} initialFlowId={p.flowId} openRequest={p.openSeq}
-            onSelectedFlowChange={p.onFlowContextChange} onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
+            onSelectedFlowChange={p.onFlowContextChange} onSelectedFlowIdChange={p.onFlowIdChange}
+            selectedStepIndex={p.flowStepIndex} onSelectedStepChange={p.onFlowStepIndexChange}
+            selectedSiteByStep={p.flowSiteByStep} onSelectedSiteByStepChange={p.onFlowSiteByStepChange}
+            returnAnchor={p.flowReturnAnchor} onReturnAnchorChange={p.onFlowReturnAnchorChange}
+            onOpenCode={p.onOpenCode} onOpenNode={p.onOpenNodeId} />
         </LegacyViewFrame>
       )}
       {p.tab === 'database' && (

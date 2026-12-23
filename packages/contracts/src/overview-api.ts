@@ -38,6 +38,7 @@ export interface OverviewEntryPoint {
   detail?: string | null
   file: string | null
   line: number | null
+  revision?: string | null
 }
 
 /** Tệp trung tâm có độ liên kết cao nhất trong đồ thị. */
@@ -153,6 +154,7 @@ export interface ApiRouteTableTouch {
 /** Một endpoint HTTP được trích xuất từ mã nguồn backend/server. */
 export interface ApiRouteItem {
   id: string
+  handler_id?: string | null
   method: ApiHttpMethod | string
   path: string
   route_key: string
@@ -167,6 +169,7 @@ export interface ApiRouteItem {
   confidence: 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS'
   file: string | null
   line: number | null
+  revision?: string | null
 }
 
 /** Lời gọi HTTP từ client (frontend/mobile) chưa khớp được endpoint server nào trong kho. */
@@ -201,6 +204,7 @@ export interface ApiRoutesCatalog {
   modules?: string[]
   truncated?: boolean
   supported_frameworks?: string[]
+  revision?: string | null
   stats: ApiRoutesSummaryStats
 }
 

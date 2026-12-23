@@ -5,7 +5,7 @@ import type {
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImportCycles, PathsOptions, ProjectMap,
   DocSection, GraphNode, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
-  SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget,
+  SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
   AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
   VerificationReport, VerifyLspDiagnostic
 } from '@nexgraph/contracts/graph-types'
@@ -420,6 +420,9 @@ export class EngineApi {
   }
   impactOf(pid: string, nodeId: string): Promise<NodeImpact> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/impact?${new URLSearchParams({ node: nodeId })}`)
+  }
+  testsFor(pid: string, nodeId: string): Promise<TestsForResult> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/tests-for?${new URLSearchParams({ node_id: nodeId })}`)
   }
   ask(pid: string, question: string, o?: AskOptions): Promise<AskResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/ask`, { question, ...o })

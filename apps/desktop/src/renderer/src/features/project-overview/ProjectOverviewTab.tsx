@@ -743,6 +743,11 @@ export function ProjectOverviewTab({
                               {breakablePath(ep.file)}:{ep.line ?? 1}
                             </button>
                           )}
+                          {ep.revision && (
+                            <span className="po-lang-meta" title={ep.revision}>
+                              {ep.revision}
+                            </span>
+                          )}
                         </div>
                         <span className="po-row-badge">{ep.kind}</span>
                       </li>

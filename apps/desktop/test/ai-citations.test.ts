@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EngineApiError, type EngineApi } from '../src/main/platform/engine/api'
 import {
-  computeCitationMetrics, evaluateCitations, isAbstentionResponse, parseCitations, snapCitationsToSymbols, verifyCitations, verifySymbolRanges
+  computeCitationMetrics, evaluateCitations, isAbstentionResponse, parseCitations, refreshCitationHashes, snapCitationsToSymbols,
+  verifyCitationClick, verifyCitations, verifySymbolRanges
 } from '../src/main/features/agent/citations'
 import { NEXGRAPH_RULES } from '../src/main/features/agent/skill'
 
@@ -22,7 +23,7 @@ describe('citations', () => {
       return { file, start, end, text: 'x', language: null, stale: false }
     })
     expect(await verifyCitations({ code } as unknown as EngineApi, 'p1', 'Theo engine/src/nexgraph_engine/run.py:96-98 thì usage luôn 0.')).toEqual([
-      { raw: 'Theo engine/src/nexgraph_engine/run.py:96-98', file: 'engine/src/nexgraph_engine/run.py', start: 96, end: 98, valid: true, reason: null }])
+      { raw: 'Theo engine/src/nexgraph_engine/run.py:96-98', file: 'engine/src/nexgraph_engine/run.py', start: 96, end: 98, valid: true, reason: null, snippet_hash: expect.stringMatching(/^[0-9a-f]{64}$/) }])
     // Dạng có ngoặc không bị đếm hai lần; dạng Markdown link vẫn đọc được.
     expect(parseCitations('[[lib/a.dart:10–42]]')).toEqual([{ raw: '[[lib/a.dart:10–42]]', file: 'lib/a.dart', start: 10, end: 42 }])
     expect(parseCitations('[lib/a.dart:10-42](https://example.com/x)')).toEqual([{ raw: 'lib/a.dart:10-42', file: 'lib/a.dart', start: 10, end: 42 }])
@@ -78,7 +79,7 @@ describe('citations', () => {
       return { file, start, end, text: 'x', language: null, stale: false }
     })
     expect(await verifyCitations({ code } as unknown as EngineApi, 'p1', 'Xem flow app/service.py:1-2 ngay')).toEqual([
-      { raw: 'Xem flow app/service.py:1-2', file: 'flow app/service.py', start: 1, end: 2, valid: true, reason: null }])
+      { raw: 'Xem flow app/service.py:1-2', file: 'flow app/service.py', start: 1, end: 2, valid: true, reason: null, snippet_hash: expect.stringMatching(/^[0-9a-f]{64}$/) }])
     expect(code).toHaveBeenCalledWith('p1', 'flow app/service.py', 1, 2)
   })
 
@@ -92,7 +93,7 @@ describe('citations', () => {
     })
     // Bỏ dần từ đầu: "Theo nhu toi doc trong" là 5 từ trước đường dẫn, vẫn ra đúng tệp trong trần 10 lời gọi.
     const found = await verifyCitations({ code } as unknown as EngineApi, 'p1', 'Theo nhu toi doc trong flow app/service.py:4-7')
-    expect(found).toEqual([{ raw: 'Theo nhu toi doc trong flow app/service.py:4-7', file: 'flow app/service.py', start: 4, end: 7, valid: true, reason: null }])
+    expect(found).toEqual([{ raw: 'Theo nhu toi doc trong flow app/service.py:4-7', file: 'flow app/service.py', start: 4, end: 7, valid: true, reason: null, snippet_hash: expect.stringMatching(/^[0-9a-f]{64}$/) }])
     expect(code.mock.calls.length).toBe(6)
     // Tiền tố dài hơn trần: dừng đúng 10 lời gọi, trả chip khoá (không false chip) thay vì thử vô hạn.
     code.mockClear()
@@ -175,5 +176,109 @@ describe('citations', () => {
     const abstain = 'Không đủ bằng chứng trong mã nguồn hiện tại. Đã kiểm tra nút `AuthService` và tệp `src/auth.ts` nhưng chưa có hàm SSO.'
     expect(isAbstentionResponse(abstain)).toBe(true)
     expect(computeCitationMetrics(abstain, [])).toMatchObject({ precision: 1, recall: 1, totalClaims: 0, totalCitations: 0 })
+  })
+
+  it('G003 pilot: phát hiện thu hồi tệp hoặc lệch khoảng dòng giữa lúc nhận và lúc bấm trích dẫn', async () => {
+    let phase: 'receipt' | 'revoked' | 'shifted' = 'receipt'
+    const code = vi.fn(async (_p: string, file: string, start: number, end: number) => {
+      if (phase === 'revoked') throw new EngineApiError(404, 'file_not_found', 'revoked')
+      if (phase === 'shifted') {
+        // Tệp bị rút ngắn dưới khoảng 31-39 -> end < 39 bị coi là out_of_range
+        return { file, start, end: 34, text: 'trimmed', language: 'typescript', stale: true }
+      }
+      return { file, start, end, text: 'confirmPayment() {}', language: 'typescript', stale: false }
+    })
+    const locate = vi.fn(async (_p: string, file: string) => ({
+      node: {
+        id: 'orders.controller.ts::confirmPayment#method',
+        kind: 'method' as const,
+        label: 'confirmPayment',
+        qualified_name: `${file}:confirmPayment`,
+        language: 'typescript',
+        file,
+        line_start: phase === 'shifted' ? 40 : 31,
+        line_end: phase === 'shifted' ? 48 : 39,
+        is_test: false,
+        origin: 'ast',
+        signature: null,
+        community: null
+      }
+    }))
+
+    const text = 'Route thanh toán gọi `confirmPayment` ở [[src/apps/orders/orders.controller.ts:31-39]].'
+    const atReceipt = await evaluateCitations({ code, locate }, 'p1', text)
+    expect(atReceipt.citations[0]).toMatchObject({ valid: true, reason: null, symbolMatched: true })
+
+    phase = 'revoked'
+    const atRevokedClick = await evaluateCitations({ code, locate }, 'p1', text)
+    expect(atRevokedClick.citations[0]).toMatchObject({ valid: false, reason: 'file_not_found' })
+
+    phase = 'shifted'
+    const atShiftedClick = await evaluateCitations({ code, locate }, 'p1', text)
+    expect(atShiftedClick.citations[0]).toMatchObject({ valid: false, reason: 'out_of_range' })
+  })
+
+  it('G003: verifyCitationClick chặn khi thu hồi quyền (forModel 403), đổi nội dung (stale hash) hoặc mất tệp', async () => {
+    let snippetText = 'async confirmPayment(id: string) { return this.ordersService.confirmPayment(id); }'
+    let mode: 'ok' | 'revoked' | 'missing' | 'short' = 'ok'
+    const modelCode = vi.fn(async (_p: string, file: string, start: number, end: number) => {
+      if (mode === 'revoked') throw new EngineApiError(403, 'protected_source', 'Nguồn bị loại khỏi phạm vi AI')
+      if (mode === 'missing') throw new EngineApiError(404, 'file_not_found', 'Không tìm thấy tệp')
+      if (mode === 'short') return { file, start, end: 34, text: 'short', language: 'typescript', stale: true }
+      return { file, start, end, text: snippetText, language: 'typescript', stale: false }
+    })
+    const forModel = vi.fn(() => ({ code: modelCode }))
+    const api = { code: vi.fn(), forModel }
+
+    const verified = await verifyCitations({ code: modelCode } as unknown as EngineApi, 'p1', '[[src/apps/orders/orders.controller.ts:31-39]]')
+    const citation = verified[0]
+    expect(citation.snippet_hash).toMatch(/^[0-9a-f]{64}$/)
+
+    expect(await verifyCitationClick(api, 'p1', citation)).toEqual({ ok: true })
+    expect(forModel).toHaveBeenCalled()
+
+    // Sửa nội dung trên đĩa mà vẫn giữ số dòng -> phát hiện stale qua snippet_hash
+    snippetText = 'async confirmPayment(id: string) { return null; }'
+    expect(await verifyCitationClick(api, 'p1', citation)).toMatchObject({ ok: false, reason: 'stale' })
+
+    // Cắt ngắn dòng -> stale
+    mode = 'short'
+    expect(await verifyCitationClick(api, 'p1', citation)).toMatchObject({ ok: false, reason: 'stale' })
+
+    // Thu hồi khỏi phạm vi AI -> revoked
+    mode = 'revoked'
+    expect(await verifyCitationClick(api, 'p1', citation)).toMatchObject({ ok: false, reason: 'revoked' })
+
+    // Mất tệp -> missing
+    mode = 'missing'
+    expect(await verifyCitationClick(api, 'p1', citation)).toMatchObject({ ok: false, reason: 'missing' })
+
+    // Lỗi bất ngờ (500/ECONNREFUSED/timeout) -> ném lại thay vì ngụy trang thành missing
+    const serverErr = new EngineApiError(500, 'internal', 'Lỗi engine nội bộ')
+    modelCode.mockRejectedValueOnce(serverErr)
+    await expect(verifyCitationClick(api, 'p1', citation)).rejects.toBe(serverErr)
+  })
+
+  it('G003: snapCitationsToSymbols xoá snippet_hash khi nắn dòng và refreshCitationHashes băm lại theo khoảng mới', async () => {
+    const code = vi.fn(async (_p: string, file: string, start: number, end: number) => ({
+      file,
+      start,
+      end,
+      text: `lines:${start}-${end}`,
+      language: 'typescript',
+      stale: false
+    }))
+    const initial = await verifyCitations({ code } as unknown as EngineApi, 'p1', '[[src/a.ts:10-45]]')
+    const oldHash = initial[0].snippet_hash
+    expect(oldHash).toMatch(/^[0-9a-f]{64}$/)
+
+    const snapped = snapCitationsToSymbols([{ ...initial[0], symbolMatched: false, symbolLabel: 'pay', symbolRange: [10, 30] }])
+    expect(snapped[0]).toMatchObject({ start: 10, end: 30, snippet_hash: null })
+
+    const refreshed = await refreshCitationHashes({ code }, 'p1', snapped)
+    expect(code).toHaveBeenLastCalledWith('p1', 'src/a.ts', 10, 30)
+    expect(refreshed[0].snippet_hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(refreshed[0].snippet_hash).not.toBe(oldHash)
+    expect(await verifyCitationClick({ code }, 'p1', refreshed[0])).toEqual({ ok: true })
   })
 })

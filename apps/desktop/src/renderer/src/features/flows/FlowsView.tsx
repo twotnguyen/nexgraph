@@ -9,7 +9,7 @@ import { msgText, type Message } from '../../shared/lib/messages'
 import { GraphCanvas } from '../graph/GraphCanvas'
 import { FlowList } from './FlowList'
 import { FlowPlayer } from './FlowPlayer'
-import { FlowStepPanel } from './FlowStepPanel'
+import { FlowStepPanel, type FlowReturnAnchor } from './FlowStepPanel'
 
 type OrderedStep = FlowStep & {
   call_order?: number | null
@@ -23,12 +23,19 @@ type OrderedStep = FlowStep & {
 interface Props {
   projectId: string
   revision?: number
-  onOpenCode: (file: string, line: number, lineEnd?: number) => void
+  onOpenCode: (file: string, line: number, lineEnd?: number, column?: number) => void
   onOpenNode: (nodeId: string) => void
   initialFlowId?: number
   /** Đổi mỗi lần nơi khác yêu cầu mở luồng, để mở lại cùng `initialFlowId` vẫn chọn lại nó. */
   openRequest?: number
   onSelectedFlowChange?: (id?: number) => void
+  onSelectedFlowIdChange?: (id: number | null) => void
+  selectedStepIndex?: number
+  onSelectedStepChange?: (index: number) => void
+  selectedSiteByStep?: Record<number, number>
+  onSelectedSiteByStepChange?: (next: Record<number, number>) => void
+  returnAnchor?: FlowReturnAnchor | null
+  onReturnAnchorChange?: (anchor: FlowReturnAnchor | null) => void
 }
 
 const formatFlowEdgeLabel = (step: OrderedStep, baseType: string): string => {
@@ -40,14 +47,40 @@ const formatFlowEdgeLabel = (step: OrderedStep, baseType: string): string => {
   return parts.join(' · ')
 }
 
-export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, initialFlowId, openRequest, onSelectedFlowChange }: Props) {
+export function FlowsView({
+  projectId,
+  revision = 0,
+  onOpenCode,
+  onOpenNode,
+  initialFlowId,
+  openRequest,
+  onSelectedFlowChange,
+  onSelectedFlowIdChange,
+  selectedStepIndex,
+  onSelectedStepChange,
+  selectedSiteByStep,
+  onSelectedSiteByStepChange,
+  returnAnchor,
+  onReturnAnchorChange
+}: Props) {
   const [list, setList] = useState<FlowListType>({ flows: [], total: 0, truncated: false })
   const [page, setPage] = useState<{ key: string; offset: number } | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(initialFlowId ?? null)
   const [detail, setDetail] = useState<FlowDetail | null>(null)
-  const [stepIndex, setStepIndex] = useState(0)
+  const [internalStepIndex, setInternalStepIndex] = useState(selectedStepIndex ?? 0)
   const [codeSlice, setCodeSlice] = useState<string | null>(null)
+  const [codeError, setCodeError] = useState<Message | null>(null)
   const [codeTruncated, setCodeTruncated] = useState(false)
+  const stepIndex = selectedStepIndex !== undefined ? selectedStepIndex : internalStepIndex
+  const updateStepIndex = useCallback((next: number) => {
+    if (selectedStepIndex === undefined) setInternalStepIndex(next)
+    onSelectedStepChange?.(next)
+  }, [selectedStepIndex, onSelectedStepChange])
+  const lastLoadedFlowRef = useRef<{ projectId: string; flowId: number } | null>(null)
+  const selectedStepRef = useRef(selectedStepIndex)
+  selectedStepRef.current = selectedStepIndex
+  const updateStepRef = useRef(updateStepIndex)
+  updateStepRef.current = updateStepIndex
   const [query, setQuery] = useState('')
   const filter = useDebounced(query.trim(), 180)
   const [kind, setKind] = useState<FlowKind | undefined>(undefined)
@@ -58,6 +91,8 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
   const [listRetry, setListRetry] = useState(0)
   const [detailRetry, setDetailRetry] = useState(0)
   const listRequest = useRef(0)
+  const detailRequest = useRef(0)
+  const codeRequest = useRef(0)
   const loadingMore = useRef(false)
   const listKey = JSON.stringify([projectId, revision, filter, kind])
   const offset = page?.key === listKey ? page.offset : 0
@@ -113,6 +148,7 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
   useEffect(() => {
     void revision
     void detailRetry
+    const req = ++detailRequest.current
     setDetail(null)
     setCodeSlice(null)
     setDetailError(null)
@@ -124,25 +160,37 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
     ;(async () => {
       try {
         const d = await window.nexgraph.graph.flow(projectId, selectedId)
-        if (!alive) return
+        if (!alive || req !== detailRequest.current) return
         setDetail(d)
-        setStepIndex(0)
+        const prev = lastLoadedFlowRef.current
+        const isSameFlow = prev?.projectId === projectId && prev?.flowId === d.flow.id
+        lastLoadedFlowRef.current = { projectId, flowId: d.flow.id }
+        if (selectedStepRef.current !== undefined) {
+          if (selectedStepRef.current < 0 || selectedStepRef.current >= d.steps.length) {
+            updateStepRef.current(0)
+          }
+        } else if (!isSameFlow) {
+          updateStepRef.current(0)
+        }
       } catch (err) {
-        if (alive) setDetailError(errorMsg(err))
+        if (alive && req === detailRequest.current) setDetailError(errorMsg(err))
       } finally {
-        if (alive) setDetailLoading(false)
+        if (alive && req === detailRequest.current) setDetailLoading(false)
       }
     })()
     return () => {
       alive = false
+      detailRequest.current += 1
     }
   }, [projectId, selectedId, revision, detailRetry])
 
-  // Tải đoạn mã khi chuyển bước
+  // Tải đoạn mã khi chuyển bước (chặn phản hồi cũ khi bấm bước nhanh)
   useEffect(() => {
+    const req = ++codeRequest.current
     const step = detail?.steps[stepIndex]
     const node = step?.node
     setCodeSlice(null)
+    setCodeError(null)
     setCodeTruncated(false)
     if (!node?.file || node.line_start == null) {
       return
@@ -156,7 +204,7 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
     ;(async () => {
       try {
         const slice = await window.nexgraph.graph.code(projectId, file, start, end)
-        if (!alive) return
+        if (!alive || req !== codeRequest.current) return
         // Loại các dòng trống / dấu ngoặc đóng thừa (`}`, `);`) từ hàm liền trước ở vùng đệm trên `line_start`.
         const lines = slice.text.split('\n')
         let trim = 0
@@ -165,12 +213,16 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
         }
         setCodeSlice(lines.slice(trim).join('\n'))
         setCodeTruncated(slice.truncated === true)
-      } catch {
-        if (alive) setCodeSlice(null)
+      } catch (err) {
+        if (alive && req === codeRequest.current) {
+          setCodeSlice(null)
+          setCodeError(errorMsg(err))
+        }
       }
     })()
     return () => {
       alive = false
+      codeRequest.current += 1
     }
   }, [projectId, detail, stepIndex])
 
@@ -241,8 +293,12 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
   }, [detail, stepIndex])
 
   const handleSelectFlow = useCallback((id: number) => {
-    setSelectedId(id)
-  }, [])
+    if (id !== selectedId) {
+      setSelectedId(id)
+      updateStepIndex(0)
+      onSelectedFlowIdChange?.(id)
+    }
+  }, [selectedId, updateStepIndex, onSelectedFlowIdChange])
 
   const loadMore = useCallback(() => {
     if (!list.truncated || loadingMore.current || listLoading) return
@@ -285,7 +341,7 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
                 focusNodeId={detail.steps[stepIndex]?.node.id}
                 onSelect={(n) => {
                   const idx = detail.steps.findIndex((s) => s.node.id === n.id)
-                  if (idx >= 0) setStepIndex(idx)
+                  if (idx >= 0) updateStepIndex(idx)
                 }}
                 overlay={overlay}
                 highlights={highlights}
@@ -295,7 +351,7 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
             <FlowPlayer
               count={detail.steps.length}
               index={stepIndex}
-              onChange={setStepIndex}
+              onChange={updateStepIndex}
               rationale={stepRationale}
             />
           </>
@@ -304,13 +360,20 @@ export function FlowsView({ projectId, revision = 0, onOpenCode, onOpenNode, ini
 
       {detail && (
         <FlowStepPanel
+          projectId={projectId}
+          flowId={detail.flow.id}
           steps={detail.steps}
           currentIndex={stepIndex}
-          onSelectStep={setStepIndex}
+          onSelectStep={updateStepIndex}
           onOpenCode={onOpenCode}
           onOpenNode={onOpenNode}
           codeSlice={codeSlice}
+          codeError={codeError ? msgText(codeError) : null}
           codeTruncated={codeTruncated}
+          selectedSiteByStep={selectedSiteByStep}
+          onSelectedSiteByStepChange={onSelectedSiteByStepChange}
+          returnAnchor={returnAnchor}
+          onReturnAnchorChange={onReturnAnchorChange}
         />
       )}
     </div>

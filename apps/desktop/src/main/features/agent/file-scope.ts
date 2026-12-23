@@ -3,14 +3,14 @@ import { readdir } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import ignore, { type Ignore } from 'ignore'
-import { readProjectFileBytes, resolveInside } from '../../platform/project-fs'
+import { FsError, readProjectFileBytes, resolveInside } from '../../platform/project-fs'
 import { toProjectRelative } from './approval'
 
 const DEFAULT_SKIP_DIRS = new Set(['build', '.dart_tool', 'node_modules'])
 const MAX_ENTRIES = 20_000
 const MAX_IGNORE_BYTES = 1024 * 1024
 const posix = (path: string) => path.split(sep).join('/')
-const blocked = () => new Error('Đường dẫn không khả dụng theo phạm vi truy cập của AI')
+const blocked = () => new FsError('protected_path', 'Đường dẫn không khả dụng theo phạm vi truy cập của AI')
 
 export type ScopedEntry = {
   absolute: string

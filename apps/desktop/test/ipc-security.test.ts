@@ -420,4 +420,15 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(h.engineStatus).toHaveBeenCalledOnce()
     expect(h.engineRestart).toHaveBeenCalledOnce()
   })
+
+  it('agent:verify-citation-click từ chối sender lạ, project lạ và citation sai kiểu', async () => {
+    expect(await invokeAs({}, 'agent:verify-citation-click', 'p1', { file: 'a.ts', start: 1, end: 2 }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:verify-citation-click', 'nope', { file: 'a.ts', start: 1, end: 2 }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    for (const bad of [null, [], { file: '', start: 1, end: 2 }, { file: 'a.ts', start: 0, end: 2 }, { file: 'a.ts', start: 5, end: 2 }]) {
+      expect(await invokeAs(appEvent, 'agent:verify-citation-click', 'p1', bad))
+        .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    }
+  })
 })

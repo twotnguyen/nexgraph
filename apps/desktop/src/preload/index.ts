@@ -90,6 +90,7 @@ const api: NexGraphApi = {
     section: (pid, nodeId) => call('graph:section', pid, nodeId),
     paths: (pid, nodeIds, opts) => call('graph:paths', pid, nodeIds, opts),
     impactOf: (pid, nodeId) => call('graph:impact-of', pid, nodeId),
+    testsFor: (pid, nodeId) => call('graph:tests-for', pid, nodeId),
     ask: (pid, question, opts) => call('graph:ask', pid, question, opts),
     recluster: (pid) => call('graph:recluster', pid),
     flows: (pid, opts) => call('graph:flows', pid, opts),
@@ -363,6 +364,7 @@ const api: NexGraphApi = {
     checkpoints: (pid, taskId) => call('agent:checkpoints', pid, taskId),
     rollback: (pid, taskId) => call('agent:rollback', pid, taskId),
     editorState: (pid, states) => call('agent:editor-state', pid, states),
+    verifyCitationClick: (pid, citation) => call('agent:verify-citation-click', pid, citation),
     notify: (title, body) => call('agent:notify', title, body),
     onEvent: (cb) => subscribe<{ projectId: string; event: AgentEvent }>('agent:event', (v) => cb(v.projectId, v.event))
   },

@@ -1,7 +1,9 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { tr, vi } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
+import { msgText } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
 import { CitationText } from '../chat/CitationText'
 import { AnswerRating } from './AnswerRating'
@@ -66,12 +68,48 @@ export function AgentMessageList({
 }: AgentMessageListProps) {
   const [pinningKey, setPinningKey] = useState<string | null>(null)
   const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => new Set())
+  const [citationWarning, setCitationWarning] = useState<string | null>(null)
+  const citationClickReq = useRef(0)
+  const activeContextRef = useRef(`${projectId}\0${sessionId ?? ''}`)
+  activeContextRef.current = `${projectId}\0${sessionId ?? ''}`
 
   useEffect(() => {
     void projectId
     void sessionId
+    citationClickReq.current += 1
     setPinnedKeys(new Set())
+    setCitationWarning(null)
   }, [projectId, sessionId])
+
+  const handleCitationOpen = async (citations: Citation[], file: string, start: number, end: number) => {
+    const verifyFn = typeof window !== 'undefined' ? window.nexgraph?.agent?.verifyCitationClick : undefined
+    if (!projectId || typeof verifyFn !== 'function') {
+      setCitationWarning(null)
+      onOpenCode(file, start, end)
+      return
+    }
+    const reqId = ++citationClickReq.current
+    const expectedContext = activeContextRef.current
+    const matched = citations.find((c) => c.valid && c.file === file && c.start === start && c.end === end)
+    try {
+      const res = await verifyFn(projectId, {
+        file,
+        start,
+        end,
+        snippet_hash: matched?.snippet_hash ?? null
+      })
+      if (reqId !== citationClickReq.current || activeContextRef.current !== expectedContext) return
+      if (!res.ok) {
+        setCitationWarning(res.message)
+        return
+      }
+      setCitationWarning(null)
+      onOpenCode(file, start, end)
+    } catch (err) {
+      if (reqId !== citationClickReq.current || activeContextRef.current !== expectedContext) return
+      setCitationWarning(msgText(errorMsg(err)))
+    }
+  }
 
   const handlePinDiagram = async (key: string, req: PinDiagramRequest) => {
     if (!onPinDiagram || pinningKey === key) return
@@ -150,7 +188,11 @@ export function AgentMessageList({
               )}
             </>
           ) : (
-            <CitationText text={m.content} citations={m.citations} onOpen={onOpenCode} />
+            <CitationText
+              text={m.content}
+              citations={m.citations}
+              onOpen={(file, start, end) => { void handleCitationOpen(m.citations, file, start, end) }}
+            />
           )}
           {!m.error && onPinDiagram && (() => {
             const diagrams = extractMermaidDiagrams(m.content)
@@ -217,6 +259,11 @@ export function AgentMessageList({
           )}
         </div>
       ))}
+      {citationWarning && (
+        <div role="alert" className="ai error agent-citation-warning">
+          <span className="error-text">{citationWarning}</span>
+        </div>
+      )}
       {busy && draft && (
         <div className="ai">
           <CitationText text={draft} citations={NO_CITATIONS} onOpen={onOpenCode} />

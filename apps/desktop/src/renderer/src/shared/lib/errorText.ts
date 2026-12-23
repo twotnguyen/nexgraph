@@ -235,6 +235,7 @@ export const codeErrors: Record<string, string> = {
   oauth_storage: 'Không mở được kho đăng nhập OAuth hoặc chưa di trú xong thông tin đăng nhập cũ.',
   outside_project: 'Đường dẫn nằm ngoài dự án và thư mục xuất.',
   protected_path: 'Đường dẫn được bảo vệ, không ghi được.',
+  protected_source: 'Đường dẫn không khả dụng theo phạm vi truy cập của AI',
   stale_hunk: 'Tệp đã thay đổi. Hãy làm mới và thử lại.',
   tasks_read_failed: 'Không thể đọc tệp cấu hình tác vụ.',
   terminal_spawn: 'Không mở được chương trình trong terminal.',
