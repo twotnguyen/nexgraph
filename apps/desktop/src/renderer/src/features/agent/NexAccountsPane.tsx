@@ -10,7 +10,6 @@ import './nex-accounts.css'
 const NAMES: Record<string, string> = {
   openai: 'OpenAI / ChatGPT',
   anthropic: 'Anthropic / Claude',
-  'claude-agent': 'Claude (Claude Code)',
   'github-copilot': 'GitHub Copilot',
   opencode: 'OpenCode Console',
   'opencode-go': 'OpenCode Go',

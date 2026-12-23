@@ -16,7 +16,8 @@ if (log) appendFileSync(log, 'launch\\n')
 if (process.env.FAKE_NEX_DUMP) writeFileSync(process.env.FAKE_NEX_DUMP, JSON.stringify({
   home: process.env.HOME, configDir: process.env.OPENCODE_CONFIG_DIR,
   hasPassword: !!process.env.OPENCODE_SERVER_PASSWORD, leaked: process.env.OPENAI_API_KEY ?? null,
-  providerKey: process.env.NEXGRAPH_NEX_PROVIDER_API_KEY ?? null
+  providerKey: process.env.NEXGRAPH_NEX_PROVIDER_API_KEY ?? null,
+  disableModelsFetch: process.env.OPENCODE_DISABLE_MODELS_FETCH ?? null
 }))
 const mode = process.env.FAKE_NEX_MODE || 'stay'
 const server = createServer((req, res) => {
@@ -131,7 +132,7 @@ describe('NexSidecar', () => {
       bin, dataDir: join(dir, 'nex'), projectKey: 'p1', cwd: root, config: () => config(root),
       spawnImpl,
       env: { FAKE_NEX_DUMP: dump, NEXGRAPH_NEX_PROVIDER_API_KEY: 'sk-provider-sentinel' },
-      envSource: { ...process.env, OPENAI_API_KEY: 'sk-parent-must-not-leak' }
+      envSource: { ...process.env, OPENAI_API_KEY: 'sk-parent-must-not-leak', OPENCODE_DISABLE_MODELS_FETCH: '1' }
     })
     const ready = await sidecar.start()
     expect(ready.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
@@ -142,6 +143,7 @@ describe('NexSidecar', () => {
     expect(env.hasPassword).toBe(true)
     expect(env.leaked).toBeNull()
     expect(env.providerKey).toBe('sk-provider-sentinel')
+    expect(env.disableModelsFetch).toBeNull()
     // Cấu hình trên đĩa đúng v2 và không chứa key provider.
     const written = JSON.parse(readFileSync(join(dir, 'nex', 'p1', 'home', '.config', 'opencode', 'opencode.json'), 'utf8')) as Record<string, unknown>
     expect(written).toHaveProperty('mcp.servers.nexgraph')

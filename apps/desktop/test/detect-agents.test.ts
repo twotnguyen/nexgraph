@@ -108,7 +108,7 @@ describe('detectAgents — dò agent đã cài', () => {
     mkdirSync(home, { recursive: true })
     const outside = join(root, 'outside-claude')
     mkdirSync(outside, { recursive: true })
-    symlinkSync(outside, join(home, '.claude'))
+    symlinkSync(outside, join(home, '.claude'), process.platform === 'win32' ? 'junction' : 'dir')
     const list = await detectAgents({ ...base(), homeDir: home, env: { PATH: join(root, 'empty-bin') }, platform: 'darwin', refresh: true })
     const claude = list.find((item) => item.id === 'claude')!
     expect(claude.installed).toBe(false)

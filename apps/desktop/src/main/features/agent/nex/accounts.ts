@@ -11,7 +11,7 @@ import type {
  * Đã bổ sung `opencode-go` và `ollama` (hợp nhất từ `GET /api/model` khi plugin local gỡ `ollama` khỏi `/api/integration`).
  */
 export const NEX_ACCOUNT_INTEGRATIONS = [
-  'openai', 'anthropic', 'claude-agent', 'github-copilot', 'opencode', 'opencode-go', 'google', 'xai', 'openrouter', 'ollama', 'lmstudio'
+  'openai', 'anthropic', 'github-copilot', 'opencode', 'opencode-go', 'google', 'xai', 'openrouter', 'ollama', 'lmstudio'
 ] as const
 
 /**
@@ -20,7 +20,7 @@ export const NEX_ACCOUNT_INTEGRATIONS = [
  */
 export const NEX_AUTH_HOSTS = [
   'auth.openai.com', 'chatgpt.com', 'github.com', 'gitlab.com', 'opencode.ai',
-  'accounts.google.com', 'console.anthropic.com', 'claude.ai', 'x.ai', 'accounts.x.ai', 'openrouter.ai'
+  'accounts.google.com', 'console.anthropic.com', 'x.ai', 'accounts.x.ai', 'openrouter.ai'
 ] as const
 
 const coded = (code: string, message: string): Error => Object.assign(new Error(message), { name: 'AgentError', code })
@@ -278,12 +278,18 @@ export class NexAccountManager {
     }
   }
 
-  selected(): { provider: string; id: string } | null {
+  private rawSelected(): { provider: string; id: string } | null {
     const prefs = readJson(this.o.prefsFile)
     const value = prefs.nexSelectedModel ?? prefs.aiSelectedModel
     if (!value || typeof value !== 'object') return null
     const { provider, id } = value as { provider?: unknown; id?: unknown }
     return typeof provider === 'string' && typeof id === 'string' ? { provider, id } : null
+  }
+
+  selected(): { provider: string; id: string } | null {
+    const sel = this.rawSelected()
+    if (!sel || sel.provider === 'claude-agent') return null
+    return sel
   }
 
   /** Lưu lựa chọn model mặc định (đồng bộ cả `nexSelectedModel` và `aiSelectedModel`). */
@@ -302,8 +308,11 @@ export class NexAccountManager {
   /** Chọn hoặc bỏ chọn (`id === ''`) model của một integration. */
   async selectModel(provider: string, id: string): Promise<void> {
     if (id === '') {
-      if (this.selected()?.provider === provider) this.saveSelection(null)
+      if (this.rawSelected()?.provider === provider) this.saveSelection(null)
       return
+    }
+    if (!(NEX_ACCOUNT_INTEGRATIONS as readonly string[]).includes(provider)) {
+      throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
     }
     const client = await this.client()
     const models = await client.models()
@@ -317,6 +326,9 @@ export class NexAccountManager {
    * host. `key`: không gửi key qua sidecar — renderer nhập key vào kho bí mật của app (`safeStorage`).
    */
   async startAuth(integrationId: string, methodId: string, answers?: Record<string, unknown>): Promise<NexAuthStartView> {
+    if (!(NEX_ACCOUNT_INTEGRATIONS as readonly string[]).includes(integrationId)) {
+      throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
+    }
     const client = await this.client()
     const integration = (await client.integrations()).find((item) => item.id === integrationId)
     if (!integration) throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
@@ -364,11 +376,17 @@ export class NexAccountManager {
 
   /** Hoàn tất luồng OAuth thủ công (`paste: true`, ví dụ `chatgpt-token-sharing`). */
   async completeOAuth(integrationId: string, attemptId: string, code?: string): Promise<void> {
+    if (!(NEX_ACCOUNT_INTEGRATIONS as readonly string[]).includes(integrationId)) {
+      throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
+    }
     const client = await this.client()
     await client.completeOAuth(integrationId, attemptId, code)
   }
 
   async authStatus(kind: 'oauth' | 'command', integrationId: string, attemptId: string): Promise<NexAuthStatusView> {
+    if (!(NEX_ACCOUNT_INTEGRATIONS as readonly string[]).includes(integrationId)) {
+      throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
+    }
     const client = await this.client()
     const state: NexAttemptState = kind === 'command'
       ? await client.commandStatus(integrationId, attemptId)
@@ -379,6 +397,9 @@ export class NexAccountManager {
   }
 
   async cancelAuth(kind: 'oauth' | 'command', integrationId: string, attemptId: string): Promise<void> {
+    if (!(NEX_ACCOUNT_INTEGRATIONS as readonly string[]).includes(integrationId)) {
+      throw coded('bad_param', 'Không có nhà cung cấp này trong runtime Nex')
+    }
     const client = await this.client()
     if (kind === 'command') await client.cancelCommand(integrationId, attemptId)
     else await client.cancelOAuth(integrationId, attemptId)
@@ -394,7 +415,7 @@ export class NexAccountManager {
       const credentials = integration.connections.filter(isCredential)
       for (const connection of credentials) await client.removeCredential(String(connection.id))
     }
-    if (this.selected()?.provider === integrationId) this.saveSelection(null)
+    if (this.rawSelected()?.provider === integrationId) this.saveSelection(null)
   }
 
   /** Sidecar khởi động lại (mật khẩu/cổng mới): bỏ client cũ, lần gọi sau nối lại. */

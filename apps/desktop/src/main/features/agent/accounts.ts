@@ -234,7 +234,8 @@ export const CUSTOM_MODEL_SPEC = (id: string, limits?: { contextWindow?: number;
 
 const OLLAMA_ID = 'ollama-local'
 const OLLAMA_DEFAULT = 'http://127.0.0.1:11434/v1'
-const BLOCKED_OAUTH = new Set(['anthropic'])
+const BLOCKED_INTEGRATIONS = new Set(['claude-agent'])
+const BLOCKED_OAUTH = new Set(['anthropic', 'claude-agent'])
 const PREFERRED_FREE_MODELS = ['big-pickle', 'deepseek-v4.1-flash-free', 'muse-spark-1.3-contributor-free', 'mimo-v2.6-flash-free']
 const finitePositive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
 
@@ -684,7 +685,9 @@ export class AccountService {
     const s = prefs.nexSelectedModel ?? prefs.aiSelectedModel
     if (!s || typeof s !== 'object') return null
     const { provider, id } = s as { provider?: unknown; id?: unknown }
-    return typeof provider === 'string' && typeof id === 'string' ? { provider, id } : null
+    if (typeof provider !== 'string' || typeof id !== 'string') return null
+    if (BLOCKED_INTEGRATIONS.has(provider)) return null
+    return { provider, id }
   }
 
   getSelectedModel(): { provider: string; id: string } | null {
@@ -697,6 +700,7 @@ export class AccountService {
   }
 
   private resolveAgentModel(provider: string, id: string): AgentModel | undefined {
+    if (BLOCKED_INTEGRATIONS.has(provider)) return undefined
     const custom = this.safeCustoms.get(provider)
     if (custom) {
       if (custom.model !== id) return undefined
@@ -871,6 +875,7 @@ export class AccountService {
   }
 
   private hasProvider(providerId: string): boolean {
+    if (BLOCKED_INTEGRATIONS.has(providerId)) return false
     return this.safeCustoms.has(providerId) || BUILTIN_BY_ID.has(providerId)
       || this.nexIntegrations.some((i) => i.id === providerId)
   }
@@ -1006,6 +1011,7 @@ export class AccountService {
       })
     }
     for (const m of this.nexModels) {
+      if (BLOCKED_INTEGRATIONS.has(m.providerID)) continue
       if (BLOCKED_OAUTH.has(m.providerID) && this.isUsingOAuth(m.providerID)) continue
       const key = `${m.providerID}\0${m.id}`
       if (seen.has(key)) continue
@@ -1032,6 +1038,7 @@ export class AccountService {
   }
 
   selectModel(provider: string, id: string): void {
+    if (BLOCKED_INTEGRATIONS.has(provider)) throw new AgentError('bad_param', 'Không có model này')
     const custom = this.safeCustoms.get(provider)
     const valid = custom ? custom.model === id
       : this.nexModels.some((m) => m.providerID === provider && m.id === id)
@@ -1257,6 +1264,7 @@ export class AccountService {
   async getConsentTarget(): Promise<AiConsentTarget | null> {
     const sel = await this.ensureSelectionReady()
     if (!sel) return null
+    if (BLOCKED_INTEGRATIONS.has(sel.provider)) return null
     const model = this.resolveAgentModel(sel.provider, sel.id)
     if (!model) return null
     if (BLOCKED_OAUTH.has(model.provider) && this.isUsingOAuth(model.provider)) {

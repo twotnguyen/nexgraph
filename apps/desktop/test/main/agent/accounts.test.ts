@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccountService, type AccountNexBackend } from '../../../src/main/features/agent/accounts'
 import type { NexAttemptState, NexIntegration, NexModelEntry, NexOAuthAttempt } from '../../../src/main/features/agent/nex/client'
 import type { NexProvider } from '../../../src/main/features/agent/nex/config'
-import { NEX_FREE_ACCOUNT_ID, NEX_FREE_ENDPOINT } from '../../../src/main/features/agent/nex/destination'
+import { NEX_FREE_ACCOUNT_ID, NEX_FREE_ENDPOINT, nexDestination } from '../../../src/main/features/agent/nex/destination'
 import type { NexGenerateRequest, NexGenerateResult } from '../../../src/main/features/agent/nex/generate'
 import { SecretStore, type SecretBox } from '../../../src/main/platform/settings'
 
@@ -491,6 +491,49 @@ describe('AccountService (Nex / OpenCode 2.4.1 — R2c)', () => {
     const { svc } = await make({ nex: backend })
     await expect(svc.loginOAuth('anthropic')).rejects.toMatchObject({ code: 'bad_param' })
     expect((await svc.listProviders()).find((p) => p.id === 'anthropic')?.oauth).toBe(false)
+  })
+
+  it('[P0-13] lọc và chặn hoàn toàn claude-agent ở mọi entrypoint dù sidecar có trả về', async () => {
+    const { state, backend } = makeFakeNex()
+    state.integrations.push({
+      id: 'claude-agent',
+      name: 'Claude Agent',
+      methods: [{ id: 'claude-login', type: 'external', label: 'Claude Code' }],
+      connections: [{ type: 'credential', id: 'cred_claude', label: 'claude@example.com', method: 'oauth' }]
+    })
+    state.models.push({
+      providerID: 'claude-agent',
+      id: 'claude-sonnet-4-5',
+      name: 'Claude Sonnet 4.5',
+      cost: { input: 3, output: 15 },
+      limit: { context: 200_000, output: 16_384 },
+      capabilities: { input: ['text', 'image'], tools: true }
+    })
+    const { svc, prefs } = await make({ nex: backend })
+    const models = await svc.listModels()
+    expect(models.some((m) => m.provider === 'claude-agent')).toBe(false)
+    expect(() => svc.selectModel('claude-agent', 'claude-sonnet-4-5')).toThrow(expect.objectContaining({ code: 'bad_param' }))
+    await expect(svc.setApiKey('claude-agent', 'sk-blocked')).rejects.toMatchObject({ code: 'bad_param' })
+    expect(svc.modelRuntime.getModel('claude-agent', 'claude-sonnet-4-5')).toBeUndefined()
+
+    // Ngay cả khi prefs cũ trên đĩa có lưu claude-agent, getSelectedModel, ensureSelectionReady, nexDestination và getConsentTarget đều không trả claude-agent.
+    writeFileSync(prefs, JSON.stringify({
+      aiSelectedModel: { provider: 'claude-agent', id: 'claude-sonnet-4-5' },
+      nexSelectedModel: { provider: 'claude-agent', id: 'claude-sonnet-4-5' }
+    }))
+    expect(svc.getSelectedModel()).not.toMatchObject({ provider: 'claude-agent' })
+    await expect(svc.ensureSelectionReady()).resolves.toEqual({ provider: 'opencode', id: 'big-pickle' })
+    expect(nexDestination(svc)).toMatchObject({ provider: 'opencode', model: 'big-pickle' })
+    expect(nexDestination({
+      ...svc,
+      nexSelectedModel: () => ({ provider: 'claude-agent', id: 'claude-sonnet-4-5' }),
+      getSelectedModel: () => ({ provider: 'claude-agent', id: 'claude-sonnet-4-5' }),
+      nexProviderFor: () => null,
+      nexProvider: () => null,
+      modelRuntime: { getModel: () => undefined },
+      hasConsent: async () => false
+    })).toBeNull()
+    await expect(svc.getConsentTarget()).resolves.toMatchObject({ provider: 'opencode', freeTier: true })
   })
 
   it('test() đi qua Nex cho cả model miễn phí OpenCode lẫn provider tuỳ chỉnh và cảnh báo context quá nhỏ', async () => {

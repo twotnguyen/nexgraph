@@ -417,7 +417,7 @@ describe('NexSession (adapter sự kiện OpenCode → Pi)', () => {
     const root = mkdtempSync(join(tmpdir(), 'n1a1-session-'))
     const outside = mkdtempSync(join(tmpdir(), 'n1a1-outside-'))
     writeFileSync(join(outside, 'secret.txt'), 'secret\n')
-    symlinkSync(outside, join(root, 'link'), 'dir')
+    symlinkSync(outside, join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
     const { client, calls, emit } = fakeClient()
     const request = vi.fn(async (): Promise<ApprovalDecision> => ({ allow: true }))
     const session = sessionOf(client, { root, gate: { request } })

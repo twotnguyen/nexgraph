@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  nexAccountConfig, nexConfig, nexConfigFiles, nexProviderEnv, nexProjectKey, NEX_DISABLED_TOOLS, NEX_PROVIDER_ENV,
-  NEX_ENABLED_TOOLS, NEX_REMOVED_PLUGINS, NEX_WEBSEARCH_PROVIDER
+  nexAccountConfig, nexAccountsSidecarConfig, nexConfig, nexConfigFiles, nexGenerateConfig, nexProviderEnv, nexProjectKey,
+  NEX_DISABLED_TOOLS, NEX_PROVIDER_ENV, NEX_ENABLED_TOOLS, NEX_REMOVED_PLUGINS, NEX_WEBSEARCH_PROVIDER
 } from '../src/main/features/agent/nex/config'
 import { NEX_INSTRUCTIONS_FILE, nexInstructions } from '../src/main/features/agent/nex/instructions'
 import { NEX_READ_ALIAS_PLUGIN, NEX_READ_ALIAS_PLUGIN_FILE } from '../src/main/features/agent/nex/read-alias-plugin'
@@ -120,12 +120,16 @@ describe('cấu hình Nex (OpenCode v2)', () => {
   it('gỡ plugin tool có sẵn mà app không phục vụ được, ở cả hai kiểu cấu hình; giữ plugin của tool được dùng', () => {
     const viaProvider = nexConfig({ root: '/tmp/proj', engine, dataDir: '/tmp/data', configDir: '/tmp/cfg', provider })
     const viaAccount = nexAccountConfig({ root: '/tmp/proj', engine, dataDir: '/tmp/data', configDir: '/tmp/cfg', providerID: 'github-copilot', model: 'gpt-4.1' })
-    for (const config of [viaProvider, viaAccount]) {
+    const viaAccountsSidecar = nexAccountsSidecarConfig()
+    const viaGenerate = nexGenerateConfig(provider)
+    for (const config of [viaProvider, viaAccount, viaAccountsSidecar, viaGenerate]) {
       const plugins = config.plugins as string[]
+      expect(config.warming).toBe(false)
       expect(plugins).toEqual(NEX_REMOVED_PLUGINS.map((id) => `-${id}`))
+      expect(plugins).toHaveLength(16)
       expect(plugins).toEqual(expect.arrayContaining([
         '-opencode.tool.automation', '-opencode.tools', '-opencode.tool.skill',
-        '-opencode.tool.cross-session', '-opencode.browser'
+        '-opencode.tool.cross-session', '-opencode.browser', '-opencode.warming'
       ]))
       // Plugin của tool Nex được dùng (edit/write/shell) không được gỡ; read/glob/grep bị gỡ (đọc thẳng đĩa).
       for (const kept of ['edit', 'write', 'shell']) expect(plugins).not.toContain(`-opencode.tool.${kept}`)

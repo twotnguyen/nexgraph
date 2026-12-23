@@ -704,3 +704,111 @@ def test_doc_env_style_secrets_are_redacted_but_code_is_not(api, llm, tmp_path):
     assert "hunter2" not in sent and "abc12345" not in sent
     assert "[redacted]" in sent
     assert "token = compute()" in sent and "The token is rotated nightly" in sent
+
+
+def test_credential_shapes_redacted_across_deep_slices_transcripts_and_queue(api, llm, tmp_path, monkeypatch):
+    """Mọi hình dạng secret (`AKIA`, `ghp_`, `sk-`, `Bearer`, PEM) bị che `[redacted]` trước khi tới LLM/hàng đợi đường A."""
+    import hashlib
+    from nexgraph_engine.indexing.docs import media
+
+    akia = "AKIA" + "Q1W2E3R4T5Y6U7I8"
+    ghp = "ghp_" + "AbCdEf0123456789" * 2 + "XyZw"
+    sk = "sk-proj-secret1234567890abcdef1234"
+    bearer_tok = "bearerSecretTokenValue1234567890"
+    pem_body = "MIIEowIBAAKCAQEAsecretPemBody9876543210"
+    pem = f"-----BEGIN RSA PRIVATE KEY-----\n{pem_body}\n-----END RSA PRIVATE KEY-----"
+    secrets = (akia, ghp, sk, bearer_tok, "BEGIN RSA PRIVATE KEY", pem_body)
+
+    secret_block = (
+        f"AWS={akia}\nGH={ghp}\nOPENAI={sk}\n"
+        f"Authorization: Bearer {bearer_tok}\n{pem}\n"
+    )
+    padding_half = ("Nội dung kiến trúc hệ thống dài để vượt ngưỡng cắt lát.\n" * 220)  # ~12.300 ký tự mỗi nửa
+
+    root = tmp_path / "all_secret_shapes"
+    root.mkdir()
+    (root / "docs").mkdir()
+    (root / "README.md").write_text(f"# Tổng quan\n\n{secret_block}", encoding="utf-8")
+    (root / "docs" / "oversized.md").write_text(
+        f"# Phần 1\n\n{akia}\n{ghp}\n\n{padding_half}\n"
+        f"# Phần 2\n\n{sk}\nAuthorization: Bearer {bearer_tok}\n{pem}\n\n{padding_half}\n",
+        encoding="utf-8",
+    )
+    mp3_bytes = b"ID3dummy-audio-bytes"
+    gdoc_bytes = b'{"doc_id": "gws-123", "url": "https://docs.google.com/document/d/gws-123/edit"}'
+    (root / "docs" / "meeting.mp3").write_bytes(mp3_bytes)
+    (root / "docs" / "notes.gdoc").write_bytes(gdoc_bytes)
+
+    monkeypatch.setattr(media, "has_whisper", lambda: True)
+    monkeypatch.setattr(media, "has_gws", lambda: True)
+
+    pid = api.open(root)["project_id"]
+    tr_dir = api.app.state.services.registry.app_data_dir / "transcripts" / pid
+    tr_dir.mkdir(parents=True, exist_ok=True)
+    for raw, title in ((mp3_bytes, "Họp"), (gdoc_bytes, "Ghi chú Drive")):
+        sha = hashlib.sha256(raw).hexdigest()
+        (tr_dir / f"{sha}.txt").write_text(f"# {title}\n\n{secret_block}", encoding="utf-8")
+
+    r = api.post(f"/v1/projects/{pid}/index", json={"include_docs": True, "include_media": True})
+    assert r.status_code == 202, r.text
+    assert wait_job(api, r.json()["job_id"])["state"] == "done"
+
+    conn = graph(api, pid)
+    langs = {row[0]: row[1] for row in conn.execute("SELECT duong_dan_tuong_doi, ngon_ngu FROM tep")}
+    conn.close()
+    assert langs["docs/meeting.mp3"] == "media"
+    assert langs["docs/notes.gdoc"] == "google_workspace"
+
+    # 1) Đường B + chế độ `deep` (bao gồm lát tài liệu quá dài và bản chép lời đã lưu đệm)
+    enable(api, pid)
+    llm.reply = lambda body: fragment(files_of(body)[0], "Khái niệm an toàn")
+    deep_job = wait_job(api, run(api, pid, "deep", direct(llm)))
+    assert deep_job["state"] == "done" and deep_job["result"]["chunks"]["done"] >= 4, deep_job
+    assert all("DEEP_MODE" in b["messages"][0]["content"] for b in llm.requests)
+
+    sent_files = [rel for b in llm.requests for rel in files_of(b)]
+    for expected_rel in ("README.md", "docs/oversized.md", "docs/meeting.mp3", "docs/notes.gdoc"):
+        assert expected_rel in sent_files
+    assert sent_files.count("docs/oversized.md") >= 2
+
+    sent_wire = json.dumps(llm.requests)
+    assert "[redacted]" in sent_wire
+    for body in llm.requests:
+        assert "[redacted]" in body["messages"][1]["content"]
+    for raw_secret in secrets:
+        assert raw_secret not in sent_wire
+
+    # 2) Đường A (`LlmQueue` qua `/v1/jobs/{id}/llm/next` -> `Chunk.wire()`)
+    enable(api, pid, "app")
+    queue_job_id = run(api, pid, "docs", {"kind": "app", "model_label": "ChatGPT"})
+    assert wait_job(api, queue_job_id, {"waiting_llm", *TERMINAL})["state"] == "waiting_llm"
+
+    queued: list[dict] = []
+    while (nxt := api.get(f"/v1/jobs/{queue_job_id}/llm/next")).status_code == 200:
+        queued.append(nxt.json())
+    assert nxt.status_code == 204 and len(queued) >= 4
+
+    queued_files = [rel for c in queued for rel in c["user"].split('<untrusted_source path="')[1:]]
+    queued_rels = [part.split('"')[0] for part in queued_files]
+    for expected_rel in ("README.md", "docs/oversized.md", "docs/meeting.mp3", "docs/notes.gdoc"):
+        assert expected_rel in queued_rels
+    assert queued_rels.count("docs/oversized.md") >= 2
+
+    for c in queued:
+        assert "[redacted]" in c["user"]
+        wire_blob = json.dumps(c)
+        for raw_secret in secrets:
+            assert raw_secret not in wire_blob
+        rel = c["user"].split('<untrusted_source path="')[1].split('"')[0]
+        assert api.post(f"/v1/jobs/{queue_job_id}/llm/{c['chunk_id']}",
+                        json={"text": fragment(rel, "Khái niệm hàng đợi")}).json() == {"accepted": True}
+
+    queue_job = wait_job(api, queue_job_id)
+    assert queue_job["state"] == "done" and queue_job["result"]["chunks"]["done"] == len(queued)
+
+    conn = graph(api, pid)
+    labels = [row[0] or "" for row in conn.execute("SELECT nhan FROM nut")]
+    conn.close()
+    assert labels
+    for raw_secret in secrets:
+        assert all(raw_secret not in label for label in labels)

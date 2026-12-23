@@ -138,7 +138,7 @@ export const NEX_REMOVED_PLUGINS = [
   'opencode.tool.subagent', 'opencode.tool.image-generate', 'opencode.tool.video-generate',
   'opencode.tool.read', 'opencode.tool.grep', 'opencode.tool.glob',
   'opencode.tool.classify', 'opencode.tool.session-interrupt',
-  'opencode.tool.cross-session', 'opencode.browser'
+  'opencode.tool.cross-session', 'opencode.browser', 'opencode.warming'
 ] as const
 
 /** Chế độ chốt "tra đồ thị trước" của tool tệp MCP cho Nex (`nexgraph-engine mcp --file-guard`). */
@@ -166,6 +166,7 @@ export function nexNonChatConfigFiles(): Record<string, string> {
 export function nexAccountsSidecarConfig(): Record<string, unknown> {
   return {
     $schema: 'https://opencode.ai/config.json',
+    warming: false,
     plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
     permissions: [{ action: '*', resource: '*', effect: 'deny' }]
   }
@@ -194,6 +195,7 @@ function nexBaseConfig(input: Pick<NexConfigInput, 'root' | 'engine' | 'dataDir'
   return {
     // Đường dẫn tuyệt đối: OpenCode nạp mục `instructions` đã khai kể cả khi tắt khám phá cấu hình dự án.
     instructions: [join(input.configDir, NEX_INSTRUCTIONS_FILE)],
+    warming: false,
     plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
     websearch: { provider: NEX_WEBSEARCH_PROVIDER },
     // Chạm ngưỡng cửa sổ ngữ cảnh của model: OpenCode tự tóm tắt rồi tiếp tục lượt (không cắt tác vụ).
@@ -267,6 +269,7 @@ export function nexGenerateConfig(provider: Pick<NexProvider, 'label' | 'model' 
         }
       }
     },
+    warming: false,
     plugins: NEX_REMOVED_PLUGINS.map((id) => `-${id}`),
     permissions: [{ action: '*', resource: '*', effect: 'deny' }]
   }
