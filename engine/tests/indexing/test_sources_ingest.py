@@ -206,3 +206,28 @@ def test_drive_and_colon_names_rejected(tmp_path, name):
     from nexgraph_engine.indexing.sources import remove_source
     assert source_path(tmp_path / "proj", f"sources/{name}", tmp_path / "src") is None
     assert remove_source(tmp_path, name) is False
+
+
+def test_model_rechecks_ingested_source(api, project, web, tmp_path):
+    root, pid = project
+    url = f"/v1/projects/{pid}"
+    job = wait_job(api, api.post(url + "/sources", json={"url": f"{web}/page.html"}).json()["job_id"])
+    rel = job["result"]["file"]
+
+    def read():
+        return api.get(url + "/code", params={"file": rel}, headers={"X-NexGraph-Audience": "model"})
+
+    assert "BookService" in read().json()["text"]
+    (root / ".gitignore").write_text("sources/\n")
+    assert read().status_code == 403
+    (root / ".gitignore").unlink()
+    target = tmp_path / "withheld.md"
+    target.write_text("PRIVATE_MARKER")
+    path = api.app.state.services.data_dir / "sources" / pid / rel.removeprefix("sources/")
+    path.unlink()
+    try:
+        path.symlink_to(target)
+    except OSError:
+        pytest.skip("Máy không cho tạo symlink")
+    result = read()
+    assert result.status_code == 403 and "PRIVATE_MARKER" not in result.text

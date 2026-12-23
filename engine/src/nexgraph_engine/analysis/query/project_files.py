@@ -79,8 +79,8 @@ def _redacted(name: str) -> bool:
             or _doc_language(name) is not None)
 
 
-def _text(policy: SourcePolicy, name: str, path: Path, *, convert: bool = False) -> list[str] | None:
-    """Các dòng của tệp chữ đã qua chính sách (và đã che nếu cần); None nếu là tệp nhị phân.
+def read_source_text(policy: SourcePolicy, name: str, path: Path, *, convert: bool = False) -> str | None:
+    """Nội dung tệp chữ đã qua chính sách (và đã che nếu cần); None nếu là tệp nhị phân.
 
     `convert=True`: docx/xlsx/PDF chuyển sang chữ từ chính các byte đã kiểm (bộ chuyển mở tên tệp, nên
     ghi ra thư mục tạm như `read_code`, không đưa đường dẫn thật cho nó).
@@ -91,14 +91,14 @@ def _text(policy: SourcePolicy, name: str, path: Path, *, convert: bool = False)
         with TemporaryDirectory(prefix="nexgraph-ai-doc-") as tmp:
             document = Path(tmp) / f"document.{language}"
             document.write_bytes(data)
-            return redact_doc_secrets(doc_text(document, language)).splitlines()
+            return redact_doc_secrets(doc_text(document, language))
     if b"\0" in data[:_BINARY_PROBE]:
         return None
     text = data.decode("utf-8", errors="replace")
     if _redacted(name):
         # Che cả tệp một lần: khối PEM nhiều dòng chỉ nhận ra được khi thấy đủ khối.
         text = redact_doc_secrets(text)
-    return text.splitlines()
+    return text
 
 
 def _clip(line: str, limit: int) -> str:
@@ -129,9 +129,10 @@ def read_file(root: Path, policy: SourcePolicy, path: str, start: int | None = N
     first = 1 if start is None else start
     if first < 1 or (end is not None and (end < first or end - first + 1 > MAX_READ_LINES)):
         raise ApiError(400, "bad_param", f"start >= 1, end >= start, tối đa {MAX_READ_LINES} dòng mỗi lần")
-    lines = _text(policy, name, target, convert=True)
-    if lines is None:
+    text = read_source_text(policy, name, target, convert=True)
+    if text is None:
         raise ApiError(415, "binary_file", f"Tệp nhị phân, không đọc dạng chữ được: {name}")
+    lines = text.splitlines()
     last = min(len(lines), end if end is not None else first + MAX_READ_LINES - 1)
     shown = lines[first - 1:last]
     return {"path": name, "kind": "file", "start": first, "end": last, "total_lines": len(lines),
@@ -456,12 +457,12 @@ def grep(root: Path, policy: SourcePolicy, pattern: str, path: str | None = None
             continue
         try:
             # Đường dẫn thật (`resolve`), không ghép chuỗi: `path` có thể là symlink tới thư mục trong dự án.
-            lines = _text(policy, rel, policy.resolve(rel))
+            text = read_source_text(policy, rel, policy.resolve(rel))
         except ApiError:  # quá cỡ, bị tráo trong lúc đọc: bỏ qua như rg bỏ tệp không đọc được
             continue
-        if lines is None:
+        if text is None:
             continue
-        for number, line in enumerate(lines, 1):
+        for number, line in enumerate(text.splitlines(), 1):
             if number % 100 == 0 and scan.expired():
                 scan.truncated = True
                 break

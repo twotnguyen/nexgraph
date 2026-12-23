@@ -117,3 +117,13 @@ def test_ast_search_route_smoke(api, copy_fixture):
     assert api.post(f"/v1/projects/{pid}/search/ast",
                     json={"pattern": "exec($CMD)", "limit": 0}).status_code == 400
     assert api.post(f"/v1/projects/{pid}/search/ast", json={"pattern": " "}).status_code == 400
+
+
+def test_model_ast_redacts_document_before_matching(tmp_path):
+    conn, store, root = _project(tmp_path, {"note.txt": 'API_KEY = "demo-42-hidden"\n'})
+    try:
+        assert ast_search(store, root, 'API_KEY = "demo-42-hidden"', lang="python")["matches"]
+        assert not ast_search(store, root, 'API_KEY = "demo-42-hidden"', lang="python",
+                              source=SourcePolicy(root))["matches"]
+    finally:
+        conn.close()

@@ -56,7 +56,7 @@ def list_prs(
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         except gh.GhError as exc:
-            raise exc.api_error() from exc
+            raise exc.api_error(for_model=for_model(request)) from exc
 
 
 @router.get("/{number}")
@@ -70,4 +70,4 @@ def pr_detail(project_id: str, number: str, request: Request) -> dict:
             return model_payload(request, store, info, pr_detail_json(store, info.path, n, model=_model(request, store, info),
                                                                         data_dir=request.app.state.services.data_dir))
         except gh.GhError as exc:
-            raise exc.api_error() from exc
+            raise exc.api_error(for_model=for_model(request)) from exc

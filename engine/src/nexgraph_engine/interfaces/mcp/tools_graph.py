@@ -735,7 +735,9 @@ def _register_memory_and_pr_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     def pr_call(work: Callable[[], Any]) -> Any:
         try:
             return work()
-        except (GhError, ValueError) as exc:
+        except GhError as exc:
+            raise ToolError(exc.api_error(for_model=True).message) from None
+        except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
     @mcp.tool(annotations=READ_ONLY)

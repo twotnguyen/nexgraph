@@ -334,3 +334,18 @@ def test_model_tour_drops_steps_whose_flow_uses_excluded_sources(api, copy_fixtu
     # TourPanel hiển thị chính `order`, nên sau khi lọc phải đánh số lại 1..n (Minor re-review 23/11).
     assert [step["order"] for step in model] == list(range(1, len(model) + 1))
     assert [step["order"] for step in steps] == list(range(1, len(steps) + 1))
+
+
+def test_model_code_redacts_indexed_config(api, tmp_path):
+    root = tmp_path / "config_project"
+    root.mkdir()
+    (root / "app.py").write_text("def run(): pass\n")
+    (root / "package.json").write_text('{"name":"demo", "api_key":"demo-42-hidden"}')
+    pid = api.open(root)["project_id"]
+    prefix = f"/v1/projects/{pid}"
+    job = api.post(prefix + "/index", json={"include_config": True}).json()
+    assert _wait(api, job["job_id"])["state"] == "done"
+    params = {"file": "package.json"}
+    assert "demo-42-hidden" in api.get(prefix + "/code", params=params).json()["text"]
+    model = api.get(prefix + "/code", params=params, headers=MODEL).json()["text"]
+    assert "demo" in model and "demo-42-hidden" not in model

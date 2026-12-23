@@ -18,7 +18,7 @@ from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.analysis.impact.analyze import analyze
 from nexgraph_engine.core.ids import EXTERNAL_FILE, is_valid_sha256
 from nexgraph_engine.indexing.index.extra_sources import is_source_language, is_source_path
-from nexgraph_engine.indexing.index.discovery import DOC_LANGUAGES, FULL_SUPPORT, language_of, sha256_file, source_path
+from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, DOC_LANGUAGES, FULL_SUPPORT, language_of, sha256_file, source_path
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source, safe_project_path
 from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, has_words
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
@@ -207,11 +207,16 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
               sources_dir: Path | None = None, redact_documents: bool = False) -> dict:
     if is_source_path(file):
         raise ApiError(404, "file_not_found", "Nút đến từ nguồn bổ sung, không có mã nguồn")
+    source_name = file
     external = source_path(root, file, sources_dir)
     if external is not None:  # nguồn tải từ URL: ngoài dự án nên không qua .gitignore, nhưng vẫn theo mẫu loại trừ AI
         if source is not None and not source.allows(file):
             raise protected_source()
-        path, source = external, None
+        path = external
+        if source is not None:
+            source = SourcePolicy(external.parent)
+            source_name = external.name
+            path = source.root / source_name
     else:
         path = source.resolve(file) if source else safe_project_path(root, file)
     record = store.file_record(file)
@@ -223,10 +228,10 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
     if first < 1 or (end is not None and (end < first or end - first + 1 > MAX_CODE_LINES)):
         raise ApiError(400, "bad_param", f"start >= 1, end >= start, tối đa {MAX_CODE_LINES} dòng mỗi lần")
     cached_text = record.language in ("media", "google_workspace")
-    snapshot = source.read(file, path) if source and not cached_text else None
+    snapshot = source.read(source_name, path) if source and not cached_text else None
     lines, raw_bytes = _load_code_lines(record, path, file, transcript_dir=transcript_dir, snapshot=snapshot)
     # Đường tới model: tài liệu trả bản đã che (re-review #52 Important 2). Tệp mã giữ nguyên.
-    is_document = redact_documents and record.language in DOC_LANGUAGES and record.language != "image"
+    is_document = redact_documents and record.language in DOC_LANGUAGES | CONFIG_LANGUAGES and record.language != "image"
     pre_redacted = False
     if is_document and any("PRIVATE KEY" in line for line in lines):
         # Khối PEM: che cả tệp (giữ số dòng) để dải bắt đầu giữa khối vẫn không lộ thân base64.

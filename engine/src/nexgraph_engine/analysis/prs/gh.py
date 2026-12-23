@@ -53,8 +53,9 @@ class GhError(Exception):
         super().__init__(_MESSAGES[code] + (f": {redact(detail)}" if detail else ""))
         self.code = code
 
-    def api_error(self) -> ApiError:
-        return ApiError(_HTTP[self.code], self.code, str(self))
+    def api_error(self, *, for_model: bool = False) -> ApiError:
+        # stderr của gh có thể chứa tên tệp riêng hoặc nội dung từ dự án.
+        return ApiError(_HTTP[self.code], self.code, _MESSAGES[self.code] if for_model else str(self))
 
 
 def _classify_failure(stderr: str) -> str:

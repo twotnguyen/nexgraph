@@ -3,6 +3,7 @@ còn ai gọi (heuristic) và test nên chạy. Chỉ đọc; nhận xét chỉ 
 from __future__ import annotations
 
 import shlex
+import stat
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -10,13 +11,15 @@ from typing import Any
 import yaml
 
 from nexgraph_engine.analysis.impact.analyze import ImpactReport, analyze
-from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, is_test_path, language_of
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.prs import gh
 from nexgraph_engine.analysis.prs.diff import DiffFile, parse_unified_diff, to_changeset
 from nexgraph_engine.analysis.prs.listing import FIELDS, _json, parse_pr, pr_json, repo_info
-from nexgraph_engine.analysis.query.ast_search import find_in_text, lang_for_path
+from nexgraph_engine.analysis.query.ast_search import find_in_text, lang_for_path, model_ast_text
 from nexgraph_engine.analysis.query.contracts import node_json
 from nexgraph_engine.analysis.query.model_view import ModelGraph
+from nexgraph_engine.core.errors import ApiError
+from nexgraph_engine.indexing.index.discovery import CONFIG_LANGUAGES, is_test_path, language_of
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.models import Node
 
@@ -50,7 +53,7 @@ _REACHABLE_EDGE_TYPES = ("CALLS", "IMPORTS", "INHERITS", "IMPLEMENTS", "DEPENDS_
 _REACHABLE_CAP = 20_000
 
 
-def _load_pr_rules(root: Path) -> list[dict]:
+def _load_pr_rules(root: Path, source: SourcePolicy | None = None) -> list[dict]:
     """Đọc luật ast-grep tối thiểu từ `.nexgraph/rules/*.yml|*.yaml` dưới gốc dự án.
 
     Mỗi tệp YAML là một mapping `{rule: {id, pattern, message?, severity?}}` (shape ast-grep)
@@ -58,15 +61,36 @@ def _load_pr_rules(root: Path) -> list[dict]:
     cũng được chấp nhận. Thiếu `id`/`pattern` hoặc YAML hỏng thì bỏ qua luật đó. `severity`
     không thuộc info/warning/error thì chuẩn hoá thành `warning`; mặc định `warning`.
     """
-    rules_dir = Path(root) / ".nexgraph" / "rules"
-    if not rules_dir.is_dir():
+    base = source.root if source is not None else Path(root)
+    nexgraph_dir = base / ".nexgraph"
+    rules_dir = nexgraph_dir / "rules"
+    rules_policy: SourcePolicy | None = None
+    if source is not None:
+        try:
+            if (not stat.S_ISDIR(nexgraph_dir.lstat().st_mode)
+                    or not stat.S_ISDIR(rules_dir.lstat().st_mode)):
+                return []
+            resolved_rules = rules_dir.resolve()
+            if (not resolved_rules.is_relative_to(source.root)
+                    or tuple(p.lower() for p in resolved_rules.relative_to(source.root).parts) != (".nexgraph", "rules")):
+                return []
+        except OSError:
+            return []
+        rules_policy = SourcePolicy(resolved_rules)
+    elif not rules_dir.is_dir():
         return []
     paths = sorted({*rules_dir.glob("*.yml"), *rules_dir.glob("*.yaml")})
     out: list[dict] = []
     for path in paths:
         try:
-            data = yaml.safe_load(path.read_text("utf-8", "replace"))
-        except (OSError, yaml.YAMLError):
+            if rules_policy is not None:
+                if stat.S_ISLNK(path.lstat().st_mode):
+                    continue
+                raw = rules_policy.read(path.name, rules_policy.root / path.name).decode("utf-8", "replace")
+            else:
+                raw = path.read_text("utf-8", "replace")
+            data = yaml.safe_load(raw)
+        except (ApiError, OSError, yaml.YAMLError):
             continue
         items = data if isinstance(data, list) else [data]
         for item in items:
@@ -123,7 +147,7 @@ def _containing_pks(store: GraphStore, file: str, line: int) -> list[int]:
 
 
 def rule_findings(store: GraphStore, root: Path, files: list[DiffFile],
-                  allows: Callable[[str], bool] = lambda _: True) -> list[dict]:
+                  source: SourcePolicy | None = None) -> list[dict]:
     """Finding luật `.nexgraph/rules` trên các tệp đã đổi của PR: `{rule_id, file, line, column, severity, reachable}`.
 
     `reachable` đúng khi nút chứa vị trí finding thuộc tập tới được từ điểm vào của đồ thị
@@ -131,24 +155,29 @@ def rule_findings(store: GraphStore, root: Path, files: list[DiffFile],
     tới được + `info` -> `warning` và không tới được + `error` -> `warning`. Sắp theo
     (file, line, column, rule_id) và cắt ở `MAX_LISTED`. Thiếu ast-grep thì trả [] (luật bỏ qua).
     """
-    rules = _load_pr_rules(root)
+    rules = _load_pr_rules(root, source)
     if not rules:
         return []
     reachable = _reachable_pks(store, root)
     out: list[dict] = []
     for f in files:
-        if f.status == "D" or not allows(f.path):
+        if f.status == "D":
             continue
         lang = lang_for_path(f.path)
         if lang is None:
             continue
-        path = Path(root) / f.path
-        try:
-            if not path.is_file():
+        if source is not None:
+            code = model_ast_text(source, f.path)
+            if code is None:
                 continue
-            code = path.read_text("utf-8", "replace")
-        except OSError:
-            continue
+        else:
+            path = Path(root) / f.path
+            try:
+                if not path.is_file():
+                    continue
+                code = path.read_text("utf-8", "replace")
+            except OSError:
+                continue
         for rule in rules:
             try:
                 hits = find_in_text(code, rule["pattern"], lang)
@@ -231,9 +260,51 @@ _MANIFEST_NAMES = ("package.json", "pubspec.yaml", "pyproject.toml", "pytest.ini
                    "setup.py", "go.mod")
 
 
-def _package_dir(root: Path, rel: str) -> Path:
+def _manifest_rel(base: Path, directory: Path, name: str) -> str | None:
+    try:
+        rel = (directory / name).relative_to(base).as_posix()
+    except ValueError:
+        return None
+    return None if rel in ("", ".") else rel
+
+
+def _has_manifest(base: Path, directory: Path, name: str,
+                  allows: Callable[[str], bool], source: SourcePolicy | None) -> bool:
+    rel = _manifest_rel(base, directory, name)
+    if rel is None:
+        return False
+    if source is not None:
+        try:
+            target = source.resolve(rel)
+            return stat.S_ISREG(target.lstat().st_mode)
+        except (ApiError, OSError):
+            return False
+    return allows(rel) and (directory / name).is_file()
+
+
+def _read_manifest(base: Path, directory: Path, name: str,
+                   allows: Callable[[str], bool], source: SourcePolicy | None) -> str | None:
+    rel = _manifest_rel(base, directory, name)
+    if rel is None:
+        return None
+    if source is not None:
+        try:
+            return source.read(rel, source.resolve(rel)).decode("utf-8", "replace")
+        except (ApiError, OSError):
+            return None
+    if not allows(rel):
+        return None
+    try:
+        return (directory / name).read_text("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def _package_dir(root: Path, rel: str,
+                 allows: Callable[[str], bool] = lambda _: True,
+                 source: SourcePolicy | None = None) -> Path:
     """Thư mục package gần nhất có manifest (monorepo); gốc dự án khi không có."""
-    base = Path(root).resolve()
+    base = source.root if source is not None else Path(root).resolve()
     try:
         current = (base / rel).parent.resolve()
     except OSError:
@@ -241,19 +312,19 @@ def _package_dir(root: Path, rel: str) -> Path:
     if not current.is_relative_to(base):
         return base
     while True:
-        if any((current / name).is_file() for name in _MANIFEST_NAMES):
+        if any(_has_manifest(base, current, name, allows, source) for name in _MANIFEST_NAMES):
             return current
         if current == base:
             return base
         current = current.parent
 
 
-def _runner_for(package: Path, ext: str) -> str | None:
+def _runner_for(base: Path, package: Path, ext: str,
+                allows: Callable[[str], bool] = lambda _: True,
+                source: SourcePolicy | None = None) -> str | None:
     def mentions(name: str, word: str) -> bool:
-        try:
-            return word in (package / name).read_text("utf-8", "replace")
-        except OSError:
-            return False
+        text = _read_manifest(base, package, name, allows, source)
+        return text is not None and word in text
     if ext == ".py":
         return "python -m pytest"
     if ext in _JS_EXTS:
@@ -268,64 +339,76 @@ _JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 _PY_MANIFESTS = ("pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg", "setup.py")
 
 
-def _declared_runner(directory: Path, ext: str) -> str | None:
+def _declared_runner(base: Path, directory: Path, ext: str,
+                     allows: Callable[[str], bool] = lambda _: True,
+                     source: SourcePolicy | None = None) -> str | None:
     """Runner mà manifest của *directory* khai báo; None nếu manifest không khai báo gì.
 
     Dùng để dò ngược lên gốc: workspace hoisted (pnpm/npm/yarn) thường chỉ khai `vitest`/`jest` ở gốc.
     """
     if ext == ".py":
-        return "python -m pytest" if any((directory / name).is_file() for name in _PY_MANIFESTS) else None
-    try:
-        if ext in _JS_EXTS:
-            text = (directory / "package.json").read_text("utf-8", "replace")
-        elif ext == ".dart":
-            text = (directory / "pubspec.yaml").read_text("utf-8", "replace")
-        else:
-            return None
-    except OSError:
+        return "python -m pytest" if any(
+            _has_manifest(base, directory, name, allows, source) for name in _PY_MANIFESTS) else None
+    if ext in _JS_EXTS:
+        text = _read_manifest(base, directory, "package.json", allows, source)
+    elif ext == ".dart":
+        text = _read_manifest(base, directory, "pubspec.yaml", allows, source)
+    else:
+        return None
+    if text is None:
         return None
     if ext == ".dart":
         return "flutter test" if "flutter" in text else "dart test"
     return "npx vitest run" if "vitest" in text else "npx jest" if "jest" in text else None
 
 
-def _runner_scope(root: Path, rel: str, ext: str) -> tuple[str, Path] | None:
+def _runner_scope(root: Path, rel: str, ext: str,
+                  allows: Callable[[str], bool] = lambda _: True,
+                  source: SourcePolicy | None = None) -> tuple[str, Path] | None:
     """(runner, thư mục chạy): dò runner từ package gần nhất ngược lên gốc, chạy ở nơi khai báo runner.
 
     Nhờ vậy repo một package giữ nguyên lệnh cũ, package tự khai runner thì `cd` vào package,
     còn workspace hoisted (chỉ gốc khai vitest/jest) thì chạy từ gốc như trước bản sửa GFY-07.
     """
-    package = _package_dir(root, rel)
+    base = source.root if source is not None else Path(root).resolve()
+    package = _package_dir(base, rel, allows, source)
     current = package
     while True:
-        runner = _declared_runner(current, ext)
+        runner = _declared_runner(base, current, ext, allows, source)
         if runner is not None:
             return runner, current
-        if current == root:
+        if current == base:
             break
         current = current.parent
-    runner = _runner_for(package, ext)  # không manifest nào khai báo: giữ mặc định cũ
+    runner = _runner_for(base, package, ext, allows, source)  # không manifest nào khai báo: giữ mặc định cũ
     return (runner, package) if runner is not None else None
 
 
-def _module_dir(root: Path, rel: str) -> Path:
+def _module_dir(root: Path, rel: str,
+                allows: Callable[[str], bool] = lambda _: True,
+                source: SourcePolicy | None = None) -> Path:
     """Thư mục module Go gần nhất (có `go.mod`); gốc dự án khi không có."""
-    base = Path(root).resolve()
+    base = source.root if source is not None else Path(root).resolve()
     try:
         current = (base / rel).parent.resolve()
     except OSError:
         return base
+    if not current.is_relative_to(base):
+        return base
     while True:
-        if (current / "go.mod").is_file():
+        if _has_manifest(base, current, "go.mod", allows, source):
             return current
-        if current == base or not current.is_relative_to(base):
+        if current == base:
             return base
         current = current.parent
 
 
 def select_tests(root: Path, report: ImpactReport, files: list[DiffFile], truncated: bool,
-                 allows: Callable[[str], bool] = lambda _: True) -> dict:
+                 allows: Callable[[str], bool] = lambda _: True,
+                 source: SourcePolicy | None = None) -> dict:
     """Tệp test nên chạy và lệnh gợi ý; `run_all` khi không chắc, kèm lý do. `allows` bỏ tệp bị loại khỏi AI."""
+    if source is not None:
+        allows = source.allows
     tests = {t.file for t in report.tests if t.file and allows(t.file)}
     files = [f for f in files if allows(f.path) and (f.old_path is None or allows(f.old_path))]
     tests |= {f.path for f in files if f.status != "D" and is_test_path(f.path)}
@@ -347,7 +430,7 @@ def select_tests(root: Path, report: ImpactReport, files: list[DiffFile], trunca
     commands: list[str] = []
     groups: dict[tuple[str, Path], list[str]] = {}
     go_dirs: dict[Path, set[str]] = {}
-    root = Path(root).resolve()
+    root = source.root if source is not None else Path(root).resolve()
 
     def local(package: Path, path: str) -> str:
         prefix = package.relative_to(root).as_posix()
@@ -356,13 +439,13 @@ def select_tests(root: Path, report: ImpactReport, files: list[DiffFile], trunca
     for t in sorted(tests):
         ext = PurePosixPath(t).suffix.lower()
         if ext == ".go":
-            module = _module_dir(root, t)
+            module = _module_dir(root, t, allows, source)
             module_rel = module.relative_to(root).as_posix()
             parent = PurePosixPath(t).parent
             inside = parent.relative_to(module_rel) if module_rel != "." and parent.is_relative_to(module_rel) else parent
             go_dirs.setdefault(module, set()).add("./" + str(inside))
             continue
-        scope = _runner_scope(root, t, ext)
+        scope = _runner_scope(root, t, ext, allows, source)
         if scope is None:
             reasons.append(f"Chưa biết lệnh chạy test cho {t}")
             continue
@@ -432,13 +515,16 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
     view = _json(root, ["pr", "view", "--json", FIELDS, "--", str(n)])
     pr = parse_pr(view, base)
     files = parse_unified_diff(gh.run_gh(root, ["pr", "diff", "--", str(n)]))
+    allows = model.source.allows if model is not None else (lambda _: True)
+    if model is not None:
+        # Lọc cả hai tên trước khi tính ảnh hưởng và đếm test thiếu trong chuỗi giải thích.
+        files = [f for f in files if allows(f.path) and (f.old_path is None or allows(f.old_path))]
     cs = to_changeset(files)
     report = analyze(store.conn, cs)
     truncated = cs.truncated or report.truncated
     diff_paths = {f.path for f in files} | {f.old_path for f in files if f.old_path}
     deleted = {f.path for f in files if f.status == "D"}
     allows_node = model.allows_node if model is not None else (lambda _: True)
-    allows = model.source.allows if model is not None else (lambda _: True)
     detail: dict[str, Any] = {
         "pr": pr_json(pr, view.get("url"), view.get("state")),
         "changed_files": [{"path": f.path, "status": f.status, "old_path": f.old_path} for f in files],
@@ -448,8 +534,9 @@ def pr_detail_json(store: GraphStore, root: Path, number: object, *, repo: str |
         "test_gaps": [node_json(x) for x in report.test_gaps if x.file not in deleted],  # symbol bị xoá không cần test
         "stale_docs": stale_docs(store, report.changed_nodes, diff_paths, allows_node),
         "unreferenced": unreferenced(store, files),
-        "test_selection": select_tests(root, report, files, truncated, allows),
-        "rule_findings": rule_findings(store, root, files, allows),
+        "test_selection": select_tests(root, report, files, truncated, allows,
+                                       model.source if model is not None else None),
+        "rule_findings": rule_findings(store, root, files, model.source if model is not None else None),
         "cross_repo": cross_repo_impact(store, report.changed_nodes, data_dir),
         "truncated": truncated,
     }

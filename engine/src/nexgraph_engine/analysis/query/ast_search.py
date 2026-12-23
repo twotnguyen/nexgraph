@@ -16,6 +16,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.analysis.query.source_policy import MAX_MODEL_SOURCE_BYTES, SourcePolicy
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
@@ -146,20 +147,21 @@ def ast_search(store: GraphStore, root: Path, pattern: str, *, lang: str | None 
         if time.monotonic() >= deadline:
             truncated = True
             break
-        if source is not None and not source.allows(rel):
-            continue
         use_lang = lang_for_path(rel, graph_lang[rel], explicit)
         if use_lang is None:
             continue
-        path = _candidate_path(root, rel, source)
-        if path is None:
-            continue
-        try:
-            if path.stat().st_size > MAX_MODEL_SOURCE_BYTES:
+        if source is not None:
+            code = model_ast_text(source, rel)
+            if code is None:
                 continue
-            code = path.read_text("utf-8", errors="replace")
-        except OSError:
-            continue
+        else:
+            path = _candidate_path(root, rel)
+            try:
+                if path is None or path.stat().st_size > MAX_MODEL_SOURCE_BYTES:
+                    continue
+                code = path.read_text("utf-8", errors="replace")
+            except OSError:
+                continue
         for hit in find_in_text(code, pattern, use_lang):
             matches.append({"file": rel, **hit})
             if len(matches) >= limit:
@@ -177,13 +179,16 @@ def ast_search(store: GraphStore, root: Path, pattern: str, *, lang: str | None 
     }
 
 
-def _candidate_path(root: Path, rel: str, source: SourcePolicy | None) -> Path | None:
-    """Đường dẫn đọc tệp ứng viên; qua `SourcePolicy.resolve` khi có policy, giới hạn trong `root` khi không."""
-    if source is not None:
-        try:
-            return source.resolve(rel)
-        except ApiError:
-            return None
+def model_ast_text(source: SourcePolicy, rel: str) -> str | None:
+    """Chỉ khớp trên bản đã kiểm handle và che dữ liệu như grep, giữ xuống dòng như read_text."""
+    try:
+        text = read_source_text(source, rel, source.resolve(rel))
+    except ApiError:
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n") if text is not None else None
+
+
+def _candidate_path(root: Path, rel: str) -> Path | None:
     pure = PurePosixPath(rel)
     if pure.is_absolute() or ".." in pure.parts or "\\" in rel:
         return None
