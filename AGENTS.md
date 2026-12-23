@@ -32,6 +32,8 @@ Giao tiếp với người dùng bằng tiếng Việt, giữ thuật ngữ kỹ
 
 ## Lệnh kiểm thử nhanh
 
+Dự án hỗ trợ phát triển song song trên cả **Windows x64 (PowerShell 5.1)** và **macOS arm64 / Linux (`zsh`/`bash`)** — chọn đúng bộ lệnh theo OS đang chạy và giữ nguyên EOL gốc khi sửa tệp.
+
 - **Khi đang code:** `pnpm test:quick` (chọn test theo diff; máy yếu đặt `QUICK_WORKERS=2`). Trước khi push: `pnpm test:full`.
 - **Engine (trong `engine/`):**
   - **Windows (PowerShell):** đặt `$env:PYTHONPATH = $null; $env:PYTHONHOME = $null; $env:UV_LINK_MODE = 'copy'` trước khi chạy:
