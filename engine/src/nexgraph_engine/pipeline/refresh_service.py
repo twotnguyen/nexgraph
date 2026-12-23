@@ -220,6 +220,7 @@ class RefreshService:
         *,
         run_global: bool = True,
         schedule_global: bool = False,
+        cancel: threading.Event | None = None,
     ) -> dict:
         """Refresh khi người gọi đã giữ khoá dự án (task của `JobManager.start_task` gắn với dự án này).
 
@@ -250,15 +251,16 @@ class RefreshService:
                 if action == "graphify":
                     # W1.3: cập nhật tăng dần trực tiếp vào SQLite, không đọc/ghi graph.json và lazy graph.html.
                     if run_global:
-                        result = refresh_pipeline(store, info.path, out_dir=storage_dir)
+                        result = refresh_pipeline(store, info.path, out_dir=storage_dir, cancel=cancel)
                     else:
-                        result = refresh_pipeline(store, info.path, out_dir=storage_dir, run_global=False)
+                        result = refresh_pipeline(store, info.path, out_dir=storage_dir, run_global=False, cancel=cancel)
                 else:
                     if run_global:
                         result = refresh_project(
                             store, info.path,
                             transcript_dir=self._registry.app_data_dir / "transcripts" / project_id,
                             sources_dir=sources_root(self._registry.app_data_dir, project_id),
+                            cancel=cancel,
                         )
                     else:
                         result = refresh_project(
@@ -266,6 +268,7 @@ class RefreshService:
                             transcript_dir=self._registry.app_data_dir / "transcripts" / project_id,
                             sources_dir=sources_root(self._registry.app_data_dir, project_id),
                             run_global=False,
+                            cancel=cancel,
                         )
                 if result.added or result.changed or result.removed:
                     structural_delta = _reconcile_and_diff_after_refresh(

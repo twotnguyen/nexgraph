@@ -6,7 +6,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-GRAPH_SCHEMA_VERSION = 11
+GRAPH_SCHEMA_VERSION = 12
 APP_SCHEMA_VERSION = 6
 GLOBAL_SCHEMA_VERSION = 2  # <data_dir>/global.db (W8 + W2.6 HTTP_CALLS)
 MIN_SQLITE = (3, 43, 0)  # FTS5 contentless_delete
@@ -109,6 +109,8 @@ def _run_migration_step(conn: sqlite3.Connection, sql_name: Literal["graph", "ap
     if sql_name == "graph" and v == 10:
         _add_v11_schema(conn)
         return
+    if sql_name == "graph" and v == 11:
+        _add_v12_schema(conn)
     if sql_name == "graph" and v == 9:
         _add_v10_columns(conn)
         if not all(_has_table(conn, tbl) for tbl in ("nut", "canh", "tham_chieu_chua_phan_giai")):
@@ -286,6 +288,17 @@ def _add_v11_schema(conn: sqlite3.Connection) -> None:
     if du_an_cols:
         conn.execute("UPDATE du_an SET phien_ban_schema = 11")
     conn.execute("PRAGMA user_version = 11")
+
+
+def _add_v12_schema(conn: sqlite3.Connection) -> None:
+    """v11 → v12 (luỹ đẳng): thêm `resolution_inputs_digest` trên `lan_lap_chi_muc` (G004 / A04)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(lan_lap_chi_muc)")}
+    if cols and "resolution_inputs_digest" not in cols:
+        conn.execute(
+            "ALTER TABLE lan_lap_chi_muc ADD COLUMN resolution_inputs_digest TEXT"
+            " CHECK (resolution_inputs_digest IS NULL OR (length(resolution_inputs_digest) = 64"
+            " AND resolution_inputs_digest NOT GLOB '*[^0-9a-f]*'))"
+        )
 
 
 def _migrate_app_5_to_6(conn: sqlite3.Connection) -> None:

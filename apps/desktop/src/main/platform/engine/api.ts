@@ -3,8 +3,8 @@ import type {
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
   DeadCodeReport, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImportCycles, PathsOptions, ProjectMap,
-  DocSection, GraphNode, GraphReport, GraphStats, Job, NodeExplain,
-  NeighborQuery, Neighborhood, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
+  DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, Job, NodeExplain,
+  NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
   SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
   AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
   VerificationReport, VerifyLspDiagnostic
@@ -373,7 +373,7 @@ export class EngineApi {
   stats(pid: string): Promise<GraphStats> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/stats`, undefined, AbortSignal.timeout(20_000))
   }
-  getNode(pid: string, id: string): Promise<GraphNode> {
+  getNode(pid: string, id: string): Promise<GraphNodeDetail> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/nodes/${encodeURIComponent(id)}`)
   }
   neighbors(pid: string, q: NeighborQuery): Promise<Neighborhood> {
@@ -446,7 +446,7 @@ export class EngineApi {
   tour(pid: string, lang?: 'vi' | 'en'): Promise<{ steps: TourStep[] }> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/tour${langQuery(lang)}`)
   }
-  locate(pid: string, file: string, line: number): Promise<{ node: GraphNode }> {
+  locate(pid: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/locate?${new URLSearchParams({ file, line: String(line) })}`)
   }
   context(pid: string, question: string, budget?: number): Promise<ContextPack> {

@@ -182,4 +182,64 @@ describe('MapView', () => {
     expect(screen.getByRole('navigation', { name: 'Map path' })).toHaveTextContent('Root')
     expect(await screen.findByText('app → src · 2 relations')).toBeInTheDocument()
   })
+
+  it('G004 A03: bật/tắt bảng điểm mù liệt kê unmapped_files và mở mã mà không dựng nút bản đồ giả', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    installNexgraph({
+      graph: {
+        map: vi.fn(async () => rootMap),
+        stats: vi.fn(async () => ({
+          files: 3,
+          nodes_by_kind: { file: 3 },
+          edges_by_type: {},
+          languages: {},
+          unresolved: 0,
+          unmapped_files: ['scripts/orphan.sh', 'docs/notes.md']
+        }))
+      }
+    })
+    render(<MapView projectId="p1" onOpenNode={vi.fn()} onOpenCode={onOpenCode} />)
+
+    const toggle = await screen.findByRole('button', { name: 'Điểm mù (2)' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    // Không tự ý thêm nút giả vào SigmaView
+    const sigma = screen.getByTestId('sigma')
+    expect(within(sigma).queryByRole('button', { name: /orphan\.sh/ })).toBeNull()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    const panel = screen.getByRole('region', { name: 'Tệp chưa có nút đồ thị (Điểm mù)' })
+    await user.click(within(panel).getByRole('button', { name: 'scripts/orphan.sh' }))
+    expect(onOpenCode).toHaveBeenCalledWith('scripts/orphan.sh', 1)
+
+    await user.click(within(panel).getByRole('button', { name: 'Đóng bảng điểm mù' }))
+    expect(screen.queryByRole('region', { name: 'Tệp chưa có nút đồ thị (Điểm mù)' })).not.toBeInTheDocument()
+  })
+
+  it('G004 sửa: hiển thị cảnh báo khi graph.stats lỗi và reset unmapped_files khi đổi projectId', async () => {
+    const statsFn = vi.fn()
+      .mockResolvedValueOnce({
+        files: 2,
+        nodes_by_kind: { file: 2 },
+        edges_by_type: {},
+        languages: {},
+        unresolved: 0,
+        unmapped_files: ['old/blind.txt']
+      })
+      .mockRejectedValueOnce(new Error('stats timeout'))
+
+    installNexgraph({
+      graph: {
+        map: vi.fn(async () => rootMap),
+        stats: statsFn
+      }
+    })
+    const view = render(<MapView projectId="p1" onOpenNode={vi.fn()} onOpenCode={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: 'Điểm mù (1)' })).toBeInTheDocument()
+
+    view.rerender(<MapView projectId="p2" onOpenNode={vi.fn()} onOpenCode={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/stats timeout/))
+    expect(screen.queryByRole('button', { name: /Điểm mù/ })).not.toBeInTheDocument()
+  })
 })

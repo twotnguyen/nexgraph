@@ -25,6 +25,15 @@ export interface GraphNode {
   community_label?: string | null
   /** Dòng khớp trong tệp test khi tra cứu qua text fallback (G003 / tests-for). */
   match_line?: number | null
+  /** Thông tin trích xuất một phần khi tệp gặp lỗi cú pháp cục bộ (G004 / A03). */
+  partial_extraction?: PartialExtractionInfo | null
+}
+
+/** Thông tin nút chi tiết trả về từ `get_node` (G004). */
+export interface GraphNodeDetail extends GraphNode {
+  hyperedge_count?: number
+  hyperedges?: Hyperedge[]
+  partial_extraction?: PartialExtractionInfo | null
 }
 
 export interface Evidence {
@@ -118,6 +127,45 @@ export interface ProjectSummary {
   last_index_error?: string | null
 }
 
+export interface PartialExtractionInfo {
+  error_line: number | null
+  symbols_extracted: number
+  warning: string
+}
+
+export interface CoverageSummary {
+  candidates: number | null
+  included: number
+  partial: number
+  excluded: number
+  unindexed: number
+  skipped: number
+  failed: number
+  coverage_pct: number | null
+  unresolved_refs: number
+}
+
+export interface ParseErrorItem {
+  file: string
+  language: string
+  phase: string
+  line?: number | null
+  error_line?: number | null
+  location?: string
+  kind: string
+  message?: string
+  detail?: string | null
+  remediation?: string
+}
+
+export interface ParseErrorsSummary {
+  total: number
+  by_kind?: Record<string, number>
+  by_language?: Record<string, number>
+  groups?: unknown[]
+  files: ParseErrorItem[]
+}
+
 export interface CodeSlice {
   file: string
   start: number
@@ -127,6 +175,7 @@ export interface CodeSlice {
   stale: boolean
   /** Engine mới: `true` khi trả cả tệp dài hơn MAX_CODE_LINES mà bị cắt ở cuối (REV-21). */
   truncated?: boolean
+  partial_extraction?: PartialExtractionInfo | null
 }
 
 export interface GraphStats {
@@ -147,6 +196,12 @@ export interface GraphStats {
   changed_files?: number | null
   stale?: boolean
   pipeline_mismatch?: boolean
+  resolution_config_changed?: boolean
+  stale_reasons?: string[]
+  changed_file_paths?: string[]
+  coverage?: CoverageSummary
+  parse_errors?: ParseErrorsSummary | ParseErrorItem[]
+  unmapped_files?: string[]
   generic_languages?: string[]
 }
 
@@ -156,6 +211,7 @@ export type ProjectStats = GraphStats
 export interface SearchHit {
   node: GraphNode
   score: number
+  partial_extraction?: PartialExtractionInfo | null
 }
 
 /** Tuỳ chọn tìm kiếm cấu trúc AST (W4.1): chỉ đọc, không bao giờ rewrite mã nguồn. */
@@ -586,6 +642,9 @@ export interface GraphFreshness {
   changed_files: number | null
   stale: boolean
   pipeline_mismatch?: boolean
+  resolution_config_changed?: boolean
+  stale_reasons?: string[]
+  changed_file_paths?: string[]
 }
 
 export interface MultigraphExample {
@@ -780,6 +839,8 @@ export interface ProjectMap {
   totals: { files: number; nodes: number }
   /** Ánh xạ mã cộng đồng → nhãn AI đã đồng bộ (`[MIN-P2a]`). */
   community_labels?: Record<string, string>
+  /** Tệp chưa có nút đồ thị (G004 / A03 blind spots). */
+  unmapped_files?: string[]
 }
 export interface ImportCycles { cycles: { files: string[]; size: number }[]; total: number }
 

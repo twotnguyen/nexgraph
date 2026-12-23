@@ -7,7 +7,7 @@ import type {
   ProjectKind,
   ProjectOverviewData
 } from '@nexgraph/contracts/overview-api'
-import type { ArchPattern } from '@nexgraph/contracts/graph-types'
+import type { ArchPattern, GraphFreshness, GraphStats } from '@nexgraph/contracts/graph-types'
 import type {
   CreatePinnedReportInput,
   CrossLinkEntity,
@@ -18,7 +18,7 @@ import type {
   ViewMetricItem,
   ViewSummaryData
 } from '@nexgraph/contracts/view-shell'
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { tr } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { formatNumber } from '../../shared/lib/locale'
@@ -27,6 +27,18 @@ import { CanvasState } from '../../shared/ui/CanvasState'
 import { Icon, type IconName } from '../../shared/ui/icons'
 import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import { ConfidenceBadge, ViewShell, breakablePath, type ViewAskContext } from '../../shared/ui/ViewShell'
+import {
+  COVERAGE_GROUPS,
+  coveragePercentLabel,
+  emitGraphRefreshed,
+  filterParseErrorsByGroup,
+  GRAPH_REFRESHED_EVENT,
+  normalizeParseErrors,
+  parseErrorKindLabel,
+  skippedRefreshMessage,
+  type CoverageGroupKey
+} from '../changes/coverageHelpers'
+import { FreshnessStatus } from '../changes/FreshnessStatus'
 import './project-overview.css'
 
 interface OverviewBridge {
@@ -51,6 +63,8 @@ export interface ProjectOverviewTabProps {
   revision?: number
   /** Dữ liệu truyền trực tiếp (ưu tiên dùng trong unit test hoặc preloaded state). */
   data?: ProjectOverviewData | null
+  /** Thống kê độ phủ & độ mới truyền trực tiếp (tuỳ chọn; mặc định gọi `graph.stats`). */
+  stats?: GraphStats | null
   /** Bộ nạp tuỳ chọn; mặc định gọi `window.nexgraph.overview.get(projectId)`. */
   loadOverview?: (projectId: string) => Promise<ProjectOverviewData>
   onOpenCode: (file: string, line?: number, endLine?: number) => void
@@ -329,6 +343,7 @@ export function ProjectOverviewTab({
   projectName,
   revision = 0,
   data: injectedData,
+  stats: injectedStats,
   loadOverview,
   onOpenCode,
   onOpenTab,
@@ -340,13 +355,134 @@ export function ProjectOverviewTab({
   onCrossLink,
   onReindex
 }: ProjectOverviewTabProps) {
+  const instanceId = useId()
   const [fetched, setFetched] = useState<ProjectOverviewData | null>(injectedData ?? null)
+  const [fetchedStats, setFetchedStats] = useState<GraphStats | null>(injectedStats ?? null)
   const [loading, setLoading] = useState(injectedData === undefined)
   const [error, setError] = useState<Message | null>(null)
+  const [statsError, setStatsError] = useState<Message | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
   const [pinned, setPinned] = useState(false)
   const [busyAction, setBusyAction] = useState<'export' | 'pin' | null>(null)
   const [statusNotice, setStatusNotice] = useState<Message | null>(null)
+  const [selectedCoverageGroup, setSelectedCoverageGroup] = useState<CoverageGroupKey | null>(null)
+  const [refreshingGraph, setRefreshingGraph] = useState(false)
+  const [refreshError, setRefreshError] = useState<Message | null>(null)
+  const statsReqRef = useRef(0)
+  const refreshReqRef = useRef(0)
+
+  const loadStats = useCallback(() => {
+    if (injectedStats !== undefined) return
+    const statsFn = typeof window !== 'undefined' ? window.nexgraph?.graph?.stats : undefined
+    if (!statsFn) return
+    const req = ++statsReqRef.current
+    void statsFn(projectId)
+      .then((res) => {
+        if (req !== statsReqRef.current) return
+        setFetchedStats(res)
+        setStatsError(null)
+      })
+      .catch((err: unknown) => {
+        if (req !== statsReqRef.current) return
+        setStatsError(errorMsg(err))
+      })
+  }, [projectId, injectedStats])
+
+  useEffect(() => {
+    void projectId
+    void revision
+    void reloadSeq
+    if (injectedStats !== undefined) {
+      setFetchedStats(injectedStats)
+      setStatsError(null)
+      return
+    }
+    loadStats()
+  }, [projectId, revision, reloadSeq, injectedStats, loadStats])
+
+  useEffect(() => {
+    void projectId
+    setStatsError(null)
+    setRefreshingGraph(false)
+    setRefreshError(null)
+    setSelectedCoverageGroup(null)
+    if (injectedStats === undefined) setFetchedStats(null)
+    return () => {
+      statsReqRef.current++
+      refreshReqRef.current++
+    }
+  }, [projectId, injectedStats])
+
+  useEffect(() => {
+    if (injectedStats !== undefined) return
+    const onRefreshed = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; source?: string }>).detail
+      if (!detail || detail.projectId !== projectId || detail.source === instanceId) return
+      loadStats()
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener(GRAPH_REFRESHED_EVENT, onRefreshed)
+    }
+    const onEvent = typeof window !== 'undefined' ? window.nexgraph?.index?.onEvent : undefined
+    const offEvent = onEvent?.((event) => {
+      if (event.project_id !== projectId) return
+      if (event.type === 'job_progress') {
+        if (event.state === 'queued' || event.state === 'structure' || event.state === 'resolve' || event.state === 'running' || event.state === 'waiting_llm') {
+          setRefreshingGraph(true)
+          setRefreshError(null)
+        } else if (event.state === 'cancelled') {
+          refreshReqRef.current++
+          setRefreshingGraph(false)
+        } else if (event.state === 'error') {
+          refreshReqRef.current++
+          setRefreshingGraph(false)
+          setRefreshError(event.message ? errorMsg(event.message) : msg('Lập chỉ mục thất bại'))
+        } else if (event.state === 'done') {
+          refreshReqRef.current++
+          setRefreshingGraph(false)
+          setRefreshError(null)
+          loadStats()
+        }
+      } else if (event.type === 'graph_updated') {
+        refreshReqRef.current++
+        setRefreshingGraph(false)
+        setRefreshError(null)
+        loadStats()
+      }
+    })
+    return () => {
+      offEvent?.()
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(GRAPH_REFRESHED_EVENT, onRefreshed)
+      }
+    }
+  }, [projectId, injectedStats, loadStats, instanceId])
+
+  const handleRefreshGraph = useCallback(async () => {
+    const refreshFn = typeof window !== 'undefined' ? window.nexgraph?.index?.refresh : undefined
+    if (!refreshFn) {
+      onReindex?.()
+      return
+    }
+    const req = ++refreshReqRef.current
+    setRefreshingGraph(true)
+    setRefreshError(null)
+    try {
+      const res = await refreshFn(projectId)
+      if (req !== refreshReqRef.current) return
+      if (res?.status === 'ok') {
+        loadStats()
+        emitGraphRefreshed(projectId, instanceId)
+      } else if (res?.status === 'skipped') {
+        setRefreshError(skippedRefreshMessage(res.reason))
+      }
+    } catch (err: unknown) {
+      if (req !== refreshReqRef.current) return
+      setRefreshError(errorMsg(err))
+    } finally {
+      if (req === refreshReqRef.current) setRefreshingGraph(false)
+    }
+  }, [projectId, loadStats, onReindex, instanceId])
 
   useEffect(() => {
     void revision
@@ -517,6 +653,44 @@ export function ProjectOverviewTab({
     [onCrossLink, onOpenTab]
   )
 
+  const stats = injectedStats !== undefined ? injectedStats : fetchedStats
+  const freshness: GraphFreshness | null = useMemo(() => {
+    if (!stats) return null
+    if (
+      stats.indexed_at === undefined &&
+      stats.stale === undefined &&
+      stats.changed_files === undefined &&
+      !stats.resolution_config_changed
+    ) {
+      return null
+    }
+    return {
+      indexed_at: stats.indexed_at ?? null,
+      index_commit: stats.index_commit ?? null,
+      head_commit: stats.head_commit ?? null,
+      changed_files: stats.changed_files ?? null,
+      stale: Boolean(stats.stale),
+      pipeline_mismatch: stats.pipeline_mismatch,
+      resolution_config_changed: stats.resolution_config_changed,
+      stale_reasons: stats.stale_reasons,
+      changed_file_paths: stats.changed_file_paths
+    }
+  }, [stats])
+
+  const coverage = stats?.coverage ?? null
+  const parseErrors = useMemo(() => normalizeParseErrors(stats?.parse_errors), [stats?.parse_errors])
+  const unmappedFiles = stats?.unmapped_files ?? []
+  const coveragePctText = coverage ? coveragePercentLabel(coverage) : null
+  const selectedErrors = useMemo(
+    () => (selectedCoverageGroup ? filterParseErrorsByGroup(parseErrors, selectedCoverageGroup) : []),
+    [parseErrors, selectedCoverageGroup]
+  )
+  const selectedUnmapped = useMemo(() => {
+    if (selectedCoverageGroup !== 'unindexed') return []
+    const seen = new Set(selectedErrors.map((e) => e.file))
+    return unmappedFiles.filter((f) => !seen.has(f))
+  }, [selectedCoverageGroup, selectedErrors, unmappedFiles])
+
   if (loading) {
     return (
       <ViewShell viewId="overview" title={tr('Tổng quan dự án')}>
@@ -536,22 +710,37 @@ export function ProjectOverviewTab({
   const isEmpty =
     !data ||
     !norm ||
-    (data.metrics.files === 0 && norm.languages.length === 0 && norm.entryPoints.length === 0)
+    (data.metrics.files === 0 && norm.languages.length === 0 && norm.entryPoints.length === 0 && !coverage)
   const hasNarrativeApi = typeof window !== 'undefined' && typeof window.nexgraph?.semantic?.narrative === 'function'
+  const canRefreshIndex = typeof window !== 'undefined' && typeof window.nexgraph?.index?.refresh === 'function'
+
+  const headerExtras = (norm?.health || freshness) ? (
+    <>
+      {norm?.health && (
+        <span className="po-health-pill" data-grade={norm.health.grade} title={norm.health.scopeNote}>
+          <span>{tr('Điểm sức khoẻ')}:</span>
+          <strong>{`${norm.health.score}/100 · ${norm.health.grade}`}</strong>
+        </span>
+      )}
+      {freshness && (
+        <FreshnessStatus
+          freshness={freshness}
+          refreshing={refreshingGraph}
+          refreshError={refreshError}
+          onRefresh={canRefreshIndex ? handleRefreshGraph : undefined}
+          onReindex={onReindex}
+          onOpenCode={(file, line) => onOpenCode(file, line)}
+        />
+      )}
+    </>
+  ) : undefined
 
   return (
     <ViewShell
       viewId="overview"
       title={tr('Tổng quan dự án')}
       summary={summaryData}
-      headerExtra={
-        norm?.health ? (
-          <span className="po-health-pill" data-grade={norm.health.grade} title={norm.health.scopeNote}>
-            <span>{tr('Điểm sức khoẻ')}:</span>
-            <strong>{`${norm.health.score}/100 · ${norm.health.grade}`}</strong>
-          </span>
-        ) : undefined
-      }
+      headerExtra={headerExtras}
       aiSlot={
         !isEmpty && hasNarrativeApi ? (
           <NarrativeCard
@@ -597,6 +786,125 @@ export function ProjectOverviewTab({
             <p className="po-scope-note" title={norm.health.scopeNote}>
               {norm.health.scopeNote}
             </p>
+          )}
+          {statsError && (
+            <p className="po-scope-note" role="status">
+              {tr('Không đọc được số liệu độ phủ/độ mới: {err}', { err: msgText(statsError) })}
+            </p>
+          )}
+
+          {/* Dải độ phủ lập chỉ mục & chi tiết lỗi phân tích (A03) */}
+          {coverage && (
+            <section className="po-panel po-coverage-panel" aria-label={tr('Độ phủ lập chỉ mục')}>
+              <header className="po-panel-head">
+                <div className="po-coverage-title-row">
+                  <h3 className="po-panel-title">{tr('Độ phủ lập chỉ mục')}</h3>
+                  <span className="po-coverage-candidates">
+                    {coverage.candidates != null
+                      ? tr('{n} tệp ứng viên', { n: formatNumber(coverage.candidates) })
+                      : tr('Ứng viên: Chưa xác định')}
+                  </span>
+                  {coveragePctText !== null && (
+                    <span className="po-coverage-pct">{coveragePctText}</span>
+                  )}
+                </div>
+                <span
+                  className="po-unresolved-pill"
+                  title={tr('Số lời gọi chưa nối được — tách biệt hoàn toàn với tệp lỗi')}
+                >
+                  {tr('Tham chiếu gọi chưa nối: {n}', { n: formatNumber(coverage.unresolved_refs) })}
+                </span>
+              </header>
+
+              <div className="po-coverage-strip" role="group" aria-label={tr('Nhóm trạng thái tệp')}>
+                {COVERAGE_GROUPS.map((group) => {
+                  const count = coverage[group.key]
+                  const active = selectedCoverageGroup === group.key
+                  return (
+                    <button
+                      key={group.key}
+                      type="button"
+                      className="po-coverage-chip"
+                      data-tone={group.tone}
+                      aria-pressed={active}
+                      onClick={() => setSelectedCoverageGroup((cur) => (cur === group.key ? null : group.key))}
+                    >
+                      <span className="po-coverage-chip-label">{group.label()}</span>{' '}
+                      <strong className="po-coverage-chip-count">{formatNumber(count)}</strong>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {selectedCoverageGroup && (
+                <div className="po-coverage-drill" role="region" aria-label={tr('Danh sách tệp theo nhóm độ phủ')}>
+                  <div className="po-coverage-drill-head">
+                    <strong>
+                      {COVERAGE_GROUPS.find((g) => g.key === selectedCoverageGroup)?.label()}:{' '}
+                      {formatNumber(coverage[selectedCoverageGroup])}
+                    </strong>
+                    <button
+                      type="button"
+                      className="po-link-btn"
+                      onClick={() => setSelectedCoverageGroup(null)}
+                    >
+                      {tr('Đóng')}
+                    </button>
+                  </div>
+
+                  {selectedErrors.length > 0 || selectedUnmapped.length > 0 ? (
+                    <ul className="po-error-list">
+                      {selectedErrors.map((err, idx) => (
+                        <li key={`${err.file}:${err.line ?? 0}:${err.kind}:${idx}`} className="po-error-row">
+                          <div className="po-error-main">
+                            <button
+                              type="button"
+                              className="po-file-btn"
+                              title={err.line != null ? `${err.file}:${err.line}` : err.file}
+                              onClick={() => onOpenCode(err.file, err.line ?? 1)}
+                            >
+                              {breakablePath(err.file)}
+                              {err.line != null ? `:${err.line}` : ''}
+                            </button>
+                            <div className="po-error-tags">
+                              <span className="po-chip">{err.language}</span>
+                              <span className="po-chip">{err.phase}</span>
+                              <span className="po-chip">{parseErrorKindLabel(err.kind)}</span>
+                            </div>
+                          </div>
+                          <p className="po-error-msg">{err.message}</p>
+                          {err.remediation && (
+                            <p className="po-error-remediation">{tr('Hướng xử lý: {text}', { text: err.remediation })}</p>
+                          )}
+                        </li>
+                      ))}
+                      {selectedUnmapped.map((file) => (
+                        <li key={`unmapped:${file}`} className="po-error-row">
+                          <div className="po-error-main">
+                            <button
+                              type="button"
+                              className="po-file-btn"
+                              title={file}
+                              onClick={() => onOpenCode(file, 1)}
+                            >
+                              {breakablePath(file)}
+                            </button>
+                            <span className="po-chip">{tr('Chưa có nút trong đồ thị')}</span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="po-scope-note">
+                      {tr('Không có chi tiết lỗi phân tích cho nhóm "{group}" ({n} tệp).', {
+                        group: COVERAGE_GROUPS.find((g) => g.key === selectedCoverageGroup)?.label() ?? selectedCoverageGroup,
+                        n: formatNumber(coverage[selectedCoverageGroup])
+                      })}
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
           )}
 
           {/* Thẻ danh tính dự án + Mô hình kiến trúc */}

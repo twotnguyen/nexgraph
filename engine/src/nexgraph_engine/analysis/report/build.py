@@ -136,7 +136,7 @@ def report_json(store: GraphStore, root: Path, source: SourcePolicy | None = Non
     return {"god_nodes": _god_nodes(store, bg), "communities": communities, "surprising": surprising,
             "questions": questions, "benchmark": _benchmark(bg, warnings, lang), "truncated": bg.truncated,
             "warnings": warnings,
-            "cycles": import_cycles(store.conn), "freshness": freshness(store, root, sources_dir, out_dir=out_dir), "gaps": _gaps(store),
+            "cycles": import_cycles(store.conn), "freshness": freshness(store, root, sources_dir, out_dir=out_dir, source=source), "gaps": _gaps(store),
             "diagnostics": diagnostics, "hyperedge_count": len(hyperedges), "hyperedges": hyperedges}
 
 

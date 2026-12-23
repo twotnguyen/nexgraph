@@ -21,7 +21,7 @@ from nexgraph_engine.analysis.changes.freshness import freshness
 from nexgraph_engine.analysis.flows.query import flow_json, flows_for_nodes
 from nexgraph_engine.analysis.impact.analyze import propagate, tests_for
 from nexgraph_engine.analysis.query.context import locate_json, rrf
-from nexgraph_engine.analysis.query.contracts import node_json, read_code
+from nexgraph_engine.analysis.query.contracts import node_json, partial_extraction_by_file, read_code
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.rwr import DEFAULT_ALPHA, DEFAULT_ITERATIONS, MAX_SUBGRAPH_NODES, rank_with_rwr
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
@@ -191,8 +191,9 @@ def _stale_status(
     root: Path,
     sources_dir: Path | None,
     out_dir: Path | None,
+    source: SourcePolicy | None = None,
 ) -> tuple[bool, str | None]:
-    info = freshness(store, root, sources_dir, out_dir=out_dir)
+    info = freshness(store, root, sources_dir, out_dir=out_dir, source=source)
     is_stale = bool(info.get("stale"))
     return is_stale, (_STALE_BANNER if is_stale else None)
 
@@ -389,7 +390,7 @@ def explore(
     if mode not in ("keyword", "semantic", "hybrid"):
         raise ValueError(f"Chế độ tìm kiếm không hợp lệ: {mode}")
     source = source or SourcePolicy(root, store.last_exclude())
-    is_stale, stale_banner = _stale_status(store, root, sources_dir, out_dir)
+    is_stale, stale_banner = _stale_status(store, root, sources_dir, out_dir, source=source)
     anchors = extract_line_anchors(query)
     anchor_ids = _resolve_anchor_seeds(store, anchors, source)
     search_hits = _search_candidates(store, query, source) if mode != "semantic" else []
@@ -406,7 +407,7 @@ def explore(
     if not anchor_ids and not search_ids and not vector_ids:
         if not has_words(query):
             raise ValueError("Câu hỏi không có từ nào tìm được")
-        return ModelGraph(store, root, source=source).filter({
+        early: dict = {
             "query": query,
             "items": [],
             "pointers": [],
@@ -421,7 +422,11 @@ def explore(
             "stale": is_stale,
             "stale_banner": stale_banner,
             "suggestion": NO_MATCH_SUGGESTION,
-        })
+        }
+        anchor_partials = partial_extraction_by_file(store, [f for f, _ in anchors], source=source)
+        if anchor_partials:
+            early["partial_extractions"] = anchor_partials
+        return ModelGraph(store, root, source=source).filter(early)
 
     top_seed_ids, flows, ranked = _gather_ranked_candidates(
         store, anchor_ids, search_ids, dict(search_hits), use_rwr=use_rwr, source=source,
@@ -441,7 +446,26 @@ def explore(
         redact_documents=redact_documents,
     )
     blast = _collect_blast_radius(store, top_seed_ids, source) if include_blast_radius else None
-    result = {
+    touched_files = {
+        *(f for f, _ in anchors),
+        *(it["code"]["file"] for it in items),
+        *(ptr["node"]["file"] for ptr in pointers if ptr["node"].get("file")),
+        *(d["node"]["file"] for d in deduped if d["node"].get("file")),
+    }
+    partials = partial_extraction_by_file(store, touched_files, source=source)
+    for it in items:
+        f = it["code"]["file"]
+        if f in partials:
+            it["partial_extraction"] = partials[f]
+    for ptr in pointers:
+        f = ptr["node"].get("file")
+        if f and f in partials:
+            ptr["partial_extraction"] = partials[f]
+    for d in deduped:
+        f = d["node"].get("file")
+        if f and f in partials:
+            d["partial_extraction"] = partials[f]
+    result: dict = {
         "query": query,
         "items": items,
         "pointers": pointers,
@@ -456,4 +480,6 @@ def explore(
         "stale": is_stale,
         "stale_banner": stale_banner,
     }
+    if partials:
+        result["partial_extractions"] = partials
     return ModelGraph(store, root, source=source).filter(result)

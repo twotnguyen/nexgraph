@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +30,8 @@ from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
 from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, sha256_file
 from nexgraph_engine.indexing.index.discovery import SOURCES_PREFIX, is_batch_language
 from nexgraph_engine.indexing.index.incremental_resolver import rebind_unresolved_refs
-from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head
+from nexgraph_engine.core.tasks import TaskCancelled
+from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, compute_resolution_inputs_digest
 from nexgraph_engine.pipeline.legacy_indexer import ExtractedFile, add_batch_calls, extract_file
 from nexgraph_engine.indexing.index.resolver import TYPE_KINDS, _package_name
 from nexgraph_engine.indexing.index.source_state import real_file_records
@@ -155,9 +157,33 @@ def _refresh_call_order(
         warnings.append(f"call_order lỗi ({type(exc).__name__}: {exc})")
 
 
+def _raise_if_cancelled(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise TaskCancelled()
+
+
+def _compute_change_kind(
+    store: GraphStore,
+    added: list[str],
+    removed: list[str],
+    applied_modified: list[str],
+    before_snaps: dict[str, FileStructureSnapshot],
+) -> ChangeKind:
+    if added or removed:
+        return "STRUCTURAL"
+    if not applied_modified:
+        return "UNCHANGED"
+    if any(
+        classify_structural_change(before_snaps[p], snapshot_file_structure(store.conn, p)) == "STRUCTURAL"
+        for p in applied_modified
+    ):
+        return "STRUCTURAL"
+    return "COSMETIC"
+
+
 def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | None = None,
                     sources_dir: Path | None = None, keep_sources: bool = False,
-                    run_global: bool = True) -> RefreshResult:
+                    run_global: bool = True, cancel: threading.Event | None = None) -> RefreshResult:
     """`keep_sources`: không biết gốc phụ (CLI thiếu --data-dir) nên giữ nguyên các tệp `sources/` không có trong dự án.
     `run_global`: False ở pha cục bộ của Two-tier Watch Mode (bỏ qua tính lại cụm và luồng toàn cục, hẹn chạy nền sau).
     """
@@ -180,10 +206,13 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             store.touch_file(known[f.rel_path].__class__(f.rel_path, f.language, f.size, mtime,
                                                          known[f.rel_path].sha256, f.is_test))
     if not (added or removed or modified):
+        _raise_if_cancelled(cancel)
         with store.atomic():  # N2: mtime=0 cũng phải nằm trong giao dịch, không commit lẻ trước BEGIN
             _touch_touched()
             store.set_last_run_commit(_git_head(root))
         return RefreshResult(0, 0, 0, len(disk), time.time() - t0, change_kind="UNCHANGED")
+
+    resolution_digest = compute_resolution_inputs_digest(root)
 
     run_id = store.begin_run(files_total=len(added) + len(removed) + len(modified), commit_sha=_git_head(root),
                              kind="tang_dan", subdir=scope)
@@ -231,6 +260,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             for p in dependents:
                 extracted[p] = extract_file(root, disk[p], transcript_dir=transcript_dir)
 
+            _raise_if_cancelled(cancel)
             before_flows = flows_before(store, [*removed, *applied_modified, *dependents]) if run_global else None
             _apply_file_changes(store, run_id, added, removed, applied_modified, dependents, extracted)
 
@@ -259,18 +289,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             _refresh_call_order(store, root, [*added, *applied_modified, *dependents], resolved_edges, warnings)
             derive_tested_by(store)
 
-            if added or removed:
-                change_kind = "STRUCTURAL"
-            elif applied_modified:
-                if any(
-                    classify_structural_change(before_snaps[p], snapshot_file_structure(store.conn, p)) == "STRUCTURAL"
-                    for p in applied_modified
-                ):
-                    change_kind = "STRUCTURAL"
-                else:
-                    change_kind = "COSMETIC"
-            else:
-                change_kind = "UNCHANGED"
+            change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
 
             if any(is_db_relevant_file(p) for p in (*added, *removed, *applied_modified)):
                 try:
@@ -311,12 +330,21 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
                         warnings.append(f"detect_communities lỗi ({type(exc).__name__}: {exc}); giữ cụm cũ")
             # RB: thong_bao_loi chỉ được set khi trang_thai = 'loi' -> cảnh báo đi qua RefreshResult.warnings
             # và phản hồi POST /refresh, không ghi giả vào cột lỗi của lần chạy.
-            store.set_run_state(run_id, "hoan_tat", files_done=len(added) + len(removed) + len(applied_modified))
+            _raise_if_cancelled(cancel)
+            store.set_run_state(
+                run_id,
+                "hoan_tat",
+                files_done=len(added) + len(removed) + len(applied_modified),
+                resolution_inputs_digest=resolution_digest,
+            )
     except BaseException as exc:
-        # `atomic()` đã rollback toàn bộ: đồ thị cũ còn nguyên. Chỉ ghi lại lần chạy lỗi bằng một giao dịch nhỏ
+        # `atomic()` đã rollback toàn bộ: đồ thị cũ còn nguyên. Chỉ ghi lại lần chạy lỗi/huỷ bằng một giao dịch nhỏ
         # (dòng lần chạy nằm ngoài giao dịch nên không bị rollback).
         try:
-            store.set_run_state(run_id, "loi", error=f"{type(exc).__name__}: {exc}")
+            if isinstance(exc, TaskCancelled):
+                store.set_run_state(run_id, "huy")
+            else:
+                store.set_run_state(run_id, "loi", error=f"{type(exc).__name__}: {exc}")
         except Exception:  # CSDL hỏng/đầy đĩa: lỗi gốc mới là thứ cần báo
             logger.warning("Không ghi được trạng thái lỗi của lần chạy %s", run_id, exc_info=True)
         raise

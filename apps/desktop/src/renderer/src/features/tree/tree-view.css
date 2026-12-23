@@ -66,3 +66,119 @@
   pointer-events: none;
   overflow-wrap: anywhere;
 }
+
+.tree-coverage-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 6px 6px;
+  padding: 6px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--panel, var(--color-surface));
+  font-size: 11px;
+}
+
+.tree-coverage-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tree-cov-pill {
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
+}
+
+.tree-cov-pill.is-included { color: var(--green); }
+.tree-cov-pill.is-partial,
+.tree-cov-pill[data-kind='partial'] { color: var(--amber); }
+.tree-cov-pill.is-failed,
+.tree-cov-pill[data-kind='failed'] { color: var(--color-error-red); }
+
+.tree-cov-toggle {
+  align-self: flex-start;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--color-border));
+  border-radius: 5px;
+  background: transparent;
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tree-parse-errors {
+  margin: 0 6px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  font-size: 11px;
+}
+
+.tree-parse-errors-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.tree-parse-errors-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-parse-error-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+}
+
+.tree-parse-error-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.tree-parse-error-sub {
+  font-size: 10.5px;
+}
+
+.tree-parse-error-msg,
+.tree-parse-error-rem {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.tree-parse-badge {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 15px;
+  cursor: pointer;
+}
+
+.tree-parse-badge.is-partial { color: var(--amber); }
+.tree-parse-badge.is-failed { color: var(--color-error-red); }
+.tree-parse-badge.is-excluded,
+.tree-parse-badge.is-skipped { color: var(--color-muted); }

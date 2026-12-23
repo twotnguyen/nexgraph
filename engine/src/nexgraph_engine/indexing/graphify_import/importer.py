@@ -30,6 +30,7 @@ from nexgraph_engine.indexing.graphify_import.paths import report_path, resolve_
 from nexgraph_engine.core.ids import file_node_id
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.indexing.index.discovery import is_test_path, language_of
+from nexgraph_engine.indexing.index.source_state import compute_resolution_inputs_digest
 from nexgraph_engine.core.text.keywords import search_keywords
 from nexgraph_engine.core.schema.enums import Confidence, EdgeType, NodeKind, Origin
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -643,6 +644,7 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
     analysis_path = analysis_path or graph_json_path.parent / ".graphify_analysis.json"
     parsed = parse_graph(graph_json_path, root=root, analysis_path=analysis_path)
     records, missing, rejected_disk = file_records(root, parsed.files)
+    resolution_digest = compute_resolution_inputs_digest(root)
 
     conn = store.conn
     with store.atomic():
@@ -700,7 +702,13 @@ def import_graph_json(store: GraphStore, root: Path, graph_json_path: Path,
         enrich = enrich_missing_fields(store, root)
         tested_by = derive_tested_by(store)
         store.snapshot_baseline()
-        store.set_run_state(run_id, "hoan_tat", files_done=len(file_pk), files_total=len(file_pk))
+        store.set_run_state(
+            run_id,
+            "hoan_tat",
+            files_done=len(file_pk),
+            files_total=len(file_pk),
+            resolution_inputs_digest=resolution_digest,
+        )
 
     conn.execute("PRAGMA optimize")
     return ImportReport(

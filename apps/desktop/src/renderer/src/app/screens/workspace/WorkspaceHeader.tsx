@@ -1,16 +1,22 @@
 import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { ArchPattern, GraphNode } from '@nexgraph/contracts/graph-types'
+import type { ArchPattern, GraphFreshness, GraphNode } from '@nexgraph/contracts/graph-types'
 import { ArchPatternBadge } from '../../../features/architecture/ArchPatternBadge'
+import { FreshnessStatus } from '../../../features/changes/FreshnessStatus'
 import { CollabBar } from '../../../features/collab/CollabUi'
 import { QuickActionBar } from '../../layout/WorkbenchBar'
 import { Icon } from '../../../shared/ui/icons'
 import { shortPath } from '../../../shared/lib/formatPath'
+import type { Message } from '../../../shared/lib/messages'
 import { tr, vi } from '../../../i18n/strings'
 
 interface WorkspaceHeaderProps {
   projectPath: string
   archPattern?: ArchPattern | null
+  freshness?: GraphFreshness | null
+  lastIndexedFallback?: number | null
+  freshnessRefreshing?: boolean
+  freshnessError?: Message | null
   hosted: boolean
   hidden?: boolean
   chatOpen: boolean
@@ -25,6 +31,9 @@ interface WorkspaceHeaderProps {
   onBack?: () => void
   onOpenArchPattern?: (layerId?: string) => void
   onAskNex?: (prompt: string) => void
+  onRefreshGraph?: () => void | Promise<void>
+  onReindex?: () => void
+  onOpenCode?: (file: string, line?: number) => void
   onToggleChat: () => void
   onExport: () => void
   onCancelPath: () => void
@@ -41,6 +50,10 @@ interface WorkspaceHeaderProps {
 export function WorkspaceHeader({
   projectPath,
   archPattern = null,
+  freshness = null,
+  lastIndexedFallback = null,
+  freshnessRefreshing = false,
+  freshnessError = null,
   hosted,
   hidden = false,
   chatOpen,
@@ -55,6 +68,9 @@ export function WorkspaceHeader({
   onBack,
   onOpenArchPattern,
   onAskNex,
+  onRefreshGraph,
+  onReindex,
+  onOpenCode,
   onToggleChat,
   onExport,
   onCancelPath
@@ -125,6 +141,18 @@ export function WorkspaceHeader({
         onOpenArch={onOpenArchPattern}
         onAskNex={!hosted ? onAskNex : undefined}
       />
+      {freshness && (
+        <FreshnessStatus
+          compact
+          freshness={freshness}
+          lastIndexedFallback={lastIndexedFallback}
+          refreshing={freshnessRefreshing}
+          refreshError={freshnessError}
+          onRefresh={onRefreshGraph}
+          onReindex={onReindex}
+          onOpenCode={onOpenCode}
+        />
+      )}
       <QuickActionBar />
       <span className="ws-actions">
         {!hosted && (

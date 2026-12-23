@@ -56,8 +56,13 @@ def open_store(request: Request, project_id: str) -> Iterator[tuple[GraphStore, 
 def stats(project_id: str, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
         storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
-        return stats_json(store, info.path, sources_root(request.app.state.services.data_dir, project_id),
-                          out_dir=storage_dir)
+        return stats_json(
+            store,
+            info.path,
+            sources_root(request.app.state.services.data_dir, project_id),
+            out_dir=storage_dir,
+            source=_model_source(request, store, info),
+        )
 
 
 def _model_source(request: Request, store: GraphStore, info: ProjectInfo) -> SourcePolicy | None:

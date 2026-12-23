@@ -2,8 +2,16 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Keybo
 import type { GraphNode, NodeKind } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
+import { formatNumber } from '../../shared/lib/locale'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { runCommand } from '../../shared/lib/commands'
+import {
+  coveragePercentLabel,
+  normalizeParseErrors,
+  parseErrorGroup,
+  parseErrorKindLabel,
+  type NormalizedParseErrorItem
+} from '../changes/coverageHelpers'
 import { useChanges } from '../changes/useChanges'
 import { useDiagnostics } from '../editor/diagnostics'
 import { kindLabel, kindStyle } from '../graph/kindStyle'
@@ -75,8 +83,31 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   const [preview, setPreview] = useState<Set<string>>(new Set())
   const [tooltip, setTooltip] = useState<{ path: string; x: number; y: number } | null>(null)
   const tooltipTimer = useRef<number | undefined>(undefined)
-  const { changes } = useChanges(projectId)
+  const { changes, stats, statsError } = useChanges(projectId)
   const diagnostics = useDiagnostics(projectId)
+  const [showParseErrors, setShowParseErrors] = useState(false)
+  const [errorPathFilter, setErrorPathFilter] = useState<string | null>(null)
+  const coverage = stats?.coverage ?? null
+  const parseErrors = useMemo(() => normalizeParseErrors(stats?.parse_errors), [stats?.parse_errors])
+  const parseErrorsByFile = useMemo(() => {
+    const map = new Map<string, NormalizedParseErrorItem[]>()
+    for (const err of parseErrors) {
+      const list = map.get(err.file) ?? []
+      list.push(err)
+      map.set(err.file, list)
+    }
+    return map
+  }, [parseErrors])
+  const parseErrorsOf = (path: string | null): NormalizedParseErrorItem[] => {
+    if (!path || parseErrors.length === 0) return []
+    const direct = parseErrorsByFile.get(path)
+    if (direct) return direct
+    const out: NormalizedParseErrorItem[] = []
+    for (const err of parseErrors) {
+      if (insidePath(err.file, path)) out.push(err)
+    }
+    return out
+  }
   const gitStatus = useMemo(() => new Map((changes?.changed_files ?? []).map((f) => [f.path, f.status])), [changes])
   const statusOf = (path: string | null) => {
     if (!path) return null
@@ -251,6 +282,8 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
     setClipboard(clipboards.get(projectId))
     setEdit(null)
     setOperationError(null)
+    setShowParseErrors(false)
+    setErrorPathFilter(null)
   }, [projectId])
 
   useEffect(() => {
@@ -478,6 +511,12 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
   )
 
 
+  const coveragePct = coverage ? coveragePercentLabel(coverage) : null
+  const visibleParseErrors = useMemo(
+    () => (errorPathFilter ? parseErrors.filter((e) => insidePath(e.file, errorPathFilter)) : parseErrors),
+    [parseErrors, errorPathFilter]
+  )
+
   return (
     <div className={`tree-view${compact ? ' tree-compact' : ''}`}
       onContextMenu={(event) => { if (canEdit) { event.preventDefault(); setMenu({ node: null, x: event.clientX, y: event.clientY }) } }}>
@@ -499,6 +538,102 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
               <path d="m5 8 5 5-5 5M13 8l5 5-5 5" />
             </svg>
           </button>
+        </div>
+      )}
+      {(coverage || parseErrors.length > 0 || statsError) && (
+        <div className="tree-coverage-bar" role="region" aria-label={tr('Trạng thái độ phủ và lỗi phân tích')}>
+          {statsError && (
+            <p role="status" className="muted small" style={{ margin: 0 }}>
+              {tr('Không đọc được thống kê độ phủ: {err}', { err: msgText(statsError) })}
+            </p>
+          )}
+          <div className="tree-coverage-counts">
+            {coverage && (
+              <>
+                <span className="tree-cov-pill is-included">
+                  {tr('Đã quét')}: {formatNumber(coverage.included)}
+                  {coveragePct ? ` (${coveragePct})` : ''}
+                </span>
+                {coverage.partial > 0 && (
+                  <span className="tree-cov-pill is-partial">{tr('Một phần')}: {formatNumber(coverage.partial)}</span>
+                )}
+                {coverage.failed > 0 && (
+                  <span className="tree-cov-pill is-failed">{tr('Lỗi')}: {formatNumber(coverage.failed)}</span>
+                )}
+                {coverage.excluded > 0 && (
+                  <span className="tree-cov-pill is-muted">{tr('Loại trừ')}: {formatNumber(coverage.excluded)}</span>
+                )}
+                {coverage.skipped > 0 && (
+                  <span className="tree-cov-pill is-muted">{tr('Bỏ qua')}: {formatNumber(coverage.skipped)}</span>
+                )}
+                {coverage.unindexed > 0 && (
+                  <span className="tree-cov-pill is-muted">{tr('Chưa lập chỉ mục')}: {formatNumber(coverage.unindexed)}</span>
+                )}
+                <span className="tree-cov-pill is-unresolved" title={tr('Lời gọi chưa nối — không tính vào tệp lỗi')}>
+                  {tr('Tham chiếu gọi chưa nối')}: {formatNumber(coverage.unresolved_refs)}
+                </span>
+              </>
+            )}
+          </div>
+          {parseErrors.length > 0 && (
+            <button
+              type="button"
+              className="tree-cov-toggle"
+              aria-expanded={showParseErrors}
+              onClick={() => {
+                setErrorPathFilter(null)
+                setShowParseErrors((v) => !v)
+              }}
+            >
+              {tr('Kiểm tra lỗi phân tích ({n})', { n: formatNumber(parseErrors.length) })}
+            </button>
+          )}
+        </div>
+      )}
+      {showParseErrors && parseErrors.length > 0 && (
+        <div className="tree-parse-errors" role="region" aria-label={tr('Chi tiết lỗi phân tích')}>
+          <div className="tree-parse-errors-head">
+            <span>
+              {errorPathFilter
+                ? tr('Lỗi tại {path}', { path: errorPathFilter })
+                : tr('Lỗi phân tích ({n})', { n: formatNumber(visibleParseErrors.length) })}
+            </span>
+            <div>
+              {errorPathFilter && (
+                <button type="button" className="link" onClick={() => setErrorPathFilter(null)}>
+                  {tr('Hiện tất cả')}
+                </button>
+              )}
+              <button type="button" className="link" aria-label={tr('Đóng')} onClick={() => setShowParseErrors(false)}>
+                ×
+              </button>
+            </div>
+          </div>
+          <ul className="tree-parse-errors-list">
+            {visibleParseErrors.map((err, idx) => (
+              <li key={`${err.file}:${err.line ?? 0}:${err.kind}:${idx}`} className="tree-parse-error-item">
+                <div className="tree-parse-error-meta">
+                  <button
+                    type="button"
+                    className="link mono"
+                    onClick={() => onOpenCode(err.file, err.line ?? 1)}
+                  >
+                    {err.file}{err.line != null ? `:${err.line}` : ''}
+                  </button>
+                  <span className="tree-cov-pill" data-kind={parseErrorGroup(err.kind)}>
+                    {parseErrorKindLabel(err.kind)}
+                  </span>
+                </div>
+                <div className="tree-parse-error-sub muted">
+                  <span>{err.language}</span> · <span>{err.phase}</span>
+                </div>
+                <p className="tree-parse-error-msg">{err.message}</p>
+                {err.remediation && (
+                  <p className="tree-parse-error-rem muted">{err.remediation}</p>
+                )}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {renderError(ROOT)}
@@ -526,6 +661,14 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
           const path = entryPath(n)
           const status = statusOf(path)
           const issues = issuesOf(path)
+          const rowParseErrors = parseErrorsOf(path)
+          const rowErrorGroup = rowParseErrors.length > 0
+            ? (rowParseErrors.some((e) => parseErrorGroup(e.kind) === 'failed')
+              ? 'failed'
+              : rowParseErrors.some((e) => parseErrorGroup(e.kind) === 'partial')
+                ? 'partial'
+                : parseErrorGroup(rowParseErrors[0].kind))
+            : null
           return (
             <Fragment key={n.id}>
               <div
@@ -569,6 +712,28 @@ export function TreeView({ projectId, projectPath, onOpenNode, onOpenCode, compa
                   : <span className="tree-label">{n.label}</span>}
                 {status && <span className="tree-git" aria-label={tr('Thay đổi git: {status}', { status })}>{status}</span>}
                 {issues > 0 && <span className="tree-diag" aria-label={tr('{count} vấn đề', { count: issues })}>{issues}</span>}
+                {rowErrorGroup && path && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className={`tree-parse-badge is-${rowErrorGroup}`}
+                    aria-label={tr('{count} lỗi phân tích tại {path}', { count: rowParseErrors.length, path })}
+                    title={rowParseErrors[0]?.message}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setErrorPathFilter(path)
+                      setShowParseErrors(true)
+                    }}
+                  >
+                    {rowErrorGroup === 'partial'
+                      ? tr('Một phần')
+                      : rowErrorGroup === 'excluded'
+                        ? tr('Loại trừ')
+                        : rowErrorGroup === 'skipped'
+                          ? tr('Bỏ qua')
+                          : tr('Lỗi')}
+                  </button>
+                )}
                 <span className="kind" style={{ color: kindStyle(n.kind).color }}>{kindLabel(n.kind)}</span>
                 {n.file && n.kind !== 'directory' && !(compact && (folder || file)) && (
                   <button type="button" tabIndex={-1} className="link" aria-label={`${vi.tree.openCode} ${n.label}`}

@@ -11,9 +11,9 @@ from pathlib import Path
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.text.fusion import rrf
 from nexgraph_engine.analysis.flows.query import flow_json, flows_for_nodes
-from nexgraph_engine.analysis.query.contracts import node_json, read_code
+from nexgraph_engine.analysis.query.contracts import node_json, partial_extraction_for_file, read_code
 from nexgraph_engine.analysis.query.model_view import ModelGraph
-from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, has_words
 from nexgraph_engine.core.schema.enums import EdgeType
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -99,7 +99,9 @@ def build_context(store: GraphStore, root: Path, question: str, budget: int = 40
     })
 
 
-def locate_json(store: GraphStore, file: str, line: int) -> dict:
+def locate_json(store: GraphStore, file: str, line: int, *, source: SourcePolicy | None = None) -> dict:
+    if source is not None and not source.allows(file):
+        raise protected_source()
     if store.file_record(file) is None:
         raise ApiError(404, "file_not_found", f"Tệp chưa được lập chỉ mục: {file}")
     row = store.conn.execute(
@@ -109,4 +111,8 @@ def locate_json(store: GraphStore, file: str, line: int) -> dict:
     node = store.get_node(row[0] if row else f"{file}#file")
     if node is None:
         raise ApiError(404, "file_not_found", f"Tệp chưa được lập chỉ mục: {file}")
-    return {"node": node_json(node)}
+    out: dict = {"node": node_json(node)}
+    partial = partial_extraction_for_file(store, file, source=source)
+    if partial is not None:
+        out["partial_extraction"] = partial
+    return out

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { ProjectOverviewData } from '@nexgraph/contracts/overview-api'
+import type { GraphStats } from '@nexgraph/contracts/graph-types'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -297,5 +298,222 @@ describe('ProjectOverviewTab', () => {
     expect(onOpenCode).toHaveBeenCalledWith('src/apps/orders/orders.controller.ts', 31)
     await user.click(screen.getByRole('button', { name: /src\/apps\/payments\/payments\.controller\.ts:18/ }))
     expect(onOpenCode).toHaveBeenCalledWith('src/apps/payments/payments.controller.ts', 18)
+  })
+
+  it('G004 A03: dải độ phủ tách biệt số tệp với unresolved_refs, ẩn % khi không rõ mẫu số và lọc danh sách lỗi theo nhóm', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const stats: GraphStats = {
+      files: 10,
+      nodes_by_kind: { file: 10 },
+      edges_by_type: { CALLS: 20 },
+      languages: { python: 5, typescript: 5 },
+      unresolved: 14,
+      unresolved_ref_count: 14,
+      coverage: {
+        candidates: 15,
+        included: 8,
+        partial: 2,
+        excluded: 2,
+        unindexed: 1,
+        skipped: 1,
+        failed: 1,
+        coverage_pct: 66.7,
+        unresolved_refs: 14
+      },
+      parse_errors: [
+        {
+          file: 'src/broken_partial.py',
+          language: 'python',
+          phase: 'extract',
+          line: 42,
+          kind: 'parse_partial',
+          message: 'SyntaxError near line 42',
+          remediation: 'Kiểm tra dấu ngoặc ở dòng 42'
+        },
+        {
+          file: 'src/unreadable.ts',
+          language: 'typescript',
+          phase: 'read',
+          line: null,
+          kind: 'parse_unusable',
+          message: 'Cannot parse file',
+          remediation: 'Sửa lỗi cú pháp nghiêm trọng'
+        }
+      ],
+      unmapped_files: ['assets/notes.txt']
+    }
+
+    render(
+      <ProjectOverviewTab
+        projectId="p1"
+        data={sampleOverview()}
+        stats={stats}
+        onOpenCode={onOpenCode}
+        onOpenTab={vi.fn()}
+      />
+    )
+
+    const covSection = screen.getByRole('region', { name: 'Độ phủ lập chỉ mục' })
+    expect(within(covSection).getByText('66.7%')).toBeInTheDocument()
+    expect(within(covSection).getByText('Tham chiếu gọi chưa nối: 14')).toBeInTheDocument()
+    // failed = 1 (không cộng thêm 14 unresolved_refs)
+    expect(within(covSection).getByRole('button', { name: /Lỗi 1/ })).toBeInTheDocument()
+    expect(within(covSection).getByRole('button', { name: /Một phần 2/ })).toBeInTheDocument()
+
+    // Bấm nhóm Một phần -> hiện đúng parse_partial kèm ngôn ngữ, pha, file:line, hướng xử lý
+    await user.click(within(covSection).getByRole('button', { name: /Một phần 2/ }))
+    expect(within(covSection).getByText('SyntaxError near line 42')).toBeInTheDocument()
+    expect(within(covSection).getByText(/Kiểm tra dấu ngoặc ở dòng 42/)).toBeInTheDocument()
+    expect(within(covSection).queryByText('Cannot parse file')).not.toBeInTheDocument()
+
+    await user.click(within(covSection).getByRole('button', { name: /src\/broken_partial\.py:42/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/broken_partial.py', 42)
+
+    // Bấm nhóm Chưa lập chỉ mục -> hiện unmapped_files và mở được mã
+    await user.click(within(covSection).getByRole('button', { name: /Chưa lập chỉ mục 1/ }))
+    await user.click(within(covSection).getByRole('button', { name: /assets\/notes\.txt/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('assets/notes.txt', 1)
+  })
+
+  it('G004 A03: không hiển thị % độ phủ khi candidates = 0 hoặc coverage_pct = null', () => {
+    const unknownStats: GraphStats = {
+      files: 3,
+      nodes_by_kind: { file: 3 },
+      edges_by_type: {},
+      languages: { python: 3 },
+      unresolved: 0,
+      coverage: {
+        candidates: 0,
+        included: 3,
+        partial: 0,
+        excluded: 0,
+        unindexed: 0,
+        skipped: 0,
+        failed: 0,
+        coverage_pct: null,
+        unresolved_refs: 0
+      }
+    }
+
+    render(
+      <ProjectOverviewTab
+        projectId="p1"
+        data={sampleOverview()}
+        stats={unknownStats}
+        onOpenCode={vi.fn()}
+        onOpenTab={vi.fn()}
+      />
+    )
+
+    const covSection = screen.getByRole('region', { name: 'Độ phủ lập chỉ mục' })
+    expect(covSection.textContent).not.toContain('%')
+  })
+
+  it('G004 sửa P0: chấp nhận parse_errors dạng object từ engine ({ total, files: [{ error_line, detail }] }) và candidates = null', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const engineStats: GraphStats = {
+      files: 4,
+      nodes_by_kind: { file: 4 },
+      edges_by_type: {},
+      languages: { python: 4 },
+      unresolved: 2,
+      coverage: {
+        candidates: null,
+        included: 3,
+        partial: 1,
+        excluded: 0,
+        unindexed: 0,
+        skipped: 0,
+        failed: 0,
+        coverage_pct: null,
+        unresolved_refs: 2
+      },
+      parse_errors: {
+        total: 1,
+        by_kind: { parse_partial: 1 },
+        by_language: { python: 1 },
+        groups: [],
+        files: [
+          {
+            file: 'src/engine_partial.py',
+            language: 'python',
+            phase: 'ast',
+            error_line: 19,
+            location: 'src/engine_partial.py:19',
+            kind: 'parse_partial',
+            detail: 'Unexpected indent at line 19',
+            remediation: 'Kiểm tra cú pháp tại dòng 19'
+          }
+        ]
+      }
+    }
+
+    render(
+      <ProjectOverviewTab
+        projectId="p1"
+        data={sampleOverview()}
+        stats={engineStats}
+        onOpenCode={onOpenCode}
+        onOpenTab={vi.fn()}
+      />
+    )
+
+    const covSection = screen.getByRole('region', { name: 'Độ phủ lập chỉ mục' })
+    expect(within(covSection).getByText('Ứng viên: Chưa xác định')).toBeInTheDocument()
+    expect(covSection.textContent).not.toContain('%')
+
+    await user.click(within(covSection).getByRole('button', { name: /Một phần 1/ }))
+    expect(within(covSection).getByText('Unexpected indent at line 19')).toBeInTheDocument()
+    expect(within(covSection).getByText(/Kiểm tra cú pháp tại dòng 19/)).toBeInTheDocument()
+    await user.click(within(covSection).getByRole('button', { name: /src\/engine_partial\.py:19/ }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/engine_partial.py', 19)
+  })
+
+  it('G004 sửa: reset stats/refreshError và bỏ qua stats cũ khi đổi projectId', async () => {
+    let resolveP1!: (v: GraphStats) => void
+    const statsFn = vi.fn()
+      .mockImplementationOnce(() => new Promise<GraphStats>((res) => { resolveP1 = res }))
+      .mockResolvedValueOnce({
+        files: 2,
+        nodes_by_kind: { file: 2 },
+        edges_by_type: {},
+        languages: { typescript: 2 },
+        unresolved: 0,
+        indexed_at: 1_700_000_200,
+        stale: false,
+        changed_files: 0
+      })
+
+    const prev = window.nexgraph
+    Object.assign(window, {
+      nexgraph: {
+        graph: { stats: statsFn },
+        index: { refresh: vi.fn(), onEvent: vi.fn(() => () => {}) }
+      }
+    })
+    try {
+      const view = render(
+        <ProjectOverviewTab projectId="p1" data={sampleOverview()} onOpenCode={vi.fn()} onOpenTab={vi.fn()} />
+      )
+      view.rerender(
+        <ProjectOverviewTab projectId="p2" data={sampleOverview()} onOpenCode={vi.fn()} onOpenTab={vi.fn()} />
+      )
+      resolveP1({
+        files: 99,
+        nodes_by_kind: {},
+        edges_by_type: {},
+        languages: {},
+        unresolved: 0,
+        indexed_at: 1_700_000_000,
+        stale: true,
+        changed_files: 3
+      })
+      expect(await screen.findByRole('button', { name: 'Đồ thị đồng bộ' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Đồ thị đã cũ' })).not.toBeInTheDocument()
+    } finally {
+      Object.assign(window, { nexgraph: prev })
+    }
   })
 })

@@ -241,3 +241,46 @@ def test_failed_refresh_keeps_published_graph(api, copy_fixture, monkeypatch):
     assert api.get(f"/v1/projects/{pid}/search", params={"q": "refresh_added"}).json() == []
     with closing(open_graph_db(db_path, read_only=True)) as conn:
         assert graph_state(GraphStore(conn)) == baseline
+
+
+def test_cancelled_refresh_keeps_published_state_and_stale(api, copy_fixture):
+    """A04: huỷ refresh giữa chừng không được ghi đè bản công bố hay xoá cờ `stale`."""
+    from nexgraph_engine.analysis.changes.freshness import freshness
+    from nexgraph_engine.core.tasks import TaskCancelled
+    from nexgraph_engine.pipeline.legacy_refresh import refresh_project
+
+    root = copy_fixture("flow_app")
+    (root / "tsconfig.json").write_text('{"compilerOptions": {"baseUrl": "."}}\n', encoding="utf-8")
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    db_path = root / ".nexgraph" / "graph.db"
+    with closing(open_graph_db(db_path, read_only=True)) as snap:
+        baseline = graph_state(GraphStore(snap))
+        old_run = GraphStore(snap).last_completed_run()
+        old_digest = GraphStore(snap).last_resolution_inputs_digest()
+
+    (root / "app.py").write_text(
+        (root / "app.py").read_text(encoding="utf-8") + "\n\ndef cancelled_refresh_fn():\n    return 3\n",
+        encoding="utf-8",
+    )
+    (root / "tsconfig.json").write_text('{"compilerOptions": {"baseUrl": "./src"}}\n', encoding="utf-8")
+    assert api.get(f"/v1/projects/{pid}/stats").json()["stale"] is True
+
+    cancel = threading.Event()
+    cancel.set()
+    with closing(open_graph_db(db_path)) as conn:
+        store = GraphStore(conn)
+        with pytest.raises(TaskCancelled):
+            refresh_project(store, root, cancel=cancel)
+        assert store.last_completed_run() == old_run
+        assert store.last_resolution_inputs_digest() == old_digest
+        assert freshness(store, root)["stale"] is True
+    with closing(open_graph_db(db_path, read_only=True)) as snap:
+        assert graph_state(GraphStore(snap)) == baseline
+    assert api.get(f"/v1/projects/{pid}/stats").json()["stale"] is True
+
+    # Chỉ khi refresh hoàn tất mới công bố revision mới và gỡ stale
+    assert api.post(f"/v1/projects/{pid}/refresh").json()["status"] == "ok"
+    stats_after = api.get(f"/v1/projects/{pid}/stats").json()
+    assert stats_after["stale"] is False
+    assert stats_after["resolution_config_changed"] is False

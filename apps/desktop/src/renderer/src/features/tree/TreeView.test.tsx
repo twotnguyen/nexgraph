@@ -258,4 +258,129 @@ describe('TreeView', () => {
     stop()
   })
 
+  it('G004 A03: tách biệt lỗi phân tích/loại trừ khỏi unresolved_refs và cho phép kiểm tra lỗi theo tệp', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const list = vi.fn(async (): Promise<ProjectDirectory> => ({
+      entries: [
+        { path: 'partial.py', name: 'partial.py', kind: 'file' },
+        { path: 'ok.py', name: 'ok.py', kind: 'file' }
+      ],
+      truncated: false
+    }))
+    installNexgraph({
+      fs: { list },
+      graph: {
+        stats: vi.fn(async () => ({
+          files: 2,
+          nodes_by_kind: { file: 2 },
+          edges_by_type: {},
+          languages: { python: 2 },
+          unresolved: 9,
+          unresolved_ref_count: 9,
+          coverage: {
+            candidates: 3,
+            included: 1,
+            partial: 1,
+            excluded: 1,
+            unindexed: 0,
+            skipped: 0,
+            failed: 0,
+            coverage_pct: 66.7,
+            unresolved_refs: 9
+          },
+          parse_errors: [
+            {
+              file: 'partial.py',
+              language: 'python',
+              phase: 'extract',
+              line: 14,
+              kind: 'parse_partial',
+              message: 'IndentationError at line 14',
+              remediation: 'Kiểm tra thụt lề tại dòng 14'
+            }
+          ]
+        }))
+      }
+    })
+
+    render(<TreeView projectId="p-cov" compact onOpenNode={() => {}} onOpenCode={onOpenCode} />)
+
+    const covBar = await screen.findByRole('region', { name: 'Trạng thái độ phủ và lỗi phân tích' })
+    expect(within(covBar).getByText(/Đã quét: 1 \(66\.7%\)/)).toBeInTheDocument()
+    expect(within(covBar).getByText('Một phần: 1')).toBeInTheDocument()
+    expect(within(covBar).getByText('Loại trừ: 1')).toBeInTheDocument()
+    expect(within(covBar).getByText('Tham chiếu gọi chưa nối: 9')).toBeInTheDocument()
+    expect(within(covBar).queryByText(/Lỗi:/)).not.toBeInTheDocument()
+
+    const partialRow = await screen.findByRole('treeitem', { name: 'partial.py' })
+    const badge = within(partialRow).getByRole('button', { name: '1 lỗi phân tích tại partial.py' })
+    await user.click(badge)
+
+    const panel = await screen.findByRole('region', { name: 'Chi tiết lỗi phân tích' })
+    expect(within(panel).getByText('IndentationError at line 14')).toBeInTheDocument()
+    expect(within(panel).getByText('Kiểm tra thụt lề tại dòng 14')).toBeInTheDocument()
+    await user.click(within(panel).getByRole('button', { name: 'partial.py:14' }))
+    expect(onOpenCode).toHaveBeenCalledWith('partial.py', 14)
+  })
+
+  it('G004 sửa P0: xử lý parse_errors dạng object từ engine ({ total, files: [{ error_line, detail }] }) không gây crash', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const list = vi.fn(async (): Promise<ProjectDirectory> => ({
+      entries: [{ path: 'broken.py', name: 'broken.py', kind: 'file' }],
+      truncated: false
+    }))
+    installNexgraph({
+      fs: { list },
+      graph: {
+        stats: vi.fn(async () => ({
+          files: 1,
+          nodes_by_kind: { file: 1 },
+          edges_by_type: {},
+          languages: { python: 1 },
+          unresolved: 0,
+          coverage: {
+            candidates: 1,
+            included: 1,
+            partial: 1,
+            excluded: 0,
+            unindexed: 0,
+            skipped: 0,
+            failed: 0,
+            coverage_pct: 100,
+            unresolved_refs: 0
+          },
+          parse_errors: {
+            total: 1,
+            by_kind: { parse_partial: 1 },
+            by_language: { python: 1 },
+            groups: [],
+            files: [
+              {
+                file: 'broken.py',
+                language: 'python',
+                phase: 'ast',
+                error_line: 7,
+                location: 'broken.py:7',
+                kind: 'parse_partial',
+                detail: 'Syntax error near line 7',
+                remediation: 'Sửa cú pháp dòng 7'
+              }
+            ]
+          }
+        }))
+      }
+    })
+
+    render(<TreeView projectId="p-obj" compact onOpenNode={() => {}} onOpenCode={onOpenCode} />)
+
+    const row = await screen.findByRole('treeitem', { name: 'broken.py' })
+    await user.click(within(row).getByRole('button', { name: '1 lỗi phân tích tại broken.py' }))
+    const panel = await screen.findByRole('region', { name: 'Chi tiết lỗi phân tích' })
+    expect(within(panel).getByText('Syntax error near line 7')).toBeInTheDocument()
+    await user.click(within(panel).getByRole('button', { name: 'broken.py:7' }))
+    expect(onOpenCode).toHaveBeenCalledWith('broken.py', 7)
+  })
+
 })

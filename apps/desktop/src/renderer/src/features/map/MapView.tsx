@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ArchEvidence, Changes, ImportCycles, MapNode, ProjectMap } from '@nexgraph/contracts/graph-types'
+import type { ArchEvidence, Changes, GraphStats, ImportCycles, MapNode, ProjectMap } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
-import { useLocale } from '../../shared/lib/locale'
+import { formatNumber, useLocale } from '../../shared/lib/locale'
 import { buildFileDiffMap, diffKindForBlockId, summarizeFileDiffMap, type DiffBadgeKind } from '../../shared/lib/diffOverlay'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
@@ -51,8 +51,11 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   const [communityFilter, setCommunityFilter] = useState<number | null>(null)
   const [diffOverlayOn, setDiffOverlayOn] = useState(true)
   const [cycles, setCycles] = useState<ImportCycles | null>(null)
+  const [stats, setStats] = useState<GraphStats | null>(null)
+  const [statsError, setStatsError] = useState<Message | null>(null)
   const [showCycles, setShowCycles] = useState(false)
   const [showTopo, setShowTopo] = useState(false)
+  const [showBlindSpots, setShowBlindSpots] = useState(false)
   const [activeCycle, setActiveCycle] = useState<number | null>(null)
   const [evidence, setEvidence] = useState<EvidenceState | null>(null)
   const evidenceRequest = useRef(0)
@@ -79,11 +82,42 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
   }, [projectId, parent, revision, retry])
 
   useEffect(() => {
+    void projectId
+    setCrumbs([{ id: null }])
+    setCycles(null)
+    setStats(null)
+    setStatsError(null)
+    setShowCycles(false)
+    setShowBlindSpots(false)
+    setActiveCycle(null)
+  }, [projectId])
+
+  useEffect(() => {
     void revision
+    void retry
     let alive = true
+    setStatsError(null)
     window.nexgraph.graph.cycles(projectId, 20).then((c) => alive && setCycles(c)).catch(() => {})
+    const statsCall = window.nexgraph.graph.stats?.(projectId)
+    if (statsCall) {
+      statsCall
+        .then((s) => {
+          if (!alive) return
+          setStats(s)
+          setStatsError(null)
+        })
+        .catch((e: unknown) => {
+          if (!alive) return
+          setStatsError(errorMsg(e))
+        })
+    }
     return () => { alive = false }
-  }, [projectId, revision])
+  }, [projectId, revision, retry])
+
+  const unmappedFiles = useMemo(() => {
+    const combined = [...(data?.unmapped_files ?? []), ...(stats?.unmapped_files ?? [])]
+    return [...new Set(combined)]
+  }, [data?.unmapped_files, stats?.unmapped_files])
 
   const weightedEdges = useMemo(() => (data?.edges ?? []).flatMap((e) => {
     const weight = Object.entries(e.types)
@@ -200,6 +234,16 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
         {cycles && cycles.total > 0 && (
           <button type="button" className="badge" onClick={() => setShowCycles(!showCycles)}>{vi.map.cycles(cycles.total)}</button>
         )}
+        {unmappedFiles.length > 0 && (
+          <button
+            type="button"
+            className={`badge map-blindspot-toggle${showBlindSpots ? ' active' : ''}`}
+            aria-pressed={showBlindSpots}
+            onClick={() => setShowBlindSpots((v) => !v)}
+          >
+            {tr('Điểm mù ({n})', { n: formatNumber(unmappedFiles.length) })}
+          </button>
+        )}
         <button
           type="button"
           className={`badge topo-toggle-btn${showTopo ? ' active' : ''}`}
@@ -209,6 +253,40 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           {tr('Thứ tự đọc Topo')}
         </button>
       </div>
+      {showBlindSpots && unmappedFiles.length > 0 && (
+        <section className="map-blindspot-panel" role="region" aria-label={tr('Tệp chưa có nút đồ thị (Điểm mù)')}>
+          <header className="map-blindspot-head">
+            <div>
+              <strong>{tr('Điểm mù bản đồ ({n} tệp)', { n: formatNumber(unmappedFiles.length) })}</strong>
+              <p className="muted small">
+                {tr('Các tệp này chưa tạo nút trong đồ thị nên không được vẽ nút giả trên bản đồ.')}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="ws-icon-button"
+              aria-label={tr('Đóng bảng điểm mù')}
+              onClick={() => setShowBlindSpots(false)}
+            >
+              ×
+            </button>
+          </header>
+          <ul className="map-blindspot-list">
+            {unmappedFiles.map((filePath) => (
+              <li key={filePath}>
+                <button
+                  type="button"
+                  className="link mono map-blindspot-file"
+                  title={filePath}
+                  onClick={() => onOpenCode(filePath, 1)}
+                >
+                  {filePath}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {showTopo && (
         <TopoOrderPanel
           projectId={projectId}
@@ -262,6 +340,7 @@ export function MapView({ projectId, revision = 0, changes = null, onOpenNode, o
           />}
       <p role="status" className="map-status muted">
         {vi.map.status(data.totals.nodes, data.totals.files)}{data.truncated ? ` · ${vi.map.truncated}` : ''}
+        {statsError ? ` · ${tr('Không đọc được danh sách điểm mù: {err}', { err: msgText(statsError) })}` : ''}
       </p>
       {data.nodes.length > 0 && !unsupported && (
         <span className="map-hint muted" aria-hidden="true">

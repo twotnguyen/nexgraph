@@ -396,9 +396,20 @@ def kiem_thu_do_thi():
     am(G, "v7 bo_nho_dem_ngu_nghia trùng khoa", con,
        "insert into bo_nho_dem_ngu_nghia values (?, '{}', 2)", (sha("chunk-1"),), UNIQUE)
 
-    # v9: db_bang, db_cot, db_khoa_ngoai, db_chi_muc
-    duong(G, "graph.sql đặt PRAGMA user_version = 11",
-          con.execute("PRAGMA user_version").fetchone()[0] == 11)
+    # v9/v12: db_bang, db_cot, db_khoa_ngoai, db_chi_muc, resolution_inputs_digest
+    duong(G, "graph.sql đặt PRAGMA user_version = 12",
+          con.execute("PRAGMA user_version").fetchone()[0] == 12)
+    duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận SHA-256 hex 64 ký tự", con,
+               "update lan_lap_chi_muc set resolution_inputs_digest = ? where ma_lan = ?", (sha("cfg"), lan))
+    duong_chay(G, "v12 lan_lap_chi_muc.resolution_inputs_digest nhận NULL", con,
+               "update lan_lap_chi_muc set resolution_inputs_digest = NULL where ma_lan = ?", (lan,))
+    for ten, bad_digest in [
+        ("v12 resolution_inputs_digest quá ngắn", "abc"),
+        ("v12 resolution_inputs_digest quá dài", "a" * 65),
+        ("v12 resolution_inputs_digest chứa chữ hoa", "A" * 64),
+        ("v12 resolution_inputs_digest không phải hex", "g" * 64),
+    ]:
+        am(G, ten, con, "update lan_lap_chi_muc set resolution_inputs_digest = ? where ma_lan = ?", (bad_digest, lan), CHECK)
     n_tbl = nut("lib/main.dart::public.orders#table", "table", "orders", "public.orders", t_main, 1, 10)
     b_cust = chen(con, "db_bang", schema_ten="public", ten_bang="customers", ten_day_du="public.customers",
                   loai="table", nguon="sql", ma_tep=t_main, dong_bat_dau=1, dong_ket_thuc=5)

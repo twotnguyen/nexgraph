@@ -192,9 +192,10 @@ def affected_route(project_id: str, request: Request, body: AffectedBody) -> dic
 @router.get("/locate")
 def locate(project_id: str, request: Request, file: str = Query(...), line: int = Query(..., ge=1)) -> dict:
     with open_store(request, project_id) as (store, info):
-        if for_model(request) and not SourcePolicy(info.path, store.last_exclude()).allows(file):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if source is not None and not source.allows(file):
             raise protected_source()
-        return model_payload(request, store, info, locate_json(store, file, line))
+        return model_payload(request, store, info, locate_json(store, file, line, source=source))
 
 
 @router.get("/section")

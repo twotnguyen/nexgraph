@@ -4034,3 +4034,25 @@ dialog.modal > footer { margin: 12px -12px -12px; }
 .code-card-footer { padding: 5px 9px; border-top: 1px solid var(--color-border); display: flex; flex-wrap: wrap; gap: 5px; }
 .code-semantic-block, .model-routing-block { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--color-border); }
 .model-routing-block h3 { margin: 0; font-size: 13px; }
+.map-blindspot-toggle.active { background: var(--accent-soft); color: var(--amber); border-color: var(--amber); }
+.map-blindspot-panel {
+  position: absolute;
+  z-index: 6;
+  top: 52px;
+  left: 10px;
+  width: min(360px, calc(100% - 20px));
+  max-height: 55%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--panel-raised, var(--color-surface));
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.map-blindspot-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.map-blindspot-head p { margin: 3px 0 0; }
+.map-blindspot-list { margin: 0; padding: 0; list-style: none; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.map-blindspot-file { text-align: left; font-size: 12px; word-break: break-all; }

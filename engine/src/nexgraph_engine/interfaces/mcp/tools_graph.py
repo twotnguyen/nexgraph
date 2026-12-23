@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable
 from typing import Any, Literal
@@ -29,6 +30,7 @@ from nexgraph_engine.analysis.query.contracts import (
     neighbors_json,
     node_json,
     parse_edge_types,
+    partial_extraction_for_file,
     stats_json,
 )
 from nexgraph_engine.analysis.query.model_view import ModelGraph
@@ -54,6 +56,8 @@ from nexgraph_engine.interfaces.mcp.runtime import (
     offload,
 )
 from nexgraph_engine.storage.store.graph_store import GraphStore
+
+logger = logging.getLogger(__name__)
 
 
 def _estimate_tokens(obj: Any) -> int:
@@ -186,6 +190,151 @@ def _filter_verify_result(result: dict[str, Any], policy: SourcePolicy, model: M
     return out
 
 
+def _vendor_partial_extraction(
+    rt: McpRuntime,
+    raw: str,
+    vendor_text: str | None = None,
+) -> dict[str, Any] | None:
+    """Tra thông tin `parse_partial` trong SQLite cho nhánh `vendor_text` của `get_node` (tôn trọng `SourcePolicy`)."""
+    if not rt.graph_db.exists():
+        return None
+    try:
+        conn = open_graph_db(rt.graph_db, read_only=True)
+    except (sqlite3.Error, OSError):
+        logger.warning("Không mở được graph.db để kiểm tra parse_partial tại %s", rt.graph_db, exc_info=True)
+        return None
+    try:
+        partial_rows = conn.execute(
+            "SELECT t.duong_dan_tuong_doi FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+            " WHERE l.loai = 'parse_partial'"
+        ).fetchall()
+        if not partial_rows:
+            return None
+        partial_files = {str(r[0]) for r in partial_rows}
+        store = GraphStore(conn)
+        policy = SourcePolicy(rt.root, store.last_exclude())
+        bare = raw.removesuffix("()")
+        rows = conn.execute(
+            "SELECT n.id_nut, n.id_graphify, t.duong_dan_tuong_doi"
+            " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+            " WHERE n.id_nut IN (?, ?) OR n.id_graphify IN (?, ?) OR n.nhan IN (?, ?) OR n.ten_day_du IN (?, ?)"
+            " LIMIT 10",
+            (raw, bare, raw, bare, raw, bare, raw, bare),
+        ).fetchall()
+        rel_path: str | None = None
+        for r in rows:
+            if r[0] in (raw, bare) or r[1] in (raw, bare):
+                rel_path = str(r[2])
+                break
+        if rel_path is None and len(rows) == 1:
+            rel_path = str(rows[0][2])
+        if rel_path is None and ("::" in raw or raw.endswith("#file")):
+            candidate = raw.split("::", 1)[0].removesuffix("#file")
+            if candidate in partial_files:
+                rel_path = candidate
+        if rel_path is None and vendor_text:
+            for line in vendor_text.splitlines():
+                if line.startswith("  Source: "):
+                    rest = line[len("  Source: "):]
+                    matched = [
+                        p for p in partial_files
+                        if rest == p or rest.startswith(p + " ")
+                    ]
+                    if matched:
+                        rel_path = max(matched, key=len)
+                    break
+        if rel_path is None:
+            return None
+        return partial_extraction_for_file(store, rel_path, source=policy)
+    except (sqlite3.Error, OSError):
+        logger.warning("Không truy vấn được parse_partial cho %s từ %s", raw, rt.graph_db, exc_info=True)
+        return None
+    finally:
+        conn.close()
+
+
+_STATS_SECTIONS = frozenset({"coverage", "freshness", "health", "stats", "summary"})
+
+
+def _parse_stats_sections(sections: list[str] | str) -> list[str]:
+    if isinstance(sections, str):
+        raw_items = [part.strip() for part in sections.split(",") if part.strip()]
+    else:
+        raw_items = [str(part).strip() for part in sections if str(part).strip()]
+    if not raw_items:
+        raise ToolError("sections không được rỗng; chọn trong: coverage, freshness, health, stats")
+    invalid = [item for item in raw_items if item not in _STATS_SECTIONS]
+    if invalid:
+        raise ToolError(f"Mục thống kê không hợp lệ: {', '.join(invalid)}")
+    return list(dict.fromkeys(raw_items))
+
+
+def _select_stats_sections(full: dict[str, Any], requested: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {"sections": requested}
+    for sec in requested:
+        if sec == "coverage":
+            out["coverage"] = full["coverage"]
+            out["parse_errors"] = full["parse_errors"]
+            out["unmapped_files"] = full["unmapped_files"]
+        elif sec == "freshness":
+            out["freshness"] = {
+                key: full[key]
+                for key in (
+                    "indexed_at",
+                    "index_commit",
+                    "head_commit",
+                    "changed_files",
+                    "changed_file_paths",
+                    "stale",
+                    "pipeline_mismatch",
+                    "resolution_config_changed",
+                    "stale_reasons",
+                )
+            }
+        elif sec == "health":
+            out["health"] = {
+                "stale": full["stale"],
+                "stale_reasons": full["stale_reasons"],
+                "pipeline_mismatch": full["pipeline_mismatch"],
+                "resolution_config_changed": full["resolution_config_changed"],
+                "call_resolution_rate": full["call_resolution_rate"],
+                "unresolved_ref_count": full["unresolved_ref_count"],
+                "parse_error_count": full["parse_errors"]["total"],
+                "coverage_pct": full["coverage"]["coverage_pct"],
+            }
+        elif sec in ("stats", "summary"):
+            out[sec] = {
+                "files": full["files"],
+                "nodes_by_kind": full["nodes_by_kind"],
+                "edges_by_type": full["edges_by_type"],
+                "languages": full["languages"],
+                "generic_languages": full["generic_languages"],
+                "unresolved": full["unresolved"],
+                "unresolved_ref_count": full["unresolved_ref_count"],
+                "call_resolution_rate": full["call_resolution_rate"],
+                "hyperedge_count": full["hyperedge_count"],
+            }
+    return out
+
+
+def _get_node_sync(rt: McpRuntime, raw: str | None, project_path: str | None) -> str | dict:
+    text = rt.vendor_text("get_node", {"label": raw}, project_path)
+    if text is not None:
+        if raw:
+            partial = _vendor_partial_extraction(rt, raw, text)
+            if partial is not None:
+                return f"{text}\n  Partial extraction: {partial['warning']}"
+        return text
+    if not raw:
+        raise ToolError("Cần label hoặc node_id")
+    node: str = raw
+    return rt.run_sync(
+        "get_node",
+        lambda s: get_node_json(s, node, source=SourcePolicy(rt.root, s.last_exclude())),
+        (node,),
+    )
+
+
 def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_node(label: str | None = None, node_id: str | None = None, id: str | None = None,
@@ -196,18 +345,7 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         thì trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc); chưa có thì trả JSON của NexGraph theo id.
         """
         raw = label or node_id or id
-
-        def work() -> str | dict:
-            text = rt.vendor_text("get_node", {"label": raw}, project_path)
-            if text is not None:
-                return text
-            if not raw:
-                raise ToolError("Cần label hoặc node_id")
-            node: str = raw
-            return rt.run_sync(
-                "get_node", lambda s: get_node_json(s, node, source=SourcePolicy(rt.root, s.last_exclude())), (node,))
-
-        return await offload("get_node", work)
+        return await offload("get_node", lambda: _get_node_sync(rt, raw, project_path))
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_neighbors(label: str | None = None, node_id: str | None = None, id: str | None = None,
@@ -456,17 +594,46 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         return await offload("god_nodes", work)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def graph_stats(project_path: str | None = None) -> str | dict:
+    async def graph_stats(
+        project_path: str | None = None,
+        sections: list[str] | str | None = None,
+    ) -> str | dict:
         """Return summary statistics: node count, edge count, communities, confidence breakdown.
 
-        Có `.nexgraph/graph.json` → văn bản như bản gốc (kèm commit dựng đồ thị); chưa có →
-        JSON của NexGraph (số tệp, nút/cạnh theo loại, ngôn ngữ, độ mới).
+        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);
+        khi truyền `sections` (`"coverage"`, `"freshness"`, `"health"`, `"stats"`) hoặc chưa có `graph.json` →
+        JSON của NexGraph đã lọc qua `SourcePolicy` (độ phủ, lỗi phân tích, độ mới, số nút/cạnh).
         """
         def work() -> str | dict:
+            if sections is not None:
+                rt.check_project_path(project_path)
+                requested = _parse_stats_sections(sections)
+                return rt.run_sync(
+                    "graph_stats",
+                    lambda s: _select_stats_sections(
+                        stats_json(
+                            s,
+                            rt.root,
+                            rt.src(s),
+                            out_dir=rt.storage_dir,
+                            source=SourcePolicy(rt.root, s.last_exclude()),
+                        ),
+                        requested,
+                    ),
+                )
             text = rt.vendor_text("graph_stats", {}, project_path)
             if text is not None:
                 return text
-            return rt.run_sync("graph_stats", lambda s: stats_json(s, rt.root, rt.src(s), out_dir=rt.storage_dir))
+            return rt.run_sync(
+                "graph_stats",
+                lambda s: stats_json(
+                    s,
+                    rt.root,
+                    rt.src(s),
+                    out_dir=rt.storage_dir,
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                ),
+            )
 
         return await offload("graph_stats", work)
 
@@ -820,7 +987,11 @@ def register_resources(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("nexgraph://report", lambda s: report_markdown(
             s, rt.root.name, SourcePolicy(rt.root, s.last_exclude())))
 
-    resource_json("nexgraph://stats", lambda s: stats_json(s, rt.root, rt.src(s), out_dir=rt.storage_dir), "Số liệu tổng và độ mới của graph.")
+    resource_json(
+        "nexgraph://stats",
+        lambda s: stats_json(s, rt.root, rt.src(s), out_dir=rt.storage_dir, source=SourcePolicy(rt.root, s.last_exclude())),
+        "Số liệu tổng và độ mới của graph.",
+    )
     resource_json("nexgraph://god-nodes", lambda s: report_json(
         s, rt.root, SourcePolicy(rt.root, s.last_exclude()), rt.src(s), out_dir=rt.storage_dir)["god_nodes"],
         "Các nút có nhiều liên kết nhất.")

@@ -12,6 +12,7 @@ import atexit
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from functools import lru_cache
 import io
+import json
 import logging
 import multiprocessing
 import posixpath
@@ -463,7 +464,18 @@ def extract_generic(root: Path, rel_path: str, language: str, *, is_test: bool) 
     bindings.update({ids[gid]: types for gid, types in scoped_types.items() if gid in ids and types})
     errors: list[tuple[str, str]] = []
     if parse_error_line is not None:
-        errors.append(("parse_partial" if nodes else "parse_unusable", f"Cú pháp lỗi tại dòng {parse_error_line}"))
+        msg = f"Cú pháp lỗi tại dòng {parse_error_line}"
+        if nodes:
+            detail = json.dumps({
+                "error_line": int(parse_error_line),
+                "symbols_extracted": len(nodes),
+                "language": language,
+                "phase": "ast",
+                "message": msg,
+            }, ensure_ascii=False)
+            errors.append(("parse_partial", detail))
+        else:
+            errors.append(("parse_unusable", msg))
     return FileExtraction(nodes=nodes, edges=edges, refs=refs, bindings=bindings, errors=errors)
 
 

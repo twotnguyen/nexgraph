@@ -12,8 +12,8 @@ import type {
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, Citation, CloneOptions, CodeSlice,
   DeadCodeReport, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
   ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImportCycles,
-  PathsOptions, ProjectMap, DocSection, GraphNode, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
-  NodeExplain, NodeImpact, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
+  PathsOptions, ProjectMap, DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
+  NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, RefreshResult, ScanInfo, SearchHit,
   SourceAddOptions, SourceItem, TestsForResult, VerificationReport, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
 } from './graph-types'
 import type { IndexSources } from './graph-types'
@@ -260,7 +260,7 @@ export interface NexGraphApi {
   graph: {
     stats(projectId: string): Promise<GraphStats>
     neighbors(projectId: string, q: NeighborQuery): Promise<Neighborhood>
-    node(projectId: string, id: string): Promise<GraphNode>
+    node(projectId: string, id: string): Promise<GraphNodeDetail>
     code(projectId: string, file: string, start?: number, end?: number): Promise<CodeSlice>
     search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode }): Promise<SearchHit[]>
     architecture(projectId: string, parent?: string): Promise<ArchView>
@@ -281,7 +281,7 @@ export interface NexGraphApi {
     flows(projectId: string, opts?: FlowQuery): Promise<FlowList>
     flow(projectId: string, flowId: number): Promise<FlowDetail>
     tour(projectId: string, lang?: 'vi' | 'en'): Promise<{ steps: TourStep[] }>
-    locate(projectId: string, file: string, line: number): Promise<{ node: GraphNode }>
+    locate(projectId: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }>
     context(projectId: string, question: string, budget?: number): Promise<ContextPack>
     map(projectId: string, opts?: { parent?: string; detail?: number }): Promise<ProjectMap>
     cycles(projectId: string, limit?: number): Promise<ImportCycles>

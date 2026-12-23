@@ -342,13 +342,41 @@ export function WorkspaceScreen({
       center={
         <WorkbenchCenter centered={dockAndTasks.centered}>
           <WorkspaceHeader
-            projectPath={project.path} archPattern={archPattern} hosted={hosted} hidden={hidden} chatOpen={dockAndTasks.chatOpen} chatId={chatId}
-            backLabel={backLabel} indexNotice={indexNotice} pathFrom={graph.pathFrom}
-            pathMaxHops={graph.pathMaxHops} pathDirected={graph.pathDirected}
-            onChangePathMaxHops={graph.setPathMaxHops} onChangePathDirected={graph.setPathDirected}
-            onBack={editorTabs.guardLeave(onBack)} onOpenArchPattern={openArchPattern} onAskNex={dockAndTasks.askNex}
+            projectPath={project.path}
+            archPattern={archPattern}
+            freshness={
+              graph.live.freshness &&
+              ((graph.live.stats?.files ?? 0) > 0 ||
+                graph.live.freshness.indexed_at != null ||
+                graph.live.freshness.stale ||
+                Boolean(graph.live.freshness.resolution_config_changed))
+                ? graph.live.freshness
+                : null
+            }
+            lastIndexedFallback={project.last_indexed_at}
+            freshnessRefreshing={graph.live.refreshing}
+            freshnessError={graph.live.refreshError}
+            hosted={hosted}
+            hidden={hidden}
+            chatOpen={dockAndTasks.chatOpen}
+            chatId={chatId}
+            backLabel={backLabel}
+            indexNotice={indexNotice}
+            pathFrom={graph.pathFrom}
+            pathMaxHops={graph.pathMaxHops}
+            pathDirected={graph.pathDirected}
+            onChangePathMaxHops={graph.setPathMaxHops}
+            onChangePathDirected={graph.setPathDirected}
+            onBack={editorTabs.guardLeave(onBack)}
+            onOpenArchPattern={openArchPattern}
+            onAskNex={dockAndTasks.askNex}
+            onRefreshGraph={graph.live.triggerRefresh}
+            onReindex={onReindex ? () => editorTabs.guardLeave(() => onReindex({}))?.() : undefined}
+            onOpenCode={(file, line) => editorTabs.openCode(file, line)}
             onToggleChat={() => dockAndTasks.setChatOpen((v) => !v)}
-            onExport={graph.exportCurrent} onCancelPath={() => graph.setPathFrom(null)} />
+            onExport={graph.exportCurrent}
+            onCancelPath={() => graph.setPathFrom(null)}
+          />
           <WorkspaceTabBar
             tab={editorTabs.tab} viewId={viewId} tabId={tabId} hasPages={projectState.hasPages}
             prsAvailable={projectState.prsAvailable}

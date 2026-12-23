@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import defaultdict
 from contextlib import suppress
@@ -19,6 +20,7 @@ from nexgraph_engine.adapters.graphify.extract import extract as vendor_extract
 from nexgraph_engine.core.ids import EXTERNAL_FILE, file_node_id
 from nexgraph_engine.core.schema.db import ensure_safe_nexgraph_path
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind, Origin
+from nexgraph_engine.core.tasks import TaskCancelled
 from nexgraph_engine.indexing.graphify_import.enrich import enrich_missing_fields
 from nexgraph_engine.indexing.graphify_import.importer import (
     _collect_graph_files,
@@ -48,7 +50,12 @@ from nexgraph_engine.indexing.index.incremental_resolver import (
     record_unresolved_calls,
 )
 from nexgraph_engine.indexing.index.pipeline_state import built_pipeline, expected_pipeline, is_compat_build
-from nexgraph_engine.indexing.index.source_state import RACY_SECONDS, _git_head, real_file_records
+from nexgraph_engine.indexing.index.source_state import (
+    RACY_SECONDS,
+    _git_head,
+    compute_resolution_inputs_digest,
+    real_file_records,
+)
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.pipeline.applied import built_with_legacy
 from nexgraph_engine.pipeline.mode import LEGACY, pipeline_mode
@@ -420,6 +427,7 @@ def refresh_pipeline(
     timeout: float | None = None,
     out_dir: Path | None = None,
     run_global: bool = True,
+    cancel: threading.Event | None = None,
 ):
     """Cập nhật tăng dần trực tiếp vào SQLite cho các tệp đổi (không đọc/ghi lại `graph.json`, lazy `graph.html`)."""
     del timeout  # không còn spawn tiến trình con update đọc 100 MB graph.json
@@ -450,6 +458,8 @@ def refresh_pipeline(
             store.touch_file(FileRec(f.rel_path, f.language, f.size, mtime, rec.sha256, f.is_test))
 
     if not (added or removed or modified):
+        if cancel is not None and cancel.is_set():
+            raise TaskCancelled()
         with store.atomic():
             _touch_touched()
             store.set_last_run_commit(_git_head(root))
@@ -460,6 +470,8 @@ def refresh_pipeline(
             0, 0, 0, len(disk), round(time.perf_counter() - started, 3),
             tuple(graph_warnings), pipeline="graphify", replaced_files=0, change_kind="UNCHANGED",
         )
+
+    resolution_digest = compute_resolution_inputs_digest(root)
 
     targets = sorted([*added, *modified])
     parsed_nodes, raw_edges, raw_node_by_gid, nodes_by_file, failed_sources = _extract_changed_bundle(root, targets, disk)
@@ -530,10 +542,17 @@ def refresh_pipeline(
         link_config_and_orm(store, root, updated_files)
         link_framework_patterns(store, root)
 
+        if cancel is not None and cancel.is_set():
+            raise TaskCancelled()
         change_kind = _compute_change_kind(store, added, removed, applied_modified, before_snaps)
-        store.set_last_run_commit(_git_head(root))
-        store.set_run_state(run_id, "hoan_tat", files_done=len(updated_files) + len(removed),
-                            files_total=len(updated_files) + len(removed))
+        store.set_last_run_commit(_git_head(root), resolution_inputs_digest=resolution_digest)
+        store.set_run_state(
+            run_id,
+            "hoan_tat",
+            files_done=len(updated_files) + len(removed),
+            files_total=len(updated_files) + len(removed),
+            resolution_inputs_digest=resolution_digest,
+        )
 
     if any(is_db_relevant_file(p) for p in (*added, *removed, *applied_modified)) and (
         db_warning := build_database_schema_safely(store, root, exclude=store.last_exclude())

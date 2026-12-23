@@ -349,3 +349,111 @@ def test_model_code_redacts_indexed_config(api, tmp_path):
     assert "demo-42-hidden" in api.get(prefix + "/code", params=params).json()["text"]
     model = api.get(prefix + "/code", params=params, headers=MODEL).json()["text"]
     assert "demo" in model and "demo-42-hidden" not in model
+
+
+def test_stats_and_mcp_graph_stats_filter_through_source_policy(api, tmp_path):
+    """A03/A04: `/stats` (audience=model) và MCP `graph_stats(sections=...)` lọc qua `SourcePolicy` trước khi đếm."""
+    root = tmp_path / "stats_policy_proj"
+    root.mkdir()
+    (root / "good.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (root / "partial.py").write_text("def ok_fn():\n    return 2\n\ndef bad(:\n    pass\n", encoding="utf-8")
+    (root / "secret.py").write_text("def secret_fn():\n    return 3\n\ndef bad_sec(:\n    pass\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    prefix = f"/v1/projects/{pid}"
+
+    # Sau khi index mới đưa secret.py vào .gitignore + sửa cả good.py và secret.py
+    (root / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+    (root / "good.py").write_text("def run():\n    return 10\n", encoding="utf-8")
+    (root / "secret.py").write_text("def secret_fn():\n    return 99\n", encoding="utf-8")
+
+    ui_stats = api.get(f"{prefix}/stats").json()
+    assert ui_stats["files"] == 3
+    assert ui_stats["coverage"]["included"] == 3
+    assert ui_stats["coverage"]["partial"] == 2
+    assert ui_stats["parse_errors"]["total"] == 2
+    assert set(ui_stats["changed_file_paths"]) == {"good.py", "secret.py"}
+
+    model_stats = api.get(f"{prefix}/stats", headers=MODEL).json()
+    assert model_stats["files"] == 2
+    assert model_stats["coverage"]["included"] == 2
+    assert model_stats["coverage"]["partial"] == 1
+    assert model_stats["coverage"]["excluded"] == 0
+    assert model_stats["parse_errors"]["total"] == 1
+    assert "secret.py" not in json.dumps(model_stats)
+    assert model_stats["changed_file_paths"] == ["good.py"]
+
+    # MCP graph_stats với sections (kể cả khi có .nexgraph/graph.json) bỏ qua vendor_text và lọc SourcePolicy
+    (root / ".nexgraph" / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "n1", "label": "good.py", "source_file": "good.py"}], "links": []}),
+        encoding="utf-8",
+    )
+    (root / ".nexgraph" / "legacy-build").unlink(missing_ok=True)
+    mcp = build_server(root, tmp_path / "appdata")
+    sec_out = payload(call(mcp, "graph_stats", {"sections": ["coverage", "freshness", "health", "stats"]}))
+    assert sec_out["coverage"] == model_stats["coverage"]
+    assert sec_out["parse_errors"] == model_stats["parse_errors"]
+    assert sec_out["freshness"]["changed_file_paths"] == ["good.py"]
+    assert sec_out["health"]["parse_error_count"] == 1
+    assert sec_out["stats"]["files"] == 2
+    assert "secret.py" not in json.dumps(sec_out)
+
+
+def test_mcp_stats_resource_report_and_explore_respect_source_policy_and_zero_calls(api, tmp_path):
+    """Kiểm `nexgraph://stats`, `/report` (model), `explore(..., source=...)` và `call_resolution_rate is None` khi 0 calls."""
+    import asyncio
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.analysis.query.explore import explore
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+    from nexgraph_engine.core.schema.db import open_graph_db
+
+    root = tmp_path / "source_policy_surfaces"
+    root.mkdir()
+    (root / "clean.py").write_text("def run_clean():\n    return 1\n", encoding="utf-8")
+    (root / "secret.py").write_text("def hidden_fn():\n    return secret_unknown()\n\ndef broken_sec(:\n    pass\n", encoding="utf-8")
+    # Tệp chỉ có comment -> không có nút biểu tượng nào trong SQLite -> unmapped_files
+    (root / "empty_sec.py").write_text("# secret empty\n", encoding="utf-8")
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    prefix = f"/v1/projects/{pid}"
+
+    (root / ".gitignore").write_text("secret.py\nempty_sec.py\n", encoding="utf-8")
+    (root / "secret.py").write_text("def hidden_fn():\n    return 999\n\ndef broken_sec(:\n    pass\n", encoding="utf-8")
+
+    # 1. /stats với MODEL khi toàn bộ calls bị lọc bởi SourcePolicy -> call_resolution_rate là None (không phải 1.0)
+    model_stats = api.get(f"{prefix}/stats", headers=MODEL).json()
+    assert model_stats["call_resolution_rate"] is None
+    assert model_stats["parse_errors"]["total"] == 0
+    assert model_stats["changed_file_paths"] == []
+    assert "secret.py" not in model_stats["unmapped_files"]
+    assert "empty_sec.py" not in model_stats["unmapped_files"]
+
+    # 2. /report với MODEL -> freshness.changed_file_paths tôn trọng SourcePolicy
+    model_report = api.get(f"{prefix}/report", headers=MODEL).json()
+    assert model_report["freshness"]["changed_file_paths"] == []
+
+    # 3. nexgraph://stats resource tôn trọng SourcePolicy
+    mcp = build_server(root, tmp_path / "appdata_res")
+    res_contents = asyncio.run(mcp.read_resource("nexgraph://stats"))
+    res_stats = json.loads(res_contents[0].content)
+    assert res_stats["files"] == 1
+    assert res_stats["call_resolution_rate"] is None
+    assert res_stats["parse_errors"]["total"] == 0
+    assert res_stats["changed_file_paths"] == []
+    assert "secret.py" not in json.dumps(res_stats)
+    assert "empty_sec.py" not in json.dumps(res_stats)
+
+    # 4. explore(..., source=SourcePolicy) không coi đồ thị cũ vì tệp bị loại trừ thay đổi
+    from nexgraph_engine.analysis.changes.freshness import freshness as raw_freshness
+
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        store = GraphStore(conn)
+        assert raw_freshness(store, root)["stale"] is True
+        policy = SourcePolicy(root, store.last_exclude())
+        filtered_exp = explore(store, root, "run_clean", source=policy)
+        assert filtered_exp["stale"] is False
+    finally:
+        conn.close()

@@ -1709,4 +1709,31 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     await waitFor(() => expect(studyGet).toHaveBeenCalledWith('p1', 'vi'))
     expect(await screen.findByRole('heading', { name: 'Tổng quan hệ thống' })).toBeInTheDocument()
   })
+
+  it('G004 A04: header Workspace hiện huy hiệu độ mới, mở popover chi tiết và bấm đường dẫn mở tệp trong editor', async () => {
+    const statsFn = vi.fn(async () => ({
+      files: 5,
+      nodes_by_kind: { file: 5 },
+      edges_by_type: {},
+      languages: { typescript: 5 },
+      unresolved: 0,
+      indexed_at: 1_700_000_000,
+      stale: true,
+      changed_files: 1,
+      stale_reasons: ['uncommitted_edits'],
+      changed_file_paths: ['src/pay.ts']
+    }))
+    installNexgraph({
+      graph: { stats: statsFn }
+    })
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+
+    const head = document.querySelector('.ws-head') as HTMLElement
+    const badge = await within(head).findByRole('button', { name: 'Đồ thị đã cũ' })
+    await userEvent.click(badge)
+    const dialog = screen.getByRole('dialog', { name: 'Chi tiết độ mới của đồ thị' })
+    expect(dialog).toHaveTextContent('Có thay đổi chưa lập chỉ mục trên đĩa')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'src/pay.ts' }))
+    expect(await screen.findByRole('tab', { name: 'pay.ts', selected: true })).toBeInTheDocument()
+  })
 })

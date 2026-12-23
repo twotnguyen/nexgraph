@@ -1,6 +1,8 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import type { GraphStats, IndexOptions, ProjectAiSettings, ProjectSummary } from '@nexgraph/contracts/graph-types'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import type { GraphFreshness, GraphStats, IndexOptions, ProjectAiSettings, ProjectSummary } from '@nexgraph/contracts/graph-types'
 import { ExportDialog } from '../../features/export/ExportDialog'
+import { FreshnessStatus, collectStaleReasons } from '../../features/changes/FreshnessStatus'
+import { emitGraphRefreshed, skippedRefreshMessage } from '../../features/changes/coverageHelpers'
 import { IndexOptionsDialog } from '../../features/overview/IndexOptionsDialog'
 import { Icon, VIEW_TONE, type IconName, type Tone } from '../../shared/ui/icons'
 import { AnimatedNumber } from '../../shared/ui/AnimatedNumber'
@@ -46,10 +48,14 @@ function Card({ title, desc, status, onClick, disabled, icon, tone = 'blue' }: {
 
 export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onBack, onOpenSettings }: Props) {
   const pid = project.project_id
+  const instanceId = useId()
   const [stats, setStats] = useState<GraphStats | null>(null)
   const [clusters, setClusters] = useState<Message | null>(null)
   const [statsError, setStatsError] = useState<Message | null>(null)
   const [refresh, setRefresh] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState<Message | null>(null)
+  const refreshSeqRef = useRef(0)
   const [reclustering, setReclustering] = useState(false)
   const [clusterError, setClusterError] = useState<Message | null>(null)
   const [options, setOptions] = useState(false)
@@ -87,6 +93,18 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   }, [pid, refresh])
 
   useEffect(() => {
+    void pid
+    setStats(null)
+    setStatsError(null)
+    setRefreshing(false)
+    setRefreshError(null)
+    setUnreadablePaths([])
+    return () => {
+      refreshSeqRef.current++
+    }
+  }, [pid])
+
+  useEffect(() => {
     void refresh
     let alive = true
     let newest = 0
@@ -101,20 +119,68 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
     read()
     const off = window.nexgraph.index.onEvent((event) => {
       if (event.project_id !== pid) return
-      if (event.type === 'job_progress' && event.state === 'done') {
-        const paths = Array.isArray(event.result?.unreadable_paths)
-          ? event.result.unreadable_paths.filter((item): item is string => typeof item === 'string')
-          : []
-        if (paths.length > 0) setUnreadablePaths(paths)
+      if (event.type === 'job_progress') {
+        if (event.state === 'queued' || event.state === 'structure' || event.state === 'resolve' || event.state === 'running' || event.state === 'waiting_llm') {
+          setRefreshing(true)
+          setRefreshError(null)
+        } else if (event.state === 'cancelled') {
+          refreshSeqRef.current++
+          setRefreshing(false)
+          // Hủy job: giữ nguyên snapshot đã công bố và trạng thái stale.
+        } else if (event.state === 'error') {
+          refreshSeqRef.current++
+          setRefreshing(false)
+          setRefreshError(event.message ? errorMsg(event.message) : msg('Lập chỉ mục thất bại'))
+          // Lỗi job: giữ nguyên snapshot đã công bố và trạng thái stale.
+        } else if (event.state === 'done') {
+          refreshSeqRef.current++
+          setRefreshing(false)
+          setRefreshError(null)
+          const paths = Array.isArray(event.result?.unreadable_paths)
+            ? event.result.unreadable_paths.filter((item): item is string => typeof item === 'string')
+            : []
+          if (paths.length > 0) setUnreadablePaths(paths)
+          read()
+        }
+      }
+      if (event.type === 'graph_updated') {
+        refreshSeqRef.current++
+        setRefreshing(false)
+        setRefreshError(null)
         read()
       }
-      if (event.type === 'graph_updated') read()
     })
     return () => {
       alive = false
       off()
     }
   }, [pid, refresh])
+
+  const handleRefresh = useCallback(async () => {
+    const refreshFn = window.nexgraph.index?.refresh
+    if (!refreshFn) {
+      onReindex({})
+      return
+    }
+    const req = ++refreshSeqRef.current
+    setRefreshing(true)
+    setRefreshError(null)
+    try {
+      const res = await refreshFn(pid)
+      if (req !== refreshSeqRef.current) return
+      if (res?.status === 'ok') {
+        setRefresh((n) => n + 1)
+        emitGraphRefreshed(pid, instanceId)
+      } else if (res?.status === 'skipped') {
+        setRefreshError(skippedRefreshMessage(res.reason))
+      }
+    } catch (err: unknown) {
+      if (req !== refreshSeqRef.current) return
+      setRefreshError(errorMsg(err))
+    } finally {
+      if (req === refreshSeqRef.current) setRefreshing(false)
+    }
+  }, [pid, onReindex, instanceId])
 
   const recluster = async () => {
     if (reclustering) return
@@ -135,6 +201,21 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
   const when = indexedAt == null ? null : formatDate(indexedAt * 1000)
   const nodeCount = stats ? sum(stats.nodes_by_kind) : 0
   const noGraph = stats?.files === 0 && nodeCount === 0
+  const freshness: GraphFreshness | null = useMemo(() => {
+    if (!stats || noGraph) return null
+    return {
+      indexed_at: stats.indexed_at ?? project.last_indexed_at ?? null,
+      index_commit: stats.index_commit ?? project.last_index_commit ?? null,
+      head_commit: stats.head_commit ?? null,
+      changed_files: stats.changed_files ?? null,
+      stale: Boolean(stats.stale),
+      pipeline_mismatch: stats.pipeline_mismatch,
+      resolution_config_changed: stats.resolution_config_changed,
+      stale_reasons: stats.stale_reasons,
+      changed_file_paths: stats.changed_file_paths
+    }
+  }, [stats, noGraph, project.last_indexed_at, project.last_index_commit])
+  const staleReasons = useMemo(() => (freshness ? collectStaleReasons(freshness) : []), [freshness])
 
   useCommand('graph.reindex', () => onReindex({}))
   useCommand('graph.index_options', () => setOptions(true))
@@ -168,8 +249,15 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
       <section className="workbench-panel overview-metrics" aria-label={vi.overview.statusLabel} aria-busy={!stats && !statsError}>
         <header className="panel-title">
           <h2>{tr('Tình trạng đồ thị')}</h2>
-          {stats && !noGraph && !stats.stale && stats.changed_files !== null && (
-            <span className="overview-fresh-pill"><Icon name="check" size={11} /> {tr('Đồ thị đồng bộ')}</span>
+          {freshness && (
+            <FreshnessStatus
+              freshness={freshness}
+              lastIndexedFallback={project.last_indexed_at}
+              refreshing={refreshing}
+              refreshError={refreshError}
+              onRefresh={handleRefresh}
+              onReindex={() => onReindex({})}
+            />
           )}
           {when && <span className="muted">{vi.overview.lastIndexed(when)}</span>}
         </header>
@@ -202,7 +290,18 @@ export function ProjectOverviewScreen({ project, onOpenWorkspace, onReindex, onB
           {msgText(statsError)} <button type="button" onClick={() => setRefresh((value) => value + 1)}>{tr('Tải lại số liệu')}</button>
         </div>}
         {noGraph ? <div className="inline-message" role="status">{tr('Chưa có dữ liệu đồ thị. Chọn')} <strong>{vi.overview.reindex}</strong> {tr('để đọc lại thư mục này.')}</div>
-          : stats?.stale ? <div className="inline-message warning" role="status"><strong>{vi.overview.stale}</strong><span>{stats.pipeline_mismatch ? vi.overview.stalePipelineHint : vi.overview.staleHint}</span></div>
+          : stats?.stale ? (
+            <div className="inline-message warning" role="status">
+              <strong>{vi.overview.stale}</strong>
+              <span>
+                {stats.pipeline_mismatch
+                  ? vi.overview.stalePipelineHint
+                  : staleReasons.length > 0
+                    ? `${staleReasons.join(' · ')}. ${vi.overview.staleHint}`
+                    : vi.overview.staleHint}
+              </span>
+            </div>
+          )
           : stats?.changed_files === null && <div className="inline-message">{tr('Chưa xác minh được đồ thị có khớp với mã nguồn hiện tại.')}</div>}
         {unreadablePaths.length > 0 && (
           <div className="inline-message warning" role="status">

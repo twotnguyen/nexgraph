@@ -51,6 +51,12 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
     if result.get("stale_banner"):
         lines.append(f"> {result['stale_banner']}")
         lines.append("")
+    partial_map = result.get("partial_extractions")
+    if isinstance(partial_map, dict) and partial_map:
+        for rel_file, info in sorted(partial_map.items()):
+            if isinstance(info, dict) and info.get("warning"):
+                lines.append(f"> ⚠️ `{rel_file}`: {info['warning']}")
+        lines.append("")
 
     query = result.get("query") or ""
     items = result.get("items") or []
@@ -88,6 +94,9 @@ def format_explore_markdown(result: dict[str, Any]) -> str:
         fence = _lang_fence(file_path)
         lines.append("")
         lines.append(f"## {idx}. `{label}` (`{file_path}:{start}-{end}`){tag}")
+        partial = item.get("partial_extraction")
+        if isinstance(partial, dict) and partial.get("warning"):
+            lines.append(f"> ⚠️ {partial['warning']}")
         lines.append(f"```{fence}")
         lines.append(_format_numbered(code))
         lines.append("```")

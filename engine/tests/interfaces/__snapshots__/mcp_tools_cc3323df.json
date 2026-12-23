@@ -1371,7 +1371,7 @@
         },
         {
           "name": "graph_stats",
-          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` → văn bản như bản gốc (kèm commit dựng đồ thị); chưa có →\n        JSON của NexGraph (số tệp, nút/cạnh theo loại, ngôn ngữ, độ mới).\n        ",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`) hoặc chưa có `graph.json` →\n        JSON của NexGraph đã lọc qua `SourcePolicy` (độ phủ, lỗi phân tích, độ mới, số nút/cạnh).\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -1393,6 +1393,24 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "title": "graph_statsArguments",
@@ -3548,7 +3566,7 @@
         },
         {
           "name": "graph_stats",
-          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` → văn bản như bản gốc (kèm commit dựng đồ thị); chưa có →\n        JSON của NexGraph (số tệp, nút/cạnh theo loại, ngôn ngữ, độ mới).\n        ",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`) hoặc chưa có `graph.json` →\n        JSON của NexGraph đã lọc qua `SourcePolicy` (độ phủ, lỗi phân tích, độ mới, số nút/cạnh).\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3570,6 +3588,24 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
               }
             },
             "title": "graph_statsArguments",
