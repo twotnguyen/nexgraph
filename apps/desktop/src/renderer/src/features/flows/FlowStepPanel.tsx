@@ -13,7 +13,7 @@ import type {
 } from '@nexgraph/contracts/graph-types'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgText } from '../../shared/lib/messages'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { EdgeEvidenceDrawer, type GraphEdgeWithEvidence } from '../graph/NodeInspector'
 import { isVirtualSource } from '../graph/virtualSource'
 
@@ -173,8 +173,8 @@ export function FlowStepPanel({
   const [testsOpen, setTestsOpen] = useState(false)
   const [testsLoading, setTestsLoading] = useState(false)
   const [testsResult, setTestsResult] = useState<TestsForResult | null>(null)
-  const [testsError, setTestsError] = useState<string | null>(null)
-  const [implLookup, setImplLookup] = useState<Record<string, { loading: boolean; items: GraphNode[]; error: string | null }>>({})
+  const [testsError, setTestsError] = useState<Message | null>(null)
+  const [implLookup, setImplLookup] = useState<Record<string, { loading: boolean; items: GraphNode[]; error: Message | null }>>({})
 
   const viewMode = controlledViewMode ?? internalViewMode
   const updateViewMode = (mode: 'bfs' | 'code_order') => {
@@ -539,7 +539,7 @@ export function FlowStepPanel({
         setImplLookup((cur) => ({ ...cur, [boundaryKey]: { loading: false, items, error: null } }))
       } catch (err) {
         if (!mountedRef.current || scopeToken !== implScopeRef.current || implReqByKeyRef.current[boundaryKey] !== keyReq) return
-        setImplLookup((cur) => ({ ...cur, [boundaryKey]: { loading: false, items: [], error: msgText(errorMsg(err)) } }))
+        setImplLookup((cur) => ({ ...cur, [boundaryKey]: { loading: false, items: [], error: errorMsg(err) } }))
       }
       return
     }
@@ -565,7 +565,7 @@ export function FlowStepPanel({
         return
       }
       if (result.node_id && result.node_id !== expectedNodeId) {
-        setTestsError(tr('Phản hồi test liên quan không khớp nút đang chọn.'))
+        setTestsError(msg('Phản hồi test liên quan không khớp nút đang chọn.'))
         setTestsResult(null)
         return
       }
@@ -574,7 +574,7 @@ export function FlowStepPanel({
       if (!mountedRef.current || reqId !== testsReqRef.current || activeKeyRef.current !== expectedKey) {
         return
       }
-      setTestsError(msgText(errorMsg(err)))
+      setTestsError(errorMsg(err))
       setTestsResult(null)
     } finally {
       if (mountedRef.current && reqId === testsReqRef.current && activeKeyRef.current === expectedKey) {
@@ -866,7 +866,7 @@ export function FlowStepPanel({
             <div className="flow-tests-panel" aria-label={tr('Test liên quan')}>
               {testsLoading && <p className="muted small">{tr('Đang tìm test liên quan…')}</p>}
               {!testsLoading && testsError && (
-                <p role="alert" className="muted small">{testsError}</p>
+                <p role="alert" className="muted small">{msgText(testsError)}</p>
               )}
               {!testsLoading && !testsError && testsResult && (
                 <>
@@ -991,7 +991,7 @@ export function FlowStepPanel({
                   </button>
                 </div>
                 {lookup?.loading && <p className="muted small" style={{ margin: 0 }}>{tr('Đang tìm triển khai…')}</p>}
-                {lookup?.error && <p role="alert" className="error small" style={{ margin: 0 }}>{lookup.error}</p>}
+                {lookup?.error && <p role="alert" className="error small" style={{ margin: 0 }}>{msgText(lookup.error)}</p>}
                 {lookup && !lookup.loading && !lookup.error && lookup.items.length > 0 && (
                   <ul className="flow-boundary-impls" style={{ margin: 0, paddingLeft: 16, display: 'grid', gap: 3 }}>
                     {lookup.items.map((impl) => (

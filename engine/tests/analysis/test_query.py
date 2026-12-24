@@ -273,3 +273,35 @@ def test_ask_same_file_duplicate_name_lists_candidates(tmp_path, index_project):
     r = ask_graph(store, "run")
     assert sorted(n["id"] for n in r["ambiguous"]) == ["m.py::A.run#method", "m.py::B.run#method"]
     assert r["nodes"] == []
+
+
+def test_partial_extraction_minimal_db_without_loi_phan_tich_table():
+    import sqlite3
+    from nexgraph_engine.analysis.query.contracts import (
+        partial_extraction_by_file,
+        partial_extraction_for_file,
+    )
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "CREATE TABLE tep (ma_tep INTEGER PRIMARY KEY, duong_dan_tuong_doi TEXT UNIQUE, "
+            "ngon_ngu TEXT, kich_thuoc INTEGER, mtime INTEGER, ma_bam TEXT, la_kiem_thu INTEGER)"
+        )
+        conn.execute("INSERT INTO tep VALUES (1, 'app.py', 'python', 10, 1, '0', 0)")
+        store = GraphStore(conn)
+
+        assert partial_extraction_for_file(store, "app.py") is None
+        assert partial_extraction_by_file(store, ["app.py"]) == {}
+
+        # Khi bảng loi_phan_tich tồn tại nhưng lỗi SQLite khác (vd thiếu bảng tep), vẫn phải ném lỗi thật.
+        conn.execute("DROP TABLE tep")
+        conn.execute("CREATE TABLE loi_phan_tich (ma_loi INTEGER PRIMARY KEY, ma_tep INTEGER, loai TEXT, chi_tiet TEXT)")
+        with pytest.raises(sqlite3.OperationalError, match="no such table: tep"):
+            partial_extraction_for_file(store, "app.py")
+        with pytest.raises(sqlite3.OperationalError, match="no such table: tep"):
+            partial_extraction_by_file(store, ["app.py"])
+    finally:
+        conn.close()

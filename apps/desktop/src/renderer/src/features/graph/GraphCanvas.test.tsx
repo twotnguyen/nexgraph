@@ -752,6 +752,129 @@ describe('GraphCanvas — C01 Tập trung 3 cột, hai chiều A ↔ B & C12 B�
     await user.click(within(calleesCol).getByRole('button', { name: /#2 · b · L9:14/ }))
     expect(onOpenCode).toHaveBeenLastCalledWith('src/a.ts', 9, undefined, 14)
   })
+
+  it('C01: đi qua 2 bước A -> B -> C rồi Quay lại khi A không có trong view.raw vẫn gọi graph.node và khôi phục onSelect + onOpenCode', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    const onOpenCode = vi.fn()
+    const nodeA = gnode('src/a.ts::fnA#function', {
+      kind: 'function',
+      label: 'fnA',
+      file: 'src/a.ts',
+      line_start: 10,
+      line_end: 25
+    })
+    const nodeB = gnode('src/b.ts::fnB#function', {
+      kind: 'function',
+      label: 'fnB',
+      file: 'src/b.ts',
+      line_start: 30,
+      line_end: 45
+    })
+    const nodeC = gnode('src/c.ts::fnC#function', {
+      kind: 'function',
+      label: 'fnC',
+      file: 'src/c.ts',
+      line_start: 50,
+      line_end: 65
+    })
+
+    // Láng giềng 1-hop: A -> [A, B], B -> [B, C], C -> [C] (C không chứa B hay A, B không chứa A)
+    const neighbors = vi.fn(async (_pid: string, q: { node: string }) => {
+      if (q.node === nodeA.id) {
+        return {
+          nodes: [nodeA, nodeB],
+          edges: [{
+            id: 1,
+            source: nodeA.id,
+            target: nodeB.id,
+            type: 'CALLS',
+            subtype: null,
+            confidence: 'EXTRACTED' as const,
+            confidence_score: 1,
+            origin: 'ast',
+            call_order: 0,
+            evidence: { file: 'src/a.ts', line: 16, col: 10 }
+          }],
+          truncated: false
+        }
+      }
+      if (q.node === nodeB.id) {
+        return {
+          nodes: [nodeB, nodeC],
+          edges: [{
+            id: 2,
+            source: nodeB.id,
+            target: nodeC.id,
+            type: 'CALLS',
+            subtype: null,
+            confidence: 'EXTRACTED' as const,
+            confidence_score: 1,
+            origin: 'ast',
+            call_order: 0,
+            evidence: { file: 'src/b.ts', line: 35, col: 6 }
+          }],
+          truncated: false
+        }
+      }
+      return {
+        nodes: [nodeC],
+        edges: [],
+        truncated: false
+      }
+    })
+
+    const getNode = vi.fn(async (_pid: string, id: string) => {
+      if (id === nodeA.id) return nodeA
+      if (id === nodeB.id) return nodeB
+      return nodeC
+    })
+
+    const code = vi.fn(async (_pid: string, file: string) => {
+      if (file === 'src/b.ts') {
+        return { file: 'src/b.ts', start: 30, end: 40, text: 'function fnB() {\n  return fnC()\n}', language: 'typescript', stale: false }
+      }
+      if (file === 'src/c.ts') {
+        return { file: 'src/c.ts', start: 50, end: 55, text: 'function fnC() {\n  return 42\n}', language: 'typescript', stale: false }
+      }
+      return { file: 'src/a.ts', start: 10, end: 20, text: 'function fnA() {\n  return fnB()\n}', language: 'typescript', stale: false }
+    })
+
+    installNexgraph({ graph: { neighbors, node: getNode, code } })
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas projectId="p1" startNodeId={nodeA.id} onSelect={onSelect} onOpenCode={onOpenCode} />
+      </div>
+    )
+
+    await user.click(await screen.findByRole('button', { name: 'Tập trung' }))
+
+    // Bước 1: A -> B tại site L16:10
+    const calleesA = await screen.findByRole('region', { name: 'Được gọi' })
+    await user.click(within(calleesA).getByRole('button', { name: /#1 · fnB · L16:10/ }))
+    await user.click(within(calleesA).getByRole('button', { name: 'Mở định nghĩa' }))
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: nodeB.id })))
+
+    // Bước 2: B -> C tại site L35:6
+    const calleesB = await screen.findByRole('region', { name: 'Được gọi' })
+    await user.click(within(calleesB).getByRole('button', { name: /#1 · fnC · L35:6/ }))
+    await user.click(within(calleesB).getByRole('button', { name: 'Mở định nghĩa' }))
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: nodeC.id })))
+
+    // Đang ở C (view.raw chỉ có [C]): bấm Quay lại -> gọi graph.node(B), khôi phục onSelect(B) + onOpenCode(B, 35, 6)
+    await user.click(await screen.findByRole('button', { name: 'Quay lại' }))
+    await waitFor(() => expect(getNode).toHaveBeenCalledWith('p1', nodeB.id))
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: nodeB.id })))
+    expect(onOpenCode).toHaveBeenLastCalledWith('src/b.ts', 35, undefined, 6)
+
+    // Đang ở B (view.raw chỉ có [B, C], KHÔNG có A): bấm Quay lại -> gọi graph.node(A), khôi phục onSelect(A) + onOpenCode(A, 16, 10)
+    await user.click(await screen.findByRole('button', { name: 'Quay lại' }))
+    await waitFor(() => expect(getNode).toHaveBeenCalledWith('p1', nodeA.id))
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: nodeA.id })))
+    expect(onOpenCode).toHaveBeenLastCalledWith('src/a.ts', 16, undefined, 10)
+    const codeCol = await screen.findByRole('region', { name: 'Mã đang chọn' })
+    expect(await within(codeCol).findByText('Đang tô vị trí L16:10')).toBeInTheDocument()
+  })
 })
 
 describe('GraphCanvas — G008 đa chọn và phân trang overlay', () => {

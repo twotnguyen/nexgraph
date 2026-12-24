@@ -266,7 +266,7 @@ def test_cross_file_calls_and_batch_calls_catch_direct_import_oserror(
         raise exc
 
     monkeypatch.setattr(generic, "_get_extractor", boom)
-    assert generic._cross_file_calls(p1, tmp_path, {}, []) == ([], {}, {}, {}, {}, None)
+    assert generic._cross_file_calls(p1, tmp_path, {}, []) == ([], {}, {}, {}, {}, None, {})
 
     monkeypatch.setattr(batch_calls, "extract", boom)
     assert batch_calls.batch_cross_file_calls(tmp_path, ["a.scala", "b.scala"], []) == []

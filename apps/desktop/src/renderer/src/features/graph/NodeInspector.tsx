@@ -70,7 +70,7 @@ export function EdgeEvidenceDrawer({
   const staticLine = typeof staticRawLine === 'number' && Number.isFinite(staticRawLine) && staticRawLine > 0 ? staticRawLine : null
   const [liveEvidence, setLiveEvidence] = useState<EdgeEvidenceDetail | null>(null)
   const [liveLoading, setLiveLoading] = useState(false)
-  const [liveError, setLiveError] = useState<string | null>(null)
+  const [liveError, setLiveError] = useState<Message | null>(null)
   const reqRef = useRef(0)
 
   useEffect(() => {
@@ -104,7 +104,7 @@ export function EdgeEvidenceDrawer({
         // Giữ fallback siêu dữ liệu cạnh tĩnh khi engine lỗi, đồng thời báo lỗi trực tiếp thay vì nuốt lỗi.
         if (alive && req === reqRef.current) {
           setLiveEvidence(null)
-          setLiveError(msgText(errorMsg(err)))
+          setLiveError(errorMsg(err))
         }
       })
       .finally(() => {
@@ -182,7 +182,7 @@ export function EdgeEvidenceDrawer({
 
       {liveError && (
         <p role="alert" className="error small" style={{ margin: '4px 0 6px' }}>
-          {tr('Không tải được bằng chứng live từ engine: {error}', { error: liveError })}
+          {tr('Không tải được bằng chứng live từ engine: {error}', { error: msgText(liveError) })}
         </p>
       )}
 

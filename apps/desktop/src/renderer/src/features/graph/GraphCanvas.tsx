@@ -991,11 +991,11 @@ export function GraphCanvas({
       openCodeAt?: { line?: number; lineEnd?: number; col?: number },
       backEntry?: FocusBackEntry | null
     ) => {
+      const req = ++focusNodeReqRef.current
+      const expectedProjectId = projectId
       setFocusNavError(null)
       let resolved = fallbackNode ?? view?.raw.get(targetId) ?? null
       if (!resolved && typeof window !== 'undefined' && window.nexgraph?.graph?.node) {
-        const req = ++focusNodeReqRef.current
-        const expectedProjectId = projectId
         try {
           resolved = await window.nexgraph.graph.node(expectedProjectId, targetId)
         } catch (err) {
@@ -1068,30 +1068,49 @@ export function GraphCanvas({
     [activeFocusId, activeFocusNode, activeFocusSelection, view, focusColumns, focusNodeById]
   )
 
-  const handleFocusGoBack = useCallback(() => {
+  const handleFocusGoBack = useCallback(async () => {
+    if (focusBackStack.length === 0) return
+    const last = focusBackStack[focusBackStack.length - 1]
+    const req = ++focusNodeReqRef.current
+    const expectedProjectId = projectId
     setFocusNavError(null)
+    let targetNode = view?.raw.get(last.nodeId) ?? null
+    if (!targetNode && typeof window !== 'undefined' && window.nexgraph?.graph?.node) {
+      try {
+        targetNode = await window.nexgraph.graph.node(expectedProjectId, last.nodeId)
+      } catch (err) {
+        if (mountedRef.current && req === focusNodeReqRef.current && projectIdRef.current === expectedProjectId) {
+          setFocusNavError(errorMsg(err))
+        }
+        return
+      }
+      if (!mountedRef.current || req !== focusNodeReqRef.current || projectIdRef.current !== expectedProjectId) {
+        return
+      }
+    }
     setFocusBackStack((prev) => {
       if (prev.length === 0) return prev
-      const last = prev[prev.length - 1]
-      const next = prev.slice(0, -1)
-      const targetNode = view?.raw.get(last.nodeId) ?? null
-      if (!overlay) setCenter(last.nodeId)
-      setFocusOverrideId(last.nodeId)
-      setFocusSelection({
-        nodeId: last.nodeId,
-        siteKey: last.siteKey,
-        line: last.line,
-        col: last.col
-      })
-      if (targetNode) {
-        onSelect?.(targetNode)
-        if (targetNode.file && !isVirtualSource(targetNode.file) && last.line != null) {
-          onOpenCode?.(targetNode.file, last.line, undefined, last.col ?? undefined)
-        }
+      const top = prev[prev.length - 1]
+      if (top.nodeId !== last.nodeId || top.siteKey !== last.siteKey || top.line !== last.line || top.col !== last.col) {
+        return prev
       }
-      return next
+      return prev.slice(0, -1)
     })
-  }, [view, overlay, onSelect, onOpenCode, setFocusBackStack, setFocusSelection])
+    if (!overlay) setCenter(last.nodeId)
+    setFocusOverrideId(last.nodeId)
+    setFocusSelection({
+      nodeId: last.nodeId,
+      siteKey: last.siteKey,
+      line: last.line,
+      col: last.col
+    })
+    if (targetNode) {
+      onSelect?.(targetNode)
+      if (targetNode.file && !isVirtualSource(targetNode.file) && last.line != null) {
+        onOpenCode?.(targetNode.file, last.line, undefined, last.col ?? undefined)
+      }
+    }
+  }, [focusBackStack, view, projectId, overlay, onSelect, onOpenCode, setFocusBackStack, setFocusSelection])
 
   // Khi rê chuột vào một nút: phân tách chiều vào (cyan #06b6d4) và chiều ra (tím #a855f7).
   const hoverState = useMemo(() => {
@@ -1582,7 +1601,7 @@ export function GraphCanvas({
             backLabel={lastBackEntry ? `${lastBackEntry.label}${lastBackEntry.line != null ? ` (L${lastBackEntry.line}:${lastBackEntry.col ?? 1})` : ''}` : null}
             onSelectCallSite={handleSelectFocusCallSite}
             onOpenDefinition={handleOpenFocusDefinition}
-            onGoBack={handleFocusGoBack}
+            onGoBack={() => { void handleFocusGoBack() }}
             onOpenCode={onOpenCode}
             onInspectEdge={(edge) => setSelectedEdge({
               edge,

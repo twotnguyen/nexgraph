@@ -4,7 +4,7 @@ import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
-import { msgText } from '../../shared/lib/messages'
+import { msgText, type Message } from '../../shared/lib/messages'
 import { Icon } from '../../shared/ui/icons'
 import { CitationText } from '../chat/CitationText'
 import { AnswerRating } from './AnswerRating'
@@ -69,7 +69,7 @@ export function AgentMessageList({
 }: AgentMessageListProps) {
   const [pinningKey, setPinningKey] = useState<string | null>(null)
   const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => new Set())
-  const [citationWarning, setCitationWarning] = useState<string | null>(null)
+  const [citationWarning, setCitationWarning] = useState<Message | null>(null)
   const citationClickReq = useRef(0)
   const activeContextRef = useRef(`${projectId}\0${sessionId ?? ''}`)
   activeContextRef.current = `${projectId}\0${sessionId ?? ''}`
@@ -108,7 +108,7 @@ export function AgentMessageList({
       onOpenCode(file, start, end)
     } catch (err) {
       if (reqId !== citationClickReq.current || activeContextRef.current !== expectedContext) return
-      setCitationWarning(msgText(errorMsg(err)))
+      setCitationWarning(errorMsg(err))
     }
   }
 
@@ -262,7 +262,7 @@ export function AgentMessageList({
       ))}
       {citationWarning && (
         <div role="alert" className="ai error agent-citation-warning">
-          <span className="error-text">{citationWarning}</span>
+          <span className="error-text">{msgText(citationWarning)}</span>
         </div>
       )}
       {busy && draft && (

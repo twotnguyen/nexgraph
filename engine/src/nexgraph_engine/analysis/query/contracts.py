@@ -230,6 +230,14 @@ def _partial_payload(
     }
 
 
+def _has_table(conn: Any, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ? LIMIT 1",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
 def partial_extraction_for_file(
     store: GraphStore,
     rel_path: str | None,
@@ -240,6 +248,8 @@ def partial_extraction_for_file(
     if not rel_path or rel_path == EXTERNAL_FILE:
         return None
     if source is not None and not source.allows(rel_path):
+        return None
+    if not _has_table(store.conn, "loi_phan_tich"):
         return None
     row = store.conn.execute(
         "SELECT l.chi_tiet FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
@@ -262,7 +272,7 @@ def partial_extraction_by_file(
         f for f in files
         if f and f != EXTERNAL_FILE and (source is None or source.allows(f))
     })
-    if not candidates:
+    if not candidates or not _has_table(store.conn, "loi_phan_tich"):
         return {}
     out: dict[str, dict[str, Any]] = {}
     for start in range(0, len(candidates), 400):

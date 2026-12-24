@@ -353,7 +353,7 @@ export function StudyView({
     },
     [updateNav]
   )
-  const [lessonRestoredNotice, setLessonRestoredNotice] = useState<string | null>(null)
+  const [lessonRestoredNotice, setLessonRestoredNotice] = useState<Message | null>(null)
   const [statusOverrides, setStatusOverrides] = useState<Record<string, StudyStageStatus>>({})
   const [scoreOverrides, setScoreOverrides] = useState<Record<string, number>>({})
   const [serverUnderstoodPct, setServerUnderstoodPct] = useState<number | null>(null)
@@ -569,13 +569,22 @@ export function StudyView({
       lessonReturnState: null
     }))
     setLessonRestoredNotice(
-      tr('Đã quay lại đúng bước {n}: {anchor}', {
+      msg('Đã quay lại đúng bước {n}: {anchor}', {
         n: targetReturn.stepIndex + 1,
         anchor: targetReturn.anchorLabel
       })
     )
   }, [lessonReturnState, updateNav])
 
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const activeProjectIdRef = useRef(projectId)
+  activeProjectIdRef.current = projectId
   const prevProjectIdRef = useRef(projectId)
   useEffect(() => {
     if (prevProjectIdRef.current === projectId) return
@@ -691,16 +700,19 @@ export function StudyView({
         setServerUnderstoodPct(null)
         return
       }
+      const expectedProjectId = projectId
       try {
-        const res = await updater(projectId, {
+        const res = await updater(expectedProjectId, {
           stage_id: stageId,
           status: nextStatus,
           ...(typeof nextScore === 'number' ? { quiz_score: nextScore } : {})
         })
+        if (!mountedRef.current || activeProjectIdRef.current !== expectedProjectId) return
         if (res && typeof res === 'object' && 'understood_pct' in res && typeof res.understood_pct === 'number') {
           setServerUnderstoodPct(res.understood_pct)
         }
       } catch (err: unknown) {
+        if (!mountedRef.current || activeProjectIdRef.current !== expectedProjectId) return
         setNotice(msg('Không lưu được tiến độ học: {error}', { error: errorMsg(err) }))
       }
     },
@@ -1450,7 +1462,7 @@ export function StudyView({
                       )}
 
                       {lessonRestoredNotice && (
-                        <p className="study-notice">{lessonRestoredNotice}</p>
+                        <p className="study-notice">{msgText(lessonRestoredNotice)}</p>
                       )}
 
                       {activeLessonSteps.length === 0 ? (

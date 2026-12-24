@@ -115,6 +115,8 @@ export function useWorkspaceGraph({
   selectedRef.current = selected
   const overlayRef = useRef(overlay)
   overlayRef.current = overlay
+  const flowIdRef = useRef(flowId)
+  flowIdRef.current = flowId
 
   const [exportScope, setExportScope] = useState<ExportScope | null>(null)
   // Nhãn cộng đồng người dùng vừa chọn (P1-F2): ExportScope chỉ có id `com:<n>`, hộp thoại cần tên để hiện.
@@ -318,19 +320,18 @@ export function useWorkspaceGraph({
   }, [setNotice, setTab])
 
   const changeOverlayPage = useCallback((pageIndex: number) => {
-    setOverlay((cur) => {
-      if (!cur?.pages || cur.pages.length === 0) return cur
-      const clamped = Math.max(0, Math.min(pageIndex, cur.pages.length - 1))
-      const page = cur.pages[clamped]
-      if (!page) return cur
-      setNotice(page.note)
-      return {
-        ...cur,
-        nodes: page.nodes,
-        edges: page.edges,
-        pageIndex: clamped
-      }
+    const cur = overlayRef.current
+    if (!cur?.pages || cur.pages.length === 0) return
+    const clamped = Math.max(0, Math.min(pageIndex, cur.pages.length - 1))
+    const page = cur.pages[clamped]
+    if (!page) return
+    setOverlay({
+      ...cur,
+      nodes: page.nodes,
+      edges: page.edges,
+      pageIndex: clamped
     })
+    setNotice(page.note)
   }, [setNotice])
 
   const openFlow = (id: number) => {
@@ -345,14 +346,14 @@ export function useWorkspaceGraph({
 
   const selectFlowId = useCallback((id: number | null) => {
     const next = id ?? undefined
-    setFlowId((prev) => {
-      if (prev !== next) {
-        setFlowStepIndex(0)
-        setFlowSiteByStep({})
-        setFlowReturnAnchor(null)
-      }
-      return next
-    })
+    const changed = flowIdRef.current !== next
+    flowIdRef.current = next
+    setFlowId(next)
+    if (changed) {
+      setFlowStepIndex(0)
+      setFlowSiteByStep({})
+      setFlowReturnAnchor(null)
+    }
   }, [])
 
   const openArch = (blockId: string) => {
