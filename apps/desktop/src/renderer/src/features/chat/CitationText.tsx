@@ -3,6 +3,7 @@ import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Citation } from '@nexgraph/contracts/graph-types'
 import { type ScannedCitation, scanCitations } from '@nexgraph/contracts/citations'
+import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
 import './citation-text.css'
@@ -20,6 +21,7 @@ type MarkdownNode = {
   data?: { hProperties: Record<string, string> }
 }
 const label = (c: Citation): string => `${c.file}:${c.start}${c.end > c.start ? `–${c.end}` : ''}`
+const displayLabel = (c: Citation): string => escapeDisplayIdentifier(label(c))
 
 function externalUrl(value: string | undefined): string | undefined {
   try {
@@ -68,7 +70,7 @@ function splitCitations(value: string, citations: Citation[], byKey: Map<string,
     out.push({
       type: 'link', url: '#nexgraph-citation',
       data: { hProperties: { dataNexgraphCitation: String(found.index) } },
-      children: [{ type: 'text', value: label(citations[found.index]) }]
+      children: [{ type: 'text', value: displayLabel(citations[found.index]) }]
     })
     last = scanned.index + scanned.raw.length
   }
@@ -136,12 +138,16 @@ export function CitationText({ text, citations, onOpen }: Props) {
       a: ({ children, href, node }) => {
         const index = node?.properties.dataNexgraphCitation
         const citation = typeof index === 'string' ? citations[Number(index)] : undefined
-        if (citation) return citation.valid ? (
-          <button type="button" className="cite" title={citation.symbolLabel ?? undefined} onClick={() => open.current(citation.file, citation.start, citation.end)}>{label(citation)}</button>
-        ) : (
-          <button type="button" className="cite bad" disabled title={citation.reason ? vi.chat.reason[citation.reason] : undefined}
-            aria-label={`${label(citation)} ${vi.chat.unverified}`}>{label(citation)}</button>
-        )
+        if (citation) {
+          const shown = displayLabel(citation)
+          const symbolTitle = citation.symbolLabel ? escapeDisplayIdentifier(citation.symbolLabel) : undefined
+          return citation.valid ? (
+            <button type="button" className="cite" title={symbolTitle} onClick={() => open.current(citation.file, citation.start, citation.end)}>{shown}</button>
+          ) : (
+            <button type="button" className="cite bad" disabled title={citation.reason ? vi.chat.reason[citation.reason] : undefined}
+              aria-label={`${shown} ${vi.chat.unverified}`}>{shown}</button>
+          )
+        }
         const safe = externalUrl(href)
         return safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>
       },

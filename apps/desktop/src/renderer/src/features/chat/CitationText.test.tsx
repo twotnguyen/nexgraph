@@ -161,4 +161,44 @@ describe('CitationText', () => {
     expect(screen.getAllByRole('button')).toHaveLength(1)
     expect(screen.queryByRole('link', { name: 'Giả mạo' })).not.toBeInTheDocument()
   })
+
+  it('G008: thoát Bidi/zero-width/C1/variation selectors trên chip & title, giữ ID thật khi bấm và giữ \\n\\t trong code block', async () => {
+    const onOpen = vi.fn()
+    const rawFile = 'src/\u202Ea\u200B\u0085\uFE0F\u{E0100}.ts'
+    const rawSymbol = 'run\u2066Safe\uFEFF\u0007'
+    const text = [
+      `Xem [[${rawFile}:5-9]] hoặc đề xuất tự do src/free.ts:1-2.`,
+      '',
+      '```ts',
+      'function\tdemo() {\n\treturn 1\n}',
+      '```'
+    ].join('\n')
+    const { container } = render(
+      <CitationText
+        text={text}
+        onOpen={onOpen}
+        citations={[
+          { raw: `[[${rawFile}:5-9]]`, file: rawFile, start: 5, end: 9, valid: true, reason: null, symbolLabel: rawSymbol }
+        ]}
+      />
+    )
+
+    // Không tự động mở tab khi câu trả lời vừa render
+    expect(onOpen).not.toHaveBeenCalled()
+
+    // Văn bản tự do không có trong citations chỉ là text thường, không bấm được
+    expect(screen.queryByRole('button', { name: /free\.ts/ })).toBeNull()
+
+    // Chip hiển thị chuỗi đã thoát \u{XXXX} và title đã thoát
+    const chip = screen.getByRole('button', { name: /\\u\{202E\}.*\\u\{200B\}.*\\u\{0085\}.*\\u\{FE0F\}.*\\u\{E0100\}/ })
+    expect(chip).toHaveAttribute('title', 'run\\u{2066}Safe\\u{FEFF}\\u{0007}')
+
+    // Code block giữ nguyên \n và \t (không bị thoát)
+    const codeText = container.querySelector('pre code')?.textContent ?? ''
+    expect(codeText).toContain('function\tdemo() {\n\treturn 1\n}')
+
+    // Bấm chip truyền đúng file gốc chưa thoát
+    await userEvent.click(chip)
+    expect(onOpen).toHaveBeenCalledWith(rawFile, 5, 9)
+  })
 })

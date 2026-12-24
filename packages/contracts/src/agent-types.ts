@@ -154,7 +154,46 @@ export type AgentContextItem =
       summary: string
       filters?: Record<string, string | number | boolean | string[]>
       entityIds?: string[]
+      summaryConfirmed?: boolean
     }
+
+export interface AgentContextPreviewSummary {
+  totalSelected: number
+  includedCount: number
+  droppedExcludedCount: number
+  requiresSummaryConfirmation: boolean
+  summaryMode: boolean
+  maxEntityIds: number
+}
+
+export interface AgentContextPreviewAllowedItem {
+  kind: AgentContextItem['kind']
+  reference: string
+  label: string
+  entityIds?: string[]
+  droppedExcludedIds?: string[]
+  summaryMode?: boolean
+  summaryConfirmed?: boolean
+  totalSelected?: number
+  includedCount?: number
+  droppedExcludedCount?: number
+}
+
+export interface AgentContextPreviewExcludedItem {
+  reference: string
+  reason: string
+  count?: number
+}
+
+export interface AgentContextPreviewResult {
+  items: AgentContextItem[]
+  allowed: AgentContextPreviewAllowedItem[]
+  excluded: AgentContextPreviewExcludedItem[]
+  truncated: boolean
+  characters: number
+  requiresSummaryConfirmation: boolean
+  summaryGate?: AgentContextPreviewSummary | null
+}
 
 export type AgentPromptOptions = { context?: AgentContextItem[]; images?: { mimeType: string; data: string }[] }
 export type AgentEditorState = { file: string; dirty: boolean; version?: string }

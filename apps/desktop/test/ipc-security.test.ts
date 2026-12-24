@@ -480,4 +480,10 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(await invokeAs(appEvent, 'graph:affected', 'p1', { seed: 'D', depth: 0, relation_filter: ['CALLS'] })).toMatchObject({ ok: true })
     expect(h.affectedCalls.at(-1)).toEqual(['p1', { seed: 'D', depth: 1, relation_filter: ['CALLS'] }])
   })
+
+  it('G008: agent:preview-context kiểm tra sender, projectId và tham số mảng ngữ cảnh', async () => {
+    expect(await invokeAs({}, 'agent:preview-context', 'p1', [])).toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:preview-context', 'nope', [])).toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:preview-context', 'p1', { notAnArray: true })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+  })
 })

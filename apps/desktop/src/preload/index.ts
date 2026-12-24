@@ -366,6 +366,7 @@ const api: NexGraphApi = {
     checkpoints: (pid, taskId) => call('agent:checkpoints', pid, taskId),
     rollback: (pid, taskId) => call('agent:rollback', pid, taskId),
     editorState: (pid, states) => call('agent:editor-state', pid, states),
+    previewContext: (pid, items) => call('agent:preview-context', pid, items),
     verifyCitationClick: (pid, citation) => call('agent:verify-citation-click', pid, citation),
     notify: (title, body) => call('agent:notify', title, body),
     onEvent: (cb) => subscribe<{ projectId: string; event: AgentEvent }>('agent:event', (v) => cb(v.projectId, v.event))

@@ -281,4 +281,22 @@ describe('citations', () => {
     expect(refreshed[0].snippet_hash).not.toBe(oldHash)
     expect(await verifyCitationClick({ code }, 'p1', refreshed[0])).toEqual({ ok: true })
   })
+
+  it('G008: verifyCitationClick chặn khi stale không có snippet_hash và giữ đường dẫn gốc khi có Bidi', async () => {
+    const code = vi.fn(async (_p: string, file: string, start: number, end: number) => ({
+      file,
+      start,
+      end,
+      text: 'function safe() {}',
+      language: 'typescript',
+      stale: true
+    }))
+    expect(await verifyCitationClick({ code }, 'p1', {
+      file: 'src/\u202Ea.ts',
+      start: 1,
+      end: 1,
+      snippet_hash: null
+    })).toMatchObject({ ok: false, reason: 'stale' })
+    expect(code).toHaveBeenCalledWith('p1', 'src/\u202Ea.ts', 1, 1)
+  })
 })

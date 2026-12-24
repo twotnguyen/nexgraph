@@ -1,4 +1,5 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
+import type { Viewport } from '@xyflow/react'
 import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
 import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
@@ -31,7 +32,7 @@ import { TaskInspector } from '../../../features/agent/TaskInspector'
 import { ArchitectureCanvas } from '../../../features/architecture/ArchitectureCanvas'
 import { UpgradeAdvisorView } from '../../../features/advisor/UpgradeAdvisorView'
 import { DatabaseView } from '../../../features/database/DatabaseView'
-import { GraphCanvas } from '../../../features/graph/GraphCanvas'
+import { GraphCanvas, type GraphOverlayPayload, type GraphViewportHandle } from '../../../features/graph/GraphCanvas'
 import { GraphPagesView } from '../../../features/pages/GraphPagesView'
 import { NodeContextMenu } from '../../../features/graph/NodeContextMenu'
 import { NodeInspector } from '../../../features/graph/NodeInspector'
@@ -48,7 +49,7 @@ import { sequenceToMermaid } from '../../../shared/ui/sequence/sequenceLabels'
 import type { ViewAskContext } from '../../../shared/ui/ViewShell'
 import { LegacyViewFrame } from '../../../shared/ui/LegacyViewFrame'
 import { tr } from '../../../i18n/strings'
-import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Overlay, type Tab } from './types'
+import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Tab } from './types'
 
 interface WorkspaceMainViewsProps {
   projectId: string
@@ -73,7 +74,10 @@ interface WorkspaceMainViewsProps {
   focus: string | null
   highlights: Record<string, HighlightKind>
   changes?: Changes | null
-  overlay: Overlay | null
+  overlay: GraphOverlayPayload | null
+  restoreViewport?: (Viewport & { seq: number }) | null
+  onViewportReady?: (api: GraphViewportHandle | null) => void
+  onOverlayPageChange?: (pageIndex: number) => void
   notice: Message | null
   selected: GraphNode | null
   menu: { node: GraphNode; x: number; y: number } | null
@@ -408,8 +412,25 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
             focusSelection={p.graphFocusSelection}
             onFocusSelectionChange={p.onGraphFocusSelectionChange}
             onSelect={p.onSelectGraphNode}
+            onAskSelection={(nodes) => {
+              p.onAskNex(
+                tr('Giải thích {n} nút đã chọn trên đồ thị và mối liên hệ giữa chúng.', { n: nodes.length }),
+                {
+                  mode: 'ask',
+                  context: {
+                    kind: 'view',
+                    viewId: 'graph-selection',
+                    title: tr('Vùng chọn đồ thị ({n} nút)', { n: nodes.length }),
+                    summary: nodes.slice(0, 5).map((n) => n.label).join(', '),
+                    entityIds: nodes.map((n) => n.id)
+                  }
+                }
+              )
+            }}
             onNodeContextMenu={p.onNodeContextMenu}
-            overlay={p.overlay} onClearOverlay={p.onClearOverlay}
+            overlay={p.overlay} onOverlayPageChange={p.onOverlayPageChange}
+            onViewportReady={p.onViewportReady} restoreViewport={p.restoreViewport}
+            onClearOverlay={p.onClearOverlay}
             onPaneClick={p.onClearSelected}
             onBackToRoot={p.onBackToRoot}
             onOpenCode={(file, line, lineEnd, column) => p.onOpenCode(file, line, lineEnd, column)}

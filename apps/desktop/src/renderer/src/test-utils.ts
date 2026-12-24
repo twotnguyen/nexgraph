@@ -7,7 +7,7 @@ import type {
 import type { DbExportFormat, DbSchemaGraph } from '@nexgraph/contracts/db-types'
 import type { AdvisorReport } from '@nexgraph/contracts/advisor-types'
 import type { MemoryRecall } from '@nexgraph/contracts/graph-types'
-import type { AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentEvent, AgentSessionSnapshot } from '@nexgraph/contracts/agent-types'
 import type { SemanticSearchStatus } from '@nexgraph/contracts/semantic-search-types'
 
 export const emptyAgentSnapshot = (): AgentSessionSnapshot => ({
@@ -780,6 +780,34 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       projectCommands: vi.fn(async () => ({ commands: [], warnings: [] })),
       checkpoints: vi.fn(async () => []), rollback: vi.fn(async () => ({ restored: [], conflicts: [] })),
       editorState: vi.fn(async () => {}),
+      previewContext: vi.fn(async (_pid: string, items: AgentContextItem[]) => {
+        const viewWithOver20 = items.find((item) => item.kind === 'view' && (item.entityIds?.length ?? 0) > 20)
+        const totalSelected = viewWithOver20?.kind === 'view' ? (viewWithOver20.entityIds?.length ?? 0) : 0
+        const summaryConfirmed = viewWithOver20?.kind === 'view' ? viewWithOver20.summaryConfirmed === true : false
+        return {
+          items,
+          allowed: items.map((item) => ({
+            kind: item.kind,
+            reference: item.kind === 'view' ? `view:${item.viewId}` : item.kind,
+            label: item.kind === 'view' ? item.title : item.kind,
+            ...(item.kind === 'view' && item.entityIds ? { entityIds: item.entityIds } : {})
+          })),
+          excluded: [],
+          truncated: false,
+          characters: JSON.stringify(items).length,
+          requiresSummaryConfirmation: Boolean(viewWithOver20 && !summaryConfirmed),
+          summaryGate: viewWithOver20
+            ? {
+                totalSelected,
+                includedCount: totalSelected,
+                droppedExcludedCount: 0,
+                requiresSummaryConfirmation: !summaryConfirmed,
+                summaryMode: summaryConfirmed,
+                maxEntityIds: 20
+              }
+            : null
+        }
+      }),
       verifyCitationClick: vi.fn(async () => ({ ok: true as const })),
       onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }), ...over.agent },
     mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),

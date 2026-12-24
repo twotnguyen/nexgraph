@@ -180,6 +180,10 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           attachments={c.attachments}
           images={c.images}
           stagingImages={c.stagingImages}
+          contextPreview={c.contextPreview}
+          contextPreviewLoading={c.contextPreviewLoading}
+          contextPreviewError={c.contextPreviewError}
+          summaryGateLocked={c.summaryGateLocked}
           sessionQueue={c.sessionQueue}
           editingQueue={c.editingQueue}
           savedOpen={c.savedOpen}
@@ -189,6 +193,8 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           onCursorChange={c.setCursor}
           onFileContextChange={c.setFileContext}
           onAttachmentsChange={c.setAttachments}
+          onRemoveViewEntity={c.removeViewEntity}
+          onConfirmViewSummary={c.confirmViewSummary}
           onImagesChange={c.setImages}
           onStagingImagesChange={c.setStagingImages}
           onSavedOpenChange={c.setSavedOpen}

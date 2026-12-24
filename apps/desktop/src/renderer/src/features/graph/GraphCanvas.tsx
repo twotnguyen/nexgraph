@@ -1,4 +1,4 @@
-import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node } from '@xyflow/react'
+import { Background, Controls, MarkerType, ReactFlow, useReactFlow, type Edge, type Node, type Viewport } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
 import type {
   FlowCodeOrderCallSite,
@@ -10,6 +10,7 @@ import type {
   NodeExplain,
   NodeKind
 } from '@nexgraph/contracts/graph-types'
+import { escapeDisplayIdentifier, formatSnippetWithPathAnchor } from '@nexgraph/contracts/text-sanitize'
 import { layoutDiagram } from '../architecture/layout/elkLayoutService'
 import { tr, vi } from '../../i18n/strings'
 import { useTheme } from '../../shared/lib/useTheme'
@@ -52,6 +53,25 @@ const nodeCommunityLabel = (n: GraphNode): string | null => {
   return typeof ext.community_label === 'string' && ext.community_label.trim() ? ext.community_label : null
 }
 
+export interface OverlayPageData {
+  pageIndex: number
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  note: string | null
+}
+
+export interface GraphOverlayPayload {
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  pages?: OverlayPageData[]
+  pageIndex?: number
+  totalIds?: number
+}
+
+export interface GraphViewportHandle {
+  getViewport: () => Viewport
+}
+
 interface Props {
   projectId: string
   revision?: number
@@ -59,12 +79,17 @@ interface Props {
   /** Khi đổi sang một id khác null thì chuyển tâm sang nút đó (dùng khi mở kết quả tìm kiếm). */
   focusNodeId?: string | null
   onSelect?: (node: GraphNode) => void
+  /** G008 (J01): gửi danh sách nút đang đa chọn để mở khung soạn Nex với thẻ `kind: 'view'`. */
+  onAskSelection?: (nodes: GraphNode[]) => void
   /** Nút cần tô theo vùng ảnh hưởng (id -> loại); vắng mặt thì giao diện như cũ. */
   highlights?: Record<string, HighlightKind>
   /** Chuột phải trên nút (toạ độ màn hình). */
   onNodeContextMenu?: (node: GraphNode, x: number, y: number) => void
   /** Vùng con cần vẽ thay cho láng giềng (đường đi, kết quả Hỏi graph); cạnh được tô nổi. */
-  overlay?: { nodes: GraphNode[]; edges: GraphEdge[] } | null
+  overlay?: GraphOverlayPayload | null
+  onOverlayPageChange?: (pageIndex: number) => void
+  onViewportReady?: (api: GraphViewportHandle | null) => void
+  restoreViewport?: (Viewport & { seq: number }) | null
   onClearOverlay?: () => void
   onBackToRoot?: () => void
   onPaneClick?: () => void
@@ -140,15 +165,38 @@ export async function fallbackRoot(projectId: string): Promise<string | null> {
   }
 }
 
+function GraphViewportBridge({
+  onViewportReady,
+  restoreViewport
+}: {
+  onViewportReady?: (api: GraphViewportHandle | null) => void
+  restoreViewport?: (Viewport & { seq: number }) | null
+}) {
+  const { getViewport, setViewport } = useReactFlow()
+  useEffect(() => {
+    onViewportReady?.({ getViewport })
+    return () => onViewportReady?.(null)
+  }, [getViewport, onViewportReady])
+  useEffect(() => {
+    if (!restoreViewport) return
+    void setViewport({ x: restoreViewport.x, y: restoreViewport.y, zoom: restoreViewport.zoom })
+  }, [restoreViewport, setViewport])
+  return null
+}
+
 export function GraphCanvas({
   projectId,
   revision = 0,
   startNodeId,
   focusNodeId,
   onSelect,
+  onAskSelection,
   highlights,
   onNodeContextMenu,
   overlay,
+  onOverlayPageChange,
+  onViewportReady,
+  restoreViewport,
   onClearOverlay,
   onBackToRoot,
   onPaneClick,
@@ -225,6 +273,10 @@ export function GraphCanvas({
   const [edgeTypeFilter, setEdgeTypeFilter] = useState<Set<string>>(() => new Set())
   const [confidenceFilter, setConfidenceFilter] = useState<Set<ConfidenceLevel>>(() => new Set())
   const [communityFilter, setCommunityFilter] = useState<number | null>(null)
+  const [multiSelectMode, setMultiSelectMode] = useState(false)
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([])
+  const [localOverlayPage, setLocalOverlayPage] = useState(0)
+  const [focusCopied, setFocusCopied] = useState(false)
   const focusNodeRef = useRef(focusNodeId)
   focusNodeRef.current = focusNodeId
   const onEdgesLoadedRef = useRef(onEdgesLoaded)
@@ -265,6 +317,8 @@ export function GraphCanvas({
     setEdgeTypeFilter(new Set())
     setConfidenceFilter(new Set())
     setCommunityFilter(null)
+    setMultiSelectMode(false)
+    setMultiSelectedIds([])
   }, [startNodeId, projectId, setFocusMode, setFocusBackStack, setFocusSelection])
   useEffect(() => {
     if (focusNodeId) {
@@ -275,9 +329,22 @@ export function GraphCanvas({
   useEffect(() => {
     void overlay
     setSelectedEdge(null)
+    if (overlay?.pageIndex !== undefined) setLocalOverlayPage(overlay.pageIndex)
+    else setLocalOverlayPage(0)
   }, [overlay])
+
+  const activeOverlayPageIndex = overlay?.pageIndex ?? localOverlayPage
+  const effectiveOverlay = useMemo(() => {
+    if (!overlay) return null
+    if (overlay.pages && overlay.pages.length > 0 && overlay.pageIndex === undefined) {
+      const clamped = Math.max(0, Math.min(localOverlayPage, overlay.pages.length - 1))
+      const page = overlay.pages[clamped]
+      if (page) return { nodes: page.nodes, edges: page.edges }
+    }
+    return overlay
+  }, [overlay, localOverlayPage])
   // Có overlay thì không dùng tâm: bước Luồng đổi focus không được dựng lại đồ thị (mất zoom, chạy lại ELK).
-  const hoodCenter = overlay ? null : center
+  const hoodCenter = effectiveOverlay ? null : center
 
   useEffect(() => {
     void revision
@@ -289,17 +356,17 @@ export function GraphCanvas({
     ;(async () => {
       let hood: Neighborhood | { nodes: GraphNode[]; edges: GraphEdge[] }
       try {
-        hood = overlay ?? (await window.nexgraph.graph.neighbors(projectId, { node: hoodCenter ?? '', depth: 1, limit: LIMIT }))
+        hood = effectiveOverlay ?? (await window.nexgraph.graph.neighbors(projectId, { node: hoodCenter ?? '', depth: 1, limit: LIMIT }))
       } catch (err) {
         // Đồ thị nhập từ Graphify không có nút gốc `.#repository`: lấy nút trung tâm nhất (ưu tiên nút mã) làm tâm.
-        if (overlay || hoodCenter !== startNodeId || (err as { code?: string } | null)?.code !== 'unknown_node') throw err
+        if (effectiveOverlay || hoodCenter !== startNodeId || (err as { code?: string } | null)?.code !== 'unknown_node') throw err
         const hub = await fallbackRoot(projectId)
         if (!hub) throw err
         if (alive) setCenter(hub)
         return
       }
       const size = sizes(hood.nodes, hood.edges)
-      const boxes = overlay != null
+      const boxes = effectiveOverlay != null
       let pos: Record<string, { x: number; y: number }>
       let routes: Record<string, { x: number; y: number }[]> = {}
       if (boxes) {
@@ -327,21 +394,26 @@ export function GraphCanvas({
         pos,
         size,
         rawEdges: hood.edges as GraphEdgeWithEvidence[],
-        edges: toFlowEdges(hood.edges, overlay != null, routes)
+        edges: toFlowEdges(hood.edges, effectiveOverlay != null, routes)
       })
     })().catch((err: unknown) => alive && setError(errorMsg(err)))
     return () => {
       alive = false
     }
-  }, [projectId, hoodCenter, startNodeId, overlay, revision, retry])
+  }, [projectId, hoodCenter, startNodeId, effectiveOverlay, revision, retry])
 
   const onNodeClick = useCallback(
-    (_: unknown, n: Node) => {
+    (e: MouseEvent, n: Node) => {
       const raw = view?.raw.get(n.id)
-      if (raw) onSelect?.(raw)
-      if (!overlay) setCenter(n.id)
+      if (!raw) return
+      if (multiSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) {
+        setMultiSelectedIds((prev) => (prev.includes(n.id) ? prev.filter((id) => id !== n.id) : [...prev, n.id]))
+        return
+      }
+      onSelect?.(raw)
+      if (!effectiveOverlay) setCenter(n.id)
     },
-    [view, onSelect, overlay]
+    [view, onSelect, effectiveOverlay, multiSelectMode]
   )
   const onEdgeClick = useCallback(
     (_: unknown, edge: Edge) => {
@@ -676,7 +748,7 @@ export function GraphCanvas({
       focusSummary = {
         callers: callers.length,
         deps: deps.length,
-        activeLabel: view.raw.get(activeFocusId)?.label ?? activeFocusId
+        activeLabel: escapeDisplayIdentifier(view.raw.get(activeFocusId)?.label ?? activeFocusId)
       }
     }
 
@@ -1053,7 +1125,7 @@ export function GraphCanvas({
     return filtered.keptNodes.map((n) => {
       // Ở thẻ Luồng (`current`/`visited`), chỉ tô đúng bước hiện tại và bước đã qua; bước sắp tới giữ trung tính.
       // Ở overlay đường đi / AI tô sáng, tô nổi mọi nút trong overlay nhưng vẫn ưu tiên highlight riêng (vd. `changed`).
-      const h = highlights?.[n.id] ?? (overlay && !stepping ? 'current' : undefined)
+      const h = highlights?.[n.id] ?? (effectiveOverlay && !stepping ? 'current' : undefined)
       const size = useBoxes ? BOX_W : view.size[n.id]
       let hoverClass: string | undefined
       if (hoverState && hover) {
@@ -1063,6 +1135,7 @@ export function GraphCanvas({
         else if (hoverState.outgoing.has(n.id)) hoverClass = 'hover-out'
         else hoverClass = 'dim'
       }
+      const isMultiSelected = multiSelectedIds.includes(n.id)
       const focusColor = hoverClass === 'hover-in'
         ? INCOMING_COLOR
         : hoverClass === 'hover-out'
@@ -1071,21 +1144,22 @@ export function GraphCanvas({
       return {
         id: n.id,
         type: useBoxes ? 'box' : 'dot',
-        className: hoverClass,
+        className: [hoverClass, isMultiSelected ? 'multi-selected' : ''].filter(Boolean).join(' ') || undefined,
+        selected: isMultiSelected,
         position: filtered.focusPos?.[n.id] ?? view.pos[n.id] ?? { x: 0, y: 0 },
         initialWidth: size,
         initialHeight: useBoxes ? BOX_H : size,
         data: {
-          label: n.label,
+          label: escapeDisplayIdentifier(n.label),
           sub: kindLabel(n.kind),
           size,
           color: focusColor,
           tag: h && h !== 'current' && h !== 'visited' ? vi.changes.tag[h] : undefined,
-          strong: (!overlay && n.id === center) || (overlay != null && !stepping) || h === 'changed' || h === 'gap' || h === 'current' || n.id === hover
+          strong: (!effectiveOverlay && n.id === center) || (effectiveOverlay != null && !stepping) || h === 'changed' || h === 'gap' || h === 'current' || n.id === hover || isMultiSelected
         }
       }
     })
-  }, [view, filtered, highlights, center, hover, hoverState, overlay, locale, focusMode])
+  }, [view, filtered, highlights, center, hover, hoverState, effectiveOverlay, locale, focusMode, multiSelectedIds])
 
   const edges = useMemo<Edge[]>(() => {
     if (!filtered) return []
@@ -1128,12 +1202,44 @@ export function GraphCanvas({
     return view.raw.get(activeFocusId) ?? null
   }, [view, activeFocusId])
 
+  const multiSelectedNodes = useMemo(() => {
+    if (!view || multiSelectedIds.length === 0) return []
+    return multiSelectedIds.map((id) => view.raw.get(id)).filter((n): n is GraphNode => Boolean(n))
+  }, [view, multiSelectedIds])
+
+  const changeOverlayPage = useCallback((nextIndex: number) => {
+    if (!overlay?.pages || overlay.pages.length === 0) return
+    const clamped = Math.max(0, Math.min(nextIndex, overlay.pages.length - 1))
+    if (onOverlayPageChange) onOverlayPageChange(clamped)
+    else setLocalOverlayPage(clamped)
+  }, [overlay, onOverlayPageChange])
+
+  const copyFocusCodeWithPath = useCallback(() => {
+    if (!activeFocusNode?.file || focusCode.text == null) return
+    const lines = focusCode.text.split('\n')
+    const formatted = formatSnippetWithPathAnchor({
+      file: activeFocusNode.file,
+      start: focusCode.start,
+      end: focusCode.start + Math.max(0, lines.length - 1),
+      text: focusCode.text
+    })
+    void navigator.clipboard?.writeText?.(formatted).then(() => {
+      if (mountedRef.current) {
+        setFocusCopied(true)
+        window.setTimeout(() => {
+          if (mountedRef.current) setFocusCopied(false)
+        }, 1800)
+      }
+    })
+  }, [activeFocusNode, focusCode.start, focusCode.text])
+
   const toolbar = useMemo(() => {
     void locale
     const showBack = !hideBackToRoot && !(overlay && !onClearOverlay && !onBackToRoot)
     const showClear = Boolean(overlay && onClearOverlay)
     const showInteractive = !hideBackToRoot && Boolean(view && view.raw.size > 0)
-    if (!showBack && !showClear && !showInteractive) return null
+    const hasOverlayPages = Boolean(overlay?.pages && overlay.pages.length > 1)
+    if (!showBack && !showClear && !showInteractive && !hasOverlayPages) return null
     return (
       <div className="graph-toolbar">
         {showBack && (
@@ -1147,6 +1253,7 @@ export function GraphCanvas({
               setFocusSelection(null)
               setSelectedEdge(null)
               setCodeCardsMode(false)
+              setMultiSelectedIds([])
               setCenter(startNodeId)
               onBackToRoot?.()
             }}
@@ -1155,6 +1262,31 @@ export function GraphCanvas({
           </button>
         )}
         {showClear && <button type="button" onClick={onClearOverlay}>{vi.path.clear}</button>}
+        {hasOverlayPages && overlay?.pages && (
+          <div className="graph-overlay-pager" role="region" aria-label={tr('Phân trang tô luồng')}>
+            <span className="muted small tabular-num">
+              {tr('Trang {current}/{total} ({nodes} nút)', {
+                current: activeOverlayPageIndex + 1,
+                total: overlay.pages.length,
+                nodes: overlay.totalIds ?? overlay.nodes.length
+              })}
+            </span>
+            <button
+              type="button"
+              disabled={activeOverlayPageIndex <= 0}
+              onClick={() => changeOverlayPage(activeOverlayPageIndex - 1)}
+            >
+              {tr('Trang trước')}
+            </button>
+            <button
+              type="button"
+              disabled={activeOverlayPageIndex >= overlay.pages.length - 1}
+              onClick={() => changeOverlayPage(activeOverlayPageIndex + 1)}
+            >
+              {tr('Trang tiếp')}
+            </button>
+          </div>
+        )}
         {showInteractive && (
           <button
             type="button"
@@ -1168,6 +1300,32 @@ export function GraphCanvas({
             {tr('Tập trung')}
           </button>
         )}
+        {showInteractive && onAskSelection && (
+          <button
+            type="button"
+            aria-pressed={multiSelectMode}
+            title={tr('Chọn nhiều nút để hỏi Nex')}
+            onClick={() => setMultiSelectMode((v) => !v)}
+          >
+            {tr('Chọn nhiều')}
+          </button>
+        )}
+        {multiSelectedNodes.length > 0 && onAskSelection && (
+          <>
+            <button
+              type="button"
+              onClick={() => onAskSelection(multiSelectedNodes)}
+            >
+              {tr('Hỏi tại đây ({n})', { n: multiSelectedNodes.length })}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMultiSelectedIds([])}
+            >
+              {tr('Bỏ chọn')}
+            </button>
+          </>
+        )}
         {showInteractive && seedCardNode && (
           <button
             type="button"
@@ -1180,7 +1338,7 @@ export function GraphCanvas({
         )}
       </div>
     )
-  }, [startNodeId, overlay, onClearOverlay, onBackToRoot, hideBackToRoot, locale, view, focusMode, codeCardsMode, seedCardNode, setFocusMode, setFocusBackStack, setFocusSelection])
+  }, [startNodeId, overlay, activeOverlayPageIndex, changeOverlayPage, onClearOverlay, onBackToRoot, hideBackToRoot, locale, view, focusMode, codeCardsMode, seedCardNode, setFocusMode, setFocusBackStack, setFocusSelection, onAskSelection, multiSelectMode, multiSelectedNodes])
 
   const showFilterBar = !hideBackToRoot && !codeCardsMode && Boolean(view && view.raw.size > 0)
 
@@ -1307,6 +1465,11 @@ export function GraphCanvas({
           <strong>{filtered.focusSummary.activeLabel}</strong>
           <span aria-hidden="true"> ──▶ </span>
           <span className="focus-out">{tr('Phụ thuộc ({n})', { n: filtered.focusSummary.deps })}</span>
+          {activeFocusNode?.file && focusCode.text != null && (
+            <button type="button" className="btn-action" style={{ marginLeft: 8 }} onClick={copyFocusCodeWithPath}>
+              {focusCopied ? tr('Đã sao chép') : tr('Sao chép kèm đường dẫn')}
+            </button>
+          )}
         </div>
       )}
       {focusMode && (focusExplainError || focusNavError) && (
@@ -1526,15 +1689,15 @@ export function GraphCanvas({
       {hoverNodeInfo && (
         <div className="graph-hover-card" role="tooltip">
           <div className="graph-hover-head">
-            <strong>{hoverNodeInfo.node.label}</strong>
+            <strong>{escapeDisplayIdentifier(hoverNodeInfo.node.label)}</strong>
             <span className="kind" style={{ color: kindStyle(hoverNodeInfo.node.kind).color }}>{kindLabel(hoverNodeInfo.node.kind)}</span>
           </div>
           {hoverNodeInfo.node.file && (
             <div className="mono muted small">
-              {hoverNodeInfo.node.file}{hoverNodeInfo.node.line_start ? `:${hoverNodeInfo.node.line_start}` : ''}
+              {escapeDisplayIdentifier(hoverNodeInfo.node.file)}{hoverNodeInfo.node.line_start ? `:${hoverNodeInfo.node.line_start}` : ''}
             </div>
           )}
-          {hoverNodeInfo.community && <div className="muted small">{hoverNodeInfo.community}</div>}
+          {hoverNodeInfo.community && <div className="muted small">{escapeDisplayIdentifier(hoverNodeInfo.community)}</div>}
           <div className="graph-hover-dirs small">
             <span className="hover-dir-in">← {tr('{n} gọi tới', { n: hoverNodeInfo.inCount })}</span>
             <span className="hover-dir-out">→ {tr('{n} phụ thuộc', { n: hoverNodeInfo.outCount })}</span>
@@ -1577,7 +1740,7 @@ export function GraphCanvas({
           className="dot-graph"
           data-dense={denseHover || undefined}
           colorMode={theme}
-          key={`${overlay ? 'overlay' : center}:${focusMode ? 'focus' : 'full'}`}
+          key={`${effectiveOverlay ? 'overlay' : center}:${focusMode ? 'focus' : 'full'}`}
           nodes={nodes}
           edges={edges}
           nodeTypes={dotNodeTypes}
@@ -1587,6 +1750,14 @@ export function GraphCanvas({
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
           onNodeContextMenu={onContextMenu}
+          onSelectionChange={({ nodes: selectedNodes }) => {
+            if (selectedNodes.length > 1) {
+              const nextIds = selectedNodes.map((item) => item.id)
+              setMultiSelectedIds((prev) =>
+                prev.length === nextIds.length && prev.every((id, i) => id === nextIds[i]) ? prev : nextIds
+              )
+            }
+          }}
           onPaneClick={() => {
             setSelectedEdge(null)
             onPaneClick?.()
@@ -1596,7 +1767,17 @@ export function GraphCanvas({
         >
           <Background />
           <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-          <AutoFit insetRight={insetRight} />
+          <GraphViewportBridge onViewportReady={onViewportReady} restoreViewport={restoreViewport} />
+          {restoreViewport ? (
+            <AutoFit
+              insetRight={insetRight}
+              refit="until-user-moves"
+              resetKey={`restore:${restoreViewport.seq}`}
+              initialViewport={restoreViewport}
+            />
+          ) : (
+            <AutoFit insetRight={insetRight} />
+          )}
         </ReactFlow>
       )}
     </div>

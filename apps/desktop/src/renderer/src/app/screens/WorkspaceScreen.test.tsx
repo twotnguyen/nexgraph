@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode, type ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -46,6 +46,7 @@ vi.mock('../../features/editor/monaco', () => ({
 }))
 
 import { WorkspaceScreen } from './WorkspaceScreen'
+import { useWorkspaceGraph } from './workspace/useWorkspaceGraph'
 import { WorkbenchBar } from '../layout/WorkbenchBar'
 import { WorkspaceTabsProvider, reconcileTabPrefs, toggleMainTabHidden, toggleMainTabPin } from './workspace/workspaceTabsStore'
 import { installKeymap, runCommand } from '../../shared/lib/commands'
@@ -1735,5 +1736,106 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
     expect(dialog).toHaveTextContent('Có thay đổi chưa lập chỉ mục trên đĩa')
     await userEvent.click(within(dialog).getByRole('button', { name: 'src/pay.ts' }))
     expect(await screen.findByRole('tab', { name: 'pay.ts', selected: true })).toBeInTheDocument()
+  })
+
+  it('G008 J02: Esc ưu tiên huỷ pathFrom trước, rồi huỷ highlightFlow đang chờ + xoá overlay + phục hồi nút chọn', async () => {
+    const nRoot = gnode('.#repository', 'root')
+    const n1 = gnode('src/a.ts::fn1#function', 'fn1')
+    const n2 = gnode('src/b.ts::fn2#function', 'fn2')
+    const neighbors = vi.fn(async (_p: string, q: { node: string }) => ({
+      nodes: q.node === '.#repository' ? [nRoot, n1] : [n1, n2],
+      edges: [],
+      truncated: false
+    }))
+    let resolvePaths!: (val: { nodes: GraphNode[]; edges: never[]; unconnected: never[] }) => void
+    const locate = vi.fn(async (_p: string, file: string) => ({ node: file === 'a.ts' ? n1 : n2 }))
+    const paths = vi.fn(() => new Promise<{ nodes: GraphNode[]; edges: never[]; unconnected: never[] }>((r) => { resolvePaths = r }))
+    let emitAgent!: (pid: string, e: import('@nexgraph/contracts/agent-types').AgentEvent) => void
+    const installed = installNexgraph({
+      ai: {
+        getSettings: vi.fn(async () => ({ runtime: 'nex' as const, provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'm1', hasKey: true })),
+        hasConsent: vi.fn(async () => true)
+      },
+      agent: {
+        prompt: vi.fn(async (pid: string) => {
+          emitAgent(pid, {
+            type: 'done',
+            text: 'Xem [[a.ts:1]] và [[b.ts:2]]',
+            citations: [
+              { raw: '[[a.ts:1]]', file: 'a.ts', start: 1, end: 1, valid: true, reason: null },
+              { raw: '[[b.ts:2]]', file: 'b.ts', start: 2, end: 2, valid: true, reason: null }
+            ]
+          })
+        })
+      },
+      graph: { neighbors, locate, paths, report: vi.fn(async () => ({
+        god_nodes: [], communities: [], surprising: [], questions: [], cycles: { cycles: [], total: 0 },
+        freshness: { indexed_at: null, index_commit: null, head_commit: null, changed_files: 0, stale: false },
+        gaps: { isolated: { total: 0, nodes: [] }, ambiguous_edges: { total: 0, edges: [] } }, benchmark: null, truncated: false
+      })) }
+    })
+    emitAgent = installed.emitAgent
+
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} initialTab="graph" /></div>)
+
+    // Chọn n1 trên đồ thị
+    fireEvent.click(await screen.findByText('fn1'))
+    await waitFor(() => expect(screen.getByText('lib/a.dart:3–9')).toBeInTheDocument())
+
+    // Bật pathFrom -> nhấn Esc -> chỉ hủy pathFrom, vẫn giữ n1 đang chọn
+    act(() => { runCommand('graph.shortest_path') })
+    expect(await screen.findByRole('status', { name: 'Chế độ chọn đích' })).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Chế độ chọn đích' })).toBeNull())
+    expect(screen.getByText('lib/a.dart:3–9')).toBeInTheDocument()
+
+    // Bấm "Tô luồng trên graph" trong khi paths đang pending -> nhấn Esc hủy request đang chờ và giữ nguyên n1
+    const chatBox = await screen.findByPlaceholderText(/Hỏi về dự án/)
+    await userEvent.type(chatBox, 'truy vết{Enter}')
+    const highlightBtn = await screen.findByRole('button', { name: 'Tô luồng trên graph' })
+    await userEvent.click(highlightBtn)
+    await waitFor(() => expect(paths).toHaveBeenCalledTimes(1))
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    // Ngay cả khi paths resolve muộn sau Esc thì overlay cũng không được bật lên
+    await act(async () => { resolvePaths({ nodes: [n1, n2], edges: [], unconnected: [] }) })
+    expect(screen.queryByRole('button', { name: 'Bỏ tô' })).toBeNull()
+    expect(screen.getByText('lib/a.dart:3–9')).toBeInTheDocument()
+  })
+
+  it('G008: Esc huỷ highlightFlow đang chạy theo token lượt chat nhưng KHÔNG làm kẹt showSubgraph / highlightFromChat kế tiếp', () => {
+    installNexgraph()
+    const setTab = vi.fn()
+    const setFeedback = vi.fn()
+    const { result } = renderHook(() => useWorkspaceGraph({
+      projectId: 'p1',
+      hidden: false,
+      tab: 'graph',
+      setTab,
+      setPanel: vi.fn(),
+      nextOpenSeq: () => 1,
+      setFeedback
+    }))
+
+    // Giả lập highlightFlow từ chat phát begin-highlight với token rồi người dùng nhấn Esc huỷ sớm
+    act(() => {
+      window.dispatchEvent(new CustomEvent('nexgraph:begin-highlight', { detail: { projectId: 'p1', token: 'chat:p1:1' } }))
+    })
+    act(() => {
+      fireEvent.keyDown(document, { key: 'Escape' })
+    })
+
+    // Nếu token cũ bị huỷ lỡ gọi highlightFromChat thì bỏ qua, nhưng showSubgraph (không có chat token) vẫn hiển thị bình thường!
+    const nLate = gnode('late', 'Late')
+    const nSubgraph = gnode('sub1', 'SubgraphNode')
+    act(() => {
+      result.current.highlightFromChat([nLate], [], null, { highlightToken: 'chat:p1:1' })
+    })
+    expect(result.current.overlay).toBeNull()
+
+    act(() => {
+      result.current.highlightFromChat([nSubgraph], [], null)
+    })
+    expect(result.current.overlay?.nodes.map((n) => n.id)).toEqual(['sub1'])
   })
 })

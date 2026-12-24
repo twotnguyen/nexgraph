@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
+import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { tr, vi } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -170,8 +171,8 @@ export function AgentMessageList({
         <div key={`user-${m.id}`} className="me">
           {m.content}
           {m.context && (
-            <span className="agent-sent-file mono" title={fileReference(m.context)}>
-              {fileReference(m.context)}
+            <span className="agent-sent-file mono" title={escapeDisplayIdentifier(fileReference(m.context))}>
+              {escapeDisplayIdentifier(fileReference(m.context))}
             </span>
           )}
         </div>

@@ -1,7 +1,7 @@
 """Nhóm tool MCP truy vấn, tìm kiếm, gói ngữ cảnh và mega-tool `nexgraph_explore`."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -105,12 +105,13 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
         include_blast_radius: bool = False,
         format: Literal["markdown", "json"] = "markdown",
         mode: Literal["keyword", "semantic", "hybrid"] = "keyword",
+        ui_anchors: list[dict[str, Any]] | None = None,
     ) -> str | dict:
-        """Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, FTS5 + RWR, luồng, blast radius).
+        """Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).
 
         Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,
         hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,
-        và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format="json"` nếu cần JSON.
+        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format="json"` nếu cần JSON.
         """
         def body(s: GraphStore) -> str | dict:
             try:
@@ -127,6 +128,7 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
                     redact_documents=True,
                     mode=mode,
                     data_dir=rt.data_dir,
+                    ui_anchors=ui_anchors,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc

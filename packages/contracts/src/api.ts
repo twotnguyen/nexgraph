@@ -3,7 +3,7 @@ import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration
 import type { DetectedAgent } from './runtime-agents'
 import type { SemanticSearchMode, SemanticSearchStatus } from './semantic-search-types'
 import type {
-  AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, CustomProvider, ModelInfo, ProviderInfo,
+  AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, CustomProvider, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
   ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView
 } from './agent-types'
@@ -650,6 +650,8 @@ export interface NexGraphApi {
     checkpoints(projectId: string, taskId: string): Promise<AgentCheckpointInfo[]>
     rollback(projectId: string, taskId: string): Promise<AgentRollbackResult>
     editorState(projectId: string, states: AgentEditorState[]): Promise<void>
+    /** G008 (@context.preview): xem trước ngữ cảnh đã qua kiểm Main (bản được phép, mục bị loại, cổng 20 vs 21+). */
+    previewContext?(projectId: string, items: AgentContextItem[]): Promise<AgentContextPreviewResult>
     /** G003: xác minh trích dẫn tại thời điểm bấm (tồn tại, quyền truy cập AI và băm đoạn mã). */
     verifyCitationClick?(
       projectId: string,

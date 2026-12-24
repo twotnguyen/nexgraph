@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { prepareAgentContext } from '../src/main/features/agent/context'
+import { prepareAgentContext, previewAgentContext } from '../src/main/features/agent/context'
 import { readProjectFile } from '../src/main/platform/project-fs'
-import type { EngineApi } from '../src/main/platform/engine/api'
+import { EngineApiError, type EngineApi } from '../src/main/platform/engine/api'
 import { externalWebUrl, isSameDocument } from '../src/main/platform/external-links'
 
 function setup() {
@@ -180,6 +180,197 @@ describe('explicit AI context', () => {
     }
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
     expect(Object.prototype).not.toHaveProperty('0', 'polluted')
+  })
+
+  it('G008 J01: kiểm soát trần 20 vs 21+ ID, loại bỏ thực thể bị chặn trước khi tính tổng và hỗ trợ summaryConfirmed', async () => {
+    const f = setup()
+    // 20 ID hợp lệ được chấp nhận bình thường
+    const twenty = Array.from({ length: 20 }, (_, i) => `src/f${i}.ts::fn${i}#function`)
+    const res20 = await prepareAgentContext({
+      ...f.deps,
+      items: [{ kind: 'view', viewId: 'graph-selection', title: 'Chọn 20', summary: 'ok', entityIds: twenty }]
+    })
+    expect(res20.items[0].kind === 'view' && res20.items[0].entityIds).toHaveLength(20)
+
+    // 21 ID hợp lệ bị từ chối nếu chưa có summaryConfirmed === true
+    const twentyOne = [...twenty, 'src/f20.ts::fn20#function']
+    await expect(prepareAgentContext({
+      ...f.deps,
+      items: [{ kind: 'view', viewId: 'graph-selection', title: 'Chọn 21', summary: 'ok', entityIds: twentyOne }]
+    })).rejects.toMatchObject({ code: 'bad_param' })
+
+    // 21 ID có summaryConfirmed === true trả về bản tóm tắt có giới hạn, vẫn giữ trần MAX_CHARACTERS = 32_000
+    const res21Confirmed = await prepareAgentContext({
+      ...f.deps,
+      items: [{
+        kind: 'view',
+        viewId: 'graph-selection',
+        title: 'Chọn 21 có xác nhận',
+        summary: 'ok',
+        entityIds: twentyOne,
+        summaryConfirmed: true
+      }]
+    })
+    const viewData = json(res21Confirmed.prompt).attachments[0].data
+    expect(viewData).toMatchObject({
+      summaryMode: true,
+      totalSelected: 21,
+      includedCount: 21,
+      droppedExcludedCount: 0,
+      omittedCount: 1
+    })
+    expect(viewData.entityIds).toHaveLength(20)
+    expect(res21Confirmed.characters).toBeLessThanOrEqual(32_000)
+
+    // Loại thực thể bị chặn (403 protected_source + aiSourceExcludes) TRƯỚC khi tính tổng
+    f.api.aiSourceExcludes.mockResolvedValue(['secret/**'])
+    f.api.getNode.mockImplementation(async (_pid: string, id: string) => {
+      if (id === 'n_revoked') throw new EngineApiError(403, 'protected_source', 'Nguồn bị loại khỏi phạm vi AI')
+      return { id, label: id, file: id.startsWith('secret/') ? 'secret/k.ts' : 'src/a.ts' }
+    })
+
+    // 21 ID đầu vào nhưng có 2 ID bị loại -> chỉ còn 19 hợp lệ (<= 20) nên chấp nhận không cần summaryConfirmed
+    const nineteenAllowedPlusTwoBlocked = [
+      'n_revoked',
+      'secret/a.ts::leak#function',
+      ...Array.from({ length: 19 }, (_, i) => `src/ok${i}.ts::fn${i}#function`)
+    ]
+    const filteredRes = await prepareAgentContext({
+      ...f.deps,
+      items: [{
+        kind: 'view',
+        viewId: 'graph-selection',
+        title: 'Đã lọc',
+        summary: 'ok',
+        entityIds: nineteenAllowedPlusTwoBlocked
+      }]
+    })
+    const filteredData = json(filteredRes.prompt).attachments[0].data
+    expect(filteredData).toMatchObject({
+      totalSelected: 21,
+      includedCount: 19,
+      droppedExcludedCount: 2
+    })
+    expect(filteredData.entityIds).toHaveLength(19)
+    expect(filteredData.entityIds).not.toContain('n_revoked')
+    expect(filteredData.entityIds).not.toContain('secret/a.ts::leak#function')
+
+    // Preview Main (@context.preview) không ném lỗi khi 21+ chưa xác nhận mà trả cờ requiresSummaryConfirmation
+    const preview = await previewAgentContext({
+      ...f.deps,
+      items: [{
+        kind: 'view',
+        viewId: 'graph-selection',
+        title: 'Xem trước 22',
+        summary: 'ok',
+        entityIds: ['n_revoked', ...Array.from({ length: 22 }, (_, i) => `src/ok${i}.ts::fn${i}#function`)]
+      }]
+    })
+    expect(preview.requiresSummaryConfirmation).toBe(true)
+    expect(preview.summaryGate).toMatchObject({
+      totalSelected: 23,
+      includedCount: 22,
+      droppedExcludedCount: 1,
+      requiresSummaryConfirmation: true,
+      summaryMode: false
+    })
+    expect(preview.excluded[0]?.count).toBe(1)
+  })
+
+  it('G008 test_selection_respects_revocation: thoát ký tự Bidi/ẩn trên nhãn gửi Nex và giữ nguyên ID thật', async () => {
+    const f = setup()
+    f.api.getNode.mockImplementation(async (_pid: string, id: string) => ({
+      id,
+      label: 'pay\u202EOrder\u200B\u0085\uFE0F',
+      file: 'src/a.ts'
+    }))
+    const res = await prepareAgentContext({
+      ...f.deps,
+      items: [{ kind: 'node', nodeId: 'src/a.ts::payOrder#function' }]
+    })
+    const sent = json(res.prompt).attachments[0].data.node
+    expect(sent.id).toBe('src/a.ts::payOrder#function')
+    expect(sent.label).toBe('pay\\u{202E}Order\\u{200B}\\u{0085}\\u{FE0F}')
+    expect(res.items[0]).toMatchObject({ kind: 'node', nodeId: 'src/a.ts::payOrder#function' })
+  })
+
+  it('G008 fail-closed: chuẩn hoá isFileBlocked không văng RangeError và chặn các ID nhạy cảm/thiếu getNode/thiếu forModel', async () => {
+    const f = setup()
+    f.api.aiSourceExcludes.mockResolvedValue(['secret/**'])
+    f.api.getNode.mockImplementation(async (_pid: string, id: string) => ({ id, label: id, file: 'src/a.ts' }))
+
+    // 1. Đường dẫn traversal/tuyệt đối/gốc không chứa '/' trong view.entityIds đều bị chặn an toàn (không ném RangeError từ ignore)
+    const dangerousIds = [
+      '../outside.ts::fn#function',
+      '/etc/passwd::x#y',
+      'sub/../secret/a.ts#file',
+      '.env#file',
+      'file:.env',
+      'dir:.git',
+      'route:GET:/health'
+    ]
+    const previewTraversal = await previewAgentContext({
+      ...f.deps,
+      items: [{ kind: 'view', viewId: 'graph-selection', title: 'Kiểm tra an toàn', summary: 'ok', entityIds: dangerousIds }]
+    })
+    expect(previewTraversal.allowed[0]?.entityIds).toEqual(['route:GET:/health'])
+    expect(previewTraversal.excluded[0]?.count).toBe(6)
+
+    // 2. Khi thiếu getNode (hasGetNode === false): fail-closed với ID nút thông thường (n_revoked), chỉ giữ prefix whitelist an toàn
+    const noGetNodeApi = { ...f.api, getNode: undefined }
+    ;(noGetNodeApi.forModel as ReturnType<typeof vi.fn>).mockReturnValue(noGetNodeApi)
+    const previewNoGetNode = await previewAgentContext({
+      root: f.root,
+      api: noGetNodeApi as unknown as EngineApi,
+      projectId: 'p1',
+      items: [{
+        kind: 'view',
+        viewId: 'graph-selection',
+        title: 'Thiếu getNode',
+        summary: 'ok',
+        entityIds: ['n_revoked', '.env#file', 'file:.env', 'dir:.git', 'route:GET:/users']
+      }]
+    })
+    expect(previewNoGetNode.allowed[0]?.entityIds).toEqual(['route:GET:/users'])
+    expect(previewNoGetNode.excluded[0]?.count).toBe(4)
+
+    // 3. Khi thiếu forModel trên kind: 'node': needsScope vẫn bật aiSourceExcludes + FileScope để chặn nút và lân cận thuộc vùng loại trừ
+    const noForModelApi = {
+      ...f.api,
+      forModel: undefined,
+      getNode: vi.fn(async (_pid: string, id: string) => ({
+        id,
+        label: id,
+        file: id.startsWith('secret/') ? 'secret/key.ts' : 'src/a.ts'
+      })),
+      neighbors: vi.fn(async () => ({
+        nodes: [
+          { id: 'secret/key.ts::leak#function', label: 'leak', file: 'secret/key.ts' },
+          { id: 'src/a.ts::helper#function', label: 'helper', file: 'src/a.ts' }
+        ],
+        edges: [
+          { id: 1, source: 'src/a.ts::login#function', target: 'secret/key.ts::leak#function', type: 'CALLS' },
+          { id: 2, source: 'src/a.ts::login#function', target: 'src/a.ts::helper#function', type: 'CALLS' }
+        ],
+        truncated: false
+      }))
+    }
+    await expect(prepareAgentContext({
+      root: f.root,
+      api: noForModelApi as unknown as EngineApi,
+      projectId: 'p1',
+      items: [{ kind: 'node', nodeId: 'secret/key.ts::leak#function' }]
+    })).rejects.toMatchObject({ code: 'protected_path' })
+
+    const safeNodeWithFilteredNeighbor = await prepareAgentContext({
+      root: f.root,
+      api: noForModelApi as unknown as EngineApi,
+      projectId: 'p1',
+      items: [{ kind: 'node', nodeId: 'src/a.ts::login#function' }]
+    })
+    const neighborData = json(safeNodeWithFilteredNeighbor.prompt).attachments[0].data.neighborhood
+    expect(neighborData.nodes.map((n: { id: string }) => n.id)).toEqual(['src/a.ts::helper#function'])
+    expect(neighborData.edges.map((e: { id: number }) => e.id)).toEqual([2])
   })
 })
 

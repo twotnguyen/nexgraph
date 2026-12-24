@@ -1,4 +1,4 @@
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
@@ -38,6 +38,7 @@ class ContextBody(BaseModel):
     include_blast_radius: bool = False
     use_rwr: bool = True
     mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
+    ui_anchors: list[dict[str, Any]] | None = None
 
 
 class ExploreBody(BaseModel):
@@ -47,6 +48,7 @@ class ExploreBody(BaseModel):
     include_blast_radius: bool = False
     format: Literal["json", "markdown"] = "markdown"
     mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
+    ui_anchors: list[dict[str, Any]] | None = None
 
 
 class AffectedBody(BaseModel):
@@ -144,6 +146,7 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                 redact_documents=for_model(request),
                 mode=body.mode,
                 data_dir=request.app.state.services.data_dir,
+                ui_anchors=body.ui_anchors,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
@@ -174,6 +177,7 @@ def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
                 redact_documents=for_model(request),
                 mode=body.mode,
                 data_dir=request.app.state.services.data_dir,
+                ui_anchors=body.ui_anchors,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc

@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import type { WebContents } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentEditorState, AgentExecutionSettings, AgentMode, AgentPromptOptions, AiConsentTarget, AuthEventView, AuthPromptView } from '@nexgraph/contracts/agent-types'
 import { sameConsentTarget } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { AccountService, type AccountDevHooks, type AccountNexBackend } from './accounts'
@@ -20,6 +20,7 @@ import { createNexSession, nexAvailable } from './nex/runtime'
 import { NexSidecar, resolveNexBinary } from './nex/sidecar'
 import { notifyAgent } from './notify'
 import { verifyCitationClick } from './citations'
+import { previewAgentContext } from './context'
 import { detectProjectCommands } from './process-tools'
 import { AgentError, AgentService } from './session'
 import { nexComplete } from '../semantic/semantic-models'
@@ -773,6 +774,11 @@ export function registerAgentIpc(ctx: IpcContext): void {
     return agent.rollback(pid, taskId)
   }, 'owner')
   agentOn('agent:editor-state', (pid: string, states: AgentEditorState[]) => editorStates.update(pid, states))
+  agentOn('agent:preview-context', async (pid: string, rawItems: unknown) => {
+    const root = await rootOf(pid)
+    if (!Array.isArray(rawItems)) throw new AgentError('bad_param', 'Danh sách ngữ cảnh không hợp lệ')
+    return previewAgentContext({ root, api: liveApi, projectId: pid, items: rawItems as AgentContextItem[] })
+  })
   agentOn('agent:verify-citation-click', async (pid: string, rawCitation: unknown) => {
     await rootOf(pid)
     if (!rawCitation || typeof rawCitation !== 'object' || Array.isArray(rawCitation)) {

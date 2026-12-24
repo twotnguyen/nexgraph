@@ -753,3 +753,68 @@ describe('GraphCanvas — C01 Tập trung 3 cột, hai chiều A ↔ B & C12 B�
     expect(onOpenCode).toHaveBeenLastCalledWith('src/a.ts', 9, undefined, 14)
   })
 })
+
+describe('GraphCanvas — G008 đa chọn và phân trang overlay', () => {
+  it('J01: hỗ trợ chế độ chọn nhiều nút và gửi danh sách nút qua "Hỏi tại đây"', async () => {
+    const user = userEvent.setup()
+    const onAskSelection = vi.fn()
+    installNexgraph({
+      graph: { neighbors: vi.fn(async () => hood(['.#repository', 'n1', 'n2', 'n3'])) }
+    })
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas projectId="p1" startNodeId=".#repository" onAskSelection={onAskSelection} />
+      </div>
+    )
+    await screen.findByText('n1')
+    await user.click(screen.getByRole('button', { name: 'Chọn nhiều' }))
+    fireEvent.click(screen.getByText('n1'))
+    fireEvent.click(screen.getByText('n2'))
+
+    const askBtn = await screen.findByRole('button', { name: 'Hỏi tại đây (2)' })
+    await user.click(askBtn)
+    expect(onAskSelection).toHaveBeenCalledTimes(1)
+    expect(onAskSelection.mock.calls[0][0].map((n: GraphNode) => n.id)).toEqual(['n1', 'n2'])
+  })
+
+  it('J02: overlay nhiều trang hiện banner phân trang và chuyển Trang tiếp / Trang trước', async () => {
+    const user = userEvent.setup()
+    const nodes11 = Array.from({ length: 11 }, (_, i) => gnode(`n${i + 1}`))
+    const page0 = { pageIndex: 0, nodes: nodes11.slice(0, 10), edges: [], note: null }
+    const page1 = { pageIndex: 1, nodes: nodes11.slice(10, 11), edges: [], note: null }
+    const onOverlayPageChange = vi.fn()
+    installNexgraph()
+
+    const { rerender } = render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas
+          projectId="p1"
+          startNodeId=".#repository"
+          overlay={{ nodes: page0.nodes, edges: [], pages: [page0, page1], pageIndex: 0, totalIds: 11 }}
+          onOverlayPageChange={onOverlayPageChange}
+        />
+      </div>
+    )
+
+    const pager = await screen.findByRole('region', { name: 'Phân trang tô luồng' })
+    expect(pager).toHaveTextContent('Trang 1/2 (11 nút)')
+    expect(within(pager).getByRole('button', { name: 'Trang trước' })).toBeDisabled()
+    await user.click(within(pager).getByRole('button', { name: 'Trang tiếp' }))
+    expect(onOverlayPageChange).toHaveBeenCalledWith(1)
+
+    rerender(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas
+          projectId="p1"
+          startNodeId=".#repository"
+          overlay={{ nodes: page1.nodes, edges: [], pages: [page0, page1], pageIndex: 1, totalIds: 11 }}
+          onOverlayPageChange={onOverlayPageChange}
+        />
+      </div>
+    )
+    expect(await screen.findByText('n11')).toBeInTheDocument()
+    const pager2 = screen.getByRole('region', { name: 'Phân trang tô luồng' })
+    expect(pager2).toHaveTextContent('Trang 2/2 (11 nút)')
+    expect(within(pager2).getByRole('button', { name: 'Trang tiếp' })).toBeDisabled()
+  })
+})

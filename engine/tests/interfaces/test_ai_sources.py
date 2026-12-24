@@ -519,3 +519,123 @@ def test_mcp_stats_resource_report_and_explore_respect_source_policy_and_zero_ca
         assert filtered_exp["stale"] is False
     finally:
         conn.close()
+
+
+def test_explore_and_mcp_ui_anchors_strictly_filter_source_policy_and_model_graph(api, tmp_path):
+    """J01: ui_anchors trỏ tệp bị loại, path traversal, nút giả hoặc luồng chạm nguồn bị loại không được rò hay seed RRF."""
+    from nexgraph_engine.analysis.query.explore import clear_session, explore
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+
+    clear_session()
+    root = tmp_path / "ui_anchor_policy_proj"
+    (root / "secret").mkdir(parents=True)
+    (root / "public.py").write_text(
+        "from secret.hidden import secret_fn\n\n"
+        "def public_entry():\n"
+        "    return secret_fn()\n\n"
+        "def public_only():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.py").write_text(
+        f"# {FAKE_SECRET}\n"
+        "def secret_fn():\n"
+        "    return 42\n\n"
+        "def secret_only():\n"
+        "    return 99\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    prefix = f"/v1/projects/{pid}"
+    flows = api.get(f"{prefix}/flows").json()["flows"]
+    blocked_flow_id = next(
+        fl["id"] for fl in flows
+        if "public_entry" in (fl.get("name") or "") or fl["entry"]["file"] == "public.py"
+    )
+
+    # Thu hồi secret/ qua .gitignore sau khi index
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    blocked_anchors = [
+        {"kind": "file", "file": "secret/hidden.py", "line": 5},
+        {"kind": "file", "file": "../outside.py", "line": 1},
+        {"kind": "node", "node_id": "secret/hidden.py::secret_only#function"},
+        {"kind": "node", "node_id": "public.py::does_not_exist#function"},
+        {"kind": "flow", "flow_id": blocked_flow_id},
+    ]
+
+    # 1. Toàn bộ ui_anchors bị loại + câu query không khớp FTS -> rỗng, không seed RRF, không rò đường dẫn bị chặn
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        store = GraphStore(conn)
+        policy = SourcePolicy(root, store.last_exclude())
+        early = explore(store, root, "explain this", source=policy, ui_anchors=blocked_anchors)
+        assert early["items"] == []
+        assert early["pointers"] == []
+        assert early["flows"] == []
+        assert early["anchors"] == []
+        assert early["dropped_ui_anchors"] == len(blocked_anchors)
+        dumped_early = json.dumps(early)
+        for leaked in ("secret/hidden.py", "secret_only", "outside.py", "does_not_exist", FAKE_SECRET, f"flow:{blocked_flow_id}"):
+            assert leaked not in dumped_early
+
+        # 2. Hỗn hợp: 1 anchor hợp lệ + toàn bộ anchor bị loại -> chỉ anchor hợp lệ tham gia RRF
+        mixed = explore(
+            store,
+            root,
+            "",
+            source=policy,
+            ui_anchors=[
+                *blocked_anchors,
+                {"kind": "node", "node_id": "public.py::public_only#function"},
+            ],
+        )
+        assert mixed["anchors"] == ["public.py:6"]
+        assert mixed["dropped_ui_anchors"] == len(blocked_anchors)
+        assert mixed["items"][0]["node"]["id"] == "public.py::public_only#function"
+        assert "anchor" in mixed["items"][0]["reasons"]
+        assert all(it["node"]["file"] == "public.py" for it in mixed["items"])
+        assert mixed["flows"] == []
+        dumped_mixed = json.dumps(mixed)
+        for leaked in ("secret/hidden.py", "secret_only", "outside.py", "does_not_exist", FAKE_SECRET, f"flow:{blocked_flow_id}"):
+            assert leaked not in dumped_mixed
+    finally:
+        conn.close()
+
+    # 3. MCP nexgraph_explore & HTTP /explore + /context thực thi cùng quy tắc
+    mcp = build_server(root, tmp_path / "appdata_ui_anchors")
+    mcp_res = payload(call(mcp, "nexgraph_explore", {
+        "query": "explain",
+        "format": "json",
+        "ui_anchors": blocked_anchors,
+    }))
+    assert mcp_res["items"] == [] and mcp_res["anchors"] == []
+    assert mcp_res["dropped_ui_anchors"] == len(blocked_anchors)
+    assert "secret/hidden.py" not in json.dumps(mcp_res)
+
+    # Query rỗng + toàn bộ anchor bị chặn -> ToolError không rò đường dẫn
+    empty_blocked = call(mcp, "nexgraph_explore", {
+        "query": "",
+        "format": "json",
+        "ui_anchors": blocked_anchors,
+    })
+    assert empty_blocked.isError is True
+    assert "secret/hidden.py" not in empty_blocked.content[0].text
+
+    http_res = api.post(
+        f"{prefix}/explore",
+        json={
+            "query": "",
+            "format": "json",
+            "ui_anchors": [*blocked_anchors, {"kind": "file", "file": "public.py", "line": 6}],
+        },
+        headers=MODEL,
+    )
+    assert http_res.status_code == 200
+    body = http_res.json()
+    assert body["anchors"] == ["public.py:6"]
+    assert body["dropped_ui_anchors"] == len(blocked_anchors)
+    assert "secret/hidden.py" not in json.dumps(body)

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   sameConsentTarget,
   type AgentContextItem,
+  type AgentContextPreviewResult,
   type AgentMode,
   type AiConsentTarget,
   type ApprovalRequest,
   type ModelInfo
 } from '@nexgraph/contracts/agent-types'
-import type { AiSettings, Citation } from '@nexgraph/contracts/graph-types'
+import type { AiSettings, Citation, GraphNode } from '@nexgraph/contracts/graph-types'
+import { scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { tr, vi } from '../../i18n/strings'
 import { runCommand } from '../../shared/lib/commands'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -18,7 +20,9 @@ import {
   errorCode,
   errorMessage,
   fileReference,
+  hasOversizedUnconfirmedView,
   isApproval,
+  resetViewSummaryConfirmed,
   slashCommands,
   targetOf,
   type ActiveTurn,
@@ -79,6 +83,12 @@ export function useAgentController({
   const [changingMode, setChangingMode] = useState(!lazy || !!ask)
   const profiles = useAgentProfiles()
   const [disabledTools, setDisabledToolsState] = useState<string[]>([])
+  const [contextPreview, setContextPreview] = useState<AgentContextPreviewResult | null>(null)
+  const [contextPreviewLoading, setContextPreviewLoading] = useState(false)
+  const [contextPreviewError, setContextPreviewError] = useState<Message | null>(null)
+  const previewSeq = useRef(0)
+  const highlightAbortRef = useRef<AbortController | null>(null)
+  const highlightSeqRef = useRef(0)
 
   const pendingSubmit = useRef(false)
   const pendingModeRef = useRef<AgentMode | null>(null)
@@ -156,16 +166,68 @@ export function useAgentController({
     setCursor(value.text.length)
   }, [])
 
-  // NG-ACT-1 / PR-4: "Hỏi Nex" / Advisor điền câu hỏi + ngữ cảnh (và chế độ mong muốn nếu có) vào ô soạn, không tự gửi.
+  // NG-ACT-1 / PR-4 / G008: "Hỏi Nex" / Advisor điền câu hỏi đã khử ký tự ẩn + ngữ cảnh vào ô soạn, không tự gửi.
   useEffect(() => {
     if (!ask || lastAskNonce.current === ask.nonce) return
     lastAskNonce.current = ask.nonce
     activate()
     setView('chat')
-    setComposer({ text: ask.text, attachments: ask.context ? [ask.context] : [], images: [] })
+    const safeContext = ask.context ? resetViewSummaryConfirmed([ask.context])[0] : undefined
+    setComposer({ text: scrubPromptWhitespace(ask.text), attachments: safeContext ? [safeContext] : [], images: [] })
     if (ask.mode) pendingModeRef.current = ask.mode
     requestAnimationFrame(() => inputRef.current?.focus())
   }, [ask, activate, setComposer])
+
+  // G008 (@context.preview): kiểm tra và dựng bản xem trước ngữ cảnh từ Main mỗi khi tệp/vùng chọn đính kèm đổi.
+  useEffect(() => {
+    const seq = ++previewSeq.current
+    setContextPreview(null)
+    setContextPreviewError(null)
+    if (attachments.length === 0) {
+      setContextPreviewLoading(false)
+      return
+    }
+    const previewFn = typeof window !== 'undefined' ? window.nexgraph?.agent?.previewContext : undefined
+    if (typeof previewFn !== 'function') {
+      setContextPreviewLoading(false)
+      return
+    }
+    let alive = true
+    setContextPreviewLoading(true)
+    void previewFn(projectId, attachments)
+      .then((res) => {
+        if (!alive || seq !== previewSeq.current) return
+        setContextPreview(res)
+        setContextPreviewError(null)
+      })
+      .catch((e) => {
+        if (!alive || seq !== previewSeq.current) return
+        setContextPreview(null)
+        setContextPreviewError(errorMessage(e))
+      })
+      .finally(() => {
+        if (alive && seq === previewSeq.current) setContextPreviewLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectId, attachments])
+
+  // G008 (J02): lắng nghe yêu cầu huỷ highlight đang chờ khi người dùng bấm Esc trên Workspace.
+  useEffect(() => {
+    const onCancelHighlight = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string }>).detail
+      if (detail?.projectId && detail.projectId !== projectId) return
+      highlightAbortRef.current?.abort()
+      highlightAbortRef.current = null
+    }
+    window.addEventListener('nexgraph:cancel-highlight', onCancelHighlight)
+    return () => {
+      window.removeEventListener('nexgraph:cancel-highlight', onCancelHighlight)
+      highlightAbortRef.current?.abort()
+      highlightAbortRef.current = null
+    }
+  }, [projectId])
 
   const updateQueue = useCallback((update: (current: QueuedPrompt[]) => QueuedPrompt[]) => {
     queueRef.current = update(queueRef.current)
@@ -406,7 +468,8 @@ export function useAgentController({
   const run = (value: ComposerDraft, target: AiConsentTarget, model: string, clearComposer: boolean) => {
     const activeMode = modeRef.current
     if (!activeMode) return
-    const question = value.text.trim() || (value.images.length ? tr('Hãy xem hình ảnh đính kèm.') : tr('Hãy xem ngữ cảnh đính kèm.'))
+    const cleanedInput = scrubPromptWhitespace(value.text)
+    const question = cleanedInput.trim() || (value.images.length ? tr('Hãy xem hình ảnh đính kèm.') : tr('Hãy xem ngữ cảnh đính kèm.'))
     const turnId = ++turnSeq.current
     const current: ActiveTurn = { id: turnId, q: question, context: value.context, attachments: value.attachments, images: value.images, target, model, sessionId: work.sessionId, tools: [], mode: activeMode, cancelled: false, completed: false }
     turn.current = current
@@ -534,21 +597,31 @@ export function useAgentController({
     return true
   }
 
+  const summaryGateLocked = (!contextPreviewLoading && contextPreview)
+    ? contextPreview.requiresSummaryConfirmation
+    : hasOversizedUnconfirmedView(attachments)
+
   const submit = async () => {
     const value = composerRef.current
     if (operation.current !== null || !visible.current || stopping || stagingImages) return
-    if (!value.text.trim() && !value.context && !value.attachments.length && !value.images.length) return
+    const scrubbedText = scrubPromptWhitespace(value.text)
+    if (!scrubbedText.trim() && !value.context && !value.attachments.length && !value.images.length) return
+    const nextValue: ComposerDraft = scrubbedText === value.text ? value : { ...value, text: scrubbedText }
     if (editingQueue) {
       const existingItem = queueRef.current.find((item) => item.id === editingQueue.id)
-      if (existingItem) updateQueue((items) => replaceQueued(items, editingQueue.id, { ...existingItem, ...value, id: editingQueue.id }))
+      if (existingItem) updateQueue((items) => replaceQueued(items, editingQueue.id, { ...existingItem, ...nextValue, id: editingQueue.id }))
       setComposer(editingQueue.draft)
       setEditingQueue(null)
       setQueueWake((count) => count + 1)
       return
     }
-    const command = value.text.trim().match(/^\/([\w-]+)$/)?.[1]
-    if (!value.attachments.length && !value.images.length && !value.context && command && slashCommands().some((item) => item.name === command)) {
+    const command = nextValue.text.trim().match(/^\/([\w-]+)$/)?.[1]
+    if (!nextValue.attachments.length && !nextValue.images.length && !nextValue.context && command && slashCommands().some((item) => item.name === command)) {
       executeSlash(command)
+      return
+    }
+    if (summaryGateLocked) {
+      setError(msg('Đã chọn vượt quá 20 thực thể. Hãy gỡ bớt về ≤ 20 mục hoặc xác nhận gửi bản tóm tắt.'))
       return
     }
     if (!activated || modePending.current || !modeRef.current || work.loading) {
@@ -557,16 +630,16 @@ export function useAgentController({
       return
     }
     const selectedModel = models.find((model) => model.provider === cfg?.provider && model.id === cfg?.model)
-    if (value.images.length && selectedModel?.supportsImages === false) { setError(msg('Model hiện tại không nhận ảnh. Hãy đổi sang model hỗ trợ hình ảnh.')); return }
+    if (nextValue.images.length && selectedModel?.supportsImages === false) { setError(msg('Model hiện tại không nhận ảnh. Hãy đổi sang model hỗ trợ hình ảnh.')); return }
     if (busy || activeRun.current || queueRef.current.some((item) => item.sessionId === work.sessionId && sameConsentTarget(item.target, scope.current))) {
       const target = scope.current
       if (!target || !cfg?.model) { setError(msg('Chưa cấu hình trợ lý AI. Mọi tính năng khác vẫn dùng được.')); return }
-      updateQueue((items) => [...items, queuePrompt(value, target, cfg.model, turn.current?.sessionId ?? sessionIdRef.current)])
+      updateQueue((items) => [...items, queuePrompt(nextValue, target, cfg.model, turn.current?.sessionId ?? sessionIdRef.current)])
       setComposer({ text: '', attachments: [], images: [] })
       if (!busy && !activeRun.current) { queueReady.current = true; setQueueWake((count) => count + 1) }
       return
     }
-    await sendDraft(value)
+    await sendDraft(nextValue)
   }
 
   const sendDraftRef = useRef(sendDraft)
@@ -613,14 +686,107 @@ export function useAgentController({
   }, [activated, changingMode, work.loading, mode])
 
   const highlight = async (citations: Citation[]) => {
+    highlightAbortRef.current?.abort()
+    const controller = new AbortController()
+    highlightAbortRef.current = controller
+    const highlightToken = `chat:${projectId}:${++highlightSeqRef.current}`
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('nexgraph:begin-highlight', { detail: { projectId, token: highlightToken } }))
+    }
+
+    const PROTECTED_SEGMENTS = new Set(['.git', '.nexgraph', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'])
+    const PROTECTED_FILE_PREFIXES = ['.env', 'credentials', 'kubeconfig', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa']
+    const isClientProtectedPath = (relPath: string | null | undefined): boolean => {
+      if (!relPath) return false
+      const clean = relPath.replace(/\\/g, '/')
+      if (clean.startsWith('/') || /^[A-Za-z]:/.test(clean)) return true
+      const segs = clean.toLowerCase().split('/')
+      return segs.some((seg) =>
+        seg === '..' ||
+        PROTECTED_SEGMENTS.has(seg) ||
+        seg.endsWith('.pem') ||
+        seg.endsWith('.key') ||
+        seg.endsWith('.kubeconfig') ||
+        PROTECTED_FILE_PREFIXES.some((prefix) => seg.startsWith(prefix)))
+    }
+
+    const allowedById = new Map<string, boolean>()
+    const previewFn = typeof window !== 'undefined' ? window.nexgraph?.agent?.previewContext : undefined
+    const verifyNodesAllowed = async (nodes: GraphNode[]): Promise<void> => {
+      const unknownIds: string[] = []
+      for (const n of nodes) {
+        if (allowedById.has(n.id)) continue
+        if (isClientProtectedPath(n.file)) {
+          allowedById.set(n.id, false)
+          continue
+        }
+        if (!unknownIds.includes(n.id)) unknownIds.push(n.id)
+      }
+      if (unknownIds.length === 0 || typeof previewFn !== 'function') return
+      for (let i = 0; i < unknownIds.length; i += 500) {
+        if (controller.signal.aborted) return
+        const chunk = unknownIds.slice(i, i + 500)
+        try {
+          const res = await previewFn(projectId, [{
+            kind: 'view',
+            viewId: 'highlight-scope',
+            title: 'Phạm vi tô luồng',
+            summary: '',
+            entityIds: chunk
+          }])
+          const viewAllowed = res.allowed.find((entry) => entry.kind === 'view' && entry.reference === 'view:highlight-scope')
+            ?? res.allowed.find((entry) => entry.kind === 'view')
+          const allowedSet = new Set(viewAllowed?.entityIds ?? [])
+          for (const id of chunk) {
+            allowedById.set(id, allowedSet.has(id))
+          }
+        } catch {
+          for (const id of chunk) {
+            allowedById.set(id, false)
+          }
+        }
+      }
+    }
+
     try {
       const result = await highlightFlow(projectId, citations, {
-        locate: (pid, file, line) => window.nexgraph.graph.locate(pid, file, line),
-        paths: (pid, ids) => window.nexgraph.graph.paths(pid, ids)
+        locate: async (pid, file, line) => {
+          if (isClientProtectedPath(file)) {
+            throw Object.assign(new Error('Nút thuộc tệp bị loại khỏi phạm vi AI'), { code: 'protected_source' })
+          }
+          const res = await window.nexgraph.graph.locate(pid, file, line)
+          await verifyNodesAllowed([res.node])
+          if (controller.signal.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' })
+          if (allowedById.get(res.node.id) === false) {
+            throw Object.assign(new Error('Nút thuộc tệp bị loại khỏi phạm vi AI'), { code: 'protected_source' })
+          }
+          return res
+        },
+        paths: async (pid, ids) => {
+          const res = await window.nexgraph.graph.paths(pid, ids)
+          await verifyNodesAllowed(res.nodes)
+          if (controller.signal.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' })
+          return res
+        }
+      }, {
+        signal: controller.signal,
+        allowNode: (node) => !isClientProtectedPath(node.file) && allowedById.get(node.id) !== false
       })
-      onHighlight(result.nodes, result.edges, result.note)
+      if (controller.signal.aborted) return
+      const meta = {
+        ...(result.pages && result.pages.length > 1
+          ? { pages: result.pages, pageIndex: result.pageIndex ?? 0, totalIds: result.totalIds }
+          : {}),
+        highlightToken
+      }
+      onHighlight(result.nodes, result.edges, result.note, meta)
     } catch (e) {
-      onHighlight([], [], e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e))
+      if (controller.signal.aborted || (e instanceof Error && e.name === 'AbortError')) return
+      onHighlight([], [], e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e), { highlightToken })
+    } finally {
+      if (highlightAbortRef.current === controller) {
+        highlightAbortRef.current = null
+      }
     }
   }
 
@@ -656,11 +822,27 @@ export function useAgentController({
   const attachEditor = () => {
     const item = getEditorContext?.()
     if (item) {
-      setAttachments((current) => [...current.filter((attachment) => attachment.kind !== 'file' || item.kind !== 'file' || attachment.file !== item.file), { ...item }])
+      setAttachments((current) => resetViewSummaryConfirmed([...current.filter((attachment) => attachment.kind !== 'file' || item.kind !== 'file' || attachment.file !== item.file), { ...item }]))
       setFileContext(undefined)
     } else setFileContext(activeFile)
     inputRef.current?.focus()
   }
+
+  const removeViewEntity = useCallback((attachmentIndex: number, entityId: string) => {
+    setAttachments((current) => current.flatMap((item, idx) => {
+      if (idx !== attachmentIndex || item.kind !== 'view' || !Array.isArray(item.entityIds)) return [item]
+      const remaining = item.entityIds.filter((id) => id !== entityId)
+      const { summaryConfirmed: _ignored, ...rest } = item
+      return [{ ...rest, entityIds: remaining }]
+    }))
+  }, [])
+
+  const confirmViewSummary = useCallback((attachmentIndex: number) => {
+    setAttachments((current) => current.map((item, idx) => {
+      if (idx !== attachmentIndex || item.kind !== 'view') return item
+      return { ...item, summaryConfirmed: true }
+    }))
+  }, [])
 
   const sendNow = async (item: QueuedPrompt) => {
     let targetItem = item
@@ -732,6 +914,7 @@ export function useAgentController({
     busy, tool, error, setError, checking, openTools, setOpenTools,
     draft, approvals, mode, changingMode, modeLocked, composerLocked, workLocked, bootstrapping,
     profiles, activeProfile, disabledTools, work, sessionTitle, modeHint, attachedFile,
+    contextPreview, contextPreviewLoading, contextPreviewError, summaryGateLocked, removeViewEntity, confirmViewSummary,
     messagesRef, inputRef, modelSelectRef, followMessages,
     pickProfile, attachEditor, changeModel, stop, sendNow, executeSlash, submit, highlight, decide, onConnected
   }

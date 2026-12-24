@@ -83,6 +83,13 @@ export async function verifyCitationClick(
         message: 'Tệp đã thay đổi sau khi Nex trả lời — trích dẫn cũ có thể lệch dòng.'
       }
     }
+    if (!citation.snippet_hash && slice.stale) {
+      return {
+        ok: false,
+        reason: 'stale',
+        message: 'Tệp đã thay đổi sau khi Nex trả lời — trích dẫn cũ có thể lệch dòng.'
+      }
+    }
     return { ok: true }
   } catch (err) {
     const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : ''

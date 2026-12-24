@@ -7,10 +7,12 @@ import {
   type FileApprovalRequest
 } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
+import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
 import { tr, viSource } from '../../i18n/strings'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msg, type Message } from '../../shared/lib/messages'
+import type { FlowHighlightPage } from './highlightFlow'
 import type { AgentInspection } from './useAgentWorkbench'
 
 export type AgentAskRequest = {
@@ -34,7 +36,12 @@ export interface AgentPanelProps {
   onClose?: () => void
   onConnectOpenCode?: () => void
   onOpenCode: (file: string, line: number, lineEnd?: number) => void
-  onHighlight: (nodes: GraphNode[], edges: GraphEdge[], notice: string | null) => void
+  onHighlight: (
+    nodes: GraphNode[],
+    edges: GraphEdge[],
+    notice: string | null,
+    meta?: { pages?: FlowHighlightPage[]; pageIndex?: number; totalIds?: number; highlightToken?: string }
+  ) => void
   onOpenSettings: () => void
   /** Khung đang nằm bên nào; có thì menu ⋯ hiện mục chuyển sang bên kia. */
   dock?: 'left' | 'right'
@@ -136,17 +143,33 @@ export function isApproval(value: unknown): value is ApprovalRequest {
     && typeof request.cwd === 'string' && Number.isFinite(request.timeoutMs)
 }
 
+export const VIEW_ENTITY_PREVIEW_MAX = 20
+
+export function hasOversizedUnconfirmedView(items: readonly AgentContextItem[]): boolean {
+  return items.some(
+    (item) => item.kind === 'view' && Array.isArray(item.entityIds) && item.entityIds.length > VIEW_ENTITY_PREVIEW_MAX && item.summaryConfirmed !== true
+  )
+}
+
+export function resetViewSummaryConfirmed(items: readonly AgentContextItem[]): AgentContextItem[] {
+  return items.map((item) => {
+    if (item.kind !== 'view' || item.summaryConfirmed === undefined) return item
+    const { summaryConfirmed: _ignored, ...rest } = item
+    return rest
+  })
+}
+
 export const contextLabel = (item: AgentContextItem): string => {
   if (item.kind === 'file') {
-    return `${item.file}${item.start ? `:${item.start}${item.end && item.end !== item.start ? `-${item.end}` : ''}` : ''}${item.dirty ? ` · ${tr('bản nháp')}` : ''}`
+    return escapeDisplayIdentifier(`${item.file}${item.start ? `:${item.start}${item.end && item.end !== item.start ? `-${item.end}` : ''}` : ''}${item.dirty ? ` · ${tr('bản nháp')}` : ''}`)
   }
-  if (item.kind === 'view') return item.title
-  if (item.label) return item.label
-  if (item.kind === 'node') return item.nodeId
+  if (item.kind === 'view') return escapeDisplayIdentifier(item.title)
+  if (item.label) return escapeDisplayIdentifier(item.label)
+  if (item.kind === 'node') return escapeDisplayIdentifier(item.nodeId)
   if (item.kind === 'flow') return tr('Luồng {id}', { id: item.flowId })
-  if (item.kind === 'database') return item.tableId.replace(/^db:/, '')
+  if (item.kind === 'database') return escapeDisplayIdentifier(item.tableId.replace(/^db:/, ''))
   if (item.kind === 'advisor') return tr('Gợi ý {id}', { id: item.suggestionId })
-  return item.blockId
+  return escapeDisplayIdentifier(item.blockId)
 }
 
 export interface MermaidBlockInfo {

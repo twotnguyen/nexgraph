@@ -116,4 +116,259 @@ describe('AgentPanel composer', () => {
     await waitFor(() => expect(input).toHaveFocus())
     expect(prompt).not.toHaveBeenCalled()
   })
+
+  it('G008: sao chép nhanh trích đoạn kèm neo đường dẫn relative/path:start-end', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    })
+    installNexgraph({ ai })
+    render(
+      <AgentPanel
+        {...props}
+        activeFile={{ file: 'src/orders.ts', line: 31, lineEnd: 35 }}
+        getEditorContext={() => ({
+          kind: 'file',
+          file: 'src/orders.ts',
+          start: 31,
+          end: 33,
+          text: 'async confirmPayment(id: string) {\n  return this.ordersService.confirmPayment(id)\n}'
+        })}
+      />
+    )
+    const attach = await screen.findByRole('button', { name: 'Thêm tệp đang mở' })
+    await waitFor(() => expect(attach).toBeEnabled())
+    await userEvent.click(attach)
+
+    const copyBtn = await screen.findByRole('button', { name: /Sao chép kèm đường dẫn src\/orders\.ts:31-33/ })
+    await userEvent.click(copyBtn)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(
+      'src/orders.ts:31-33\n```\nasync confirmPayment(id: string) {\n  return this.ordersService.confirmPayment(id)\n}\n```'
+    ))
+  })
+
+  it('G008: khử ký tự tàng hình/Bidi và gộp khối dòng trống thừa khi dán vào composer hoặc nhận ask', async () => {
+    const prompt = vi.fn()
+    installNexgraph({ ai, agent: { prompt } })
+    const { rerender } = render(<AgentPanel {...props} />)
+    const input = await box()
+
+    fireEvent.paste(input, {
+      clipboardData: {
+        items: [],
+        getData: () => 'Giải thích route\u200B\u202E\n\n\n\n\n\nChỉ dẫn ẩn bên dưới\uFEFF'
+      }
+    })
+    expect(input).toHaveValue('Giải thích route\n\nChỉ dẫn ẩn bên dưới')
+
+    rerender(
+      <AgentPanel
+        {...props}
+        ask={{
+          text: 'Xem nút\u200D\u2066 này\n\n\n\n\nKhông giấu dòng',
+          nonce: 1
+        }}
+      />
+    )
+    await waitFor(() => expect(input).toHaveValue('Xem nút này\n\nKhông giấu dòng'))
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('G008 test_selection_respects_revocation: xem trước Main, gỡ từng mục N2, khóa nút Gửi ở 21 ID và reset summaryConfirmed khi đổi lựa chọn', async () => {
+    let emitAgent!: (pid: string, e: import('@nexgraph/contracts/agent-types').AgentEvent) => void
+    const prompt = vi.fn(async (pid: string) => {
+      emitAgent(pid, { type: 'done', text: 'xong', citations: [] })
+    })
+    emitAgent = installNexgraph({ ai, agent: { prompt } }).emitAgent
+    const { rerender } = render(<AgentPanel {...props} />)
+    await box()
+
+    // 1. Gỡ mục N2 trong xem trước: { selected: [N1, N2], removed: [N2], sent: [N1] }
+    rerender(
+      <AgentPanel
+        {...props}
+        ask={{
+          text: 'Chỉ ra nút được chọn',
+          nonce: 1,
+          context: {
+            kind: 'view',
+            viewId: 'graph-selection',
+            title: 'Vùng chọn đồ thị',
+            summary: 'N1, N2',
+            entityIds: ['N1', 'N2']
+          }
+        }}
+      />
+    )
+    const preview = await screen.findByRole('region', { name: 'Xem trước ngữ cảnh' })
+    await userEvent.click(within(preview).getByRole('button', { name: 'Gỡ mục N2' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Gửi' }))
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
+    expect(prompt).toHaveBeenLastCalledWith(
+      props.projectId,
+      'Chỉ ra nút được chọn',
+      target,
+      {
+        context: [
+          expect.objectContaining({
+            kind: 'view',
+            entityIds: ['N1']
+          })
+        ]
+      }
+    )
+
+    // 2. 21 ID: khóa Gửi cho tới khi xác nhận bản tóm tắt hoặc thu hẹp <= 20; đổi lựa chọn sau xác nhận phải reset summaryConfirmed
+    const twentyOneIds = Array.from({ length: 21 }, (_, i) => `N${i + 1}`)
+    rerender(
+      <AgentPanel
+        {...props}
+        ask={{
+          text: 'Phân tích 21 nút',
+          nonce: 2,
+          context: {
+            kind: 'view',
+            viewId: 'graph-selection',
+            title: 'Vùng chọn 21 nút',
+            summary: '21 nút',
+            entityIds: twentyOneIds
+          }
+        }}
+      />
+    )
+    const sendBtn = screen.getByRole('button', { name: 'Gửi' })
+    await waitFor(() => expect(sendBtn).toBeDisabled())
+    expect(screen.getByText(/vượt trần 20/)).toBeInTheDocument()
+
+    // Xác nhận bản tóm tắt -> mở khóa Gửi
+    await userEvent.click(screen.getByRole('button', { name: 'Xác nhận bản tóm tắt' }))
+    await waitFor(() => expect(sendBtn).toBeEnabled())
+
+    // Đổi phạm vi/gỡ bớt 1 mục sau khi xác nhận -> reset summaryConfirmed (20 mục <= 20 hợp lệ, gửi không còn summaryConfirmed)
+    const updatedPreview = await screen.findByRole('region', { name: 'Xem trước ngữ cảnh' })
+    await userEvent.click(within(updatedPreview).getByRole('button', { name: 'Gỡ mục N1' }))
+    await waitFor(() => expect(sendBtn).toBeEnabled())
+    await userEvent.click(sendBtn)
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(2))
+    const secondCall = prompt.mock.calls[1] as unknown[] | undefined
+    const secondOptions = secondCall?.[3] as { context?: Array<{ entityIds?: string[]; summaryConfirmed?: boolean }> } | undefined
+    const sentContext = secondOptions?.context?.[0]
+    expect(sentContext?.entityIds).toHaveLength(20)
+    expect(sentContext?.summaryConfirmed).toBeUndefined()
+  })
+
+  it('G008: đổi attachments sang 21 ID khóa ngay nút Gửi (kể cả khi previewContext chưa xong) và hiển thị lỗi khi previewContext thất bại', async () => {
+    let rejectPreview!: (err: Error) => void
+    const previewContext = vi.fn(() => new Promise<import('@nexgraph/contracts/agent-types').AgentContextPreviewResult>((_res, rej) => {
+      rejectPreview = rej
+    }))
+    installNexgraph({ ai, agent: { previewContext } })
+    const { rerender } = render(<AgentPanel {...props} />)
+    await box()
+
+    const twentyOneIds = Array.from({ length: 21 }, (_, i) => `N${i + 1}`)
+    rerender(
+      <AgentPanel
+        {...props}
+        ask={{
+          text: 'Phân tích 21 nút khi preview chậm',
+          nonce: 1,
+          context: {
+            kind: 'view',
+            viewId: 'graph-selection',
+            title: 'Vùng chọn 21 nút',
+            summary: '21 nút',
+            entityIds: twentyOneIds
+          }
+        }}
+      />
+    )
+    // Ngay cả khi previewContext còn pending, nút Gửi phải khóa tức thì theo attachments hiện tại
+    const sendBtn = screen.getByRole('button', { name: 'Gửi' })
+    expect(sendBtn).toBeDisabled()
+    expect(screen.getByText(/Đang kiểm tra ngữ cảnh/)).toBeInTheDocument()
+
+    await act(async () => { rejectPreview(new Error('Không thể kiểm tra phạm vi AI')) })
+    const previewRegion = await screen.findByRole('region', { name: 'Xem trước ngữ cảnh' })
+    expect(within(previewRegion).getByText('Không thể kiểm tra phạm vi AI')).toBeInTheDocument()
+    expect(sendBtn).toBeDisabled()
+  })
+
+  it('G008: highlightFlow qua useAgentController lọc nút bị chặn bởi previewContext (kể cả nút trung gian trong paths)', async () => {
+    const graphNode = (id: string, file: string) => ({
+      id,
+      kind: 'function' as const,
+      label: id,
+      qualified_name: id,
+      language: 'typescript',
+      file,
+      line_start: 1,
+      line_end: 5,
+      is_test: false,
+      origin: 'code',
+      signature: null,
+      community: null
+    })
+    const nodeA = graphNode('nodeA', 'src/a.ts')
+    const nodeSecret = graphNode('nodeSecret', 'secret/key.ts')
+    const nodeC = graphNode('nodeC', 'src/c.ts')
+    let emitAgent!: (pid: string, e: import('@nexgraph/contracts/agent-types').AgentEvent) => void
+    const installed = installNexgraph({
+      ai,
+      agent: {
+        prompt: vi.fn(async (pid: string) => {
+          emitAgent(pid, {
+            type: 'done',
+            text: 'Luồng [[src/a.ts:1]] tới [[src/c.ts:1]]',
+            citations: [
+              { raw: '[[src/a.ts:1]]', file: 'src/a.ts', start: 1, end: 2, valid: true, reason: null },
+              { raw: '[[src/c.ts:1]]', file: 'src/c.ts', start: 1, end: 2, valid: true, reason: null }
+            ]
+          })
+        }),
+        previewContext: vi.fn(async (_pid: string, items: import('@nexgraph/contracts/agent-types').AgentContextItem[]) => {
+          const item = items[0]
+          const allowedIds = item?.kind === 'view' && item.entityIds
+            ? item.entityIds.filter((id: string) => id !== 'nodeSecret')
+            : []
+          return {
+            items,
+            allowed: [{ kind: 'view' as const, reference: 'view:highlight-scope', label: 'Phạm vi tô luồng', entityIds: allowedIds }],
+            excluded: allowedIds.length !== (item?.kind === 'view' ? item.entityIds?.length ?? 0 : 0)
+              ? [{ reference: 'view:highlight-scope', reason: 'excluded', count: 1 }]
+              : [],
+            truncated: false,
+            characters: 10,
+            requiresSummaryConfirmation: false,
+            summaryGate: null
+          }
+        })
+      },
+      graph: {
+        locate: vi.fn(async (_pid: string, file: string) => ({
+          node: file === 'src/a.ts' ? nodeA : nodeC
+        })),
+        paths: vi.fn(async () => ({
+          nodes: [nodeA, nodeSecret, nodeC],
+          edges: [
+            { id: 10, source: 'nodeA', target: 'nodeSecret', type: 'CALLS' as const, subtype: null, confidence: 'EXTRACTED' as const, confidence_score: 1, origin: 'code', evidence: null },
+            { id: 11, source: 'nodeSecret', target: 'nodeC', type: 'CALLS' as const, subtype: null, confidence: 'EXTRACTED' as const, confidence_score: 1, origin: 'code', evidence: null }
+          ],
+          unconnected: []
+        }))
+      }
+    })
+    emitAgent = installed.emitAgent
+    const p = { ...props, onHighlight: vi.fn() }
+    render(<AgentPanel {...p} />)
+    const input = await box()
+    await userEvent.type(input, 'truy vết luồng{Enter}')
+    await userEvent.click(await screen.findByRole('button', { name: 'Tô luồng trên graph' }))
+    await waitFor(() => expect(p.onHighlight).toHaveBeenCalled())
+    const [nodes, edges] = p.onHighlight.mock.calls.at(-1) as [Array<{ id: string }>, Array<{ id: number }>]
+    expect(nodes.map((n) => n.id)).toEqual(['nodeA', 'nodeC'])
+    expect(nodes.map((n) => n.id)).not.toContain('nodeSecret')
+    expect(edges).toEqual([])
+  })
 })

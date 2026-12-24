@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react'
-import type { AgentContextItem, AgentMode, ModelInfo } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentContextPreviewResult, AgentMode, ModelInfo } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
+import { escapeDisplayIdentifier, formatSnippetWithPathAnchor, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { tr, vi } from '../../i18n/strings'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
@@ -13,7 +14,9 @@ import {
   errorMessage,
   fileReference,
   readImageFiles,
+  resetViewSummaryConfirmed,
   slashCommands,
+  VIEW_ENTITY_PREVIEW_MAX,
   type ComposerDraft,
   type FileContext,
   type ImageAttachment,
@@ -55,6 +58,10 @@ export interface AgentComposerProps {
   attachments: AgentContextItem[]
   images: ImageAttachment[]
   stagingImages: boolean
+  contextPreview?: AgentContextPreviewResult | null
+  contextPreviewLoading?: boolean
+  contextPreviewError?: Message | null
+  summaryGateLocked?: boolean
   sessionQueue: QueuedPrompt[]
   editingQueue: { id: number; draft: ComposerDraft } | null
   savedOpen: boolean
@@ -64,6 +71,8 @@ export interface AgentComposerProps {
   onCursorChange: (cursor: number) => void
   onFileContextChange: (next?: FileContext) => void
   onAttachmentsChange: Dispatch<SetStateAction<AgentContextItem[]>>
+  onRemoveViewEntity?: (attachmentIndex: number, entityId: string) => void
+  onConfirmViewSummary?: (attachmentIndex: number) => void
   onImagesChange: Dispatch<SetStateAction<ImageAttachment[]>>
   onStagingImagesChange: (staging: boolean) => void
   onSavedOpenChange: (open: boolean) => void
@@ -122,6 +131,10 @@ export function AgentComposer({
   attachments,
   images,
   stagingImages,
+  contextPreview,
+  contextPreviewLoading = false,
+  contextPreviewError = null,
+  summaryGateLocked = false,
   sessionQueue,
   editingQueue,
   savedOpen,
@@ -131,6 +144,8 @@ export function AgentComposer({
   onCursorChange,
   onFileContextChange,
   onAttachmentsChange,
+  onRemoveViewEntity,
+  onConfirmViewSummary,
   onImagesChange,
   onStagingImagesChange,
   onSavedOpenChange,
@@ -151,6 +166,7 @@ export function AgentComposer({
   const [completionIndex, setCompletionIndex] = useState(0)
   const [projectFiles, setProjectFiles] = useState<string[] | null>(null)
   const [fileListError, setFileListError] = useState<Message>('')
+  const [copiedAnchorKey, setCopiedAnchorKey] = useState<string | null>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const imageSeq = useRef(0)
   const mounted = useRef(true)
@@ -187,7 +203,7 @@ export function AgentComposer({
       if (!file) return
       if (!attachments.some((item) => item.kind === 'file' && item.file === file)) {
         if (attachments.length >= 12) { onError(msg('Mỗi lượt hỗ trợ tối đa 12 mục ngữ cảnh.')); return }
-        onAttachmentsChange((current) => [...current, { kind: 'file', file }])
+        onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, { kind: 'file', file }]))
       }
     }
     const next = text.slice(0, completion.start) + text.slice(completion.end)
@@ -211,7 +227,7 @@ export function AgentComposer({
         setCompletionIndex((selectedCompletion + (event.key === 'ArrowDown' ? 1 : completionCount - 1)) % completionCount)
         return
       }
-      if (event.key === 'Escape') { event.preventDefault(); setDismissedCompletion(tokenKey); return }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setDismissedCompletion(tokenKey); return }
       if ((event.key === 'Enter' || event.key === 'Tab') && completionCount && !event.shiftKey) {
         event.preventDefault(); acceptCompletion(selectedCompletion); return
       }
@@ -232,6 +248,40 @@ export function AgentComposer({
     } catch (e) { if (mounted.current) onError(errorMessage(e)) }
     finally { if (mounted.current) onStagingImagesChange(false) }
   }
+
+  const copySnippetWithPath = async (key: string, file: string, start?: number, end?: number, snippetText?: string) => {
+    try {
+      let body = snippetText
+      let sliceStart = start
+      let sliceEnd = end
+      if (body === undefined && typeof window !== 'undefined' && window.nexgraph?.fs?.read) {
+        const loaded = await window.nexgraph.fs.read(projectId, file)
+        const lines = loaded.text.split('\n')
+        const s = typeof start === 'number' && start >= 1 ? start : 1
+        const e = typeof end === 'number' && end >= s ? Math.min(end, lines.length) : lines.length
+        sliceStart = s
+        sliceEnd = e
+        body = lines.slice(s - 1, e).join('\n')
+      }
+      if (body === undefined) return
+      const formatted = formatSnippetWithPathAnchor({ file, start: sliceStart, end: sliceEnd, text: body })
+      await navigator.clipboard?.writeText?.(formatted)
+      if (mounted.current) {
+        setCopiedAnchorKey(key)
+        window.setTimeout(() => {
+          if (mounted.current) setCopiedAnchorKey((cur) => (cur === key ? null : cur))
+        }, 1800)
+      }
+    } catch (e) {
+      if (mounted.current) onError(errorMessage(e))
+    }
+  }
+
+  const hasPreviewSection = Boolean(
+    attachments.some((item) => item.kind === 'view' && Array.isArray(item.entityIds))
+    || (contextPreview?.excluded && contextPreview.excluded.length > 0)
+    || Boolean(contextPreviewError)
+  )
 
   return (
     <div className="compose">
@@ -291,14 +341,34 @@ export function AgentComposer({
             {keyedAttachments(attachments).map(({ key, item, index }) => (
               <div className="agent-attachment" key={key}>
                 <span className="mono" title={contextLabel(item)}>{item.kind === 'file' ? '@' : ''}{contextLabel(item)}</span>
-                <button type="button" className="agent-icon-button" disabled={checking || stopping} aria-label={tr('Gỡ {name}', { name: contextLabel(item) })} onClick={() => onAttachmentsChange((current) => current.filter((_, at) => at !== index))}>
+                {item.kind === 'file' && (
+                  <button
+                    type="button"
+                    className="agent-icon-button"
+                    aria-label={copiedAnchorKey === key ? tr('Đã sao chép {name}', { name: contextLabel(item) }) : tr('Sao chép kèm đường dẫn {name}', { name: contextLabel(item) })}
+                    title={tr('Sao chép kèm đường dẫn (relative/path:start-end)')}
+                    onClick={() => { void copySnippetWithPath(key, item.file, item.start, item.end, item.text) }}
+                  >
+                    <Icon name={copiedAnchorKey === key ? 'check' : 'export'} size={11} />
+                  </button>
+                )}
+                <button type="button" className="agent-icon-button" disabled={checking || stopping} aria-label={tr('Gỡ {name}', { name: contextLabel(item) })} onClick={() => onAttachmentsChange((current) => resetViewSummaryConfirmed(current.filter((_, at) => at !== index)))}>
                   <Icon name="close" size={11} />
                 </button>
               </div>
             ))}
             {fileContext && (
               <div className="agent-attachment">
-                <span className="mono" title={fileReference(fileContext)}>{fileReference(fileContext)}</span>
+                <span className="mono" title={escapeDisplayIdentifier(fileReference(fileContext))}>{escapeDisplayIdentifier(fileReference(fileContext))}</span>
+                <button
+                  type="button"
+                  className="agent-icon-button"
+                  aria-label={copiedAnchorKey === 'active-file-context' ? tr('Đã sao chép đoạn mã') : tr('Sao chép kèm đường dẫn {name}', { name: escapeDisplayIdentifier(fileReference(fileContext)) })}
+                  title={tr('Sao chép kèm đường dẫn (relative/path:start-end)')}
+                  onClick={() => { void copySnippetWithPath('active-file-context', fileContext.file, fileContext.line, fileContext.lineEnd ?? fileContext.line) }}
+                >
+                  <Icon name={copiedAnchorKey === 'active-file-context' ? 'check' : 'export'} size={11} />
+                </button>
                 <button type="button" className="agent-icon-button" disabled={composerLocked} aria-label={vi.chat.removeFile} onClick={() => onFileContextChange(undefined)}>
                   <Icon name="close" size={11} />
                 </button>
@@ -313,6 +383,70 @@ export function AgentComposer({
               </div>
             ))}
             {stagingImages && <span className="agent-image-loading">{tr('Đang chuẩn bị ảnh…')}</span>}
+          </div>
+        )}
+        {hasPreviewSection && (
+          <div className="agent-context-preview" role="region" aria-label={tr('Xem trước ngữ cảnh')}>
+            {contextPreviewLoading && <span className="muted small">{tr('Đang kiểm tra ngữ cảnh…')}</span>}
+            {contextPreviewError && (
+              <p className="agent-context-excluded" role="status">
+                {msgText(contextPreviewError)}
+              </p>
+            )}
+            {contextPreview?.excluded && contextPreview.excluded.length > 0 && (
+              <p className="agent-context-excluded" role="status">
+                {contextPreview.excluded.map((item) => item.reason).join(' · ')}
+              </p>
+            )}
+            {attachments.map((item, idx) => {
+              if (item.kind !== 'view' || !Array.isArray(item.entityIds)) return null
+              const allowedView = contextPreview?.allowed.find((entry) => entry.kind === 'view' && entry.reference === `view:${item.viewId}`)
+              const previewIds = allowedView?.entityIds ?? item.entityIds
+              const includedCount = allowedView?.includedCount ?? previewIds.length
+              const overLimit = includedCount > VIEW_ENTITY_PREVIEW_MAX
+              return (
+                <div className="agent-context-view-preview" key={`preview:${item.viewId}:${idx}`}>
+                  <div className="agent-context-preview-head">
+                    <span>{tr('Xem trước {count} mục đã chọn', { count: includedCount })}</span>
+                    {item.summaryConfirmed === true && overLimit && (
+                      <span className="agent-summary-confirmed">{tr('Đã xác nhận bản tóm tắt')}</span>
+                    )}
+                  </div>
+                  <ul className="agent-context-entity-list">
+                    {previewIds.slice(0, VIEW_ENTITY_PREVIEW_MAX).map((entityId) => {
+                      const displayId = escapeDisplayIdentifier(entityId)
+                      return (
+                        <li key={entityId} className="agent-context-entity-chip">
+                          <span className="mono" title={displayId}>{displayId}</span>
+                          <button
+                            type="button"
+                            className="agent-icon-button"
+                            disabled={checking || stopping}
+                            aria-label={tr('Gỡ mục {name}', { name: displayId })}
+                            onClick={() => onRemoveViewEntity?.(idx, entityId)}
+                          >
+                            <Icon name="close" size={10} />
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  {overLimit && item.summaryConfirmed !== true && (
+                    <div className="agent-summary-gate" role="status">
+                      <span>{tr('Đã chọn {count} mục vượt trần 20. Hãy gỡ bớt về ≤ 20 mục hoặc xác nhận gửi bản tóm tắt.', { count: includedCount })}</span>
+                      <button
+                        type="button"
+                        className="agent-summary-confirm-btn"
+                        disabled={checking || stopping}
+                        onClick={() => onConfirmViewSummary?.(idx)}
+                      >
+                        {tr('Xác nhận bản tóm tắt')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
         <textarea
@@ -332,8 +466,24 @@ export function AgentComposer({
           onChange={(event) => { onTextChange(event.target.value, event.currentTarget.selectionStart); setCompletionIndex(0); setDismissedCompletion('') }}
           onKeyDown={onKey}
           onPaste={(event) => {
-            const files = Array.from(event.clipboardData.items).filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter((file): file is File => !!file)
-            if (files.length) { event.preventDefault(); void addImages(files) }
+            const files = Array.from(event.clipboardData?.items ?? []).filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter((file): file is File => !!file)
+            if (files.length) { event.preventDefault(); void addImages(files); return }
+            const rawPaste = typeof event.clipboardData?.getData === 'function' ? event.clipboardData.getData('text/plain') : ''
+            if (rawPaste) {
+              const cleaned = scrubPromptWhitespace(rawPaste)
+              if (cleaned !== rawPaste) {
+                event.preventDefault()
+                const el = event.currentTarget
+                const selStart = el.selectionStart ?? text.length
+                const selEnd = el.selectionEnd ?? selStart
+                const next = text.slice(0, selStart) + cleaned + text.slice(selEnd)
+                const nextCursor = selStart + cleaned.length
+                onTextChange(next, nextCursor)
+                setCompletionIndex(0)
+                setDismissedCompletion('')
+                requestAnimationFrame(() => { el.setSelectionRange(nextCursor, nextCursor) })
+              }
+            }
           }}
         />
         <div className="agent-composer-actions">
@@ -343,7 +493,7 @@ export function AgentComposer({
             title={activeFile ? `${vi.chat.attachFile}: ${fileReference(activeFile)}` : vi.chat.noActiveFile} onClick={onAttachEditor}><Icon name="folder" size={15} /></button>
           <SavedPrompts open={savedOpen} onOpenChange={onSavedOpenChange} composerText={text} onInsert={insertSaved} />
           {graphContext && (
-            <button type="button" className="agent-chip" disabled={composerLocked || attachments.some((item) => item.kind === graphContext.kind && contextLabel(item) === contextLabel(graphContext))} title={tr('Đính kèm {name}', { name: contextLabel(graphContext) })} aria-label={tr('Đính kèm đồ thị')} onClick={() => onAttachmentsChange((current) => [...current, { ...graphContext }])}>
+            <button type="button" className="agent-chip" disabled={composerLocked || attachments.some((item) => item.kind === graphContext.kind && contextLabel(item) === contextLabel(graphContext))} title={tr('Đính kèm {name}', { name: contextLabel(graphContext) })} aria-label={tr('Đính kèm đồ thị')} onClick={() => onAttachmentsChange((current) => resetViewSummaryConfirmed([...current, { ...graphContext }]))}>
               <Icon name="graph" size={14} />{tr('Đồ thị')}
             </button>
           )}
@@ -366,7 +516,7 @@ export function AgentComposer({
           {busy && !text.trim() && !attachments.length && !fileContext && !images.length && !editingQueue ? (
             <button type="button" className="agent-send" aria-label={vi.chat.stop} title={vi.chat.stop} disabled={stopping} onClick={onStop}><span className="agent-stop-square" /></button>
           ) : (
-            <button type="button" className="agent-send" aria-label={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} title={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} disabled={(text.trim() !== '/login' && composerLocked) || stagingImages || (!text.trim() && !attachments.length && !fileContext && !images.length)} onClick={onSubmit}><Icon name="send" size={15} /></button>
+            <button type="button" className="agent-send" aria-label={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} title={editingQueue ? tr('Lưu vào hàng đợi') : busy ? tr('Xếp hàng') : vi.chat.send} disabled={(text.trim() !== '/login' && composerLocked) || stagingImages || summaryGateLocked || (!text.trim() && !attachments.length && !fileContext && !images.length)} onClick={onSubmit}><Icon name="send" size={15} /></button>
           )}
         </div>
       </div>

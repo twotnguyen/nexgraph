@@ -33,6 +33,7 @@ from nexgraph_engine.indexing.index.discovery import (
     source_path,
 )
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source, safe_project_path
+from nexgraph_engine.core.text.sanitize import escape_display_identifier
 from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, has_words
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.analysis.changes.freshness import freshness
@@ -64,7 +65,25 @@ def edge_json(se: StoredEdge) -> dict:
     return out
 
 
-def _node_dicts(store: GraphStore, nodes: list[Node], source: SourcePolicy | None = None) -> list[dict]:
+def sanitize_node_display(d: dict[str, Any]) -> dict[str, Any]:
+    """Thoát ký tự điều khiển / Bidi / zero-width / variation selectors trên tên hiển thị nút.
+
+    Giữ nguyên `id` và `file` để mọi tra cứu SQLite tiếp theo vẫn khớp bản ghi thật.
+    """
+    for key in ("label", "qualified_name", "community_label"):
+        val = d.get(key)
+        if isinstance(val, str):
+            d[key] = escape_display_identifier(val)
+    return d
+
+
+def _node_dicts(
+    store: GraphStore,
+    nodes: list[Node],
+    source: SourcePolicy | None = None,
+    *,
+    sanitize: bool | None = None,
+) -> list[dict]:
     """`node_json` cho cả danh sách, điền `community_id`/`community_label` thật từ `ma_khoi`.
 
     Khi có `source`: cộng đồng chứa tệp bị chính sách loại thì che nhãn thành None
@@ -82,14 +101,20 @@ def _node_dicts(store: GraphStore, nodes: list[Node], source: SourcePolicy | Non
                 " WHERE n.ma_khoi = ?", (cid,))]
             if any(not source.allows(p) for p in paths):
                 masked.add(cid)
+    do_sanitize = (source is not None) if sanitize is None else sanitize
     out: list[dict] = []
     for n in nodes:
         d = node_json(n)
         cid = members.get(n.id)
         d["community_id"] = cid
         d["community_label"] = names.get(cid) if cid is not None and cid not in masked else None
+        if do_sanitize:
+            sanitize_node_display(d)
         out.append(d)
     return out
+
+
+node_dicts = _node_dicts
 
 
 def hyperedge_json(he: Hyperedge) -> dict:
@@ -621,6 +646,10 @@ def get_node_json(store: GraphStore, node_id: str, *, source: SourcePolicy | Non
     if node is None:
         raise ApiError(404, "unknown_node", f"Không có nút {node_id}")
     hyperedges = [hyperedge_json(he) for he in store.list_hyperedges(node_ids=[node.id])]
+    if source is not None:
+        for he in hyperedges:
+            if isinstance(he.get("label"), str):
+                he["label"] = escape_display_identifier(he["label"])
     out = {
         **_node_dicts(store, [node], source)[0],
         "hyperedge_count": len(hyperedges),

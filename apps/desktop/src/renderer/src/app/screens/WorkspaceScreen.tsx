@@ -341,6 +341,37 @@ export function WorkspaceScreen({
         <aside id={toolsId} className={`sidebar ws-tools ws-tools-${dockAndTasks.panel}`} aria-label={activePanel?.title()}>
           <div className="ws-tools-head">
             <h2>{activePanel?.title()}</h2>
+            {dockAndTasks.panel === 'changes' && graph.changes && (graph.changes.changed_nodes.length > 0 || graph.changes.impacted.length > 0) && (
+              <button
+                type="button"
+                className="ws-icon-button"
+                aria-label={tr('Hỏi tại đây về vùng ảnh hưởng')}
+                title={tr('Hỏi Nex về các nút đang đổi và bị ảnh hưởng')}
+                onClick={() => {
+                  const currentChanges = graph.changes
+                  if (!currentChanges) return
+                  const ids = Array.from(new Set([
+                    ...currentChanges.changed_nodes.map((n) => n.id),
+                    ...currentChanges.impacted.map((i) => i.node.id)
+                  ]))
+                  dockAndTasks.askNex(
+                    tr('Phân tích {n} nút thay đổi và ảnh hưởng hiện tại.', { n: ids.length }),
+                    {
+                      mode: 'ask',
+                      context: {
+                        kind: 'view',
+                        viewId: 'changes-selection',
+                        title: tr('Thay đổi & Vùng ảnh hưởng ({n} nút)', { n: ids.length }),
+                        summary: currentChanges.changed_nodes.slice(0, 5).map((n) => n.label).join(', '),
+                        entityIds: ids
+                      }
+                    }
+                  )
+                }}
+              >
+                <Icon name="spark" size={14} />
+              </button>
+            )}
             <button type="button" className="ws-icon-button" aria-label={vi.workspace.closePanel} title={vi.workspace.closePanel}
               onClick={() => dockAndTasks.setPanel(null)}><Icon name="close" size={15} /></button>
           </div>
@@ -422,7 +453,9 @@ export function WorkspaceScreen({
                 graphFocusMode={graph.graphFocusMode} graphFocusBackStack={graph.graphFocusBackStack} graphFocusSelection={graph.graphFocusSelection}
                 studyNav={graph.studyNav}
                 focus={graph.focus} highlights={graph.highlights} changes={graph.changes}
-                overlay={graph.overlay} notice={graph.notice} selected={graph.selected} menu={graph.menu}
+                overlay={graph.overlay} restoreViewport={graph.restoreViewport}
+                onViewportReady={graph.setViewportApi} onOverlayPageChange={graph.changeOverlayPage}
+                notice={graph.notice} selected={graph.selected} menu={graph.menu}
                 files={editorTabs.files} multiBuffers={editorTabs.multiBuffers} previewFile={editorTabs.previewFile}
                 previewSide={editorTabs.previewSide} previewSideShown={editorTabs.previewSideShown}
                 side={editorTabs.side} sideShown={editorTabs.sideShown} readOnlyFiles={editorTabs.readOnlyFiles}
