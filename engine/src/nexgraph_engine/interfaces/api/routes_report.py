@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request
 
@@ -15,6 +15,34 @@ from nexgraph_engine.indexing.sources import sources_root
 router = APIRouter(prefix="/v1/projects/{project_id}")
 
 
+def _filter_health_for_model(model: ModelGraph, source: SourcePolicy, payload: dict[str, Any]) -> dict[str, Any]:
+    filtered_patterns = []
+    for item in payload.get("anti_patterns") or []:
+        f = item.get("file")
+        if f and not source.allows(f):
+            continue
+        files = item.get("files")
+        if files and not all(source.allows(p) for p in files):
+            continue
+        filtered_patterns.append(item)
+    return model.filter({**payload, "anti_patterns": filtered_patterns})
+
+
+def _last_run_phases(request: Request, project_id: str) -> dict[str, Any]:
+    services = getattr(request.app.state, "services", None)
+    if services is None:
+        return {}
+    refresh = getattr(services, "refresh", None)
+    if refresh is not None and hasattr(refresh, "last_run_phases"):
+        phases = refresh.last_run_phases(project_id)
+        if phases:
+            return phases
+    jobs = getattr(services, "jobs", None)
+    if jobs is not None and hasattr(jobs, "last_run_phases"):
+        return jobs.last_run_phases(project_id)
+    return {}
+
+
 @router.get("/report")
 def report(project_id: str, request: Request, lang: str = Query("en")) -> dict:
     """`lang=vi|en` đổi ngôn ngữ câu hỏi/lý do do engine sinh; mặc định `en` như trước E4."""
@@ -28,30 +56,26 @@ def report(project_id: str, request: Request, lang: str = Query("en")) -> dict:
         payload = report_json(store, info.path, source,
                               sources_dir=sources_root(request.app.state.services.data_dir, project_id),
                               lang=report_lang, out_dir=storage_dir)
+        health = compute_health(store.conn, root=info.path, source=source)
+        phases = _last_run_phases(request, project_id)
         if source is None:
-            return payload
+            return {**payload, "health": health, "last_run_phases": phases}
         model = ModelGraph(store, info.path, source=source)
-        return model.filter(model.filter_cycles(payload))
+        filtered = model.filter(model.filter_cycles(payload))
+        filtered["health"] = _filter_health_for_model(model, source, health)
+        filtered["last_run_phases"] = phases
+        return filtered
 
 
 @router.get("/report/health")
 def report_health(project_id: str, request: Request) -> dict:
     with open_store(request, project_id) as (store, info):
-        payload = compute_health(store.conn)
-        if not for_model(request):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        payload = compute_health(store.conn, root=info.path, source=source)
+        if source is None:
             return payload
-        source = SourcePolicy(info.path, store.last_exclude())
         model = ModelGraph(store, info.path, source=source)
-        filtered_patterns = []
-        for item in payload["anti_patterns"]:
-            f = item.get("file")
-            if f and not source.allows(f):
-                continue
-            files = item.get("files")
-            if files and not all(source.allows(p) for p in files):
-                continue
-            filtered_patterns.append(item)
-        return model.filter({**payload, "anti_patterns": filtered_patterns})
+        return _filter_health_for_model(model, source, payload)
 
 
 @router.get("/report/dead-code")

@@ -1,18 +1,65 @@
 import { useEffect, useRef, useState } from 'react'
 import type { LspDiagnostic, LspDocumentSymbol } from '@nexgraph/contracts/api'
+import type { FileOutlineSymbol } from '@nexgraph/contracts/graph-types'
 import type { ActiveEditor } from './activeEditor'
 import { refreshDiagnostics, useDiagnostics } from './diagnostics'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { fuzzyMatch } from '../../shared/lib/fuzzy'
-import { smallestSymbolAt } from './syntaxSelection'
+import {
+  buildFallbackOutline,
+  computeTextRevision,
+  normalizeDocumentSymbols,
+  pickRevisionMatchedOutline,
+  shouldApplyDefaultExpand,
+  smallestSymbolAt,
+  type OutlineSource
+} from './syntaxSelection'
 import { tr } from '../../i18n/strings'
 import './editor-tools.css'
 
 export type OpenEditorLocation = (file: string, line: number, column?: number) => void
 
-export function useDocumentSymbols(projectId: string, editor: ActiveEditor | null): { symbols: LspDocumentSymbol[]; error: Message | null } {
-  const [result, setResult] = useState<{ editor: ActiveEditor | null; symbols: LspDocumentSymbol[]; error: Message | null }>({ editor: null, symbols: [], error: null })
+export type DocumentSymbolsState = {
+  symbols: LspDocumentSymbol[]
+  error: Message | null
+  source: OutlineSource
+  revision: string
+  supported: boolean
+  partial: boolean
+  unsupportedLanguage: string | null
+}
+
+function toLspDocSymbol(sym: FileOutlineSymbol): LspDocumentSymbol {
+  return {
+    name: sym.name,
+    kind: typeof sym.kind === 'number' ? sym.kind : 12,
+    range: sym.range,
+    selectionRange: sym.selectionRange,
+    ...(sym.children?.length ? { children: sym.children.map(toLspDocSymbol) } : {})
+  }
+}
+
+export function useDocumentSymbols(projectId: string, editor: ActiveEditor | null): DocumentSymbolsState {
+  const [result, setResult] = useState<{
+    editor: ActiveEditor | null
+    symbols: LspDocumentSymbol[]
+    error: Message | null
+    source: OutlineSource
+    revision: string
+    supported: boolean
+    partial: boolean
+    unsupportedLanguage: string | null
+  }>({
+    editor: null,
+    symbols: [],
+    error: null,
+    source: 'lsp',
+    revision: '',
+    supported: true,
+    partial: false,
+    unsupportedLanguage: null
+  })
   useEffect(() => {
     if (!editor) return
     let live = true
@@ -20,12 +67,115 @@ export function useDocumentSymbols(projectId: string, editor: ActiveEditor | nul
     let timer: ReturnType<typeof setTimeout> | undefined
     const load = () => {
       const request = ++serial
+      const text = editor.text()
+      const revision = computeTextRevision(text)
+      const cst = buildFallbackOutline(text, editor.file, revision)
       const api = window.nexgraph?.lsp?.documentSymbols
-      if (!api) { setResult({ editor, symbols: [], error: null }); return }
-      void Promise.resolve().then(() => api(projectId, editor.file, editor.text())).then((symbols) => {
-        if (live && request === serial) setResult({ editor, symbols, error: null })
+      const outlineApi = window.nexgraph?.graph?.fileOutline
+      if (!api) {
+        if (cst.symbols.length === 0 && !cst.supported && outlineApi) {
+          void Promise.resolve().then(() => outlineApi(projectId, editor.file)).then((outline) => {
+            if (!live || request !== serial) return
+            const engineSyms = normalizeDocumentSymbols((outline.symbols ?? []).map(toLspDocSymbol))
+            if (outline.supported && engineSyms.length > 0) {
+              setResult({
+                editor,
+                symbols: engineSyms,
+                error: null,
+                source: 'cst',
+                revision,
+                supported: true,
+                partial: false,
+                unsupportedLanguage: null
+              })
+              return
+            }
+            setResult({
+              editor,
+              symbols: cst.symbols,
+              error: null,
+              source: 'cst',
+              revision,
+              supported: cst.supported,
+              partial: !!cst.partial,
+              unsupportedLanguage: cst.unsupportedLanguage ?? null
+            })
+          }).catch(() => {
+            if (!live || request !== serial) return
+            setResult({
+              editor,
+              symbols: cst.symbols,
+              error: null,
+              source: 'cst',
+              revision,
+              supported: cst.supported,
+              partial: !!cst.partial,
+              unsupportedLanguage: cst.unsupportedLanguage ?? null
+            })
+          })
+          return
+        }
+        setResult({
+          editor,
+          symbols: cst.symbols,
+          error: null,
+          source: 'cst',
+          revision,
+          supported: cst.supported,
+          partial: !!cst.partial,
+          unsupportedLanguage: cst.unsupportedLanguage ?? null
+        })
+        return
+      }
+      void Promise.resolve().then(() => api(projectId, editor.file, text)).then((symbols) => {
+        if (!live || request !== serial) return
+        const currentRev = computeTextRevision(editor.text())
+        if (currentRev !== revision) return
+        const lspCandidate = {
+          revision,
+          source: 'lsp' as const,
+          symbols: normalizeDocumentSymbols(symbols),
+          supported: true,
+          partial: false
+        }
+        const picked = pickRevisionMatchedOutline(revision, [lspCandidate, cst]) ?? cst
+        setResult({
+          editor,
+          symbols: picked.symbols,
+          error: null,
+          source: picked.source,
+          revision,
+          supported: picked.supported,
+          partial: !!picked.partial,
+          unsupportedLanguage: picked.unsupportedLanguage ?? null
+        })
       }).catch((error: unknown) => {
-        if (live && request === serial) setResult({ editor, symbols: [], error: errorMsg(error) })
+        if (!live || request !== serial) return
+        const currentRev = computeTextRevision(editor.text())
+        if (currentRev !== revision) return
+        if (cst.symbols.length > 0 || !cst.supported) {
+          setResult({
+            editor,
+            symbols: cst.symbols,
+            error: null,
+            source: 'cst',
+            revision,
+            supported: cst.supported,
+            partial: !!cst.partial,
+            unsupportedLanguage: cst.unsupportedLanguage ?? null
+          })
+          return
+        }
+        setResult({
+          editor,
+          symbols: [],
+          error: errorMsg(error),
+          source: 'lsp',
+          revision,
+          supported: cst.supported,
+          partial: false,
+          unsupportedLanguage: cst.unsupportedLanguage ?? null
+        })
       })
     }
     load()
@@ -36,7 +186,17 @@ export function useDocumentSymbols(projectId: string, editor: ActiveEditor | nul
     })
     return () => { live = false; clearTimeout(timer); off?.() }
   }, [projectId, editor])
-  return result.editor === editor ? result : { symbols: [], error: null }
+  return result.editor === editor
+    ? {
+        symbols: result.symbols,
+        error: result.error,
+        source: result.source,
+        revision: result.revision,
+        supported: result.supported,
+        partial: result.partial,
+        unsupportedLanguage: result.unsupportedLanguage
+      }
+    : { symbols: [], error: null, source: 'lsp', revision: '', supported: true, partial: false, unsupportedLanguage: null }
 }
 
 function symbolMatches(symbol: LspDocumentSymbol, query: string): boolean {
@@ -70,32 +230,89 @@ interface ListProps {
   register: (key: string, node: HTMLButtonElement | null) => void
 }
 
-function SymbolList({ symbols, query, collapsed, active, onPick, onToggle, register }: ListProps) {
+function keysBeyondDepth(symbols: readonly LspDocumentSymbol[], maxDepth: number, depth = 0): string[] {
+  const out: string[] = []
+  for (const symbol of symbols) {
+    const children = symbol.children ?? []
+    if (children.length > 0) {
+      if (depth >= maxDepth) out.push(symbolKey(symbol))
+      out.push(...keysBeyondDepth(children, maxDepth, depth + 1))
+    }
+  }
+  return out
+}
+
+const hasRealSymbolLocation = (symbol: LspDocumentSymbol, source?: OutlineSource): boolean =>
+  source !== 'summary' && symbol.selectionRange.start.line >= 0 && symbol.range.start.line >= 0
+
+function SymbolList({ symbols, query, collapsed, active, source, onPick, onToggle, register }: ListProps & { source?: OutlineSource }) {
   return <ul>{symbols.filter((symbol) => symbolMatches(symbol, query)).map((symbol) => {
     const key = symbolKey(symbol)
     const children = symbol.children ?? []
     const isCollapsed = collapsed.includes(key)
+    const canJump = hasRealSymbolLocation(symbol, source)
     return <li key={key}>
       <span className="outline-row">
         {children.length > 0 && <button type="button" aria-expanded={!isCollapsed} aria-label={`${isCollapsed ? tr('Mở rộng') : tr('Thu gọn')} ${symbol.name}`} onClick={() => onToggle(key)}>{isCollapsed ? '▸' : '▾'}</button>}
-        <button ref={(node) => register(key, node)} type="button" className={active === symbol ? 'outline-active' : undefined} style={active === symbol ? { background: 'var(--accent-soft)' } : undefined} data-symbol-key={key} title={symbol.name} onClick={() => onPick(symbol)}>{symbol.name}</button>
+        <button
+          ref={(node) => register(key, node)}
+          type="button"
+          disabled={!canJump}
+          className={active === symbol ? 'outline-active' : undefined}
+          style={active === symbol ? { background: 'var(--accent-soft)' } : undefined}
+          data-symbol-key={key}
+          title={canJump ? symbol.name : tr('{name} (bản tóm tắt không có dòng nguồn)', { name: symbol.name })}
+          onClick={() => { if (canJump) onPick(symbol) }}
+        >{symbol.name}</button>
       </span>
-      {children.length > 0 && !isCollapsed && <SymbolList symbols={children} query={query} collapsed={collapsed} active={active} onPick={onPick} onToggle={onToggle} register={register} />}
+      {children.length > 0 && !isCollapsed && <SymbolList symbols={children} query={query} collapsed={collapsed} active={active} source={source} onPick={onPick} onToggle={onToggle} register={register} />}
     </li>
   })}</ul>
 }
 
-type PinnedOutline = { editor: ActiveEditor; symbols: LspDocumentSymbol[]; error: Message | null }
+type PinnedOutline = { editor: ActiveEditor; symbols: LspDocumentSymbol[]; error: Message | null; source?: OutlineSource; supported?: boolean; partial?: boolean; unsupportedLanguage?: string | null }
 
-export function OutlinePanel({ editor, symbols, error }: { editor: ActiveEditor | null; symbols: LspDocumentSymbol[]; error: Message | null }) {
+export function OutlinePanel({
+  editor,
+  symbols,
+  error,
+  source = 'lsp',
+  supported = true,
+  partial = false,
+  unsupportedLanguage = null,
+  defaultExpandDepth
+}: {
+  editor: ActiveEditor | null
+  symbols: LspDocumentSymbol[]
+  error: Message | null
+  source?: OutlineSource
+  supported?: boolean
+  partial?: boolean
+  unsupportedLanguage?: string | null
+  defaultExpandDepth?: number
+}) {
   const [query, setQuery] = useState('')
   const [pinned, setPinned] = useState<PinnedOutline | null>(null)
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [cursor, setCursor] = useState<{ line: number; character: number } | null>(null)
   const rows = useRef(new Map<string, HTMLButtonElement>())
   const revealed = useRef<string | null>(null)
-  const shown = pinned ?? { editor, symbols, error }
+  const defaultExpandApplied = useRef(false)
+  const defaultExpandKey = useRef<string | null>(null)
+  const shown = pinned ?? { editor, symbols, error, source, supported, partial, unsupportedLanguage }
   const activeSymbol = cursor ? smallestSymbolAt(shown.symbols, cursor) : null
+  const outlineOwnerKey = shown.editor?.file ?? null
+
+  useEffect(() => {
+    if (defaultExpandKey.current !== outlineOwnerKey) {
+      defaultExpandKey.current = outlineOwnerKey
+      defaultExpandApplied.current = false
+    }
+    if (defaultExpandDepth !== undefined && shouldApplyDefaultExpand(shown.symbols, defaultExpandApplied.current)) {
+      setCollapsed(keysBeyondDepth(shown.symbols, defaultExpandDepth))
+      defaultExpandApplied.current = true
+    }
+  }, [outlineOwnerKey, shown.symbols, defaultExpandDepth])
 
   useEffect(() => {
     revealed.current = null
@@ -126,22 +343,26 @@ export function OutlinePanel({ editor, symbols, error }: { editor: ActiveEditor 
   const visible = shown.symbols.filter((symbol) => symbolMatches(symbol, query))
   const keys = allKeys(visible)
   const allCollapsed = keys.length > 0 && keys.every((key) => collapsed.includes(key))
+  const sourceTag = shown.source === 'cst' ? 'CST' : shown.source === 'summary' ? tr('Tổng hợp') : 'LSP'
   return <div className="editor-outline">
     <div className="outline-filter" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
       <input type="search" aria-label={tr('Tìm ký hiệu')} placeholder={tr('Tìm ký hiệu…')} value={query} onChange={(event) => setQuery(event.target.value)} />
       <button type="button" aria-label={tr('Xóa bộ lọc')} title={tr('Xóa bộ lọc')} disabled={!query} onClick={() => setQuery('')}>✕</button>
     </div>
     <div className="outline-actions" style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4 }}>
-      <button type="button" aria-pressed={!!pinned} disabled={!editor && !pinned} onClick={() => setPinned(pinned ? null : editor ? { editor, symbols, error } : null)}>
+      <button type="button" aria-pressed={!!pinned} disabled={!editor && !pinned} onClick={() => setPinned(pinned ? null : editor ? { editor, symbols, error, source, supported, partial, unsupportedLanguage } : null)}>
         {pinned ? tr('Bỏ ghim') : tr('Ghim editor')}
       </button>
       <button type="button" disabled={keys.length === 0} onClick={() => setCollapsed(allCollapsed ? [] : keys)}>
         {allCollapsed ? tr('Mở rộng tất cả') : tr('Thu gọn tất cả')}
       </button>
+      {shown.editor && <span className="outline-source-badge muted" data-outline-source={shown.source ?? 'lsp'}>{sourceTag}</span>}
     </div>
+    {shown.partial && <p role="status" className="muted">{tr('Tệp có lỗi cú pháp cục bộ — vẫn giữ các phạm vi hợp lệ.')}</p>}
     {!shown.editor ? <p className="muted">{tr('Mở một tệp để xem ký hiệu.')}</p> : shown.error ? <p role="alert">{msgText(shown.error)}</p> :
+      shown.supported === false ? <p className="muted">{tr('Ngôn ngữ chưa hỗ trợ outline cấu trúc ({lang}).', { lang: shown.unsupportedLanguage ?? 'unknown' })}</p> :
       shown.symbols.length === 0 ? <p className="muted">{tr('Không có ký hiệu trong tệp.')}</p> :
-      <SymbolList symbols={shown.symbols} query={query} collapsed={collapsed} active={activeSymbol}
+      <SymbolList symbols={shown.symbols} query={query} collapsed={collapsed} active={activeSymbol} source={shown.source}
         register={(key, node) => { if (node) rows.current.set(key, node); else rows.current.delete(key) }}
         onPick={(symbol) => {
           const { line, character } = symbol.selectionRange.start

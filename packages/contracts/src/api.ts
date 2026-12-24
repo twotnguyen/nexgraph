@@ -10,11 +10,11 @@ import type {
 import type {
   AffectedOptions, AffectedResult, AiSettings,
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, Citation, CloneOptions, CodeSlice,
-  DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
-  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImportCycles,
-  PathsOptions, ProjectMap, DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
-  NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, SearchHit,
-  SourceAddOptions, SourceItem, TestsForResult, VerificationReport, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
+  ContextRequestOptions, DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImplementationsResult, ImportCycles,
+  IndexStartResult, PathsOptions, ProjectMap, DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
+  NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
+  SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, TestsForResult, VerificationReport, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
 } from './graph-types'
 import type { IndexSources } from './graph-types'
 import type {
@@ -27,7 +27,7 @@ import type {
   AstSearchOptions, AstSearchResult, ModelRoutingView, NarrativeOptions, NarrativeResult, NarrativeTarget,
   ProjectAiSettings, SemanticEstimate, SemanticRunOptions, SemanticTarget, TopoOrderDirection, TopoOrderResult
 } from './graph-types'
-import type { GraphPagesStatus, GraphPageSelection, PinDiagramRequest, PinDiagramResult } from './graph-pages'
+import type { DiagramValidateInput, DiagramValidateResult, GraphPagesStatus, GraphPageSelection, PinDiagramRequest, PinDiagramResult } from './graph-pages'
 import type { CreatePinnedReportInput, PinnedReportItem, TabPrefItem } from './view-shell'
 import type {
   DbAccessFlowDetail,
@@ -239,8 +239,8 @@ export interface NexGraphApi {
     version(): Promise<string>
   }
   index: {
-    scan(projectId: string): Promise<ScanInfo>
-    start(projectId: string, opts?: IndexOptions): Promise<{ jobId: string }>
+    scan(projectId: string, opts?: ScanOptions): Promise<ScanInfo>
+    start(projectId: string, opts?: IndexOptions): Promise<IndexStartResult>
     /** Lựa chọn lập chỉ mục đã lưu theo dự án (hộp thoại mở lại đúng trạng thái). */
     options(projectId: string): Promise<IndexOptions | null>
     status(jobId: string): Promise<Job>
@@ -258,9 +258,11 @@ export interface NexGraphApi {
     onEvent(cb: (e: EngineEvent) => void): () => void
   }
   graph: {
-    stats(projectId: string): Promise<GraphStats>
+    stats(projectId: string, opts?: { sections?: string[] | string }): Promise<GraphStats>
     neighbors(projectId: string, q: NeighborQuery): Promise<Neighborhood>
-    node(projectId: string, id: string): Promise<GraphNodeDetail>
+    node(projectId: string, id: string, opts?: { sections?: string[] | string; anchor?: string; readingLevel?: 'plain' | 'technical' }): Promise<GraphNodeDetail>
+    implementations?(projectId: string, opts: { node: string; line?: number; argCount?: number }): Promise<ImplementationsResult>
+    scip?(projectId: string): Promise<ScipStatsResult>
     code(projectId: string, file: string, start?: number, end?: number): Promise<CodeSlice>
     search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode }): Promise<SearchHit[]>
     architecture(projectId: string, parent?: string): Promise<ArchView>
@@ -280,10 +282,14 @@ export interface NexGraphApi {
     /** Tính lại cộng đồng (khối kiến trúc) trên đồ thị đã có. */
     recluster(projectId: string): Promise<{ communities: number }>
     flows(projectId: string, opts?: FlowQuery): Promise<FlowList>
-    flow(projectId: string, flowId: number, opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number }): Promise<FlowDetail>
+    flow(projectId: string, flowId: number, opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean }): Promise<FlowDetail>
+    semanticTwin?(projectId: string, opts: { nodeId?: string; file?: string }): Promise<SemanticTwinData>
+    symbolProfile?(projectId: string, opts: { nodeId?: string; label?: string; file?: string; kind?: string; anchor?: string; readingLevel?: 'plain' | 'technical' }): Promise<SymbolProfileData>
+    fileOutline?(projectId: string, path: string, opts?: { offset?: number; limit?: number }): Promise<FileOutlineResult>
+    fileGrep?(projectId: string, opts: { pattern: string; path?: string; include?: string; literal?: boolean; caseSensitive?: boolean; limit?: number; enclosing?: boolean }): Promise<FileGrepResult>
     tour(projectId: string, lang?: 'vi' | 'en'): Promise<{ steps: TourStep[] }>
     locate(projectId: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }>
-    context(projectId: string, question: string, budget?: number): Promise<ContextPack>
+    context(projectId: string, question: string, budget?: number, opts?: ContextRequestOptions): Promise<ContextPack>
     map(projectId: string, opts?: { parent?: string; detail?: number }): Promise<ProjectMap>
     cycles(projectId: string, limit?: number): Promise<ImportCycles>
     /** Thứ tự đọc topo hai chiều (W3.1); `limit` mặc định 200, engine kẹp 1..2000. */
@@ -350,6 +356,8 @@ export interface NexGraphApi {
     status(projectId: string): Promise<GraphPagesStatus>
     /** Ghim một sơ đồ Mermaid do trợ lý Nex vẽ vào thẻ Sơ đồ. */
     pinDiagram?(projectId: string, req: PinDiagramRequest): Promise<PinDiagramResult>
+    /** Xác minh cú pháp & giới hạn sơ đồ Mermaid chuẩn 1 dòng (`@diagram.validate`, G019). */
+    validateDiagram?(projectId: string, input: DiagramValidateInput): Promise<DiagramValidateResult>
     /** Nút được chọn trong trang nhúng; trả về hàm huỷ đăng ký. */
     onNodeSelected(cb: (selection: GraphPageSelection) => void): () => void
   }

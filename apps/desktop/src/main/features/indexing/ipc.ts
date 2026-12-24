@@ -1,9 +1,11 @@
 import { app, BrowserWindow, dialog } from 'electron'
 import type { WebContents } from 'electron'
-import { join } from 'node:path'
-import type { GraphifyRcConfig, IndexOptions, WatcherStatus, WhisperModelName } from '@nexgraph/contracts/graph-types'
+import { isAbsolute, join } from 'node:path'
+import type { GraphifyRcConfig, IndexOptions, ScanOptions, ScipFallbackInfo, WatcherStatus, WhisperModelName } from '@nexgraph/contracts/graph-types'
 import { SecretStore } from '../../platform/settings'
 import { EngineApiError } from '../../platform/engine/api'
+import { FsError, resolveAbsoluteInside, resolveInside } from '../../platform/project-fs'
+import { UserError } from '../../platform/user-error'
 import { readProjectGraphifyRc, writeProjectGraphifyRc } from './graphifyrc'
 import { IndexOptionsStore } from './index-options'
 import { IndexSourceStore } from './index-sources'
@@ -12,7 +14,7 @@ import { secretBox } from '../../platform/prefs'
 import { WatchErrorNotifier } from './error-notice'
 import { ProjectWatcher } from './project-watcher'
 import { WhisperModelManager } from './whisper-models'
-import { runScipTypescript } from '../tools/scip'
+import { prepareScipIndex, ScipRunError } from '../tools/scip'
 
 const watchers = new Map<string, ProjectWatcher>()
 const watchStarts = new Map<string, symbol>()
@@ -51,6 +53,53 @@ export function stopAllWatchers(): void {
   watchers.clear()
   watchSubscribers.clear()
   pausedWatchProjects.clear()
+}
+
+function sanitizeStringList(val: unknown, maxItems = 200): string[] | undefined {
+  if (!Array.isArray(val)) return undefined
+  const out: string[] = []
+  for (const item of val) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.includes('\0') || trimmed.length > 512) continue
+    out.push(trimmed)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
+function sanitizeScanOpts(opts: unknown): ScanOptions | undefined {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) return undefined
+  const raw = opts as Record<string, unknown>
+  const out: ScanOptions = {}
+  if (typeof raw.subdir === 'string' && raw.subdir.trim() && !raw.subdir.includes('\0')) {
+    out.subdir = raw.subdir.trim()
+  }
+  const exclude = sanitizeStringList(raw.exclude)
+  if (exclude?.length) out.exclude = exclude
+  const policyExclude = sanitizeStringList(raw.policyExclude)
+  if (policyExclude?.length) out.policyExclude = policyExclude
+  const includeGlobs = sanitizeStringList(raw.includeGlobs)
+  if (includeGlobs?.length) out.includeGlobs = includeGlobs
+  if (typeof raw.includeDocs === 'boolean') out.includeDocs = raw.includeDocs
+  if (typeof raw.includeMedia === 'boolean') out.includeMedia = raw.includeMedia
+  if (typeof raw.includeConfig === 'boolean') out.includeConfig = raw.includeConfig
+  if (typeof raw.includeImages === 'boolean') out.includeImages = raw.includeImages
+  return Object.keys(out).length ? out : undefined
+}
+
+function resolveProjectScipPath(root: string, rawPath: unknown): string | undefined {
+  if (typeof rawPath !== 'string') return undefined
+  const trimmed = rawPath.trim()
+  if (!trimmed || trimmed.includes('\0')) return undefined
+  try {
+    return isAbsolute(trimmed) ? resolveAbsoluteInside(root, trimmed) : resolveInside(root, trimmed)
+  } catch (err) {
+    if (err instanceof FsError && err.code === 'protected_path') {
+      throw err
+    }
+    throw new UserError('outside_project', `Đường dẫn tệp SCIP nằm ngoài dự án: ${trimmed}`)
+  }
 }
 
 /** Lập chỉ mục, tuỳ chọn index nhớ theo dự án, nguồn bổ sung (W11) và tự cập nhật khi tệp đổi. */
@@ -123,18 +172,60 @@ export function registerIndexingIpc(ctx: IpcContext): void {
     indexOptions.forget(pid)
     stopWatcherForProject(pid)
   })
-  on('index:scan', (pid: string) => api().scan(pid))
+  on('index:scan', (pid: string, opts?: ScanOptions) => {
+    const safeOpts = sanitizeScanOpts(opts)
+    return safeOpts ? api().scan(pid, safeOpts) : api().scan(pid)
+  })
   on('index:options', async (pid: string) => indexOptions.remembered(pid))
   on('index:start', async (pid: string, opts?: IndexOptions) => {
     ctx.invalidateProjectRoot(pid)
     try {
       // Lựa chọn dính của dự án (includeDocs…) áp trước, rồi nguồn bổ sung; renderer không phải gửi lại.
       const resolved = indexSources.resolve(pid, indexOptions.resolve(pid, opts))
-      if (resolved.opts?.precisionMode === 'scip') {
-        // Người dùng chọn SCIP tường minh: lỗi runner đi thẳng lên renderer, không tự lùi im lặng về chuẩn.
-        await runScipTypescript(await rootOf(pid))
+      let effectiveOpts = resolved.opts
+      if (effectiveOpts && (effectiveOpts.scopeSnapshot || effectiveOpts.includeGlobs?.length)) {
+        const frozenSnapshot = Object.freeze({
+          ...(effectiveOpts.scopeSnapshot ?? {}),
+          ...(effectiveOpts.subdir ? { subdir: effectiveOpts.subdir } : {}),
+          ...(effectiveOpts.exclude ? { exclude: Object.freeze([...effectiveOpts.exclude]) } : {}),
+          ...(effectiveOpts.includeGlobs ? { includeGlobs: Object.freeze([...effectiveOpts.includeGlobs]) } : {}),
+          precisionMode: effectiveOpts.precisionMode ?? 'standard'
+        })
+        effectiveOpts = { ...effectiveOpts, scopeSnapshot: frozenSnapshot }
       }
-      return { jobId: (await api().startIndex(pid, resolved.opts, resolved.postgresDsn)).job_id }
+      let scipFallback: ScipFallbackInfo | undefined
+      if (effectiveOpts?.precisionMode === 'scip') {
+        const root = await rootOf(pid)
+        const explicitScip = resolveProjectScipPath(root, effectiveOpts.existingScipPath)
+        const protoScipFiles = (effectiveOpts.sources?.scipFiles ?? [])
+          .filter((p) => typeof p === 'string' && p.trim() && !p.trim().toLowerCase().endsWith('.json'))
+          .map((p) => resolveProjectScipPath(root, p))
+          .filter((p): p is string => Boolean(p))
+        try {
+          await prepareScipIndex(root, {
+            ...(explicitScip ? { existingScipPath: explicitScip } : {}),
+            ...(protoScipFiles.length ? { existingScipPaths: protoScipFiles } : {})
+          })
+        } catch (err) {
+          if (err instanceof ScipRunError) {
+            if (err.code !== 'scip_aborted' && err.fallback && effectiveOpts.scipFallbackToStandard) {
+              scipFallback = {
+                code: err.code,
+                message: err.message,
+                fallbackParser: err.fallbackParser,
+                previousHash: err.previousHash
+              }
+              effectiveOpts = { ...effectiveOpts, precisionMode: 'standard' }
+            } else {
+              throw new UserError(err.code, err.message)
+            }
+          } else {
+            throw err
+          }
+        }
+      }
+      const started = await api().startIndex(pid, effectiveOpts, resolved.postgresDsn)
+      return scipFallback ? { jobId: started.job_id, scipFallback } : { jobId: started.job_id }
     } catch (error) {
       if (error instanceof EngineApiError && error.code === 'index_running' && error.jobId) return { jobId: error.jobId }
       throw error
@@ -197,7 +288,10 @@ export function registerIndexingIpc(ctx: IpcContext): void {
   on('index-sources:save-dsn', async (pid: string, dsn: string | null) => indexSources.saveDsn(pid, dsn))
   onFrom('index-sources:pick-file', async (owner, kind: 'scip' | 'mcp') => {
     const win = BrowserWindow.fromWebContents(owner) ?? getWindow()
-    const opts = { properties: ['openFile' as const], filters: [{ name: kind === 'scip' ? 'SCIP JSON' : 'MCP', extensions: ['json'] }] }
+    const opts = {
+      properties: ['openFile' as const],
+      filters: [{ name: kind === 'scip' ? 'SCIP (.scip, .json)' : 'MCP', extensions: kind === 'scip' ? ['scip', 'json'] : ['json'] }]
+    }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
   })

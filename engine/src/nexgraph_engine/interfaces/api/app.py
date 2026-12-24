@@ -14,6 +14,7 @@ from nexgraph_engine.interfaces.api import (
     routes_changes,
     routes_events,
     routes_export,
+    routes_files,
     routes_flows,
     routes_graph,
     routes_map,
@@ -137,6 +138,7 @@ def create_app(token: str, allowed_hosts: set[str], *, data_dir: Path | None = N
     app.include_router(routes_report.router)
     app.include_router(routes_export.router)
     app.include_router(routes_query.router)
+    app.include_router(routes_files.router)
     app.include_router(routes_tools.router)
     app.include_router(routes_flows.router)
     app.include_router(routes_map.router)

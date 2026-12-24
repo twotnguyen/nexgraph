@@ -5,6 +5,7 @@ import type { GraphPageSelection, GraphPagesStatus } from '@nexgraph/contracts/g
 import { GRAPH_PAGE_LOCALE_CHANNEL, GRAPH_PAGE_THEME_CHANNEL, canOpenPageSource, communityPageUrl, graphPageUrl, wikiPageUrl } from '@nexgraph/contracts/graph-pages'
 import { tr, vi } from '../../i18n/strings'
 import { useLocale } from '../../shared/lib/locale'
+import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { useTheme } from '../../shared/lib/useTheme'
 import './graph-pages.css'
 
@@ -45,8 +46,11 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
   const theme = useTheme()
   // Nhãn chế độ đọc qua `vi` (Proxy không tự phát lại): subscribe locale để đổi ngôn ngữ là đổi nhãn ngay.
   const locale = useLocale()
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const frameRef = useRef<FrameElement | null>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
   const [selection, setSelection] = useState<GraphPageSelection | null>(null)
+  const [frameError, setFrameError] = useState<Message | null>(null)
   // NG-ACT-3: đang xem đồ thị thành viên của một cộng đồng (null = trang tổng).
   const [community, setCommunity] = useState<{ id: number; name: string } | null>(null)
 
@@ -102,6 +106,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
     void projectId
     setSelection(null)
     setCommunity(null)
+    setFrameError(null)
   }, [page, currentWikiFile, currentNexFile, revision, projectId])
 
   const sendAppearance = useCallback(() => {
@@ -121,14 +126,26 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
     void currentNexFile
     void revision
     void community?.id
+    setFrameError(null)
     const frame = frameRef.current
     if (!frame) return
-    const onReady = () => sendAppearance()
+    const onReady = () => {
+      setFrameError(null)
+      sendAppearance()
+    }
+    const onFailLoad = (event: Event) => {
+      const detail = event as Event & { errorCode?: number }
+      // Mã -3 là ERR_ABORTED khi người dùng chuyển tab nhanh trước khi trang cũ tải xong.
+      if (detail.errorCode === -3) return
+      setFrameError(msg('Không thể tải trang sơ đồ. Tệp gốc được giữ nguyên.'))
+    }
     frame.addEventListener('dom-ready', onReady)
     frame.addEventListener('did-finish-load', onReady)
+    frame.addEventListener('did-fail-load', onFailLoad)
     return () => {
       frame.removeEventListener('dom-ready', onReady)
       frame.removeEventListener('did-finish-load', onReady)
+      frame.removeEventListener('did-fail-load', onFailLoad)
     }
   }, [sendAppearance, page, currentWikiFile, currentNexFile, revision, community?.id])
 
@@ -137,11 +154,32 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
     const api = window.nexgraph?.graphPages
     if (!api?.onNodeSelected) return
     return api.onNodeSelected((picked) => {
-      if (picked.projectId === projectId) setSelection(picked)
+      if (picked.projectId !== projectId || typeof picked.id !== 'string' || !picked.id.trim()) return
+      if (!previousFocusRef.current) {
+        previousFocusRef.current = document.activeElement as HTMLElement | null
+      }
+      setSelection(picked)
     })
   }, [projectId])
 
-  const selectionCanOpen = canOpenPageSource(selection?.sourceFile)
+  useEffect(() => {
+    if (!selection) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setSelection(null)
+      const target = previousFocusRef.current ?? rootRef.current?.querySelector<HTMLElement>('.graph-pages-mode.active')
+      previousFocusRef.current = null
+      target?.focus?.()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [selection])
+
+  const selectionCanOpen =
+    canOpenPageSource(selection?.sourceFile) && typeof selection?.id === 'string' && selection.id.trim().length > 0
 
   if (!active && !isWiki && !isNex) {
     // F3: chưa có bộ trang hoàn chỉnh nhưng lần dựng trước thất bại — báo chưa sẵn sàng thay vì trang trống.
@@ -150,7 +188,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
       : null
   }
   return (
-    <div className="graph-pages">
+    <div className="graph-pages" ref={rootRef}>
       <div className="graph-pages-modes" role="tablist" aria-label={vi.workspace.pagesModes}>
         {modes.map((item) => (
           <button key={item.id} type="button" role="tab" aria-selected={!isWiki && !isNex && item.id === active?.id}
@@ -176,6 +214,7 @@ export function GraphPagesView({ projectId, status, revision, onOpenCode, onImpa
         </span>
       </div>
       {status.stale && <p role="status" className="stale-banner">{vi.workspace.pagesStale}</p>}
+      {frameError && <p role="alert" className="stale-banner">{msgText(frameError)}</p>}
       {isWiki && (
         <div className="graph-pages-wiki-bar">
           <label>{vi.workspace.pagesWikiPage}

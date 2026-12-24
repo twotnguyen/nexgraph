@@ -9,11 +9,28 @@ Clean-room emitter from `analysis/arch/builder.py::ArchView`:
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from nexgraph_engine.analysis.arch.builder import ArchView, Block
 
+MAX_MERMAID_EDGES = 500
+MAX_MERMAID_SOURCE_LENGTH = 50_000
+
 _UNSAFE_CHARS_RE = re.compile(r'["`<>{}\[\]()#;|&\\\r\n\t]+')
 _HTML_TAG_RE = re.compile(r"<[^>]*>")
+_LINE_COL_RE = re.compile(r"(?:on\s+line\s+|at\s+line\s+|line\s+)(\d+)(?:\s*(?:,?\s*col(?:umn)?\s*|:)\s*(\d+))?", re.I)
+_COLON_LINE_COL_RE = re.compile(r"\b(\d+):(\d+)\b")
+_EDGE_OP_RE = re.compile(r"(?:<-->|<<-->>|-->|-\.->|==>|->>|-->>|---|--x|--o|\.\.>|<\|\-\-|\*\-\-|o\-\-|\.\.\|>)")
+_FORBIDDEN_DIAGRAM_RE = re.compile(
+    r"(?:<\s*/?\s*(?:script|iframe)\b|\bon[a-z0-9_-]+\s*=|(?:javascript|vbscript)\s*:|data\s*:\s*text/html|https?://)",
+    re.I,
+)
+_CLICK_RE = re.compile(r"^\s*click\s+([^\s]+)(?:\s+(.*))?$", re.I)
+_MERMAID_HEADER_RE = re.compile(
+    r"^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|quadrantChart|requirementDiagram|gitGraph|mindmap|timeline|sankey-beta|xychart-beta|block-beta|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|architecture-beta|packet-beta|kanban)\b",
+    re.I,
+)
+_NODE_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,256}$")
 _KIND_CLASS = {
     "package": "pkg",
     "directory": "dir",
@@ -21,6 +38,129 @@ _KIND_CLASS = {
     "file": "file",
     "group": "grp",
 }
+
+
+@dataclass(frozen=True)
+class MermaidValidationResult:
+    valid: bool
+    short_message: str | None
+    line: int | None
+    column: int | None
+    edge_count: int
+    node_ids: tuple[str, ...]
+    allowed_location: str | None = None
+
+
+def format_mermaid_error_one_line(error: object, *, line: int | None = None, column: int | None = None) -> tuple[str, int | None, int | None]:
+    """Chuẩn hoá thông báo lỗi Mermaid thành đúng 1 dòng có vị trí dòng/cột (không trả HTML thô)."""
+    raw = str(error or "Lỗi cú pháp sơ đồ Mermaid")
+    stripped = _HTML_TAG_RE.sub("", raw)
+    one_line = " ".join(stripped.split()).strip() or "Lỗi cú pháp sơ đồ Mermaid"
+    if line is None:
+        m = _LINE_COL_RE.search(one_line)
+        if m:
+            line = int(m.group(1))
+            if m.group(2):
+                column = int(m.group(2))
+        else:
+            mc = _COLON_LINE_COL_RE.search(one_line)
+            if mc:
+                line = int(mc.group(1))
+                column = int(mc.group(2))
+    if line is not None:
+        loc_tag = f"{line}:{column}" if column is not None else f"{line}:1"
+        if loc_tag not in one_line and (column is not None or not re.search(rf"\bline\s+{line}\b", one_line, re.I)):
+            one_line = f"{one_line} ({loc_tag})"
+    if len(one_line) > 220:
+        one_line = one_line[:219].rstrip() + "…"
+    return one_line, line, column
+
+
+def validate_mermaid_diagram(
+    source: str,
+    *,
+    allowed_node_ids: set[str] | frozenset[str] | None = None,
+    max_edges: int = MAX_MERMAID_EDGES,
+    max_source_length: int = MAX_MERMAID_SOURCE_LENGTH,
+) -> MermaidValidationResult:
+    """Kiểm tra cú pháp cơ bản, giới hạn biên và liên kết theo ID cho sơ đồ Mermaid (không HTML thô)."""
+    if not isinstance(source, str) or not source.strip():
+        msg, ln, col = format_mermaid_error_one_line("Sơ đồ Mermaid rỗng", line=1, column=1)
+        return MermaidValidationResult(False, msg, ln, col, 0, (), "line 1:1")
+    if len(source) > max_source_length:
+        msg, ln, col = format_mermaid_error_one_line(
+            f"Nguồn sơ đồ vượt giới hạn {max_source_length} ký tự ({len(source)})",
+            line=1,
+            column=1,
+        )
+        return MermaidValidationResult(False, msg, ln, col, 0, (), "line 1:1")
+
+    lines = source.splitlines()
+    edge_count = 0
+    seen_ids: list[str] = []
+    seen_id_set: set[str] = set()
+    header_found = False
+
+    for idx, raw_line in enumerate(lines, start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("%%"):
+            continue
+        if _FORBIDDEN_DIAGRAM_RE.search(raw_line):
+            msg, ln, col = format_mermaid_error_one_line(
+                "Nội dung sơ đồ chứa thẻ hoặc URL ngoài không được phép",
+                line=idx,
+                column=1,
+            )
+            return MermaidValidationResult(False, msg, ln, col, edge_count, tuple(seen_ids), f"line {idx}:1")
+        if not header_found:
+            if not _MERMAID_HEADER_RE.match(stripped):
+                msg, ln, col = format_mermaid_error_one_line(
+                    "Thiếu khai báo loại sơ đồ Mermaid hợp lệ",
+                    line=idx,
+                    column=1,
+                )
+                return MermaidValidationResult(False, msg, ln, col, edge_count, tuple(seen_ids), f"line {idx}:1")
+            header_found = True
+            continue
+
+        click_match = _CLICK_RE.match(raw_line)
+        if click_match:
+            target_id = click_match.group(1).strip('"\'')
+            rest = (click_match.group(2) or "").strip()
+            if not _NODE_ID_RE.match(target_id) or (allowed_node_ids is not None and target_id not in allowed_node_ids):
+                msg, ln, col = format_mermaid_error_one_line(
+                    f"Liên kết click trỏ tới node_id không nằm trong danh sách cho phép: {target_id}",
+                    line=idx,
+                    column=1,
+                )
+                return MermaidValidationResult(False, msg, ln, col, edge_count, tuple(seen_ids), f"line {idx}:1")
+            if rest and ("/" in rest or "\\" in rest or rest.lower().startswith(("http", "javascript:", "href "))):
+                msg, ln, col = format_mermaid_error_one_line(
+                    "Chỉ cho phép neo theo node_id, không dùng URL hay đường dẫn tệp trong click",
+                    line=idx,
+                    column=1,
+                )
+                return MermaidValidationResult(False, msg, ln, col, edge_count, tuple(seen_ids), f"line {idx}:1")
+
+        edge_count += len(_EDGE_OP_RE.findall(raw_line))
+        if edge_count > max_edges:
+            msg, ln, col = format_mermaid_error_one_line(
+                f"Số cạnh vượt giới hạn {max_edges}",
+                line=idx,
+                column=1,
+            )
+            return MermaidValidationResult(False, msg, ln, col, edge_count, tuple(seen_ids), f"line {idx}:1")
+
+        for tok in re.findall(r"(?:^|\s|-->|-\.->|==>)\s*([A-Za-z][A-Za-z0-9_.-]{0,63})(?=\s*(?:\[|\(|\{|$|-->|-\.->|==>))", raw_line):
+            if tok not in ("flowchart", "subgraph", "end", "classDef", "class", "style", "linkStyle", "click", "direction") and tok not in seen_id_set:
+                seen_id_set.add(tok)
+                seen_ids.append(tok)
+
+    if not header_found:
+        msg, ln, col = format_mermaid_error_one_line("Thiếu khai báo loại sơ đồ Mermaid hợp lệ", line=1, column=1)
+        return MermaidValidationResult(False, msg, ln, col, edge_count, tuple(seen_ids), "line 1:1")
+
+    return MermaidValidationResult(True, None, None, None, edge_count, tuple(seen_ids), None)
 
 
 def _safe_label(raw: str, max_len: int = 48) -> str:
@@ -82,15 +222,37 @@ def render_mermaid_arch(view: ArchView, project_name: str, *, lang: str = "vi") 
         lines.append(f'    {mid}["{caption}"]:::{cls}')
 
     ordered_links = sorted(view.links, key=lambda l: (-l.count, l.source, l.target))
+    emitted_edges = 0
+    omitted_edges = 0
     for link in ordered_links:
         src = id_map.get(link.source)
         dst = id_map.get(link.target)
         if not src or not dst or src == dst:
             continue
+        if emitted_edges >= MAX_MERMAID_EDGES:
+            omitted_edges += 1
+            continue
         lbl = _edge_caption(link.count, link.types)
-        lines.append(f'    {src} -->|"{lbl}"| {dst}')
+        edge_line = f'    {src} -->|"{lbl}"| {dst}'
+        projected_len = sum(len(line) + 1 for line in lines) + len(edge_line) + 1
+        if projected_len > MAX_MERMAID_SOURCE_LENGTH - 128:
+            omitted_edges += 1
+            continue
+        lines.append(edge_line)
+        emitted_edges += 1
 
-    return "\n".join(lines) + "\n"
+    if omitted_edges:
+        note = (
+            f"%% Đã ẩn {omitted_edges} cạnh vượt giới hạn {MAX_MERMAID_EDGES} cạnh / {MAX_MERMAID_SOURCE_LENGTH} ký tự"
+            if lang == "vi"
+            else f"%% Omitted {omitted_edges} edges exceeding {MAX_MERMAID_EDGES} edges / {MAX_MERMAID_SOURCE_LENGTH} chars limit"
+        )
+        lines.append(note)
+
+    rendered = "\n".join(lines) + "\n"
+    if len(rendered) > MAX_MERMAID_SOURCE_LENGTH:
+        rendered = rendered[: MAX_MERMAID_SOURCE_LENGTH - 1].rsplit("\n", 1)[0] + "\n"
+    return rendered
 
 
 def render_mermaid_markdown(view: ArchView, project_name: str, *, lang: str = "vi") -> str:

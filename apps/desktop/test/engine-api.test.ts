@@ -357,4 +357,87 @@ describe('EngineApi: F10 wave 1 routes', () => {
     expect(split.path).toBe('/v1/projects/p%201/database/dfd')
     expect(split.query).toEqual({ level: '2', process: 'proc:dir:src/api&x' })
   })
+
+  it('M2.1-int: scan/startIndex/stats/node/implementations/scip/flow/semanticTwin/symbolProfile/outline/grep/context forward Wave 1 options', async () => {
+    const scanned = (await api.scan('p1', {
+      subdir: 'src',
+      exclude: ['dist/'],
+      policyExclude: ['secret/'],
+      includeGlobs: ['src/**/*.ts', 'lib/*.ts'],
+      includeDocs: true
+    })) as unknown as { query: Record<string, string>; queryAll: Record<string, string[]> }
+    expect(scanned.query.subdir).toBe('src')
+    expect(scanned.query.include_docs).toBe('true')
+    expect(scanned.queryAll).toEqual({
+      exclude: ['dist/'],
+      policy_exclude: ['secret/'],
+      include_globs: ['src/**/*.ts', 'lib/*.ts']
+    })
+
+    const started = (await api.startIndex('p1', {
+      includeGlobs: ['src/**'],
+      scopeSnapshot: { subdir: null, precisionMode: 'standard' }
+    })) as unknown as { received_body: Record<string, unknown> }
+    expect(started.received_body).toEqual({
+      include_globs: ['src/**'],
+      scope_snapshot: { subdir: null, precisionMode: 'standard' }
+    })
+
+    const st = (await api.stats('p1', { sections: ['preflight', 'scip', 'health'] })) as unknown as { query: Record<string, string> }
+    expect(st.query).toEqual({ sections: 'preflight,scip,health' })
+
+    const nd = (await api.getNode('p1', 'src/a.ts::fn#function', {
+      sections: ['scip', 'twin', 'profile'],
+      anchor: 'src/a.ts:5',
+      readingLevel: 'technical'
+    })) as unknown as { query: Record<string, string> }
+    expect(nd.query).toEqual({ sections: 'scip,twin,profile', anchor: 'src/a.ts:5', reading_level: 'technical' })
+
+    const nb = (await api.neighbors('p1', { node: 'src/a.ts::IAuth#class', relations: ['implementations'] })) as unknown as { query: Record<string, string> }
+    expect(nb.query).toEqual({ node: 'src/a.ts::IAuth#class', relations: 'implementations' })
+
+    const impls = await echo(api.implementations('p1', { node: 'src/a.ts::IAuth#class', line: 10, argCount: 2 }))
+    expect(impls.path).toBe('/v1/projects/p1/implementations')
+    expect(impls.query).toEqual({ node: 'src/a.ts::IAuth#class', line: '10', arg_count: '2' })
+
+    const scip = await echo(api.scipStats('p1'))
+    expect(scip.path).toBe('/v1/projects/p1/scip')
+
+    const fl = await echo(api.flow('p1', 7, { view: 'code_order', include_guards: true, include_effects: true }))
+    expect(fl.query).toEqual({ view: 'code_order', include_guards: 'true', include_effects: 'true' })
+
+    const twinFile = await echo(api.semanticTwin('p1', { file: 'src/a.ts' }))
+    expect(twinFile.path).toBe('/v1/projects/p1/flows/twin')
+    expect(twinFile.query).toEqual({ file: 'src/a.ts' })
+    await expect(api.semanticTwin('p1', {})).rejects.toMatchObject({ status: 400, code: 'bad_param' })
+    await expect(api.semanticTwin('p1', { nodeId: 'x', file: 'y' })).rejects.toMatchObject({ status: 400, code: 'bad_param' })
+
+    const prof = await echo(api.symbolProfile('p1', { label: 'load', file: 'a.py', kind: 'function', readingLevel: 'technical' }))
+    expect(prof.path).toBe('/v1/projects/p1/symbol-profile')
+    expect(prof.query).toEqual({ label: 'load', file: 'a.py', kind: 'function', reading_level: 'technical' })
+
+    const outl = await echo(api.fileOutline('p1', 'src/a.ts', { offset: 5, limit: 50 }))
+    expect(outl.path).toBe('/v1/projects/p1/files/read')
+    expect(outl.query).toEqual({ path: 'src/a.ts', view: 'outline', offset: '5', limit: '50' })
+
+    const grep = await echo(api.fileGrep('p1', { pattern: 'login', include: '*.ts', literal: true, enclosing: true }))
+    expect(grep.path).toBe('/v1/projects/p1/files/grep')
+    expect(grep.query).toEqual({ pattern: 'login', include: '*.ts', literal: 'true', enclosing: 'true' })
+
+    const ctx = await echo(api.context('p1', '', 4000, {
+      sections: 'excerpts',
+      excerpts: [{ file: 'src/a.ts', start_line: 1, end_line: 5 }],
+      offset: 0,
+      byteBudget: 2048
+    }))
+    expect(ctx.path).toBe('/v1/projects/p1/context')
+    expect(ctx.body).toEqual({
+      question: '',
+      budget: 4000,
+      sections: 'excerpts',
+      excerpts: [{ file: 'src/a.ts', start_line: 1, end_line: 5 }],
+      offset: 0,
+      byte_budget: 2048
+    })
+  })
 })

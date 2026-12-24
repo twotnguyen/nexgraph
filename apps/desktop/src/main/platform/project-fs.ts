@@ -85,6 +85,33 @@ export function resolveInside(root: string, relPath: string): string {
   return abs
 }
 
+/** Chuẩn hoá đường dẫn tuyệt đối (ví dụ từ hộp thoại chọn tệp) và buộc nằm trong `root`, không chạm đường dẫn bảo vệ. */
+export function resolveAbsoluteInside(root: string, absPath: string): string {
+  if (!isAbsolute(absPath)) return resolveInside(root, absPath)
+  if (process.platform === 'win32' && absPath.slice(2).includes(':')) throw outside(absPath)
+  const realRoot = realpathSync.native(root)
+  const resolved = resolve(absPath)
+  const rawRootRel = relative(resolve(root), resolved)
+  if (rawRootRel !== '..' && !rawRootRel.startsWith(`..${sep}`) && !isAbsolute(rawRootRel) && isProtectedRel(rawRootRel)) {
+    throw protectedPath(absPath)
+  }
+  const rawRel = relative(realRoot, resolved)
+  if (rawRel !== '..' && !rawRel.startsWith(`..${sep}`) && !isAbsolute(rawRel) && isProtectedRel(rawRel)) {
+    throw protectedPath(absPath)
+  }
+  let abs: string
+  try {
+    abs = realpathLoose(resolved)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'dangling_symlink') throw outside(absPath)
+    throw e
+  }
+  const rel = relative(realRoot, abs)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside(absPath)
+  if (isProtectedRel(rel)) throw protectedPath(absPath)
+  return abs
+}
+
 const notFound = (relPath: string): FsError => new FsError('file_not_found', `Không tìm thấy tệp: ${relPath}`)
 
 const EXPLORER_IGNORED_DIRS = new Set(['.venv', 'dist', '.next', '.cache', '.turbo', '__pycache__'])

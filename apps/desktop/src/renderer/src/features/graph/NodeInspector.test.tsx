@@ -332,3 +332,91 @@ describe('NodeInspector — C01 hai chiều A ↔ B, phân trang nhóm & C12 B�
     expect(await screen.findByText('Không có dòng AST trong bảng cạnh cho liên kết tổng hợp.')).toBeInTheDocument()
   })
 })
+
+describe('NodeInspector — C05 Hồ sơ phân giải theo ngữ cảnh & khoá nhảy dòng khi thiếu vị trí thực', () => {
+  it('hiển thị exports, callers, mục đích tất định, tác động dữ liệu, tác giả VCS và tên trùng', async () => {
+    const onOpenNode = vi.fn()
+    const onOpenCode = vi.fn()
+    const loadA = gnode('a.py::load#function', 'load', { file: 'a.py', line_start: 4, line_end: 10 })
+    const loadB = gnode('b.py::load#function', 'load', { file: 'b.py', line_start: 4, line_end: 8 })
+    installNexgraph({ graph: { explain: vi.fn(async () => explain({ node: loadA, groups: [] })) } })
+
+    render(
+      <NodeInspector
+        node={loadA}
+        projectId="p1"
+        onOpenNode={onOpenNode}
+        onOpenCode={onOpenCode}
+        profile={{
+          resolved: true,
+          node: loadA,
+          has_real_location: true,
+          summary_only: false,
+          intent: 'Tải cấu hình dịch vụ và đồng bộ bảng sessions.',
+          depth: 2,
+          reachable_from_entries: [
+            { flow_id: 1, flow_name: 'login', entry_kind: 'route', entry_id: 'r1', entry_label: 'POST /login', depth: 2, reason: 'Đi từ POST /login qua 2 bước' }
+          ],
+          exports: [{ id: 'a.py::load#function', label: 'load', kind: 'function' }],
+          callers: [{ node: gnode('c.py::init#function', 'init', { file: 'c.py' }), line: 12 }],
+          data_touches: [{ id: 'db::sessions#table', label: 'sessions', kind: 'table' }],
+          authors: [{ author: 'Tinh Dev', commits: 4, last_timestamp: 1735000000, source: 'git' }],
+          vcs_source: 'git',
+          duplicates: [loadB]
+        }}
+      />
+    )
+
+    expect(screen.getByText('Tải cấu hình dịch vụ và đồng bộ bảng sessions.')).toBeInTheDocument()
+    expect(screen.getByText('Độ sâu từ điểm vào: 2')).toBeInTheDocument()
+    expect(screen.getByText('Đi từ POST /login qua 2 bước')).toBeInTheDocument()
+    expect(screen.getByText(/Tinh Dev/)).toBeInTheDocument()
+    expect(screen.getByText(/sessions \(table\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'b.py:4' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mở mã' })).toBeEnabled()
+  })
+
+  it('bắt chọn ngữ cảnh khi trùng tên và khoá nút Mở mã khi node chỉ có tóm tắt không có line_start', async () => {
+    const user = userEvent.setup()
+    const onSelectCandidate = vi.fn()
+    const loadA = gnode('a.py::load#function', 'load', { file: 'a.py', line_start: 4, line_end: 8 })
+    const loadB = gnode('b.py::load#function', 'load', { file: 'b.py', line_start: 4, line_end: 8 })
+
+    const { rerender } = render(
+      <NodeInspector node={null} candidates={[loadA, loadB]} onSelectCandidate={onSelectCandidate} />
+    )
+    expect(screen.getByText('Chọn ngữ cảnh cho load')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /b\.py/ }))
+    expect(onSelectCandidate).toHaveBeenCalledWith(loadB)
+
+    const summaryOnly = gnode('docs.py::Summary#concept', 'Summary', {
+      kind: 'concept', file: 'docs.py', line_start: null, line_end: null
+    })
+    installNexgraph({ graph: { explain: vi.fn(async () => explain({ node: summaryOnly, groups: [] })) } })
+    rerender(<NodeInspector node={summaryOnly} projectId="p1" onOpenCode={vi.fn()} />)
+    expect(screen.getByText('Chỉ có tóm tắt — không có vị trí dòng thực.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mở mã' })).toBeDisabled()
+  })
+
+  it('G012: hiển thị thông báo lỗi nhẹ khi graph.symbolProfile reject, nhưng im lặng nếu hàm không tồn tại', async () => {
+    installNexgraph({
+      graph: {
+        explain: vi.fn(async () => explain({ groups: [] })),
+        symbolProfile: vi.fn(async () => { throw new Error('Profile endpoint error') })
+      }
+    })
+    const view = render(<NodeInspector node={target} projectId="p1" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Profile endpoint error')
+    view.unmount()
+
+    installNexgraph({
+      graph: {
+        explain: vi.fn(async () => explain({ groups: [] })),
+        symbolProfile: undefined as never
+      }
+    })
+    render(<NodeInspector node={target} projectId="p1" />)
+    await screen.findByText('← CALLS (25)').catch(() => {})
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})

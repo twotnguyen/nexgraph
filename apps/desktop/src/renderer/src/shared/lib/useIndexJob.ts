@@ -36,13 +36,19 @@ export function useIndexJob(projectId: string, subdir?: string | null, options?:
   const cancelCurrent = useRef<(() => void) | null>(null)
   const opts: IndexOptions = {
     ...(subdir ? { subdir } : {}), ...(options?.exclude?.length ? { exclude: options.exclude } : {}),
+    ...(options?.includeGlobs?.length ? { includeGlobs: options.includeGlobs } : {}),
     ...(options?.includeDocs !== undefined ? { includeDocs: options.includeDocs } : {}),
     ...(options?.includeMedia !== undefined ? { includeMedia: options.includeMedia } : {}),
     ...(options?.includeImages !== undefined ? { includeImages: options.includeImages } : {}),
     ...(options?.includeConfig !== undefined ? { includeConfig: options.includeConfig } : {}),
     ...(options?.graphifyCompat !== undefined ? { graphifyCompat: options.graphifyCompat } : {}),
     ...(options?.workers ? { workers: options.workers } : {}), ...(options?.force ? { force: true } : {}),
-    ...(options?.sources ? { sources: options.sources } : {})
+    ...(options?.whisperModel ? { whisperModel: options.whisperModel } : {}),
+    ...(options?.sources ? { sources: options.sources } : {}),
+    ...(options?.precisionMode !== undefined ? { precisionMode: options.precisionMode } : {}),
+    ...(options?.existingScipPath !== undefined ? { existingScipPath: options.existingScipPath } : {}),
+    ...(options?.scipFallbackToStandard !== undefined ? { scipFallbackToStandard: options.scipFallbackToStandard } : {}),
+    ...(options?.scopeSnapshot !== undefined ? { scopeSnapshot: options.scopeSnapshot } : {})
   }
   const key = JSON.stringify([projectId, opts])
   const requestRef = useRef({ projectId, opts })

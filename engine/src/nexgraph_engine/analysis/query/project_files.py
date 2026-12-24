@@ -11,6 +11,7 @@ Agent native (Nex) trước đây dùng `read`/`grep`/`glob` của OpenCode: cá
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import re
@@ -33,6 +34,12 @@ from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.indexing.docs.secrets import redact_doc_secrets
 from nexgraph_engine.indexing.docs.text import doc_text
+from nexgraph_engine.indexing.index.cst_outline import (
+    CstSymbol,
+    enclosing_symbol_in_tree,
+    extract_cst_symbols,
+    outline_from_bytes,
+)
 from nexgraph_engine.indexing.index.discovery import (
     CONFIG_LANGUAGES, DOC_LANGUAGE_BY_EXT, DOC_LANGUAGES, SKIP_DIRS, language_of,
 )
@@ -105,11 +112,16 @@ def _clip(line: str, limit: int) -> str:
     return line if len(line) <= limit else f"{line[:limit]}… (+{len(line) - limit} ký tự)"
 
 
-def read_file(root: Path, policy: SourcePolicy, path: str, start: int | None = None, end: int | None = None) -> dict:
-    """Đọc một tệp chữ (tối đa 2.000 dòng mỗi lần) hoặc liệt kê một thư mục."""
+def read_file(root: Path, policy: SourcePolicy, path: str, start: int | None = None, end: int | None = None,
+              *, view: str = "content", offset: int = 0, limit: int = 200) -> dict:
+    """Đọc một tệp chữ (tối đa 2.000 dòng mỗi lần), liệt kê thư mục, hoặc trả outline CST (`view="outline"`)."""
+    if view not in ("content", "outline"):
+        raise ApiError(400, "bad_param", f"Chế độ đọc không hợp lệ: {view}")
     name = _name(path)
     target = policy.root if not name else policy.resolve(name)  # gốc dự án luôn được phép liệt kê
     if target.is_dir():
+        if view == "outline":
+            raise ApiError(400, "bad_param", f"Không thể lấy outline cho thư mục: {name or '.'}")
         entries: list[str] = []
         truncated = False
         for entry in sorted(os.scandir(target), key=lambda e: e.name):
@@ -126,6 +138,17 @@ def read_file(root: Path, policy: SourcePolicy, path: str, start: int | None = N
         return {"path": name or ".", "kind": "directory", "entries": entries, "truncated": truncated}
     if not target.is_file():
         raise ApiError(404, "file_not_found", f"Không có tệp: {name}")
+    if view == "outline":
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ApiError(400, "bad_param", "offset phải là số nguyên >= 0")
+        text = read_source_text(policy, name, target, convert=True)
+        if text is None:
+            raise ApiError(415, "binary_file", f"Tệp nhị phân, không phân tích cấu trúc được: {name}")
+        raw_utf8 = text.encode("utf-8", errors="replace")
+        revision = hashlib.sha256(raw_utf8).hexdigest()
+        outline = outline_from_bytes(raw_utf8, name, revision=revision, offset=offset, limit=limit)
+        outline["redacted"] = _redacted(name)
+        return outline
     first = 1 if start is None else start
     if first < 1 or (end is not None and (end < first or end - first + 1 > MAX_READ_LINES)):
         raise ApiError(400, "bad_param", f"start >= 1, end >= start, tối đa {MAX_READ_LINES} dòng mỗi lần")
@@ -441,7 +464,8 @@ def _compile(pattern: str, literal: bool, case_sensitive: bool) -> re.Pattern[st
 
 
 def grep(root: Path, policy: SourcePolicy, pattern: str, path: str | None = None, include: str | None = None,
-         literal: bool = False, case_sensitive: bool = True, limit: int = 100) -> dict:
+         literal: bool = False, case_sensitive: bool = True, limit: int = 100, *,
+         enclosing: bool = False) -> dict:
     """Tìm biểu thức (hoặc chuỗi) trong nội dung các tệp được phép; trả tệp, dòng và đoạn dòng khớp."""
     if not pattern:
         raise ApiError(400, "bad_param", "Cần biểu thức cần tìm")
@@ -462,6 +486,8 @@ def grep(root: Path, policy: SourcePolicy, pattern: str, path: str | None = None
             continue
         if text is None:
             continue
+        cached_tree: list[CstSymbol] | None = None
+        tree_parsed = False
         for number, line in enumerate(text.splitlines(), 1):
             if number % 100 == 0 and scan.expired():
                 scan.truncated = True
@@ -470,7 +496,13 @@ def grep(root: Path, policy: SourcePolicy, pattern: str, path: str | None = None
                 if len(matches) >= limit:
                     truncated = True
                     break
-                matches.append({"file": rel, "line": number, "text": _clip(line.strip(), MAX_GREP_LINE_CHARS)})
+                item: dict[str, Any] = {"file": rel, "line": number, "text": _clip(line.strip(), MAX_GREP_LINE_CHARS)}
+                if enclosing:
+                    if not tree_parsed:
+                        _lang, cached_tree, _errs = extract_cst_symbols(text.encode("utf-8", errors="replace"), rel)
+                        tree_parsed = True
+                    item["enclosing"] = enclosing_symbol_in_tree(cached_tree or [], number)
+                matches.append(item)
         if truncated or scan.truncated:
             break
     return {"matches": matches, "truncated": truncated or scan.truncated, "files_scanned": scan.files}

@@ -1,8 +1,23 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { resolveScipBinary, runScipTypescript } from '../src/main/features/tools/scip'
+import {
+  buildScipCommandArgs,
+  importExistingScipIndex,
+  prepareScipIndex,
+  resolveScipBinary,
+  runScipTypescript,
+  validateScipProtobuf,
+  type SpawnLike
+} from '../src/main/features/tools/scip'
+
+// Minimal valid scip.Index protobuf: field 1 (metadata) -> field 3 (project_root = "proj")
+const VALID_SCIP_PROTOBUF = Buffer.from([0x0a, 0x06, 0x1a, 0x04, 0x70, 0x72, 0x6f, 0x6a])
+const VALID_SCIP_PROTOBUF_ALT = Buffer.from([0x0a, 0x07, 0x1a, 0x05, 0x70, 0x72, 0x6f, 0x6a, 0x32])
+const sha256 = (buf: Buffer): string => createHash('sha256').update(buf).digest('hex')
 
 interface FakeRecord {
   argv: string[]
@@ -36,7 +51,9 @@ if (mode === 'sleep') {
   process.exit(3)
 } else {
   writeRecord()
-  fs.writeFileSync(path.join(process.cwd(), 'index.scip'), 'scip-bytes')
+  const outIdx = process.argv.indexOf('--output')
+  const outPath = outIdx !== -1 && process.argv[outIdx + 1] ? process.argv[outIdx + 1] : path.join(process.cwd(), 'index.scip')
+  fs.writeFileSync(outPath, Buffer.from([0x0a, 0x06, 0x1a, 0x04, 0x70, 0x72, 0x6f, 0x6a]))
 }
 `
 
@@ -132,14 +149,17 @@ describe.skipIf(process.platform === 'win32')('runScipTypescript', () => {
     expect(existsSync(f.recordPath)).toBe(false)
   })
 
-  it('chạy thành công: indexPath đúng, argv có --no-global-caches, cwd là gốc dự án, heap qua NODE_OPTIONS', async () => {
+  it('chạy thành công: indexPath đúng, argv có index + --no-global-caches + --output, cwd là gốc dự án, heap qua NODE_OPTIONS', async () => {
     const f = makeFixture()
     const result = await runScipTypescript(f.root, { binary: f.fake, env: fakeEnv(f, 'ok') })
     expect(result.indexPath).toBe(join(f.root, 'index.scip'))
     expect(result.binary).toBe(f.fake)
-    expect(readFileSync(result.indexPath, 'utf8')).toBe('scip-bytes')
+    expect(result.source).toBe('generated')
+    expect(readFileSync(result.indexPath)).toEqual(VALID_SCIP_PROTOBUF)
     const record = readRecord(f)
+    expect(record.argv[0]).toBe('index')
     expect(record.argv).toContain('--no-global-caches')
+    expect(record.argv).toContain('--output')
     expect(record.cwd).toBe(realpathSync(f.root))
     expect(record.nodeOptions).toContain('--max-old-space-size=4096')
   })
@@ -168,5 +188,137 @@ describe.skipIf(process.platform === 'win32')('runScipTypescript', () => {
     controller.abort()
     await expect(running).rejects.toMatchObject({ code: 'scip_aborted' })
     await expectHeartbeatStopped(f)
+  })
+})
+
+
+describe('A07: scip-typescript CLI, existing .scip & atomic swap (cross-platform spawn-mock)', () => {
+  interface SpawnCapture {
+    command: string
+    argv: string[]
+    cwd: string | undefined
+    exitCode: number | null
+  }
+
+  function makeMockSpawn(
+    handler: (cap: { command: string; argv: string[]; cwd: string | undefined; outPath: string }, child: EventEmitter & { pid: number; stdout: EventEmitter; stderr: EventEmitter & { setEncoding: (e: string) => void }; kill: () => boolean }) => void
+  ): { spawnFn: SpawnLike; captures: SpawnCapture[] } {
+    const captures: SpawnCapture[] = []
+    const spawnFn = ((command: string, argv: string[], options: { cwd?: string }) => {
+      const child = new EventEmitter() as EventEmitter & {
+        pid: number
+        stdout: EventEmitter
+        stderr: EventEmitter & { setEncoding: (e: string) => void }
+        kill: () => boolean
+      }
+      child.pid = 424242
+      child.stdout = new EventEmitter()
+      child.stderr = Object.assign(new EventEmitter(), { setEncoding: () => {} })
+      child.kill = () => true
+      const outIdx = argv.indexOf('--output')
+      const outPath = outIdx !== -1 && argv[outIdx + 1] ? argv[outIdx + 1] : ''
+      const cap: SpawnCapture = { command, argv: [...argv], cwd: options.cwd, exitCode: null }
+      captures.push(cap)
+      child.on('close', (code: number | null) => { cap.exitCode = code })
+      queueMicrotask(() => handler({ command, argv, cwd: options.cwd, outPath }, child))
+      return child
+    }) as unknown as SpawnLike
+    return { spawnFn, captures }
+  }
+
+  it('ghi nhận argv khớp scip-typescript --help (index --no-global-caches --output), cwd và exit status rồi swap atomic', async () => {
+    const f = makeFixture()
+    const target = join(f.root, 'index.scip')
+    writeFileSync(target, VALID_SCIP_PROTOBUF)
+    const oldHash = sha256(VALID_SCIP_PROTOBUF)
+    const newHash = sha256(VALID_SCIP_PROTOBUF_ALT)
+
+    const { spawnFn, captures } = makeMockSpawn(({ outPath }, child) => {
+      expect(outPath).not.toBe(target)
+      expect(outPath).toContain('.index.scip.tmp-')
+      writeFileSync(outPath, VALID_SCIP_PROTOBUF_ALT)
+      child.emit('close', 0, null)
+    })
+
+    const res = await runScipTypescript(f.root, { binary: 'scip-typescript', spawnFn })
+    expect(captures).toHaveLength(1)
+    expect(captures[0].argv).toEqual(buildScipCommandArgs([], captures[0].argv[3]))
+    expect(captures[0].argv.slice(0, 3)).toEqual(['index', '--no-global-caches', '--output'])
+    expect(captures[0].cwd).toBe(f.root)
+    expect(captures[0].exitCode).toBe(0)
+    expect(res.source).toBe('generated')
+    expect(res.previousHash).toBe(oldHash)
+    expect(res.hash).toBe(newHash)
+    expect(sha256(readFileSync(target))).toBe(newHash)
+    expect(readdirSync(f.root).filter((n) => n.startsWith('.index.scip.tmp-'))).toEqual([])
+  })
+
+  it('nạp tệp .scip có sẵn trên dự án Python (không tsconfig.json / node_modules) với 0 lần spawn và tách biệt JSON', async () => {
+    const f = makeFixture({ tsconfig: false, nodeModules: false })
+    writeFileSync(join(f.root, 'app.py'), 'def main(): pass\n')
+    const existingScip = join(f.root, 'prebuilt.scip')
+    writeFileSync(existingScip, VALID_SCIP_PROTOBUF)
+    const jsonFile = join(f.root, 'graph.json')
+    writeFileSync(jsonFile, '{"nodes":[]}')
+
+    const { spawnFn, captures } = makeMockSpawn((_ctx, child) => child.emit('close', 0, null))
+    const res = await prepareScipIndex(f.root, { existingScipPath: existingScip, spawnFn })
+    expect(captures).toHaveLength(0)
+    expect(res.source).toBe('existing')
+    expect(res.binary).toBe('existing')
+    expect(res.hash).toBe(sha256(VALID_SCIP_PROTOBUF))
+
+    const direct = await runScipTypescript(f.root, { existingScipPath: existingScip, spawnFn })
+    expect(captures).toHaveLength(0)
+    expect(direct.indexPath).toBe(existingScip)
+
+    expect(() => importExistingScipIndex(jsonFile)).toThrowError(/json/i)
+    expect(validateScipProtobuf(jsonFile)).toMatchObject({ ok: false, code: 'scip_json_not_protobuf' })
+  })
+
+  it('giữ nguyên hash index.scip cũ và báo fallback Tree-sitter khi lỗi, hỏng protobuf, hủy hoặc thiếu binary', async () => {
+    const f = makeFixture()
+    const target = join(f.root, 'index.scip')
+    writeFileSync(target, VALID_SCIP_PROTOBUF)
+    const oldHash = sha256(VALID_SCIP_PROTOBUF)
+
+    // 1. Lỗi exit != 0
+    const failMock = makeMockSpawn(({ outPath }, child) => {
+      writeFileSync(outPath, VALID_SCIP_PROTOBUF_ALT)
+      child.stderr.emit('data', 'compiler crashed')
+      child.emit('close', 2, null)
+    })
+    await expect(runScipTypescript(f.root, { binary: 'scip-typescript', spawnFn: failMock.spawnFn }))
+      .rejects.toMatchObject({ code: 'scip_failed', fallback: true, fallbackParser: 'tree-sitter', previousHash: oldHash })
+    expect(sha256(readFileSync(target))).toBe(oldHash)
+    expect(failMock.captures[0].exitCode).toBe(2)
+
+    // 2. Output tạm bị hỏng (không phải protobuf hợp lệ)
+    const corruptMock = makeMockSpawn(({ outPath }, child) => {
+      writeFileSync(outPath, '{"not":"protobuf"}')
+      child.emit('close', 0, null)
+    })
+    await expect(runScipTypescript(f.root, { binary: 'scip-typescript', spawnFn: corruptMock.spawnFn }))
+      .rejects.toMatchObject({ code: 'scip_json_not_protobuf', fallback: true, fallbackParser: 'tree-sitter', previousHash: oldHash })
+    expect(sha256(readFileSync(target))).toBe(oldHash)
+
+    // 3. Thiếu binary (spawn error ENOENT)
+    const missingMock = makeMockSpawn((_ctx, child) => {
+      child.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+    })
+    await expect(runScipTypescript(f.root, { binary: 'missing-scip-bin', spawnFn: missingMock.spawnFn }))
+      .rejects.toMatchObject({ code: 'scip_spawn_failed', fallback: true, fallbackParser: 'tree-sitter', previousHash: oldHash })
+    expect(sha256(readFileSync(target))).toBe(oldHash)
+
+    // 4. Hủy qua AbortSignal
+    const controller = new AbortController()
+    const abortMock = makeMockSpawn((_ctx, child) => {
+      controller.abort()
+      queueMicrotask(() => child.emit('close', null, 'SIGTERM'))
+    })
+    await expect(runScipTypescript(f.root, { binary: 'scip-typescript', signal: controller.signal, spawnFn: abortMock.spawnFn }))
+      .rejects.toMatchObject({ code: 'scip_aborted', fallback: true, fallbackParser: 'tree-sitter', previousHash: oldHash })
+    expect(sha256(readFileSync(target))).toBe(oldHash)
+    expect(readdirSync(f.root).filter((n) => n.startsWith('.index.scip.tmp-'))).toEqual([])
   })
 })

@@ -63,7 +63,7 @@ const api: NexGraphApi = {
   licenses: { read: () => call('licenses:read') },
   app: { version: () => call('app:version') },
   index: {
-    scan: (projectId) => call('index:scan', projectId),
+    scan: (projectId, opts) => call('index:scan', projectId, opts),
     start: (projectId, opts) => call('index:start', projectId, opts),
     options: (projectId) => call('index:options', projectId),
     status: (jobId) => call('index:status', jobId),
@@ -76,9 +76,11 @@ const api: NexGraphApi = {
     onEvent: (cb) => subscribe<EngineEvent>('engine:event', cb)
   },
   graph: {
-    stats: (pid) => call('graph:stats', pid),
+    stats: (pid, opts) => call('graph:stats', pid, opts),
     neighbors: (pid, q) => call('graph:neighbors', pid, q),
-    node: (pid, id) => call('graph:node', pid, id),
+    node: (pid, id, opts) => call('graph:node', pid, id, opts),
+    implementations: (pid, opts) => call('graph:implementations', pid, opts),
+    scip: (pid) => call('graph:scip', pid),
     code: (pid, file, start, end) => call('graph:code', pid, file, start, end),
     search: (pid, q, opts) => call('graph:search', pid, q, opts),
     architecture: (pid, parent) => call('graph:architecture', pid, parent),
@@ -96,9 +98,13 @@ const api: NexGraphApi = {
     recluster: (pid) => call('graph:recluster', pid),
     flows: (pid, opts) => call('graph:flows', pid, opts),
     flow: (pid, flowId, opts) => call('graph:flow', pid, flowId, opts),
+    semanticTwin: (pid, opts) => call('graph:semantic-twin', pid, opts),
+    symbolProfile: (pid, opts) => call('graph:symbol-profile', pid, opts),
+    fileOutline: (pid, path, opts) => call('graph:file-outline', pid, path, opts),
+    fileGrep: (pid, opts) => call('graph:file-grep', pid, opts),
     tour: (pid, lang) => call('graph:tour', pid, lang),
     locate: (pid, file, line) => call('graph:locate', pid, file, line),
-    context: (pid, q, budget) => call('graph:context', pid, q, budget),
+    context: (pid, q, budget, opts) => call('graph:context', pid, q, budget, opts),
     map: (pid, opts) => call('graph:map', pid, opts),
     cycles: (pid, limit) => call('graph:cycles', pid, limit),
     topoOrder: (pid, order, limit, opts) => call('graph:topo-order', pid, order, limit, opts),
@@ -146,6 +152,7 @@ const api: NexGraphApi = {
   graphPages: {
     status: (pid) => call('graph-pages:status', pid),
     pinDiagram: (pid, req) => call('graph-pages:pin-diagram', pid, req),
+    validateDiagram: (pid, input) => call('graph-pages:validate-diagram', pid, input),
     onNodeSelected: (cb) => subscribe('graph-pages:node-selected', cb)
   },
   workspace: {

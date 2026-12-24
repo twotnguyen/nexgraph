@@ -227,4 +227,68 @@ describe('chế độ xem trang đồ thị', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Wiki' }))
     expect(screen.getByLabelText('Wiki page')).toBeTruthy()
   })
+
+  it('G019: Escape đóng panel nút đã chọn, trả focus về nút chế độ và xử lý lỗi tải trang không làm mất tệp', async () => {
+    render(<GraphPagesView projectId="pid-1" status={status({ nexDiagrams: ['nex-arch-1234abcd.html'] })} revision={0} onOpenCode={vi.fn()} />)
+    const graphTab = screen.getByRole('tab', { name: 'Đồ thị' })
+    graphTab.focus()
+
+    act(() => {
+      listeners.forEach((cb) => cb({
+        projectId: 'pid-1',
+        id: 'node-1',
+        label: 'src/never-use-label-as-path.ts',
+        sourceFile: null,
+        sourceLine: null,
+        sourceLocation: null,
+        via: 'diagram-node-id',
+        community: null,
+        memberCount: null
+      }))
+    })
+    expect(screen.getByRole('status', { name: 'Nút đã chọn' })).toBeInTheDocument()
+    expect((screen.getByRole('button', { name: 'Mở mã' }) as HTMLButtonElement).disabled).toBe(true)
+
+    fireEventEscape(document)
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Nút đã chọn' })).toBeNull())
+    expect(document.activeElement).toBe(graphTab)
+
+    // Bỏ qua sự kiện có id rỗng
+    act(() => {
+      listeners.forEach((cb) => cb({
+        projectId: 'pid-1',
+        id: '   ',
+        label: 'bad',
+        sourceFile: 'src/a.ts',
+        sourceLine: 1,
+        sourceLocation: 'src/a.ts:1',
+        via: 'diagram-node-id',
+        community: null,
+        memberCount: null
+      }))
+    })
+    expect(screen.queryByRole('status', { name: 'Nút đã chọn' })).toBeNull()
+
+    // Báo lỗi khi webview không tải được (trừ ERR_ABORTED -3)
+    const el = frame()
+    act(() => {
+      const ev = new Event('did-fail-load') as Event & { errorCode?: number }
+      ev.errorCode = -3
+      el.dispatchEvent(ev)
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    act(() => {
+      const ev = new Event('did-fail-load') as Event & { errorCode?: number }
+      ev.errorCode = -2
+      el.dispatchEvent(ev)
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent('Tệp gốc được giữ nguyên')
+  })
 })
+
+function fireEventEscape(target: Document): void {
+  act(() => {
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+}

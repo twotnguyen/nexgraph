@@ -5,12 +5,35 @@ import { dirname, join } from 'node:path'
 import type { PinDiagramResult } from '@nexgraph/contracts/graph-pages'
 import { isWithin } from '../../platform/project-fs'
 import { UserError } from '../../platform/user-error'
+import {
+  DIAGRAM_LIMITS,
+  PINNED_NEX_INLINE_SCRIPT,
+  PINNED_NEX_PAGE_CSP,
+  PINNED_NEX_SCRIPT_HASH,
+  buildPinnedDiagramCsp,
+  countMermaidEdges,
+  extractMermaidNodeIds,
+  formatMermaidErrorOneLine,
+  scriptSha256Token,
+  validateCachedDiagramLayout,
+  validateDiagramForAgent,
+  validatePinnedDiagramFile
+} from './diagram-validate'
 import { PAGES_DIR, PINNED_NEX_PAGE_RE, localLibUrl } from './pages'
 
-export { PINNED_NEX_PAGE_RE }
-
-export const PINNED_NEX_PAGE_CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+export {
+  DIAGRAM_LIMITS,
+  PINNED_NEX_INLINE_SCRIPT,
+  PINNED_NEX_PAGE_CSP,
+  PINNED_NEX_PAGE_RE,
+  PINNED_NEX_SCRIPT_HASH,
+  buildPinnedDiagramCsp,
+  formatMermaidErrorOneLine,
+  scriptSha256Token,
+  validateCachedDiagramLayout,
+  validateDiagramForAgent,
+  validatePinnedDiagramFile
+}
 
 const MAX_TITLE_LENGTH = 200
 const MAX_MERMAID_BYTES = 512 * 1024
@@ -89,8 +112,11 @@ export function sanitizeMermaidSource(rawMermaid: string): string {
   if (typeof rawMermaid !== 'string') {
     throw new UserError('bad_param', 'Nội dung sơ đồ Mermaid không hợp lệ.')
   }
-  if (Buffer.byteLength(rawMermaid, 'utf8') > MAX_MERMAID_BYTES) {
-    throw new UserError('bad_param', 'Nội dung sơ đồ Mermaid quá lớn.')
+  if (rawMermaid.length > DIAGRAM_LIMITS.maxSourceLength || Buffer.byteLength(rawMermaid, 'utf8') > MAX_MERMAID_BYTES) {
+    throw new UserError('bad_param', `Nội dung sơ đồ Mermaid vượt giới hạn ${DIAGRAM_LIMITS.maxSourceLength} ký tự.`)
+  }
+  if (countMermaidEdges(rawMermaid) > DIAGRAM_LIMITS.maxEdges) {
+    throw new UserError('bad_param', `Số cạnh sơ đồ Mermaid vượt giới hạn ${DIAGRAM_LIMITS.maxEdges}.`)
   }
 
   let cleaned = rawMermaid
@@ -123,6 +149,9 @@ export function buildPinnedDiagramHtml(title: string, sanitizedMermaid: string):
   const cleanTitle = sanitizeDiagramTitle(title)
   const escapedTitle = escapeHtml(cleanTitle)
   const escapedMermaid = escapeHtml(sanitizedMermaid)
+  const allowedNodeIds = extractMermaidNodeIds(sanitizedMermaid)
+    .filter((id) => !id.includes('..') && !id.includes('://') && id !== '__proto__' && id !== 'constructor' && id !== 'prototype')
+  const escapedNodeIds = escapeHtml(JSON.stringify(allowedNodeIds))
   const mermaidLib = localLibUrl('mermaid-11.min.js')
 
   return `<!DOCTYPE html>
@@ -197,15 +226,10 @@ export function buildPinnedDiagramHtml(title: string, sanitizedMermaid: string):
     <h1>${escapedTitle}</h1>
     <span class="nx-diagram-badge">Nex</span>
   </header>
-  <main class="nx-diagram-card">
+  <main class="nx-diagram-card" data-node-ids="${escapedNodeIds}">
     <pre class="mermaid">${escapedMermaid}</pre>
   </main>
-  <script>
-    if (typeof mermaid !== 'undefined') {
-      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: false });
-      mermaid.run({ querySelector: '.mermaid' }).catch(function () {});
-    }
-  </script>
+  <script>${PINNED_NEX_INLINE_SCRIPT}</script>
 </body>
 </html>
 `

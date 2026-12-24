@@ -14,12 +14,21 @@ import {
   unregisterFallbackPagesDir
 } from '../src/main/features/graph-pages/pages'
 import {
+  DIAGRAM_LIMITS,
+  PINNED_NEX_INLINE_SCRIPT,
   PINNED_NEX_PAGE_CSP,
+  PINNED_NEX_SCRIPT_HASH,
   fallbackPagesDir,
+  formatMermaidErrorOneLine,
   nexDiagramFilename,
   pinNexDiagram,
-  sanitizeMermaidSource
+  sanitizeMermaidSource,
+  scriptSha256Token,
+  validateCachedDiagramLayout,
+  validateDiagramForAgent
 } from '../src/main/features/graph-pages/pin-diagram'
+import { LEGACY_PINNED_INLINE_SCRIPT } from '../src/main/features/graph-pages/diagram-validate'
+import { installGraphPagesProtocol } from '../src/main/features/graph-pages/protocol'
 import { registerGraphPagesIpc } from '../src/main/features/graph-pages/ipc'
 import { registerWorkspaceIpc, type WorkspaceEnginePort } from '../src/main/features/workspace/ipc'
 import type { IpcContext } from '../src/main/platform/ipc-context'
@@ -88,11 +97,83 @@ describe('pinNexDiagram & PINNED_NEX_PAGE_RE', () => {
 
     const html = readFileSync(join(root, '.nexgraph', res.filename), 'utf8')
     expect(html).toContain(PINNED_NEX_PAGE_CSP)
+    const scriptSrc = PINNED_NEX_PAGE_CSP.split(';').find((d) => d.trim().startsWith('script-src')) ?? ''
+    expect(scriptSrc).not.toContain("'unsafe-inline'")
+    expect(PINNED_NEX_PAGE_CSP).toContain(`script-src 'self' ${PINNED_NEX_SCRIPT_HASH}`)
+    expect(PINNED_NEX_PAGE_CSP).toContain("script-src-attr 'none'")
+    expect(PINNED_NEX_PAGE_CSP).toContain("connect-src 'none'")
+    const inlineScriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html)
+    expect(inlineScriptMatch?.[1]).toBe(PINNED_NEX_INLINE_SCRIPT)
+    expect(scriptSha256Token(inlineScriptMatch![1])).toBe(PINNED_NEX_SCRIPT_HASH)
     expect(html).toContain('src="/_libs/mermaid-11.min.js"')
     expect(html).toContain("securityLevel: 'strict'")
     expect(html).toContain('htmlLabels: false')
+    expect(html).toContain('maxEdges: 500')
+    expect(html).toContain('maxTextSize: 50000')
+    expect(html).toContain('data-node-ids="[&quot;A&quot;,&quot;B&quot;]"')
     expect(html).toContain('<pre class="mermaid">flowchart LR')
+    expect(PINNED_NEX_INLINE_SCRIPT).toContain('window.nexgraphPage.openNode')
+    expect(PINNED_NEX_INLINE_SCRIPT).toContain('data-node-id')
+    expect(PINNED_NEX_INLINE_SCRIPT).toContain('(?:mermaid-\\d+-)?')
     expect(html).not.toMatch(/https?:\/\//i)
+  })
+
+  it('PINNED_NEX_INLINE_SCRIPT nhận diện id Mermaid 11 có tiền tố mermaid-<digits>-flowchart-<id>-<n> theo allowlist', async () => {
+    const { runInNewContext } = await import('node:vm')
+    const makeNodeEl = (idAttr: string) => {
+      const attrs = new Map<string, string>([['id', idAttr]])
+      return {
+        style: {} as Record<string, string>,
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, v)
+        },
+        closest: () => undefined as unknown
+      }
+    }
+
+    const allowedNode = makeNodeEl('mermaid-1798083773885-flowchart-A-0')
+    allowedNode.closest = () => allowedNode
+    const unlistedNode = makeNodeEl('mermaid-1798083773885-flowchart-SECRET-1')
+    unlistedNode.closest = () => unlistedNode
+
+    let clickHandler: ((ev: { target: unknown }) => void) | undefined
+    const openNode = vi.fn()
+    const card = {
+      getAttribute: (k: string) => (k === 'data-node-ids' ? JSON.stringify(['A', 'B']) : null)
+    }
+
+    const sandbox = {
+      mermaid: {
+        initialize: vi.fn(),
+        run: vi.fn(() => Promise.resolve())
+      },
+      document: {
+        querySelector: (sel: string) => (sel === '.nx-diagram-card' ? card : null),
+        querySelectorAll: () => [allowedNode, unlistedNode],
+        addEventListener: (ev: string, fn: (ev: { target: unknown }) => void) => {
+          if (ev === 'click') clickHandler = fn
+        }
+      },
+      window: {
+        nexgraphPage: { openNode }
+      }
+    }
+
+    runInNewContext(PINNED_NEX_INLINE_SCRIPT, sandbox)
+    await Promise.resolve()
+
+    expect(allowedNode.getAttribute('data-node-id')).toBe('A')
+    expect(allowedNode.style.cursor).toBe('pointer')
+    expect(unlistedNode.getAttribute('data-node-id')).toBeNull()
+
+    clickHandler!({ target: allowedNode })
+    expect(openNode).toHaveBeenCalledTimes(1)
+    expect(openNode).toHaveBeenCalledWith('A')
+
+    openNode.mockClear()
+    clickHandler!({ target: unlistedNode })
+    expect(openNode).not.toHaveBeenCalled()
   })
 
   it('bỏ qua hạn chế pages.json restricted:true chỉ cho PINNED_NEX_PAGE_RE, vẫn chặn HTML tuỳ ý', async () => {
@@ -141,7 +222,11 @@ describe('pinNexDiagram & PINNED_NEX_PAGE_RE', () => {
       libsDir: makeLibsDir()
     })
     expect(res.status).toBe(200)
-    expect(res.headers.get('content-security-policy')).toBe(PAGE_CSP)
+    expect(res.headers.get('content-security-policy')).toBe(PINNED_NEX_PAGE_CSP)
+    const headerScriptSrc = (res.headers.get('content-security-policy') ?? '')
+      .split(';')
+      .find((d) => d.trim().startsWith('script-src')) ?? ''
+    expect(headerScriptSrc).not.toContain("'unsafe-inline'")
     const served = await res.text()
     expect(served).toContain('/_libs/mermaid-11.min.js')
     expect(served).toContain("securityLevel: 'strict'")
@@ -425,5 +510,140 @@ describe('registerWorkspaceIpc', () => {
     ).rejects.toMatchObject({ code: 'bad_param' })
     await expect(handlers.get('report:unpin')!('pid-1', 0)).rejects.toMatchObject({ code: 'bad_param' })
     await expect(handlers.get('report:unpin')!('pid-1', 1.5)).rejects.toMatchObject({ code: 'bad_param' })
+  })
+})
+
+describe('G019 · Hardening CSP, tương thích trang cũ, layout bounds & @diagram.validate', () => {
+  it('giữ nguyên trang ghim cũ trên đĩa: bản tương thích phục vụ với SHA-256 CSP, bản lỗi không bị ghi đè', async () => {
+    const root = mkTmp('ng-legacy-pin-')
+    const dir = join(root, '.nexgraph')
+    mkdirSync(dir, { recursive: true })
+
+    const legacyGood = [
+      '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">',
+      `<meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">`,
+      '<title>Legacy Good</title><script src="/_libs/mermaid-11.min.js"></script></head>',
+      `<body><main class="nx-diagram-card"><pre class="mermaid">graph TD\n  A --&gt; B</pre></main>`,
+      `<script>${LEGACY_PINNED_INLINE_SCRIPT}</script></body></html>`
+    ].join('')
+    const legacyBad = [
+      '<!DOCTYPE html><html><head><title>Legacy Bad</title>',
+      '<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script></head>',
+      '<body><pre class="mermaid">graph TD\n  A --> B</pre><script>alert(1)</script></body></html>'
+    ].join('')
+
+    writeFileSync(join(dir, 'nex-legacy-good-1234abcd.html'), legacyGood, 'utf8')
+    writeFileSync(join(dir, 'nex-legacy-bad-1234abcd.html'), legacyBad, 'utf8')
+
+    const opts = { roots: new Map([['pid-1', root]]), libsDir: makeLibsDir() }
+    const goodRes = await handlePageRequest('nxpage://pid-1/nex-legacy-good-1234abcd.html', opts)
+    expect(goodRes.status).toBe(200)
+    expect(goodRes.headers.get('x-nx-diagram-status')).toBe('legacy-compatible')
+    const goodCsp = goodRes.headers.get('content-security-policy') ?? ''
+    expect(goodCsp).toContain(scriptSha256Token(LEGACY_PINNED_INLINE_SCRIPT))
+    expect(goodCsp.split(';').find((d) => d.trim().startsWith('script-src'))).not.toContain("'unsafe-inline'")
+    expect(readFileSync(join(dir, 'nex-legacy-good-1234abcd.html'), 'utf8')).toBe(legacyGood)
+
+    const badRes = await handlePageRequest('nxpage://pid-1/nex-legacy-bad-1234abcd.html', opts)
+    expect(badRes.status).toBe(200)
+    expect(badRes.headers.get('x-nx-diagram-status')).toBe('incompatible')
+    const badBody = await badRes.text()
+    expect(badBody).not.toContain('alert(1)')
+    expect(badBody).not.toMatch(/https?:\/\//i)
+    // Tệp cũ không tương thích được giữ nguyên trên đĩa (không tự ghi đè hàng loạt).
+    expect(readFileSync(join(dir, 'nex-legacy-bad-1234abcd.html'), 'utf8')).toBe(legacyBad)
+  })
+
+  it('kiểm giới hạn maxSourceLength / maxEdges, layout cache và @diagram.validate (1 dòng, không HTML thô)', () => {
+    expect(() => sanitizeMermaidSource('flowchart TD\n' + 'A'.repeat(DIAGRAM_LIMITS.maxSourceLength))).toThrow()
+    const tooManyEdges = 'flowchart TD\n' + Array.from({ length: DIAGRAM_LIMITS.maxEdges + 1 }, (_, i) => `  N${i} --> M${i}`).join('\n')
+    expect(() => sanitizeMermaidSource(tooManyEdges)).toThrow()
+
+    const badClick = validateDiagramForAgent({
+      source: 'flowchart TD\n  A[<b>Label</b>] --> B\n  click C "src/secret.ts"',
+      allowedNodeIds: ['A', 'B']
+    })
+    expect(badClick.valid).toBe(false)
+    expect(badClick.shortMessage).toContain('3:')
+    expect(badClick.shortMessage).not.toContain('\n')
+    expect(badClick.shortMessage).not.toContain('<b>')
+    expect(badClick.allowedLocation).toBe('line 3:9')
+
+    const okDiag = validateDiagramForAgent({
+      source: 'flowchart TD\n  A[Label text] --> B\n  click A',
+      allowedNodeIds: ['A', 'B']
+    })
+    expect(okDiag.valid).toBe(true)
+    expect(okDiag.edgeCount).toBe(1)
+
+    const formatted = formatMermaidErrorOneLine(new Error('<b>Parse error</b> on line 4, column 7\nExpected EOF'))
+    expect(formatted.line).toBe(4)
+    expect(formatted.column).toBe(7)
+    expect(formatted.shortMessage).not.toContain('<b>')
+    expect(formatted.shortMessage).not.toContain('\n')
+    expect(formatted.shortMessage).toContain('4:7')
+
+    expect(
+      validateCachedDiagramLayout(
+        { width: 800, height: 600, nodes: [{ id: 'A', x: 10, y: 20, width: 100, height: 40 }], edges: [{ from: 'A', to: 'A' }] },
+        new Set(['A'])
+      )
+    ).not.toBeNull()
+    expect(
+      validateCachedDiagramLayout(
+        { width: 800, height: 600, nodes: [{ id: 'A', x: Number.NaN, y: 20, width: 100, height: 40 }] },
+        new Set(['A'])
+      )
+    ).toBeNull()
+    expect(
+      validateCachedDiagramLayout(
+        { width: 800, height: 600, nodes: [{ id: 'B', x: 10, y: 20, width: 100, height: 40 }] },
+        new Set(['A'])
+      )
+    ).toBeNull()
+  })
+
+  it('protocol offline chặn và đếm 0 request mạng ngoài cho trang ghim', async () => {
+    const root = mkTmp('ng-offline-pin-')
+    const dataDir = mkTmp('ng-offline-pin-data-')
+    const pinned = await pinNexDiagram({
+      root,
+      projectId: 'pid-1',
+      dataDir,
+      title: 'Offline Diagram',
+      mermaid: 'flowchart TD\n  A --> B'
+    })
+
+    const handlers = new Map<string, (req: Request) => Promise<Response> | Response>()
+    let beforeCb: ((details: { url: string }, done: (r: { cancel?: boolean }) => void) => void) | undefined
+    const blockedUrls: string[] = []
+    const ses = {
+      protocol: { handle: (scheme: string, fn: (req: Request) => Promise<Response> | Response) => { handlers.set(scheme, fn) } },
+      webRequest: { onBeforeRequest: (cb: typeof beforeCb) => { beforeCb = cb } },
+      setPermissionRequestHandler: () => {},
+      setPermissionCheckHandler: () => {},
+      on: () => {}
+    }
+
+    installGraphPagesProtocol(ses, {
+      roots: new Map([['pid-1', root]]),
+      libsDir: makeLibsDir(),
+      onBlockedExternalRequest: (u) => blockedUrls.push(u)
+    })
+
+    const pageRes = await handlers.get('nxpage')!(new Request(`nxpage://pid-1/${pinned.filename}`))
+    expect(pageRes.status).toBe(200)
+    const html = await pageRes.text()
+    expect(html).not.toMatch(/https?:\/\//i)
+    expect(blockedUrls).toEqual([])
+
+    let decision: { cancel?: boolean } = {}
+    beforeCb!({ url: `nxpage://pid-1/${pinned.filename}` }, (r) => { decision = r })
+    expect(decision).toEqual({})
+    expect(blockedUrls).toEqual([])
+
+    beforeCb!({ url: 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js' }, (r) => { decision = r })
+    expect(decision).toEqual({ cancel: true })
+    expect(blockedUrls).toHaveLength(1)
   })
 })

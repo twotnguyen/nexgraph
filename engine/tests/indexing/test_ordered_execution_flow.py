@@ -847,3 +847,130 @@ def test_kotlin_overload_separation(tmp_path: Path) -> None:
         }
     finally:
         store2.conn.close()
+
+
+def test_independent_guards_early_exit_parallel_and_callback_ts() -> None:
+    from nexgraph_engine.indexing.index.call_order import extract_rich_call_sites
+
+    ts_src = (
+        b"export async function confirmPayment(\n"
+        b"  paid: boolean,\n"
+        b"  course: boolean,\n"
+        b"  vip: boolean,\n"
+        b"  mode: string,\n"
+        b") {\n"
+        b"  if (paid) return;\n"
+        b"  if (course) enroll();\n"
+        b"  if (vip) extend();\n"
+        b"  await Promise.all([sendMail(), updateDb()]);\n"
+        b"  onComplete(() => auditLog());\n"
+        b"  switch (mode) {\n"
+        b"    case 'A': throw new Error('invalid');\n"
+        b"    default: fallback();\n"
+        b"  }\n"
+        b"  res.status(201).json({ ok: true });\n"
+        b"}\n"
+    )
+
+    sites = extract_rich_call_sites(
+        "typescript",
+        ts_src,
+        rel_path="payment.ts",
+        line_start=1,
+        line_end=17,
+    )
+    assert sites is not None
+    by_name = {s.callee_name: s for s in sites}
+
+    # Hai `if` độc lập sau `if (paid) return;` KHÔNG được gộp thành if/else (`extend` không chứa `!course`).
+    assert by_name["enroll"].guard_expression == "!paid && course"
+    assert by_name["extend"].guard_expression == "!paid && vip"
+    assert "!course" not in (by_name["extend"].guard_expression or "")
+
+    # Promise.all gom hai lời gọi thành cùng nhóm song song không ép thứ tự.
+    assert by_name["sendMail"].parallel_group is not None
+    assert by_name["updateDb"].parallel_group is not None
+    assert by_name["sendMail"].parallel_group.group_id == by_name["updateDb"].parallel_group.group_id
+    assert by_name["sendMail"].parallel_group.kind == "Promise.all"
+    assert by_name["sendMail"].guard_expression == "!paid"
+
+    # Callback lồng dừng tại ranh giới callback, không nhận guard bên ngoài khi chưa biết quan hệ gọi.
+    assert by_name["auditLog"].callback_boundary == "arrow_function"
+    assert by_name["auditLog"].guard_expression is None
+
+    # Switch với throw và nhánh default + early exit từ case 'A'.
+    assert by_name["Error"].guard_expression == "!paid && mode == 'A'"
+    assert by_name["fallback"].guard_expression == "!paid && mode == default"
+    assert by_name["status"].guard_expression == "!paid && !(mode == 'A')"
+
+    # Tác dụng phụ I/O / DB / HTTP status.
+    assert any(e.category == "db" for e in by_name["enroll"].effects)
+    assert any(e.category == "db" for e in by_name["updateDb"].effects)
+    assert any(e.category == "event" for e in by_name["sendMail"].effects)
+    assert any(e.category == "http" and e.status_code == 201 for e in by_name["status"].effects)
+
+
+def test_independent_guards_python_and_nested_function_boundary() -> None:
+    from nexgraph_engine.indexing.index.call_order import extract_rich_call_sites
+
+    py_src = (
+        b"async def process_order(paid, course, vip, mode):\n"
+        b"    if paid:\n"
+        b"        return\n"
+        b"    if course:\n"
+        b"        enroll()\n"
+        b"    if vip:\n"
+        b"        extend()\n"
+        b"    if mode == 'fast':\n"
+        b"        fast_path()\n"
+        b"    elif mode == 'slow':\n"
+        b"        slow_path()\n"
+        b"    else:\n"
+        b"        default_path()\n"
+        b"    def inner():\n"
+        b"        return nested_leaf()\n"
+        b"    if course:\n"
+        b"        inner()\n"
+    )
+
+    sites = extract_rich_call_sites(
+        "python",
+        py_src,
+        rel_path="order.py",
+        line_start=1,
+        line_end=17,
+    )
+    assert sites is not None
+    by_name = {s.callee_name: s for s in sites}
+
+    assert by_name["enroll"].guard_expression == "!paid && course"
+    assert by_name["extend"].guard_expression == "!paid && vip"
+    assert by_name["fast_path"].guard_expression == "!paid && mode == 'fast'"
+    assert by_name["slow_path"].guard_expression == "!paid && !(mode == 'fast') && mode == 'slow'"
+    assert by_name["default_path"].guard_expression == "!paid && !(mode == 'fast') && !(mode == 'slow')"
+    # Hàm lồng `def inner()` không thừa kế `!paid` của `process_order`.
+    assert by_name["nested_leaf"].callback_boundary == "function_definition"
+    assert by_name["nested_leaf"].guard_expression is None
+
+
+def test_ast_parse_error_preserves_code_order_and_missing_reason() -> None:
+    from nexgraph_engine.indexing.index.call_order import extract_rich_call_sites, extract_semantic_blocks
+
+    broken_ts = (
+        b"export function broken(ok: boolean) {\n"
+        b"  if (ok) { stepOne(); }\n"
+        b"  const x = ;\n"
+        b"  stepTwo();\n"
+        b"}\n"
+    )
+
+    sites = extract_rich_call_sites("typescript", broken_ts, rel_path="broken.ts", line_start=1, line_end=5)
+    assert sites is not None
+    assert [s.callee_name for s in sites] == ["stepOne", "stepTwo"]
+    assert all(s.ast_error is True and s.missing_reason == "ast_parse_error" for s in sites)
+
+    extracted = extract_semantic_blocks("typescript", broken_ts, rel_path="broken.ts", line_start=1, line_end=5)
+    assert extracted is not None
+    blocks, has_err = extracted
+    assert has_err is True
+    assert len(blocks) >= 1

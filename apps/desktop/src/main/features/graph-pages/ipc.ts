@@ -1,7 +1,7 @@
 import { ipcMain, webContents } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
+import type { DiagramValidateInput, PinDiagramRequest } from '@nexgraph/contracts/graph-pages'
 import { PAGE_NODE_CHANNEL, deliverLateSelection, handlePageNodeMessage } from './bridge'
 import {
   discoverGraphPages,
@@ -9,7 +9,7 @@ import {
   registerFallbackPagesDir,
   unregisterFallbackPagesDir
 } from './pages'
-import { fallbackPagesDir, pinNexDiagram } from './pin-diagram'
+import { fallbackPagesDir, pinNexDiagram, validateDiagramForAgent } from './pin-diagram'
 import { PAGES_PARTITION, guestBinding } from './protocol'
 import { pageRoots } from './roots'
 import type { IpcContext } from '../../platform/ipc-context'
@@ -51,6 +51,25 @@ export function registerGraphPagesIpc(ctx: IpcContext, preloadDir: string): void
     const fallbackDir = safeFallbackDir(dataDir, pid)
     if (fallbackDir) registerFallbackPagesDir(pid, fallbackDir)
     return result
+  })
+  onTrusted('graph-pages:validate-diagram', async (pid: string, input: DiagramValidateInput) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.source !== 'string') {
+      throw new UserError('bad_param', 'Yêu cầu kiểm tra sơ đồ không hợp lệ.')
+    }
+    await rootOf(pid)
+    const allowedNodeIds = Array.isArray(input.allowedNodeIds)
+      ? input.allowedNodeIds.filter((item): item is string => typeof item === 'string')
+      : undefined
+    const allowedLocations = input.allowedLocations && typeof input.allowedLocations === 'object' && !Array.isArray(input.allowedLocations)
+      ? Object.fromEntries(
+          Object.entries(input.allowedLocations).filter(([, v]) => typeof v === 'string')
+        )
+      : undefined
+    return validateDiagramForAgent({
+      source: input.source,
+      ...(allowedNodeIds ? { allowedNodeIds } : {}),
+      ...(allowedLocations ? { allowedLocations } : {})
+    })
   })
   // NG-UI-3: cầu nối chọn nút từ khung nhúng → panel của app. Chỉ nhận từ main frame của guest
   // đã đăng ký (guestBinding) và chỉ gửi về đúng owner; owner mất thì bỏ tin, không fallback.

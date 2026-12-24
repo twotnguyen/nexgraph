@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import type { Viewport } from '@xyflow/react'
 import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
@@ -6,6 +6,7 @@ import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-type
 import type { GraphPagesStatus } from '@nexgraph/contracts/graph-pages'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
 import type { AgentInspection } from '../../../features/agent/useAgentWorkbench'
+import type { ActiveEditor } from '../../../features/editor/activeEditor'
 import type { EditorContextGetter } from '../../../features/editor/EditorTab'
 import type { MultiBufferRequest } from '../../../features/editor/multiBuffer'
 import type { HighlightKind } from '../../../features/graph/kindStyle'
@@ -25,7 +26,7 @@ import {
 import { FileView } from '../../../features/viewers/FileView'
 import { MarkdownPreview } from '../../../features/viewers/MarkdownPreview'
 import { MultiBufferView } from '../../../features/viewers/MultiBufferView'
-import { SplitEditor } from '../../../features/editor/SplitEditor'
+import { SplitEditor, type SplitEditorSelection } from '../../../features/editor/SplitEditor'
 import { GitDiffView } from '../../../features/git/GitDiffView'
 import { CollabTab } from '../../../features/collab/CollabUi'
 import { TaskInspector } from '../../../features/agent/TaskInspector'
@@ -90,6 +91,8 @@ interface WorkspaceMainViewsProps {
   sideShown: boolean
   readOnlyFiles: Record<string, boolean>
   lockedFiles: ReadonlySet<string>
+  dirtyFiles?: ReadonlySet<string>
+  activeEditor?: ActiveEditor | null
   viewerErrors: Record<string, string | null>
   inspections: AgentInspection[]
   collab: CollabState
@@ -162,6 +165,49 @@ function triggerTextDownload(filename: string, content: string, mime: string): v
 /** Nội dung thẻ vùng giữa (tổng quan, đồ thị, kiến trúc, API, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer và toast phản hồi). */
 export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   const [graphEdges, setGraphEdges] = useState<GraphEdge[]>([])
+  const [sideEditorState, setSideEditorState] = useState<{
+    file: string
+    activeLine: number | null
+    selectedRange: SplitEditorSelection | null
+  } | null>(null)
+  useEffect(() => {
+    const editor = p.activeEditor
+    const sideFile = p.side
+    if (!p.sideShown || !sideFile || !editor || editor.file !== sideFile) {
+      setSideEditorState(null)
+      return
+    }
+    const readSelection = (): SplitEditorSelection | null => {
+      const sel = editor.handle.getSelection?.()
+      return sel && sel.text.trim().length > 0
+        ? { file: sideFile, lineStart: sel.start, lineEnd: sel.end, text: sel.text }
+        : null
+    }
+    setSideEditorState({
+      file: sideFile,
+      activeLine: editor.handle.getPosition?.()?.line ?? null,
+      selectedRange: readSelection()
+    })
+    const offCursor = editor.handle.onCursor?.((line) => {
+      setSideEditorState((prev) => ({
+        file: sideFile,
+        activeLine: line,
+        selectedRange: prev?.file === sideFile ? prev.selectedRange : readSelection()
+      }))
+    })
+    const offSelection = editor.handle.onSelection?.(() => {
+      const nextSelection = readSelection()
+      setSideEditorState((prev) => ({
+        file: sideFile,
+        activeLine: prev?.file === sideFile ? prev.activeLine : (editor.handle.getPosition?.()?.line ?? null),
+        selectedRange: nextSelection
+      }))
+    })
+    return () => {
+      offCursor?.()
+      offSelection?.()
+    }
+  }, [p.sideShown, p.side, p.activeEditor])
   const openTabOrCrossLink = (tabId: string) => {
     if (MAIN_TABS.includes(tabId as MainTab)) {
       p.onSelectView(tabId as MainTab)
@@ -537,9 +583,53 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
           loadError={p.viewerErrors[p.previewSide]} readOnly={p.readOnlyFiles[p.previewSide] !== false}
           side onClose={p.onClosePreviewSide} onOpenFile={p.onOpenCode} />
       )}
-      {p.sideShown && !p.previewSideShown && p.side && (
-        <SplitEditor key={p.side} projectId={p.projectId} file={p.side} locked={p.lockedFiles.has(p.side)} onClose={p.onCloseSide} />
-      )}
+      {p.sideShown && !p.previewSideShown && p.side && (() => {
+        const sideFile = p.side
+        const sideActiveLine = (sideEditorState?.file === sideFile ? sideEditorState.activeLine : null)
+          ?? p.files.find((f) => f.file === sideFile)?.line
+          ?? null
+        const sideSelectedRange = sideEditorState?.file === sideFile ? sideEditorState.selectedRange : null
+        return (
+          <SplitEditor
+            key={sideFile}
+            projectId={p.projectId}
+            file={sideFile}
+            locked={p.lockedFiles.has(sideFile)}
+            isDirty={p.dirtyFiles?.has(sideFile) ?? false}
+            activeLine={sideActiveLine}
+            selectedRange={sideSelectedRange}
+            onRevealRange={(file, lineStart, lineEnd) => p.onOpenCode(file, lineStart, lineEnd)}
+            onSyncScrollLine={(file, lineStart, lineEnd) => {
+              if (p.activeEditor?.file === file && p.activeEditor.handle.revealLines) {
+                p.activeEditor.handle.revealLines(lineStart, lineEnd)
+              } else {
+                p.onOpenCode(file, lineStart, lineEnd)
+              }
+            }}
+            onSendToNex={(sel) => {
+              p.onAskNex(
+                tr('Giải thích đoạn mã {file}:{start}-{end}:\n```\n{text}\n```', {
+                  file: sel.file,
+                  start: sel.lineStart,
+                  end: sel.lineEnd,
+                  text: sel.text
+                }),
+                {
+                  mode: 'ask',
+                  context: {
+                    kind: 'file',
+                    file: sel.file,
+                    start: sel.lineStart,
+                    end: sel.lineEnd,
+                    text: sel.text
+                  }
+                }
+              )
+            }}
+            onClose={p.onCloseSide}
+          />
+        )
+      })()}
       {p.inspections.filter((inspection) => p.tab === `task:${inspection.id}`).map((inspection) => (
         <TaskInspector key={inspection.id} inspection={inspection} />
       ))}

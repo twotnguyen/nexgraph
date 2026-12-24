@@ -258,7 +258,29 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
     graph: { stats: vi.fn(async () => ({ files: 0, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 })),
       neighbors: vi.fn(async () => ({ nodes: [], edges: [], truncated: false })),
       explain: vi.fn(async () => ({ node: null, degree: 0, community: null, groups: [] })), section: vi.fn(), node: vi.fn(async (_p: string, id: string) => ({ id, kind: 'file' as const, label: id, qualified_name: id,
-      language: null, file: null, line_start: null, line_end: null, is_test: false, origin: 'ast', signature: null, community: null })), code: vi.fn(), search: vi.fn(async () => []),
+      language: null, file: null, line_start: null, line_end: null, is_test: false, origin: 'ast', signature: null, community: null })),
+      implementations: vi.fn(async () => ({
+        target: { node: null },
+        candidates: [],
+        overloads: [],
+        incompatible_arity: [],
+        lsp_enabled: false,
+        comparison: {
+          graph_count: 0,
+          scip_count: 0,
+          lsp_count: 0,
+          overlap_count: 0,
+          only_graph: [],
+          only_scip: [],
+          only_lsp: []
+        },
+        all_execute_at_runtime: false,
+        note: null,
+        implementations: [],
+        total: 0
+      })),
+      scip: vi.fn(async () => ({ present: false })),
+      code: vi.fn(), search: vi.fn(async () => []),
       architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })), archEvidence: vi.fn(async () => []),
       archPattern: vi.fn(async () => emptyArchPattern()),
       changes: vi.fn(async () => emptyChanges()), report: vi.fn(), paths: vi.fn(), impactOf: vi.fn(),
@@ -274,6 +296,43 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       testsFor: vi.fn(async (_p: string, nodeId: string) => ({ node_id: nodeId, tests: [], source: 'none' as const })), ask: vi.fn(),
       recluster: vi.fn(async () => ({ communities: 3 })),
       flows: vi.fn(async () => ({ flows: [], total: 0, truncated: false })), flow: vi.fn(),
+      semanticTwin: vi.fn(async (_p: string, opts: { nodeId?: string; file?: string }) => (
+        opts.file
+          ? {
+              file: opts.file,
+              revision: null,
+              stale: false,
+              provenance: 'deterministic' as const,
+              twins: [],
+              blocks: []
+            }
+          : {
+              file: null,
+              node_id: opts.nodeId,
+              provenance: 'deterministic' as const,
+              deterministic: { summary: '', blocks: [] }
+            }
+      )),
+      symbolProfile: vi.fn(async (_p: string, opts: { nodeId?: string; label?: string }) => ({
+        resolved: false,
+        ambiguous: false,
+        ...(opts.nodeId ? { node: { id: opts.nodeId, kind: 'function' as const, label: opts.label ?? opts.nodeId, qualified_name: opts.nodeId, language: null, file: null, line_start: null, line_end: null, is_test: false, origin: 'ast', signature: null, community: null } } : {})
+      })),
+      fileOutline: vi.fn(async (_p: string, path: string) => ({
+        path,
+        kind: 'outline' as const,
+        source: 'cst',
+        supported: true,
+        revision: '',
+        offset: 0,
+        limit: 200,
+        total: 0,
+        truncated: false,
+        next_offset: null,
+        redacted: false,
+        symbols: []
+      })),
+      fileGrep: vi.fn(async () => ({ matches: [], truncated: false, files_scanned: 0 })),
       tour: vi.fn(async () => ({ steps: [] })), locate: vi.fn(), context: vi.fn(),
       map: vi.fn(async () => ({ parent: null, nodes: [], edges: [], truncated: false, totals: { files: 0, nodes: 0 } })),
       cycles: vi.fn(async () => ({ cycles: [], total: 0 })),
@@ -386,6 +445,15 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         filename: 'nex-diagram-test.html',
         title: req.title,
         fallbackDirUsed: false
+      })),
+      validateDiagram: vi.fn(async (_pid: string, input: { source: string }) => ({
+        valid: Boolean(input.source.trim()),
+        shortMessage: input.source.trim() ? null : 'Nội dung sơ đồ Mermaid rỗng (1:1)',
+        line: input.source.trim() ? null : 1,
+        column: input.source.trim() ? null : 1,
+        allowedLocation: input.source.trim() ? null : 'line 1:1',
+        edgeCount: 0,
+        nodeIds: []
       })),
       onNodeSelected: vi.fn(() => () => {}),
       ...over.graphPages

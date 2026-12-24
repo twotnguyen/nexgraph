@@ -31,6 +31,10 @@ export interface WorkbenchPanelContext {
   editor: OutlineProps['editor']
   symbols: OutlineProps['symbols']
   symbolError: OutlineProps['error']
+  symbolSource?: OutlineProps['source']
+  symbolSupported?: OutlineProps['supported']
+  symbolPartial?: OutlineProps['partial']
+  symbolUnsupportedLanguage?: OutlineProps['unsupportedLanguage']
   debugTarget?: string
   worktreeAvailable: boolean
   chatDock: 'left' | 'right'
@@ -110,7 +114,15 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
   },
   {
     id: 'outline', title: () => tr('Ký hiệu tệp'), icon: h(Icon, { name: 'tree', size: 20 }), command: 'editor.document_symbols', group: 'inspect',
-    render: (ctx) => h('div', { className: 'ws-tools-body' }, h(OutlinePanel, { editor: ctx.editor, symbols: ctx.symbols, error: ctx.symbolError }))
+    render: (ctx) => h('div', { className: 'ws-tools-body' }, h(OutlinePanel, {
+      editor: ctx.editor,
+      symbols: ctx.symbols,
+      error: ctx.symbolError,
+      source: ctx.symbolSource,
+      supported: ctx.symbolSupported,
+      partial: ctx.symbolPartial,
+      unsupportedLanguage: ctx.symbolUnsupportedLanguage
+    }))
   },
   {
     id: 'git', title: () => 'Git', icon: h(Icon, { name: 'branch', size: 20 }), command: 'git_panel.toggle', group: 'inspect',

@@ -475,7 +475,92 @@ function ReadSection({ projectId, node }: { projectId: string; node: GraphNode }
   )
 }
 
-export function NodeInspector({ node, onOpenCode, projectId, edges, onOpenNode, onClose, selectedEdge, onCloseEdge }: {
+export type SymbolProfileAuthor = {
+  author: string
+  commits: number
+  last_timestamp?: number | null
+  source?: string
+}
+
+export type SymbolProfileDataTouch = {
+  id: string
+  label: string
+  kind: string
+  file?: string | null
+  relation?: string
+  line?: number | null
+}
+
+export type SymbolProfileReachability = {
+  flow_id: number
+  flow_name: string
+  entry_kind: string
+  entry_id: string
+  entry_label: string
+  entry_file?: string | null
+  depth: number
+  reason: string
+}
+
+export type SymbolProfileExport = {
+  id: string
+  label: string
+  kind: string
+  file?: string | null
+  relation?: string
+}
+
+export type SymbolProfileCaller = {
+  node: GraphNode
+  line?: number | null
+  edge_type?: string
+  confidence?: string
+}
+
+export type SymbolProfileData = {
+  resolved: boolean
+  ambiguous?: boolean
+  candidates?: (GraphNode & { has_real_location?: boolean; summary_only?: boolean })[]
+  node?: GraphNode & { has_real_location?: boolean; summary_only?: boolean; summary_kind?: string | null }
+  has_real_location?: boolean
+  summary_only?: boolean
+  summary_kind?: string | null
+  intent?: string | null
+  depth?: number | null
+  reachable_from_entries?: SymbolProfileReachability[]
+  exports?: SymbolProfileExport[]
+  callers?: SymbolProfileCaller[]
+  data_touches?: SymbolProfileDataTouch[]
+  authors?: SymbolProfileAuthor[]
+  vcs_source?: string | null
+  duplicates?: GraphNode[]
+}
+
+const hasRealLineSpan = (node: GraphNode): boolean =>
+  typeof node.line_start === 'number' && Number.isFinite(node.line_start) && node.line_start >= 1
+
+const formatAuthorTime = (ts?: number | null): string => {
+  if (!ts || !Number.isFinite(ts)) return ''
+  try {
+    return new Date(ts * 1000).toISOString().slice(0, 10)
+  } catch {
+    return ''
+  }
+}
+
+export function NodeInspector({
+  node,
+  onOpenCode,
+  projectId,
+  edges,
+  onOpenNode,
+  onClose,
+  selectedEdge,
+  onCloseEdge,
+  profile,
+  candidates,
+  onSelectCandidate
+}: {
   node: GraphNode | null
   onOpenCode?: (file: string, line: number, lineEnd?: number, column?: number) => void
   /** Khi có: hiện mục "Giải thích" (láng giềng theo loại cạnh). */
@@ -486,19 +571,81 @@ export function NodeInspector({ node, onOpenCode, projectId, edges, onOpenNode, 
   onClose?: () => void
   selectedEdge?: GraphEdgeWithEvidence | null
   onCloseEdge?: () => void
+  /** Hồ sơ tất định (C05) truyền trực tiếp hoặc tải từ engine khi có endpoint. */
+  profile?: SymbolProfileData | null
+  /** Danh sách ứng viên trùng tên khi cần người dùng chọn đúng ngữ cảnh (file, kind). */
+  candidates?: GraphNode[]
+  onSelectCandidate?: (candidate: GraphNode) => void
 }) {
   const [inlineEdge, setInlineEdge] = useState<{
     edge: GraphEdgeWithEvidence
     sourceNode?: GraphNode | null
     targetNode?: GraphNode | null
   } | null>(null)
+  const [readingMode, setReadingMode] = useState<'plain' | 'technical'>('plain')
+  const [fetchedProfile, setFetchedProfile] = useState<SymbolProfileData | null>(null)
+  const [profileError, setProfileError] = useState<Message | null>(null)
 
   useEffect(() => {
     void node?.id
     setInlineEdge(null)
   }, [node?.id])
 
+  useEffect(() => {
+    if (profile !== undefined || !projectId || !node) {
+      setFetchedProfile(null)
+      setProfileError(null)
+      return
+    }
+    const fetchProfile = typeof window !== 'undefined' ? window.nexgraph?.graph?.symbolProfile : undefined
+    if (typeof fetchProfile !== 'function') {
+      setProfileError(null)
+      return
+    }
+    let alive = true
+    setFetchedProfile(null)
+    setProfileError(null)
+    void fetchProfile(projectId, { nodeId: node.id, readingLevel: readingMode })
+      .then((res) => {
+        if (alive && res && (res.resolved || res.ambiguous)) {
+          setFetchedProfile(res)
+        }
+      })
+      .catch((err: unknown) => {
+        if (alive) setProfileError(errorMsg(err))
+      })
+    return () => { alive = false }
+  }, [profile, projectId, node, readingMode])
+
+  const effectiveProfile = profile !== undefined ? profile : fetchedProfile
   const activeEdge = selectedEdge ?? inlineEdge?.edge ?? null
+  const disambiguationCandidates = (candidates && candidates.length > 1)
+    ? candidates
+    : (effectiveProfile?.ambiguous && effectiveProfile.candidates && effectiveProfile.candidates.length > 1 ? effectiveProfile.candidates : null)
+
+  if (!node && disambiguationCandidates) {
+    const pickCandidate = onSelectCandidate ?? onOpenNode
+    return (
+      <aside className="inspector" aria-label={tr('Chọn ngữ cảnh ký hiệu')}>
+        <div className="inspector-head">
+          <h3>{tr('Chọn ngữ cảnh cho {name}', { name: disambiguationCandidates[0].label })}</h3>
+          {onClose && (
+            <button type="button" className="inspector-close" aria-label={tr('Đóng chi tiết nút')} title={tr('Đóng')} onClick={onClose}>×</button>
+          )}
+        </div>
+        <p role="status" className="muted small">{tr('Có {count} ký hiệu trùng tên; chọn đúng tệp và loại trước khi xem hồ sơ:', { count: disambiguationCandidates.length })}</p>
+        <ul className="inspector-candidates">
+          {disambiguationCandidates.map((cand) => (
+            <li key={cand.id}>
+              <button type="button" className="link mono small" onClick={() => pickCandidate?.(cand)}>
+                {cand.label} · {kindLabel(cand.kind)} · {cand.file ?? tr('không rõ tệp')}{hasRealLineSpan(cand) ? `:${cand.line_start}` : ''}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </aside>
+    )
+  }
 
   if (!node && !activeEdge) return <aside className="inspector muted is-empty">{vi.graph.nothingSelected}</aside>
   if (!node && activeEdge) {
@@ -515,8 +662,49 @@ export function NodeInspector({ node, onOpenCode, projectId, edges, onOpenNode, 
   }
   if (!node) return null
 
-  const where = node.file ? (node.line_start ? `${node.file}:${node.line_start}–${node.line_end ?? node.line_start}` : node.file) : null
+  const hasFile = Boolean(node.file && !isVirtualSource(node.file))
+  const hasRealLine = hasFile && hasRealLineSpan(node)
+  const summaryOnly = effectiveProfile?.summary_only ?? !hasRealLine
+  const summaryKind = effectiveProfile?.summary_kind ?? (!hasFile ? (node.file ? 'virtual_source' : 'summary_only') : (!hasRealLine ? 'summary_only' : null))
+  const where = node.file ? (hasRealLineSpan(node) ? `${node.file}:${node.line_start}–${node.line_end ?? node.line_start}` : node.file) : null
   const color = kindStyle(node.kind).color
+
+  const profileCallers = effectiveProfile?.callers ?? (edges ?? [])
+    .filter((e) => e.target === node.id && (e.type === 'CALLS' || e.type === 'HTTP_CALLS' || e.type === 'HANDLES'))
+    .map((e) => ({
+      node: {
+        id: e.source,
+        kind: 'function' as const,
+        label: e.source_label ?? e.source,
+        qualified_name: e.source_label ?? e.source,
+        language: node.language,
+        file: e.source_file ?? e.evidence?.file ?? null,
+        line_start: e.evidence?.line ?? null,
+        line_end: null,
+        is_test: false,
+        origin: e.origin ?? 'ast',
+        signature: null,
+        community: null
+      },
+      line: e.evidence?.line ?? null,
+      edge_type: e.type,
+      confidence: e.confidence ?? undefined
+    }))
+  const profileExports = effectiveProfile?.exports ?? []
+  const profileDataTouches = effectiveProfile?.data_touches ?? []
+  const profileAuthors = effectiveProfile?.authors ?? []
+  const profileReachable = effectiveProfile?.reachable_from_entries ?? []
+  const profileDuplicates = effectiveProfile?.duplicates ?? []
+  const deterministicIntent = effectiveProfile?.intent ?? (
+    readingMode === 'technical'
+      ? `${kindLabel(node.kind)} ${node.qualified_name}${node.signature ? ` · ${node.signature}` : ''} (${profileCallers.length} caller)`
+      : tr('{kind} {name}{where}', {
+        kind: kindLabel(node.kind),
+        name: node.label,
+        where: node.file ? ` (${node.file})` : ''
+      })
+  )
+
   return (
     <aside className="inspector">
       <div className="inspector-head">
@@ -528,15 +716,136 @@ export function NodeInspector({ node, onOpenCode, projectId, edges, onOpenNode, 
       <p><span className="kind inspector-kind-pill" style={{ '--kind-c': color, color } as CSSProperties}>{kindLabel(node.kind)}</span></p>
       {where && node.file && (
         <p className="mono inspector-path" title={where}>
-          {breakablePath(node.file)}{node.line_start ? `:${node.line_start}–${node.line_end ?? node.line_start}` : ''}
+          {breakablePath(node.file)}{hasRealLineSpan(node) ? `:${node.line_start}–${node.line_end ?? node.line_start}` : ''}
         </p>
       )}
       {node.signature && <p className="mono inspector-sig">{node.signature}</p>}
       {node.is_test && <p>{vi.graph.isTest}</p>}
       {node.origin === 'llm' && <p className="ai-inferred" role="note">{vi.graph.aiInferred}</p>}
-      {node.file && !isVirtualSource(node.file) && onOpenCode && (
-        <button type="button" onClick={() => onOpenCode(node.file as string, node.line_start ?? 1, node.line_end ?? undefined)}>{vi.code.open}</button>
+      {summaryOnly && (
+        <p role="note" className="muted small">
+          {summaryKind === 'virtual_source'
+            ? tr('Nguồn ảo — không có vị trí dòng nguồn để mở.')
+            : tr('Chỉ có tóm tắt — không có vị trí dòng thực.')}
+        </p>
       )}
+      {hasFile && onOpenCode && (
+        <button
+          type="button"
+          disabled={!hasRealLine}
+          title={hasRealLine ? vi.code.open : tr('Không thể mở dòng vì nút chỉ có tóm tắt')}
+          onClick={() => { if (hasRealLine) onOpenCode(node.file as string, node.line_start as number, node.line_end ?? undefined) }}
+        >{vi.code.open}</button>
+      )}
+      {disambiguationCandidates && (
+        <section className="inspector-profile-section" aria-label={tr('Các tên trùng')}>
+          <h4>{tr('Chọn ngữ cảnh trùng tên ({count})', { count: disambiguationCandidates.length })}</h4>
+          <ul>
+            {disambiguationCandidates.map((cand) => (
+              <li key={cand.id}>
+                <button type="button" className="link mono small" onClick={() => (onSelectCandidate ?? onOpenNode)?.(cand)}>
+                  {cand.file ?? tr('không rõ tệp')} · {kindLabel(cand.kind)}{hasRealLineSpan(cand) ? `:${cand.line_start}` : ''}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section className="inspector-profile" aria-label={tr('Hồ sơ symbol')}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 8 }}>
+          <h4>{tr('Hồ sơ')}</h4>
+          <div role="tablist" aria-label={tr('Mức đọc hồ sơ')} style={{ display: 'flex', gap: 4 }}>
+            <button type="button" role="tab" aria-selected={readingMode === 'plain'} className="link small" onClick={() => setReadingMode('plain')}>
+              {tr('Dễ hiểu')}
+            </button>
+            <button type="button" role="tab" aria-selected={readingMode === 'technical'} className="link small" onClick={() => setReadingMode('technical')}>
+              {tr('Kỹ thuật')}
+            </button>
+          </div>
+        </div>
+        <p className="small" style={{ margin: '4px 0' }}>{deterministicIntent}</p>
+        {profileError && (
+          <p role="alert" className="error small" style={{ margin: '4px 0' }}>
+            {tr('Không tải được hồ sơ chi tiết: {error}', { error: msgText(profileError) })}
+          </p>
+        )}
+        {effectiveProfile?.depth != null && (
+          <p className="muted small">{tr('Độ sâu từ điểm vào: {depth}', { depth: effectiveProfile.depth })}</p>
+        )}
+        {profileReachable.length > 0 && (
+          <ul className="small">
+            {profileReachable.map((r) => (
+              <li key={`${r.flow_id}:${r.entry_id}`}>{r.reason}</li>
+            ))}
+          </ul>
+        )}
+        {profileExports.length > 0 && (
+          <div className="small" style={{ marginTop: 6 }}>
+            <strong>{tr('Exports ({count})', { count: profileExports.length })}</strong>
+            <ul>
+              {profileExports.map((exp) => (
+                <li key={exp.id} className="mono">{exp.label}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {profileCallers.length > 0 && (
+          <div className="small" style={{ marginTop: 6 }}>
+            <strong>{tr('Callers ({count})', { count: profileCallers.length })}</strong>
+            <ul>
+              {profileCallers.map((c, idx) => (
+                <li key={`${c.node.id}:${c.line ?? idx}`} className="mono">
+                  {onOpenNode
+                    ? <button type="button" className="link small" onClick={() => onOpenNode(c.node)}>{c.node.label}</button>
+                    : c.node.label}
+                  {c.line != null ? ` :${c.line}` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {profileDataTouches.length > 0 && (
+          <div className="small" style={{ marginTop: 6 }}>
+            <strong>{tr('Tác động dữ liệu ({count})', { count: profileDataTouches.length })}</strong>
+            <ul>
+              {profileDataTouches.map((dt) => (
+                <li key={dt.id} className="mono">{dt.label} ({dt.kind})</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {profileAuthors.length > 0 && (
+          <div className="small" style={{ marginTop: 6 }}>
+            <strong>{tr('Tác giả ({source})', { source: effectiveProfile?.vcs_source ?? 'git' })}</strong>
+            <ul>
+              {profileAuthors.map((a) => (
+                <li key={a.author}>
+                  {a.author} · {tr('{count} commit', { count: a.commits })}
+                  {a.last_timestamp ? ` · ${formatAuthorTime(a.last_timestamp)}` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {profileDuplicates.length > 0 && (
+          <div className="small" style={{ marginTop: 6 }}>
+            <strong>{tr('Tên trùng ({count})', { count: profileDuplicates.length })}</strong>
+            <ul>
+              {profileDuplicates.map((dup) => (
+                <li key={dup.id} className="mono">
+                  {onOpenNode ? (
+                    <button type="button" className="link small" onClick={() => onOpenNode(dup)}>
+                      {dup.file ?? dup.id}{hasRealLineSpan(dup) ? `:${dup.line_start}` : ''}
+                    </button>
+                  ) : (
+                    <span>{dup.file ?? dup.id}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
       {activeEdge && (
         <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--color-border)' }}>
           <EdgeEvidenceDrawer

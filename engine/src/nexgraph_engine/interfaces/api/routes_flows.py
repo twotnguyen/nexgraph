@@ -1,13 +1,14 @@
-"""Route HTTP cho luồng thực thi (F11)."""
+"""Route HTTP cho luồng thực thi (F11) và Semantic Twin / Guard-Effect (G011)."""
 from __future__ import annotations
 
 from typing import Literal
 
 from fastapi import APIRouter, Query, Request
 
-from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json
+from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_flow_data
+from nexgraph_engine.analysis.flows.twin import build_file_semantic_twin, build_semantic_twin
 from nexgraph_engine.analysis.query.model_view import ModelGraph
-from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.i18n import check_lang
 from nexgraph_engine.analysis.tour.build import build_tour
 from nexgraph_engine.interfaces.api.errors import ApiError
@@ -31,6 +32,32 @@ def get_flows(
         return model_payload(request, store, info, flows)
 
 
+@router.get("/flows/twin")
+def get_semantic_twin(
+    project_id: str,
+    request: Request,
+    node: str | None = Query(None),
+    file: str | None = Query(None),
+) -> dict:
+    has_node = bool(node and node.strip())
+    has_file = bool(file and file.strip())
+    if has_node == has_file:
+        raise ApiError(400, "bad_param", "Phải cung cấp đúng một trong hai tham số: node hoặc file")
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if has_node:
+            assert node is not None
+            if source is not None and not ModelGraph(store, info.path, source=source).allows_node(node):
+                raise protected_source()
+            payload = build_semantic_twin(store, node, root=info.path, source=source)
+        else:
+            assert file is not None
+            if source is not None and not source.allows(file):
+                raise protected_source()
+            payload = build_file_semantic_twin(store, file, root=info.path, source=source)
+        return model_payload(request, store, info, payload)
+
+
 @router.get("/flows/{flow_id}")
 def get_flow(
     project_id: str,
@@ -39,6 +66,8 @@ def get_flow(
     view: Literal["bfs", "code_order"] = Query("bfs"),
     include_boundaries: bool = Query(False),
     depth: int | None = Query(None, ge=1, le=20),
+    include_guards: bool = Query(False),
+    include_effects: bool = Query(False),
 ) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
@@ -50,6 +79,45 @@ def get_flow(
             include_boundaries=include_boundaries,
             depth=depth,
             source=source,
+            include_guards=include_guards,
+            include_effects=include_effects,
+        )
+        return model_payload(request, store, info, payload)
+
+
+@router.get("/trace")
+def trace_flow_route(
+    project_id: str,
+    request: Request,
+    flow_id: int | None = Query(None, ge=1),
+    entry: str | None = Query(None),
+    include_http: bool = Query(True),
+    view: Literal["bfs", "code_order"] = Query("bfs"),
+    include_boundaries: bool = Query(False),
+    depth: int | None = Query(None, ge=1, le=20),
+    include_guards: bool = Query(False),
+    include_effects: bool = Query(False),
+) -> dict:
+    has_flow = flow_id is not None
+    has_entry = bool(entry and entry.strip())
+    if has_flow == has_entry:
+        raise ApiError(400, "bad_param", "Phải cung cấp đúng một trong hai tham số: flow_id hoặc entry")
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if has_entry and source is not None and not ModelGraph(store, info.path, source=source).allows_node(str(entry)):
+            raise protected_source()
+        payload = trace_flow_data(
+            store,
+            flow_id=flow_id,
+            entry=entry,
+            include_http=include_http,
+            root=info.path,
+            view=view,
+            include_boundaries=include_boundaries,
+            depth=depth,
+            source=source,
+            include_guards=include_guards,
+            include_effects=include_effects,
         )
         return model_payload(request, store, info, payload)
 

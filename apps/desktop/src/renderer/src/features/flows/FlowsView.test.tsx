@@ -97,7 +97,12 @@ describe('FlowsView', () => {
     expect(await screen.findByText('Chọn một luồng ở danh sách bên trái.')).toBeInTheDocument()
 
     await userEvent.click(await screen.findByRole('button', { name: /login/ }))
-    expect(api.graph.flow).toHaveBeenCalledWith('p1', 7, { view: 'bfs', include_boundaries: true })
+    expect(api.graph.flow).toHaveBeenCalledWith('p1', 7, {
+      view: 'bfs',
+      include_boundaries: true,
+      include_guards: true,
+      include_effects: true
+    })
 
     const canvas = await screen.findByTestId('canvas')
     expect(canvas.dataset.nodes).toBe('3')
@@ -127,10 +132,20 @@ describe('FlowsView', () => {
     const flow = vi.fn(async (_projectId: string, id: number) => ({ ...detail, flow: { ...detail.flow, id } }))
     installNexgraph({ graph: { flows: vi.fn(async () => flows), flow } })
     const view = render(<FlowsView projectId="p1" initialFlowId={7} onOpenCode={() => {}} onOpenNode={() => {}} />)
-    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 7, { view: 'bfs', include_boundaries: true }))
+    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 7, {
+      view: 'bfs',
+      include_boundaries: true,
+      include_guards: true,
+      include_effects: true
+    }))
 
     view.rerender(<FlowsView projectId="p1" initialFlowId={8} onOpenCode={() => {}} onOpenNode={() => {}} />)
-    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 8, { view: 'bfs', include_boundaries: true }))
+    await waitFor(() => expect(flow).toHaveBeenCalledWith('p1', 8, {
+      view: 'bfs',
+      include_boundaries: true,
+      include_guards: true,
+      include_effects: true
+    }))
   })
 
   it('tải trang tiếp theo theo bộ lọc hiện tại và bỏ kết quả cũ khi bộ lọc đổi', async () => {
@@ -365,7 +380,12 @@ describe('FlowsView', () => {
     render(<FlowsView projectId="p1" onOpenCode={onOpenCode} onOpenNode={() => {}} />)
     await user.click(await screen.findByRole('button', { name: /login/ }))
     await screen.findByTestId('canvas')
-    expect(flow).toHaveBeenCalledWith('p1', 7, { view: 'bfs', include_boundaries: true })
+    expect(flow).toHaveBeenCalledWith('p1', 7, {
+      view: 'bfs',
+      include_boundaries: true,
+      include_guards: true,
+      include_effects: true
+    })
 
     // Boundary card hiện ở cuối FlowStepPanel kèm đủ ứng viên
     const boundaries = await screen.findByRole('region', { name: 'Điểm dừng của luồng' })
@@ -375,9 +395,54 @@ describe('FlowsView', () => {
 
     // Chuyển sang chế độ Theo mã -> gọi lại graph.flow với view='code_order', include_boundaries=true và bấm vị trí gọi #2
     await user.click(screen.getByRole('tab', { name: 'Theo mã' }))
-    await waitFor(() => expect(flow).toHaveBeenLastCalledWith('p1', 7, { view: 'code_order', include_boundaries: true }))
+    await waitFor(() => expect(flow).toHaveBeenLastCalledWith('p1', 7, {
+      view: 'code_order',
+      include_boundaries: true,
+      include_guards: true,
+      include_effects: true
+    }))
     await user.click(screen.getByRole('button', { name: /login → login_user · L15:8/ }))
     expect(onOpenCode).toHaveBeenLastCalledWith('app.py', 15, undefined, 8)
+  })
+
+  it('G011: truyền guards, guardExpression, effects, parallelGroup, missingReason và onSelectLine xuống FlowPlayer', async () => {
+    const user = userEvent.setup()
+    const onOpenCode = vi.fn()
+    const guardedDetail: FlowDetail = {
+      flow: list.flows[0],
+      steps: [
+        detail.steps[0],
+        {
+          ...detail.steps[1],
+          caller_file: 'app.py',
+          guards: [{ condition: 'user.active', expression: 'user.active', line: 8 }],
+          guard_expression: 'user.active',
+          effects: [{ category: 'db', detail: 'INSERT sessions', line: 11 }],
+          parallel_group: { group_id: 'pg-1', kind: 'Promise.all' },
+          missing_reason: 'ast_parse_error'
+        }
+      ]
+    }
+    installNexgraph({
+      graph: {
+        flows: vi.fn(async () => list),
+        flow: vi.fn(async () => guardedDetail),
+        code: vi.fn(async () => slice)
+      }
+    })
+    render(<FlowsView projectId="p1" onOpenCode={onOpenCode} onOpenNode={() => {}} />)
+    await user.click(await screen.findByRole('button', { name: /login/ }))
+    await screen.findByTestId('canvas')
+
+    await user.click(screen.getByRole('button', { name: 'Sau' }))
+    expect(await screen.findByText(/Song song · Promise\.all/)).toBeInTheDocument()
+    expect(screen.getByText(/Lùi về thứ tự mã: ast_parse_error/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Điều kiện: user\.active/ }))
+    expect(onOpenCode).toHaveBeenLastCalledWith('app.py', 8)
+
+    await user.click(screen.getByRole('button', { name: /Tác dụng phụ \(DB\): INSERT sessions/ }))
+    expect(onOpenCode).toHaveBeenLastCalledWith('app.py', 11)
   })
 
   it('không bịa confidence/origin khi bước luồng thiếu siêu dữ liệu cạnh', async () => {

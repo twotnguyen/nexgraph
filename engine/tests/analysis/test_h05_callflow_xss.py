@@ -121,11 +121,13 @@ def _make_xss_store(tmp_path: Path) -> GraphStore:
 
 def _assert_callflow_hardened(html_text: str) -> None:
     lower = html_text.lower()
-    # 1. Cấu hình Mermaid phải là strict + htmlLabels: false, không còn loose hay htmlLabels: true.
+    # 1. Cấu hình Mermaid phải là strict + htmlLabels: false + giới hạn biên, không còn loose hay htmlLabels: true.
     assert "securitylevel: 'strict'" in lower or '"securitylevel": "strict"' in lower
     assert "'loose'" not in lower and '"loose"' not in lower
     assert "htmllabels: false" in lower or '"htmllabels": false' in lower
     assert "htmllabels: true" not in lower and '"htmllabels": true' not in lower
+    assert "maxedges: 500" in lower or '"maxedges": 500' in lower
+    assert "maxtextsize: 50000" in lower or '"maxtextsize": 50000' in lower
 
     # 2. Raw HTML không chứa thẻ <img hay </script><script>.
     assert "<img" not in lower

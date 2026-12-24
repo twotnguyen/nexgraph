@@ -298,4 +298,60 @@ describe('ReportView', () => {
     render(<ReportView {...props()} />)
     expect(await screen.findByText('Chưa đủ tín hiệu để sinh câu hỏi.')).toBeInTheDocument()
   })
+
+  it('G009 A08: hiển thị phân rã 5 trục, công thức, xu hướng và McCabe (null khi chưa hỗ trợ)', async () => {
+    const onOpenCode = vi.fn()
+    installNexgraph({
+      graph: { report: vi.fn(async () => report()) },
+      report: {
+        health: vi.fn(async () => ({
+          score: 88,
+          grade: 'B' as const,
+          formula_version: '1.1.0',
+          trend: { available: true, delta: 4, previous_score: 84, excluded_cancelled_runs: 1 },
+          complexity: {
+            status: 'unmeasured',
+            average: null,
+            max: null,
+            measured_symbols: 0,
+            unmeasured_symbols: 3,
+            unsupported_languages: ['cobol'],
+            hotspots: []
+          },
+          metrics: {
+            total_files: 6, total_symbols: 20, cycle_count: 1, cycle_file_ratio: 0.33, avg_cohesion: 0.8,
+            god_node_count: 0, god_node_ratio: 0, orphan_module_count: 1, orphan_module_ratio: 0.16, dead_code_count: 0, dead_code_ratio: 0
+          },
+          breakdown: {
+            cycles: {
+              score: 70, penalty: 30, weight: 0.25, weighted_penalty: 7.5,
+              files: ['src/a.py', 'src/b.py'],
+              items: [{ file: 'src/a.py', line: 1, node_id: 'src/a.py#file', label: 'a.py → b.py', detail: 'Vòng 2 tệp' }]
+            },
+            cohesion: { score: 80, penalty: 20, weight: 0.25, weighted_penalty: 5, files: [], items: [] },
+            god_nodes: { score: 100, penalty: 0, weight: 0.2, weighted_penalty: 0, files: [], items: [] },
+            orphan_modules: { score: 90, penalty: 10, weight: 0.15, weighted_penalty: 1.5, files: ['src/orphan.py'], items: [] },
+            dead_code: { score: 100, penalty: 0, weight: 0.15, weighted_penalty: 0, files: [], items: [] }
+          },
+          anti_patterns: []
+        }))
+      }
+    })
+    render(<ReportView {...props()} onOpenCode={onOpenCode} />)
+
+    const healthRegion = await screen.findByRole('region', { name: 'Điểm sức khoẻ kiến trúc' })
+    expect(healthRegion).toHaveTextContent('Công thức v1.1.0')
+    expect(healthRegion).toHaveTextContent('Xu hướng: +4 (trước: 84)')
+
+    const complexityRegion = screen.getByRole('region', { name: 'Độ phức tạp McCabe' })
+    expect(complexityRegion).toHaveTextContent('Chưa đo / Chưa hỗ trợ')
+    expect(complexityRegion).toHaveTextContent('cobol')
+    expect(complexityRegion).not.toHaveTextContent('100/100')
+
+    await userEvent.click(screen.getByRole('button', { name: /Vòng import.*70\/100/ }))
+    const detail = screen.getByRole('region', { name: 'Chi tiết trục sức khỏe' })
+    expect(detail).toHaveTextContent('Trừ 30')
+    await userEvent.click(screen.getByRole('button', { name: 'src/a.py:1' }))
+    expect(onOpenCode).toHaveBeenCalledWith('src/a.py', 1)
+  })
 })

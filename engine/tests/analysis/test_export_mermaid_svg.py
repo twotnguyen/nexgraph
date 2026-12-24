@@ -4,7 +4,14 @@ from __future__ import annotations
 import re
 
 from nexgraph_engine.analysis.arch.builder import ArchView, Block, Link
-from nexgraph_engine.analysis.export.mermaid_arch import render_mermaid_arch, render_mermaid_markdown
+from nexgraph_engine.analysis.export.mermaid_arch import (
+    MAX_MERMAID_EDGES,
+    MAX_MERMAID_SOURCE_LENGTH,
+    format_mermaid_error_one_line,
+    render_mermaid_arch,
+    render_mermaid_markdown,
+    validate_mermaid_diagram,
+)
 from nexgraph_engine.analysis.export.svg_deterministic import render_deterministic_svg, verify_svg_geometry
 
 
@@ -131,3 +138,45 @@ def test_export_api_static_site(api, copy_fixture, tmp_path):
     assert "<html" in wiki_index.read_text(encoding="utf-8")
     assert (site / "graph.html").is_file()
     assert any(p.name.endswith("-callflow.html") for p in site.iterdir())
+
+
+def test_mermaid_bounds_validation_and_one_line_error():
+    # 1. Architecture emitter enforces maxEdges <= 500 & maxSourceLength <= 50_000
+    many_blocks = [Block(f"dir:b_{i}", f"b_{i}", "directory", 1, 1, True) for i in range(40)]
+    many_links = [
+        Link(f"dir:b_{i}", f"dir:b_{j}", 1, {"CALLS": 1})
+        for i in range(40)
+        for j in range(i + 1, 40)
+    ]
+    assert len(many_links) > MAX_MERMAID_EDGES
+    mmd = render_mermaid_arch(ArchView(parent=None, blocks=many_blocks, links=many_links), "Huge Repo", lang="vi")
+    assert len(mmd) <= MAX_MERMAID_SOURCE_LENGTH
+    res = validate_mermaid_diagram(mmd)
+    assert res.valid is True
+    assert res.edge_count <= MAX_MERMAID_EDGES
+
+    # 2. Validation rejects >500 edges, >50_000 chars, external URLs, and unallowlisted click IDs
+    too_many_edges = "flowchart TD\n" + "\n".join(f"  A{i} --> B{i}" for i in range(MAX_MERMAID_EDGES + 1))
+    r_edges = validate_mermaid_diagram(too_many_edges)
+    assert r_edges.valid is False
+    assert r_edges.short_message and "\n" not in r_edges.short_message
+    assert r_edges.line == MAX_MERMAID_EDGES + 2
+
+    r_len = validate_mermaid_diagram("flowchart TD\n  A[ok]\n" + "x" * MAX_MERMAID_SOURCE_LENGTH)
+    assert r_len.valid is False
+    assert r_len.allowed_location == "line 1:1"
+
+    r_click = validate_mermaid_diagram("flowchart TD\n  A --> B\n  click C\n", allowed_node_ids={"A", "B"})
+    assert r_click.valid is False
+    assert r_click.line == 3
+    assert "3:1" in (r_click.short_message or "")
+
+    r_ok = validate_mermaid_diagram("flowchart TD\n  A[Label is not path] --> B\n  click A\n", allowed_node_ids={"A", "B"})
+    assert r_ok.valid is True
+
+    # 3. 1-line error formatter strips HTML tags and keeps line:col
+    short, ln, col = format_mermaid_error_one_line("<script>bad</script>\nParse error on line 4, column 9\nExpecting 'EOF'")
+    assert "\n" not in short
+    assert "<script>" not in short
+    assert (ln, col) == (4, 9)
+    assert "4:9" in short

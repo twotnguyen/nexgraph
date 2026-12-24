@@ -1119,6 +1119,29 @@ textarea {
   padding-top: 4px;
 }
 
+.preflight-preview {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.preflight-preview > .row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.preflight-preview small {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
 .export-scope label {
   display: block;
   padding: 2px 0;

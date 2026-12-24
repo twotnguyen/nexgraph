@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setLocale } from '../../shared/lib/locale'
-import { SplitEditor } from './SplitEditor'
+import { installNexgraph, must } from '../../test-utils'
+import { SplitEditor, type SemanticTwinData } from './SplitEditor'
 
 const mirrors = vi.hoisted(() => ({ createMirror: vi.fn() }))
 vi.mock('./monaco', () => ({ createMirror: mirrors.createMirror }))
@@ -40,4 +41,178 @@ it('giữ dấu \\ trong nhãn tiếng Anh của nút đóng khung chia đôi', 
   setLocale('en')
   render(<SplitEditor projectId="p1" file="src/a.ts" onClose={vi.fn()} />)
   expect(screen.getByRole('button', { name: 'Close split pane' }).title).toBe('Close split pane (⌘\\)')
+})
+
+const sampleTwin = (): SemanticTwinData => ({
+  node_id: 'src/pay.ts::confirmPayment#function',
+  file: 'src/pay.ts',
+  revision: 'rev-1',
+  stale: false,
+  provenance: 'deterministic',
+  deterministic: {
+    provenance: 'deterministic',
+    signature: 'confirmPayment(paid: boolean, course: boolean)',
+    docstring: 'Xác nhận thanh toán khóa học.',
+    caller_ids: ['src/routes.ts::postPay#function'],
+    summary: 'Tóm tắt tất định',
+    blocks: [
+      {
+        id: 'twin:1',
+        index: 1,
+        kind: 'early_exit',
+        file: 'src/pay.ts',
+        line_start: 2,
+        line_end: 3,
+        summary: 'Nếu paid thì return sớm.',
+        guard_expression: 'paid'
+      },
+      {
+        id: 'twin:2',
+        index: 2,
+        kind: 'call',
+        file: 'src/pay.ts',
+        line_start: 4,
+        line_end: 6,
+        summary: 'Khi thỏa !paid && course: Gọi enroll().',
+        guard_expression: '!paid && course'
+      }
+    ]
+  },
+  ai_summary: {
+    present: true,
+    provenance: 'nex_optional',
+    text: 'Diễn giải bổ sung của Nex.',
+    model: 'nex-test'
+  }
+})
+
+it('đồng bộ cuộn/tô dòng theo (file, line_start, line_end) và tách nhãn phần của Nex', () => {
+  const onRevealRange = vi.fn()
+  const { container } = render(
+    <SplitEditor
+      projectId="p1"
+      file="src/pay.ts"
+      mode="twin"
+      twin={sampleTwin()}
+      indexedRevision="rev-1"
+      currentRevision="rev-1"
+      activeLine={5}
+      onRevealRange={onRevealRange}
+      onClose={vi.fn()}
+    />
+  )
+
+  expect(container.querySelector('[data-provenance="deterministic"]')).toBeInTheDocument()
+  expect(container.querySelector('[data-provenance="nex_optional"]')).toHaveTextContent('Diễn giải bổ sung của Nex.')
+  expect(screen.getByText(/src\/routes\.ts::postPay#function/)).toBeInTheDocument()
+
+  // activeLine=5 khớp khối twin:2 (L4-L6)
+  expect(container.querySelector('[data-block-id="twin:2"]')).toHaveAttribute('data-active', 'true')
+  expect(container.querySelector('[data-block-id="twin:1"]')).toHaveAttribute('data-active', 'false')
+
+  // Bấm khối 1 -> mở đúng dải (src/pay.ts, 2, 3)
+  const block1 = container.querySelector('[data-block-id="twin:1"]')
+  expect(block1).toBeTruthy()
+  if (block1) fireEvent.click(block1)
+  expect(onRevealRange).toHaveBeenCalledWith('src/pay.ts', 2, 3)
+})
+
+it('đóng băng đồng bộ highlight khi bộ đệm chưa lưu bị lệch revision và không tự gửi sang Nex', () => {
+  const onRevealRange = vi.fn()
+  const onSendToNex = vi.fn()
+  const { container, rerender } = render(
+    <SplitEditor
+      projectId="p1"
+      file="src/pay.ts"
+      mode="twin"
+      twin={sampleTwin()}
+      indexedRevision="rev-1"
+      currentRevision="rev-2"
+      isDirty
+      activeLine={5}
+      onRevealRange={onRevealRange}
+      onSendToNex={onSendToNex}
+      onClose={vi.fn()}
+    />
+  )
+
+  expect(screen.getByTestId('twin-sync-frozen')).toBeInTheDocument()
+  expect(screen.getByTestId('twin-dirty-no-push')).toBeInTheDocument()
+  expect(container.querySelector('[data-block-id="twin:2"]')).toHaveAttribute('data-active', 'false')
+  expect(container.querySelector('[data-block-id="twin:1"]')).toBeDisabled()
+
+  const askBtn = screen.getByRole('button', { name: 'Hỏi Nex về đoạn đã chọn' })
+  expect(askBtn).toBeDisabled()
+  fireEvent.click(askBtn)
+  expect(onSendToNex).not.toHaveBeenCalled()
+  expect(onRevealRange).not.toHaveBeenCalled()
+
+  // Chỉ khi người dùng chủ động chọn đoạn mã mới cho phép gửi đoạn đã chọn sang Nex
+  rerender(
+    <SplitEditor
+      projectId="p1"
+      file="src/pay.ts"
+      mode="twin"
+      twin={sampleTwin()}
+      indexedRevision="rev-1"
+      currentRevision="rev-2"
+      isDirty
+      activeLine={5}
+      selectedRange={{ file: 'src/pay.ts', lineStart: 4, lineEnd: 6, text: 'if (course) enroll()' }}
+      onRevealRange={onRevealRange}
+      onSendToNex={onSendToNex}
+      onClose={vi.fn()}
+    />
+  )
+  const enabledAskBtn = screen.getByRole('button', { name: 'Hỏi Nex về đoạn đã chọn' })
+  expect(enabledAskBtn).toBeEnabled()
+  fireEvent.click(enabledAskBtn)
+  expect(onSendToNex).toHaveBeenCalledWith({
+    file: 'src/pay.ts',
+    lineStart: 4,
+    lineEnd: 6,
+    text: 'if (course) enroll()'
+  })
+})
+
+it('G011: dựng tab Giải mã và các khối tất định từ payload { file, revision, stale, provenance, twins, blocks }', async () => {
+  const onRevealRange = vi.fn()
+  const semanticTwin = vi.fn(async () => ({
+    file: 'src/pay.ts',
+    revision: 'rev-1',
+    stale: false,
+    provenance: 'deterministic' as const,
+    twins: [sampleTwin()],
+    blocks: sampleTwin().deterministic?.blocks ?? []
+  }))
+  installNexgraph({ graph: { semanticTwin } })
+
+  const { container } = render(
+    <SplitEditor
+      projectId="p1"
+      file="src/pay.ts"
+      activeLine={5}
+      onRevealRange={onRevealRange}
+      onClose={vi.fn()}
+    />
+  )
+
+  await waitFor(() => expect(semanticTwin).toHaveBeenCalledWith('p1', { file: 'src/pay.ts' }))
+  const twinTab = await screen.findByRole('tab', { name: 'Giải mã' })
+  fireEvent.click(twinTab)
+
+  expect(container.querySelector('[data-block-id="twin:2"]')).toHaveAttribute('data-active', 'true')
+  fireEvent.click(must(container.querySelector('[data-block-id="twin:1"]')))
+  expect(onRevealRange).toHaveBeenCalledWith('src/pay.ts', 2, 3)
+})
+
+it('G011: hiển thị role=alert khi graph.semanticTwin thất bại thay vì nuốt lỗi', async () => {
+  installNexgraph({
+    graph: {
+      semanticTwin: vi.fn(async () => { throw new Error('Twin service unavailable') })
+    }
+  })
+
+  render(<SplitEditor projectId="p1" file="src/pay.ts" onClose={vi.fn()} />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Twin service unavailable')
 })

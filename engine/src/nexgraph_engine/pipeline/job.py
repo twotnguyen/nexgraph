@@ -158,12 +158,13 @@ def build_database_schema_safely(
     root: Path,
     *,
     exclude: list[str] | None = None,
+    include_globs: list[str] | None = None,
     cancel=None,
 ) -> str | None:
     """Trích xuất lược đồ CSDL đa nguồn (gồm `.prisma`/`.sql`/ORM/SQLite trên đĩa) trước khi `publish_stage`."""
     try:
         with store.atomic():
-            build_database_schema(store, root, exclude=exclude, cancel=cancel)
+            build_database_schema(store, root, exclude=exclude, include_globs=include_globs, cancel=cancel)
     except sqlite3.Error:
         raise
     except Exception as exc:
@@ -254,7 +255,8 @@ def publish_pipeline_artifacts(stage_dir: Path, out_dir: Path) -> None:
 def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
                        on_event, cancel, out_dir: Path | None = None,
                        stage_out: Path | None = None, force: bool = False,
-                       workers: int | None = None, whisper_model: str | None = None) -> dict | None:
+                       workers: int | None = None, whisper_model: str | None = None,
+                       include_globs: list[str] | None = None) -> dict | None:
     """Chạy pipeline + nạp chỉ mục trong `store` (bản staging của job).
 
     Mọi tệp đầu ra của pipeline (`graph.json`, `graph.html`, `GRAPH_TREE.html`, `*-callflow.html`,
@@ -274,11 +276,23 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         work_out = Path(stage_out).resolve()
     work_out.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
+    mono_start = time.monotonic()
     total = len(FULL_STEPS)
+    phase_timings: dict[str, dict[str, object]] = {
+        "structure": {"queued_at": mono_start, "started_at": mono_start, "finished_at": None, "status": "running", "waiting": False},
+        "resolve": {"queued_at": mono_start, "started_at": None, "finished_at": None, "status": "queued", "waiting": True},
+    }
 
     def progress(done: int, steps_total: int, _message: str) -> None:
         # Chỉ báo số bước kèm câu trạng thái NexGraph tự đặt. Dòng thô của vendor (cảnh báo phiên bản
         # skill, danh sách tệp không có ký hiệu…) ở lại `vendor_warnings`, không thành `message`.
+        now_mono = time.monotonic()
+        if done >= 2 and phase_timings["resolve"]["started_at"] is None:
+            phase_timings["structure"]["finished_at"] = now_mono
+            phase_timings["structure"]["status"] = "done"
+            phase_timings["resolve"]["started_at"] = now_mono
+            phase_timings["resolve"]["status"] = "running"
+            phase_timings["resolve"]["waiting"] = False
         step_msg = STEP_MESSAGES[done] if 0 <= done < len(STEP_MESSAGES) else None
         on_event(ProgressEvent("structure" if done < 2 else "resolve", done, steps_total, step_msg))
 
@@ -292,17 +306,42 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
         result = run_pipeline(root, work_out, steps=FULL_STEPS, on_progress=progress, cancel=cancel,
                               extra_args=extra, timeout=step_timeout(), env_overrides=env_overrides)
         if result.cancelled:
+            now_mono = time.monotonic()
+            for entry in phase_timings.values():
+                if entry["status"] in ("queued", "running"):
+                    entry["status"] = "cancelled"
+                    entry["finished_at"] = now_mono
+                    entry["waiting"] = False
             on_event(ProgressEvent("cancelled", 0, 0))
             return None
         graph_json = work_out / "graph.json"
         if not result.ok or not graph_json.is_file():
+            now_mono = time.monotonic()
+            for entry in phase_timings.values():
+                if entry["status"] in ("queued", "running"):
+                    entry["status"] = "failed"
+                    entry["finished_at"] = now_mono
+                    entry["waiting"] = False
             on_event(ProgressEvent("error", 0, 0, result.message() or "Pipeline không tạo được graph.json"))
             return None
 
+        now_mono = time.monotonic()
+        if phase_timings["structure"]["finished_at"] is None:
+            phase_timings["structure"]["finished_at"] = now_mono
+            phase_timings["structure"]["status"] = "done"
+        if phase_timings["resolve"]["started_at"] is None:
+            phase_timings["resolve"]["started_at"] = now_mono
+            phase_timings["resolve"]["status"] = "running"
+            phase_timings["resolve"]["waiting"] = False
         on_event(ProgressEvent("resolve", total, total, "Đang nạp đồ thị vào chỉ mục"))
-        report = import_graph_json(store, root, graph_json, exclude=exclude)
+        import_kwargs: dict = {"exclude": exclude}
+        if include_globs:
+            import_kwargs["include_globs"] = include_globs
+        report = import_graph_json(store, root, graph_json, **import_kwargs)
         # Trích xuất lược đồ DB từ đĩa (`.sql`/`.prisma`/ORM/SQLite) cả trên đường Graphify trước khi công bố.
-        db_warning = build_database_schema_safely(store, root, exclude=exclude, cancel=cancel)
+        db_warning = build_database_schema_safely(
+            store, root, exclude=exclude, include_globs=include_globs, cancel=cancel,
+        )
         # Đường cũ dựng luồng sau bước phân giải; bộ nạp #67 không làm, thiếu thì list_flows/trace_flow rỗng.
         flow_warning = rebuild_flows_safely(store, root)
         snap_warning = capture_arch_snapshot_safely(store, root)
@@ -330,6 +369,9 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
                      *([flow_warning] if flow_warning else []),
                      *([snap_warning] if snap_warning else []), *vendor_lines[-10:])]
         seconds = round(time.perf_counter() - started, 3)
+        now_mono = time.monotonic()
+        phase_timings["resolve"]["finished_at"] = now_mono
+        phase_timings["resolve"]["status"] = "done"
         # Số nút/cạnh nằm trong kết quả job; UI tự dựng câu theo ngôn ngữ đang chọn.
         on_event(ProgressEvent("done", total, total))
         real_files = max(0, report.files - (1 if store.file_record(EXTERNAL_FILE) is not None else 0))
@@ -342,6 +384,7 @@ def run_index_pipeline(store, root: Path, *, exclude: list[str] | None = None,
             "fallback_serial": False,
             "parallel_files": 0, "serial_files": 0, "unreadable_paths": [], "unreadable_count": 0,
             "vendor_warnings": warnings[-20:], "vendor_file_errors": errors,
+            "phase_timings": phase_timings,
         }
     finally:
         if owns_stage:

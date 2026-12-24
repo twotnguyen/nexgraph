@@ -40,6 +40,22 @@ export interface PinDiagramResult {
   fallbackDirUsed: boolean
 }
 
+export interface DiagramValidateInput {
+  source: string
+  allowedNodeIds?: readonly string[]
+  allowedLocations?: Readonly<Record<string, string>>
+}
+
+export interface DiagramValidateResult {
+  valid: boolean
+  shortMessage: string | null
+  line: number | null
+  column: number | null
+  allowedLocation: string | null
+  edgeCount: number
+  nodeIds: string[]
+}
+
 /** Nút được chọn trong trang, đã làm giàu `source_location` từ engine. */
 export interface GraphPageSelection {
   projectId: string

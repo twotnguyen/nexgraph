@@ -32,11 +32,17 @@ _SECURITY_LEVEL_RE = re.compile(r"""(["']?)securityLevel\1\s*:\s*(["'])[^"']*\2"
 _HTML_LABELS_TRUE_RE = re.compile(r"""(["']?)htmlLabels\1\s*:\s*true\b""")
 _HAS_SECURITY_LEVEL_RE = re.compile(r"""(["']?)securityLevel\1\s*:""")
 _HAS_HTML_LABELS_RE = re.compile(r"""(["']?)htmlLabels\1\s*:""")
+_HAS_MAX_EDGES_RE = re.compile(r"""(["']?)maxEdges\1\s*:""")
+_HAS_MAX_TEXT_SIZE_RE = re.compile(r"""(["']?)maxTextSize\1\s*:""")
+_HAS_DETERMINISTIC_IDS_RE = re.compile(r"""(["']?)deterministicIds\1\s*:""")
 _FLOWCHART_OBJ_RE = re.compile(r"""(["']?)flowchart\1\s*:\s*\{""")
 _MERMAID_CONFIG_OBJ_RE = re.compile(
     r"(mermaid\.initialize\s*\(\s*\{|(?:const|let|var)\s+mermaidConfig\s*=\s*\{)"
 )
 _MERMAID_EMPTY_INIT_RE = re.compile(r"mermaid\.initialize\s*\(\s*\)")
+
+MAX_CALLFLOW_MERMAID_EDGES = 500
+MAX_CALLFLOW_MERMAID_SOURCE_LENGTH = 50_000
 
 _COMMENT_OR_CSP_META = re.compile(
     r"""<!--[\s\S]*?(?:-->|$)|(\r?\n?[ \t]*<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy)[^>]*>)""",
@@ -68,6 +74,12 @@ def _harden_mermaid_init_directive(match: re.Match[str]) -> str:
     if not isinstance(cfg, dict):
         return match.group(0)
     cfg["securityLevel"] = "strict"
+    cfg["htmlLabels"] = False
+    cfg["deterministicIds"] = False
+    raw_edges = cfg.get("maxEdges")
+    cfg["maxEdges"] = min(raw_edges, MAX_CALLFLOW_MERMAID_EDGES) if isinstance(raw_edges, int) and raw_edges > 0 else MAX_CALLFLOW_MERMAID_EDGES
+    raw_text = cfg.get("maxTextSize")
+    cfg["maxTextSize"] = min(raw_text, MAX_CALLFLOW_MERMAID_SOURCE_LENGTH) if isinstance(raw_text, int) and raw_text > 0 else MAX_CALLFLOW_MERMAID_SOURCE_LENGTH
     flowchart = cfg.get("flowchart")
     if not isinstance(flowchart, dict):
         flowchart = {}
@@ -92,7 +104,9 @@ def _harden_mermaid_script_body(body: str) -> str:
 
     if _MERMAID_EMPTY_INIT_RE.search(body):
         body = _MERMAID_EMPTY_INIT_RE.sub(
-            "mermaid.initialize({ securityLevel: 'strict', flowchart: { htmlLabels: false } })",
+            "mermaid.initialize({ securityLevel: 'strict', htmlLabels: false, "
+            f"maxEdges: {MAX_CALLFLOW_MERMAID_EDGES}, maxTextSize: {MAX_CALLFLOW_MERMAID_SOURCE_LENGTH}, "
+            "deterministicIds: false, flowchart: { htmlLabels: false } })",
             body,
             count=1,
         )
@@ -101,11 +115,20 @@ def _harden_mermaid_script_body(body: str) -> str:
     if not _HAS_SECURITY_LEVEL_RE.search(body):
         body = _MERMAID_CONFIG_OBJ_RE.sub(r"\1 securityLevel: 'strict',", body, count=1)
 
+    if not _HAS_MAX_EDGES_RE.search(body):
+        body = _MERMAID_CONFIG_OBJ_RE.sub(rf"\1 maxEdges: {MAX_CALLFLOW_MERMAID_EDGES},", body, count=1)
+
+    if not _HAS_MAX_TEXT_SIZE_RE.search(body):
+        body = _MERMAID_CONFIG_OBJ_RE.sub(rf"\1 maxTextSize: {MAX_CALLFLOW_MERMAID_SOURCE_LENGTH},", body, count=1)
+
+    if not _HAS_DETERMINISTIC_IDS_RE.search(body):
+        body = _MERMAID_CONFIG_OBJ_RE.sub(r"\1 deterministicIds: false,", body, count=1)
+
     if not _HAS_HTML_LABELS_RE.search(body):
         if _FLOWCHART_OBJ_RE.search(body):
             body = _FLOWCHART_OBJ_RE.sub(r"\g<0> htmlLabels: false,", body, count=1)
         else:
-            body = _MERMAID_CONFIG_OBJ_RE.sub(r"\1 flowchart: { htmlLabels: false },", body, count=1)
+            body = _MERMAID_CONFIG_OBJ_RE.sub(r"\1 htmlLabels: false, flowchart: { htmlLabels: false },", body, count=1)
     return body
 
 

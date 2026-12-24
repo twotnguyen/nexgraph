@@ -4,8 +4,14 @@ from __future__ import annotations
 import subprocess
 
 from nexgraph_engine.analysis.changes.coupling import analyze_git_coupling
+from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.report.dead_code import detect_dead_code
-from nexgraph_engine.analysis.report.health import compute_health
+from nexgraph_engine.analysis.report.health import (
+    HEALTH_FORMULA_VERSION,
+    compute_function_mccabe,
+    compute_health,
+    measure_project_mccabe,
+)
 from nexgraph_engine.core.ids import file_node_id, node_id
 from nexgraph_engine.core.schema.db import open_graph_db
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
@@ -168,3 +174,135 @@ def test_report_health_and_dead_code_routes(api, copy_fixture):
     assert rd.status_code == 200
     dbody = rd.json()
     assert "items" in dbody and "total" in dbody and "filtered_out" in dbody
+
+
+def test_health_formula_version_deductions_policy_and_trend_excludes_cancelled(tmp_path):
+    (tmp_path / ".gitignore").write_text("private/\n", encoding="utf-8")
+    conn = open_graph_db(tmp_path / "graph.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("health_a08", False, project_id="00000000-0000-0000-0000-000000000029")
+        run_id = store.begin_run(files_total=4)
+        for idx, rel in enumerate(("src/a.py", "src/b.py", "src/orphan.py", "private/secret.py")):
+            store.add_file(run_id, FileRec(rel, "python", 80, 1, f"{idx}" * 64))
+            store.add_nodes([Node(file_node_id(rel), NodeKind.FILE, rel.rsplit("/", 1)[-1], rel, file=rel)])
+        store.insert_edges([
+            Edge(file_node_id("src/a.py"), file_node_id("src/b.py"), EdgeType.IMPORTS, line=1),
+            Edge(file_node_id("src/b.py"), file_node_id("src/a.py"), EdgeType.IMPORTS, line=1),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=4, files_total=4)
+        # Thêm 1 lượt bị huỷ (`huy`) trong bảng lan_lap_chi_muc
+        cancelled_run = store.begin_run(files_total=4)
+        store.set_run_state(cancelled_run, "huy")
+        store.commit()
+
+        policy = SourcePolicy(tmp_path)
+        history = [
+            {"status": "hoan_tat", "score": 90, "breakdown": {"cycles": {"score": 95}, "cohesion": {"score": 80}, "god_nodes": {"score": 100}, "orphan_modules": {"score": 100}, "dead_code": {"score": 100}}},
+            {"status": "huy", "score": 10, "breakdown": {"cycles": {"score": 10}}},
+        ]
+        res = compute_health(conn, source=policy, history=history)
+        assert res["formula_version"] == HEALTH_FORMULA_VERSION
+        assert round(100.0 - res["formula"]["total_penalty"]) == res["score"]
+        assert "src/orphan.py" in res["breakdown"]["orphan_modules"]["files"]
+        assert "private/secret.py" not in res["breakdown"]["orphan_modules"]["files"]
+        assert res["trend"]["available"] is True
+        assert res["trend"]["previous_score"] == 90
+        assert res["trend"]["delta"] == res["score"] - 90
+        assert res["trend"]["excluded_cancelled_runs"] >= 2
+
+        no_hist = compute_health(conn)
+        assert no_hist["trend"]["available"] is False
+        assert no_hist["trend"]["delta"] is None
+    finally:
+        conn.close()
+
+
+def test_mccabe_complexity_straight_vs_if_and_unsupported_returns_null(tmp_path):
+    # Python: thẳng = 1, thêm đúng 1 if = 2 (nested def không cộng vào hàm ngoài)
+    py_straight = b"def f(x):\n    return x + 1\n"
+    py_one_if = b"def f(x):\n    if x > 0:\n        return x\n    return 0\n"
+    py_nested = b"def outer(x):\n    def inner(y):\n        if y > 0:\n            return y\n        return 0\n    return inner(x)\n"
+    assert compute_function_mccabe(py_straight, "python", "a.py")[0]["complexity"] == 1
+    assert compute_function_mccabe(py_one_if, "python", "a.py")[0]["complexity"] == 2
+    outer_fns = compute_function_mccabe(py_nested, "python", "a.py")
+    assert [fn["name"] for fn in outer_fns] == ["outer", "inner"]
+    assert outer_fns[0]["complexity"] == 1
+    assert outer_fns[1]["complexity"] == 2
+
+    # TypeScript & Go & Dart: thêm đúng 1 if tăng đúng 1 đơn vị
+    ts_s = compute_function_mccabe(b"export function g(x: number) { return x; }\n", "typescript", "g.ts")
+    ts_i = compute_function_mccabe(b"export function g(x: number) { if (x > 0) return x; return 0; }\n", "typescript", "g.ts")
+    assert ts_s[0]["complexity"] == 1 and ts_i[0]["complexity"] == 2
+
+    go_s = compute_function_mccabe(b"package p\nfunc h(x int) int { return x }\n", "go", "h.go")
+    go_i = compute_function_mccabe(b"package p\nfunc h(x int) int { if x > 0 { return x }; return 0 }\n", "go", "h.go")
+    assert go_s[0]["complexity"] == 1 and go_i[0]["complexity"] == 2
+
+    dart_s = compute_function_mccabe(b"int d(int x) { return x; }\n", "dart", "d.dart")
+    dart_i = compute_function_mccabe(b"int d(int x) { if (x > 0) return x; return 0; }\n", "dart", "d.dart")
+    assert dart_s[0]["complexity"] == 1 and dart_i[0]["complexity"] == 2
+
+    # Ngôn ngữ chưa hỗ trợ trả None (null), tuyệt đối không gán 0 hay điểm tối đa
+    assert compute_function_mccabe(b"IDENTIFICATION DIVISION.\n", "cobol", "a.cbl") is None
+
+    # Kiểm tra end-to-end trong SQLite với 1 file Python đo được và 1 file COBOL chưa hỗ trợ
+    (tmp_path / "ok.py").write_bytes(py_one_if)
+    (tmp_path / "legacy.cbl").write_text("       PROCEDURE DIVISION.\n", encoding="utf-8")
+    conn = open_graph_db(tmp_path / "graph.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("mccabe", False, project_id="00000000-0000-0000-0000-000000000030")
+        run_id = store.begin_run(files_total=2)
+        store.add_file(run_id, FileRec("ok.py", "python", 50, 1, "1" * 64))
+        store.add_file(run_id, FileRec("legacy.cbl", "cobol", 30, 1, "2" * 64))
+        store.add_nodes([
+            Node(file_node_id("ok.py"), NodeKind.FILE, "ok.py", "ok.py", file="ok.py"),
+            Node(node_id("ok.py", "f", NodeKind.FUNCTION), NodeKind.FUNCTION, "f", "f", file="ok.py", line_start=1, line_end=4),
+            Node(file_node_id("legacy.cbl"), NodeKind.FILE, "legacy.cbl", "legacy.cbl", file="legacy.cbl"),
+            Node(node_id("legacy.cbl", "PROC", NodeKind.FUNCTION), NodeKind.FUNCTION, "PROC", "PROC", file="legacy.cbl", line_start=1, line_end=1),
+        ])
+        store.set_run_state(run_id, "hoan_tat", files_done=2, files_total=2)
+        store.commit()
+
+        health = compute_health(conn, root=tmp_path)
+        comp = health["complexity"]
+        assert comp["measured_symbols"] == 1
+        assert comp["unmeasured_symbols"] == 1
+        assert comp["average"] == 2.0
+        assert comp["max"] == 2
+        assert comp["per_language"]["cobol"]["supported"] is False
+        assert comp["per_language"]["cobol"]["average"] is None
+        assert comp["per_language"]["cobol"]["max"] is None
+        assert "cobol" in comp["unsupported_languages"]
+
+        # Dự án chỉ có COBOL -> average và max phải là None (null), không phải 0 hay 100
+        conn.execute("DELETE FROM tep WHERE duong_dan_tuong_doi = 'ok.py'")
+        conn.commit()
+        only_cbl = measure_project_mccabe(conn, root=tmp_path)
+        assert only_cbl["average"] is None
+        assert only_cbl["max"] is None
+        assert only_cbl["measured_symbols"] == 0
+        assert only_cbl["unmeasured_symbols"] == 1
+    finally:
+        conn.close()
+
+
+def test_health_trend_logs_warning_and_marks_history_unavailable_on_sqlite_error(tmp_path, caplog):
+    import logging
+    import sqlite3
+    from nexgraph_engine.analysis.report.health import compute_health_trend
+
+    broken_conn = sqlite3.connect(tmp_path / "broken.db")
+    try:
+        with caplog.at_level(logging.WARNING):
+            trend = compute_health_trend(85, {"cycles": {"score": 90}}, conn=broken_conn)
+        assert trend["available"] is False
+        assert trend["reason"] == "history_unavailable"
+        assert any("lan_lap_chi_muc" in rec.message for rec in caplog.records)
+    finally:
+        broken_conn.close()
+
+    no_conn_trend = compute_health_trend(85, {"cycles": {"score": 90}})
+    assert no_conn_trend["available"] is False
+    assert no_conn_trend["reason"] == "no_prior_completed_snapshot"

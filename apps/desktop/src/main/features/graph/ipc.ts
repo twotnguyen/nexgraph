@@ -1,6 +1,6 @@
 import { app, dialog } from 'electron'
 import type {
-  AffectedOptions, AnswerRating, ArchDeltaOptions, AskOptions, AstSearchOptions, CloneOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
+  AffectedOptions, AnswerRating, ArchDeltaOptions, AskOptions, AstSearchOptions, CloneOptions, ContextExcerptInput, ContextRequestOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
   MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, ReadingOrderGoal, SourceAddOptions, TopoOrderDirection,
   VerifyOptions
 } from '@nexgraph/contracts/graph-types'
@@ -152,13 +152,21 @@ function sanitizeTopoOpts(opts: unknown): { goal?: ReadingOrderGoal; flow_id?: n
   return Object.keys(out).length ? out : undefined
 }
 
-function sanitizeFlowOpts(opts: unknown): { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number } | undefined {
+function sanitizeFlowOpts(
+  opts: unknown
+): { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean } | undefined {
   if (opts === undefined || opts === null) return undefined
   if (typeof opts !== 'object' || Array.isArray(opts)) {
     throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn luồng không hợp lệ')
   }
   const raw = opts as Record<string, unknown>
-  const out: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number } = {}
+  const out: {
+    view?: 'bfs' | 'code_order'
+    include_boundaries?: boolean
+    depth?: number
+    include_guards?: boolean
+    include_effects?: boolean
+  } = {}
   if (raw.view !== undefined && raw.view !== null) {
     if (raw.view !== 'bfs' && raw.view !== 'code_order') {
       throw new EngineApiError(400, 'bad_param', 'Chế độ xem luồng phải là bfs hoặc code_order')
@@ -176,6 +184,230 @@ function sanitizeFlowOpts(opts: unknown): { view?: 'bfs' | 'code_order'; include
       throw new EngineApiError(400, 'bad_param', 'Độ sâu luồng không hợp lệ')
     }
     out.depth = raw.depth
+  }
+  if (raw.include_guards !== undefined && raw.include_guards !== null) {
+    if (typeof raw.include_guards !== 'boolean') {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn include_guards không hợp lệ')
+    }
+    out.include_guards = raw.include_guards
+  }
+  if (raw.include_effects !== undefined && raw.include_effects !== null) {
+    if (typeof raw.include_effects !== 'boolean') {
+      throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn include_effects không hợp lệ')
+    }
+    out.include_effects = raw.include_effects
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeSectionsOpt(raw: unknown): string[] | string | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return trimmed || undefined
+  }
+  if (Array.isArray(raw)) {
+    const list = raw
+      .filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 64)
+      .map((x) => x.trim())
+    return list.length ? list : undefined
+  }
+  throw new EngineApiError(400, 'bad_param', 'Tham số sections không hợp lệ')
+}
+
+function sanitizeStatsOpts(opts: unknown): { sections?: string[] | string } | undefined {
+  if (opts === undefined || opts === null) return undefined
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn stats không hợp lệ')
+  }
+  const sections = sanitizeSectionsOpt((opts as Record<string, unknown>).sections)
+  return sections !== undefined ? { sections } : undefined
+}
+
+function sanitizeNodeOpts(
+  opts: unknown
+): { sections?: string[] | string; anchor?: string; readingLevel?: 'plain' | 'technical' } | undefined {
+  if (opts === undefined || opts === null) return undefined
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn get_node không hợp lệ')
+  }
+  const raw = opts as Record<string, unknown>
+  const out: { sections?: string[] | string; anchor?: string; readingLevel?: 'plain' | 'technical' } = {}
+  const sections = sanitizeSectionsOpt(raw.sections)
+  if (sections !== undefined) out.sections = sections
+  if (raw.anchor !== undefined && raw.anchor !== null) {
+    out.anchor = assertNonEmptyString(raw.anchor, 'Neo nút')
+  }
+  if (raw.readingLevel !== undefined && raw.readingLevel !== null) {
+    if (raw.readingLevel !== 'plain' && raw.readingLevel !== 'technical') {
+      throw new EngineApiError(400, 'bad_param', 'readingLevel phải là plain hoặc technical')
+    }
+    out.readingLevel = raw.readingLevel
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeImplementationOpts(opts: unknown): { node: string; line?: number; argCount?: number } {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Thiếu thông tin truy vấn implementations')
+  }
+  const raw = opts as Record<string, unknown>
+  const node = assertNonEmptyString(raw.node, 'Mã nút')
+  const out: { node: string; line?: number; argCount?: number } = { node }
+  if (raw.line !== undefined && raw.line !== null) {
+    if (typeof raw.line !== 'number' || !Number.isSafeInteger(raw.line) || raw.line < 1) {
+      throw new EngineApiError(400, 'bad_param', 'Số dòng không hợp lệ')
+    }
+    out.line = raw.line
+  }
+  if (raw.argCount !== undefined && raw.argCount !== null) {
+    if (typeof raw.argCount !== 'number' || !Number.isSafeInteger(raw.argCount) || raw.argCount < 0) {
+      throw new EngineApiError(400, 'bad_param', 'Số tham số không hợp lệ')
+    }
+    out.argCount = raw.argCount
+  }
+  return out
+}
+
+function sanitizeSemanticTwinOpts(opts: unknown): { nodeId?: string; file?: string } {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Thiếu nodeId hoặc file cho Semantic Twin')
+  }
+  const raw = opts as Record<string, unknown>
+  const nodeId = typeof raw.nodeId === 'string' && raw.nodeId.trim() ? raw.nodeId.trim() : undefined
+  const file = typeof raw.file === 'string' && raw.file.trim() ? raw.file.trim() : undefined
+  if (Boolean(nodeId) === Boolean(file) || nodeId?.includes('\0') || file?.includes('\0')) {
+    throw new EngineApiError(400, 'bad_param', 'Phải cung cấp đúng một trong hai: nodeId hoặc file')
+  }
+  return nodeId ? { nodeId } : { file }
+}
+
+function sanitizeSymbolProfileOpts(
+  opts: unknown
+): { nodeId?: string; label?: string; file?: string; kind?: string; anchor?: string; readingLevel?: 'plain' | 'technical' } {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Thiếu tham số symbol profile')
+  }
+  const raw = opts as Record<string, unknown>
+  const out: { nodeId?: string; label?: string; file?: string; kind?: string; anchor?: string; readingLevel?: 'plain' | 'technical' } = {}
+  if (raw.nodeId !== undefined && raw.nodeId !== null) out.nodeId = assertNonEmptyString(raw.nodeId, 'nodeId')
+  if (raw.label !== undefined && raw.label !== null) out.label = assertNonEmptyString(raw.label, 'label', 256)
+  if (raw.file !== undefined && raw.file !== null) out.file = assertNonEmptyString(raw.file, 'file', 2048)
+  if (raw.kind !== undefined && raw.kind !== null) out.kind = assertNonEmptyString(raw.kind, 'kind', 64)
+  if (raw.anchor !== undefined && raw.anchor !== null) out.anchor = assertNonEmptyString(raw.anchor, 'anchor')
+  if (raw.readingLevel !== undefined && raw.readingLevel !== null) {
+    if (raw.readingLevel !== 'plain' && raw.readingLevel !== 'technical') {
+      throw new EngineApiError(400, 'bad_param', 'readingLevel không hợp lệ')
+    }
+    out.readingLevel = raw.readingLevel
+  }
+  if (!out.nodeId && !out.label && !out.anchor) {
+    throw new EngineApiError(400, 'bad_param', 'Cần nodeId, anchor hoặc label cho symbol profile')
+  }
+  return out
+}
+
+function sanitizeOutlineOpts(opts: unknown): { offset?: number; limit?: number } | undefined {
+  if (opts === undefined || opts === null) return undefined
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn outline không hợp lệ')
+  }
+  const raw = opts as Record<string, unknown>
+  const out: { offset?: number; limit?: number } = {}
+  if (raw.offset !== undefined && raw.offset !== null) {
+    if (typeof raw.offset !== 'number' || !Number.isSafeInteger(raw.offset) || raw.offset < 0) {
+      throw new EngineApiError(400, 'bad_param', 'offset outline không hợp lệ')
+    }
+    out.offset = raw.offset
+  }
+  if (raw.limit !== undefined && raw.limit !== null) {
+    if (typeof raw.limit !== 'number' || !Number.isSafeInteger(raw.limit) || raw.limit < 1 || raw.limit > 1000) {
+      throw new EngineApiError(400, 'bad_param', 'limit outline không hợp lệ')
+    }
+    out.limit = raw.limit
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeFileGrepOpts(
+  opts: unknown
+): { pattern: string; path?: string; include?: string; literal?: boolean; caseSensitive?: boolean; limit?: number; enclosing?: boolean } {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Thiếu tham số grep')
+  }
+  const raw = opts as Record<string, unknown>
+  const out: { pattern: string; path?: string; include?: string; literal?: boolean; caseSensitive?: boolean; limit?: number; enclosing?: boolean } = {
+    pattern: assertNonEmptyString(raw.pattern, 'pattern', 500)
+  }
+  if (raw.path !== undefined && raw.path !== null) out.path = assertNonEmptyString(raw.path, 'path', 2048)
+  if (raw.include !== undefined && raw.include !== null) out.include = assertNonEmptyString(raw.include, 'include', 256)
+  if (typeof raw.literal === 'boolean') out.literal = raw.literal
+  if (typeof raw.caseSensitive === 'boolean') out.caseSensitive = raw.caseSensitive
+  if (typeof raw.enclosing === 'boolean') out.enclosing = raw.enclosing
+  if (raw.limit !== undefined && raw.limit !== null) {
+    if (typeof raw.limit !== 'number' || !Number.isSafeInteger(raw.limit) || raw.limit < 1 || raw.limit > 500) {
+      throw new EngineApiError(400, 'bad_param', 'limit grep không hợp lệ')
+    }
+    out.limit = raw.limit
+  }
+  return out
+}
+
+function sanitizeContextOpts(opts: unknown): ContextRequestOptions | undefined {
+  if (opts === undefined || opts === null) return undefined
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn ngữ cảnh không hợp lệ')
+  }
+  const raw = opts as Record<string, unknown>
+  const out: ContextRequestOptions = {}
+  const sections = sanitizeSectionsOpt(raw.sections)
+  if (sections !== undefined) out.sections = sections
+  if (raw.excerpts !== undefined && raw.excerpts !== null) {
+    if (!Array.isArray(raw.excerpts) || raw.excerpts.length > 200) {
+      throw new EngineApiError(400, 'bad_param', 'Danh sách excerpts không hợp lệ')
+    }
+    const items: ContextExcerptInput[] = []
+    for (const item of raw.excerpts) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new EngineApiError(400, 'bad_param', 'Phần tử excerpt không hợp lệ')
+      }
+      const rec = item as Record<string, unknown>
+      const file = assertNonEmptyString(rec.file, 'excerpt.file', 2048)
+      const cleaned: ContextExcerptInput = { file }
+      if (typeof rec.id === 'string' && rec.id.trim()) cleaned.id = rec.id.trim()
+      if (typeof rec.anchor_id === 'string' && rec.anchor_id.trim()) cleaned.anchor_id = rec.anchor_id.trim()
+      if (typeof rec.revision === 'string' && rec.revision.trim()) cleaned.revision = rec.revision.trim()
+      if (typeof rec.label === 'string' && rec.label.trim()) cleaned.label = rec.label.trim()
+      for (const k of ['start_line', 'end_line', 'start', 'end', 'line', 'focus_line'] as const) {
+        const val = rec[k]
+        if (val !== undefined && val !== null) {
+          if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 1) {
+            throw new EngineApiError(400, 'bad_param', `excerpt.${k} không hợp lệ`)
+          }
+          cleaned[k] = val
+        }
+      }
+      items.push(cleaned)
+    }
+    out.excerpts = items
+  }
+  if (raw.offset !== undefined && raw.offset !== null) {
+    if (typeof raw.offset !== 'number' || !Number.isSafeInteger(raw.offset) || raw.offset < 0) {
+      throw new EngineApiError(400, 'bad_param', 'offset không hợp lệ')
+    }
+    out.offset = raw.offset
+  }
+  if (raw.byteBudget !== undefined && raw.byteBudget !== null) {
+    if (typeof raw.byteBudget !== 'number' || !Number.isSafeInteger(raw.byteBudget) || raw.byteBudget < 100 || raw.byteBudget > 1_000_000) {
+      throw new EngineApiError(400, 'bad_param', 'byteBudget không hợp lệ')
+    }
+    out.byteBudget = raw.byteBudget
+  }
+  if (raw.mode !== undefined && raw.mode !== null) {
+    if (raw.mode !== 'keyword' && raw.mode !== 'semantic' && raw.mode !== 'hybrid') {
+      throw new EngineApiError(400, 'bad_param', 'mode tìm kiếm không hợp lệ')
+    }
+    out.mode = raw.mode
   }
   return Object.keys(out).length ? out : undefined
 }
@@ -270,9 +502,18 @@ function sanitizeVerifyFiles(files: unknown): string[] | undefined {
 /** Truy vấn đồ thị qua engine, cùng nguồn ngoài (W6), bộ nhớ làm việc (W10), graph chung (W8), pull request (W7) và Verification 4 lớp (2D). */
 export function registerGraphIpc(ctx: IpcContext): void {
   const { on, onFrom, onTrusted, api, getWindow } = ctx
-  on('graph:stats', (pid: string) => api().stats(pid))
+  on('graph:stats', (pid: string, opts?: unknown) => {
+    const safeOpts = sanitizeStatsOpts(opts)
+    return safeOpts ? api().stats(assertProjectId(pid), safeOpts) : api().stats(pid)
+  })
   on('graph:neighbors', (pid: string, q: NeighborQuery) => api().neighbors(pid, q))
-  on('graph:node', (pid: string, id: string) => api().getNode(pid, id))
+  on('graph:node', (pid: string, id: string, opts?: unknown) => {
+    const safeOpts = sanitizeNodeOpts(opts)
+    return safeOpts ? api().getNode(assertProjectId(pid), id, safeOpts) : api().getNode(pid, id)
+  })
+  on('graph:implementations', (pid: string, opts: unknown) =>
+    api().implementations(assertProjectId(pid), sanitizeImplementationOpts(opts)))
+  on('graph:scip', (pid: string) => api().scipStats(assertProjectId(pid)))
   on('graph:code', (pid: string, file: string, start?: number, end?: number) => api().code(pid, file, start, end))
   on('graph:search', (pid: string, q: string, opts?: { kinds?: string[]; limit?: number }) => api().search(pid, q, opts))
   on('graph:architecture', (pid: string, parent?: string) => api().architecture(pid, parent))
@@ -316,9 +557,20 @@ export function registerGraphIpc(ctx: IpcContext): void {
     }
     return api().flow(pid, flowId, sanitizeFlowOpts(opts))
   })
+  on('graph:semantic-twin', (pid: string, opts: unknown) =>
+    api().semanticTwin(assertProjectId(pid), sanitizeSemanticTwinOpts(opts)))
+  on('graph:symbol-profile', (pid: string, opts: unknown) =>
+    api().symbolProfile(assertProjectId(pid), sanitizeSymbolProfileOpts(opts)))
+  on('graph:file-outline', (pid: string, path: unknown, opts?: unknown) =>
+    api().fileOutline(assertProjectId(pid), assertNonEmptyString(path, 'path', 2048), sanitizeOutlineOpts(opts)))
+  on('graph:file-grep', (pid: string, opts: unknown) =>
+    api().fileGrep(assertProjectId(pid), sanitizeFileGrepOpts(opts)))
   on('graph:tour', (pid: string, lang?: 'vi' | 'en') => api().tour(pid, lang))
   on('graph:locate', (pid: string, file: string, line: number) => api().locate(pid, file, line))
-  on('graph:context', (pid: string, q: string, budget?: number) => api().context(pid, q, budget))
+  on('graph:context', (pid: string, q: string, budget?: number, opts?: unknown) => {
+    const safeOpts = sanitizeContextOpts(opts)
+    return safeOpts ? api().context(assertProjectId(pid), q, budget, safeOpts) : api().context(pid, q, budget)
+  })
   on('graph:map', (pid: string, o?: { parent?: string; detail?: number }) => api().map(pid, o))
   on('graph:cycles', (pid: string, limit?: number) => api().cycles(pid, limit))
   on('graph:topo-order', (pid: string, order: TopoOrderDirection, limit?: number, opts?: unknown) => {

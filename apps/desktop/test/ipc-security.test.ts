@@ -486,4 +486,51 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
     expect(await invokeAs(appEvent, 'agent:preview-context', 'nope', [])).toMatchObject({ ok: false, error: { code: 'unknown_project' } })
     expect(await invokeAs(appEvent, 'agent:preview-context', 'p1', { notAnArray: true })).toMatchObject({ ok: false, error: { code: 'bad_param' } })
   })
+
+  it('M2.1-int: kiểm tra biên IPC và validateDiagram cho Wave 1', async () => {
+    expect(await invokeAs({}, 'graph-pages:validate-diagram', 'p1', { source: 'flowchart TD\nA-->B' }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'graph-pages:validate-diagram', 'nope', { source: 'flowchart TD\nA-->B' }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'graph-pages:validate-diagram', 'p1', null))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+
+    const validDiagram = await invokeAs(appEvent, 'graph-pages:validate-diagram', 'p1', {
+      source: 'flowchart TD\nA[Start] --> B[End]'
+    })
+    expect(validDiagram).toMatchObject({ ok: true, data: { valid: true, edgeCount: 1 } })
+
+    const badDiagram = await invokeAs(appEvent, 'graph-pages:validate-diagram', 'p1', {
+      source: 'flowchart TD\nA --> B\nclick A "https://evil.example/x"'
+    })
+    expect(badDiagram).toMatchObject({ ok: true, data: { valid: false, line: 3 } })
+
+    expect(await invokeAs(appEvent, 'graph:semantic-twin', 'p1', {})).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:semantic-twin', 'p1', { nodeId: 'a', file: 'b.ts' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:implementations', 'p1', {})).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:symbol-profile', 'p1', {})).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:file-outline', 'p1', '')).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:file-grep', 'p1', {})).toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', { precisionMode: 'scip', existingScipPath: '../outside.scip' }))
+      .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', { precisionMode: 'scip', existingScipPath: join(root2, 'index.scip') }))
+      .toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', { precisionMode: 'scip', existingScipPath: '.env' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', { precisionMode: 'scip', existingScipPath: join(root, '.env') }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', { precisionMode: 'scip', existingScipPath: '.git/index.scip' }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', { precisionMode: 'scip', existingScipPath: join(root, '.git', 'index.scip') }))
+      .toMatchObject({ ok: false, error: { code: 'protected_path' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', {
+      precisionMode: 'scip',
+      sources: { scipFiles: ['../outside.scip'] }
+    })).toMatchObject({ ok: false, error: { code: 'outside_project' } })
+    expect(await invokeAs(appEvent, 'index:start', 'p1', {
+      precisionMode: 'scip',
+      sources: { scipFiles: ['.git/index.scip'] }
+    })).toMatchObject({ ok: false, error: { code: 'protected_path' } })
+  })
 })

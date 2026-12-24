@@ -93,3 +93,154 @@ def test_project_without_calls_has_no_flows(tmp_path, index_project):
     (tmp_path / "a.py").write_text("X = 1\n")
     store, r, _ = index_project(tmp_path)
     assert r.state == "hoan_tat" and flows(store) == {}
+
+
+def test_trace_flow_include_guards_and_effects(tmp_path, index_project):
+    from nexgraph_engine.analysis.flows.query import trace_flow_data
+
+    (tmp_path / "actions.ts").write_text(
+        "export function enroll() { return 1; }\n"
+        "export function extend() { return 2; }\n"
+        "export async function sendMail() { return 3; }\n"
+        "export async function updateDb() { return 4; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "payment.ts").write_text(
+        "import { enroll, extend, sendMail, updateDb } from './actions';\n"
+        "/** Xác nhận thanh toán khóa học */\n"
+        "export async function confirmPayment(paid: boolean, course: boolean, vip: boolean) {\n"
+        "  if (paid) return;\n"
+        "  if (course) enroll();\n"
+        "  if (vip) extend();\n"
+        "  await Promise.all([sendMail(), updateDb()]);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    store, res, _ = index_project(tmp_path)
+    assert res.state == "hoan_tat"
+
+    traced = trace_flow_data(
+        store,
+        entry="payment.ts::confirmPayment#function",
+        root=tmp_path,
+        view="code_order",
+        include_guards=True,
+        include_effects=True,
+    )
+    by_target = {
+        s["node"]["label"].removesuffix("()"): s
+        for s in traced["steps"]
+        if s["caller"] is not None
+    }
+    assert by_target["enroll"]["guard_expression"] == "!paid && course"
+    assert by_target["extend"]["guard_expression"] == "!paid && vip"
+    assert "!course" not in (by_target["extend"]["guard_expression"] or "")
+    assert len(traced["parallel_groups"]) == 1
+    pg = traced["parallel_groups"][0]
+    assert pg["kind"] == "Promise.all"
+    assert pg["ordered"] is False
+    assert {m["label"].removesuffix("()") for m in pg["members"]} == {"sendMail", "updateDb"}
+    assert any(e["category"] == "db" and e["label"].removesuffix("()") == "enroll" for e in traced["effects"])
+    assert any(e["category"] == "event" and e["label"].removesuffix("()") == "sendMail" for e in traced["effects"])
+
+
+def test_trace_flow_ast_parse_error_keeps_code_order_with_missing_reason(tmp_path, index_project):
+    from nexgraph_engine.analysis.flows.query import trace_flow_data
+
+    (tmp_path / "helper.ts").write_text("export function work() { return 1; }\n", encoding="utf-8")
+    (tmp_path / "broken.ts").write_text(
+        "import { work } from './helper';\n"
+        "export function mainFlow() {\n"
+        "  work();\n"
+        "  const broken = ;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    store, res, _ = index_project(tmp_path)
+    assert res.state == "hoan_tat"
+
+    traced = trace_flow_data(
+        store,
+        entry="broken.ts::mainFlow#function",
+        root=tmp_path,
+        view="code_order",
+        include_guards=True,
+    )
+    assert traced["view"] == "code_order"
+    assert len(traced["call_sites"]) >= 1
+    assert any(m["reason"] == "ast_parse_error" for m in traced["missing_reasons"])
+
+
+def test_semantic_twin_deterministic_and_separates_ai_summary(tmp_path, index_project):
+    import pytest
+    from nexgraph_engine.analysis.flows.twin import build_file_semantic_twin, build_semantic_twin
+    from nexgraph_engine.analysis.policy import SourcePolicy
+    from nexgraph_engine.core.errors import ApiError
+
+    (tmp_path / "service.py").write_text(
+        "def enroll():\n"
+        "    return 1\n\n"
+        "def extend():\n"
+        "    return 2\n\n"
+        "def confirm_payment(paid: bool, course: bool, vip: bool):\n"
+        '    """Xác nhận thanh toán và cấp quyền học."""\n'
+        "    if paid:\n"
+        "        return\n"
+        "    if course:\n"
+        "        enroll()\n"
+        "    if vip:\n"
+        "        extend()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "caller.py").write_text(
+        "from service import confirm_payment\n"
+        "def checkout():\n"
+        "    return confirm_payment(False, True, True)\n",
+        encoding="utf-8",
+    )
+    store, res, _ = index_project(tmp_path)
+    assert res.state == "hoan_tat"
+
+    twin_plain = build_semantic_twin(store, "service.py::confirm_payment#function", root=tmp_path)
+    assert twin_plain["provenance"] == "deterministic"
+    assert twin_plain["stale"] is False
+    assert twin_plain["deterministic"]["docstring"] == "Xác nhận thanh toán và cấp quyền học."
+    assert "caller.py::checkout#function" in twin_plain["deterministic"]["caller_ids"]
+    blocks = twin_plain["deterministic"]["blocks"]
+    assert len(blocks) == 3
+    assert blocks[1]["guard_expression"] == "!paid && course"
+    assert blocks[2]["guard_expression"] == "!paid && vip"
+    assert twin_plain["ai_summary"]["present"] is False
+    assert twin_plain["ai_summary"]["provenance"] == "nex_optional"
+    assert twin_plain["ai_summary"]["text"] is None
+
+    twin_with_ai = build_semantic_twin(
+        store,
+        "service.py::confirm_payment#function",
+        root=tmp_path,
+        nex_summary={"text": "Nex tóm tắt bổ sung.", "model": "test-model"},
+    )
+    assert twin_with_ai["ai_summary"]["present"] is True
+    assert twin_with_ai["ai_summary"]["text"] == "Nex tóm tắt bổ sung."
+    assert "Nex tóm tắt bổ sung" not in twin_with_ai["deterministic"]["summary"]
+    assert all("Nex tóm tắt bổ sung" not in b["summary"] for b in twin_with_ai["deterministic"]["blocks"])
+
+    file_twin = build_file_semantic_twin(store, "service.py", root=tmp_path)
+    assert file_twin["file"] == "service.py"
+    assert file_twin["stale"] is False
+    assert len(file_twin["blocks"]) >= 3
+
+    # SourcePolicy chặn tệp bị loại trừ
+    policy = SourcePolicy(tmp_path, ["service.py"])
+    with pytest.raises(ApiError) as exc_info:
+        build_semantic_twin(store, "service.py::confirm_payment#function", root=tmp_path, source=policy)
+    assert exc_info.value.status == 403
+
+    # Đổi file trên đĩa -> phát hiện lệch revision
+    (tmp_path / "service.py").write_text(
+        (tmp_path / "service.py").read_text(encoding="utf-8") + "\n# dirty edit\n",
+        encoding="utf-8",
+    )
+    stale_twin = build_semantic_twin(store, "service.py::confirm_payment#function", root=tmp_path)
+    assert stale_twin["stale"] is True
+    assert stale_twin["missing_reason"] == "revision_mismatch"

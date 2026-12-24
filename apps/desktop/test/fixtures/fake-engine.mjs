@@ -78,7 +78,10 @@ if (mode === 'never-ready') {
       '/v1/projects/p1/communities', '/v1/projects/p1/export', '/v1/projects/p1/export/push',
       '/v1/projects/p1/semantic-search', '/v1/projects/p1/semantic-search/index', '/v1/projects/p1/semantic-search/index/cancel',
       '/v1/projects/p1/semantic-search/download', '/v1/projects/p1/semantic-search/download/cancel',
-      '/v1/projects/p%201/flows', '/v1/projects/p1/flows', '/v1/projects/p1/flows/7', '/v1/projects/p1/map', '/v1/projects/p1/cycles',
+      '/v1/projects/p%201/flows', '/v1/projects/p1/flows', '/v1/projects/p1/flows/7', '/v1/projects/p1/flows/twin',
+      '/v1/projects/p1/implementations', '/v1/projects/p1/scip', '/v1/projects/p1/symbol-profile',
+      '/v1/projects/p1/files/read', '/v1/projects/p1/files/grep', '/v1/projects/p1/context',
+      '/v1/projects/p1/map', '/v1/projects/p1/cycles',
       '/v1/projects/p1/topo', '/v1/projects/p1/overview', '/v1/projects/p1/architecture/edge-evidence',
       '/v1/projects/p1/database/dfd', '/v1/projects/p%201/database/dfd']
     if (ECHO.includes(url.pathname)) {
@@ -118,7 +121,13 @@ if (mode === 'never-ready') {
     }
     if (url.pathname === '/v1/projects/p1/scan') {
       return json(200, { files: 12345, by_language: { dart: 12000 }, large: true, threshold: 5000,
-        top_dirs: [{ path: 'lib', files: 9000 }, { path: 'lib/Đồ án', files: 3000 }] })
+        top_dirs: [{ path: 'lib', files: 9000 }, { path: 'lib/Đồ án', files: 3000 }],
+        query: Object.fromEntries(url.searchParams),
+        queryAll: {
+          exclude: url.searchParams.getAll('exclude'),
+          policy_exclude: url.searchParams.getAll('policy_exclude'),
+          include_globs: url.searchParams.getAll('include_globs')
+        } })
     }
     if (url.pathname === '/v1/projects/p1/refresh' && req.method === 'POST') {
       refreshCount += 1
@@ -137,8 +146,12 @@ if (mode === 'never-ready') {
       if (id === 'nope') return json(404, { error: { code: 'unknown_node', message: 'Không có nút nope' } })
       return json(200, { nodes: [node(id), node('b')], edges: [], truncated: false, query: Object.fromEntries(url.searchParams) })
     }
-    if (url.pathname.startsWith('/v1/projects/p1/nodes/')) return json(200, node(decodeURIComponent(url.pathname.slice('/v1/projects/p1/nodes/'.length))))
-    if (url.pathname === '/v1/projects/p1/stats') return json(200, { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 })
+    if (url.pathname.startsWith('/v1/projects/p1/nodes/')) {
+      return json(200, { ...node(decodeURIComponent(url.pathname.slice('/v1/projects/p1/nodes/'.length))), query: Object.fromEntries(url.searchParams) })
+    }
+    if (url.pathname === '/v1/projects/p1/stats') {
+      return json(200, { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0, query: Object.fromEntries(url.searchParams) })
+    }
     if (url.pathname === '/v1/projects/p1/study') {
       return json(200, {
         project_id: 'p1',

@@ -1078,6 +1078,8 @@ describe('WorkspaceScreen: multibuffer', () => {
     const pane = screen.getByRole('tabpanel', { name: 'Dấu trang' })
     const marks = must(within(pane).getByLabelText('lib/a.dart:1-4').closest<HTMLElement>('.multi-buffer'))
     expect(within(marks).getByLabelText('lib/b.dart:3-7')).toBeInTheDocument()
+    // G012: dùng mergeExcerpts giữ lại neo gốc (Mở neo ...)
+    expect(within(marks).getByRole('button', { name: /Mở neo lib\/a\.dart:1-4/ })).toBeInTheDocument()
     expect(await within(marks).findAllByLabelText('editor')).toHaveLength(2)
   })
 })
@@ -1837,5 +1839,62 @@ describe('WorkspaceScreen: M0 main tab preferences & overflow menu', () => {
       result.current.highlightFromChat([nSubgraph], [], null)
     })
     expect(result.current.overlay?.nodes.map((n) => n.id)).toEqual(['sub1'])
+  })
+
+  it('G011 & G012: nối source CST xuống OutlinePanel và truyền props Semantic Twin xuống SplitEditor', async () => {
+    const semanticTwin = vi.fn(async () => ({
+      file: 'lib/a.dart',
+      revision: 'rev-1',
+      stale: false,
+      provenance: 'deterministic' as const,
+      twins: [
+        {
+          node_id: 'lib/a.dart::run#function',
+          label: 'run',
+          file: 'lib/a.dart',
+          revision: 'rev-1',
+          stale: false,
+          provenance: 'deterministic' as const,
+          deterministic: {
+            summary: 'Chạy luồng chính',
+            blocks: [
+              { id: 'twin:1', index: 1, kind: 'call', file: 'lib/a.dart', line_start: 2, line_end: 4, summary: 'Gọi helper()' }
+            ]
+          }
+        }
+      ],
+      blocks: [
+        { id: 'twin:1', index: 1, kind: 'call', file: 'lib/a.dart', line_start: 2, line_end: 4, summary: 'Gọi helper()' }
+      ]
+    }))
+    installNexgraph({
+      fs: {
+        list: vi.fn(async () => ({ entries: [{ path: 'lib/a.dart', name: 'a.dart', kind: 'file' as const }], truncated: false })),
+        read: vi.fn(async () => ({ text: 'class Service {\n  void run() {}\n}', eol: '\n' as const, bom: false, mtimeMs: 1, version: 'v1', readOnly: false }))
+      },
+      graph: { semanticTwin }
+    })
+
+    render(<div style={{ width: 1000, height: 700 }}><WorkspaceScreen project={project()} /></div>)
+    await userEvent.dblClick(await screen.findByRole('treeitem', { name: 'a.dart' }))
+    const editorBox = await screen.findByLabelText('editor')
+
+    // G012: OutlinePanel nhận source='cst' khi fallback CST (không có LSP)
+    await userEvent.click(screen.getByRole('button', { name: 'Ký hiệu tệp' }))
+    const outlinePanel = await screen.findByRole('complementary', { name: 'Ký hiệu tệp' })
+    expect(within(outlinePanel).getByText('CST')).toBeInTheDocument()
+
+    // G011: chia đôi mở SplitEditor với isDirty + onRevealRange truyền từ WorkspaceMainViews
+    act(() => { expect(runCommand('editor.split_right')).toBe(true) })
+    await waitFor(() => expect(semanticTwin).toHaveBeenCalledWith('p1', { file: 'lib/a.dart' }))
+
+    // Sửa bộ đệm làm isDirty=true -> SplitEditor chuyển data-sync-state="frozen"
+    fireEvent.input(editorBox, { target: { value: 'class Service {\n  void run() { return }\n}' } })
+    const sidePane = must(document.querySelector<HTMLElement>('.editor-side[data-mirror-file="lib/a.dart"]'))
+    expect(sidePane).toHaveAttribute('data-sync-state', 'frozen')
+
+    // Chuyển sang tab Giải mã thấy banner đóng băng từ isDirty
+    await userEvent.click(within(sidePane).getByRole('tab', { name: 'Giải mã' }))
+    expect(within(sidePane).getByTestId('twin-sync-frozen')).toBeInTheDocument()
   })
 })

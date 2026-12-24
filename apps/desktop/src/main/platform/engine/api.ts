@@ -1,11 +1,11 @@
 import type {
   AffectedOptions, AffectedResult, IndexOptions,
   ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
-  DeadCodeReport, EdgeEvidenceDetail, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
-  ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImportCycles, PathsOptions, ProjectMap,
+  ContextRequestOptions, DeadCodeReport, EdgeEvidenceDetail, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImplementationsResult, ImportCycles, PathsOptions, ProjectMap,
   DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, Job, NodeExplain,
-  NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, SearchHit,
-  SourceAddOptions, SourceItem, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
+  NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
+  SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
   AstSearchOptions, AstSearchResult, NarrativeResult, NarrativeTarget, TopoOrderDirection, TopoOrderResult,
   VerificationReport, VerifyLspDiagnostic
 } from '@nexgraph/contracts/graph-types'
@@ -220,6 +220,8 @@ export class EngineApi {
     const s = o?.sources
     const body = {
       ...(o?.subdir ? { subdir: o.subdir } : {}), ...(o?.exclude?.length ? { exclude: o.exclude } : {}),
+      ...(o?.includeGlobs?.length ? { include_globs: o.includeGlobs } : {}),
+      ...(o?.scopeSnapshot ? { scope_snapshot: o.scopeSnapshot } : {}),
       // Không gửi cờ = engine giữ tuỳ chọn lần trước; false là tắt tường minh.
       ...(o?.includeDocs !== undefined ? { include_docs: o.includeDocs } : {}),
       ...(o?.includeMedia !== undefined ? { include_media: o.includeMedia } : {}),
@@ -235,8 +237,18 @@ export class EngineApi {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/index`, Object.keys(body).length ? body : undefined,
       AbortSignal.timeout(15_000))
   }
-  scan(pid: string): Promise<ScanInfo> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/scan`, undefined, AbortSignal.timeout(20_000))
+  scan(pid: string, o?: ScanOptions): Promise<ScanInfo> {
+    const p = new URLSearchParams()
+    if (o?.subdir?.trim()) p.set('subdir', o.subdir.trim())
+    for (const item of o?.exclude ?? []) if (item.trim()) p.append('exclude', item.trim())
+    for (const item of o?.policyExclude ?? []) if (item.trim()) p.append('policy_exclude', item.trim())
+    for (const item of o?.includeGlobs ?? []) if (item.trim()) p.append('include_globs', item.trim())
+    if (o?.includeDocs !== undefined) p.set('include_docs', String(Boolean(o.includeDocs)))
+    if (o?.includeMedia !== undefined) p.set('include_media', String(Boolean(o.includeMedia)))
+    if (o?.includeConfig !== undefined) p.set('include_config', String(Boolean(o.includeConfig)))
+    if (o?.includeImages !== undefined) p.set('include_images', String(Boolean(o.includeImages)))
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/scan${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(20_000))
   }
   async aiSourceExcludes(pid: string): Promise<string[]> {
     try {
@@ -375,15 +387,39 @@ export class EngineApi {
   cancelJob(id: string): Promise<{ cancelled: boolean }> {
     return this.request('DELETE', `/v1/jobs/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5_000))
   }
-  stats(pid: string): Promise<GraphStats> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/stats`, undefined, AbortSignal.timeout(20_000))
+  stats(pid: string, o?: { sections?: string[] | string }): Promise<GraphStats> {
+    const p = new URLSearchParams()
+    const rawSections = Array.isArray(o?.sections) ? o.sections.join(',') : o?.sections
+    if (rawSections?.trim()) p.set('sections', rawSections.trim())
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/stats${qs ? `?${qs}` : ''}`, undefined, AbortSignal.timeout(20_000))
   }
-  getNode(pid: string, id: string): Promise<GraphNodeDetail> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/nodes/${encodeURIComponent(id)}`)
+  getNode(
+    pid: string,
+    id: string,
+    o?: { sections?: string[] | string; anchor?: string; readingLevel?: 'plain' | 'technical' }
+  ): Promise<GraphNodeDetail> {
+    const p = new URLSearchParams()
+    const rawSections = Array.isArray(o?.sections) ? o.sections.join(',') : o?.sections
+    if (rawSections?.trim()) p.set('sections', rawSections.trim())
+    if (o?.anchor?.trim()) p.set('anchor', o.anchor.trim())
+    if (o?.readingLevel) p.set('reading_level', o.readingLevel)
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/nodes/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`)
+  }
+  implementations(pid: string, o: { node: string; line?: number; argCount?: number }): Promise<ImplementationsResult> {
+    const p = new URLSearchParams({ node: o.node })
+    if (o.line !== undefined) p.set('line', String(o.line))
+    if (o.argCount !== undefined) p.set('arg_count', String(o.argCount))
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/implementations?${p}`)
+  }
+  scipStats(pid: string): Promise<ScipStatsResult> {
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/scip`, undefined, AbortSignal.timeout(15_000))
   }
   neighbors(pid: string, q: NeighborQuery): Promise<Neighborhood> {
     const p = new URLSearchParams({ node: q.node })
     if (q.types?.length) p.set('types', q.types.join(','))
+    if (q.relations?.length) p.set('relations', q.relations.join(','))
     if (q.direction) p.set('direction', q.direction)
     if (q.depth !== undefined) p.set('depth', String(q.depth))
     if (q.limit !== undefined) p.set('limit', String(q.limit))
@@ -483,7 +519,7 @@ export class EngineApi {
   async flow(
     pid: string,
     flowId: number,
-    opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number }
+    opts?: { view?: 'bfs' | 'code_order'; include_boundaries?: boolean; depth?: number; include_guards?: boolean; include_effects?: boolean }
   ): Promise<FlowDetail> {
     if (typeof flowId !== 'number' || !Number.isSafeInteger(flowId) || flowId < 1) {
       throw new EngineApiError(400, 'bad_param', 'flow_id không hợp lệ')
@@ -492,8 +528,53 @@ export class EngineApi {
     if (opts?.view) params.set('view', opts.view)
     if (opts?.include_boundaries !== undefined) params.set('include_boundaries', String(opts.include_boundaries))
     if (opts?.depth !== undefined) params.set('depth', String(opts.depth))
+    if (opts?.include_guards !== undefined) params.set('include_guards', String(opts.include_guards))
+    if (opts?.include_effects !== undefined) params.set('include_effects', String(opts.include_effects))
     const q = params.toString()
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/${flowId}${q ? `?${q}` : ''}`)
+  }
+  async semanticTwin(pid: string, opts: { nodeId?: string; file?: string }): Promise<SemanticTwinData> {
+    const node = opts?.nodeId?.trim()
+    const file = opts?.file?.trim()
+    if (Boolean(node) === Boolean(file)) {
+      throw new EngineApiError(400, 'bad_param', 'Phải cung cấp đúng một trong hai tham số: nodeId hoặc file')
+    }
+    const params = new URLSearchParams()
+    if (node) params.set('node', node)
+    else if (file) params.set('file', file)
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/flows/twin?${params}`)
+  }
+  symbolProfile(
+    pid: string,
+    opts: { nodeId?: string; label?: string; file?: string; kind?: string; anchor?: string; readingLevel?: 'plain' | 'technical' }
+  ): Promise<SymbolProfileData> {
+    const params = new URLSearchParams()
+    if (opts?.nodeId?.trim()) params.set('node_id', opts.nodeId.trim())
+    if (opts?.label?.trim()) params.set('label', opts.label.trim())
+    if (opts?.file?.trim()) params.set('file', opts.file.trim())
+    if (opts?.kind?.trim()) params.set('kind', opts.kind.trim())
+    if (opts?.anchor?.trim()) params.set('anchor', opts.anchor.trim())
+    if (opts?.readingLevel) params.set('reading_level', opts.readingLevel)
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/symbol-profile?${params}`)
+  }
+  fileOutline(pid: string, path: string, opts?: { offset?: number; limit?: number }): Promise<FileOutlineResult> {
+    const params = new URLSearchParams({ path, view: 'outline' })
+    if (opts?.offset !== undefined) params.set('offset', String(opts.offset))
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/files/read?${params}`)
+  }
+  fileGrep(
+    pid: string,
+    opts: { pattern: string; path?: string; include?: string; literal?: boolean; caseSensitive?: boolean; limit?: number; enclosing?: boolean }
+  ): Promise<FileGrepResult> {
+    const params = new URLSearchParams({ pattern: opts.pattern })
+    if (opts.path?.trim()) params.set('path', opts.path.trim())
+    if (opts.include?.trim()) params.set('include', opts.include.trim())
+    if (opts.literal !== undefined) params.set('literal', String(opts.literal))
+    if (opts.caseSensitive !== undefined) params.set('case_sensitive', String(opts.caseSensitive))
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit))
+    if (opts.enclosing !== undefined) params.set('enclosing', String(opts.enclosing))
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/files/grep?${params}`)
   }
   tour(pid: string, lang?: 'vi' | 'en'): Promise<{ steps: TourStep[] }> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/tour${langQuery(lang)}`)
@@ -501,8 +582,14 @@ export class EngineApi {
   locate(pid: string, file: string, line: number): Promise<{ node: GraphNode; partial_extraction?: PartialExtractionInfo | null }> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/locate?${new URLSearchParams({ file, line: String(line) })}`)
   }
-  context(pid: string, question: string, budget?: number): Promise<ContextPack> {
-    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/context`, { question, ...(budget != null ? { budget } : {}) })
+  context(pid: string, question: string, budget?: number, opts?: ContextRequestOptions): Promise<ContextPack> {
+    const body: Record<string, unknown> = { question, ...(budget != null ? { budget } : {}) }
+    if (opts?.sections !== undefined) body.sections = opts.sections
+    if (opts?.excerpts !== undefined) body.excerpts = opts.excerpts
+    if (opts?.offset !== undefined) body.offset = opts.offset
+    if (opts?.byteBudget !== undefined) body.byte_budget = opts.byteBudget
+    if (opts?.mode !== undefined) body.mode = opts.mode
+    return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/context`, body)
   }
   map(pid: string, o?: { parent?: string; detail?: number }): Promise<ProjectMap> {
     const params = new URLSearchParams()

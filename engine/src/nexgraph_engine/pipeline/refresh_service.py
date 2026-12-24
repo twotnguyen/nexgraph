@@ -18,8 +18,10 @@ from pathlib import Path
 from typing import Any
 
 from nexgraph_engine.core.schema.db import open_graph_db
+from nexgraph_engine.core.tasks import TaskCancelled
 from nexgraph_engine.indexing.index.events import EventBus
 from nexgraph_engine.indexing.sources import sources_root
+from nexgraph_engine.pipeline.incremental import PhaseClockTracker, PhaseStatus
 from nexgraph_engine.pipeline.job_manager import JobManager, UnknownProject
 from nexgraph_engine.pipeline.legacy_refresh import refresh_project
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -29,6 +31,7 @@ from nexgraph_engine.storage.store.publication import GraphWriteBusy, graph_writ
 DEFAULT_LOCAL_DEBOUNCE_SECONDS = 0.25
 MAX_LOCAL_DEBOUNCE_SECONDS = 1.5
 DEFAULT_GLOBAL_DEBOUNCE_SECONDS = 30.0
+DEFAULT_MAX_GLOBAL_DELAY_SECONDS = 60.0
 logger = logging.getLogger(__name__)
 
 
@@ -144,24 +147,63 @@ class RefreshService:
         *,
         local_debounce_seconds: float = DEFAULT_LOCAL_DEBOUNCE_SECONDS,
         global_debounce_seconds: float = DEFAULT_GLOBAL_DEBOUNCE_SECONDS,
+        max_global_delay_seconds: float | None = None,
     ) -> None:
         self._registry, self._bus, self._jobs, self._locks = registry, bus, jobs, locks
         # Móc sau refresh tăng dần: graph chung phải nối lại cạnh liên repo khi nội dung dự án đổi (GFY-04).
         self.on_refresh_done: list[Callable[[str], None]] = []
         self.local_debounce_seconds = max(0.0, local_debounce_seconds)
         self.global_debounce_seconds = max(0.0, global_debounce_seconds)
+        self.max_global_delay_seconds = (
+            max(self.global_debounce_seconds, float(max_global_delay_seconds))
+            if max_global_delay_seconds is not None
+            else max(self.global_debounce_seconds * 2.0, DEFAULT_MAX_GLOBAL_DELAY_SECONDS)
+            if self.global_debounce_seconds > 0.0
+            else 0.0
+        )
 
         self._watch_lock = threading.Lock()
         self._watch_cv = threading.Condition(self._watch_lock)
         self._local_timers: dict[str, threading.Timer] = {}
         self._global_timers: dict[str, threading.Timer] = {}
+        self._global_first_scheduled_at: dict[str, float] = {}
+        self._global_cancels: dict[str, threading.Event] = {}
         self._last_event_at: dict[str, float] = {}
         self._burst_count: dict[str, int] = {}
         self._active_global: dict[str, int] = {}
         self._running_global = 0
         self._closed = False
         self._last_structural_delta: dict[str, dict[str, Any]] = {}
+        self._phase_clock = PhaseClockTracker()
+        self._phase_seq: dict[str, int] = {}
+        self._last_phase_key: dict[str, str] = {}
+        self._max_observed_local_delay_s: float = 0.0
+        self._max_observed_global_delay_s: float = 0.0
         self._jobs.on_index_done.append(lambda pid: self.cancel_watch(pid, wait=False))
+
+    def last_run_phases(self, project_id: str) -> dict[str, dict[str, Any]]:
+        """Trả đồng hồ pha đơn điệu gần nhất (`local`, `global`) cho `project_id`."""
+        with self._watch_cv:
+            key = self._last_phase_key.get(project_id)
+        return self._phase_clock.snapshot(key) if key else {}
+
+    def timing_metrics(self) -> dict[str, float]:
+        with self._watch_cv:
+            return {
+                "max_observed_local_delay_s": round(self._max_observed_local_delay_s, 4),
+                "max_observed_global_delay_s": round(self._max_observed_global_delay_s, 4),
+                "max_global_delay_cap_s": round(self.max_global_delay_seconds, 4),
+            }
+
+    def _phase_key(self, project_id: str, *, new_cycle: bool = False) -> str:
+        with self._watch_cv:
+            seq = self._phase_seq.get(project_id, 0)
+            if new_cycle or seq == 0:
+                seq += 1
+                self._phase_seq[project_id] = seq
+            key = f"refresh:{project_id}:{seq}"
+            self._last_phase_key[project_id] = key
+            return key
 
     def last_structural_delta(self, project_id: str) -> dict[str, Any] | None:
         """Trả `StructuralDelta` gần nhất của `project_id` sau một lượt refresh có thay đổi."""
@@ -214,6 +256,52 @@ class RefreshService:
         finally:
             lock.release()
 
+    def _run_store_refresh(
+        self,
+        info,
+        project_id: str,
+        phase_key: str,
+        *,
+        run_global: bool,
+        cancel: threading.Event | None,
+    ) -> tuple[Any, dict[str, Any] | None, dict[str, Any] | None]:
+        with graph_writer(info.graph_db) as live_path, closing(open_graph_db(live_path)) as conn:
+            store = GraphStore(conn)
+            if not store.has_published_graph():
+                self._phase_clock.finish(phase_key, "local", "skipped", reason="not_indexed")
+                return None, None, self._skipped("not_indexed")
+            store.abort_stale_runs()
+            from nexgraph_engine.pipeline.refresh import refresh_action, refresh_pipeline
+
+            storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
+            action = refresh_action(store, info.path, out_dir=storage_dir)
+            if action == "pipeline_mismatch":
+                self._phase_clock.finish(phase_key, "local", "skipped", reason="pipeline_mismatch")
+                return None, None, self._skipped("pipeline_mismatch")
+            touched_candidates = _candidate_touched_files(store, info.path)
+            before_nodes = _snapshot_node_signatures(conn, touched_candidates)
+            before_snaps = _capture_structural_snapshots(conn, touched_candidates)
+            if action == "graphify":
+                result = (
+                    refresh_pipeline(store, info.path, out_dir=storage_dir, cancel=cancel)
+                    if run_global
+                    else refresh_pipeline(store, info.path, out_dir=storage_dir, run_global=False, cancel=cancel)
+                )
+            else:
+                tdir = self._registry.app_data_dir / "transcripts" / project_id
+                sdir = sources_root(self._registry.app_data_dir, project_id)
+                result = (
+                    refresh_project(store, info.path, transcript_dir=tdir, sources_dir=sdir, cancel=cancel)
+                    if run_global
+                    else refresh_project(store, info.path, transcript_dir=tdir, sources_dir=sdir, run_global=False, cancel=cancel)
+                )
+            structural_delta = (
+                _reconcile_and_diff_after_refresh(conn, touched_candidates, before_nodes, before_snaps)
+                if (result.added or result.changed or result.removed)
+                else None
+            )
+            return result, structural_delta, None
+
     def refresh_now(
         self,
         project_id: str,
@@ -231,55 +319,46 @@ class RefreshService:
         info = self._registry.get(project_id)
         if info is None:
             raise UnknownProject(project_id)
+        phase_key = self._phase_key(project_id, new_cycle=True)
+        self._phase_clock.start(phase_key, "local")
         structural_delta: dict[str, Any] | None = None
         try:
-            with graph_writer(info.graph_db) as live_path, closing(open_graph_db(live_path)) as conn:
-                store = GraphStore(conn)
-                if not store.has_published_graph():
-                    return self._skipped("not_indexed")
-                # Lần refresh trước bị kill để lại dòng 'cho' (dữ liệu đã rollback khi mở CSDL).
-                store.abort_stale_runs()
-                from nexgraph_engine.pipeline.refresh import refresh_action, refresh_pipeline
-
-                storage_dir = info.graph_db.parent if info.storage == "app_dir" else None
-                action = refresh_action(store, info.path, out_dir=storage_dir)
-                if action == "pipeline_mismatch":
-                    return self._skipped("pipeline_mismatch")
-                touched_candidates = _candidate_touched_files(store, info.path)
-                before_nodes = _snapshot_node_signatures(conn, touched_candidates)
-                before_snaps = _capture_structural_snapshots(conn, touched_candidates)
-                if action == "graphify":
-                    # W1.3: cập nhật tăng dần trực tiếp vào SQLite, không đọc/ghi graph.json và lazy graph.html.
-                    if run_global:
-                        result = refresh_pipeline(store, info.path, out_dir=storage_dir, cancel=cancel)
-                    else:
-                        result = refresh_pipeline(store, info.path, out_dir=storage_dir, run_global=False, cancel=cancel)
-                else:
-                    if run_global:
-                        result = refresh_project(
-                            store, info.path,
-                            transcript_dir=self._registry.app_data_dir / "transcripts" / project_id,
-                            sources_dir=sources_root(self._registry.app_data_dir, project_id),
-                            cancel=cancel,
-                        )
-                    else:
-                        result = refresh_project(
-                            store, info.path,
-                            transcript_dir=self._registry.app_data_dir / "transcripts" / project_id,
-                            sources_dir=sources_root(self._registry.app_data_dir, project_id),
-                            run_global=False,
-                            cancel=cancel,
-                        )
-                if result.added or result.changed or result.removed:
-                    structural_delta = _reconcile_and_diff_after_refresh(
-                        conn, touched_candidates, before_nodes, before_snaps,
-                    )
+            result, structural_delta, skip_payload = self._run_store_refresh(
+                info, project_id, phase_key, run_global=run_global, cancel=cancel,
+            )
+            if skip_payload is not None:
+                return skip_payload
+        except TaskCancelled:
+            self._phase_clock.finish(phase_key, "local", "cancelled", reason="cancelled")
+            raise
         except GraphWriteBusy:
+            self._phase_clock.finish(phase_key, "local", "skipped", reason="refresh_running")
             return self._skipped("refresh_running")
         except sqlite3.OperationalError as exc:
             if is_busy_error(exc):  # tiến trình khác đang giữ khoá ghi CSDL
+                self._phase_clock.finish(phase_key, "local", "skipped", reason="refresh_running")
                 return self._skipped("refresh_running")
+            self._phase_clock.finish(phase_key, "local", "failed", reason=f"{type(exc).__name__}: {exc}")
             raise
+        except BaseException as exc:
+            self._phase_clock.finish(phase_key, "local", "failed", reason=f"{type(exc).__name__}: {exc}")
+            raise
+
+        changed_total = result.added + result.changed + result.removed
+        local_status: PhaseStatus = (
+            "cache_hit"
+            if changed_total == 0 and (result.cache_hits > 0 or result.unchanged > 0)
+            else "done"
+        )
+        self._phase_clock.finish(
+            phase_key,
+            "local",
+            local_status,
+            files_done=changed_total,
+            files_total=changed_total + result.unchanged,
+            cache_hits=result.cache_hits,
+            reason=result.change_kind.lower(),
+        )
 
         global_scheduled = False
         if result.added or result.changed or result.removed:
@@ -290,12 +369,17 @@ class RefreshService:
             delta_extra = {**extra, "structural_delta": structural_delta} if structural_delta is not None else extra
             self._bus.publish({"type": "changes_updated", "project_id": project_id, **delta_extra})
             if schedule_global and result.change_kind == "STRUCTURAL":
-                global_scheduled = self._schedule_global_phase(project_id)
+                global_scheduled = self._schedule_global_phase(project_id, phase_key=phase_key)
             elif run_global:
                 # Pha đầy đủ đã chạy xong: huỷ mọi hẹn pha toàn cục cũ còn tồn đọng.
                 self.cancel_global(project_id, wait=False)
+                self._phase_clock.finish(phase_key, "global", "done" if result.change_kind == "STRUCTURAL" else "skipped",
+                                         reason="inline_global" if result.change_kind == "STRUCTURAL" else "non_structural")
             for callback in self.on_refresh_done:
                 callback(project_id)
+        elif run_global:
+            self._phase_clock.finish(phase_key, "global", "cache_hit" if local_status == "cache_hit" else "skipped",
+                                     cache_hits=result.cache_hits, reason="unchanged")
 
         payload: dict[str, Any] = {
             "status": "ok",
@@ -307,7 +391,11 @@ class RefreshService:
             "pipeline": result.pipeline,
             "replaced_files": result.replaced_files,
             "change_kind": result.change_kind,
+            "cache_hits": result.cache_hits,
+            "fts_updated": result.fts_updated,
+            "fts_skipped": result.fts_skipped,
             "global_pending": global_scheduled or self.is_global_pending(project_id),
+            "phases": self._phase_clock.snapshot(phase_key),
         }
         if structural_delta is not None:
             payload["structural_delta"] = structural_delta
@@ -342,6 +430,7 @@ class RefreshService:
             if old is not None:
                 old.cancel()
             delay = self._adaptive_local_delay(project_id)
+            self._max_observed_local_delay_s = max(self._max_observed_local_delay_s, delay)
             timer = threading.Timer(delay, self._fire_local_watch, args=(project_id,))
             timer.daemon = True
             timer.name = f"watch-local-{project_id[:8]}"
@@ -361,15 +450,29 @@ class RefreshService:
         except Exception:
             logger.warning("Pha cục bộ watch refresh thất bại (dự án %s)", project_id, exc_info=True)
 
-    def _schedule_global_phase(self, project_id: str) -> bool:
-        """Hẹn Pha 2 toàn cục (cộng đồng + luồng) sau `global_debounce_seconds`; lời gọi mới dời hẹn cũ."""
+    def _schedule_global_phase(self, project_id: str, *, phase_key: str | None = None) -> bool:
+        """Hẹn Pha 2 toàn cục (cộng đồng + luồng) sau `global_debounce_seconds`; giữ trần trì hoãn khi burst."""
         with self._watch_cv:
             if self._closed:
                 return False
+            now = time.monotonic()
             old = self._global_timers.pop(project_id, None)
             if old is not None:
                 old.cancel()
-            timer = threading.Timer(self.global_debounce_seconds, self._fire_global_phase, args=(project_id,))
+            first_at = self._global_first_scheduled_at.setdefault(project_id, now)
+            if self.max_global_delay_seconds > 0.0:
+                remaining_cap = max(0.0, (first_at + self.max_global_delay_seconds) - now)
+                delay = min(self.global_debounce_seconds, remaining_cap)
+            else:
+                delay = self.global_debounce_seconds
+            self._max_observed_global_delay_s = max(
+                self._max_observed_global_delay_s,
+                (now - first_at) + delay,
+            )
+            key = phase_key or self._last_phase_key.get(project_id)
+            if key:
+                self._phase_clock.enqueue(key, "global")
+            timer = threading.Timer(delay, self._fire_global_phase, args=(project_id,))
             timer.daemon = True
             timer.name = f"watch-global-{project_id[:8]}"
             self._global_timers[project_id] = timer
@@ -384,25 +487,38 @@ class RefreshService:
         with self._watch_cv:
             return set(self._global_timers)
 
-    def flush_global(self, project_id: str) -> dict:
+    def flush_global(self, project_id: str, *, cancel: threading.Event | None = None) -> dict:
         """Chạy ngay Pha 2 toàn cục cho `project_id` (huỷ hẹn chờ hiện tại nếu có)."""
         with self._watch_cv:
             timer = self._global_timers.pop(project_id, None)
             if timer is not None:
                 timer.cancel()
-        return self._run_global_phase(project_id)
+            self._global_first_scheduled_at.pop(project_id, None)
+            ev = cancel or threading.Event()
+            self._global_cancels[project_id] = ev
+        try:
+            return self._run_global_phase(project_id, cancel=ev)
+        finally:
+            with self._watch_cv:
+                if self._global_cancels.get(project_id) is ev:
+                    self._global_cancels.pop(project_id, None)
 
     def _fire_global_phase(self, project_id: str) -> None:
         with self._watch_cv:
             if self._closed:
                 return
             self._global_timers.pop(project_id, None)
+            self._global_first_scheduled_at.pop(project_id, None)
+            ev = threading.Event()
+            self._global_cancels[project_id] = ev
             self._running_global += 1
             self._active_global[project_id] = self._active_global.get(project_id, 0) + 1
         try:
-            self._run_global_phase(project_id)
+            self._run_global_phase(project_id, cancel=ev)
         finally:
             with self._watch_cv:
+                if self._global_cancels.get(project_id) is ev:
+                    self._global_cancels.pop(project_id, None)
                 self._running_global -= 1
                 remaining = self._active_global.get(project_id, 1) - 1
                 if remaining > 0:
@@ -411,53 +527,91 @@ class RefreshService:
                     self._active_global.pop(project_id, None)
                 self._watch_cv.notify_all()
 
-    def _run_global_phase(self, project_id: str) -> dict:
-        """Pha 2 toàn cục: tính lại cộng đồng (Leiden) và luồng trên đồ thị đã cập nhật cục bộ."""
+    def _run_global_phase(self, project_id: str, *, cancel: threading.Event | None = None) -> dict:
+        """Pha 2 toàn cục: tính lại cộng đồng (Leiden) và luồng trong 1 giao dịch SQLite có thể huỷ sạch."""
         from nexgraph_engine.pipeline.clustering import detect_communities
         from nexgraph_engine.analysis.flows.build import rebuild_flows
 
+        phase_key = self._phase_key(project_id, new_cycle=False)
         info = self._registry.get(project_id)
         if info is None or not info.graph_db.is_file():
+            self._phase_clock.finish(phase_key, "global", "skipped", reason="unknown_project")
             return {"status": "skipped", "reason": "unknown_project", "communities": 0}
+        if cancel is not None and cancel.is_set():
+            self._phase_clock.finish(phase_key, "global", "cancelled", reason="cancelled")
+            return {"status": "cancelled", "reason": "cancelled", "communities": 0,
+                    "phases": self._phase_clock.snapshot(phase_key)}
         if self._jobs.is_active(project_id):
+            self._phase_clock.finish(phase_key, "global", "skipped", reason="index_running")
             return {"status": "skipped", "reason": "index_running", "communities": 0}
         lock = self._locks.get(project_id)
         if not lock.acquire(blocking=False):
+            self._phase_clock.finish(phase_key, "global", "skipped", reason="refresh_running")
             return {"status": "skipped", "reason": "refresh_running", "communities": 0}
+        self._phase_clock.start(phase_key, "global")
         started = time.perf_counter()
         warnings: list[str] = []
         communities = 0
         try:
             info = self._registry.get(project_id)
             if info is None or not info.graph_db.is_file():
+                self._phase_clock.finish(phase_key, "global", "skipped", reason="unknown_project")
                 return {"status": "skipped", "reason": "unknown_project", "communities": 0}
             with graph_writer(info.graph_db) as live_path, closing(open_graph_db(live_path)) as conn:
                 store = GraphStore(conn)
                 if not store.has_published_graph():
+                    self._phase_clock.finish(phase_key, "global", "skipped", reason="not_indexed")
                     return {"status": "skipped", "reason": "not_indexed", "communities": 0}
-                try:
-                    communities = detect_communities(store)
-                except sqlite3.Error:
-                    raise
-                except Exception as exc:
-                    store.conn.rollback()
-                    warnings.append(f"detect_communities lỗi ({type(exc).__name__}: {exc})")
-                try:
-                    rebuild_flows(store, info.path)
-                except sqlite3.Error:
-                    raise
-                except Exception as exc:
-                    store.conn.rollback()
-                    warnings.append(f"rebuild_flows lỗi ({type(exc).__name__}: {exc})")
+                with store.atomic():
+                    if cancel is not None and cancel.is_set():
+                        raise TaskCancelled()
+                    try:
+                        store.savepoint("global_cum")
+                        communities = detect_communities(store)
+                        store.release("global_cum")
+                    except sqlite3.Error:
+                        raise
+                    except Exception as exc:
+                        store.rollback_to("global_cum")
+                        warnings.append(f"detect_communities lỗi ({type(exc).__name__}: {exc})")
+                    if cancel is not None and cancel.is_set():
+                        raise TaskCancelled()
+                    try:
+                        store.savepoint("global_luong")
+                        rebuild_flows(store, info.path)
+                        store.release("global_luong")
+                    except sqlite3.Error:
+                        raise
+                    except Exception as exc:
+                        store.rollback_to("global_luong")
+                        warnings.append(f"rebuild_flows lỗi ({type(exc).__name__}: {exc})")
+                    if cancel is not None and cancel.is_set():
+                        raise TaskCancelled()
+        except TaskCancelled:
+            self._phase_clock.finish(phase_key, "global", "cancelled", reason="cancelled")
+            return {
+                "status": "cancelled",
+                "reason": "cancelled",
+                "communities": 0,
+                "seconds": round(time.perf_counter() - started, 3),
+                "phases": self._phase_clock.snapshot(phase_key),
+            }
         except GraphWriteBusy:
+            self._phase_clock.finish(phase_key, "global", "skipped", reason="refresh_running")
             return {"status": "skipped", "reason": "refresh_running", "communities": 0}
         except sqlite3.OperationalError as exc:
             if is_busy_error(exc):
+                self._phase_clock.finish(phase_key, "global", "skipped", reason="refresh_running")
                 return {"status": "skipped", "reason": "refresh_running", "communities": 0}
+            self._phase_clock.finish(phase_key, "global", "failed", reason=f"{type(exc).__name__}: {exc}")
+            raise
+        except BaseException as exc:
+            self._phase_clock.finish(phase_key, "global", "failed", reason=f"{type(exc).__name__}: {exc}")
             raise
         finally:
             lock.release()
 
+        self._phase_clock.finish(phase_key, "global", "done")
         extra = {"warnings": warnings} if warnings else {}
         self._bus.publish({"type": "graph_updated", "project_id": project_id, "phase": "global", **extra})
         return {
@@ -465,6 +619,7 @@ class RefreshService:
             "reason": None,
             "communities": communities,
             "seconds": round(time.perf_counter() - started, 3),
+            "phases": self._phase_clock.snapshot(phase_key),
             **extra,
         }
 
@@ -474,6 +629,13 @@ class RefreshService:
             timer = self._global_timers.pop(project_id, None)
             if timer is not None:
                 timer.cancel()
+            self._global_first_scheduled_at.pop(project_id, None)
+            ev = self._global_cancels.get(project_id)
+            if ev is not None:
+                ev.set()
+            key = self._last_phase_key.get(project_id)
+            if key:
+                self._phase_clock.finish_running_phases(key, "cancelled", reason="cancelled")
             if wait and self._active_global.get(project_id, 0) > 0:
                 self._watch_cv.wait_for(lambda: self._active_global.get(project_id, 0) == 0, timeout=timeout)
 
@@ -486,8 +648,15 @@ class RefreshService:
             global_timer = self._global_timers.pop(project_id, None)
             if global_timer is not None:
                 global_timer.cancel()
+            self._global_first_scheduled_at.pop(project_id, None)
+            ev = self._global_cancels.get(project_id)
+            if ev is not None:
+                ev.set()
             self._last_event_at.pop(project_id, None)
             self._burst_count.pop(project_id, None)
+            key = self._last_phase_key.get(project_id)
+            if key:
+                self._phase_clock.finish_running_phases(key, "cancelled", reason="cancelled")
             if wait and self._active_global.get(project_id, 0) > 0:
                 self._watch_cv.wait_for(lambda: self._active_global.get(project_id, 0) == 0, timeout=timeout)
 
@@ -498,6 +667,9 @@ class RefreshService:
             timers = [*self._local_timers.values(), *self._global_timers.values()]
             self._local_timers.clear()
             self._global_timers.clear()
+            self._global_first_scheduled_at.clear()
+            for ev in self._global_cancels.values():
+                ev.set()
             self._last_event_at.clear()
             self._burst_count.clear()
             for timer in timers:

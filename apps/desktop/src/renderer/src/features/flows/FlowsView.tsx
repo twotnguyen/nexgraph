@@ -9,7 +9,7 @@ import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { GraphCanvas } from '../graph/GraphCanvas'
 import { FlowList } from './FlowList'
-import { FlowPlayer } from './FlowPlayer'
+import { FlowPlayer, type FlowEffectLine, type FlowGuardLine, type FlowParallelGroupBadge } from './FlowPlayer'
 import {
   FlowStepPanel,
   type FlowReturnAnchor,
@@ -158,7 +158,9 @@ export function FlowsView({
       try {
         const d = await window.nexgraph.graph.flow(projectId, selectedId, {
           view: viewMode,
-          include_boundaries: true
+          include_boundaries: true,
+          include_guards: true,
+          include_effects: true
         })
         if (!alive || req !== detailRequest.current) return
         setDetail(d)
@@ -318,6 +320,26 @@ export function FlowsView({
     return `${callerName} → ${targetName}${loc}${suffix}`
   }, [detail, stepIndex])
 
+  const activePlayerMeta = useMemo(() => {
+    if (!detail) return null
+    const step = detail.steps[stepIndex] as OrderedFlowStep | undefined
+    if (!step) return null
+    const sites = !step.revision_mismatch && Array.isArray(step.call_sites) && step.call_sites.length > 0
+      ? step.call_sites
+      : []
+    const activeSite = sites.length > 0
+      ? sites[Math.min(selectedSiteByStep?.[stepIndex] ?? 0, sites.length - 1)]
+      : undefined
+    const callerStep = step.caller ? detail.steps.find((item) => item.node.id === step.caller) : undefined
+    const targetFile = step.caller_file ?? step.source_file ?? callerStep?.node.file ?? step.node.file ?? null
+    const guards = (activeSite?.guards?.length ? activeSite.guards : step.guards) as FlowGuardLine[] | undefined
+    const guardExpression = activeSite?.guard_expression ?? step.guard_expression ?? null
+    const effects = (activeSite?.effects?.length ? activeSite.effects : step.effects) as FlowEffectLine[] | undefined
+    const parallelGroup = (activeSite?.parallel_group ?? step.parallel_group ?? null) as FlowParallelGroupBadge | null
+    const missingReason = activeSite?.missing_reason ?? step.missing_reason ?? null
+    return { guards, guardExpression, effects, parallelGroup, missingReason, targetFile }
+  }, [detail, stepIndex, selectedSiteByStep])
+
   const handleSelectFlow = useCallback((id: number) => {
     if (id !== selectedId) {
       setSelectedId(id)
@@ -380,6 +402,14 @@ export function FlowsView({
               index={stepIndex}
               onChange={updateStepIndex}
               rationale={stepRationale}
+              guards={activePlayerMeta?.guards}
+              guardExpression={activePlayerMeta?.guardExpression}
+              effects={activePlayerMeta?.effects}
+              parallelGroup={activePlayerMeta?.parallelGroup}
+              missingReason={activePlayerMeta?.missingReason}
+              onSelectLine={activePlayerMeta?.targetFile
+                ? ((file) => (line: number) => onOpenCode(file, line))(activePlayerMeta.targetFile)
+                : undefined}
             />
           </>
         )}

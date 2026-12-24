@@ -10,7 +10,7 @@ from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload
 from nexgraph_engine.interfaces.mcp.markdown_format import format_explore_markdown
 from nexgraph_engine.analysis.query.affected import affected_query
 from nexgraph_engine.analysis.query.ask import ask_graph
-from nexgraph_engine.analysis.query.context import locate_json
+from nexgraph_engine.analysis.query.context import build_context, locate_json, resolve_symbol_profile
 from nexgraph_engine.analysis.query.explain import explain_json
 from nexgraph_engine.analysis.query.explore import DEFAULT_BUDGET_TOKENS, explore
 from nexgraph_engine.analysis.query.paths import find_paths, impact_of
@@ -31,7 +31,7 @@ class PathsBody(BaseModel):
 
 
 class ContextBody(BaseModel):
-    question: str
+    question: str = ""
     budget: int = Field(4000, ge=500, le=20_000)
     format: Literal["json", "markdown"] = "json"
     session_id: str | None = None
@@ -39,6 +39,10 @@ class ContextBody(BaseModel):
     use_rwr: bool = True
     mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
     ui_anchors: list[dict[str, Any]] | None = None
+    sections: list[str] | str | None = None
+    excerpts: list[dict[str, Any]] | None = None
+    offset: int = Field(0, ge=0)
+    byte_budget: int | None = Field(None, ge=100, le=1_000_000)
 
 
 class ExploreBody(BaseModel):
@@ -133,7 +137,25 @@ def ask(project_id: str, request: Request, body: AskBody) -> dict:
 @router.post("/context")
 def context(project_id: str, request: Request, body: ContextBody) -> dict:
     with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         try:
+            if body.excerpts is not None or body.sections is not None:
+                result = build_context(
+                    store,
+                    info.path,
+                    body.question,
+                    budget=body.budget,
+                    source=source,
+                    sources_dir=sources_root(request.app.state.services.data_dir, project_id),
+                    redact_documents=for_model(request),
+                    mode=body.mode,
+                    data_dir=request.app.state.services.data_dir,
+                    sections=body.sections,
+                    excerpts=body.excerpts,
+                    offset=body.offset,
+                    byte_budget=body.byte_budget,
+                )
+                return model_payload(request, store, info, result)
             result = explore(
                 store,
                 info.path,
@@ -221,6 +243,35 @@ def locate(project_id: str, request: Request, file: str = Query(...), line: int 
         if source is not None and not source.allows(file):
             raise protected_source()
         return model_payload(request, store, info, locate_json(store, file, line, source=source))
+
+
+@router.get("/symbol-profile")
+def symbol_profile(
+    project_id: str,
+    request: Request,
+    node_id: str | None = Query(None),
+    label: str | None = Query(None),
+    file: str | None = Query(None),
+    kind: str | None = Query(None),
+    anchor: str | None = Query(None),
+    reading_level: Literal["plain", "technical"] = Query("plain"),
+) -> dict:
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if node_id and source is not None and not ModelGraph(store, info.path, source=source).allows_node(node_id):
+            raise protected_source()
+        payload = resolve_symbol_profile(
+            store,
+            info.path,
+            node_id=node_id,
+            label=label,
+            file=file,
+            kind=kind,
+            anchor=anchor,
+            source=source,
+            reading_level=reading_level,
+        )
+        return model_payload(request, store, info, payload)
 
 
 @router.get("/section")

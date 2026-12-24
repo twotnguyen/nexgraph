@@ -368,10 +368,8 @@
         },
         {
           "name": "get_context",
-          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.",
-          "required": [
-            "question"
-          ],
+          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.\n        Hỗ trợ `sections=\"excerpts\"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc.",
+          "required": [],
           "annotations": {
             "title": null,
             "readOnlyHint": true,
@@ -382,6 +380,7 @@
           "inputSchema": {
             "properties": {
               "question": {
+                "default": "",
                 "title": "Question",
                 "type": "string"
               },
@@ -399,11 +398,53 @@
                 ],
                 "title": "Mode",
                 "type": "string"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "excerpts": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Excerpts"
+              },
+              "offset": {
+                "default": 0,
+                "title": "Offset",
+                "type": "integer"
+              },
+              "byte_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Byte Budget"
               }
             },
-            "required": [
-              "question"
-            ],
             "title": "get_contextArguments",
             "type": "object"
           },
@@ -628,7 +669,7 @@
         },
         {
           "name": "get_node",
-          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` là None\n        và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`\n        và giữ cảnh báo `partial_extraction`.\n        ",
+          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` và `anchor`\n        đều là None và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`, `\"scip\"`, `\"twin\"`, `\"profile\"`) hoặc `anchor`\n        (`file:line` / `node_id`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`/`ModelGraph`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -704,6 +745,18 @@
                 ],
                 "default": null,
                 "title": "Sections"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Anchor"
               }
             },
             "title": "get_nodeArguments",
@@ -733,7 +786,7 @@
         },
         {
           "name": "get_neighbors",
-          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `token_budget`: ngân sách token đầu ra. `types`/`direction`/`depth`/`limit` là tham số\n        của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -804,6 +857,24 @@
                 ],
                 "default": null,
                 "title": "Types"
+              },
+              "relations": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Relations"
               },
               "direction": {
                 "default": "both",
@@ -1514,7 +1585,7 @@
         },
         {
           "name": "graph_stats",
-          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`) hoặc chưa có `graph.json` →\n        JSON của NexGraph đã lọc qua `SourcePolicy` (độ phủ, lỗi phân tích, độ mới, số nút/cạnh).\n        ",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`, `\"preflight\"`,\n        `\"index_runs\"`, `\"scip\"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua\n        `SourcePolicy`/`ModelGraph` (độ phủ, lỗi phân tích, độ mới, sức khỏe kiến trúc, SCIP, preflight).\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -1708,7 +1779,7 @@
         },
         {
           "name": "trace_flow",
-          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `include_boundaries=True` gắn lý do dừng biên.",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `include_boundaries=True` gắn lý do dừng biên;\n        `include_guards=True` gắn chuỗi điều kiện nhánh/thoát sớm và nhóm song song; `include_effects=True` gắn tác dụng phụ I/O/HTTP.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1760,6 +1831,16 @@
               "include_boundaries": {
                 "default": false,
                 "title": "Include Boundaries",
+                "type": "boolean"
+              },
+              "include_guards": {
+                "default": false,
+                "title": "Include Guards",
+                "type": "boolean"
+              },
+              "include_effects": {
+                "default": false,
+                "title": "Include Effects",
                 "type": "boolean"
               }
             },
@@ -2319,7 +2400,7 @@
         },
         {
           "name": "read_file",
-          "description": "Đọc một tệp chữ trong dự án (đường dẫn tương đối, kể cả tệp chưa lập chỉ mục), tối đa 2.000 dòng\n        mỗi lần; đường dẫn là thư mục (hoặc \".\") thì liệt kê thư mục. Bỏ tệp bị loại khỏi AI (.env, khoá,\n        .gitignore, mẫu loại trừ); tài liệu và cấu hình đã che secret (`redacted`).",
+          "description": "Đọc một tệp chữ trong dự án (đường dẫn tương đối, kể cả tệp chưa lập chỉ mục), tối đa 2.000 dòng\n        mỗi lần; đường dẫn là thư mục (hoặc \".\") thì liệt kê thư mục. Truyền `view=\"outline\"` (hỗ trợ `offset`)\n        để đọc dàn ý cấu trúc CST. Bỏ tệp bị loại khỏi AI (.env, khoá, .gitignore, mẫu loại trừ); tài liệu và cấu\n        hình đã che secret (`redacted`).",
           "required": [
             "path"
           ],
@@ -2359,6 +2440,20 @@
                 ],
                 "default": null,
                 "title": "End"
+              },
+              "view": {
+                "default": "content",
+                "enum": [
+                  "content",
+                  "outline"
+                ],
+                "title": "View",
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "title": "Offset",
+                "type": "integer"
               }
             },
             "required": [
@@ -2371,7 +2466,7 @@
         },
         {
           "name": "grep",
-          "description": "Tìm biểu thức chính quy (hoặc chuỗi khi literal=true) trong nội dung tệp của dự án; trả tệp, dòng,\n        đoạn dòng khớp. `path` giới hạn thư mục/tệp, `include` lọc tên tệp theo glob (vd `*.py`). Chỉ tìm\n        trong tệp được phép đưa vào AI, trên bản đã che secret.",
+          "description": "Tìm biểu thức chính quy (hoặc chuỗi khi literal=true) trong nội dung tệp của dự án; trả tệp, dòng,\n        đoạn dòng khớp. `path` giới hạn thư mục/tệp, `include` lọc tên tệp theo glob (vd `*.py`). `enclosing=true`\n        gắn thêm ký hiệu CST nhỏ nhất bao quanh mỗi dòng khớp. Chỉ tìm trong tệp được phép đưa vào AI, trên bản đã che secret.",
           "required": [
             "pattern"
           ],
@@ -2426,6 +2521,11 @@
                 "default": 100,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "enclosing": {
+                "default": false,
+                "title": "Enclosing",
+                "type": "boolean"
               }
             },
             "required": [
@@ -2845,10 +2945,8 @@
         },
         {
           "name": "get_context",
-          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.",
-          "required": [
-            "question"
-          ],
+          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.\n        Hỗ trợ `sections=\"excerpts\"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc.",
+          "required": [],
           "annotations": {
             "title": null,
             "readOnlyHint": true,
@@ -2859,6 +2957,7 @@
           "inputSchema": {
             "properties": {
               "question": {
+                "default": "",
                 "title": "Question",
                 "type": "string"
               },
@@ -2876,11 +2975,53 @@
                 ],
                 "title": "Mode",
                 "type": "string"
+              },
+              "sections": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sections"
+              },
+              "excerpts": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Excerpts"
+              },
+              "offset": {
+                "default": 0,
+                "title": "Offset",
+                "type": "integer"
+              },
+              "byte_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Byte Budget"
               }
             },
-            "required": [
-              "question"
-            ],
             "title": "get_contextArguments",
             "type": "object"
           },
@@ -2980,7 +3121,7 @@
         },
         {
           "name": "get_node",
-          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` là None\n        và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`\n        và giữ cảnh báo `partial_extraction`.\n        ",
+          "description": "Get full details for a specific node by label or ID.\n\n        `label`: nhãn hoặc id nút; `node_id`/`id` là tên thay thế cùng nghĩa. Khi `sections` và `anchor`\n        đều là None và có `.nexgraph/graph.json`, trả văn bản như bản gốc (nguồn, loại, cộng đồng, bậc);\n        truyền `sections` (`\"calls\"`, `\"lesson\"`, `\"scip\"`, `\"twin\"`, `\"profile\"`) hoặc `anchor`\n        (`file:line` / `node_id`) sẽ bỏ qua `vendor_text`, lọc qua `SourcePolicy`/`ModelGraph`\n        và giữ cảnh báo `partial_extraction`.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3056,6 +3197,18 @@
                 ],
                 "default": null,
                 "title": "Sections"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Anchor"
               }
             },
             "title": "get_nodeArguments",
@@ -3085,7 +3238,7 @@
         },
         {
           "name": "get_neighbors",
-          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `token_budget`: ngân sách token đầu ra. `types`/`direction`/`depth`/`limit` là tham số\n        của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3156,6 +3309,24 @@
                 ],
                 "default": null,
                 "title": "Types"
+              },
+              "relations": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Relations"
               },
               "direction": {
                 "default": "both",
@@ -3866,7 +4037,7 @@
         },
         {
           "name": "graph_stats",
-          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`) hoặc chưa có `graph.json` →\n        JSON của NexGraph đã lọc qua `SourcePolicy` (độ phủ, lỗi phân tích, độ mới, số nút/cạnh).\n        ",
+          "description": "Return summary statistics: node count, edge count, communities, confidence breakdown.\n\n        Có `.nexgraph/graph.json` và `sections=None` → văn bản như bản gốc (kèm commit dựng đồ thị);\n        khi truyền `sections` (`\"coverage\"`, `\"freshness\"`, `\"health\"`, `\"stats\"`, `\"preflight\"`,\n        `\"index_runs\"`, `\"scip\"`) hoặc chưa có `graph.json` → JSON của NexGraph đã lọc qua\n        `SourcePolicy`/`ModelGraph` (độ phủ, lỗi phân tích, độ mới, sức khỏe kiến trúc, SCIP, preflight).\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -4060,7 +4231,7 @@
         },
         {
           "name": "trace_flow",
-          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `include_boundaries=True` gắn lý do dừng biên.",
+          "description": "Truy vết chi tiết luồng thực thi: các bước từ điểm vào tới nơi kết thúc kèm tệp:dòng.\n        `include_http=True` (mặc định) nối cả bước xuyên tuyến `HTTP_CALLS -> route <- HANDLES`.\n        `view=\"code_order\"` trả thêm danh sách `call_sites` theo thứ tự mã; `include_boundaries=True` gắn lý do dừng biên;\n        `include_guards=True` gắn chuỗi điều kiện nhánh/thoát sớm và nhóm song song; `include_effects=True` gắn tác dụng phụ I/O/HTTP.",
           "required": [],
           "annotations": {
             "title": null,
@@ -4112,6 +4283,16 @@
               "include_boundaries": {
                 "default": false,
                 "title": "Include Boundaries",
+                "type": "boolean"
+              },
+              "include_guards": {
+                "default": false,
+                "title": "Include Guards",
+                "type": "boolean"
+              },
+              "include_effects": {
+                "default": false,
+                "title": "Include Effects",
                 "type": "boolean"
               }
             },
@@ -4671,7 +4852,7 @@
         },
         {
           "name": "read_file",
-          "description": "Đọc một tệp chữ trong dự án (đường dẫn tương đối, kể cả tệp chưa lập chỉ mục), tối đa 2.000 dòng\n        mỗi lần; đường dẫn là thư mục (hoặc \".\") thì liệt kê thư mục. Bỏ tệp bị loại khỏi AI (.env, khoá,\n        .gitignore, mẫu loại trừ); tài liệu và cấu hình đã che secret (`redacted`).",
+          "description": "Đọc một tệp chữ trong dự án (đường dẫn tương đối, kể cả tệp chưa lập chỉ mục), tối đa 2.000 dòng\n        mỗi lần; đường dẫn là thư mục (hoặc \".\") thì liệt kê thư mục. Truyền `view=\"outline\"` (hỗ trợ `offset`)\n        để đọc dàn ý cấu trúc CST. Bỏ tệp bị loại khỏi AI (.env, khoá, .gitignore, mẫu loại trừ); tài liệu và cấu\n        hình đã che secret (`redacted`).",
           "required": [
             "path"
           ],
@@ -4711,6 +4892,20 @@
                 ],
                 "default": null,
                 "title": "End"
+              },
+              "view": {
+                "default": "content",
+                "enum": [
+                  "content",
+                  "outline"
+                ],
+                "title": "View",
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "title": "Offset",
+                "type": "integer"
               }
             },
             "required": [
@@ -4723,7 +4918,7 @@
         },
         {
           "name": "grep",
-          "description": "Tìm biểu thức chính quy (hoặc chuỗi khi literal=true) trong nội dung tệp của dự án; trả tệp, dòng,\n        đoạn dòng khớp. `path` giới hạn thư mục/tệp, `include` lọc tên tệp theo glob (vd `*.py`). Chỉ tìm\n        trong tệp được phép đưa vào AI, trên bản đã che secret.",
+          "description": "Tìm biểu thức chính quy (hoặc chuỗi khi literal=true) trong nội dung tệp của dự án; trả tệp, dòng,\n        đoạn dòng khớp. `path` giới hạn thư mục/tệp, `include` lọc tên tệp theo glob (vd `*.py`). `enclosing=true`\n        gắn thêm ký hiệu CST nhỏ nhất bao quanh mỗi dòng khớp. Chỉ tìm trong tệp được phép đưa vào AI, trên bản đã che secret.",
           "required": [
             "pattern"
           ],
@@ -4778,6 +4973,11 @@
                 "default": 100,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "enclosing": {
+                "default": false,
+                "title": "Enclosing",
+                "type": "boolean"
               }
             },
             "required": [

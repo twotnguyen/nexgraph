@@ -35,6 +35,7 @@ from nexgraph_engine.indexing.index.discovery import (
     DiscoveredFile,
     discover,
     is_batch_language,
+    normalize_include_globs,
     sha256_file,
 )
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
@@ -265,10 +266,12 @@ class Indexer:
                  include_docs: bool = False, include_media: bool = False, transcript_dir: Path | None = None,
                  include_config: bool = False, workers: int | None = None, force: bool = False,
                  sources_dir: Path | None = None, sources: ExtraSources | None = None,
-                 include_images: bool = False, whisper_model: str | None = None) -> None:
+                 include_images: bool = False, whisper_model: str | None = None,
+                 include_globs: list[str] | None = None) -> None:
         self.store, self.root, self.on_progress, self.cancel = store, Path(root), on_progress, cancel
         self.sources = sources
         self.subdir, self.exclude = subdir, exclude or []
+        self.include_globs = normalize_include_globs(include_globs)
         self.include_docs, self.include_media, self.transcript_dir = include_docs, include_media, transcript_dir
         self.include_config, self.workers, self.force = include_config, workers, force
         self.include_images = include_images
@@ -300,7 +303,8 @@ class Indexer:
                                   include_docs=self.include_docs, include_media=self.include_media,
                                   include_config=self.include_config, sources_dir=self.sources_dir,
                                   unreadable=self._unreadable,
-                                  skip_stats=self._skip_stats, include_images=self.include_images))
+                                  skip_stats=self._skip_stats, include_images=self.include_images,
+                                  include_globs=self.include_globs or None))
             if self.force:
                 reset_cache_root()
             total = len(files)
@@ -348,6 +352,7 @@ class Indexer:
                     run_id=run_id,
                     subdir=self.subdir,
                     exclude=self.exclude,
+                    include_globs=self.include_globs or None,
                     postgres_dsn=self.sources.postgres_dsn if self.sources is not None else None,
                     cancel=self.cancel,
                 )

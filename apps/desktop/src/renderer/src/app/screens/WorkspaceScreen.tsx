@@ -281,6 +281,10 @@ export function WorkspaceScreen({
     editor: editorTabs.activeEditor,
     symbols: editorTabs.documentSymbols.symbols,
     symbolError: editorTabs.documentSymbols.error,
+    symbolSource: editorTabs.documentSymbols.source,
+    symbolSupported: editorTabs.documentSymbols.supported,
+    symbolPartial: editorTabs.documentSymbols.partial,
+    symbolUnsupportedLanguage: editorTabs.documentSymbols.unsupportedLanguage,
     debugTarget: dockAndTasks.debugTarget,
     worktreeAvailable: !!openWorktree && !!window.nexgraph.git,
     chatDock: dockAndTasks.chatDock,
@@ -459,7 +463,8 @@ export function WorkspaceScreen({
                 files={editorTabs.files} multiBuffers={editorTabs.multiBuffers} previewFile={editorTabs.previewFile}
                 previewSide={editorTabs.previewSide} previewSideShown={editorTabs.previewSideShown}
                 side={editorTabs.side} sideShown={editorTabs.sideShown} readOnlyFiles={editorTabs.readOnlyFiles}
-                lockedFiles={editorTabs.lockedFiles} viewerErrors={editorTabs.viewerErrors} inspections={editorTabs.inspections}
+                lockedFiles={editorTabs.lockedFiles} dirtyFiles={editorTabs.dirtyFiles} activeEditor={editorTabs.activeEditor}
+                viewerErrors={editorTabs.viewerErrors} inspections={editorTabs.inspections}
                 collab={dockAndTasks.collab} diffs={editorTabs.diffs} feedback={feedback}
                 onOpenProjects={onOpenProjects ? editorTabs.guardLeave(onOpenProjects) : undefined}
                 onArchContextChange={graph.setArchContext} onArchLayerChange={graph.setArchLayerId} onFlowContextChange={graph.setFlowContext}

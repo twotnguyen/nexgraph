@@ -1,14 +1,49 @@
+export interface MermaidInitConfig {
+  startOnLoad: boolean
+  securityLevel: 'strict' | 'stricter'
+  suppressErrorRendering: boolean
+  theme: 'dark' | 'default'
+  htmlLabels?: boolean
+  flowchart?: { htmlLabels?: boolean }
+  maxEdges?: number
+  maxTextSize?: number
+  deterministicIds?: boolean
+  deterministic?: boolean
+}
+
 export interface MermaidApi {
-  initialize: (config: {
-    startOnLoad: boolean
-    securityLevel: 'strict'
-    suppressErrorRendering: boolean
-    theme: 'dark' | 'default'
-  }) => void
+  initialize: (config: MermaidInitConfig) => void
   render: (id: string, text: string, container?: Element) => Promise<{ svg: string }>
 }
 
+export const MERMAID_SECURITY_LEVEL = 'strict' as const
+
+export const MERMAID_RENDER_LIMITS = Object.freeze({
+  maxEdges: 500,
+  maxSourceLength: 50_000
+})
+
+export function buildMermaidConfig(theme: 'dark' | 'light' | 'default'): MermaidInitConfig {
+  return {
+    startOnLoad: false,
+    securityLevel: MERMAID_SECURITY_LEVEL,
+    suppressErrorRendering: true,
+    htmlLabels: false,
+    flowchart: { htmlLabels: false },
+    maxEdges: MERMAID_RENDER_LIMITS.maxEdges,
+    maxTextSize: MERMAID_RENDER_LIMITS.maxSourceLength,
+    deterministicIds: false,
+    deterministic: false,
+    theme: theme === 'dark' ? 'dark' : 'default'
+  }
+}
+
 const MERMAID_FILE = 'mermaid-11.min.js'
+
+export function isLocalMermaidScriptUrl(src: string): boolean {
+  if (!src || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(src)) return false
+  return src.endsWith(`/${MERMAID_FILE}`)
+}
 
 /** Đường dẫn tới bản mermaid-11.min.js duy nhất đóng gói trong resources/graph-pages (dev, build thường, app.asar). */
 export function mermaidScriptUrls(loc: Pick<Location, 'protocol' | 'pathname'>): string[] {
@@ -25,6 +60,10 @@ const readGlobalMermaid = (): MermaidApi | undefined =>
 
 function injectScript(src: string): Promise<MermaidApi> {
   return new Promise((resolve, reject) => {
+    if (!isLocalMermaidScriptUrl(src)) {
+      reject(new Error('Chỉ cho phép nạp thư viện Mermaid cục bộ, chặn tài nguyên ngoài'))
+      return
+    }
     const existing = readGlobalMermaid()
     if (existing) {
       resolve(existing)

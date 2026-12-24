@@ -222,6 +222,7 @@ class _CallerSourceInspector:
     ) -> None:
         self._root = Path(root)
         self._file_meta: dict[str, tuple[str, str]] = {}
+        self._db_parse_errors: dict[str, tuple[str, str | None]] = {}
         clean_files = sorted(
             f
             for f in caller_files
@@ -239,6 +240,13 @@ class _CallerSourceInspector:
                     chunk,
                 ):
                     self._file_meta[str(r["duong_dan_tuong_doi"])] = (str(r["ngon_ngu"]), str(r["ma_bam"]))
+                for r in store.conn.execute(
+                    f"SELECT t.duong_dan_tuong_doi, l.loai, l.chi_tiet FROM loi_phan_tich l"
+                    f" JOIN tep t ON t.ma_tep = l.ma_tep WHERE t.duong_dan_tuong_doi IN ({marks})"
+                    " ORDER BY l.ma_loi",
+                    chunk,
+                ):
+                    self._db_parse_errors.setdefault(str(r["duong_dan_tuong_doi"]), (str(r["loai"]), r["chi_tiet"]))
         self._parsed: dict[str, tuple[str, Any]] = {}
 
     def _inspect_file(self, rel_path: str | None) -> tuple[str, Any]:
@@ -273,11 +281,31 @@ class _CallerSourceInspector:
         status, _ = self._inspect_file(rel_path)
         return status == "unsupported"
 
+    def file_missing_reason(self, rel_path: str | None) -> tuple[str, str] | None:
+        if not rel_path:
+            return ("source_unavailable", "Bước không có tệp nguồn.")
+        status, analyzer = self._inspect_file(rel_path)
+        if status == "mismatch":
+            return ("revision_mismatch", f"Tệp {rel_path} đã đổi trên đĩa so với bản lập chỉ mục.")
+        if status == "unsupported":
+            return ("unsupported_language", f"Ngôn ngữ của {rel_path} chưa hỗ trợ trích nhánh AST chi tiết.")
+        if status == "unavailable":
+            return ("source_unavailable", f"Không đọc được tệp nguồn {rel_path}.")
+        if rel_path in self._db_parse_errors:
+            err_kind, err_detail = self._db_parse_errors[rel_path]
+            return ("ast_parse_error", f"Lỗi phân tích cú pháp ({err_kind}) trong {rel_path}: {err_detail or ''}".strip())
+        if analyzer is not None and getattr(analyzer, "has_parse_error", False):
+            return ("ast_parse_error", f"Phát hiện lỗi cú pháp AST trong {rel_path}; giữ fallback code_order.")
+        return None
+
     def step_sites(
         self,
         caller_node: Any,
         callee_node: Any,
         edge_meta: dict[str, Any] | None,
+        *,
+        include_guards: bool = False,
+        include_effects: bool = False,
     ) -> tuple[list[dict[str, Any]] | None, bool]:
         if caller_node is None:
             return (None, False)
@@ -289,12 +317,20 @@ class _CallerSourceInspector:
         edge_type = edge_meta.get("edge_type") if edge_meta else None
         if edge_type == "HANDLES":
             return (None, False)
-        sites = analyzer.sites_in_span(
-            caller_node.line_start,
-            caller_node.line_end,
-            is_file=(caller_node.kind == NodeKind.FILE),
-            editor_col=True,
-        )
+        if include_guards or include_effects:
+            sites: list[Any] = analyzer.rich_sites_in_span(
+                caller_node.line_start,
+                caller_node.line_end,
+                is_file=(caller_node.kind == NodeKind.FILE),
+                editor_col=True,
+            )
+        else:
+            sites = analyzer.sites_in_span(
+                caller_node.line_start,
+                caller_node.line_end,
+                is_file=(caller_node.kind == NodeKind.FILE),
+                editor_col=True,
+            )
         if not sites:
             return (None, False)
         edge_lines = set(edge_meta.get("edge_lines") or ()) if edge_meta else set()
@@ -308,21 +344,35 @@ class _CallerSourceInspector:
         if not matched:
             return (None, False)
         fallback_name = (callee_node.label or "").removesuffix("()").strip() or callee_node.id
-        return (
-            [
-                {
-                    "order": idx,
-                    "line": s.line,
-                    "col": s.col,
-                    "start_byte": s.start_byte,
-                    "target_name": s.callee_name or fallback_name,
-                    "target_id": callee_node.id,
-                    "control_label": s.control_label,
-                }
-                for idx, s in enumerate(matched)
-            ],
-            False,
-        )
+        db_has_err = caller_node.file in self._db_parse_errors if caller_node.file else False
+        payloads: list[dict[str, Any]] = []
+        for idx, s in enumerate(matched):
+            item: dict[str, Any] = {
+                "order": idx,
+                "line": s.line,
+                "col": s.col,
+                "start_byte": s.start_byte,
+                "target_name": s.callee_name or fallback_name,
+                "target_id": callee_node.id,
+                "control_label": s.control_label,
+            }
+            if include_guards:
+                item["guards"] = [g.to_dict() for g in s.guards]
+                item["guard_expression"] = s.guard_expression
+                item["early_exits"] = [g.to_dict() for g in s.early_exits]
+                if s.parallel_group is not None:
+                    item["parallel_group"] = s.parallel_group.to_dict()
+                if s.callback_boundary is not None:
+                    item["callback_boundary"] = s.callback_boundary
+                if s.ast_error or db_has_err:
+                    item["missing_reason"] = s.missing_reason or "ast_parse_error"
+            if include_effects:
+                effs = [e.to_dict() for e in s.effects]
+                if edge_type == "HTTP_CALLS" and not any(e.get("category") == "http" for e in effs):
+                    effs.append({"category": "http", "detail": callee_node.label, "line": s.line})
+                item["effects"] = effs
+            payloads.append(item)
+        return (payloads, False)
 
     def all_sites_for_node(self, node_obj: Any) -> tuple[list[Any] | None, bool]:
         if node_obj is None:
@@ -354,8 +404,11 @@ def _step_payload(
     edge_meta: dict[str, Any] | None,
     call_sites: list[dict[str, Any]] | None = None,
     revision_mismatch: bool = False,
+    include_guards: bool = False,
+    include_effects: bool = False,
+    missing_reason: str | None = None,
 ) -> dict[str, Any]:
-    out = {
+    out: dict[str, Any] = {
         "order": order,
         "depth": depth,
         "node": node_json(node_obj),
@@ -375,6 +428,28 @@ def _step_payload(
         out["revision_mismatch"] = True
     elif call_sites:
         out["call_sites"] = call_sites
+
+    if include_guards:
+        first_site = call_sites[0] if (call_sites and not revision_mismatch) else None
+        out["guards"] = list(first_site.get("guards") or []) if first_site else []
+        out["guard_expression"] = first_site.get("guard_expression") if first_site else None
+        out["early_exits"] = list(first_site.get("early_exits") or []) if first_site else []
+        if first_site and first_site.get("parallel_group") is not None:
+            out["parallel_group"] = first_site["parallel_group"]
+        if first_site and first_site.get("callback_boundary") is not None:
+            out["callback_boundary"] = first_site["callback_boundary"]
+        effective_reason = missing_reason or (first_site.get("missing_reason") if first_site else None)
+        if effective_reason:
+            out["missing_reason"] = effective_reason
+
+    if include_effects:
+        effs: list[dict[str, Any]] = []
+        if call_sites and not revision_mismatch:
+            for site in call_sites:
+                effs.extend(site.get("effects") or [])
+        elif edge_meta and edge_meta.get("edge_type") == "HTTP_CALLS":
+            effs.append({"category": "http", "detail": display_label, "line": line})
+        out["effects"] = effs
     return out
 
 
@@ -475,50 +550,66 @@ def _build_code_order_call_sites(
                 line_val = int(site["line"]) if site.get("line") is not None else 0
                 col_val = int(site["col"]) if site.get("col") is not None else 0
                 sb_val = int(site["start_byte"]) if site.get("start_byte") is not None else 0
+                entry_payload: dict[str, Any] = {
+                    "step_order": step["order"],
+                    "caller_id": step["caller"],
+                    "caller_label": step["caller_label"],
+                    "caller_file": step["caller_file"],
+                    "target_id": site.get("target_id") or callee_obj.id,
+                    "target_name": site.get("target_name") or callee_obj.label,
+                    "line": site.get("line"),
+                    "col": site.get("col"),
+                    "start_byte": site.get("start_byte"),
+                    "control_label": site.get("control_label"),
+                    "edge_type": step.get("edge_type"),
+                    "confidence": step.get("confidence"),
+                    "source": "ast",
+                }
+                for opt_key in (
+                    "guards",
+                    "guard_expression",
+                    "early_exits",
+                    "parallel_group",
+                    "callback_boundary",
+                    "effects",
+                    "missing_reason",
+                ):
+                    if opt_key in site:
+                        entry_payload[opt_key] = site[opt_key]
                 collected.append((
                     (caller_step_ord, line_val, col_val, sb_val, step_idx),
-                    {
-                        "step_order": step["order"],
-                        "caller_id": step["caller"],
-                        "caller_label": step["caller_label"],
-                        "caller_file": step["caller_file"],
-                        "target_id": site.get("target_id") or callee_obj.id,
-                        "target_name": site.get("target_name") or callee_obj.label,
-                        "line": site.get("line"),
-                        "col": site.get("col"),
-                        "start_byte": site.get("start_byte"),
-                        "control_label": site.get("control_label"),
-                        "edge_type": step.get("edge_type"),
-                        "confidence": step.get("confidence"),
-                        "source": "ast",
-                    },
+                    entry_payload,
                 ))
         elif (
             not has_inspector
             or (em and em.get("edge_type") == "HANDLES")
             or (inspector is not None and inspector.is_unsupported(caller_obj.file))
+            or bool(step.get("missing_reason"))
         ):
             db_sites = _db_sites_for_step(store.conn, caller_pk, npk, caller_obj, callee_obj, em)
             for db_idx, site in enumerate(db_sites):
                 line_val = int(site["line"]) if site.get("line") is not None else 0
                 col_val = int(site["col"]) if site.get("col") is not None else 0
+                entry_payload = {
+                    "step_order": step["order"],
+                    "caller_id": step["caller"],
+                    "caller_label": step["caller_label"],
+                    "caller_file": step["caller_file"],
+                    "target_id": site["target_id"],
+                    "target_name": site["target_name"],
+                    "line": site["line"],
+                    "col": site["col"],
+                    "start_byte": None,
+                    "control_label": site["control_label"],
+                    "edge_type": site["edge_type"],
+                    "confidence": site["confidence"],
+                    "source": "db",
+                }
+                if step.get("missing_reason"):
+                    entry_payload["missing_reason"] = step["missing_reason"]
                 collected.append((
                     (caller_step_ord, line_val, col_val, db_idx, step_idx),
-                    {
-                        "step_order": step["order"],
-                        "caller_id": step["caller"],
-                        "caller_label": step["caller_label"],
-                        "caller_file": step["caller_file"],
-                        "target_id": site["target_id"],
-                        "target_name": site["target_name"],
-                        "line": site["line"],
-                        "col": site["col"],
-                        "start_byte": None,
-                        "control_label": site["control_label"],
-                        "edge_type": site["edge_type"],
-                        "confidence": site["confidence"],
-                        "source": "db",
-                    },
+                    entry_payload,
                 ))
 
     collected.sort(key=lambda item: item[0])
@@ -1062,6 +1153,85 @@ def _collect_flow_boundaries(
     return boundaries
 
 
+def _summarize_flow_guards_and_effects(
+    out: dict[str, Any],
+    steps: list[dict[str, Any]],
+    *,
+    include_guards: bool,
+    include_effects: bool,
+    missing_reasons: list[dict[str, Any]],
+) -> None:
+    if include_guards:
+        branches_map: dict[str, dict[str, Any]] = {}
+        parallel_map: dict[str, dict[str, Any]] = {}
+        for s in steps:
+            s_ord = int(s["order"])
+            nid = s["node"]["id"]
+            label = s.get("display_label") or s["node"]["label"]
+            sites = s.get("call_sites") or [s]
+            for site in sites:
+                expr = site.get("guard_expression")
+                if expr:
+                    b = branches_map.setdefault(
+                        expr,
+                        {
+                            "guard_expression": expr,
+                            "guards": list(site.get("guards") or []),
+                            "step_orders": [],
+                            "lines": [],
+                        },
+                    )
+                    if s_ord not in b["step_orders"]:
+                        b["step_orders"].append(s_ord)
+                    ln = site.get("line")
+                    if ln is not None and ln not in b["lines"]:
+                        b["lines"].append(ln)
+                pg = site.get("parallel_group")
+                if isinstance(pg, dict) and pg.get("group_id"):
+                    gid = str(pg["group_id"])
+                    group = parallel_map.setdefault(
+                        gid,
+                        {
+                            **pg,
+                            "ordered": False,
+                            "members": [],
+                        },
+                    )
+                    if not any(m["step_order"] == s_ord and m["line"] == site.get("line") for m in group["members"]):
+                        group["members"].append({
+                            "step_order": s_ord,
+                            "node_id": nid,
+                            "label": label,
+                            "line": site.get("line"),
+                        })
+        out["branches"] = list(branches_map.values())
+        out["parallel_groups"] = list(parallel_map.values())
+        if missing_reasons:
+            out["missing_reasons"] = missing_reasons
+
+    if include_effects:
+        eff_items: list[dict[str, Any]] = []
+        seen_eff: set[tuple[int, int | None, str, str]] = set()
+        for s in steps:
+            s_ord = int(s["order"])
+            nid = s["node"]["id"]
+            label = s.get("display_label") or s["node"]["label"]
+            file_rel = s.get("caller_file") or s["node"].get("file")
+            for eff in s.get("effects") or []:
+                key = (s_ord, eff.get("line"), str(eff.get("category") or ""), str(eff.get("detail") or ""))
+                if key in seen_eff:
+                    continue
+                seen_eff.add(key)
+                eff_items.append({
+                    "step_order": s_ord,
+                    "node_id": nid,
+                    "label": label,
+                    "file": file_rel,
+                    **eff,
+                })
+        out["effects"] = eff_items
+
+
 def flow_json(
     store: GraphStore,
     flow_id: int,
@@ -1071,8 +1241,10 @@ def flow_json(
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
+    include_guards: bool = False,
+    include_effects: bool = False,
 ) -> dict[str, Any]:
-    """Chi tiết một luồng cùng danh sách các bước (hỗ trợ `view='code_order'`, `include_boundaries`, `depth`)."""
+    """Chi tiết một luồng cùng danh sách các bước (hỗ trợ `view='code_order'`, `include_boundaries`, `depth`, `include_guards`, `include_effects`)."""
     _validate_flow_options(view, depth)
     row = store.conn.execute("SELECT * FROM luong WHERE ma_luong = ?", (flow_id,)).fetchone()
     if not row:
@@ -1089,6 +1261,8 @@ def flow_json(
             include_boundaries=include_boundaries,
             depth=depth,
             source=source,
+            include_guards=include_guards,
+            include_effects=include_effects,
         )
         traced["flow"] = {
             **traced["flow"],
@@ -1127,6 +1301,7 @@ def flow_json(
 
     steps: list[dict[str, Any]] = []
     step_pairs: list[tuple[int, int | None, int]] = []
+    missing_reasons: list[dict[str, Any]] = []
     for r in step_rows:
         cpk = int(r["ma_nut_goi"]) if r["ma_nut_goi"] is not None else None
         npk = int(r["ma_nut"])
@@ -1134,8 +1309,33 @@ def flow_json(
         em = edge_meta.get((cpk, npk)) if cpk is not None else None
         call_sites = None
         rev_mismatch = False
+        step_missing_reason: str | None = None
         if inspector is not None and cpk is not None:
-            call_sites, rev_mismatch = inspector.step_sites(caller_obj, nodes_by_pk[npk], em)
+            call_sites, rev_mismatch = inspector.step_sites(
+                caller_obj,
+                nodes_by_pk[npk],
+                em,
+                include_guards=include_guards,
+                include_effects=include_effects,
+            )
+            if include_guards or include_effects:
+                mr = inspector.file_missing_reason(caller_obj.file if caller_obj is not None else None)
+                if mr is not None:
+                    step_missing_reason = mr[0]
+                    missing_reasons.append({
+                        "step_order": int(r["thu_tu"]),
+                        "file": caller_obj.file if caller_obj is not None else None,
+                        "reason": mr[0],
+                        "detail": mr[1],
+                    })
+        elif (include_guards or include_effects) and cpk is not None and root is None:
+            step_missing_reason = "source_unavailable"
+            missing_reasons.append({
+                "step_order": int(r["thu_tu"]),
+                "file": caller_obj.file if caller_obj is not None else None,
+                "reason": "source_unavailable",
+                "detail": "Không có đường dẫn gốc dự án để đọc AST tại chỗ.",
+            })
         step_pairs.append((int(r["thu_tu"]), cpk, npk))
         steps.append(
             _step_payload(
@@ -1154,6 +1354,9 @@ def flow_json(
                 edge_meta=em,
                 call_sites=call_sites,
                 revision_mismatch=rev_mismatch,
+                include_guards=include_guards,
+                include_effects=include_effects,
+                missing_reason=step_missing_reason,
             )
         )
 
@@ -1161,7 +1364,8 @@ def flow_json(
         "flow": summary,
         "steps": steps,
     }
-    if view == "code_order":
+    effective_view = view if view == "code_order" else ("code_order" if missing_reasons and include_guards else view)
+    if effective_view == "code_order":
         ordered_sites, any_mismatch = _build_code_order_call_sites(
             store,
             steps,
@@ -1176,6 +1380,14 @@ def flow_json(
         out["call_sites"] = ordered_sites
         if any_mismatch:
             out["revision_mismatch"] = True
+    if include_guards or include_effects:
+        _summarize_flow_guards_and_effects(
+            out,
+            steps,
+            include_guards=include_guards,
+            include_effects=include_effects,
+            missing_reasons=missing_reasons,
+        )
     if include_boundaries:
         adj = load_adjacency(store.conn, include_http=True)
         _, _, trace_bounds = trace_with_boundaries(adj, int(row["ma_nut_vao"]), max_depth=MAX_DEPTH)
@@ -1203,6 +1415,8 @@ def trace_from_json(
     include_boundaries: bool = False,
     depth: int | None = None,
     source: SourcePolicy | None = None,
+    include_guards: bool = False,
+    include_effects: bool = False,
 ) -> dict[str, Any]:
     """Lấy chi tiết luồng từ một điểm vào hoặc dựng luồng trực tiếp từ nút bất kỳ."""
     _validate_flow_options(view, depth)
@@ -1222,6 +1436,8 @@ def trace_from_json(
                 view=view,
                 include_boundaries=include_boundaries,
                 source=source,
+                include_guards=include_guards,
+                include_effects=include_effects,
             )
 
     # 2. Dựng trực tiếp tại chỗ
@@ -1260,13 +1476,39 @@ def trace_from_json(
 
     steps: list[dict[str, Any]] = []
     step_pairs: list[tuple[int, int | None, int]] = []
+    missing_reasons: list[dict[str, Any]] = []
     for idx, s in enumerate(raw_steps):
         caller_obj = nodes_map.get(s.caller_pk) if s.caller_pk is not None else None
         em = edge_meta.get((s.caller_pk, s.pk)) if s.caller_pk is not None else None
         call_sites = None
         rev_mismatch = False
+        step_missing_reason: str | None = None
         if inspector is not None and s.caller_pk is not None:
-            call_sites, rev_mismatch = inspector.step_sites(caller_obj, nodes_map[s.pk], em)
+            call_sites, rev_mismatch = inspector.step_sites(
+                caller_obj,
+                nodes_map[s.pk],
+                em,
+                include_guards=include_guards,
+                include_effects=include_effects,
+            )
+            if include_guards or include_effects:
+                mr = inspector.file_missing_reason(caller_obj.file if caller_obj is not None else None)
+                if mr is not None:
+                    step_missing_reason = mr[0]
+                    missing_reasons.append({
+                        "step_order": idx,
+                        "file": caller_obj.file if caller_obj is not None else None,
+                        "reason": mr[0],
+                        "detail": mr[1],
+                    })
+        elif (include_guards or include_effects) and s.caller_pk is not None and root is None:
+            step_missing_reason = "source_unavailable"
+            missing_reasons.append({
+                "step_order": idx,
+                "file": caller_obj.file if caller_obj is not None else None,
+                "reason": "source_unavailable",
+                "detail": "Không có đường dẫn gốc dự án để đọc AST tại chỗ.",
+            })
         step_pairs.append((idx, s.caller_pk, s.pk))
         steps.append(
             _step_payload(
@@ -1285,6 +1527,9 @@ def trace_from_json(
                 edge_meta=em,
                 call_sites=call_sites,
                 revision_mismatch=rev_mismatch,
+                include_guards=include_guards,
+                include_effects=include_effects,
+                missing_reason=step_missing_reason,
             )
         )
 
@@ -1292,7 +1537,8 @@ def trace_from_json(
         "flow": summary,
         "steps": steps,
     }
-    if view == "code_order":
+    effective_view = view if view == "code_order" else ("code_order" if missing_reasons and include_guards else view)
+    if effective_view == "code_order":
         ordered_sites, any_mismatch = _build_code_order_call_sites(
             store,
             steps,
@@ -1307,6 +1553,14 @@ def trace_from_json(
         out["call_sites"] = ordered_sites
         if any_mismatch:
             out["revision_mismatch"] = True
+    if include_guards or include_effects:
+        _summarize_flow_guards_and_effects(
+            out,
+            steps,
+            include_guards=include_guards,
+            include_effects=include_effects,
+            missing_reasons=missing_reasons,
+        )
     if include_boundaries:
         out["boundaries"] = _collect_flow_boundaries(
             store,
@@ -1320,6 +1574,49 @@ def trace_from_json(
             source=source,
         )
     return out
+
+
+def trace_flow_data(
+    store: GraphStore,
+    *,
+    flow_id: int | None = None,
+    entry: str | None = None,
+    include_http: bool = True,
+    root: Path | None = None,
+    view: Literal["bfs", "code_order"] = "bfs",
+    include_boundaries: bool = False,
+    depth: int | None = None,
+    source: SourcePolicy | None = None,
+    include_guards: bool = False,
+    include_effects: bool = False,
+) -> dict[str, Any]:
+    """Điểm vào thống nhất cho `M2.1-int` (`trace_flow` MCP/HTTP) hỗ trợ `include_guards` & `include_effects`."""
+    if flow_id is not None:
+        return flow_json(
+            store,
+            flow_id,
+            root=root,
+            view=view,
+            include_boundaries=include_boundaries,
+            depth=depth,
+            source=source,
+            include_guards=include_guards,
+            include_effects=include_effects,
+        )
+    if entry is None:
+        raise ApiError(400, "bad_param", "Phải truyền flow_id hoặc entry")
+    return trace_from_json(
+        store,
+        entry,
+        include_http=include_http,
+        root=root,
+        view=view,
+        include_boundaries=include_boundaries,
+        depth=depth,
+        source=source,
+        include_guards=include_guards,
+        include_effects=include_effects,
+    )
 
 
 def flows_for_nodes(store: GraphStore, node_pks: list[int], limit: int = 3) -> list[dict[str, Any]]:

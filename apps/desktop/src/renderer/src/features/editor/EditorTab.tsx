@@ -19,7 +19,7 @@ import { runCommand, useCommand } from '../../shared/lib/commands'
 import { registerFileSaver } from './fileSaveRegistry'
 import { listBookmarks, nextBookmark, subscribeBookmarks, toggleBookmark } from './bookmarks'
 import './editor-tab.css'
-import { largerSymbolAt, smallestSymbolAt } from './syntaxSelection'
+import { enclosingTrailAt } from './syntaxSelection'
 import { useActiveEditor } from './activeEditor'
 import { useDocumentSymbols } from './EditorPanels'
 import { Picker } from '../../shared/ui/Picker'
@@ -74,18 +74,9 @@ const languageOptions = () => [{ id: 'plaintext', name: tr('Văn bản thuần')
 const symbolLabel = (symbol: LspDocumentSymbol): string =>
   FUNCTION_KINDS.has(symbol.kind) && !symbol.name.endsWith('()') ? `${symbol.name}()` : symbol.name
 
-/** Ký hiệu chứa con trỏ cùng các ký hiệu bao ngoài, theo thứ tự từ gốc tới lá. */
+/** Ký hiệu chứa con trỏ cùng các ký hiệu bao ngoài, theo thứ tự từ gốc tới lá (đã chuẩn hoá phạm vi). */
 function symbolTrail(symbols: readonly LspDocumentSymbol[], line: number, column: number): LspDocumentSymbol[] {
-  const position = { line: line - 1, character: column - 1 }
-  const leaf = smallestSymbolAt(symbols, position)
-  if (!leaf) return []
-  const trail = [leaf]
-  let parent = largerSymbolAt(symbols, leaf, position)
-  while (parent) {
-    trail.unshift(parent)
-    parent = largerSymbolAt(symbols, parent, position)
-  }
-  return trail
+  return enclosingTrailAt(symbols, { line: line - 1, character: column - 1 })
 }
 
 function explain(e: { code?: string; message?: string }): Message {

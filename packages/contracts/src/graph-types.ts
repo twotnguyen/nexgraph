@@ -85,6 +85,7 @@ export interface Neighborhood {
 export interface NeighborQuery {
   node: string
   types?: string[]
+  relations?: string[]
   direction?: 'in' | 'out' | 'both'
   depth?: number
   limit?: number
@@ -389,6 +390,39 @@ export interface PreflightLanguageStats {
   bytes: number
 }
 
+export interface PreflightHeavyFile {
+  path: string
+  bytes: number
+  loc: number
+  language: string
+  reason: string
+}
+
+export interface PreflightLongLineFile {
+  path: string
+  bytes: number
+  max_line_bytes: number
+  avg_bytes_per_line: number
+  language: string
+  reason: string
+}
+
+export interface PreflightGeneratedDir {
+  path: string
+  files: number
+  bytes: number
+  reason: string
+}
+
+export interface PreflightPhaseEstimate {
+  phase: string
+  files: number
+  loc: number
+  estimated_seconds: number
+  estimated_ram_mb: number
+  estimated_chunks?: number
+}
+
 export interface ScanPreflight {
   total_files: number
   total_loc: number
@@ -397,6 +431,25 @@ export interface ScanPreflight {
   estimated_ram_mb: number
   suggested_subdirs: PreflightSubdir[]
   language_breakdown: Record<string, PreflightLanguageStats>
+  heavy_files?: PreflightHeavyFile[]
+  long_line_files?: PreflightLongLineFile[]
+  generated_dirs?: PreflightGeneratedDir[]
+  exclusion_reasons?: Record<string, number>
+  excluded_count?: number
+  policy_enforced?: boolean
+  phase_estimates?: Record<string, PreflightPhaseEstimate>
+  scope_snapshot?: { digest?: string; effective_files?: number; policy_enforced?: boolean }
+}
+
+export interface ScanOptions {
+  subdir?: string
+  exclude?: string[]
+  policyExclude?: string[]
+  includeGlobs?: string[]
+  includeDocs?: boolean
+  includeMedia?: boolean
+  includeConfig?: boolean
+  includeImages?: boolean
 }
 
 export interface ScanInfo {
@@ -937,6 +990,31 @@ export interface FlowSummary {
   truncated: boolean
 }
 
+export interface FlowGuardInfo {
+  condition: string
+  expression?: string
+  negated?: boolean
+  kind?: string
+  line?: number | null
+  branch?: string
+}
+
+export interface FlowEffectInfo {
+  category: 'http' | 'db' | 'io' | 'event' | string
+  detail: string
+  line?: number | null
+  statusCode?: number | null
+  status_code?: number | null
+}
+
+export interface FlowParallelGroupInfo {
+  group_id: string
+  kind: string
+  line_start?: number
+  line_end?: number
+  ordered?: boolean
+}
+
 export interface FlowCallSite {
   order: number
   line: number
@@ -945,6 +1023,11 @@ export interface FlowCallSite {
   target_name: string
   target_id?: string | null
   control_label?: EdgeControlLabel | null
+  guards?: FlowGuardInfo[]
+  guard_expression?: string | null
+  effects?: FlowEffectInfo[]
+  parallel_group?: FlowParallelGroupInfo | null
+  missing_reason?: string | null
 }
 
 export type FlowBoundaryReason =
@@ -1067,6 +1150,10 @@ export interface FlowStep {
   missing_reason?: string | null
   /** Danh sách vị trí gọi cụ thể trong thân hàm gọi (G003 / C02). */
   call_sites?: FlowCallSite[]
+  guards?: FlowGuardInfo[]
+  guard_expression?: string | null
+  effects?: FlowEffectInfo[]
+  parallel_group?: FlowParallelGroupInfo | null
   /** `true` khi tệp nguồn trên đĩa lệch mã băm so với lần lập chỉ mục. */
   revision_mismatch?: boolean
   boundary?: FlowBoundary | null
@@ -1214,10 +1301,39 @@ export interface SourceAddOptions {
   contributor?: string
 }
 
+export interface IndexScopeSnapshot {
+  projectId?: string
+  subdir?: string | null
+  exclude?: readonly string[]
+  includeGlobs?: readonly string[]
+  includeDocs?: boolean | null
+  includeMedia?: boolean | null
+  includeImages?: boolean | null
+  includeConfig?: boolean | null
+  graphifyCompat?: boolean | null
+  force?: boolean
+  workers?: number | null
+  precisionMode?: 'standard' | 'scip'
+  preflightDigest?: string | null
+}
+
+export interface ScipFallbackInfo {
+  code: string
+  message: string
+  fallbackParser: 'tree-sitter'
+  previousHash: string | null
+}
+
+export interface IndexStartResult {
+  jobId: string
+  scipFallback?: ScipFallbackInfo
+}
+
 /** Tuỳ chọn lập chỉ mục đầy đủ (F10, W2, 1D): mẫu bỏ qua, tài liệu, audio/video, tệp cấu hình, số tiến trình, index lại từ đầu, model Whisper. */
 export interface IndexOptions {
   subdir?: string
   exclude?: string[]
+  includeGlobs?: string[]
   includeDocs?: boolean
   includeMedia?: boolean
   includeImages?: boolean
@@ -1232,6 +1348,12 @@ export interface IndexOptions {
   sources?: IndexSources
   /** Chế độ chính xác SCIP (W4.2): `scip` chạy overlay trình biên dịch khi có sẵn index.scip, mặc định `standard`. */
   precisionMode?: 'standard' | 'scip'
+  /** Đường dẫn tệp `.scip` protobuf có sẵn (A07): bỏ qua `scip-typescript` (0 lần spawn). */
+  existingScipPath?: string
+  /** Khi `true`, lỗi sinh/đọc SCIP báo fallback về parser Tree-sitter chuẩn thay vì chặn job. */
+  scipFallbackToStandard?: boolean
+  /** Snapshot phạm vi bất biến chốt lúc xác nhận hộp thoại Index (A05). */
+  scopeSnapshot?: IndexScopeSnapshot | Record<string, unknown>
 }
 
 export interface IndexSources {
@@ -1565,4 +1687,205 @@ export interface FocusSelectionState {
   siteKey: string | null
   line: number | null
   col: number | null
+}
+
+// --- M2 Wave 1 Contracts (G009, G010, G011, G012) -----------------------------------------------
+
+export interface ScipStatsResult {
+  present: boolean
+  scip_files?: number
+  edges_added?: number
+  occurrences?: number
+  partial_index?: boolean
+  compilers?: string[]
+  documents?: number
+  roles?: Record<string, number>
+  [key: string]: unknown
+}
+
+export interface ImplementationArity {
+  min_args: number | null
+  max_args: number | null
+  is_variadic?: boolean
+}
+
+export interface ImplementationOverload {
+  node_id: string
+  signature: string | null
+  line: number | null
+  arity: ImplementationArity
+}
+
+export interface ImplementationCandidate {
+  node: GraphNode | null
+  file: string | null
+  line: number | null
+  line_end?: number | null
+  signature?: string | null
+  sources?: string[]
+  via?: string[]
+  arity?: ImplementationArity | null
+  arity_compatible?: boolean
+  resolution_level?: string
+  guaranteed_runtime_execution?: boolean
+  confidence?: GraphEdge['confidence'] | null
+}
+
+export interface ImplementationsComparison {
+  graph_count: number
+  scip_count: number
+  lsp_count: number
+  overlap_count: number
+  only_graph: string[]
+  only_scip: string[]
+  only_lsp: string[]
+}
+
+export interface ImplementationsResult {
+  target: { node: GraphNode | null; arity?: ImplementationArity | unknown; overloads?: ImplementationOverload[] } | GraphNode | null
+  candidates: ImplementationCandidate[]
+  overloads?: ImplementationOverload[]
+  incompatible_arity?: ImplementationCandidate[]
+  lsp_enabled?: boolean
+  comparison?: ImplementationsComparison
+  all_execute_at_runtime?: boolean
+  note?: string | null
+  implementations?: ImplementationCandidate[]
+  total?: number
+  [key: string]: unknown
+}
+
+export interface SemanticTwinBlock {
+  id: string
+  index: number
+  kind: string
+  file: string | null
+  line_start: number
+  line_end: number
+  summary: string
+  guards?: Array<{ condition: string; expression?: string; negated?: boolean; kind?: string; line?: number | null }>
+  guard_expression?: string | null
+  effects?: Array<{ category: string; detail: string; line?: number | null; status_code?: number | null }>
+  callees?: string[]
+  caller_ids?: string[]
+  provenance?: string
+}
+
+export interface SemanticTwinData {
+  node_id?: string
+  label?: string
+  kind?: string
+  file: string | null
+  line_start?: number | null
+  line_end?: number | null
+  revision?: string | null
+  stale?: boolean
+  missing_reason?: string | null
+  provenance: 'deterministic'
+  deterministic?: {
+    provenance?: 'deterministic'
+    label?: string
+    signature?: string | null
+    docstring?: string | null
+    caller_ids?: string[]
+    callee_ids?: string[]
+    summary: string
+    blocks: SemanticTwinBlock[]
+  }
+  twins?: SemanticTwinData[]
+  blocks?: SemanticTwinBlock[]
+  ai_summary?: {
+    present: boolean
+    provenance: 'nex_optional'
+    label?: string
+    text?: string | null
+    model?: string | null
+  } | null
+}
+
+export interface SymbolProfileData {
+  resolved: boolean
+  ambiguous?: boolean
+  candidates?: (GraphNode & { has_real_location?: boolean; summary_only?: boolean })[]
+  node?: GraphNode & { has_real_location?: boolean; summary_only?: boolean; summary_kind?: string | null }
+  has_real_location?: boolean
+  summary_only?: boolean
+  summary_kind?: string | null
+  reading_level?: string
+  intent?: string | null
+  depth?: number | null
+  reachable_from_entries?: Array<{
+    flow_id: number
+    flow_name: string
+    entry_kind: string
+    entry_id: string
+    entry_label: string
+    entry_file?: string | null
+    depth: number
+    reason: string
+  }>
+  exports?: Array<{ id: string; label: string; kind: string; file?: string | null; relation?: string }>
+  callers?: Array<{ node: GraphNode; line?: number | null; edge_type?: string; confidence?: string }>
+  data_touches?: Array<{ id: string; label: string; kind: string; file?: string | null; relation?: string; line?: number | null }>
+  authors?: Array<{ author: string; commits: number; last_timestamp?: number | null; source?: string }>
+  vcs_source?: string | null
+  duplicates?: GraphNode[]
+}
+
+export interface FileOutlineSymbol {
+  name: string
+  kind: number | string
+  range: { start: { line: number; character: number }; end: { line: number; character: number } }
+  selectionRange: { start: { line: number; character: number }; end: { line: number; character: number } }
+  children?: FileOutlineSymbol[]
+}
+
+export interface FileOutlineResult {
+  path: string
+  kind: 'outline'
+  source: 'cst' | string
+  supported: boolean
+  revision: string
+  offset: number
+  limit: number
+  total: number
+  truncated: boolean
+  next_offset: number | null
+  redacted: boolean
+  symbols: FileOutlineSymbol[]
+}
+
+export interface FileGrepMatch {
+  file: string
+  line: number
+  text: string
+  enclosing?: { name: string; kind?: string | number; trail?: Array<{ name: string; kind?: string | number }> } | null
+}
+
+export interface FileGrepResult {
+  matches: FileGrepMatch[]
+  truncated: boolean
+  files_scanned: number
+}
+
+export interface ContextExcerptInput {
+  id?: string
+  anchor_id?: string
+  file: string
+  start_line?: number
+  end_line?: number
+  start?: number
+  end?: number
+  line?: number
+  focus_line?: number
+  revision?: string
+  label?: string
+}
+
+export interface ContextRequestOptions {
+  sections?: string[] | string
+  excerpts?: ContextExcerptInput[]
+  offset?: number
+  byteBudget?: number
+  mode?: 'keyword' | 'semantic' | 'hybrid'
 }

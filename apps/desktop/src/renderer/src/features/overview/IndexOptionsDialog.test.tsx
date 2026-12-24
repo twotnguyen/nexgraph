@@ -245,4 +245,91 @@ describe('IndexOptionsDialog', () => {
       })
     })
   })
+
+  describe('G009 A05: Preflight preview & test_preflight_never_starts_job', () => {
+    it('test_preflight_never_starts_job: đổi bộ lọc và hủy tạo 0 job và ghi 0 config; chỉ xác nhận mới tạo 1 snapshot/job', async () => {
+      const scan = vi.fn(async () => ({
+        files: 4,
+        by_language: { python: 3, typescript: 1 },
+        large: false,
+        threshold: 5000,
+        top_dirs: [{ path: 'src', files: 4 }],
+        preflight: {
+          total_files: 4,
+          total_loc: 320,
+          total_bytes: 12000,
+          estimated_seconds: 0.4,
+          estimated_ram_mb: 96,
+          suggested_subdirs: [],
+          language_breakdown: { python: { files: 3, loc: 240, bytes: 9000 } },
+          heavy_files: [{ path: 'src/big.py', bytes: 200000, loc: 5000, language: 'python', reason: 'large_file' }],
+          long_line_files: [{ path: 'src/min.ts', bytes: 4000, max_line_bytes: 900, avg_bytes_per_line: 900, language: 'typescript', reason: 'long_line' }],
+          generated_dirs: [{ path: 'generated', files: 12, bytes: 30000, reason: 'generated_dir' }],
+          exclusion_reasons: { generated: 12, sensitive: 1 },
+          phase_estimates: {
+            structural: { phase: 'structural', files: 4, loc: 320, estimated_seconds: 0.4, estimated_ram_mb: 96 },
+            semantic: { phase: 'semantic', files: 4, loc: 320, estimated_seconds: 0.14, estimated_ram_mb: 180, estimated_chunks: 4 }
+          },
+          scope_snapshot: { digest: 'a'.repeat(64), effective_files: 4, policy_enforced: true }
+        }
+      }))
+      const { api } = installNexgraph({ index: { scan } })
+      const onSubmit = vi.fn()
+      const onClose = vi.fn()
+      const onConfirmSnapshot = vi.fn()
+
+      const { unmount } = render(
+        <IndexOptionsDialog projectId="p1" onSubmit={onSubmit} onConfirmSnapshot={onConfirmSnapshot} onClose={onClose} />
+      )
+
+      const preview = await screen.findByRole('region', { name: 'Xem trước phạm vi quét' })
+      expect(preview).toHaveTextContent('4 tệp')
+      expect(preview).toHaveTextContent('src/big.py')
+      expect(preview).toHaveTextContent('src/min.ts')
+      expect(preview).toHaveTextContent('generated')
+      expect(preview).toHaveTextContent('Pha 1 cấu trúc')
+      expect(preview).toHaveTextContent('Pha 2 ngữ nghĩa')
+
+      await userEvent.type(screen.getByRole('textbox', { name: 'Mẫu bỏ qua' }), 'tmp/')
+      await userEvent.type(screen.getByRole('textbox', { name: 'Mẫu chỉ gồm (include globs)' }), 'src/**')
+      expect(scan.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+      // Huỷ hộp thoại: beforeConfirm = 0
+      await userEvent.click(screen.getByRole('button', { name: 'Huỷ' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(onConfirmSnapshot).not.toHaveBeenCalled()
+      expect(api.index.start).not.toHaveBeenCalled()
+      expect(api.index.writeGraphifyRc).not.toHaveBeenCalled()
+      unmount()
+
+      // Mở lại và xác nhận: afterConfirm = 1
+      render(
+        <IndexOptionsDialog projectId="p1" onSubmit={onSubmit} onConfirmSnapshot={onConfirmSnapshot} onClose={onClose} />
+      )
+      await screen.findByRole('region', { name: 'Xem trước phạm vi quét' })
+      await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(onConfirmSnapshot).toHaveBeenCalledTimes(1)
+      const snap = onConfirmSnapshot.mock.calls[0][0]
+      expect(Object.isFrozen(snap)).toBe(true)
+      expect(snap.preflightDigest).toBe('a'.repeat(64))
+    })
+
+    it('G009: hiển thị role=alert khi index.scan thất bại và truyền đủ includeGlobs + scopeSnapshot trong onSubmit', async () => {
+      installNexgraph({
+        index: { scan: vi.fn(async () => { throw new Error('Scan preflight error') }) }
+      })
+      const onSubmit = vi.fn()
+      render(<IndexOptionsDialog projectId="p1" onSubmit={onSubmit} onClose={() => {}} />)
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Scan preflight error')
+      await userEvent.type(screen.getByRole('textbox', { name: 'Mẫu chỉ gồm (include globs)' }), 'src/**')
+      await userEvent.click(screen.getByRole('button', { name: 'Index lại với tuỳ chọn này' }))
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        includeGlobs: ['src/**'],
+        scopeSnapshot: expect.objectContaining({ includeGlobs: ['src/**'] })
+      }))
+    })
+  })
 })

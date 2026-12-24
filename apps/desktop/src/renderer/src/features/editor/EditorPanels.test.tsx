@@ -111,6 +111,25 @@ describe('OutlinePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'childFn' }))
     expect(editor.handle.revealPosition).toHaveBeenCalledWith(2, 1)
   })
+
+  it('C06 UX: không nhảy preview outline khi chỉ hover chuột và chỉ áp độ sâu mở mặc định sau khi outline có dữ liệu', () => {
+    const { editor } = editorAt('a.ts', 30)
+    const nested = [symbol('outer', 0, 10, [symbol('inner', 1, 9, [symbol('leaf', 2, 5)])])]
+    const view = render(<OutlinePanel editor={editor} symbols={[]} error={null} source="cst" defaultExpandDepth={1} />)
+
+    // Lúc outline còn rỗng -> chưa đánh dấu đã áp defaultExpand; khi tải xong có dữ liệu -> thu gọn tầng >= 1
+    expect(screen.getByText('Không có ký hiệu trong tệp.')).toBeTruthy()
+    view.rerender(<OutlinePanel editor={editor} symbols={nested} error={null} source="cst" defaultExpandDepth={1} />)
+    expect(screen.getByRole('button', { name: 'outer' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'inner' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'leaf' })).toBeNull()
+
+    // Hover chuột không được nhảy hay reveal vị trí trong editor
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'inner' }))
+    fireEvent.mouseOver(screen.getByRole('button', { name: 'inner' }))
+    expect(editor.handle.revealPosition).not.toHaveBeenCalled()
+    expect(editor.handle.revealLines).not.toHaveBeenCalled()
+  })
 })
 
 describe('DiagnosticsPanel', () => {

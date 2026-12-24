@@ -22,3 +22,47 @@
 .editor-diagnostics h3 { overflow: hidden; margin: 12px 0 4px; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .editor-diagnostics h3 small, .editor-diagnostics button small { color: var(--color-muted); font-size: 11px; }
 .editor-diagnostics button { display: flex; flex-direction: column; gap: 3px; padding: 6px; overflow-wrap: anywhere; }
+.picker.editor-impl-dialog { width: min(820px, 95vw); }
+.editor-impl-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.editor-impl-dialog .editor-impl-header small { color: var(--color-muted); font-size: 11px; white-space: nowrap; }
+.editor-impl-table-wrap {
+  width: 100%;
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+}
+.editor-impl-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.editor-impl-table th,
+.editor-impl-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+.editor-impl-table th { background: var(--panel, var(--color-surface)); font-weight: 600; position: sticky; top: 0; }
+.editor-impl-table th:nth-child(1),
+.editor-impl-table td:nth-child(1) { width: 26%; }
+.editor-impl-table th:nth-child(2),
+.editor-impl-table td:nth-child(2) { width: 30%; font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+.editor-impl-table th:nth-child(3),
+.editor-impl-table td:nth-child(3),
+.editor-impl-table th:nth-child(4),
+.editor-impl-table td:nth-child(4),
+.editor-impl-table th:nth-child(5),
+.editor-impl-table td:nth-child(5) { width: 48px; text-align: center; white-space: nowrap; }
+.editor-impl-table th:nth-child(6),
+.editor-impl-table td:nth-child(6) { width: auto; overflow-wrap: anywhere; }
+.editor-impl-table td button {
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--blue);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.editor-impl-table td button:hover { background: var(--track); }
+.editor-impl-table td button small { color: var(--color-muted); font-size: 11px; }

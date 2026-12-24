@@ -358,3 +358,150 @@ def test_mcp_m13c_architecture_node_sections_trace_flow_and_evidence_xor(api, tm
     assert ev_edge["target_id"] == helper_id
     assert ev_edge["edge_count"] >= 1
     assert ev_edge["resolution_chain"]
+
+
+def test_mcp_m21_wave1_tools_and_parity(api, tmp_path):
+    """M2.1-int: kiểm tra thông suốt HTTP + MCP + ModelGraph/SourcePolicy cho G009, G010, G011, G012."""
+    root = tmp_path / "m21_int"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "src" / "auth.ts").write_text(
+        "export interface AuthPort { login(user: string): boolean; }\n"
+        "export class JwtAuth implements AuthPort {\n"
+        "  login(user: string): boolean { return Boolean(user); }\n"
+        "}\n"
+        "export function runFlow(paid: boolean, course: boolean) {\n"
+        "  if (paid) return false;\n"
+        "  if (course) return new JwtAuth().login('u');\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.ts").write_text(
+        "export function hiddenFn() { return 1; }\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    # G009: preflight scan với include_globs và policy_exclude
+    scan_res = api.get(
+        f"/v1/projects/{pid}/scan",
+        params=[("include_globs", "src/**"), ("policy_exclude", "secret/**")],
+    )
+    assert scan_res.status_code == 200
+    assert scan_res.json()["preflight"]["total_files"] >= 1
+
+    # G009: start index với scope_snapshot
+    job = api.post(
+        f"/v1/projects/{pid}/index",
+        json={"include_globs": ["src/**", "secret/**"], "scope_snapshot": {"subdir": None, "precision_mode": "standard"}},
+    )
+    assert job.status_code == 202
+    job_id = job.json()["job_id"]
+    import time
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        st = api.get(f"/v1/jobs/{job_id}").json()["state"]
+        if st in ("done", "error", "cancelled"):
+            assert st == "done"
+            break
+        time.sleep(0.02)
+
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    # Giả lập .nexgraph/graph.json để bảo đảm mọi cờ mới của MCP luôn bypass vendor_text.
+    (root / ".nexgraph" / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "runFlow", "label": "runFlow", "source_file": "src/auth.ts"}], "links": []}),
+        encoding="utf-8",
+    )
+    (root / ".nexgraph" / "legacy-build").unlink(missing_ok=True)
+    server = build_server(root, tmp_path / "appdata_m21")
+
+    # 1. G009: graph_stats(sections=["preflight", "index_runs", "scip", "health"]) & HTTP /stats + /scip
+    mcp_stats = payload(call(server, "graph_stats", {"sections": ["preflight", "index_runs", "scip", "health"]}))
+    http_stats = api.get(
+        f"/v1/projects/{pid}/stats",
+        params={"sections": "preflight,index_runs,scip,health"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_stats["sections"] == ["preflight", "index_runs", "scip", "health"]
+    assert mcp_stats["health"]["score"] == http_stats["health"]["score"]
+    assert mcp_stats["preflight"]["excluded_samples"] == {}
+    assert "secret/hidden.ts" not in json.dumps(mcp_stats)
+    assert len(mcp_stats["index_runs"]["runs"]) >= 1
+    http_scip = api.get(f"/v1/projects/{pid}/scip", headers=MODEL_HEADERS)
+    assert http_scip.status_code == 200 and http_scip.json() == mcp_stats["scip"]
+
+    # 2. G010 & G011 & G012: get_node(sections=["scip", "twin", "profile"]) & anchor
+    run_flow_id = "src/auth.ts::runFlow#function"
+    mcp_node = payload(call(server, "get_node", {"node_id": run_flow_id, "sections": ["scip", "twin", "profile"]}))
+    http_node = api.get(
+        f"/v1/projects/{pid}/nodes/{_q(run_flow_id)}",
+        params={"sections": "scip,twin,profile"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_node["id"] == http_node["id"] == run_flow_id
+    assert mcp_node["twin"]["provenance"] == "deterministic"
+    assert mcp_node["profile"]["resolved"] is True
+    assert "scip" in mcp_node and "scip" in http_node
+
+    by_anchor = payload(call(server, "get_node", {"anchor": "src/auth.ts:5", "sections": "profile"}))
+    assert by_anchor["id"] == run_flow_id
+    assert call(server, "get_node", {"node_id": "secret/hidden.ts::hiddenFn#function", "sections": "twin"}).isError is True
+
+    # 3. G010: get_neighbors(relations="implementations") & HTTP /implementations + /neighbors?relations=implementations
+    auth_port_id = "src/auth.ts::AuthPort#class"
+    mcp_impls = payload(call(server, "get_neighbors", {"node_id": auth_port_id, "relations": "implementations"}))
+    http_impls = api.get(
+        f"/v1/projects/{pid}/neighbors",
+        params={"node": auth_port_id, "relations": "implementations"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_impls == http_impls
+    http_impl_candidates = api.get(
+        f"/v1/projects/{pid}/implementations",
+        params={"node": auth_port_id},
+        headers=MODEL_HEADERS,
+    )
+    assert http_impl_candidates.status_code == 200
+    assert "JwtAuth" in json.dumps(http_impl_candidates.json())
+
+    # 4. G011: trace_flow(include_guards=True, include_effects=True) & HTTP /flows/twin
+    mcp_trace = payload(call(server, "trace_flow", {
+        "entry": run_flow_id,
+        "view": "code_order",
+        "include_guards": True,
+        "include_effects": True,
+    }))
+    http_trace = api.get(
+        f"/v1/projects/{pid}/trace",
+        params={"entry": run_flow_id, "view": "code_order", "include_guards": "true", "include_effects": "true"},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_trace == http_trace
+    assert api.get(f"/v1/projects/{pid}/flows/twin", params={"file": "secret/hidden.ts"}, headers=MODEL_HEADERS).status_code == 403
+    file_twin = api.get(f"/v1/projects/{pid}/flows/twin", params={"file": "src/auth.ts"}, headers=MODEL_HEADERS)
+    assert file_twin.status_code == 200 and file_twin.json()["provenance"] == "deterministic"
+
+    # 5. G012: get_context(sections="excerpts", excerpts=[...], offset=0, byte_budget=2000) & SourcePolicy
+    excerpts_req = [
+        {"file": "src/auth.ts", "start_line": 1, "end_line": 4, "label": "AuthPort"},
+        {"file": "src/auth.ts", "start_line": 3, "end_line": 6, "label": "JwtAuth"},
+        {"file": "secret/hidden.ts", "start_line": 1, "end_line": 1, "label": "Secret"},
+    ]
+    mcp_ctx = payload(call(server, "get_context", {
+        "sections": "excerpts",
+        "excerpts": excerpts_req,
+        "offset": 0,
+        "byte_budget": 2000,
+    }))
+    http_ctx = api.post(
+        f"/v1/projects/{pid}/context",
+        json={"sections": "excerpts", "excerpts": excerpts_req, "offset": 0, "byte_budget": 2000},
+        headers=MODEL_HEADERS,
+    ).json()
+    assert mcp_ctx == http_ctx
+    assert len(mcp_ctx["items"]) == 1
+    assert mcp_ctx["items"][0]["start_line"] == 1 and mcp_ctx["items"][0]["end_line"] == 6
+    assert len(mcp_ctx["items"][0]["anchors"]) == 2
+    assert "secret/hidden.ts" not in json.dumps(mcp_ctx)
+    assert "hiddenFn" not in json.dumps(mcp_ctx)

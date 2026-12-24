@@ -199,13 +199,34 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("ast_search", body)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_context(question: str, budget: int = 4000,
-                          mode: Literal["keyword", "semantic", "hybrid"] = "keyword") -> dict:
-        """Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa."""
+    async def get_context(
+        question: str = "",
+        budget: int = 4000,
+        mode: Literal["keyword", "semantic", "hybrid"] = "keyword",
+        sections: str | None = None,
+        excerpts: list[dict[str, Any]] | None = None,
+        offset: int = 0,
+        byte_budget: int | None = None,
+    ) -> dict:
+        """Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.
+        Hỗ trợ `sections="excerpts"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc."""
         def body(s: GraphStore) -> dict:
             try:
-                out = build_context(s, rt.root, question, max(500, min(budget, 20_000)), sources_dir=rt.src(s),
-                                    redact_documents=True, mode=mode, data_dir=rt.data_dir)
+                out = build_context(
+                    s,
+                    rt.root,
+                    question,
+                    max(500, min(budget, 20_000)),
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                    sources_dir=rt.src(s),
+                    redact_documents=True,
+                    mode=mode,
+                    data_dir=rt.data_dir,
+                    sections=sections,
+                    excerpts=excerpts,
+                    offset=offset,
+                    byte_budget=byte_budget,
+                )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
             touch_query_stamp(rt.data_dir, s.project_id())
