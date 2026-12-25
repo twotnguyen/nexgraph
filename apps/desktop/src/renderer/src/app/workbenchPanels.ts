@@ -41,6 +41,7 @@ export interface WorkbenchPanelContext {
   hosted: boolean
   openFlow: NonNullable<SearchProps['onOpenFlow']>
   openArch: (blockId: string) => void
+  openImpact?: (nodeId: string, context?: { file: string; line: number }) => void
   openNode: SearchProps['onOpen']
   openNodeId: TreeProps['onOpenNode']
   openCode: (file: string, line?: number, lineEnd?: number, column?: number) => void
@@ -121,7 +122,11 @@ export const WORKBENCH_PANELS: WorkbenchPanel[] = [
       source: ctx.symbolSource,
       supported: ctx.symbolSupported,
       partial: ctx.symbolPartial,
-      unsupportedLanguage: ctx.symbolUnsupportedLanguage
+      unsupportedLanguage: ctx.symbolUnsupportedLanguage,
+      projectId: ctx.projectId,
+      onOpenImpact: ctx.openImpact,
+      onOpenDiff: (file) => ctx.openDiff(file, false),
+      onOpenCode: (file, line, column) => ctx.openCode(file, line, undefined, column)
     }))
   },
   {

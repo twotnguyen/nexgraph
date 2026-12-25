@@ -38,10 +38,18 @@ export function AutoFit({ insetRight = 0, padding = 0.15, refit = 'always', rese
   const held = useRef(keepsUserView && initialViewport !== null)
   const pending = useRef(keepsUserView ? initialViewport : null)
   const key = useRef(resetKey)
+  const prevInitialViewport = useRef(initialViewport)
   if (key.current !== resetKey) {
     key.current = resetKey
-    held.current = false
-    pending.current = null
+    held.current = keepsUserView && initialViewport !== null
+    pending.current = keepsUserView ? initialViewport : null
+    prevInitialViewport.current = initialViewport
+  } else if (keepsUserView && initialViewport !== prevInitialViewport.current) {
+    prevInitialViewport.current = initialViewport
+    if (initialViewport !== null) {
+      held.current = true
+      pending.current = initialViewport
+    }
   }
 
   useEffect(() => {

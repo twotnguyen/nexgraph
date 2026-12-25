@@ -1780,6 +1780,11 @@ export const uiEn: Record<string, string> = {
   'URL nguồn không hợp lệ hoặc bị chặn.': 'The source URL is invalid or blocked.',
   'Không phân giải được tên máy chủ của URL nguồn.': 'Could not resolve the source URL host name.',
   'URL nguồn không hợp lệ.': 'The source URL is invalid.',
+  'Phiên đã đóng; handle artifact đã bị thu hồi.': 'The session is closed; the artifact handle has been revoked.',
+  'Không tìm thấy artifact hoặc artifact đã bị thu hồi.': 'Artifact not found or its handle has been revoked.',
+  'Từ chối đọc artifact thuộc phiên hoặc dự án khác.': 'Access denied: artifact belongs to another session or project.',
+  'Handle artifact đã hết hạn.': 'The artifact handle has expired.',
+  '[Đã ẩn đầu ra công cụ vì không xác minh được phạm vi loại trừ nguồn AI]': '[Tool output hidden because AI source exclusion policy could not be verified]',
   '{n} mục không đọc được khi quét — kiểm tra quyền đọc của các mục đó.': '{n} {n, plural, one {item} other {items}} could not be read during the scan — check read permissions.',
   // N2-D2: câu hỏi "Hỏi Nex" và nhãn chọn nút của trang đồ thị.
   'Chọn qua {via}': 'Selected via {via}',

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
+import { StrictMode, type ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NexGraphApi } from '@nexgraph/contracts/api'
@@ -20,7 +20,7 @@ vi.mock('../architecture/layout/elkLayoutService', async () => ({
   layoutDiagram: async (nodes: { id: string }[]) => ({ pos: Object.fromEntries(nodes.map((n, i) => [n.id, { x: i * 220, y: 0 }])), routes: {} })
 }))
 
-import { GraphCanvas } from './GraphCanvas'
+import { computeGraphEdgeSetHash, GraphCanvas } from './GraphCanvas'
 import { NodeInspector } from './NodeInspector'
 
 beforeAll(() => {
@@ -939,5 +939,121 @@ describe('GraphCanvas — G008 đa chọn và phân trang overlay', () => {
     const pager2 = screen.getByRole('region', { name: 'Phân trang tô luồng' })
     expect(pager2).toHaveTextContent('Trang 2/2 (11 nút)')
     expect(within(pager2).getByRole('button', { name: 'Trang tiếp' })).toBeDisabled()
+  })
+})
+
+describe('GraphCanvas — B01/B03 Camera stack, không remount ReactFlow & danh sách bàn phím', () => {
+  it('không remount ReactFlow khi đổi tâm hoặc bật Tập trung; Trở về vùng trước khôi phục tâm/bộ lọc/selection và giữ edge hash', async () => {
+    const user = userEvent.setup()
+    const rootNode = gnode('.#repository', { kind: 'repository', label: 'repo' })
+    const nodeA = gnode('a', { kind: 'function', label: 'fnA' })
+    const nodeB = gnode('b', { kind: 'class', label: 'ClassB' })
+    const edges = [
+      { id: 1, source: '.#repository', target: 'a', type: 'CALLS', subtype: null, confidence: 'EXTRACTED' as const, confidence_score: 1, origin: 'ast', evidence: null },
+      { id: 2, source: 'a', target: 'b', type: 'IMPORTS', subtype: null, confidence: 'INFERRED' as const, confidence_score: 0.8, origin: 'resolver', evidence: null }
+    ]
+    const neighbors = vi.fn(async (_p: string, q: { node: string }) => {
+      if (q.node === 'a') {
+        return { nodes: [nodeA, nodeB], edges: [edges[1]], truncated: false }
+      }
+      return { nodes: [rootNode, nodeA, nodeB], edges, truncated: false }
+    })
+    const onSelect = vi.fn()
+    const onViewportReady = vi.fn()
+    const code = vi.fn(async () => ({ file: 'lib/a.dart', start: 1, end: 5, text: 'void fnA() {}', language: 'dart', stale: false }))
+    installNexgraph({ graph: { neighbors, code } })
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas projectId="p1" startNodeId=".#repository" onSelect={onSelect} onViewportReady={onViewportReady} />
+      </div>
+    )
+    await screen.findByText('fnA')
+    const rfEl = document.querySelector('.react-flow')
+    expect(rfEl).not.toBeNull()
+    const rootHash = (rfEl as HTMLElement).dataset.edgeHash
+    expect(rootHash).toBe(computeGraphEdgeSetHash(edges))
+
+    // Áp dụng bộ lọc loại nút `function` rồi khoan sang nút `fnA`
+    await user.click(screen.getByRole('button', { name: /Hàm/ }))
+    fireEvent.click(screen.getByText('fnA'))
+    await waitFor(() => expect(neighbors).toHaveBeenLastCalledWith('p1', expect.objectContaining({ node: 'a' })))
+    expect(document.querySelector('.react-flow')).toBe(rfEl)
+
+    // Bật Tập trung rồi tắt lại -> ReactFlow vẫn không bị remount
+    await user.click(screen.getByRole('button', { name: 'Tập trung' }))
+    expect(document.querySelector('.react-flow')).toBe(rfEl)
+
+    // Trở về vùng trước (tắt Tập trung trước) -> Trở về vùng trước (quay lại tâm `.#repository` với bộ lọc `Hàm` còn nguyên)
+    await user.click(screen.getByRole('button', { name: 'Trở về vùng trước' }))
+    await user.click(screen.getByRole('button', { name: 'Trở về vùng trước' }))
+    await waitFor(() => expect(neighbors).toHaveBeenLastCalledWith('p1', expect.objectContaining({ node: '.#repository' })))
+    expect(document.querySelector('.react-flow')).toBe(rfEl)
+    expect((document.querySelector('.react-flow') as HTMLElement).dataset.edgeHash).toBe(rootHash)
+    expect(screen.getByRole('button', { name: /Hàm/ })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('hỗ trợ danh sách tương đương bằng bàn phím và cô lập nút không làm mất raw edge hash', async () => {
+    const user = userEvent.setup()
+    const edges = [
+      { id: 1, source: '.#repository', target: 'a', type: 'CALLS', subtype: null, confidence: 'EXTRACTED' as const, confidence_score: 1, origin: 'ast', evidence: null },
+      { id: 2, source: '.#repository', target: 'b', type: 'IMPORTS', subtype: null, confidence: 'INFERRED' as const, confidence_score: 0.9, origin: 'resolver', evidence: null }
+    ]
+    const neighbors = vi.fn(async (_p: string, q: { node: string }) => ({
+      nodes: [gnode(q.node), gnode('a', { label: 'nodeA' }), gnode('b', { label: 'nodeB' })],
+      edges,
+      truncated: false
+    }))
+    const onSelect = vi.fn()
+    const code = vi.fn(async () => ({ file: 'lib/a.dart', start: 1, end: 5, text: 'void fnA() {}', language: 'dart', stale: false }))
+    installNexgraph({ graph: { neighbors, code } })
+    render(
+      <div style={{ width: 900, height: 600 }}>
+        <GraphCanvas projectId="p1" startNodeId=".#repository" onSelect={onSelect} />
+      </div>
+    )
+    await screen.findByText('nodeA')
+    const hashBefore = (document.querySelector('.react-flow') as HTMLElement).dataset.edgeHash
+
+    // Cô lập và bỏ cô lập không đổi raw edge hash
+    await user.click(screen.getByRole('button', { name: 'Cô lập' }))
+    expect((document.querySelector('.react-flow') as HTMLElement).dataset.edgeHash).toBe(hashBefore)
+    await user.click(screen.getByRole('button', { name: 'Bỏ cô lập' }))
+
+    // Mở Dạng danh sách và điều hướng bằng ArrowDown
+    await user.click(screen.getByRole('button', { name: 'Dạng danh sách' }))
+    const list = await screen.findByRole('listbox', { name: 'Các nút trong lát cắt' })
+    const options = within(list).getAllByRole('option')
+    options[0].focus()
+    fireEvent.keyDown(options[0], { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(options[1])
+    await user.click(options[1])
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+  })
+
+  it('StrictMode: handleCameraBack không pop đôi hoặc gọi setState sai khi lùi camera', async () => {
+    const user = userEvent.setup()
+    const rootNode = gnode('.#repository', { kind: 'repository', label: 'repo' })
+    const nodeA = gnode('a', { kind: 'function', label: 'fnA' })
+    const nodeB = gnode('b', { kind: 'class', label: 'ClassB' })
+    const neighbors = vi.fn(async (_p: string, q: { node: string }) => {
+      if (q.node === 'a') return { nodes: [nodeA, nodeB], edges: [], truncated: false }
+      return { nodes: [rootNode, nodeA, nodeB], edges: [], truncated: false }
+    })
+    const onSelect = vi.fn()
+    installNexgraph({ graph: { neighbors } })
+    render(
+      <StrictMode>
+        <div style={{ width: 900, height: 600 }}>
+          <GraphCanvas projectId="p1" startNodeId=".#repository" onSelect={onSelect} />
+        </div>
+      </StrictMode>
+    )
+    await screen.findByText('fnA')
+    fireEvent.click(screen.getByText('fnA'))
+    await waitFor(() => expect(neighbors).toHaveBeenLastCalledWith('p1', expect.objectContaining({ node: 'a' })))
+
+    await user.click(await screen.findByRole('button', { name: 'Trở về vùng trước' }))
+    await waitFor(() => expect(neighbors).toHaveBeenLastCalledWith('p1', expect.objectContaining({ node: '.#repository' })))
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: '.#repository' }))
   })
 })

@@ -1,5 +1,5 @@
-import { Background, Controls, ReactFlow, useReactFlow, useStore, type Edge, type Node } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Background, Controls, ReactFlow, useReactFlow, useStore, type Edge, type Node, type Viewport } from '@xyflow/react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { ArchBlock, ArchDelta, ArchEvidence, ArchLink, ArchPattern, ArchView, Changes, FlowSummary } from '@nexgraph/contracts/graph-types'
 import type { PatternCompareData } from '@nexgraph/contracts/m2-views'
 import type { CreatePinnedReportInput, CrossLinkEntity, CrossLinkTarget, ViewExportFormat } from '@nexgraph/contracts/view-shell'
@@ -14,7 +14,7 @@ import { NarrativeCard } from '../../shared/ui/NarrativeCard'
 import type { ViewAskContext } from '../../shared/ui/ViewShell'
 import { BOX_H, BOX_W, dotEdge, dotEdgeTypes, dotNodeTypes, type DotData } from '../../shared/ui/dotGraph'
 import { blockColor } from './blockStyle'
-import { CapabilityLens, buildCapabilities } from './CapabilityLens'
+import { CapabilityLens, buildCapabilityProjection, canonicalBlockId } from './CapabilityLens'
 import { EvidencePopover } from './EvidencePopover'
 import { PatternCompareView } from './PatternCompareView'
 import { isBlockInLayer, layerColor, useArchPattern } from './archPatternModel'
@@ -22,6 +22,40 @@ import { useDismiss } from './useDismiss'
 import { errorMsg } from '../../shared/lib/errorText'
 import { msgText, type Message } from '../../shared/lib/messages'
 import './archPattern.css'
+
+export type ArchLensMode = 'folder' | 'logic' | 'capability' | 'swimlane' | 'c4'
+
+const SWIMLANE_ROLES = ['presentation', 'application', 'domain', 'data', 'infrastructure', 'tests', 'ungrouped'] as const
+
+function swimlaneRoleOf(b: ArchBlock, pattern: ArchPattern | null): string {
+  if (pattern) {
+    const layer = pattern.layers.find((l) => isBlockInLayer(b.id, l, pattern.layers))
+    if (layer && SWIMLANE_ROLES.includes(layer.role as (typeof SWIMLANE_ROLES)[number])) {
+      return layer.role
+    }
+  }
+  const hay = `${b.id} ${b.label}`.toLowerCase()
+  if (/\b(test|spec|__tests__)\b/.test(hay)) return 'tests'
+  if (/\b(screen|page|view|widget|ui|component|controller|route|api)\b/.test(hay)) return 'presentation'
+  if (/\b(service|usecase|application|handler|workflow|auth)\b/.test(hay)) return 'application'
+  if (/\b(domain|entity|model|core|schema)\b/.test(hay)) return 'domain'
+  if (/\b(repo|repository|store|db|database|sql|migration)\b/.test(hay)) return 'data'
+  if (/\b(infra|adapter|config|queue|worker|client)\b/.test(hay)) return 'infrastructure'
+  return 'ungrouped'
+}
+
+export function computeArchEdgeSetHash(links: readonly ArchLink[]): string {
+  return links
+    .map((l) => {
+      const types = Object.entries(l.types ?? {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}:${v}`)
+        .join(',')
+      return `${canonicalBlockId(l.from)}->${canonicalBlockId(l.to)}[${types}]`
+    })
+    .sort()
+    .join('|')
+}
 
 const EVIDENCE_LIMIT = 50
 const BLOCK_ICONS = { directory: 'folder', package: 'arch', file: 'pages', community: 'cluster', group: 'more' } as const
@@ -77,6 +111,40 @@ async function arrangeCluster(view: ArchView): Promise<Cluster> {
   return { ...layout, width: width + 2 * CONTAINER_PAD_X, height: height + CONTAINER_HEADER_H + 16 }
 }
 
+interface ArchCameraSnapshot {
+  lens: ArchLensMode
+  crumbs: Crumb[]
+  viewport: Viewport
+  zoom: number
+  center: string | null
+  focus: string | null
+  filters: {
+    activeLayerId: string | null
+    activeCapId: string | null
+  }
+  selection: string | null
+  edgeSetHash: string
+}
+
+function ArchViewportBridge({
+  onReady,
+  restoreViewport
+}: {
+  onReady: (getVp: (() => Viewport) | null) => void
+  restoreViewport: (Viewport & { seq: number }) | null
+}) {
+  const { getViewport, setViewport } = useReactFlow()
+  useEffect(() => {
+    onReady(getViewport)
+    return () => onReady(null)
+  }, [getViewport, onReady])
+  useEffect(() => {
+    if (!restoreViewport) return
+    void setViewport({ x: restoreViewport.x, y: restoreViewport.y, zoom: restoreViewport.zoom })
+  }, [restoreViewport, setViewport])
+  return null
+}
+
 function ZoomLevel() {
   const percent = useStore(s => Math.round(s.transform[2] * 100))
   const { zoomTo } = useReactFlow()
@@ -108,10 +176,27 @@ export function ArchitectureCanvas({
   // Nhãn tiếng Việt/Anh đọc lúc render: không chốt nhãn đã dịch trong state hay deps của effect tải dữ liệu.
   const locale = useLocale()
   const [archMode, setArchMode] = useState<'blocks' | 'compare'>('blocks')
+  const [archLens, setArchLens] = useState<ArchLensMode>('folder')
   const fetchedPattern = useArchPattern(projectId, revision, pattern === undefined)
   const resolvedPattern = pattern === undefined ? fetchedPattern.pattern : pattern
   const [activeLayerId, setActiveLayerId] = useState<string | null>(initialLayerId ?? null)
   const [activeCapId, setActiveCapId] = useState<string | null>(null)
+  const [selectedBlockId, setSelectedBlockId] = useState<string | null>(() =>
+    initialParent?.startsWith('file:') ? canonicalBlockId(initialParent) : null
+  )
+  const selectedBlockIdRef = useRef<string | null>(selectedBlockId)
+  selectedBlockIdRef.current = selectedBlockId
+  const pendingSelectionSyncRef = useRef<string | null | undefined>(undefined)
+  const onParentChangeRef = useRef(onParentChange)
+  onParentChangeRef.current = onParentChange
+  const [cameraStack, setCameraStack] = useState<ArchCameraSnapshot[]>([])
+  const [restoreViewport, setRestoreViewport] = useState<(Viewport & { seq: number }) | null>(null)
+  const restoreSeqRef = useRef(0)
+  const restoringFiltersRef = useRef(false)
+  const getViewportRef = useRef<(() => Viewport) | null>(null)
+  const handleViewportReady = useCallback((getter: (() => Viewport) | null) => {
+    getViewportRef.current = getter
+  }, [])
   const [flows, setFlows] = useState<FlowSummary[]>([])
   const [view, setView] = useState<ArchView | null>(null)
   const [groups, setGroups] = useState<Record<string, Cluster>>({})
@@ -152,6 +237,7 @@ export function ArchitectureCanvas({
     : initialParent
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null }, ...(initialDirectory ? [{ id: initialDirectory, label: initialDirectory }] : [])])
   const [laid, setLaid] = useState<(Laid & { groups: Record<string, Cluster> }) | null>(null)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const [evidence, setEvidence] = useState<EvidenceState | null>(null)
@@ -164,7 +250,7 @@ export function ArchitectureCanvas({
   const helpRef = useDismiss()
   const current = crumbs[crumbs.length - 1].id
 
-  useEffect(() => { onParentChange?.(current ?? undefined) }, [current, onParentChange])
+  useEffect(() => { onParentChangeRef.current?.(current ?? undefined) }, [current])
 
   useEffect(() => {
     void revision
@@ -199,12 +285,17 @@ export function ArchitectureCanvas({
     return () => { alive = false }
   }, [projectId, revision, deltaMode, deltaBase])
 
+  const prevScopeRef = useRef<{ projectId: string; revision: number }>({ projectId, revision })
   useEffect(() => {
     void initialParent
-    void revision
     void retry
+    const scopeChanged = prevScopeRef.current.projectId !== projectId || prevScopeRef.current.revision !== revision
+    prevScopeRef.current = { projectId, revision }
     let alive = true
-    setLaid(null)
+    if (scopeChanged) {
+      setLaid(null)
+    }
+    setLoading(true)
     setHovered(null)
     setError(null)
     setEvidence(null)
@@ -213,14 +304,23 @@ export function ArchitectureCanvas({
     setGroups({})
     setQuery('')
     setExpandingIds(new Set())
-    setActiveCapId(null)
+    if (restoringFiltersRef.current) {
+      restoringFiltersRef.current = false
+    } else {
+      setActiveCapId(null)
+    }
     window.nexgraph.graph.architecture(projectId, current ?? undefined)
       .then(result => {
         if (!alive) return
         activeView.current = result
         setView(result)
       })
-      .catch((err: unknown) => alive && setError(errorMsg(err)))
+      .catch((err: unknown) => {
+        if (!alive) return
+        setLaid(null)
+        setError(errorMsg(err))
+        setLoading(false)
+      })
     return () => { alive = false }
   }, [projectId, current, initialParent, revision, retry])
 
@@ -229,8 +329,8 @@ export function ArchitectureCanvas({
     if (!view) return
     let alive = true
     arrange(view, groups)
-      .then(result => { if (alive) { setHovered(null); setLaid({ ...result, groups }) } })
-      .catch((err: unknown) => alive && setError(errorMsg(err)))
+      .then(result => { if (alive) { setHovered(null); setLaid({ ...result, groups }); setLoading(false) } })
+      .catch((err: unknown) => { if (alive) { setLaid(null); setError(errorMsg(err)); setLoading(false) } })
     return () => { alive = false }
   }, [view, groups])
 
@@ -265,14 +365,83 @@ export function ArchitectureCanvas({
       })
   }, [projectId, view, groups, expandingIds])
 
-  const capabilities = useMemo(
-    () => (laid ? buildCapabilities(laid.view.blocks, laid.view.links, flows) : []),
-    [laid, flows]
-  )
+  const capabilityProjection = useMemo(() => {
+    void locale
+    return laid ? buildCapabilityProjection(laid.view.blocks, laid.view.links, flows) : null
+  }, [laid, flows, locale])
+  const capabilities = capabilityProjection?.groups ?? []
+  const ungroupedCapGroup = capabilityProjection?.ungroupedGroup ?? null
   const activeCapability = useMemo(
-    () => capabilities.find((c) => c.id === activeCapId) ?? null,
-    [capabilities, activeCapId]
+    () => (
+      activeCapId === ungroupedCapGroup?.id
+        ? ungroupedCapGroup
+        : capabilities.find((c) => c.id === activeCapId) ?? null
+    ),
+    [capabilities, ungroupedCapGroup, activeCapId]
   )
+  const sharedCapabilityMap = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const s of capabilityProjection?.sharedServices ?? []) {
+      map.set(s.nodeId, s.groups)
+    }
+    return map
+  }, [capabilityProjection])
+
+  const edgeSetHash = useMemo(
+    () => (laid ? computeArchEdgeSetHash(laid.view.links) : ''),
+    [laid]
+  )
+
+  const cameraStackRef = useRef<ArchCameraSnapshot[]>(cameraStack)
+  cameraStackRef.current = cameraStack
+
+  const pushCameraSnapshot = useCallback((overrides?: Partial<ArchCameraSnapshot>) => {
+    const vp = getViewportRef.current?.() ?? { x: 0, y: 0, zoom: 1 }
+    const snap: ArchCameraSnapshot = {
+      lens: archLens,
+      crumbs: [...crumbs],
+      viewport: vp,
+      zoom: vp.zoom,
+      center: current,
+      focus: selectedBlockId,
+      filters: { activeLayerId, activeCapId },
+      selection: selectedBlockId,
+      edgeSetHash,
+      ...overrides
+    }
+    const next = [...cameraStackRef.current.slice(-29), snap]
+    cameraStackRef.current = next
+    setCameraStack(next)
+  }, [archLens, crumbs, current, selectedBlockId, activeLayerId, activeCapId, edgeSetHash])
+
+  const handleLensChange = useCallback((nextLens: ArchLensMode) => {
+    if (nextLens === archLens) return
+    pushCameraSnapshot()
+    setRestoreViewport(null)
+    setArchLens(nextLens)
+  }, [archLens, pushCameraSnapshot])
+
+  const handleCameraBack = useCallback(() => {
+    const stack = cameraStackRef.current
+    if (stack.length === 0) return
+    const top = stack[stack.length - 1]
+    const nextStack = stack.slice(0, -1)
+    cameraStackRef.current = nextStack
+    setCameraStack(nextStack)
+    restoringFiltersRef.current = top.center !== current
+    setArchLens(top.lens)
+    setCrumbs(top.crumbs)
+    setActiveLayerId(top.filters.activeLayerId)
+    onLayerChange?.(top.filters.activeLayerId)
+    setActiveCapId(top.filters.activeCapId)
+    if (top.selection !== null && top.selection !== selectedBlockIdRef.current) {
+      pendingSelectionSyncRef.current = top.selection
+    } else {
+      pendingSelectionSyncRef.current = undefined
+    }
+    setSelectedBlockId(top.selection)
+    setRestoreViewport({ ...top.viewport, seq: ++restoreSeqRef.current })
+  }, [onLayerChange, current])
 
   const fileDiffMap = useMemo(() => buildFileDiffMap(changes), [changes])
   const diffSummary = useMemo(() => summarizeFileDiffMap(fileDiffMap), [fileDiffMap])
@@ -283,9 +452,33 @@ export function ArchitectureCanvas({
     if (!laid) return null
     const groups = laid.groups
 
-    // Mặc định hiển thị đầy đủ mọi khối kiến trúc (bao gồm nhóm "Khác (...)"), giữ các bộ lọc tầng/năng lực cục bộ.
-    const visibleBlocks = laid.view.blocks
-    const visibleBlockIds = new Set(visibleBlocks.map((b) => b.id))
+    // Trong góc nhìn C4, ẩn khối gộp `group` (Khác) để chỉ chiếu các thành phần kiến trúc thật;
+    // các góc nhìn khác giữ đầy đủ mọi khối (kể cả `ungroupedOverview`).
+    const visibleBlocks = archLens === 'c4'
+      ? laid.view.blocks.filter((b) => b.kind !== 'group')
+      : laid.view.blocks
+    const visibleBlockIds = new Set(visibleBlocks.map((b) => canonicalBlockId(b.id)))
+    const ungroupedBlockSet = new Set(capabilityProjection?.ungroupedBlockIds ?? [])
+
+    const swimlanePos: Record<string, Pt> = {}
+    if (archLens === 'swimlane') {
+      const lanes = new Map<string, ArchBlock[]>()
+      for (const b of visibleBlocks) {
+        const role = swimlaneRoleOf(b, resolvedPattern)
+        const list = lanes.get(role) ?? []
+        list.push(b)
+        lanes.set(role, list)
+      }
+      let laneCol = 0
+      for (const role of SWIMLANE_ROLES) {
+        const items = lanes.get(role)
+        if (!items || items.length === 0) continue
+        items.forEach((b, row) => {
+          swimlanePos[b.id] = { x: laneCol * (BOX_W + 72), y: row * (BOX_H + 36) }
+        })
+        laneCol += 1
+      }
+    }
 
     const matchedByLayer = activeLayer && resolvedPattern
       ? new Set(visibleBlocks.filter((b) => isBlockInLayer(b.id, activeLayer, resolvedPattern.layers)).map((b) => b.id))
@@ -304,8 +497,14 @@ export function ArchitectureCanvas({
     const baseNodes: Node<DotData>[] = []
     const childNodes: Node<DotData>[] = []
     const childEdges: Edge[] = []
+    const seenCanonicalIds = new Set<string>()
 
     for (const b of visibleBlocks) {
+      const cid = canonicalBlockId(b.id)
+      // Đảm bảo cùng 1 dịch vụ thuộc nhiều nhóm năng lực chỉ xuất hiện đúng 1 nút canonical trên canvas.
+      if (seenCanonicalIds.has(cid)) continue
+      seenCanonicalIds.add(cid)
+
       const cluster = groups[b.id]
       const childView = cluster?.view
       const isExpanded = Boolean(childView)
@@ -326,20 +525,33 @@ export function ArchitectureCanvas({
           : diffKind
             ? DIFF_BADGE_COLORS[diffKind]
             : isMatch && activeLayer ? layerColor(activeLayer.role) : layer ? layerColor(layer.role) : blockColor(b.kind)
-      const tag = isAdded ? tr('mới') : isChanged ? tr('đổi') : diffKind ? vi.changes.tag[diffKind] : undefined
+      const sharedGroups = sharedCapabilityMap.get(cid)
+      const capTag = archLens === 'capability'
+        ? (sharedGroups && sharedGroups.length >= 2
+            ? tr('{n} nhóm', { n: sharedGroups.length })
+            : ungroupedBlockSet.has(cid)
+              ? tr('chưa phân nhóm')
+              : undefined)
+        : archLens === 'c4'
+          ? (b.kind === 'package' ? 'Container' : 'Component')
+          : archLens === 'logic' && ungroupedBlockSet.has(cid) && b.kind !== 'community'
+            ? tr('chưa phân nhóm')
+            : undefined
+      const tag = isAdded ? tr('mới') : isChanged ? tr('đổi') : diffKind ? vi.changes.tag[diffKind] : capTag
 
       const dims = cluster ?? { width: BOX_W, height: BOX_H }
+      const isSelected = selectedBlockId ? cid === selectedBlockId : b.id === initialParent
 
       baseNodes.push({
         id: b.id,
         type: 'box',
-        selected: b.id === initialParent,
+        selected: isSelected,
         className,
         style: {
           ...(matchedBlocks ? { opacity: isDimmed ? 0.3 : 1 } : {}),
           ...(isExpanded ? { width: dims.width, height: dims.height } : {})
         },
-        position: laid.pos[b.id] ?? { x: 0, y: 0 },
+        position: swimlanePos[b.id] ?? laid.pos[b.id] ?? { x: 0, y: 0 },
         initialWidth: dims.width,
         initialHeight: dims.height,
         data: {
@@ -348,7 +560,7 @@ export function ArchitectureCanvas({
           sub: b.id === 'file:__(graphify-external)' ? tr('Ngoài dự án') : vi.arch.files(b.size),
           color,
           tag,
-          strong: isMatch || isAdded || isChanged || diffKind === 'changed' || diffKind === 'gap',
+          strong: isSelected || isMatch || isAdded || isChanged || diffKind === 'changed' || diffKind === 'gap',
           size: dims.width,
           width: dims.width,
           height: dims.height,
@@ -477,9 +689,10 @@ export function ArchitectureCanvas({
 
     return {
       nodes: [...baseNodes, ...childNodes, ...removedNodes],
-      edges: [...baseEdges, ...childEdges, ...removedEdges]
+      edges: [...baseEdges, ...childEdges, ...removedEdges],
+      visibleBlockIds
     }
-  }, [laid, initialParent, locale, activeLayer, activeCapability, resolvedPattern, deltaMode, delta, diffOverlayOn, fileDiffMap, toggleExpandBlock])
+  }, [laid, initialParent, locale, archLens, selectedBlockId, activeLayer, activeCapability, capabilityProjection, sharedCapabilityMap, resolvedPattern, deltaMode, delta, diffOverlayOn, fileDiffMap, toggleExpandBlock])
 
   const edges = useMemo(() => {
     if (!hovered) return graph?.edges
@@ -487,6 +700,13 @@ export function ArchitectureCanvas({
       ? { ...edge, className: `${edge.className ?? ''} arch-linked` }
       : edge)
   }, [graph, hovered])
+
+  const missingSelection = Boolean(
+    selectedBlockId &&
+    laid &&
+    graph &&
+    !graph.visibleBlockIds.has(selectedBlockId)
+  )
 
   const openEvidence = useCallback(
     (link: ArchLink) => {
@@ -499,19 +719,67 @@ export function ArchitectureCanvas({
     [projectId]
   )
 
-  const onNodeClick = (_: unknown, n: Node): void => {
+  useEffect(() => {
+    void selectedBlockId
+    void graph
+    pendingSelectionSyncRef.current = undefined
+  }, [selectedBlockId, graph])
+
+  const handleSelectionChange = useCallback(({ nodes: selectedNodes }: { nodes: Node[] }) => {
+    if (selectedNodes.length === 0) {
+      pendingSelectionSyncRef.current = undefined
+      return
+    }
+    if (selectedNodes.length !== 1) return
+    const next = canonicalBlockId(selectedNodes[0].id)
+    if (pendingSelectionSyncRef.current !== undefined) {
+      if (next === pendingSelectionSyncRef.current) {
+        pendingSelectionSyncRef.current = undefined
+      }
+      return
+    }
+    if (next !== selectedBlockIdRef.current) {
+      setSelectedBlockId(next)
+    }
+  }, [])
+
+  const onNodeClick = (event: MouseEvent, n: Node): void => {
     if (n.id.includes('::child::')) {
       const [parentId, childId] = n.id.split('::child::')
       const child = laid?.groups[parentId]?.view.blocks.find((x) => x.id === childId)
       if (!child) return
+      const childCid = canonicalBlockId(child.id)
+      if (childCid !== selectedBlockIdRef.current) {
+        pendingSelectionSyncRef.current = childCid
+      } else {
+        pendingSelectionSyncRef.current = undefined
+      }
+      setSelectedBlockId(childCid)
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return
       if (child.kind === 'file') onOpenNode(`${child.id.slice('file:'.length)}#file`)
-      else if (child.drillable) setCrumbs((c) => [...c, { id: child.id, label: child.label }])
+      else if (child.drillable) {
+        pushCameraSnapshot({ selection: childCid })
+        setRestoreViewport(null)
+        setCrumbs((c) => [...c, { id: child.id, label: child.label }])
+      }
       return
     }
     const b = laid?.view.blocks.find((x) => x.id === n.id)
     if (!b) return
+    const cid = canonicalBlockId(b.id)
+    if (cid !== selectedBlockIdRef.current) {
+      pendingSelectionSyncRef.current = cid
+    } else {
+      pendingSelectionSyncRef.current = undefined
+    }
+    setSelectedBlockId(cid)
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return
     if (b.kind === 'file') onOpenNode(`${b.id.slice('file:'.length)}#file`)
-    else if (b.drillable) setCrumbs((c) => [...c, { id: b.id, label: b.label }])
+    else if (b.drillable) {
+      pushCameraSnapshot({ selection: cid })
+      setRestoreViewport(null)
+      setCrumbs((c) => [...c, { id: b.id, label: b.label }])
+    }
   }
   const onEdgeClick = (_: unknown, e: Edge): void => {
     if (e.id.includes('::child-edge::')) {
@@ -544,7 +812,7 @@ export function ArchitectureCanvas({
   const totalLinksCount = laid ? laid.view.links.length : 0
 
   return (
-    <div ref={canvas} className="arch-canvas" data-maximized={maximized || undefined} aria-busy={!laid && !error}>
+    <div ref={canvas} className="arch-canvas" data-maximized={maximized || undefined} aria-busy={loading && !error}>
       {/* Mọi thanh điều khiển nằm trong dòng chảy phía trên khung vẽ để không đè lên nhau hay lên sơ đồ. */}
       <div className="arch-top">
         <div className="arch-top-row">
@@ -585,6 +853,25 @@ export function ArchitectureCanvas({
           )}
           {archMode === 'blocks' && laid && (
             <div className="arch-tools">
+              <label className="arch-filter">
+                <span>{tr('Góc nhìn')}</span>
+                <select
+                  aria-label={tr('Chuyển góc nhìn kiến trúc')}
+                  value={archLens}
+                  onChange={(e) => handleLensChange(e.target.value as ArchLensMode)}
+                >
+                  <option value="folder">{tr('Thư mục')}</option>
+                  <option value="logic">{tr('Logic')}</option>
+                  <option value="capability">{tr('Năng lực')}</option>
+                  <option value="swimlane">{tr('Làn ngang')}</option>
+                  <option value="c4">C4</option>
+                </select>
+              </label>
+              {cameraStack.length > 0 && (
+                <button type="button" className="arch-tool-btn" onClick={handleCameraBack}>
+                  {tr('Quay lại')}
+                </button>
+              )}
               {resolvedPattern && resolvedPattern.layers.length > 0 && laid.view.blocks.length > 0 && (
                 <label className="arch-filter">
                   <span>{tr('Tầng')}</span>
@@ -597,7 +884,14 @@ export function ArchitectureCanvas({
                   </select>
                 </label>
               )}
-              {laid.view.blocks.length > 0 && <CapabilityLens capabilities={capabilities} activeId={activeCapId} onSelect={setActiveCapId} />}
+              {laid.view.blocks.length > 0 && (
+                <CapabilityLens
+                  capabilities={capabilities}
+                  ungroupedGroup={ungroupedCapGroup}
+                  activeId={activeCapId}
+                  onSelect={setActiveCapId}
+                />
+              )}
               {totalLinksCount > 0 && (
                 <button type="button" className="arch-tool-btn" aria-expanded={!!evidence || showRelations}
                   onClick={() => { setPanel(!evidence && !showRelations); setEvidence(null) }}>
@@ -710,6 +1004,21 @@ export function ArchitectureCanvas({
               </div>
             </details>
           </div>
+          {missingSelection && selectedBlockId && (
+            <div className="arch-delta-bar" role="status" aria-live="polite">
+              <span>
+                {tr('Không tìm thấy đối tượng "{id}" trong góc nhìn {lens}.', {
+                  id: labelOf(selectedBlockId),
+                  lens: archLens
+                })}
+              </span>
+              {cameraStack.length > 0 && (
+                <button type="button" className="arch-tool-btn" onClick={handleCameraBack}>
+                  {tr('Quay lại vị trí trước')}
+                </button>
+              )}
+            </div>
+          )}
           {error && <CanvasState kind="error" message={msgText(error)} onRetry={() => setRetry((n) => n + 1)} />}
           {!laid && !error && <CanvasState kind="loading" message={tr('Đang tải kiến trúc…')} />}
           {laid?.view.blocks.length === 0 && !error && <CanvasState kind="empty" message={vi.arch.empty} />}
@@ -717,7 +1026,6 @@ export function ArchitectureCanvas({
             <ReactFlow
               className={deltaMode ? 'dot-graph show-edge-labels' : 'dot-graph'}
               colorMode={theme}
-              key={JSON.stringify([current, Object.keys(laid.groups)])}
               nodes={graph.nodes}
               edges={edges}
               onNodeMouseEnter={(_, node) => setHovered(node.id)}
@@ -727,12 +1035,19 @@ export function ArchitectureCanvas({
               minZoom={0.2}
               onNodeClick={onNodeClick}
               onEdgeClick={onEdgeClick}
+              onSelectionChange={handleSelectionChange}
               nodesDraggable={false}
             >
               <Background />
               <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
               <ZoomLevel />
-              <AutoFit padding={0.05} />
+              <ArchViewportBridge onReady={handleViewportReady} restoreViewport={restoreViewport} />
+              <AutoFit
+                padding={0.05}
+                refit="until-user-moves"
+                resetKey={restoreViewport ? `restore:${restoreViewport.seq}` : `${current ?? 'root'}:${archLens}:${Object.keys(laid.groups).sort().join(',')}`}
+                initialViewport={restoreViewport}
+              />
             </ReactFlow>
           )}
         </div>

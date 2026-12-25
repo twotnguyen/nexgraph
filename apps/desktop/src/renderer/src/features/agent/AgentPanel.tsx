@@ -26,6 +26,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
     getEditorContext,
     graphContext,
     onInspect,
+    onPreview,
     onClose,
     onConnectOpenCode,
     onOpenCode,
@@ -125,6 +126,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           draft={c.draft}
           tool={c.tool}
           openTools={c.openTools}
+          activity={c.work.activity}
           listRef={c.messagesRef}
           onScrollFollow={(follow) => { c.followMessages.current = follow }}
           onPickStarter={(suggestion) => {
@@ -139,7 +141,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
         />
 
         <div className="agent-workbench-status">
-          <WorkbenchStatus projectId={projectId} work={c.work} busy={c.busy || c.checking} onInspect={onInspect} />
+          <WorkbenchStatus projectId={projectId} work={c.work} busy={c.busy || c.checking} onInspect={onInspect} onPreview={onPreview} />
         </div>
 
         <AgentApprovalCard
@@ -168,7 +170,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           activeProfile={c.activeProfile}
           availableModels={c.availableModels}
           usage={usage}
-          context={c.work.context}
+          context={c.effectiveContext}
           workPending={c.work.pending}
           workLoading={c.work.loading}
           activeFile={activeFile}
@@ -209,6 +211,7 @@ function ProjectAgentPanel(props: AgentPanelProps) {
           onRemoveQueued={c.removeQueuedItem}
           onEditQueued={c.editQueued}
           onSendNow={(item) => { void c.sendNow(item) }}
+          onPreview={onPreview}
         />
       </div>
 

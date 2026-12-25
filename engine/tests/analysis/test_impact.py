@@ -667,3 +667,355 @@ def test_signature_class_kind_attributes_generics_and_receivers(tmp_path):
         node_kind="method",
     )
     assert not cs_ext.unparseable and cs_ext.min_required_args == 1 and cs_ext.max_args == 1
+
+
+def test_tests_keep_evidence_path(tmp_path):
+    """G02 Bước 01–02: ghi phân loại đường dẫn test (`direct`, `via_caller`, `import_only`)
+    TRƯỚC khi `analyze()` lọc bỏ các nút test khỏi `impacted`.
+    Mốc so sánh: Service S do controller C gọi; T1 -> S (direct), T2 -> C -> S (via_caller),
+    T3 imports S (import_only). Giữ đường mạnh nhất kèm `secondary_paths`."""
+    conn = open_graph_db(tmp_path / "ev_paths.db")
+    try:
+        s = GraphStore(conn)
+        s.init_project("ev", False)
+        run = s.begin_run()
+        for rel, is_test in [
+            ("src/service.ts", False),
+            ("src/controller.ts", False),
+            ("tests/t1.spec.ts", True),
+            ("tests/t2.spec.ts", True),
+            ("tests/t3.spec.ts", True),
+        ]:
+            s.add_file(run, FileRec(rel, "typescript", 100, 1, rel.encode().hex().ljust(64, "0")[:64], is_test=is_test))
+
+        s_id = "src/service.ts::Service.save#method"
+        s_file_id = "src/service.ts#file"
+        c_id = "src/controller.ts::Controller.create#method"
+        t1_id = "tests/t1.spec.ts::t1#test"
+        t2_id = "tests/t2.spec.ts::t2#test"
+        t3_id = "tests/t3.spec.ts#file"
+
+        s.add_nodes([
+            Node(s_file_id, NodeKind.FILE, "service.ts", "src/service.ts", "typescript", "src/service.ts"),
+            Node(s_id, NodeKind.METHOD, "save", "Service.save", "typescript", "src/service.ts", 10, 15),
+            Node("src/controller.ts#file", NodeKind.FILE, "controller.ts", "src/controller.ts", "typescript", "src/controller.ts"),
+            Node(c_id, NodeKind.METHOD, "create", "Controller.create", "typescript", "src/controller.ts", 5, 12),
+            Node("tests/t1.spec.ts#file", NodeKind.FILE, "t1.spec.ts", "tests/t1.spec.ts", "typescript", "tests/t1.spec.ts", is_test=True),
+            Node(t1_id, NodeKind.TEST, "t1", "t1", "typescript", "tests/t1.spec.ts", 1, 5, is_test=True),
+            Node("tests/t2.spec.ts#file", NodeKind.FILE, "t2.spec.ts", "tests/t2.spec.ts", "typescript", "tests/t2.spec.ts", is_test=True),
+            Node(t2_id, NodeKind.TEST, "t2", "t2", "typescript", "tests/t2.spec.ts", 1, 5, is_test=True),
+            Node(t3_id, NodeKind.FILE, "t3.spec.ts", "tests/t3.spec.ts", "typescript", "tests/t3.spec.ts", is_test=True),
+        ])
+        s.add_edges([
+            Edge(s_file_id, s_id, EdgeType.DEFINES, origin=Origin.AST),
+            Edge("src/controller.ts#file", c_id, EdgeType.DEFINES, origin=Origin.AST),
+            Edge("tests/t1.spec.ts#file", t1_id, EdgeType.DEFINES, origin=Origin.AST),
+            Edge("tests/t2.spec.ts#file", t2_id, EdgeType.DEFINES, origin=Origin.AST),
+            # C -> S
+            Edge(c_id, s_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=8),
+            # T1 gọi thẳng S, đồng thời cũng gọi C (kiểm tra giữ đường mạnh nhất + secondary_paths)
+            Edge(t1_id, s_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+            Edge(t1_id, c_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=3),
+            # T2 chỉ gọi C
+            Edge(t2_id, c_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+            # T3 chỉ import S (1 hop nhưng KHÔNG phải direct!)
+            Edge(t3_id, s_file_id, EdgeType.IMPORTS, origin=Origin.AST, line=1),
+            Edge(t3_id, s_id, EdgeType.IMPORTS, origin=Origin.AST, line=1),
+        ])
+        derive_tested_by(s)
+        s.set_run_state(run, "hoan_tat", files_done=5, files_total=5)
+        s.commit()
+
+        # 1) analyze(): test nodes bị lọc khỏi impacted, nhưng phân loại đường dẫn được giữ lại ở test_paths
+        rep = analyze(conn, ChangeSet("git_head", "a" * 40, [FileChange("src/service.ts", "M", None, [(12, 12)])]))
+        assert all(not i.node.is_test for i in rep.impacted)
+        assert rep.test_status == "linked_tests"
+        by_tid = {tp["test_id"]: tp for tp in rep.test_paths}
+        assert set(by_tid) == {t1_id, t2_id, t3_id}
+        assert by_tid[t1_id]["evidence_type"] == "direct"
+        assert any(sp["evidence_type"] == "via_caller" for sp in by_tid[t1_id]["secondary_paths"])
+        assert by_tid[t2_id]["evidence_type"] == "via_caller"
+        assert by_tid[t2_id]["via_caller"] == c_id
+        assert by_tid[t3_id]["evidence_type"] == "import_only"  # 1 hop import vẫn là import_only
+
+        # 2) tests_for(include_paths=True) & tests_for(include_paths=False)
+        plain = impact.tests_for(conn, s_id)
+        assert {n.id for n in plain} == {t1_id, t2_id, t3_id}
+
+        detailed = impact.tests_for(conn, s_id, include_paths=True)
+        assert detailed["status"] == "linked_tests"
+        det_by_id = {t["test_id"]: t for t in detailed["tests"]}
+        assert det_by_id[t1_id]["evidence_type"] == "direct"
+        assert det_by_id[t2_id]["evidence_type"] == "via_caller"
+        assert det_by_id[t2_id]["via_caller"] == c_id
+        assert det_by_id[t3_id]["evidence_type"] == "import_only"
+        assert det_by_id[t1_id]["edge_chain"]
+        assert det_by_id[t2_id]["edge_chain"]
+    finally:
+        conn.close()
+
+
+def test_tests_for_expands_class_to_methods_but_never_from_file(tmp_path):
+    """G02 Bước 01: khi hạt giống là `class`/`type`, mở rộng có giới hạn sang method qua `DEFINES`/`CONTAINS`,
+    nhưng TUYỆT ĐỐI không mở rộng từ nút `file` (`graphify #6183`)."""
+    conn = open_graph_db(tmp_path / "cls_expand.db")
+    try:
+        s = GraphStore(conn)
+        s.init_project("cls", False)
+        run = s.begin_run()
+        s.add_file(run, FileRec("src/svc.ts", "typescript", 100, 1, "a" * 64))
+        s.add_file(run, FileRec("tests/svc.spec.ts", "typescript", 100, 1, "b" * 64, is_test=True))
+        file_id = "src/svc.ts#file"
+        cls_id = "src/svc.ts::Svc#class"
+        method_id = "src/svc.ts::Svc.run#method"
+        test_id = "tests/svc.spec.ts::t#test"
+        s.add_nodes([
+            Node(file_id, NodeKind.FILE, "svc.ts", "src/svc.ts", "typescript", "src/svc.ts"),
+            Node(cls_id, NodeKind.CLASS, "Svc", "Svc", "typescript", "src/svc.ts", 1, 10),
+            Node(method_id, NodeKind.METHOD, "run", "Svc.run", "typescript", "src/svc.ts", 2, 8),
+            Node("tests/svc.spec.ts#file", NodeKind.FILE, "svc.spec.ts", "tests/svc.spec.ts", "typescript", "tests/svc.spec.ts", is_test=True),
+            Node(test_id, NodeKind.TEST, "t", "t", "typescript", "tests/svc.spec.ts", 1, 4, is_test=True),
+        ])
+        s.add_edges([
+            Edge(file_id, cls_id, EdgeType.CONTAINS, origin=Origin.AST),
+            Edge(cls_id, method_id, EdgeType.DEFINES, origin=Origin.AST),
+            # Test chỉ gọi Svc.run, không gọi Svc trực tiếp
+            Edge(test_id, method_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+        ])
+        derive_tested_by(s)
+        s.set_run_state(run, "hoan_tat", files_done=2, files_total=2)
+        s.commit()
+
+        # Hạt giống class -> mở rộng qua DEFINES/CONTAINS sang Svc.run -> tìm thấy test
+        cls_res = impact.tests_for(conn, cls_id, include_paths=True)
+        assert [t["test_id"] for t in cls_res["tests"]] == [test_id]
+        assert cls_res["tests"][0]["evidence_type"] == "direct"
+        assert cls_res["coverage"]["scope_traversed"]["expanded_from_type"] is True
+
+        # Hạt giống file -> KHÔNG được mở rộng sang class/method bên trong file
+        file_res = impact.tests_for(conn, file_id, include_paths=True)
+        assert file_res["tests"] == []
+        assert file_res["coverage"]["scope_traversed"]["expanded_from_type"] is False
+    finally:
+        conn.close()
+
+
+def test_insufficient_test_index_vs_no_linked_tests(tmp_path):
+    """G02 Bước 02: phân biệt `no_linked_tests` với `insufficient_test_index` khi thư mục test chưa lập chỉ mục."""
+    root = tmp_path / "cov_proj"
+    (root / "src").mkdir(parents=True)
+    (root / "tests").mkdir(parents=True)
+    (root / "src/app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (root / "tests/test_app.py").write_text("def test_noop():\n    assert True\n", encoding="utf-8")
+
+    # 1. Snapshot không index thư mục test -> insufficient_test_index (tuyệt đối không kết luận no_linked_tests)
+    conn_unindexed = open_graph_db(tmp_path / "unindexed.db")
+    try:
+        s1 = GraphStore(conn_unindexed)
+        s1.init_project("cov", False)
+        run1 = s1.begin_run(subdir="src")
+        s1.add_file(run1, FileRec("src/app.py", "python", 30, 1, "a" * 64, is_test=False))
+        s1.add_nodes([
+            Node("src/app.py#file", NodeKind.FILE, "app.py", "src/app.py", "python", "src/app.py"),
+            Node("src/app.py::run#function", NodeKind.FUNCTION, "run", "run", "python", "src/app.py", 1, 2),
+        ])
+        s1.set_run_state(run1, "hoan_tat", files_done=1, files_total=1)
+        s1.commit()
+
+        tf_db = impact.tests_for(conn_unindexed, "src/app.py::run#function", include_paths=True)
+        assert tf_db["status"] == "insufficient_test_index"
+        assert tf_db["tests"] == []
+        assert tf_db["should_run_full_suite"] is True
+
+        tf_fb = impact.tests_for_with_fallback(s1, root, "src/app.py::run#function", include_paths=True)
+        assert tf_fb["status"] == "insufficient_test_index"
+        assert "tests" in tf_fb["coverage"]["unindexed_test_dirs"]
+
+        rep = analyze(conn_unindexed, ChangeSet("git_head", None, [FileChange("src/app.py", "M", None, [(1, 2)])]), root=root)
+        assert rep.test_status == "insufficient_test_index"
+    finally:
+        conn_unindexed.close()
+
+    # 2. Snapshot đã index đầy đủ thư mục tests/, không có test nào liên kết tới run() -> no_linked_tests
+    conn_indexed = open_graph_db(tmp_path / "indexed.db")
+    try:
+        s2 = GraphStore(conn_indexed)
+        s2.init_project("cov", False)
+        run2 = s2.begin_run()
+        s2.add_file(run2, FileRec("src/app.py", "python", 30, 1, "a" * 64, is_test=False))
+        s2.add_file(run2, FileRec("tests/test_app.py", "python", 35, 1, "b" * 64, is_test=True))
+        s2.add_nodes([
+            Node("src/app.py#file", NodeKind.FILE, "app.py", "src/app.py", "python", "src/app.py"),
+            Node("src/app.py::run#function", NodeKind.FUNCTION, "run", "run", "python", "src/app.py", 1, 2),
+            Node("tests/test_app.py#file", NodeKind.FILE, "test_app.py", "tests/test_app.py", "python", "tests/test_app.py", is_test=True),
+            Node("tests/test_app.py::test_noop#function", NodeKind.FUNCTION, "test_noop", "test_noop", "python", "tests/test_app.py", 1, 2, is_test=True),
+        ])
+        s2.set_run_state(run2, "hoan_tat", files_done=2, files_total=2)
+        s2.commit()
+
+        tf_ok = impact.tests_for_with_fallback(s2, root, "src/app.py::run#function", include_paths=True)
+        assert tf_ok["status"] == "no_linked_tests"
+        assert tf_ok["coverage"]["status"] == "sufficient"
+    finally:
+        conn_indexed.close()
+
+
+def test_historical_cursor_deleted_line_and_missing_base_snapshot(tmp_path):
+    """G06 Bước 03–04: với dòng bị xóa (`side='left'`), chỉ tra snapshot `base` (vẫn truy được T1 & T2
+    sau khi xóa S khỏi working tree); khi thiếu snapshot `base`, cảnh báo rõ và KHÔNG tự thay bằng working tree."""
+    from nexgraph_engine.analysis.changes.structural_delta import (
+        capture_file_snapshots,
+        clear_ref_snapshots,
+        record_ref_snapshot,
+    )
+
+    root = tmp_path / "hist_proj"
+    (root / "src").mkdir(parents=True)
+    (root / "tests").mkdir(parents=True)
+    # Working tree đã xóa S (chỉ còn comment)
+    (root / "src/svc.ts").write_text("// deleted S\nexport function other() { return 0; }\n", encoding="utf-8")
+
+    db_path = tmp_path / "hist.db"
+    conn = open_graph_db(db_path)
+    try:
+        s = GraphStore(conn)
+        s.init_project("hist", False)
+        run = s.begin_run()
+        for rel, is_test in [
+            ("src/svc.ts", False),
+            ("src/ctrl.ts", False),
+            ("tests/t1.spec.ts", True),
+            ("tests/t2.spec.ts", True),
+        ]:
+            s.add_file(run, FileRec(rel, "typescript", 100, 1, rel.encode().hex().ljust(64, "0")[:64], is_test=is_test))
+
+        s_id = "src/svc.ts::ServiceS#function"
+        c_id = "src/ctrl.ts::ControllerC#function"
+        t1_id = "tests/t1.spec.ts::t1#test"
+        t2_id = "tests/t2.spec.ts::t2#test"
+
+        s.add_nodes([
+            Node("src/svc.ts#file", NodeKind.FILE, "svc.ts", "src/svc.ts", "typescript", "src/svc.ts"),
+            Node(s_id, NodeKind.FUNCTION, "ServiceS", "ServiceS", "typescript", "src/svc.ts", 10, 14),
+            Node("src/ctrl.ts#file", NodeKind.FILE, "ctrl.ts", "src/ctrl.ts", "typescript", "src/ctrl.ts"),
+            Node(c_id, NodeKind.FUNCTION, "ControllerC", "ControllerC", "typescript", "src/ctrl.ts", 1, 8),
+            Node("tests/t1.spec.ts#file", NodeKind.FILE, "t1.spec.ts", "tests/t1.spec.ts", "typescript", "tests/t1.spec.ts", is_test=True),
+            Node(t1_id, NodeKind.TEST, "t1", "t1", "typescript", "tests/t1.spec.ts", 1, 4, is_test=True),
+            Node("tests/t2.spec.ts#file", NodeKind.FILE, "t2.spec.ts", "tests/t2.spec.ts", "typescript", "tests/t2.spec.ts", is_test=True),
+            Node(t2_id, NodeKind.TEST, "t2", "t2", "typescript", "tests/t2.spec.ts", 1, 4, is_test=True),
+        ])
+        s.add_edges([
+            Edge(c_id, s_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=4),
+            Edge(t1_id, s_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+            Edge(t2_id, c_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+        ])
+        derive_tested_by(s)
+        s.set_run_state(run, "hoan_tat", files_done=4, files_total=4)
+        s.commit()
+
+        # Chụp snapshot ở base ref trước khi xóa S khỏi graph.db
+        base_sha = "1" * 40
+        before_snaps = capture_file_snapshots(conn, ["src/svc.ts"])
+        record_ref_snapshot(db_path, base_sha, before_snaps)
+
+        # Xóa S khỏi graph.db (như sau khi refresh bản mới đã xóa dòng 12)
+        conn.execute("DELETE FROM nut WHERE id_nut = ?", (s_id,))
+        s.commit()
+
+        # 1) Mở phía trái (side='left', line=12) với base_sha -> vẫn truy được T1 (direct) và T2 (via_caller qua C)
+        res_left = impact.impact_for_anchor(
+            s,
+            anchor={"file": "src/svc.ts", "line": 12, "side": "left", "ref": base_sha},
+            diff_scope={"ref": base_sha, "side": "left"},
+            root=root,
+            db_path=db_path,
+        )
+        assert res_left["missing_base_snapshot"] is False
+        assert res_left["symbol"]["node_id"] == s_id
+        by_tid = {t["test_id"]: t for t in res_left["tests"]}
+        assert by_tid[t1_id]["evidence_type"] == "direct"
+        assert by_tid[t2_id]["evidence_type"] == "via_caller"
+        assert by_tid[t2_id]["via_caller"] == c_id
+
+        # 2) Bỏ snapshot cũ -> thiếu snapshot base -> cảnh báo rõ, KHÔNG tự thay bằng working tree (`other`)
+        clear_ref_snapshots(db_path)
+        res_missing = impact.impact_for_anchor(
+            s,
+            anchor={"file": "src/svc.ts", "line": 2, "side": "left", "ref": base_sha},
+            diff_scope={"ref": base_sha, "side": "left"},
+            root=root,
+            db_path=db_path,
+        )
+        assert res_missing["missing_base_snapshot"] is True
+        assert res_missing["symbol"] is None
+        assert res_missing["allow_live_fallback_option"] is True
+        assert "working tree" in (res_missing["warning"] or "").lower()
+    finally:
+        clear_ref_snapshots(db_path)
+        conn.close()
+
+
+def test_tests_for_and_impact_filter_excluded_caller_from_covered_node_ids(tmp_path):
+    """G016: caller trong tệp bị loại bởi .gitignore không lộ trong coverage.scope_traversed.covered_node_ids."""
+    from nexgraph_engine.analysis.policy import SourcePolicy
+
+    root = tmp_path / "impact_scope_filter"
+    (root / "lib").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "test").mkdir(parents=True)
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    (root / "lib" / "svc.py").write_text("def target():\n    return 1\n", encoding="utf-8")
+    (root / "lib" / "pub_caller.py").write_text("def pub_call():\n    return 1\n", encoding="utf-8")
+    (root / "secret" / "hidden_caller.py").write_text("def secret_call():\n    return 1\n", encoding="utf-8")
+    (root / "test" / "test_svc.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+    conn = open_graph_db(tmp_path / "impact_scope_filter.db")
+    try:
+        s = GraphStore(conn)
+        s.init_project("scope_filter", False)
+        run = s.begin_run()
+        for rel, is_test in [
+            ("lib/svc.py", False),
+            ("lib/pub_caller.py", False),
+            ("secret/hidden_caller.py", False),
+            ("test/test_svc.py", True),
+        ]:
+            s.add_file(run, FileRec(rel, "python", 50, 1, rel.encode().hex().ljust(64, "0")[:64], is_test=is_test))
+
+        t_id = "lib/svc.py::target#function"
+        p_id = "lib/pub_caller.py::pub_call#function"
+        sec_id = "secret/hidden_caller.py::secret_call#function"
+        tst_id = "test/test_svc.py::test_ok#test"
+        s.add_nodes([
+            Node("lib/svc.py#file", NodeKind.FILE, "svc.py", "lib/svc.py", "python", "lib/svc.py"),
+            Node(t_id, NodeKind.FUNCTION, "target", "target", "python", "lib/svc.py", 1, 2),
+            Node("lib/pub_caller.py#file", NodeKind.FILE, "pub_caller.py", "lib/pub_caller.py", "python", "lib/pub_caller.py"),
+            Node(p_id, NodeKind.FUNCTION, "pub_call", "pub_call", "python", "lib/pub_caller.py", 1, 2),
+            Node("secret/hidden_caller.py#file", NodeKind.FILE, "hidden_caller.py", "secret/hidden_caller.py", "python", "secret/hidden_caller.py"),
+            Node(sec_id, NodeKind.FUNCTION, "secret_call", "secret_call", "python", "secret/hidden_caller.py", 1, 2),
+            Node("test/test_svc.py#file", NodeKind.FILE, "test_svc.py", "test/test_svc.py", "python", "test/test_svc.py", is_test=True),
+            Node(tst_id, NodeKind.TEST, "test_ok", "test_ok", "python", "test/test_svc.py", 1, 2, is_test=True),
+        ])
+        s.add_edges([
+            Edge(p_id, t_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+            Edge(sec_id, t_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+            Edge(tst_id, p_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+            Edge(tst_id, sec_id, EdgeType.CALLS, origin=Origin.RESOLVER, line=2),
+        ])
+        derive_tested_by(s)
+        s.set_run_state(run, "hoan_tat", files_done=4, files_total=4)
+        s.commit()
+
+        policy = SourcePolicy(root)
+        res = impact.tests_for_with_fallback(s, root, t_id, source=policy, include_paths=True)
+        scope = res["coverage"]["scope_traversed"]
+        assert sec_id not in scope["covered_node_ids"]
+        assert scope["covered_node_ids"] == [p_id, t_id]
+        assert scope["covered_nodes_count"] == 2
+
+        imp = impact.impact_for_anchor(s, node_id=t_id, root=root, source=policy)
+        imp_scope = imp["coverage"]["scope_traversed"]
+        assert sec_id not in imp_scope["covered_node_ids"]
+        assert imp_scope["covered_nodes_count"] == len(imp_scope["covered_node_ids"])
+    finally:
+        conn.close()

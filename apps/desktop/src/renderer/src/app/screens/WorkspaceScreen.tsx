@@ -291,6 +291,7 @@ export function WorkspaceScreen({
     hosted,
     openFlow: graph.openFlow,
     openArch: graph.openArch,
+    openImpact: (nodeId) => { void graph.showImpactById(nodeId) },
     openNode: graph.openNode,
     openNodeId: graph.openNodeId,
     openCode: editorTabs.openCode,
@@ -311,7 +312,7 @@ export function WorkspaceScreen({
     callResolutionRate: graph.live.callResolutionRate,
     unresolvedRefCount: graph.live.unresolvedRefCount,
     reloadChanges: graph.live.reload,
-    reloadImpact: () => { if (graph.nodeImpact) void graph.showImpact(graph.nodeImpact.node) },
+    reloadImpact: () => { if (graph.nodeImpact?.node) void graph.showImpact(graph.nodeImpact.node) },
     clearImpact: () => graph.setNodeImpact(null),
     verifyRequest,
     runTargetedTests: !hosted && window.nexgraph.tasks ? () => dockAndTasks.setTaskPicker(true) : undefined

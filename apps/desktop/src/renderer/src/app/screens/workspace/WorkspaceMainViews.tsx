@@ -1,4 +1,4 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { Viewport } from '@xyflow/react'
 import type { ArchPattern, Changes, ExportFormat, ExportScope, FocusBackEntry, FocusSelectionState, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
 import type { StudyNavigationState } from '@nexgraph/contracts/m4-views'
@@ -51,6 +51,16 @@ import type { ViewAskContext } from '../../../shared/ui/ViewShell'
 import { LegacyViewFrame } from '../../../shared/ui/LegacyViewFrame'
 import { tr } from '../../../i18n/strings'
 import { diffKey, isMarkdownFile, MAIN_TABS, type DiffTab, type MainTab, type OpenFile, type Tab } from './types'
+import {
+  closePreviewOverlay,
+  openPreviewOverlay,
+  pinPreviewSentence,
+  registerCenterChatSlot,
+  revokePreviewAccess,
+  useChatPlacement,
+  usePreviewOverlay
+} from './useWorkspaceDockAndTasks'
+import './WorkspaceMainViews.css'
 
 interface WorkspaceMainViewsProps {
   projectId: string
@@ -162,7 +172,7 @@ function triggerTextDownload(filename: string, content: string, mime: string): v
   URL.revokeObjectURL(url)
 }
 
-/** Nội dung thẻ vùng giữa (tổng quan, đồ thị, kiến trúc, API, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer và toast phản hồi). */
+/** Nội dung thẻ vùng giữa (tổng quan, đồ thị, kiến trúc, API, bản đồ, luồng, báo cáo, PR, editor tệp, xem trước, diff, multibuffer, chat vùng giữa và preview overlay cô lập bằng `inert`). */
 export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   const [graphEdges, setGraphEdges] = useState<GraphEdge[]>([])
   const [sideEditorState, setSideEditorState] = useState<{
@@ -170,6 +180,61 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
     activeLine: number | null
     selectedRange: SplitEditorSelection | null
   } | null>(null)
+  const chatPlacement = useChatPlacement(p.projectId)
+  const previewOverlay = usePreviewOverlay(p.projectId)
+  const centerSlotRef = useRef<HTMLDivElement>(null)
+  const backgroundRef = useRef<HTMLDivElement>(null)
+  const overlayDialogRef = useRef<HTMLElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const [pinDraft, setPinDraft] = useState('')
+
+  useLayoutEffect(() => {
+    if (chatPlacement !== 'center') {
+      registerCenterChatSlot(p.projectId, null)
+      return
+    }
+    registerCenterChatSlot(p.projectId, centerSlotRef.current)
+    return () => registerCenterChatSlot(p.projectId, null)
+  }, [p.projectId, chatPlacement])
+
+  // J10 (PageInert): đặt thuộc tính `inert` lên mọi vùng nền khi mở preview overlay để bàn phím/screen reader không lọt ra sau.
+  useEffect(() => {
+    if (!previewOverlay) return
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const touched: { el: HTMLElement; hadAttr: boolean; prevInert: boolean }[] = []
+    const applyInert = (el: HTMLElement | null) => {
+      if (!el || overlayDialogRef.current?.contains(el) || el.contains(overlayDialogRef.current)) return
+      touched.push({ el, hadAttr: el.hasAttribute('inert'), prevInert: Boolean(el.inert) })
+      el.inert = true
+      el.setAttribute('inert', '')
+    }
+    applyInert(backgroundRef.current)
+    const shell = backgroundRef.current?.closest('.workspace-shell')
+    if (shell) {
+      for (const selector of ['.ws-part-rail', '.ws-part-sidebar', '.ws-part-dock', '.ws-head', '.ws-tabs']) {
+        shell.querySelectorAll<HTMLElement>(selector).forEach((el) => applyInert(el))
+      }
+    }
+    overlayDialogRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closePreviewOverlay(p.projectId)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      for (const { el, hadAttr, prevInert } of touched) {
+        el.inert = prevInert
+        if (!hadAttr) el.removeAttribute('inert')
+      }
+      const prev = previousFocusRef.current
+      previousFocusRef.current = null
+      if (prev?.isConnected) prev.focus()
+    }
+  }, [previewOverlay, p.projectId])
   useEffect(() => {
     const editor = p.activeEditor
     const sideFile = p.side
@@ -304,6 +369,13 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
   }
   return (
     <>
+      <div ref={backgroundRef} className="ws-main-background">
+      {chatPlacement === 'center' && (
+        <section className="ws-center-chat" aria-label={tr('Khung trò chuyện ở vùng giữa')}>
+          <div ref={centerSlotRef} className="ws-center-chat-slot" />
+        </section>
+      )}
+      <div className="ws-center-tabs" hidden={chatPlacement === 'center'}>
       {p.tab === 'overview' && (
         <ProjectOverviewTab
           projectId={p.projectId}
@@ -631,17 +703,141 @@ export function WorkspaceMainViews(p: WorkspaceMainViewsProps) {
         )
       })()}
       {p.inspections.filter((inspection) => p.tab === `task:${inspection.id}`).map((inspection) => (
-        <TaskInspector key={inspection.id} inspection={inspection} />
+        <TaskInspector
+          key={inspection.id}
+          inspection={inspection}
+          onPreview={(req) => { openPreviewOverlay(p.projectId, req) }}
+        />
       ))}
       {p.tab === 'collab' && p.collab.role === 'guest' && p.collab.file && <CollabTab key={p.collab.file} file={p.collab.file} />}
       {p.diffs.filter((d) => p.tab === diffKey(d)).map((d) => (
         <GitDiffView key={diffKey(d)} projectId={p.projectId} file={d.file} staged={d.staged} rev={d.rev} from={d.from}
-          onClose={() => p.onCloseDiff(d)} onOpenFile={() => p.onOpenCode(d.file)} />
+          onClose={() => p.onCloseDiff(d)} onOpenFile={() => p.onOpenCode(d.file)}
+          onOpenNode={p.onOpenNodeId}
+          onOpenCode={(file, line) => p.onOpenCode(file, line)}
+          onAskNex={(text) => p.onAskNex(text, { mode: 'ask' })} />
       ))}
       {p.feedback && (
         <div className="ws-feedback">
           <span role="alert">{msgText(p.feedback)}</span>
           <button type="button" className="ws-icon-button" aria-label={tr('Đóng thông báo')} onClick={p.onDismissFeedback}>×</button>
+        </div>
+      )}
+      </div>
+      </div>
+      {previewOverlay && (
+        <div
+          className="ws-preview-overlay-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closePreviewOverlay(p.projectId)
+          }}
+        >
+          <section
+            ref={overlayDialogRef}
+            className="ws-preview-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewOverlay.title || previewOverlay.file}
+          >
+            <header className="ws-preview-overlay-head">
+              <strong className="mono">{previewOverlay.title || previewOverlay.file}</strong>
+              <button
+                type="button"
+                onClick={() => {
+                  p.onOpenCode(previewOverlay.file, previewOverlay.line, previewOverlay.lineEnd)
+                  closePreviewOverlay(p.projectId)
+                }}
+              >
+                {tr('Mở ở tab')}
+              </button>
+              <button
+                type="button"
+                onClick={() => revokePreviewAccess(p.projectId, { handleId: previewOverlay.handleId, file: previewOverlay.file })}
+              >
+                {tr('Thu hồi quyền xem')}
+              </button>
+              <button
+                type="button"
+                aria-label={tr('Đóng xem trước')}
+                onClick={() => closePreviewOverlay(p.projectId)}
+              >
+                ×
+              </button>
+            </header>
+            <div className="ws-preview-overlay-body">
+              {previewOverlay.kind === 'image' ? (
+                previewOverlay.imageUrl ? (
+                  <img src={previewOverlay.imageUrl} alt={previewOverlay.title || previewOverlay.file} />
+                ) : (
+                  <FileView
+                    projectId={p.projectId}
+                    file={previewOverlay.file}
+                    line={previewOverlay.line ?? 1}
+                    active
+                    onClose={() => closePreviewOverlay(p.projectId)}
+                    onDirtyChange={p.onDirtyChange}
+                    onContextReady={p.onContextReady}
+                    onOpenFile={(file, line) => p.onOpenCode(file, line)}
+                  />
+                )
+              ) : previewOverlay.kind === 'diff' && previewOverlay.before !== undefined && previewOverlay.after !== undefined ? (
+                <TaskInspector
+                  inspection={{
+                    id: previewOverlay.handleId,
+                    title: previewOverlay.title,
+                    file: previewOverlay.file,
+                    before: previewOverlay.before,
+                    after: previewOverlay.after
+                  }}
+                />
+              ) : previewOverlay.kind === 'document' && isMarkdownFile(previewOverlay.file) ? (
+                <MarkdownPreview
+                  projectId={p.projectId}
+                  file={previewOverlay.file}
+                  active
+                  readOnly
+                  onClose={() => closePreviewOverlay(p.projectId)}
+                  onOpenFile={p.onOpenCode}
+                />
+              ) : previewOverlay.text !== undefined ? (
+                <pre className="mono">{previewOverlay.text}</pre>
+              ) : (
+                <FileView
+                  projectId={p.projectId}
+                  file={previewOverlay.file}
+                  line={previewOverlay.line ?? 1}
+                  lineEnd={previewOverlay.lineEnd}
+                  active
+                  onClose={() => closePreviewOverlay(p.projectId)}
+                  onDirtyChange={p.onDirtyChange}
+                  onContextReady={p.onContextReady}
+                  onOpenFile={(file, line) => p.onOpenCode(file, line)}
+                />
+              )}
+            </div>
+            <footer className="ws-preview-overlay-pins">
+              <input
+                type="text"
+                aria-label={tr('Câu trọng tâm')}
+                placeholder={tr('Ghim câu trọng tâm…')}
+                value={pinDraft}
+                onChange={(event) => setPinDraft(event.target.value)}
+              />
+              <button
+                type="button"
+                disabled={!pinDraft.trim()}
+                onClick={() => {
+                  pinPreviewSentence(p.projectId, pinDraft)
+                  setPinDraft('')
+                }}
+              >
+                {tr('Ghim câu trọng tâm')}
+              </button>
+              {previewOverlay.pinnedSentences.map((sentence) => (
+                <span key={sentence} className="agent-attachment">{sentence}</span>
+              ))}
+            </footer>
+          </section>
         </div>
       )}
     </>

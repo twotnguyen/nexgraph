@@ -3,6 +3,12 @@ import { tr, vi } from '../../i18n/strings'
 import { formatNumber } from '../../shared/lib/locale'
 import { msgText, type Message } from '../../shared/lib/messages'
 import { HIGHLIGHT_COLORS } from '../graph/kindStyle'
+import {
+  computeFileRisk,
+  groupFilesByDirectoryRisk,
+  type ExtendedChanges,
+  type TestPathEntry
+} from './ChangesPanelRisk'
 import { VerifyCard } from './VerifyCard'
 import {
   effectiveCompatibilityStatus,
@@ -44,6 +50,13 @@ const compatBadgeLabel = (status: CompatibilityStatus): string => {
   if (status === 'needs_review') return tr('Cần rà soát')
   if (status === 'compatible') return tr('Tương thích')
   return tr('Theo khoảng cách')
+}
+
+const testEvidenceLabel = (kind: TestPathEntry['evidence_type']): string => {
+  if (kind === 'direct') return tr('Trực tiếp')
+  if (kind === 'via_caller') return tr('Qua caller')
+  if (kind === 'import_only') return tr('Chỉ import')
+  return tr('Khớp văn bản')
 }
 
 const shortNodeId = (nodeId: string): string => {
@@ -135,6 +148,14 @@ export function ChangesPanel({
   const delta = hasDeltaIssues(changes?.structural_delta) ? changes.structural_delta : null
   const risk = changes?.risk_summary ?? null
   const coupling = changes?.git_coupling ?? []
+  const extChanges = (changes ?? null) as ExtendedChanges | null
+  const testPathById = new Map<string, TestPathEntry>(
+    (extChanges?.test_paths ?? []).map((tp) => [tp.test_id, tp])
+  )
+  const dirRiskGroups = changes && hasFiles ? groupFilesByDirectoryRisk(changes) : []
+  const isInsufficientTestIndex =
+    extChanges?.test_status === 'insufficient_test_index'
+    || (!!risk && risk.unused_axes.includes('no_tests'))
 
   return (
     <div className="changes-panel">
@@ -255,15 +276,41 @@ export function ChangesPanel({
       {changes && hasFiles && (
         <section aria-label={vi.changes.changedFiles}>
           <h4>{vi.changes.changedFiles}</h4>
+          {dirRiskGroups.length > 0 && (
+            <div className="changes-dir-risk-summary" aria-label={tr('Tóm tắt rủi ro theo thư mục')}>
+              {dirRiskGroups.map((grp) => (
+                <span key={grp.dir} className="changes-dir-risk-chip small">
+                  <span className="mono">{grp.dir}</span>{' '}
+                  <span className="risk-badge" data-level={grp.maxLevel}>{grp.maxLevel}</span>
+                </span>
+              ))}
+            </div>
+          )}
           <ul>
-            {changes.changed_files.map((f) => (
-              <li key={f.path}>
-                <span className="status">{f.status}</span> <span className="mono">{f.path}</span>
-                {onOpenCode && f.status !== 'D' && (
-                  <button type="button" className="link" onClick={() => onOpenCode(f.path, undefined)}>{vi.changes.openCode}</button>
-                )}
-              </li>
-            ))}
+            {changes.changed_files.map((f) => {
+              const fileRisk = computeFileRisk(f.path, f.status, changes)
+              return (
+                <li key={f.path} className="changes-file-row">
+                  <span className="status">{f.status}</span>{' '}
+                  <span className="mono">{f.path}</span>{' '}
+                  <span
+                    className="changes-file-risk-badge risk-badge"
+                    data-level={fileRisk.level}
+                    aria-label={tr('Rủi ro tệp {path}: {level}', { path: f.path, level: fileRisk.level })}
+                    title={tr('{syms} symbol đổi · {gaps} thiếu test · {delta} cảnh báo vỡ', {
+                      syms: fileRisk.changedSymbols,
+                      gaps: fileRisk.testGaps,
+                      delta: fileRisk.deltaIssues
+                    })}
+                  >
+                    {fileRisk.level}
+                  </span>
+                  {onOpenCode && f.status !== 'D' && (
+                    <button type="button" className="link" onClick={() => onOpenCode(f.path, undefined)}>{vi.changes.openCode}</button>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </section>
       )}
@@ -450,8 +497,38 @@ export function ChangesPanel({
           </section>
           <section aria-label={vi.changes.tests} style={{ color: HIGHLIGHT_COLORS.test }}>
             <h4>{vi.changes.tests}</h4>
-            {changes.tests.length === 0 && <p className="muted">{vi.changes.noneTests}</p>}
-            <ul>{changes.tests.map((n) => nodeRow(n))}</ul>
+            {changes.tests.length === 0 && (
+              isInsufficientTestIndex ? (
+                <p role="status" className="muted changes-test-insufficient">
+                  {tr('Chỉ mục test chưa đủ độ phủ — chưa thể khẳng định 0 test.')}
+                </p>
+              ) : (
+                <p className="muted">{vi.changes.noneTests}</p>
+              )
+            )}
+            <ul>
+              {changes.tests.map((n) => {
+                const tp = testPathById.get(n.id)
+                return nodeRow(
+                  n,
+                  tp ? (
+                    <>
+                      <span className="changes-evidence-badge" data-evidence={tp.evidence_type}>
+                        {testEvidenceLabel(tp.evidence_type)}
+                      </span>
+                      {tp.via_caller && (
+                        <span className="muted mono">{tr('qua {caller}', { caller: shortNodeId(tp.via_caller) })}</span>
+                      )}
+                      {tp.secondary_paths && tp.secondary_paths.length > 0 && (
+                        <span className="muted small">
+                          {tr('+{n} đường phụ', { n: tp.secondary_paths.length })}
+                        </span>
+                      )}
+                    </>
+                  ) : undefined
+                )
+              })}
+            </ul>
           </section>
           {hasFiles && (
             <section aria-label={vi.changes.gaps} style={{ color: HIGHLIGHT_COLORS.gap }}>

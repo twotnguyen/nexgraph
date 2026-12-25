@@ -212,3 +212,40 @@ def test_live_delta_only_reports_imports_on_changed_lines(tmp_path):
     for line, expected in [(21, 0), (1, 1)]:
         change = FileChange("svc.py", "M", ranges=[(line, line)])
         assert len(fallback_live_delta(store.conn, [change]).dangling_importers) == expected
+
+
+def test_git_show_bytes_uses_no_textconv_and_rejects_null_byte_paths(tmp_path, monkeypatch):
+    """G016: _git_show_bytes chèn --no-textconv + 1 lần --no-optional-locks, và từ chối NUL byte an toàn."""
+    from types import SimpleNamespace
+    from nexgraph_engine.analysis.changes import structural_delta as sd
+
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    captured_cmds: list[list[str]] = []
+
+    def fake_run_captured(argv, *, cwd, timeout, env=None):
+        captured_cmds.append(list(argv))
+        return SimpleNamespace(returncode=0, stdout=b"def ok():\n    return 1\n", stderr=b"")
+
+    monkeypatch.setattr(sd, "run_captured", fake_run_captured)
+
+    out = sd._git_show_bytes(root, "HEAD", "src/app.py")
+    assert out == b"def ok():\n    return 1\n"
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--no-textconv" in cmd
+    assert cmd.count("--no-optional-locks") == 1
+    assert cmd.index("show") < cmd.index("--no-textconv") < cmd.index("HEAD:src/app.py")
+
+    # NUL byte trong đường dẫn phải bị từ chối trước khi gọi subprocess.run
+    assert sd._normalize_rel_file("src/a\x00b.py") == ""
+    assert sd._git_show_bytes(root, "HEAD", "src/a\x00b.py") is None
+    assert len(captured_cmds) == 1
+
+    store = _build_base(tmp_path)
+    try:
+        res = sd.resolve_historical_cursor(store.conn, file="src/a\x00b.py", line=1, side="left", root=root)
+        assert res.found is False
+        assert res.source_kind == "missing"
+    finally:
+        store.conn.close()

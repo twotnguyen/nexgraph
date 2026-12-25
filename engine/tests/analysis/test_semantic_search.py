@@ -234,6 +234,75 @@ def test_merge_hybrid_rrf_respects_weight() -> None:
     assert high[0][0].id == "b"
 
 
+def test_rrf_explains_rank_and_deterministic_tie_break(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from math import isclose
+    from nexgraph_engine.core.text.fusion import rrf_explain
+
+    # Mốc so sánh D01: [A, B] và [B, C], k=60, trọng số 1 -> B, A, C.
+    rows = rrf_explain({"search": ["A", "B"], "vector": ["B", "C"]}, {"search": 1.0, "vector": 1.0})
+    assert [r["id"] for r in rows] == ["B", "A", "C"]
+    by_id = {r["id"]: r for r in rows}
+    assert isclose(by_id["B"]["score"], 1 / 61 + 1 / 62, abs_tol=1e-6)
+    assert isclose(by_id["A"]["score"], 1 / 61, abs_tol=1e-6)
+    assert isclose(by_id["C"]["score"], 1 / 62, abs_tol=1e-6)
+    assert by_id["B"]["ranks"] == {"search": 2, "vector": 1}
+    assert isclose(by_id["B"]["contributions"]["search"], 1 / 62, abs_tol=1e-6)
+    assert isclose(by_id["B"]["contributions"]["vector"], 1 / 61, abs_tol=1e-6)
+    assert by_id["B"]["reasons"] == ["search", "vector"]
+
+    # Hoà điểm tất định: [A, B] + [B, A] xếp theo ID tăng dần -> A, B.
+    tied = rrf_explain({"search": ["A", "B"], "vector": ["B", "A"]}, {"search": 1.0, "vector": 1.0})
+    assert [r["id"] for r in tied] == ["A", "B"]
+    assert isclose(tied[0]["score"], tied[1]["score"], abs_tol=1e-9)
+
+    # Tắt vector -> chỉ còn A, B và không có vector_score giả.
+    no_vec = rrf_explain({"search": ["A", "B"]}, {"search": 1.0, "vector": 1.0})
+    assert [r["id"] for r in no_vec] == ["A", "B"]
+    assert all("vector" not in r["ranks"] and "vector" not in r["contributions"] for r in no_vec)
+
+    # merge_hybrid(explain=True) không làm rơi _reasons / ranks / contributions.
+    na = Node(id="A", kind=NodeKind.FUNCTION, label="alpha", qualified_name="alpha", file="a.py", line_start=1, line_end=2)
+    nb = Node(id="B", kind=NodeKind.FUNCTION, label="beta", qualified_name="beta", file="b.py", line_start=1, line_end=2)
+    nc = Node(id="C", kind=NodeKind.FUNCTION, label="gamma", qualified_name="gamma", file="c.py", line_start=1, line_end=2)
+    explained = merge_hybrid([(na, 1.0), (nb, 0.5)], [(nb, 0.9), (nc, 0.8)], 1.0, 5, explain=True)
+    assert [item["node"].id for item in explained] == ["B", "A", "C"]
+    assert explained[0]["reasons"] == ["search", "vector"]
+    assert explained[0]["ranks"] == {"search": 2, "vector": 1}
+    assert "vector" not in explained[1]["source_scores"]
+
+    # search_json(..., explain=True) khi tắt vector không trả vector_score giả; khi bật trả đủ đóng góp.
+    encoder = _fake_semantic(monkeypatch)
+    root = _write(tmp_path / "proj_explain")
+    data_dir = tmp_path / "data_explain"
+    graph_db = tmp_path / "g_explain.db"
+    store = _index(root, graph_db)
+    pid = store.project_id()
+    assert pid
+
+    kw_explained = search_json(store, "charge", None, 5, mode="keyword", explain=True)
+    assert kw_explained
+    ex_kw = kw_explained[0]["explain"]
+    assert ex_kw["vector_enabled"] is False
+    assert "vector" not in ex_kw["ranks"]
+    assert "vector" not in ex_kw["contributions"]
+    assert "vector_score" not in ex_kw
+
+    vectors = vectors_db_path(data_dir, pid)
+    _enable(vectors, weight=1.0)
+    store.conn.close()
+    embed_project(graph_db, root, vectors, encoder, DEFAULT_MODEL)
+    store = _read_store(graph_db)
+    try:
+        hyb_explained = search_json(store, "charge", None, 5, mode="hybrid", data_dir=data_dir, explain=True)
+        assert hyb_explained
+        ex_hyb = hyb_explained[0]["explain"]
+        assert ex_hyb["vector_enabled"] is True
+        assert "search" in ex_hyb["contributions"]
+        assert "vector" in ex_hyb["contributions"]
+    finally:
+        store.conn.close()
+
+
 def test_document_fallback_not_embedded_as_file(tmp_path: Path) -> None:
     _write(tmp_path / "proj")
     x = extract_document("talk.md", "hello world", file_id="talk.md#file", fallback_label="Bản chép lời talk")

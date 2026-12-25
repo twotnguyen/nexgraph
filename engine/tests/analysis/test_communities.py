@@ -116,3 +116,25 @@ def test_failure_does_not_fail_job(tmp_path, index_project, monkeypatch):
     store, result, _ = index_project(root, on_event=events.append)
     assert result.state == "hoan_tat"
     assert any(e.message and "boom" in e.message for e in events)
+
+
+def test_communities_projection_keeps_ungrouped_files_and_boundary(tmp_path, index_project):
+    """[B01/B02] Chuyển góc nhìn logic giữ nguyên tệp chưa vào cụm trong ungrouped_overview và đọc được biên cụm."""
+    from nexgraph_engine.analysis.arch.builder import build_architecture_projection
+    from nexgraph_engine.analysis.arch.map import build_community_view
+
+    root = tmp_path / "proj"
+    clique(root, "lib/services")
+    clique(root, "lib/ui")
+    write(root, "lib/ui/a.dart", "import '../services/a.dart';\n" + (root / "lib/ui/a.dart").read_text(encoding="utf-8"))
+    write(root, "lib/standalone.dart", "class Standalone {}\n")
+
+    store, _, _ = index_project(root)
+    logic_view = build_architecture_projection(store.conn, view="logic")
+    assert "lib/standalone.dart" in logic_view["ungrouped_overview"]["files"]
+
+    services_cid = store.file_community("lib/services/a.dart")
+    assert services_cid is not None
+    detail = build_community_view(store.conn, services_cid, include_boundary=True)
+    assert detail["boundary"]["incoming_count"] >= 1
+    assert any(e["source_file"] == "lib/ui/a.dart" for e in detail["boundary"]["incoming"])

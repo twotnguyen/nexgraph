@@ -1,6 +1,6 @@
 import { app, dialog } from 'electron'
 import type {
-  AffectedOptions, AnswerRating, ArchDeltaOptions, AskOptions, AstSearchOptions, CloneOptions, ContextExcerptInput, ContextRequestOptions, ExplainOptions, FlowQuery, MemoryAddOptions, MemoryKind,
+  AffectedOptions, AnswerRating, ArchDeltaOptions, ArchViewName, ArchViewOptions, AskOptions, AstSearchOptions, CallersOptions, CloneOptions, ContextExcerptInput, ContextRequestOptions, ExplainOptions, FlowQuery, ImpactAnchor, ImpactDiffScope, ImpactOfOptions, MemoryAddOptions, MemoryKind,
   MemoryPatch, MemoryQuery, MemoryStatus, NeighborQuery, PathsOptions, PrFilterOptions, ReadingOrderGoal, SourceAddOptions, TopoOrderDirection,
   VerifyOptions
 } from '@nexgraph/contracts/graph-types'
@@ -404,10 +404,67 @@ function sanitizeContextOpts(opts: unknown): ContextRequestOptions | undefined {
     out.byteBudget = raw.byteBudget
   }
   if (raw.mode !== undefined && raw.mode !== null) {
-    if (raw.mode !== 'keyword' && raw.mode !== 'semantic' && raw.mode !== 'hybrid') {
+    if (
+      raw.mode !== 'keyword' &&
+      raw.mode !== 'semantic' &&
+      raw.mode !== 'hybrid' &&
+      raw.mode !== 'entity' &&
+      raw.mode !== 'topic' &&
+      raw.mode !== 'text'
+    ) {
       throw new EngineApiError(400, 'bad_param', 'mode tìm kiếm không hợp lệ')
     }
     out.mode = raw.mode
+  }
+  if (raw.groupBy !== undefined && raw.groupBy !== null) {
+    if (raw.groupBy !== 'flow' && raw.groupBy !== 'community') {
+      throw new EngineApiError(400, 'bad_param', 'groupBy không hợp lệ')
+    }
+    out.groupBy = raw.groupBy
+  }
+  if (raw.explain !== undefined) {
+    if (typeof raw.explain !== 'boolean') throw new EngineApiError(400, 'bad_param', 'explain không hợp lệ')
+    out.explain = raw.explain
+  }
+  if (raw.exclude !== undefined && raw.exclude !== null) {
+    if (!Array.isArray(raw.exclude) || raw.exclude.length > 200) {
+      throw new EngineApiError(400, 'bad_param', 'exclude không hợp lệ')
+    }
+    out.exclude = raw.exclude.map((entry) => assertNonEmptyString(entry, 'exclude', 512))
+  }
+  if (raw.tokenBudget !== undefined && raw.tokenBudget !== null) {
+    if (typeof raw.tokenBudget !== 'number' || !Number.isSafeInteger(raw.tokenBudget) || raw.tokenBudget < 100 || raw.tokenBudget > 2_000_000) {
+      throw new EngineApiError(400, 'bad_param', 'tokenBudget không hợp lệ')
+    }
+    out.tokenBudget = raw.tokenBudget
+  }
+  if (raw.measuredTokens !== undefined && raw.measuredTokens !== null) {
+    if (typeof raw.measuredTokens !== 'object' || Array.isArray(raw.measuredTokens)) {
+      throw new EngineApiError(400, 'bad_param', 'measuredTokens không hợp lệ')
+    }
+    const measured: Record<string, number> = {}
+    for (const [key, val] of Object.entries(raw.measuredTokens as Record<string, unknown>)) {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 10_000_000) {
+        throw new EngineApiError(400, 'bad_param', 'measuredTokens không hợp lệ')
+      }
+      measured[key] = Math.floor(val)
+    }
+    out.measuredTokens = measured
+  }
+  for (const field of ['historyTokens', 'toolOutputTokens'] as const) {
+    const value = raw[field]
+    if (value !== undefined && value !== null) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10_000_000) {
+        throw new EngineApiError(400, 'bad_param', `${field} không hợp lệ`)
+      }
+      out[field] = Math.floor(value)
+    }
+  }
+  if (raw.selectionItems !== undefined && raw.selectionItems !== null) {
+    if (!Array.isArray(raw.selectionItems) || raw.selectionItems.length > 100) {
+      throw new EngineApiError(400, 'bad_param', 'selectionItems không hợp lệ')
+    }
+    out.selectionItems = raw.selectionItems
   }
   return Object.keys(out).length ? out : undefined
 }
@@ -433,7 +490,10 @@ function sanitizeEdgeEvidenceOpts(opts: unknown): { sourceId: string; targetId: 
   return { sourceId: raw.sourceId, targetId: raw.targetId, ...(line !== undefined ? { line } : {}) }
 }
 
-function sanitizeAstSearch(pattern: unknown, opts?: AstSearchOptions): { pattern: string; lang?: string; limit: number; timeoutS: number } {
+function sanitizeAstSearch(
+  pattern: unknown,
+  opts?: AstSearchOptions
+): { pattern: string; lang?: string; limit: number; timeoutS: number; captures?: boolean; context?: number; excludePattern?: string } {
   if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 2000) {
     throw new EngineApiError(400, 'bad_param', 'Mẫu AST không hợp lệ')
   }
@@ -447,12 +507,123 @@ function sanitizeAstSearch(pattern: unknown, opts?: AstSearchOptions): { pattern
   }
   const limitRaw = typeof o?.limit === 'number' && Number.isFinite(o.limit) ? Math.floor(o.limit) : 200
   const timeoutRaw = typeof o?.timeoutS === 'number' && Number.isFinite(o.timeoutS) ? o.timeoutS : 5
+  const captures = o?.captures === true ? true : undefined
+  const context = typeof o?.context === 'number' && Number.isFinite(o.context)
+    ? Math.min(20, Math.max(0, Math.floor(o.context)))
+    : undefined
+  let excludePattern: string | undefined
+  if (o?.excludePattern !== undefined && o?.excludePattern !== null) {
+    if (typeof o.excludePattern !== 'string' || o.excludePattern.includes('\0') || o.excludePattern.length > 1024) {
+      throw new EngineApiError(400, 'bad_param', 'Mẫu loại trừ AST không hợp lệ')
+    }
+    excludePattern = o.excludePattern.trim() || undefined
+  }
   return {
     pattern: pattern.trim(),
     lang,
     limit: Math.min(1000, Math.max(1, limitRaw)),
-    timeoutS: Math.min(30, Math.max(0, timeoutRaw))
+    timeoutS: Math.min(30, Math.max(0, timeoutRaw)),
+    ...(captures !== undefined ? { captures } : {}),
+    ...(context !== undefined && context > 0 ? { context } : {}),
+    ...(excludePattern ? { excludePattern } : {})
   }
+}
+
+const ARCH_VIEW_NAMES = new Set<ArchViewName>(['blocks', 'features', 'folder', 'logic', 'capability', 'swimlane', 'c4'])
+
+function sanitizeArchOpts(raw: unknown): string | ArchViewOptions | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === 'string') return raw
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn kiến trúc không hợp lệ')
+  }
+  const rec = raw as Record<string, unknown>
+  const out: ArchViewOptions = {}
+  if (rec.parent !== undefined && rec.parent !== null) {
+    out.parent = assertNonEmptyString(rec.parent, 'parent', 1024)
+  }
+  if (rec.view !== undefined && rec.view !== null) {
+    if (typeof rec.view !== 'string' || !ARCH_VIEW_NAMES.has(rec.view as ArchViewName)) {
+      throw new EngineApiError(400, 'bad_param', 'Góc nhìn kiến trúc không hợp lệ')
+    }
+    out.view = rec.view as ArchViewName
+  }
+  if (rec.focus !== undefined && rec.focus !== null) {
+    out.focus = assertNonEmptyString(rec.focus, 'focus', 1024)
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeCallersOpts(raw: unknown): CallersOptions {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new EngineApiError(400, 'bad_param', 'Thiếu tham số callers')
+  }
+  const rec = raw as Record<string, unknown>
+  const node = assertNonEmptyString(rec.node, 'node', 1024)
+  const out: CallersOptions = { node }
+  if (rec.depth !== undefined && rec.depth !== null) {
+    if (typeof rec.depth !== 'number' || !Number.isFinite(rec.depth)) {
+      throw new EngineApiError(400, 'bad_param', 'depth không hợp lệ')
+    }
+    out.depth = Math.min(3, Math.max(1, Math.floor(rec.depth)))
+  }
+  if (rec.limit !== undefined && rec.limit !== null) {
+    if (typeof rec.limit !== 'number' || !Number.isFinite(rec.limit)) {
+      throw new EngineApiError(400, 'bad_param', 'limit không hợp lệ')
+    }
+    out.limit = Math.min(500, Math.max(1, Math.floor(rec.limit)))
+  }
+  if (rec.crossCheck !== undefined) {
+    if (typeof rec.crossCheck !== 'boolean') throw new EngineApiError(400, 'bad_param', 'crossCheck không hợp lệ')
+    out.crossCheck = rec.crossCheck
+  }
+  return out
+}
+
+function sanitizeImpactOpts(raw: unknown): ImpactOfOptions | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new EngineApiError(400, 'bad_param', 'Tuỳ chọn impact không hợp lệ')
+  }
+  const rec = raw as Record<string, unknown>
+  const out: ImpactOfOptions = {}
+  if (rec.anchor !== undefined && rec.anchor !== null) {
+    if (typeof rec.anchor !== 'object' || Array.isArray(rec.anchor)) {
+      throw new EngineApiError(400, 'bad_param', 'anchor impact không hợp lệ')
+    }
+    const a = rec.anchor as Record<string, unknown>
+    if (a.kind !== 'symbol' && a.kind !== 'diff_line' && a.kind !== 'diff_hunk') {
+      throw new EngineApiError(400, 'bad_param', 'Loại neo impact không hợp lệ')
+    }
+    const anchor: ImpactAnchor = { kind: a.kind }
+    if (a.node_id !== undefined && a.node_id !== null) anchor.node_id = assertNonEmptyString(a.node_id, 'anchor.node_id', 1024)
+    if (a.file !== undefined && a.file !== null) anchor.file = assertNonEmptyString(a.file, 'anchor.file', 2048)
+    if (a.side !== undefined && a.side !== null) {
+      if (a.side !== 'left' && a.side !== 'right') {
+        throw new EngineApiError(400, 'bad_param', 'anchor.side không hợp lệ')
+      }
+      anchor.side = a.side
+    }
+    if (a.ref !== undefined && a.ref !== null) anchor.ref = assertNonEmptyString(a.ref, 'anchor.ref', 256)
+    if (a.base_ref !== undefined && a.base_ref !== null) anchor.base_ref = assertNonEmptyString(a.base_ref, 'anchor.base_ref', 256)
+    for (const numField of ['line', 'start_line', 'end_line'] as const) {
+      const val = a[numField]
+      if (val !== undefined && val !== null) {
+        if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 1) {
+          throw new EngineApiError(400, 'bad_param', `anchor.${numField} không hợp lệ`)
+        }
+        anchor[numField] = val
+      }
+    }
+    out.anchor = anchor
+  }
+  if (rec.diffScope !== undefined && rec.diffScope !== null) {
+    if (rec.diffScope !== 'staged' && rec.diffScope !== 'unstaged' && rec.diffScope !== 'both') {
+      throw new EngineApiError(400, 'bad_param', 'diffScope không hợp lệ')
+    }
+    out.diffScope = rec.diffScope as ImpactDiffScope
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 function sanitizeMemoryAddOpts(opts?: MemoryAddOptions): MemoryAddOptions | undefined {
@@ -515,8 +686,15 @@ export function registerGraphIpc(ctx: IpcContext): void {
     api().implementations(assertProjectId(pid), sanitizeImplementationOpts(opts)))
   on('graph:scip', (pid: string) => api().scipStats(assertProjectId(pid)))
   on('graph:code', (pid: string, file: string, start?: number, end?: number) => api().code(pid, file, start, end))
-  on('graph:search', (pid: string, q: string, opts?: { kinds?: string[]; limit?: number }) => api().search(pid, q, opts))
-  on('graph:architecture', (pid: string, parent?: string) => api().architecture(pid, parent))
+  on('graph:search', (pid: string, q: string, opts?: { kinds?: string[]; limit?: number; explain?: boolean }) => api().search(pid, q, opts))
+  on('graph:callers', (pid: unknown, opts: unknown) => api().callers(assertProjectId(pid), sanitizeCallersOpts(opts)))
+  on('graph:architecture', (pid: string, parent?: unknown) => api().architecture(pid, sanitizeArchOpts(parent)))
+  on('graph:community', (pid: unknown, cid: unknown, opts?: unknown) => {
+    const projectId = assertProjectId(pid)
+    const safeCid = assertNonEmptyString(cid, 'cid', 256)
+    const includeBoundary = Boolean(opts && typeof opts === 'object' && (opts as Record<string, unknown>).includeBoundary === true)
+    return api().community(projectId, safeCid, includeBoundary ? { includeBoundary: true } : undefined)
+  })
   on('graph:arch-evidence', (pid: string, from: string, to: string, limit?: number) => api().archEvidence(pid, from, to, limit))
   on('graph:arch-pattern', (pid: string, lang?: 'vi' | 'en') => api().archPattern(pid, lang))
   on('arch:delta', (pid: string, opts?: ArchDeltaOptions) => api().archDelta(pid, sanitizeArchDeltaOpts(opts)))
@@ -540,13 +718,22 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:explain', (pid: string, nodeId: string, opts?: ExplainOptions) => api().explain(pid, nodeId, opts))
   on('graph:section', (pid: string, nodeId: string) => api().section(pid, nodeId))
   on('graph:paths', (pid: string, ids: string[], o?: PathsOptions) => api().paths(pid, ids, o))
-  on('graph:impact-of', (pid: string, nodeId: string) => api().impactOf(pid, nodeId))
+  on('graph:impact-of', (pid: string, nodeId?: string, opts?: unknown) => {
+    const safeOpts = sanitizeImpactOpts(opts)
+    if (!safeOpts) return api().impactOf(pid, nodeId)
+    const safeNodeId = typeof nodeId === 'string' && nodeId.trim() ? nodeId.trim() : undefined
+    if (!safeNodeId && !safeOpts.anchor) {
+      throw new EngineApiError(400, 'bad_param', 'Thiếu nút hoặc neo impact')
+    }
+    return api().impactOf(assertProjectId(pid), safeNodeId, safeOpts)
+  })
   on('graph:affected', (pid: unknown, opts: unknown) => api().affected(assertProjectId(pid), sanitizeAffectedOpts(opts)))
-  on('graph:tests-for', (pid: string, nodeId: string) => {
+  on('graph:tests-for', (pid: string, nodeId: string, opts?: unknown) => {
     if (typeof pid !== 'string' || !pid.trim() || typeof nodeId !== 'string' || !nodeId.trim()) {
       throw new EngineApiError(400, 'bad_param', 'Thiếu mã dự án hoặc mã nút')
     }
-    return api().testsFor(pid, nodeId)
+    const includePaths = Boolean(opts && typeof opts === 'object' && (opts as Record<string, unknown>).includePaths === true)
+    return includePaths ? api().testsFor(pid, nodeId, { includePaths: true }) : api().testsFor(pid, nodeId)
   })
   on('graph:ask', (pid: string, q: string, o?: AskOptions) => api().ask(pid, q, o))
   on('graph:recluster', (pid: string) => api().recluster(pid))
@@ -580,7 +767,14 @@ export function registerGraphIpc(ctx: IpcContext): void {
   on('graph:edge-evidence', (pid: string, opts: unknown) => api().edgeEvidence(pid, sanitizeEdgeEvidenceOpts(opts)))
   on('graph:ast-search', (pid: string, pattern: unknown, opts?: AstSearchOptions) => {
     const t = sanitizeAstSearch(pattern, opts)
-    return api().astSearch(pid, t.pattern, { lang: t.lang, limit: t.limit, timeoutS: t.timeoutS })
+    return api().astSearch(pid, t.pattern, {
+      lang: t.lang,
+      limit: t.limit,
+      timeoutS: t.timeoutS,
+      ...(t.captures !== undefined ? { captures: t.captures } : {}),
+      ...(t.context !== undefined ? { context: t.context } : {}),
+      ...(t.excludePattern ? { excludePattern: t.excludePattern } : {})
+    })
   })
 
   // Nguồn ngoài thư mục (W6): engine kiểm URL (chỉ GitHub/GitLab khi clone; guard SSRF khi tải).

@@ -160,7 +160,7 @@ def impact_of(
             for i in impacted
             if not i.node.is_test
         ],
-        "tests": [node_json(t) for t in tests_for(store.conn, node_id)],
+        "tests": [node_json(t) for t in tests_for(store.conn, node_id, source=source)],
         "truncated": truncated,
     }
     if incompatible_calls:

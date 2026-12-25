@@ -1,5 +1,5 @@
 import { Background, Controls, MarkerType, ReactFlow, useReactFlow, type Edge, type Node, type Viewport } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type MouseEvent, type SetStateAction } from 'react'
 import type {
   FlowCodeOrderCallSite,
   FocusBackEntry,
@@ -70,6 +70,33 @@ export interface GraphOverlayPayload {
 
 export interface GraphViewportHandle {
   getViewport: () => Viewport
+}
+
+export interface GraphCameraSnapshot {
+  seq: number
+  center: string
+  viewport: Viewport
+  zoom: number
+  focusMode: boolean
+  focusOverrideId: string | null
+  isolatedNodeId: string | null
+  selection: string | null
+  filters: {
+    kinds: string[]
+    edgeTypes: string[]
+    confidence: ConfidenceLevel[]
+    community: number | null
+  }
+  edgeSetHash: string
+}
+
+export function computeGraphEdgeSetHash(
+  edges: readonly { id: number; source: string; target: string; type: string }[]
+): string {
+  return edges
+    .map((e) => `${e.source}->${e.target}:${e.type}:${e.id}`)
+    .sort()
+    .join('|')
 }
 
 interface Props {
@@ -215,6 +242,7 @@ export function GraphCanvas({
   const locale = useLocale()
   const [center, setCenter] = useState(focusNodeId ?? startNodeId)
   const [view, setView] = useState<View | null>(null)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Message | null>(null)
   const [retry, setRetry] = useState(0)
   const box = useRef<HTMLDivElement>(null)
@@ -277,10 +305,27 @@ export function GraphCanvas({
   const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([])
   const [localOverlayPage, setLocalOverlayPage] = useState(0)
   const [focusCopied, setFocusCopied] = useState(false)
+  const [isolatedNodeId, setIsolatedNodeId] = useState<string | null>(null)
+  const [listMode, setListMode] = useState(false)
+  const [cameraStack, setCameraStack] = useState<GraphCameraSnapshot[]>([])
+  const [internalRestoreViewport, setInternalRestoreViewport] = useState<(Viewport & { seq: number }) | null>(null)
+  const restoreSeqRef = useRef(0)
+  const pendingSelectIdRef = useRef<string | null>(null)
+  const internalViewportRef = useRef<GraphViewportHandle | null>(null)
+  const listRowRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const handleInternalViewportReady = useCallback(
+    (api: GraphViewportHandle | null) => {
+      internalViewportRef.current = api
+      onViewportReady?.(api)
+    },
+    [onViewportReady]
+  )
   const focusNodeRef = useRef(focusNodeId)
   focusNodeRef.current = focusNodeId
   const onEdgesLoadedRef = useRef(onEdgesLoaded)
   onEdgesLoadedRef.current = onEdgesLoaded
+  const onSelectRef = useRef(onSelect)
+  onSelectRef.current = onSelect
   const focusCodeReqRef = useRef(0)
   const focusExplainReqRef = useRef(0)
   const focusNodeReqRef = useRef(0)
@@ -307,6 +352,8 @@ export function GraphCanvas({
     setFocusNavError(null)
     if (!scopeChanged) return
     setCenter(focusNodeRef.current ?? startNodeId)
+    setView(null)
+    setLoading(true)
     setFocusMode(false)
     setFocusOverrideId(null)
     setFocusBackStack([])
@@ -319,6 +366,10 @@ export function GraphCanvas({
     setCommunityFilter(null)
     setMultiSelectMode(false)
     setMultiSelectedIds([])
+    setIsolatedNodeId(null)
+    setCameraStack([])
+    setInternalRestoreViewport(null)
+    pendingSelectIdRef.current = null
   }, [startNodeId, projectId, setFocusMode, setFocusBackStack, setFocusSelection])
   useEffect(() => {
     if (focusNodeId) {
@@ -350,7 +401,7 @@ export function GraphCanvas({
     void revision
     void retry
     let alive = true
-    setView(null)
+    setLoading(true)
     setError(null)
     setHover(null)
     ;(async () => {
@@ -386,8 +437,9 @@ export function GraphCanvas({
       }
       if (!alive) return
       onEdgesLoadedRef.current?.(hood.edges)
+      const nextRaw = new Map(hood.nodes.map((n) => [n.id, n]))
       setView({
-        raw: new Map(hood.nodes.map((n) => [n.id, n])),
+        raw: nextRaw,
         truncated: 'truncated' in hood && hood.truncated === true,
         total: 'total' in hood && typeof hood.total === 'number' ? hood.total : null,
         boxes,
@@ -396,24 +448,101 @@ export function GraphCanvas({
         rawEdges: hood.edges as GraphEdgeWithEvidence[],
         edges: toFlowEdges(hood.edges, effectiveOverlay != null, routes)
       })
-    })().catch((err: unknown) => alive && setError(errorMsg(err)))
+      if (pendingSelectIdRef.current) {
+        const pendingNode = nextRaw.get(pendingSelectIdRef.current)
+        if (pendingNode) {
+          pendingSelectIdRef.current = null
+          onSelectRef.current?.(pendingNode)
+        }
+      }
+      setLoading(false)
+    })().catch((err: unknown) => {
+      if (!alive) return
+      setView(null)
+      setError(errorMsg(err))
+      setLoading(false)
+    })
     return () => {
       alive = false
     }
   }, [projectId, hoodCenter, startNodeId, effectiveOverlay, revision, retry])
 
+  const rawEdgeHash = useMemo(() => (view ? computeGraphEdgeSetHash(view.rawEdges) : ''), [view])
+
+  const cameraStackRef = useRef(cameraStack)
+  cameraStackRef.current = cameraStack
+
+  const pushCameraSnapshot = useCallback(
+    (overrides?: Partial<GraphCameraSnapshot>) => {
+      const vp = internalViewportRef.current?.getViewport() ?? { x: 0, y: 0, zoom: 1 }
+      const snap: GraphCameraSnapshot = {
+        seq: ++restoreSeqRef.current,
+        center,
+        viewport: vp,
+        zoom: vp.zoom,
+        focusMode,
+        focusOverrideId,
+        isolatedNodeId,
+        selection: focusOverrideId ?? center,
+        filters: {
+          kinds: [...kindFilter],
+          edgeTypes: [...edgeTypeFilter],
+          confidence: [...confidenceFilter],
+          community: communityFilter
+        },
+        edgeSetHash: rawEdgeHash,
+        ...overrides
+      }
+      const next = [...cameraStackRef.current.slice(-29), snap]
+      cameraStackRef.current = next
+      setCameraStack(next)
+    },
+    [center, focusMode, focusOverrideId, isolatedNodeId, kindFilter, edgeTypeFilter, confidenceFilter, communityFilter, rawEdgeHash]
+  )
+
+  const handleCameraBack = useCallback(() => {
+    const stack = cameraStackRef.current
+    if (stack.length === 0) return
+    const top = stack[stack.length - 1]
+    const nextStack = stack.slice(0, -1)
+    cameraStackRef.current = nextStack
+    setCameraStack(nextStack)
+    setCenter(top.center)
+    setFocusMode(top.focusMode)
+    setFocusOverrideId(top.focusOverrideId)
+    setIsolatedNodeId(top.isolatedNodeId)
+    setKindFilter(new Set(top.filters.kinds))
+    setEdgeTypeFilter(new Set(top.filters.edgeTypes))
+    setConfidenceFilter(new Set(top.filters.confidence))
+    setCommunityFilter(top.filters.community)
+    setInternalRestoreViewport({ ...top.viewport, seq: ++restoreSeqRef.current })
+    const targetSelectId = top.selection ?? top.center
+    const restoredNode = view?.raw.get(targetSelectId)
+    if (restoredNode) {
+      pendingSelectIdRef.current = null
+      onSelect?.(restoredNode)
+    } else {
+      pendingSelectIdRef.current = targetSelectId
+    }
+  }, [setFocusMode, view, onSelect])
+
   const onNodeClick = useCallback(
     (e: MouseEvent, n: Node) => {
       const raw = view?.raw.get(n.id)
       if (!raw) return
+      pendingSelectIdRef.current = null
       if (multiSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) {
         setMultiSelectedIds((prev) => (prev.includes(n.id) ? prev.filter((id) => id !== n.id) : [...prev, n.id]))
         return
       }
       onSelect?.(raw)
-      if (!effectiveOverlay) setCenter(n.id)
+      if (!effectiveOverlay && n.id !== center) {
+        pushCameraSnapshot({ selection: center })
+        setInternalRestoreViewport(null)
+        setCenter(n.id)
+      }
     },
-    [view, onSelect, effectiveOverlay, multiSelectMode]
+    [view, onSelect, effectiveOverlay, multiSelectMode, center, pushCameraSnapshot]
   )
   const onEdgeClick = useCallback(
     (_: unknown, edge: Edge) => {
@@ -428,6 +557,14 @@ export function GraphCanvas({
     },
     [view]
   )
+  const handleSelectionChange = useCallback(({ nodes: selectedNodes }: { nodes: Node[] }) => {
+    if (selectedNodes.length > 1) {
+      const nextIds = selectedNodes.map((item) => item.id)
+      setMultiSelectedIds((prev) =>
+        prev.length === nextIds.length && prev.every((id, i) => id === nextIds[i]) ? prev : nextIds
+      )
+    }
+  }, [])
   const onContextMenu = useCallback(
     (e: MouseEvent, n: Node) => {
       const raw = view?.raw.get(n.id)
@@ -599,9 +736,13 @@ export function GraphCanvas({
       error: null,
       warning: activeFocusNode.partial_extraction?.warning ?? null
     })
-    window.nexgraph.graph.code(projectId, activeFocusNode.file, start, end)
+    Promise.resolve(window.nexgraph.graph.code(projectId, activeFocusNode.file, start, end))
       .then((slice) => {
         if (!alive || req !== focusCodeReqRef.current) return
+        if (!slice) {
+          setFocusCode({ text: null, start, loading: false, error: null, warning: activeFocusNode.partial_extraction?.warning ?? null })
+          return
+        }
         setFocusCode({
           text: slice.text,
           start: slice.start,
@@ -714,6 +855,18 @@ export function GraphCanvas({
       keptNodeIds = new Set(keptNodes.map((n) => n.id))
     }
 
+    // Nếu cô lập một nút (`Cô lập`), chỉ giữ nút đó và láng giềng 1-hop trực tiếp mà không làm thay đổi rawEdges.
+    if (isolatedNodeId && keptNodeIds.has(isolatedNodeId)) {
+      const isoSet = new Set<string>([isolatedNodeId])
+      for (const e of keptEdges) {
+        if (e.source === isolatedNodeId) isoSet.add(e.target)
+        if (e.target === isolatedNodeId) isoSet.add(e.source)
+      }
+      keptNodes = keptNodes.filter((n) => isoSet.has(n.id))
+      keptNodeIds = new Set(keptNodes.map((n) => n.id))
+      keptEdges = keptEdges.filter((e) => e.source === isolatedNodeId || e.target === isolatedNodeId)
+    }
+
     // Chế độ Tập trung: [Callers] ──▶ [Active] ──▶ [Callees], giữ cả A ↔ B và đệ quy A → A.
     let focusPos: Record<string, { x: number; y: number }> | null = null
     let focusSummary: { callers: number; deps: number; activeLabel: string } | null = null
@@ -753,7 +906,7 @@ export function GraphCanvas({
     }
 
     return { keptNodes, keptEdges, keptNodeIds, focusPos, focusSummary }
-  }, [view, kindFilter, edgeTypeFilter, confidenceFilter, communityFilter, activeFocusId, focusMode])
+  }, [view, kindFilter, edgeTypeFilter, confidenceFilter, communityFilter, isolatedNodeId, activeFocusId, focusMode])
 
   // Dữ liệu cho chế độ đọc Tập trung 3 cột (`C01`): giữ nguyên hai chiều A ↔ B, đệ quy và danh sách nhiều call sites.
   const focusColumns = useMemo(() => {
@@ -1273,11 +1426,23 @@ export function GraphCanvas({
               setSelectedEdge(null)
               setCodeCardsMode(false)
               setMultiSelectedIds([])
+              setIsolatedNodeId(null)
+              setCameraStack([])
+              setInternalRestoreViewport(null)
               setCenter(startNodeId)
               onBackToRoot?.()
             }}
           >
             {vi.graph.backToRoot}
+          </button>
+        )}
+        {cameraStack.length > 0 && !hideBackToRoot && (
+          <button
+            type="button"
+            title={tr('Khôi phục vị trí camera, bộ lọc và lựa chọn trước đó')}
+            onClick={handleCameraBack}
+          >
+            {tr('Trở về vùng trước')}
           </button>
         )}
         {showClear && <button type="button" onClick={onClearOverlay}>{vi.path.clear}</button>}
@@ -1312,11 +1477,41 @@ export function GraphCanvas({
             aria-pressed={focusMode}
             title={tr('Đọc tập trung 3 cột [Gọi tới] | [Mã đang chọn] | [Được gọi]')}
             onClick={() => {
+              pushCameraSnapshot()
+              setInternalRestoreViewport(null)
               setCodeCardsMode(false)
               setFocusMode((v) => !v)
             }}
           >
             {tr('Tập trung')}
+          </button>
+        )}
+        {showInteractive && activeFocusId && (
+          <button
+            type="button"
+            aria-pressed={isolatedNodeId !== null}
+            title={tr('Cô lập nút đang chọn và láng giềng 1 vòng')}
+            onClick={() => {
+              if (isolatedNodeId === null) {
+                pushCameraSnapshot({ selection: activeFocusId })
+                setInternalRestoreViewport(null)
+                setIsolatedNodeId(activeFocusId)
+              } else {
+                setIsolatedNodeId(null)
+              }
+            }}
+          >
+            {isolatedNodeId ? tr('Bỏ cô lập') : tr('Cô lập')}
+          </button>
+        )}
+        {showInteractive && (
+          <button
+            type="button"
+            aria-pressed={listMode}
+            title={tr('Danh sách nút và liên kết điều khiển bằng bàn phím')}
+            onClick={() => setListMode((v) => !v)}
+          >
+            {tr('Dạng danh sách')}
           </button>
         )}
         {showInteractive && onAskSelection && (
@@ -1357,7 +1552,7 @@ export function GraphCanvas({
         )}
       </div>
     )
-  }, [startNodeId, overlay, activeOverlayPageIndex, changeOverlayPage, onClearOverlay, onBackToRoot, hideBackToRoot, locale, view, focusMode, codeCardsMode, seedCardNode, setFocusMode, setFocusBackStack, setFocusSelection, onAskSelection, multiSelectMode, multiSelectedNodes])
+  }, [startNodeId, overlay, activeOverlayPageIndex, changeOverlayPage, onClearOverlay, onBackToRoot, hideBackToRoot, locale, view, focusMode, codeCardsMode, seedCardNode, setFocusMode, setFocusBackStack, setFocusSelection, onAskSelection, multiSelectMode, multiSelectedNodes, cameraStack.length, handleCameraBack, pushCameraSnapshot, activeFocusId, isolatedNodeId, listMode])
 
   const showFilterBar = !hideBackToRoot && !codeCardsMode && Boolean(view && view.raw.size > 0)
 
@@ -1381,7 +1576,7 @@ export function GraphCanvas({
   const lastBackEntry = focusBackStack.length > 0 ? focusBackStack[focusBackStack.length - 1] : null
 
   return (
-    <div className="graph-canvas" ref={box} style={canvasStyle} aria-busy={!view && !error}>
+    <div className="graph-canvas" ref={box} style={canvasStyle} aria-busy={loading && !error}>
       {toolbar}
       {showFilterBar && (
         <div className="graph-filter-bar" role="toolbar" aria-label={tr('Bộ lọc đồ thị')}>
@@ -1754,12 +1949,59 @@ export function GraphCanvas({
           {view.total != null ? vi.graph.truncatedOf(view.raw.size, view.total) : vi.graph.truncated}
         </p>
       )}
+      {view && filtered && filtered.keptNodes.length > 0 && listMode && (
+        <section
+          className="graph-keyboard-list"
+          role="region"
+          aria-label={tr('Danh sách đồ thị bàn phím')}
+          style={{
+            padding: '10px 14px',
+            borderBottom: '1px solid var(--color-border)',
+            background: 'var(--color-surface)',
+            maxHeight: 220,
+            overflow: 'auto'
+          }}
+        >
+          <ul role="listbox" aria-label={tr('Các nút trong lát cắt')} style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 4 }}>
+            {filtered.keptNodes.map((n, idx) => (
+              <li key={n.id}>
+                <button
+                  type="button"
+                  ref={(el) => { listRowRefs.current[idx] = el }}
+                  role="option"
+                  aria-selected={n.id === activeFocusId}
+                  className="link"
+                  onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      listRowRefs.current[Math.min(filtered.keptNodes.length - 1, idx + 1)]?.focus()
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      listRowRefs.current[Math.max(0, idx - 1)]?.focus()
+                    }
+                  }}
+                  onClick={() => {
+                    onSelect?.(n)
+                    if (!effectiveOverlay && n.id !== center) {
+                      pushCameraSnapshot({ selection: center })
+                      setInternalRestoreViewport(null)
+                      setCenter(n.id)
+                    }
+                  }}
+                >
+                  {`${escapeDisplayIdentifier(n.label)} · ${kindLabel(n.kind)}`}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {view && filtered && filtered.keptNodes.length > 0 && (
         <ReactFlow
           className="dot-graph"
           data-dense={denseHover || undefined}
+          data-edge-hash={rawEdgeHash}
           colorMode={theme}
-          key={`${effectiveOverlay ? 'overlay' : center}:${focusMode ? 'focus' : 'full'}`}
           nodes={nodes}
           edges={edges}
           nodeTypes={dotNodeTypes}
@@ -1769,14 +2011,7 @@ export function GraphCanvas({
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
           onNodeContextMenu={onContextMenu}
-          onSelectionChange={({ nodes: selectedNodes }) => {
-            if (selectedNodes.length > 1) {
-              const nextIds = selectedNodes.map((item) => item.id)
-              setMultiSelectedIds((prev) =>
-                prev.length === nextIds.length && prev.every((id, i) => id === nextIds[i]) ? prev : nextIds
-              )
-            }
-          }}
+          onSelectionChange={handleSelectionChange}
           onPaneClick={() => {
             setSelectedEdge(null)
             onPaneClick?.()
@@ -1786,17 +2021,27 @@ export function GraphCanvas({
         >
           <Background />
           <Controls showInteractive={false} aria-label={tr('Điều khiển sơ đồ')} />
-          <GraphViewportBridge onViewportReady={onViewportReady} restoreViewport={restoreViewport} />
-          {restoreViewport ? (
-            <AutoFit
-              insetRight={insetRight}
-              refit="until-user-moves"
-              resetKey={`restore:${restoreViewport.seq}`}
-              initialViewport={restoreViewport}
-            />
-          ) : (
-            <AutoFit insetRight={insetRight} />
-          )}
+          <GraphViewportBridge onViewportReady={handleInternalViewportReady} restoreViewport={internalRestoreViewport ?? restoreViewport} />
+          {(() => {
+            const activeRestore = internalRestoreViewport ?? restoreViewport
+            if (activeRestore) {
+              return (
+                <AutoFit
+                  insetRight={insetRight}
+                  refit="until-user-moves"
+                  resetKey={`restore:${activeRestore.seq}`}
+                  initialViewport={activeRestore}
+                />
+              )
+            }
+            return (
+              <AutoFit
+                insetRight={insetRight}
+                refit="until-user-moves"
+                resetKey={`${effectiveOverlay ? 'overlay' : center}:${focusMode ? 'focus' : 'full'}:${isolatedNodeId ?? 'all'}`}
+              />
+            )
+          })()}
         </ReactFlow>
       )}
     </div>

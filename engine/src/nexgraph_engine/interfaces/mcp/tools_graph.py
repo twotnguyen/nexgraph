@@ -12,14 +12,25 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from nexgraph_engine.adapters.graphify.analysis import god_nodes as vendor_god_nodes
 from nexgraph_engine.analysis import memory
+from nexgraph_engine.analysis.arch.builder import (
+    ARCH_VIEWS,
+    UnknownBlock,
+    _focus_to_canonical,
+    build_architecture_projection,
+)
 from nexgraph_engine.analysis.arch.delta import arch_delta_for_project
 from nexgraph_engine.analysis.arch.evidence import edge_evidence
+from nexgraph_engine.analysis.arch.map import build_community_view, paginate_neighbors_result
 from nexgraph_engine.analysis.arch.pattern import detect_arch_pattern
 from nexgraph_engine.analysis.bridge.to_nx import Scope, build_nx
 from nexgraph_engine.analysis.flows.query import flow_json, list_flows_json, trace_from_json
 from nexgraph_engine.analysis.flows.twin import build_semantic_twin
 from nexgraph_engine.analysis.history.hotspots import build_git_history
-from nexgraph_engine.analysis.impact.analyze import tests_for as tests_for_node
+from nexgraph_engine.analysis.impact.analyze import (
+    impact_for_anchor,
+    tests_for as tests_for_node,
+    tests_for_with_fallback,
+)
 from nexgraph_engine.analysis.impact.signature import incompatible_calls_for_pks
 from nexgraph_engine.analysis.overview.profile import build_overview
 from nexgraph_engine.analysis.prs.gh import GhError
@@ -29,6 +40,7 @@ from nexgraph_engine.analysis.query.affected import affected_query, parse_relati
 from nexgraph_engine.analysis.query.context import resolve_symbol_profile
 from nexgraph_engine.analysis.query.contracts import (
     architecture_json,
+    callers_json,
     changes_json,
     evidence_json,
     get_node_json,
@@ -40,6 +52,7 @@ from nexgraph_engine.analysis.query.contracts import (
 )
 from nexgraph_engine.analysis.query.model_view import ModelGraph
 from nexgraph_engine.analysis.query.paths import impact_of
+from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.analysis.report.build import audit_json, report_json, report_markdown
 from nexgraph_engine.analysis.report.health import compute_health
@@ -724,6 +737,39 @@ def _get_node_with_sections_sync(
     return rt.run_sync("get_node", body, check_ids)
 
 
+def _paginate_neighbors_or_raise(payload: dict, *, cursor: str | None, limit: int) -> dict:
+    if cursor is None:
+        return payload
+    try:
+        return paginate_neighbors_result(payload, cursor=cursor, limit=limit)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _run_impl_neighbors_sync(
+    rt: McpRuntime,
+    node: str,
+    token_budget: int,
+    page_limit: int,
+    cursor: str | None,
+) -> dict:
+    def impl_body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
+        model = ModelGraph(s, rt.root, source=policy)
+        if not model.allows_node(node):
+            raise protected_source()
+        try:
+            res = implementation_neighbors_payload(s, rt.root, node, source=policy)
+        except KeyError as exc:
+            raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
+        except PermissionError as exc:
+            raise protected_source() from exc
+        filtered = _paginate_neighbors_or_raise(model.filter(res), cursor=cursor, limit=page_limit)
+        return _trim_neighbors_to_budget(filtered, node, int(token_budget))
+
+    return rt.run_sync("get_neighbors", impl_body, (node,))
+
+
 def _run_get_neighbors_sync(
     rt: McpRuntime,
     raw: str | None,
@@ -735,8 +781,9 @@ def _run_get_neighbors_sync(
     depth: int,
     limit: int,
     project_path: str | None,
+    cursor: str | None = None,
 ) -> str | dict:
-    if relations is None:
+    if relations is None and cursor is None:
         text = rt.vendor_text("get_neighbors", {
             "label": raw, "relation_filter": relation_filter, "token_budget": token_budget,
         }, project_path)
@@ -747,26 +794,14 @@ def _run_get_neighbors_sync(
     if not raw:
         raise ToolError("Cần label hoặc node_id")
     node: str = raw
+    page_limit = max(1, min(limit, 2000))
     rel_list = (
         [p.strip().lower() for p in relations.split(",") if p.strip()]
         if isinstance(relations, str)
         else [str(p).strip().lower() for p in (relations or []) if str(p).strip()]
     )
     if "implementations" in rel_list:
-        def impl_body(s: GraphStore) -> dict:
-            policy = SourcePolicy(rt.root, s.last_exclude())
-            model = ModelGraph(s, rt.root, source=policy)
-            if not model.allows_node(node):
-                raise protected_source()
-            try:
-                res = implementation_neighbors_payload(s, rt.root, node, source=policy)
-            except KeyError as exc:
-                raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
-            except PermissionError as exc:
-                raise protected_source() from exc
-            return model.filter(_trim_neighbors_to_budget(res, node, int(token_budget)))
-
-        return rt.run_sync("get_neighbors", impl_body, (node,))
+        return _run_impl_neighbors_sync(rt, node, token_budget, page_limit, cursor)
 
     wanted = parse_edge_types(types) if types else None
     effective_rel = ",".join(rel_list) if rel_list else (relation_filter or "").strip()
@@ -785,13 +820,20 @@ def _run_get_neighbors_sync(
             found = s.get_node(node)
             if found is None:
                 raise ApiError(404, "unknown_node", f"Không có nút {node}")
-            return {"nodes": [node_json(found)], "edges": [], "truncated": False, "total": 1}
+            empty_hood = {"nodes": [node_json(found)], "edges": [], "truncated": False, "total": 1}
+            return _paginate_neighbors_or_raise(empty_hood, cursor=cursor, limit=page_limit)
         policy = SourcePolicy(rt.root, s.last_exclude())
+        fetch_limit = 2000 if cursor is not None else page_limit
         hood = neighbors_json(
-            s, node, wanted, direction, max(1, min(depth, 3)), max(1, min(limit, 2000)),
+            s, node, wanted, direction, max(1, min(depth, 3)), fetch_limit,
             source=policy,
         )
-        return ModelGraph(s, rt.root, source=policy).filter(_trim_neighbors_to_budget(hood, node, int(token_budget)))
+        filtered = _paginate_neighbors_or_raise(
+            ModelGraph(s, rt.root, source=policy).filter(hood),
+            cursor=cursor,
+            limit=page_limit,
+        )
+        return _trim_neighbors_to_budget(filtered, node, int(token_budget))
 
     return rt.run_sync("get_neighbors", body, (node,))
 
@@ -829,36 +871,59 @@ def _register_node_and_neighbor_tools(mcp: FastMCP, rt: McpRuntime) -> None:
                             types: list[str] | None = None,
                             relations: list[str] | str | None = None,
                             direction: Literal["in", "out", "both"] = "both", depth: int = 1,
-                            limit: int = 200, project_path: str | None = None) -> str | dict:
+                            limit: int = 200, project_path: str | None = None,
+                            cursor: str | None = None) -> str | dict:
         """Get all direct neighbors of a node with edge details.
 
         `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;
         `relations`: lọc theo tên quan hệ mở rộng (`"implementations"` để đối chiếu ứng viên triển khai
-        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `token_budget`: ngân sách token đầu ra.
+        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `cursor`: con trỏ phân trang (`"off:<n>"`)
+        báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).
+        `token_budget`: ngân sách token đầu ra.
         `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.
         """
         raw = label or node_id or id
         return await offload(
             "get_neighbors",
             lambda: _run_get_neighbors_sync(
-                rt, raw, relation_filter, token_budget, types, relations, direction, depth, limit, project_path
+                rt, raw, relation_filter, token_budget, types, relations, direction, depth, limit, project_path, cursor
             ),
         )
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_callers(node_id: str, depth: int = 1, limit: int = 200) -> dict:
-        """Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3."""
-        return await rt.run("get_callers", lambda s: neighbors_json(
-            s, node_id, {EdgeType.CALLS}, "in", max(1, min(depth, 3)), max(1, min(limit, 2000)),
-            source=SourcePolicy(rt.root, s.last_exclude())), (node_id,))
+    async def get_callers(node_id: str, depth: int = 1, limit: int = 200,
+                          cross_check: bool = False) -> dict:
+        """Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3.
+        Đặt `cross_check=True` để đối chiếu thêm grep/bí danh/tham chiếu chưa phân giải (tách riêng comment/chuỗi và chỉ hiện tên key cấu hình được phép)."""
+        if not cross_check:
+            return await rt.run("get_callers", lambda s: neighbors_json(
+                s, node_id, {EdgeType.CALLS}, "in", max(1, min(depth, 3)), max(1, min(limit, 2000)),
+                source=SourcePolicy(rt.root, s.last_exclude())), (node_id,))
+        return await rt.run("get_callers", lambda s: callers_json(
+            s, rt.root, node_id,
+            depth=max(1, min(depth, 3)),
+            limit=max(1, min(limit, 2000)),
+            cross_check=True,
+            source=SourcePolicy(rt.root, s.last_exclude()),
+        ), (node_id,))
 
     @mcp.tool(annotations=READ_ONLY)
-    async def tests_for(node_id: str) -> list[dict]:
-        """Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước)."""
-        def body(s: GraphStore) -> list[dict]:
+    async def tests_for(node_id: str, include_paths: bool = False) -> list[dict] | dict:
+        """Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước).
+        Đặt `include_paths=True` để kèm phân loại bằng chứng (`direct`, `via_caller`, `import_only`, `text_match`), chuỗi cạnh, đường phụ và độ phủ chỉ mục test."""
+        def body(s: GraphStore) -> list[dict] | dict:
             if s.get_node(node_id) is None:
                 raise ToolError(f"Không có nút {node_id}")
-            return [node_json(n) for n in tests_for_node(s.conn, node_id)]
+            if not include_paths:
+                return [node_json(n) for n in tests_for_node(s.conn, node_id)]
+            return tests_for_with_fallback(
+                s,
+                rt.root,
+                node_id,
+                source=SourcePolicy(rt.root, s.last_exclude()),
+                text_reader=read_source_text,
+                include_paths=True,
+            )
 
         return await rt.run("tests_for", body, (node_id,))
 
@@ -977,14 +1042,49 @@ async def _run_get_evidence(
     )
 
 
+def _parse_mcp_json_or_str(raw: str | None) -> str | dict[str, Any] | None:
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return raw
+
+
 async def _run_get_impact(
     rt: McpRuntime,
     node_id: str | None,
     include_http: bool,
     incompatible_calls: bool,
     token_budget: int | None,
+    anchor: str | None = None,
+    diff_scope: str | None = None,
 ) -> dict:
     budget = _validate_token_budget(token_budget)
+    if anchor is not None or diff_scope is not None:
+        def anchor_body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            return impact_for_anchor(
+                s,
+                anchor=_parse_mcp_json_or_str(anchor),
+                diff_scope=_parse_mcp_json_or_str(diff_scope),
+                node_id=node_id,
+                include_http=include_http,
+                incompatible_calls=incompatible_calls,
+                root=rt.root,
+                db_path=rt.graph_db,
+                source=policy,
+            )
+
+        guard = (node_id,) if node_id else ()
+        res = await rt.run("get_impact", anchor_body, guard)
+        return _enforce_impact_budget(res, budget) if budget is not None else res
+
     if node_id is None:
         def changes_body(s: GraphStore) -> dict:
             policy = SourcePolicy(rt.root, s.last_exclude())
@@ -1066,15 +1166,38 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def get_architecture(
         parent: str | None = None,
-        view: Literal["blocks", "features"] = "blocks",
+        view: Literal["blocks", "features", "folder", "logic", "capability", "swimlane", "c4"] = "blocks",
+        focus: str | None = None,
     ) -> dict:
         """Bản đồ kiến trúc: mặc định `view="blocks"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).
-        Khi `view="features"`, trả danh sách `feature_groups` + `evidence` đã lọc qua `SourcePolicy`."""
-        if view not in ("blocks", "features"):
+        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus` (giữ `canonical_id` và `ungrouped_overview`)
+        hoặc `view="features"` (danh sách `feature_groups` + `evidence`) đã lọc qua `SourcePolicy`."""
+        if view != "features" and view not in ARCH_VIEWS:
             raise ToolError(f"Chế độ xem kiến trúc không hợp lệ: {view}")
-        if view == "blocks":
+        if view == "features":
+            return await rt.run("get_architecture", lambda s: _architecture_features_body(rt, s, parent))
+        if view == "blocks" and focus is None:
             return await rt.run("get_architecture", lambda s: architecture_json(s.conn, parent))
-        return await rt.run("get_architecture", lambda s: _architecture_features_body(rt, s, parent))
+
+        def proj_body(s: GraphStore) -> dict:
+            policy = SourcePolicy(rt.root, s.last_exclude())
+            if focus is not None:
+                model = ModelGraph(s, rt.root, source=policy)
+                if not model._allows_ref(_focus_to_canonical(focus)):
+                    raise protected_source()
+            try:
+                return build_architecture_projection(
+                    s.conn,
+                    view=view,
+                    parent=parent or None,
+                    focus=focus,
+                    root=rt.root,
+                    keep_file=policy.allows,
+                )
+            except UnknownBlock as exc:
+                raise ApiError(404, "unknown_block", f"Không có khối {parent}") from exc
+
+        return await rt.run("get_architecture", proj_body)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_evidence(
@@ -1106,15 +1229,17 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
         include_http: bool = True,
         incompatible_calls: bool = False,
         token_budget: int | None = None,
+        anchor: str | None = None,
+        diff_scope: str | None = None,
     ) -> dict:
         """Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),
-        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng
-        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.
+        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:
+        vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.
         `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.
         `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.
         `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.
         Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại."""
-        return await _run_get_impact(rt, node_id, include_http, incompatible_calls, token_budget)
+        return await _run_get_impact(rt, node_id, include_http, incompatible_calls, token_budget, anchor, diff_scope)
 
     @mcp.tool(annotations=READ_ONLY)
     async def affected(
@@ -1176,6 +1301,49 @@ def _register_path_and_arch_tools(mcp: FastMCP, rt: McpRuntime) -> None:
             return rt.run_sync("shortest_path", body, (source, target))
 
         return await offload("shortest_path", work)
+
+
+def _run_get_community_sync(
+    rt: McpRuntime,
+    community_id: int | str,
+    limit: int,
+    token_budget: int,
+    project_path: str | None,
+    include_boundary: bool,
+) -> str | dict:
+    raw = str(community_id)
+    candidate = raw[4:] if raw.startswith("com:") else raw
+    try:
+        cid: int | str = int(candidate)
+    except ValueError:
+        cid = community_id  # không phải số: để vendor báo lỗi như bản gốc
+    if not include_boundary:
+        text = rt.vendor_text("get_community", {
+            "community_id": cid, "token_budget": token_budget,
+        }, project_path)
+        if text is not None:
+            return text
+        return rt.run_sync("get_community", lambda s: _trim_community_to_budget(
+            community_json(s, f"com:{cid}" if isinstance(cid, int) else raw, max(1, min(limit, 2000))),
+            int(token_budget),
+        ))
+    rt.check_project_path(project_path)
+
+    def boundary_body(s: GraphStore) -> dict:
+        policy = SourcePolicy(rt.root, s.last_exclude())
+        try:
+            cv = build_community_view(
+                s.conn,
+                f"com:{cid}" if isinstance(cid, int) else raw,
+                limit=max(1, min(limit, 2000)),
+                include_boundary=True,
+                keep_file=policy.allows,
+            )
+        except UnknownBlock as exc:
+            raise ToolError(f"Không có cộng đồng {community_id}") from exc
+        return _trim_community_to_budget(cv, int(token_budget))
+
+    return rt.run_sync("get_community", boundary_body)
 
 
 def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
@@ -1247,31 +1415,18 @@ def _register_summary_and_flow_tools(mcp: FastMCP, rt: McpRuntime) -> None:
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_community(community_id: int | str, limit: int = 200, token_budget: int = 2000,
-                            project_path: str | None = None) -> str | dict:
+                            project_path: str | None = None,
+                            include_boundary: bool = False) -> str | dict:
         """Get all nodes in a community by community ID.
 
         `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.
-        `token_budget`: ngân sách token đầu ra. Chưa có `.nexgraph/graph.json` → JSON của
-        NexGraph (khối kiến trúc mức tệp; `limit` là số nút tối đa).
+        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` để bỏ qua `vendor_text`
+        và trả kèm ranh giới liên cụm (`boundary`) + nút đại diện đã lọc qua `SourcePolicy`.
         """
-        def work() -> str | dict:
-            raw = str(community_id)
-            candidate = raw[4:] if raw.startswith("com:") else raw
-            try:
-                cid: int | str = int(candidate)
-            except ValueError:
-                cid = community_id  # không phải số: để vendor báo lỗi như bản gốc
-            text = rt.vendor_text("get_community", {
-                "community_id": cid, "token_budget": token_budget,
-            }, project_path)
-            if text is not None:
-                return text
-            return rt.run_sync("get_community", lambda s: _trim_community_to_budget(
-                community_json(s, f"com:{cid}" if isinstance(cid, int) else raw, max(1, min(limit, 2000))),
-                int(token_budget),
-            ))
-
-        return await offload("get_community", work)
+        return await offload(
+            "get_community",
+            lambda: _run_get_community_sync(rt, community_id, limit, token_budget, project_path, include_boundary),
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def list_flows(query: str | None = None, kind: str | None = None, limit: int = 20) -> dict:

@@ -116,3 +116,237 @@ def test_external_file_has_readable_label(tmp_path):
     m = build_map(store.conn)
     node = next(n for n in m["nodes"] if n["id"] == f"file:{EXTERNAL_FILE}")
     assert node["label"] == EXTERNAL_LABEL
+
+
+def test_b01_shared_service_canonical_id_ungrouped_and_snapshot_cache(tmp_path, index_project, monkeypatch):
+    """[B01] Dịch vụ dùng chung 2 khối năng lực giữ 1 canonical ID, giữ ungrouped_overview và cache parent-index."""
+    from nexgraph_engine.analysis.arch.builder import (
+        UNGROUPED_BLOCK_ID,
+        build_architecture_projection,
+        build_capability_projection,
+        canonical_block_id,
+        get_snapshot_cache,
+        snapshot_parent_index,
+    )
+
+    spec = {
+        "auth/login.py": ["shared.audit"],
+        "payment/checkout.py": ["shared.audit"],
+        "shared/audit.py": [],
+        "misc/notes.py": [],
+    }
+    store = make(tmp_path, spec, index_project)
+
+    # 1. Cache snapshot parent-index: gọi nhiều lần không quét lại SQL nếu DB không đổi.
+    snap1 = get_snapshot_cache(store.conn)
+    snap2 = get_snapshot_cache(store.conn)
+    assert snap1 is snap2
+    pindex = snapshot_parent_index(store.conn)
+    assert pindex["auth/login.py"]["dir"] == "dir:auth"
+    assert pindex["misc/notes.py"]["top_dir"] == "dir:misc"
+
+    # 2. Capability projection: `shared/audit` dùng chung giữa auth & payment giữ đúng 1 canonical ID.
+    cap = build_capability_projection(store.conn)
+    by_id = {g["id"]: g for g in cap["groups"]}
+    assert "cap:auth" in by_id and "cap:payment" in by_id
+    assert "dir:shared" in by_id["cap:auth"]["block_ids"]
+    assert "dir:shared" in by_id["cap:payment"]["block_ids"]
+    shared = next(s for s in cap["shared_services"] if s["canonical_id"] == "dir:shared")
+    assert set(shared["groups"]) >= {"cap:auth", "cap:payment"}
+    assert canonical_block_id("cap:auth::dir:shared") == canonical_block_id("cap:payment::dir:shared") == "dir:shared"
+
+    # 3. `ungrouped_overview` giữ tệp/khối chưa gán nhóm (`misc/notes.py`).
+    ug = cap["ungrouped_overview"]
+    assert ug["id"] == UNGROUPED_BLOCK_ID
+    assert "dir:misc" in ug["block_ids"]
+    assert "misc/notes.py" in ug["files"]
+
+    # 4. Chuyển qua lại các góc nhìn giữ bất biến `edge_set_hash` và báo rõ khi thiếu focus.
+    hashes = set()
+    for view_name in ("folder", "logic", "capability", "swimlane", "c4"):
+        proj = build_architecture_projection(store.conn, view=view_name, focus="dir:shared")
+        hashes.add(proj["edge_set_hash"])
+        assert proj["focus"]["found"] is True
+        assert proj["focus"]["canonical_id"] == "dir:shared"
+    assert len(hashes) == 1
+
+    missing = build_architecture_projection(store.conn, view="logic", focus="dir:does_not_exist")
+    assert missing["focus"]["found"] is False
+    assert missing["focus"]["suggested_action"] == "back"
+    assert "does_not_exist" in missing["focus"]["reason"]
+
+    # 5. Đảm bảo monkeypatch `conn` mutation làm cache vô hiệu đúng lúc.
+    store.conn.execute("UPDATE tep SET kich_thuoc = kich_thuoc + 1 WHERE duong_dan_tuong_doi = 'misc/notes.py'")
+    snap3 = get_snapshot_cache(store.conn)
+    assert snap3 is not snap1
+    assert callable(monkeypatch.setattr)
+
+
+def test_b02_b03_map_edge_hash_community_boundary_and_neighbors_cursor(tmp_path, index_project):
+    """[B02/B03] build_map có edge_set_hash, build_community_view có include_boundary, paginate_neighbors_result theo cursor."""
+    from nexgraph_engine.analysis.arch.map import build_community_view, paginate_neighbors_result
+    from nexgraph_engine.analysis.query.source_policy import SourcePolicy
+
+    spec = {
+        "auth/a.py": ["auth.b", "billing.c"],
+        "auth/b.py": ["auth.a"],
+        "billing/c.py": ["billing.d"],
+        "billing/d.py": ["billing.c"],
+        "loose/orphan.py": [],
+    }
+    store = make(tmp_path, spec, index_project)
+
+    m_low = build_map(store.conn, None, detail=3)
+    assert "edge_set_hash" in m_low and len(m_low["edge_set_hash"]) == 64
+    assert m_low["ungrouped_count"] >= 1
+    assert any("orphan" in nid for nid in m_low["ungrouped_node_ids"])
+
+    comms = store.communities()
+    assert len(comms) >= 1
+    cid = comms[0]["id"]
+    cv_no = build_community_view(store.conn, cid, include_boundary=False)
+    assert "boundary" not in cv_no
+    assert cv_no["community"]["id"] == f"com:{cid}"
+
+    cv_with = build_community_view(store.conn, f"com:{cid}", include_boundary=True)
+    assert "boundary" in cv_with
+    assert cv_with["boundary"]["incoming_count"] + cv_with["boundary"]["outgoing_count"] >= 1
+
+    # SourcePolicy giữ lọc tệp ở boundary
+    policy = SourcePolicy(tmp_path, ["billing/**"])
+    cv_filtered = build_community_view(store.conn, cid, include_boundary=True, keep_file=policy.allows)
+    for edge in cv_filtered["boundary"]["outgoing"] + cv_filtered["boundary"]["incoming"]:
+        assert not edge["source_file"].startswith("billing/")
+        assert not edge["target_file"].startswith("billing/")
+
+    # paginate_neighbors_result báo hidden_count và next_cursor rõ ràng
+    hood = {
+        "nodes": [{"id": f"n{i}"} for i in range(5)],
+        "edges": [{"source": "n0", "target": "n1"}, {"source": "n1", "target": "n2"}],
+        "truncated": False,
+        "total": 8,
+    }
+    p1 = paginate_neighbors_result(hood, cursor=None, limit=2)
+    assert [n["id"] for n in p1["nodes"]] == ["n0", "n1"]
+    assert p1["next_cursor"] == "off:2"
+    assert p1["has_more"] is True
+    assert p1["hidden_count"] == 6
+    assert p1["edges"] == [{"source": "n0", "target": "n1"}]
+
+    p2 = paginate_neighbors_result(hood, cursor=p1["next_cursor"], limit=3)
+    assert [n["id"] for n in p2["nodes"]] == ["n2", "n3", "n4"]
+    assert p2["next_cursor"] is None
+    assert p2["has_more"] is False
+    assert p2["hidden_count"] == 3
+
+
+def test_g013_snapshot_cache_does_not_collide_across_projects_on_connection_reuse(tmp_path, index_project, monkeypatch):
+    """[G013] Đóng/mở kết nối giữa 2 dự án khác nhau có cùng (tep_cnt, canh_cnt) không bao giờ dùng nhầm cache."""
+    import nexgraph_engine.analysis.arch.builder as arch_builder
+    from nexgraph_engine.analysis.arch.builder import build_view, get_snapshot_cache
+    from nexgraph_engine.core.schema.db import open_graph_db
+
+    root_a = tmp_path / "proj_a"
+    root_b = tmp_path / "proj_b"
+    store_a = make(root_a, {"alpha/one.py": ["alpha.two"], "alpha/two.py": []}, index_project)
+    store_b = make(root_b, {"beta/first.py": ["beta.second"], "beta/second.py": []}, index_project)
+    db_a = root_a / "a.db"
+    db_b = root_b / "b.db"
+    # Ghi ra 2 tệp CSDL trên đĩa có cùng số tệp & số cạnh.
+    file_conn_a = open_graph_db(db_a)
+    store_a.conn.backup(file_conn_a)
+    file_conn_a.close()
+    store_a.conn.close()
+
+    file_conn_b = open_graph_db(db_b)
+    store_b.conn.backup(file_conn_b)
+    file_conn_b.close()
+    store_b.conn.close()
+
+    # Giả lập id(conn) bị tái sử dụng giống hệt nhau giữa hai kết nối đóng/mở nối tiếp.
+    monkeypatch.setattr(arch_builder, "id", lambda _obj: 0xDEAD_BEEF, raising=False)
+    conn_a = open_graph_db(db_a, read_only=True)
+    try:
+        snap_a = get_snapshot_cache(conn_a)
+        view_a = build_view(conn_a)
+        assert snap_a.files == ("alpha/one.py", "alpha/two.py")
+        assert {b.id for b in view_a.blocks} == {"file:alpha/one.py", "file:alpha/two.py"}
+    finally:
+        conn_a.close()
+
+    conn_b = open_graph_db(db_b, read_only=True)
+    try:
+        snap_b = get_snapshot_cache(conn_b)
+        view_b = build_view(conn_b)
+        assert snap_b.files == ("beta/first.py", "beta/second.py")
+        assert {b.id for b in view_b.blocks} == {"file:beta/first.py", "file:beta/second.py"}
+        assert snap_b is not snap_a
+    finally:
+        conn_b.close()
+
+
+def test_memory_databases_never_share_snapshot_cache_and_version_errors_skip_cache(tmp_path, index_project, monkeypatch):
+    """Silent Failure Re-Hunter #4: :memory: DB và kết nối lỗi metadata version không dùng hoặc ghi _SNAPSHOT_CACHE."""
+    import sqlite3
+    import nexgraph_engine.analysis.arch.builder as arch_builder
+    from nexgraph_engine.analysis.arch.builder import (
+        _SNAPSHOT_CACHE,
+        _snapshot_cache_key,
+        _snapshot_version,
+        build_view,
+        get_snapshot_cache,
+    )
+    from nexgraph_engine.core.schema.db import connect_sqlite
+
+    _SNAPSHOT_CACHE.clear()
+    root_a = tmp_path / "mem_a"
+    root_b = tmp_path / "mem_b"
+    store_a = make(root_a, {"alpha/one.py": []}, index_project)
+    store_b = make(root_b, {"beta/two.py": []}, index_project)
+
+    mem_a = connect_sqlite(":memory:")
+    mem_b = connect_sqlite(":memory:")
+    mem_a.row_factory = sqlite3.Row
+    mem_b.row_factory = sqlite3.Row
+    try:
+        store_a.conn.backup(mem_a)
+        store_b.conn.backup(mem_b)
+        assert _snapshot_cache_key(mem_a) is None
+        assert _snapshot_cache_key(mem_b) is None
+
+        # Kể cả khi id(conn) bị ép trùng nhau, hai DB :memory: không bao giờ chia sẻ hay ghi _SNAPSHOT_CACHE.
+        monkeypatch.setattr(arch_builder, "id", lambda _obj: 0xCAFE_BABE, raising=False)
+        snap_a1 = get_snapshot_cache(mem_a)
+        snap_a2 = get_snapshot_cache(mem_a)
+        snap_b = get_snapshot_cache(mem_b)
+        assert snap_a1 is not snap_a2
+        assert snap_a1.files == ("alpha/one.py",)
+        assert snap_b.files == ("beta/two.py",)
+        assert [b.id for b in build_view(mem_a).blocks] == ["file:alpha/one.py"]
+        assert [b.id for b in build_view(mem_b).blocks] == ["file:beta/two.py"]
+        assert len(_SNAPSHOT_CACHE) == 0
+
+        # Kết nối file thật nếu lỗi sqlite3.Error khi đọc metadata version cũng không được ghi vào _SNAPSHOT_CACHE.
+        class _BrokenVersionConn:
+            total_changes = 1
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, params=()):
+                if "PRAGMA data_version" in sql or "SELECT (SELECT count(*)" in sql or "SELECT ma_du_an" in sql:
+                    raise sqlite3.OperationalError("metadata busy")
+                return self._inner.execute(sql, params)
+
+        wrapped = _BrokenVersionConn(store_a.conn)
+        assert _snapshot_version(wrapped) is None  # type: ignore[arg-type]
+        _SNAPSHOT_CACHE.clear()
+        snap_err = get_snapshot_cache(wrapped)  # type: ignore[arg-type]
+        assert snap_err.files == ("alpha/one.py",)
+        assert len(_SNAPSHOT_CACHE) == 0
+    finally:
+        store_a.conn.close()
+        store_b.conn.close()
+        mem_a.close()
+        mem_b.close()
+        _SNAPSHOT_CACHE.clear()

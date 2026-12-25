@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -21,7 +22,8 @@ vi.mock('./layout/elkLayoutService', async () => ({
   }
 }))
 
-import { ArchitectureCanvas } from './ArchitectureCanvas'
+import { ArchitectureCanvas, computeArchEdgeSetHash } from './ArchitectureCanvas'
+import { buildCapabilityProjection, canonicalBlockId } from './CapabilityLens'
 
 beforeAll(() => {
   class RO { observe() {} unobserve() {} disconnect() {} }
@@ -287,5 +289,200 @@ describe('ArchitectureCanvas', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Đóng so sánh' }))
     expect(screen.queryByRole('region', { name: 'Khác biệt kiến trúc' })).not.toBeInTheDocument()
+  })
+
+  it('B01/B03: giữ nguyên instance ReactFlow khi mở rộng/đổi góc nhìn, 1 ID canonical cho dịch vụ dùng chung, giữ ungrouped và báo rõ khi thiếu ở góc nhìn mới', async () => {
+    const user = userEvent.setup()
+    const multiView: ArchView = {
+      parent: null,
+      blocks: [
+        block('dir:auth', 'auth', 'directory', 3),
+        block('dir:payment', 'payment', 'directory', 3),
+        block('dir:shared', 'shared', 'directory', 2),
+        block('dir:misc', 'misc', 'directory', 1),
+        block('more:', 'Khác (2 mục)', 'group', 2)
+      ],
+      links: [
+        { from: 'dir:auth', to: 'dir:shared', count: 2, types: { CALLS: 2 } },
+        { from: 'dir:payment', to: 'dir:shared', count: 1, types: { IMPORTS: 1 } }
+      ]
+    }
+    const proj = buildCapabilityProjection(multiView.blocks, multiView.links)
+    expect(proj.sharedServices.find((s) => s.nodeId === 'dir:shared')?.groups).toEqual(['cap:auth', 'cap:payment'])
+    expect(proj.ungroupedBlockIds).toEqual(['dir:misc', 'more:'])
+    expect(canonicalBlockId('cap:auth::dir:shared')).toBe('dir:shared')
+    const hashBefore = computeArchEdgeSetHash(multiView.links)
+
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async (_p: string, parent?: string) => (parent ? CHILD(parent) : multiView)),
+        archEvidence: vi.fn(async () => [])
+      }
+    })
+    render(<div style={{ width: 900, height: 600 }}><ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} /></div>)
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(5))
+
+    const rfEl = document.querySelector('.react-flow')
+    expect(rfEl).not.toBeNull()
+
+    // Chọn khối overflow `more:` bằng Shift+Click để không drill ngay
+    const moreNode = nodeByText('Khác (2 mục)')
+    fireEvent.click(moreNode, { shiftKey: true })
+
+    // Đổi sang góc nhìn Năng lực: ReactFlow KHÔNG remount, dịch vụ dùng chung `shared` chỉ có 1 nút canonical, `Chưa phân nhóm` hiện trong dropdown
+    const lensSelect = screen.getByRole('combobox', { name: 'Chuyển góc nhìn kiến trúc' })
+    await user.selectOptions(lensSelect, 'capability')
+    expect(document.querySelector('.react-flow')).toBe(rfEl)
+    expect(screen.getAllByText('shared', { selector: '.react-flow__node b' })).toHaveLength(1)
+    expect(screen.getByText(/2 nhóm/)).toBeInTheDocument()
+    const capSelect = screen.getByRole('combobox', { name: 'Lăng kính năng lực' })
+    expect(within(capSelect).getByRole('option', { name: /Chưa phân nhóm/ })).toBeInTheDocument()
+
+    // Đổi sang góc nhìn Swimlane: ReactFlow vẫn giữ nguyên instance
+    await user.selectOptions(lensSelect, 'swimlane')
+    expect(document.querySelector('.react-flow')).toBe(rfEl)
+
+    // Đổi sang góc nhìn C4 (không có khối `more:`): hiện lý do rõ ràng + nút Quay lại vị trí trước, không tự đoán nhãn gần nhất
+    await user.selectOptions(lensSelect, 'c4')
+    expect(document.querySelector('.react-flow')).toBe(rfEl)
+    const notice = await screen.findByRole('status')
+    expect(notice).toHaveTextContent(/Không tìm thấy đối tượng/)
+    await user.click(within(notice).getByRole('button', { name: 'Quay lại vị trí trước' }))
+
+    expect((lensSelect as HTMLSelectElement).value).toBe('swimlane')
+    expect(computeArchEdgeSetHash(multiView.links)).toBe(hashBefore)
+  })
+
+  it('StrictMode: chuyển cap:ungrouped và c4 với node đang chọn không lỗi Maximum update depth, handleCameraBack khôi phục selectedBlockId', async () => {
+    const user = userEvent.setup()
+    const multiView: ArchView = {
+      parent: null,
+      blocks: [
+        block('dir:auth', 'auth', 'directory', 3),
+        block('dir:misc', 'misc', 'directory', 1),
+        block('more:', 'Khác (2 mục)', 'group', 2)
+      ],
+      links: [{ from: 'dir:auth', to: 'dir:misc', count: 1, types: { CALLS: 1 } }]
+    }
+    installNexgraph({
+      graph: {
+        architecture: vi.fn(async (_p: string, parent?: string) => (parent ? CHILD(parent) : multiView)),
+        archEvidence: vi.fn(async () => [])
+      }
+    })
+    render(
+      <StrictMode>
+        <div style={{ width: 900, height: 600 }}>
+          <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} />
+        </div>
+      </StrictMode>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(3))
+
+    fireEvent.click(nodeByText('Khác (2 mục)'), { shiftKey: true })
+    await waitFor(() => expect(nodeByText('Khác (2 mục)').closest('.react-flow__node')).toHaveClass('selected'))
+
+    const capSelect = screen.getByRole('combobox', { name: 'Lăng kính năng lực' })
+    await user.selectOptions(capSelect, 'cap:ungrouped')
+
+    const lensSelect = screen.getByRole('combobox', { name: 'Chuyển góc nhìn kiến trúc' })
+    await user.selectOptions(lensSelect, 'c4')
+    const notice = await screen.findByRole('status')
+    expect(notice).toHaveTextContent(/Không tìm thấy đối tượng/)
+
+    await user.click(within(notice).getByRole('button', { name: 'Quay lại vị trí trước' }))
+    expect((lensSelect as HTMLSelectElement).value).toBe('folder')
+    expect(nodeByText('Khác (2 mục)').closest('.react-flow__node')).toHaveClass('selected')
+  })
+
+  it('kịch bản UI thật: chọn dir:src/common/logger -> cap:ungrouped -> c4 -> Quay lại -> khoan dir:src/apps với onParentChange inline không gây Maximum update depth exceeded', async () => {
+    const user = userEvent.setup()
+    const realReproView: ArchView = {
+      parent: null,
+      blocks: [
+        block('dir:src/common/logger', 'logger', 'directory', 3),
+        block('dir:src/apps', 'apps', 'directory', 5),
+        block('more:', 'Khác (2 mục)', 'group', 2)
+      ],
+      links: [{ from: 'dir:src/apps', to: 'dir:src/common/logger', count: 2, types: { CALLS: 2 } }]
+    }
+    const appsChildren: ArchView = {
+      parent: { id: 'dir:src/apps', label: 'apps' },
+      blocks: [block('file:src/apps/main.ts', 'main.ts', 'file', 1)],
+      links: []
+    }
+    const architecture = vi.fn(async (_p: string, parent?: string) => (
+      parent === 'dir:src/apps' ? appsChildren : parent ? CHILD(parent) : realReproView
+    ))
+    installNexgraph({
+      graph: { architecture, archEvidence: vi.fn(async () => []) }
+    })
+
+    const onParentSpy = vi.fn()
+    render(
+      <StrictMode>
+        <div style={{ width: 900, height: 600 }}>
+          <ArchitectureCanvas
+            projectId="p1"
+            onOpenNode={vi.fn()}
+            onParentChange={(p) => onParentSpy(p)}
+          />
+        </div>
+      </StrictMode>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(3))
+
+    // 1. Chọn 1 node (logger) ở góc nhìn folder
+    fireEvent.click(nodeByText('logger'), { shiftKey: true })
+    await waitFor(() => expect(nodeByText('logger').closest('.react-flow__node')).toHaveClass('selected'))
+
+    // 2. Chọn cap:ungrouped -> chuyển sang c4 -> bấm Quay lại
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Lăng kính năng lực' }), 'cap:ungrouped')
+    const lensSelect = screen.getByRole('combobox', { name: 'Chuyển góc nhìn kiến trúc' })
+    await user.selectOptions(lensSelect, 'c4')
+    await user.click(await screen.findByRole('button', { name: 'Quay lại' }))
+    expect((lensSelect as HTMLSelectElement).value).toBe('folder')
+    await waitFor(() => expect(nodeByText('logger').closest('.react-flow__node')).toHaveClass('selected'))
+
+    // 3. Bấm khoan vào dir:src/apps -> không lặp StoreUpdater / Maximum update depth exceeded
+    fireEvent.click(nodeByText('apps'))
+    await waitFor(() => expect(architecture).toHaveBeenLastCalledWith('p1', 'dir:src/apps'))
+    expect(await screen.findByText('main.ts', { selector: '.react-flow__node b' })).toBeInTheDocument()
+    expect(onParentSpy).toHaveBeenLastCalledWith('dir:src/apps')
+  })
+
+  it('sau Quay lại với top.selection === null hoặc click lại cùng node đang chọn vẫn chọn được node khác bình thường', async () => {
+    const user = userEvent.setup()
+    const multiView: ArchView = {
+      parent: null,
+      blocks: [
+        block('dir:src/common/logger', 'logger', 'directory', 3),
+        block('dir:src/apps', 'apps', 'directory', 5)
+      ],
+      links: [{ from: 'dir:src/apps', to: 'dir:src/common/logger', count: 1, types: { CALLS: 1 } }]
+    }
+    installNexgraph({
+      graph: { architecture: vi.fn(async () => multiView), archEvidence: vi.fn(async () => []) }
+    })
+    render(
+      <StrictMode>
+        <div style={{ width: 900, height: 600 }}>
+          <ArchitectureCanvas projectId="p1" onOpenNode={vi.fn()} />
+        </div>
+      </StrictMode>
+    )
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(2))
+
+    // Chưa chọn node nào (selection === null) -> đổi sang c4 -> Quay lại -> chọn node logger bình thường
+    const lensSelect = screen.getByRole('combobox', { name: 'Chuyển góc nhìn kiến trúc' })
+    await user.selectOptions(lensSelect, 'c4')
+    await user.click(await screen.findByRole('button', { name: 'Quay lại' }))
+    fireEvent.click(nodeByText('logger'), { shiftKey: true })
+    await waitFor(() => expect(nodeByText('logger').closest('.react-flow__node')).toHaveClass('selected'))
+
+    // Click lại chính node logger đang chọn -> sau đó chọn sang node apps vẫn cập nhật selection bình thường
+    fireEvent.click(nodeByText('logger'), { shiftKey: true })
+    fireEvent.click(nodeByText('apps'), { shiftKey: true })
+    await waitFor(() => expect(nodeByText('apps').closest('.react-flow__node')).toHaveClass('selected'))
   })
 })

@@ -116,3 +116,71 @@ def test_derivation_scales_linearly_with_edge_count(tmp_path):
     elapsed = time.perf_counter() - t
     conn.close()
     assert elapsed < 5.0, f"derive_tested_by chậm bất thường: {elapsed:.1f}s cho {n} cạnh"
+
+
+def test_csharp_xunit_mstest_nunit_attributes_recognized_even_outside_test_dir(tmp_path):
+    """Nhận diện attribute test C# xUnit (`[Fact]`/`[Theory]`), MSTest (`[TestMethod]`/`[DataTestMethod]`)
+    và NUnit (`[TestCase]`/`[TestCaseSource]`) ngay cả khi tệp không mang hậu tố `*Test.cs`/`*Tests.cs`."""
+    conn = open_graph_db(tmp_path / "cs_attrs.db")
+    try:
+        s = GraphStore(conn)
+        s.init_project("cs", has_git=False)
+        run = s.begin_run()
+        s.add_file(run, FileRec("src/Calc.cs", "csharp", 1, 1, "a" * 64, is_test=False))
+        s.add_file(run, FileRec("specs/CalcSpecs.cs", "csharp", 1, 1, "b" * 64, is_test=False))
+        s.add_nodes([
+            Node("src/Calc.cs::Calc#class", NodeKind.CLASS, "Calc", "Calc", language="csharp", file="src/Calc.cs", line_start=1, line_end=6),
+            Node("src/Calc.cs::Calc.Add#method", NodeKind.METHOD, "Add", "Calc.Add", language="csharp", file="src/Calc.cs", line_start=2, line_end=5),
+            Node("specs/CalcSpecs.cs::CalcSpecs.T1#method", NodeKind.METHOD, "T1", "CalcSpecs.T1", language="csharp",
+                 file="specs/CalcSpecs.cs", line_start=2, line_end=3, is_test=False, signature="[Fact] public void T1()"),
+            Node("specs/CalcSpecs.cs::CalcSpecs.T2#method", NodeKind.METHOD, "T2", "CalcSpecs.T2", language="csharp",
+                 file="specs/CalcSpecs.cs", line_start=4, line_end=5, is_test=False, signature="[Theory] public void T2(int x)"),
+            Node("specs/CalcSpecs.cs::CalcSpecs.T3#method", NodeKind.METHOD, "T3", "CalcSpecs.T3", language="csharp",
+                 file="specs/CalcSpecs.cs", line_start=6, line_end=7, is_test=False, signature="[TestMethod] public void T3()"),
+            Node("specs/CalcSpecs.cs::CalcSpecs.T4#method", NodeKind.METHOD, "T4", "CalcSpecs.T4", language="csharp",
+                 file="specs/CalcSpecs.cs", line_start=8, line_end=9, is_test=False, signature="[DataTestMethod] public void T4(int x)"),
+            Node("specs/CalcSpecs.cs::CalcSpecs.T5#method", NodeKind.METHOD, "T5", "CalcSpecs.T5", language="csharp",
+                 file="specs/CalcSpecs.cs", line_start=10, line_end=11, is_test=False, signature="[TestCase(1)] public void T5(int x)"),
+            Node("specs/CalcSpecs.cs::CalcSpecs.T6#method", NodeKind.METHOD, "T6", "CalcSpecs.T6", language="csharp",
+                 file="specs/CalcSpecs.cs", line_start=12, line_end=13, is_test=False, signature="[TestCaseSource(nameof(Cases))] public void T6(int x)"),
+        ])
+        s.add_edges([
+            Edge("specs/CalcSpecs.cs::CalcSpecs.T1#method", "src/Calc.cs::Calc#class", EdgeType.CALLS, subtype="calls.construct", line=2),
+            Edge("specs/CalcSpecs.cs::CalcSpecs.T2#method", "src/Calc.cs::Calc.Add#method", EdgeType.CALLS, line=4),
+            Edge("specs/CalcSpecs.cs::CalcSpecs.T3#method", "src/Calc.cs::Calc#class", EdgeType.CALLS, subtype="calls.construct", line=6),
+            Edge("specs/CalcSpecs.cs::CalcSpecs.T4#method", "src/Calc.cs::Calc.Add#method", EdgeType.CALLS, line=8),
+            Edge("specs/CalcSpecs.cs::CalcSpecs.T5#method", "src/Calc.cs::Calc#class", EdgeType.REFERENCES, subtype="instantiates", line=10),
+            Edge("specs/CalcSpecs.cs::CalcSpecs.T6#method", "src/Calc.cs::Calc.Add#method", EdgeType.CALLS, line=12),
+        ])
+        count = derive_tested_by(s)
+        assert count == 6
+        cls_tests = {e.edge.target for e in s.neighbors("src/Calc.cs::Calc#class", direction="out", types={EdgeType.TESTED_BY}).edges}
+        add_tests = {e.edge.target for e in s.neighbors("src/Calc.cs::Calc.Add#method", direction="out", types={EdgeType.TESTED_BY}).edges}
+        assert cls_tests == {
+            "specs/CalcSpecs.cs::CalcSpecs.T1#method",
+            "specs/CalcSpecs.cs::CalcSpecs.T3#method",
+            "specs/CalcSpecs.cs::CalcSpecs.T5#method",
+        }
+        assert add_tests == {
+            "specs/CalcSpecs.cs::CalcSpecs.T2#method",
+            "specs/CalcSpecs.cs::CalcSpecs.T4#method",
+            "specs/CalcSpecs.cs::CalcSpecs.T6#method",
+        }
+    finally:
+        conn.close()
+
+
+def test_new_class_instantiates_references_derives_direct_tested_by(store):
+    """Lời gọi khởi tạo `new Class()` (`REFERENCES` subtype `instantiates`) cũng sinh TESTED_BY direct."""
+    store.add_nodes([
+        Node(f"{LIB}::Svc#class", NodeKind.CLASS, "Svc", "Svc", file=LIB, line_start=10, line_end=15),
+    ])
+    store.add_edges([
+        Edge(f"{TST}::t1#test", f"{LIB}::Svc#class", EdgeType.REFERENCES,
+             confidence=Confidence.EXTRACTED, confidence_score=1.0, origin=Origin.AST, subtype="instantiates", line=2),
+    ])
+    assert derive_tested_by(store) == 1
+    edges = store.neighbors(f"{LIB}::Svc#class", direction="out", types={EdgeType.TESTED_BY}).edges
+    assert len(edges) == 1
+    assert edges[0].edge.target == f"{TST}::t1#test"
+    assert edges[0].edge.subtype == "tested_by.direct"

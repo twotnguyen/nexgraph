@@ -128,6 +128,7 @@ const knownErrors: Record<string, true> = {
   'Không truy cập được thư mục dự án.': true,
   'Không thể mở thư mục hệ thống hoặc thư mục chứa thông tin nhạy cảm.': true,
   'Không đọc được đường dẫn thư mục được kéo thả.': true,
+  '[Đã ẩn đầu ra công cụ vì không xác minh được phạm vi loại trừ nguồn AI]': true,
 }
 
 /**
@@ -171,6 +172,10 @@ export const codeErrors: Record<string, string> = {
   scip_aborted: 'Đã huỷ chạy scip-typescript.',
   scip_no_output: 'scip-typescript chạy xong nhưng không tạo index.scip hợp lệ.',
   task_not_found: 'Không tìm thấy hội thoại của tác vụ',
+  artifact_session_closed: 'Phiên đã đóng; handle artifact đã bị thu hồi.',
+  artifact_not_found: 'Không tìm thấy artifact hoặc artifact đã bị thu hồi.',
+  artifact_forbidden: 'Từ chối đọc artifact thuộc phiên hoặc dự án khác.',
+  artifact_expired: 'Handle artifact đã hết hạn.',
   image_not_supported: 'Mô hình đang chọn không hỗ trợ ảnh hoặc chưa xác định được khả năng nhận ảnh.',
   agent_busy: 'Trợ lý đang trả lời',
   runtime_switch_blocked: 'Không đổi runtime khi trợ lý đang chạy hoặc đang chờ duyệt. Hãy dừng lượt hiện tại trước.',

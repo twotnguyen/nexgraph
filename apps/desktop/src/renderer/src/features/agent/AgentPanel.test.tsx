@@ -646,4 +646,75 @@ describe('AgentPanel', () => {
     expect(screen.getByRole('button', { name: 'Ghim vào Sơ đồ' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Đã ghim vào Sơ đồ' })).toBeNull()
   })
+
+  it('ContextRing tự gọi simulateContextBudget hiển thị 8 lớp khi thiếu breakdown, hiện lỗi nếu simulate fail, và nút Xem trước gọi onPreview', async () => {
+    const simulateContextBudget = vi.fn()
+      .mockResolvedValueOnce({
+        budget: 200_000,
+        totalTokens: 500,
+        measuredTokens: 100,
+        estimatedTokens: 400,
+        dedupedTokens: 0,
+        dedupedCount: 0,
+        truncated: false,
+        excludedFiles: [],
+        hiddenInstructionsRedacted: true,
+        simulation: true,
+        layers: [
+          { layer: 'instructions', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, hiddenInstructionRedacted: true, sources: [] },
+          { layer: 'history', tokens: 100, measuredTokens: 100, estimatedTokens: 0, measurement: 'measured', itemCount: 1, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'selection', tokens: 400, measuredTokens: 0, estimatedTokens: 400, measurement: 'estimated', itemCount: 1, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [{ id: 'file:src/a.ts', file: 'src/a.ts', label: 'src/a.ts', tokens: 400, measurement: 'estimated' }] },
+          { layer: 'symbols', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'neighbors', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'docs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'changes', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'estimated', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] },
+          { layer: 'tool_outputs', tokens: 0, measuredTokens: 0, estimatedTokens: 0, measurement: 'measured', itemCount: 0, dedupedCount: 0, excludedCount: 0, truncatedCount: 0, sources: [] }
+        ]
+      })
+      .mockRejectedValueOnce(new Error('simulate budget failed'))
+
+    const onPreview = vi.fn()
+    const { emitAgent } = installNexgraph({
+      ...consented(),
+      auth: { models: vi.fn(async () => [{ provider: target.provider, id: 'm1', label: 'm1', contextWindow: 200_000 }]) },
+      agent: {
+        prompt: pending(),
+        simulateContextBudget
+      }
+    })
+    render(<AgentPanel {...props()} activeFile={{ file: 'src/auth.ts', line: 4, lineEnd: 8 }} onPreview={onPreview} />)
+
+    const ctxBtn = await screen.findByRole('button', { name: 'Phân rã ngân sách ngữ cảnh' })
+    await userEvent.click(ctxBtn)
+    const region = await screen.findByRole('region', { name: 'Ngân sách ngữ cảnh' })
+    expect(within(region).getByText('Đầu ra công cụ')).toBeInTheDocument()
+    expect(within(region).getByText('Chỉ dẫn ẩn (không hiển thị)')).toBeInTheDocument()
+
+    // Đính kèm tệp và bấm nút Xem trước -> mở preview overlay qua onPreview và kích hoạt simulate lỗi ở lần 2
+    await userEvent.click(screen.getByRole('button', { name: 'Thêm tệp đang mở' }))
+    await userEvent.click(screen.getByRole('button', { name: /Xem trước src\/auth\.ts:4-8/ }))
+    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'document',
+      file: 'src/auth.ts',
+      line: 4,
+      lineEnd: 8
+    }))
+    expect(await screen.findAllByRole('alert')).toSatisfy((alerts: HTMLElement[]) =>
+      alerts.some((el) => /simulate budget failed/.test(el.textContent ?? ''))
+    )
+
+    // Tool output có nút Xem trước -> gọi onPreview
+    act(() => emitAgent('p1', {
+      type: 'tool_detail',
+      tool: { id: 't1', name: 'search', input: '{"q":"auth"}', output: 'ok', status: 'completed', startedAt: 1, durationMs: 10 }
+    }))
+    const toolsSummary = await screen.findByText(/Công cụ \(1\)/)
+    await userEvent.click(toolsSummary)
+    await userEvent.click(screen.getByRole('button', { name: 'Xem trước' }))
+    expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'document',
+      file: 'search',
+      title: 'search'
+    }))
+  })
 })

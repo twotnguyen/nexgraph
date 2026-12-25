@@ -301,3 +301,84 @@ def test_api_tests_for_redacts_secrets_and_populates_match_line(api, tmp_path: P
     dumped = json.dumps(m_body, ensure_ascii=False)
     assert fake_ghp not in dumped
     assert fake_sk not in dumped
+
+
+def test_api_post_impact_with_anchor_diff_scope_and_source_policy(api, tmp_path: Path):
+    """G016 + M2.2-int: POST /impact hỗ trợ anchor/diff_scope, trả 400/404 đúng chuẩn và lọc SourcePolicy."""
+    root = tmp_path / "post_impact_proj"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "tests").mkdir(parents=True)
+
+    (root / "src" / "svc.py").write_text(
+        "def confirm_order(order_id):\n"
+        "    return order_id\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "handler.py").write_text(
+        "from src.svc import confirm_order\n\n"
+        "def handle():\n"
+        "    return confirm_order('o1')\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden.py").write_text(
+        "from src.svc import confirm_order\n\n"
+        "def secret_caller():\n"
+        "    return confirm_order('o2')\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "test_handler.py").write_text(
+        "from src.handler import handle\n\n"
+        "def test_handle():\n"
+        "    assert handle() == 'o1'\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+
+    confirm_id = node_id("src/svc.py", "confirm_order", NodeKind.FUNCTION)
+    secret_id = node_id("secret/hidden.py", "secret_caller", NodeKind.FUNCTION)
+
+    # 1. POST /impact với anchor dict + diff_scope
+    res = api.post(
+        f"/v1/projects/{pid}/impact",
+        json={
+            "node": confirm_id,
+            "anchor": {"file": "src/svc.py", "line": 1, "side": "right"},
+            "diff_scope": {"side": "right"},
+            "incompatible_calls": True,
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["node"]["id"] == confirm_id
+    assert body["cursor"]["file"] == "src/svc.py"
+    assert "incompatible_calls" in body
+    assert any(i["node"]["id"] == secret_id for i in body["impacted"])
+
+    # 2. POST /impact với X-NexGraph-Audience: model lọc SourcePolicy + covered_node_ids
+    res_model = api.post(
+        f"/v1/projects/{pid}/impact",
+        json={"anchor": {"file": "src/svc.py", "line": 1}},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert res_model.status_code == 200, res_model.text
+    m_body = res_model.json()
+    assert all(i["node"]["id"] != secret_id for i in m_body["impacted"])
+    assert secret_id not in m_body["coverage"]["scope_traversed"]["covered_node_ids"]
+    assert "secret/hidden.py" not in json.dumps(m_body)
+
+    # 3. Anchor nằm trong tệp bị loại -> 403 protected_source
+    blocked = api.post(
+        f"/v1/projects/{pid}/impact",
+        json={"anchor": {"file": "secret/hidden.py", "line": 3}},
+        headers={MODEL_AUDIENCE_HEADER: "model"},
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "protected_source"
+
+    # 4. Thiếu node & anchor -> 400; node lạ -> 404
+    assert api.post(f"/v1/projects/{pid}/impact", json={}).status_code == 400
+    assert api.post(f"/v1/projects/{pid}/impact", json={"node": "src/svc.py::missing#function"}).status_code == 404

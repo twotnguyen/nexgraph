@@ -45,7 +45,10 @@ vi.mock('electron', () => ({
 vi.mock('../src/main/platform/engine/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/main/platform/engine/api')>()
   class FakeEngineApi {
+    forModel() { return this }
     listProjects() { return h.projects }
+    stats() { return { files: 1, nodes_by_kind: {}, edges_by_type: {}, languages: {}, unresolved: 0 } }
+    aiSourceExcludes() { return [] }
     exportGraph(...args: unknown[]) { h.exports.push(args); return { files: [join(args.at(-1) as string, 'a.html')], truncated: false } }
     affected(...args: unknown[]) {
       h.affectedCalls.push(args)
@@ -532,5 +535,56 @@ describe('menu hệ thống (PR #49): IPC ngôn ngữ và chọn tệp', () => {
       precisionMode: 'scip',
       sources: { scipFiles: ['.git/index.scip'] }
     })).toMatchObject({ ok: false, error: { code: 'protected_path' } })
+  })
+
+  it('M2.2-int: graph:community, graph:callers, agent:read-artifact, agent:session-activity và agent:simulate-context-budget kiểm chặt biên & chéo session', async () => {
+    const { defaultArtifactStore } = await import('../src/main/features/agent/artifacts')
+    defaultArtifactStore.openSession('p1', 'sess-a')
+    defaultArtifactStore.openSession('p1', 'sess-b')
+    const large = Array.from({ length: 1200 }, (_, i) => `line-${i}: ok`).join('\n')
+    const stored = defaultArtifactStore.storeFilteredOutput({
+      projectId: 'p1',
+      sessionId: 'sess-a',
+      toolName: 'bash',
+      rawOutput: large
+    })
+    expect(stored.meta).not.toBeNull()
+    const artifactId = stored.meta!.artifactId
+
+    expect(await invokeAs({}, 'agent:read-artifact', 'p1', 'sess-a', artifactId, 0))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:read-artifact', 'nope', 'sess-a', artifactId, 0))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:read-artifact', 'p1', 'sess-a', '../etc/passwd', 0))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'agent:read-artifact', 'p1', 'sess-b', artifactId, 0))
+      .toMatchObject({ ok: false, error: { code: 'artifact_forbidden' } })
+    expect(await invokeAs(appEvent, 'agent:read-artifact', 'p1', 'sess-a', artifactId, 0))
+      .toMatchObject({ ok: true, data: { artifactId, projectId: 'p1', sessionId: 'sess-a' } })
+
+    expect(await invokeAs({}, 'agent:session-activity', 'p1', 'sess-a'))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:session-activity', 'nope', 'sess-a'))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+
+    expect(await invokeAs({}, 'agent:simulate-context-budget', 'p1', { items: [] }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden_sender' } })
+    expect(await invokeAs(appEvent, 'agent:simulate-context-budget', 'nope', { items: [] }))
+      .toMatchObject({ ok: false, error: { code: 'unknown_project' } })
+    expect(await invokeAs(appEvent, 'agent:simulate-context-budget', 'p1', {
+      items: [{ kind: 'file', file: 'a.ts' }],
+      exclude: ['a.ts'],
+      tokenBudget: 4000
+    }))
+      .toMatchObject({ ok: true, data: { simulation: true, excludedFiles: ['a.ts'] } })
+
+    expect(await invokeAs(appEvent, 'graph:architecture', 'p1', { view: 'hack' }))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:community', '../p2', 'c1'))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:community', 'p1', ''))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
+    expect(await invokeAs(appEvent, 'graph:callers', 'p1', {}))
+      .toMatchObject({ ok: false, error: { code: 'bad_param' } })
   })
 })

@@ -364,4 +364,46 @@ describe('ChangesPanel', () => {
     await within(ringsRegion).findByText('Không có nút phụ thuộc phù hợp bộ lọc.')
     expect(within(ringsRegion).queryByRole('alert')).not.toBeInTheDocument()
   })
+
+  it('G02/G06: hiện huy hiệu rủi ro cho từng tệp/thư mục, phân biệt chỉ mục test thiếu độ phủ và nhãn bằng chứng test', () => {
+    const rich = emptyChanges({
+      changed_files: [
+        { path: 'src/core/auth.ts', status: 'M', old_path: null },
+        { path: 'src/utils/fmt.ts', status: 'A', old_path: null }
+      ],
+      changed_nodes: [gnode('src/core/auth.ts::login#function', 'login', { file: 'src/core/auth.ts' })],
+      tests: [],
+      test_gaps: [gnode('src/core/auth.ts::login#function', 'login', { file: 'src/core/auth.ts' })],
+      risk_summary: { level: 'HIGH', direct: 1, impacted: 4, flows: 0, modules: 2, unused_axes: ['no_tests'] }
+    })
+
+    const { rerender } = render(<ChangesPanel {...base} changes={rich} />)
+    const filesRegion = screen.getByRole('region', { name: 'Đã thay đổi' })
+    expect(within(filesRegion).getByLabelText('Rủi ro tệp src/core/auth.ts: HIGH')).toBeInTheDocument()
+    expect(within(filesRegion).getByLabelText('Rủi ro tệp src/utils/fmt.ts: LOW')).toBeInTheDocument()
+    expect(within(filesRegion).getByLabelText('Tóm tắt rủi ro theo thư mục')).toHaveTextContent('src/core')
+
+    const testsRegion = screen.getByRole('region', { name: 'Test liên quan' })
+    expect(within(testsRegion).getByText(/Chỉ mục test chưa đủ độ phủ/)).toBeInTheDocument()
+
+    // Khi có test_paths phân loại đường đi: hiển thị nhãn Trực tiếp / Qua caller / Chỉ import
+    const withEvidence = {
+      ...rich,
+      tests: [
+        gnode('t1', 't1', { kind: 'test', is_test: true, file: 'tests/t1.spec.ts' }),
+        gnode('t2', 't2', { kind: 'test', is_test: true, file: 'tests/t2.spec.ts' }),
+        gnode('t3', 't3', { kind: 'file', is_test: true, file: 'tests/t3.spec.ts' })
+      ],
+      test_paths: [
+        { test_id: 't1', evidence_type: 'direct', secondary_paths: [{ evidence_type: 'import_only' }] },
+        { test_id: 't2', evidence_type: 'via_caller', via_caller: 'src/ctrl.ts::Controller.create#method' },
+        { test_id: 't3', evidence_type: 'import_only' }
+      ]
+    }
+    rerender(<ChangesPanel {...base} changes={withEvidence as never} />)
+    expect(within(testsRegion).getByText('Trực tiếp')).toBeInTheDocument()
+    expect(within(testsRegion).getByText('+1 đường phụ')).toBeInTheDocument()
+    expect(within(testsRegion).getByText('Qua caller')).toBeInTheDocument()
+    expect(within(testsRegion).getByText('Chỉ import')).toBeInTheDocument()
+  })
 })

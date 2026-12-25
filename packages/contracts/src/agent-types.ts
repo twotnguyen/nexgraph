@@ -200,8 +200,448 @@ export type AgentEditorState = { file: string; dirty: boolean; version?: string 
 export type AgentUsage = {
   inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null
 }
+
+/** Tám lớp ngữ cảnh chuẩn cho phân rã ngân sách (G020 / J04). */
+export type ContextLayerKey =
+  | 'instructions'
+  | 'history'
+  | 'selection'
+  | 'symbols'
+  | 'neighbors'
+  | 'docs'
+  | 'changes'
+  | 'tool_outputs'
+
+export type ContextBudgetMeasurement = 'measured' | 'estimated'
+
+export type ContextLayerSource = {
+  id: string
+  file?: string
+  label: string
+  tokens: number
+  measurement: ContextBudgetMeasurement
+  reason?: string
+  excluded?: boolean
+  deduped?: boolean
+}
+
+export type ContextLayerBreakdown = {
+  layer: ContextLayerKey
+  tokens: number
+  measuredTokens: number
+  estimatedTokens: number
+  measurement: ContextBudgetMeasurement
+  itemCount: number
+  dedupedCount: number
+  excludedCount: number
+  truncatedCount: number
+  hiddenInstructionRedacted?: boolean
+  sources: ContextLayerSource[]
+}
+
+export type ContextBudgetBreakdown = {
+  budget: number | null
+  totalTokens: number
+  measuredTokens: number
+  estimatedTokens: number
+  dedupedTokens: number
+  dedupedCount?: number
+  truncated: boolean
+  excludedFiles: string[]
+  layers: ContextLayerBreakdown[]
+  coChanges?: { file: string; score: number }[]
+  hiddenInstructionsRedacted?: boolean
+  simulation?: boolean
+}
+
 /** Ngữ cảnh phiên đang dùng: token đang nằm trong ngữ cảnh / cỡ cửa sổ của model. Backend chưa báo số tin cậy thì không có giá trị (không đoán). */
-export type AgentContextUsage = { tokens: number; window: number }
+export type AgentContextUsage = {
+  tokens: number
+  window: number
+  measuredTokens?: number
+  estimatedTokens?: number
+  breakdown?: ContextBudgetBreakdown
+}
+
+/** Metadata đầu ra dài đã lọc & che secret gắn handle ngẫu nhiên theo phiên (G020 / J05). */
+export type SessionArtifactMeta = {
+  artifactId: string
+  projectId: string
+  sessionId: string
+  toolName: string
+  totalBytes: number
+  headBytes: number
+  middleSliceBytes: number
+  tailBytes: number
+  hiddenBytes: number
+  nextOffset: number | null
+  hasErrorSlice: boolean
+  createdAt: number
+  expiresAt: number
+  redacted: boolean
+}
+
+export type SessionArtifactReadResult = {
+  artifactId: string
+  projectId: string
+  sessionId: string
+  offset: number
+  length: number
+  totalBytes: number
+  text: string
+  hasMore: boolean
+  nextOffset: number | null
+  expiresAt: number
+}
+
+/** Trạng thái và cấu trúc dòng thời gian hoạt động tất định (G020 / J06). */
+export type AgentActivityStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting_approval' | 'denied'
+export type AgentActivityEventKind =
+  | 'turn_start'
+  | 'tool_start'
+  | 'tool_end'
+  | 'approval'
+  | 'approval_closed'
+  | 'text'
+  | 'thinking'
+  | 'reasoning'
+  | 'compaction'
+  | 'retry'
+  | 'turn_end'
+  | 'stream_lost'
+  | 'error'
+
+export type AgentActivityEventInput = {
+  eventId?: string
+  seq?: number
+  sessionId: string
+  turnId: string
+  callId?: string
+  kind: AgentActivityEventKind
+  timestamp?: number
+  toolName?: string
+  input?: string
+  output?: string
+  isError?: boolean
+  status?: AgentActivityStatus
+  text?: string
+  artifactId?: string
+  approvalId?: string
+  approvalPath?: string
+  private?: boolean
+}
+
+export type AgentActivityCall = {
+  callId: string
+  sessionId: string
+  turnId: string
+  toolName: string
+  status: AgentActivityStatus
+  startedAt: number
+  finishedAt?: number
+  durationMs?: number
+  input?: string
+  output?: string
+  artifactId?: string
+  groupedAtTurnLevel?: boolean
+}
+
+export type AgentActivityApproval = {
+  id: string
+  path?: string
+  status: 'pending' | 'approved' | 'denied' | 'interrupted'
+}
+
+export type AgentActivityTurn = {
+  turnId: string
+  sessionId: string
+  status: 'running' | 'completed' | 'failed' | 'interrupted'
+  startedAt: number
+  finishedAt?: number
+  publicSummary?: string
+  calls: AgentActivityCall[]
+  approvals: AgentActivityApproval[]
+  errors: string[]
+  groupedWithoutCallId?: boolean
+}
+
+export type AgentActivityStats = {
+  toolCalls: number
+  complete: number
+  interrupted: number
+  failed: number
+  running: number
+}
+
+export type AgentActivityTimeline = {
+  sessionId: string | null
+  turns: AgentActivityTurn[]
+  stats: AgentActivityStats
+  seenEventKeys: string[]
+}
+
+export function createEmptyActivityTimeline(sessionId: string | null = null): AgentActivityTimeline {
+  return {
+    sessionId,
+    turns: [],
+    stats: { toolCalls: 0, complete: 0, interrupted: 0, failed: 0, running: 0 },
+    seenEventKeys: []
+  }
+}
+
+function computeActivityStats(turns: readonly AgentActivityTurn[]): AgentActivityStats {
+  let toolCalls = 0
+  let complete = 0
+  let interrupted = 0
+  let failed = 0
+  let running = 0
+  for (const turn of turns) {
+    for (const call of turn.calls) {
+      toolCalls++
+      if (call.status === 'completed') complete++
+      else if (call.status === 'interrupted') interrupted++
+      else if (call.status === 'failed' || call.status === 'denied') failed++
+      else running++
+    }
+  }
+  return { toolCalls, complete, interrupted, failed, running }
+}
+
+function activityDedupeKey(event: AgentActivityEventInput): string | null {
+  if (event.eventId) return `id:${event.sessionId}:${event.turnId}:${event.kind}:${event.eventId}`
+  if (event.seq !== undefined) return `seq:${event.sessionId}:${event.turnId}:${event.kind}:${event.seq}`
+  if (
+    event.callId &&
+    (event.kind === 'tool_start' || event.kind === 'tool_end' || event.kind === 'approval' || event.kind === 'approval_closed')
+  ) {
+    return `call:${event.sessionId}:${event.turnId}:${event.kind}:${event.callId}`
+  }
+  if (event.kind === 'turn_start' || event.kind === 'turn_end' || event.kind === 'stream_lost') {
+    return `turn:${event.sessionId}:${event.turnId}:${event.kind}`
+  }
+  return null
+}
+
+/**
+ * Reducer tất định cho dòng thời gian hoạt động theo `(sessionId, turnId, callId)`.
+ * - Khử trùng lặp bản phát lại theo eventId / seq / callId.
+ * - Lọc bỏ hoàn toàn private reasoning (`thinking`, `reasoning`, `private: true`).
+ * - Lượt/tool thiếu sự kiện kết thúc luôn chuyển sang `interrupted` (tuyệt đối không `completed`).
+ */
+export function reduceAgentActivity(
+  state: AgentActivityTimeline,
+  event: AgentActivityEventInput
+): AgentActivityTimeline {
+  if (!event || typeof event.sessionId !== 'string' || !event.sessionId || typeof event.turnId !== 'string' || !event.turnId) {
+    return state
+  }
+  // Lọc bỏ suy luận riêng tư: không lưu, không hiển thị trong dòng thời gian công khai.
+  if (event.kind === 'thinking' || event.kind === 'reasoning' || event.private === true) {
+    return state
+  }
+  if (state.sessionId !== null && state.sessionId !== event.sessionId) {
+    return state
+  }
+  const dedupeKey = activityDedupeKey(event)
+  if (dedupeKey !== null && state.seenEventKeys.includes(dedupeKey)) {
+    return state
+  }
+
+  const ts = typeof event.timestamp === 'number' && Number.isFinite(event.timestamp) ? event.timestamp : 0
+  const seenEventKeys = dedupeKey !== null ? [...state.seenEventKeys, dedupeKey].slice(-2000) : state.seenEventKeys
+  const turns = state.turns.map((t) => ({
+    ...t,
+    calls: t.calls.map((c) => ({ ...c })),
+    approvals: t.approvals.map((a) => ({ ...a })),
+    errors: [...t.errors]
+  }))
+
+  let turn = turns.find((t) => t.turnId === event.turnId)
+  if (!turn) {
+    turn = {
+      turnId: event.turnId,
+      sessionId: event.sessionId,
+      status: 'running',
+      startedAt: ts,
+      calls: [],
+      approvals: [],
+      errors: []
+    }
+    turns.push(turn)
+  }
+
+  if (event.kind === 'tool_start') {
+    const trimmedCallId = typeof event.callId === 'string' ? event.callId.trim() : ''
+    const hasCallId = trimmedCallId.length > 0
+    const callId = hasCallId
+      ? trimmedCallId
+      : `turn:${event.turnId}:${event.toolName || 'tool'}:${turn.calls.length + 1}`
+    if (!hasCallId) turn.groupedWithoutCallId = true
+    if (!turn.calls.some((c) => c.callId === callId)) {
+      turn.calls.push({
+        callId,
+        sessionId: event.sessionId,
+        turnId: event.turnId,
+        toolName: event.toolName || 'tool',
+        status: 'running',
+        startedAt: ts,
+        ...(event.input !== undefined ? { input: event.input } : {}),
+        ...(event.artifactId ? { artifactId: event.artifactId } : {}),
+        ...(!hasCallId ? { groupedAtTurnLevel: true } : {})
+      })
+    }
+  } else if (event.kind === 'tool_end') {
+    const trimmedCallId = typeof event.callId === 'string' ? event.callId.trim() : ''
+    const hasCallId = trimmedCallId.length > 0
+    const targetCall = hasCallId
+      ? turn.calls.find((c) => c.callId === trimmedCallId)
+      : [...turn.calls].reverse().find((c) => c.status === 'running' && (!event.toolName || c.toolName === event.toolName))
+        ?? [...turn.calls].reverse().find((c) => c.status === 'running')
+    if (targetCall) {
+      // Nếu lượt đã bị đánh dấu interrupted (mất luồng), sự kiện kết thúc đến muộn KHÔNG được biến thành completed.
+      if (turn.status !== 'interrupted') {
+        targetCall.status = event.isError ? 'failed' : 'completed'
+        targetCall.finishedAt = ts
+        targetCall.durationMs = Math.max(0, ts - targetCall.startedAt)
+      }
+      if (event.output !== undefined) targetCall.output = event.output
+      if (event.artifactId) targetCall.artifactId = event.artifactId
+    }
+  } else if (event.kind === 'approval' && event.approvalId) {
+    if (!turn.approvals.some((a) => a.id === event.approvalId)) {
+      turn.approvals.push({ id: event.approvalId, ...(event.approvalPath ? { path: event.approvalPath } : {}), status: 'pending' })
+    }
+  } else if (event.kind === 'approval_closed' && event.approvalId) {
+    const ap = turn.approvals.find((a) => a.id === event.approvalId)
+    if (ap && ap.status === 'pending') {
+      ap.status = event.status === 'denied' ? 'denied' : event.status === 'interrupted' ? 'interrupted' : 'approved'
+    }
+  } else if (event.kind === 'text' && typeof event.text === 'string' && event.text.trim()) {
+    turn.publicSummary = turn.publicSummary ? `${turn.publicSummary}${event.text}` : event.text
+  } else if (event.kind === 'error') {
+    if (typeof event.text === 'string' && event.text.trim()) turn.errors.push(event.text.trim())
+    for (const call of turn.calls) {
+      if (call.status === 'running' || call.status === 'waiting_approval') {
+        call.status = 'interrupted'
+        call.finishedAt = ts
+      }
+    }
+    for (const ap of turn.approvals) {
+      if (ap.status === 'pending') ap.status = 'interrupted'
+    }
+    turn.status = 'failed'
+    turn.finishedAt = ts
+  } else if (event.kind === 'stream_lost') {
+    for (const call of turn.calls) {
+      if (call.status === 'running' || call.status === 'waiting_approval') {
+        call.status = 'interrupted'
+        call.finishedAt = ts
+      }
+    }
+    for (const ap of turn.approvals) {
+      if (ap.status === 'pending') ap.status = 'interrupted'
+    }
+    if (turn.status === 'running') {
+      turn.status = 'interrupted'
+      turn.finishedAt = ts
+    }
+  } else if (event.kind === 'turn_end') {
+    let hadInterrupted = false
+    for (const call of turn.calls) {
+      if (call.status === 'running' || call.status === 'waiting_approval') {
+        call.status = 'interrupted'
+        call.finishedAt = ts
+        hadInterrupted = true
+      }
+    }
+    for (const ap of turn.approvals) {
+      if (ap.status === 'pending') ap.status = 'interrupted'
+    }
+    if (turn.status === 'running') {
+      turn.status = hadInterrupted ? 'interrupted' : (event.isError || turn.errors.length > 0 ? 'failed' : 'completed')
+      turn.finishedAt = ts
+    }
+    if (typeof event.text === 'string' && event.text.trim()) {
+      turn.publicSummary = event.text.trim()
+    }
+  }
+
+  return {
+    sessionId: event.sessionId,
+    turns,
+    stats: computeActivityStats(turns),
+    seenEventKeys
+  }
+}
+
+/** Kết thúc các lượt/công cụ còn đang chạy khi mất luồng hoặc đóng phiên: luôn đánh dấu `interrupted`. */
+export function finalizeInterruptedActivity(
+  state: AgentActivityTimeline,
+  timestamp = Date.now()
+): AgentActivityTimeline {
+  let changed = false
+  const turns = state.turns.map((turn) => {
+    const calls = turn.calls.map((call) => {
+      if (call.status === 'running' || call.status === 'waiting_approval') {
+        changed = true
+        return { ...call, status: 'interrupted' as const, finishedAt: timestamp }
+      }
+      return call
+    })
+    const approvals = turn.approvals.map((ap) => {
+      if (ap.status === 'pending') {
+        changed = true
+        return { ...ap, status: 'interrupted' as const }
+      }
+      return ap
+    })
+    const status = turn.status === 'running' ? ('interrupted' as const) : turn.status
+    if (status !== turn.status) changed = true
+    return {
+      ...turn,
+      status,
+      ...(status === 'interrupted' && turn.finishedAt === undefined ? { finishedAt: timestamp } : {}),
+      calls,
+      approvals
+    }
+  })
+  if (!changed) return state
+  return {
+    ...state,
+    turns,
+    stats: computeActivityStats(turns)
+  }
+}
+
+export function buildActivityTimeline(
+  sessionId: string | null,
+  events: readonly AgentActivityEventInput[],
+  opts: { finalizeUnclosed?: boolean; now?: number } = {}
+): AgentActivityTimeline {
+  let timeline = createEmptyActivityTimeline(sessionId)
+  for (const event of events) {
+    timeline = reduceAgentActivity(timeline, event)
+  }
+  if (opts.finalizeUnclosed) {
+    timeline = finalizeInterruptedActivity(timeline, opts.now ?? 0)
+  }
+  return timeline
+}
+
+/** Vị trí đặt khung chat và loại preview đa định dạng (G020 / J10). */
+export type ChatPlacement = 'dock' | 'center'
+export type ContextPreviewKind = 'code' | 'image' | 'table' | 'diff' | 'document'
+export type ContextPreviewMediaItem = {
+  handleId: string
+  kind: ContextPreviewKind
+  file: string
+  title?: string
+  line?: number
+  lineEnd?: number
+  before?: string
+  after?: string
+  text?: string
+}
 export type AgentToolRun = {
   id: string; name: string; input: string; output: string
   status: 'running' | 'completed' | 'failed'

@@ -75,4 +75,15 @@ describe('AutoFit', () => {
     view.rerender(<AutoFit refit="until-user-moves" initialViewport={saved} />)
     expect(flow.fitView).not.toHaveBeenCalled()
   })
+
+  it('until-user-moves: đổi resetKey cùng initialViewport mới thì khôi phục khung nhìn mới mà không fitView', () => {
+    const saved1 = { x: 10, y: 20, zoom: 0.8 }
+    const saved2 = { x: 40, y: 60, zoom: 1.25 }
+    const view = render(<AutoFit refit="until-user-moves" resetKey="s1" initialViewport={saved1} />)
+    expect(flow.setViewport).toHaveBeenLastCalledWith(saved1)
+    flow.fitView.mockClear()
+    view.rerender(<AutoFit refit="until-user-moves" resetKey="s2" initialViewport={saved2} />)
+    expect(flow.setViewport).toHaveBeenLastCalledWith(saved2)
+    expect(flow.fitView).not.toHaveBeenCalled()
+  })
 })

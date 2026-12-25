@@ -3,15 +3,15 @@ import type { AgentId, IntegrationOptions, IntegrationPlan } from './integration
 import type { DetectedAgent } from './runtime-agents'
 import type { SemanticSearchMode, SemanticSearchStatus } from './semantic-search-types'
 import type {
-  AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, CustomProvider, ModelInfo, ProviderInfo,
+  AgentActivityTimeline, AgentContextItem, AgentContextPreviewResult, AgentEvent, AgentMode, AiConsentTarget, AuthEventView, AuthPromptView, ContextBudgetBreakdown, CustomProvider, ModelInfo, ProviderInfo,
   LocalModelInfo, AgentPromptOptions, AgentExecutionSettings, AgentSessionInfo, AgentSessionSnapshot,
-  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView
+  ProjectCommands, AgentCheckpointInfo, AgentRollbackResult, AgentEditorState, NexAccountsView, NexAuthStartView, NexAuthStatusView, SessionArtifactReadResult
 } from './agent-types'
 import type {
   AffectedOptions, AffectedResult, AiSettings,
-  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, Citation, CloneOptions, CodeSlice,
-  ContextRequestOptions, DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
-  FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImplementationsResult, ImportCycles,
+  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, ArchViewOptions, AskOptions, AskResult, CallersOptions, CallersResult, Changes, Citation, CloneOptions, CodeSlice,
+  CommunityViewResult, ContextRequestOptions, DeadCodeReport, EdgeEvidenceDetail, EngineEvent, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, GitMergeDriverStatus, GraphifyRcConfig, HealthScore, ImpactOfOptions, ImplementationsResult, ImportCycles,
   IndexStartResult, PathsOptions, ProjectMap, DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, IndexOptions, Job, NeighborQuery, Neighborhood,
   NodeExplain, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
   SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, TestsForResult, VerificationReport, VerifyCitationClickResult, VerifyOptions, WatcherStatus, WhisperModelInfo, WhisperModelName
@@ -264,8 +264,10 @@ export interface NexGraphApi {
     implementations?(projectId: string, opts: { node: string; line?: number; argCount?: number }): Promise<ImplementationsResult>
     scip?(projectId: string): Promise<ScipStatsResult>
     code(projectId: string, file: string, start?: number, end?: number): Promise<CodeSlice>
-    search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode }): Promise<SearchHit[]>
-    architecture(projectId: string, parent?: string): Promise<ArchView>
+    search(projectId: string, q: string, opts?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode; explain?: boolean }): Promise<SearchHit[]>
+    callers?(projectId: string, opts: CallersOptions): Promise<CallersResult>
+    architecture(projectId: string, parent?: string | ArchViewOptions): Promise<ArchView>
+    community?(projectId: string, cid: string, opts?: { includeBoundary?: boolean }): Promise<CommunityViewResult>
     archEvidence(projectId: string, from: string, to: string, limit?: number): Promise<ArchEvidence[]>
     archPattern(projectId: string, lang?: 'vi' | 'en'): Promise<ArchPattern>
     /** `refresh: false` chỉ đọc, không cập nhật đồ thị trước; `includeHttp` mặc định `true` (W2.6). */
@@ -275,9 +277,9 @@ export interface NexGraphApi {
     explain(projectId: string, nodeId: string, opts?: ExplainOptions): Promise<NodeExplain>
     section(projectId: string, nodeId: string): Promise<DocSection>
     paths(projectId: string, nodeIds: string[], opts?: PathsOptions): Promise<PathResult>
-    impactOf(projectId: string, nodeId: string): Promise<NodeImpact>
+    impactOf(projectId: string, nodeId?: string, opts?: ImpactOfOptions): Promise<NodeImpact>
     affected(projectId: string, opts: AffectedOptions): Promise<AffectedResult>
-    testsFor(projectId: string, nodeId: string): Promise<TestsForResult>
+    testsFor(projectId: string, nodeId: string, opts?: { includePaths?: boolean }): Promise<TestsForResult>
     ask(projectId: string, question: string, opts?: AskOptions): Promise<AskResult>
     /** Tính lại cộng đồng (khối kiến trúc) trên đồ thị đã có. */
     recluster(projectId: string): Promise<{ communities: number }>
@@ -660,6 +662,20 @@ export interface NexGraphApi {
     editorState(projectId: string, states: AgentEditorState[]): Promise<void>
     /** G008 (@context.preview): xem trước ngữ cảnh đã qua kiểm Main (bản được phép, mục bị loại, cổng 20 vs 21+). */
     previewContext?(projectId: string, items: AgentContextItem[]): Promise<AgentContextPreviewResult>
+    /** G020 (@artifact.read): đọc phân trang đầu ra dài theo handle ngẫu nhiên gắn chặt dự án & phiên. */
+    readArtifact?(projectId: string, sessionId: string, artifactId: string, offset?: number, limitBytes?: number): Promise<SessionArtifactReadResult>
+    /** G020 (@session.activity): lấy dòng thời gian hoạt động tất định công khai (đã ẩn suy nghĩ nội bộ). */
+    sessionActivity?(projectId: string, sessionId?: string, opts?: { offset?: number; limit?: number }): Promise<AgentActivityTimeline>
+    /** G020: mô phỏng ngân sách ngữ cảnh theo 8 lớp + loại trừ nguồn mà không sửa lịch sử phiên. */
+    simulateContextBudget?(
+      projectId: string,
+      opts: {
+        items?: AgentContextItem[]
+        exclude?: string[]
+        tokenBudget?: number | null
+        measured?: { instructions?: number; history?: number; toolOutputs?: number }
+      }
+    ): Promise<ContextBudgetBreakdown>
     /** G003: xác minh trích dẫn tại thời điểm bấm (tồn tại, quyền truy cập AI và băm đoạn mã). */
     verifyCitationClick?(
       projectId: string,

@@ -639,3 +639,132 @@ def test_explore_and_mcp_ui_anchors_strictly_filter_source_policy_and_model_grap
     assert body["anchors"] == ["public.py:6"]
     assert body["dropped_ui_anchors"] == len(blocked_anchors)
     assert "secret/hidden.py" not in json.dumps(body)
+
+
+def test_context_explain_never_leaks_source_policy_blocked_files(api, copy_fixture, tmp_path):
+    """G020 J04: explain & what-if exclude chỉ báo nguồn được SourcePolicy cho phép, không rò tệp bị chặn."""
+    from nexgraph_engine.analysis.query.context import build_context
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+
+    root = copy_fixture("flow_app")
+    service = root / "service.py"
+    service.write_text(service.read_text(encoding="utf-8") + f"\n# {FAKE_SECRET}\n", encoding="utf-8")
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    (root / ".gitignore").write_text("service.py\n", encoding="utf-8")
+
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        store = GraphStore(conn)
+        policy = SourcePolicy(root, store.last_exclude())
+        out = build_context(
+            store,
+            root,
+            "login password",
+            explain=True,
+            exclude=["app.py", "service.py"],
+            source=policy,
+            token_budget=4000,
+        )
+        dumped = json.dumps(out)
+        assert FAKE_SECRET not in dumped
+        assert not _names_excluded(dumped)
+        # app.py được phép bởi SourcePolicy nhưng bị loại do mô phỏng exclude.
+        assert any(ex.get("file") == "app.py" for ex in out["explanation"]["excluded"])
+    finally:
+        conn.close()
+
+
+def test_tests_for_and_impact_never_leak_blocked_caller_in_scope_traversed(api, tmp_path):
+    """G016: caller trong tệp bị .gitignore/loại trừ KHÔNG bao giờ lộ trong coverage.scope_traversed.covered_node_ids."""
+    from nexgraph_engine.analysis.impact.analyze import assess_test_coverage, impact_for_anchor, tests_for
+    from nexgraph_engine.analysis.query.model_view import ModelGraph
+    from nexgraph_engine.core.ids import node_id
+    from nexgraph_engine.core.schema.db import open_graph_db
+    from nexgraph_engine.core.schema.enums import NodeKind
+    from nexgraph_engine.storage.store.graph_store import GraphStore
+
+    root = tmp_path / "scope_traversed_policy"
+    (root / "src").mkdir(parents=True)
+    (root / "secret").mkdir(parents=True)
+    (root / "tests").mkdir(parents=True)
+
+    (root / "src" / "pub.py").write_text("def target_fn():\n    return 1\n", encoding="utf-8")
+    (root / "src" / "open_caller.py").write_text(
+        "from src.pub import target_fn\n\ndef open_wrap():\n    return target_fn()\n",
+        encoding="utf-8",
+    )
+    (root / "secret" / "hidden_caller.py").write_text(
+        "from src.pub import target_fn\n\ndef secret_wrap():\n    return target_fn()\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "test_pub.py").write_text(
+        "from src.open_caller import open_wrap\n\ndef test_open():\n    assert open_wrap() == 1\n",
+        encoding="utf-8",
+    )
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    (root / ".gitignore").write_text("secret/\n", encoding="utf-8")
+    target_id = node_id("src/pub.py", "target_fn", NodeKind.FUNCTION)
+    open_caller_id = node_id("src/open_caller.py", "open_wrap", NodeKind.FUNCTION)
+    secret_caller_id = node_id("secret/hidden_caller.py", "secret_wrap", NodeKind.FUNCTION)
+
+    # 1. HTTP GET /tests-for?include_paths=true với MODEL header
+    r_tests = api.get(
+        f"/v1/projects/{pid}/tests-for",
+        params={"node_id": target_id, "include_paths": "true"},
+        headers=MODEL,
+    )
+    assert r_tests.status_code == 200
+    t_scope = r_tests.json()["coverage"]["scope_traversed"]
+    assert secret_caller_id not in t_scope["covered_node_ids"]
+    assert "secret/hidden_caller.py" not in json.dumps(r_tests.json())
+    assert target_id in t_scope["covered_node_ids"]
+    assert open_caller_id in t_scope["covered_node_ids"]
+    assert t_scope["covered_nodes_count"] == len(t_scope["covered_node_ids"])
+
+    # 2. HTTP POST /impact với anchor + MODEL header
+    r_impact = api.post(
+        f"/v1/projects/{pid}/impact",
+        json={"anchor": {"file": "src/pub.py", "line": 1}},
+        headers=MODEL,
+    )
+    assert r_impact.status_code == 200
+    i_scope = r_impact.json()["coverage"]["scope_traversed"]
+    assert secret_caller_id not in i_scope["covered_node_ids"]
+    assert "secret/hidden_caller.py" not in json.dumps(r_impact.json())
+    assert i_scope["covered_nodes_count"] == len(i_scope["covered_node_ids"])
+
+    # 3. Kiểm tra trực tiếp tests_for, assess_test_coverage, impact_for_anchor và ModelGraph.filter
+    conn = open_graph_db(root / ".nexgraph" / "graph.db", read_only=True)
+    try:
+        store = GraphStore(conn)
+        policy = SourcePolicy(root, store.last_exclude())
+        raw_res = tests_for(conn, target_id, include_paths=True, root=root)
+        assert secret_caller_id in raw_res["coverage"]["scope_traversed"]["covered_node_ids"]
+
+        pol_res = tests_for(conn, target_id, include_paths=True, root=root, source=policy)
+        assert secret_caller_id not in pol_res["coverage"]["scope_traversed"]["covered_node_ids"]
+        assert pol_res["coverage"]["scope_traversed"]["covered_nodes_count"] == len(
+            pol_res["coverage"]["scope_traversed"]["covered_node_ids"]
+        )
+
+        # assess_test_coverage lọc lại scope_traversed nếu nhận input chưa lọc
+        re_cov = assess_test_coverage(conn, root=root, source=policy, scope_traversed=raw_res["coverage"]["scope_traversed"])
+        assert secret_caller_id not in re_cov["scope_traversed"]["covered_node_ids"]
+        assert re_cov["scope_traversed"]["covered_nodes_count"] == len(re_cov["scope_traversed"]["covered_node_ids"])
+
+        # impact_for_anchor(root=None) vẫn lọc qua source
+        anc_res = impact_for_anchor(store, node_id=target_id, source=policy)
+        assert secret_caller_id not in anc_res["coverage"]["scope_traversed"]["covered_node_ids"]
+
+        # ModelGraph.filter chặn dict chứa covered_node_ids bị loại
+        mg = ModelGraph(store, root, source=policy)
+        filtered = mg.filter({"coverage": raw_res["coverage"], "ok": True})
+        assert secret_caller_id not in json.dumps(filtered)
+        assert "scope_traversed" not in filtered["coverage"]
+    finally:
+        conn.close()

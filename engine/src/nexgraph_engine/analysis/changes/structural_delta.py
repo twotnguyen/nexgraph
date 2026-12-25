@@ -18,18 +18,26 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+import subprocess
 import time
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nexgraph_engine.analysis.arch.cycles import import_cycles
 from nexgraph_engine.analysis.changes.model import FileChange
+from nexgraph_engine.analysis.policy import SourcePolicy, protected_source
+from nexgraph_engine.core.subprocesses import run_captured, safe_git_cmd, safe_git_env
+from nexgraph_engine.indexing.index.spans import bytes_spans
 
 _SYMBOL_EXCLUDED = ("file", "directory", "repository")
 _CHUNK = 400
 _LAST_DELTAS: dict[str, dict[str, Any]] = {}
+_MAX_REF_SNAPSHOTS = 32
+_REF_SNAPSHOTS: OrderedDict[tuple[str, str], dict[str, FileSnapshot]] = OrderedDict()
+_SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/^~@{}][A-Za-z0-9._/^~@{}-]{0,127}$")
 
 
 @dataclass(frozen=True)
@@ -552,3 +560,404 @@ def fallback_live_delta(conn: sqlite3.Connection, changes: Iterable[FileChange])
 
     delta.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return delta
+
+
+@dataclass(frozen=True)
+class CursorSymbolResolution:
+    """Kết quả ánh xạ con trỏ `(file, ref, side, line)` sang symbol lịch sử hoặc hiện hành."""
+
+    found: bool
+    file: str
+    ref: str | None
+    side: Literal["left", "right"]
+    line: int
+    symbol: SymbolSnap | None = None
+    incoming_callers: list[CallerSnap] = field(default_factory=list)
+    source_kind: Literal["snapshot", "git_show", "graph_db", "missing"] = "missing"
+    missing_base_snapshot: bool = False
+    warning: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "found": self.found,
+            "file": self.file,
+            "ref": self.ref,
+            "side": self.side,
+            "line": self.line,
+            "symbol": {
+                "node_id": self.symbol.node_id,
+                "label": self.symbol.label,
+                "qualified_name": self.symbol.qualified_name,
+                "kind": self.symbol.kind,
+                "file": self.symbol.file,
+                "line_start": self.symbol.line_start,
+                "line_end": self.symbol.line_end,
+                "signature": self.symbol.signature,
+            } if self.symbol is not None else None,
+            "incoming_callers": [
+                {
+                    "caller_id": c.caller_id,
+                    "caller_label": c.caller_label,
+                    "caller_file": c.caller_file,
+                    "line": c.line,
+                    "target_id": c.target_id,
+                    "target_label": c.target_label,
+                    "target_file": c.target_file,
+                }
+                for c in self.incoming_callers
+            ],
+            "source_kind": self.source_kind,
+            "missing_base_snapshot": self.missing_base_snapshot,
+            "warning": self.warning,
+        }
+
+
+def record_ref_snapshot(db_path: Path, ref: str, snapshots: dict[str, FileSnapshot]) -> None:
+    """Lưu snapshot theo `(db_path, ref)` trong bộ nhớ có giới hạn LRU để tra cứu con trỏ lịch sử `side='left'`."""
+    key = (str(Path(db_path).resolve()), ref)
+    if key in _REF_SNAPSHOTS:
+        _REF_SNAPSHOTS.move_to_end(key)
+    _REF_SNAPSHOTS[key] = dict(snapshots)
+    while len(_REF_SNAPSHOTS) > _MAX_REF_SNAPSHOTS:
+        _REF_SNAPSHOTS.popitem(last=False)
+
+
+def get_ref_snapshot(
+    db_path: Path | None,
+    ref: str | None,
+    rel_path: str | None = None,
+) -> FileSnapshot | dict[str, FileSnapshot] | None:
+    if db_path is None or not ref:
+        return None
+    key = (str(Path(db_path).resolve()), ref)
+    snaps = _REF_SNAPSHOTS.get(key)
+    if snaps is None:
+        return None
+    _REF_SNAPSHOTS.move_to_end(key)
+    if rel_path is None:
+        return snaps
+    return snaps.get(rel_path)
+
+
+def clear_ref_snapshots(db_path: Path | None = None) -> None:
+    if db_path is None:
+        _REF_SNAPSHOTS.clear()
+        return
+    resolved = str(Path(db_path).resolve())
+    for k in [k for k in _REF_SNAPSHOTS if k[0] == resolved]:
+        _REF_SNAPSHOTS.pop(k, None)
+
+
+def _normalize_rel_file(file: str) -> str:
+    if not file or "\0" in file:
+        return ""
+    rel = file.replace("\\", "/").lstrip("/")
+    if not rel or rel == "." or ".." in rel.split("/"):
+        return ""
+    return rel
+
+
+def _pick_snapshot_symbol(snap: FileSnapshot, line: int) -> SymbolSnap | None:
+    containing: list[tuple[int, int, str, SymbolSnap]] = []
+    for sym in snap.symbols.values():
+        if sym.line_start is None:
+            continue
+        end = sym.line_end if sym.line_end is not None and sym.line_end >= sym.line_start else sym.line_start
+        if sym.line_start <= line <= end:
+            containing.append((end - sym.line_start, sym.line_start, sym.node_id, sym))
+    if not containing:
+        return None
+    containing.sort(key=lambda item: (item[0], item[1], item[2]))
+    return containing[0][3]
+
+
+def _git_show_bytes(root: Path, ref: str, rel_path: str) -> bytes | None:
+    if not rel_path or "\0" in rel_path:
+        return None
+    if not _SAFE_GIT_REF_RE.fullmatch(ref):
+        return None
+    if not (Path(root) / ".git").exists():
+        return None
+    try:
+        out = run_captured(
+            safe_git_cmd("show", f"{ref}:{rel_path}"),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout
+
+
+def _db_symbol_at_line(conn: sqlite3.Connection, rel_path: str, line: int) -> SymbolSnap | None:
+    excluded = ",".join(f"'{k}'" for k in _SYMBOL_EXCLUDED)
+    rows = conn.execute(
+        "SELECT n.ma_nut, n.id_nut, n.nhan, n.ten_day_du, n.loai_nut,"
+        " t.duong_dan_tuong_doi, n.dong_bat_dau, n.dong_ket_thuc, n.chu_ky"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        f" WHERE t.duong_dan_tuong_doi = ? AND n.loai_nut NOT IN ({excluded})"
+        " AND n.dong_bat_dau IS NOT NULL"
+        " AND n.dong_bat_dau <= ? AND COALESCE(n.dong_ket_thuc, n.dong_bat_dau) >= ?"
+        " ORDER BY (COALESCE(n.dong_ket_thuc, n.dong_bat_dau) - n.dong_bat_dau) ASC, n.ma_nut ASC",
+        (rel_path, line, line),
+    ).fetchall()
+    if not rows:
+        return None
+    r = rows[0]
+    return SymbolSnap(
+        node_id=str(r[1]),
+        label=str(r[2]),
+        qualified_name=str(r[3]),
+        kind=str(r[4]),
+        file=str(r[5]),
+        line_start=r[6],
+        line_end=r[7],
+        signature=r[8],
+        fingerprint="",
+    )
+
+
+def _match_db_symbol_by_name(
+    conn: sqlite3.Connection,
+    rel_path: str,
+    name: str,
+    kind: str,
+    line_start: int,
+) -> SymbolSnap | None:
+    excluded = ",".join(f"'{k}'" for k in _SYMBOL_EXCLUDED)
+    rows = conn.execute(
+        "SELECT n.id_nut, n.nhan, n.ten_day_du, n.loai_nut, n.dong_bat_dau, n.dong_ket_thuc, n.chu_ky"
+        " FROM nut n JOIN tep t ON t.ma_tep = n.ma_tep"
+        f" WHERE t.duong_dan_tuong_doi = ? AND n.loai_nut NOT IN ({excluded})"
+        " AND (n.nhan = ? OR n.ten_day_du = ? OR n.ten_day_du LIKE ?)",
+        (rel_path, name, name, f"%.{name}"),
+    ).fetchall()
+    if not rows:
+        return None
+    best = min(
+        rows,
+        key=lambda r: (
+            0 if r[3] == kind else 1,
+            abs((r[4] or line_start) - line_start),
+            str(r[0]),
+        ),
+    )
+    return SymbolSnap(
+        node_id=str(best[0]),
+        label=str(best[1]),
+        qualified_name=str(best[2]),
+        kind=str(best[3]),
+        file=rel_path,
+        line_start=best[4],
+        line_end=best[5],
+        signature=best[6],
+        fingerprint="",
+    )
+
+
+def _resolve_from_snapshot(
+    snap: FileSnapshot,
+    rel: str,
+    effective_ref: str | None,
+    side: Literal["left", "right"],
+    line: int,
+) -> CursorSymbolResolution:
+    sym = _pick_snapshot_symbol(snap, line)
+    callers = (
+        [c for c in snap.incoming_callers if c.target_id == sym.node_id]
+        if sym is not None
+        else []
+    )
+    return CursorSymbolResolution(
+        found=sym is not None,
+        file=rel,
+        ref=effective_ref,
+        side=side,
+        line=line,
+        symbol=sym,
+        incoming_callers=callers,
+        source_kind="snapshot",
+        missing_base_snapshot=False,
+        warning=None if sym is not None else f"Không có ký hiệu tại dòng {line} trong bản {effective_ref or 'base'}.",
+    )
+
+
+def _resolve_from_git_show(
+    conn: sqlite3.Connection,
+    root: Path,
+    ref: str,
+    rel: str,
+    side: Literal["left", "right"],
+    line: int,
+) -> CursorSymbolResolution | None:
+    content = _git_show_bytes(root, ref, rel)
+    if content is None:
+        return None
+    spans = bytes_spans(content, rel) or []
+    containing = [
+        sp for sp in spans if sp.start <= line <= max(sp.end, sp.start)
+    ]
+    if not containing:
+        return CursorSymbolResolution(
+            found=False,
+            file=rel,
+            ref=ref,
+            side=side,
+            line=line,
+            symbol=None,
+            source_kind="git_show",
+            missing_base_snapshot=False,
+            warning=f"Không có ký hiệu tại dòng {line} ở ref {ref}.",
+        )
+    best = min(containing, key=lambda sp: (max(sp.end, sp.start) - sp.start, sp.start, sp.name))
+    matched_db = _match_db_symbol_by_name(conn, rel, best.name, best.kind, best.start)
+    node_id = matched_db.node_id if matched_db is not None else f"{rel}::{best.name}#{best.kind}"
+    sym = SymbolSnap(
+        node_id=node_id,
+        label=best.name,
+        qualified_name=matched_db.qualified_name if matched_db is not None else best.name,
+        kind=best.kind,
+        file=rel,
+        line_start=best.start,
+        line_end=best.end,
+        signature=best.signature,
+        fingerprint="",
+    )
+    callers: list[CallerSnap] = []
+    if matched_db is not None:
+        for cr in conn.execute(
+            "SELECT ns.id_nut, ns.nhan, ts.duong_dan_tuong_doi, c.dong_bang_chung,"
+            " nd.id_nut, nd.nhan, td.duong_dan_tuong_doi"
+            " FROM canh c"
+            " JOIN nut ns ON ns.ma_nut = c.ma_nut_nguon"
+            " JOIN nut nd ON nd.ma_nut = c.ma_nut_dich"
+            " JOIN tep ts ON ts.ma_tep = ns.ma_tep"
+            " JOIN tep td ON td.ma_tep = nd.ma_tep"
+            " WHERE c.loai_canh = 'CALLS' AND nd.id_nut = ?",
+            (matched_db.node_id,),
+        ):
+            callers.append(
+                CallerSnap(
+                    caller_id=str(cr[0]),
+                    caller_label=str(cr[1]),
+                    caller_file=str(cr[2]),
+                    line=cr[3],
+                    target_id=str(cr[4]),
+                    target_label=str(cr[5]),
+                    target_file=str(cr[6]),
+                )
+            )
+    return CursorSymbolResolution(
+        found=True,
+        file=rel,
+        ref=ref,
+        side=side,
+        line=line,
+        symbol=sym,
+        incoming_callers=callers,
+        source_kind="git_show",
+        missing_base_snapshot=False,
+        warning=None,
+    )
+
+
+def resolve_historical_cursor(
+    conn: sqlite3.Connection,
+    *,
+    file: str,
+    line: int,
+    side: Literal["left", "right"] = "right",
+    ref: str | None = None,
+    base_ref: str | None = None,
+    root: Path | None = None,
+    db_path: Path | None = None,
+    base_snapshot: FileSnapshot | dict[str, FileSnapshot] | None = None,
+    source: SourcePolicy | None = None,
+) -> CursorSymbolResolution:
+    """Ánh xạ con trỏ `(file, ref, side, line)` sang symbol lịch sử/hiện hành.
+
+    Khi `side == 'left'` (dòng đã xoá ở bản cũ), chỉ tra snapshot `base` hoặc `git show <ref>:<file>`;
+    nếu thiếu snapshot `base`, trả `missing_base_snapshot=True` kèm cảnh báo rõ ràng và TUYỆT ĐỐI không
+    tự thay bằng working tree.
+    """
+    rel = _normalize_rel_file(file)
+    if not rel:
+        return CursorSymbolResolution(
+            found=False,
+            file=file,
+            ref=ref,
+            side=side,
+            line=max(1, int(line)),
+            source_kind="missing",
+            warning="Đường dẫn tệp không hợp lệ.",
+        )
+    if source is not None and not source.allows(rel):
+        raise protected_source()
+    line_num = max(1, int(line))
+
+    if side == "left":
+        effective_ref = base_ref or ref or "HEAD"
+        snap: FileSnapshot | None = None
+        if isinstance(base_snapshot, FileSnapshot) and base_snapshot.rel_path == rel:
+            snap = base_snapshot
+        elif isinstance(base_snapshot, dict):
+            snap = base_snapshot.get(rel)
+        if snap is None:
+            cached = get_ref_snapshot(db_path, effective_ref, rel)
+            if isinstance(cached, FileSnapshot):
+                snap = cached
+        if snap is not None:
+            return _resolve_from_snapshot(snap, rel, effective_ref, "left", line_num)
+        if root is not None:
+            from_git = _resolve_from_git_show(conn, Path(root), effective_ref, rel, "left", line_num)
+            if from_git is not None:
+                return from_git
+        return CursorSymbolResolution(
+            found=False,
+            file=rel,
+            ref=effective_ref,
+            side="left",
+            line=line_num,
+            symbol=None,
+            source_kind="missing",
+            missing_base_snapshot=True,
+            warning=f"Thiếu snapshot bản cũ ({effective_ref}) cho {rel}; không tự thay bằng working tree.",
+        )
+
+    # side == "right"
+    if ref and ref not in ("working_tree", "worktree", "INDEX"):
+        cached = get_ref_snapshot(db_path, ref, rel)
+        if isinstance(cached, FileSnapshot):
+            return _resolve_from_snapshot(cached, rel, ref, "right", line_num)
+        if root is not None:
+            from_git = _resolve_from_git_show(conn, Path(root), ref, rel, "right", line_num)
+            if from_git is not None:
+                return from_git
+
+    sym = _db_symbol_at_line(conn, rel, line_num)
+    if sym is not None:
+        return CursorSymbolResolution(
+            found=True,
+            file=rel,
+            ref=ref,
+            side="right",
+            line=line_num,
+            symbol=sym,
+            source_kind="graph_db",
+            missing_base_snapshot=False,
+            warning=None,
+        )
+    return CursorSymbolResolution(
+        found=False,
+        file=rel,
+        ref=ref,
+        side="right",
+        line=line_num,
+        symbol=None,
+        source_kind="graph_db",
+        missing_base_snapshot=False,
+        warning=f"Không tìm thấy ký hiệu tại {rel}:{line_num} trong chỉ mục hiện tại.",
+    )

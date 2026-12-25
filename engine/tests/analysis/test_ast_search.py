@@ -127,3 +127,151 @@ def test_model_ast_redacts_document_before_matching(tmp_path):
                               source=SourcePolicy(root))["matches"]
     finally:
         conn.close()
+
+
+def test_captures_context_and_exclude_pattern(tmp_path):
+    from nexgraph_engine.analysis.query.ast_search import build_ast_pattern, find_in_text
+
+    sample = (
+        "def run():\n"
+        "    before_line = 1\n"
+        "    pay(order_total)\n"
+        "    after_line = 2\n"
+        "    pay(0)\n"
+        "    # pay(commented)\n"
+        "    txt = 'pay(instring)'\n"
+    )
+    conn, store, root = _project(tmp_path, {"pay.py": sample})
+    try:
+        res = ast_search(
+            store,
+            root,
+            "pay($ARG)",
+            captures=True,
+            context=1,
+            exclude_pattern="pay(0)",
+        )
+        assert res["exclude_pattern"] == "pay(0)"
+        assert len(res["matches"]) == 1
+        hit = res["matches"][0]
+        assert hit["line"] == 3
+        assert hit["captures"] == {"ARG": "order_total"}
+        assert hit["context_before"] == [{"line": 2, "text": "    before_line = 1"}]
+        assert hit["context_after"] == [{"line": 4, "text": "    after_line = 2"}]
+
+        built = build_ast_pattern("pay(order.total, user_id);", lang="py")
+        assert built["pattern"] == "pay($ARG1, $ARG2)"
+        assert built["captures"] == ["ARG1", "ARG2"]
+        assert built["lang"] == "python"
+        assert build_ast_pattern("pay(x)")["pattern"] == "pay($ARG)"
+        assert build_ast_pattern("pay()")["pattern"] == "pay()"
+
+        # Whitelist SUPPORTED_LANGS vẫn chặn ngôn ngữ lạ ngay cả khi gọi trực tiếp find_in_text.
+        with pytest.raises(ValueError, match="Ngôn ngữ ast-grep không hỗ trợ"):
+            find_in_text("pay(x)", "pay($ARG)", "not_a_real_lang")
+    finally:
+        conn.close()
+
+
+def test_invalid_ast_pattern_syntax_raises_value_error_and_valid_metavars_pass(api, tmp_path):
+    """G015: mẫu cú pháp hỏng như `confirmPayment(((`, `if (`, `function (` phải ném ValueError/400, không trả rỗng."""
+    from nexgraph_engine.analysis.query.ast_search import build_ast_pattern, find_in_text
+
+    conn, store, root = _project(tmp_path, {
+        "mod.ts": "import { x } from 'y';\nfunction greet(a: string) { return a; }\nobj.foo(1);\n",
+        "mod.py": "import os\ndef f(x):\n    return x\n",
+        "comp.tsx": "export const Btn = () => <Button label='ok' />;\n",
+    })
+    try:
+        for bad in ("confirmPayment(((", "if (", "function (", "a[", "const $X = {", 'pay("unclosed', "foo())"):
+            with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+                ast_search(store, root, bad)
+            with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+                ast_search(store, root, bad, lang="typescript")
+            with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+                find_in_text("confirmPayment(1)", bad, "typescript")
+
+        # Lỗi cú pháp không mất cân bằng ngoặc như `if ()` / `<Button` cũng phải báo ValueError
+        with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+            ast_search(store, root, "if ()", lang="typescript")
+        with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+            ast_search(store, root, "<Button", lang="tsx")
+        with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+            build_ast_pattern("pay(((", lang="ts")
+
+        # Các pattern ast-grep hợp lệ với metavariable vẫn phải chạy bình thường
+        assert ast_search(store, root, "import $$$", lang="typescript")["matches"]
+        assert ast_search(store, root, "function $F($$$ARGS) { $$$BODY }", lang="typescript")["matches"]
+        assert ast_search(store, root, "$A($B)", lang="typescript")["matches"]
+        assert ast_search(store, root, "$OBJ.foo($ARG)", lang="typescript")["matches"]
+        assert ast_search(store, root, "def $F($$$ARGS): $$$BODY", lang="python")["matches"]
+    finally:
+        conn.close()
+
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+    for bad in ("confirmPayment(((", "if (", "function ("):
+        r_bad = api.post(f"/v1/projects/{pid}/search/ast", json={"pattern": bad})
+        assert r_bad.status_code == 400, (bad, r_bad.text)
+        assert r_bad.json()["error"]["code"] == "bad_param"
+
+
+def test_polyglot_with_yaml_css_sh_still_rejects_broken_ast_patterns_and_unclosed_single_quotes(tmp_path):
+    """Silent Failure Re-Hunter #5: dự án có .yaml/.css/.sh không làm nuốt pattern lỗi thành matches: []."""
+    from nexgraph_engine.analysis.query.ast_search import build_ast_pattern, find_in_text
+
+    # Dự án có cả mã nguồn (.py / .ts) lẫn cấu hình/style/script (.yaml, .css, .sh)
+    (tmp_path / "poly").mkdir()
+    conn_poly, store_poly, root_poly = _project(tmp_path / "poly", {
+        "app.py": "def ok(x):\n    return x\n",
+        "mod.ts": "export function ok(x: number) { return x; }\n",
+        "config.yaml": "key: value\n",
+        "style.css": "body { color: red; }\n",
+        "run.sh": "echo hi\n",
+    })
+    try:
+        for bad in ("foo(1, , 2)", "def (x):", "foo('bar)"):
+            with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+                ast_search(store_poly, root_poly, bad)
+        # Pattern hợp lệ đa ngôn ngữ vẫn chạy bình thường trên dự án có .yaml/.css/.sh
+        hits = ast_search(store_poly, root_poly, "return $X")["matches"]
+        assert {h["file"] for h in hits} == {"app.py", "mod.ts"}
+    finally:
+        conn_poly.close()
+
+    # Dự án chỉ có .ts + .yaml/.css/.sh vẫn bắt được `foo(1, , 2)` và `foo('bar)`
+    (tmp_path / "ts_yaml").mkdir()
+    conn_ts, store_ts, root_ts = _project(tmp_path / "ts_yaml", {
+        "mod.ts": "foo(1, 2);\n",
+        "config.yaml": "a: 1\n",
+        "style.css": ".btn { padding: 0; }\n",
+        "build.sh": "exit 0\n",
+    })
+    try:
+        for bad in ("foo(1, , 2)", "foo('bar)"):
+            with pytest.raises(ValueError, match="Mẫu AST chưa hợp lệ"):
+                ast_search(store_ts, root_ts, bad)
+    finally:
+        conn_ts.close()
+
+    # Dự án chỉ có .yaml/.css/.sh vẫn bắt được chuỗi nháy đơn chưa đóng
+    (tmp_path / "cfg_only").mkdir()
+    conn_cfg, store_cfg, root_cfg = _project(tmp_path / "cfg_only", {
+        "config.yaml": "a: 1\n",
+        "style.css": ".btn { padding: 0; }\n",
+        "build.sh": "echo 'ok'\n",
+    })
+    try:
+        with pytest.raises(ValueError, match="chuỗi '\\.\\.\\.' chưa đóng"):
+            ast_search(store_cfg, root_cfg, "foo('bar)")
+    finally:
+        conn_cfg.close()
+
+    with pytest.raises(ValueError, match="chuỗi '\\.\\.\\.' chưa đóng"):
+        find_in_text("foo(1)", "foo('bar)", "python")
+    with pytest.raises(ValueError, match="chuỗi '\\.\\.\\.' chưa đóng"):
+        build_ast_pattern("x = 'unclosed")
+
+    # Lifetime của Rust vẫn hợp lệ khi lang="rust"
+    rust_hits = find_in_text("fn borrow<'a>(x: &'a str) -> &'a str { x }", "fn borrow<'a>($X) -> $R { $$$B }", "rust")
+    assert len(rust_hits) == 1

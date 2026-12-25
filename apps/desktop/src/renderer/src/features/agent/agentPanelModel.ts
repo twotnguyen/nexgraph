@@ -4,6 +4,7 @@ import {
   type AgentMode,
   type AiConsentTarget,
   type ApprovalRequest,
+  type ContextPreviewKind,
   type FileApprovalRequest
 } from '@nexgraph/contracts/agent-types'
 import type { AiSettings, Citation, GraphEdge, GraphNode } from '@nexgraph/contracts/graph-types'
@@ -22,6 +23,20 @@ export type AgentAskRequest = {
   context?: AgentContextItem
 }
 
+export type AgentPreviewRequest = {
+  handleId?: string
+  kind: ContextPreviewKind
+  file: string
+  title: string
+  line?: number
+  lineEnd?: number
+  text?: string
+  before?: string
+  after?: string
+  imageUrl?: string
+  pinnedSentences?: string[]
+}
+
 export interface AgentPanelProps {
   id?: string
   projectId: string
@@ -33,6 +48,7 @@ export interface AgentPanelProps {
   beforePrompt?: () => Promise<void>
   onInspect?: (inspection: AgentInspection) => void
   onCloseInspect?: (id: string) => void
+  onPreview?: (request: AgentPreviewRequest) => void
   onClose?: () => void
   onConnectOpenCode?: () => void
   onOpenCode: (file: string, line: number, lineEnd?: number) => void
@@ -59,7 +75,19 @@ export type FileContext = { file: string; line: number; lineEnd?: number }
 export type AgentMsg =
   | { id: number | string; role: 'user'; content: string; context?: FileContext }
   | { id: number | string; role: 'assistant'; content: string; citations: Citation[]; tools: string[]; error?: boolean; code?: string }
-export type ImageAttachment = { id: number; name: string; mimeType: string; dataUrl: string }
+export type ImageAttachment = { id: number; name: string; mimeType: string; dataUrl: string; objectUrl?: string }
+
+export function disposeImageAttachments(images: readonly ImageAttachment[]): void {
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return
+  for (const img of images) {
+    if (img.objectUrl?.startsWith('blob:')) {
+      try { URL.revokeObjectURL(img.objectUrl) } catch { /* bỏ qua lỗi môi trường test */ }
+    }
+    if (img.dataUrl?.startsWith('blob:')) {
+      try { URL.revokeObjectURL(img.dataUrl) } catch { /* bỏ qua lỗi môi trường test */ }
+    }
+  }
+}
 export type ComposerDraft = { text: string; context?: FileContext; attachments: AgentContextItem[]; images: ImageAttachment[] }
 export type QueuedPrompt = ComposerDraft & { id: number; target: AiConsentTarget; model: string; sessionId: string | null }
 

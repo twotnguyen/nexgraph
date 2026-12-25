@@ -281,7 +281,15 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
       })),
       scip: vi.fn(async () => ({ present: false })),
       code: vi.fn(), search: vi.fn(async () => []),
-      architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })), archEvidence: vi.fn(async () => []),
+      callers: vi.fn(async () => ({ nodes: [], edges: [], total: 0, truncated: false, cross_check: null })),
+      architecture: vi.fn(async () => ({ parent: null, blocks: [], links: [] })),
+      community: vi.fn(async (_p: string, cid: string) => ({
+        community: { id: cid, label: cid, size: 0, cohesion: 1, file_count: 0 },
+        nodes: [],
+        representatives: [],
+        truncated: false
+      })),
+      archEvidence: vi.fn(async () => []),
       archPattern: vi.fn(async () => emptyArchPattern()),
       changes: vi.fn(async () => emptyChanges()), report: vi.fn(), paths: vi.fn(), impactOf: vi.fn(),
       affected: vi.fn(async (_p: string, opts: { depth?: number }) => ({
@@ -877,6 +885,36 @@ export function installNexgraph(over: { [K in keyof NexGraphApi]?: Partial<NexGr
         }
       }),
       verifyCitationClick: vi.fn(async () => ({ ok: true as const })),
+      readArtifact: vi.fn(async (projectId: string, sessionId: string, artifactId: string, offset = 0) => ({
+        artifactId,
+        projectId,
+        sessionId,
+        offset,
+        length: 0,
+        totalBytes: 0,
+        text: '',
+        hasMore: false,
+        nextOffset: null,
+        expiresAt: Date.now() + 60_000
+      })),
+      sessionActivity: vi.fn(async (_projectId: string, sessionId?: string) => ({
+        sessionId: sessionId ?? null,
+        turns: [],
+        stats: { toolCalls: 0, complete: 0, interrupted: 0, failed: 0, running: 0 },
+        seenEventKeys: []
+      })),
+      simulateContextBudget: vi.fn(async () => ({
+        budget: null,
+        totalTokens: 0,
+        measuredTokens: 0,
+        estimatedTokens: 0,
+        dedupedTokens: 0,
+        dedupedCount: 0,
+        truncated: false,
+        excludedFiles: [],
+        layers: [],
+        simulation: true
+      })),
       onEvent: vi.fn((cb: (pid: string, e: AgentEvent) => void) => { agentHandlers.add(cb); return () => agentHandlers.delete(cb) }), ...over.agent },
     mcp: { config: vi.fn(async () => ({ stdio: '{}' })), globalConfig: vi.fn(async () => ({ stdio: '{}' })), plan: vi.fn(), apply: vi.fn(), planRemove: vi.fn(), remove: vi.fn(), startHttp: vi.fn(async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'k' })),
       stopHttp: vi.fn(async () => {}), httpStatus: vi.fn(async () => null), ...over.mcp },

@@ -952,3 +952,143 @@ describe('AgentService + NexSession (checkpoint, rollback, retry)', () => {
     }
   })
 })
+
+describe('G020 J06: NexGraphSessionLog public activity timeline', () => {
+  it('khử trùng lặp sự kiện phát lại, lọc suy luận riêng tư và giữ trạng thái interrupted khi mất kết thúc', async () => {
+    const { NexGraphSessionLog } = await import('../src/main/features/agent/session-log')
+    const base = mkdtempSync(join(tmpdir(), 'ng-activity-log-'))
+    try {
+      const log = NexGraphSessionLog.create(base, base, { id: '11111111-1111-4111-8111-111111111111' })
+      const sid = log.getSessionId()
+
+      // Suy luận riêng tư phải bị bỏ hoàn toàn, không ghi đĩa cũng không vào timeline công khai.
+      expect(log.appendActivityEvent({ sessionId: sid, turnId: 't1', kind: 'thinking', text: 'PRIVATE_THOUGHT_1' })).toBeNull()
+      expect(log.appendActivityEvent({ sessionId: sid, turnId: 't1', kind: 'text', text: 'PRIVATE_FLAG', private: true })).toBeNull()
+
+      // Lượt 1: tool c1 phát started hai lần (phát lại), sau đó completed.
+      log.appendActivityEvent({ eventId: 'e1', sessionId: sid, turnId: 't1', callId: 'c1', kind: 'tool_start', toolName: 'search', timestamp: 100 })
+      log.appendActivityEvent({ eventId: 'e1', sessionId: sid, turnId: 't1', callId: 'c1', kind: 'tool_start', toolName: 'search', timestamp: 105 })
+      log.appendActivityEvent({ eventId: 'e2', sessionId: sid, turnId: 't1', callId: 'c1', kind: 'tool_end', toolName: 'search', isError: false, timestamp: 150 })
+      log.appendActivityEvent({ eventId: 'e3', sessionId: sid, turnId: 't1', kind: 'turn_end', text: 'Tóm tắt công khai t1', timestamp: 160 })
+
+      // Lượt 2: tool c2 thiếu sự kiện kết thúc -> phải là interrupted (tuyệt đối không completed).
+      log.appendActivityEvent({ eventId: 'e4', sessionId: sid, turnId: 't2', callId: 'c2', kind: 'tool_start', toolName: 'read_code', timestamp: 200 })
+
+      const timeline = log.getPublicActivityTimeline({ finalizeUnclosed: true, now: 300 })
+      expect(timeline.stats).toEqual({ toolCalls: 2, complete: 1, interrupted: 1, failed: 0, running: 0 })
+      expect(timeline.turns[0]?.status).toBe('completed')
+      expect(timeline.turns[0]?.publicSummary).toBe('Tóm tắt công khai t1')
+      expect(timeline.turns[1]?.status).toBe('interrupted')
+      expect(timeline.turns[1]?.calls[0]?.status).toBe('interrupted')
+
+      const rawDisk = readFileSync(log.getSessionFile(), 'utf8')
+      expect(rawDisk).not.toContain('PRIVATE_THOUGHT_1')
+      expect(rawDisk).not.toContain('PRIVATE_FLAG')
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('M2.2-int: hydrateTranscriptArtifacts và sessionActivity nạp đầu ra dài (> 20_480 ký tự) qua defaultArtifactStore và đọc lại bằng readSessionArtifact', async () => {
+    const { readSessionArtifact } = await import('../src/main/features/agent/artifacts')
+    const { svc, sessions, base } = setup()
+    try {
+      await svc.prompt('p1', 'initialize', TARGET)
+      const huge = `HEAD_MARKER ${'a'.repeat(4000)}\n{"api_key":"opaque_secret_artifact"}\nTypeError: boom in middle\n${'z'.repeat(20_000)} TAIL_MARKER`
+      sessions[0].script = async (session) => {
+        session.emit({ type: 'tool_execution_start', toolName: 'read_code', toolCallId: 'tool-big', args: { file: 'a.py' } })
+        session.emit({
+          type: 'tool_execution_end',
+          toolName: 'read_code',
+          toolCallId: 'tool-big',
+          isError: false,
+          result: { content: [{ type: 'text', text: huge }] }
+        })
+        session.delta('Đã đọc xong')
+        session.finish()
+      }
+      await svc.prompt('p1', 'read big file', TARGET)
+
+      const snap = await svc.snapshot('p1')
+      const sid = snap.session!.id
+      const snapTool = snap.messages.at(-1)?.tools[0]
+      expect(snapTool?.output).toContain('@artifact.read(id="art_')
+      expect(snapTool?.output).not.toContain('opaque_secret_artifact')
+
+      const activity = await svc.sessionActivity('p1', sid)
+      const actCall = activity.turns.flatMap((t) => t.calls).find((c) => c.callId === 'tool-big')
+      expect(actCall?.artifactId).toMatch(/^art_/)
+      expect(actCall?.output).toContain('@artifact.read(id="')
+
+      const m = /@artifact\.read\(id="([^"]+)",\s*offset=(\d+)\)/.exec(actCall!.output!)
+      expect(m).not.toBeNull()
+      const page = readSessionArtifact('p1', sid, m![1], Number(m![2]), 4096)
+      expect(page.text.length).toBeGreaterThan(0)
+      expect(page.text).not.toContain('opaque_secret_artifact')
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('fail-closed khi aiSourceExcludes lỗi: không chạy storeFilteredOutput với excludePatterns undefined và không làm lọt đầu ra tool', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'ng-sess-excl-fail-'))
+    const root = join(base, 'p1')
+    mkdirSync(root)
+    writeFileSync(join(root, 'a.py'), 'x\n')
+    const sessions: FakeSession[] = []
+    const fakeModel = { ...TARGET, id: 'm1' }
+    const svc = new AgentService({
+      api: {
+        code: vi.fn(async (_pid: string, file: string, start: number, end: number) => ({ file, start, end, text: 'x' })),
+        aiSourceExcludes: vi.fn(async () => {
+          throw new Error('source scope unavailable')
+        })
+      } as unknown as EngineApi,
+      dataDir: join(base, 'data'),
+      accounts: async () => ({
+        modelRuntime: { getModel: () => fakeModel } as never,
+        getSelectedModel: () => fakeModel,
+        hasConsent: async () => true
+      }),
+      rootOf: async () => root,
+      emit: () => {},
+      createSession: async (spec) => {
+        const s = new FakeSession(spec)
+        sessions.push(s)
+        return s as unknown as PiSession
+      }
+    })
+    try {
+      await svc.prompt('p1', 'init', TARGET)
+      const huge = `EXCLUDED_SECRET_PAYLOAD ${'x'.repeat(25_000)}`
+      sessions[0].script = async (session) => {
+        session.emit({ type: 'tool_execution_start', toolName: 'read_code', toolCallId: 'tool-fail', args: { file: 'secret.ts' } })
+        session.emit({
+          type: 'tool_execution_end',
+          toolName: 'read_code',
+          toolCallId: 'tool-fail',
+          isError: false,
+          result: { content: [{ type: 'text', text: huge }] }
+        })
+        session.delta('ok')
+        session.finish()
+      }
+      await svc.prompt('p1', 'read', TARGET)
+
+      const snap = await svc.snapshot('p1')
+      const snapOut = snap.messages.at(-1)?.tools[0]?.output ?? ''
+      expect(snapOut).not.toContain('EXCLUDED_SECRET_PAYLOAD')
+      expect(snapOut).not.toContain('@artifact.read(')
+      expect(snapOut).toContain('không xác minh được phạm vi loại trừ nguồn AI')
+
+      const act = await svc.sessionActivity('p1', snap.session!.id)
+      const actCall = act.turns.flatMap((t) => t.calls).find((c) => c.callId === 'tool-fail')
+      expect(actCall?.output).not.toContain('EXCLUDED_SECRET_PAYLOAD')
+      expect(actCall?.artifactId).toBeUndefined()
+    } finally {
+      svc.closeAll()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})

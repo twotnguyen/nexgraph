@@ -6,7 +6,9 @@ from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
 
-from nexgraph_engine.core.text.fusion import rrf
+from typing import Any
+
+from nexgraph_engine.core.text.fusion import compound_match_boost, hub_bias_penalty, rrf_explain
 from nexgraph_engine.analysis.policy import SourcePolicy
 from nexgraph_engine.analysis.semantic_search.catalog import DEFAULT_MODEL, EmbeddingModelDef, find_model, model_dir_for, model_status, models_root
 from nexgraph_engine.analysis.semantic_search.encoder import Encoder, get_encoder
@@ -165,10 +167,103 @@ def semantic_hits_weighted(
     return out, weight
 
 
-def merge_hybrid(keyword: list[tuple[Node, float]], vector: list[tuple[Node, float]], weight: float, limit: int) -> list[tuple[Node, float]]:
-    """Hợp nhất FTS5 và vector bằng RRF; thứ tự tất định, trọng số vector lấy từ cấu hình dự án."""
+def merge_hybrid_explain(
+    keyword: list[tuple[Node, float]],
+    vector: list[tuple[Node, float]],
+    weight: float,
+    limit: int,
+    *,
+    k: int = 60,
+    degrees: dict[str, int] | None = None,
+    query: str = "",
+) -> list[dict[str, Any]]:
+    """Hợp nhất FTS5 và vector bằng RRF, giữ đầy đủ thứ hạng từng nguồn, đóng góp, lý do và hoà điểm."""
     nodes: dict[str, Node] = {node.id: node for node, _ in keyword}
     nodes.update({node.id: node for node, _ in vector})
-    merged = rrf({"search": [node.id for node, _ in keyword], "vector": [node.id for node, _ in vector]},
-                 {"search": 1.0, "vector": weight})
-    return [(nodes[nid], round(score, 6)) for nid, score, _reasons in merged if nid in nodes][:limit]
+    kw_scores = {node.id: float(score) for node, score in keyword}
+    vec_scores = {node.id: float(score) for node, score in vector}
+
+    lists: dict[str, list[str]] = {}
+    weights: dict[str, float] = {}
+    if keyword:
+        lists["search"] = [node.id for node, _ in keyword]
+        weights["search"] = 1.0
+    if vector:
+        lists["vector"] = [node.id for node, _ in vector]
+        weights["vector"] = float(weight)
+
+    merged = rrf_explain(lists, weights, k=k)
+    explained: list[dict[str, Any]] = []
+    for row in merged:
+        nid = row["id"]
+        node = nodes.get(nid)
+        if node is None:
+            continue
+        base_score = float(row["rrf_score"])
+        boost_raw, boost_reasons = (
+            compound_match_boost(query, node.label, node.qualified_name)
+            if query
+            else (0.0, [])
+        )
+        compound_boost = round(boost_raw / (k + 1), 6) if boost_raw > 0.0 else 0.0
+        deg = int((degrees or {}).get(nid, 0))
+        pre_hub = base_score + compound_boost
+        final_score, hub_pen = hub_bias_penalty(pre_hub, deg)
+
+        reasons = list(row["reasons"])
+        for r in boost_reasons:
+            if r not in reasons:
+                reasons.append(r)
+        if hub_pen > 0.0:
+            reasons.append("hub_penalty")
+
+        source_scores: dict[str, float] = {}
+        if nid in kw_scores:
+            source_scores["search"] = round(kw_scores[nid], 6)
+        if nid in vec_scores:
+            source_scores["vector"] = round(vec_scores[nid], 6)
+
+        explained.append({
+            "node": node,
+            "score": final_score,
+            "rrf_score": row["rrf_score"],
+            "reasons": reasons,
+            "ranks": row["ranks"],
+            "contributions": row["contributions"],
+            "weights": weights,
+            "k": k,
+            "source_scores": source_scores,
+            "compound_boost": compound_boost,
+            "compound_reasons": boost_reasons,
+            "hub_degree": deg,
+            "hub_penalty": hub_pen,
+            "tie_breaker": row["tie_breaker"],
+            "vector_enabled": bool(vector),
+        })
+
+    explained.sort(key=lambda item: (-item["score"], item["node"].id))
+    return explained[:limit]
+
+
+def merge_hybrid(
+    keyword: list[tuple[Node, float]],
+    vector: list[tuple[Node, float]],
+    weight: float,
+    limit: int,
+    *,
+    explain: bool = False,
+    degrees: dict[str, int] | None = None,
+    query: str = "",
+) -> list[tuple[Node, float]] | list[dict[str, Any]]:
+    """Hợp nhất FTS5 và vector bằng RRF; giữ thứ tự tất định và không làm rơi lý do khi `explain=True`."""
+    explained = merge_hybrid_explain(
+        keyword,
+        vector,
+        weight,
+        limit,
+        degrees=degrees,
+        query=query,
+    )
+    if explain:
+        return explained
+    return [(item["node"], round(float(item["score"]), 6)) for item in explained]

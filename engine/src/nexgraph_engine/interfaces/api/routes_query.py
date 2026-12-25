@@ -1,9 +1,10 @@
+import json
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
-from nexgraph_engine.analysis.impact.analyze import tests_for_with_fallback
+from nexgraph_engine.analysis.impact.analyze import impact_for_anchor, tests_for_with_fallback
 from nexgraph_engine.analysis.query.project_files import read_source_text
 from nexgraph_engine.interfaces.api.errors import ApiError
 from nexgraph_engine.interfaces.api.routes_graph import for_model, model_payload, open_store
@@ -37,12 +38,20 @@ class ContextBody(BaseModel):
     session_id: str | None = None
     include_blast_radius: bool = False
     use_rwr: bool = True
-    mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
+    mode: Literal["keyword", "semantic", "hybrid", "entity", "topic", "text"] = "keyword"
+    group_by: Literal["flow", "community"] | None = None
     ui_anchors: list[dict[str, Any]] | None = None
     sections: list[str] | str | None = None
     excerpts: list[dict[str, Any]] | None = None
     offset: int = Field(0, ge=0)
     byte_budget: int | None = Field(None, ge=100, le=1_000_000)
+    explain: bool = False
+    exclude: list[str] | str | None = None
+    token_budget: int | None = Field(None, ge=1, le=100_000)
+    measured_tokens: dict[str, int] | None = None
+    selection_items: list[dict[str, Any]] | None = None
+    history_tokens: int | None = Field(None, ge=0)
+    tool_output_tokens: int | None = Field(None, ge=0)
 
 
 class ExploreBody(BaseModel):
@@ -51,7 +60,8 @@ class ExploreBody(BaseModel):
     session_id: str | None = None
     include_blast_radius: bool = False
     format: Literal["json", "markdown"] = "markdown"
-    mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
+    mode: Literal["keyword", "semantic", "hybrid", "entity", "topic", "text"] = "keyword"
+    group_by: Literal["flow", "community"] | None = None
     ui_anchors: list[dict[str, Any]] | None = None
 
 
@@ -76,6 +86,17 @@ class AstSearchBody(BaseModel):
     lang: str | None = None
     limit: int = Field(200, ge=1, le=1000)
     timeout_s: float = Field(5.0, ge=0.0, le=30.0)
+    captures: bool = False
+    context: int = Field(0, ge=0, le=20)
+    exclude_pattern: str | None = Field(None, max_length=2000)
+
+
+class ImpactBody(BaseModel):
+    node: str | None = None
+    include_http: bool = True
+    incompatible_calls: bool = False
+    anchor: str | dict[str, Any] | None = None
+    diff_scope: str | dict[str, Any] | None = None
 
 
 @router.get("/ai/source-scope")
@@ -97,32 +118,99 @@ def paths(project_id: str, request: Request, body: PathsBody) -> dict:
             raise ApiError(404, "unknown_node", f"Không có nút {exc.args[0]}") from exc
 
 
+def _parse_json_or_str(raw: str | None) -> str | dict[str, Any] | None:
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return raw
+
+
+def _run_impact(
+    project_id: str,
+    request: Request,
+    *,
+    node: str | None,
+    include_http: bool,
+    incompatible_calls: bool,
+    anchor: str | dict[str, Any] | None,
+    diff_scope: str | dict[str, Any] | None,
+) -> dict:
+    with open_store(request, project_id) as (store, info):
+        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
+        if anchor is None and diff_scope is None:
+            if not node:
+                raise ApiError(400, "bad_param", "Cần tham số node hoặc anchor")
+            try:
+                return model_payload(
+                    request,
+                    store,
+                    info,
+                    impact_of(
+                        store,
+                        node,
+                        include_http=include_http,
+                        incompatible_calls=incompatible_calls,
+                        root=info.path,
+                        source=source,
+                    ),
+                )
+            except KeyError as exc:
+                raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
+        parsed_anchor = _parse_json_or_str(anchor) if isinstance(anchor, str) else anchor
+        parsed_scope = _parse_json_or_str(diff_scope) if isinstance(diff_scope, str) else diff_scope
+        payload = impact_for_anchor(
+            store,
+            anchor=parsed_anchor,
+            diff_scope=parsed_scope,
+            node_id=node,
+            include_http=include_http,
+            incompatible_calls=incompatible_calls,
+            root=info.path,
+            db_path=info.graph_db,
+            source=source,
+        )
+        return model_payload(request, store, info, payload)
+
+
 @router.get("/impact")
 def impact(
     project_id: str,
     request: Request,
-    node: str = Query(...),
+    node: str | None = Query(None),
     include_http: bool = Query(True),
     incompatible_calls: bool = Query(False),
+    anchor: str | None = Query(None),
+    diff_scope: str | None = Query(None),
 ) -> dict:
-    with open_store(request, project_id) as (store, info):
-        source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
-        try:
-            return model_payload(
-                request,
-                store,
-                info,
-                impact_of(
-                    store,
-                    node,
-                    include_http=include_http,
-                    incompatible_calls=incompatible_calls,
-                    root=info.path,
-                    source=source,
-                ),
-            )
-        except KeyError as exc:
-            raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
+    return _run_impact(
+        project_id,
+        request,
+        node=node,
+        include_http=include_http,
+        incompatible_calls=incompatible_calls,
+        anchor=anchor,
+        diff_scope=diff_scope,
+    )
+
+
+@router.post("/impact")
+def impact_post(project_id: str, request: Request, body: ImpactBody) -> dict:
+    return _run_impact(
+        project_id,
+        request,
+        node=body.node,
+        include_http=body.include_http,
+        incompatible_calls=body.incompatible_calls,
+        anchor=body.anchor,
+        diff_scope=body.diff_scope,
+    )
 
 
 @router.post("/ask")
@@ -139,7 +227,18 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         try:
-            if body.excerpts is not None or body.sections is not None:
+            use_build_context = (
+                body.excerpts is not None
+                or body.sections is not None
+                or body.explain
+                or body.exclude is not None
+                or body.token_budget is not None
+                or body.measured_tokens is not None
+                or body.selection_items is not None
+                or body.history_tokens is not None
+                or body.tool_output_tokens is not None
+            )
+            if use_build_context:
                 result = build_context(
                     store,
                     info.path,
@@ -154,6 +253,13 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                     excerpts=body.excerpts,
                     offset=body.offset,
                     byte_budget=body.byte_budget,
+                    explain=body.explain,
+                    exclude=body.exclude,
+                    token_budget=body.token_budget,
+                    measured_tokens=body.measured_tokens,
+                    selection_items=body.selection_items,
+                    history_tokens=body.history_tokens,
+                    tool_output_tokens=body.tool_output_tokens,
                 )
                 return model_payload(request, store, info, result)
             result = explore(
@@ -169,6 +275,7 @@ def context(project_id: str, request: Request, body: ContextBody) -> dict:
                 mode=body.mode,
                 data_dir=request.app.state.services.data_dir,
                 ui_anchors=body.ui_anchors,
+                group_by=body.group_by,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
@@ -200,6 +307,7 @@ def explore_route(project_id: str, request: Request, body: ExploreBody) -> dict:
                 mode=body.mode,
                 data_dir=request.app.state.services.data_dir,
                 ui_anchors=body.ui_anchors,
+                group_by=body.group_by,
             )
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
@@ -296,8 +404,19 @@ def search_ast(project_id: str, request: Request, body: AstSearchBody) -> dict:
     with open_store(request, project_id) as (store, info):
         source = SourcePolicy(info.path, store.last_exclude()) if for_model(request) else None
         try:
-            return ast_search(store, info.path, body.pattern, lang=body.lang, limit=body.limit,
-                              timeout_s=body.timeout_s, source=source)
+            payload = ast_search(
+                store,
+                info.path,
+                body.pattern,
+                lang=body.lang,
+                limit=body.limit,
+                timeout_s=body.timeout_s,
+                source=source,
+                captures=body.captures,
+                context=body.context,
+                exclude_pattern=body.exclude_pattern,
+            )
+            return model_payload(request, store, info, payload)
         except ValueError as exc:
             raise ApiError(400, "bad_param", str(exc)) from exc
         except RuntimeError as exc:
@@ -329,6 +448,7 @@ def get_tests_for(
     project_id: str,
     request: Request,
     node_id: str = Query(..., min_length=1, max_length=1024),
+    include_paths: bool = Query(False),
 ) -> dict:
     """Tra cứu test cho một `node_id`: ưu tiên cạnh `TESTED_BY`, fallback tìm chữ trong `*spec*`/`*test*`."""
     with open_store(request, project_id) as (store, info):
@@ -342,5 +462,6 @@ def get_tests_for(
             node_id,
             source=source,
             text_reader=read_source_text,
+            include_paths=include_paths,
         )
         return model.filter(payload) if model is not None else payload

@@ -86,3 +86,31 @@ def test_arch_routes_need_token_and_host(indexed):
     for u in (f"/v1/projects/{pid}/architecture", f"/v1/projects/{pid}/architecture/evidence?from=a&to=b"):
         assert api.client.get(u).status_code == 401
         assert api.client.get(u, headers={**api.headers, "Host": "evil.com"}).status_code == 403
+
+
+def test_m22_architecture_views_and_community_routes(indexed):
+    api, pid = indexed
+    logic = api.get(f"/v1/projects/{pid}/architecture", params={"view": "logic"})
+    assert logic.status_code == 200
+    assert logic.json().get("view") == "logic"
+
+    bad_view = api.get(f"/v1/projects/{pid}/architecture", params={"view": "invalid_view"})
+    assert bad_view.status_code == 400
+
+    map_res = api.get(f"/v1/projects/{pid}/map")
+    assert map_res.status_code == 200
+    comm_labels = map_res.json().get("community_labels") or {}
+    if not comm_labels:
+        recluster = api.post(f"/v1/projects/{pid}/communities")
+        assert recluster.status_code == 200
+        comm_labels = api.get(f"/v1/projects/{pid}/map").json().get("community_labels") or {}
+    assert comm_labels
+    cid = next(iter(sorted(comm_labels, key=int)))
+
+    comm_res = api.get(f"/v1/projects/{pid}/communities/{cid}", params={"include_boundary": "true"})
+    assert comm_res.status_code == 200
+    body = comm_res.json()
+    assert body["community"]["id"] == f"com:{cid}"
+    assert body["nodes"]
+    assert "representatives" in body
+    assert "boundary" in body

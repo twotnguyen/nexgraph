@@ -148,10 +148,12 @@ def test_job_manager_ch06_forwards_force_workers_and_whisper_model(api, tmp_path
     import nexgraph_engine.pipeline.job as job_mod
 
     def fake_run_index_pipeline(store, path, *, exclude=None, on_event, cancel, out_dir=None,
-                                stage_out=None, force=False, workers=None, whisper_model=None):
+                                stage_out=None, force=False, workers=None, whisper_model=None,
+                                include_globs=None):
         captured["force"] = force
         captured["workers"] = workers
         captured["whisper_model"] = whisper_model
+        captured["include_globs"] = include_globs
         from nexgraph_engine.pipeline.legacy_indexer import ProgressEvent
         on_event(ProgressEvent("done", 1, 1))
         return {
@@ -178,7 +180,7 @@ def test_job_manager_ch06_forwards_force_workers_and_whisper_model(api, tmp_path
             break
         time.sleep(0.02)
     assert job["state"] == "done", job
-    assert captured == {"force": True, "workers": 4, "whisper_model": "small"}
+    assert captured == {"force": True, "workers": 4, "whisper_model": "small", "include_globs": None}
 
 
 def test_index_route_rejects_arbitrary_whisper_model_paths(api, tmp_path: Path):

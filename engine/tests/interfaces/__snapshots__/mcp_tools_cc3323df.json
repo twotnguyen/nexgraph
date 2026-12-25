@@ -11,7 +11,7 @@
       "tools": [
         {
           "name": "nexgraph_explore",
-          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
           "required": [
             "query"
           ],
@@ -64,7 +64,10 @@
                 "enum": [
                   "keyword",
                   "semantic",
-                  "hybrid"
+                  "hybrid",
+                  "entity",
+                  "topic",
+                  "text"
                 ],
                 "title": "Mode",
                 "type": "string"
@@ -84,6 +87,22 @@
                 ],
                 "default": null,
                 "title": "Ui Anchors"
+              },
+              "group_by": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "flow",
+                      "community"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Group By"
               }
             },
             "required": [
@@ -116,7 +135,7 @@
         },
         {
           "name": "search",
-          "description": "Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind.",
+          "description": "Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind; `explain=True` kèm giải thích đóng góp RRF và trạng thái vector.",
           "required": [
             "query"
           ],
@@ -162,6 +181,11 @@
                 ],
                 "title": "Mode",
                 "type": "string"
+              },
+              "explain": {
+                "default": false,
+                "title": "Explain",
+                "type": "boolean"
               }
             },
             "required": [
@@ -323,7 +347,7 @@
         },
         {
           "name": "ast_search",
-          "description": "Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000). Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
+          "description": "Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,\n        `context` (số dòng xung quanh) và `exclude_pattern`. Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
           "required": [
             "pattern"
           ],
@@ -356,6 +380,28 @@
                 "default": 100,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "captures": {
+                "default": false,
+                "title": "Captures",
+                "type": "boolean"
+              },
+              "context": {
+                "default": 0,
+                "title": "Context",
+                "type": "integer"
+              },
+              "exclude_pattern": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Pattern"
               }
             },
             "required": [
@@ -368,7 +414,7 @@
         },
         {
           "name": "get_context",
-          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.\n        Hỗ trợ `sections=\"excerpts\"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc.",
+          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.\n        Hỗ trợ `sections=\"excerpts\"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc;\n        và `explain=True`, `exclude`, `token_budget` để phân rã 8 lớp ngân sách ngữ cảnh và mô phỏng loại trừ nguồn.",
           "required": [],
           "annotations": {
             "title": null,
@@ -443,6 +489,41 @@
                 ],
                 "default": null,
                 "title": "Byte Budget"
+              },
+              "explain": {
+                "default": false,
+                "title": "Explain",
+                "type": "boolean"
+              },
+              "exclude": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
               }
             },
             "title": "get_contextArguments",
@@ -786,7 +867,7 @@
         },
         {
           "name": "get_neighbors",
-          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `cursor`: con trỏ phân trang (`\"off:<n>\"`)\n        báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).\n        `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -907,6 +988,18 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cursor"
               }
             },
             "title": "get_neighborsArguments",
@@ -936,7 +1029,7 @@
         },
         {
           "name": "get_callers",
-          "description": "Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3.",
+          "description": "Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3.\n        Đặt `cross_check=True` để đối chiếu thêm grep/bí danh/tham chiếu chưa phân giải (tách riêng comment/chuỗi và chỉ hiện tên key cấu hình được phép).",
           "required": [
             "node_id"
           ],
@@ -962,6 +1055,11 @@
                 "default": 200,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "cross_check": {
+                "default": false,
+                "title": "Cross Check",
+                "type": "boolean"
               }
             },
             "required": [
@@ -974,7 +1072,7 @@
         },
         {
           "name": "tests_for",
-          "description": "Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước).",
+          "description": "Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước).\n        Đặt `include_paths=True` để kèm phân loại bằng chứng (`direct`, `via_caller`, `import_only`, `text_match`), chuỗi cạnh, đường phụ và độ phủ chỉ mục test.",
           "required": [
             "node_id"
           ],
@@ -990,6 +1088,11 @@
               "node_id": {
                 "title": "Node Id",
                 "type": "string"
+              },
+              "include_paths": {
+                "default": false,
+                "title": "Include Paths",
+                "type": "boolean"
               }
             },
             "required": [
@@ -1001,12 +1104,20 @@
           "outputSchema": {
             "properties": {
               "result": {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "title": "Result",
-                "type": "array"
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
               }
             },
             "required": [
@@ -1018,7 +1129,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Khi `view=\"features\"`, trả danh sách `feature_groups` + `evidence` đã lọc qua `SourcePolicy`.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus` (giữ `canonical_id` và `ungrouped_overview`)\n        hoặc `view=\"features\"` (danh sách `feature_groups` + `evidence`) đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1045,10 +1156,27 @@
                 "default": "blocks",
                 "enum": [
                   "blocks",
-                  "features"
+                  "features",
+                  "folder",
+                  "logic",
+                  "capability",
+                  "swimlane",
+                  "c4"
                 ],
                 "title": "View",
                 "type": "string"
+              },
+              "focus": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Focus"
               }
             },
             "title": "get_architectureArguments",
@@ -1171,7 +1299,7 @@
         },
         {
           "name": "get_impact",
-          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:\n        vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
           "required": [],
           "annotations": {
             "title": null,
@@ -1215,6 +1343,30 @@
                 ],
                 "default": null,
                 "title": "Token Budget"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Anchor"
+              },
+              "diff_scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Diff Scope"
               }
             },
             "title": "get_impactArguments",
@@ -1654,7 +1806,7 @@
         },
         {
           "name": "get_community",
-          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Chưa có `.nexgraph/graph.json` → JSON của\n        NexGraph (khối kiến trúc mức tệp; `limit` là số nút tối đa).\n        ",
+          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` để bỏ qua `vendor_text`\n        và trả kèm ranh giới liên cụm (`boundary`) + nút đại diện đã lọc qua `SourcePolicy`.\n        ",
           "required": [
             "community_id"
           ],
@@ -1699,6 +1851,11 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "include_boundary": {
+                "default": false,
+                "title": "Include Boundary",
+                "type": "boolean"
               }
             },
             "required": [
@@ -2588,7 +2745,7 @@
       "tools": [
         {
           "name": "nexgraph_explore",
-          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
           "required": [
             "query"
           ],
@@ -2641,7 +2798,10 @@
                 "enum": [
                   "keyword",
                   "semantic",
-                  "hybrid"
+                  "hybrid",
+                  "entity",
+                  "topic",
+                  "text"
                 ],
                 "title": "Mode",
                 "type": "string"
@@ -2661,6 +2821,22 @@
                 ],
                 "default": null,
                 "title": "Ui Anchors"
+              },
+              "group_by": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "flow",
+                      "community"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Group By"
               }
             },
             "required": [
@@ -2693,7 +2869,7 @@
         },
         {
           "name": "search",
-          "description": "Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind.",
+          "description": "Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind; `explain=True` kèm giải thích đóng góp RRF và trạng thái vector.",
           "required": [
             "query"
           ],
@@ -2739,6 +2915,11 @@
                 ],
                 "title": "Mode",
                 "type": "string"
+              },
+              "explain": {
+                "default": false,
+                "title": "Explain",
+                "type": "boolean"
               }
             },
             "required": [
@@ -2900,7 +3081,7 @@
         },
         {
           "name": "ast_search",
-          "description": "Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000). Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
+          "description": "Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).\n\n        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,\n        `context` (số dòng xung quanh) và `exclude_pattern`. Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.\n        ",
           "required": [
             "pattern"
           ],
@@ -2933,6 +3114,28 @@
                 "default": 100,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "captures": {
+                "default": false,
+                "title": "Captures",
+                "type": "boolean"
+              },
+              "context": {
+                "default": 0,
+                "title": "Context",
+                "type": "integer"
+              },
+              "exclude_pattern": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude Pattern"
               }
             },
             "required": [
@@ -2945,7 +3148,7 @@
         },
         {
           "name": "get_context",
-          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.\n        Hỗ trợ `sections=\"excerpts\"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc.",
+          "description": "Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.\n        Hỗ trợ `sections=\"excerpts\"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc;\n        và `explain=True`, `exclude`, `token_budget` để phân rã 8 lớp ngân sách ngữ cảnh và mô phỏng loại trừ nguồn.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3020,6 +3223,41 @@
                 ],
                 "default": null,
                 "title": "Byte Budget"
+              },
+              "explain": {
+                "default": false,
+                "title": "Explain",
+                "type": "boolean"
+              },
+              "exclude": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude"
+              },
+              "token_budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Token Budget"
               }
             },
             "title": "get_contextArguments",
@@ -3238,7 +3476,7 @@
         },
         {
           "name": "get_neighbors",
-          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
+          "description": "Get all direct neighbors of a node with edge details.\n\n        `label`/`node_id`/`id`: nhãn hoặc id nút. `relation_filter`: lọc theo loại quan hệ;\n        `relations`: lọc theo tên quan hệ mở rộng (`\"implementations\"` để đối chiếu ứng viên triển khai\n        kèm arity/SCIP/DI/barrel và bỏ qua `vendor_text`). `cursor`: con trỏ phân trang (`\"off:<n>\"`)\n        báo kèm `next_cursor`, `has_more`, `hidden_count` (luôn bỏ qua `vendor_text`).\n        `token_budget`: ngân sách token đầu ra.\n        `types`/`direction`/`depth`/`limit` là tham số của NexGraph, hoạt động trên cả nhánh SQLite mặc định.\n        ",
           "required": [],
           "annotations": {
             "title": null,
@@ -3359,6 +3597,18 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cursor"
               }
             },
             "title": "get_neighborsArguments",
@@ -3388,7 +3638,7 @@
         },
         {
           "name": "get_callers",
-          "description": "Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3.",
+          "description": "Ai gọi nút này (cạnh CALLS chiều vào), depth 1–3.\n        Đặt `cross_check=True` để đối chiếu thêm grep/bí danh/tham chiếu chưa phân giải (tách riêng comment/chuỗi và chỉ hiện tên key cấu hình được phép).",
           "required": [
             "node_id"
           ],
@@ -3414,6 +3664,11 @@
                 "default": 200,
                 "title": "Limit",
                 "type": "integer"
+              },
+              "cross_check": {
+                "default": false,
+                "title": "Cross Check",
+                "type": "boolean"
               }
             },
             "required": [
@@ -3426,7 +3681,7 @@
         },
         {
           "name": "tests_for",
-          "description": "Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước).",
+          "description": "Test kiểm nút này: test gọi thẳng nút hoặc gọi một hàm gọi nó (tối đa 2 bước).\n        Đặt `include_paths=True` để kèm phân loại bằng chứng (`direct`, `via_caller`, `import_only`, `text_match`), chuỗi cạnh, đường phụ và độ phủ chỉ mục test.",
           "required": [
             "node_id"
           ],
@@ -3442,6 +3697,11 @@
               "node_id": {
                 "title": "Node Id",
                 "type": "string"
+              },
+              "include_paths": {
+                "default": false,
+                "title": "Include Paths",
+                "type": "boolean"
               }
             },
             "required": [
@@ -3453,12 +3713,20 @@
           "outputSchema": {
             "properties": {
               "result": {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "title": "Result",
-                "type": "array"
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  }
+                ],
+                "title": "Result"
               }
             },
             "required": [
@@ -3470,7 +3738,7 @@
         },
         {
           "name": "get_architecture",
-          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Khi `view=\"features\"`, trả danh sách `feature_groups` + `evidence` đã lọc qua `SourcePolicy`.",
+          "description": "Bản đồ kiến trúc: mặc định `view=\"blocks\"` (tối đa 12 khối và mũi tên đếm IMPORTS/CALLS; `parent` = id khối).\n        Hỗ trợ phép chiếu `folder`, `logic`, `capability`, `swimlane`, `c4` kèm `focus` (giữ `canonical_id` và `ungrouped_overview`)\n        hoặc `view=\"features\"` (danh sách `feature_groups` + `evidence`) đã lọc qua `SourcePolicy`.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3497,10 +3765,27 @@
                 "default": "blocks",
                 "enum": [
                   "blocks",
-                  "features"
+                  "features",
+                  "folder",
+                  "logic",
+                  "capability",
+                  "swimlane",
+                  "c4"
                 ],
                 "title": "View",
                 "type": "string"
+              },
+              "focus": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Focus"
               }
             },
             "title": "get_architectureArguments",
@@ -3623,7 +3908,7 @@
         },
         {
           "name": "get_impact",
-          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id`: vùng ảnh hưởng của riêng\n        tệp/symbol đó (ví dụ `lib/a.dart::A.run#method`, `lib/a.dart#file`) cùng test liên quan.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
+          "description": "Vùng ảnh hưởng. Không tham số: thay đổi chưa commit (hoặc so với lần lập chỉ mục nếu không có Git),\n        vùng ảnh hưởng, test liên quan và hàm đổi chưa có test. Có `node_id` hoặc `anchor` + `diff_scope`:\n        vùng ảnh hưởng của riêng tệp/symbol hoặc con trỏ diff (`file:line:left|right`) kèm test đã phân loại bằng chứng.\n        `include_http=True` (mặc định) lan truyền cả xuyên tuyến `HTTP_CALLS`/`HANDLES`.\n        `incompatible_calls=True` gắn thêm danh sách lời gọi trực tiếp không tương thích hoặc cần rà soát chữ ký.\n        `token_budget`: nếu vượt ngân sách ở phần cốt lõi (`changed` + `d=1` + `confirmed_break`), trả lỗi fail-closed.\n        Dựa trên đồ thị đã lập chỉ mục; không tự lập chỉ mục lại.",
           "required": [],
           "annotations": {
             "title": null,
@@ -3667,6 +3952,30 @@
                 ],
                 "default": null,
                 "title": "Token Budget"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Anchor"
+              },
+              "diff_scope": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Diff Scope"
               }
             },
             "title": "get_impactArguments",
@@ -4106,7 +4415,7 @@
         },
         {
           "name": "get_community",
-          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Chưa có `.nexgraph/graph.json` → JSON của\n        NexGraph (khối kiến trúc mức tệp; `limit` là số nút tối đa).\n        ",
+          "description": "Get all nodes in a community by community ID.\n\n        `community_id`: số nguyên (0-indexed theo kích thước); dạng cũ `com:<số>` vẫn nhận.\n        `token_budget`: ngân sách token đầu ra. Đặt `include_boundary=True` để bỏ qua `vendor_text`\n        và trả kèm ranh giới liên cụm (`boundary`) + nút đại diện đã lọc qua `SourcePolicy`.\n        ",
           "required": [
             "community_id"
           ],
@@ -4151,6 +4460,11 @@
                 ],
                 "default": null,
                 "title": "Project Path"
+              },
+              "include_boundary": {
+                "default": false,
+                "title": "Include Boundary",
+                "type": "boolean"
               }
             },
             "required": [
@@ -5191,7 +5505,7 @@
       "tools": [
         {
           "name": "nexgraph_explore",
-          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
+          "description": "Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).\n\n        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.\n        Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,\n        hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,\n        lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format=\"json\"` nếu cần JSON.\n        ",
           "required": [
             "query"
           ],
@@ -5244,7 +5558,10 @@
                 "enum": [
                   "keyword",
                   "semantic",
-                  "hybrid"
+                  "hybrid",
+                  "entity",
+                  "topic",
+                  "text"
                 ],
                 "title": "Mode",
                 "type": "string"
@@ -5264,6 +5581,22 @@
                 ],
                 "default": null,
                 "title": "Ui Anchors"
+              },
+              "group_by": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "flow",
+                      "community"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Group By"
               }
             },
             "required": [

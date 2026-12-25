@@ -219,3 +219,97 @@ def test_symbol_profile_anchor_file_only_enforces_source_policy(tmp_path, index_
     ok = resolve_symbol_profile(store, root, anchor={"file": "public.py"}, source=policy)
     assert ok["resolved"] is True
     assert ok["node"]["id"] == "public.py#file"
+
+
+def test_context_explain_layers_dedup_measured_vs_estimated_and_what_if_exclude(copy_fixture, index_project):
+    """G020 J04: phân rã 8 lớp, tách measured vs estimated, khử trùng lặp cùng phạm vi và mô phỏng exclude không đổi trạng thái."""
+    root = copy_fixture("flow_app")
+    store, _, _ = index_project(root)
+
+    # 1. Baseline có giải thích: tách rõ measured vs estimated, ẩn văn bản chỉ dẫn, đủ 8 lớp.
+    baseline = build_context(
+        store,
+        root,
+        "login password",
+        explain=True,
+        token_budget=4000,
+        history_tokens=150,
+        tool_output_tokens=90,
+        selection_items=[{"file": "service.py", "start": 4, "end": 7, "text": "def login_user(body):\n    return check_password(body)\n"}],
+    )
+    exp = baseline["explanation"]
+    assert exp["simulation"] is True
+    assert exp["hidden_instructions_redacted"] is True
+    assert [layer["layer"] for layer in exp["layers"]] == [
+        "instructions", "history", "selection", "symbols", "neighbors", "docs", "changes", "tool_outputs",
+    ]
+    by_layer = {layer["layer"]: layer for layer in exp["layers"]}
+    assert by_layer["instructions"]["hidden_instruction_redacted"] is True
+    assert by_layer["instructions"]["sources"] == []
+    assert by_layer["history"]["measured_tokens"] == 150
+    assert by_layer["history"]["estimated_tokens"] == 0
+    assert by_layer["history"]["measurement"] == "measured"
+    assert by_layer["tool_outputs"]["measured_tokens"] == 90
+    assert by_layer["tool_outputs"]["measurement"] == "measured"
+    # selection đã bao phủ service.py:4-7 -> login_user ở symbols được khử trùng lặp, không cộng đúp.
+    assert by_layer["selection"]["item_count"] == 1
+    assert exp["deduped_count"] >= 1 and exp["deduped_tokens"] > 0
+    assert exp["measured_tokens"] == 240
+    assert exp["estimated_tokens"] > 0
+    assert exp["total_tokens"] == exp["measured_tokens"] + exp["estimated_tokens"]
+
+    # 2. Mô phỏng loại trừ service.py -> tính lại ngân sách, không đụng đồ thị thật.
+    sim = build_context(store, root, "login password", explain=True, exclude=["service.py"], token_budget=4000)
+    assert all(it["code"]["file"] != "service.py" for it in sim["items"])
+    assert any(ex["file"] == "service.py" and ex["reason"] == "excluded_by_simulation" for ex in sim["explanation"]["excluded"])
+
+    # 3. Gọi lại không exclude -> service.py vẫn nguyên vẹn (mô phỏng không làm thay đổi trạng thái).
+    after = build_context(store, root, "login password", budget=4000)
+    assert any(it["code"]["file"] == "service.py" for it in after["items"])
+
+    with pytest.raises(ValueError, match="token_budget"):
+        build_context(store, root, "login", token_budget=0)
+
+
+def test_context_route_supports_entity_topic_and_text_modes(api, copy_fixture):
+    """M2.2-int: POST /context với mode entity|topic|text hoạt động bình thường cả khi bật explain/token_budget."""
+    root = copy_fixture("flow_app")
+    pid = api.open(root)["project_id"]
+    assert api.index(pid)["state"] == "done"
+
+    for mode in ("entity", "topic", "text"):
+        r_plain = api.post(f"/v1/projects/{pid}/context", json={"question": "login_user", "mode": mode, "format": "json"})
+        assert r_plain.status_code == 200, (mode, r_plain.text)
+        assert r_plain.json()["mode"] == mode
+
+        r_ctx = api.post(
+            f"/v1/projects/{pid}/context",
+            json={"question": "login_user", "mode": mode, "explain": True, "token_budget": 4000},
+        )
+        assert r_ctx.status_code == 200, (mode, r_ctx.text)
+        assert "explanation" in r_ctx.json()
+        assert r_ctx.json()["items"]
+
+
+def test_context_text_mode_propagates_real_grep_errors_and_ignores_protected_source(copy_fixture, index_project, monkeypatch):
+    """Silent Failure Re-Hunter #6: build_context(mode='text') chỉ bỏ qua protected_source, lỗi grep thật phải truyền lên."""
+    from nexgraph_engine.analysis.query import context as context_mod
+    from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
+    from nexgraph_engine.core.errors import ApiError
+
+    root = copy_fixture("flow_app")
+    store, _, _ = index_project(root)
+    policy = SourcePolicy(root, [])
+
+    monkeypatch.setattr(context_mod, "project_grep", lambda *_a, **_kw: (_ for _ in ()).throw(protected_source()))
+    pack_prot = build_context(store, root, "login_user", mode="text", source=policy)
+    assert pack_prot["items"] == []
+
+    monkeypatch.setattr(
+        context_mod,
+        "project_grep",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ApiError(400, "bad_param", "pattern quá dài")),
+    )
+    with pytest.raises(ApiError) as exc_info:
+        build_context(store, root, "login_user", mode="text", source=policy)
+    assert exc_info.value.code == "bad_param"

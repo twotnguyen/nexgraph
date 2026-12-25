@@ -5,10 +5,12 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
 
+from nexgraph_engine.analysis.arch.map import paginate_neighbors_result
 from nexgraph_engine.analysis.flows.twin import build_semantic_twin
 from nexgraph_engine.analysis.query.affected import parse_relation_filter
 from nexgraph_engine.analysis.query.context import resolve_symbol_profile
 from nexgraph_engine.analysis.query.contracts import (
+    callers_json,
     get_node_json,
     neighbors_json,
     node_json,
@@ -328,16 +330,35 @@ def implementations(
 
 
 @router.get("/neighbors")
-def neighbors(project_id: str, request: Request, node: str = Query(...), types: str | None = None,
-              relations: str | None = None,
-              direction: str = Query("both", pattern="^(in|out|both)$"), depth: int = Query(1, ge=1, le=3),
-              limit: int = Query(500, ge=1, le=2000)) -> dict:
+def neighbors(
+    project_id: str,
+    request: Request,
+    node: str = Query(...),
+    types: str | None = None,
+    relations: str | None = None,
+    direction: str = Query("both", pattern="^(in|out|both)$"),
+    depth: int = Query(1, ge=1, le=3),
+    limit: int = Query(500, ge=1, le=2000),
+    cursor: str | None = None,
+    cross_check: bool = Query(False),
+) -> dict:
     rel_items = [r.strip().lower() for r in relations.split(",") if r.strip()] if relations else []
     wanted = parse_edge_types(types.split(",")) if types else None
     with open_store(request, project_id) as (store, info):
         source = _model_source(request, store, info)
         if source is not None and not ModelGraph(store, info.path, source=source).allows_node(node):
             raise protected_source()
+        if cross_check:
+            payload = callers_json(
+                store,
+                info.path,
+                node,
+                depth=depth,
+                limit=limit,
+                cross_check=True,
+                source=source,
+            )
+            return model_payload(request, store, info, payload)
         if "implementations" in rel_items:
             try:
                 impl_payload = implementation_neighbors_payload(store, info.path, node, source=source)
@@ -345,6 +366,12 @@ def neighbors(project_id: str, request: Request, node: str = Query(...), types: 
                 raise ApiError(404, "unknown_node", f"Không có nút {node}") from exc
             except PermissionError as exc:
                 raise protected_source() from exc
+            if cursor is not None:
+                filtered_impl = model_payload(request, store, info, impl_payload)
+                try:
+                    return paginate_neighbors_result(filtered_impl, cursor=cursor, limit=limit)
+                except ValueError as exc:
+                    raise ApiError(400, "bad_param", str(exc)) from exc
             return model_payload(request, store, info, impl_payload)
         if rel_items:
             try:
@@ -356,16 +383,50 @@ def neighbors(project_id: str, request: Request, node: str = Query(...), types: 
                 found = store.get_node(node)
                 if found is None:
                     raise ApiError(404, "unknown_node", f"Không có nút {node}")
-                return model_payload(
-                    request,
-                    store,
-                    info,
-                    {"nodes": [node_json(found)], "edges": [], "truncated": False, "total": 1},
-                )
+                empty_hood = {"nodes": [node_json(found)], "edges": [], "truncated": False, "total": 1}
+                if cursor is not None:
+                    try:
+                        return paginate_neighbors_result(empty_hood, cursor=cursor, limit=limit)
+                    except ValueError as exc:
+                        raise ApiError(400, "bad_param", str(exc)) from exc
+                return model_payload(request, store, info, empty_hood)
+        fetch_limit = 2000 if cursor is not None else limit
         if not for_model(request):
-            return neighbors_json(store, node, wanted, direction, depth, limit)
-        model = ModelGraph(store, info.path, source=source)
-        return model.filter(neighbors_json(store, node, wanted, direction, depth, limit, source=source))
+            hood = neighbors_json(store, node, wanted, direction, depth, fetch_limit)
+        else:
+            model = ModelGraph(store, info.path, source=source)
+            hood = model.filter(neighbors_json(store, node, wanted, direction, depth, fetch_limit, source=source))
+        if cursor is not None:
+            try:
+                return paginate_neighbors_result(hood, cursor=cursor, limit=limit)
+            except ValueError as exc:
+                raise ApiError(400, "bad_param", str(exc)) from exc
+        return hood
+
+
+@router.get("/callers")
+def callers(
+    project_id: str,
+    request: Request,
+    node: str = Query(...),
+    depth: int = Query(1, ge=1, le=3),
+    limit: int = Query(200, ge=1, le=2000),
+    cross_check: bool = Query(False),
+) -> dict:
+    with open_store(request, project_id) as (store, info):
+        source = _model_source(request, store, info)
+        if source is not None and not ModelGraph(store, info.path, source=source).allows_node(node):
+            raise protected_source()
+        payload = callers_json(
+            store,
+            info.path,
+            node,
+            depth=depth,
+            limit=limit,
+            cross_check=cross_check,
+            source=source,
+        )
+        return model_payload(request, store, info, payload)
 
 
 @router.get("/code")
@@ -382,9 +443,11 @@ def code(project_id: str, request: Request, file: str = Query(...), start: int |
 @router.get("/search")
 def search_nodes(project_id: str, request: Request, q: str = Query(...), kinds: str | None = None,
                  limit: int = Query(20, ge=1, le=100),
-                 mode: str = Query("keyword", pattern="^(keyword|semantic|hybrid)$")) -> list[dict]:
+                 mode: str = Query("keyword", pattern="^(keyword|semantic|hybrid)$"),
+                 explain: bool = Query(False)) -> list[dict]:
     with open_store(request, project_id) as (store, info):
         hits = search_json(store, q, kinds.split(",") if kinds else None, limit,
                            source=_model_source(request, store, info), mode=mode,
-                           data_dir=request.app.state.services.data_dir, project_id=project_id)
+                           data_dir=request.app.state.services.data_dir, project_id=project_id,
+                           explain=explain)
         return model_payload(request, store, info, hits)

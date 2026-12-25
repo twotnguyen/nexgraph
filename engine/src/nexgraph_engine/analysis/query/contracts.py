@@ -32,7 +32,11 @@ from nexgraph_engine.indexing.index.discovery import (
     sha256_file,
     source_path,
 )
+from nexgraph_engine.analysis.query.ast_search import _SgRoot as _AST_SG_ROOT, lang_for_path
+from nexgraph_engine.analysis.query.model_view import ModelGraph
+from nexgraph_engine.analysis.query.project_files import grep as project_grep, read_source_text
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source, safe_project_path
+from nexgraph_engine.core.text.fusion import compound_match_boost, hub_bias_penalty
 from nexgraph_engine.core.text.sanitize import escape_display_identifier
 from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, has_words
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
@@ -804,9 +808,45 @@ def read_code(store: GraphStore, root: Path, file: str, start: int | None, end: 
     return out
 
 
+def _node_degrees(store: GraphStore, node_ids: Iterable[str]) -> dict[str, int]:
+    ids = list(dict.fromkeys(nid for nid in node_ids if nid))
+    if not ids:
+        return {}
+    pks: dict[str, int] = {}
+    for start in range(0, len(ids), 400):
+        chunk = ids[start:start + 400]
+        marks = ",".join("?" * len(chunk))
+        for nid, pk in store.conn.execute(f"SELECT id_nut, ma_nut FROM nut WHERE id_nut IN ({marks})", chunk):
+            pks[str(nid)] = int(pk)
+    if not pks:
+        return {}
+    pk_to_nid = {pk: nid for nid, pk in pks.items()}
+    deg: dict[str, int] = {nid: 0 for nid in pks}
+    pk_list = list(pk_to_nid)
+    for start in range(0, len(pk_list), 400):
+        pk_chunk = pk_list[start:start + 400]
+        marks = ",".join("?" * len(pk_chunk))
+        for pk, cnt in store.conn.execute(
+            f"SELECT ma_nut_nguon, count(*) FROM canh WHERE ma_nut_nguon IN ({marks}) GROUP BY ma_nut_nguon",
+            pk_chunk,
+        ):
+            nid = pk_to_nid.get(int(pk))
+            if nid:
+                deg[nid] = deg.get(nid, 0) + int(cnt)
+        for pk, cnt in store.conn.execute(
+            f"SELECT ma_nut_dich, count(*) FROM canh WHERE ma_nut_dich IN ({marks}) GROUP BY ma_nut_dich",
+            pk_chunk,
+        ):
+            nid = pk_to_nid.get(int(pk))
+            if nid:
+                deg[nid] = deg.get(nid, 0) + int(cnt)
+    return deg
+
+
 def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourcePolicy | None = None,
                 mode: str = "keyword", data_dir: Path | None = None,
-                project_id: str | None = None, any_terms: bool = False) -> list[dict]:
+                project_id: str | None = None, any_terms: bool = False,
+                explain: bool = False) -> list[dict]:
     if not q.strip():
         raise ApiError(400, "bad_param", "Cần ít nhất một từ để tìm kiếm")
     if mode not in ("keyword", "semantic", "hybrid"):
@@ -815,6 +855,8 @@ def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourceP
         wanted = {NodeKind(k) for k in kinds if k} if kinds else None
     except ValueError as exc:
         raise ApiError(400, "bad_param", f"Loại nút không hợp lệ: {exc}") from exc
+
+    explained_rows: list[dict[str, Any]] = []
     if mode == "keyword":
         if build_match_query(q) is None:
             # Câu toàn hư từ (vd "làm sao") trả cùng gợi ý thân thiện với ask/context (M5, review 23/11).
@@ -822,11 +864,40 @@ def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourceP
                 raise ApiError(400, "bad_param", NO_MATCH_SUGGESTION)
             # Truy vấn chỉ gồm ký tự đặc biệt FTS5 (`"`, `*`, `()`…): trả rỗng 200 OK thay vì HTTP 400.
             return []
-        hits = search(store.conn, q, kinds=wanted, limit=limit, any_terms=any_terms)
+        raw_hits = search(store.conn, q, kinds=wanted, limit=min(max(limit * 3, 25), 100), any_terms=any_terms)
+        if source is not None:
+            raw_hits = [(n, s) for n, s in raw_hits if n.file is None or source.allows(n.file)]
+        degrees = _node_degrees(store, [n.id for n, _ in raw_hits])
+        for rank, (node, raw_score) in enumerate(raw_hits, start=1):
+            boost, boost_reasons = compound_match_boost(q, node.label, node.qualified_name)
+            deg = degrees.get(node.id, 0)
+            final_score, hub_pen = hub_bias_penalty(float(raw_score) + boost, deg)
+            reasons = ["search", *boost_reasons]
+            if hub_pen > 0.0:
+                reasons.append("hub_penalty")
+            explained_rows.append({
+                "node": node,
+                "score": final_score,
+                "explain": {
+                    "mode": "keyword",
+                    "ranks": {"search": rank},
+                    "contributions": {"search": round(float(raw_score), 6)},
+                    "weights": {"search": 1.0},
+                    "reasons": reasons,
+                    "compound_boost": boost,
+                    "compound_reasons": boost_reasons,
+                    "hub_degree": deg,
+                    "hub_penalty": hub_pen,
+                    "tie_breaker": {"rule": "id_asc", "id": node.id},
+                    "vector_enabled": False,
+                },
+            })
+        explained_rows.sort(key=lambda item: (-item["score"], item["node"].id))
+        explained_rows = explained_rows[:limit]
     else:
         from nexgraph_engine.analysis.semantic_search.search import (
             SemanticSearchUnavailable,
-            merge_hybrid,
+            merge_hybrid_explain,
             semantic_hits_weighted,
         )
         if data_dir is None:
@@ -838,16 +909,73 @@ def search_json(store: GraphStore, q: str, kinds, limit: int, *, source: SourceP
         except SemanticSearchUnavailable as exc:
             raise ApiError(400, "semantic_disabled", str(exc)) from exc
         if mode == "semantic":
-            hits = vector_hits[:limit]
+            degrees = _node_degrees(store, [n.id for n, _ in vector_hits])
+            for rank, (node, raw_score) in enumerate(vector_hits, start=1):
+                boost_raw, boost_reasons = compound_match_boost(q, node.label, node.qualified_name)
+                boost = round(boost_raw / 61.0, 6) if boost_raw > 0.0 else 0.0
+                deg = degrees.get(node.id, 0)
+                final_score, hub_pen = hub_bias_penalty(float(raw_score) + boost, deg)
+                reasons = ["vector", *boost_reasons]
+                if hub_pen > 0.0:
+                    reasons.append("hub_penalty")
+                explained_rows.append({
+                    "node": node,
+                    "score": final_score,
+                    "explain": {
+                        "mode": "semantic",
+                        "ranks": {"vector": rank},
+                        "contributions": {"vector": round(float(raw_score), 6)},
+                        "weights": {"vector": float(weight)},
+                        "reasons": reasons,
+                        "compound_boost": boost,
+                        "compound_reasons": boost_reasons,
+                        "hub_degree": deg,
+                        "hub_penalty": hub_pen,
+                        "tie_breaker": {"rule": "id_asc", "id": node.id},
+                        "vector_enabled": True,
+                    },
+                })
+            explained_rows.sort(key=lambda item: (-item["score"], item["node"].id))
+            explained_rows = explained_rows[:limit]
         else:
             keyword_hits = ([] if build_match_query(q) is None
-                            else search(store.conn, q, kinds=wanted, limit=max(limit, 20), any_terms=True))
-            hits = merge_hybrid(keyword_hits, vector_hits, weight, limit)
-    nodes_by_id = {d["id"]: d for d in _node_dicts(store, [n for n, _ in hits], source)}
-    partials = partial_extraction_by_file(store, [n.file for n, _ in hits if n.file], source=source)
+                            else search(store.conn, q, kinds=wanted, limit=max(limit * 3, 25), any_terms=True))
+            if source is not None:
+                keyword_hits = [(n, s) for n, s in keyword_hits if n.file is None or source.allows(n.file)]
+            degrees = _node_degrees(store, [n.id for n, _ in keyword_hits] + [n.id for n, _ in vector_hits])
+            for row in merge_hybrid_explain(
+                keyword_hits, vector_hits, weight, limit, degrees=degrees, query=q,
+            ):
+                explained_rows.append({
+                    "node": row["node"],
+                    "score": row["score"],
+                    "explain": {
+                        "mode": "hybrid",
+                        "k": row["k"],
+                        "ranks": row["ranks"],
+                        "contributions": row["contributions"],
+                        "weights": row["weights"],
+                        "rrf_score": row["rrf_score"],
+                        "source_scores": row["source_scores"],
+                        "reasons": row["reasons"],
+                        "compound_boost": row["compound_boost"],
+                        "compound_reasons": row["compound_reasons"],
+                        "hub_degree": row["hub_degree"],
+                        "hub_penalty": row["hub_penalty"],
+                        "tie_breaker": row["tie_breaker"],
+                        "vector_enabled": row["vector_enabled"],
+                    },
+                })
+
+    nodes = [row["node"] for row in explained_rows]
+    nodes_by_id = {d["id"]: d for d in _node_dicts(store, nodes, source)}
+    partials = partial_extraction_by_file(store, [n.file for n in nodes if n.file], source=source)
     results: list[dict] = []
-    for n, score in hits:
-        item: dict = {"node": nodes_by_id[n.id], "score": score}
+    for row in explained_rows:
+        n = row["node"]
+        item: dict = {"node": nodes_by_id[n.id], "score": row["score"]}
+        if explain:
+            item["explain"] = row["explain"]
         if n.file and n.file in partials:
             item["partial_extraction"] = partials[n.file]
         results.append(item)
@@ -897,3 +1025,415 @@ def changes_json(store, root, *, include_http: bool = True, source: SourcePolicy
         "test_gaps": _node_dicts(store, list(report.test_gaps), source),
         "truncated": cs.truncated or report.truncated,
     }
+
+
+_CONFIG_FILE_EXTS = frozenset({
+    ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".env", ".tf", ".tfvars",
+})
+_SENSITIVE_CONFIG_SUFFIXES = (
+    "PASSWORD", "PASSWD", "PWD", "PASSPHRASE", "SECRET", "TOKEN",
+    "CREDENTIALS", "CREDENTIAL", "APIKEY", "PRIVATEKEY", "ACCESSKEY", "AUTHKEY", "KEY",
+)
+_NON_SECRET_CONFIG_KEYS = frozenset({
+    "PRIMARYKEY", "FOREIGNKEY", "SORTKEY", "CACHEKEY", "HASHKEY", "INDEXKEY", "ROWKEY", "MAPKEY",
+    "PUBLICKEY", "HOTKEY", "NODEKEY", "FIELDKEY", "OBJECTKEY", "JOINKEY", "ROUTINGKEY",
+})
+_CONFIG_ASSIGN_RE = re.compile(r'^\s*(?:export\s+)?["\']?([A-Za-z0-9_.-]+)["\']?\s*(?::=|:|=)')
+
+
+def _is_config_file(rel_path: str) -> bool:
+    lang = language_of(rel_path)
+    if lang in CONFIG_LANGUAGES or lang == "terraform":
+        return True
+    suffix = Path(rel_path).suffix.lower()
+    return suffix in _CONFIG_FILE_EXTS
+
+
+def _is_sensitive_config_key(key: str) -> bool:
+    compact = re.sub(r"[^A-Z0-9]", "", key.upper())
+    if not compact or compact in _NON_SECRET_CONFIG_KEYS:
+        return False
+    return any(compact.endswith(suf) for suf in _SENSITIVE_CONFIG_SUFFIXES)
+
+
+def _extract_config_key(raw_line: str) -> str | None:
+    m = _CONFIG_ASSIGN_RE.match(raw_line or "")
+    return m.group(1) if m else None
+
+
+def _file_comment_string_spans(
+    source: SourcePolicy,
+    rel_file: str,
+    cache: dict[str, tuple[list[str], list[tuple[tuple[int, int], tuple[int, int], str]]]],
+) -> tuple[list[str], list[tuple[tuple[int, int], tuple[int, int], str]]]:
+    cached = cache.get(rel_file)
+    if cached is not None:
+        return cached
+    try:
+        text = read_source_text(source, rel_file, source.resolve(rel_file))
+    except ApiError:
+        text = None
+    if text is None:
+        res: tuple[list[str], list[tuple[tuple[int, int], tuple[int, int], str]]] = ([], [])
+        cache[rel_file] = res
+        return res
+    lines = text.splitlines()
+    spans: list[tuple[tuple[int, int], tuple[int, int], str]] = []
+    ast_lang = lang_for_path(rel_file)
+    if ast_lang and _AST_SG_ROOT is not None:
+        try:
+            root_node = _AST_SG_ROOT(text, ast_lang).root()
+            stack = [root_node]
+            while stack:
+                cur = stack.pop()
+                kind = str(cur.kind()).lower()
+                if "comment" in kind:
+                    rng = cur.range()
+                    spans.append(((rng.start.line + 1, rng.start.column), (rng.end.line + 1, rng.end.column), "comment"))
+                    continue
+                if "string" in kind or kind == "template_literal":
+                    rng = cur.range()
+                    spans.append(((rng.start.line + 1, rng.start.column), (rng.end.line + 1, rng.end.column), "string"))
+                    continue
+                stack.extend(cur.children())
+        except Exception:
+            spans = []
+    res = (lines, spans)
+    cache[rel_file] = res
+    return res
+
+
+def _classify_line_occurrence(
+    raw_line: str,
+    line_no: int,
+    token: str,
+    spans: list[tuple[tuple[int, int], tuple[int, int], str]],
+) -> str:
+    """Phân loại một lần xuất hiện của `token` trên `raw_line` thành `comment`, `string`, hoặc `code`."""
+    pat = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])")
+    matches = list(pat.finditer(raw_line))
+    if not matches:
+        return "code"
+
+    if spans:
+        kinds: list[str] = []
+        for m in matches:
+            pos = (line_no, m.start())
+            hit_kind = "code"
+            for start_pos, end_pos, sp_kind in spans:
+                if start_pos <= pos < end_pos:
+                    hit_kind = sp_kind
+                    break
+            kinds.append(hit_kind)
+        if any(k == "code" for k in kinds):
+            return "code"
+        return kinds[0]
+
+    stripped = raw_line.lstrip()
+    if stripped.startswith(("#", "//", "/*", "*", "--", "<!--")):
+        return "comment"
+    # Kiểm tra đơn giản khi không có AST: nếu mọi vị trí đều nằm trong '...' hoặc "..." thì là chuỗi.
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(raw_line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif (ch == "#" or raw_line[idx:idx + 2] == "//") and not in_single and not in_double:
+            if all(m.start() > idx for m in matches):
+                return "comment"
+            break
+    # Đánh dấu ở giữa chuỗi nếu có dấu nháy bọc quanh toàn bộ khớp đầu tiên.
+    first_col = matches[0].start()
+    prefix = raw_line[:first_col]
+    if (prefix.count('"') % 2 == 1) or (prefix.count("'") % 2 == 1) or (prefix.count("`") % 2 == 1):
+        return "string"
+    return "code"
+
+
+def _discover_aliases(
+    root: Path,
+    source: SourcePolicy,
+    target_name: str,
+    limit: int,
+) -> dict[str, dict[str, Any]]:
+    """Tìm bí danh (`import X as Y`, `import { X as Y }`, `Y = X`) cho `target_name`."""
+    aliases: dict[str, dict[str, Any]] = {}
+    if not target_name:
+        return aliases
+    pat = rf"(?<![A-Za-z0-9_]){re.escape(target_name)}(?![A-Za-z0-9_])"
+    try:
+        res = project_grep(root, source, pat, literal=False, case_sensitive=True, limit=max(50, limit), enclosing=True)
+    except ApiError as exc:
+        if exc.code == "protected_source":
+            return aliases
+        raise
+    as_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(target_name)}\s+as\s+([A-Za-z_][A-Za-z0-9_]*)")
+    assign_re = re.compile(rf"^\s*(?:const|let|var|final)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:[A-Za-z0-9_.]*\.)?{re.escape(target_name)}\s*;?\s*$")
+    for item in res.get("matches") or []:
+        rel = str(item.get("file") or "")
+        if _is_config_file(rel):
+            continue
+        txt = str(item.get("text") or "")
+        for m in as_re.finditer(txt):
+            al = m.group(1)
+            if al != target_name and al not in aliases:
+                aliases[al] = {
+                    "alias": al,
+                    "target": target_name,
+                    "file": rel,
+                    "line": item.get("line"),
+                    "enclosing": item.get("enclosing"),
+                    "kind": "import_alias",
+                }
+        m_assign = assign_re.match(txt)
+        if m_assign:
+            al = m_assign.group(1)
+            if al != target_name and al not in aliases:
+                aliases[al] = {
+                    "alias": al,
+                    "target": target_name,
+                    "file": rel,
+                    "line": item.get("line"),
+                    "enclosing": item.get("enclosing"),
+                    "kind": "binding_alias",
+                }
+    return aliases
+
+
+def _load_unresolved_cross_refs(
+    store: GraphStore,
+    source: SourcePolicy,
+    model: ModelGraph,
+    search_names: list[str],
+    text_limit: int,
+) -> dict[tuple[str, int], dict[str, Any]]:
+    unresolved_by_loc: dict[tuple[str, int], dict[str, Any]] = {}
+    if not search_names or not _has_table(store.conn, "tham_chieu_chua_phan_giai"):
+        return unresolved_by_loc
+    conds = []
+    args: list[Any] = []
+    for sname in search_names:
+        conds.append("r.ten_tham_chieu = ? OR r.ten_tham_chieu LIKE ?")
+        args.extend([sname, f"%.{sname}"])
+    rows = store.conn.execute(
+        "SELECT r.ten_tham_chieu, r.loai_tham_chieu, r.dong, r.cot, r.trang_thai,"
+        " n.id_nut, n.nhan, t.duong_dan_tuong_doi AS file"
+        " FROM tham_chieu_chua_phan_giai r JOIN nut n ON n.ma_nut = r.ma_nut_nguon"
+        " LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+        f" WHERE ({' OR '.join(conds)}) ORDER BY t.duong_dan_tuong_doi, r.dong LIMIT ?",
+        [*args, max(50, text_limit)],
+    ).fetchall()
+    for row in rows:
+        rel_f = row["file"]
+        if rel_f and not source.allows(str(rel_f)):
+            continue
+        cid = str(row["id_nut"])
+        if not model.allows_node(cid):
+            continue
+        loc = (str(rel_f or ""), int(row["dong"]))
+        unresolved_by_loc[loc] = {
+            "file": rel_f,
+            "line": int(row["dong"]),
+            "column": int(row["cot"]),
+            "ref_name": str(row["ten_tham_chieu"]),
+            "ref_type": str(row["loai_tham_chieu"]),
+            "status": str(row["trang_thai"]),
+            "caller_id": cid,
+            "caller_label": str(row["nhan"]),
+            "category": "unresolved",
+        }
+    return unresolved_by_loc
+
+
+def _classify_cross_check_grep(
+    root: Path,
+    source: SourcePolicy,
+    target: Node,
+    bare_label: str,
+    aliases_map: dict[str, dict[str, Any]],
+    confirmed_locs: set[tuple[str, int]],
+    unresolved_by_loc: dict[tuple[str, int], dict[str, Any]],
+    text_limit: int,
+) -> dict[str, list[dict[str, Any]]]:
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "text_only": [],
+        "aliases": list(aliases_map.values()),
+        "unresolved": [],
+        "comments": [],
+        "strings": [],
+        "config": [],
+    }
+    seen_locs: set[tuple[str, int, str]] = set()
+    file_cache: dict[str, tuple[list[str], list[tuple[tuple[int, int], tuple[int, int], str]]]] = {}
+
+    def _scan_token(token: str, *, alias_of: str | None = None) -> None:
+        if not token:
+            return
+        pat = rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])"
+        try:
+            grep_res = project_grep(
+                root, source, pat, literal=False, case_sensitive=True, limit=text_limit, enclosing=True,
+            )
+        except ApiError as exc:
+            if exc.code == "protected_source":
+                return
+            raise
+        for hit in grep_res.get("matches") or []:
+            rel_f = str(hit.get("file") or "")
+            line_no = int(hit.get("line") or 0)
+            if not rel_f or line_no < 1 or (rel_f, line_no, token) in seen_locs:
+                continue
+            seen_locs.add((rel_f, line_no, token))
+            lines, spans = _file_comment_string_spans(source, rel_f, file_cache)
+            raw_line = lines[line_no - 1] if 1 <= line_no <= len(lines) else str(hit.get("text") or "")
+
+            if _is_config_file(rel_f):
+                key_name = _extract_config_key(raw_line)
+                if key_name and not _is_sensitive_config_key(key_name):
+                    buckets["config"].append({
+                        "file": rel_f, "line": line_no, "key": key_name,
+                        "category": "config", "value_redacted": True,
+                    })
+                elif key_name is None and _classify_line_occurrence(raw_line, line_no, token, spans) == "comment":
+                    buckets["comments"].append({
+                        "file": rel_f, "line": line_no, "text": str(hit.get("text") or ""),
+                        "enclosing": hit.get("enclosing"), "category": "comment", "counts_as_caller": False,
+                    })
+                continue
+
+            occ_kind = _classify_line_occurrence(raw_line, line_no, token, spans)
+            if occ_kind in ("comment", "string"):
+                dest = "comments" if occ_kind == "comment" else "strings"
+                buckets[dest].append({
+                    "file": rel_f, "line": line_no, "text": str(hit.get("text") or ""),
+                    "enclosing": hit.get("enclosing"), "category": occ_kind, "counts_as_caller": False,
+                })
+                continue
+
+            if target.file == rel_f and target.line_start == line_no and alias_of is None:
+                continue
+            if (rel_f, line_no) in confirmed_locs:
+                continue
+            if (rel_f, line_no) in unresolved_by_loc:
+                item_u = dict(unresolved_by_loc[(rel_f, line_no)])
+                item_u["text"] = str(hit.get("text") or "")
+                item_u["enclosing"] = hit.get("enclosing")
+                buckets["unresolved"].append(item_u)
+                continue
+            if alias_of is not None:
+                buckets["aliases"].append({
+                    "alias": token, "target": alias_of, "file": rel_f, "line": line_no,
+                    "text": str(hit.get("text") or ""), "enclosing": hit.get("enclosing"),
+                    "kind": "alias_reference",
+                })
+                continue
+            buckets["text_only"].append({
+                "file": rel_f, "line": line_no, "text": str(hit.get("text") or ""),
+                "enclosing": hit.get("enclosing"), "category": "text_only",
+            })
+
+    _scan_token(bare_label)
+    for alias_name in aliases_map:
+        _scan_token(alias_name, alias_of=bare_label)
+
+    seen_unresolved = {(u.get("file") or "", u.get("line")) for u in buckets["unresolved"]}
+    for loc, u in unresolved_by_loc.items():
+        if loc not in seen_unresolved:
+            buckets["unresolved"].append(u)
+    return buckets
+
+
+def callers_json(
+    store: GraphStore,
+    root: Path,
+    node_id: str,
+    *,
+    depth: int = 1,
+    limit: int = 200,
+    cross_check: bool = False,
+    source: SourcePolicy | None = None,
+    text_limit: int = 100,
+) -> dict[str, Any]:
+    """Lấy danh sách caller cạnh `CALLS` (depth 1–3); khi `cross_check=True` đối chiếu thêm grep/alias/unresolved/config."""
+    target = store.get_node(node_id)
+    if target is None:
+        raise ApiError(404, "unknown_node", f"Không có nút {node_id}")
+    source = source or SourcePolicy(root, store.last_exclude())
+    model = ModelGraph(store, root, source=source)
+    if not model.allows_node(node_id):
+        raise protected_source()
+
+    base = neighbors_json(store, node_id, {EdgeType.CALLS}, "in", depth, limit, source=source)
+    if not cross_check:
+        return model.filter(base)
+
+    bare_label = target.label.removesuffix("()")
+    node_by_id = {n["id"]: n for n in base.get("nodes") or [] if isinstance(n, dict) and n.get("id")}
+    graph_calls: list[dict[str, Any]] = []
+    confirmed_locs: set[tuple[str, int]] = set()
+    for edge in base.get("edges") or []:
+        if edge.get("type") != EdgeType.CALLS.value:
+            continue
+        ev = edge.get("evidence") or {}
+        ev_file = ev.get("file") or (node_by_id.get(edge.get("source"), {}) or {}).get("file")
+        ev_line = ev.get("line")
+        if isinstance(ev_file, str) and isinstance(ev_line, int):
+            confirmed_locs.add((ev_file, ev_line))
+        graph_calls.append({
+            "caller": node_by_id.get(edge.get("source")),
+            "file": ev_file,
+            "line": ev_line,
+            "edge_id": edge.get("id"),
+            "confidence": edge.get("confidence"),
+            "category": "graph_calls",
+        })
+
+    aliases_map = _discover_aliases(root, source, bare_label, text_limit)
+    unresolved_by_loc = _load_unresolved_cross_refs(
+        store, source, model, [bare_label, *aliases_map.keys()], text_limit,
+    )
+    buckets = _classify_cross_check_grep(
+        root, source, target, bare_label, aliases_map, confirmed_locs, unresolved_by_loc, text_limit,
+    )
+
+    result: dict[str, Any] = {
+        **base,
+        "cross_check": {
+            "target": _node_dicts(store, [target], source)[0],
+            "graph_caller_count": 0,
+            "graph_calls": graph_calls,
+            **buckets,
+            "non_caller_count": 0,
+            "summary": {},
+        },
+    }
+    filtered = model.filter(result)
+    cc = filtered.get("cross_check")
+    if isinstance(cc, dict):
+        f_edges = filtered.get("edges") or []
+        f_has_self = any(e.get("source") == node_id and e.get("target") == node_id for e in f_edges)
+        f_caller_nodes = [
+            n for n in (filtered.get("nodes") or [])
+            if isinstance(n, dict) and (n.get("id") != node_id or f_has_self)
+        ]
+        cc["graph_caller_count"] = len(f_caller_nodes)
+        cc["non_caller_count"] = len(cc.get("comments") or []) + len(cc.get("strings") or [])
+        cc["summary"] = {
+            "graph_calls": len(cc.get("graph_calls") or []),
+            "text_only": len(cc.get("text_only") or []),
+            "aliases": len(cc.get("aliases") or []),
+            "unresolved": len(cc.get("unresolved") or []),
+            "comments": len(cc.get("comments") or []),
+            "strings": len(cc.get("strings") or []),
+            "config": len(cc.get("config") or []),
+        }
+    return filtered

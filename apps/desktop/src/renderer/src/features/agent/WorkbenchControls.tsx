@@ -3,6 +3,7 @@ import type { AgentMode, ProjectCommands } from '@nexgraph/contracts/agent-types
 import { Icon } from '../../shared/ui/icons'
 import { tr } from '../../i18n/strings'
 import type { AgentInspection, AgentWorkbench } from './useAgentWorkbench'
+import type { AgentPreviewRequest } from './agentPanelModel'
 import './agent-history.css'
 import { msgText } from '../../shared/lib/messages'
 import type { Message } from '../../shared/lib/messages'
@@ -124,7 +125,7 @@ export function WorkbenchSettings({ projectId, work, busy, mode, onSuggest }: { 
 }
 
 /** Trạng thái tác vụ, token và công cụ của phiên; nằm ngay trên ô soạn tin. */
-export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectId: string; work: AgentWorkbench; busy: boolean; onInspect?: (inspection: AgentInspection) => void }) {
+export function WorkbenchStatus({ projectId, work, busy, onInspect, onPreview }: { projectId: string; work: AgentWorkbench; busy: boolean; onInspect?: (inspection: AgentInspection) => void; onPreview?: (request: AgentPreviewRequest) => void }) {
   const [localError, setLocalError] = useState<Message | null>(null)
   const activeTask = useRef(work.task?.id)
   activeTask.current = work.task?.id
@@ -148,7 +149,36 @@ export function WorkbenchStatus({ projectId, work, busy, onInspect }: { projectI
         <button type="button" disabled={work.pending} onClick={() => runConfirmed({ message: tr('Khôi phục mã nguồn đã lưu trong checkpoint của tác vụ? Tệp đã bị sửa thêm sẽ được giữ và báo xung đột.'), confirmLabel: tr('Hoàn tác'), danger: true }, () => { void work.rollback() })}>{tr('Hoàn tác')}</button>
       </>}
     </div>}
-    {work.tools.length > 0 && <details className="agent-timeline"><summary>{tr('Công cụ ({count})', { count: work.tools.length })}</summary>{work.tools.map((tool) => <details key={tool.id}><summary>{tool.status === 'running' ? '◌' : tool.status === 'failed' ? '×' : '✓'} {tool.name} {tool.durationMs !== undefined && <small>{(tool.durationMs / 1000).toFixed(1)}s</small>}</summary><pre>{tool.input}</pre><pre>{tool.output || tr('Đang chờ kết quả…')}</pre>{onInspect && <button type="button" onClick={() => onInspect({ id: tool.id, title: tool.name, text: tr('Tham số\n{input}\n\nKết quả\n{output}', { input: tool.input, output: tool.output }) })}>{tr('Mở ở vùng làm việc')}</button>}</details>)}</details>}
+    {work.tools.length > 0 && <details className="agent-timeline"><summary>{tr('Công cụ ({count})', { count: work.tools.length })}</summary>{work.tools.map((tool) => {
+      const artMatch = /@artifact\.read\(id="([A-Za-z0-9_-]+)",\s*offset=(\d+)\)/.exec(tool.output)
+      const hiddenMatch = /đã ẩn\s+(\d+)\s+byte/i.exec(tool.output)
+      const artifactId = artMatch?.[1]
+      const nextOffset = artMatch ? Number(artMatch[2]) : null
+      const hiddenBytes = hiddenMatch ? Number(hiddenMatch[1]) : undefined
+      const readArtifact = window.nexgraph.agent.readArtifact
+      const sessionId = work.sessionId
+      return <details key={tool.id}><summary>{tool.status === 'running' ? '◌' : tool.status === 'failed' ? '×' : '✓'} {tool.name} {tool.durationMs !== undefined && <small>{(tool.durationMs / 1000).toFixed(1)}s</small>}</summary><pre>{tool.input}</pre><pre>{tool.output || tr('Đang chờ kết quả…')}</pre>{onPreview && <button type="button" onClick={() => onPreview({
+        kind: 'document',
+        file: tool.name,
+        title: tool.name,
+        text: tr('Tham số\n{input}\n\nKết quả\n{output}', { input: tool.input, output: tool.output })
+      })}>{tr('Xem trước')}</button>}{onInspect && <button type="button" onClick={() => onInspect({
+        id: tool.id,
+        title: tool.name,
+        text: tr('Tham số\n{input}\n\nKết quả\n{output}', { input: tool.input, output: tool.output }),
+        ...(artifactId ? {
+          artifactId,
+          sessionId: sessionId ?? undefined,
+          nextOffset,
+          ...(hiddenBytes !== undefined ? { hiddenBytes } : {}),
+          ...(sessionId && readArtifact
+            ? {
+                onReadArtifact: (id: string, offset: number) => readArtifact(projectId, sessionId, id, offset)
+              }
+            : {})
+        } : {})
+      })}>{tr('Mở ở vùng làm việc')}</button>}</details>
+    })}</details>}
   </>
 }
 

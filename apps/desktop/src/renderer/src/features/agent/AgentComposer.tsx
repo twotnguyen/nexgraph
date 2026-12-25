@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react'
-import type { AgentContextItem, AgentContextPreviewResult, AgentMode, ModelInfo } from '@nexgraph/contracts/agent-types'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react'
+import type { AgentContextItem, AgentContextPreviewResult, AgentMode, ContextBudgetBreakdown, ModelInfo } from '@nexgraph/contracts/agent-types'
 import type { AiSettings } from '@nexgraph/contracts/graph-types'
 import { escapeDisplayIdentifier, formatSnippetWithPathAnchor, scrubPromptWhitespace } from '@nexgraph/contracts/text-sanitize'
 import { tr, vi } from '../../i18n/strings'
+import { errorMsg } from '../../shared/lib/errorText'
 import { msg, msgText, type Message } from '../../shared/lib/messages'
 import { FileTypeIcon } from '../../shared/ui/FileTypeIcon'
 import { rankFiles } from '../../shared/ui/FileFinder'
@@ -17,6 +18,7 @@ import {
   resetViewSummaryConfirmed,
   slashCommands,
   VIEW_ENTITY_PREVIEW_MAX,
+  type AgentPreviewRequest,
   type ComposerDraft,
   type FileContext,
   type ImageAttachment,
@@ -87,6 +89,7 @@ export interface AgentComposerProps {
   onRemoveQueued: (id: number) => void
   onEditQueued: (item: QueuedPrompt) => void
   onSendNow: (item: QueuedPrompt) => void
+  onPreview?: (request: AgentPreviewRequest) => void
 }
 
 function keyedAttachments(items: AgentContextItem[]): { key: string; item: AgentContextItem; index: number }[] {
@@ -159,7 +162,8 @@ export function AgentComposer({
   onCancelEditQueue,
   onRemoveQueued,
   onEditQueued,
-  onSendNow
+  onSendNow,
+  onPreview
 }: AgentComposerProps) {
   const [focused, setFocused] = useState(false)
   const [dismissedCompletion, setDismissedCompletion] = useState('')
@@ -167,6 +171,22 @@ export function AgentComposer({
   const [projectFiles, setProjectFiles] = useState<string[] | null>(null)
   const [fileListError, setFileListError] = useState<Message>('')
   const [copiedAnchorKey, setCopiedAnchorKey] = useState<string | null>(null)
+  const simulationItems = useMemo<AgentContextItem[]>(() => [
+    ...attachments,
+    ...(fileContext ? [{
+      kind: 'file' as const,
+      file: fileContext.file,
+      start: fileContext.line,
+      end: fileContext.lineEnd ?? fileContext.line
+    }] : [])
+  ], [attachments, fileContext])
+  const simKey = `${projectId}:${context?.tokens ?? ''}:${context?.window ?? ''}:${simulationItems.map(contextLabel).join('|')}`
+  const [simState, setSimState] = useState<{ key: string; breakdown: ContextBudgetBreakdown } | null>(null)
+  const [simLoading, setSimLoading] = useState(false)
+  const [simError, setSimError] = useState<{ key: string; message: Message } | null>(null)
+  const simulatedBreakdown = simState?.key === simKey ? simState.breakdown : null
+  const activeSimError = simError?.key === simKey ? simError.message : null
+  const simulateSeq = useRef(0)
   const imageInput = useRef<HTMLInputElement>(null)
   const imageSeq = useRef(0)
   const mounted = useRef(true)
@@ -174,6 +194,69 @@ export function AgentComposer({
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+
+  const runSimulation = (excludedIds: string[]) => {
+    const seq = ++simulateSeq.current
+    const simFn = window.nexgraph.agent.simulateContextBudget
+    if (typeof simFn !== 'function') return
+    setSimLoading(true)
+    setSimError(null)
+    const activeBreakdown = simulatedBreakdown ?? context?.breakdown
+    void simFn(projectId, {
+      items: simulationItems,
+      exclude: excludedIds,
+      tokenBudget: context?.window ?? null,
+      ...(activeBreakdown
+        ? {
+            measured: {
+              instructions: activeBreakdown.layers.find((l) => l.layer === 'instructions')?.measuredTokens,
+              history: activeBreakdown.layers.find((l) => l.layer === 'history')?.measuredTokens,
+              toolOutputs: activeBreakdown.layers.find((l) => l.layer === 'tool_outputs')?.measuredTokens
+            }
+          }
+        : {})
+    })
+      .then((bd) => {
+        if (mounted.current && simulateSeq.current === seq) {
+          setSimState({ key: simKey, breakdown: bd })
+          setSimError(null)
+        }
+      })
+      .catch((err) => {
+        if (mounted.current && simulateSeq.current === seq) {
+          setSimError({ key: simKey, message: errorMsg(err) })
+        }
+      })
+      .finally(() => {
+        if (mounted.current && simulateSeq.current === seq) setSimLoading(false)
+      })
+  }
+
+  useEffect(() => {
+    if (!context || context.breakdown || simulatedBreakdown || activeSimError) return
+    if (typeof window.nexgraph.agent.simulateContextBudget !== 'function') return
+    const seq = ++simulateSeq.current
+    setSimLoading(true)
+    void window.nexgraph.agent.simulateContextBudget(projectId, {
+      items: simulationItems,
+      exclude: [],
+      tokenBudget: context.window ?? null
+    })
+      .then((bd) => {
+        if (mounted.current && simulateSeq.current === seq) {
+          setSimState({ key: simKey, breakdown: bd })
+          setSimError(null)
+        }
+      })
+      .catch((err) => {
+        if (mounted.current && simulateSeq.current === seq) {
+          setSimError({ key: simKey, message: errorMsg(err) })
+        }
+      })
+      .finally(() => {
+        if (mounted.current && simulateSeq.current === seq) setSimLoading(false)
+      })
+  }, [projectId, simKey, context, simulatedBreakdown, activeSimError, simulationItems])
 
   const token = focused ? completionToken(text, cursor) : null
   const tokenKey = token ? `${token.kind}:${token.start}:${token.query}` : ''
@@ -342,15 +425,35 @@ export function AgentComposer({
               <div className="agent-attachment" key={key}>
                 <span className="mono" title={contextLabel(item)}>{item.kind === 'file' ? '@' : ''}{contextLabel(item)}</span>
                 {item.kind === 'file' && (
-                  <button
-                    type="button"
-                    className="agent-icon-button"
-                    aria-label={copiedAnchorKey === key ? tr('Đã sao chép {name}', { name: contextLabel(item) }) : tr('Sao chép kèm đường dẫn {name}', { name: contextLabel(item) })}
-                    title={tr('Sao chép kèm đường dẫn (relative/path:start-end)')}
-                    onClick={() => { void copySnippetWithPath(key, item.file, item.start, item.end, item.text) }}
-                  >
-                    <Icon name={copiedAnchorKey === key ? 'check' : 'export'} size={11} />
-                  </button>
+                  <>
+                    {onPreview && (
+                      <button
+                        type="button"
+                        className="agent-icon-button"
+                        aria-label={tr('Xem trước {name}', { name: contextLabel(item) })}
+                        title={tr('Xem trước')}
+                        onClick={() => onPreview({
+                          kind: 'document',
+                          file: item.file,
+                          title: contextLabel(item),
+                          line: item.start,
+                          lineEnd: item.end,
+                          text: item.text
+                        })}
+                      >
+                        <Icon name="eye" size={11} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="agent-icon-button"
+                      aria-label={copiedAnchorKey === key ? tr('Đã sao chép {name}', { name: contextLabel(item) }) : tr('Sao chép kèm đường dẫn {name}', { name: contextLabel(item) })}
+                      title={tr('Sao chép kèm đường dẫn (relative/path:start-end)')}
+                      onClick={() => { void copySnippetWithPath(key, item.file, item.start, item.end, item.text) }}
+                    >
+                      <Icon name={copiedAnchorKey === key ? 'check' : 'export'} size={11} />
+                    </button>
+                  </>
                 )}
                 <button type="button" className="agent-icon-button" disabled={checking || stopping} aria-label={tr('Gỡ {name}', { name: contextLabel(item) })} onClick={() => onAttachmentsChange((current) => resetViewSummaryConfirmed(current.filter((_, at) => at !== index)))}>
                   <Icon name="close" size={11} />
@@ -360,6 +463,23 @@ export function AgentComposer({
             {fileContext && (
               <div className="agent-attachment">
                 <span className="mono" title={escapeDisplayIdentifier(fileReference(fileContext))}>{escapeDisplayIdentifier(fileReference(fileContext))}</span>
+                {onPreview && (
+                  <button
+                    type="button"
+                    className="agent-icon-button"
+                    aria-label={tr('Xem trước {name}', { name: escapeDisplayIdentifier(fileReference(fileContext)) })}
+                    title={tr('Xem trước')}
+                    onClick={() => onPreview({
+                      kind: 'document',
+                      file: fileContext.file,
+                      title: fileReference(fileContext),
+                      line: fileContext.line,
+                      lineEnd: fileContext.lineEnd
+                    })}
+                  >
+                    <Icon name="eye" size={11} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="agent-icon-button"
@@ -377,6 +497,22 @@ export function AgentComposer({
             {images.map((image) => (
               <div className="agent-image" key={image.id}>
                 <img src={image.dataUrl} alt={image.name} />
+                {onPreview && (
+                  <button
+                    type="button"
+                    className="agent-icon-button"
+                    aria-label={tr('Xem trước ảnh {name}', { name: image.name })}
+                    title={tr('Xem trước')}
+                    onClick={() => onPreview({
+                      kind: 'image',
+                      file: image.name,
+                      title: image.name,
+                      imageUrl: image.objectUrl ?? image.dataUrl
+                    })}
+                  >
+                    <Icon name="eye" size={11} />
+                  </button>
+                )}
                 <button type="button" className="agent-icon-button" aria-label={tr('Gỡ ảnh {name}', { name: image.name })} title={tr('Gỡ ảnh')} onClick={() => onImagesChange((current) => current.filter((item) => item.id !== image.id))}>
                   <Icon name="close" size={11} />
                 </button>
@@ -533,8 +669,24 @@ export function AgentComposer({
         </span>
         {configured && <span className="agent-connection-label" data-runtime={cfg?.runtime} title={connectionLabel(cfg)}><Icon name="plug" size={11} />{connectionLabel(cfg)}</span>}
         {usage && <span className="agent-usage" title={tr('Token tích lũy của phiên; chi phí ước tính khi nhà cung cấp có bảng giá')}>{usage}</span>}
-        <ContextRing context={context} />
+        <ContextRing
+          context={context && (simulatedBreakdown || context.breakdown) ? { ...context, breakdown: simulatedBreakdown ?? context.breakdown } : context}
+          breakdownLoading={simLoading}
+          breakdownError={activeSimError}
+          onRequestBreakdown={typeof window.nexgraph.agent.simulateContextBudget === 'function' ? () => runSimulation([]) : undefined}
+          onSimulateExclude={(excludedIds) => {
+            if (excludedIds.length === 0) {
+              simulateSeq.current++
+              setSimState(null)
+              setSimError(null)
+              if (context && !context.breakdown) runSimulation([])
+              return
+            }
+            runSimulation(excludedIds)
+          }}
+        />
       </div>
+      {activeSimError && <p role="alert" className="error">{msgText(activeSimError)}</p>}
       {mode && <p className="mode-description">{modeHint}</p>}
     </div>
   )

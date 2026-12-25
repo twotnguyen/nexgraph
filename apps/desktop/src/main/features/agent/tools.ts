@@ -1,6 +1,14 @@
 import type { EngineApi } from '../../platform/engine/api'
+import {
+  ARTIFACT_THRESHOLD_BYTES,
+  defaultArtifactStore,
+  filterAndRedactToolOutput,
+  readSessionArtifact,
+  type SessionArtifactStore
+} from './artifacts'
 
 export const MAX_TOOL_CHARS = 12_000
+export { ARTIFACT_THRESHOLD_BYTES, defaultArtifactStore, readSessionArtifact }
 
 /** Kết quả tool là DỮ LIỆU, bọc trong delimiter để mô hình không nhầm với chỉ dẫn của người dùng. */
 export const TOOL_RESULT_OPEN = '<nexgraph_tool_result>'
@@ -50,8 +58,24 @@ const run = (api: EngineApi, pid: string, name: string, a: Args): Promise<unknow
   }
 }
 
+export type RunToolOptions = {
+  sessionId?: string
+  root?: string
+  excludePatterns?: string[]
+  extraSecrets?: readonly string[]
+  artifactStore?: SessionArtifactStore
+  thresholdBytes?: number
+  ttlMs?: number
+}
+
 /** Luôn trả chuỗi, không ném: lỗi trả về cho mô hình để nó tự sửa. */
-export async function runTool(api: EngineApi, projectId: string, name: string, argsJson: string): Promise<string> {
+export async function runTool(
+  api: EngineApi,
+  projectId: string,
+  name: string,
+  argsJson: string,
+  options: RunToolOptions = {}
+): Promise<string> {
   let args: Args
   try {
     const v: unknown = JSON.parse(argsJson || '{}')
@@ -62,8 +86,46 @@ export async function runTool(api: EngineApi, projectId: string, name: string, a
   }
   if (!TOOL_DEFS.some((t) => t.function.name === name)) return wrap(name, JSON.stringify({ error: 'unknown_tool' }))
   try {
-    const out = JSON.stringify(await run(api.forModel(), projectId, name, args))
-    const body = out.length > MAX_TOOL_CHARS ? `${out.slice(0, MAX_TOOL_CHARS)}\n…[đã cắt, hãy thu hẹp truy vấn]` : out
+    const modelApi = api.forModel()
+    const rawOut = JSON.stringify(await run(modelApi, projectId, name, args))
+    const excludesFn = typeof api.aiSourceExcludes === 'function'
+      ? api.aiSourceExcludes.bind(api)
+      : typeof modelApi.aiSourceExcludes === 'function'
+        ? modelApi.aiSourceExcludes.bind(modelApi)
+        : null
+    let excludePatterns: string[]
+    if (options.excludePatterns !== undefined) {
+      excludePatterns = options.excludePatterns
+    } else if (excludesFn) {
+      const patterns = await excludesFn(projectId)
+      if (!Array.isArray(patterns)) throw new Error('Danh sách nguồn loại trừ AI không hợp lệ')
+      excludePatterns = patterns
+    } else {
+      excludePatterns = []
+    }
+    const filterOpts = {
+      root: options.root,
+      excludePatterns,
+      extraSecrets: options.extraSecrets
+    }
+    if (options.sessionId) {
+      const store = options.artifactStore ?? defaultArtifactStore
+      const stored = store.storeFilteredOutput({
+        projectId,
+        sessionId: options.sessionId,
+        toolName: name,
+        rawOutput: rawOut,
+        filter: filterOpts,
+        thresholdBytes: options.thresholdBytes ?? ARTIFACT_THRESHOLD_BYTES,
+        maxInlineChars: MAX_TOOL_CHARS,
+        ttlMs: options.ttlMs
+      })
+      return wrap(name, stored.inlineText)
+    }
+    const filtered = filterAndRedactToolOutput(rawOut, filterOpts).text
+    const body = filtered.length > MAX_TOOL_CHARS
+      ? `${filtered.slice(0, MAX_TOOL_CHARS)}\n…[đã cắt, hãy thu hẹp truy vấn]`
+      : filtered
     return wrap(name, body)
   } catch (err) {
     const e = err as { code?: string; message?: string }

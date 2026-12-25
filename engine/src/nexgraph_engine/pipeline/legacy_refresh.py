@@ -34,9 +34,10 @@ from nexgraph_engine.core.ids import REPOSITORY_ID, directory_node_id, file_node
 from nexgraph_engine.indexing.graphify_ids import compute_id_graphify
 from nexgraph_engine.indexing.index.tested_by import derive_tested_by
 from nexgraph_engine.indexing.db.builder import build_database_schema, is_db_relevant_file
+from nexgraph_engine.indexing.db.orm_swift import is_coredata_model_contents_path
 from nexgraph_engine.analysis.flows.build import flows_before, rebuild_flows, update_flows
 from nexgraph_engine.indexing.index.call_order import apply_call_order_to_store
-from nexgraph_engine.indexing.index.discovery import DiscoveredFile, discover, sha256_file
+from nexgraph_engine.indexing.index.discovery import SQLITE_DB_EXTS, DiscoveredFile, discover, sha256_file
 from nexgraph_engine.indexing.index.discovery import SOURCES_PREFIX, is_batch_language
 from nexgraph_engine.indexing.index.incremental_resolver import rebind_unresolved_refs
 from nexgraph_engine.core.tasks import TaskCancelled
@@ -201,6 +202,11 @@ def _compute_change_kind(
     return "COSMETIC"
 
 
+def _is_schema_definition_file(rel_path: str) -> bool:
+    ext = os.path.splitext(rel_path)[1].lower()
+    return ext in (".sql", ".prisma") or ext in SQLITE_DB_EXTS or is_coredata_model_contents_path(rel_path)
+
+
 def _filter_modified_with_digests(
     store: GraphStore,
     modified: list[str],
@@ -209,10 +215,17 @@ def _filter_modified_with_digests(
     before_row_digests: dict[str, Any],
     known: dict,
     disk: dict[str, DiscoveredFile],
+    now: float,
     warnings: list[str],
 ) -> tuple[list[str], list[str]]:
     applied_modified: list[str] = []
     digest_cache_hits: list[str] = []
+    error_files = {
+        str(r[0])
+        for r in store.conn.execute(
+            "SELECT DISTINCT t.duong_dan_tuong_doi FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+        )
+    }
     for p in modified:
         x = extracted[p]
         new_sym_count = sum(1 for n in x.nodes if n.kind != NodeKind.FILE)
@@ -232,9 +245,17 @@ def _filter_modified_with_digests(
             continue
         new_digest = compute_file_row_digest(p, x.nodes, x.edges, x.refs)
         old_digest = before_row_digests.get(p)
-        if not has_parse_error and old_digest is not None and new_digest.combined_digest == old_digest.combined_digest:
+        if (
+            not has_parse_error
+            and p not in error_files
+            and not _is_schema_definition_file(p)
+            and old_digest is not None
+            and new_digest.combined_digest == old_digest.combined_digest
+        ):
             digest_cache_hits.append(p)
-            store.update_file_stat(p, size=x.rec.size, mtime=x.rec.mtime, sha256=x.rec.sha256)
+            f = disk[p]
+            mtime = f.mtime if abs(now - f.mtime) >= RACY_SECONDS else 0
+            store.update_file_stat(p, size=x.rec.size, mtime=mtime, sha256=x.rec.sha256)
         else:
             applied_modified.append(p)
     return applied_modified, digest_cache_hits
@@ -351,7 +372,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             extracted: dict[str, ExtractedFile] = {p: extract_file(root, disk[p], transcript_dir=transcript_dir) for p in (*added, *modified)}
 
             applied_modified, digest_cache_hits = _filter_modified_with_digests(
-                store, modified, extracted, before_snaps, before_row_digests, known, disk, warnings
+                store, modified, extracted, before_snaps, before_row_digests, known, disk, now, warnings
             )
 
             # Ký hiệu bị xoá/đổi tên có thể làm một tên từng mơ hồ trở nên duy nhất: phân giải lại cả các tên này.
@@ -412,7 +433,7 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
             store.set_run_state(
                 run_id,
                 "hoan_tat",
-                files_done=len(added) + len(removed) + len(applied_modified),
+                files_done=len(added) + len(removed) + len(applied_modified) + len(digest_cache_hits),
                 resolution_inputs_digest=resolution_digest,
             )
     except BaseException as exc:
@@ -428,9 +449,9 @@ def refresh_project(store: GraphStore, root: Path, *, transcript_dir: Path | Non
         raise
     return RefreshResult(
         len(added),
-        len(applied_modified),
+        len(applied_modified) + len(digest_cache_hits),
         len(removed),
-        len(disk) - len(added) - len(applied_modified),
+        max(0, len(disk) - len(added) - len(applied_modified) - len(digest_cache_hits)),
         time.time() - t0,
         tuple(warnings),
         change_kind=change_kind,

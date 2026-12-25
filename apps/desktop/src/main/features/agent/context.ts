@@ -6,7 +6,11 @@ import type {
   AgentContextPreviewAllowedItem,
   AgentContextPreviewExcludedItem,
   AgentContextPreviewResult,
-  AgentContextPreviewSummary
+  AgentContextPreviewSummary,
+  ContextBudgetBreakdown,
+  ContextLayerBreakdown,
+  ContextLayerKey,
+  ContextLayerSource
 } from '@nexgraph/contracts/agent-types'
 import { escapeDisplayIdentifier } from '@nexgraph/contracts/text-sanitize'
 import type { EngineApi } from '../../platform/engine/api'
@@ -629,5 +633,216 @@ export async function previewAgentContext(deps: ContextDeps): Promise<AgentConte
     characters,
     requiresSummaryConfirmation,
     summaryGate
+  }
+}
+
+const LAYER_ORDER: readonly ContextLayerKey[] = [
+  'instructions',
+  'history',
+  'selection',
+  'symbols',
+  'neighbors',
+  'docs',
+  'changes',
+  'tool_outputs'
+]
+
+function emptyLayerBreakdown(layer: ContextLayerKey): ContextLayerBreakdown {
+  return {
+    layer,
+    tokens: 0,
+    measuredTokens: 0,
+    estimatedTokens: 0,
+    measurement: layer === 'instructions' || layer === 'history' || layer === 'tool_outputs' ? 'measured' : 'estimated',
+    itemCount: 0,
+    dedupedCount: 0,
+    excludedCount: 0,
+    truncatedCount: 0,
+    ...(layer === 'instructions' ? { hiddenInstructionRedacted: true } : {}),
+    sources: []
+  }
+}
+
+function isDocAttachmentPath(filePath: string): boolean {
+  return /\.(?:md|markdown|txt|rst|adoc|pdf|docx)$/i.test(filePath)
+}
+
+function normalizeExcludeRef(raw: string): string {
+  return raw.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '').trim()
+}
+
+function matchesSimulatedExclude(candidate: string, excludes: readonly string[]): boolean {
+  const norm = normalizeExcludeRef(candidate)
+  if (!norm) return false
+  return excludes.some((pat) => norm === pat || norm.startsWith(`${pat}/`))
+}
+
+/**
+ * G020 (`J04`): phân rã ngân sách theo 8 lớp + mô phỏng loại trừ nguồn (`exclude`) tại Main
+ * mà không làm thay đổi lịch sử phiên hay kích hoạt lượt gửi mới.
+ */
+export async function simulateContextBudget(
+  deps: ContextDeps & {
+    exclude?: string[]
+    tokenBudget?: number | null
+    measured?: { instructions?: number; history?: number; toolOutputs?: number }
+  }
+): Promise<ContextBudgetBreakdown> {
+  const excludes = (deps.exclude ?? []).map(normalizeExcludeRef).filter(Boolean)
+  const preview = await evaluateAgentContext(deps, true)
+  const layersMap = new Map<ContextLayerKey, ContextLayerBreakdown>(
+    LAYER_ORDER.map((key) => [key, emptyLayerBreakdown(key)])
+  )
+  const getLayer = (key: ContextLayerKey): ContextLayerBreakdown => {
+    let layer = layersMap.get(key)
+    if (!layer) {
+      layer = emptyLayerBreakdown(key)
+      layersMap.set(key, layer)
+    }
+    return layer
+  }
+
+  const addMeasured = (key: ContextLayerKey, tokens: number | undefined, id: string, label: string) => {
+    if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return
+    const val = Math.round(tokens)
+    const layer = getLayer(key)
+    layer.measuredTokens += val
+    layer.measurement = 'measured'
+    if (val > 0) {
+      layer.itemCount += 1
+      layer.sources.push({ id, label, tokens: val, measurement: 'measured', reason: 'runtime_reported' })
+    }
+  }
+  addMeasured('instructions', deps.measured?.instructions, 'runtime:instructions', 'Chỉ dẫn hệ thống (ẩn nội dung)')
+  addMeasured('history', deps.measured?.history, 'runtime:history', 'Lịch sử hội thoại')
+  addMeasured('tool_outputs', deps.measured?.toolOutputs, 'runtime:tool_outputs', 'Đầu ra công cụ')
+
+  const seenScopes = new Set<string>()
+  const excludedFiles: string[] = []
+  let dedupedTokens = 0
+  let dedupedCount = 0
+
+  for (const item of preview.items) {
+    let layerKey: ContextLayerKey = 'selection'
+    let scopeKey = ''
+    let ref = ''
+    let file: string | undefined
+    let est = 20
+
+    if (item.kind === 'file') {
+      file = item.file
+      layerKey = isDocAttachmentPath(item.file) ? 'docs' : 'selection'
+      const start = item.start ?? 1
+      const end = item.end ?? start
+      scopeKey = `file:${item.file}:${start}-${end}`
+      ref = `${item.file}:${start}-${end}`
+      est = Math.ceil((item.text?.length ?? 0) / 4) + 20
+    } else if (item.kind === 'node') {
+      layerKey = 'symbols'
+      scopeKey = `node:${item.nodeId}`
+      ref = item.nodeId
+      est = 120
+    } else if (item.kind === 'flow') {
+      layerKey = 'neighbors'
+      scopeKey = `flow:${item.flowId}`
+      ref = `flow:${item.flowId}`
+      est = 160
+    } else if (item.kind === 'architecture') {
+      layerKey = 'neighbors'
+      scopeKey = `arch:${item.blockId}`
+      ref = `arch:${item.blockId}`
+      est = 140
+    } else if (item.kind === 'database') {
+      layerKey = 'symbols'
+      scopeKey = `db:${item.tableId}`
+      ref = item.tableId
+      est = 120
+    } else if (item.kind === 'advisor') {
+      layerKey = 'changes'
+      scopeKey = `advisor:${item.suggestionId}`
+      ref = item.suggestionId
+      est = 100
+    } else if (item.kind === 'view') {
+      layerKey = 'selection'
+      scopeKey = `view:${item.viewId}`
+      ref = `view:${item.viewId}`
+      est = Math.ceil((item.title.length + item.summary.length) / 4) + (item.entityIds?.length ?? 0) * 8 + 20
+    }
+
+    const layer = getLayer(layerKey)
+    const isExcluded = matchesSimulatedExclude(ref, excludes) || (file ? matchesSimulatedExclude(file, excludes) : false)
+    if (isExcluded) {
+      layer.excludedCount += 1
+      const exLabel = escapeDisplayIdentifier(file ?? ref)
+      if (!excludedFiles.includes(exLabel)) excludedFiles.push(exLabel)
+      layer.sources.push({
+        id: scopeKey,
+        ...(file ? { file: escapeDisplayIdentifier(file) } : {}),
+        label: exLabel,
+        tokens: 0,
+        measurement: 'estimated',
+        reason: 'excluded_by_simulation',
+        excluded: true
+      })
+      continue
+    }
+
+    if (seenScopes.has(scopeKey)) {
+      layer.dedupedCount += 1
+      dedupedCount += 1
+      dedupedTokens += est
+      layer.sources.push({
+        id: scopeKey,
+        ...(file ? { file: escapeDisplayIdentifier(file) } : {}),
+        label: escapeDisplayIdentifier(ref),
+        tokens: est,
+        measurement: 'estimated',
+        reason: 'duplicate_scope',
+        deduped: true
+      })
+      continue
+    }
+
+    seenScopes.add(scopeKey)
+    layer.estimatedTokens += est
+    layer.itemCount += 1
+    const sourceEntry: ContextLayerSource = {
+      id: scopeKey,
+      ...(file ? { file: escapeDisplayIdentifier(file) } : {}),
+      label: escapeDisplayIdentifier(ref),
+      tokens: est,
+      measurement: 'estimated',
+      reason: 'attached'
+    }
+    layer.sources.push(sourceEntry)
+  }
+
+  let measuredTokens = 0
+  let estimatedTokens = 0
+  const layers = LAYER_ORDER.map((key) => {
+    const layer = getLayer(key)
+    layer.tokens = layer.measuredTokens + layer.estimatedTokens
+    measuredTokens += layer.measuredTokens
+    estimatedTokens += layer.estimatedTokens
+    return layer
+  })
+
+  const totalTokens = measuredTokens + estimatedTokens
+  const budget = typeof deps.tokenBudget === 'number' && Number.isFinite(deps.tokenBudget) && deps.tokenBudget > 0
+    ? Math.round(deps.tokenBudget)
+    : null
+
+  return {
+    budget,
+    totalTokens,
+    measuredTokens,
+    estimatedTokens,
+    dedupedTokens,
+    dedupedCount,
+    truncated: preview.truncated || (budget !== null && totalTokens > budget),
+    excludedFiles,
+    layers,
+    hiddenInstructionsRedacted: true,
+    simulation: true
   }
 }

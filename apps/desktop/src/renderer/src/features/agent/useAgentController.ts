@@ -17,6 +17,7 @@ import { msg, msgError, msgText, type Message } from '../../shared/lib/messages'
 import { confirmAction } from '../../shared/ui/ConfirmDialog'
 import { announceAgent } from './agentNotify'
 import {
+  disposeImageAttachments,
   errorCode,
   errorMessage,
   fileReference,
@@ -34,10 +35,39 @@ import {
   type ImageAttachment,
   type QueuedPrompt
 } from './agentPanelModel'
+import { sharedPreviewMedia } from './agentActivity'
 import { matchProfile, useAgentProfiles, type AgentProfile } from './agentProfiles'
 import { removeQueued, replaceQueued, takeQueued } from './composer'
 import { highlightFlow } from './highlightFlow'
 import { useAgentWorkbench } from './useAgentWorkbench'
+
+type PreservedControllerState = {
+  msgs: AgentMsg[]
+  draft: string
+  busy: boolean
+  tool: string | null
+  approvals: ApprovalRequest[]
+  turn: ActiveTurn | null
+  mode: AgentMode | null
+}
+
+const dockHandoffMap = new Map<string, { state?: PreservedControllerState; timer: ReturnType<typeof setTimeout> }>()
+
+/** Đánh dấu chuyển vùng dock ↔ trung tâm đang diễn ra để giữ nguyên lượt stream, không abort hay nhân đôi listener. */
+export function beginAgentDockMove(projectId: string): void {
+  const existing = dockHandoffMap.get(projectId)
+  if (existing) clearTimeout(existing.timer)
+  const timer = setTimeout(() => { dockHandoffMap.delete(projectId) }, 5000)
+  dockHandoffMap.set(projectId, { state: existing?.state, timer })
+}
+
+export function clearAgentDockMove(projectId: string): void {
+  const existing = dockHandoffMap.get(projectId)
+  if (existing) {
+    clearTimeout(existing.timer)
+    dockHandoffMap.delete(projectId)
+  }
+}
 
 /** Bộ điều phối phiên, lượt chạy, hàng đợi, duyệt thao tác và đồng bộ IPC cho AgentPanel. */
 export function useAgentController({
@@ -58,11 +88,21 @@ export function useAgentController({
   const dormant = !activated
   const [view, setView] = useState<AgentViewMode>('chat')
   const [cfg, setCfg] = useState<AiSettings | null>(null)
-  const [msgs, setMsgs] = useState<AgentMsg[]>([])
+  const handoffInitial = dockHandoffMap.get(projectId)?.state
+  const [msgs, setMsgs] = useState<AgentMsg[]>(() => handoffInitial?.msgs ?? [])
   const [text, setText] = useState('')
   const [fileContext, setFileContext] = useState<FileContext>()
   const [attachments, setAttachments] = useState<AgentContextItem[]>([])
-  const [images, setImages] = useState<ImageAttachment[]>([])
+  const [images, setImagesState] = useState<ImageAttachment[]>([])
+  const setImages = useCallback((next: ImageAttachment[] | ((current: ImageAttachment[]) => ImageAttachment[])) => {
+    setImagesState((current) => {
+      const resolved = typeof next === 'function' ? next(current) : next
+      const keptIds = new Set(resolved.map((img) => img.id))
+      const removed = current.filter((img) => !keptIds.has(img.id))
+      if (removed.length > 0) disposeImageAttachments(removed)
+      return resolved
+    })
+  }, [])
   const [queue, setQueue] = useState<QueuedPrompt[]>([])
   const [editingQueue, setEditingQueue] = useState<{ id: number; draft: ComposerDraft } | null>(null)
   const [stopping, setStopping] = useState(false)
@@ -72,14 +112,14 @@ export function useAgentController({
   const [connect, setConnect] = useState(false)
   const [savedOpen, setSavedOpen] = useState(false)
   const [models, setModels] = useState<ModelInfo[]>([])
-  const [busy, setBusy] = useState(false)
-  const [tool, setTool] = useState<string | null>(null)
+  const [busy, setBusy] = useState(() => handoffInitial?.busy ?? false)
+  const [tool, setTool] = useState<string | null>(() => handoffInitial?.tool ?? null)
   const [error, setError] = useState<Message | null>(null)
   const [checking, setChecking] = useState(false)
   const [openTools, setOpenTools] = useState<number | string | null>(null)
-  const [draft, setDraft] = useState('')
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
-  const [mode, setMode] = useState<AgentMode | null>(null)
+  const [draft, setDraft] = useState(() => handoffInitial?.draft ?? '')
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>(() => handoffInitial?.approvals ?? [])
+  const [mode, setMode] = useState<AgentMode | null>(() => handoffInitial?.mode ?? null)
   const [changingMode, setChangingMode] = useState(!lazy || !!ask)
   const profiles = useAgentProfiles()
   const [disabledTools, setDisabledToolsState] = useState<string[]>([])
@@ -92,9 +132,19 @@ export function useAgentController({
 
   const pendingSubmit = useRef(false)
   const pendingModeRef = useRef<AgentMode | null>(null)
-  const modeRef = useRef<AgentMode | null>(null)
+  const modeRef = useRef<AgentMode | null>(handoffInitial?.mode ?? null)
   const modePending = useRef(!lazy || !!ask)
-  const turn = useRef<ActiveTurn | null>(null)
+  const turn = useRef<ActiveTurn | null>(handoffInitial?.turn ?? null)
+  const msgsRef = useRef(msgs)
+  msgsRef.current = msgs
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  const toolRef = useRef(tool)
+  toolRef.current = tool
+  const approvalsRef = useRef(approvals)
+  approvalsRef.current = approvals
   const turnSeq = useRef(0)
   const queueSeq = useRef(0)
   const queueRef = useRef<QueuedPrompt[]>([])
@@ -164,7 +214,7 @@ export function useAgentController({
     setAttachments(value.attachments)
     setImages(value.images)
     setCursor(value.text.length)
-  }, [])
+  }, [setImages])
 
   // NG-ACT-1 / PR-4 / G008: "Hỏi Nex" / Advisor điền câu hỏi đã khử ký tự ẩn + ngữ cảnh vào ô soạn, không tự gửi.
   useEffect(() => {
@@ -295,6 +345,11 @@ export function useAgentController({
   useEffect(() => {
     projectGeneration.current++
     mounted.current = true
+    const entry = dockHandoffMap.get(projectId)
+    if (entry?.state) {
+      clearTimeout(entry.timer)
+      dockHandoffMap.delete(projectId)
+    }
     if (!activated) return () => { mounted.current = false }
     let alive = true
     let read = 0
@@ -384,8 +439,23 @@ export function useAgentController({
       operation.current = null
       pendingModeRef.current = null
       refreshNow.current = () => {}
-      if (turn.current) void window.nexgraph.agent.abort(projectId)
+      const handoff = dockHandoffMap.get(projectId)
+      if (turn.current && handoff) {
+        handoff.state = {
+          msgs: msgsRef.current,
+          draft: draftRef.current,
+          busy: busyRef.current,
+          tool: toolRef.current,
+          approvals: approvalsRef.current,
+          turn: turn.current,
+          mode: modeRef.current
+        }
+      } else if (turn.current) {
+        void window.nexgraph.agent.abort(projectId)
+      }
       turn.current = null
+      disposeImageAttachments(composerRef.current.images)
+      sharedPreviewMedia.revokeBySession(sessionIdRef.current)
       window.removeEventListener('focus', refresh)
       offModels()
       off()
@@ -905,6 +975,11 @@ export function useAgentController({
   alertTitle.current = sessionTitle ?? projectName
   const modeHint = mode === 'edit' ? (work.execution.policy === 'auto' ? tr('Tự động sửa mã trong phạm vi đã cấp quyền.') : vi.agent.editHint) : mode === 'plan' ? tr('Phân tích đồ thị và lập kế hoạch triển khai, chỉ đọc.') : vi.agent.askHint
   const attachedFile = attachments.find((item) => item.kind === 'file')
+  const selectedModelInfo = availableModels.find((m) => m.provider === cfg?.provider && m.id === cfg?.model)
+  const knownWindow = work.context?.window ?? selectedModelInfo?.contextWindow ?? null
+  const effectiveContext = work.context ?? (
+    knownWindow && knownWindow > 0 ? { tokens: work.usage.inputTokens, window: knownWindow } : null
+  )
 
   return {
     dormant, activate, view, setView, cfg, configured, msgs, text, setText, cursor, setCursor,
@@ -913,7 +988,7 @@ export function useAgentController({
     stopping, connect, setConnect, savedOpen, setSavedOpen, availableModels, toolsUnavailable,
     busy, tool, error, setError, checking, openTools, setOpenTools,
     draft, approvals, mode, changingMode, modeLocked, composerLocked, workLocked, bootstrapping,
-    profiles, activeProfile, disabledTools, work, sessionTitle, modeHint, attachedFile,
+    profiles, activeProfile, disabledTools, work, effectiveContext, sessionTitle, modeHint, attachedFile,
     contextPreview, contextPreviewLoading, contextPreviewError, summaryGateLocked, removeViewEntity, confirmViewSummary,
     messagesRef, inputRef, modelSelectRef, followMessages,
     pickProfile, attachEditor, changeModel, stop, sendNow, executeSlash, submit, highlight, decide, onConnected

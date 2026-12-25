@@ -3,6 +3,11 @@ import {
   appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync
 } from 'node:fs'
 import { basename, join } from 'node:path'
+import {
+  buildActivityTimeline,
+  type AgentActivityEventInput,
+  type AgentActivityTimeline
+} from '@nexgraph/contracts/agent-types'
 import type { AgentMessage } from './types'
 
 export const NEXGRAPH_SESSION_FORMAT = 'nexgraph' as const
@@ -647,6 +652,41 @@ export class NexGraphSessionLog {
       parentId: this.leafId,
       timestamp: new Date().toISOString(),
       ocId
+    })
+  }
+
+  /** Ghi sự kiện hoạt động công khai (tự động lọc bỏ suy luận riêng tư `thinking`/`reasoning`/`private`). */
+  appendActivityEvent(event: AgentActivityEventInput): string | null {
+    if (!event || event.kind === 'thinking' || event.kind === 'reasoning' || event.private === true) {
+      return null
+    }
+    const sanitized: AgentActivityEventInput = {
+      ...event,
+      sessionId: event.sessionId || this.header.id,
+      private: false
+    }
+    return this.appendCustomEntry('nexgraph_activity', sanitized)
+  }
+
+  /** Dựng dòng thời gian hoạt động công khai từ nhánh hiện tại (`@session.activity` cho M2.2-int). */
+  getPublicActivityTimeline(opts: { finalizeUnclosed?: boolean; now?: number } = {}): AgentActivityTimeline {
+    const events: AgentActivityEventInput[] = []
+    for (const entry of this.getBranch()) {
+      if (entry.type === 'custom' && entry.customType === 'nexgraph_activity' && isRecord(entry.data)) {
+        const kind = entry.data.kind
+        if (typeof kind !== 'string' || kind === 'thinking' || kind === 'reasoning' || entry.data.private === true) {
+          continue
+        }
+        events.push({
+          ...(entry.data as AgentActivityEventInput),
+          sessionId: typeof entry.data.sessionId === 'string' && entry.data.sessionId ? entry.data.sessionId : this.header.id,
+          private: false
+        })
+      }
+    }
+    return buildActivityTimeline(this.header.id, events, {
+      finalizeUnclosed: opts.finalizeUnclosed ?? true,
+      now: opts.now
     })
   }
 }

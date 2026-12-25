@@ -1,8 +1,8 @@
 import type {
   AffectedOptions, AffectedResult, IndexOptions,
-  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, AskOptions, AskResult, Changes, CloneOptions, CodeSlice,
-  ContextRequestOptions, DeadCodeReport, EdgeEvidenceDetail, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
-  FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImplementationsResult, ImportCycles, PathsOptions, ProjectMap,
+  ArchDelta, ArchDeltaOptions, ArchEvidence, ArchPattern, ArchView, ArchViewOptions, AskOptions, AskResult, CallersOptions, CallersResult, Changes, CloneOptions, CodeSlice,
+  CommunityViewResult, ContextRequestOptions, DeadCodeReport, EdgeEvidenceDetail, ExplainOptions, ExportFormat, ExportOptions, ExportResult, ExportScope,
+  FileGrepResult, FileOutlineResult, ContextPack, TourStep, FlowDetail, FlowList, FlowQuery, HealthScore, ImpactOfOptions, ImplementationsResult, ImportCycles, PathsOptions, ProjectMap,
   DocSection, GraphNode, GraphNodeDetail, GraphReport, GraphStats, Job, NodeExplain,
   NeighborQuery, Neighborhood, NodeImpact, PartialExtractionInfo, PathResult, ProjectSummary, PushRequest, PushResult, ReadingOrderGoal, RefreshResult, ScanInfo, ScanOptions, ScipStatsResult, SearchHit,
   SemanticTwinData, SourceAddOptions, SourceItem, SymbolProfileData, ProjectAiSettings, SemanticEstimate, SemanticProvider, SemanticTarget, TestsForResult,
@@ -260,12 +260,20 @@ export class EngineApi {
       throw error
     }
   }
-  search(pid: string, q: string, o?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode }): Promise<SearchHit[]> {
+  search(pid: string, q: string, o?: { kinds?: string[]; limit?: number; mode?: SemanticSearchMode; explain?: boolean }): Promise<SearchHit[]> {
     const p = new URLSearchParams({ q })
     if (o?.kinds?.length) p.set('kinds', o.kinds.join(','))
     if (o?.limit !== undefined) p.set('limit', String(o.limit))
     if (o?.mode && o.mode !== 'keyword') p.set('mode', o.mode)
+    if (o?.explain) p.set('explain', 'true')
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/search?${p}`)
+  }
+  callers(pid: string, q: CallersOptions): Promise<CallersResult> {
+    const p = new URLSearchParams({ node: q.node })
+    if (q.depth !== undefined) p.set('depth', String(q.depth))
+    if (q.limit !== undefined) p.set('limit', String(q.limit))
+    if (q.crossCheck !== undefined) p.set('cross_check', String(Boolean(q.crossCheck)))
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/callers?${p}`)
   }
   semanticSearchStatus(pid: string): Promise<SemanticSearchStatus> {
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/semantic-search`, undefined, AbortSignal.timeout(15_000))
@@ -287,9 +295,20 @@ export class EngineApi {
   semanticSearchCancelDownload(pid: string): Promise<SemanticSearchStatus> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/semantic-search/download/cancel`, undefined, AbortSignal.timeout(15_000))
   }
-  architecture(pid: string, parent?: string): Promise<ArchView> {
-    const qs = parent ? `?${new URLSearchParams({ parent })}` : ''
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture${qs}`)
+  architecture(pid: string, parentOrOpts?: string | ArchViewOptions): Promise<ArchView> {
+    const opts = typeof parentOrOpts === 'string' ? { parent: parentOrOpts } : parentOrOpts
+    const p = new URLSearchParams()
+    if (opts?.parent) p.set('parent', opts.parent)
+    if (opts?.view) p.set('view', opts.view)
+    if (opts?.focus) p.set('focus', opts.focus)
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/architecture${qs ? `?${qs}` : ''}`)
+  }
+  community(pid: string, cid: string, opts?: { includeBoundary?: boolean }): Promise<CommunityViewResult> {
+    const p = new URLSearchParams()
+    if (opts?.includeBoundary) p.set('include_boundary', 'true')
+    const qs = p.toString()
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/communities/${encodeURIComponent(cid)}${qs ? `?${qs}` : ''}`)
   }
   archEvidence(pid: string, from: string, to: string, limit?: number): Promise<ArchEvidence[]> {
     const p = new URLSearchParams({ from, to })
@@ -423,6 +442,8 @@ export class EngineApi {
     if (q.direction) p.set('direction', q.direction)
     if (q.depth !== undefined) p.set('depth', String(q.depth))
     if (q.limit !== undefined) p.set('limit', String(q.limit))
+    if (q.cursor) p.set('cursor', q.cursor)
+    if (q.cross_check !== undefined) p.set('cross_check', String(Boolean(q.cross_check)))
     return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/neighbors?${p}`)
   }
   code(pid: string, file: string, start?: number, end?: number): Promise<CodeSlice> {
@@ -459,8 +480,13 @@ export class EngineApi {
       ...(o?.directed !== undefined ? { directed: o.directed } : {})
     })
   }
-  impactOf(pid: string, nodeId: string): Promise<NodeImpact> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/impact?${new URLSearchParams({ node: nodeId })}`)
+  impactOf(pid: string, nodeId?: string, opts?: ImpactOfOptions): Promise<NodeImpact> {
+    const p = new URLSearchParams()
+    if (nodeId) p.set('node', nodeId)
+    if (opts?.anchor) p.set('anchor', JSON.stringify(opts.anchor))
+    if (opts?.diffScope) p.set('diff_scope', opts.diffScope)
+    if (!p.has('node') && !p.has('anchor') && !p.has('diff_scope')) p.set('node', nodeId ?? '')
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/impact?${p}`)
   }
   async affected(pid: string, opts: AffectedOptions): Promise<AffectedResult> {
     if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
@@ -497,8 +523,10 @@ export class EngineApi {
     if (opts.include_http !== undefined) body.include_http = Boolean(opts.include_http)
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/affected`, body)
   }
-  testsFor(pid: string, nodeId: string): Promise<TestsForResult> {
-    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/tests-for?${new URLSearchParams({ node_id: nodeId })}`)
+  testsFor(pid: string, nodeId: string, opts?: { includePaths?: boolean }): Promise<TestsForResult> {
+    const p = new URLSearchParams({ node_id: nodeId })
+    if (opts?.includePaths) p.set('include_paths', 'true')
+    return this.request('GET', `/v1/projects/${encodeURIComponent(pid)}/tests-for?${p}`)
   }
   ask(pid: string, question: string, o?: AskOptions): Promise<AskResult> {
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/ask`, { question, ...o })
@@ -589,6 +617,14 @@ export class EngineApi {
     if (opts?.offset !== undefined) body.offset = opts.offset
     if (opts?.byteBudget !== undefined) body.byte_budget = opts.byteBudget
     if (opts?.mode !== undefined) body.mode = opts.mode
+    if (opts?.groupBy !== undefined && opts.groupBy !== null) body.group_by = opts.groupBy
+    if (opts?.explain !== undefined) body.explain = Boolean(opts.explain)
+    if (opts?.exclude?.length) body.exclude = opts.exclude
+    if (opts?.tokenBudget !== undefined) body.token_budget = opts.tokenBudget
+    if (opts?.measuredTokens !== undefined) body.measured_tokens = opts.measuredTokens
+    if (opts?.selectionItems?.length) body.selection_items = opts.selectionItems
+    if (opts?.historyTokens !== undefined) body.history_tokens = opts.historyTokens
+    if (opts?.toolOutputTokens !== undefined) body.tool_output_tokens = opts.toolOutputTokens
     return this.request('POST', `/v1/projects/${encodeURIComponent(pid)}/context`, body)
   }
   map(pid: string, o?: { parent?: string; detail?: number }): Promise<ProjectMap> {
@@ -617,7 +653,10 @@ export class EngineApi {
       pattern,
       ...(opts?.lang ? { lang: opts.lang } : {}),
       ...(opts?.limit != null ? { limit: opts.limit } : {}),
-      ...(opts?.timeoutS != null ? { timeout_s: opts.timeoutS } : {})
+      ...(opts?.timeoutS != null ? { timeout_s: opts.timeoutS } : {}),
+      ...(opts?.captures !== undefined ? { captures: Boolean(opts.captures) } : {}),
+      ...(opts?.context !== undefined ? { context: opts.context } : {}),
+      ...(opts?.excludePattern ? { exclude_pattern: opts.excludePattern } : {})
     }, AbortSignal.timeout(60_000))
   }
   exportGraph(

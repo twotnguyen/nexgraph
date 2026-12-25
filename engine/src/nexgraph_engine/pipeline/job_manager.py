@@ -599,11 +599,18 @@ class JobManager:
             )
             pipeline_out_dir.mkdir(parents=True, exist_ok=True)
             pipeline_stage_dir = Path(tempfile.mkdtemp(prefix=".pipeline-stage-", dir=pipeline_out_dir))
-            index_result = run_index_pipeline(
-                store, info.path, exclude=exclude, on_event=on_event, cancel=cancel,
-                out_dir=storage_dir, stage_out=pipeline_stage_dir, force=force,
-                workers=workers, whisper_model=whisper_model, include_globs=include_globs,
-            )
+            try:
+                index_result = run_index_pipeline(
+                    store, info.path, exclude=exclude, on_event=on_event, cancel=cancel,
+                    out_dir=storage_dir, stage_out=pipeline_stage_dir, force=force,
+                    workers=workers, whisper_model=whisper_model, include_globs=include_globs,
+                )
+            except BaseException:
+                shutil.rmtree(pipeline_stage_dir, ignore_errors=True)
+                raise
+            if index_result is None:
+                shutil.rmtree(pipeline_stage_dir, ignore_errors=True)
+                return None, compat_marker, None, None
             return index_result, compat_marker, pipeline_stage_dir, pipeline_out_dir
 
         if reason is not None and reason != "env_legacy":

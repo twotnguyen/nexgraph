@@ -70,4 +70,33 @@ describe('SearchPanel — chế độ tìm kiếm ngữ nghĩa (H2)', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Từ khoá' })).toHaveAttribute('aria-checked', 'true'))
     expect(screen.getByRole('radio', { name: 'Ngữ nghĩa' })).toBeDisabled()
   })
+
+  it('D01: chế độ Kết hợp + Vì sao khớp hiển thị cả đóng góp search và vector', async () => {
+    const search = vi.fn(async (_pid: string, _q: string, opts?: { mode?: string; explain?: boolean }): Promise<SearchHit[]> => [{
+      ...hit('payments.py::charge#hybrid'),
+      ...(opts?.explain ? {
+        explain: {
+          mode: opts.mode ?? 'keyword',
+          ranks: { search: 2, vector: 1 },
+          contributions: { search: 1 / 62, vector: 1 / 61 },
+          reasons: ['search', 'vector'],
+          vector_enabled: true
+        }
+      } : {})
+    }] as SearchHit[])
+    installNexgraph({ graph: { search }, semanticSearch: { status: vi.fn(async () => semanticOn()) } })
+    const user = userEvent.setup()
+    render(<SearchPanel projectId="p1" onOpen={vi.fn()} />)
+    const hybrid = screen.getByRole('radio', { name: 'Kết hợp' })
+    await waitFor(() => expect(hybrid).toBeEnabled())
+    await user.click(hybrid)
+    await user.click(screen.getByRole('button', { name: 'Vì sao khớp' }))
+    await user.type(screen.getByLabelText('Tìm trong đồ thị'), 'charge')
+
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith('p1', 'charge', { limit: 30, mode: 'hybrid', explain: true }), { timeout: 2000 })
+    const box = await screen.findByTestId('search-explain-box')
+    expect(box).toHaveTextContent('search #2')
+    expect(box).toHaveTextContent('vector #1')
+    expect(box).not.toHaveTextContent('Vector: tắt')
+  })
 })

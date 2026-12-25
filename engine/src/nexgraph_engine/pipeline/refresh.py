@@ -447,6 +447,20 @@ def _filter_unchanged_by_row_digest(
 ) -> tuple[list[str], list[str]]:
     if extra_dependents or not applied_modified:
         return applied_modified, []
+    import os
+    from nexgraph_engine.indexing.db.orm_swift import is_coredata_model_contents_path
+    from nexgraph_engine.indexing.index.discovery import SQLITE_DB_EXTS
+
+    def _is_schema_def(rel_path: str) -> bool:
+        ext = os.path.splitext(rel_path)[1].lower()
+        return ext in (".sql", ".prisma") or ext in SQLITE_DB_EXTS or is_coredata_model_contents_path(rel_path)
+
+    error_files = {
+        str(r[0])
+        for r in store.conn.execute(
+            "SELECT DISTINCT t.duong_dan_tuong_doi FROM loi_phan_tich l JOIN tep t ON t.ma_tep = l.ma_tep"
+        )
+    }
     candidate_edges, candidate_refs = _collect_edges_for_updated(
         store, parsed_nodes, raw_edges, raw_node_by_gid, applied_modified,
     )
@@ -463,14 +477,14 @@ def _filter_unchanged_by_row_digest(
     really_modified: list[str] = []
     digest_cache_hits: list[str] = []
     for p in applied_modified:
-        if p in failed_sources:
+        if p in failed_sources or p in error_files or _is_schema_def(p):
             really_modified.append(p)
             continue
         new_digest = compute_file_row_digest(p, nodes_by_file[p], edges_by_src_file[p], refs_by_src_file[p])
         old_digest = before_row_digests.get(p)
         if old_digest is not None and new_digest.combined_digest == old_digest.combined_digest:
             f = disk[p]
-            mtime = f.mtime if now - f.mtime >= RACY_SECONDS else 0
+            mtime = f.mtime if abs(now - f.mtime) >= RACY_SECONDS else 0
             sha = hashes.get(p) or _safe_sha256(f.location(root)) or known[p].sha256
             store.update_file_stat(p, size=f.size, mtime=mtime, sha256=sha)
             digest_cache_hits.append(p)
@@ -695,9 +709,9 @@ def refresh_pipeline(
 
     return RefreshResult(
         added=len(added),
-        changed=len(applied_modified),
+        changed=len(applied_modified) + len(digest_cache_hits),
         removed=len(removed),
-        unchanged=max(0, len(disk) - len(added) - len(applied_modified)),
+        unchanged=max(0, len(disk) - len(added) - len(applied_modified) - len(digest_cache_hits)),
         seconds=round(time.perf_counter() - started, 3),
         warnings=tuple(warnings),
         pipeline="graphify",

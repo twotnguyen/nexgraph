@@ -74,17 +74,48 @@ if (mode === 'never-ready') {
     }
     if (url.pathname === '/v1/tools') return json(200, { ffmpeg: true, faster_whisper: false, git: true, gh: false, yt_dlp: false })
     if (url.pathname === '/v1/projects') return json(200, [{ project_id: 'p1', path: '/demo', name: 'demo', is_git: false, storage: 'in_project', last_indexed_at: null, last_index_commit: null }])
-    const ECHO = ['/v1/projects/p1/report', '/v1/projects/p1/tour', '/v1/projects/p1/paths', '/v1/projects/p1/impact', '/v1/projects/p1/affected', '/v1/projects/p1/tests-for', '/v1/projects/p1/ask',
-      '/v1/projects/p1/communities', '/v1/projects/p1/export', '/v1/projects/p1/export/push',
-      '/v1/projects/p1/semantic-search', '/v1/projects/p1/semantic-search/index', '/v1/projects/p1/semantic-search/index/cancel',
-      '/v1/projects/p1/semantic-search/download', '/v1/projects/p1/semantic-search/download/cancel',
-      '/v1/projects/p%201/flows', '/v1/projects/p1/flows', '/v1/projects/p1/flows/7', '/v1/projects/p1/flows/twin',
-      '/v1/projects/p1/implementations', '/v1/projects/p1/scip', '/v1/projects/p1/symbol-profile',
-      '/v1/projects/p1/files/read', '/v1/projects/p1/files/grep', '/v1/projects/p1/context',
-      '/v1/projects/p1/map', '/v1/projects/p1/cycles',
-      '/v1/projects/p1/topo', '/v1/projects/p1/overview', '/v1/projects/p1/architecture/edge-evidence',
-      '/v1/projects/p1/database/dfd', '/v1/projects/p%201/database/dfd']
-    if (ECHO.includes(url.pathname)) {
+    const ECHO_ROUTES = new Map([
+      ['/v1/projects/p1/report', ['GET']],
+      ['/v1/projects/p1/tour', ['GET']],
+      ['/v1/projects/p1/paths', ['POST']],
+      ['/v1/projects/p1/impact', ['GET']],
+      ['/v1/projects/p1/affected', ['POST']],
+      ['/v1/projects/p1/tests-for', ['GET']],
+      ['/v1/projects/p1/ask', ['POST']],
+      ['/v1/projects/p1/communities', ['POST']],
+      ['/v1/projects/p1/communities/c1', ['GET']],
+      ['/v1/projects/p1/callers', ['GET']],
+      ['/v1/projects/p1/search/ast', ['POST']],
+      ['/v1/projects/p1/export', ['POST']],
+      ['/v1/projects/p1/export/push', ['POST']],
+      ['/v1/projects/p1/semantic-search', ['GET', 'PUT']],
+      ['/v1/projects/p1/semantic-search/index', ['POST']],
+      ['/v1/projects/p1/semantic-search/index/cancel', ['POST']],
+      ['/v1/projects/p1/semantic-search/download', ['POST']],
+      ['/v1/projects/p1/semantic-search/download/cancel', ['POST']],
+      ['/v1/projects/p%201/flows', ['GET']],
+      ['/v1/projects/p1/flows', ['GET']],
+      ['/v1/projects/p1/flows/7', ['GET']],
+      ['/v1/projects/p1/flows/twin', ['GET']],
+      ['/v1/projects/p1/implementations', ['GET']],
+      ['/v1/projects/p1/scip', ['GET']],
+      ['/v1/projects/p1/symbol-profile', ['GET']],
+      ['/v1/projects/p1/files/read', ['GET']],
+      ['/v1/projects/p1/files/grep', ['GET']],
+      ['/v1/projects/p1/context', ['POST']],
+      ['/v1/projects/p1/map', ['GET']],
+      ['/v1/projects/p1/cycles', ['GET']],
+      ['/v1/projects/p1/topo', ['GET']],
+      ['/v1/projects/p1/overview', ['GET']],
+      ['/v1/projects/p1/architecture/edge-evidence', ['GET']],
+      ['/v1/projects/p1/database/dfd', ['GET']],
+      ['/v1/projects/p%201/database/dfd', ['GET']],
+    ])
+    const allowedMethods = ECHO_ROUTES.get(url.pathname)
+    if (allowedMethods) {
+      if (!allowedMethods.includes(req.method)) {
+        return json(405, { detail: 'Method Not Allowed' })
+      }
       let body = ''
       req.on('data', (c) => (body += c))
       req.on('end', () => json(200, { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams),
@@ -111,7 +142,8 @@ if (mode === 'never-ready') {
         blocks: [{ id: 'dir:lib', label: 'lib', kind: 'directory', size: 8, symbols: 30, drillable: true },
                  { id: 'file:lib/main.dart', label: 'main.dart', kind: 'file', size: 1, symbols: 2, drillable: false }],
         links: [{ from: 'dir:lib', to: 'file:lib/main.dart', count: 3, types: { CALLS: 2, IMPORTS: 1 } }],
-        received_parent: parent
+        received_parent: parent,
+        query: Object.fromEntries(url.searchParams)
       })
     }
     if (url.pathname === '/v1/projects/p1/architecture/evidence') {

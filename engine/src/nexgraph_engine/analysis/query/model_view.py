@@ -12,7 +12,10 @@ from nexgraph_engine.storage.store.graph_store import GraphStore
 MODEL_AUDIENCE_HEADER = "X-NexGraph-Audience"
 _OMIT = object()
 _PATH_FIELDS = ("file", "path", "old_path", "source_file", "target_file", "caller_file", "callee_file", "via_file")
-_NODE_REFS = ("source", "target", "caller", "target_id", "node_id", "source_id", "caller_id", "callee_id", "via_target_id")
+_NODE_REFS = (
+    "source", "target", "caller", "target_id", "node_id", "source_id",
+    "caller_id", "callee_id", "via_target_id", "test_id", "via_caller",
+)
 # Khi một nút chính bị ẩn, bỏ cả bản ghi để nhãn, tên hoặc điểm của nó cũng không lộ.
 _REQUIRED_RECORDS = {"node", "entry", "edge", "evidence", "flow", "parent", "community"}
 
@@ -115,11 +118,14 @@ class ModelGraph:
             ref = value.get(key)
             if isinstance(ref, str) and not self._allows_ref(ref):
                 return True
-        for key in ("id", "from", "to"):
+        ref_id = value.get("id")
+        if isinstance(ref_id, str) and not self._allows_block(ref_id):
+            return True
+        for key in ("from", "to"):
             ref = value.get(key)
-            if isinstance(ref, str) and not self._allows_block(ref):
+            if isinstance(ref, str) and not self._allows_ref(ref):
                 return True
-        for key in ("nodes", "path_ids"):
+        for key in ("nodes", "path_ids", "node_chain", "covered_node_ids"):
             raw_nodes = value.get(key)
             if (
                 isinstance(raw_nodes, list)

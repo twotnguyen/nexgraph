@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react'
 import type { TaskDefinition } from '@nexgraph/contracts/api'
-import type { AgentContextItem, AgentMode } from '@nexgraph/contracts/agent-types'
+import type { AgentContextItem, AgentMode, ChatPlacement, ContextPreviewKind } from '@nexgraph/contracts/agent-types'
 import type { CreatePinnedReportInput } from '@nexgraph/contracts/view-shell'
 import type { ViewAskContext } from '../../../shared/ui/ViewShell'
 import type { AgentAskRequest } from '../../../features/agent/agentPanelModel'
+import { beginAgentDockMove } from '../../../features/agent/useAgentController'
+import { sharedPreviewMedia } from '../../../features/agent/agentActivity'
 import { readTaskHistory, rememberTask } from '../../../features/terminal/TaskPicker'
 import { debugKindOf } from '../../../features/debug/DebugPanel'
 import { setDebugOpener, setDebugProject, useDebugState } from '../../../features/debug/debugState'
@@ -49,7 +51,10 @@ export function useWorkspaceDockAndTasks({
   const [chatOpen, setChatOpen] = useState(
     () => !hosted && chatDock === 'right' && (window.matchMedia?.('(min-width: 980px)').matches ?? true)
   )
-  const toggleDock = () => setChatDock(chatDock === 'left' ? 'right' : 'left')
+  const toggleDock = () => {
+    beginAgentDockMove(projectId)
+    setChatDock(chatDock === 'left' ? 'right' : 'left')
+  }
   const leftChat = !hosted && chatOpen && chatDock === 'left'
 
   // Cây dùng cùng bảng duyệt tệp ở cả ứng dụng độc lập và Code-OSS.
@@ -298,4 +303,240 @@ export function useWorkspaceDockAndTasks({
     lastPicker,
     openTheme
   }
+}
+
+// --- J10: Trạng thái chuyển vùng dock ↔ giữa (không huỷ controller) & Preview Overlay cô lập bằng `inert` ---
+
+export type PreviewOverlayState = {
+  handleId: string
+  kind: ContextPreviewKind
+  file: string
+  title: string
+  line?: number
+  lineEnd?: number
+  text?: string
+  before?: string
+  after?: string
+  imageUrl?: string
+  pinnedSentences: string[]
+}
+
+export type OpenPreviewOverlayRequest = Omit<PreviewOverlayState, 'handleId' | 'pinnedSentences'> & {
+  handleId?: string
+  pinnedSentences?: string[]
+}
+
+type ProjectWorkspaceOverlayStore = {
+  placement: ChatPlacement
+  dockSlot: HTMLElement | null
+  centerSlot: HTMLElement | null
+  stableContainer: HTMLDivElement | null
+  previewOverlay: PreviewOverlayState | null
+  revokedHandles: Set<string>
+  revokedFiles: Set<string>
+  listeners: Set<() => void>
+}
+
+const projectStores = new Map<string, ProjectWorkspaceOverlayStore>()
+let handleSeq = 0
+
+function getProjectStore(projectId: string): ProjectWorkspaceOverlayStore {
+  let store = projectStores.get(projectId)
+  if (!store) {
+    store = {
+      placement: 'dock',
+      dockSlot: null,
+      centerSlot: null,
+      stableContainer: null,
+      previewOverlay: null,
+      revokedHandles: new Set(),
+      revokedFiles: new Set(),
+      listeners: new Set()
+    }
+    projectStores.set(projectId, store)
+  }
+  return store
+}
+
+function notifyProjectStore(projectId: string): void {
+  const store = projectStores.get(projectId)
+  if (!store) return
+  for (const listener of store.listeners) listener()
+}
+
+function syncChatPortalContainer(projectId: string): void {
+  const store = getProjectStore(projectId)
+  const container = store.stableContainer
+  if (!container) return
+  const target = store.placement === 'center' && store.centerSlot ? store.centerSlot : store.dockSlot
+  if (target && container.parentElement !== target) {
+    target.appendChild(container)
+  }
+}
+
+export function getOrCreateStableChatContainer(projectId: string): HTMLDivElement | null {
+  if (typeof document === 'undefined') return null
+  const store = getProjectStore(projectId)
+  if (!store.stableContainer) {
+    const el = document.createElement('div')
+    el.className = 'ws-chat-portal-inner'
+    store.stableContainer = el
+    syncChatPortalContainer(projectId)
+  }
+  return store.stableContainer
+}
+
+export function registerDockChatSlot(projectId: string, el: HTMLElement | null): void {
+  const store = getProjectStore(projectId)
+  store.dockSlot = el
+  syncChatPortalContainer(projectId)
+}
+
+export function registerCenterChatSlot(projectId: string, el: HTMLElement | null): void {
+  const store = getProjectStore(projectId)
+  store.centerSlot = el
+  syncChatPortalContainer(projectId)
+}
+
+export function setChatPlacement(projectId: string, placement: ChatPlacement): void {
+  const store = getProjectStore(projectId)
+  if (store.placement === placement) return
+  beginAgentDockMove(projectId)
+  store.placement = placement
+  syncChatPortalContainer(projectId)
+  notifyProjectStore(projectId)
+}
+
+export function toggleChatPlacement(projectId: string): ChatPlacement {
+  const store = getProjectStore(projectId)
+  const next: ChatPlacement = store.placement === 'dock' ? 'center' : 'dock'
+  setChatPlacement(projectId, next)
+  return next
+}
+
+export function useChatPlacement(projectId: string): ChatPlacement {
+  return useSyncExternalStore(
+    (cb) => {
+      const store = getProjectStore(projectId)
+      store.listeners.add(cb)
+      return () => { store.listeners.delete(cb) }
+    },
+    () => getProjectStore(projectId).placement,
+    () => 'dock'
+  )
+}
+
+function disposePreviewMedia(overlay: PreviewOverlayState | null): void {
+  if (!overlay) return
+  if (overlay.imageUrl?.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    try { URL.revokeObjectURL(overlay.imageUrl) } catch { /* bỏ qua lỗi môi trường test */ }
+  }
+  sharedPreviewMedia.revokeByFile(overlay.file)
+}
+
+export function openPreviewOverlay(
+  projectId: string,
+  req: OpenPreviewOverlayRequest
+): { ok: true; handleId: string } | { ok: false; reason: 'revoked' } {
+  const store = getProjectStore(projectId)
+  if ((req.handleId && store.revokedHandles.has(req.handleId)) || store.revokedFiles.has(req.file)) {
+    return { ok: false, reason: 'revoked' }
+  }
+  disposePreviewMedia(store.previewOverlay)
+  const handleId = req.handleId ?? `prev_${++handleSeq}`
+  store.previewOverlay = {
+    handleId,
+    kind: req.kind,
+    file: req.file,
+    title: req.title,
+    line: req.line,
+    lineEnd: req.lineEnd,
+    text: req.text,
+    before: req.before,
+    after: req.after,
+    imageUrl: req.imageUrl,
+    pinnedSentences: req.pinnedSentences ? [...req.pinnedSentences] : []
+  }
+  notifyProjectStore(projectId)
+  return { ok: true, handleId }
+}
+
+export function closePreviewOverlay(projectId: string): void {
+  const store = getProjectStore(projectId)
+  if (!store.previewOverlay) return
+  store.revokedHandles.add(store.previewOverlay.handleId)
+  disposePreviewMedia(store.previewOverlay)
+  store.previewOverlay = null
+  notifyProjectStore(projectId)
+}
+
+export function revokePreviewAccess(projectId: string, target: { handleId?: string; file?: string }): void {
+  const store = getProjectStore(projectId)
+  if (target.handleId) store.revokedHandles.add(target.handleId)
+  if (target.file) {
+    store.revokedFiles.add(target.file)
+    sharedPreviewMedia.revokeByFile(target.file)
+  }
+  if (
+    store.previewOverlay &&
+    ((target.handleId && store.previewOverlay.handleId === target.handleId) ||
+      (target.file && store.previewOverlay.file === target.file))
+  ) {
+    store.revokedHandles.add(store.previewOverlay.handleId)
+    disposePreviewMedia(store.previewOverlay)
+    store.previewOverlay = null
+  }
+  notifyProjectStore(projectId)
+}
+
+export function pinPreviewSentence(projectId: string, sentence: string): void {
+  const clean = sentence.trim()
+  if (!clean) return
+  const store = getProjectStore(projectId)
+  if (!store.previewOverlay) return
+  if (!store.previewOverlay.pinnedSentences.includes(clean)) {
+    store.previewOverlay = {
+      ...store.previewOverlay,
+      pinnedSentences: [...store.previewOverlay.pinnedSentences, clean]
+    }
+    notifyProjectStore(projectId)
+  }
+}
+
+export function usePreviewOverlay(projectId: string): PreviewOverlayState | null {
+  return useSyncExternalStore(
+    (cb) => {
+      const store = getProjectStore(projectId)
+      store.listeners.add(cb)
+      return () => { store.listeners.delete(cb) }
+    },
+    () => getProjectStore(projectId).previewOverlay,
+    () => null
+  )
+}
+
+export function releaseProjectOverlayStore(projectId: string): void {
+  const store = projectStores.get(projectId)
+  if (!store) return
+  disposePreviewMedia(store.previewOverlay)
+  store.previewOverlay = null
+  store.dockSlot = null
+  store.centerSlot = null
+  store.stableContainer?.remove()
+  store.stableContainer = null
+  store.revokedHandles.clear()
+  store.revokedFiles.clear()
+  store.listeners.clear()
+  projectStores.delete(projectId)
+}
+
+export function resetWorkspaceOverlayStoreForTest(projectId?: string): void {
+  if (projectId) {
+    const store = projectStores.get(projectId)
+    if (store) disposePreviewMedia(store.previewOverlay)
+    projectStores.delete(projectId)
+    return
+  }
+  for (const store of projectStores.values()) disposePreviewMedia(store.previewOverlay)
+  projectStores.clear()
 }

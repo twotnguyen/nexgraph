@@ -196,9 +196,14 @@ describe('EngineApi: F10 wave 1 routes', () => {
     expect((await echo(api.paths('p1', ['a', 'b']))).body).toEqual({ node_ids: ['a', 'b'] })
   })
 
-  it('impactOf sends the node id as a query parameter', async () => {
+  it('impactOf sends the node id and anchor/diff_scope via GET query parameters', async () => {
     const id = 'lib/a.dart::A.run#method'
     expect(await echo(api.impactOf('p1', id))).toMatchObject({ method: 'GET', query: { node: id } })
+    const anchor = { kind: 'diff_line' as const, file: 'src/a.ts', line: 12, side: 'left' as const, ref: 'HEAD~1' }
+    expect(await echo(api.impactOf('p1', undefined, { anchor, diffScope: 'staged' }))).toMatchObject({
+      method: 'GET',
+      query: { anchor: JSON.stringify(anchor), diff_scope: 'staged' }
+    })
   })
 
   it('affected posts to /affected, clamps depth to 1..3 and rejects empty seed', async () => {
@@ -438,6 +443,41 @@ describe('EngineApi: F10 wave 1 routes', () => {
       excerpts: [{ file: 'src/a.ts', start_line: 1, end_line: 5 }],
       offset: 0,
       byte_budget: 2048
+    })
+
+    const archLogic = (await api.architecture('p1', { view: 'logic', focus: 'dir:src' })) as unknown as { query: Record<string, string> }
+    expect(archLogic.query).toEqual({ view: 'logic', focus: 'dir:src' })
+
+    const comm = await echo(api.community('p1', 'c1', { includeBoundary: true }))
+    expect(comm.path).toBe('/v1/projects/p1/communities/c1')
+    expect(comm.query).toEqual({ include_boundary: 'true' })
+
+    const callers = await echo(api.callers('p1', { node: 'a.ts::fn#function', depth: 2, limit: 50, crossCheck: true }))
+    expect(callers.path).toBe('/v1/projects/p1/callers')
+    expect(callers.query).toEqual({ node: 'a.ts::fn#function', depth: '2', limit: '50', cross_check: 'true' })
+
+    const explained = (await api.search('p1', 'pay', { explain: true })) as unknown as Array<{ query: Record<string, string> }>
+    expect(explained[0].query).toEqual({ q: 'pay', explain: 'true' })
+
+    const ast = await echo(api.astSearch('p1', 'pay($ARG)', { lang: 'ts', captures: true, context: 2, excludePattern: 'old($ARG)' }))
+    expect(ast.path).toBe('/v1/projects/p1/search/ast')
+    expect(ast.body).toEqual({ pattern: 'pay($ARG)', lang: 'ts', captures: true, context: 2, exclude_pattern: 'old($ARG)' })
+
+    const tf = await echo(api.testsFor('p1', 'a.ts::fn#function', { includePaths: true }))
+    expect(tf.path).toBe('/v1/projects/p1/tests-for')
+    expect(tf.query).toEqual({ node_id: 'a.ts::fn#function', include_paths: 'true' })
+
+    const imp = await echo(api.impactOf('p1', 'a.ts::fn#function', {
+      anchor: { kind: 'diff_line', node_id: 'a.ts::fn#function', file: 'a.ts', line: 5 },
+      diffScope: 'unstaged'
+    }))
+    expect(imp.method).toBe('GET')
+    expect(imp.path).toBe('/v1/projects/p1/impact')
+    expect(imp.body).toBeNull()
+    expect(imp.query).toEqual({
+      node: 'a.ts::fn#function',
+      anchor: JSON.stringify({ kind: 'diff_line', node_id: 'a.ts::fn#function', file: 'a.ts', line: 5 }),
+      diff_scope: 'unstaged'
     })
   })
 })

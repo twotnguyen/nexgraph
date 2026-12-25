@@ -6,7 +6,8 @@ import type {
 } from './types'
 export type { AgentImageContent, AgentModel, AgentModelLookup, AgentSession, AgentSessionEvent, AgentSessionPromptOptions, ContextUsage } from './types'
 import {
-  normalizeConsentTarget, sameConsentTarget, type AgentEvent, type AgentMode, type AiConsentTarget,
+  createEmptyActivityTimeline, normalizeConsentTarget, sameConsentTarget, type AgentActivityEventInput, type AgentActivityTimeline,
+  type AgentEvent, type AgentMode, type AiConsentTarget,
   type AgentExecutionSettings, type AgentExecutionPolicy, type AgentUsage, type AgentToolRun, type AgentContextUsage,
   type AgentTask, type AgentSessionInfo, type AgentSessionSnapshot, type AgentPromptOptions,
   type AgentCheckpointInfo, type AgentRollbackResult
@@ -23,6 +24,7 @@ import type { NexGraphSessionLog } from './session-log'
 import { addUsage, emptyUsage, messageText, replayHistory, transcript, transcriptUsage, usageFromMessage } from './session-transcript'
 import { TaskExecution } from './process-tools'
 import { CheckpointStore } from './checkpoints'
+import { ARTIFACT_THRESHOLD_BYTES, defaultArtifactStore } from './artifacts'
 import { prepareAgentContext } from './context'
 import { contextTooSmall, smallContextMessage } from './context-window'
 import type { NexProvider } from './nex/config'
@@ -156,6 +158,9 @@ type Entry = {
   windowKnown: boolean
   /** Số context đã báo cuối cùng, để chỉ phát sự kiện khi đổi. */
   context: AgentContextUsage | null
+  /** Mẫu loại trừ từ Engine (SourcePolicy) được nạp khi mở phiên để lọc artifact đầu ra OpenCode. */
+  excludePatterns?: string[]
+  excludePatternsFailed?: boolean
   /** Phiên đã tạo xong (entry.session còn đang chờ thì chưa có). */
   live?: AgentSession
   /** Lỗi provider do app phát hiện ở lượt đang chạy (cửa sổ ngữ cảnh, HTTP 4xx) — chính xác hơn chuỗi thô của SDK. */
@@ -412,9 +417,23 @@ export class AgentService {
       if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
       const { file: _file, task: _task, ...info } = existing.stored.record
       existing.windowKnown = recipient.windowKnown
+      if (typeof this.deps.api?.aiSourceExcludes === 'function' && (existing.excludePatternsFailed || !Array.isArray(existing.excludePatterns))) {
+        const loaded = await this.loadSourceExcludes(projectId)
+        if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+        existing.excludePatterns = loaded.patterns
+        existing.excludePatternsFailed = loaded.failed
+      }
       const context = contextOf(existing, recipient.model)
+      const messages = this.hydrateTranscriptArtifacts(
+        projectId,
+        existing.stored.record.id,
+        existing.stored.scope.root,
+        transcript(existing.stored, cleanAgentText),
+        existing.excludePatterns,
+        Boolean(existing.excludePatternsFailed)
+      )
       return {
-        ...defaults, session: info, messages: transcript(existing.stored, cleanAgentText), task: existing.task ?? existing.stored.record.task ?? null,
+        ...defaults, session: info, messages, task: existing.task ?? existing.stored.record.task ?? null,
         usage: transcriptUsage(existing.stored), ...(context ? { context } : {})
       }
     }
@@ -423,10 +442,141 @@ export class AgentService {
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
     const stored = await this.store.open(this.scope(projectId, root, recipient), recipient.model.id)
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    defaultArtifactStore.openSession(projectId, stored.record.id)
+    const { patterns: excludePatterns, failed: excludesFailed } = await this.loadSourceExcludes(projectId)
+    if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
     const { file: _file, task: _task, ...info } = stored.record
+    const messages = this.hydrateTranscriptArtifacts(
+      projectId,
+      stored.record.id,
+      root,
+      transcript(stored, cleanAgentText),
+      excludePatterns,
+      excludesFailed
+    )
     return {
-      ...defaults, session: info, messages: transcript(stored, cleanAgentText), task: stored.record.task ?? null,
+      ...defaults, session: info, messages, task: stored.record.task ?? null,
       usage: transcriptUsage(stored)
+    }
+  }
+
+  private async loadSourceExcludes(projectId: string): Promise<{ patterns?: string[]; failed: boolean }> {
+    if (typeof this.deps.api?.aiSourceExcludes !== 'function') {
+      return { patterns: undefined, failed: false }
+    }
+    try {
+      const patterns = await this.deps.api.aiSourceExcludes(projectId)
+      if (!Array.isArray(patterns)) return { patterns: undefined, failed: true }
+      return { patterns, failed: false }
+    } catch {
+      return { patterns: undefined, failed: true }
+    }
+  }
+
+  private hydrateTranscriptArtifacts<T extends { tools?: AgentToolRun[] }>(
+    projectId: string,
+    sessionId: string,
+    root: string,
+    messages: T[],
+    excludePatterns?: string[],
+    excludesFailed = false
+  ): T[] {
+    const requiresExcludes = typeof this.deps.api?.aiSourceExcludes === 'function'
+    const failClosed = excludesFailed || (requiresExcludes && !Array.isArray(excludePatterns))
+    defaultArtifactStore.openSession(projectId, sessionId)
+    for (const msg of messages) {
+      for (const tool of msg.tools ?? []) {
+        if (
+          typeof tool.output === 'string' &&
+          (Buffer.byteLength(tool.output, 'utf8') > ARTIFACT_THRESHOLD_BYTES || tool.output.length > 20_480) &&
+          !/@artifact\.read\(id="art_[A-Za-z0-9_-]+"/.test(tool.output)
+        ) {
+          if (failClosed) {
+            tool.output = '[Đã ẩn đầu ra công cụ vì không xác minh được phạm vi loại trừ nguồn AI]'
+            continue
+          }
+          const storedArt = defaultArtifactStore.storeFilteredOutput({
+            projectId,
+            sessionId,
+            toolName: tool.name,
+            rawOutput: tool.output,
+            filter: { root, excludePatterns, extraSecrets: [...activeSecrets] },
+            thresholdBytes: ARTIFACT_THRESHOLD_BYTES
+          })
+          tool.output = storedArt.inlineText
+        }
+      }
+    }
+    return messages
+  }
+
+  async sessionActivity(
+    projectId: string,
+    sessionId?: string,
+    opts?: { offset?: number; limit?: number }
+  ): Promise<AgentActivityTimeline> {
+    const entry = this.entries.get(projectId)
+    let timeline: AgentActivityTimeline
+    let root = entry?.stored.scope.root
+    let excludePatterns = entry?.excludePatterns
+    let excludesFailed = Boolean(entry?.excludePatternsFailed)
+    if (entry && !entry.failed && (!sessionId || entry.stored.record.id === sessionId)) {
+      timeline = entry.stored.manager.getPublicActivityTimeline({ finalizeUnclosed: !entry.busy })
+    } else {
+      const recipient = await this.recipient()
+      if (!recipient) return createEmptyActivityTimeline(sessionId ?? null)
+      root = realpathSync.native(await this.deps.rootOf(projectId))
+      const scope = this.scope(projectId, root, recipient)
+      if (sessionId && !this.store.list(scope).some((item) => item.id === sessionId)) {
+        throw new AgentError('session_not_found', 'Hội thoại không thuộc tài khoản và dự án đang chọn')
+      }
+      const stored = await this.store.open(scope, recipient.model.id, sessionId)
+      timeline = stored.manager.getPublicActivityTimeline({ finalizeUnclosed: true })
+    }
+    if (timeline.sessionId) {
+      defaultArtifactStore.openSession(projectId, timeline.sessionId)
+      const requiresExcludes = typeof this.deps.api?.aiSourceExcludes === 'function'
+      if (requiresExcludes && (excludesFailed || !Array.isArray(excludePatterns))) {
+        const loaded = await this.loadSourceExcludes(projectId)
+        excludePatterns = loaded.patterns
+        excludesFailed = loaded.failed
+        if (entry && entry.stored.record.id === timeline.sessionId) {
+          entry.excludePatterns = loaded.patterns
+          entry.excludePatternsFailed = loaded.failed
+        }
+      }
+      const failClosed = excludesFailed || (requiresExcludes && !Array.isArray(excludePatterns))
+      for (const turn of timeline.turns) {
+        for (const call of turn.calls) {
+          if (
+            typeof call.output === 'string' &&
+            (Buffer.byteLength(call.output, 'utf8') > ARTIFACT_THRESHOLD_BYTES || call.output.length > 20_480) &&
+            !/@artifact\.read\(id="art_[A-Za-z0-9_-]+"/.test(call.output)
+          ) {
+            if (failClosed) {
+              call.output = '[Đã ẩn đầu ra công cụ vì không xác minh được phạm vi loại trừ nguồn AI]'
+              continue
+            }
+            const storedArt = defaultArtifactStore.storeFilteredOutput({
+              projectId,
+              sessionId: timeline.sessionId,
+              toolName: call.toolName,
+              rawOutput: call.output,
+              filter: { root, excludePatterns, extraSecrets: [...activeSecrets] },
+              thresholdBytes: ARTIFACT_THRESHOLD_BYTES
+            })
+            call.output = storedArt.inlineText
+            if (storedArt.meta) call.artifactId = storedArt.meta.artifactId
+          }
+        }
+      }
+    }
+    const offset = opts?.offset !== undefined && Number.isFinite(opts.offset) ? Math.max(0, Math.floor(opts.offset)) : 0
+    const limit = opts?.limit !== undefined && Number.isFinite(opts.limit) ? Math.max(1, Math.floor(opts.limit)) : timeline.turns.length
+    if (offset === 0 && limit >= timeline.turns.length) return timeline
+    return {
+      ...timeline,
+      turns: timeline.turns.slice(offset, offset + limit)
     }
   }
 
@@ -440,6 +590,7 @@ export class AgentService {
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
     const stored = await this.store.open(this.scope(projectId, root, recipient), recipient.model.id, undefined, true)
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    defaultArtifactStore.openSession(projectId, stored.record.id)
     this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
     return this.snapshot(projectId)
   }
@@ -474,6 +625,7 @@ export class AgentService {
       const currentRoot = realpathSync.native(await this.deps.rootOf(projectId))
       if (!this.active(projectId, generation) || !recipient.isCurrent() || currentRoot !== root) throw providerChanged()
       this.executionSettings.delete(projectId)
+      defaultArtifactStore.openSession(projectId, fork.record.id)
       if (fork.forkFromOcId) this.pendingFork.set(projectId, fork.forkFromOcId)
       this.deps.emit(projectId, { type: 'session', sessionId: fork.record.id })
       return await this.snapshot(projectId)
@@ -496,6 +648,7 @@ export class AgentService {
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
     const stored = await this.store.open(scope, recipient.model.id, id)
     if (!this.active(projectId, generation) || !recipient.isCurrent()) throw providerChanged()
+    defaultArtifactStore.openSession(projectId, stored.record.id)
     this.deps.emit(projectId, { type: 'session', sessionId: stored.record.id })
     return this.snapshot(projectId)
   }
@@ -521,6 +674,7 @@ export class AgentService {
     const root = realpathSync.native(await this.deps.rootOf(projectId))
     if (!recipient.isCurrent()) throw providerChanged()
     if (this.entries.get(projectId)?.stored.record.id === id) await this.release(projectId)
+    defaultArtifactStore.closeSession(projectId, id)
     this.store.remove(this.scope(projectId, root, recipient), id)
   }
 
@@ -657,6 +811,13 @@ export class AgentService {
         }
       })
       this.persistTask(projectId, entry)
+      this.recordActivity(entry, {
+        sessionId: entry.stored.record.id,
+        turnId: task.id,
+        kind: 'turn_start',
+        timestamp: task.startedAt,
+        status: 'running'
+      })
       try {
         const context = await prepareAgentContext({ root: entry.stored.scope.root, api: this.deps.api, projectId, items: options?.context ?? [] })
         this.assertTaskCurrent(projectId, entry)
@@ -673,6 +834,14 @@ export class AgentService {
           task.status = completed ? 'completed' : entry.stopped ? 'cancelled' : 'failed'
           task.finishedAt = Date.now()
           if (error) task.error = error
+          this.recordActivity(entry, {
+            sessionId: entry.stored.record.id,
+            turnId: task.id,
+            kind: 'turn_end',
+            timestamp: task.finishedAt,
+            status: completed ? 'completed' : entry.stopped ? 'interrupted' : 'failed',
+            ...(error ? { text: cleanAgentText(error, 1000) } : {})
+          })
           // Phiên Nex không ghi trực tiếp vào JSONL của app: tự ghi cặp user/assistant vào SessionLog khi phiên chưa ghi.
           if (entry.stored.manager.messageCount() === beforeMessages) {
             entry.stored.manager.appendMessage({ role: 'user', content: cleanAgentText(text, 200_000), timestamp: promptStartedAt })
@@ -695,6 +864,14 @@ export class AgentService {
           task.status = entry.stopped ? 'cancelled' : 'failed'
           task.finishedAt = Date.now()
           task.error = error instanceof Error ? scrub(error.message) : 'Không khởi động được tác vụ'
+          this.recordActivity(entry, {
+            sessionId: entry.stored.record.id,
+            turnId: task.id,
+            kind: 'turn_end',
+            timestamp: task.finishedAt,
+            status: entry.stopped ? 'interrupted' : 'failed',
+            ...(task.error ? { text: cleanAgentText(task.error, 1000) } : {})
+          })
           this.persistTask(projectId, entry)
           throw error
         }
@@ -786,6 +963,13 @@ export class AgentService {
     if (entry.task && ['running', 'waiting_approval'].includes(entry.task.status)) {
       entry.task.status = 'cancelled'
       entry.task.finishedAt = Date.now()
+      this.recordActivity(entry, {
+        sessionId: entry.stored.record.id,
+        turnId: entry.task.id,
+        kind: 'turn_end',
+        timestamp: entry.task.finishedAt,
+        status: 'interrupted'
+      })
       this.persistTask(projectId, entry)
     }
     try { await (await entry.session).abort() } catch { /* Session creation may already have failed. */ }
@@ -795,6 +979,7 @@ export class AgentService {
   close(projectId: string): Promise<void> {
     this.invalidate(projectId)
     this.executionSettings.delete(projectId)
+    defaultArtifactStore.closeProject(projectId)
     const entry = this.entries.get(projectId)
     return entry ? this.discard(projectId, entry, 'Đã đóng dự án') : Promise.resolve()
   }
@@ -814,6 +999,7 @@ export class AgentService {
 
   private discard(projectId: string, entry: Entry, reason: string): Promise<void> {
     this.entries.delete(projectId)
+    defaultArtifactStore.closeSession(projectId, entry.stored.record.id)
     entry.stopped = true
     entry.closeController.abort()
     entry.controller?.abort()
@@ -822,6 +1008,14 @@ export class AgentService {
       entry.task.status = 'cancelled'
       entry.task.finishedAt = Date.now()
       entry.task.error = reason
+      this.recordActivity(entry, {
+        sessionId: entry.stored.record.id,
+        turnId: entry.task.id,
+        kind: 'turn_end',
+        timestamp: entry.task.finishedAt,
+        status: 'interrupted',
+        text: reason
+      })
       this.persistTask(projectId, entry)
     }
     const cleanup: Promise<void> = entry.session.then(async (session) => {
@@ -873,11 +1067,16 @@ export class AgentService {
     const stored = await this.store.open(this.scope(projectId, root, recipient), recipient.model.id, id, fresh)
     if (!active()) return
     if (!recipient.isCurrent()) throw providerChanged()
+    defaultArtifactStore.openSession(projectId, stored.record.id)
     const emit = (event: AgentEvent) => this.deps.emit(projectId, event)
     const closeController = new AbortController()
+    const excludesLoaded = await this.loadSourceExcludes(projectId)
+    if (!active()) return
+    if (!recipient.isCurrent()) throw providerChanged()
     const entry = {
       target: recipient.target, isCurrent: recipient.isCurrent, busy: false, text: '', stopped: false,
-      dispatchBlocked: false, stored, closeController, taskUsage: emptyUsage(), tools: new Map(), pricing: recipient.pricing, windowKnown: recipient.windowKnown, context: null
+      dispatchBlocked: false, stored, closeController, taskUsage: emptyUsage(), tools: new Map(), pricing: recipient.pricing, windowKnown: recipient.windowKnown, context: null,
+      excludePatterns: excludesLoaded.patterns, excludePatternsFailed: excludesLoaded.failed
     } as Entry
     entry.gate = createApprovalGate({
       root, getMode: () => this.getMode(projectId),
@@ -885,10 +1084,26 @@ export class AgentService {
       ask: (request) => {
         this.assertTaskCurrent(projectId, entry)
         if (entry.task) { entry.task.status = 'waiting_approval'; this.persistTask(projectId, entry) }
+        this.recordActivity(entry, {
+          sessionId: entry.stored.record.id,
+          turnId: entry.task?.id ?? entry.stored.record.id,
+          kind: 'approval',
+          approvalId: request.id,
+          approvalPath: 'path' in request && typeof request.path === 'string' ? request.path : undefined,
+          toolName: request.tool,
+          timestamp: Date.now()
+        })
         emit({ type: 'approval', request })
       },
       closed: (approvalId) => {
         emit({ type: 'approval_closed', id: approvalId })
+        this.recordActivity(entry, {
+          sessionId: entry.stored.record.id,
+          turnId: entry.task?.id ?? entry.stored.record.id,
+          kind: 'approval_closed',
+          approvalId,
+          timestamp: Date.now()
+        })
         if (entry.task?.status === 'waiting_approval') { entry.task.status = 'running'; this.persistTask(projectId, entry) }
       },
       preview: (tool, input) => previewWrite(root, tool, input, (file) => this.assertEditable(projectId, file, root))
@@ -943,6 +1158,16 @@ export class AgentService {
         output: '', status: 'running', startedAt: Date.now()
       }
       entry.tools.set(tool.id, tool)
+      this.recordActivity(entry, {
+        sessionId: entry.stored.record.id,
+        turnId: entry.task?.id ?? entry.stored.record.id,
+        callId: tool.id,
+        kind: 'tool_start',
+        toolName: tool.name,
+        input: tool.input,
+        status: 'running',
+        timestamp: tool.startedAt
+      })
       emit({ type: 'tool_detail', tool: { ...tool } })
     } else if (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
       const id = event.toolCallId ?? [...entry.tools.values()].findLast((tool) => tool.name === event.toolName && tool.status === 'running')?.id
@@ -950,16 +1175,75 @@ export class AgentService {
       if (event.type === 'tool_execution_end') emit({ type: 'tool', name: event.toolName, status: 'end', error: event.isError })
       if (!tool) return
       const output = event.type === 'tool_execution_end' ? event.result : event.partialResult
-      tool.output = cleanAgentText(messageText(output?.content) || JSON.stringify(output?.details ?? {}), 32_000)
-      if (event.type === 'tool_execution_end') { tool.status = event.isError ? 'failed' : 'completed'; tool.durationMs = Date.now() - tool.startedAt }
+      const rawOutput = messageText(output?.content) || JSON.stringify(output?.details ?? {})
+      if (event.type === 'tool_execution_end') {
+        let artifactId: string | undefined
+        const requiresExcludes = typeof this.deps.api?.aiSourceExcludes === 'function'
+        const excludesReady = !requiresExcludes || (!entry.excludePatternsFailed && Array.isArray(entry.excludePatterns))
+        if (
+          (Buffer.byteLength(rawOutput, 'utf8') > ARTIFACT_THRESHOLD_BYTES || rawOutput.length > 20_480) &&
+          !/@artifact\.read\(id="art_[A-Za-z0-9_-]+"/.test(rawOutput)
+        ) {
+          if (!excludesReady) {
+            tool.output = '[Đã ẩn đầu ra công cụ vì không xác minh được phạm vi loại trừ nguồn AI]'
+          } else {
+            defaultArtifactStore.openSession(projectId, entry.stored.record.id)
+            const storedArt = defaultArtifactStore.storeFilteredOutput({
+              projectId,
+              sessionId: entry.stored.record.id,
+              toolName: tool.name,
+              rawOutput,
+              filter: { root: entry.stored.scope.root, excludePatterns: entry.excludePatterns, extraSecrets: [...activeSecrets] },
+              thresholdBytes: ARTIFACT_THRESHOLD_BYTES
+            })
+            tool.output = storedArt.truncated ? storedArt.inlineText : cleanAgentText(storedArt.inlineText, 32_000)
+            artifactId = storedArt.meta?.artifactId
+          }
+        } else {
+          tool.output = excludesReady
+            ? cleanAgentText(rawOutput, 32_000)
+            : '[Đã ẩn đầu ra công cụ vì không xác minh được phạm vi loại trừ nguồn AI]'
+        }
+        tool.status = event.isError ? 'failed' : 'completed'
+        tool.durationMs = Date.now() - tool.startedAt
+        this.recordActivity(entry, {
+          sessionId: entry.stored.record.id,
+          turnId: entry.task?.id ?? entry.stored.record.id,
+          callId: tool.id,
+          kind: 'tool_end',
+          toolName: tool.name,
+          output: /@artifact\.read\(id="art_[A-Za-z0-9_-]+"/.test(tool.output) ? tool.output : cleanAgentText(tool.output, 4000),
+          ...(artifactId ? { artifactId } : {}),
+          isError: event.isError,
+          status: event.isError ? 'failed' : 'completed',
+          timestamp: Date.now()
+        })
+      } else {
+        tool.output = cleanAgentText(rawOutput, 32_000)
+      }
       emit({ type: 'tool_detail', tool: { ...tool } })
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       this.recordUsage(projectId, entry, event.message)
     } else if (event.type === 'turn_end') {
       this.publishContext(projectId, entry)
     } else if (event.type === 'auto_retry_start') {
-      emit({ type: 'retry', attempt: event.attempt, maxAttempts: event.maxAttempts, delayMs: event.delayMs, message: scrub(event.errorMessage) })
+      const scrubbedMsg = scrub(event.errorMessage)
+      this.recordActivity(entry, {
+        sessionId: entry.stored.record.id,
+        turnId: entry.task?.id ?? entry.stored.record.id,
+        kind: 'retry',
+        text: scrubbedMsg,
+        timestamp: Date.now()
+      })
+      emit({ type: 'retry', attempt: event.attempt, maxAttempts: event.maxAttempts, delayMs: event.delayMs, message: scrubbedMsg })
     } else if (event.type === 'compaction_start' || event.type === 'compaction_end') {
+      this.recordActivity(entry, {
+        sessionId: entry.stored.record.id,
+        turnId: entry.task?.id ?? entry.stored.record.id,
+        kind: 'compaction',
+        text: event.type === 'compaction_start' ? 'start' : 'end',
+        timestamp: Date.now()
+      })
       emit({ type: 'compaction', active: event.type === 'compaction_start' })
       if (event.type === 'compaction_end') {
         if (event.result?.usage) this.recordUsage(projectId, entry, { usage: event.result.usage })
@@ -985,5 +1269,14 @@ export class AgentService {
     // closes the project or changes accounts. Latest per-task totals avoid replay duplication.
     if (entry.task) entry.stored.manager.appendCustomEntry('nexgraph_usage', { ...entry.taskUsage, taskId: entry.task.id })
     this.deps.emit(projectId, { type: 'usage', usage: transcriptUsage(entry.stored) })
+  }
+
+  private recordActivity(entry: Entry, event: AgentActivityEventInput): void {
+    if (entry.stored.readOnly) return
+    try {
+      entry.stored.manager.appendActivityEvent(event)
+    } catch {
+      /* Activity log must never break active agent execution. */
+    }
   }
 }

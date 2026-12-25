@@ -224,3 +224,25 @@ def test_c4_exporters_escape_untrusted_labels_and_handle_empty_project(tmp_path:
     assert "C4Context" in empty_c4["mermaid"]["context"]
     assert "@startuml" in empty_c4["plantuml"]["context"]
 
+
+def test_c4_projection_preserves_canonical_ids_and_ungrouped(tmp_path: Path, index_project) -> None:
+    """[B01] Chuyển đổi giữa C4 và Logic/Capability giữ nguyên 1 canonical_id cho dịch vụ dùng chung."""
+    from nexgraph_engine.analysis.arch.builder import build_architecture_projection
+
+    root = tmp_path / "c4_proj"
+    _write(root, "src/api/orders_controller.py", "from src.shared.logger import log\ndef handle(): return log()\n")
+    _write(root, "src/auth/login_service.py", "from src.shared.logger import log\ndef login(): return log()\n")
+    _write(root, "src/shared/logger.py", "def log(): return 'ok'\n")
+    _write(root, "src/shared/metrics.py", "def track(): return 1\n")
+    _write(root, "scripts/oneoff.py", "def main(): return 1\n")
+
+    store, _, _ = index_project(root)
+    c4_proj = build_architecture_projection(store.conn, view="c4", parent="dir:src", root=root, focus="dir:src/shared")
+    folder_proj = build_architecture_projection(store.conn, view="folder", parent="dir:src", root=root, focus="dir:src/shared")
+
+    assert c4_proj["edge_set_hash"] == folder_proj["edge_set_hash"]
+    assert c4_proj["focus"]["found"] is True
+    assert c4_proj["focus"]["canonical_id"] == folder_proj["focus"]["canonical_id"] == "dir:src/shared"
+    assert any(item["canonical_id"] == "dir:src/shared" for item in c4_proj["c4_links"])
+    assert c4_proj["ungrouped_overview"]["id"] == "ungrouped:overview"
+

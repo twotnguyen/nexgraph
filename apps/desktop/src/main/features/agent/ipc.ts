@@ -20,7 +20,8 @@ import { createNexSession, nexAvailable } from './nex/runtime'
 import { NexSidecar, resolveNexBinary } from './nex/sidecar'
 import { notifyAgent } from './notify'
 import { verifyCitationClick } from './citations'
-import { previewAgentContext } from './context'
+import { previewAgentContext, simulateContextBudget } from './context'
+import { ARTIFACT_DEFAULT_PAGE_BYTES, readSessionArtifact } from './artifacts'
 import { detectProjectCommands } from './process-tools'
 import { AgentError, AgentService } from './session'
 import { nexComplete } from '../semantic/semantic-models'
@@ -277,6 +278,20 @@ const nexReadyFor = (a: AccountService | null): boolean => nexReady(a)
 const nexId = (value: unknown, max = 512): string => {
   if (typeof value !== 'string' || !value || value.length > max) throw new AgentError('bad_param', 'Tham số không hợp lệ')
   return value
+}
+const assertSafeId = (value: unknown, label: string, max = 128): string => {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value.length > max ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.includes('..') ||
+    value.includes('\0')
+  ) {
+    throw new AgentError('bad_param', `${label} không hợp lệ`)
+  }
+  return value.trim()
 }
 const customProviderArg = (value: unknown): Parameters<AccountService['saveCustomProvider']>[0] => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AgentError('bad_param', 'Tham số không hợp lệ')
@@ -778,6 +793,112 @@ export function registerAgentIpc(ctx: IpcContext): void {
     const root = await rootOf(pid)
     if (!Array.isArray(rawItems)) throw new AgentError('bad_param', 'Danh sách ngữ cảnh không hợp lệ')
     return previewAgentContext({ root, api: liveApi, projectId: pid, items: rawItems as AgentContextItem[] })
+  })
+  agentOn('agent:read-artifact', async (pid: unknown, sessionId: unknown, artifactId: unknown, offset?: unknown, limitBytes?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = assertSafeId(sessionId, 'Mã phiên', 128)
+    const safeArtifactId = assertSafeId(artifactId, 'Mã artifact', 128)
+    if (!/^[A-Za-z0-9_-]{4,128}$/.test(safeArtifactId)) {
+      throw new AgentError('bad_param', 'Mã artifact không hợp lệ')
+    }
+    const safeOffset = offset === undefined || offset === null
+      ? 0
+      : (typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 ? offset : -1)
+    if (safeOffset < 0) throw new AgentError('bad_param', 'offset đọc artifact không hợp lệ')
+    let safeLimit = ARTIFACT_DEFAULT_PAGE_BYTES
+    if (limitBytes !== undefined && limitBytes !== null) {
+      if (typeof limitBytes !== 'number' || !Number.isSafeInteger(limitBytes) || limitBytes < 1 || limitBytes > 65536) {
+        throw new AgentError('bad_param', 'limitBytes đọc artifact không hợp lệ')
+      }
+      safeLimit = limitBytes
+    }
+    return readSessionArtifact(safePid, safeSessionId, safeArtifactId, safeOffset, safeLimit)
+  })
+  agentOn('agent:session-activity', async (pid: unknown, sessionId?: unknown, opts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    await rootOf(safePid)
+    const safeSessionId = sessionId === undefined || sessionId === null || sessionId === ''
+      ? undefined
+      : assertSafeId(sessionId, 'Mã phiên', 128)
+    let safeOpts: { offset?: number; limit?: number } | undefined
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts)) throw new AgentError('bad_param', 'Tuỳ chọn activity không hợp lệ')
+      const rec = opts as Record<string, unknown>
+      safeOpts = {}
+      if (rec.offset !== undefined && rec.offset !== null) {
+        if (typeof rec.offset !== 'number' || !Number.isSafeInteger(rec.offset) || rec.offset < 0) {
+          throw new AgentError('bad_param', 'offset activity không hợp lệ')
+        }
+        safeOpts.offset = rec.offset
+      }
+      if (rec.limit !== undefined && rec.limit !== null) {
+        if (typeof rec.limit !== 'number' || !Number.isSafeInteger(rec.limit) || rec.limit < 1 || rec.limit > 500) {
+          throw new AgentError('bad_param', 'limit activity không hợp lệ')
+        }
+        safeOpts.limit = rec.limit
+      }
+    }
+    return agent.sessionActivity(safePid, safeSessionId, safeOpts)
+  })
+  agentOn('agent:simulate-context-budget', async (pid: unknown, rawOpts?: unknown) => {
+    const safePid = assertSafeId(pid, 'Mã dự án', 128)
+    const root = await rootOf(safePid)
+    if (rawOpts !== undefined && rawOpts !== null && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new AgentError('bad_param', 'Tham số mô phỏng ngân sách ngữ cảnh không hợp lệ')
+    }
+    const rec = (rawOpts ?? {}) as Record<string, unknown>
+    const items = rec.items === undefined ? [] : rec.items
+    if (!Array.isArray(items) || items.length > 200) {
+      throw new AgentError('bad_param', 'Danh sách ngữ cảnh không hợp lệ')
+    }
+    let exclude: string[] | undefined
+    if (rec.exclude !== undefined && rec.exclude !== null) {
+      if (!Array.isArray(rec.exclude) || rec.exclude.length > 200) {
+        throw new AgentError('bad_param', 'Danh sách loại trừ không hợp lệ')
+      }
+      exclude = rec.exclude.map((item) => {
+        if (typeof item !== 'string' || !item.trim() || item.includes('\0') || item.length > 1024) {
+          throw new AgentError('bad_param', 'Mục loại trừ không hợp lệ')
+        }
+        return item.trim()
+      })
+    }
+    let tokenBudget: number | null | undefined
+    if (rec.tokenBudget !== undefined) {
+      if (rec.tokenBudget === null) tokenBudget = null
+      else if (typeof rec.tokenBudget === 'number' && Number.isSafeInteger(rec.tokenBudget) && rec.tokenBudget >= 100 && rec.tokenBudget <= 2_000_000) {
+        tokenBudget = rec.tokenBudget
+      } else {
+        throw new AgentError('bad_param', 'tokenBudget không hợp lệ')
+      }
+    }
+    let measured: { instructions?: number; history?: number; toolOutputs?: number } | undefined
+    if (rec.measured !== undefined && rec.measured !== null) {
+      if (typeof rec.measured !== 'object' || Array.isArray(rec.measured)) {
+        throw new AgentError('bad_param', 'Số liệu measured không hợp lệ')
+      }
+      const m = rec.measured as Record<string, unknown>
+      measured = {}
+      for (const k of ['instructions', 'history', 'toolOutputs'] as const) {
+        const v = m[k]
+        if (v !== undefined && v !== null) {
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 10_000_000) {
+            throw new AgentError('bad_param', `measured.${k} không hợp lệ`)
+          }
+          measured[k] = Math.floor(v)
+        }
+      }
+    }
+    return simulateContextBudget({
+      root,
+      api: liveApi,
+      projectId: safePid,
+      items: items as AgentContextItem[],
+      ...(exclude !== undefined ? { exclude } : {}),
+      ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+      ...(measured !== undefined ? { measured } : {})
+    })
   })
   agentOn('agent:verify-citation-click', async (pid: string, rawCitation: unknown) => {
     await rootOf(pid)

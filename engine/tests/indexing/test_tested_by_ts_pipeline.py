@@ -248,3 +248,77 @@ def test_spec_ts_with_local_helper_function_still_links_via_imports(tmp_path):
         assert res is not None and res["tested_by"] == 1
     finally:
         conn.close()
+
+
+def test_ts_arrow_callback_it_and_new_class_on_legacy_indexer(tmp_path):
+    """G02 Bước 01: lời gọi bên trong JS/TS arrow callback `it("...", () => ...)` và `new Class()`
+    tạo `TESTED_BY (tested_by.direct)` cho cả lớp lẫn method được gọi."""
+    from nexgraph_engine.pipeline.legacy_indexer import Indexer
+
+    root = tmp_path / "proj"
+    _ts_demo_project(root)
+    conn = open_graph_db(tmp_path / "graph.db")
+    try:
+        store = GraphStore(conn)
+        store.init_project("demo", has_git=False)
+        res = Indexer(store, root, on_progress=lambda _e: None, cancel=threading.Event()).run()
+        assert res.state == "hoan_tat"
+
+        compare_id = "src/string-util.service.ts::StringUtilService.compare#method"
+        cls_id = "src/string-util.service.ts::StringUtilService#class"
+        res_cmp = impact.tests_for_with_fallback(store, root, compare_id, include_paths=True)
+        assert res_cmp["source"] == "graph"
+        assert res_cmp["status"] == "linked_tests"
+        assert len(res_cmp["tests"]) == 1
+        assert res_cmp["tests"][0]["id"] == "src/string-util.service.spec.ts#file"
+        assert res_cmp["tests"][0]["evidence_type"] == "direct"
+
+        res_cls = impact.tests_for(conn, cls_id, include_paths=True, root=root)
+        assert res_cls["status"] == "linked_tests"
+        assert [t["test_id"] for t in res_cls["tests"]] == ["src/string-util.service.spec.ts#file"]
+        assert res_cls["tests"][0]["evidence_type"] == "direct"
+    finally:
+        conn.close()
+
+
+def test_ts_arrow_callback_fallback_with_include_paths(tmp_path):
+    """Khi fallback tìm chữ trong `*.spec.ts`, phát hiện arrow callback `it("...", () => ...)` và `new Class()`."""
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "src/order.service.ts").write_text(
+        "export class OrderService { submit() { return true; } }\n",
+        encoding="utf-8",
+    )
+    (root / "src/order.service.spec.ts").write_text(
+        "describe('OrderService', () => {\n"
+        "  it('submits via arrow callback', () => {\n"
+        "    const svc = new OrderService();\n"
+        "    return svc.submit();\n"
+        "  });\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    conn = open_graph_db(tmp_path / "graph.db")
+    try:
+        s = GraphStore(conn)
+        s.init_project("demo", has_git=False)
+        run = s.begin_run()
+        s.add_file(run, FileRec("src/order.service.ts", "typescript", 50, 1, "a" * 64))
+        s.add_file(run, FileRec("src/order.service.spec.ts", "typescript", 150, 1, "b" * 64, is_test=True))
+        s.add_nodes([
+            Node("src/order.service.ts::OrderService#class", NodeKind.CLASS, "OrderService", "OrderService",
+                 language="typescript", file="src/order.service.ts", line_start=1, line_end=1),
+            Node("src/order.service.ts::OrderService.submit#method", NodeKind.METHOD, "submit", "OrderService.submit",
+                 language="typescript", file="src/order.service.ts", line_start=1, line_end=1),
+        ])
+        s.set_run_state(run, "hoan_tat", files_done=2, files_total=2)
+        s.commit()
+
+        got = impact.tests_for_with_fallback(s, root, "src/order.service.ts::OrderService#class", include_paths=True)
+        assert got["source"] == "text_search"
+        assert got["status"] == "linked_tests"
+        assert len(got["tests"]) >= 1
+        assert all(t["arrow_callback"] is True and t["constructor_call"] is True for t in got["tests"])
+        assert all(t["evidence_type"] == "text_match" for t in got["tests"])
+    finally:
+        conn.close()

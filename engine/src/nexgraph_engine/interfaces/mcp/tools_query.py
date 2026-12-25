@@ -104,11 +104,13 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
         budget: int = DEFAULT_BUDGET_TOKENS,
         include_blast_radius: bool = False,
         format: Literal["markdown", "json"] = "markdown",
-        mode: Literal["keyword", "semantic", "hybrid"] = "keyword",
+        mode: Literal["keyword", "semantic", "hybrid", "entity", "topic", "text"] = "keyword",
         ui_anchors: list[dict[str, Any]] | None = None,
+        group_by: Literal["flow", "community"] | None = None,
     ) -> str | dict:
         """Mega-tool khám phá mã nguồn hợp nhất (line anchor `file:line`, `ui_anchors` file/node/flow, FTS5 + RWR, luồng, blast radius).
 
+        Hỗ trợ chế độ `keyword`, `semantic`, `hybrid`, `entity`, `topic`, `text` cùng `group_by` (`flow` | `community`) dùng chung `SourcePolicy`.
         Trả Markdown gọn (mặc định, tiết kiệm ~20–26% token) với thân mã dạng `<dòng>\t<code>` kiểu `Read`,
         hạ kết quả điểm thấp sang con trỏ `file:start-end`, khử trùng lặp trong cùng `session_id`,
         lọc nghiêm ngặt `ui_anchors` qua `SourcePolicy`/`ModelGraph` và tự gắn cảnh báo `⚠️ Graph cũ (stale)` khi mã nguồn đã đổi. Đặt `format="json"` nếu cần JSON.
@@ -129,6 +131,7 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
                     mode=mode,
                     data_dir=rt.data_dir,
                     ui_anchors=ui_anchors,
+                    group_by=group_by,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
@@ -141,11 +144,12 @@ def register_explore_tool(mcp: FastMCP, rt: McpRuntime) -> None:
 def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
     @mcp.tool(annotations=READ_ONLY)
     async def search(query: str, kinds: list[str] | None = None, limit: int = 20,
-                     mode: Literal["keyword", "semantic", "hybrid"] = "keyword") -> list[dict]:
-        """Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind."""
+                     mode: Literal["keyword", "semantic", "hybrid"] = "keyword",
+                     explain: bool = False) -> list[dict]:
+        """Tìm nút (tệp, lớp, hàm, widget...) theo tên/từ khoá hoặc ngữ nghĩa (mode semantic/hybrid khi dự án đã bật). kinds lọc theo NodeKind; `explain=True` kèm giải thích đóng góp RRF và trạng thái vector."""
         return await rt.run("search", lambda s: search_json(
             s, query, kinds, max(1, min(limit, 100)), source=SourcePolicy(rt.root, s.last_exclude()),
-            mode=mode, data_dir=rt.data_dir, project_id=rt.project_id()))
+            mode=mode, data_dir=rt.data_dir, project_id=rt.project_id(), explain=explain))
 
     @mcp.tool(annotations=READ_ONLY)
     async def find(query: str, kind: str | None = None, limit: int = 20,
@@ -183,16 +187,32 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         return await rt.run("get_reading_order", body)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def ast_search(pattern: str, lang: str | None = None, limit: int = 100) -> dict:
+    async def ast_search(
+        pattern: str,
+        lang: str | None = None,
+        limit: int = 100,
+        captures: bool = False,
+        context: int = 0,
+        exclude_pattern: str | None = None,
+    ) -> dict:
         """Tìm theo cấu trúc AST bằng pattern ast-grep trong các tệp thuộc đồ thị (bắt lời gọi nhiều dòng, bỏ qua comment/chuỗi).
 
-        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000). Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.
+        `lang` bỏ trống thì suy từ đuôi tệp; `limit` mặc định 100 (1–1000); hỗ trợ `captures=True`,
+        `context` (số dòng xung quanh) và `exclude_pattern`. Chỉ đọc, tôn trọng nguồn bị loại khỏi AI.
         """
         def body(s: GraphStore) -> dict:
             try:
-                return ast_search_query(s, rt.root, pattern, lang=lang,
-                                        limit=max(1, min(limit, 1000)),
-                                        source=SourcePolicy(rt.root, s.last_exclude()))
+                return ast_search_query(
+                    s,
+                    rt.root,
+                    pattern,
+                    lang=lang,
+                    limit=max(1, min(limit, 1000)),
+                    source=SourcePolicy(rt.root, s.last_exclude()),
+                    captures=captures,
+                    context=context,
+                    exclude_pattern=exclude_pattern,
+                )
             except (ValueError, RuntimeError) as exc:
                 raise ToolError(str(exc)) from exc
 
@@ -207,9 +227,13 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
         excerpts: list[dict[str, Any]] | None = None,
         offset: int = 0,
         byte_budget: int | None = None,
+        explain: bool = False,
+        exclude: list[str] | str | None = None,
+        token_budget: int | None = None,
     ) -> dict:
         """Gói các nút và đoạn mã liên quan nhất tới câu hỏi, xếp hạng hợp nhất và gọn trong ngân sách token (500–20000). mode semantic/hybrid khi dự án đã bật tìm kiếm ngữ nghĩa.
-        Hỗ trợ `sections="excerpts"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc."""
+        Hỗ trợ `sections="excerpts"` hoặc truyền trực tiếp `excerpts` (kèm `offset`, `byte_budget`) để gộp đoạn mã theo `(file, revision)` giữ nguyên `anchors[]` gốc;
+        và `explain=True`, `exclude`, `token_budget` để phân rã 8 lớp ngân sách ngữ cảnh và mô phỏng loại trừ nguồn."""
         def body(s: GraphStore) -> dict:
             try:
                 out = build_context(
@@ -226,6 +250,9 @@ def _register_search_and_context(mcp: FastMCP, rt: McpRuntime) -> None:
                     excerpts=excerpts,
                     offset=offset,
                     byte_budget=byte_budget,
+                    explain=explain,
+                    exclude=exclude,
+                    token_budget=token_budget,
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import type { LspDiagnostic, LspDocumentSymbol } from '@nexgraph/contracts/api'
-import type { FileOutlineSymbol } from '@nexgraph/contracts/graph-types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { GitHunk, LspDiagnostic, LspDocumentSymbol } from '@nexgraph/contracts/api'
+import type { FileOutlineSymbol, GraphNode, NodeImpact, TestsForResult } from '@nexgraph/contracts/graph-types'
 import type { ActiveEditor } from './activeEditor'
 import { refreshDiagnostics, useDiagnostics } from './diagnostics'
 import { errorMsg } from '../../shared/lib/errorText'
@@ -272,6 +272,223 @@ function SymbolList({ symbols, query, collapsed, active, source, onPick, onToggl
 
 type PinnedOutline = { editor: ActiveEditor; symbols: LspDocumentSymbol[]; error: Message | null; source?: OutlineSource; supported?: boolean; partial?: boolean; unsupportedLanguage?: string | null }
 
+interface DiffHunkSpan {
+  id: string
+  header: string
+  startLine: number
+  endLine: number
+}
+
+function parseHunkSpan(hunk: GitHunk): DiffHunkSpan {
+  const m = /^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@/.exec(hunk.header)
+  const startLine = m ? Math.max(1, Number(m[1])) : Math.max(1, hunk.newStart || 1)
+  const count = m && m[2] !== undefined ? Math.max(1, Number(m[2])) : 1
+  return {
+    id: hunk.id,
+    header: hunk.header,
+    startLine,
+    endLine: startLine + count - 1
+  }
+}
+
+export function EditorLineAffordance({
+  projectId,
+  editor,
+  line,
+  activeSymbol,
+  onOpenImpact,
+  onOpenDiff,
+  onOpenCode
+}: {
+  projectId?: string
+  editor: ActiveEditor
+  line: number
+  activeSymbol: LspDocumentSymbol | null
+  onOpenImpact?: (nodeId: string, context?: { file: string; line: number }) => void
+  onOpenDiff?: (file: string, line: number) => void
+  onOpenCode?: OpenEditorLocation
+}) {
+  const [hunks, setHunks] = useState<DiffHunkSpan[]>([])
+  const [overlayOpen, setOverlayOpen] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<Message | null>(null)
+  const [locatedNode, setLocatedNode] = useState<GraphNode | null>(null)
+  const [impact, setImpact] = useState<NodeImpact | null>(null)
+  const [testsRes, setTestsRes] = useState<TestsForResult | null>(null)
+  const hunkSeq = useRef(0)
+  const impactSeq = useRef(0)
+
+  useEffect(() => {
+    const hunksFn = window.nexgraph?.git?.hunks
+    if (!projectId || typeof hunksFn !== 'function') {
+      setHunks([])
+      return
+    }
+    const req = ++hunkSeq.current
+    void hunksFn(projectId, editor.file, false)
+      .then((list) => {
+        if (req !== hunkSeq.current) return
+        setHunks(list.map(parseHunkSpan))
+      })
+      .catch(() => {
+        if (req !== hunkSeq.current) return
+        setHunks([])
+      })
+    return () => { hunkSeq.current++ }
+  }, [projectId, editor.file])
+
+  const activeHunk = useMemo(
+    () => hunks.find((h) => line >= h.startLine && line <= h.endLine) ?? null,
+    [hunks, line]
+  )
+
+  useEffect(() => {
+    if (!editor.handle.setLineNote) return
+    if (activeHunk) {
+      editor.handle.setLineNote(line, `${activeHunk.header}`)
+    } else {
+      editor.handle.setLineNote(line, null)
+    }
+    return () => {
+      editor.handle.setLineNote?.(line, null)
+    }
+  }, [editor, line, activeHunk])
+
+  useEffect(() => {
+    if (!overlayOpen || !projectId) return
+    const graphApi = window.nexgraph?.graph
+    if (!graphApi || typeof graphApi.locate !== 'function') return
+    const req = ++impactSeq.current
+    setLoading(true)
+    setError(null)
+    void graphApi.locate(projectId, editor.file, line)
+      .then(async (loc) => {
+        if (req !== impactSeq.current) return
+        const node = loc?.node ?? null
+        setLocatedNode(node)
+        if (!node) {
+          setImpact(null)
+          setTestsRes(null)
+          return
+        }
+        const [imp, tests] = await Promise.all([
+          typeof graphApi.impactOf === 'function' ? graphApi.impactOf(projectId, node.id) : Promise.resolve(null),
+          typeof graphApi.testsFor === 'function' ? graphApi.testsFor(projectId, node.id, { includePaths: true }) : Promise.resolve(null)
+        ])
+        if (req !== impactSeq.current) return
+        setImpact(imp)
+        setTestsRes(tests)
+      })
+      .catch((err: unknown) => {
+        if (req !== impactSeq.current) return
+        setError(errorMsg(err))
+      })
+      .finally(() => {
+        if (req === impactSeq.current) setLoading(false)
+      })
+    return () => { impactSeq.current++ }
+  }, [overlayOpen, projectId, editor.file, line])
+
+  const jumpHunk = (dir: -1 | 1) => {
+    if (hunks.length === 0) return
+    const target = dir > 0
+      ? (hunks.find((h) => h.startLine > line) ?? hunks[0])
+      : ([...hunks].reverse().find((h) => h.startLine < line) ?? hunks[hunks.length - 1])
+    if (editor.handle.revealPosition) editor.handle.revealPosition(target.startLine, 1)
+    else editor.handle.revealLines(target.startLine, target.endLine)
+  }
+
+  const handleQuickImpact = () => {
+    if (onOpenImpact && locatedNode) {
+      onOpenImpact(locatedNode.id, { file: editor.file, line })
+      return
+    }
+    setOverlayOpen((prev) => !prev)
+  }
+
+  const tests = testsRes?.tests ?? impact?.tests ?? []
+
+  return (
+    <div className="editor-line-affordance" role="region" aria-label={tr('Ngữ cảnh dòng và thay đổi')}>
+      <div className="editor-codelens-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', margin: '4px 0' }}>
+        <span className="mono small muted" data-testid="editor-cursor-line">
+          {editor.file}:{line}{activeSymbol ? ` · ${activeSymbol.name}` : ''}
+        </span>
+        <button
+          type="button"
+          className="editor-codelens-btn"
+          aria-expanded={overlayOpen}
+          onClick={handleQuickImpact}
+        >
+          {tr('Mở ảnh hưởng nhanh')}
+        </button>
+        {onOpenDiff && (
+          <button type="button" onClick={() => onOpenDiff(editor.file, line)}>
+            {tr('Xem diff')}
+          </button>
+        )}
+        {hunks.length > 0 && (
+          <>
+            <button type="button" title={tr('Vùng sửa trước')} onClick={() => jumpHunk(-1)}>
+              {tr('Vùng sửa trước')}
+            </button>
+            <button type="button" title={tr('Vùng sửa sau')} onClick={() => jumpHunk(1)}>
+              {tr('Vùng sửa sau')}
+            </button>
+          </>
+        )}
+      </div>
+      {activeHunk && (
+        <p className="muted small mono" role="status">
+          {tr('Đang ở vùng sửa {header}', { header: activeHunk.header })}
+        </p>
+      )}
+      {overlayOpen && (
+        <section className="editor-impact-overlay" aria-label={tr('Ảnh hưởng tại dòng hiện tại')}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <b className="small">{tr('Ảnh hưởng tại dòng {line}', { line })}</b>
+            <button type="button" onClick={() => setOverlayOpen(false)}>{tr('Đóng')}</button>
+          </div>
+          {loading && <p role="status" className="muted small">{tr('Đang phân tích…')}</p>}
+          {error && <p role="alert" className="error small">{msgText(error)}</p>}
+          {!loading && !error && locatedNode && (
+            <div className="small">
+              <div className="mono">{locatedNode.qualified_name || locatedNode.label}</div>
+              {impact && (
+                <div className="muted">
+                  {tr('{n} nút bị ảnh hưởng', { n: impact.impacted.length })}
+                </div>
+              )}
+              {tests.length > 0 ? (
+                <ul>
+                  {tests.slice(0, 5).map((t) => (
+                    <li key={t.id}>
+                      {onOpenCode && t.file ? (
+                        <button type="button" className="link" onClick={() => onOpenCode(t.file as string, t.match_line ?? t.line_start ?? 1)}>
+                          {t.label}
+                        </button>
+                      ) : (
+                        <span>{t.label}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (testsRes?.status === 'insufficient_test_index' || impact?.test_status === 'insufficient_test_index') ? (
+                <p role="status" className="muted">{tr('Chỉ mục test chưa đủ độ phủ — chưa thể khẳng định không có test.')}</p>
+              ) : (
+                <p className="muted">{tr('Chưa tìm thấy test liên kết trực tiếp.')}</p>
+              )}
+            </div>
+          )}
+          {!loading && !error && !locatedNode && (
+            <p className="muted small">{tr('Không xác định ký hiệu tại dòng {line}.', { line })}</p>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}
+
 export function OutlinePanel({
   editor,
   symbols,
@@ -280,7 +497,11 @@ export function OutlinePanel({
   supported = true,
   partial = false,
   unsupportedLanguage = null,
-  defaultExpandDepth
+  defaultExpandDepth,
+  projectId,
+  onOpenImpact,
+  onOpenDiff,
+  onOpenCode
 }: {
   editor: ActiveEditor | null
   symbols: LspDocumentSymbol[]
@@ -290,6 +511,10 @@ export function OutlinePanel({
   partial?: boolean
   unsupportedLanguage?: string | null
   defaultExpandDepth?: number
+  projectId?: string
+  onOpenImpact?: (nodeId: string, context?: { file: string; line: number }) => void
+  onOpenDiff?: (file: string, line: number) => void
+  onOpenCode?: OpenEditorLocation
 }) {
   const [query, setQuery] = useState('')
   const [pinned, setPinned] = useState<PinnedOutline | null>(null)
@@ -358,6 +583,17 @@ export function OutlinePanel({
       </button>
       {shown.editor && <span className="outline-source-badge muted" data-outline-source={shown.source ?? 'lsp'}>{sourceTag}</span>}
     </div>
+    {shown.editor && (
+      <EditorLineAffordance
+        projectId={projectId}
+        editor={shown.editor}
+        line={cursor ? cursor.line + 1 : 1}
+        activeSymbol={activeSymbol}
+        onOpenImpact={onOpenImpact}
+        onOpenDiff={onOpenDiff}
+        onOpenCode={onOpenCode}
+      />
+    )}
     {shown.partial && <p role="status" className="muted">{tr('Tệp có lỗi cú pháp cục bộ — vẫn giữ các phạm vi hợp lệ.')}</p>}
     {!shown.editor ? <p className="muted">{tr('Mở một tệp để xem ký hiệu.')}</p> : shown.error ? <p role="alert">{msgText(shown.error)}</p> :
       shown.supported === false ? <p className="muted">{tr('Ngôn ngữ chưa hỗ trợ outline cấu trúc ({lang}).', { lang: shown.unsupportedLanguage ?? 'unknown' })}</p> :

@@ -19,10 +19,10 @@ from nexgraph_engine.core.text.fusion import rrf
 from nexgraph_engine.analysis.flows.query import flow_json, flows_for_nodes
 from nexgraph_engine.analysis.query.contracts import node_dicts, node_json, partial_extraction_for_file, read_code
 from nexgraph_engine.analysis.query.model_view import ModelGraph
-from nexgraph_engine.analysis.query.project_files import read_source_text
+from nexgraph_engine.analysis.query.project_files import grep as project_grep, read_source_text
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy, protected_source
 from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, has_words
-from nexgraph_engine.core.schema.enums import EdgeType
+from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
 from nexgraph_engine.indexing.index.discovery import sha256_file
 from nexgraph_engine.indexing.index.extra_sources import is_source_path
 from nexgraph_engine.storage.store.graph_store import GraphStore
@@ -32,43 +32,570 @@ WEIGHTS = {"search": 1.0, "flow": 0.8, "neighbors": 0.6}
 MAX_CODE_SPAN = 60
 SEEDS = 3
 NEIGHBORS_PER_SEED = 20
-def build_context(store: GraphStore, root: Path, question: str, budget: int = 4000, *,
-                  source: SourcePolicy | None = None, sources_dir: Path | None = None,
-                  redact_documents: bool = False, mode: str = "keyword",
-                  data_dir: Path | None = None, sections: list[str] | str | None = None,
-                  excerpts: list[dict[str, Any]] | None = None, offset: int = 0,
-                  byte_budget: int | None = None) -> dict:
-    if excerpts is not None:
-        return build_excerpts_context(
-            store, root, excerpts, budget=budget, offset=offset, byte_budget=byte_budget,
-            source=source, sources_dir=sources_dir, redact_documents=redact_documents,
+CONTEXT_LAYERS = (
+    "instructions",
+    "history",
+    "selection",
+    "symbols",
+    "neighbors",
+    "docs",
+    "changes",
+    "tool_outputs",
+)
+_DOC_EXTENSIONS = frozenset({".md", ".markdown", ".txt", ".rst", ".adoc", ".pdf", ".docx"})
+
+
+def _parse_exclude_patterns(exclude: list[str] | str | None) -> list[str]:
+    if exclude is None:
+        return []
+    raw_items = [exclude] if isinstance(exclude, str) else list(exclude)
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        for part in str(item).replace("\n", ",").split(","):
+            cleaned = part.strip().replace("\\", "/")
+            while cleaned.startswith("./"):
+                cleaned = cleaned[2:]
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                out.append(cleaned)
+    return out
+
+
+def _matches_sim_exclude(rel_file: str | None, node_id: str | None, patterns: list[str]) -> bool:
+    if not patterns:
+        return False
+    import fnmatch
+
+    norm_file = _norm_rel(rel_file)
+    for pat in patterns:
+        if node_id and pat == node_id:
+            return True
+        if not norm_file:
+            continue
+        pat_clean = pat.rstrip("/")
+        if norm_file == pat_clean or norm_file.startswith(f"{pat_clean}/"):
+            return True
+        if fnmatch.fnmatch(norm_file, pat):
+            return True
+    return False
+
+
+def _classify_context_layer(node: Any, reasons: set[str] | list[str]) -> str:
+    rel = node.file or ""
+    if is_source_path(rel) or node.kind == NodeKind.DOCUMENT or Path(rel).suffix.lower() in _DOC_EXTENSIONS:
+        return "docs"
+    reason_set = set(reasons)
+    if "search" in reason_set or "vector" in reason_set:
+        return "symbols"
+    return "neighbors"
+
+
+def _empty_layer_state(layer: str) -> dict[str, Any]:
+    return {
+        "layer": layer,
+        "tokens": 0,
+        "measured_tokens": 0,
+        "estimated_tokens": 0,
+        "measurement": "measured" if layer in ("instructions", "history", "tool_outputs") else "estimated",
+        "item_count": 0,
+        "deduped_count": 0,
+        "deduped_tokens": 0,
+        "excluded_count": 0,
+        "truncated_count": 0,
+        "hidden_instruction_redacted": layer == "instructions",
+        "sources": [],
+    }
+
+
+def _git_changed_files(root: Path, source: SourcePolicy) -> list[str]:
+    try:
+        proc = run_captured(
+            safe_git_cmd("status", "--porcelain", "-z", "--untracked-files=normal"),
+            cwd=root,
+            env=safe_git_env(),
+            timeout=2.0,
         )
-    if mode not in ("keyword", "semantic", "hybrid"):
-        raise ValueError(f"Chế độ tìm kiếm không hợp lệ: {mode}")
-    source = source or SourcePolicy(root, store.last_exclude())
-    keyword_hits = ([n for n, _ in search(store.conn, question, limit=20, any_terms=True)
-                     if n.file is None or source.allows(n.file)] if mode != "semantic" else [])
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    entries = proc.stdout.decode("utf-8", "replace").split("\0")
+    i = 0
+    while i < len(entries):
+        raw = entries[i]
+        i += 1
+        if len(raw) < 4:
+            continue
+        status = raw[:2]
+        rel = _norm_rel(raw[3:])
+        if "R" in status or "C" in status:
+            i += 1
+        if rel and rel not in seen and source.allows(rel):
+            seen.add(rel)
+            out.append(rel)
+    return out[:20]
+
+
+def _compute_co_changes(
+    store: GraphStore,
+    included_files: list[str],
+    source: SourcePolicy,
+    sim_excludes: list[str],
+) -> list[dict[str, Any]]:
+    if not included_files:
+        return []
+    included_set = set(included_files)
+    scores: Counter[str] = Counter()
+    for rel in included_files[:5]:
+        rows = store.conn.execute(
+            "SELECT DISTINCT t2.duong_dan_tuong_doi AS other"
+            " FROM nut n1 JOIN tep t1 ON t1.ma_tep = n1.ma_tep"
+            " JOIN canh c ON (c.ma_nut_nguon = n1.ma_nut OR c.ma_nut_dich = n1.ma_nut)"
+            " JOIN nut n2 ON n2.ma_nut = CASE WHEN c.ma_nut_nguon = n1.ma_nut THEN c.ma_nut_dich ELSE c.ma_nut_nguon END"
+            " JOIN tep t2 ON t2.ma_tep = n2.ma_tep"
+            " WHERE t1.duong_dan_tuong_doi = ? AND t2.duong_dan_tuong_doi <> ?"
+            " LIMIT 20",
+            (rel, rel),
+        ).fetchall()
+        for row in rows:
+            other = str(row["other"])
+            if other in included_set or not source.allows(other) or _matches_sim_exclude(other, None, sim_excludes):
+                continue
+            scores[other] += 1
+    return [
+        {"file": file_path, "score": count}
+        for file_path, count in scores.most_common(5)
+    ]
+
+
+def _safe_echo_patterns(sim_excludes: list[str], source: SourcePolicy) -> list[str]:
+    safe: list[str] = []
+    for pat in sim_excludes:
+        candidate = pat.split("::", 1)[0].split("#", 1)[0].rstrip("/")
+        if "*" in candidate or "?" in candidate or "[" in candidate:
+            safe.append(pat)
+            continue
+        if candidate and not source.allows(candidate):
+            continue
+        safe.append(pat)
+    return safe
+
+
+def _finalize_explanation(
+    layer_map: dict[str, dict[str, Any]],
+    *,
+    budget: int,
+    truncated: bool,
+    truncated_items: list[dict[str, Any]],
+    excluded_items: list[dict[str, Any]],
+    sim_excludes: list[str],
+    co_changes: list[dict[str, Any]],
+    source: SourcePolicy,
+) -> dict[str, Any]:
+    layers: list[dict[str, Any]] = []
+    measured_total = 0
+    estimated_total = 0
+    deduped_tokens = 0
+    deduped_count = 0
+    for key in CONTEXT_LAYERS:
+        layer = layer_map[key]
+        m_tok = int(layer["measured_tokens"])
+        e_tok = int(layer["estimated_tokens"])
+        layer["tokens"] = m_tok + e_tok
+        if m_tok > 0 and e_tok == 0:
+            layer["measurement"] = "measured"
+        elif e_tok > 0 and m_tok == 0:
+            layer["measurement"] = "estimated"
+        elif m_tok > 0 and e_tok > 0:
+            layer["measurement"] = "mixed"
+        measured_total += m_tok
+        estimated_total += e_tok
+        deduped_tokens += int(layer["deduped_tokens"])
+        deduped_count += int(layer["deduped_count"])
+        layers.append(layer)
+    return {
+        "budget": budget,
+        "total_tokens": measured_total + estimated_total,
+        "measured_tokens": measured_total,
+        "estimated_tokens": estimated_total,
+        "deduped_tokens": deduped_tokens,
+        "deduped_count": deduped_count,
+        "truncated": truncated,
+        "truncated_items": truncated_items,
+        "excluded": excluded_items,
+        "excluded_patterns": _safe_echo_patterns(sim_excludes, source),
+        "layers": layers,
+        "co_changes": co_changes,
+        "hidden_instructions_redacted": True,
+        "simulation": True,
+    }
+
+
+def _apply_runtime_measured_layers(
+    layer_map: dict[str, dict[str, Any]],
+    *,
+    measured_tokens: dict[str, int] | None,
+    history_tokens: int | None,
+    tool_output_tokens: int | None,
+) -> None:
+    explicit: dict[str, int] = {}
+    if isinstance(measured_tokens, dict):
+        for k, v in measured_tokens.items():
+            if k in layer_map and isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                explicit[k] = v
+    if isinstance(history_tokens, int) and not isinstance(history_tokens, bool) and history_tokens >= 0:
+        explicit["history"] = history_tokens
+    if isinstance(tool_output_tokens, int) and not isinstance(tool_output_tokens, bool) and tool_output_tokens >= 0:
+        explicit["tool_outputs"] = tool_output_tokens
+    for key, tok in explicit.items():
+        layer_map[key]["measured_tokens"] += tok
+        layer_map[key]["measurement"] = "measured"
+        if tok > 0:
+            layer_map[key]["item_count"] += 1
+            layer_map[key]["sources"].append({
+                "id": f"runtime:{key}",
+                "label": key,
+                "tokens": tok,
+                "measurement": "measured",
+                "reason": "runtime_reported",
+            })
+
+
+def _apply_selection_items(
+    selection_items: list[dict[str, Any]] | None,
+    *,
+    source: SourcePolicy,
+    sim_excludes: list[str],
+    layer_map: dict[str, dict[str, Any]],
+    spans: dict[str, list[tuple[int, int]]],
+    excluded_items: list[dict[str, Any]],
+) -> None:
+    if not selection_items:
+        return
+    for idx, sel in enumerate(selection_items):
+        if not isinstance(sel, dict):
+            continue
+        sel_file = _norm_rel(str(sel.get("file") or ""))
+        if not sel_file or not source.allows(sel_file):
+            continue
+        if _matches_sim_exclude(sel_file, str(sel.get("node_id") or "") or None, sim_excludes):
+            layer_map["selection"]["excluded_count"] += 1
+            excluded_items.append({"file": sel_file, "layer": "selection", "reason": "excluded_by_simulation"})
+            layer_map["selection"]["sources"].append({
+                "id": str(sel.get("id") or f"selection:{sel_file}:{idx}"),
+                "file": sel_file,
+                "label": sel_file,
+                "tokens": 0,
+                "measurement": "estimated",
+                "reason": "excluded_by_simulation",
+                "excluded": True,
+            })
+            continue
+        sel_text = str(sel.get("text") or "")
+        s_line = max(1, int(sel.get("start") or 1))
+        e_line = max(s_line, int(sel.get("end") or s_line))
+        cost = len(sel_text) // 4 + 20
+        spans.setdefault(sel_file, []).append((s_line, e_line))
+        layer_map["selection"]["estimated_tokens"] += cost
+        layer_map["selection"]["item_count"] += 1
+        layer_map["selection"]["sources"].append({
+            "id": str(sel.get("id") or f"selection:{sel_file}:{s_line}-{e_line}"),
+            "file": sel_file,
+            "label": f"{sel_file}:{s_line}-{e_line}",
+            "tokens": cost,
+            "measurement": "estimated",
+            "reason": "user_selection",
+        })
+
+
+def _collect_changes_layer(
+    root: Path,
+    source: SourcePolicy,
+    sim_excludes: list[str],
+    layer_map: dict[str, dict[str, Any]],
+    spans: dict[str, list[tuple[int, int]]],
+    excluded_items: list[dict[str, Any]],
+) -> None:
+    for ch_file in _git_changed_files(root, source):
+        if _matches_sim_exclude(ch_file, None, sim_excludes):
+            layer_map["changes"]["excluded_count"] += 1
+            excluded_items.append({"file": ch_file, "layer": "changes", "reason": "excluded_by_simulation"})
+            continue
+        if ch_file in spans:
+            layer_map["changes"]["deduped_count"] += 1
+            layer_map["changes"]["deduped_tokens"] += 20
+            layer_map["changes"]["sources"].append({
+                "id": f"change:{ch_file}",
+                "file": ch_file,
+                "label": ch_file,
+                "tokens": 20,
+                "measurement": "estimated",
+                "reason": "duplicate_scope",
+                "deduped": True,
+            })
+            continue
+        layer_map["changes"]["estimated_tokens"] += 20
+        layer_map["changes"]["item_count"] += 1
+        layer_map["changes"]["sources"].append({
+            "id": f"change:{ch_file}",
+            "file": ch_file,
+            "label": ch_file,
+            "tokens": 20,
+            "measurement": "estimated",
+            "reason": "working_tree_change",
+        })
+
+
+def _record_excluded_candidate(
+    layer_map: dict[str, dict[str, Any]],
+    excluded_items: list[dict[str, Any]],
+    node: Any,
+    layer_name: str,
+) -> None:
+    layer_map[layer_name]["excluded_count"] += 1
+    excluded_items.append({
+        "id": node.id,
+        "file": node.file,
+        "label": node.label,
+        "layer": layer_name,
+        "reason": "excluded_by_simulation",
+    })
+    layer_map[layer_name]["sources"].append({
+        "id": node.id,
+        "file": node.file,
+        "label": node.label,
+        "tokens": 0,
+        "measurement": "estimated",
+        "reason": "excluded_by_simulation",
+        "excluded": True,
+    })
+
+
+def _record_deduped_candidate(layer_map: dict[str, dict[str, Any]], node: Any, layer_name: str) -> None:
+    dup_est = max(20, (node.line_end - node.line_start + 1) * 10)
+    layer_map[layer_name]["deduped_count"] += 1
+    layer_map[layer_name]["deduped_tokens"] += dup_est
+    layer_map[layer_name]["sources"].append({
+        "id": node.id,
+        "file": node.file,
+        "label": node.label,
+        "tokens": dup_est,
+        "measurement": "estimated",
+        "reason": "duplicate_scope",
+        "deduped": True,
+    })
+
+
+def _collect_ranked_context(
+    store: GraphStore,
+    root: Path,
+    ranked: list[tuple[str, float, list[str]]],
+    *,
+    budget: int,
+    want_tests: bool,
+    source: SourcePolicy,
+    sources_dir: Path | None,
+    redact_documents: bool,
+    sim_excludes: list[str],
+    layer_map: dict[str, dict[str, Any]],
+    spans: dict[str, list[tuple[int, int]]],
+    excluded_items: list[dict[str, Any]],
+    truncated_items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int, bool]:
+    items: list[dict[str, Any]] = []
+    tokens, truncated = 0, False
+    for nid, score, reasons in ranked:
+        node = store.get_node(nid)
+        if node is None or not node.file or node.line_start is None or node.line_end is None:
+            continue
+        if not source.allows(node.file) or (node.is_test and not want_tests):
+            continue
+        layer_name = _classify_context_layer(node, reasons)
+        if _matches_sim_exclude(node.file, node.id, sim_excludes):
+            _record_excluded_candidate(layer_map, excluded_items, node, layer_name)
+            continue
+        if any(a <= node.line_start and node.line_end <= b for a, b in spans.get(node.file, [])):
+            _record_deduped_candidate(layer_map, node, layer_name)
+            continue
+        end = min(node.line_end, node.line_start + MAX_CODE_SPAN - 1)
+        span_cut = end < node.line_end
+        try:
+            code = read_code(
+                store, root, node.file, node.line_start, end,
+                source=source, sources_dir=sources_dir, redact_documents=redact_documents,
+            )
+        except ApiError:
+            continue
+        truncated = truncated or span_cut
+        cost = len(code["text"]) // 4 + 20
+        if tokens + cost > budget:
+            truncated = True
+            layer_map[layer_name]["truncated_count"] += 1
+            truncated_items.append({
+                "id": node.id, "file": node.file, "label": node.label,
+                "layer": layer_name, "tokens": cost, "reason": "budget_exceeded",
+            })
+            break
+        if span_cut:
+            layer_map[layer_name]["truncated_count"] += 1
+            truncated_items.append({
+                "id": node.id, "file": node.file, "label": node.label,
+                "layer": layer_name, "tokens": cost, "reason": "span_clamped",
+            })
+        tokens += cost
+        spans.setdefault(node.file, []).append((node.line_start, node.line_end))
+        layer_map[layer_name]["estimated_tokens"] += cost
+        layer_map[layer_name]["item_count"] += 1
+        layer_map[layer_name]["sources"].append({
+            "id": node.id, "file": node.file, "label": node.label,
+            "tokens": cost, "measurement": "estimated", "reason": ",".join(sorted(reasons)) or layer_name,
+        })
+        items.append({
+            "node": node_json(node), "score": score, "reasons": sorted(reasons),
+            "code": {"file": node.file, "start": code["start"], "end": code["end"], "text": code["text"]},
+        })
+    return items, tokens, truncated
+
+
+def _wants_excerpts_section(sections: list[str] | str | None) -> bool:
+    if isinstance(sections, str):
+        return "excerpts" in {s.strip().lower() for s in sections.split(",") if s.strip()}
+    if isinstance(sections, list):
+        return "excerpts" in {str(s).strip().lower() for s in sections if str(s).strip()}
+    return False
+
+
+def _text_mode_hits(store: GraphStore, root: Path, question: str, source: SourcePolicy) -> list[Any]:
+    q = question.strip()
+    if not q:
+        return []
+    try:
+        res = project_grep(root, source, q, literal=True, case_sensitive=False, limit=40, enclosing=False)
+    except ApiError as exc:
+        if exc.code == "protected_source":
+            return []
+        raise
+    hits: list[Any] = []
+    seen: set[str] = set()
+    for m in res.get("matches") or []:
+        rel = str(m.get("file") or "")
+        line = int(m.get("line") or 0)
+        if not rel or line < 1 or not source.allows(rel):
+            continue
+        node = None
+        try:
+            nid = str(locate_json(store, rel, line, source=source)["node"]["id"])
+            node = store.get_node(nid)
+        except ApiError:
+            node = store.get_node(f"{rel}#file")
+        if node is not None and node.id not in seen and (node.file is None or source.allows(node.file)):
+            seen.add(node.id)
+            hits.append(node)
+    return hits
+
+
+def _collect_context_candidates(
+    store: GraphStore,
+    root: Path,
+    question: str,
+    *,
+    mode: str,
+    data_dir: Path | None,
+    source: SourcePolicy,
+) -> tuple[list[Any], list[str], float]:
+    if mode == "semantic":
+        keyword_hits: list[Any] = []
+    elif mode == "text":
+        keyword_hits = _text_mode_hits(store, root, question, source)
+    else:
+        keyword_hits = [
+            n for n, _ in search(store.conn, question, limit=20, any_terms=True)
+            if n.file is None or source.allows(n.file)
+        ]
+        if mode == "entity":
+            keyword_hits = [n for n in keyword_hits if n.kind not in (NodeKind.DOCUMENT, NodeKind.CONCEPT)]
     vector_ids: list[str] = []
     vector_weight = 1.0
-    if mode != "keyword":
+    if mode in ("semantic", "hybrid"):
         from nexgraph_engine.analysis.semantic_search.search import semantic_rank_ids
         if data_dir is None:
             raise ValueError("Thiếu thư mục dữ liệu engine cho tìm kiếm ngữ nghĩa")
         vector_ids, vector_weight = semantic_rank_ids(
             store, root, question, data_dir=Path(data_dir), source=source, limit=20)
+    elif mode == "topic" and data_dir is not None and question.strip():
+        from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, semantic_rank_ids
+        try:
+            vector_ids, vector_weight = semantic_rank_ids(
+                store, root, question, data_dir=Path(data_dir), source=source, limit=20)
+        except SemanticSearchUnavailable:
+            vector_ids, vector_weight = [], 1.0
+    return keyword_hits, vector_ids, vector_weight
+
+
+def build_context(store: GraphStore, root: Path, question: str, budget: int = 4000, *,
+                  source: SourcePolicy | None = None, sources_dir: Path | None = None,
+                  redact_documents: bool = False, mode: str = "keyword",
+                  data_dir: Path | None = None, sections: list[str] | str | None = None,
+                  excerpts: list[dict[str, Any]] | None = None, offset: int = 0,
+                  byte_budget: int | None = None, explain: bool = False,
+                  exclude: list[str] | str | None = None, token_budget: int | None = None,
+                  measured_tokens: dict[str, int] | None = None,
+                  selection_items: list[dict[str, Any]] | None = None,
+                  history_tokens: int | None = None, tool_output_tokens: int | None = None) -> dict:
+    if token_budget is not None:
+        if isinstance(token_budget, bool) or not isinstance(token_budget, int) or token_budget < 1:
+            raise ValueError("token_budget phải là số nguyên >= 1")
+        budget = token_budget
+    if excerpts is not None:
+        return build_excerpts_context(
+            store, root, excerpts, budget=budget, offset=offset, byte_budget=byte_budget,
+            source=source, sources_dir=sources_dir, redact_documents=redact_documents,
+        )
+    if mode not in ("keyword", "semantic", "hybrid", "entity", "topic", "text"):
+        raise ValueError(f"Chế độ tìm kiếm không hợp lệ: {mode}")
+    source = source or SourcePolicy(root, store.last_exclude())
+    sim_excludes = _parse_exclude_patterns(exclude)
+    want_explain = bool(explain or sim_excludes or token_budget is not None)
+    layer_map = {k: _empty_layer_state(k) for k in CONTEXT_LAYERS}
+    _apply_runtime_measured_layers(
+        layer_map, measured_tokens=measured_tokens,
+        history_tokens=history_tokens, tool_output_tokens=tool_output_tokens,
+    )
+    spans: dict[str, list[tuple[int, int]]] = {}
+    excluded_items: list[dict[str, Any]] = []
+    truncated_items: list[dict[str, Any]] = []
+    _apply_selection_items(
+        selection_items, source=source, sim_excludes=sim_excludes,
+        layer_map=layer_map, spans=spans, excluded_items=excluded_items,
+    )
+
+    keyword_hits, vector_ids, vector_weight = _collect_context_candidates(
+        store, root, question, mode=mode, data_dir=data_dir, source=source,
+    )
     if not keyword_hits and not vector_ids:
         if not has_words(question):  # "???" vẫn là lỗi tham số; câu có từ thì gợi ý cách hỏi
             raise ValueError("Câu hỏi không có từ nào tìm được")
-        return ModelGraph(store, root, source=source).filter({
-            "items": [], "flows": [], "tokens": 0, "truncated": False, "suggestion": NO_MATCH_SUGGESTION})
+        empty_payload: dict[str, Any] = {
+            "items": [], "flows": [], "tokens": 0, "truncated": False, "suggestion": NO_MATCH_SUGGESTION,
+        }
+        if want_explain:
+            empty_payload["explanation"] = _finalize_explanation(
+                layer_map, budget=budget, truncated=False, truncated_items=[],
+                excluded_items=excluded_items, sim_excludes=sim_excludes, co_changes=[], source=source,
+            )
+        return ModelGraph(store, root, source=source).filter(empty_payload)
     if mode == "semantic":
         seeds = [n for nid in vector_ids[:SEEDS] if (n := store.get_node(nid)) is not None]
-    elif mode == "hybrid":
+    elif mode in ("hybrid", "topic") and vector_ids:
         prelim = rrf({"search": [n.id for n in keyword_hits], "vector": vector_ids},
                      {"search": 1.0, "vector": vector_weight})
         seeds = [n for nid, _score, _why in prelim[:SEEDS] if (n := store.get_node(nid)) is not None]
     else:
         seeds = keyword_hits[:SEEDS]
+    seeds = [n for n in seeds if not _matches_sim_exclude(n.file, n.id, sim_excludes)]
     seed_pks = [store.pk_of(n.id) for n in seeds]
     neighbor_ids: list[str] = []
     for n in seeds:
@@ -83,42 +610,32 @@ def build_context(store: GraphStore, root: Path, question: str, budget: int = 40
 
     q = question.lower()
     want_tests = "test" in q or "kiểm thử" in q
-    items: list[dict] = []
-    spans: dict[str, list[tuple[int, int]]] = {}
-    tokens, truncated = 0, False
-    for nid, score, reasons in ranked:
-        node = store.get_node(nid)
-        if node is None or not node.file or node.line_start is None or node.line_end is None:
-            continue
-        if node.is_test and not want_tests:
-            continue
-        if any(a <= node.line_start and node.line_end <= b for a, b in spans.get(node.file, [])):
-            continue
-        end = min(node.line_end, node.line_start + MAX_CODE_SPAN - 1)
-        span_cut = end < node.line_end  # thân hàm dài hơn MAX_CODE_SPAN: gói ngữ cảnh bị cắt, phải báo (REV-21)
-        try:
-            code = read_code(store, root, node.file, node.line_start, end, source=source,
-                             sources_dir=sources_dir, redact_documents=redact_documents)
-        except ApiError:
-            continue
-        truncated = truncated or span_cut
-        cost = len(code["text"]) // 4 + 20
-        if tokens + cost > budget:
-            truncated = True
-            break
-        tokens += cost
-        spans.setdefault(node.file, []).append((node.line_start, node.line_end))
-        items.append({"node": node_json(node), "score": score, "reasons": sorted(reasons),
-                      "code": {"file": node.file, "start": code["start"], "end": code["end"], "text": code["text"]}})
-    result = ModelGraph(store, root, source=source).filter({
-        "items": items, "flows": flows_for_nodes(store, seed_pks, limit=3), "tokens": tokens, "truncated": truncated,
-    })
-    want_excerpts = False
-    if isinstance(sections, str):
-        want_excerpts = "excerpts" in {s.strip().lower() for s in sections.split(",") if s.strip()}
-    elif isinstance(sections, list):
-        want_excerpts = "excerpts" in {str(s).strip().lower() for s in sections if str(s).strip()}
-    if want_excerpts:
+    items, tokens, truncated = _collect_ranked_context(
+        store, root, ranked, budget=budget, want_tests=want_tests,
+        source=source, sources_dir=sources_dir, redact_documents=redact_documents,
+        sim_excludes=sim_excludes, layer_map=layer_map, spans=spans,
+        excluded_items=excluded_items, truncated_items=truncated_items,
+    )
+    if want_explain:
+        _collect_changes_layer(root, source, sim_excludes, layer_map, spans, excluded_items)
+
+    payload: dict[str, Any] = {
+        "items": items,
+        "flows": flows_for_nodes(store, seed_pks, limit=3),
+        "tokens": tokens,
+        "truncated": truncated,
+    }
+    if want_explain:
+        included_files = list(dict.fromkeys(it["code"]["file"] for it in items))
+        payload["explanation"] = _finalize_explanation(
+            layer_map, budget=budget, truncated=truncated,
+            truncated_items=truncated_items, excluded_items=excluded_items,
+            sim_excludes=sim_excludes,
+            co_changes=_compute_co_changes(store, included_files, source, sim_excludes),
+            source=source,
+        )
+    result = ModelGraph(store, root, source=source).filter(payload)
+    if _wants_excerpts_section(sections):
         raw_anchors = [
             {
                 "id": it["node"]["id"],

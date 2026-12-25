@@ -80,6 +80,9 @@ export interface Neighborhood {
   edges: GraphEdge[]
   truncated: boolean
   total?: number | null
+  next_cursor?: string | null
+  has_more?: boolean
+  hidden_count?: number
 }
 
 export interface NeighborQuery {
@@ -89,6 +92,8 @@ export interface NeighborQuery {
   direction?: 'in' | 'out' | 'both'
   depth?: number
   limit?: number
+  cursor?: string | null
+  cross_check?: boolean
 }
 
 /** `running`: job tổng quát (clone, ingest…) của `JobManager.start_task`. */
@@ -209,10 +214,112 @@ export interface GraphStats {
 /** Bí danh tương thích cho `GraphStats` (W2.3). */
 export type ProjectStats = GraphStats
 
+export interface SearchExplain {
+  total?: number
+  matched_terms?: string[]
+  breakdown?: Record<string, number>
+  [key: string]: unknown
+}
+
 export interface SearchHit {
   node: GraphNode
   score: number
   partial_extraction?: PartialExtractionInfo | null
+  explain?: SearchExplain | null
+}
+
+export interface CrossCheckEnclosing {
+  name?: string | null
+  kind?: string | null
+}
+
+export interface CrossCheckPayload {
+  target?: GraphNode
+  graph_caller_count?: number
+  graph_calls?: Array<{
+    caller?: GraphNode | null
+    file?: string | null
+    line?: number | null
+    edge_id?: number | null
+    confidence?: string | null
+    category?: string
+  }>
+  text_only?: Array<{
+    file: string
+    line: number
+    text?: string
+    enclosing?: string | CrossCheckEnclosing | null
+    category?: string
+  }>
+  aliases?: Array<{
+    alias?: string
+    target?: string
+    file?: string | null
+    line?: number | null
+    text?: string
+    enclosing?: string | CrossCheckEnclosing | null
+    kind?: string
+    [key: string]: unknown
+  }>
+  unresolved?: Array<{
+    file?: string | null
+    line?: number | null
+    column?: number | null
+    ref_name?: string
+    ref_type?: string
+    status?: string
+    caller_id?: string
+    caller_label?: string
+    text?: string
+    enclosing?: string | CrossCheckEnclosing | null
+    category?: string
+    [key: string]: unknown
+  }>
+  comments?: Array<{
+    file?: string | null
+    line?: number | null
+    text?: string
+    enclosing?: string | CrossCheckEnclosing | null
+    category?: string
+    counts_as_caller?: boolean
+    [key: string]: unknown
+  }>
+  strings?: Array<{
+    file?: string | null
+    line?: number | null
+    text?: string
+    enclosing?: string | CrossCheckEnclosing | null
+    category?: string
+    counts_as_caller?: boolean
+    [key: string]: unknown
+  }>
+  config?: Array<{
+    file?: string | null
+    line?: number | null
+    key?: string
+    category?: string
+    value_redacted?: boolean
+    [key: string]: unknown
+  }>
+  non_caller_count?: number
+  summary?: Record<string, number>
+  [key: string]: unknown
+}
+
+export interface CallersOptions {
+  node: string
+  depth?: number
+  limit?: number
+  crossCheck?: boolean
+}
+
+export interface CallersResult {
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  truncated: boolean
+  total: number
+  cross_check?: CrossCheckPayload | null
+  [key: string]: unknown
 }
 
 /** Tuỳ chọn tìm kiếm cấu trúc AST (W4.1): chỉ đọc, không bao giờ rewrite mã nguồn. */
@@ -221,6 +328,9 @@ export interface AstSearchOptions {
   lang?: string | null
   limit?: number
   timeoutS?: number
+  captures?: boolean
+  context?: number
+  excludePattern?: string | null
 }
 
 export interface AstSearchMatch {
@@ -230,6 +340,9 @@ export interface AstSearchMatch {
   end_line: number | null
   end_column: number | null
   text: string
+  captures?: Record<string, string | string[]>
+  context_before?: Array<{ line: number; text: string }>
+  context_after?: Array<{ line: number; text: string }>
 }
 
 export interface AstSearchResult {
@@ -241,6 +354,14 @@ export interface AstSearchResult {
 
 export type BlockKind = 'directory' | 'package' | 'community' | 'file' | 'group'
 
+export type ArchViewName = 'blocks' | 'features' | 'folder' | 'logic' | 'capability' | 'swimlane' | 'c4'
+
+export interface ArchViewOptions {
+  parent?: string
+  view?: ArchViewName
+  focus?: string | null
+}
+
 export interface ArchBlock {
   id: string
   label: string
@@ -248,6 +369,10 @@ export interface ArchBlock {
   size: number
   symbols: number
   drillable: boolean
+  view?: ArchViewName
+  files?: string[]
+  description?: string | null
+  layer?: string | null
 }
 
 export interface ArchLink {
@@ -267,10 +392,73 @@ export interface ArchView {
   parent: { id: string; label: string } | null
   blocks: ArchBlock[]
   links: ArchLink[]
+  view?: ArchViewName
+  focus?: Record<string, unknown> | null
   /** Mã commit 40 ký tự gắn với ảnh chụp kiến trúc hiện tại (W2.5). */
   commit_sha?: string | null
   /** Danh sách ảnh chụp kiến trúc đã lưu (`anh_chup_kien_truc`, tối đa 20 bản). */
   snapshots?: ArchSnapshotSummary[]
+}
+
+export interface CommunityViewInfo {
+  id: string
+  label: string
+  size: number
+  cohesion: number
+  file_count: number
+}
+
+export interface CommunityBoundaryEdge {
+  source_file: string
+  target_file: string
+  count: number
+  type?: string
+  types?: Record<string, number>
+  source_community?: string | null
+  source_community_label?: string | null
+  target_community?: string | null
+  target_community_label?: string | null
+  [key: string]: unknown
+}
+
+export interface CommunityBoundary {
+  incoming: CommunityBoundaryEdge[]
+  outgoing: CommunityBoundaryEdge[]
+  incoming_count: number
+  outgoing_count: number
+  neighbor_communities: Array<{ id: string; label: string; edge_count: number }>
+}
+
+export interface CommunityViewNode {
+  id: string
+  kind: NodeKind
+  label: string
+  qualified_name: string
+  file: string | null
+  line_start: number | null
+  line_end: number | null
+  community: string | null
+  language?: string | null
+  is_test?: boolean
+  origin?: string
+  signature?: string | null
+  [key: string]: unknown
+}
+
+export interface CommunityRepresentative {
+  file: string
+  block_id: string
+  degree: number
+  symbols: number
+}
+
+export interface CommunityViewResult {
+  community: CommunityViewInfo
+  nodes: CommunityViewNode[]
+  representatives: CommunityRepresentative[]
+  truncated: boolean
+  boundary?: CommunityBoundary
+  [key: string]: unknown
 }
 
 export interface ArchDeltaOptions {
@@ -846,12 +1034,43 @@ export interface IncompatibleCall {
   callee_max_args: number | null
 }
 
+export type ImpactAnchorKind = 'symbol' | 'diff_line' | 'diff_hunk'
+export type ImpactDiffScope = 'staged' | 'unstaged' | 'both'
+
+export interface ImpactAnchor {
+  kind: ImpactAnchorKind
+  node_id?: string
+  file?: string
+  line?: number
+  start_line?: number
+  end_line?: number
+  side?: 'left' | 'right'
+  ref?: string
+  base_ref?: string
+}
+
+export interface ImpactOfOptions {
+  anchor?: ImpactAnchor
+  diffScope?: ImpactDiffScope
+}
+
 export interface NodeImpact {
-  node: GraphNode
+  node: GraphNode | null
   impacted: ImpactedNode[]
-  tests: GraphNode[]
+  tests: TestsForTestItem[]
   truncated: boolean
   incompatible_calls?: IncompatibleCall[]
+  anchor?: ImpactAnchor | null
+  diff_scope?: ImpactDiffScope | Record<string, unknown> | null
+  risk_level?: string | null
+  summary?: Record<string, unknown> | null
+  cursor?: { file?: string | null; ref?: string | null; side?: 'left' | 'right'; line?: number | null } | null
+  symbol?: Record<string, unknown> | GraphNode | null
+  test_status?: 'linked_tests' | 'no_linked_tests' | 'insufficient_test_index' | string | null
+  coverage?: Record<string, unknown> | null
+  missing_base_snapshot?: boolean
+  warning?: string | null
+  allow_live_fallback_option?: boolean
 }
 
 export type CompatibilityStatus = 'confirmed_break' | 'needs_review' | 'distance_only' | 'compatible'
@@ -1160,10 +1379,34 @@ export interface FlowStep {
   boundaries?: FlowBoundary[]
 }
 
+export interface TestsForPath {
+  test_id: string
+  via_caller?: string | null
+  node_chain: string[]
+  relations?: string[]
+  hops?: number
+}
+
+export interface TestsForTestItem extends GraphNode {
+  test_id?: string
+  evidence_type?: 'direct' | 'via_caller' | 'import_only' | 'text_match' | string
+  confidence?: number
+  via_caller?: string | null
+  hops?: number
+  edge_chain?: Array<Record<string, unknown>>
+  node_chain?: string[]
+  secondary_paths?: Array<Record<string, unknown>>
+}
+
 export interface TestsForResult {
   node_id: string
-  tests: GraphNode[]
-  source: 'graph' | 'text_search' | 'none'
+  tests: TestsForTestItem[]
+  source?: 'graph' | 'text_search' | 'none'
+  status?: 'linked_tests' | 'no_linked_tests' | 'insufficient_test_index' | string
+  coverage?: Record<string, unknown> | null
+  should_run_full_suite?: boolean
+  should_run_full_reason?: string | null
+  paths?: TestsForPath[]
 }
 
 export type TopoOrderDirection = 'execution' | 'build'
@@ -1406,7 +1649,18 @@ export interface CitationMetrics {
   symbolMismatches: string[]
 }
 export interface ContextItem { node: GraphNode; score: number; reasons: string[]; code: { file: string; start: number; end: number; text: string } | null }
-export interface ContextPack { items: ContextItem[]; flows: FlowSummary[]; tokens: number; truncated: boolean }
+export interface ContextPack {
+  items: ContextItem[]
+  flows: FlowSummary[]
+  tokens: number
+  truncated: boolean
+  mode?: string
+  group_by?: string | null
+  groups?: unknown[]
+  explanation?: Record<string, unknown> | null
+  explain?: Record<string, unknown> | null
+  budget_breakdown?: Record<string, unknown> | null
+}
 
 /** Bộ nhớ làm việc (W10 / W2.1 bi-temporal). `kind`, `outcome` và `trang_thai` giữ đúng giá trị trong CSDL. */
 export type MemoryKind = 'lesson' | 'decision' | 'incident' | 'owner'
@@ -1887,5 +2141,13 @@ export interface ContextRequestOptions {
   excerpts?: ContextExcerptInput[]
   offset?: number
   byteBudget?: number
-  mode?: 'keyword' | 'semantic' | 'hybrid'
+  mode?: 'keyword' | 'semantic' | 'hybrid' | 'entity' | 'topic' | 'text'
+  groupBy?: 'flow' | 'community' | null
+  explain?: boolean
+  exclude?: string[]
+  tokenBudget?: number
+  measuredTokens?: Record<string, number>
+  selectionItems?: unknown[]
+  historyTokens?: number
+  toolOutputTokens?: number
 }

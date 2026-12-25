@@ -31,20 +31,25 @@ from nexgraph_engine.analysis.query.contracts import (
     sanitize_node_display,
 )
 from nexgraph_engine.analysis.query.model_view import ModelGraph
+from nexgraph_engine.analysis.query.project_files import grep as project_grep
 from nexgraph_engine.analysis.query.rwr import DEFAULT_ALPHA, DEFAULT_ITERATIONS, MAX_SUBGRAPH_NODES, rank_with_rwr
 from nexgraph_engine.analysis.query.source_policy import SourcePolicy
 from nexgraph_engine.core.errors import ApiError
 from nexgraph_engine.core.ids import EXTERNAL_FILE
 from nexgraph_engine.core.schema.enums import EdgeType, NodeKind
-from nexgraph_engine.core.text.keywords import normalize_query
+from nexgraph_engine.core.text.keywords import normalize_query, split_identifier
 from nexgraph_engine.core.text.sanitize import escape_display_identifier
-from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, has_words
+from nexgraph_engine.core.text.terms import NO_MATCH_SUGGESTION, fold, has_words
 from nexgraph_engine.storage.store.graph_store import GraphStore
 from nexgraph_engine.storage.store.search import search
 
+EXPLORE_MODES = ("keyword", "semantic", "hybrid", "entity", "topic", "text")
+EXPLORE_GROUP_BY = (None, "flow", "community")
 EXPLORE_WEIGHTS: dict[str, float] = {
     "anchor": 2.0,
     "search": 1.0,
+    "topic": 1.1,
+    "text": 1.2,
     "rwr": 0.9,
     "flow": 0.8,
     "neighbors": 0.5,
@@ -442,19 +447,31 @@ def _gather_ranked_candidates(
     vector_ids: list[str] | None = None,
     vector_weight: float = 1.0,
     mode: str = "keyword",
+    topic_ids: list[str] | None = None,
+    text_ids: list[str] | None = None,
+    expand_neighbors: bool = True,
 ) -> tuple[list[str], list[dict], list[tuple[str, float, list[str]]]]:
     vectors = vector_ids or []
+    topics = topic_ids or []
+    texts = text_ids or []
     if mode == "semantic":
         top_seed_ids = list(dict.fromkeys([*anchor_ids, *vectors[:5]]))
     elif mode == "hybrid":
-        prelim = rrf({"search": search_ids, "vector": vectors}, {"search": 1.0, "vector": vector_weight})
-        top_seed_ids = list(dict.fromkeys([*anchor_ids, *[nid for nid, _score, _why in prelim[:5]]]))
+        if vectors:
+            prelim = rrf({"search": search_ids, "vector": vectors}, {"search": 1.0, "vector": vector_weight})
+            top_seed_ids = list(dict.fromkeys([*anchor_ids, *[nid for nid, _score, _why in prelim[:5]]]))
+        else:
+            top_seed_ids = list(dict.fromkeys([*anchor_ids, *search_ids[:5], *topics[:3]]))
+    elif mode == "topic":
+        top_seed_ids = list(dict.fromkeys([*anchor_ids, *topics[:5], *vectors[:3], *search_ids[:3]]))
+    elif mode == "text":
+        top_seed_ids = list(dict.fromkeys([*anchor_ids, *texts[:5], *search_ids[:3]]))
     else:
         top_seed_ids = list(dict.fromkeys([*anchor_ids, *search_ids[:5]]))
     seed_pks = [store.pk_of(nid) for nid in top_seed_ids[:5] if store.get_node(nid) is not None]
 
     rwr_ids: list[str] = []
-    if use_rwr and top_seed_ids:
+    if expand_neighbors and use_rwr and top_seed_ids:
         seed_weights = {nid: (3.0 if nid in anchor_ids else search_score_map.get(nid, 1.0)) for nid in top_seed_ids}
         rwr_ranked = rank_with_rwr(
             store,
@@ -467,34 +484,40 @@ def _gather_ranked_candidates(
         )
         rwr_ids = [nid for nid, _ in rwr_ranked]
 
-    flows = flows_for_nodes(store, seed_pks, limit=3)
+    flows = flows_for_nodes(store, seed_pks, limit=3) if expand_neighbors else []
     flow_ids = [step["node"]["id"] for step in flow_json(store, flows[0]["id"])["steps"]] if flows else []
 
     neighbor_ids: list[str] = []
-    for nid in top_seed_ids[:3]:
-        try:
-            hood = store.neighbors(
-                nid,
-                types={EdgeType.CALLS, EdgeType.IMPORTS, EdgeType.USES_TYPE},
-                direction="both",
-                depth=1,
-                limit=21,
-            )
-        except KeyError:
-            continue
-        for member in hood.nodes:
-            if member.id != nid and member.id not in neighbor_ids:
-                neighbor_ids.append(member.id)
+    if expand_neighbors:
+        for nid in top_seed_ids[:3]:
+            try:
+                hood = store.neighbors(
+                    nid,
+                    types={EdgeType.CALLS, EdgeType.IMPORTS, EdgeType.USES_TYPE},
+                    direction="both",
+                    depth=1,
+                    limit=21,
+                )
+            except KeyError:
+                continue
+            for member in hood.nodes:
+                if member.id != nid and member.id not in neighbor_ids:
+                    neighbor_ids.append(member.id)
 
+    ranked_lists: dict[str, list[str]] = {
+        "anchor": anchor_ids,
+        "search": search_ids,
+        "vector": vectors,
+        "rwr": rwr_ids,
+        "flow": flow_ids,
+        "neighbors": neighbor_ids,
+    }
+    if topics:
+        ranked_lists["topic"] = topics
+    if texts:
+        ranked_lists["text"] = texts
     ranked = rrf(
-        {
-            "anchor": anchor_ids,
-            "search": search_ids,
-            "vector": vectors,
-            "rwr": rwr_ids,
-            "flow": flow_ids,
-            "neighbors": neighbor_ids,
-        },
+        ranked_lists,
         {**EXPLORE_WEIGHTS, "vector": vector_weight},
     )
     return top_seed_ids, flows, ranked
@@ -716,6 +739,295 @@ def _attach_explore_partials(
     return partials
 
 
+def _topic_candidates(
+    store: GraphStore,
+    query: str,
+    source: SourcePolicy,
+    model: ModelGraph,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Thu thập nút chủ đề (`document`, `concept`) và thành viên cộng đồng có nhãn khớp truy vấn."""
+    q_tokens = {fold(tok) for tok in split_identifier(query or "") if fold(tok)}
+    topic_ids: list[str] = []
+    seen: set[str] = set()
+    matched_communities: list[dict[str, Any]] = []
+
+    for doc_node, _ in search(store.conn, query, kinds={NodeKind.DOCUMENT, NodeKind.CONCEPT}, limit=15, any_terms=True):
+        if doc_node.file is not None and not source.allows(doc_node.file):
+            continue
+        if not model.allows_node(doc_node.id):
+            continue
+        if doc_node.id not in seen:
+            seen.add(doc_node.id)
+            topic_ids.append(doc_node.id)
+
+    if q_tokens:
+        rows = store.conn.execute(
+            "SELECT ma_khoi, ten, mo_ta FROM khoi_kien_truc ORDER BY ma_khoi"
+        ).fetchall()
+        for row in rows:
+            cid = int(row["ma_khoi"])
+            if not model._allows_block(f"com:{cid}"):
+                continue
+            label = str(row["ten"] or "")
+            desc = str(row["mo_ta"] or "")
+            hay = {fold(tok) for tok in split_identifier(f"{label} {desc}") if fold(tok)}
+            overlap = sorted(q_tokens & hay)
+            if not overlap:
+                continue
+            members = store.conn.execute(
+                "SELECT n.id_nut FROM nut n LEFT JOIN tep t ON t.ma_tep = n.ma_tep"
+                " WHERE n.ma_khoi = ? AND n.loai_nut <> 'file' ORDER BY n.dong_bat_dau, n.id_nut LIMIT 10",
+                (cid,),
+            ).fetchall()
+            kept_members: list[str] = []
+            for mrow in members:
+                nid = str(mrow[0])
+                node_obj = store.get_node(nid)
+                if node_obj is None or not model.allows_node(nid):
+                    continue
+                if node_obj.file is not None and not source.allows(node_obj.file):
+                    continue
+                kept_members.append(nid)
+                if nid not in seen:
+                    seen.add(nid)
+                    topic_ids.append(nid)
+            if kept_members:
+                matched_communities.append({
+                    "community_id": cid,
+                    "label": label,
+                    "matched_terms": overlap,
+                    "member_count": len(kept_members),
+                })
+
+    return topic_ids, matched_communities
+
+
+def _text_candidates(
+    store: GraphStore,
+    root: Path,
+    query: str,
+    source: SourcePolicy,
+    model: ModelGraph,
+) -> list[str]:
+    """Khớp văn bản thuần qua `grep` (tôn trọng `SourcePolicy`), ánh xạ về nút chứa."""
+    if not query or not query.strip():
+        return []
+    try:
+        res = project_grep(root, source, query.strip(), literal=True, case_sensitive=False, limit=60, enclosing=False)
+    except ApiError as exc:
+        if exc.code == "protected_source":
+            return []
+        raise
+    ids: list[str] = []
+    seen: set[str] = set()
+    for hit in res.get("matches") or []:
+        rel = str(hit.get("file") or "")
+        line = int(hit.get("line") or 0)
+        if not rel or line < 1 or not source.allows(rel):
+            continue
+        nid: str | None = None
+        try:
+            located = locate_json(store, rel, line, source=source)
+            nid = str(located["node"]["id"])
+        except ApiError:
+            fnode = store.get_node(f"{rel}#file")
+            if fnode is not None:
+                nid = fnode.id
+        if nid and nid not in seen and model.allows_node(nid):
+            seen.add(nid)
+            ids.append(nid)
+    return ids
+
+
+def _finalize_group_buckets(buckets: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: list[dict[str, Any]] = []
+    for bucket in buckets.values():
+        bucket["count"] = len(bucket["node_ids"])
+        bucket["direct_count"] = len(bucket["direct_node_ids"])
+        bucket["neighbor_count"] = len(bucket["neighbor_node_ids"])
+        bucket["relation_reason"] = (
+            f"{bucket['label']}: {bucket['direct_count']} kết quả trực tiếp, "
+            f"{bucket['neighbor_count']} láng giềng mở rộng"
+        )
+        groups.append(bucket)
+    groups.sort(key=lambda g: (-g["direct_count"], -g["count"], g["key"]))
+    return groups
+
+
+def _append_group_member(bucket: dict[str, Any], node: dict[str, Any], score: float, direct_set: set[str]) -> None:
+    nid = str(node["id"])
+    if nid in bucket["node_ids"]:
+        return
+    bucket["node_ids"].append(nid)
+    role = "direct" if nid in direct_set else "neighbor"
+    bucket["direct_node_ids" if role == "direct" else "neighbor_node_ids"].append(nid)
+    bucket["items"].append({
+        "id": nid,
+        "label": node.get("label"),
+        "kind": node.get("kind"),
+        "file": node.get("file"),
+        "role": role,
+        "score": score,
+    })
+
+
+def _group_by_community(entries: list[dict[str, Any]], direct_set: set[str]) -> list[dict[str, Any]]:
+    buckets: dict[str, dict[str, Any]] = {}
+    for ent in entries:
+        node = ent["node"]
+        cid = node.get("community_id")
+        clabel = node.get("community_label")
+        key = f"community:{cid}" if cid is not None else "community:ungrouped"
+        bucket = buckets.setdefault(key, {
+            "key": key,
+            "kind": "community",
+            "community_id": cid,
+            "label": clabel or (f"Cụm {cid}" if cid is not None else "Chưa phân cụm"),
+            "node_ids": [],
+            "direct_node_ids": [],
+            "neighbor_node_ids": [],
+            "items": [],
+        })
+        _append_group_member(bucket, node, ent["score"], direct_set)
+    return _finalize_group_buckets(buckets)
+
+
+def _group_by_flow(
+    store: GraphStore,
+    entries: list[dict[str, Any]],
+    direct_set: set[str],
+    model: ModelGraph,
+) -> list[dict[str, Any]]:
+    node_to_flows: dict[str, list[dict[str, Any]]] = {}
+    all_nids = [str(ent["node"]["id"]) for ent in entries]
+    pks = {nid: store.pk_of(nid) for nid in dict.fromkeys(all_nids) if store.get_node(nid) is not None}
+    if pks:
+        pk_to_nids: dict[int, list[str]] = {}
+        for nid, pk in pks.items():
+            pk_to_nids.setdefault(pk, []).append(nid)
+        pk_list = list(pk_to_nids)
+        marks = ",".join("?" * len(pk_list))
+        rows = store.conn.execute(
+            "SELECT b.ma_nut, l.ma_luong, l.ten, l.loai_vao"
+            " FROM buoc_luong b JOIN luong l ON l.ma_luong = b.ma_luong"
+            f" WHERE b.ma_nut IN ({marks}) ORDER BY l.diem DESC, l.ma_luong ASC",
+            pk_list,
+        ).fetchall()
+        for row in rows:
+            fid = int(row["ma_luong"])
+            if not model._allows_flow(fid):
+                continue
+            finfo = {"flow_id": fid, "label": str(row["ten"]), "entry_kind": str(row["loai_vao"])}
+            for nid in pk_to_nids.get(int(row["ma_nut"]), ()):
+                node_to_flows.setdefault(nid, []).append(finfo)
+
+    buckets: dict[str, dict[str, Any]] = {}
+    for ent in entries:
+        node = ent["node"]
+        nid = str(node["id"])
+        flist = node_to_flows.get(nid) or [{"flow_id": None, "label": "Ngoài luồng thực thi", "entry_kind": None}]
+        for fl in flist:
+            fid = fl["flow_id"]
+            key = f"flow:{fid}" if fid is not None else "flow:unassigned"
+            bucket = buckets.setdefault(key, {
+                "key": key,
+                "kind": "flow",
+                "flow_id": fid,
+                "label": fl["label"],
+                "entry_kind": fl["entry_kind"],
+                "node_ids": [],
+                "direct_node_ids": [],
+                "neighbor_node_ids": [],
+                "items": [],
+            })
+            _append_group_member(bucket, node, ent["score"], direct_set)
+    return _finalize_group_buckets(buckets)
+
+
+def _build_explore_groups(
+    store: GraphStore,
+    filtered: dict[str, Any],
+    group_by: str | None,
+    direct_set: set[str],
+    model: ModelGraph,
+) -> list[dict[str, Any]]:
+    if group_by is None:
+        return []
+    entries = [
+        {"node": entry["node"], "score": entry.get("score", 0.0)}
+        for key in ("items", "pointers")
+        for entry in (filtered.get(key) or [])
+        if isinstance(entry.get("node"), dict) and entry["node"].get("id")
+    ]
+    if group_by == "community":
+        return _group_by_community(entries, direct_set)
+    return _group_by_flow(store, entries, direct_set, model)
+
+
+def _resolve_explore_vectors(
+    store: GraphStore,
+    root: Path,
+    query: str,
+    *,
+    mode: str,
+    data_dir: Path | None,
+    source: SourcePolicy,
+) -> tuple[list[str], float, bool]:
+    if mode not in ("semantic", "hybrid", "topic"):
+        return [], 1.0, False
+    from nexgraph_engine.analysis.semantic_search.search import SemanticSearchUnavailable, semantic_rank_ids
+    if mode == "semantic":
+        if data_dir is None:
+            raise ValueError("Thiếu thư mục dữ liệu engine cho tìm kiếm ngữ nghĩa")
+        if not query.strip():
+            return [], 1.0, True
+        v_ids, v_w = semantic_rank_ids(store, root, query, data_dir=Path(data_dir), source=source, limit=20)
+        return v_ids, v_w, True
+    if data_dir is None or not query.strip():
+        return [], 1.0, False
+    try:
+        v_ids, v_w = semantic_rank_ids(store, root, query, data_dir=Path(data_dir), source=source, limit=20)
+        return v_ids, v_w, True
+    except SemanticSearchUnavailable:
+        return [], 1.0, False
+
+
+def _attach_mode_grouping(
+    store: GraphStore,
+    filtered: dict[str, Any],
+    *,
+    mode: str,
+    group_by: str | None,
+    vector_enabled: bool,
+    direct_candidates: set[str],
+    topic_communities: list[dict[str, Any]],
+    model: ModelGraph,
+) -> None:
+    visible_ids: list[str] = []
+    for key in ("items", "pointers"):
+        for entry in (filtered.get(key) or []):
+            nid = (entry.get("node") or {}).get("id")
+            if isinstance(nid, str) and nid not in visible_ids:
+                visible_ids.append(nid)
+    direct_node_ids = [nid for nid in visible_ids if nid in direct_candidates]
+    direct_set = set(direct_node_ids)
+    filtered["mode"] = mode
+    filtered["group_by"] = group_by
+    filtered["vector_enabled"] = vector_enabled
+    filtered["direct_node_ids"] = direct_node_ids
+    filtered["neighbor_node_ids"] = [nid for nid in visible_ids if nid not in direct_set]
+    filtered["counts"] = {
+        "direct": len(direct_node_ids),
+        "neighbors": len(filtered["neighbor_node_ids"]),
+        "total": len(visible_ids),
+        "items": len(filtered.get("items") or []),
+        "pointers": len(filtered.get("pointers") or []),
+    }
+    filtered["groups"] = _build_explore_groups(store, filtered, group_by, direct_set, model)
+    if topic_communities:
+        filtered["topic_communities"] = topic_communities
+
+
 def explore(
     store: GraphStore,
     root: Path,
@@ -733,10 +1045,13 @@ def explore(
     mode: str = "keyword",
     data_dir: Path | None = None,
     ui_anchors: list[dict[str, Any]] | None = None,
+    group_by: str | None = None,
 ) -> dict:
     """Truy hồi ngữ cảnh hợp nhất: line anchor + UI anchors + FTS5 + RWR + Flow + Blast Radius + Session dedup."""
-    if mode not in ("keyword", "semantic", "hybrid"):
+    if mode not in EXPLORE_MODES:
         raise ValueError(f"Chế độ tìm kiếm không hợp lệ: {mode}")
+    if group_by not in EXPLORE_GROUP_BY:
+        raise ValueError(f"group_by không hợp lệ: {group_by}")
     source = source or SourcePolicy(root, store.last_exclude())
     model = ModelGraph(store, root, source=source)
     is_stale, stale_banner = _stale_status(store, root, sources_dir, out_dir, source=source)
@@ -747,19 +1062,21 @@ def explore(
     )
     anchor_ids = list(dict.fromkeys([*query_anchor_ids, *ui_seed_ids]))
     anchor_labels = list(dict.fromkeys([*(f"{f}:{ln}" for f, ln in anchors), *ui_anchor_labels]))
-    search_hits = _search_candidates(store, query, source) if mode != "semantic" else []
-    search_ids = [nid for nid, _ in search_hits]
-    vector_ids: list[str] = []
-    vector_weight = 1.0
-    if mode != "keyword":
-        from nexgraph_engine.analysis.semantic_search.search import semantic_rank_ids
-        if data_dir is None:
-            raise ValueError("Thiếu thư mục dữ liệu engine cho tìm kiếm ngữ nghĩa")
-        if query.strip():
-            vector_ids, vector_weight = semantic_rank_ids(
-                store, root, query, data_dir=Path(data_dir), source=source, limit=20)
 
-    if not anchor_ids and not search_ids and not vector_ids:
+    search_hits = _search_candidates(store, query, source) if mode != "semantic" else []
+    if mode == "entity":
+        search_hits = [
+            (nid, sc) for nid, sc in search_hits
+            if (n := store.get_node(nid)) is not None and n.kind not in (NodeKind.DOCUMENT, NodeKind.CONCEPT)
+        ]
+    search_ids = [nid for nid, _ in search_hits]
+    topic_ids, topic_communities = _topic_candidates(store, query, source, model) if mode in ("topic", "hybrid") else ([], [])
+    text_ids = _text_candidates(store, root, query, source, model) if mode == "text" else []
+    vector_ids, vector_weight, vector_enabled = _resolve_explore_vectors(
+        store, root, query, mode=mode, data_dir=data_dir, source=source,
+    )
+
+    if not anchor_ids and not search_ids and not vector_ids and not topic_ids and not text_ids:
         if not has_words(query):
             raise ValueError("Câu hỏi không có từ nào tìm được")
         early: dict = {
@@ -778,6 +1095,12 @@ def explore(
             "stale_banner": stale_banner,
             "suggestion": NO_MATCH_SUGGESTION,
         }
+        if mode in ("entity", "topic", "text") or group_by is not None:
+            early.update({
+                "mode": mode, "group_by": group_by, "groups": [],
+                "direct_node_ids": [], "neighbor_node_ids": [],
+                "counts": {"direct": 0, "neighbors": 0, "total": 0, "items": 0, "pointers": 0},
+            })
         if rejected_ui_anchors > 0:
             early["dropped_ui_anchors"] = rejected_ui_anchors
         anchor_partials = partial_extraction_by_file(store, [*(f for f, _ in anchors), *ui_files], source=source)
@@ -788,40 +1111,25 @@ def explore(
     top_seed_ids, flows, ranked = _gather_ranked_candidates(
         store, anchor_ids, search_ids, dict(search_hits), use_rwr=use_rwr, source=source,
         vector_ids=vector_ids, vector_weight=vector_weight, mode=mode,
+        topic_ids=topic_ids, text_ids=text_ids, expand_neighbors=(mode != "text"),
     )
     if anchored_flows:
         seen_flow_ids = {f["id"] for f in anchored_flows if isinstance(f, dict) and "id" in f}
         flows = [*anchored_flows, *[f for f in flows if f.get("id") not in seen_flow_ids]]
     q_lower = query.lower()
     items, pointers, deduped, tokens_used, chars_used, truncated = _pack_explore_budget(
-        store,
-        root,
-        ranked,
-        anchor_ids,
+        store, root, ranked, anchor_ids,
         want_tests=("test" in q_lower or "kiểm thử" in q_lower),
         char_cap=min(max(500, int(budget)) * 4, max_inline_chars),
         skey=_session_key(session_id, store, root) if session_id else None,
-        source=source,
-        sources_dir=sources_dir,
-        redact_documents=redact_documents,
-        anchor_spans=anchor_spans,
+        source=source, sources_dir=sources_dir, redact_documents=redact_documents, anchor_spans=anchor_spans,
     )
     blast = _collect_blast_radius(store, top_seed_ids, source) if include_blast_radius else None
     partials = _attach_explore_partials(store, items, pointers, deduped, anchors, ui_files, source)
     result: dict = {
-        "query": query,
-        "items": items,
-        "pointers": pointers,
-        "deduped": deduped,
-        "flows": flows,
-        "anchors": anchor_labels,
-        "blast_radius": blast,
-        "tokens": tokens_used,
-        "chars": chars_used,
-        "deduped_count": len(deduped),
-        "truncated": truncated,
-        "stale": is_stale,
-        "stale_banner": stale_banner,
+        "query": query, "items": items, "pointers": pointers, "deduped": deduped, "flows": flows,
+        "anchors": anchor_labels, "blast_radius": blast, "tokens": tokens_used, "chars": chars_used,
+        "deduped_count": len(deduped), "truncated": truncated, "stale": is_stale, "stale_banner": stale_banner,
     }
     if rejected_ui_anchors > 0:
         result["dropped_ui_anchors"] = rejected_ui_anchors
@@ -829,4 +1137,13 @@ def explore(
         result["partial_extractions"] = partials
     filtered = model.filter(result)
     _enrich_and_sanitize_explore(store, filtered, source, sanitize=redact_documents)
+
+    if mode in ("entity", "topic", "text") or group_by is not None:
+        direct_candidates = set(anchor_ids) | set(search_ids) | set(vector_ids) | set(text_ids)
+        if mode == "topic":
+            direct_candidates |= set(topic_ids)
+        _attach_mode_grouping(
+            store, filtered, mode=mode, group_by=group_by, vector_enabled=vector_enabled,
+            direct_candidates=direct_candidates, topic_communities=topic_communities, model=model,
+        )
     return filtered
